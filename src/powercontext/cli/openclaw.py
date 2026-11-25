@@ -250,18 +250,14 @@ def installed_plugin_files(path: Path) -> dict[str, str] | None:
     return files
 
 
-def read_installed_plugin_files(executable: str) -> dict[str, str] | None:
-    """Return the installed plugin's file digests, or ``None`` when OpenClaw reports no readable installation."""
+def read_install_path(executable: str) -> str:
+    """Return the plugin directory OpenClaw records for its installation of the plugin."""
 
-    command = [executable, "plugins", "inspect", OPENCLAW_PLUGIN_NAME, "--json"]
-    try:
-        completed = run_process(command, timeout=180, check=False)
-        path = json.loads(completed.stdout)["install"]["installPath"]
-    except (SetupError, ValueError, KeyError, TypeError):
-        return None
-    if completed.returncode != 0 or not isinstance(path, str) or not Path(path).is_dir():
-        return None
-    return installed_plugin_files(Path(path))
+    record = json.loads(run_openclaw(executable, "plugins", "inspect", OPENCLAW_PLUGIN_NAME, "--json").stdout)
+    path = record["install"]["installPath"]
+    if not isinstance(path, str) or not Path(path).is_dir():
+        raise ValueError(path)
+    return path
 
 
 def openclaw_plugin_installed(output: str, *, active_memory_plugin: object | None = None) -> bool:
@@ -331,16 +327,14 @@ class OpenClawInstaller:
                     # The policy may have changed while the plugin was building.
                     plugins = read_plugins_policy(executable)
                     require_activating_install_preserves_policy(version_text, plugins)
-                previous_files = read_installed_plugin_files(executable)
+                try:
+                    previous_files = installed_plugin_files(Path(read_install_path(executable)))
+                except (SetupError, ValueError, KeyError, TypeError):
+                    previous_files = None  # Unknown or absent counts as a replacement.
                 run_openclaw(executable, "plugins", "install", *flags, str(archive))
                 self._plugins_before_install = plugins if activating else None
             try:
-                record = json.loads(
-                    run_openclaw(executable, "plugins", "inspect", OPENCLAW_PLUGIN_NAME, "--json").stdout
-                )
-                path = record["install"]["installPath"]
-                if not isinstance(path, str) or not Path(path).is_dir():
-                    raise ValueError  # noqa: TRY301
+                path = read_install_path(executable)
             except (ValueError, KeyError, TypeError) as error:
                 raise SetupError("OpenClaw managed installation path could not be read back") from error  # noqa: TRY003
             self._plugin_files_replaced = previous_files is None or previous_files != installed_plugin_files(Path(path))
