@@ -395,15 +395,16 @@ ZCode 直接调用模型时，请保留插件的默认设置。
 gateway 选择这一轮的提示词时会跳过这些提醒：它为提示词准备上下文并注入到提示词中，
 在工具循环的每一步重放，并把提示词采集为这一轮的文本。它把提醒原样转发给模型。
 
-以下步骤已用开源 ZCode CLI 0.16.9、真实的 Server 和 gateway，以及 fixture 模型实际运行过。
+这里描述的 ZCode 行为，是用开源 ZCode CLI 0.16.9、真实的 Server 和 gateway，以及 fixture 模型实际观察到的。
 
 ### 让 Core 运行在非 enforcing 模式
 
 ZCode 在 Responses 路由上不发送 `store: false`，它的 provider 配置也无法加上这个字段。
 enforcing 模式的 Core 要求 Responses 请求带 `store: false`，因此会以 `provider_state_unsupported` 暂缓每个
 ZCode 请求，gateway 返回 HTTP 400，这一轮在模型收到请求前失败。请把 Core 的推理保护设为 `disabled`、
-`shadow` 或 `advisory` 模式，并为 `PC_GATEWAY_UPSTREAM_PROFILE` 指定的 profile（未设置时为 `default`）
-配置目标。任何模式下，Core 都会暂缓目标未知的检查。例如：
+`shadow` 或 `advisory` 模式，并为 `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` 指定的 profile 配置目标。
+请将该变量设为包含 ZCode 获准 endpoint、模型和协议的 Responses profile（本例中为 `default`）。
+没有该 profile 时，Core 以 `target_unsupported` 暂缓每个请求，gateway 对每一轮都返回 HTTP 400。例如：
 
 ```bash
 export POWERCONTEXT_SERVER_INFERENCE_PROTECTION='{
@@ -421,6 +422,8 @@ export POWERCONTEXT_SERVER_INFERENCE_PROTECTION='{
 这几种模式都不会因隐私规则阻止交付。Core 报告不完整的隐私覆盖；只有 gateway 启动时发现 Core 不是 enforcing，
 它才接受这种覆盖，因此修改模式后请重启 gateway。选择模式前请阅读
 [上下文复用与最终准入](../operate/context-protection.md)和[推理隐私保护](../operate/inference-protection.md)。
+这里说的只是推理隐私模式：与每种 gateway 部署一样，Core 的访问控制（`POWERCONTEXT_SERVER_ACCESS_MODE`）
+仍必须为 `enforced`。
 
 ### 让 ZCode 指向 gateway
 
@@ -492,6 +495,7 @@ ZCode 在每个会话的每个请求中都发送 provider 的 `headers`，
 输出的 `scope_id`，并在启动 ZCode 的环境中把 `POWERCONTEXT_ZCODE_SCOPE_ID` 设为同一个 Scope，
 让 Hook 和 Scope 脚本也选择它。setup 不保存这个变量。也可以为每个项目添加一个 provider。
 未发送该请求头时，gateway 使用 `PC_GATEWAY_DEFAULT_SCOPE`（未设置时为 `gateway:default`）。
+请在 provider 请求头选择的每个 Scope 以及默认 Scope 上，为 gateway 的服务身份授予 `gateway.user`。
 
 在组合部署（`PC_GATEWAY_CORE_UDS`）中，gateway 用客户端自己的凭据把 Core API 和 MCP 请求转发给 Core，
 因此插件的 Server URL（Hook 和 MCP 工具共用）可以是 gateway 的地址。
@@ -524,10 +528,13 @@ MCP 工具、Scope 绑定、诊断和可选的 Stop 处理沿用各自的设置�
 
 ### 配置 gateway
 
-- 把 `PC_GATEWAY_UPSTREAM_URL_RESPONSES` 和 `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` 设为 target 的 `endpoint` 和
-  provider key。未设置 URL 时，Responses 路由返回 HTTP 501 `responses_route_disabled`。
-- 把 `PC_GATEWAY_API_KEY` 设为 ZCode provider 中的 key。监听非回环地址时必须设置。
-- 设置 `PC_GATEWAY_SEDIMENT=on`；Core 启用鉴权时还要设置 `PC_GATEWAY_CORE_TOKEN`。
+- 将 `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` 设为 ZCode Responses 路由使用的 Core profile。未设置时，
+  Responses 路由返回 HTTP 501 `responses_route_disabled`。不要设置 `PC_GATEWAY_UPSTREAM_URL*`；
+  这些旧变量会阻止启动。将 `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` 设为供应商密钥。
+- 将 `PC_GATEWAY_API_KEY` 设为 ZCode provider 中的 key。gateway 在任何监听地址上都要求设置它，包括回环地址。
+- 将 `PC_GATEWAY_CORE_TOKEN` 设为 Gateway 服务凭据，它必须与 `PC_GATEWAY_API_KEY` 不同，并设置
+  `PC_GATEWAY_SEDIMENT=on`。Core 的访问控制必须为 `enforced`；为服务身份授予 `gateway.user` 和 `server.observer`，
+  开启采集时再授予 `scope.contributor`。绑定命令见[网关模型目标](../operate/deploy-server.md#网关模型目标)。
 - 未发送 `X-PowerContext-Scope-ID` 时，gateway 在 `PC_GATEWAY_DEFAULT_SCOPE` 指定的同一个 Scope 中准备和采集所有会话。
   这种情况下，请把它设为插件的 Scope。
 - 请以组合部署（`PC_GATEWAY_CORE_UDS`）运行 gateway，它默认会向 ZCode 的请求注入上下文。
