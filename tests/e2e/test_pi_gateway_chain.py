@@ -207,6 +207,17 @@ def pi_gateway(tmp_path: Path, short_tmp_path: Path) -> Iterator[PiGatewayStack]
             )
             assert created.status_code == 201, created.text
             scopes[key] = created.json()["scope_id"]
+            # The gateway's service identity needs gateway.user on every Scope a request selects.
+            granted = core.post(
+                "/v1/access/bindings/create",
+                json={
+                    "subject": {"type": "service", "id": "server-token"},
+                    "resource": {"type": "scope", "scope_id": scopes[key]},
+                    "role": "gateway.user",
+                    "idempotency_key": f"pi-gw-gateway-user-{key}",
+                },
+            )
+            assert granted.status_code == 201, granted.text
             remembered = core.post(
                 "/v1/memory/remember", json={"scope_id": scopes[key], "kind": "decision", "text": fact}
             )
@@ -233,9 +244,8 @@ def pi_gateway(tmp_path: Path, short_tmp_path: Path) -> Iterator[PiGatewayStack]
                     "PC_GATEWAY_CORE_UDS": str(short_tmp_path / "core.sock"),
                     "PC_GATEWAY_CORE_TOKEN": _TOKEN,
                     "PC_GATEWAY_API_KEY": GATEWAY_KEY,
-                    "PC_GATEWAY_UPSTREAM_API_KEY": "synthetic-provider-key",
-                    "PC_GATEWAY_UPSTREAM_PROFILE": PROFILE,
-                    "PC_GATEWAY_UPSTREAM_URL_RESPONSES": upstream,
+                    "PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES": "synthetic-provider-key",
+                    "PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES": PROFILE,
                     "PC_GATEWAY_DEFAULT_SCOPE": default_scope_id,
                     "PC_GATEWAY_SEDIMENT": "on",
                 },
