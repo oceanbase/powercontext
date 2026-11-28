@@ -18,7 +18,9 @@ from __future__ import annotations
 
 import hashlib
 import importlib.metadata
+import io
 import json
+import os
 import platform
 import sqlite3
 import subprocess
@@ -32,6 +34,72 @@ from .manifests import EvaluationError, Suite, file_hash, read_json
 from .models import Sample, canonical, digest
 from .replay import MATERIALIZATION_PROTOCOL
 from .runner import instructions_for
+
+
+def _committed_files_match(repository: Path, revision: str, paths: list[Path], roots: list[Path]) -> bool:
+    if any(not path.is_relative_to(repository) for path in paths):
+        return False
+    # Query the relevant trees together, without putting every source filename on
+    # the command line. Literal, NUL-delimited names also support unusual paths.
+    tree = subprocess.run(
+        [
+            "git",
+            "ls-tree",
+            "-r",
+            "-z",
+            "--full-tree",
+            revision,
+            "--",
+            *dict.fromkeys(
+                path.relative_to(repository).as_posix() for path in roots if path.is_relative_to(repository)
+            ),
+        ],
+        cwd=repository,
+        env={**os.environ, "GIT_LITERAL_PATHSPECS": "1"},
+        capture_output=True,
+        check=False,
+    )
+    if tree.returncode:
+        return False
+    objects = {}
+    for entry in tree.stdout.split(b"\0"):
+        if not entry:
+            continue
+        metadata, separator, name = entry.partition(b"\t")
+        fields = metadata.split()
+        if not separator or len(fields) != 3:
+            return False
+        if fields[1] == b"blob":
+            objects[os.fsdecode(name)] = fields[2]
+    object_ids = [objects.get(path.relative_to(repository).as_posix()) for path in paths]
+    if any(object_id is None for object_id in object_ids):
+        return False
+    # Requests contain only object IDs. Blob bodies may contain any bytes, so
+    # consume their declared lengths rather than splitting the response into lines.
+    stored = subprocess.run(
+        ["git", "cat-file", "--batch"],
+        cwd=repository,
+        input=b"".join(object_id + b"\n" for object_id in object_ids if object_id is not None),
+        capture_output=True,
+        check=False,
+    )
+    if stored.returncode:
+        return False
+    stream = io.BytesIO(stored.stdout)
+    for path, object_id in zip(paths, object_ids, strict=True):
+        header = stream.readline().split()
+        if len(header) != 3 or header[:2] != [object_id, b"blob"] or not header[2].isdigit():
+            return False
+        try:
+            size = int(header[2])
+        except ValueError:
+            return False
+        if size > len(stored.stdout):
+            return False
+        content = stream.read(size)
+        if len(content) != size or stream.read(1) != b"\n" or content != path.read_bytes():
+            return False
+    return not stream.read(1)
 
 
 def code_identity(suite: Suite) -> dict:
@@ -61,20 +129,18 @@ def code_identity(suite: Suite) -> dict:
         revision = subprocess.run(
             ["git", "rev-parse", "HEAD"], cwd=repository, capture_output=True, text=True, check=True
         ).stdout.strip()
-    committed = repository is not None
-    for path in paths:
-        if repository is None or not path.is_relative_to(repository):
-            committed = False
-            break
-        stored = subprocess.run(
-            ["git", "show", f"HEAD:{path.relative_to(repository).as_posix()}"],
-            cwd=repository,
-            capture_output=True,
-            check=False,
-        )
-        if stored.returncode or stored.stdout != path.read_bytes():
-            committed = False
-            break
+    committed = repository is not None and _committed_files_match(
+        repository,
+        revision,
+        paths,
+        [package, runtime, suite.root / "manifests", suite.root / "fixtures", *dependency_paths],
+    )
+    if repository is not None:
+        current = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=repository, capture_output=True, text=True, check=True
+        ).stdout.strip()
+        if current != revision:
+            raise EvaluationError("code_or_freeze_changed_during_run")
     return {
         "revision": revision,
         "materialization_protocol": MATERIALIZATION_PROTOCOL,

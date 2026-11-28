@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import asyncio
+import shutil
 from dataclasses import replace
 
 import pytest
@@ -26,20 +27,32 @@ from powercontext_eval_evidence_admission.manifests import EvaluationError, load
 from powercontext_eval_evidence_admission.report import aggregate, load_run, publish
 
 
-@pytest.fixture
-def frozen_runs(tmp_path, monkeypatch):
+@pytest.fixture(scope="module")
+def frozen_baseline(tmp_path_factory):
     suite = load_suite(experiment_version="v3")
     case = next(c for c in suite.cases if c.case_id == "small-complete")
     base = replace(
         suite, cases=(case,), experiment=suite.experiment.model_copy(update={"budgets": (4096,), "repetitions": 2})
     )
-    monkeypatch.setattr(verification, "load_suite", lambda *args, dataset, **kwargs: replace(base, dataset=dataset))
+    root = tmp_path_factory.mktemp("frozen-baseline")
     paths = []
     for dataset in base.experiment.v3.required_datasets:
         selected = replace(base, dataset=dataset)
-        path = tmp_path / dataset
+        path = root / dataset
         asyncio.run(execute(selected, manifest_for(selected, "prepare"), path))
         paths.append(path)
+    return base, tuple(paths)
+
+
+@pytest.fixture
+def frozen_runs(frozen_baseline, tmp_path, monkeypatch):
+    base, baseline_paths = frozen_baseline
+    monkeypatch.setattr(verification, "load_suite", lambda *args, dataset, **kwargs: replace(base, dataset=dataset))
+    paths = []
+    for path in baseline_paths:
+        copy = tmp_path / path.name
+        shutil.copytree(path, copy)
+        paths.append(copy)
     return base, tuple(paths)
 
 
