@@ -47,8 +47,8 @@ pub(crate) fn auxiliary_request(request: &CanonicalRequest, list_key: &str) -> C
         extra_fields: Default::default(),
     });
     request.stream = false;
-    // A client-supplied output schema may omit the fields the gateway needs.
-    request.response_format = None;
+    // Chat can request a JSON object while the gateway still validates the decision.
+    request.response_format = (list_key == "messages").then(|| json!({"type": "json_object"}));
     request.output_limits.max_output_tokens = Some(512);
     if list_key == "messages" && request.token_limit_field.is_none() {
         request.token_limit_field = Some("max_completion_tokens".into());

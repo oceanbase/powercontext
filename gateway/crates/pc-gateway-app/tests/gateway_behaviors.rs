@@ -2358,7 +2358,7 @@ async fn disambiguation_only_runs_once_across_refresh_and_replay() {
     assert_eq!(auxiliary["model"], request["model"]);
     assert_eq!(auxiliary["tools"], request["tools"]);
     assert_eq!(auxiliary["tool_choice"], "none");
-    assert!(auxiliary.get("response_format").is_none());
+    assert_eq!(auxiliary["response_format"], json!({"type": "json_object"}));
     assert_eq!(auxiliary["prompt_cache_key"], request["prompt_cache_key"]);
     assert_eq!(auxiliary["messages"][0], request["messages"][0]);
     let queries: Vec<_> = gateway

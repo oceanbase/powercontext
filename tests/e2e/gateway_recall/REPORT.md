@@ -8,7 +8,7 @@ Gateway 现在可以在召回前用会话历史补齐短追问的指代，也能
 | --- | --- |
 | [Gateway 启动配置](../../../gateway/crates/pc-gateway-app/src/main.rs) | 读取 `PC_GATEWAY_CONTEXT_DISAMBIGUATION`（`on` 或 `off`），默认关闭，适用于 Chat 和 Responses 的 API 上游。 |
 | [Executor 召回与重放](../../../gateway/crates/pc-gateway-core/src/executor.rs) | 在 replay 未命中的用户回合中选择 query，把选择结果传给 Core 的 `prepare`。刷新失效绑定时复用本请求已选的 query。 |
-| [辅助请求与决策解析](../../../gateway/crates/pc-gateway-core/src/disambiguation.rs) | 保留会话和缓存相关字段，在末尾追加判断指令，禁用工具调用，解析 `recall` 和 `query`。 |
+| [辅助请求与决策解析](../../../gateway/crates/pc-gateway-core/src/disambiguation.rs) | 保留会话和缓存相关字段，在末尾追加判断指令，禁用工具调用，解析 `recall` 和 `query`。Chat 辅助请求启用原生 JSON 模式。 |
 | [请求生命周期](../../../gateway/crates/pc-gateway-core/src/lifecycle.rs)、[调用证据](../../../gateway/crates/pc-gateway-evidence/src/lib.rs) | 辅助请求共用父请求取消信号，独立记录发送状态、usage 和 call ID。 |
 | [Gateway 入口测试](../../../gateway/crates/pc-gateway-app/tests/gateway_behaviors.rs)、[按量评测脚本](evaluate.py)、[部署文档](../../../docs/zh/docs/operate/deploy-server.md) | 覆盖两种入口、失败回退、重放、真实上游对比及运维配置。 |
 
@@ -18,7 +18,7 @@ Gateway 现在可以在召回前用会话历史补齐短追问的指代，也能
 
 1. **判定是否分析。** 启用上下文注入和消歧开关、属于新用户回合、存在用户文本、replay 未命中且历史随请求携带时，Gateway 才进入辅助调用。工具续写、内部请求、上游托管历史和 replay 命中均跳过辅助调用。
 2. **分析会话。** Gateway 保留原始消息序列、模型和适用的缓存路由字段，在尾部追加指令。辅助调用独立经过 `before_send → provider → before_release`，单次尝试，最长八秒，并受父请求截止时间和取消信号约束。
-3. **选择 query。** `recall=true` 且 query 合法时用该 query 调用 `prepare`。 `recall=false` 且 query 为 null 时跳过准备，空结果可重放。发送被阻止、释放被拒、交付状态不确定或输出非法时，如果父请求仍有效则恢复原始 `last_user_text`。交付状态不确定时辅助请求不会重发。
+3. **选择 query。** 需要召回时使用校验后的 query，不需要时跳过准备并复用空结果。发送被阻止、释放被拒、交付状态不确定或输出非法时，如果父请求仍有效则恢复原始 `last_user_text`。交付状态不确定时辅助请求不会重发。
 4. **发送主请求。** Gateway 保留用户原话，把 Core 返回的上下文按既有逻辑注入。主请求独立过两阶段门控。Core 要求刷新已注入的复用绑定时，Gateway 使用已经选好的 query 重做一次准备。
 
 以登录超时为例。前文只有“按之前约定的兼容规则修登录超时”，最后一句为 `Continue.`。基线将 `Continue.` 交给 Core。这条实测中，消歧 query 为 `previously agreed compatibility rule for login timeout`，Core 找回“保留原异常类型”的记忆，主模型仍接收 `Continue.` 和注入的记忆。另一条同样使用 `Continue.`，前文已明确只运行 `git diff --check`，消歧返回跳过召回。
@@ -82,6 +82,27 @@ Gateway 现在可以在召回前用会话历史补齐短追问的指代，也能
 | 按量 API | Chat 完整比较。Responses 对登录超时的一组四类案例做一轮实测。 | Chat 共 144 个主请求全部 HTTP 200。Responses 的 8 个主请求全部 HTTP 200。完整 Responses 复测遇到上游 HTTP 402。 |
 
 ## 5. 最终结果与验证边界
+
+### 三动作与 Chat JSON 输出验证
+
+采用两步指令与 Chat 原生 JSON 模式。三动作的结果用于独立对照。
+
+使用相同的 DeepSeek Flash Chat、SQLite Core 和 24 条标注样本，两个独立对照的每个组均运行 48 次请求。只评估用户回合的召回判断与输出格式。是否应召回、是否实际调用 `prepare`、预期记忆是否注入分别从标注、Core 请求和最终发给模型的正文统计。
+
+| 独立对照 | 指标 | 对照 → 实验 |
+| --- | --- | --- |
+| 固定提示词，仅启用 Chat 原生 JSON 模式 | 合规输出 | 31/36 → 34/36 |
+| 同上 | 目标记忆命中 | 19/24 → 23/24 |
+| 同上 | 召回判断准确 | 31/36 → 35/36 |
+| 两组均开启 JSON 模式，对比两步指令和三动作指令 | 合规输出 | 34/36 → 31/36 |
+| 同上 | 目标记忆命中 | 22/24 → 18/24 |
+| 同上 | 召回判断准确 | 35/36 → 34/36 |
+
+定向用例中，“What compatibility rule did we previously agree to follow for login timeout?” 在三动作组两次都原样到达 Core，并命中期望记忆。一次由 `use_original` 显式选中，另一条输出包含额外 JSON 对象，走原 query 回退。明确切换任务的两次改写均舍弃了 HTTP 客户端设置。查询当前仓库文件的两次请求均跳过召回。备份恢复的两次定向改写仍漏召回，分别由 JSON 后附加说明、有效但冗余的 query 引起。
+
+Chat 原生 JSON 模式在独立对照中改善了输出合规率，仍有供应商输出不符合当前协议。三动作保证选中 `use_original` 时逐字转发，但在本轮同模式对照中，模型选择和改写的整体指标低于原指令。Responses 的三个动作由 Gateway 入口测试覆盖，真实按量对照使用 Chat。
+
+33 个 Gateway 二进制行为测试、98 个 Core 执行语义测试、Clippy 和 Rust 格式检查通过。
 
 ### 两步提示词的配对验证
 
