@@ -121,8 +121,13 @@ prompt as the turn's text. It forwards the reminders to the model unchanged.
 
 ### Choose the Core target
 
-Core needs a target for the profile that `PC_GATEWAY_UPSTREAM_PROFILE` names (`default` unless set). Kimi sends
-`max_output_tokens`, `store: false`, and its session ID as `prompt_cache_key`, so an enforcing Core admits its requests
+Core needs a target for the profile that `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` names, in every privacy mode,
+including `disabled`. Set that variable to the Responses profile whose endpoint, `openai-responses` protocol and model
+match Kimi's requests. Set the `model` of Kimi's model entry to the target's model; a request for another model is
+rejected before it is sent. See
+[Configure a supported target](../operate/inference-protection.md#configure-a-supported-target).
+
+Kimi sends `max_output_tokens`, `store: false`, and its session ID as `prompt_cache_key`, so an enforcing Core admits its requests
 when the target declares `context_window_tokens`, `max_output_tokens`, and `validated_utf8_token_bound`, and lists
 `provider-default` in `allowed_cache_retention`. Kimi sends the model's `max_output_size` as `max_output_tokens`, so
 set it no higher than the target's `max_output_tokens`. When `max_output_size` is not set, Kimi 2.1.1's source falls
@@ -212,9 +217,17 @@ session.
 
 ### Configure the gateway
 
-- Set `PC_GATEWAY_UPSTREAM_URL_RESPONSES` and `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` to the target's `endpoint` and
-  the provider key, `PC_GATEWAY_API_KEY` to the key in Kimi's provider, `PC_GATEWAY_SEDIMENT=on`, and
-  `PC_GATEWAY_CORE_TOKEN` when Core enforces authentication.
+- Set `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` to the Core profile for Kimi's Responses route; without it, the route
+  returns HTTP 501 `responses_route_disabled`. Do not set `PC_GATEWAY_UPSTREAM_URL*`; those legacy variables prevent
+  startup. Set `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` to the provider key, `PC_GATEWAY_API_KEY` to the key in Kimi's
+  provider (required even on loopback), `PC_GATEWAY_CORE_TOKEN` to the Gateway's service credential, which must differ
+  from `PC_GATEWAY_API_KEY`, and `PC_GATEWAY_SEDIMENT=on`.
+- Core access control (`POWERCONTEXT_SERVER_ACCESS_MODE`) must be `enforced`. This is separate from the enforcing
+  privacy mode in [Choose the Core target](#choose-the-core-target). Grant the Gateway's service identity
+  `gateway.user` on the Scope that Kimi's `X-PowerContext-Scope-ID` header names, and on `PC_GATEWAY_DEFAULT_SCOPE`
+  when requests omit the header; grant it `server.observer` on the Server resource, and, because capture is on,
+  `scope.contributor` rather than `scope.viewer`. See
+  [Gateway model destination](../operate/deploy-server.md#gateway-model-destination) for the binding commands.
 - Without `X-PowerContext-Scope-ID`, the gateway prepares and captures every conversation in the one Scope that
   `PC_GATEWAY_DEFAULT_SCOPE` names. Set it to the plugin's Scope in that case.
 - Run the gateway in a combined deployment (`PC_GATEWAY_CORE_UDS`), which injects Kimi's requests by default. Kimi
