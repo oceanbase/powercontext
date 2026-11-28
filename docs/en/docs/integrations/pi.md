@@ -237,14 +237,18 @@ default. Set:
   `PC_GATEWAY_UPSTREAM_URL*`; those legacy variables prevent startup. Set `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` to
   the provider key, `PC_GATEWAY_API_KEY` to the key Pi sends, `PC_GATEWAY_CORE_TOKEN` to the Gateway service
   credential, and `PC_GATEWAY_SEDIMENT=on`. Core access control must be `enforced`; grant the service identity
-  `gateway.user` and `server.observer`, and grant `scope.contributor` when capture is enabled. See
+  `gateway.user` on every Scope that Pi's requests select, which is each workspace Scope the package sends and
+  `PC_GATEWAY_DEFAULT_SCOPE`, and `server.observer` on the Server. Grant `scope.contributor` on those Scopes when
+  capture is enabled. See
   [Gateway model destination](../operate/deploy-server.md#gateway-model-destination) for the binding commands.
 - `PC_GATEWAY_DEFAULT_SCOPE` to the Scope for requests that carry no Scope header. With
   `POWERCONTEXT_PI_GATEWAY_PROVIDER` unset, set it to the Scope this package resolves for the workspace, which `/pc`
   prints.
 
-The gateway does not limit which Scope a client with its key selects: any client that can call the gateway can select
-any Scope that the gateway's Core credential can access. Core checks each request under that credential. For the
+The gateway key does not limit which Scope a request selects: any client that can call the gateway can select any
+Scope on which the gateway's service identity holds `gateway.user`, and Core checks each request under that identity.
+Grant these roles on a new workspace's Scope before Pi works there. For a Scope without the grant, or one that does
+not exist, Core rejects the check, and the gateway returns HTTP 503 `gate_paused` without calling the model. For the
 gateway's authentication settings and request size limit, see
 [Deploy the Server](../operate/deploy-server.md#gateway-authentication-boundaries).
 

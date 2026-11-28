@@ -219,13 +219,18 @@ gateway 不会替换这段文本，因此 Core 拒绝该请求，压缩或分支
 - 将 `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` 设为 Pi Responses 路由使用的 Core profile。不要设置
   `PC_GATEWAY_UPSTREAM_URL*`；这些旧变量会阻止启动。将 `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` 设为供应商密钥，
   将 `PC_GATEWAY_API_KEY` 设为 Pi 发送的密钥，将 `PC_GATEWAY_CORE_TOKEN` 设为 Gateway 服务凭据，并设置
-  `PC_GATEWAY_SEDIMENT=on`。Core 的访问控制必须为 `enforced`；为服务身份授予 `gateway.user` 和 `server.observer`，
-  开启采集时再授予 `scope.contributor`。绑定命令见[网关模型目标](../operate/deploy-server.md#网关模型目标)。
+  `PC_GATEWAY_SEDIMENT=on`。Core 的访问控制必须为 `enforced`；在 Pi 的请求所选的每个 Scope 上为服务身份授予
+  `gateway.user`，即 package 发送的每个 workspace Scope 和 `PC_GATEWAY_DEFAULT_SCOPE`，并在 Server 上授予
+  `server.observer`。开启采集时，再在这些 Scope 上授予 `scope.contributor`。
+  绑定命令见[网关模型目标](../operate/deploy-server.md#网关模型目标)。
 - `PC_GATEWAY_DEFAULT_SCOPE` 设为不带 Scope 请求头的请求所用的 Scope。未设置 `POWERCONTEXT_PI_GATEWAY_PROVIDER` 时，
   把它设为 package 为该 workspace 解析的 Scope，`/pc` 会打印这个 Scope。
 
-gateway 不限制持有其密钥的客户端选择哪个 Scope：任何能调用 gateway 的客户端，都能选择 gateway 的 Core 凭据可访问的任何
-Scope。Core 以这个凭据检查每个请求。gateway 的鉴权设置和请求大小上限见[部署 Server](../operate/deploy-server.md#网关认证边界)。
+gateway 密钥不限制请求选择哪个 Scope：任何能调用 gateway 的客户端，
+都能选择 gateway 服务身份持有 `gateway.user` 的任何 Scope，Core 以这个身份检查每个请求。
+Pi 在新的 workspace 中工作之前，请先在它的 Scope 上授予这些角色。对于没有授权或不存在的 Scope，Core 拒绝检查，
+gateway 返回 HTTP 503 `gate_paused`，不调用模型。
+gateway 的鉴权设置和请求大小上限见[部署 Server](../operate/deploy-server.md#网关认证边界)。
 
 ## 使用显式工具和命令
 
