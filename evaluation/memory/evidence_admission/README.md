@@ -14,8 +14,16 @@ running historical replay commands; default tests remain offline and self-contai
 Run-specific human sample declarations and v6 assistant atom reviews use a separate
 [historical review supplement](HISTORICAL_REVIEWS.md). Set `POWERCONTEXT_EVIDENCE_ADMISSION_REVIEWS` to its extracted
 `historical-reviews/v1` directory when those readers need it. Receipts are verified against pinned byte checksums;
-ordinary protocol loading and synthetic scoring tests need no supplement. The supplement is prepared locally and
-has no public download URL yet. It preserves original evidence without rescoring the archived results.
+ordinary protocol loading and synthetic scoring tests need no supplement. The
+[published supplement](https://github.com/user-attachments/files/35418256/powercontext-2074-review-receipts-0c467f5b.tar.gz)
+has SHA-256 `6237f127b295f506ee8e7bc06e0f165ac71db38874428c7c7f047e50d4af7cee`.
+The downloaded archive and both original receipt checksums were verified. It preserves original evidence without
+rescoring the archived results; verification and extraction instructions are in the supplement documentation above.
+
+Code identity is recomputed when a run manifest is created and before its results are published. Each check reads
+committed files in a batch from one pinned Git revision and re-reads the working-tree bytes. Identity results are
+not cached. A HEAD mismatch between the beginning and end of a check, or an identity change during execution,
+stops publication; unrelated files outside the existing checked scope do not invalidate the identity.
 
 Current replay uses the versioned material identity `evidence-admission.persisted-source-material.v2`.
 It validates the `powercontext-source-v1` persistence envelope, then hashes its JSON fields with only the top-level

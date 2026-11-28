@@ -10,7 +10,13 @@
 特定运行的人工抽查声明和 v6 assistant 原子事实审阅通过独立的[历史审阅补充包](HISTORICAL_REVIEWS.zh.md)提供。
 相关读取器需要时，将 `POWERCONTEXT_EVIDENCE_ADMISSION_REVIEWS` 设为其解压后的 `historical-reviews/v1` 目录。
 回执须通过固定的字节校验和核验；普通协议读取和合成评分测试无需补充包。
-补充包已在本地准备，尚无公开下载地址；它保留原证据，不重算归档结果。
+[补充包已公开发布](https://github.com/user-attachments/files/35418256/powercontext-2074-review-receipts-0c467f5b.tar.gz)，
+SHA-256 为 `6237f127b295f506ee8e7bc06e0f165ac71db38874428c7c7f047e50d4af7cee`。
+下载的压缩包与两份原始回执校验和均已核验。补充包保留原证据，不重算归档结果；校验与解压步骤见上面的补充包说明。
+
+创建运行清单和发布运行结果前都会重新计算代码身份。每次检查从同一个固定 Git 修订批量读取已提交文件，
+并重新读取工作区字节，不缓存身份结果。检查前后 HEAD 不一致或执行期间身份变化会阻止发布；
+既有受检范围之外的无关文件不会使身份失效。
 
 当前重放使用版本化物化身份 `evidence-admission.persisted-source-material.v2`。
 它校验 `powercontext-source-v1` 持久化信封，仅排除顶层服务器写入时间 `saved_at` 后，对其 JSON 字段计算哈希。

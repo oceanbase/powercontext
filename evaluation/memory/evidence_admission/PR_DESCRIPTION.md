@@ -52,6 +52,10 @@ output schema, model settings, and per-input budgets; input admission and genera
   scores, thresholds, and unavailable usage are not rewritten to satisfy the rebased runtime.
 - Runtime sources included in the committed-freeze check, frozen JSON byte verification, optional evidence-reader
   handling, and numeric counter compatibility in evaluation tools.
+- Code identity checks read committed blobs in a batch bound to one Git revision, while re-reading working-tree
+  bytes and recomputing identity at manifest creation and before publication. No identity-result cache is used.
+  HEAD changes during a check stop publication. Regression coverage includes same-size edits with restored timestamps,
+  file-set changes, linked worktrees, incomplete Git responses and source edits during real SQLite preparation.
 - Generated reports and historical run records distributed as a separate checksummed archive. Historical helpers
   require its extracted `results` directory through `POWERCONTEXT_EVIDENCE_ADMISSION_RESULTS`.
   Documentation links point to the archive instructions and retain each member path without restoring result files.
@@ -156,13 +160,30 @@ is needed to rescore an existing response, and no replacement call recovers a mi
 # Are there any user-facing changes?
 
 This PR adds evaluation commands and documentation. Production source and Gateway behavior are unchanged relative
-to the integrated upstream base `89d17a046a0a9c3ff113874b46131aee78425c34`.
+to the integrated upstream base `389c44088be086231e92f73f0b2ed5068101be0a`.
 The refusal-coverage change is excluded from the evaluation diff and retained in Git history for a separate follow-up; this PR
 does not claim to fix that upstream gap. No new production admission policy, feature flag, migration, or API is added.
 
 # How was this change tested?
 
-The integration includes upstream `89d17a046a0a9c3ff113874b46131aee78425c34` and the receipt externalization.
+The local Python 3.11.15 identity-check validation uses the working tree based on `2401e61c0`, which integrates
+upstream `389c44088`. The complete `make evaluation-unit-test` passed: 1,759 passed, 48 skipped and 2 deselected
+in the evaluation environment (438.08 seconds), followed by 137 passed in the root environment (51.15 seconds).
+Total wall time was 498.53 seconds. The run used an external, local-only profiler and a separate bytecode cache;
+its 268 identity checks took 22.26 seconds, including 1,066 Git calls across normal and fault-injection cases.
+The 48 skips retain historical archive/runtime conditions and the LongMemEval prerequisite condition; they are
+not completed historical replay. The 2 deselections are the `not live` marker filter.
+
+Twenty-one added identity regressions passed in that target. Without the profiler, the complete evidence-admission
+directory passed 751 tests with 47 historical skips in 406.82 seconds. The focused citation, cancellation,
+live-evaluation and CLI group passed 90 tests in 164.83 seconds. A separate clean 664-file snapshot compared the
+legacy and batch implementations on identical bytes: all identity fields matched for clean, runtime-edit, unrelated-edit,
+untracked-source and evaluation-edit states. Three clean checks took 1.25-1.27 seconds each with the legacy
+implementation and 0.092-0.100 seconds each with batching, reducing Git subprocesses from 665 to 4 per check.
+These are local measurements, not a controlled comparison of entire CI runs. The changed working tree has not
+been committed or pushed, and no passing remote CI result for this implementation is claimed.
+
+Earlier local validation used upstream `89d17a046a0a9c3ff113874b46131aee78425c34` and the receipt externalization.
 The contributor reports `make test`, `make check`, and the complete `make evaluation-unit-test` passing after
 integration and the UDS test isolation fix. These are local validation results; no passing remote CI result for the
 updated PR head is claimed.
@@ -201,9 +222,9 @@ The tests use local Source/SQLite/Pipeline behavior with controlled provider res
 spending was incurred. Historical response bodies and unresolved semantic judgements remain unavailable/unresolved;
 these checks do not establish new real-provider acceptance or corrected historical metrics.
 
-The contributor's full evaluation-target result includes the root-environment recovery/budget group. Full-run
-counts and logs were not supplied; the passing status is contributor-reported and is distinct from the focused
-execution results above. Frozen protocol bytes, historical reports, and decision thresholds remain unchanged.
+The earlier contributor-reported full evaluation-target baseline included the root-environment recovery/budget
+group without supplied counts or logs; it is separate from the measured identity-check validation above.
+Frozen protocol bytes, historical reports, and decision thresholds remain unchanged.
 The [receipt supplement](https://github.com/user-attachments/files/35418256/powercontext-2074-review-receipts-0c467f5b.tar.gz)
 is published. A downloaded copy matches the original archive byte for byte, and both receipt checksums were verified.
 The [supplement instructions](HISTORICAL_REVIEWS.md) retain the source revision, archive hash and member hashes;
