@@ -37,6 +37,12 @@ describe('resolveConfig', () => {
     expect(() => resolveConfig({ POWERCONTEXT_OPENCODE_PROMPT_RECALL: 'sometimes' })).toThrow(/must be a boolean/)
   })
 
+  it('reads the gateway provider name', () => {
+    expect(resolveConfig({}).gatewayProvider).toBeUndefined()
+    expect(resolveConfig({ POWERCONTEXT_OPENCODE_GATEWAY_PROVIDER: ' powercontext-gateway ' }).gatewayProvider)
+      .toBe('powercontext-gateway')
+  })
+
   it('rejects cleartext non-loopback servers', () => {
     expect(() => resolveConfig({ POWERCONTEXT_OPENCODE_BASE_URL: 'http://example.com' })).toThrow(/HTTPS/)
   })

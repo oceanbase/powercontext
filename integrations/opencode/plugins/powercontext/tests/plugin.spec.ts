@@ -27,6 +27,7 @@ const ENV_KEYS = [
   'POWERCONTEXT_OPENCODE_SCOPE_ID',
   'POWERCONTEXT_OPENCODE_AUTHORIZATION',
   'POWERCONTEXT_OPENCODE_PROMPT_RECALL',
+  'POWERCONTEXT_OPENCODE_GATEWAY_PROVIDER',
   'POWERCONTEXT_OPENCODE_CAPTURE_PROMPTS',
   'POWERCONTEXT_OPENCODE_FLUSH_ON_CAPTURE',
   'POWERCONTEXT_OPENCODE_ACTIVATION_PROBE_PATH',
@@ -66,6 +67,15 @@ function bindingResponse(url: string, body: any): Response | undefined {
     return Response.json({ key: body.key, scope_id: body.scope_id })
   }
   return undefined
+}
+
+async function modelHeaders(hooks: any, providerID: string, sessionID = 'session-1') {
+  const output = { headers: {} as Record<string, string> }
+  await hooks['chat.headers']?.(
+    { sessionID, agent: 'build', model: { id: 'model', providerID }, provider: { info: { id: providerID } }, message: {} },
+    output,
+  )
+  return output.headers
 }
 
 afterEach(() => {
@@ -638,6 +648,54 @@ describe('PowerContextPlugin', () => {
       '/tmp/project-before-delete',
       '/tmp/project-after-delete',
     ])
+  })
+
+  it('sends the session Scope only to the gateway provider while prompt recall is off', async () => {
+    process.env.POWERCONTEXT_OPENCODE_PROMPT_RECALL = 'false'
+    process.env.POWERCONTEXT_OPENCODE_CAPTURE_PROMPTS = 'false'
+    process.env.POWERCONTEXT_OPENCODE_GATEWAY_PROVIDER = 'powercontext-gateway'
+    const calls: Array<{ url: string; body: any }> = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+      calls.push({ url, body: JSON.parse(String(init.body)) })
+      return bindingResponse(url, calls.at(-1)?.body) ?? Response.json({}, { status: 404 })
+    }))
+    const hooks = await PowerContextPlugin(pluginInput())
+
+    expect(await modelHeaders(hooks, 'powercontext-gateway')).toEqual({ 'X-PowerContext-Scope-ID': 'default-scope' })
+    expect(await modelHeaders(hooks, 'openai')).toEqual({})
+    expect(await modelHeaders(hooks, 'powercontext-gateway')).toEqual({ 'X-PowerContext-Scope-ID': 'default-scope' })
+    // The Session keeps the Scope it resolved first, so every request of the Session selects the same Scope.
+    expect(calls.map((call) => call.url)).toEqual([
+      'http://127.0.0.1:8000/v1/scope-bindings/resolve',
+      'http://127.0.0.1:8000/v1/scope-bindings',
+    ])
+
+    process.env.POWERCONTEXT_OPENCODE_PROMPT_RECALL = 'true'
+    expect(await modelHeaders(await PowerContextPlugin(pluginInput()), 'powercontext-gateway')).toEqual({})
+  })
+
+  it('sends no Scope header without a configured gateway provider', async () => {
+    process.env.POWERCONTEXT_OPENCODE_PROMPT_RECALL = 'false'
+    const fetchMock = vi.fn(async () => Response.json({}))
+    vi.stubGlobal('fetch', fetchMock)
+    const hooks = await PowerContextPlugin(pluginInput())
+
+    expect(await modelHeaders(hooks, 'powercontext-gateway')).toEqual({})
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('sends no Scope header and keeps the request when the session Scope cannot be resolved', async () => {
+    process.env.POWERCONTEXT_OPENCODE_PROMPT_RECALL = 'false'
+    process.env.POWERCONTEXT_OPENCODE_GATEWAY_PROVIDER = 'powercontext-gateway'
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ code: 'unavailable' }, { status: 503 })))
+    const input = pluginInput()
+    const hooks = await PowerContextPlugin(input)
+
+    expect(await modelHeaders(hooks, 'powercontext-gateway')).toEqual({})
+    expect(await modelHeaders(await PowerContextPlugin(pluginInput(new Map())), 'powercontext-gateway')).toEqual({})
+    expect(input.client.app.log).toHaveBeenCalledWith({
+      body: expect.objectContaining({ level: 'warn', message: JSON.stringify({ event: 'gateway_scope', outcome: 'failed' }) }),
+    })
   })
 
   it('fails open when the OpenCode session directory is unavailable', async () => {

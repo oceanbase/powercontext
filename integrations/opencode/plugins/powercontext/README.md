@@ -31,8 +31,8 @@ remain in the separate Server plugin entrypoint.
 
 Each Session resolves an explicit Scope, its durable Session or workspace binding, or the Server default. Set
 `POWERCONTEXT_OPENCODE_SCOPE_ID` only to force an existing Scope. Other configuration uses the same prefix with `BASE_URL`,
-`AUTHORIZATION`, `PROMPT_RECALL`, `CAPTURE_PROMPTS`, `FLUSH_ON_CAPTURE`, `REQUEST_TIMEOUT_MS`, `HTTP_BUDGET_MS`, `MAX_BYTES`, and
-`FLUSH_MAX_CALLS`.
+`AUTHORIZATION`, `PROMPT_RECALL`, `GATEWAY_PROVIDER`, `CAPTURE_PROMPTS`, `FLUSH_ON_CAPTURE`, `REQUEST_TIMEOUT_MS`,
+`HTTP_BUDGET_MS`, `MAX_BYTES`, and `FLUSH_MAX_CALLS`.
 
 Remote HTTP is rejected by default. Explicitly allow it with `POWERCONTEXT_OPENCODE_ALLOW_INSECURE_HTTP=true`,
 or use `POWERCONTEXT_CLIENT_ALLOW_INSECURE_HTTP=true` as the common fallback. A host flag of `false` overrides
@@ -46,6 +46,8 @@ reuse saved HTTP consent.
 
 Prompt-time recall is enabled by default. Set `POWERCONTEXT_OPENCODE_PROMPT_RECALL=false` when OpenCode's model
 traffic goes through the PowerContext gateway, which prepares and injects context for each turn; the plugin then sends
-no preparation request, adds no context, and does not offer the `pc_prepare_context` tool.
+no preparation request, adds no context, and does not offer the `pc_prepare_context` tool. Also set
+`POWERCONTEXT_OPENCODE_GATEWAY_PROVIDER` to the OpenCode provider that points at the gateway; while recall is off, its
+model requests carry the Session's Scope as `X-PowerContext-Scope-ID`, and requests to other providers carry none.
 
 OpenCode 1.18.21 or newer in the 1.x line is required. Server failures are fail-open and never block normal work.

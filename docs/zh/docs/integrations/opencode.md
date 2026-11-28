@@ -76,11 +76,12 @@ HTTPS 证书校验仍然启用。安装与持久化同意见[连接远程 Server
 ## 把提示词时上下文交给 gateway
 
 OpenCode 的模型请求经过 PowerContext gateway 时，gateway 为每一轮准备并注入上下文；设置 `PC_GATEWAY_SEDIMENT=on`
-后，gateway 也会采集这一轮。启动 OpenCode 前，关闭插件的提示词时召回和提示词采集：
+后，gateway 也会采集这一轮。启动 OpenCode 前，关闭插件的提示词时召回和提示词采集，并指定 gateway provider：
 
 ```bash
 export POWERCONTEXT_OPENCODE_PROMPT_RECALL=false
 export POWERCONTEXT_OPENCODE_CAPTURE_PROMPTS=false
+export POWERCONTEXT_OPENCODE_GATEWAY_PROVIDER=powercontext-gateway
 opencode
 ```
 
@@ -94,9 +95,18 @@ opencode
 gateway 会将该结果的文本替换为 `PowerContext plugin prepared context omitted by the gateway.`，并保留工具调用 ID。
 请求和响应仍会经过 Core 的常规检查。
 
-关闭召回后，提示词时上下文只来自 gateway。gateway 在 `X-PowerContext-Scope-ID` 选择的 Scope 中准备和采集，
-未发送该请求头时使用 `PC_GATEWAY_DEFAULT_SCOPE`。若要使用插件为 Session 或 workspace 解析的 Scope，请在请求头
-中指定该 Scope，或将其设为默认值。见 [Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。
+关闭召回后，提示词时上下文只来自 gateway。
+`POWERCONTEXT_OPENCODE_GATEWAY_PROVIDER` 指定指向 gateway 的 OpenCode provider，取值为它在 OpenCode 配置 `provider` 下的键名。
+关闭召回时，插件会把 Session 的 Scope（即 `pc_*` 工具使用的 Scope）作为 `X-PowerContext-Scope-ID`，
+发送到这个 provider 的每个模型请求上。
+gateway 随后在这个 Scope 而不是 `PC_GATEWAY_DEFAULT_SCOPE` 中准备、检查和采集每一轮。
+发给其他 provider 的请求不带 Scope 请求头。Session 始终使用它最初解析的 Scope，因此它的所有请求都选择同一个 Scope，
+恢复会话后也是如此。
+即使召回和采集都已关闭，插件也会在每个 OpenCode 进程中为每个 Session 解析一次 Scope，时机是 Session 开始时或它的第一个模型请求时。
+未设置这个变量，或插件无法解析 Session 的 Scope 时，请求不带 Scope 请求头，
+gateway 使用 `PC_GATEWAY_DEFAULT_SCOPE`；未设置这个变量时，请把这个默认值设为插件解析的 Scope。
+插件会自行设置这个请求头，因此不要再在 provider 配置中添加它。
+见 [Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。
 
 OpenCode 在每个模型请求的 `x-opencode-session-id` 头中发送会话 ID。因此，通过 UDS 连接 Core 的 gateway 默认为
 OpenCode 的每一轮准备并注入上下文；独立运行的 gateway 需要设置 `PC_GATEWAY_INJECTION=on`。见
@@ -114,12 +124,15 @@ gateway 还会拼接终止流式响应中的助手文本，并采集已完成的
 `@ai-sdk/openai-compatible` 使用 Chat 路由，需要将 `PC_GATEWAY_UPSTREAM_PROFILE` 设为 Core 中 endpoint、
 `openai-chat` 协议和模型均匹配的目标 profile。`@ai-sdk/openai` 使用 Responses 路由，需要将
 `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` 设为对应的 `openai-responses` 目标；Chat 设置不会启用 Responses。未设置
-Responses profile 时，请求返回 HTTP 501 `responses_route_disabled`。不要设置 `PC_GATEWAY_UPSTREAM_URL*`，这些旧变量会导致
-启动失败。Core 访问控制必须为 `enforced`，`PC_GATEWAY_CORE_TOKEN` 必须代表已认证的服务主体；即使监听回环地址也必须
-配置非空 `PC_GATEWAY_API_KEY`。在客户端通过 `X-PowerContext-Scope-ID` 选择的每个 Scope 上授予 `gateway.user`，
-而不只是 `PC_GATEWAY_DEFAULT_SCOPE`；并在 `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID` 对应的 Server resource 上
-授予 `server.observer`（默认 ID 为 `powercontext`）。本指南开启了采集，因此还需授予
-`scope.contributor` 替代 `scope.viewer`。详见[网关认证与目标要求](../operate/deploy-server.md#网关模型目标)。
+Responses profile 时，请求返回 HTTP 501 `responses_route_disabled`。不要设置 `PC_GATEWAY_UPSTREAM_URL*`，这些旧变量会导致启动失败。
+Core 访问控制必须为 `enforced`，`PC_GATEWAY_CORE_TOKEN` 必须代表已认证的服务主体；
+即使监听回环地址也必须配置非空 `PC_GATEWAY_API_KEY`。在 OpenCode 的请求所选的每个 Scope 上授予 `gateway.user`，
+即插件发送的每个 Session Scope 和 `PC_GATEWAY_DEFAULT_SCOPE`；
+并在 `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID` 对应的 Server resource 上授予 `server.observer`（默认 ID 为 `powercontext`）。
+本指南开启了采集，因此还需在这些 Scope 上授予 `scope.contributor` 替代 `scope.viewer`。
+请在 OpenCode Session 使用某个 Scope 之前，先在这个 Scope 上授予这些角色。对于没有授权或不存在的 Scope，
+Core 拒绝检查，gateway 返回 HTTP 503 `gate_paused`，不调用模型。
+详见[网关认证与目标要求](../operate/deploy-server.md#网关模型目标)。
 
 ## 验证安装
 

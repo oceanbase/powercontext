@@ -44,6 +44,8 @@ Memory correction requires the requested change, exact current Atomic Memory art
 Use powercontext-project-context for a relevant detailed workflow if that Skill is available; no Skill detour is needed before every response.`
 
 const CONTEXT_PREFIX = 'PowerContext host-supplied context.'
+/** Selects the Scope in which the gateway prepares, checks and captures a request, instead of its default Scope. */
+const SCOPE_HEADER = 'X-PowerContext-Scope-ID'
 const PERMISSION = 'powercontext'
 // OpenCode matches permission names against rule keys as wildcards, where `?` stands for one character. A copy of the
 // permission with one letter replaced by `?` matches no other permission, yet differs from the `powercontext` key a
@@ -740,6 +742,18 @@ export const PowerContextPlugin: Plugin = async (input) => {
     },
     'experimental.chat.system.transform': async (_event, output) => {
       output.system.push(GUIDANCE)
+    },
+    'chat.headers': async (event, output) => {
+      // The gateway owns prompt-time context only while recall is off, and only the gateway reads the Scope, so a
+      // provider that OpenCode calls directly does not receive it.
+      const provider = runtime.config.gatewayProvider
+      if (runtime.config.promptRecall || provider === undefined || event.model.providerID !== provider) return
+      try {
+        output.headers[SCOPE_HEADER] = (await runtime.resolveSessionContext(event.sessionID)).scopeId
+      } catch {
+        // Without the header the gateway uses its default Scope; the request itself still proceeds.
+        await runtime.log({ event: 'gateway_scope', outcome: 'failed' })
+      }
     },
     event: async ({ event }) => {
       const value = event as unknown as {

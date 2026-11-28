@@ -85,11 +85,12 @@ available for explicit retrieval.
 
 When OpenCode sends its model requests through the PowerContext gateway, the gateway prepares and injects context for
 each turn and, with `PC_GATEWAY_SEDIMENT=on`, captures the turn. Turn the plugin's prompt-time recall and prompt
-capture off before starting OpenCode:
+capture off, and name the gateway provider, before starting OpenCode:
 
 ```bash
 export POWERCONTEXT_OPENCODE_PROMPT_RECALL=false
 export POWERCONTEXT_OPENCODE_CAPTURE_PROMPTS=false
+export POWERCONTEXT_OPENCODE_GATEWAY_PROVIDER=powercontext-gateway
 opencode
 ```
 
@@ -105,9 +106,16 @@ a complete PowerContext prepared-context block, the gateway replaces that result
 `PowerContext plugin prepared context omitted by the gateway.` and keeps its tool call ID. The request and response
 still go through Core's normal checks.
 
-With recall off, prompt-time context comes only from the gateway. The gateway prepares and captures in the Scope
-selected by `X-PowerContext-Scope-ID` and uses `PC_GATEWAY_DEFAULT_SCOPE` when the header is absent. To match the Scope
-the plugin resolves for the Session or workspace, use that Scope in the header or as the default. See
+With recall off, prompt-time context comes only from the gateway. `POWERCONTEXT_OPENCODE_GATEWAY_PROVIDER` names the
+OpenCode provider that points at the gateway, by its key under `provider` in the OpenCode configuration. While recall
+is off, the plugin sends the Session's Scope, the one its `pc_*` tools use, as `X-PowerContext-Scope-ID` on every model
+request to that provider. The gateway then prepares, checks, and captures each turn in that Scope instead of
+`PC_GATEWAY_DEFAULT_SCOPE`. Requests to any other provider carry no Scope header. A Session keeps the Scope it resolved
+first, so all of its requests select the same Scope, also after a resume. The plugin resolves it once per Session in
+each OpenCode process, at the Session's start or its first model request, even with recall and capture both off. When
+the variable is unset or the plugin cannot resolve the Session's Scope, the request carries no Scope header and the
+gateway uses `PC_GATEWAY_DEFAULT_SCOPE`; with the variable unset, set that default to the Scope the plugin resolves.
+The plugin sets the header itself, so do not also add it to the provider's configuration. See
 [Gateway request Scope](../operate/deploy-server.md#gateway-request-scope).
 
 OpenCode sends its session ID in the `x-opencode-session-id` header of every model request. A gateway connected to
@@ -130,10 +138,13 @@ whose endpoint, `openai-chat` protocol and model match the request. `@ai-sdk/ope
 not enable Responses. Without the Responses setting, requests return HTTP 501 `responses_route_disabled`. Do not set
 `PC_GATEWAY_UPSTREAM_URL*`; these legacy variables prevent startup. Core access control must be `enforced`,
 `PC_GATEWAY_CORE_TOKEN` must identify an authenticated service principal, and a nonempty `PC_GATEWAY_API_KEY` is
-mandatory even on loopback. Grant the service principal `gateway.user` on every Scope selected with
-`X-PowerContext-Scope-ID`, not only `PC_GATEWAY_DEFAULT_SCOPE`, and `server.observer` on the Server resource for
-`POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID` (default `powercontext`). Because capture is
-enabled, grant `scope.contributor` instead of `scope.viewer`. See [Gateway authentication and target requirements](../operate/deploy-server.md#gateway-model-destination).
+mandatory even on loopback. Grant the service principal `gateway.user` on every Scope that OpenCode's requests select,
+which is each Session Scope the plugin sends and `PC_GATEWAY_DEFAULT_SCOPE`, and `server.observer` on the Server
+resource for `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID` (default `powercontext`). Because capture is enabled, grant
+`scope.contributor` on those Scopes instead of `scope.viewer`. Grant these roles on a Scope before an OpenCode Session
+uses it. For a Scope without the grant, or one that does not exist, Core rejects the check, and the
+gateway returns HTTP 503 `gate_paused` without calling the model. See
+[Gateway authentication and target requirements](../operate/deploy-server.md#gateway-model-destination).
 
 ## Verify the installation
 
