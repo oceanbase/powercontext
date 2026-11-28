@@ -609,9 +609,12 @@ and earlier do not let the plugin send the gateway headers described below.
 
 ### Choose the Core target
 
-Core needs a target for the profile that `PC_GATEWAY_UPSTREAM_PROFILE` names (`default` unless set), in every privacy
-mode, including `disabled`. Without one, Core withholds each request with `target_unsupported`, and the gateway returns
-HTTP 400 for every turn. See [Configure a supported target](../operate/inference-protection.md#configure-a-supported-target).
+Core needs a target for the profile that `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` names, in every privacy mode,
+including `disabled`. Set that variable to the Responses profile containing DSH's approved endpoint, model and
+protocol; the DSH provider's model must be that target's `model`, and the gateway rejects a request for another model
+before sending it. Without a target for the profile, Core withholds each request with `target_unsupported`, and the
+gateway returns HTTP 400 for every turn. See
+[Configure a supported target](../operate/inference-protection.md#configure-a-supported-target).
 
 DSH sends an output limit (`max_output_tokens`, from the model's `maxTokens`), `store: false`, and, unless the
 provider sets `cacheRetention: "none"`, its session ID as `prompt_cache_key`. An enforcing Core admits its requests
@@ -737,10 +740,16 @@ snapshot is a user message.
 Run the gateway in a combined deployment (`PC_GATEWAY_CORE_UDS`), which injects requests that carry a conversation by
 default. Set:
 
-- `PC_GATEWAY_UPSTREAM_URL_RESPONSES` to the target's `endpoint`, and `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` to the
-  provider key. Without the URL, the Responses route returns HTTP 501 `responses_route_disabled`.
-- `PC_GATEWAY_API_KEY` to the key that DSH sends through `apiKeyEnv`. A non-loopback listener requires it.
-- `PC_GATEWAY_CORE_TOKEN` when Core enforces authentication.
+- `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` to the Core profile for DSH's Responses route. Without it, the Responses
+  route returns HTTP 501 `responses_route_disabled`. Do not set `PC_GATEWAY_UPSTREAM_URL*`; those legacy variables
+  prevent startup. Set `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` to the provider key.
+- `PC_GATEWAY_API_KEY` to the key that DSH sends through `apiKeyEnv`. It must be nonempty, even on a loopback
+  listener.
+- `PC_GATEWAY_CORE_TOKEN` to the Gateway service credential, which must differ from `PC_GATEWAY_API_KEY`. Core access
+  control (`POWERCONTEXT_SERVER_ACCESS_MODE`) must be `enforced` in every privacy mode. Grant the service identity
+  `gateway.user` on the Scope set by `PC_GATEWAY_DEFAULT_SCOPE`, `server.observer` on the Server resource, and, because
+  capture is on, `scope.contributor` instead of `scope.viewer`. See
+  [Gateway model destination](../operate/deploy-server.md#gateway-model-destination) for the binding commands.
 - `PC_GATEWAY_SEDIMENT=on`, so that the gateway captures each completed turn as a Source.
 - `PC_GATEWAY_DEFAULT_SCOPE` to the Scope this plugin resolves for the workspace, which `/pc` prints.
 
