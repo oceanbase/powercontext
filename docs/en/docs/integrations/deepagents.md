@@ -178,10 +178,9 @@ injection](../operate/deploy-server.md#gateway-context-injection).
 `X-PowerContext-Scope-ID` selects the Scope in which the gateway prepares and captures the conversation, and Core
 checks each of its requests in that Scope. Pass the Scope the adapter used for the thread, so that the gateway recalls
 the Memory captured before, and send the same Scope on every request of a conversation. A subagent whose own model
-points at the gateway needs the header as well. Without the header, the gateway uses `PC_GATEWAY_DEFAULT_SCOPE`. When
-Core enforces authentication, the gateway's Core credential needs access to every Scope that requests select, not only
-to `PC_GATEWAY_DEFAULT_SCOPE`. Any client that can call the gateway can select any Scope that this credential can
-access; see [Gateway request Scope](../operate/deploy-server.md#gateway-request-scope).
+points at the gateway needs the header as well. Without the header, the gateway uses `PC_GATEWAY_DEFAULT_SCOPE`. Any
+client that can call the gateway can select any Scope that the gateway's Core credential can access; see
+[Gateway request Scope](../operate/deploy-server.md#gateway-request-scope).
 
 Use the Responses route (`use_responses_api=True`). There the gateway calls the model without streaming, captures the
 checked response, and replays it as a stream to a client that streams. On the Chat Completions route, an enforcing Core

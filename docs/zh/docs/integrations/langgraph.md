@@ -194,9 +194,8 @@ ID，长度为 1～256 个可见 ASCII 字符；不要让所有会话共用一�
 请传入工具为本次运行解析的 Scope（见[解析 scope](#解析-scope)），使工具搜索和写入的正是 gateway 召回的 Memory；
 同一会话的每个请求都应使用相同的 Scope。
 未发送该请求头时，gateway 使用 `PC_GATEWAY_DEFAULT_SCOPE`。
-Core 启用鉴权时，gateway 的 Core 凭据需要能访问请求选择的每个 Scope，
-而不只是 `PC_GATEWAY_DEFAULT_SCOPE`。任何能调用 gateway 的客户端，
-都能选择该凭据可访问的任何 Scope。见[Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。
+任何能调用 gateway 的客户端，都能选择 gateway 的 Core 凭据可访问的任何 Scope。
+见[Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。
 
 请使用 Responses 路由（`use_responses_api=True`）。在这个路由上，gateway 以非流式方式调用模型，采集通过检查的响应，
 并以流式重放给发送流式请求的客户端。在 Chat Completions 路由上，enforcing 模式的 Core 会暂缓流式响应，gateway

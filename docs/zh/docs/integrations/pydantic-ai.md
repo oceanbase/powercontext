@@ -171,9 +171,8 @@ result = await agent.run(
 请传入 Toolset 为本次运行解析的 Scope，使工具搜索和写入的正是 gateway 召回的 Memory；
 同一会话的每次运行都应使用相同的 Scope。
 未发送该请求头时，gateway 使用 `PC_GATEWAY_DEFAULT_SCOPE`。
-Core 启用鉴权时，gateway 的 Core 凭据需要能访问请求选择的每个 Scope，
-而不只是 `PC_GATEWAY_DEFAULT_SCOPE`。任何能调用 gateway 的客户端，
-都能选择该凭据可访问的任何 Scope。见[Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。
+任何能调用 gateway 的客户端，都能选择 gateway 的 Core 凭据可访问的任何 Scope。
+见[Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。
 
 开始经过 gateway 时请使用新的消息历史。使用 Capability 的运行会把召回内容作为 system prompt part 保留在历史中；
 模型调用过 `powercontext_context` 的历史会保留该结果。Core 会拒绝带有其中任何一种的请求。经过 gateway 的运行，

@@ -31,4 +31,4 @@ Dify 的模型调用经过 PowerContext gateway 时，gateway 为每次模型调
 
 组合部署（`PC_GATEWAY_CORE_UDS`）能识别会话时才向请求注入上下文：会话来自 `X-PowerContext-Conversation-ID` 或其他可识别会话头，或者从携带完整历史的请求开头推导。无法识别会话的请求照常发送，不注入内容；设置 `PC_GATEWAY_INJECTION=on` 后，这类请求会各自准备。独立运行的 gateway（`PC_GATEWAY_CORE_BASE`）只有设置这一项才会注入。见[网关上下文注入](../operate/deploy-server.md#网关上下文注入)。
 
-gateway 在请求以 `X-PowerContext-Scope-ID` 选择的 Scope 中准备和采集，未发送该请求头时使用 `PC_GATEWAY_DEFAULT_SCOPE`。请把 `PC_GATEWAY_DEFAULT_SCOPE` 设为插件配置的 Scope，使不带该请求头的 Dify 模型请求能召回工具写入的 Memory。也可以由 gateway 前受信任的代理为每个请求设置该请求头。Core 启用鉴权时，gateway 的 Core 凭据需要能访问请求选择的每个 Scope，而不只是 `PC_GATEWAY_DEFAULT_SCOPE`。任何能调用 gateway 的客户端，都能选择该凭据可访问的任何 Scope。见[Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。
+gateway 在请求以 `X-PowerContext-Scope-ID` 选择的 Scope 中准备和采集，未发送该请求头时使用 `PC_GATEWAY_DEFAULT_SCOPE`。请把 `PC_GATEWAY_DEFAULT_SCOPE` 设为插件配置的 Scope，使不带该请求头的 Dify 模型请求能召回工具写入的 Memory。也可以由 gateway 前受信任的代理为每个请求设置该请求头。gateway 的 Core 服务身份需要在请求选择的每个 Scope 上获得 `gateway.user`，而不只是 `PC_GATEWAY_DEFAULT_SCOPE`；[网关模型目标](../operate/deploy-server.md#网关模型目标)列出了这项及其他授权。任何能调用 gateway 的客户端，都能选择该身份可访问的任何 Scope。见[Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。
