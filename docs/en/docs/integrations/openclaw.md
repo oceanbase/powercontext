@@ -237,20 +237,23 @@ Configure Core and the gateway as well:
 - Run Core in a non-enforcing privacy mode (`disabled`, `shadow`, or `advisory`). OpenClaw sends no `store` field to a
   custom provider, so an enforcing Core withholds each of its Responses requests and the gateway returns HTTP 400.
   Restart the gateway after changing the mode, because it discovers the mode at startup.
-- Core needs a target for the profile that `PC_GATEWAY_UPSTREAM_PROFILE` names (`default` unless set), in every privacy
-  mode. Without one, Core withholds each request with `target_unsupported` and the gateway returns HTTP 400. See
-  [Configure a supported target](../operate/inference-protection.md#configure-a-supported-target).
-- Set `PC_GATEWAY_UPSTREAM_URL_RESPONSES` and `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` to the provider's Responses
-  endpoint and key, `PC_GATEWAY_SEDIMENT=on`, and `PC_GATEWAY_CORE_TOKEN` when Core enforces authentication.
+- For this Responses route, set `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` to a Core target whose endpoint,
+  `openai-responses` protocol and model match the request. Without it, the route returns HTTP 501
+  `responses_route_disabled`. Set `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` to the provider key and
+  `PC_GATEWAY_SEDIMENT=on`. Do not set `PC_GATEWAY_UPSTREAM_URL*`; these legacy variables prevent startup.
+- Set a nonempty `PC_GATEWAY_API_KEY` even on loopback, and set `PC_GATEWAY_CORE_TOKEN` to an authenticated service
+  identity. Core access control must be `enforced`; grant it `gateway.user` on every Scope that requests select with
+  `X-PowerContext-Scope-ID`, not only on `PC_GATEWAY_DEFAULT_SCOPE`, and `server.observer` on the Server resource for
+  `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID` (default `powercontext`). Because this guide enables capture, grant
+  `scope.contributor` (which includes `scope.read`) on those Scopes rather than `scope.viewer`.
+  See [Gateway authentication and target requirements](../operate/deploy-server.md#gateway-model-destination).
 - The gateway prepares and captures in the Scope that a request selects with `X-PowerContext-Scope-ID`, and uses
   `PC_GATEWAY_DEFAULT_SCOPE` when the header is absent. OpenClaw sends a provider's static `headers` with each request
   to that provider, so they can select one Scope for every OpenClaw session that uses the provider, not the Scope this
   plugin resolves for each session or project. Set the plugin's `scopeId` to an existing Scope, and either add
   `headers: { "X-PowerContext-Scope-ID": "<scope-id>" }` with that Scope to the `powercontext-gateway` provider or set
-  `PC_GATEWAY_DEFAULT_SCOPE` to it. When Core enforces authentication, the gateway's Core credential needs access to
-  every Scope that requests select, not only to `PC_GATEWAY_DEFAULT_SCOPE`. Any client that can call the gateway can
-  select any Scope that this credential can access; see
-  [Gateway request Scope](../operate/deploy-server.md#gateway-request-scope).
+  `PC_GATEWAY_DEFAULT_SCOPE` to it. Any client that can call the gateway can select any Scope that the gateway's Core
+  credential can access; see [Gateway request Scope](../operate/deploy-server.md#gateway-request-scope).
 - OpenClaw 2026.8.1 sends its session headers only to OpenAI's own endpoints, and a provider's `headers` are the same
   for every session, so no OpenClaw request names a conversation. A combined deployment (`PC_GATEWAY_CORE_UDS`) infers
   it instead: on a custom provider OpenClaw sends the session's full history on every request, opening with its system

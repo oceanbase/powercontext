@@ -219,20 +219,24 @@ gateway 在 Chat Completions 路由上转发流式请求，并原样放行流式
 - 请让 Core 运行在非 enforcing 隐私模式（`disabled`、`shadow` 或 `advisory`）。OpenClaw 不向自定义 provider 发送 `store`
   字段，因此 enforcing 模式的 Core 会暂缓它的每个 Responses 请求，gateway 返回 HTTP 400。gateway 在启动时发现 Core
   的模式，修改模式后请重启 gateway。
-- 任何隐私模式下，Core 都需要为 `PC_GATEWAY_UPSTREAM_PROFILE` 指定的 profile（未设置时为 `default`）配置目标。
-  没有目标时，Core 以 `target_unsupported` 暂缓每个请求，gateway 返回 HTTP 400。
-  见[配置受支持的目标](../operate/inference-protection.md#配置受支持的目标)。
-- 把 `PC_GATEWAY_UPSTREAM_URL_RESPONSES` 和 `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` 设为供应商的 Responses 端点和密钥，
-  设置 `PC_GATEWAY_SEDIMENT=on`；Core 启用鉴权时还要设置 `PC_GATEWAY_CORE_TOKEN`。
+- 此处使用 Responses 路由，应将 `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` 设为 Core 中 endpoint、`openai-responses`
+  协议和模型均匹配的 target profile。未设置时该路由返回 HTTP 501 `responses_route_disabled`。
+  将 `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` 设为该目标的服务商 Key，并设置 `PC_GATEWAY_SEDIMENT=on`。
+  不要设置 `PC_GATEWAY_UPSTREAM_URL*`；这些旧变量会导致启动失败。
+- 即使监听回环地址也必须设置非空 `PC_GATEWAY_API_KEY`，并将 `PC_GATEWAY_CORE_TOKEN` 设为已认证的服务身份。
+  Core 访问控制必须为 `enforced`；在请求以 `X-PowerContext-Scope-ID` 选择的每个 Scope 上（而不只是
+  `PC_GATEWAY_DEFAULT_SCOPE`）授予 `gateway.user`，并在 `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID`
+  对应的 Server resource 上授予 `server.observer`（默认 deployment ID 为 `powercontext`）。本指南开启了采集，
+  因此还要在这些 Scope 上授予 `scope.contributor`（包含 `scope.read`）来替代 `scope.viewer`。
+  详见[Gateway 认证与目标要求](../operate/deploy-server.md#网关模型目标)。
 - gateway 在请求以 `X-PowerContext-Scope-ID` 选择的 Scope 中准备和采集，
   未发送该请求头时使用 `PC_GATEWAY_DEFAULT_SCOPE`。OpenClaw 会在发给某个 provider 的每个请求中带上该 provider 的静态
   `headers`，因此它们可以为使用这个 provider 的所有 OpenClaw 会话选择同一个 Scope，
   而不是插件为每个会话或项目解析的 Scope。请把插件的 `scopeId` 设为一个已有的 Scope，
   然后在 `powercontext-gateway` provider 中加入 `headers: { "X-PowerContext-Scope-ID": "<scope-id>" }`
   并填入这个 Scope，或把 `PC_GATEWAY_DEFAULT_SCOPE` 设为它。
-  Core 启用鉴权时，gateway 的 Core 凭据需要能访问请求选择的每个 Scope，
-  而不只是 `PC_GATEWAY_DEFAULT_SCOPE`。任何能调用 gateway 的客户端，
-  都能选择该凭据可访问的任何 Scope。见[Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。
+  任何能调用 gateway 的客户端，都能选择 gateway 的 Core 凭据可访问的任何 Scope。
+  见[Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。
 - OpenClaw 2026.8.1 只向 OpenAI 自己的端点发送会话头，而 provider 的 `headers` 对每个会话都相同，
   因此 OpenClaw 的请求不会标识会话。组合部署（`PC_GATEWAY_CORE_UDS`）会改为推导会话：在自定义 provider 上，
   OpenClaw 每次请求都发送会话的完整历史，开头是它的系统提示词和第一条用户消息，因此 gateway 每条用户消息准备一次，
