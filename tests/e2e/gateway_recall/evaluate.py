@@ -36,7 +36,7 @@ import httpx
 ROOT = Path(__file__).resolve().parents[3]
 FIXTURE = ROOT / "gateway/crates/pc-gateway-app/tests/fixtures/context_disambiguation.json"
 LOCAL_HEADERS = {"x-powercontext-scope-mode": "current"}
-INSTRUCTION_PREFIX = "Decide whether the latest user task"
+INSTRUCTION_PREFIXES = ("You are a memory recall assistant.", "Decide whether the latest user task")
 TOOL = {"name": "inspect", "description": "Inspect the requested component", "parameters": {"type": "object"}}
 
 
@@ -236,7 +236,7 @@ def run_case(client, base, arm, case, iteration, prefix, args, checks, preparati
     for phase, payload, verdict in checks:
         if phase == "before_send":
             last = input_tail(payload)
-            auxiliary = last.startswith(INSTRUCTION_PREFIX)
+            auxiliary = last.startswith(INSTRUCTION_PREFIXES)
             current_purpose = "auxiliary" if auxiliary else "main"
             if not auxiliary and verdict.get("decision") == "allow":
                 injected = last
@@ -309,6 +309,9 @@ def summarize(rows, rates):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--gateway", type=Path, default=ROOT / "gateway/target/debug/pc-gateway")
+    parser.add_argument(
+        "--baseline-gateway", type=Path, help="Compare two binaries with disambiguation on in both arms"
+    )
     parser.add_argument("--upstream", required=True, help="Exact upstream URL for the selected route")
     parser.add_argument("--route", choices=("chat/completions", "responses"), default="chat/completions")
     parser.add_argument("--model", required=True)
@@ -384,12 +387,17 @@ def main():
         scope, records = seed_memories(client, core_base, fixture)
         proxy, checks, preparations = stack.enter_context(observe_core(core_base, client))
         gateways = {}
-        for arm, setting in [("baseline", "off"), ("experiment", "on")]:
+        baseline_binary = args.baseline_gateway or args.gateway
+        baseline_setting = "on" if args.baseline_gateway else "off"
+        for arm, binary, setting in [
+            ("baseline", baseline_binary, baseline_setting),
+            ("experiment", args.gateway, "on"),
+        ]:
             port = free_port()
             base = f"http://127.0.0.1:{port}"
             stack.enter_context(
                 process(
-                    [str(args.gateway.resolve())],
+                    [str(binary.resolve())],
                     dict(
                         env,
                         PC_GATEWAY_LISTEN=f"127.0.0.1:{port}",
@@ -449,6 +457,7 @@ def main():
                 "model": args.model,
                 "route": args.route,
                 "core_enforcement": args.enforce,
+                "baseline_disambiguation": args.baseline_gateway is not None,
                 "runs": args.runs,
                 "token_rates_per_million": args.rates,
                 "memory_artifact_ids": records,
