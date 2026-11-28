@@ -166,11 +166,12 @@ does not claim to fix that upstream gap. No new production admission policy, fea
 
 # How was this change tested?
 
-The local Python 3.11.15 identity-check validation uses the working tree based on `2401e61c0`, which integrates
-upstream `389c44088`. The complete `make evaluation-unit-test` passed: 1,759 passed, 48 skipped and 2 deselected
-in the evaluation environment (438.08 seconds), followed by 137 passed in the root environment (51.15 seconds).
-Total wall time was 498.53 seconds. The run used an external, local-only profiler and a separate bytecode cache;
-its 268 identity checks took 22.26 seconds, including 1,066 Git calls across normal and fault-injection cases.
+The local Python 3.11.15 identity-check validation is committed on this branch at `6ff9a181c` (on top of
+`2401e61c0`), which integrates upstream `389c44088`. On the committed tree, the complete `make evaluation-unit-test`
+passed: 1,759 passed, 48 skipped and 2 deselected in the evaluation environment (pytest-reported 504.43 seconds),
+followed by 137 passed in the root environment (48.31 seconds). An earlier run used an external, local-only profiler
+and a separate bytecode cache; its 268 identity checks took 22.26 seconds, including 1,066 Git calls across normal
+and fault-injection cases (438.08 + 51.15 seconds; 498.53 seconds wall time including the mirror sync).
 The 48 skips retain historical archive/runtime conditions and the LongMemEval prerequisite condition; they are
 not completed historical replay. The 2 deselections are the `not live` marker filter.
 
@@ -180,8 +181,14 @@ live-evaluation and CLI group passed 90 tests in 164.83 seconds. A separate clea
 legacy and batch implementations on identical bytes: all identity fields matched for clean, runtime-edit, unrelated-edit,
 untracked-source and evaluation-edit states. Three clean checks took 1.25-1.27 seconds each with the legacy
 implementation and 0.092-0.100 seconds each with batching, reducing Git subprocesses from 665 to 4 per check.
-These are local measurements, not a controlled comparison of entire CI runs. The changed working tree has not
-been committed or pushed, and no passing remote CI result for this implementation is claimed.
+The verification tests build one committed preparation baseline per module and copy it into a per-test directory
+instead of re-running preparation for every test. The four combined-gate tests dropped from 46.70 to 14.02 seconds
+(one 10.86-second module setup instead of four 10.63-11.02-second setups) with unchanged assertions, and the tests
+only read their copies. On the committed tree `frozen_committed` is `True` for all three datasets, so the
+committed-identity branch is exercised rather than the dirty-worktree branch.
+
+These are local measurements, not a controlled comparison of entire CI runs. The branch is committed locally at
+`6ff9a181c` and has not been pushed; no passing remote CI result for this implementation is claimed.
 
 Earlier local validation used upstream `89d17a046a0a9c3ff113874b46131aee78425c34` and the receipt externalization.
 The contributor reports `make test`, `make check`, and the complete `make evaluation-unit-test` passing after

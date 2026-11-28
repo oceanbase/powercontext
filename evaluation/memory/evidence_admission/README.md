@@ -25,6 +25,10 @@ committed files in a batch from one pinned Git revision and re-reads the working
 not cached. A HEAD mismatch between the beginning and end of a check, or an identity change during execution,
 stops publication; unrelated files outside the existing checked scope do not invalidate the identity.
 
+The evaluation tests build one committed preparation baseline per module and copy it into a per-test directory, so
+each test reads only its own copy. The committed-identity path is therefore exercised once per module instead of
+once per test.
+
 Current replay uses the versioned material identity `evidence-admission.persisted-source-material.v2`.
 It validates the `powercontext-source-v1` persistence envelope, then hashes its JSON fields with only the top-level
 server write time `saved_at` excluded. Nested timestamps, Source values, metadata, representation and identity fields
