@@ -1715,6 +1715,47 @@ def test_plugin_host_requires_a_model_and_the_server_url_before_any_run(monkeypa
     require_runtime_models((_PAIRED_TASK,), adapter)
 
 
+def test_bub_task_package_builds_from_its_mounted_sources(tmp_path: Path) -> None:
+    task = load_tasks(_REPOSITORY / "e2e/bub/tasks/acceptance-01-project-database-decision.yaml")[0]
+    source = tmp_path / "source"
+    for mount in host_adapter("bub").mounts(task, _REPOSITORY, powercontext=True):
+        original = Path(mount["source"])
+        destination = source / original.relative_to(_REPOSITORY)
+        if original.is_dir():
+            shutil.copytree(original, destination, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        else:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(original, destination)
+    uv = shutil.which("uv")
+    assert uv is not None
+    output = tmp_path / "wheel"
+    result = subprocess.run(  # noqa: S603 - build the exact package input mounted into the task
+        [uv, "build", "--wheel", "--out-dir", str(output)],
+        cwd=source,
+        env={**os.environ, "SETUPTOOLS_SCM_PRETEND_VERSION": "1.6.1.dev0"},
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    wheel = next(output.glob("*.whl"))
+    subprocess.run(  # noqa: S603 - import the built package in an isolated interpreter
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            "import sys; sys.path.insert(0, sys.argv[1]); import powercontext_codex_history; import powercontext_codex_memory",
+            str(wheel),
+        ],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+
 @pytest.mark.parametrize("host", ["bub", "codex", "claude-code", "opencode", "pi", "kimi-code"])
 @pytest.mark.parametrize(
     "manifest",
