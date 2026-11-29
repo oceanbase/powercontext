@@ -18,10 +18,10 @@ import { test } from 'vitest'
 import type { LaunchBundle } from '../src/handoff/contracts.ts'
 import type { IntegrationCheck } from '../src/handoff/targets.ts'
 import assert from 'node:assert/strict'
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { inspectClaudeDesktopBundle } from '../src/handoff/adapters/claude-desktop.ts'
+import { inspectClaudeDesktopBundle, inspectClaudeDesktopLocations } from '../src/handoff/adapters/claude-desktop.ts'
 
 test.skipIf(process.platform !== 'darwin')('reads bundle identity and protocol without launching it', async () => {
   const root = await mkdtemp(join(tmpdir(), 'claude-bundle-test-'))
@@ -43,12 +43,22 @@ test.skipIf(process.platform !== 'darwin')('reads bundle identity and protocol w
     const info = join(contents, 'Info.plist')
     await writeFile(info, plist('com.anthropic.claudefordesktop', 'claude'))
     assert.deepEqual(await inspectClaudeDesktopBundle(app, signal), { state: 'present', version: '4.29.0' })
+    const missing = join(root, 'missing', 'Claude.app')
+    assert.deepEqual(await inspectClaudeDesktopLocations([missing, app], signal),
+      { state: 'present', version: '4.29.0', appPath: app })
+    assert.deepEqual(await inspectClaudeDesktopLocations([missing], signal), { state: 'missing' })
+    const userApp = join(root, 'Applications', 'Claude.app')
+    await cp(app, userApp, { recursive: true })
+    assert.deepEqual(await inspectClaudeDesktopLocations([app, userApp], signal,
+      async path => path === userApp ? 'match' : 'different'),
+      { state: 'present', version: '4.29.0', appPath: userApp })
     await writeFile(info, plist('com.example.other', 'claude'))
     assert.deepEqual(await inspectClaudeDesktopBundle(app, signal), { state: 'invalid' })
     await writeFile(info, plist('com.anthropic.claudefordesktop', 'other'))
     assert.deepEqual(await inspectClaudeDesktopBundle(app, signal), { state: 'invalid' })
     await writeFile(info, 'broken')
     assert.deepEqual(await inspectClaudeDesktopBundle(app, signal), { state: 'unknown' })
+    await assert.rejects(inspectClaudeDesktopLocations([missing, app], AbortSignal.abort()), { name: 'AbortError' })
     const controller = new AbortController()
     controller.abort()
     await assert.rejects(inspectClaudeDesktopBundle(app, controller.signal), { name: 'AbortError' })
@@ -172,7 +182,7 @@ test('advisory plugin registration distinguishes disabled, missing and unreadabl
 })
 
 
-test.skipIf(process.platform !== 'darwin')('Desktop calls the shared doctor and never treats CLI readiness as Desktop readiness', async () => {
+test.skipIf(process.platform !== 'darwin')('qualified Desktop readiness is independent of the CLI doctor', async () => {
   const { createClaudeDesktopAdapterWithIntegration } = await import('../src/handoff/adapters/claude-desktop.ts')
   const { claudeConfigurationKey } = await import('../src/handoff/adapters/claude-runtime.ts')
   const root = await mkdtemp(join(tmpdir(), 'claude-shared-desktop-'))
@@ -190,13 +200,13 @@ test.skipIf(process.platform !== 'darwin')('Desktop calls the shared doctor and 
       <key>CFBundleExecutable</key><string>Claude</string>
       <key>CFBundleURLTypes</key><array><dict><key>CFBundleURLSchemes</key><array><string>claude</string></array></dict></array>
       </dict></plist>`)
-    await writeFile(executable, `#!/bin/sh\nprintf '%s\\n' "$*" >> "$RECORD"\nprintf '%s' '{"hosts":{"claude-code":{"checks":{"claude_code":{"status":"ok"},"plugin":{"status":"ok"},"server_liveness":{"status":"ok"},"server_readiness":{"status":"ok"}}}}}'\n`, { mode: 0o700 })
+    await writeFile(executable, `#!/bin/sh\necho invoked > "$RECORD"\nexit 1\n`, { mode: 0o700 })
     const adapter = await createClaudeDesktopAdapterWithIntegration({
       appPath: app, inspectHandler: async () => 'match',
       qualification: { appVersion: '4.29.0', evidence: 'test fixture only' },
       buildReceiverPrompt: () => 'draft',
       runtime: { configurationKey: await claudeConfigurationKey(configDir),
-        async checkIntegration() { return { state: 'needs_user_action' as const, action: 'configure_target' as const } },
+        async checkIntegration() { return { state: 'ready' as const } },
         async resolveEnvironment() { throw new Error('fixture has no environment') },
         async canReadPackage() { return false } },
       integrationOptions: { configDir, powercontextExecutable: executable, environment: { PATH: '/usr/bin:/bin', RECORD: record } },
@@ -206,9 +216,8 @@ test.skipIf(process.platform !== 'darwin')('Desktop calls the shared doctor and 
     const target = await adapter.detect(signal)
     if (target.state !== 'present') throw new Error('fixture was not detected')
     assert.equal(target.configurationKey, await claudeConfigurationKey(configDir))
-    assert.deepEqual(await adapter.checkIntegration(target, signal), { state: 'needs_user_action', action: 'configure_target' })
-    assert.equal(await readFile(record, 'utf8'), 'doctor claude-code --json\n')
+    assert.deepEqual(await adapter.checkIntegration(target, signal), { state: 'ready' })
     assert.deepEqual(await adapter.installIntegration(target, signal), { state: 'needs_user_action', action: 'configure_target' })
-    assert.equal(await readFile(record, 'utf8'), 'doctor claude-code --json\n')
+    await assert.rejects(readFile(record), { code: 'ENOENT' })
   } finally { await rm(root, { recursive: true, force: true }) }
 })

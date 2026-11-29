@@ -18,6 +18,7 @@ import type { HandoffLocale } from '../locale.ts'
 import { execFile } from 'node:child_process'
 import { access, readFile, realpath, stat } from 'node:fs/promises'
 import { constants } from 'node:fs'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 
@@ -66,6 +67,30 @@ export async function inspectClaudeDesktopBundle(appPath: string, signal: AbortS
     signal.throwIfAborted()
     return { state: 'unknown' }
   }
+}
+
+/** Find a valid installation without treating inaccessible or invalid candidates as absent. */
+export async function inspectClaudeDesktopLocations(
+  paths: readonly string[], signal: AbortSignal, inspectHandler = inspectClaudeDesktopHandler,
+): Promise<
+  | { state: 'present'; version: string; appPath: string }
+  | { state: 'missing' | 'unknown' | 'unsupported' }
+> {
+  let first: { state: 'present'; version: string; appPath: string } | undefined
+  let uncertain = false
+  for (const appPath of paths) {
+    const bundle = await inspectClaudeDesktopBundle(appPath, signal)
+    if (bundle.state === 'present') {
+      const candidate = { ...bundle, appPath }
+      if (!first) first = candidate
+      else if (await inspectHandler(appPath, signal) === 'match') return candidate
+      continue
+    }
+    if (bundle.state === 'unsupported') return { state: 'unsupported' }
+    if (bundle.state !== 'missing') uncertain = true
+  }
+  signal.throwIfAborted()
+  return first ?? { state: uncertain ? 'unknown' : 'missing' }
 }
 
 import type { LaunchBundle } from '../contracts.ts'
@@ -148,9 +173,9 @@ export interface ClaudeDesktopAdapterOptions {
   qualification?: { readonly appVersion: string; readonly evidence: string }
   /** Supply only when the host can actually inspect the destination runtime. */
   runtime?: ClaudeDesktopRuntimeProbe
-  /** A candidate shared profile; doctor results are advisory until Desktop runtime is verified. */
+  /** Identifies the configuration shared with CLI for installation coordination. */
   integration?: ClaudeIntegration
-  /** Explicit bundle selected by the host; defaults to the normal system installation. */
+  /** Explicit bundle selected by the host; otherwise check the system and per-user Applications directories. */
   appPath?: string
   /** Advisory user settings location, which may differ from Desktop's effective runtime. */
   configDir?: string
@@ -161,17 +186,20 @@ export interface ClaudeDesktopAdapterOptions {
 /** A qualified runtime must also provide the receiving PowerContext prompt hook and MCP tools. */
 export function createClaudeDesktopAdapter(options: ClaudeDesktopAdapterOptions = {}): TargetAdapter {
   const { qualification, runtime, integration, buildReceiverPrompt } = options
-  const appPath = options.appPath ?? '/Applications/Claude.app'
+  const appPaths = options.appPath === undefined
+    ? ['/Applications/Claude.app', join(homedir(), 'Applications', 'Claude.app')]
+    : [options.appPath]
+  const inspectHandler = options.inspectHandler ?? inspectClaudeDesktopHandler
   const configurationKey = runtime?.configurationKey ?? integration?.configurationKey ?? 'claude-desktop:manual-configuration'
   const qualified = Boolean(qualification?.appVersion.trim() && qualification.evidence.trim()
     && runtime?.configurationKey.trim() && typeof buildReceiverPrompt === 'function'
     && (!integration || (integration.configurationKey.trim() && runtime.configurationKey === integration.configurationKey)))
   const detect = async (signal: AbortSignal): Promise<TargetDetection> => {
-    const bundle = await inspectClaudeDesktopBundle(appPath, signal)
+    const bundle = await inspectClaudeDesktopLocations(appPaths, signal, inspectHandler)
     if (bundle.state === 'present') return !qualified || bundle.version === qualification!.appVersion
       ? { state: 'present', version: bundle.version, configurationKey }
       : { state: 'unqualified', version: bundle.version }
-    return { state: bundle.state === 'invalid' ? 'unknown' : bundle.state }
+    return { state: bundle.state }
   }
   const requireTarget = (target: PresentTarget) => {
     if (!target.version.trim() || (qualified && target.version !== qualification!.appVersion)
@@ -187,15 +215,13 @@ export function createClaudeDesktopAdapter(options: ClaudeDesktopAdapterOptions 
       signal.throwIfAborted()
       requireTarget(target)
       if (!qualified || !runtime) return { state: 'needs_user_action', action: 'configure_target' }
-      const handler = await (options.inspectHandler ?? inspectClaudeDesktopHandler)(appPath, signal)
+      const current = await inspectClaudeDesktopLocations(appPaths, signal, inspectHandler)
+      if (current.state !== 'present') return { state: 'unknown' }
+      if (current.version !== target.version) throw new HandoffError('binding_mismatch')
+      const handler = await inspectHandler(current.appPath, signal)
       signal.throwIfAborted()
       if (handler === 'unknown') return { state: 'unknown' }
       if (handler !== 'match') return { state: 'needs_user_action', action: 'configure_target' }
-      if (integration) {
-        const shared = await integration.check(signal)
-        signal.throwIfAborted()
-        if (shared.state !== 'ready') return shared
-      }
       const result = await runtime.checkIntegration(target, signal)
       signal.throwIfAborted()
       return result
