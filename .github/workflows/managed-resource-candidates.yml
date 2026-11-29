@@ -193,6 +193,11 @@ jobs:
         with:
           path: build/resource-downloads
           key: ${{ steps.input-cache.outputs.cache-primary-key }}
+      - name: Start the native Linux user manager
+        if: matrix.target == 'linux-x86_64'
+        env:
+          PC_CI_NATIVE_MANAGER_IMAGE: ${{ vars.PC_CI_NATIVE_MANAGER_IMAGE }}
+        run: python3 scripts/ci_native_user_manager.py start --state "$RUNNER_TEMP/native-user-manager.json" --work-dir "$(dirname "$RUNNER_TEMP")"
       - name: Produce twice, compare bytes, consume catalog, and run bundled launcher/Ops
         run: uv run --no-sync pytest -q tests/test_managed_resource_producer.py tests/test_ops_resources.py --junitxml build/resource-tests.xml
       - name: Install Linux Desktop dependencies for native Ops acceptance
@@ -337,6 +342,10 @@ jobs:
             build/resource-inputs/requirements.lock
           if-no-files-found: warn
           retention-days: 7
+
+      - name: Stop the native Linux user manager
+        if: always() && matrix.target == 'linux-x86_64'
+        run: python3 scripts/ci_native_user_manager.py stop --state "$RUNNER_TEMP/native-user-manager.json"
 
   candidate-linux:
     needs: [changes, select-targets]

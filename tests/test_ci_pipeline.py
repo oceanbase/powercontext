@@ -451,6 +451,100 @@ def test_managed_resource_workflow_filters_called_targets():
     assert "inputs.concurrency_suffix" in workflow("managed-resource-candidates.yml")["concurrency"]["group"]
 
 
+@pytest.fixture
+def native_manager_cli(tmp_path):
+    if sys.platform == "win32":
+        pytest.skip("The native Linux manager helper requires POSIX executables")
+    work = tmp_path / "work"
+    temporary = work / "_temp"
+    temporary.mkdir(parents=True)
+    commands = tmp_path / "commands.jsonl"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    docker = bin_dir / "docker"
+    docker.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, sys\n"
+        "from pathlib import Path\n"
+        "with Path(os.environ['TEST_COMMANDS']).open('a') as output:\n"
+        "    output.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+        "if sys.argv[1] == 'create':\n"
+        "    print('owned-native-manager')\n"
+        "if sys.argv[1] == os.environ.get('TEST_DOCKER_FAILURE'):\n"
+        "    raise SystemExit(23)\n"
+    )
+    docker.chmod(0o755)
+    systemctl = bin_dir / "systemctl"
+    systemctl.write_text("#!/bin/sh\nexit 0\n")
+    systemctl.chmod(0o755)
+    environment_file = tmp_path / "github-env"
+    env = {
+        **os.environ,
+        "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"],
+        "GITHUB_ENV": str(environment_file),
+        "PC_CI_NATIVE_MANAGER_IMAGE": "example.invalid/runner@sha256:" + "a" * 64,
+        "TEST_COMMANDS": str(commands),
+    }
+    state = temporary / "manager.json"
+
+    def run(action, **extra_env):
+        args = [sys.executable, str(ROOT / "scripts/ci_native_user_manager.py"), action, "--state", str(state)]
+        if action == "start":
+            args += ["--work-dir", str(work)]
+        return subprocess.run(args, env={**env, **extra_env}, capture_output=True, text=True, check=False)
+
+    return SimpleNamespace(run=run, state=state, temporary=temporary, commands=commands, env_file=environment_file)
+
+
+def test_native_manager_lifecycle_exports_real_client_directory_and_cleans_only_its_resources(native_manager_cli):
+    fixture = native_manager_cli
+    unrelated = fixture.temporary / "other-job"
+    unrelated.mkdir()
+    result = fixture.run("start")
+    assert result.returncode == 0, result.stdout + result.stderr
+    client = Path(fixture.env_file.read_text().removeprefix("XDG_RUNTIME_DIR=").strip())
+    assert client.is_dir() and not client.is_symlink()
+    assert client.stat().st_uid == os.getuid()
+    assert client.stat().st_mode & 0o777 == 0o700
+    assert (client / "bus").is_symlink()
+    assert not (client / "systemd/private").exists()
+    assert fixture.state.is_file()
+    inaccessible = (client / "bus").readlink().parent / "systemd/inaccessible/dir"
+    inaccessible.mkdir(parents=True)
+    (inaccessible.parent / "other-job").symlink_to(unrelated, target_is_directory=True)
+    (inaccessible / "owned-file").touch()
+    inaccessible.chmod(0)
+    for _ in range(2):
+        result = fixture.run("stop")
+        assert result.returncode == 0, result.stdout + result.stderr
+    assert not fixture.state.exists()
+    assert not client.exists()
+    assert unrelated.is_dir()
+    removals = [json.loads(line) for line in fixture.commands.read_text().splitlines() if json.loads(line)[0] == "rm"]
+    assert removals == [["rm", "--force", "owned-native-manager"]]
+
+
+def test_native_manager_start_failure_removes_container_and_runtime(native_manager_cli):
+    fixture = native_manager_cli
+    result = fixture.run("start", TEST_DOCKER_FAILURE="exec")
+    assert result.returncode != 0
+    assert not fixture.env_file.exists()
+    assert not fixture.state.exists()
+    assert not list(fixture.temporary.iterdir())
+    commands = [json.loads(line) for line in fixture.commands.read_text().splitlines()]
+    assert ["rm", "--force", "owned-native-manager"] in commands
+
+
+@pytest.mark.parametrize("image", ["", "runner:latest"])
+def test_native_manager_requires_configured_pinned_image_before_creating_resources(native_manager_cli, image):
+    fixture = native_manager_cli
+    result = fixture.run("start", PC_CI_NATIVE_MANAGER_IMAGE=image)
+    assert result.returncode != 0
+    assert "PC_CI_NATIVE_MANAGER_IMAGE" in result.stderr
+    assert not fixture.commands.exists()
+    assert not list(fixture.temporary.iterdir())
+
+
 def test_ci_result_ignores_only_the_separate_optional_linux_call():
     script = workflow("master.yml")["jobs"]["ci-result"]["steps"][0]["run"]
     script = script.split("<<'PYTHON'\n", 1)[1].rsplit("PYTHON", 1)[0]
