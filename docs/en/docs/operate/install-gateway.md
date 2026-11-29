@@ -143,9 +143,12 @@ binding on `{"type":"server","deployment_id":"powercontext"}` (replace with the 
 Replace `server-token` with the service identity returned for `PC_GATEWAY_CORE_TOKEN`. The complete curl commands and
 the bootstrap Server-token distinction are in [Gateway authentication and target requirements](deploy-server.md#gateway-model-destination).
 
-`curl --fail http://127.0.0.1:8787/healthz` checks the Gateway listener only. In a combined UDS deployment, an authenticated
-request to `/v1/server-info` through the Gateway should return the same Server identity as Core. Standalone HTTP mode
-does not forward Core routes. Provider/model acceptance remains separate from startup and connection checks.
+`curl --fail http://127.0.0.1:8787/healthz` checks Gateway process liveness. Use
+`curl --fail-with-body http://127.0.0.1:8787/readyz` to check the model instance and see the separate default Scope
+diagnostic. If `restart_required` is true, correct the configuration or Core condition and restart the Gateway.
+In a combined UDS deployment, Core's `/health/live` and `/health/ready` are forwarded unchanged. Standalone HTTP mode
+does not forward Core routes. See [Gateway health probes](deploy-server.md#gateway-health-probes) for failure reasons
+and recovery. Provider/model acceptance remains separate from readiness.
 
 For an upgrade, stop the Gateway, download and verify the matching release, and replace the executable. Before restart,
 remove any `PC_GATEWAY_UPSTREAM_URL*` settings, configure the approved Core profile and distinct mandatory Gateway/Core

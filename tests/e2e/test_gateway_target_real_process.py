@@ -32,6 +32,7 @@ from powercontext.builtin.authz import PrincipalRef
 from powercontext.builtin.authz.composition import open_builtin_access_control
 from powercontext.builtin.inference.privacy import InferenceProtectionConfig, UpstreamProfile
 from powercontext.builtin.runtime import InferenceConfig
+from powercontext.server.authentication import AuthenticationUnavailableError
 from powercontext.server.factory import create_server_app
 from tests.e2e.server_storage import prepare_server_database
 from tests.e2e.test_context_protection_transports import _ADMIN, _Authentication, _create_scope, _settings
@@ -77,13 +78,32 @@ async def _live_gateway(binary, environment, directory):
                     await process.wait()
 
 
+async def _wait_for_readiness(gateway, status, diagnostic):
+    async with asyncio.timeout(42):
+        while True:
+            response = await gateway.get("/readyz")
+            if response.status_code == status:
+                assert response.json() == diagnostic
+                return
+            await asyncio.sleep(0.25)
+
+
 @pytest.mark.anyio
 async def test_gateway_rpc_identity_does_not_follow_a_remapped_credential(tmp_path, gateway_binary):  # noqa: C901
     initial = PrincipalRef(type="service", id="gateway-service")
     replacement = PrincipalRef(type="service", id="gateway-replacement")
-    authentication = _Authentication()
     credential = "Bearer gateway-service"
     auth_phase = ""
+
+    class GatewayAuthentication(_Authentication):
+        unavailable = False
+
+        async def authenticate(self, request):
+            if self.unavailable and request.headers.get("authorization") == credential:
+                raise AuthenticationUnavailableError
+            return await super().authenticate(request)
+
+    authentication = GatewayAuthentication()
 
     settings = _settings(tmp_path)
     await asyncio.to_thread(prepare_server_database, settings)
@@ -142,7 +162,11 @@ async def test_gateway_rpc_identity_does_not_follow_a_remapped_credential(tmp_pa
 
             if phase == auth_phase:
                 authentication.principals[credential] = replacement
-            await app(scope, replay, respond)
+            authentication.unavailable = phase == "before_send" and auth_phase == "before_send_unavailable"
+            try:
+                await app(scope, replay, respond)
+            finally:
+                authentication.unavailable = False
 
         core_port = _free_port()
         core = uvicorn.Server(uvicorn.Config(remap_on_rpc, host="127.0.0.1", port=core_port, log_level="error"))
@@ -188,6 +212,12 @@ async def test_gateway_rpc_identity_does_not_follow_a_remapped_credential(tmp_pa
                     "PC_GATEWAY_SEDIMENT": "on",
                 }
                 async with _live_gateway(gateway_binary, env, tmp_path) as gateway:
+                    ready = {
+                        "status": "ready",
+                        "restart_required": False,
+                        "default_scope": {"status": "not_ready", "reason": "scope_not_found"},
+                    }
+                    await _wait_for_readiness(gateway, 200, ready)
                     path = "/gateway/v1/chat/completions"
                     headers = {"Authorization": "Bearer gateway-key", "X-PowerContext-Scope-ID": scope_id}
                     sources_path = f"/v1/scopes/{scope_id}/sources"
@@ -209,6 +239,7 @@ async def test_gateway_rpc_identity_does_not_follow_a_remapped_credential(tmp_pa
                     for phase, expected_status, sends, sources in (
                         ("prepare", 503, 0, 0),
                         ("before_send", 503, 0, 0),
+                        ("before_send_unavailable", 503, 0, 0),
                         ("before_release", 503, 1, 0),
                         ("capture", 200, 2, 0),
                         ("", 200, 3, 1),
@@ -225,7 +256,11 @@ async def test_gateway_rpc_identity_does_not_follow_a_remapped_credential(tmp_pa
                         )
                         assert response.status_code == expected_status, (phase, response.text)
                         if expected_status == 503:
-                            assert response.json() == {"decision": "gate_paused", "detail": "gate rejected: HTTP 403"}
+                            core_status = 503 if phase == "before_send_unavailable" else 403
+                            assert response.json() == {
+                                "decision": "gate_paused",
+                                "detail": f"gate rejected: HTTP {core_status}",
+                            }
                             assert "provider answer" not in response.text
                         else:
                             assert "provider answer" in response.text
@@ -233,6 +268,21 @@ async def test_gateway_rpc_identity_does_not_follow_a_remapped_credential(tmp_pa
                         stored = await admin.get(sources_path)
                         assert stored.status_code == 200, stored.text
                         assert len(stored.json()["items"]) == sources
+
+                    authentication.principals[credential] = replacement
+                    await _wait_for_readiness(
+                        gateway,
+                        503,
+                        {
+                            "status": "not_ready",
+                            "restart_required": False,
+                            "reason": "core_identity_rejected",
+                            "default_scope": {"status": "not_checked"},
+                        },
+                    )
+                    authentication.principals[credential] = initial
+                    await _wait_for_readiness(gateway, 200, ready)
+                    assert len(provider.received) == 3
         finally:
             core.should_exit = True
             await server_task
@@ -389,6 +439,14 @@ async def test_real_gateway_sends_only_to_core_approved_a_and_never_to_b(tmp_pat
                         await asyncio.sleep(0.05)
                 else:
                     pytest.fail("Gateway listener did not start")
+                readiness = await gateway.get("/readyz")
+                assert readiness.status_code == 200
+                assert readiness.json() == {
+                    "status": "ready",
+                    "restart_required": False,
+                    "default_scope": {"status": "ready"},
+                }
+                assert received_a == received_b == []
                 path = f"/gateway/v1/{route}"
                 payload = {"model": "test"} | (
                     {"max_tokens": 64, "messages": [{"role": "user", "content": "hello"}]}
@@ -406,6 +464,34 @@ async def test_real_gateway_sends_only_to_core_approved_a_and_never_to_b(tmp_pat
                 assert wrong_model.status_code == 400, wrong_model.text
                 assert wrong_model.json()["reason_codes"] == ["model_mismatch"]
                 assert received_a == received_b == []
+                if mode == "disabled":
+                    other_route, other_payload = (
+                        ("responses", {"model": "test", "input": "hello", "max_output_tokens": 64})
+                        if route == "chat/completions"
+                        else (
+                            "chat/completions",
+                            {"model": "test", "max_tokens": 64, "messages": [{"role": "user", "content": "hello"}]},
+                        )
+                    )
+                    headers = {"Authorization": "Bearer gateway-key"}
+                    mismatch = await gateway.post(f"/gateway/v1/{other_route}", headers=headers, json=other_payload)
+                    assert mismatch.status_code == 503, mismatch.text
+                    assert mismatch.json() == {
+                        "decision": "gate_paused",
+                        "detail": "malformed_verdict: target protocol mismatch",
+                    }
+                    assert received_a == received_b == []
+
+                    unknown = environment | {
+                        "PC_GATEWAY_UPSTREAM_PROFILE": "unknown-profile",
+                        "PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES": "unknown-profile",
+                    }
+                    async with _live_gateway(GATEWAY_BINARY, unknown, tmp_path) as unknown_gateway:
+                        assert (await unknown_gateway.get("/readyz")).status_code == 200
+                        rejected = await unknown_gateway.post(path, headers=headers, json=payload)
+                        assert rejected.status_code == 400, rejected.text
+                        assert rejected.json() == {"decision": "withhold", "reason_codes": ["target_unsupported"]}
+                        assert received_a == received_b == []
                 response = await gateway.post(
                     path,
                     headers={

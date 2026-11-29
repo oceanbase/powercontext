@@ -61,7 +61,12 @@ cargo build --locked --manifest-path gateway/Cargo.toml --release
 
 For every deployment, Core must use `POWERCONTEXT_SERVER_ACCESS_MODE=enforced` and authenticate the service principal represented by `PC_GATEWAY_CORE_TOKEN`. A dedicated Gateway identity needs `gateway.invoke` (`gateway.user`) on every Scope selected with `X-PowerContext-Scope-ID`, not only `PC_GATEWAY_DEFAULT_SCOPE`, and `server.observe` (`server.observer`) on the Server resource for the configured deployment ID. When `PC_GATEWAY_SEDIMENT=on`, grant `scope.contributor` instead of `scope.viewer`; it provides `scope.read` and `scope.contribute`. For the bootstrap Server token and complete role-binding commands, see [Gateway deployment](../docs/en/docs/operate/deploy-server.md#gateway-model-destination).
 
-The Gateway checks its Core identity, the `gateway.bound-execution` 1.0 contract, and protection capabilities at startup. Required discovery failure pauses model routes until restart; startup does not check the default Scope or target profiles. Core verifies the frozen server ID and service principal on each prepare, check and capture call. Gateway replay is process-local and bound to the deployment generation and request Scope. The generation changes only when the Gateway restarts.
+The Gateway checks its Core identity, the `gateway.bound-execution` 1.0 contract, and protection capabilities at startup. Required discovery failure pauses model routes until restart. Core verifies the frozen server ID and service principal on each prepare, check and capture call. Gateway replay is process-local and bound to the deployment generation and request Scope. The generation changes only when the Gateway restarts.
+
+Use `/healthz` for liveness and `/readyz` for the latest instance and default Scope diagnostics. The default Scope check
+does not grant permissions or gate traffic to other Scopes. Neither endpoint checks target profiles, providers or capture
+eligibility. Combined deployments still forward Core's `/health/live` and `/health/ready`. See
+[Gateway health probes](../docs/en/docs/operate/deploy-server.md#gateway-health-probes) for response and recovery details.
 
 For a combined deployment, start Core on a private Unix socket and configure Core-owned targets and credentials:
 
@@ -111,6 +116,17 @@ cargo test --locked --manifest-path gateway/Cargo.toml --workspace -- --skip liv
 ```
 
 These tests use local HTTP peers, synthetic credentials and subprocess fixtures. They cover admission, release, protocol conversion, credential rotation and cancellation. [OAuth fixtures](../tests/fixtures/oauth/README.md) and [protocol fixture notes](crates/pc-gateway-app/tests/fixtures/republic/README.md) record their sources and scope.
+
+For readiness and G1 acceptance with the real Gateway binary and Core HTTP stack, run:
+
+```bash
+cargo build --locked --manifest-path gateway/Cargo.toml -p pc-gateway-app
+uv run pytest tests/e2e/test_gateway_authentication.py tests/e2e/test_gateway_target_real_process.py
+```
+
+These tests exercise spawned Core over UDS, the real Core ASGI app over TCP, and local recording providers. The legacy
+contract case uses a scripted Core; the Rust `readiness` tests use a scripted Core and a controlled clock. These are not
+tests of a live provider or a host integration.
 
 For live subscription acceptance, run from the repository root with an existing Codex CLI login and GitHub CLI authentication:
 

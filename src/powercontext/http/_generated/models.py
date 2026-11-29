@@ -27,6 +27,60 @@ from pydantic import (
 )
 
 
+class GatewayReadyStatus(StrEnum):
+    READY = "ready"
+
+
+class GatewayNotReadyStatus(StrEnum):
+    NOT_READY = "not_ready"
+
+
+class GatewayScopeNotCheckedStatus(StrEnum):
+    NOT_CHECKED = "not_checked"
+
+
+class GatewayReadinessReason(StrEnum):
+    MODEL_DISABLED = "model_disabled"
+    CORE_UNAVAILABLE = "core_unavailable"
+    CORE_IDENTITY_REJECTED = "core_identity_rejected"
+    CORE_PERMISSION_DENIED = "core_permission_denied"
+    CORE_CONTRACT_INCOMPATIBLE = "core_contract_incompatible"
+
+
+class GatewayScopeReadinessReason(StrEnum):
+    SCOPE_NOT_FOUND = "scope_not_found"
+    CORE_UNAVAILABLE = "core_unavailable"
+    CORE_IDENTITY_REJECTED = "core_identity_rejected"
+    CORE_PERMISSION_DENIED = "core_permission_denied"
+    CORE_CONTRACT_INCOMPATIBLE = "core_contract_incompatible"
+
+
+class RestartRequired(Enum):
+    BOOLEAN_FALSE = False
+
+
+class GatewayDefaultScopeReady(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    status: GatewayReadyStatus
+
+
+class GatewayDefaultScopeNotReady(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    status: GatewayNotReadyStatus
+    reason: GatewayScopeReadinessReason
+
+
+class GatewayDefaultScopeNotChecked(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    status: GatewayScopeNotCheckedStatus
+
+
 class GatewayLifecycleDecision(StrEnum):
     DEADLINE_EXCEEDED = "deadline_exceeded"
     GATEWAY_SHUTDOWN = "gateway_shutdown"
@@ -4764,6 +4818,27 @@ class AccessOwnershipApplyResult(BaseModel):
     dry_run: StrictBool
     applied: list[OwnershipGapItem]
     conflicts: list[OwnershipGapItem]
+
+
+class GatewayReady(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    status: GatewayReadyStatus
+    restart_required: RestartRequired
+    default_scope: GatewayDefaultScopeReady | GatewayDefaultScopeNotReady
+
+
+class GatewayNotReady(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    status: GatewayNotReadyStatus
+    reason: GatewayReadinessReason
+    restart_required: Annotated[
+        StrictBool, Field(description="True only when model routes were disabled or a required startup probe failed.")
+    ]
+    default_scope: GatewayDefaultScopeNotChecked
 
 
 class RecallManifestRequest(BaseModel):

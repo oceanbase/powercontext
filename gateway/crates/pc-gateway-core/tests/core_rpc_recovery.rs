@@ -15,7 +15,7 @@
 //! UDS 连接池正确性回归：keep-alive 连接上的连续响应必须逐次正确解析。
 //! 覆盖三个场景：content-length 精确、chunked（含 trailer）、content-length 超读截断。
 
-use pc_gateway_core::{GateClient, GateError, HttpGateClient, UdsGateClient};
+use pc_gateway_core::{CoreDiscovery, GateClient, GateError, HttpGateClient, UdsGateClient};
 use pc_gateway_types::{
     CaptureContentSource, CaptureContentSourcesRequest, ContextCheckRequest, ModelJsonPayload,
     PrepareContextRequest,
@@ -154,10 +154,19 @@ async fn scenario(uds: bool, operation: &str, failure: &[u8], retry: bool) {
             "at most one retry"
         );
     });
-    let result = if uds {
-        invoke(&UdsGateClient::with_token(&socket_path, None), operation).await
-    } else {
-        invoke(&HttpGateClient::with_token(base, None), operation).await
+    let result = match (uds, operation) {
+        (true, "resolve-scope") => {
+            UdsGateClient::with_token(&socket_path, None)
+                .discover(CoreDiscovery::ResolveScope("scope"))
+                .await
+        }
+        (false, "resolve-scope") => {
+            HttpGateClient::with_token(base, None)
+                .discover(CoreDiscovery::ResolveScope("scope"))
+                .await
+        }
+        (true, _) => invoke(&UdsGateClient::with_token(&socket_path, None), operation).await,
+        (false, _) => invoke(&HttpGateClient::with_token(base, None), operation).await,
     };
     if retry {
         let result = result.unwrap();
@@ -166,6 +175,8 @@ async fn scenario(uds: bool, operation: &str, failure: &[u8], retry: bool) {
         } else {
             assert_eq!(result["journal_position"], 7);
         }
+    } else if operation == "resolve-scope" {
+        assert!(matches!(result, Err(GateError::Malformed(_))));
     } else {
         assert!(result.is_err());
     }
@@ -217,6 +228,19 @@ async fn prepare_handoff_rejections_and_malformed_json_are_never_replayed() {
             )
             .await;
         }
+    }
+}
+
+#[tokio::test]
+async fn incomplete_scope_resolution_rejection_is_not_replayed() {
+    for uds in [false, true] {
+        scenario(
+            uds,
+            "resolve-scope",
+            b"HTTP/1.1 404 Not Found\r\nContent-Length: 100\r\n\r\n{",
+            false,
+        )
+        .await;
     }
 }
 

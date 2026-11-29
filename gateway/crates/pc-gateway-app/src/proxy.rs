@@ -92,7 +92,7 @@ pub async fn fallback(State((_, proxy)): State<SharedProxy>, req: Request) -> Re
             StatusCode::NOT_FOUND,
             axum::Json(serde_json::json!({
                 "error": "not_found",
-                "hint": "standalone mode: only /gateway/v1 and /healthz are served",
+                "hint": "standalone mode: only /gateway/v1, /healthz and /readyz are served",
             })),
         )
             .into_response();

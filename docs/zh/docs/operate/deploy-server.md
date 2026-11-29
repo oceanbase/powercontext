@@ -283,11 +283,41 @@ Core 无法批准目标时，Gateway 不会发送模型请求。
 
 在 Responses 入口，指令文本成为客户端第一条 developer 消息之后那条 developer 消息的第一个内容块，也就是 Codex 放置自身 `developer_instructions` 的位置。没有这样的消息时，网关在客户端第一条 developer 消息之后插入一条新的 developer 消息；请求中没有 developer 消息时，插在第一条用户消息之前。在 Chat 入口，网关将指令追加到第一条 system 消息，或在第一条用户消息之前插入一条 system 消息。每个请求中的文本都相同，因此它始终是缓存前缀的一部分。Core 把它作为最终请求的一部分，像其他请求文本一样检查。它与上下文注入、沉淀和重放相互独立。
 
-### Gateway 字节容量
+### Gateway 健康探测
 
 Gateway 启动时使用其 Core token 认证，在进程生命周期内固定 Core Server ID 和已认证的服务主体。Core 必须在 `/v1/server-info` 中声明兼容 `1.0` 版本的 `gateway.bound-execution`，并列出 `prepare_context` 和 `check_context`。Gateway 还使用 `server.observe` 权限查询 `/v1/capabilities`。模型入口要求 OpenAPI 定义的完整 `ContextProtectionCapabilities` DTO：`check_versions`、`payload_versions`、`reuse_versions`、`reuse_families`、`enforcing`，以及包含 `payload_bytes`、`binding_bytes`、`prepared_contexts`、`dependencies`、`send_seconds` 和 `correlate_seconds` 的 `limits`。check/payload 版本必须包含 v1，且 `limits.payload_bytes` 必须为正数。批量采集还要求契约列出 `capture_content_sources`，且 Core 声明正数的批量上限。
 
-必需探测失败时，两个模型入口在 Gateway 重启前均返回 HTTP 503；`/healthz` 和已配置的 Core/MCP 转发仍可访问。启动时不检查默认 Scope 或目标 profile。在准备、发送、释放和采集阶段，Core 均在授权所选 Scope 之前再次核对固定身份。如果 token 改映到另一主体，必须重启 Gateway 才能接受变更。每次模型发送和响应释放仍须分别通过 Core 检查。若 Core 收紧限制，重启前也可能被拒绝；增大限制不会在重启前放大 Gateway 启动时确认的额度。启动诊断不输出 Core 错误值。
+必需探测失败时，两个模型入口在 Gateway 重启前均返回 HTTP 503；Gateway 健康探测和已配置的 Core/MCP 转发仍可访问。在准备、发送、释放和采集阶段，Core 均在授权所选 Scope 之前再次核对固定身份。如果 token 改映到另一主体，必须重启 Gateway 才能接受变更。每次模型发送和响应释放仍须分别通过 Core 检查。若 Core 收紧限制，重启前也可能被拒绝；增大限制不会在重启前放大 Gateway 启动时确认的额度。启动诊断不输出 Core 错误值。
+
+两个 Gateway 探测均无需认证，也不占用模型或 fallback 并发许可。`GET /healthz` 只报告进程存活，
+`GET /readyz` 报告模型实例就绪状态。在同机 UDS 部署中，Gateway 仍原样转发 Core 的 `/health/live` 和 `/health/ready`；
+Gateway 就绪探测不会调用这两个端点。
+
+必需实例检查通过时，`GET /readyz` 返回 HTTP 200 和 `status: ready`；否则返回 HTTP 503、`status: not_ready` 和
+`reason`：
+
+| `reason` | 含义 |
+| --- | --- |
+| `model_disabled` | `PC_GATEWAY_MAX_BODY_BYTES=0` 显式禁用模型流量。 |
+| `core_unavailable` | Core 不可用、超时，或诊断快照已过期。 |
+| `core_identity_rejected` | Core 拒绝认证，或未确认固定的部署和 service Principal。 |
+| `core_permission_denied` | Core 拒绝了 `server.observe` 等必需权限。 |
+| `core_contract_incompatible` | Core 未声明兼容的必需契约和能力。 |
+
+`restart_required` 为 true 表示模型流量被禁用或必需启动检查失败。请修正配置或恢复 Core 条件后重启 Gateway；
+仅恢复 Core 不会使启动失败的实例恢复接收模型流量。非法本地配置会在监听前退出，只通过启动诊断报告。成功启动后，
+只要恢复同一 Core 身份及必需条件，临时诊断故障便可在后续刷新时清除。刷新不会更改冻结的身份或启动时采用的限额。
+
+`default_scope` 是独立诊断：可以是 `ready`、带原因的 `not_ready`，或实例未就绪时的 `not_checked`。Gateway 显式解析
+配置的 Scope 并检查 `scope.read` 和 `gateway.invoke`，不创建绑定，也不应用静态预设。Core 明确报告 Scope 不存在时显示
+`scope_not_found`，Scope 权限不足时显示 `core_permission_denied`。这些诊断可与 HTTP 200 同时出现，不阻止请求显式选择
+另一个已授权的 Scope。
+
+启动和每轮刷新各自共享十秒的 Core 调用预算。单个刷新任务启动各轮的间隔至少为 30 秒。轮询 `/readyz` 只读取已完成的
+快照，不调用 Core；快照在完成后 40 秒过期。两个探测都不验证 profile、不访问 provider，也不检查采集资格。实例就绪既不意味
+着模型请求已获准，也不保证请求能发送或响应能释放。
+
+### Gateway 字节容量
 
 `PC_GATEWAY_MAX_BODY_BYTES` 默认 16 MiB（1 MiB = 1,048,576 字节）。模型输入的有效上限是该配置、 Core 声明的输入容量和当前完整正文解析器 1 MiB 硬上限的最小值。部署上限为零时，模型输入禁用，返回 HTTP 503 和 `input_capacity_disabled`，不表示 Core 能力查询失败。 Content-Length 预检和 chunked 正文实际读取都受限。执行器还会在 prepared context 注入/重放、 steering 和协议渲染后，检查最终 UTF-8 JSON 正文字节数。入口正文超限返回 HTTP 413；最终正文超限返回 HTTP 403 和 `request_payload_too_large`，不会发送模型。放大配置不能绕过解析器硬上限。
 

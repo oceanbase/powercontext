@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{gate_client::encode_gateway_rpc, CoreDiscovery, GateClient, GateError};
+use crate::gate_client::{encode_gateway_rpc, read_rejection_body, scope_resolution_rejection};
+use crate::{CoreDiscovery, GateClient, GateError};
 use pc_gateway_types::{
     CaptureContentSourcesRequest, ContextCheckRequest, ContextCheckResult, ExpectedGatewayIdentity,
     PrepareContextRequest, PrepareContextResult,
@@ -63,8 +64,17 @@ impl HttpGateClient {
         self
     }
 
-    pub async fn discover(&self, operation: CoreDiscovery) -> Result<serde_json::Value, GateError> {
-        self.request(reqwest::Method::GET, operation.path(), None, true, false)
+    pub async fn discover(
+        &self,
+        operation: CoreDiscovery<'_>,
+    ) -> Result<serde_json::Value, GateError> {
+        let body = operation.body();
+        let method = if body.is_some() {
+            reqwest::Method::POST
+        } else {
+            reqwest::Method::GET
+        };
+        self.request(method, operation.path(), body, true, false)
             .await
     }
 
@@ -116,11 +126,17 @@ impl HttpGateClient {
                         return Err(GateError::GateUnavailable("http request failed".into()));
                     }
                 };
-                if !response.status().is_success() {
-                    return Err(GateError::GateRejected(response.status().as_u16()));
+                let status = response.status();
+                if !status.is_success() && !read_rejection_body(path, status.as_u16()) {
+                    return Err(GateError::GateRejected(status.as_u16()));
                 }
                 let bytes = match response.bytes().await {
                     Ok(bytes) => bytes,
+                    Err(_) if !status.is_success() => {
+                        return Err(GateError::Malformed(
+                            "incomplete Scope resolution rejection".into(),
+                        ));
+                    }
                     Err(error) if malformed_http(&error) => {
                         return Err(GateError::Malformed("invalid http response body".into()));
                     }
@@ -131,6 +147,9 @@ impl HttpGateClient {
                         ))
                     }
                 };
+                if !status.is_success() {
+                    return Err(scope_resolution_rejection(&bytes));
+                }
                 return serde_json::from_slice(&bytes)
                     .map_err(|_| GateError::Malformed(format!("decode {path}")));
             }

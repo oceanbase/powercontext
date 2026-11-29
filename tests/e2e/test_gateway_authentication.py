@@ -331,8 +331,11 @@ def test_model_ingress_authentication_with_real_core_and_provider(
 
 def test_legacy_core_contract_pauses_model_routes_until_gateway_restart(gateway_binary, tmp_path):
     contracts = {}
-    with core_and_recordings(feature_contracts=contracts) as (core_base, profiles):
-        profiles["sdk-responses"] = f"{core_base}/v1/responses"
+    with (
+        core_and_recordings(feature_contracts=contracts) as (core_base, profiles),
+        upstream(b'{"fixture":"unexpected provider request"}') as provider,
+    ):
+        profiles["sdk-responses"] = f"http://127.0.0.1:{provider.server_port}/v1/responses"
         environment = gateway_environment() | {
             "PC_GATEWAY_CORE_BASE": core_base,
             "PC_GATEWAY_API_KEY": _KEY,
@@ -342,6 +345,14 @@ def test_legacy_core_contract_pauses_model_routes_until_gateway_restart(gateway_
         headers = {"Authorization": f"Bearer {_KEY}"}
         request = {"model": "gpt-4o-mini", "input": "hello"}
         with running_gateway(gateway_binary, environment, tmp_path) as gateway:
+            readiness = gateway.get("/readyz")
+            assert readiness.status_code == 503
+            assert readiness.json() == {
+                "status": "not_ready",
+                "reason": "core_contract_incompatible",
+                "restart_required": True,
+                "default_scope": {"status": "not_checked"},
+            }
             paused = gateway.post(path, headers=headers, json=request)
             assert paused.status_code == 503
             assert paused.json()["error"] == "input_capacity_unconfirmed"
@@ -349,10 +360,134 @@ def test_legacy_core_contract_pauses_model_routes_until_gateway_restart(gateway_
                 "version": {"major": 1, "minor": 0},
                 "operations": ["prepare_context", "check_context"],
             }
+            deadline = time.monotonic() + 31
+            while time.monotonic() < deadline:
+                assert gateway.get("/readyz").json() == readiness.json()
+                time.sleep(0.25)
+            assert gateway.get("/readyz").json() == readiness.json()
             assert gateway.post(path, headers=headers, json=request).status_code == 503
+            assert provider.received == []
+        profiles["sdk-responses"] = f"{core_base}/v1/responses"
         with running_gateway(gateway_binary, environment, tmp_path) as gateway:
+            assert gateway.get("/readyz").status_code == 200
             resumed = gateway.post(path, headers=headers, json=request)
             assert resumed.status_code == 200, resumed.text
+
+
+def test_disabled_model_listener_is_live_but_not_ready(gateway_binary, tmp_path):
+    environment = gateway_environment() | {"PC_GATEWAY_API_KEY": _KEY, "PC_GATEWAY_MAX_BODY_BYTES": "0"}
+    with running_gateway(gateway_binary, environment, tmp_path) as gateway:
+        assert gateway.get("/healthz").status_code == 200
+        readiness = gateway.get("/readyz")
+        assert readiness.status_code == 503
+        assert readiness.json() == {
+            "status": "not_ready",
+            "reason": "model_disabled",
+            "restart_required": True,
+            "default_scope": {"status": "not_checked"},
+        }
+
+
+@pytest.mark.parametrize("default_case", ["missing_scope", "missing_invoke", "missing_static_presets"])
+def test_default_scope_readiness_is_read_only_and_does_not_gate_other_scopes(
+    gateway_binary, tmp_path, short_tmp_path, default_case
+):
+    def create_scope(core, label):
+        created = core.post(
+            "/v1/scopes",
+            json={"title": label, "summary": "Readiness acceptance", "idempotency_key": f"readiness-{label}"},
+        )
+        assert created.status_code == 201, created.text
+        return created.json()["scope_id"]
+
+    with upstream(completion("approved scope")) as provider:
+        endpoint = f"http://127.0.0.1:{provider.server_address[1]}/v1/chat/completions"
+        environment = _environment(tmp_path) | {
+            "POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID": "gateway-readiness",
+            "POWERCONTEXT_SERVER_INFERENCE": json.dumps({
+                "protection": {
+                    "mode": "disabled",
+                    "targets": {"test": {"endpoint": endpoint, "model": "test", "protocol": "openai-chat"}},
+                }
+            }),
+        }
+        socket_path = short_tmp_path / "core.sock"
+        default = "synthetic-absent-scope"
+        if default_case == "missing_static_presets":
+            setup = environment | {"POWERCONTEXT_SERVER_ACCESS_MODE": "disabled"}
+            del setup["POWERCONTEXT_SERVER_AUTH_TOKEN"]
+            with _running_server(tmp_path, socket_path, setup) as (_, core):
+                default = create_scope(core, "unbound")
+
+        with _running_server(tmp_path, socket_path, environment) as (_, core):
+            allowed_scope = create_scope(core, "allowed")
+            if default_case == "missing_invoke":
+                default = create_scope(core, "default")
+            grant = core.post(
+                "/v1/access/bindings/create",
+                json={
+                    "subject": {"type": "service", "id": "server-token"},
+                    "resource": {"type": "scope", "scope_id": allowed_scope},
+                    "role": "gateway.user",
+                    "idempotency_key": "readiness-allowed-scope",
+                },
+            )
+            assert grant.status_code == 201, grant.text
+            gateway_env = gateway_environment() | {
+                "PC_GATEWAY_CORE_UDS": str(socket_path),
+                "PC_GATEWAY_API_KEY": _KEY,
+                "PC_GATEWAY_UPSTREAM_API_KEY": _PROVIDER_KEY,
+                "PC_GATEWAY_UPSTREAM_PROFILE": "test",
+                "PC_GATEWAY_DEFAULT_SCOPE": default,
+            }
+            server_resource = {"type": "server", "deployment_id": "gateway-readiness"}
+
+            def bindings():
+                response = core.post("/v1/access/bindings/list", json={"management_resource": server_resource})
+                assert response.status_code == 200, response.text
+                return response.json()
+
+            def probe_audit():
+                response = core.post("/v1/access/audit/list", json={"resource": server_resource, "limit": 500})
+                assert response.status_code == 200, response.text
+                return [event for event in response.json()["items"] if event["operation"] != "list_access_audit"]
+
+            original_bindings, original_audit = bindings(), probe_audit()
+            with running_gateway(gateway_binary, gateway_env, tmp_path) as gateway:
+                assert gateway.get("/healthz").json() == {"status": "ok", "service": "pc-gateway"}
+                audit_after_start = probe_audit()
+                assert audit_after_start != original_audit
+                expected = {
+                    "status": "ready",
+                    "restart_required": False,
+                    "default_scope": {
+                        "status": "not_ready",
+                        "reason": "scope_not_found" if default_case == "missing_scope" else "core_permission_denied",
+                    },
+                }
+                for _ in range(5):
+                    readiness = gateway.get("/readyz")
+                    assert readiness.status_code == 200
+                    assert readiness.json() == expected
+                assert probe_audit() == audit_after_start
+                assert bindings() == original_bindings
+                assert provider.received == []
+                for path in ("/health/live", "/health/ready"):
+                    direct, forwarded = core.get(path), gateway.get(path)
+                    assert forwarded.status_code == direct.status_code
+                    assert forwarded.headers["content-type"] == direct.headers["content-type"]
+                    assert forwarded.json() == direct.json()
+
+                path = "/gateway/v1/chat/completions"
+                headers = {"Authorization": f"Bearer {_KEY}"}
+                payload = {"model": "test", "messages": [{"role": "user", "content": "hello"}], "max_tokens": 32}
+                refused = gateway.post(path, headers=headers, json=payload)
+                assert refused.status_code == 503, refused.text
+                assert provider.received == []
+                allowed = gateway.post(path, headers=headers | {"X-PowerContext-Scope-ID": allowed_scope}, json=payload)
+                assert allowed.status_code == 200, allowed.text
+                assert "approved scope" in allowed.text
+                assert len(provider.received) == 1
 
 
 def _assert_scope_boundary(client, core, provider, scopes, path, payload):

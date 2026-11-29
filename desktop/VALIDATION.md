@@ -4028,3 +4028,38 @@ cargo +stable build --locked --manifest-path "$evidence/source/desktop/src-tauri
 This evidence covers local Desktop-to-Server SQLite protocol behavior only. It does not qualify
 Gateway execution, a real model provider, installed WebView or native credential persistence,
 other operating systems, or a release artifact.
+
+## Gateway model readiness source snapshot protocol qualification
+
+`sqlite-gateway-model-readiness-aaa4e60f-v1` qualifies the unchanged thirteen-operation Desktop
+contract against the SQLite Server wheel built from source snapshot
+`aaa4e60f82f31606ee20d27d37ae926e045948af`. All 843 packaged runtime files match that snapshot
+byte for byte. The new Gateway-only `/readyz` changes the shared OpenAPI digest without adding a
+Core or Desktop business operation.
+
+- Normalized OpenAPI SHA-256: `a3ae2d34d390000d5790b7550b5cee278077f4ac54515adefc567a5ca2cb3ceb`.
+- Wheel: `powercontext-1.6.0.dev0+gaaa4e60f8-py3-none-any.whl`.
+- Wheel SHA-256: `7e565ba8f0bbfc7d51b4183764d2963642886ac6dee056974c1f7373da31ca65`.
+- Native debug probe SHA-256: `d13049cc52ace0a9419860a2a6cbffacedd8af78ac1e07b6a8e9082ce650efac`.
+- Harness report SHA-256: `d78752ac2505d7272d7322df0a7f0c61fa98948cb6b2955be4f184e3c056d0ba`.
+
+On 2026-11-29, Linux x86_64 (WSL2), Python 3.14.4 and Rust 1.97.1 passed anonymous loopback,
+static Bearer, HTTPS with an explicit CA and base path, and injected-provider/enforced-access
+cases. The native debug `server_probe` used the product compatibility catalog without
+`ci-fixtures`. The harness verified save, search, exact revision reads, lost write responses
+without replay, Server survival, Principal changes and revocation, Scope pagination, and scoped
+authorization without Server observation. It ran without changing the startup budget or
+assertions. The exact wheel, source archive, native probe, and report are retained under ignored
+`desktop/.artifacts/g2b-model-readiness/`.
+
+```sh
+evidence=desktop/.artifacts/g2b-model-readiness
+cargo +stable build --locked --manifest-path desktop/src-tauri/Cargo.toml --example server_probe
+.venv/bin/python desktop/tests/real_server.py \
+  --product-qualification sqlite-gateway-model-readiness-aaa4e60f-v1 \
+  --wheel "$evidence/wheel/powercontext-1.6.0.dev0+gaaa4e60f8-py3-none-any.whl"
+```
+
+This evidence covers local Desktop-to-Server SQLite protocol behavior only. It does not qualify
+Gateway execution, a real model provider, installed WebView or native credential persistence,
+other operating systems, or a release artifact.

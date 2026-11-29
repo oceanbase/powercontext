@@ -17,22 +17,65 @@ use pc_gateway_types::{
     PrepareContextRequest, PrepareContextResult,
 };
 use serde::Serialize;
+use serde_json::json;
 use std::future::Future;
 
 #[derive(Clone, Copy)]
-pub enum CoreDiscovery {
+pub enum CoreDiscovery<'a> {
     ConnectionIdentity,
     ServerInfo,
     Capabilities,
+    ResolveScope(&'a str),
+    CheckScopeAccess(&'a str),
 }
 
-impl CoreDiscovery {
+impl CoreDiscovery<'_> {
     pub(crate) fn path(self) -> &'static str {
         match self {
             Self::ConnectionIdentity => "/v1/connection/identity",
             Self::ServerInfo => "/v1/server-info",
             Self::Capabilities => "/v1/capabilities",
+            Self::ResolveScope(_) => SCOPE_RESOLVE_PATH,
+            Self::CheckScopeAccess(_) => "/v1/access/check",
         }
+    }
+
+    pub(crate) fn body(self) -> Option<Vec<u8>> {
+        let body = match self {
+            Self::ResolveScope(scope_id) => json!({
+                "explicit_scope_id": scope_id,
+                "allow_default": false,
+            }),
+            Self::CheckScopeAccess(scope_id) => {
+                let resource = json!({"type": "scope", "scope_id": scope_id});
+                json!({
+                    "match": "all",
+                    "requirements": [
+                        {"action": "scope.read", "resource": resource},
+                        {"action": "gateway.invoke", "resource": resource},
+                    ],
+                })
+            }
+            _ => return None,
+        };
+        Some(body.to_string().into_bytes())
+    }
+}
+
+const SCOPE_RESOLVE_PATH: &str = "/v1/scope-bindings/resolve";
+
+pub(crate) fn read_rejection_body(path: &str, status: u16) -> bool {
+    path == SCOPE_RESOLVE_PATH && status == 404
+}
+
+pub(crate) fn scope_resolution_rejection(body: &[u8]) -> GateError {
+    if serde_json::from_slice::<serde_json::Value>(body)
+        .ok()
+        .is_some_and(|value| value["error"]["code"] == "scope_not_found")
+    {
+        GateError::GateRejected(404)
+    } else {
+        GateError::Malformed("unexpected Scope resolution rejection".into())
     }
 }
 

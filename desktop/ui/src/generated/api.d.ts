@@ -2741,6 +2741,39 @@ export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
         /** @enum {string} */
+        GatewayReadyStatus: "ready";
+        /** @enum {string} */
+        GatewayNotReadyStatus: "not_ready";
+        /** @enum {string} */
+        GatewayScopeNotCheckedStatus: "not_checked";
+        /** @enum {string} */
+        GatewayReadinessReason: "model_disabled" | "core_unavailable" | "core_identity_rejected" | "core_permission_denied" | "core_contract_incompatible";
+        /** @enum {string} */
+        GatewayScopeReadinessReason: "scope_not_found" | "core_unavailable" | "core_identity_rejected" | "core_permission_denied" | "core_contract_incompatible";
+        GatewayReady: {
+            status: components["schemas"]["GatewayReadyStatus"];
+            /** @enum {boolean} */
+            restart_required: false;
+            default_scope: components["schemas"]["GatewayDefaultScopeReady"] | components["schemas"]["GatewayDefaultScopeNotReady"];
+        };
+        GatewayNotReady: {
+            status: components["schemas"]["GatewayNotReadyStatus"];
+            reason: components["schemas"]["GatewayReadinessReason"];
+            /** @description True only when model routes were disabled or a required startup probe failed. */
+            restart_required: boolean;
+            default_scope: components["schemas"]["GatewayDefaultScopeNotChecked"];
+        };
+        GatewayDefaultScopeReady: {
+            status: components["schemas"]["GatewayReadyStatus"];
+        };
+        GatewayDefaultScopeNotReady: {
+            status: components["schemas"]["GatewayNotReadyStatus"];
+            reason: components["schemas"]["GatewayScopeReadinessReason"];
+        };
+        GatewayDefaultScopeNotChecked: {
+            status: components["schemas"]["GatewayScopeNotCheckedStatus"];
+        };
+        /** @enum {string} */
         GatewayLifecycleDecision: "deadline_exceeded" | "gateway_shutdown" | "request_cancelled";
         /**
          * @description Sending facts known at the stop boundary. Possibly sent never means safe to resend; response received does not authorize release or establish client receipt.

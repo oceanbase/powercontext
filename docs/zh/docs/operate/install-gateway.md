@@ -137,9 +137,11 @@ reader/contributor 权限。下面的 Scope 示例展示模型调用授权及专
 将 `server-token` 替换为 `PC_GATEWAY_CORE_TOKEN` 对应的 service 主体。完整 curl 命令和引导 Server Token 的区别见
 [网关认证与目标要求](deploy-server.md#网关模型目标)。
 
-`curl --fail http://127.0.0.1:8787/healthz` 只检查 Gateway 监听状态。同机 UDS 部署时，通过 Gateway
-携带认证请求 `/v1/server-info` 应返回与 Core 相同的 Server 身份。独立 HTTP 模式不转发 Core 路由。
-供应商和模型验收与启动、连接检查相互独立。
+`curl --fail http://127.0.0.1:8787/healthz` 检查 Gateway 进程存活。使用
+`curl --fail-with-body http://127.0.0.1:8787/readyz` 检查模型实例并查看独立的默认 Scope 诊断。
+若 `restart_required` 为 true，请修正配置或恢复 Core 条件后重启 Gateway。同机 UDS 部署会原样转发 Core 的
+`/health/live` 和 `/health/ready`。独立 HTTP 模式不转发 Core 路由。故障原因和恢复方式见
+[Gateway 健康探测](deploy-server.md#gateway-健康探测)。供应商和模型验收与实例就绪相互独立。
 
 升级时先停止 Gateway，下载并校验匹配版本，然后替换可执行文件。重启前删除所有
 `PC_GATEWAY_UPSTREAM_URL*` 配置，配置 Core 批准的 profile 和相互不同的必填 Gateway/Core token，并为 Gateway

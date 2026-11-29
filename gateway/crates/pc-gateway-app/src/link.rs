@@ -34,7 +34,10 @@ impl CoreLink {
         }
     }
 
-    pub async fn discover(&self, operation: CoreDiscovery) -> Result<serde_json::Value, GateError> {
+    pub async fn discover(
+        &self,
+        operation: CoreDiscovery<'_>,
+    ) -> Result<serde_json::Value, GateError> {
         match self {
             Self::Uds(client) => client.discover(operation).await,
             Self::Http(client) => client.discover(operation).await,

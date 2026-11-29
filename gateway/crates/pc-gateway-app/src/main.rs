@@ -35,6 +35,7 @@ mod ingress;
 mod link;
 mod middleware;
 mod proxy;
+mod readiness;
 mod shutdown;
 mod steering;
 
@@ -48,6 +49,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::config::{DeploymentConfig, Injection};
+use crate::readiness::Readiness;
 
 pub struct AppState {
     /// 单一执行器；线格式渲染器按请求格式传入（同格式进出）。
@@ -176,14 +178,14 @@ async fn main() {
         }
     };
 
-    let snapshot = if config.max_body_bytes == 0 {
-        None
+    let (snapshot, readiness, refresh) = if config.max_body_bytes == 0 {
+        (None, Readiness::disabled(), None)
     } else {
-        match core_probe::discover(&core_link).await {
-            Ok(snapshot) => Some(snapshot),
+        match Readiness::start(core_link.clone(), config.default_scope.clone()).await {
+            Ok((snapshot, readiness, refresh)) => (Some(snapshot), readiness, Some(refresh)),
             Err(reason) => {
                 eprintln!("{}; model routes paused until restart", reason.code());
-                None
+                (None, Readiness::startup_failed(reason), None)
             }
         }
     };
@@ -270,7 +272,7 @@ async fn main() {
     let executor = state.executor.clone();
     let shutdown = shutdown::Shutdown::install(executor.model_admission())
         .expect("install process shutdown watchdog before accepting requests");
-    let router = router(state, proxy_state);
+    let router = router(state, proxy_state, readiness);
 
     // 中间件链：按序注册，前者为外层。新增功能 = 实现 GatewayMiddleware + 此处一行。
     let chain: Vec<std::sync::Arc<dyn middleware::GatewayMiddleware>> = vec![
@@ -295,6 +297,9 @@ async fn main() {
     tracing::info!("pc-gateway listening");
     let serving = connection::serve(listener, app, async {
         let deadlines = shutdown.signalled().await;
+        if let Some(refresh) = &refresh {
+            refresh.abort();
+        }
         executor.close_model_admission();
         deadlines
     })
@@ -311,9 +316,10 @@ async fn main() {
     serving.expect("serve");
 }
 
-fn router(state: Arc<AppState>, proxy_state: proxy::ProxyState) -> Router {
+fn router(state: Arc<AppState>, proxy_state: proxy::ProxyState, readiness: Readiness) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
+        .route("/readyz", get(move || async move { readiness.response() }))
         .route(
             "/gateway/v1/chat/completions",
             post(ingress::chat_completions),

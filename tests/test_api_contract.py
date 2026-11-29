@@ -1229,3 +1229,32 @@ def test_gateway_lifecycle_error_keeps_stop_decision_separate_from_sending_facts
         GatewayLifecycleError.model_validate({"decision": "allow", "model_send": "no_send"})
     with pytest.raises(ValidationError):
         GatewayLifecycleError.model_validate({"decision": "deadline_exceeded"})
+
+
+def test_gateway_readiness_is_not_a_core_operation_and_keeps_scope_diagnostic_separate() -> None:
+    from powercontext.http import GatewayNotReady, GatewayReady
+
+    contract = yaml.safe_load(CONTRACT_PATH.read_text())
+    assert "/readyz" not in contract["paths"]
+    readiness = contract["x-powercontext-gateway-readiness"]["/readyz"]["get"]
+    assert readiness["security"] == []
+    for status, name in (("200", "GatewayReady"), ("503", "GatewayNotReady")):
+        schema = readiness["responses"][status]["content"]["application/json"]["schema"]
+        assert schema["$ref"] == f"#/components/schemas/{name}"
+    ready = {
+        "status": "ready",
+        "restart_required": False,
+        "default_scope": {"status": "not_ready", "reason": "scope_not_found"},
+    }
+    not_ready = {
+        "status": "not_ready",
+        "reason": "core_unavailable",
+        "restart_required": True,
+        "default_scope": {"status": "not_checked"},
+    }
+    assert GatewayReady.model_validate(ready).model_dump(mode="json") == ready
+    assert GatewayNotReady.model_validate(not_ready).model_dump(mode="json") == not_ready
+    with pytest.raises(ValidationError):
+        GatewayReady.model_validate(ready | {"reason": "core_unavailable"})
+    with pytest.raises(ValidationError):
+        GatewayNotReady.model_validate(not_ready | {"default_scope": {"status": "ready"}})

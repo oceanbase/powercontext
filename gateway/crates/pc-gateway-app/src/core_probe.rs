@@ -17,9 +17,8 @@ use pc_gateway_core::{CoreDiscovery, GateClient, GateError};
 use pc_gateway_types::{ContextProtectionCapabilities, ExpectedGatewayIdentity, GatewayPrincipal};
 use serde::Deserialize;
 use std::collections::HashMap;
-use std::time::Duration;
 
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub enum ProbeFailure {
     Unavailable,
     IdentityRejected,
@@ -82,13 +81,10 @@ struct ContractVersion {
     _minor: u64,
 }
 
-pub async fn discover(link: &CoreLink) -> Result<CoreSnapshot, ProbeFailure> {
-    tokio::time::timeout(Duration::from_secs(10), probe(link))
-        .await
-        .map_err(|_| ProbeFailure::Unavailable)?
-}
-
-async fn probe(link: &CoreLink) -> Result<CoreSnapshot, ProbeFailure> {
+pub async fn discover(
+    link: &CoreLink,
+    expected: Option<&ExpectedGatewayIdentity>,
+) -> Result<CoreSnapshot, ProbeFailure> {
     let connection: ConnectionIdentity =
         serde_json::from_value(link.discover(CoreDiscovery::ConnectionIdentity).await?)
             .map_err(|_| ProbeFailure::ContractIncompatible)?;
@@ -105,11 +101,18 @@ async fn probe(link: &CoreLink) -> Result<CoreSnapshot, ProbeFailure> {
     {
         return Err(ProbeFailure::IdentityRejected);
     }
+    let identity = ExpectedGatewayIdentity {
+        server_id: connection.server_id,
+        principal,
+    };
+    if expected.is_some_and(|expected| expected != &identity) {
+        return Err(ProbeFailure::IdentityRejected);
+    }
 
     let server: ServerInfo =
         serde_json::from_value(link.discover(CoreDiscovery::ServerInfo).await?)
             .map_err(|_| ProbeFailure::ContractIncompatible)?;
-    if server.server_id != connection.server_id {
+    if server.server_id != identity.server_id {
         return Err(ProbeFailure::IdentityRejected);
     }
     let contract = server
@@ -147,11 +150,60 @@ async fn probe(link: &CoreLink) -> Result<CoreSnapshot, ProbeFailure> {
         .filter(|limit| *limit > 0 && supports("capture_content_sources"))
         .and_then(|limit| usize::try_from(limit).ok());
     Ok(CoreSnapshot {
-        identity: ExpectedGatewayIdentity {
-            server_id: connection.server_id,
-            principal,
-        },
+        identity,
         capabilities,
         capture_batch,
     })
+}
+
+#[derive(Clone, Copy)]
+pub enum ScopeFailure {
+    NotFound,
+    Core(ProbeFailure),
+}
+
+impl ScopeFailure {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::NotFound => "scope_not_found",
+            Self::Core(reason) => reason.code(),
+        }
+    }
+}
+
+impl From<GateError> for ScopeFailure {
+    fn from(error: GateError) -> Self {
+        Self::Core(error.into())
+    }
+}
+
+pub async fn check_default_scope(link: &CoreLink, scope: &str) -> Result<(), ScopeFailure> {
+    let resolved = match link.discover(CoreDiscovery::ResolveScope(scope)).await {
+        Err(GateError::GateRejected(404)) => return Err(ScopeFailure::NotFound),
+        result => result?,
+    };
+    if resolved.get("scope_id").and_then(serde_json::Value::as_str) != Some(scope) {
+        return Err(ScopeFailure::Core(ProbeFailure::ContractIncompatible));
+    }
+
+    #[derive(Deserialize)]
+    struct AccessCheck {
+        allowed: bool,
+        decisions: [AccessDecision; 2],
+    }
+
+    #[derive(Deserialize)]
+    struct AccessDecision {
+        allowed: bool,
+    }
+
+    let response = link
+        .discover(CoreDiscovery::CheckScopeAccess(scope))
+        .await?;
+    let access: AccessCheck = serde_json::from_value(response)
+        .map_err(|_| ScopeFailure::Core(ProbeFailure::ContractIncompatible))?;
+    if !access.allowed || !access.decisions.iter().all(|decision| decision.allowed) {
+        return Err(ScopeFailure::Core(ProbeFailure::PermissionDenied));
+    }
+    Ok(())
 }

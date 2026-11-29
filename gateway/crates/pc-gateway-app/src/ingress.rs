@@ -1895,6 +1895,7 @@ pub(crate) mod tests {
             crate::router(
                 state,
                 crate::proxy::ProxyState::from_config(None, 1024 * 1024),
+                crate::Readiness::disabled(),
             ),
             vec![
                 crate::middleware::ResourceLimits::new(1024 * 1024, 1024 * 1024, 1),
@@ -2635,6 +2636,7 @@ pub(crate) mod tests {
         let router = crate::router(
             state,
             crate::proxy::ProxyState::from_config(None, 1024 * 1024),
+            crate::Readiness::disabled(),
         );
         let response = router
             .oneshot(

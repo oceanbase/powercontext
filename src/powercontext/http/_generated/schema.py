@@ -6945,6 +6945,79 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
     },
     "components": {
         "schemas": {
+            "GatewayReadyStatus": {"type": "string", "enum": ["ready"]},
+            "GatewayNotReadyStatus": {"type": "string", "enum": ["not_ready"]},
+            "GatewayScopeNotCheckedStatus": {"type": "string", "enum": ["not_checked"]},
+            "GatewayReadinessReason": {
+                "type": "string",
+                "enum": [
+                    "model_disabled",
+                    "core_unavailable",
+                    "core_identity_rejected",
+                    "core_permission_denied",
+                    "core_contract_incompatible",
+                ],
+            },
+            "GatewayScopeReadinessReason": {
+                "type": "string",
+                "enum": [
+                    "scope_not_found",
+                    "core_unavailable",
+                    "core_identity_rejected",
+                    "core_permission_denied",
+                    "core_contract_incompatible",
+                ],
+            },
+            "GatewayReady": {
+                "properties": {
+                    "status": {"$ref": "#/components/schemas/GatewayReadyStatus"},
+                    "restart_required": {"type": "boolean", "enum": [False]},
+                    "default_scope": {
+                        "oneOf": [
+                            {"$ref": "#/components/schemas/GatewayDefaultScopeReady"},
+                            {"$ref": "#/components/schemas/GatewayDefaultScopeNotReady"},
+                        ]
+                    },
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["status", "restart_required", "default_scope"],
+            },
+            "GatewayNotReady": {
+                "properties": {
+                    "status": {"$ref": "#/components/schemas/GatewayNotReadyStatus"},
+                    "reason": {"$ref": "#/components/schemas/GatewayReadinessReason"},
+                    "restart_required": {
+                        "type": "boolean",
+                        "description": "True only when model routes were disabled or a required startup probe failed.",
+                    },
+                    "default_scope": {"$ref": "#/components/schemas/GatewayDefaultScopeNotChecked"},
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["status", "reason", "restart_required", "default_scope"],
+            },
+            "GatewayDefaultScopeReady": {
+                "properties": {"status": {"$ref": "#/components/schemas/GatewayReadyStatus"}},
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["status"],
+            },
+            "GatewayDefaultScopeNotReady": {
+                "properties": {
+                    "status": {"$ref": "#/components/schemas/GatewayNotReadyStatus"},
+                    "reason": {"$ref": "#/components/schemas/GatewayScopeReadinessReason"},
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["status", "reason"],
+            },
+            "GatewayDefaultScopeNotChecked": {
+                "properties": {"status": {"$ref": "#/components/schemas/GatewayScopeNotCheckedStatus"}},
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["status"],
+            },
             "GatewayLifecycleDecision": {
                 "type": "string",
                 "enum": ["deadline_exceeded", "gateway_shutdown", "request_cancelled"],
@@ -16792,5 +16865,48 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
             "504": {"$ref": "#/components/responses/GatewayDeadlineExceeded"},
             "503": {"$ref": "#/components/responses/GatewayStopped"},
         },
+    },
+    "x-powercontext-gateway-readiness": {
+        "/readyz": {
+            "get": {
+                "summary": "Read the Gateway model instance's latest readiness diagnostic",
+                "security": [],
+                "responses": {
+                    "200": {
+                        "description": "Required "
+                        "Gateway/Core "
+                        "instance "
+                        "checks "
+                        "passed. "
+                        "No "
+                        "model "
+                        "request "
+                        "is "
+                        "authorized "
+                        "by "
+                        "this "
+                        "result.",
+                        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/GatewayReady"}}},
+                    },
+                    "503": {
+                        "description": "The "
+                        "model "
+                        "instance "
+                        "is "
+                        "disabled, "
+                        "its "
+                        "required "
+                        "checks "
+                        "failed, "
+                        "or "
+                        "the "
+                        "snapshot "
+                        "is "
+                        "stale.",
+                        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/GatewayNotReady"}}},
+                    },
+                },
+            }
+        }
     },
 }

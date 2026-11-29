@@ -295,11 +295,45 @@ The gateway adds a built-in cost-guidance instruction (S) to every request on th
 
 On Responses, the text becomes the first content block of the developer message that follows the client's first developer message, which is where Codex places its own `developer_instructions`. Without such a message, the gateway inserts a new developer message after the client's first developer message, or before the first user message when the request has no developer message. On Chat, the gateway appends the guidance to the first system message, or inserts a system message before the first user message. The text is identical on every request, so it stays part of the cached prefix. Core checks it as part of the final request like any other request text. It is independent of context injection, capture, and replay.
 
-### Gateway byte capacity
+### Gateway health probes
 
 At startup, the Gateway authenticates with its Core token and fixes the Core server ID and authenticated service principal for its lifetime. Core must advertise `gateway.bound-execution` compatible with version `1.0` in `/v1/server-info`, with `prepare_context` and `check_context`. The Gateway also queries `/v1/capabilities` with `server.observe`. Model routes require the complete `ContextProtectionCapabilities` DTO defined by OpenAPI: `check_versions`, `payload_versions`, `reuse_versions`, `reuse_families`, `enforcing`, and `limits` with `payload_bytes`, `binding_bytes`, `prepared_contexts`, `dependencies`, `send_seconds`, and `correlate_seconds`. The check/payload versions must include v1, and `limits.payload_bytes` must be positive. Batch capture additionally requires the contract to list `capture_content_sources` and Core to advertise a positive batch limit.
 
-If required discovery fails, both model routes return HTTP 503 until the Gateway restarts; `/healthz` and configured Core/MCP forwarding remain available. Startup does not check the default Scope or target profiles. Core checks the fixed identity again on prepare, send, release, and capture, before authorizing the selected Scope. If the token is reassigned to another principal, restart the Gateway to accept the change. Every model send and response release still requires its own Core check. A lower Core limit can cause rejection before restart; a higher limit does not enlarge the Gateway's startup allowance until restart. Startup diagnostics do not expose Core error values.
+If required discovery fails, both model routes return HTTP 503 until the Gateway restarts; Gateway health probes and configured Core/MCP forwarding remain available. Core checks the fixed identity again on prepare, send, release, and capture, before authorizing the selected Scope. If the token is reassigned to another principal, restart the Gateway to accept the change. Every model send and response release still requires its own Core check. A lower Core limit can cause rejection before restart; a higher limit does not enlarge the Gateway's startup allowance until restart. Startup diagnostics do not expose Core error values.
+
+Both Gateway probes are unauthenticated and exempt from the model and fallback concurrency limits. Use `GET /healthz`
+only for process liveness and `GET /readyz` for model instance readiness. In combined UDS deployments the Gateway still
+forwards Core's `/health/live` and `/health/ready` unchanged; Gateway readiness does not call either endpoint.
+
+`GET /readyz` returns HTTP 200 with `status: ready` when the required instance checks pass. It returns HTTP 503 with
+`status: not_ready` and a `reason` otherwise:
+
+| `reason` | Meaning |
+| --- | --- |
+| `model_disabled` | `PC_GATEWAY_MAX_BODY_BYTES=0` explicitly disables model traffic. |
+| `core_unavailable` | Core is unavailable, timed out, or the diagnostic snapshot is stale. |
+| `core_identity_rejected` | Core rejected authentication or did not confirm the fixed deployment and service Principal. |
+| `core_permission_denied` | Core denied a required permission such as `server.observe`. |
+| `core_contract_incompatible` | Core did not advertise the required compatible contract and capabilities. |
+
+If `restart_required` is true, model traffic was disabled or a required startup check failed. Correct the configuration
+or Core condition and restart the Gateway; restoring Core alone does not resume a failed startup. Invalid local
+configuration exits before listening and is reported only at startup. After successful startup, a temporary diagnostic
+failure can clear on a later refresh if the same Core identity and required conditions are restored. Refresh does not
+change the frozen identity or the limits adopted at startup.
+
+The `default_scope` diagnostic is separate: `ready`, `not_ready` with a reason, or `not_checked` when the instance is not
+ready. The Gateway resolves the configured Scope explicitly and checks both `scope.read` and `gateway.invoke` without
+creating bindings or applying static presets. An explicitly missing Scope reports `scope_not_found`; denied Scope
+permissions report `core_permission_denied`. This can appear alongside HTTP 200 and does not prevent a request from
+explicitly selecting another authorized Scope.
+
+Startup and each refresh have a shared ten-second budget across all Core calls in that round. The single refresh task
+starts rounds at least 30 seconds apart. Polling `/readyz` only reads a finished snapshot and makes no Core calls;
+snapshots expire 40 seconds after completion. Neither probe validates profiles, contacts a provider, or checks capture
+eligibility. A ready instance does not authorize a model request or guarantee that it can be sent or released.
+
+### Gateway byte capacity
 
 `PC_GATEWAY_MAX_BODY_BYTES` defaults to 16 MiB (1 MiB = 1,048,576 bytes). The effective model input limit is the minimum of that setting, the advertised input capacity, and the current 1 MiB complete-body parser ceiling. A zero deployment limit disables model input with HTTP 503 and `input_capacity_disabled`; it does not indicate a Core discovery failure. Both Content-Length and consumed chunked request bytes are limited. The executor also measures the final UTF-8 JSON body after prepared-context injection/replay, steering and protocol rendering. Initial-body overflow returns HTTP 413; final-body overflow returns HTTP 403 with `request_payload_too_large`, before any model send. Enlarging configuration cannot bypass the parser ceiling.
 
