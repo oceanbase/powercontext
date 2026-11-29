@@ -25,9 +25,7 @@ from tests.e2e.gateway_process_fixture import GatewayFixtureError, GatewayProces
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 CORE_PYTHON = PROJECT_ROOT / ".venv/bin/python"
-GATEWAY_BINARY = Path(
-    os.environ.get("PC_GATEWAY_BINARY", str(PROJECT_ROOT / "gateway/target/release/pc-gateway"))
-)
+GATEWAY_BINARY = Path(os.environ.get("PC_GATEWAY_BINARY", str(PROJECT_ROOT / "gateway/target/release/pc-gateway")))
 
 
 def _request(size: int = 1024) -> bytes:
