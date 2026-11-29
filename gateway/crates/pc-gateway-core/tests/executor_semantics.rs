@@ -15,8 +15,8 @@
 //! PR #2264 失败语义表的状态机级验证（真实契约形态）。
 
 use pc_gateway_core::{
-    DegradePolicy, ExecutionState, ExecutionTerminal, Executor, GateClient, GateError,
-    LifecycleStopReason, ManagedCall, ManagedOutcome, ModelSendState, RequestControl,
+    ExecutionState, ExecutionTerminal, Executor, GateClient, GateError, LifecycleStopReason,
+    ManagedCall, ManagedOutcome, ModelSendState, RequestControl, TurnCounterSnapshot,
 };
 use pc_gateway_evidence::{BufferedEvidenceSink, NoopEvidenceSink};
 use pc_gateway_protocol::{
@@ -26,7 +26,7 @@ use pc_gateway_transport::{AdmittedSend, SendIndeterminateReason, SendOutcome, T
 use pc_gateway_types::{
     CaptureContentSourcesRequest, CheckDecision, CheckPhase, ContextCheckRequest,
     ContextCheckResult, PrepareContextRequest, PrepareContextResult, PreparedContext,
-    PreparedContextLocation,
+    PreparedContextLocation, TurnKind,
 };
 use std::collections::VecDeque;
 use std::future::Future;
@@ -208,6 +208,7 @@ struct FakeTransport {
     outcomes: Mutex<VecDeque<SendOutcome>>,
     sends: Mutex<Vec<bytes::Bytes>>,
     bindings: Mutex<Vec<String>>,
+    destinations: Mutex<Vec<String>>,
     cancels: Mutex<u32>,
 }
 
@@ -216,6 +217,7 @@ impl Transport for FakeTransport {
         let outcome = self.outcomes.lock().unwrap().pop_front();
         self.sends.lock().unwrap().push(send.payload);
         self.bindings.lock().unwrap().push(send.binding);
+        self.destinations.lock().unwrap().push(send.target_url);
         let hold = self.send_holds.lock().unwrap().pop_front().flatten();
         async move {
             if let Some(hold) = hold {
@@ -256,10 +258,14 @@ fn result(phase: CheckPhase, decision: CheckDecision, reasons: &[&str]) -> Conte
         valid_until: "2999-01-01T00:00:00Z".into(),
         correlate_until: None,
         binding: matches!(decision, CheckDecision::Allow).then(|| "binding-1".to_string()),
+        target_endpoint: matches!(decision, CheckDecision::Allow)
+            .then(|| "http://upstream.invalid/v1/chat/completions".to_string()),
+        target_protocol: matches!(decision, CheckDecision::Allow)
+            .then(|| "openai-chat".to_string()),
     }
 }
 
-fn call(degrade: DegradePolicy) -> ManagedCall {
+fn call() -> ManagedCall {
     ManagedCall {
         scope_id: "project:test".into(),
         target_profile: "openai:test".into(),
@@ -288,14 +294,15 @@ fn call(degrade: DegradePolicy) -> ManagedCall {
             passthrough_fields: None,
             token_limit_field: None,
         },
-        target_url: "http://upstream.invalid/v1/chat/completions".into(),
+        target_protocol: "openai-chat".into(),
+        credential_target: None,
         headers: vec![("authorization".into(), "Bearer secret".into())],
-        degrade_policy: degrade,
         inject_context: false,
         include_code: false,
         capture_prefix: false,
         conversation_id: None,
         sediment: false,
+        internal: false,
         prepared_contexts: Vec::new(),
     }
 }
@@ -379,6 +386,7 @@ fn harness(
         outcomes: Mutex::new(transport_outcomes.into()),
         sends: Mutex::new(Vec::new()),
         bindings: Mutex::new(Vec::new()),
+        destinations: Mutex::new(Vec::new()),
         cancels: Mutex::new(0),
     });
     let gate = Arc::new(FakeGate {
@@ -443,12 +451,7 @@ async fn cancellation_before_execution_prevents_model_send() {
     let control = request_control();
     control.cancellation().cancel();
     let outcome = executor
-        .run(
-            control,
-            call(DegradePolicy::Pause),
-            &RendererRef(renderer),
-            &NoopEvidenceSink,
-        )
+        .run(control, call(), &RendererRef(renderer), &NoopEvidenceSink)
         .await;
     assert!(transport.sends.lock().unwrap().is_empty(), "{outcome:?}");
 }
@@ -464,27 +467,21 @@ async fn known_stops_preserve_facts_at_every_execution_boundary() {
         "release",
         "capture",
         "readmission",
-        "degraded",
     ] {
         for mode in ["cancel", "deadline", "outer", "shutdown"] {
-            let degraded = boundary == "degraded";
             let (executor, renderer, transport, gate) = harness(
-                if degraded {
-                    vec![Err(GateError::GateUnavailable("offline".into()))]
-                } else {
-                    vec![
-                        Ok(result(CheckPhase::BeforeSend, CheckDecision::Allow, &[])),
-                        Ok(result(
-                            if boundary == "readmission" {
-                                CheckPhase::BeforeSend
-                            } else {
-                                CheckPhase::BeforeRelease
-                            },
-                            CheckDecision::Allow,
-                            &[],
-                        )),
-                    ]
-                },
+                vec![
+                    Ok(result(CheckPhase::BeforeSend, CheckDecision::Allow, &[])),
+                    Ok(result(
+                        if boundary == "readmission" {
+                            CheckPhase::BeforeSend
+                        } else {
+                            CheckPhase::BeforeRelease
+                        },
+                        CheckDecision::Allow,
+                        &[],
+                    )),
+                ],
                 vec![if boundary == "readmission" {
                     SendOutcome::NotSent(pc_gateway_transport::NotSentReason::ConnectRefused)
                 } else {
@@ -514,7 +511,7 @@ async fn known_stops_preserve_facts_at_every_execution_boundary() {
             );
             let observer = control.observation();
             let cancellation = control.cancellation();
-            let mut managed = call(DegradePolicy::PassthroughWithoutMemory);
+            let mut managed = call();
             managed.inject_context = boundary == "prepare";
             managed.sediment = boundary == "capture";
             let renderer = RendererRef(renderer);
@@ -574,12 +571,7 @@ async fn known_stops_preserve_facts_at_every_execution_boundary() {
             *gate.capture_hold.lock().unwrap() = None;
             assert!(matches!(
                 executor
-                    .run(
-                        request_control(),
-                        call(DegradePolicy::Pause),
-                        &renderer,
-                        &NoopEvidenceSink
-                    )
+                    .run(request_control(), call(), &renderer, &NoopEvidenceSink)
                     .await,
                 ManagedOutcome::Released { .. }
             ));
@@ -611,12 +603,7 @@ async fn cancellation_during_synchronous_render_prevents_send() {
     let renderer = CancellingRenderer(control.cancellation());
     assert!(matches!(
         executor
-            .run(
-                control,
-                call(DegradePolicy::PassthroughWithoutMemory),
-                &renderer,
-                &NoopEvidenceSink
-            )
+            .run(control, call(), &renderer, &NoopEvidenceSink)
             .await,
         ManagedOutcome::Stopped {
             reason: LifecycleStopReason::RequestCancelled,
@@ -645,12 +632,7 @@ async fn released_execution_retains_control_and_complete_response_facts() {
     assert_eq!(observation.snapshot().model_send, ModelSendState::NoSend);
 
     let outcome = executor
-        .run(
-            control,
-            call(DegradePolicy::Pause),
-            &RendererRef(renderer),
-            &NoopEvidenceSink,
-        )
+        .run(control, call(), &RendererRef(renderer), &NoopEvidenceSink)
         .await;
 
     assert!(matches!(outcome, ManagedOutcome::Released { .. }));
@@ -692,26 +674,20 @@ async fn abandonment_preserves_sending_facts_at_each_pending_boundary() {
         ("model", ModelSendState::PossiblySent, 1),
         ("release", ModelSendState::ResponseReceived, 1),
         ("readmission", ModelSendState::DefinitelyNotSent, 1),
-        ("degraded", ModelSendState::PossiblySent, 1),
     ] {
-        let degraded = boundary == "degraded";
         let (executor, renderer, transport, gate) = harness(
-            if degraded {
-                vec![Err(GateError::GateUnavailable("offline".into()))]
-            } else {
-                vec![
-                    Ok(result(CheckPhase::BeforeSend, CheckDecision::Allow, &[])),
-                    Ok(result(
-                        if boundary == "readmission" {
-                            CheckPhase::BeforeSend
-                        } else {
-                            CheckPhase::BeforeRelease
-                        },
-                        CheckDecision::Allow,
-                        &[],
-                    )),
-                ]
-            },
+            vec![
+                Ok(result(CheckPhase::BeforeSend, CheckDecision::Allow, &[])),
+                Ok(result(
+                    if boundary == "readmission" {
+                        CheckPhase::BeforeSend
+                    } else {
+                        CheckPhase::BeforeRelease
+                    },
+                    CheckDecision::Allow,
+                    &[],
+                )),
+            ],
             vec![if boundary == "readmission" {
                 SendOutcome::NotSent(pc_gateway_transport::NotSentReason::ConnectRefused)
             } else {
@@ -731,16 +707,7 @@ async fn abandonment_preserves_sending_facts_at_each_pending_boundary() {
         let observation = control.observation();
         let cancellation = control.cancellation();
         let renderer = RendererRef(renderer);
-        let mut execution = Box::pin(executor.run(
-            control,
-            call(if degraded {
-                DegradePolicy::PassthroughWithoutMemory
-            } else {
-                DegradePolicy::Pause
-            }),
-            &renderer,
-            &NoopEvidenceSink,
-        ));
+        let mut execution = Box::pin(executor.run(control, call(), &renderer, &NoopEvidenceSink));
         assert!(std::future::poll_fn(|context| std::task::Poll::Ready(
             execution.as_mut().poll(context)
         ))
@@ -796,12 +763,7 @@ async fn cancellation_stops_pending_execution_without_releasing_or_sending() {
     let cancellation = control.cancellation();
     let other_cancellation = cancellation.clone();
     let renderer = RendererRef(renderer);
-    let mut execution = Box::pin(executor.run(
-        control,
-        call(DegradePolicy::PassthroughWithoutMemory),
-        &renderer,
-        &NoopEvidenceSink,
-    ));
+    let mut execution = Box::pin(executor.run(control, call(), &renderer, &NoopEvidenceSink));
     assert!(std::future::poll_fn(|context| std::task::Poll::Ready(
         execution.as_mut().poll(context)
     ))
@@ -865,7 +827,7 @@ async fn prepare_admission_and_provider_share_one_total_budget() {
     let control = RequestControl::new(deadline, None);
     let observer = control.observation();
     let renderer = RendererRef(renderer);
-    let mut managed = call(DegradePolicy::Pause);
+    let mut managed = call();
     managed.inject_context = true;
     let mut pending = Box::pin(executor.run(control, managed, &renderer, &NoopEvidenceSink));
     assert!(
@@ -920,12 +882,7 @@ async fn readmission_consumes_the_original_remaining_budget() {
     let observer = control.observation();
     let renderer = RendererRef(renderer);
     let outcome = executor
-        .run(
-            control,
-            call(DegradePolicy::Pause),
-            &renderer,
-            &NoopEvidenceSink,
-        )
+        .run(control, call(), &renderer, &NoopEvidenceSink)
         .await;
     assert!(matches!(
         outcome,
@@ -990,12 +947,7 @@ async fn release_failures_preserve_complete_response_facts() {
         let control = request_control();
         let observer = control.observation();
         let outcome = executor
-            .run(
-                control,
-                call(DegradePolicy::Pause),
-                &RendererRef(renderer),
-                &NoopEvidenceSink,
-            )
+            .run(control, call(), &RendererRef(renderer), &NoopEvidenceSink)
             .await;
         assert!(matches!(
             (&outcome, expected),
@@ -1020,64 +972,217 @@ async fn release_failures_preserve_complete_response_facts() {
 }
 
 #[tokio::test]
-async fn degraded_and_checked_sends_preserve_their_transport_facts() {
-    for degraded in [false, true] {
-        for send_state in [
-            ModelSendState::DefinitelyNotSent,
-            ModelSendState::PossiblySent,
-            ModelSendState::ResponseReceived,
-        ] {
-            let send = match send_state {
-                ModelSendState::DefinitelyNotSent => {
-                    SendOutcome::NotSent(pc_gateway_transport::NotSentReason::ConnectRefused)
-                }
-                ModelSendState::PossiblySent => SendOutcome::Indeterminate(
-                    pc_gateway_transport::SendIndeterminateReason::LostAfterHandoff,
-                ),
-                _ => raw_response(),
-            };
-            let (executor, renderer, transport, _) = harness(
-                if degraded {
-                    vec![Err(GateError::GateUnavailable("offline".into()))]
-                } else {
-                    vec![
-                        Ok(result(CheckPhase::BeforeSend, CheckDecision::Allow, &[])),
-                        Ok(result(CheckPhase::BeforeRelease, CheckDecision::Allow, &[])),
-                    ]
-                },
-                vec![send],
-                1,
-            );
-            let control = request_control();
-            let observer = control.observation();
-            let outcome = executor
-                .run(
-                    control,
-                    call(if degraded {
-                        DegradePolicy::PassthroughWithoutMemory
-                    } else {
-                        DegradePolicy::Pause
-                    }),
-                    &RendererRef(renderer),
-                    &NoopEvidenceSink,
-                )
-                .await;
-            let terminal = match outcome {
-                ManagedOutcome::NotSent { attempts: 1 } => ExecutionTerminal::NotSent,
-                ManagedOutcome::SendIndeterminate => ExecutionTerminal::SendIndeterminate,
-                ManagedOutcome::Degraded { .. } if degraded => ExecutionTerminal::Degraded,
-                ManagedOutcome::Released { .. } if !degraded => {
-                    ExecutionTerminal::ReleaseAuthorized
-                }
-                unexpected => panic!("unexpected outcome: {unexpected:?}"),
-            };
-            assert_eq!(observer.snapshot().model_send, send_state);
-            assert_eq!(
-                observer.snapshot().execution,
-                ExecutionState::Finished(terminal)
-            );
-            assert_eq!(transport.sends.lock().unwrap().len(), 1);
+async fn checked_sends_preserve_their_transport_facts() {
+    for send_state in [
+        ModelSendState::DefinitelyNotSent,
+        ModelSendState::PossiblySent,
+        ModelSendState::ResponseReceived,
+    ] {
+        let send = match send_state {
+            ModelSendState::DefinitelyNotSent => {
+                SendOutcome::NotSent(pc_gateway_transport::NotSentReason::ConnectRefused)
+            }
+            ModelSendState::PossiblySent => SendOutcome::Indeterminate(
+                pc_gateway_transport::SendIndeterminateReason::LostAfterHandoff,
+            ),
+            _ => raw_response(),
+        };
+        let (executor, renderer, transport, _) = harness(
+            vec![
+                Ok(result(CheckPhase::BeforeSend, CheckDecision::Allow, &[])),
+                Ok(result(CheckPhase::BeforeRelease, CheckDecision::Allow, &[])),
+            ],
+            vec![send],
+            1,
+        );
+        let control = request_control();
+        let observer = control.observation();
+        let outcome = executor
+            .run(control, call(), &RendererRef(renderer), &NoopEvidenceSink)
+            .await;
+        let terminal = match outcome {
+            ManagedOutcome::NotSent { attempts: 1 } => ExecutionTerminal::NotSent,
+            ManagedOutcome::SendIndeterminate => ExecutionTerminal::SendIndeterminate,
+            ManagedOutcome::Released { .. } => ExecutionTerminal::ReleaseAuthorized,
+            unexpected => panic!("unexpected outcome: {unexpected:?}"),
+        };
+        assert_eq!(observer.snapshot().model_send, send_state);
+        assert_eq!(
+            observer.snapshot().execution,
+            ExecutionState::Finished(terminal)
+        );
+        assert_eq!(transport.sends.lock().unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn missing_or_mismatched_core_target_never_sends() {
+    for invalid in [
+        (None, Some("openai-chat".to_string())),
+        (Some("http://wrong.invalid/v1/chat".to_string()), None),
+        (
+            Some("https://approved.example/v1/chat/completions".to_string()),
+            Some("openai-responses".to_string()),
+        ),
+        (
+            Some("file:///private/data".to_string()),
+            Some("openai-chat".to_string()),
+        ),
+    ] {
+        let (executor, renderer, transport, _) = harness(
+            vec![Ok(ContextCheckResult {
+                target_endpoint: invalid.0,
+                target_protocol: invalid.1,
+                ..result(CheckPhase::BeforeSend, CheckDecision::Allow, &[])
+            })],
+            vec![],
+            2,
+        );
+        let evidence = BufferedEvidenceSink::new();
+        let outcome = executor
+            .run(request_control(), call(), &RendererRef(renderer), &evidence)
+            .await;
+        assert!(matches!(outcome, ManagedOutcome::GatePaused(_)));
+        assert!(transport.destinations.lock().unwrap().is_empty());
+        assert_eq!(
+            evidence.calls()[0].target_fingerprint,
+            pc_gateway_evidence::fingerprint("no-upstream-send")
+        );
+    }
+}
+
+#[tokio::test]
+async fn subscription_credentials_never_leave_for_a_different_core_approved_target() {
+    let (executor, renderer, transport, _) = harness(
+        vec![Ok(result(
+            CheckPhase::BeforeSend,
+            CheckDecision::Allow,
+            &[],
+        ))],
+        vec![],
+        2,
+    );
+    let mut request = call();
+    request.credential_target = Some("https://subscription.example/v1/chat/completions".into());
+    let outcome = executor
+        .run(
+            request_control(),
+            request,
+            &RendererRef(renderer),
+            &NoopEvidenceSink,
+        )
+        .await;
+    assert!(matches!(
+        outcome,
+        ManagedOutcome::GatePaused(ref reason) if reason == "subscription_target_mismatch"
+    ));
+    assert!(transport.destinations.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn equivalent_subscription_target_reaches_the_core_approved_destination() {
+    let (executor, renderer, transport, _) = harness(
+        vec![
+            Ok(result(CheckPhase::BeforeSend, CheckDecision::Allow, &[])),
+            Ok(result(CheckPhase::BeforeRelease, CheckDecision::Allow, &[])),
+        ],
+        vec![raw_response()],
+        2,
+    );
+    let mut request = call();
+    request.credential_target = Some("http://UPSTREAM.INVALID:80/v1/chat/completions".into());
+    let outcome = executor
+        .run(
+            request_control(),
+            request,
+            &RendererRef(renderer),
+            &NoopEvidenceSink,
+        )
+        .await;
+    assert!(matches!(outcome, ManagedOutcome::Released { .. }));
+    assert_eq!(
+        transport.destinations.lock().unwrap().as_slice(),
+        ["http://upstream.invalid/v1/chat/completions"]
+    );
+}
+
+#[tokio::test]
+async fn definite_not_sent_retry_uses_the_newly_approved_destination() {
+    let first = result(CheckPhase::BeforeSend, CheckDecision::Allow, &[]);
+    let second = ContextCheckResult {
+        binding: Some("binding-2".into()),
+        target_endpoint: Some("https://second.example/v1/chat/completions".into()),
+        ..result(CheckPhase::BeforeSend, CheckDecision::Allow, &[])
+    };
+    let (executor, renderer, transport, gate) = harness(
+        vec![
+            Ok(first),
+            Ok(second),
+            Ok(result(CheckPhase::BeforeRelease, CheckDecision::Allow, &[])),
+        ],
+        vec![
+            SendOutcome::NotSent(pc_gateway_transport::NotSentReason::ConnectRefused),
+            raw_response(),
+        ],
+        2,
+    );
+    let evidence = BufferedEvidenceSink::new();
+    let outcome = executor
+        .run(request_control(), call(), &RendererRef(renderer), &evidence)
+        .await;
+    assert!(matches!(outcome, ManagedOutcome::Released { .. }));
+    assert_eq!(
+        evidence.calls()[0].target_fingerprint,
+        pc_gateway_evidence::fingerprint("https://second.example/v1/chat/completions")
+    );
+    assert_eq!(
+        transport.destinations.lock().unwrap().as_slice(),
+        [
+            "http://upstream.invalid/v1/chat/completions",
+            "https://second.example/v1/chat/completions",
+        ]
+    );
+    let checked = gate.seen.lock().unwrap();
+    let sent = transport.sends.lock().unwrap();
+    assert_eq!(checked[0].0, CheckPhase::BeforeSend);
+    assert_eq!(checked[1].0, CheckPhase::BeforeSend);
+    assert_eq!(checked[2], (CheckPhase::BeforeRelease, "binding-2".into()));
+    assert_eq!(checked[0].1, checked[1].1);
+    assert_eq!(
+        sent.as_slice(),
+        [checked[0].1.as_bytes(), checked[1].1.as_bytes()]
+    );
+}
+
+#[tokio::test]
+async fn retry_without_a_valid_target_never_reuses_the_previous_admission() {
+    for missing_target in [true, false] {
+        let mut retry = result(CheckPhase::BeforeSend, CheckDecision::Allow, &[]);
+        if missing_target {
+            retry.target_endpoint = None;
+        } else {
+            retry.target_protocol = Some("openai-responses".into());
         }
+        let (executor, renderer, transport, _) = harness(
+            vec![
+                Ok(result(CheckPhase::BeforeSend, CheckDecision::Allow, &[])),
+                Ok(retry),
+            ],
+            vec![SendOutcome::NotSent(
+                pc_gateway_transport::NotSentReason::ConnectRefused,
+            )],
+            2,
+        );
+        let outcome = executor
+            .run(
+                request_control(),
+                call(),
+                &RendererRef(renderer),
+                &NoopEvidenceSink,
+            )
+            .await;
+        assert!(matches!(outcome, ManagedOutcome::GatePaused(_)));
+        assert_eq!(transport.sends.lock().unwrap().len(), 1);
     }
 }
 
@@ -1094,7 +1199,7 @@ async fn allow_send_allow_release() {
     let outcome = executor
         .run(
             request_control(),
-            call(DegradePolicy::Pause),
+            call(),
             &RendererRef(renderer.clone()),
             &NoopEvidenceSink,
         )
@@ -1133,7 +1238,7 @@ async fn before_send_block_never_sends() {
     let outcome = executor
         .run(
             request_control(),
-            call(DegradePolicy::Pause),
+            call(),
             &RendererRef(renderer.clone()),
             &NoopEvidenceSink,
         )
@@ -1159,7 +1264,7 @@ async fn withhold_is_terminal_in_pr2264_contract() {
     let outcome = executor
         .run(
             request_control(),
-            call(DegradePolicy::Pause),
+            call(),
             &RendererRef(renderer.clone()),
             &NoopEvidenceSink,
         )
@@ -1180,7 +1285,7 @@ async fn gate_unavailable_pauses_never_allow() {
     let outcome = executor
         .run(
             request_control(),
-            call(DegradePolicy::Pause),
+            call(),
             &RendererRef(renderer.clone()),
             &NoopEvidenceSink,
         )
@@ -1190,7 +1295,7 @@ async fn gate_unavailable_pauses_never_allow() {
 }
 
 #[tokio::test]
-async fn gate_unavailable_degrades_when_allowed() {
+async fn core_unavailable_never_sends_without_a_bound_target() {
     let (executor, renderer, transport, _g) = harness(
         vec![Err(GateError::GateUnavailable("down".into()))],
         vec![raw_response()],
@@ -1200,18 +1305,17 @@ async fn gate_unavailable_degrades_when_allowed() {
     let outcome = executor
         .run(
             request_control(),
-            call(DegradePolicy::PassthroughWithoutMemory),
+            call(),
             &RendererRef(renderer.clone()),
             &evidence,
         )
         .await;
-    assert!(matches!(outcome, ManagedOutcome::Degraded { .. }));
-    assert_eq!(evidence.not_sent().len(), 1);
-    assert_eq!(transport.sends.lock().unwrap().len(), 1);
+    assert!(matches!(outcome, ManagedOutcome::GatePaused(_)));
+    assert!(transport.sends.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
-async fn block_does_not_degrade() {
+async fn blocked_check_never_sends() {
     let (executor, renderer, transport, _g) = harness(
         vec![Ok(result(
             CheckPhase::BeforeSend,
@@ -1224,7 +1328,7 @@ async fn block_does_not_degrade() {
     let outcome = executor
         .run(
             request_control(),
-            call(DegradePolicy::PassthroughWithoutMemory),
+            call(),
             &RendererRef(renderer.clone()),
             &NoopEvidenceSink,
         )
@@ -1250,7 +1354,7 @@ async fn deterministic_not_sent_retries_bounded() {
     let outcome = executor
         .run(
             request_control(),
-            call(DegradePolicy::Pause),
+            call(),
             &RendererRef(renderer.clone()),
             &evidence,
         )
@@ -1275,7 +1379,7 @@ async fn indeterminate_never_resends() {
     let outcome = executor
         .run(
             request_control(),
-            call(DegradePolicy::Pause),
+            call(),
             &RendererRef(renderer.clone()),
             &NoopEvidenceSink,
         )
@@ -1301,7 +1405,7 @@ async fn before_release_block_blocks_and_cancels() {
     let outcome = executor
         .run(
             request_control(),
-            call(DegradePolicy::Pause),
+            call(),
             &RendererRef(renderer.clone()),
             &NoopEvidenceSink,
         )
@@ -1326,7 +1430,7 @@ async fn credentials_never_enter_check_payload() {
     executor
         .run(
             request_control(),
-            call(DegradePolicy::Pause),
+            call(),
             &RendererRef(renderer.clone()),
             &NoopEvidenceSink,
         )
@@ -1372,7 +1476,7 @@ async fn injects_block_and_declares_exact_location() {
     *gate.prepare_result.lock().unwrap() = Some(Ok(reuse_result(
         "BEGIN_POWERCONTEXT_PREPARED_CONTEXT_V1\n{\"items\":[{\"content\":\"网关必须无策略\"}]}\nEND_POWERCONTEXT_PREPARED_CONTEXT_V1",
     )));
-    let mut c = call(DegradePolicy::Pause);
+    let mut c = call();
     c.inject_context = true;
     let outcome = executor
         .run(
@@ -1431,7 +1535,7 @@ async fn responses_injection_targets_input_text_and_declares_input_pointer() {
     );
     let block = "BEGIN_POWERCONTEXT_PREPARED_CONTEXT_V1\n{\"items\":[{\"content\":\"测试命令\"}]}\nEND_POWERCONTEXT_PREPARED_CONTEXT_V1";
     *gate.prepare_result.lock().unwrap() = Some(Ok(reuse_result(block)));
-    let mut c = call(DegradePolicy::Pause);
+    let mut c = call();
     // Responses 的形态：developer 条目原样封装在前，用户消息由 input_text 部件组成。
     c.request.messages = vec![
         CanonicalMessage {
@@ -1504,7 +1608,7 @@ async fn responses_string_content_uses_a_supported_location_only_when_injected()
             2,
         );
         *gate.prepare_result.lock().unwrap() = Some(Ok(reuse_result(prepared)));
-        let mut c = call(DegradePolicy::Pause);
+        let mut c = call();
         c.request.messages[0].content = vec![serde_json::json!(user_text)];
         c.inject_context = inject;
         let outcome = executor
@@ -1563,7 +1667,7 @@ async fn empty_prepare_injects_nothing() {
         2,
     );
     // prepare 默认返回 empty（FakeGate 默认值）
-    let mut c = call(DegradePolicy::Pause);
+    let mut c = call();
     c.inject_context = true;
     executor
         .run(
@@ -1593,7 +1697,7 @@ async fn prepare_failure_still_sends_without_injection() {
     );
     *gate.prepare_result.lock().unwrap() = Some(Err(GateError::GateUnavailable("down".into())));
     let evidence = BufferedEvidenceSink::new();
-    let mut c = call(DegradePolicy::Pause);
+    let mut c = call();
     c.inject_context = true;
     let outcome = executor
         .run(
@@ -1622,7 +1726,7 @@ async fn sediment_captures_released_turn_synchronously() {
         vec![raw_response()],
         2,
     );
-    let mut c = call(DegradePolicy::Pause);
+    let mut c = call();
     c.sediment = true;
     let outcome = executor
         .run(
@@ -1667,7 +1771,7 @@ async fn blocked_turn_never_sediments() {
         vec![],
         2,
     );
-    let mut c = call(DegradePolicy::Pause);
+    let mut c = call();
     c.sediment = true;
     executor
         .run(
@@ -1681,8 +1785,8 @@ async fn blocked_turn_never_sediments() {
 }
 
 #[tokio::test]
-async fn malformed_gate_never_degrades_even_with_passthrough() {
-    // Core 可达但返回畸形响应：不是"不可用"，绝不允许降级直通（fail-closed）。
+async fn malformed_core_response_never_sends() {
+    // Core 可达但返回畸形响应：没有获准目标，不得发送。
     let (executor, renderer, transport, _g) = harness(
         vec![Err(GateError::Malformed("garbage response".into()))],
         vec![raw_response()],
@@ -1691,7 +1795,7 @@ async fn malformed_gate_never_degrades_even_with_passthrough() {
     let outcome = executor
         .run(
             request_control(),
-            call(DegradePolicy::PassthroughWithoutMemory),
+            call(),
             &RendererRef(renderer.clone()),
             &NoopEvidenceSink,
         )
@@ -1729,7 +1833,7 @@ async fn non_utf8_response_is_never_released() {
     let outcome = executor
         .run(
             control,
-            call(DegradePolicy::Pause),
+            call(),
             &RendererRef(renderer.clone()),
             &NoopEvidenceSink,
         )
@@ -1761,9 +1865,8 @@ async fn non_utf8_response_is_never_released() {
 // ---------- P1-3 / P1-4 探针 ----------
 
 #[tokio::test]
-async fn degraded_send_carries_no_injected_memory() {
-    // reviewer 探针复现：prepare 返回 PRIVATE_MEMORY_2307 → check 挂 → Passthrough
-    // → 上游收到的请求不含注入内容（P1-3）。
+async fn core_outage_never_sends_prepared_memory_or_raw_request() {
+    // 准备结果含私密记忆但 Core 检查不可用：原请求和注入结果都不能发送。
     let (executor, renderer, transport, gate) = harness(
         vec![Err(GateError::GateUnavailable("core down".into()))],
         vec![raw_response()],
@@ -1772,7 +1875,7 @@ async fn degraded_send_carries_no_injected_memory() {
     *gate.prepare_result.lock().unwrap() = Some(Ok(reuse_result(
         "BEGIN_POWERCONTEXT_PREPARED_CONTEXT_V1\nPRIVATE_MEMORY_2307\nEND_POWERCONTEXT_PREPARED_CONTEXT_V1",
     )));
-    let mut c = call(DegradePolicy::PassthroughWithoutMemory);
+    let mut c = call();
     c.inject_context = true;
     let outcome = executor
         .run(
@@ -1782,15 +1885,8 @@ async fn degraded_send_carries_no_injected_memory() {
             &NoopEvidenceSink,
         )
         .await;
-    assert!(matches!(outcome, ManagedOutcome::Degraded { .. }));
-    // 关键断言：发送的字节不含注入标记（降级必须用原始请求）
-    let sent_bytes = &transport.sends.lock().unwrap()[0];
-    let sent_str = String::from_utf8(sent_bytes.to_vec()).unwrap();
-    assert!(
-        !sent_str.contains("PRIVATE_MEMORY_2307"),
-        "降级载荷不得包含注入内容: {sent_str}"
-    );
-    assert!(sent_str.contains("hello"), "原始用户文本必须在: {sent_str}");
+    assert!(matches!(outcome, ManagedOutcome::GatePaused(_)));
+    assert!(transport.sends.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -1809,7 +1905,7 @@ async fn expired_send_verdict_never_sends() {
     let outcome = executor
         .run(
             control,
-            call(DegradePolicy::Pause),
+            call(),
             &RendererRef(renderer.clone()),
             &NoopEvidenceSink,
         )
@@ -1844,7 +1940,7 @@ async fn retry_re_admits_and_revocation_blocks_second_send() {
     let outcome = executor
         .run(
             request_control(),
-            call(DegradePolicy::Pause),
+            call(),
             &RendererRef(renderer.clone()),
             &NoopEvidenceSink,
         )
@@ -1873,7 +1969,7 @@ async fn release_expired_after_capture_withholds() {
         vec![raw_response()],
         2,
     );
-    let mut c = call(DegradePolicy::Pause);
+    let mut c = call();
     c.sediment = true;
     let outcome = executor
         .run(
@@ -1906,7 +2002,7 @@ async fn empty_valid_until_never_sends() {
     let outcome = executor
         .run(
             request_control(),
-            call(DegradePolicy::Pause),
+            call(),
             &RendererRef(renderer.clone()),
             &NoopEvidenceSink,
         )
@@ -1933,7 +2029,7 @@ async fn malformed_valid_until_never_sends() {
         let outcome = executor
             .run(
                 request_control(),
-                call(DegradePolicy::Pause),
+                call(),
                 &RendererRef(renderer.clone()),
                 &NoopEvidenceSink,
             )
@@ -1970,7 +2066,7 @@ async fn capture_duration_expires_deadline_withholds_release() {
         vec![raw_response()],
         2,
     );
-    let mut c = call(DegradePolicy::Pause);
+    let mut c = call();
     c.sediment = true;
     let outcome = executor
         .run(
@@ -2028,7 +2124,7 @@ async fn prepare_requests_memory_only_assembly() {
         2,
     );
     *gate.prepare_result.lock().unwrap() = Some(Ok(reuse_result("测试记忆内容")));
-    let mut c = call(DegradePolicy::Pause);
+    let mut c = call();
     c.inject_context = true;
     executor
         .run(
@@ -2081,7 +2177,7 @@ async fn non_enforcing_core_can_admit_retry_and_release_without_privacy_coverage
         .with_core_enforcement(false)
         .run(
             request_control(),
-            call(DegradePolicy::Pause),
+            call(),
             &RendererRef(renderer),
             &NoopEvidenceSink,
         )
@@ -2130,7 +2226,7 @@ async fn non_enforcing_core_still_requires_valid_admission_for_each_phase() {
                 .with_core_enforcement(false)
                 .run(
                     request_control(),
-                    call(DegradePolicy::Pause),
+                    call(),
                     &RendererRef(renderer),
                     &NoopEvidenceSink,
                 )
@@ -2166,7 +2262,7 @@ async fn allow_with_incomplete_coverage_pauses() {
     let outcome = executor
         .run(
             request_control(),
-            call(DegradePolicy::Pause),
+            call(),
             &RendererRef(renderer.clone()),
             &NoopEvidenceSink,
         )
@@ -2192,7 +2288,7 @@ async fn allow_without_binding_pauses() {
     let outcome = executor
         .run(
             request_control(),
-            call(DegradePolicy::Pause),
+            call(),
             &RendererRef(renderer.clone()),
             &NoopEvidenceSink,
         )
@@ -2219,7 +2315,7 @@ async fn allow_with_phase_mismatch_pauses() {
     let outcome = executor
         .run(
             request_control(),
-            call(DegradePolicy::Pause),
+            call(),
             &RendererRef(renderer.clone()),
             &NoopEvidenceSink,
         )
@@ -2245,7 +2341,7 @@ async fn allow_with_wrong_schema_pauses() {
     let outcome = executor
         .run(
             request_control(),
-            call(DegradePolicy::Pause),
+            call(),
             &RendererRef(renderer.clone()),
             &NoopEvidenceSink,
         )
@@ -2277,7 +2373,7 @@ async fn release_allow_with_incomplete_coverage_pauses() {
     let outcome = executor
         .run(
             request_control(),
-            call(DegradePolicy::Pause),
+            call(),
             &RendererRef(renderer.clone()),
             &NoopEvidenceSink,
         )
@@ -2291,8 +2387,8 @@ async fn release_allow_with_incomplete_coverage_pauses() {
 // ---------- knqiufan review 探针 ----------
 
 #[tokio::test]
-async fn gate_rejected_does_not_degrade() {
-    // P2：Core 可达但返回 401/403/422（明确拒绝）→ 不降级（不是"不可达"）。
+async fn core_rejection_never_sends() {
+    // Core 明确拒绝时没有准入，不得发送。
     let (executor, renderer, transport, _gate) = harness(
         vec![Err(GateError::GateRejected(403))],
         vec![raw_response()],
@@ -2301,14 +2397,14 @@ async fn gate_rejected_does_not_degrade() {
     let outcome = executor
         .run(
             request_control(),
-            call(DegradePolicy::PassthroughWithoutMemory),
+            call(),
             &RendererRef(renderer.clone()),
             &NoopEvidenceSink,
         )
         .await;
     assert!(
         matches!(outcome, ManagedOutcome::GatePaused(ref m) if m.contains("403")),
-        "Core 403 拒绝必须暂停，不降级。实际: {outcome:?}"
+        "Core 403 拒绝必须暂停。实际: {outcome:?}"
     );
     assert_eq!(transport.sends.lock().unwrap().len(), 0, "零发送");
 }
@@ -2327,7 +2423,7 @@ async fn sediment_uses_pristine_user_text_not_enriched() {
     *gate.prepare_result.lock().unwrap() = Some(Ok(reuse_result(
         "BEGIN_POWERCONTEXT_PREPARED_CONTEXT_V1\nOLD_MEMORY_MARKER\nEND_POWERCONTEXT_PREPARED_CONTEXT_V1",
     )));
-    let mut c = call(DegradePolicy::Pause);
+    let mut c = call();
     c.inject_context = true;
     c.sediment = true;
     executor
@@ -2365,7 +2461,7 @@ async fn typed_content_parts_preserved_in_query_and_transcript() {
         vec![raw_response()],
         2,
     );
-    let mut c = call(DegradePolicy::Pause);
+    let mut c = call();
     c.inject_context = true;
     c.sediment = true;
     // 改成 typed parts 形态
@@ -2407,7 +2503,7 @@ async fn mixed_content_preserves_non_text_parts_during_injection() {
         2,
     );
     *gate.prepare_result.lock().unwrap() = Some(Ok(reuse_result("RECALLED_MEMORY_42")));
-    let mut c = call(DegradePolicy::Pause);
+    let mut c = call();
     c.inject_context = true;
     // 混合内容：text + image_url
     c.request.messages[0].content = vec![
@@ -2449,7 +2545,7 @@ async fn multi_text_parts_memory_injected_only_once() {
         2,
     );
     *gate.prepare_result.lock().unwrap() = Some(Ok(reuse_result("UNIQUE_MARKER_XYZ")));
-    let mut c = call(DegradePolicy::Pause);
+    let mut c = call();
     c.inject_context = true;
     c.request.messages[0].content = vec![
         serde_json::json!({"type": "text", "text": "第一段"}),
@@ -2487,7 +2583,7 @@ async fn typed_parts_pointer_targets_text_field() {
         2,
     );
     *gate.prepare_result.lock().unwrap() = Some(Ok(reuse_result("TYPED_MEMORY")));
-    let mut c = call(DegradePolicy::Pause);
+    let mut c = call();
     c.inject_context = true;
     c.request.messages[0].content = vec![serde_json::json!({"type": "text", "text": "hello"})];
     executor
@@ -2523,7 +2619,7 @@ async fn typed_parts_pointer_targets_text_field() {
 
 /// 工具循环的第 `step` 个请求：同一条用户消息之后跟着 `step` 轮工具调用与输出。
 fn tool_loop_call(user_text: &str, step: usize, responses: bool) -> ManagedCall {
-    let mut c = call(DegradePolicy::Pause);
+    let mut c = call();
     c.inject_context = true;
     c.conversation_id = Some("conversation-a".into());
     let user = if responses {
@@ -2629,7 +2725,7 @@ async fn run_tool_loop(responses: bool) {
         };
         assert!(matches!(outcome, ManagedOutcome::Released { .. }));
     }
-    // 一个回合只准备一次；每一步注入同一个块、声明同一个绑定和位置。
+    // 一个回合只准备一次；每一步复用同一个块、声明同一个绑定和位置。
     assert_eq!(gate.prepare_queries.lock().unwrap().len(), 1);
     let sent = sends(&gate);
     assert_eq!(sent.len(), 3);
@@ -2685,7 +2781,7 @@ async fn responses_tool_loop_prepares_once_per_user_message() {
 }
 
 #[tokio::test]
-async fn empty_preparation_is_reused_within_the_turn() {
+async fn empty_preparation_leaves_every_step_uninjected() {
     let (executor, renderer, transport, gate) =
         harness(allow_runs(3), (0..3).map(|_| raw_response()).collect(), 2);
     for step in 0..3 {
@@ -2700,20 +2796,21 @@ async fn empty_preparation_is_reused_within_the_turn() {
         assert!(matches!(outcome, ManagedOutcome::Released { .. }));
     }
     assert_eq!(gate.prepare_queries.lock().unwrap().len(), 1);
+    // 空结果同样复用：每个请求都命中缓存的空块，等同于不注入。
     assert!(sends(&gate).iter().all(|(_, declared)| declared.is_empty()));
     assert_eq!(transport.sends.lock().unwrap().len(), 3);
 }
 
 #[tokio::test]
-async fn failed_preparation_is_retried_on_the_next_step_without_blocking() {
+async fn failed_preparation_is_retried_on_the_next_user_turn_without_blocking() {
     let (executor, renderer, transport, gate) =
         harness(allow_runs(2), (0..2).map(|_| raw_response()).collect(), 2);
     *gate.prepare_result.lock().unwrap() = Some(Err(GateError::GateUnavailable("down".into())));
-    for step in 0..2 {
+    for _ in 0..2 {
         let outcome = executor
             .run(
                 request_control(),
-                tool_loop_call("hello", step, false),
+                tool_loop_call("hello", 0, false),
                 &RendererRef(renderer.clone()),
                 &NoopEvidenceSink,
             )
@@ -2723,7 +2820,7 @@ async fn failed_preparation_is_retried_on_the_next_step_without_blocking() {
             "prepare 失败不阻塞主链路"
         );
     }
-    // 失败不缓存：第二步重新准备（这次得到空结果）。
+    // 失败不缓存：下一个用户回合重新准备（这次得到空结果）。
     assert_eq!(gate.prepare_queries.lock().unwrap().len(), 2);
     assert_eq!(transport.sends.lock().unwrap().len(), 2);
 }
@@ -2749,12 +2846,17 @@ async fn conversations_with_identical_messages_prepare_separately() {
 
 #[tokio::test]
 async fn requests_without_a_conversation_id_never_inherit_an_injection() {
-    let block = "BEGIN_POWERCONTEXT_PREPARED_CONTEXT_V1\n{\"items\":[]}\nEND_POWERCONTEXT_PREPARED_CONTEXT_V1";
+    let first = "BEGIN_POWERCONTEXT_PREPARED_CONTEXT_V1\n{\"items\":[\"memory-snapshot-a\"]}\nEND_POWERCONTEXT_PREPARED_CONTEXT_V1";
+    let second = "BEGIN_POWERCONTEXT_PREPARED_CONTEXT_V1\n{\"items\":[\"memory-snapshot-b\"]}\nEND_POWERCONTEXT_PREPARED_CONTEXT_V1";
     let (executor, renderer, _transport, gate) =
         harness(allow_runs(2), (0..2).map(|_| raw_response()).collect(), 2);
-    *gate.prepare_result.lock().unwrap() = Some(Ok(reuse_result(block)));
-    for step in 0..2 {
-        let mut c = tool_loop_call("hello", step, false);
+    {
+        let mut queue = gate.prepare_queue.lock().unwrap();
+        queue.push_back(Ok(reuse_result(first)));
+        queue.push_back(Ok(reuse_result(second)));
+    }
+    for text in ["first", "second"] {
+        let mut c = tool_loop_call(text, 0, false);
         c.conversation_id = None;
         executor
             .run(
@@ -2765,11 +2867,278 @@ async fn requests_without_a_conversation_id_never_inherit_an_injection() {
             )
             .await;
     }
-    // 每个请求各自准备；第二次准备返回空，第二个请求不得沿用第一个请求的块。
+    // 没有会话 ID 时每个用户回合各自准备，第二个请求带自己的块，不沿用第一个请求的块。
     assert_eq!(gate.prepare_queries.lock().unwrap().len(), 2);
     let sent = sends(&gate);
-    assert_eq!(sent[0].1.len(), 1);
-    assert!(sent[1].1.is_empty());
+    assert_eq!(sent.len(), 2);
+    assert!(sent[0].0.contains("memory-snapshot-a"));
+    assert!(!sent[0].0.contains("memory-snapshot-b"));
+    assert!(sent[1].0.contains("memory-snapshot-b"));
+    assert!(!sent[1].0.contains("memory-snapshot-a"));
+}
+
+#[tokio::test]
+async fn evidence_records_the_turn_kind_for_chat_and_responses_requests() {
+    let (executor, renderer, _transport, _gate) =
+        harness(allow_runs(5), (0..5).map(|_| raw_response()).collect(), 2);
+    let evidence = BufferedEvidenceSink::new();
+    let r = RendererRef(renderer.clone());
+
+    let mut user_turn = call();
+    user_turn.inject_context = true;
+    let mut assistant_only = call();
+    assistant_only.inject_context = true;
+    assistant_only.request.messages = vec![CanonicalMessage {
+        role: Role::Assistant,
+        content: vec![serde_json::json!("done")],
+        content_null: false,
+        tool_calls: None,
+        tool_call_id: None,
+        extra_fields: Default::default(),
+    }];
+    let mut empty = call();
+    empty.inject_context = true;
+    empty.request.messages.clear();
+
+    executor
+        .run(request_control(), user_turn, &r, &evidence)
+        .await;
+    executor
+        .run(
+            request_control(),
+            tool_loop_call("hello", 1, false),
+            &r,
+            &evidence,
+        )
+        .await;
+    executor
+        .run(
+            request_control(),
+            tool_loop_call("hello", 1, true),
+            &pc_gateway_protocol::OpenAiResponsesRenderer,
+            &evidence,
+        )
+        .await;
+    executor
+        .run(request_control(), assistant_only, &r, &evidence)
+        .await;
+    executor.run(request_control(), empty, &r, &evidence).await;
+
+    let kinds: Vec<Option<TurnKind>> = evidence.calls().iter().map(|call| call.turn_kind).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            Some(TurnKind::UserTurn),
+            Some(TurnKind::ToolContinuation),
+            Some(TurnKind::ToolContinuation),
+            Some(TurnKind::AssistantOnly),
+            Some(TurnKind::Empty),
+        ]
+    );
+    // 只有用户回合准备并注入，其余回合都跳过准备。
+    let skipped: Vec<bool> = evidence
+        .calls()
+        .iter()
+        .map(|call| call.prepare_skipped)
+        .collect();
+    assert_eq!(skipped, vec![false, true, true, true, true]);
+}
+
+#[tokio::test]
+async fn a_tool_continuation_without_a_conversation_id_is_not_prepared() {
+    let block = "BEGIN_POWERCONTEXT_PREPARED_CONTEXT_V1\n{\"items\":[]}\nEND_POWERCONTEXT_PREPARED_CONTEXT_V1";
+    let (executor, renderer, transport, gate) =
+        harness(allow_runs(2), (0..2).map(|_| raw_response()).collect(), 2);
+    let evidence = BufferedEvidenceSink::new();
+    let r = RendererRef(renderer.clone());
+
+    let mut continuation = tool_loop_call("hello", 1, false);
+    continuation.conversation_id = None;
+    executor
+        .run(request_control(), continuation, &r, &evidence)
+        .await;
+
+    *gate.prepare_result.lock().unwrap() = Some(Ok(reuse_result(block)));
+    let mut next_turn = tool_loop_call("next question", 0, false);
+    next_turn.conversation_id = None;
+    executor
+        .run(request_control(), next_turn, &r, &evidence)
+        .await;
+
+    // 没有会话 ID 的工具续写无从复用，不检索也不注入；用户回合照常准备并注入。
+    assert_eq!(gate.prepare_queries.lock().unwrap().len(), 1);
+    assert_eq!(gate.prepare_queries.lock().unwrap()[0], "next question");
+    let sent = sends(&gate);
+    assert!(sent[0].1.is_empty());
+    assert_eq!(sent[1].1.len(), 1);
+    assert_eq!(transport.sends.lock().unwrap().len(), 2);
+    assert_eq!(
+        executor.turn_counters(),
+        TurnCounterSnapshot {
+            user_turn: 1,
+            tool_continuation: 1,
+            assistant_only: 0,
+            empty: 0,
+            skipped_prepare: 1,
+        }
+    );
+    let kinds: Vec<Option<TurnKind>> = evidence.calls().iter().map(|call| call.turn_kind).collect();
+    assert_eq!(
+        kinds,
+        vec![Some(TurnKind::ToolContinuation), Some(TurnKind::UserTurn)]
+    );
+    let calls = evidence.calls();
+    assert!(calls[0].prepare_skipped, "工具续写跳过了准备");
+    assert!(!calls[1].prepare_skipped, "用户回合照常准备");
+}
+
+#[tokio::test]
+async fn a_responses_developer_tail_still_prepares_and_injects() {
+    let block = "BEGIN_POWERCONTEXT_PREPARED_CONTEXT_V1\n{\"items\":[]}\nEND_POWERCONTEXT_PREPARED_CONTEXT_V1";
+    let (executor, _renderer, _transport, gate) = harness(allow_runs(1), vec![raw_response()], 2);
+    *gate.prepare_result.lock().unwrap() = Some(Ok(reuse_result(block)));
+    let evidence = BufferedEvidenceSink::new();
+    let mut c = call();
+    c.inject_context = true;
+    c.request.messages = vec![
+        CanonicalMessage {
+            role: Role::User,
+            content: vec![serde_json::json!({"type": "input_text", "text": "继续"})],
+            content_null: false,
+            tool_calls: None,
+            tool_call_id: None,
+            extra_fields: Default::default(),
+        },
+        // 入口把非用户 Responses item 封装为 Role::Tool 承载；尾部 developer 不隐藏该用户回合。
+        CanonicalMessage {
+            role: Role::Tool,
+            content: vec![serde_json::json!({
+                "type": "message",
+                "role": "developer",
+                "content": [{"type": "input_text", "text": "harness reminder"}],
+            })],
+            content_null: false,
+            tool_calls: None,
+            tool_call_id: None,
+            extra_fields: Default::default(),
+        },
+    ];
+    executor
+        .run(
+            request_control(),
+            c,
+            &pc_gateway_protocol::OpenAiResponsesRenderer,
+            &evidence,
+        )
+        .await;
+
+    assert_eq!(gate.prepare_queries.lock().unwrap().len(), 1);
+    assert_eq!(sends(&gate)[0].1.len(), 1);
+    let call = evidence.calls().pop().unwrap();
+    assert_eq!(call.turn_kind, Some(TurnKind::UserTurn));
+    assert!(!call.prepare_skipped);
+}
+
+#[tokio::test]
+async fn an_assistant_only_tail_without_a_replay_entry_does_not_prepare_or_inject() {
+    let (executor, renderer, _transport, gate) = harness(allow_runs(1), vec![raw_response()], 2);
+    let evidence = BufferedEvidenceSink::new();
+    let mut c = call();
+    c.inject_context = true;
+    c.request.messages.push(CanonicalMessage {
+        role: Role::Assistant,
+        content: vec![serde_json::json!("done")],
+        content_null: false,
+        tool_calls: None,
+        tool_call_id: None,
+        extra_fields: Default::default(),
+    });
+    executor
+        .run(
+            request_control(),
+            c,
+            &RendererRef(renderer.clone()),
+            &evidence,
+        )
+        .await;
+
+    assert!(gate.prepare_queries.lock().unwrap().is_empty());
+    assert!(sends(&gate)[0].1.is_empty());
+    let call = evidence.calls().pop().unwrap();
+    assert_eq!(call.turn_kind, Some(TurnKind::AssistantOnly));
+    assert!(call.prepare_skipped);
+    assert_eq!(executor.turn_counters().skipped_prepare, 1);
+}
+
+#[tokio::test]
+async fn a_replayed_tool_continuation_is_not_skipped() {
+    let block = "BEGIN_POWERCONTEXT_PREPARED_CONTEXT_V1\n{\"items\":[]}\nEND_POWERCONTEXT_PREPARED_CONTEXT_V1";
+    let (executor, renderer, _transport, gate) =
+        harness(allow_runs(2), (0..2).map(|_| raw_response()).collect(), 2);
+    *gate.prepare_result.lock().unwrap() = Some(Ok(reuse_result(block)));
+    for step in 0..2 {
+        executor
+            .run(
+                request_control(),
+                tool_loop_call("hello", step, false),
+                &RendererRef(renderer.clone()),
+                &NoopEvidenceSink,
+            )
+            .await;
+    }
+
+    // 命中重放：工具续写复用同一个块，不发起新的准备。
+    assert_eq!(gate.prepare_queries.lock().unwrap().len(), 1);
+    let sent = sends(&gate);
+    assert_eq!(sent.len(), 2);
+    assert!(sent.iter().all(|(_, declared)| declared.len() == 1));
+    assert_eq!(
+        executor.turn_counters(),
+        TurnCounterSnapshot {
+            user_turn: 1,
+            tool_continuation: 1,
+            assistant_only: 0,
+            empty: 0,
+            skipped_prepare: 0,
+        }
+    );
+}
+
+#[tokio::test]
+async fn an_assistant_only_tail_reuses_the_turn_block() {
+    let block = "BEGIN_POWERCONTEXT_PREPARED_CONTEXT_V1\n{\"items\":[]}\nEND_POWERCONTEXT_PREPARED_CONTEXT_V1";
+    let (executor, renderer, _transport, gate) =
+        harness(allow_runs(2), (0..2).map(|_| raw_response()).collect(), 2);
+    *gate.prepare_result.lock().unwrap() = Some(Ok(reuse_result(block)));
+    let r = RendererRef(renderer.clone());
+
+    let mut user_turn = call();
+    user_turn.inject_context = true;
+    user_turn.conversation_id = Some("conversation-a".into());
+    executor
+        .run(request_control(), user_turn, &r, &NoopEvidenceSink)
+        .await;
+
+    // 同一会话、同一锚点的助手尾部：复用本轮已准备的块，不再查询。
+    let mut assistant = call();
+    assistant.inject_context = true;
+    assistant.conversation_id = Some("conversation-a".into());
+    assistant.request.messages.push(CanonicalMessage {
+        role: Role::Assistant,
+        content: vec![serde_json::json!("done")],
+        content_null: false,
+        tool_calls: None,
+        tool_call_id: None,
+        extra_fields: Default::default(),
+    });
+    executor
+        .run(request_control(), assistant, &r, &NoopEvidenceSink)
+        .await;
+
+    assert_eq!(gate.prepare_queries.lock().unwrap().len(), 1);
+    let sent = sends(&gate);
+    assert_eq!(sent.len(), 2);
+    assert!(sent.iter().all(|(_, declared)| declared.len() == 1));
 }
 
 #[tokio::test]
@@ -2790,7 +3159,7 @@ async fn concurrent_requests_of_a_turn_commit_one_prepared_value() {
         ),
         executor.run(
             request_control(),
-            tool_loop_call("hello", 1, false),
+            tool_loop_call("hello", 0, false),
             &r,
             &NoopEvidenceSink
         ),
@@ -2804,11 +3173,11 @@ async fn concurrent_requests_of_a_turn_commit_one_prepared_value() {
     );
     *gate.prepare_barrier.lock().unwrap() = None;
 
-    // 稍后的同一回合请求重放已提交的那一份。
+    // 稍后的同一用户回合重试重放已提交的那一份。
     executor
         .run(
             request_control(),
-            tool_loop_call("hello", 2, false),
+            tool_loop_call("hello", 0, false),
             &r,
             &NoopEvidenceSink,
         )
@@ -2880,7 +3249,7 @@ async fn a_late_preparation_from_an_earlier_turn_does_not_replace_the_current_tu
     );
     assert!(matches!(late, ManagedOutcome::Released { .. }));
     assert!(matches!(current, ManagedOutcome::Released { .. }));
-    // 当前回合的续写仍重放它已提交的内容，不再准备。
+    // 当前回合的续写复用已提交的内容，不触发新的准备。
     executor
         .run(
             request_control(),
@@ -2901,6 +3270,10 @@ async fn a_late_preparation_from_an_earlier_turn_does_not_replace_the_current_tu
             .all(|(body, _)| body.contains("memory-snapshot-2")
                 && !body.contains("memory-snapshot-3"))
     );
+    // 两步都注入当前回合已提交的内容。
+    assert!(current_turn_sends
+        .iter()
+        .all(|(_, declared)| declared.len() == 1));
 }
 
 // ---------- #2407：每个用户回合在终止响应时沉淀一次规范化记录 ----------
@@ -3135,7 +3508,7 @@ async fn a_failed_capture_still_releases_and_is_recorded() {
         harness(allow_runs(1), vec![chat_final_response("done")], 2);
     *gate.capture_error.lock().unwrap() = Some(GateError::GateUnavailable("down".into()));
     let evidence = BufferedEvidenceSink::new();
-    let mut c = call(DegradePolicy::Pause);
+    let mut c = call();
     c.sediment = true;
     let outcome = executor
         .run(
@@ -3167,7 +3540,7 @@ async fn a_blocked_release_is_never_captured() {
         vec![chat_final_response("secret answer")],
         2,
     );
-    let mut c = call(DegradePolicy::Pause);
+    let mut c = call();
     c.sediment = true;
     let outcome = executor
         .run(
@@ -3182,13 +3555,13 @@ async fn a_blocked_release_is_never_captured() {
 }
 
 #[tokio::test]
-async fn a_degraded_delivery_is_never_captured() {
+async fn core_outage_is_neither_delivered_nor_captured() {
     let (executor, renderer, transport, gate) = harness(
         vec![Err(GateError::GateUnavailable("down".into()))],
         vec![chat_final_response("unchecked answer")],
         2,
     );
-    let mut c = call(DegradePolicy::PassthroughWithoutMemory);
+    let mut c = call();
     c.sediment = true;
     let outcome = executor
         .run(
@@ -3198,8 +3571,8 @@ async fn a_degraded_delivery_is_never_captured() {
             &NoopEvidenceSink,
         )
         .await;
-    assert!(matches!(outcome, ManagedOutcome::Degraded { .. }));
-    assert_eq!(transport.sends.lock().unwrap().len(), 1);
+    assert!(matches!(outcome, ManagedOutcome::GatePaused(_)));
+    assert!(transport.sends.lock().unwrap().is_empty());
     assert!(gate.captured.lock().unwrap().is_empty());
 }
 
@@ -3520,7 +3893,7 @@ async fn terminal_evidence_covers_zero_send_release_refusal_and_paid_possibility
             1,
         ),
         ("gate_error", Terminal::GatePaused, Sending::NoSend, 0),
-        ("degraded", Terminal::Degraded, Sending::ResponseReceived, 1),
+        ("core_unavailable", Terminal::GatePaused, Sending::NoSend, 0),
     ] {
         let mut admission = result(
             CheckPhase::BeforeSend,
@@ -3550,7 +3923,7 @@ async fn terminal_evidence_covers_zero_send_release_refusal_and_paid_possibility
         if case == "release_expired" {
             release.valid_until = "2000-01-01T00:00:00Z".into();
         }
-        let initial = if matches!(case, "gate_error" | "degraded") {
+        let initial = if matches!(case, "gate_error" | "core_unavailable") {
             Err(GateError::GateUnavailable(
                 "SENSITIVE_PROVIDER_ERROR".into(),
             ))
@@ -3576,16 +3949,7 @@ async fn terminal_evidence_covers_zero_send_release_refusal_and_paid_possibility
         let control = request_control();
         let observation = control.observation();
         let outcome = executor
-            .run(
-                control,
-                call(if case == "degraded" {
-                    DegradePolicy::PassthroughWithoutMemory
-                } else {
-                    DegradePolicy::Pause
-                }),
-                &RendererRef(renderer),
-                &evidence,
-            )
+            .run(control, call(), &RendererRef(renderer), &evidence)
             .await;
         let calls = evidence.calls();
         assert_eq!(calls.len(), 1, "{case}");
@@ -3669,8 +4033,7 @@ async fn interrupted_model_send_keeps_paid_possibility_and_observed_stop_facts()
         let cancellation = control.cancellation();
         let observation = control.observation();
         let renderer = RendererRef(renderer);
-        let mut future =
-            Box::pin(executor.run(control, call(DegradePolicy::Pause), &renderer, &evidence));
+        let mut future = Box::pin(executor.run(control, call(), &renderer, &evidence));
         assert!(
             std::future::poll_fn(|cx| std::task::Poll::Ready(future.as_mut().poll(cx)))
                 .await
@@ -3733,12 +4096,7 @@ async fn readmission_evidence_keeps_each_real_attempt_and_release_order() {
         .extend([None, None, Some(hold.clone())]);
     let evidence = BufferedEvidenceSink::new();
     let renderer = RendererRef(renderer);
-    let mut future = Box::pin(executor.run(
-        request_control(),
-        call(DegradePolicy::Pause),
-        &renderer,
-        &evidence,
-    ));
+    let mut future = Box::pin(executor.run(request_control(), call(), &renderer, &evidence));
     assert!(
         std::future::poll_fn(|cx| std::task::Poll::Ready(future.as_mut().poll(cx)))
             .await
@@ -3805,12 +4163,7 @@ async fn failing_or_blocked_full_evidence_output_cannot_change_release_or_cancel
         .unwrap();
         let (executor, renderer, _, _) = harness(allow_runs(1), vec![raw_response()], 1);
         let outcome = executor
-            .run(
-                request_control(),
-                call(DegradePolicy::Pause),
-                &RendererRef(renderer),
-                &sink,
-            )
+            .run(request_control(), call(), &RendererRef(renderer), &sink)
             .await;
         assert!(matches!(outcome, ManagedOutcome::Released { .. }));
         entered_rx
@@ -3834,8 +4187,7 @@ async fn failing_or_blocked_full_evidence_output_cannot_change_release_or_cancel
         let observation = control.observation();
         let cancellation = control.cancellation();
         let renderer = RendererRef(renderer);
-        let mut future =
-            Box::pin(executor.run(control, call(DegradePolicy::Pause), &renderer, &sink));
+        let mut future = Box::pin(executor.run(control, call(), &renderer, &sink));
         assert!(
             std::future::poll_fn(|cx| std::task::Poll::Ready(future.as_mut().poll(cx)))
                 .await
@@ -3867,12 +4219,7 @@ async fn failing_or_blocked_full_evidence_output_cannot_change_release_or_cancel
         );
         assert!(matches!(
             executor
-                .run(
-                    request_control(),
-                    call(DegradePolicy::Pause),
-                    &RendererRef(renderer),
-                    &sink
-                )
+                .run(request_control(), call(), &RendererRef(renderer), &sink)
                 .await,
             ManagedOutcome::Withheld { .. }
         ));
@@ -3903,7 +4250,7 @@ async fn partial_response_facts_survive_without_claiming_complete_delivery_or_us
         executor
             .run(
                 request_control(),
-                call(DegradePolicy::Pause),
+                call(),
                 &RendererRef(renderer),
                 &evidence
             )
@@ -3954,7 +4301,7 @@ async fn withheld_recoverability_is_classified_by_the_executor() {
             let outcome = executor
                 .run(
                     request_control(),
-                    call(DegradePolicy::Pause),
+                    call(),
                     &RendererRef(renderer),
                     &NoopEvidenceSink,
                 )
@@ -4040,6 +4387,11 @@ async fn a_stale_reuse_proof_drops_the_replay_and_prepares_once_more() {
     );
     let checked: Vec<_> = sends(&gate).into_iter().map(|(body, _)| body).collect();
     assert_eq!(checked.len(), 4);
+    let declared: Vec<_> = sends(&gate)
+        .into_iter()
+        .map(|(_, contexts)| contexts.len())
+        .collect();
+    assert_eq!(declared, vec![1, 1, 1, 1], "刷新后必须重新声明注入位置");
     assert!(checked[0].contains("memory-snapshot-1"));
     assert!(checked[1].contains("memory-snapshot-1"));
     assert!(checked[2].contains("memory-snapshot-2") && !checked[2].contains("memory-snapshot-1"));
@@ -4092,7 +4444,7 @@ async fn code_evidence_is_requested_only_when_enabled() {
         harness(allow_runs(2), (0..2).map(|_| raw_response()).collect(), 2);
     let r = RendererRef(renderer.clone());
     for include_code in [false, true] {
-        let mut c = call(DegradePolicy::Pause);
+        let mut c = call();
         c.inject_context = true;
         c.include_code = include_code;
         executor
@@ -4159,7 +4511,7 @@ async fn rendered_capacity_includes_prepared_context_and_replay() {
                 ManagedCall {
                     inject_context: true,
                     conversation_id: Some("capacity-test".into()),
-                    ..call(DegradePolicy::Pause)
+                    ..call()
                 },
                 &RendererRef(renderer.clone()),
                 &NoopEvidenceSink,
@@ -4176,16 +4528,9 @@ async fn rendered_capacity_includes_prepared_context_and_replay() {
 #[tokio::test]
 async fn response_capacity_withholds_without_retry_and_preserves_possible_billing() {
     use pc_gateway_evidence::{AttemptOutcome, EvidenceEvent, Sending, Terminal};
-    for degrade in [
-        DegradePolicy::Pause,
-        DegradePolicy::PassthroughWithoutMemory,
-    ] {
+    {
         for partial in [false, true] {
-            let check = if degrade == DegradePolicy::Pause {
-                Ok(result(CheckPhase::BeforeSend, CheckDecision::Allow, &[]))
-            } else {
-                Err(GateError::GateUnavailable("offline".into()))
-            };
+            let check = Ok(result(CheckPhase::BeforeSend, CheckDecision::Allow, &[]));
             let send = if partial {
                 SendOutcome::IncompleteResponse {
                     reason: SendIndeterminateReason::BufferLimitExceeded,
@@ -4200,7 +4545,7 @@ async fn response_capacity_withholds_without_retry_and_preserves_possible_billin
             let observation = control.observation();
             let evidence = BufferedEvidenceSink::new();
             let outcome = executor
-                .run(control, call(degrade), &RendererRef(renderer), &evidence)
+                .run(control, call(), &RendererRef(renderer), &evidence)
                 .await;
             assert!(
                 matches!(outcome, ManagedOutcome::Withheld { reason_codes, .. }
@@ -4255,10 +4600,7 @@ async fn real_body_timeout_exports_timeout_attempt_and_unknown_usage_without_rel
             Ok(())
         }
     }
-    for degrade in [
-        DegradePolicy::Pause,
-        DegradePolicy::PassthroughWithoutMemory,
-    ] {
+    {
         for stream in [false, true] {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap();
@@ -4292,20 +4634,16 @@ async fn real_body_timeout_exports_timeout_attempt_and_unknown_usage_without_rel
                 socket.write_all(format!("HTTP/1.1 201 Created\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{partial}", partial.len() + 100).as_bytes()).await.unwrap();
                 let _ = finish_rx.await;
             });
-            let verdict = if degrade == DegradePolicy::Pause {
-                Ok(result(CheckPhase::BeforeSend, CheckDecision::Allow, &[]))
-            } else {
-                Err(GateError::GateUnavailable("SYNTHETIC_GATE_SECRET".into()))
-            };
+            let mut verdict = result(CheckPhase::BeforeSend, CheckDecision::Allow, &[]);
+            verdict.target_endpoint = Some(format!("http://{address}/SYNTHETIC_PATH"));
+            let verdict = Ok(verdict);
             let (_, renderer, _, gate) = harness(vec![verdict], vec![], 3);
             let executor = Executor::new(
                 FakeGateRef(gate.clone()),
                 ReqwestTransport::new(Duration::from_millis(250)),
                 NonZeroU32::new(3).unwrap(),
             );
-            let mut call = call(degrade);
-            call.target_url =
-                format!("http://SYNTHETIC_USER:SYNTHETIC_PASSWORD@{address}/SYNTHETIC_PATH");
+            let mut call = call();
             call.request.stream = stream;
             let control = request_control();
             let observation = control.observation();
@@ -4386,7 +4724,7 @@ async fn subscription_final_bytes_are_checked_and_auth_metadata_stays_outside_co
         vec![raw_response()],
         2,
     );
-    let mut call = call(DegradePolicy::Pause);
+    let mut call = call();
     call.request.output_limits.max_output_tokens = None;
     call.headers.extend([
         ("chatgpt-account-id".into(), "synthetic-account".into()),
@@ -4469,10 +4807,10 @@ async fn a_terminal_responses_turn_keeps_its_prefix_for_extraction() {
         transport.sends.lock().unwrap()[0],
         "the prefix is the exact body sent upstream"
     );
-    assert_eq!(
-        serde_json::Value::from(prefix.response_output.clone()),
-        output
-    );
+    let pc_gateway_core::PrefixOutput::Responses(items) = &prefix.response_output else {
+        panic!("expected a Responses prefix");
+    };
+    assert_eq!(serde_json::Value::from(items.clone()), output);
     assert!(executor.prefix(&handle, "project:other").is_none());
     // 前缀规模取自终止响应的用量，供 Core 判断复用前缀是否更便宜。
     assert_eq!(metadata[0]["prefix_input_tokens"], 10);

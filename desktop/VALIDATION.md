@@ -4016,3 +4016,86 @@ SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk CARGO_PROFILE_DE
 uv run --no-sync python desktop/tests/real_server.py --product-qualification sqlite-dsh-receipt-f1db1dac-v1 --wheel desktop/.artifacts/dsh-receipt-rereview-wheel/powercontext-1.5.2.dev0+gf1db1dac8-py3-none-any.whl
 make contract-test
 ```
+
+## Server c407025 source metadata protocol qualification
+
+`sqlite-source-metadata-c407025-v1` covers all thirteen Desktop protocol operations against Server source
+`c407025b05b18364848084412324acce7781dbc7`. The contract adds caller `metadata` to Source detail and list responses as
+an optional field: a current Server always sends an object (empty when the Source has no caller metadata), while a client
+talking to an earlier Server decodes the omission as null instead of failing.
+
+- Normalized OpenAPI SHA-256: `90571f6bb831c24996485e3527eb7b1ac1f41eb6921c015ff9daa8603a5f198a`.
+- Wheel: `powercontext-0.1.dev2+gc407025b0-py3-none-any.whl`.
+- Wheel SHA-256: `b436824a0bca98c950778a9599c141f65b19d3d5c1cc84f44ccfafced8c8486c`.
+
+On 2026-11-25, Linux x86_64 (WSL2) with Python 3.14 and that wheel passed static Bearer mode with an enforced token:
+unauthenticated requests returned 401, and the bundled Python client exercised all thirteen operations. A captured content
+Source round-tripped nested objects, Unicode and an empty metadata value through the list and detail responses.
+
+The native `server_probe` was not rebuilt for this record because the validation environment has no Rust toolchain. This
+record therefore establishes HTTP protocol compatibility between the new client contract and the exact wheel; it does not
+establish native-probe, installed-WebView, Windows/macOS or release acceptance. Mixed-version decoding of an omitted field
+is covered by a client `MockTransport` regression, not by this real-Server probe.
+
+Reproduce against the recorded artifact:
+
+```sh
+uv build --wheel --out-dir /tmp/pc-wheel-meta3
+uv pip install --python /tmp/pc-venv-meta3/bin/python \
+  "/tmp/pc-wheel-meta3/powercontext-0.1.dev2+gc407025b0-py3-none-any.whl[server,cli]"
+POWERCONTEXT_SERVER_ACCESS_MODE=enforced POWERCONTEXT_SERVER_AUTH_TOKEN=qualification-token \
+  /tmp/pc-venv-meta3/bin/powercontext server run --host 127.0.0.1 --port 8242 --no-env-file
+```
+
+## Server 7b58ce2 source content limit protocol qualification
+
+`sqlite-source-content-limit-7b58ce2-v1` covers all thirteen Desktop protocol operations against Server source
+`7b58ce2a601dc099966363667e0d040647fc3dff`. The contract makes the Content Source character limit a deployment
+setting, adds `GET /v1/source-limits`, applies the limit to every Content Source write path, and reports the effective
+value in the MCP capture schemas; the Desktop operations and their request or response shapes are unchanged.
+
+- Normalized OpenAPI SHA-256: `29f33308b74ff51bdd3d9825f85d7dd5a2308c80a476c6b1badf32a850e662f5`.
+- Wheel: `powercontext-0.1.dev2+g7b58ce2a6-py3-none-any.whl`.
+- Wheel SHA-256: `addb6322cc6f875a4a7cccc13f87146b901928b8e43dcfc0153ed8f5d3b997b3`.
+
+On 2026-11-27, Linux x86_64 (WSL2) with Python 3.14 and that wheel passed static Bearer mode with an enforced token:
+unauthenticated requests returned 401, and the bundled Python client exercised all thirteen operations. The Server ran
+with `POWERCONTEXT_SERVER_SOURCE_CONTENT_MAX_CHARS=64`: `GET /v1/source-limits` reported 64 and the 1,000,000-character
+ceiling; a 64-character capture was accepted and a 65-character capture returned `422 invalid_request` naming the
+limit; `POST /v1/scopes/{scope_id}/sources` accepted 64 string characters and a JSON value whose canonical text is 64
+characters, and rejected the corresponding 65-character writes with the same `422`.
+
+The native `server_probe` was not rebuilt for this record because the validation environment has no Rust toolchain. This
+record therefore establishes HTTP protocol compatibility between the new client contract and the exact wheel; it does not
+establish native-probe, installed-WebView, Windows/macOS or release acceptance.
+
+Reproduce against the recorded artifact:
+
+```sh
+uv build --wheel --out-dir /tmp/pc-wheel-limit8
+uv pip install --python /tmp/pc-venv-limit7/bin/python \
+  "/tmp/pc-wheel-limit8/powercontext-0.1.dev2+g7b58ce2a6-py3-none-any.whl[server,cli]"
+POWERCONTEXT_SERVER_ACCESS_MODE=enforced POWERCONTEXT_SERVER_AUTH_TOKEN=qualification-token \
+  POWERCONTEXT_SERVER_SOURCE_CONTENT_MAX_CHARS=64 \
+  /tmp/pc-venv-limit7/bin/powercontext server run --host 127.0.0.1 --port 8246 --no-env-file
+```
+
+## DSH receipt and source metadata protocol qualification
+
+The native Desktop probe exercised the thirteen registered operations against the SQLite Server wheel built from
+`0943e609d5618448753d6e489eda0042bebc5fd7` on macOS. Profile `sqlite-dsh-receipt-0943e609-v1` includes the
+DSH receipt changes and the updated Content Source contract.
+
+- Wheel: `powercontext-1.5.2.dev691+g0943e609d-py3-none-any.whl`
+- Wheel SHA-256: `5f127db0e7612dd0ff02996f21d4a4780fae89f4bbfe5ce05f9cf8c578ba583c`
+- Normalized OpenAPI SHA-256: `c885773006f0b9813c692d6401b718d5273d1dcb2c66f3bef40e925a422b264b`
+
+All four loopback cases passed with independent Server processes: anonymous HTTP, Bearer HTTP, HTTPS with a base
+path and Bearer authentication, and provider-backed access. In every case the client reported an unknown outcome
+after losing the response to a committed write and did not replay the write. The provider case also checked that
+revoking access blocks a subsequent read under the same identity. This probe covers native transport and Server behavior.
+
+```sh
+cargo build --locked --manifest-path desktop/src-tauri/Cargo.toml --example server_probe
+uv run python desktop/tests/real_server.py --product-qualification sqlite-dsh-receipt-0943e609-v1 --wheel "$WHEEL"
+```
