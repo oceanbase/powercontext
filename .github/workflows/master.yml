@@ -1885,31 +1885,69 @@ jobs:
   knowledge-base:
     needs: [quality, tests]
     if: ${{ !cancelled() && needs.quality.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.tests.result) && (fromJSON(needs.quality.outputs.suites || '{}').knowledge_base) }}
-    runs-on: ubuntu-24.04
+    runs-on: powercontext-ci-standard
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-python-env
+        id: python-env
         with:
           python-version: '3.12'
+          sync-args: '--extra knowledge-base --group knowledge-base-tests'
+          save-cache: 'false'
+      - name: Save plugin Python downloads
+        if: steps.python-env.outputs.cache-hit != 'true'
+        uses: ./.github/actions/cache-save
+        with:
+          path: ${{ steps.python-env.outputs.cache-path }}
+          key: ${{ steps.python-env.outputs.cache-key }}
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
-          cache: npm
-          cache-dependency-path: frontend/knowledge-base/package-lock.json
+          package-manager-cache: false
+      - uses: ./.github/actions/cache-npm
+        id: dashboard-npm-cache
+        with:
+          cache-dependency-glob: frontend/knowledge-base/package-lock.json
+      - name: Install Dashboard dependencies
+        run: node "$PC_CI_NODE_INSTALLER" npm ci --prefix frontend/knowledge-base --no-audit --no-fund
+      - name: Save Dashboard npm downloads
+        if: steps.dashboard-npm-cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/cache-save
+        with:
+          path: ${{ steps.dashboard-npm-cache.outputs.cache-path }}
+          key: ${{ steps.dashboard-npm-cache.outputs.cache-key }}
       - name: Build and verify plugin Dashboard assets
         run: |
-          npm ci --prefix frontend/knowledge-base --no-audit --no-fund
           npm run build --prefix frontend/knowledge-base
           git diff --exit-code -- plugins/knowledge-base/ui
-      - name: Install plugin dependencies
-        run: uv sync --locked --extra knowledge-base --group knowledge-base-tests
       - name: Check plugin types with its optional dependencies
         run: uv run --no-sync ty check --no-force-exclude plugins/knowledge-base
+      - name: Identify the Playwright browser cache
+        id: browser-key
+        run: |
+          echo "PLAYWRIGHT_BROWSERS_PATH=$RUNNER_TEMP/playwright-browsers" >> "$GITHUB_ENV"
+          PYTHONPATH="$PWD/scripts" uv run --no-sync python - <<'PY'
+          from importlib.metadata import version
+          from ci_cache import platform_key, write_command_file
+
+          write_command_file("GITHUB_OUTPUT", {"key": f"playwright-v1-{platform_key()}-{version('playwright')}"})
+          PY
+      - uses: ./.github/actions/cache-restore
+        id: browser-cache
+        with:
+          path: ${{ env.PLAYWRIGHT_BROWSERS_PATH }}
+          key: ${{ steps.browser-key.outputs.key }}
       - name: Install browser for plugin navigation regressions
         run: uv run --no-sync playwright install --with-deps chromium
+      - name: Save Playwright browser downloads
+        if: steps.browser-cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/cache-save
+        with:
+          path: ${{ env.PLAYWRIGHT_BROWSERS_PATH }}
+          key: ${{ steps.browser-key.outputs.key }}
       - name: Exercise Server, Worker, revision lifecycle and real OCR
         run: |
           uv run --no-sync pytest --basetemp "$RUNNER_TEMP/knowledge-base-e2e" \
