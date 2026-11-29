@@ -573,6 +573,103 @@ def test_dedicated_fence_cannot_commit_another_family(tmp_path):
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("source_blocked", [False, True])
+def test_memory_dream_fairness_after_restart_only_yields_to_runnable_sources(tmp_path, source_blocked):
+    from sqlalchemy import update
+
+    from powercontext.builtin.dream.models import CreateDreamRunRequest, DreamPlan
+    from powercontext.builtin.persistence.dream import DreamRepository
+    from powercontext.builtin.persistence.memory_recovery import current_memory_block
+    from powercontext.builtin.persistence.tables import ARTIFACT_PROCESSING_INTENTS_TABLE
+    from powercontext.builtin.runtime.atomic_memory_recovery import atomic_memory_processing_block
+    from powercontext.builtin.runtime.processing_contracts import ArtifactProcessingBlockedError
+
+    class NoChangeGenerator:
+        config_id = "memory-fairness-test"
+
+        async def generate(self, value):
+            return GenerationResult(output=DreamPlan(outcome="no_change", reason="No supported change."))
+
+    async def scenario():
+        config = BuiltinConfig(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'memory-fairness.db'}"))
+        intents = ArtifactProcessingIntentRepository()
+        generator = NoChangeGenerator()
+        async with _open_sqlite(config, tables=BUILTIN_TABLES) as profile:
+            contexts, assignment = await prepare(profile, "memory")
+            await process_family_invocation(contexts, assignment, config=config)
+            target = (await contexts.atomic_memory.for_scope(assignment.scope_id).list()).items[0].ref
+            await contexts.records.create_source(
+                assignment.scope_id, "content", "New evidence. " * (1000 if source_blocked else 1)
+            )
+            if source_blocked:
+                contexts.atomic_memory_processor.config = replace(
+                    contexts.atomic_memory_processor.config, input_tokens_limit=4000
+                )
+                with pytest.raises(ArtifactProcessingBlockedError):
+                    await contexts.process_memory(assignment.scope_id, 1)
+            async with profile.database.transaction() as connection:
+                block = await current_memory_block(connection, assignment.scope_id, assignment.binding_name)
+                await intents.mark_dirty(connection, assignment.scope_id, assignment.binding_name)
+                await connection.execute(
+                    update(ARTIFACT_PROCESSING_INTENTS_TABLE)
+                    .where(
+                        ARTIFACT_PROCESSING_INTENTS_TABLE.c.scope_id == assignment.scope_id,
+                        ARTIFACT_PROCESSING_INTENTS_TABLE.c.binding_name == assignment.binding_name,
+                    )
+                    .values(consecutive_dream_attempts=4)
+                )
+            service = contexts.dream(
+                generator, budget=config.runtime.dream_budget, max_pending_per_scope=32, operations=("revise_memory",)
+            )
+            run = await service.create(
+                assignment.scope_id,
+                "runtime",
+                CreateDreamRunRequest(
+                    operation="revise_memory", target=target, artifacts=(target,), idempotency_key="memory-fairness"
+                ),
+            )
+
+        # Reopen storage and reconstruct the Worker with a budget that fits the
+        # Source. A retained block still requires explicit recovery after restart.
+        async with _open_sqlite(config, tables=BUILTIN_TABLES) as profile:
+            contexts = RelationalContexts(
+                database=profile.database, candidate_pipeline=atomic_memory_pipeline(MemoryPipeline())
+            )
+            async with profile.database.transaction() as connection:
+                assert (
+                    await atomic_memory_processing_block(
+                        connection, assignment.scope_id, assignment.binding_name, dream_enabled=True
+                    )
+                    is None
+                )
+                intent = await intents.load(connection, assignment.scope_id, assignment.binding_name)
+            assert intent is not None and intent.dirty_generation > intent.clean_generation
+            work = replace(assignment, claimed_request_generation=intent.requested_generation)
+            await process_family_invocation(contexts, work, config=config, dream_generator=generator)
+            async with profile.database.transaction() as connection:
+                cursor = await SourceCursorRepository().load(connection, work.scope_id, work.binding_name)
+                completed = (await DreamRepository().get(connection, work.scope_id, run.run_id)).run
+                after = await intents.load(connection, work.scope_id, work.binding_name)
+                assert await current_memory_block(connection, work.scope_id, work.binding_name) == block
+            assert cursor is not None and cursor.cursor.sequence == (1 if source_blocked else 2)
+            assert after is not None and after.handled_generation == work.claimed_request_generation
+            if source_blocked:
+                assert block is not None and completed.outcome == "no_change" and completed.terminal
+            else:
+                # Runnable Source work retains its fairness turn before Dream.
+                assert block is None and not completed.terminal
+                await process_family_invocation(
+                    contexts,
+                    replace(work, claimed_request_generation=after.requested_generation),
+                    config=config,
+                    dream_generator=generator,
+                )
+                async with profile.database.transaction() as connection:
+                    assert (await DreamRepository().get(connection, work.scope_id, run.run_id)).run.terminal
+
+    asyncio.run(scenario())
+
+
 def test_dream_yields_to_source_after_four_attempts_across_worker_instances(tmp_path):
     from powercontext.builtin.dream.models import CreateDreamRunRequest, DreamPlan
     from powercontext.builtin.persistence.dream import DreamRepository
