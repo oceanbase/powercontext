@@ -22,6 +22,7 @@ from subprocess import CompletedProcess
 from typing import Any
 
 import pytest
+from click.utils import strip_ansi
 from typer.testing import CliRunner
 
 from powercontext.cli import git_source
@@ -778,5 +779,5 @@ def test_remove_rejects_missing_agents_and_setup_options(arguments: list[str], c
 
     assert result.exit_code == 2
     if "--no-capture-prompts" in arguments:
-        assert "--no-capture-prompts cannot be combined with --remove" in result.output
+        assert "--no-capture-prompts cannot be combined with --remove" in strip_ansi(result.output)
     assert not client_config.exists()
