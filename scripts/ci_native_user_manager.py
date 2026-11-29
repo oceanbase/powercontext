@@ -36,12 +36,20 @@ python3 - <<'PYTHON'
 import os
 import re
 from pathlib import Path
+from urllib.parse import urlsplit
 
 cache = os.environ.get("PC_CI_PACKAGE_CACHE_ENDPOINT", "").rstrip("/")
 repositories = {
     "archive": cache + "/ubuntu/" if cache else "https://mirrors.aliyun.com/ubuntu/",
     "security": cache + "/ubuntu-security/" if cache else "https://mirrors.aliyun.com/ubuntu/",
 }
+# APT does not honor CIDR entries in Docker-injected no_proxy values.
+# Keep other repositories on their configured proxy and reach this host directly.
+cache_host = urlsplit(repositories["archive"]).hostname
+Path("/etc/apt/apt.conf.d/99powercontext-native-cache").write_text(
+    f'Acquire::http::Proxy::{cache_host} "DIRECT";\n'
+    f'Acquire::https::Proxy::{cache_host} "DIRECT";\n'
+)
 path = Path("/etc/apt/sources.list.d/ubuntu.sources")
 path.write_text("".join(
     re.sub(r"https?://(archive|security)\.ubuntu\.com/ubuntu/?(?=\s|$)",

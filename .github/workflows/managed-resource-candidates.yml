@@ -208,12 +208,18 @@ jobs:
           import os
           import re
           from pathlib import Path
+          from urllib.parse import urlsplit
 
           cache = os.environ.get("PC_CI_PACKAGE_CACHE_ENDPOINT", "").rstrip("/")
           repositories = {
               "archive": cache + "/ubuntu/" if cache else "https://mirrors.aliyun.com/ubuntu/",
               "security": cache + "/ubuntu-security/" if cache else "https://mirrors.aliyun.com/ubuntu/",
           }
+          cache_host = urlsplit(repositories["archive"]).hostname
+          (Path(os.environ["RUNNER_TEMP"]) / "native-ops-apt-proxy.conf").write_text(
+              f'Acquire::http::Proxy::{cache_host} "DIRECT";\n'
+              f'Acquire::https::Proxy::{cache_host} "DIRECT";\n'
+          )
           source = Path("/etc/apt/sources.list.d/ubuntu.sources").read_text()
           mirrored = "".join(
               re.sub(r"https?://(archive|security)\.ubuntu\.com/ubuntu/?(?=\s|$)",
@@ -223,6 +229,7 @@ jobs:
           (Path(os.environ["RUNNER_TEMP"]) / "ubuntu.sources.native-ops").write_text(mirrored)
           PY
           sudo cp "$RUNNER_TEMP/ubuntu.sources.native-ops" "$sources"
+          sudo cp "$RUNNER_TEMP/native-ops-apt-proxy.conf" /etc/apt/apt.conf.d/99powercontext-native-cache
           install_dependencies() {
             sudo apt-get update &&
             sudo apt-get install --no-install-recommends -y \
