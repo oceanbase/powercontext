@@ -46,12 +46,33 @@ def gateway_binary() -> Path:
     cargo = shutil.which("cargo")
     if cargo is None:
         pytest.skip("Gateway process acceptance requires the Rust toolchain")
-    subprocess.run(
-        [cargo, "build", "--locked", "--manifest-path", str(_ROOT / "gateway/Cargo.toml"), "-p", "pc-gateway-app"],
+    build = subprocess.run(
+        [
+            cargo,
+            "build",
+            "--locked",
+            "--manifest-path",
+            str(_ROOT / "gateway/Cargo.toml"),
+            "-p",
+            "pc-gateway-app",
+            "--bin",
+            "pc-gateway",
+            "--message-format=json-render-diagnostics",
+        ],
         check=True,
         timeout=300,
+        stdout=subprocess.PIPE,
+        text=True,
     )
-    return _ROOT / "gateway/target/debug/pc-gateway"
+    for line in build.stdout.splitlines():
+        message = json.loads(line)
+        if (
+            message["reason"] == "compiler-artifact"
+            and message["target"]["name"] == "pc-gateway"
+            and (executable := message["executable"])
+        ):
+            return Path(executable)
+    pytest.fail("Cargo did not report a pc-gateway executable")
 
 
 def gateway_environment() -> dict[str, str]:
@@ -114,9 +135,11 @@ def test_non_unicode_key_configuration_is_rejected(gateway_binary: Path) -> None
         ("PC_GATEWAY_CORE_UDS", os.fsdecode(b"synthetic-invalid-\xff")),
         ("PC_GATEWAY_CORE_UDS", "/" + "synthetic-uds-path" * 10),
         ("PC_GATEWAY_CORE_BASE", "http://synthetic-unsafe-core.example/v1"),
-        ("PC_GATEWAY_DEFAULT_SCOPE", "synthetic-padded-scope "),
+        ("PC_GATEWAY_DEFAULT_SCOPE", "   "),
         ("PC_GATEWAY_MAX_ATTEMPTS", "0"),
-        ("PC_GATEWAY_INJECTION", "synthetic-unknown-switch"),
+        ("PC_GATEWAY_STEERING", "synthetic-unknown-switch"),
+        ("PC_GATEWAY_PREFIX_EXTRACTION", "synthetic-unknown-switch"),
+        ("PC_GATEWAY_UPSTREAM_API_KEY", "synthetic-invalid\nkey"),
     ],
 )
 def test_invalid_deployment_configuration_cannot_listen_or_fall_back(gateway_binary, setting, value):
@@ -374,9 +397,10 @@ def test_legacy_core_contract_pauses_model_routes_until_gateway_restart(gateway_
             assert resumed.status_code == 200, resumed.text
 
 
-def test_disabled_model_listener_is_live_but_not_ready(gateway_binary, tmp_path):
+@pytest.mark.parametrize("provider_settings", [{}, {"PC_GATEWAY_UPSTREAM_API_KEY": "unused\nkey"}])
+def test_disabled_model_listener_is_live_but_not_ready(gateway_binary, tmp_path, provider_settings):
     environment = gateway_environment() | {"PC_GATEWAY_API_KEY": _KEY, "PC_GATEWAY_MAX_BODY_BYTES": "0"}
-    with running_gateway(gateway_binary, environment, tmp_path) as gateway:
+    with running_gateway(gateway_binary, environment | provider_settings, tmp_path) as gateway:
         assert gateway.get("/healthz").status_code == 200
         readiness = gateway.get("/readyz")
         assert readiness.status_code == 503
@@ -494,7 +518,7 @@ def _assert_scope_boundary(client, core, provider, scopes, path, payload):
     headers = {
         "Authorization": f"Bearer {_KEY}",
         "X-PowerContext-Conversation-ID": "shared-conversation",
-        "X-PowerContext-Principal": "service:server-token",
+        "X-PowerContext-Principal": "service:client-asserted",
     }
     for rejected in ([("X-PowerContext-Scope-ID", "a,b")], [("X-PowerContext-Scope-ID", scopes["second"])] * 2):
         response = client.post(path, headers=[*headers.items(), *rejected], json=payload)

@@ -284,8 +284,8 @@ where
         self.deployment.as_ref()
     }
 
-    pub fn with_recall_assembly(mut self, assembly: ContextAssembly) -> Self {
-        self.recall_assembly = assembly;
+    pub fn with_recall_limit(mut self, limit: u32) -> Self {
+        self.recall_assembly = ContextAssembly::memory_only_with_limit(limit);
         self
     }
 
@@ -1300,6 +1300,7 @@ fn classify_gate_error(e: GateError) -> String {
         GateError::GateUnavailable(_) => "gate_unavailable".into(),
         GateError::Malformed(_) => "malformed_gate_response".into(),
         GateError::GateRejected(status) => format!("gate rejected: HTTP {status}"),
+        GateError::GatewayIdentityMismatch => "gateway_identity_mismatch".into(),
     }
 }
 

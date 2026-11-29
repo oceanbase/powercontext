@@ -526,6 +526,11 @@ async def test_gateway_identity_mismatch_is_rejected_before_scope_authorization(
         ]
         responses = []
         for path, request in requests:
+            invalid = await admin.post(path, json=request | {"expected_gateway_identity": identity | {"server_id": ""}})
+            assert invalid.status_code == 422
+            assert [error["loc"] for error in invalid.json()["error"]["details"]["errors"]] == (
+                [["body"]] if path == "/v1/context/check" else [["body", "expected_gateway_identity", "server_id"]]
+            )
             mismatch = await admin.post(
                 path,
                 headers={"Authorization": "Bearer gateway-service"},

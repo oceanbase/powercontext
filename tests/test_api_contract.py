@@ -525,6 +525,19 @@ def test_access_contract_uses_logical_resources_and_generic_skill_read_access() 
     assert PUBLISH_ARTIFACT.access.resolver == "publish_artifact_access"
 
 
+@pytest.mark.parametrize(
+    "name",
+    ["PrepareContextRequest", "CheckContextBeforeSend", "CheckContextBeforeRelease", "CaptureContentSourcesRequest"],
+)
+def test_gateway_identity_can_be_omitted_but_is_not_nullable(name: str) -> None:
+    schemas = yaml.safe_load(CONTRACT_PATH.read_text())["components"]["schemas"]
+    assert "expected_gateway_identity" not in schemas[name]["required"]
+    assert schemas[name]["properties"]["expected_gateway_identity"] == {
+        "$ref": "#/components/schemas/ExpectedGatewayIdentity",
+    }
+    assert not schemas["ExpectedGatewayIdentity"].get("nullable", False)
+
+
 def test_prepared_context_is_a_generic_typed_operation_outside_the_mcp_memory_tools() -> None:
     assert PREPARE_CONTEXT.path == "/v1/context/prepare"
     assert PREPARE_CONTEXT.request_type is PrepareContextRequest

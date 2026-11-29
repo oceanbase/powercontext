@@ -1479,6 +1479,10 @@ class _GatewayIdentityMismatchError(RuntimeError):
     """Raised when an RPC's expected Gateway identity differs from the authenticated identity."""
 
 
+_EXPECTED_GATEWAY_IDENTITY_HEADER = "x-powercontext-expected-gateway-identity"
+_GATEWAY_IDENTITY_BOUND_HEADER = "x-powercontext-gateway-identity-bound"
+
+
 class _PreconditionRequiredError(RuntimeError):
     """Raised when an Artifact mutation omits If-Match."""
 
@@ -1598,7 +1602,7 @@ def create_app(
     @app.exception_handler(PowerContextError)
     @app.exception_handler(PersistenceError)
     async def application_error(request: Request, error: Exception) -> JSONResponse:
-        return _application_error_response(error)
+        return _application_error_response(error, request=request)
 
     @app.exception_handler(Exception)
     async def unexpected_error(request: Request, error: Exception) -> JSONResponse:
@@ -6461,6 +6465,13 @@ def _add_route(
         PREPARE_CONTEXT.operation_id,
     }:
         dependencies.append(Depends(_require_expected_gateway_identity))
+    if operation.operation_id in {
+        GET_SERVER_INFO.operation_id,
+        GET_CAPABILITIES.operation_id,
+        RESOLVE_SCOPE_BINDING.operation_id,
+        CHECK_ACCESS.operation_id,
+    }:
+        dependencies.append(Depends(_bind_gateway_discovery_identity))
     if operation.access is not None:
         dependencies.append(Depends(_authorization_dependency(operation)))
     app.router.add_api_route(
@@ -6489,8 +6500,38 @@ async def _require_expected_gateway_identity(request: Request) -> None:
     try:
         expected = ExpectedGatewayIdentity.model_validate(payload["expected_gateway_identity"])
     except PydanticValidationError as error:
-        raise RequestValidationError(error.errors()) from error
+        raise RequestValidationError([
+            {**item, "loc": ("body", "expected_gateway_identity", *item["loc"])} for item in error.errors()
+        ]) from error
+    _assert_gateway_identity(request, expected)
 
+
+async def _bind_gateway_discovery_identity(request: Request, response: Response) -> None:
+    values = request.headers.getlist(_EXPECTED_GATEWAY_IDENTITY_HEADER)
+    if not values:
+        return
+    invalid = {
+        "type": "gateway_identity_invalid",
+        "loc": ["header", _EXPECTED_GATEWAY_IDENTITY_HEADER],
+        "msg": "Invalid Gateway discovery identity.",
+    }
+    if len(values) != 1 or len(values[0]) > 8192:
+        raise RequestValidationError([invalid])
+    try:
+        expected = ExpectedGatewayIdentity.model_validate_json(base64.b64decode(values[0], validate=True))
+    except ValueError as error:
+        raise RequestValidationError([invalid]) from error
+    try:
+        _assert_gateway_identity(request, expected)
+    except _GatewayIdentityMismatchError:
+        request.state.gateway_discovery_identity_mismatch = True
+        raise
+    request.state.gateway_discovery_identity_bound = True
+    response.headers[_GATEWAY_IDENTITY_BOUND_HEADER] = "true"
+    response.headers["cache-control"] = "no-store"
+
+
+def _assert_gateway_identity(request: Request, expected: ExpectedGatewayIdentity) -> None:
     info: ServerInfo | None = request.app.state.server_info
     principal = current_principal()
     if (
@@ -7417,10 +7458,21 @@ def _log_operation(
     log_safely(logger, level, message, exc_info=error, extra=extra)
 
 
-def _application_error_response(error: Exception) -> JSONResponse:
+def _application_error_response(error: Exception, *, request: Request | None = None) -> JSONResponse:
     response_status, code, message, details = _map_error(error)
     response = _error_response(response_status, code=code, message=message, details=details)
     _set_error_headers(response, error)
+    if request is not None:
+        if response_status == status.HTTP_404_NOT_FOUND and getattr(
+            request.state, "gateway_discovery_identity_bound", False
+        ):
+            response.headers[_GATEWAY_IDENTITY_BOUND_HEADER] = "true"
+        elif isinstance(error, _GatewayIdentityMismatchError) and getattr(
+            request.state, "gateway_discovery_identity_mismatch", False
+        ):
+            response.headers[_GATEWAY_IDENTITY_BOUND_HEADER] = "mismatch"
+        if _GATEWAY_IDENTITY_BOUND_HEADER in response.headers:
+            response.headers["cache-control"] = "no-store"
     return response
 
 

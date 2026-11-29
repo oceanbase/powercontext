@@ -270,6 +270,7 @@ impl Gateway {
             )
             .route("/v1/chat/completions", post(upstream))
             .route("/v1/responses", post(upstream))
+            .layer(axum::middleware::from_fn(core_discovery::acknowledge))
             .with_state(peers.clone());
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         let client = reqwest::Client::builder()
@@ -1739,6 +1740,7 @@ async fn chat_prefix_extraction_works_without_a_responses_profile() {
             // The harness normally enables both profiles. An empty Responses value models a
             // Chat-only deployment, where extraction must continue to use the Chat profile.
             ("PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES", ""),
+            ("PC_GATEWAY_UPSTREAM_PROFILE", "  "),
         ],
         true,
     )
@@ -1775,7 +1777,8 @@ async fn chat_prefix_extraction_works_without_a_responses_profile() {
     );
 
     let checks = gateway.peers.checks.lock().unwrap();
-    assert_eq!(checks[2]["target_profile"], "chat");
+    assert_eq!(checks[0]["target_profile"], "  ");
+    assert_eq!(checks[2]["target_profile"], "  ");
     assert_eq!(gateway.peers.sent.lock().unwrap().len(), 2);
 }
 
@@ -1853,6 +1856,77 @@ async fn default_steering_and_overrides_reach_both_routes() {
         assert_eq!(chat["messages"], messages, "settings: {settings:?}");
     }
     std::fs::remove_file(custom).unwrap();
+}
+
+#[tokio::test]
+async fn legacy_optional_settings_preserve_model_behavior() {
+    let reply = Reply::fixture("fantasy_chat_simple", 0);
+    let expected = reply.body.clone();
+    let body = request("chat", "simple", false);
+    let gateway = Gateway::start_with_env(
+        vec![reply],
+        None,
+        &[
+            ("PC_GATEWAY_INJECTION", "false"),
+            ("PC_GATEWAY_INJECTION_CODE", "0"),
+            ("PC_GATEWAY_INJECTION_RESPONSES", "0"),
+            ("PC_GATEWAY_SEDIMENT", "0"),
+            ("PC_GATEWAY_EVIDENCE", "1"),
+            ("PC_GATEWAY_MAX_CONCURRENT", "0"),
+            ("PC_GATEWAY_MAX_ATTEMPTS", "invalid"),
+            ("PC_GATEWAY_MAX_BODY_BYTES", ""),
+            ("PC_GATEWAY_STEERING", "off"),
+        ],
+        true,
+    )
+    .await;
+
+    let response = gateway.post("chat/completions", &body).await;
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.bytes().await.unwrap().as_ref(), expected);
+    gateway.assert_forwarded(&[body], &[expected]);
+    assert!(gateway.peers.prepares.lock().unwrap().is_empty());
+    assert!(gateway.peers.captures.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn configured_scope_is_opaque_and_unused_provider_keys_are_ignored() {
+    let scope = " project:with-padding ";
+    let gateway = Gateway::start_with_env(
+        vec![Reply::fixture("fantasy_chat_simple", 0)],
+        None,
+        &[
+            ("PC_GATEWAY_DEFAULT_SCOPE", scope),
+            ("PC_GATEWAY_INJECTION", "on"),
+            ("PC_GATEWAY_ASSEMBLY_LIMIT", "0"),
+            ("PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES", ""),
+            ("PC_GATEWAY_UPSTREAM_API_KEY", "unused\nkey"),
+            ("PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES", "unused\nkey"),
+            ("PC_GATEWAY_UPSTREAM_API_KEY_CHAT", "selected-chat-key"),
+            ("PC_GATEWAY_STEERING", "off"),
+        ],
+        true,
+    )
+    .await;
+
+    let responses = gateway
+        .post("responses", &request("responses", "simple", false))
+        .await;
+    assert_eq!(responses.status(), 501);
+    let chat = gateway
+        .post("chat/completions", &request("chat", "simple", false))
+        .await;
+    assert_eq!(chat.status(), 200);
+    chat.bytes().await.unwrap();
+
+    let prepares = gateway.peers.prepares.lock().unwrap();
+    assert_eq!(prepares[0]["scope_id"], scope);
+    assert_eq!(prepares[0]["assembly"]["sections"][0]["limit"], 8);
+    let checks = gateway.peers.checks.lock().unwrap();
+    assert_eq!(checks.len(), 2);
+    assert!(checks.iter().all(|check| check["scope_id"] == scope));
+    let sent = gateway.peers.sent.lock().unwrap();
+    assert_eq!(sent[0].0["authorization"], "Bearer selected-chat-key");
 }
 
 #[tokio::test]

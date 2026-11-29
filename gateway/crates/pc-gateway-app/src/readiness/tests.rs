@@ -15,13 +15,14 @@
 use super::*;
 use axum::body::to_bytes;
 use axum::extract::{Request, State};
+use axum::response::IntoResponse;
 use axum::Router;
 use pc_gateway_core::HttpGateClient;
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::advance;
 
-type Reply = (StatusCode, Json<Value>);
+type Reply = (StatusCode, Json<Value>, bool);
 
 struct Call {
     path: String,
@@ -30,7 +31,7 @@ struct Call {
 
 impl Call {
     fn respond(self, status: StatusCode, body: Value) {
-        self.reply.send((status, Json(body))).unwrap();
+        self.reply.send((status, Json(body), true)).unwrap();
     }
 }
 
@@ -46,14 +47,30 @@ impl Core {
             .fallback(
                 |State(send): State<mpsc::UnboundedSender<Call>>, request: Request| async move {
                     let (reply, response) = oneshot::channel();
+                    assert_eq!(
+                        request
+                            .headers()
+                            .contains_key("x-powercontext-expected-gateway-identity"),
+                        request.uri().path() != "/v1/connection/identity",
+                    );
                     send.send(Call {
                         path: request.uri().path().to_owned(),
                         reply,
                     })
                     .unwrap();
+                    let (status, body, acknowledge) = response.await.unwrap_or((
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        Json(Value::Null),
+                        false,
+                    ));
+                    let mut response = (status, body).into_response();
+                    if acknowledge && request.uri().path() != "/v1/connection/identity" {
+                        response.headers_mut().insert(
+                            "x-powercontext-gateway-identity-bound",
+                            axum::http::HeaderValue::from_static("true"),
+                        );
+                    }
                     response
-                        .await
-                        .unwrap_or((StatusCode::SERVICE_UNAVAILABLE, Json(Value::Null)))
                 },
             )
             .with_state(send);
@@ -211,6 +228,62 @@ async fn startup_timeout_is_shared_by_required_and_optional_core_operations() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_success_without_same_request_identity_confirmation_is_incompatible() {
+    let (mut core, link) = Core::listen().await;
+    let startup = tokio::spawn(Readiness::start(link, "synthetic-scope".into()));
+    confirm_identity(core.start_round().await);
+    let call = core.next().await;
+    assert_eq!(call.path, "/v1/server-info");
+    call.reply
+        .send((
+            StatusCode::OK,
+            Json(json!({
+                "server_id": "synthetic-private-server",
+                "feature_contracts": {"gateway.bound-execution": {
+                    "version": {"major": 1, "minor": 0}, "operations": ["prepare_context", "check_context"]
+                }}
+            })),
+            false,
+        ))
+        .unwrap();
+    settle(|| startup.is_finished().then_some(())).await;
+    assert!(matches!(
+        startup.await.unwrap(),
+        Err(ProbeFailure::ContractIncompatible)
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn incomplete_access_decisions_do_not_make_the_default_scope_ready() {
+    let (mut core, link) = Core::listen().await;
+    let startup = tokio::spawn(Readiness::start(link, "synthetic-scope".into()));
+    confirm_identity(core.start_round().await);
+    core.check_instance(StatusCode::OK).await;
+    core.resolve_scope()
+        .await
+        .respond(StatusCode::OK, json!({"scope_id": "synthetic-scope"}));
+    let check = core.next().await;
+    assert_eq!(check.path, "/v1/access/check");
+    check.respond(
+        StatusCode::OK,
+        json!({"allowed": true, "decisions": [{"allowed": true}, {"allowed": true}]}),
+    );
+    settle(|| startup.is_finished().then_some(())).await;
+    let (_, readiness, refresh) = startup.await.unwrap().unwrap();
+    assert_eq!(
+        report(&readiness).await,
+        (
+            StatusCode::OK,
+            json!({
+                "status": "ready", "restart_required": false,
+                "default_scope": {"status": "not_ready", "reason": "core_contract_incompatible"}
+            })
+        )
+    );
+    refresh.abort();
+}
+
+#[tokio::test(start_paused = true)]
 async fn readiness_expires_during_a_delayed_refresh_and_recovers_without_catchup() {
     let (mut core, link) = Core::listen().await;
     let startup = tokio::spawn(Readiness::start(link, "synthetic-scope".into()));
@@ -232,6 +305,10 @@ async fn readiness_expires_during_a_delayed_refresh_and_recovers_without_catchup
         }),
     );
     assert_eq!(report(&readiness).await, expected);
+    for _ in 0..5 {
+        assert_eq!(report(&readiness).await, expected);
+        tokio::task::yield_now().await;
+    }
 
     advance(Duration::from_secs(29)).await;
     assert!(core.calls.try_recv().is_err());

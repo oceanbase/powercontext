@@ -242,7 +242,7 @@ async fn main() {
         executor: Arc::new(
             Executor::new(core_link, transport, config.max_attempts)
                 .with_deployment_identity(deployment)
-                .with_recall_assembly(config.assembly)
+                .with_recall_limit(config.assembly_limit)
                 .with_input_limit(model_body_bytes)
                 .with_source_token_limit(pc_gateway_core::source_token_limit(
                     capabilities.and_then(|caps| caps.limits.atomic_memory_input_tokens),

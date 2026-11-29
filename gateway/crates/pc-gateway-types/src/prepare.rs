@@ -63,7 +63,7 @@ impl ContextAssembly {
         Self {
             sections: vec![AssemblySection {
                 family: "memory".into(),
-                limit,
+                limit: if (1..=8).contains(&limit) { limit } else { 8 },
             }],
         }
     }

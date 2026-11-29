@@ -142,6 +142,8 @@ def core_and_recordings(*, feature_contracts=None):
             self.send_response(200)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
+            if self.headers.get("x-powercontext-expected-gateway-identity") is not None:
+                self.send_header("x-powercontext-gateway-identity-bound", "true")
             self.end_headers()
             self.wfile.write(body)
 

@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use base64::{engine::general_purpose::STANDARD, Engine};
 use pc_gateway_types::{
     CaptureContentSourcesRequest, ContextCheckRequest, ContextCheckResult, ExpectedGatewayIdentity,
     PrepareContextRequest, PrepareContextResult,
@@ -30,6 +31,22 @@ pub enum CoreDiscovery<'a> {
 }
 
 impl CoreDiscovery<'_> {
+    pub(crate) fn identity_header(
+        self,
+        identity: Option<&ExpectedGatewayIdentity>,
+    ) -> Result<Option<String>, GateError> {
+        if matches!(self, Self::ConnectionIdentity) {
+            return Ok(None);
+        }
+        identity
+            .map(|identity| {
+                serde_json::to_vec(identity)
+                    .map(|bytes| STANDARD.encode(bytes))
+                    .map_err(|_| GateError::Malformed("encode Core discovery identity".into()))
+            })
+            .transpose()
+    }
+
     pub(crate) fn path(self) -> &'static str {
         match self {
             Self::ConnectionIdentity => "/v1/connection/identity",
@@ -63,6 +80,25 @@ impl CoreDiscovery<'_> {
 }
 
 const SCOPE_RESOLVE_PATH: &str = "/v1/scope-bindings/resolve";
+pub(crate) const MAX_SCOPE_REJECTION_BYTES: usize = 16 * 1024;
+pub(crate) const EXPECTED_GATEWAY_IDENTITY_HEADER: &str =
+    "x-powercontext-expected-gateway-identity";
+pub(crate) const GATEWAY_IDENTITY_BOUND_HEADER: &str = "x-powercontext-gateway-identity-bound";
+
+pub(crate) fn require_bound_discovery(
+    status: u16,
+    confirmation: Option<&str>,
+    reads_body: bool,
+) -> Result<(), GateError> {
+    match confirmation {
+        Some("mismatch") if status == 403 => Err(GateError::GatewayIdentityMismatch),
+        Some("true") => Ok(()),
+        _ if !reads_body => Ok(()),
+        _ => Err(GateError::Malformed(
+            "Core did not bind discovery to the expected identity".into(),
+        )),
+    }
+}
 
 pub(crate) fn read_rejection_body(path: &str, status: u16) -> bool {
     path == SCOPE_RESOLVE_PATH && status == 404
@@ -113,6 +149,8 @@ pub enum GateError {
     GateUnavailable(String),
     #[error("gate rejected: HTTP {0}")]
     GateRejected(u16),
+    #[error("Core discovery identity mismatch")]
+    GatewayIdentityMismatch,
     #[error("gate response malformed: {0}")]
     Malformed(String),
 }

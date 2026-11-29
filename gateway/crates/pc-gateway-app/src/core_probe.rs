@@ -40,7 +40,9 @@ impl ProbeFailure {
 impl From<GateError> for ProbeFailure {
     fn from(error: GateError) -> Self {
         match error {
-            GateError::GateRejected(401) => Self::IdentityRejected,
+            GateError::GateRejected(401) | GateError::GatewayIdentityMismatch => {
+                Self::IdentityRejected
+            }
             GateError::GateRejected(403) => Self::PermissionDenied,
             GateError::GateUnavailable(_) | GateError::GateRejected(500..=599) => Self::Unavailable,
             GateError::Malformed(_) | GateError::GateRejected(_) => Self::ContractIncompatible,
@@ -109,6 +111,7 @@ pub async fn discover(
         return Err(ProbeFailure::IdentityRejected);
     }
 
+    let link = link.bind_identity(identity.clone());
     let server: ServerInfo =
         serde_json::from_value(link.discover(CoreDiscovery::ServerInfo).await?)
             .map_err(|_| ProbeFailure::ContractIncompatible)?;
@@ -195,6 +198,7 @@ pub async fn check_default_scope(link: &CoreLink, scope: &str) -> Result<(), Sco
     #[derive(Deserialize)]
     struct AccessDecision {
         allowed: bool,
+        reason_code: String,
     }
 
     let response = link
@@ -202,6 +206,11 @@ pub async fn check_default_scope(link: &CoreLink, scope: &str) -> Result<(), Sco
         .await?;
     let access: AccessCheck = serde_json::from_value(response)
         .map_err(|_| ScopeFailure::Core(ProbeFailure::ContractIncompatible))?;
+    if access.decisions.iter().any(|decision| {
+        decision.reason_code.is_empty() || decision.reason_code.chars().count() > 64
+    }) {
+        return Err(ScopeFailure::Core(ProbeFailure::ContractIncompatible));
+    }
     if !access.allowed || !access.decisions.iter().all(|decision| decision.allowed) {
         return Err(ScopeFailure::Core(ProbeFailure::PermissionDenied));
     }

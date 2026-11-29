@@ -129,9 +129,13 @@ async fn probe(
 ) -> Result<(CoreSnapshot, Result<(), ScopeFailure>), ProbeFailure> {
     let deadline = started + PROBE_BUDGET;
     let snapshot = within_budget(deadline, core_probe::discover(link, expected)).await??;
-    let scope = within_budget(deadline, core_probe::check_default_scope(link, scope))
-        .await
-        .unwrap_or_else(|failure| Err(ScopeFailure::Core(failure)));
+    let bound_link = link.bind_identity(snapshot.identity.clone());
+    let scope = within_budget(
+        deadline,
+        core_probe::check_default_scope(&bound_link, scope),
+    )
+    .await
+    .unwrap_or_else(|failure| Err(ScopeFailure::Core(failure)));
     Ok((snapshot, scope))
 }
 

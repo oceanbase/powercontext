@@ -111,11 +111,12 @@ routes. The selected `PC_GATEWAY_UPSTREAM_PROFILE` must already exist in Core an
 model and `openai-chat` protocol. For Responses, also set `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` to a Core target
 with the `openai-responses` protocol. Do not set `PC_GATEWAY_UPSTREAM_URL*`, and remove `PC_GATEWAY_DEGRADE` if it has any
 non-empty value; these legacy settings prevent startup.
-Use a Core release that advertises `gateway.bound-execution` compatible with version `1.0`. The Gateway fixes the
-authenticated service principal and server ID at startup. If required discovery fails or the credential is reassigned,
-fix the Core setup and restart the Gateway. `PC_GATEWAY_DEFAULT_SCOPE` (defaults to `gateway:default`) only supplies
-the Scope when `X-PowerContext-Scope-ID` is absent. A single Gateway can serve multiple authorized Scopes; one Gateway
-key is not a multi-user isolation boundary.
+Use a matching Core release that advertises `gateway.bound-execution` compatible with version `1.0` and confirms the
+authenticated identity on each discovery call. The Gateway fixes the service principal and server ID at startup.
+If required startup discovery fails, fix the Core setup and restart the Gateway. After a successful startup, restoring
+the original identity can recover readiness on a later refresh; adopting a different identity requires a restart.
+`PC_GATEWAY_DEFAULT_SCOPE` (defaults to `gateway:default`) only supplies the Scope when `X-PowerContext-Scope-ID` is
+absent. A single Gateway can serve multiple authorized Scopes; one Gateway key is not a multi-user isolation boundary.
 `PC_GATEWAY_CORE_TOKEN` must identify a service principal, and `PC_GATEWAY_API_KEY` is required even on loopback and
 must be different from the Core token. A dedicated Gateway principal needs `gateway.user` (`gateway.invoke`) on every
 Scope selected with `X-PowerContext-Scope-ID`, not only `PC_GATEWAY_DEFAULT_SCOPE`, and `server.observer`
@@ -144,8 +145,9 @@ Replace `server-token` with the service identity returned for `PC_GATEWAY_CORE_T
 the bootstrap Server-token distinction are in [Gateway authentication and target requirements](deploy-server.md#gateway-model-destination).
 
 `curl --fail http://127.0.0.1:8787/healthz` checks Gateway process liveness. Use
-`curl --fail-with-body http://127.0.0.1:8787/readyz` to check the model instance and see the separate default Scope
-diagnostic. If `restart_required` is true, correct the configuration or Core condition and restart the Gateway.
+`curl -sS -w '\nHTTP %{http_code}\n' http://127.0.0.1:8787/readyz` to show the HTTP status and separate default Scope
+diagnostic, including on HTTP 503. If `restart_required` is true, correct the configuration or Core condition and
+restart the Gateway. A false value does not allow a running Gateway to adopt a new Core identity.
 In a combined UDS deployment, Core's `/health/live` and `/health/ready` are forwarded unchanged. Standalone HTTP mode
 does not forward Core routes. See [Gateway health probes](deploy-server.md#gateway-health-probes) for failure reasons
 and recovery. Provider/model acceptance remains separate from readiness.

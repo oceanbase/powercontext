@@ -4052,12 +4052,26 @@ authorization without Server observation. It ran without changing the startup bu
 assertions. The exact wheel, source archive, native probe, and report are retained under ignored
 `desktop/.artifacts/g2b-model-readiness/`.
 
+Replay the recorded wheel/probe pair from the repository root. Use the Desktop harness and catalog from
+`e3537e56b8d673a8598637dd3ab8fb47144e7868`, which contains the matching client contract digest.
+The harness verifies the wheel against the catalog; verify the retained probe before installing it in the
+isolated checkout. Building a fresh probe from that same revision is a new protocol run, not a replay of the
+recorded native binary.
+
 ```sh
-evidence=desktop/.artifacts/g2b-model-readiness
-cargo +stable build --locked --manifest-path desktop/src-tauri/Cargo.toml --example server_probe
-.venv/bin/python desktop/tests/real_server.py \
-  --product-qualification sqlite-gateway-model-readiness-aaa4e60f-v1 \
-  --wheel "$evidence/wheel/powercontext-1.6.0.dev0+gaaa4e60f8-py3-none-any.whl"
+(
+  set -eu
+  evidence="$PWD/desktop/.artifacts/g2b-model-readiness"
+  replay=$(mktemp -d)
+  git worktree add --detach "$replay" e3537e56b8d673a8598637dd3ab8fb47144e7868
+  printf '%s  %s\n' d13049cc52ace0a9419860a2a6cbffacedd8af78ac1e07b6a8e9082ce650efac "$evidence/server_probe" |
+    shasum -a 256 -c -
+  mkdir -p "$replay/desktop/src-tauri/target/debug/examples" "$replay/desktop/.artifacts"
+  install -m 755 "$evidence/server_probe" "$replay/desktop/src-tauri/target/debug/examples/server_probe"
+  .venv/bin/python "$replay/desktop/tests/real_server.py" \
+    --product-qualification sqlite-gateway-model-readiness-aaa4e60f-v1 \
+    --wheel "$evidence/wheel/powercontext-1.6.0.dev0+gaaa4e60f8-py3-none-any.whl"
+)
 ```
 
 This evidence covers local Desktop-to-Server SQLite protocol behavior only. It does not qualify

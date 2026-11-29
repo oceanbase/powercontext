@@ -87,6 +87,27 @@ async fn invoke(client: &impl GateClient, operation: &str) -> Result<Value, Gate
 }
 
 async fn scenario(uds: bool, operation: &str, failure: &[u8], retry: bool) {
+    let result = scenario_with_response(uds, operation, &[failure], retry).await;
+    if retry {
+        let result = result.unwrap();
+        if operation == "check" {
+            assert_eq!(result["binding"], "received-binding");
+        } else {
+            assert_eq!(result["journal_position"], 7);
+        }
+    } else if operation == "resolve-scope" {
+        assert!(matches!(result, Err(GateError::Malformed(_))));
+    } else {
+        assert!(result.is_err());
+    }
+}
+
+async fn scenario_with_response(
+    uds: bool,
+    operation: &str,
+    fragments: &[&[u8]],
+    retry: bool,
+) -> Result<Value, GateError> {
     static NEXT_SOCKET: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let socket_id = NEXT_SOCKET.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let socket_path = std::env::temp_dir().join(format!(
@@ -101,7 +122,7 @@ async fn scenario(uds: bool, operation: &str, failure: &[u8], retry: bool) {
     };
     let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", tcp.local_addr().unwrap());
-    let failure = failure.to_vec();
+    let fragments: Vec<_> = fragments.iter().map(|fragment| fragment.to_vec()).collect();
     let operation_owned = operation.to_owned();
     let server = tokio::spawn(async move {
         let accept = || async {
@@ -113,8 +134,15 @@ async fn scenario(uds: bool, operation: &str, failure: &[u8], retry: bool) {
         };
         let mut first = accept().await;
         let original = request(&mut first).await;
-        first.write_all(&failure).await.unwrap();
-        first.shutdown().await.unwrap();
+        for (index, fragment) in fragments.iter().enumerate() {
+            if index > 0 {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            if first.write_all(fragment).await.is_err() {
+                break;
+            }
+        }
+        let _ = first.shutdown().await;
         drop(first);
         if !retry {
             assert!(
@@ -168,18 +196,6 @@ async fn scenario(uds: bool, operation: &str, failure: &[u8], retry: bool) {
         (true, _) => invoke(&UdsGateClient::with_token(&socket_path, None), operation).await,
         (false, _) => invoke(&HttpGateClient::with_token(base, None), operation).await,
     };
-    if retry {
-        let result = result.unwrap();
-        if operation == "check" {
-            assert_eq!(result["binding"], "received-binding");
-        } else {
-            assert_eq!(result["journal_position"], 7);
-        }
-    } else if operation == "resolve-scope" {
-        assert!(matches!(result, Err(GateError::Malformed(_))));
-    } else {
-        assert!(result.is_err());
-    }
     tokio::time::timeout(Duration::from_secs(3), server)
         .await
         .unwrap()
@@ -187,6 +203,7 @@ async fn scenario(uds: bool, operation: &str, failure: &[u8], retry: bool) {
     if uds {
         std::fs::remove_file(socket_path).unwrap();
     }
+    result
 }
 
 #[tokio::test]
@@ -241,6 +258,53 @@ async fn incomplete_scope_resolution_rejection_is_not_replayed() {
             false,
         )
         .await;
+    }
+}
+
+#[tokio::test]
+async fn scope_resolution_distinguishes_a_complete_close_delimited_rejection() {
+    for uds in [false, true] {
+        let headers = b"HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n";
+        for (code, missing) in [("scope_not_found", true), ("not_found", false)] {
+            let body = json!({"error": {"code": code}}).to_string();
+            let fragments: &[&[u8]] = &[headers, body.as_bytes()];
+            let result = scenario_with_response(uds, "resolve-scope", fragments, false).await;
+            if missing {
+                assert!(
+                    matches!(result, Err(GateError::GateRejected(404))),
+                    "{result:?}"
+                );
+            } else {
+                assert!(matches!(result, Err(GateError::Malformed(_))), "{result:?}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn oversized_scope_resolution_rejection_is_not_accepted_or_replayed() {
+    let body =
+        json!({"error": {"code": "scope_not_found", "message": "x".repeat(64 * 1024)}}).to_string();
+    let fixed = format!(
+        "HTTP/1.1 404 Not Found\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    let mut chunked = "HTTP/1.1 404 Not Found\r\nTransfer-Encoding: chunked\r\n\r\n".to_owned();
+    for chunk in body.as_bytes().chunks(4096) {
+        use std::fmt::Write as _;
+        write!(
+            &mut chunked,
+            "{:x}\r\n{}\r\n",
+            chunk.len(),
+            std::str::from_utf8(chunk).unwrap()
+        )
+        .unwrap();
+    }
+    chunked.push_str("0\r\n\r\n");
+    for uds in [false, true] {
+        for response in [&fixed, &chunked] {
+            scenario(uds, "resolve-scope", response.as_bytes(), false).await;
+        }
     }
 }
 

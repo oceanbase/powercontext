@@ -21,7 +21,6 @@ import json
 import os
 import socket
 from contextlib import asynccontextmanager, suppress
-from pathlib import Path
 
 import httpx
 import pytest
@@ -40,8 +39,6 @@ from tests.e2e.test_gateway_authentication import gateway_binary as gateway_bina
 from tests.e2e.test_gateway_authentication import gateway_environment
 from tests.e2e.test_rfc2086_transport_acceptance import upstream
 
-GATEWAY_BINARY = Path(__file__).resolve().parents[2] / "gateway/target/debug/pc-gateway"
-
 
 def _free_port() -> int:
     with socket.socket() as listener:
@@ -52,20 +49,21 @@ def _free_port() -> int:
 @asynccontextmanager
 async def _live_gateway(binary, environment, directory):
     port = _free_port()
-    environment |= {"PC_GATEWAY_LISTEN": f"127.0.0.1:{port}"}
-    log = directory / "gateway.log"
+    environment = environment | {"PC_GATEWAY_LISTEN": f"127.0.0.1:{port}"}
+    log = directory / f"gateway-{port}.log"
     with log.open("wb") as output:
         process = await asyncio.create_subprocess_exec(binary, env=environment, stdout=output, stderr=output)
         try:
             async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", trust_env=False) as gateway:
-                for _ in range(100):
-                    assert process.returncode is None, log.read_text()
-                    try:
-                        if (await gateway.get("/healthz")).status_code == 200:
-                            break
-                    except httpx.ConnectError:
-                        await asyncio.sleep(0.05)
-                else:
+                try:
+                    async with asyncio.timeout(20):
+                        while True:
+                            assert process.returncode is None, log.read_text()
+                            with suppress(httpx.ConnectError, httpx.TimeoutException):
+                                if (await gateway.get("/healthz", timeout=0.5)).status_code == 200:
+                                    break
+                            await asyncio.sleep(0.05)
+                except TimeoutError:
                     pytest.fail(f"Gateway listener did not start: {log.read_text()}")
                 yield gateway
         finally:
@@ -135,6 +133,13 @@ async def test_gateway_rpc_identity_does_not_follow_a_remapped_credential(tmp_pa
         app = create_server_app(settings=settings, authentication_provider=authentication)
 
         async def remap_on_rpc(scope: Scope, receive: Receive, send: Send) -> None:
+            if scope["type"] == "http" and scope["path"] == "/v1/capabilities" and auth_phase == "discover":
+                authentication.principals[credential] = replacement
+                try:
+                    await app(scope, receive, send)
+                finally:
+                    authentication.principals[credential] = initial
+                return
             if scope["type"] != "http" or scope["method"] != "POST":
                 await app(scope, receive, send)
                 return
@@ -211,6 +216,13 @@ async def test_gateway_rpc_identity_does_not_follow_a_remapped_credential(tmp_pa
                     "PC_GATEWAY_INJECTION": "on",
                     "PC_GATEWAY_SEDIMENT": "on",
                 }
+                auth_phase = "discover"
+                async with _live_gateway(gateway_binary, env, tmp_path) as gateway:
+                    rejected = await gateway.get("/readyz")
+                    assert rejected.status_code == 503, rejected.text
+                    assert rejected.json()["reason"] == "core_identity_rejected"
+                    assert provider.received == []
+                auth_phase = ""
                 async with _live_gateway(gateway_binary, env, tmp_path) as gateway:
                     ready = {
                         "status": "ready",
@@ -289,10 +301,9 @@ async def test_gateway_rpc_identity_does_not_follow_a_remapped_credential(tmp_pa
 
 
 @pytest.mark.anyio
-@pytest.mark.skipif(not GATEWAY_BINARY.is_file(), reason="Build the real Gateway binary with cargo build first")
 @pytest.mark.parametrize("route", ["chat/completions", "responses"])
 @pytest.mark.parametrize("mode", ["disabled", "shadow", "advisory", "enforcing"])
-async def test_real_gateway_sends_only_to_core_approved_a_and_never_to_b(tmp_path, route, mode):  # noqa: C901
+async def test_real_gateway_sends_only_to_core_approved_a_and_never_to_b(tmp_path, gateway_binary, route, mode):
     received_a: list[bytes] = []
     received_b: list[bytes] = []
 
@@ -379,10 +390,9 @@ async def test_real_gateway_sends_only_to_core_approved_a_and_never_to_b(tmp_pat
     ):
         pass
     app = create_server_app(settings=settings, authentication_provider=_Authentication())
-    core_port, gateway_port = _free_port(), _free_port()
+    core_port = _free_port()
     core = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=core_port, log_level="error"))
     core_task = asyncio.create_task(core.serve())
-    process: asyncio.subprocess.Process | None = None
     try:
         async with httpx.AsyncClient(
             base_url=f"http://127.0.0.1:{core_port}",
@@ -415,30 +425,12 @@ async def test_real_gateway_sends_only_to_core_approved_a_and_never_to_b(tmp_pat
             environment.update({
                 "PC_GATEWAY_CORE_BASE": f"http://127.0.0.1:{core_port}",
                 "PC_GATEWAY_CORE_TOKEN": "transport-admin",
-                "PC_GATEWAY_LISTEN": f"127.0.0.1:{gateway_port}",
                 "PC_GATEWAY_UPSTREAM_PROFILE": "model",
                 "PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES": "model",
                 "PC_GATEWAY_DEFAULT_SCOPE": scope,
                 "PC_GATEWAY_API_KEY": "gateway-key",
             })
-            process = await asyncio.create_subprocess_exec(
-                str(GATEWAY_BINARY),
-                env=environment,
-                stdout=asyncio.subprocess.DEVNULL,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{gateway_port}", trust_env=False) as gateway:
-                for _ in range(100):
-                    if process.returncode is not None:
-                        assert process.stderr is not None
-                        pytest.fail(f"Gateway exited before ready: {(await process.stderr.read()).decode()}")
-                    try:
-                        if (await gateway.get("/healthz")).status_code == 200:
-                            break
-                    except httpx.ConnectError:
-                        await asyncio.sleep(0.05)
-                else:
-                    pytest.fail("Gateway listener did not start")
+            async with _live_gateway(gateway_binary, environment, tmp_path) as gateway:
                 readiness = await gateway.get("/readyz")
                 assert readiness.status_code == 200
                 assert readiness.json() == {
@@ -486,7 +478,7 @@ async def test_real_gateway_sends_only_to_core_approved_a_and_never_to_b(tmp_pat
                         "PC_GATEWAY_UPSTREAM_PROFILE": "unknown-profile",
                         "PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES": "unknown-profile",
                     }
-                    async with _live_gateway(GATEWAY_BINARY, unknown, tmp_path) as unknown_gateway:
+                    async with _live_gateway(gateway_binary, unknown, tmp_path) as unknown_gateway:
                         assert (await unknown_gateway.get("/readyz")).status_code == 200
                         rejected = await unknown_gateway.post(path, headers=headers, json=payload)
                         assert rejected.status_code == 400, rejected.text
@@ -537,13 +529,6 @@ async def test_real_gateway_sends_only_to_core_approved_a_and_never_to_b(tmp_pat
                 assert len(received_a) == 2, "A new send must observe revoked Gateway invocation authority"
                 assert received_b == []
     finally:
-        if process is not None:
-            process.terminate()
-            with suppress(TimeoutError):
-                await asyncio.wait_for(process.wait(), timeout=5)
-            if process.returncode is None:
-                process.kill()
-                await process.wait()
         core.should_exit = True
         await core_task
         server_a.close()
@@ -553,14 +538,13 @@ async def test_real_gateway_sends_only_to_core_approved_a_and_never_to_b(tmp_pat
 
 
 @pytest.mark.anyio
-@pytest.mark.skipif(not GATEWAY_BINARY.is_file(), reason="Build the real Gateway binary with cargo build first")
-async def test_legacy_gateway_destination_configuration_fails_before_listening(tmp_path):
+async def test_legacy_gateway_destination_configuration_fails_before_listening(gateway_binary):
     environment = {key: value for key, value in os.environ.items() if not key.startswith("PC_GATEWAY_")}
     environment["PC_GATEWAY_UPSTREAM_URL_CHAT"] = "http://127.0.0.1:1/v1/chat/completions"
     environment["PC_GATEWAY_API_KEY"] = "gateway-key"
     environment["PC_GATEWAY_CORE_TOKEN"] = "core-token"  # noqa: S105 - synthetic test token
     process = await asyncio.create_subprocess_exec(
-        str(GATEWAY_BINARY),
+        gateway_binary,
         env=environment,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
@@ -576,7 +560,6 @@ async def test_legacy_gateway_destination_configuration_fails_before_listening(t
 
 
 @pytest.mark.anyio
-@pytest.mark.skipif(not GATEWAY_BINARY.is_file(), reason="Build the real Gateway binary with cargo build first")
 @pytest.mark.parametrize(
     ("gateway_key", "core_token", "reason"),
     [
@@ -585,14 +568,16 @@ async def test_legacy_gateway_destination_configuration_fails_before_listening(t
         ("same-token", "same-token", "must differ"),
     ],
 )
-async def test_gateway_rejects_missing_or_shared_credentials_before_listening(gateway_key, core_token, reason):
+async def test_gateway_rejects_missing_or_shared_credentials_before_listening(
+    gateway_binary, gateway_key, core_token, reason
+):
     environment = {key: value for key, value in os.environ.items() if not key.startswith("PC_GATEWAY_")}
     if gateway_key is not None:
         environment["PC_GATEWAY_API_KEY"] = gateway_key
     if core_token is not None:
         environment["PC_GATEWAY_CORE_TOKEN"] = core_token
     process = await asyncio.create_subprocess_exec(
-        str(GATEWAY_BINARY), env=environment, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+        gateway_binary, env=environment, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
     )
     try:
         output, error = await asyncio.wait_for(process.communicate(), timeout=5)

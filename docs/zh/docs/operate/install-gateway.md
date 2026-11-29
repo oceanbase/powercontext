@@ -107,10 +107,10 @@ Gateway 默认监听回环地址。同机组合部署时，将 `PC_GATEWAY_CORE_
 `PC_GATEWAY_UPSTREAM_PROFILE` 必须已存在于 Core，并包含服务商 endpoint、模型和 `openai-chat` 协议。
 Responses 路由还要设置 `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES`，并配置 `openai-responses` 目标。不要设置
 `PC_GATEWAY_UPSTREAM_URL*`；如果 `PC_GATEWAY_DEGRADE` 有任何非空值也要移除，这些旧设置都会导致启动失败。
-请使用声明兼容 `1.0` 版本的 `gateway.bound-execution` 的 Core 版本。Gateway 在启动时固定已认证的服务主体和
-Server ID。必需探测失败或凭据改映后，请修正 Core 配置并重启 Gateway。`PC_GATEWAY_DEFAULT_SCOPE`（默认值为
-`gateway:default`）仅在未发送 `X-PowerContext-Scope-ID` 时提供 Scope。单个 Gateway 可以服务多个已授权的 Scope；
-一把 Gateway key 不构成多用户隔离边界。
+请使用匹配的 Core 版本：该版本须声明兼容 `1.0` 版本的 `gateway.bound-execution`，并在每次探测调用中确认已认证身份。
+Gateway 在启动时固定服务主体和 Server ID。必需启动探测失败后，请修正 Core 配置并重启 Gateway。成功启动后，恢复原身份
+可在后续刷新时恢复就绪；采用另一身份则必须重启。`PC_GATEWAY_DEFAULT_SCOPE`（默认值为 `gateway:default`）仅在未发送
+`X-PowerContext-Scope-ID` 时提供 Scope。单个 Gateway 可以服务多个已授权的 Scope；一把 Gateway key 不构成多用户隔离边界。
 `PC_GATEWAY_CORE_TOKEN` 必须代表服务主体；即使监听回环地址，
 也必须配置非空且不同于 Core Token 的 `PC_GATEWAY_API_KEY`。专用 Gateway 主体需要在客户端通过
 `X-PowerContext-Scope-ID` 选择的每个 Scope 上获得 `gateway.user`（`gateway.invoke`），而不只是
@@ -138,8 +138,9 @@ reader/contributor 权限。下面的 Scope 示例展示模型调用授权及专
 [网关认证与目标要求](deploy-server.md#网关模型目标)。
 
 `curl --fail http://127.0.0.1:8787/healthz` 检查 Gateway 进程存活。使用
-`curl --fail-with-body http://127.0.0.1:8787/readyz` 检查模型实例并查看独立的默认 Scope 诊断。
-若 `restart_required` 为 true，请修正配置或恢复 Core 条件后重启 Gateway。同机 UDS 部署会原样转发 Core 的
+`curl -sS -w '\nHTTP %{http_code}\n' http://127.0.0.1:8787/readyz` 查看 HTTP 状态和独立的默认 Scope 诊断，HTTP 503
+也会显示。若 `restart_required` 为 true，请修正配置或恢复 Core 条件后重启 Gateway。该值为 false 不代表运行中的 Gateway
+可以采用新的 Core 身份。同机 UDS 部署会原样转发 Core 的
 `/health/live` 和 `/health/ready`。独立 HTTP 模式不转发 Core 路由。故障原因和恢复方式见
 [Gateway 健康探测](deploy-server.md#gateway-健康探测)。供应商和模型验收与实例就绪相互独立。
 

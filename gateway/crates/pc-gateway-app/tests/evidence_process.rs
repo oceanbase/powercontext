@@ -67,7 +67,8 @@ async fn evidence_fixture() -> (String, tokio::task::JoinHandle<()>) {
                     "usage":{"prompt_tokens":101, "completion_tokens":13, "prompt_tokens_details":{"cached_tokens":61}}
                 })).into_response()
             }
-        }));
+        }))
+        .layer(axum::middleware::from_fn(core_discovery::acknowledge));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!(
         "http://{}/SYNTHETIC_PRIVATE_PATH",

@@ -15,7 +15,6 @@
 use crate::{authentication::is_bearer_token, steering};
 use pc_gateway_auth::{Subscription, SubscriptionAuth};
 use pc_gateway_core::{trusted_core_transport, HttpGateClient, UdsGateClient};
-use pc_gateway_types::ContextAssembly;
 use std::env::{self, VarError};
 use std::net::SocketAddr;
 use std::num::NonZeroU32;
@@ -45,7 +44,7 @@ pub struct DeploymentConfig {
     pub injection: Injection,
     pub inject_responses: bool,
     pub inject_code: bool,
-    pub assembly: ContextAssembly,
+    pub assembly_limit: u32,
     pub sediment: bool,
     pub steering: Option<String>,
     pub prefix_extraction: bool,
@@ -91,31 +90,40 @@ impl DeploymentConfig {
         }
 
         let core = core_endpoint()?;
-        let injection = match switch("PC_GATEWAY_INJECTION")? {
-            Some(true) => Injection::All,
-            Some(false) => Injection::Off,
+        let injection = match env::var("PC_GATEWAY_INJECTION").ok().as_deref() {
+            Some("on") => Injection::All,
+            Some("off") => Injection::Off,
             None if matches!(core, CoreEndpoint::Uds(_)) => Injection::ConversationsOnly,
             None => Injection::Off,
+            Some(_) => {
+                tracing::warn!("PC_GATEWAY_INJECTION must be on or off; injection disabled");
+                Injection::Off
+            }
         };
         let default_scope =
             setting("PC_GATEWAY_DEFAULT_SCOPE")?.unwrap_or_else(|| "gateway:default".into());
-        if default_scope.trim().is_empty()
-            || default_scope.trim() != default_scope
-            || default_scope.chars().count() > 256
-        {
+        if default_scope.trim().is_empty() || default_scope.chars().count() > 256 {
             return Err("PC_GATEWAY_DEFAULT_SCOPE must be a valid Scope ID".into());
         }
-        let max_concurrent = number("PC_GATEWAY_MAX_CONCURRENT", 64_usize)?;
-        if !(1..=tokio::sync::Semaphore::MAX_PERMITS).contains(&max_concurrent) {
+        let max_concurrent = number("PC_GATEWAY_MAX_CONCURRENT")
+            .filter(|value| *value > 0)
+            .unwrap_or(64);
+        if max_concurrent > tokio::sync::Semaphore::MAX_PERMITS {
             return Err("PC_GATEWAY_MAX_CONCURRENT is outside the supported range".into());
         }
-        let assembly_limit: u32 = number("PC_GATEWAY_ASSEMBLY_LIMIT", 8)?;
-        if !(1..=8).contains(&assembly_limit) {
-            return Err("PC_GATEWAY_ASSEMBLY_LIMIT must be between 1 and 8".into());
-        }
-        let assembly = ContextAssembly::memory_only_with_limit(assembly_limit);
+        let max_attempts = NonZeroU32::new(number("PC_GATEWAY_MAX_ATTEMPTS").unwrap_or(2))
+            .ok_or("PC_GATEWAY_MAX_ATTEMPTS must be positive")?;
+        let max_body_bytes = number("PC_GATEWAY_MAX_BODY_BYTES").unwrap_or(16 * 1024 * 1024);
 
-        let default_upstream_key = provider_key("PC_GATEWAY_UPSTREAM_API_KEY")?.unwrap_or_default();
+        let responses_profile_name = profile("PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES", true)?;
+        let subscription = subscription()?;
+        let (upstream_chat_api_key, upstream_responses_api_key) =
+            if max_body_bytes > 0 && subscription.is_none() {
+                provider_keys(responses_profile_name.is_some())?
+            } else {
+                (String::new(), String::new())
+            };
+
         let steering = if switch("PC_GATEWAY_STEERING")?.unwrap_or(true) {
             steering::load(setting("PC_GATEWAY_STEERING_FILE")?.as_deref())
                 .map_err(|reason| format!("PC_GATEWAY_STEERING_FILE: {reason}"))?
@@ -129,24 +137,25 @@ impl DeploymentConfig {
             api_key,
             chat_profile_name: profile("PC_GATEWAY_UPSTREAM_PROFILE", false)?
                 .unwrap_or_else(|| "default".into()),
-            responses_profile_name: profile("PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES", true)?,
-            upstream_chat_api_key: provider_key("PC_GATEWAY_UPSTREAM_API_KEY_CHAT")?
-                .unwrap_or_else(|| default_upstream_key.clone()),
-            upstream_responses_api_key: provider_key("PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES")?
-                .unwrap_or(default_upstream_key),
-            subscription: subscription()?,
+            responses_profile_name,
+            upstream_chat_api_key,
+            upstream_responses_api_key,
+            subscription,
             default_scope,
-            max_attempts: number("PC_GATEWAY_MAX_ATTEMPTS", NonZeroU32::new(2).unwrap())?,
-            max_body_bytes: number("PC_GATEWAY_MAX_BODY_BYTES", 16 * 1024 * 1024)?,
+            max_attempts,
+            max_body_bytes,
             max_concurrent,
             injection,
-            inject_responses: switch("PC_GATEWAY_INJECTION_RESPONSES")?.unwrap_or(true),
-            inject_code: switch("PC_GATEWAY_INJECTION_CODE")?.unwrap_or(false),
-            assembly,
-            sediment: switch("PC_GATEWAY_SEDIMENT")?.unwrap_or(false),
+            inject_responses: !matches!(
+                env::var("PC_GATEWAY_INJECTION_RESPONSES").as_deref(),
+                Ok("off")
+            ),
+            inject_code: matches!(env::var("PC_GATEWAY_INJECTION_CODE").as_deref(), Ok("on")),
+            assembly_limit: number("PC_GATEWAY_ASSEMBLY_LIMIT").unwrap_or(8),
+            sediment: matches!(env::var("PC_GATEWAY_SEDIMENT").as_deref(), Ok("on")),
             steering,
             prefix_extraction: switch("PC_GATEWAY_PREFIX_EXTRACTION")?.unwrap_or(true),
-            evidence: switch("PC_GATEWAY_EVIDENCE")?.unwrap_or(true),
+            evidence: !matches!(env::var("PC_GATEWAY_EVIDENCE").as_deref(), Ok("off")),
         })
     }
 
@@ -221,13 +230,8 @@ fn bearer(name: &str) -> Result<String, String> {
     Ok(value)
 }
 
-fn number<T: std::str::FromStr>(name: &str, default: T) -> Result<T, String> {
-    match setting(name)? {
-        Some(value) => value
-            .parse()
-            .map_err(|_| format!("{name} must be a valid integer")),
-        None => Ok(default),
-    }
+fn number<T: std::str::FromStr>(name: &str) -> Option<T> {
+    env::var(name).ok().and_then(|value| value.parse().ok())
 }
 
 fn switch(name: &str) -> Result<Option<bool>, String> {
@@ -246,11 +250,32 @@ fn profile(name: &str, optional: bool) -> Result<Option<String>, String> {
     }
     if value
         .as_ref()
-        .is_some_and(|value| value.trim().is_empty() || value.chars().count() > 128)
+        .is_some_and(|value| value.is_empty() || value.chars().count() > 128)
     {
         return Err(format!("{name} must be a valid Core profile name"));
     }
     Ok(value)
+}
+
+fn provider_keys(responses_enabled: bool) -> Result<(String, String), String> {
+    let chat = provider_key("PC_GATEWAY_UPSTREAM_API_KEY_CHAT")?;
+    let responses = if responses_enabled {
+        provider_key("PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES")?
+    } else {
+        None
+    };
+    let default = if chat.is_none() || (responses_enabled && responses.is_none()) {
+        provider_key("PC_GATEWAY_UPSTREAM_API_KEY")?.unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let chat = chat.unwrap_or_else(|| default.clone());
+    let responses = if responses_enabled {
+        responses.unwrap_or(default)
+    } else {
+        String::new()
+    };
+    Ok((chat, responses))
 }
 
 fn provider_key(name: &str) -> Result<Option<String>, String> {

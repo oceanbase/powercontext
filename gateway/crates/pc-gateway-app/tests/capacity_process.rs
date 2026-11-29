@@ -232,7 +232,9 @@ impl Gateway {
             .route("/echo", post(echo))
             .route("/sse", get(|| async { axum::response::Response::builder()
                 .header("content-type", "text/event-stream").body(Body::new(OpenSse(false))).unwrap() }))
-            .route("/provider", post(provider)).with_state(state.clone());
+            .route("/provider", post(provider))
+            .layer(axum::middleware::from_fn(core_discovery::acknowledge))
+            .with_state(state.clone());
         let receiver = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let receiver_addr = receiver.local_addr().unwrap();
         *state.approved_target.lock().unwrap() = format!("http://{receiver_addr}/provider");

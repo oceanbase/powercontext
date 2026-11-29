@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use axum::{routing::get, Json, Router};
+use axum::{extract::Request, middleware::Next, response::Response, routing::get, Json, Router};
 use serde_json::json;
 
 pub fn discovery<S: Clone + Send + Sync + 'static>(app: Router<S>) -> Router<S> {
@@ -37,4 +37,18 @@ pub fn discovery<S: Clone + Send + Sync + 'static>(app: Router<S>) -> Router<S> 
             }))
         }),
     )
+}
+
+pub async fn acknowledge(request: Request, next: Next) -> Response {
+    let expects_identity = request
+        .headers()
+        .contains_key("x-powercontext-expected-gateway-identity");
+    let mut response = next.run(request).await;
+    if expects_identity {
+        response.headers_mut().insert(
+            "x-powercontext-gateway-identity-bound",
+            axum::http::HeaderValue::from_static("true"),
+        );
+    }
+    response
 }
