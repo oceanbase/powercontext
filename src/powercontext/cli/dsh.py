@@ -165,6 +165,41 @@ def _profile_dependencies(directory: Path) -> dict[str, str]:
     return {name: value for name, value in dependencies.items() if isinstance(value, str)}
 
 
+def _linked_checkouts(directory: Path, dependencies: dict[str, str]) -> set[Path]:
+    """Managed source checkouts that a profile's PowerContext packages link into."""
+    from powercontext.cli.dsh_pet import ADAPTER
+    from powercontext.cli.git_source import linked_checkout
+
+    checkouts = set()
+    for name in (ADAPTER, DSH_PLUGIN_NAME):
+        source = dependencies.get(name, "")
+        checkout = linked_checkout(directory / source.removeprefix("link:")) if source.startswith("link:") else None
+        if checkout is not None:
+            checkouts.add(checkout)
+    return checkouts
+
+
+def _unshared_checkouts(
+    directory: Path, dependencies: dict[str, str], profiles: dict[str, dict[str, str]]
+) -> tuple[list[Path], list[str]]:
+    """Split this profile's checkouts into those to delete and notes for those that other ``profiles`` link into."""
+    unshared: list[Path] = []
+    kept: list[str] = []
+    # Another profile set up with --source pointing into this checkout links to it too; keep it for that profile.
+    for checkout in sorted(_linked_checkouts(directory, dependencies)):
+        users = sorted(
+            name for name, other in profiles.items() if checkout in _linked_checkouts(directory.parent / name, other)
+        )
+        if users:
+            kept.append(
+                f"Kept the source checkout {checkout} because DSH profile {', '.join(users)} still links to it; "
+                "removing the last profile that uses it deletes it."
+            )
+        elif checkout.is_dir():
+            unshared.append(checkout)
+    return unshared, kept
+
+
 def _removal_command(target: DshTarget) -> str | None:
     """Return the command that can unregister plugins from ``target``, or None when DSH is no longer installed."""
     from powercontext.cli.dsh_runtime import resolve_dsh_target
@@ -360,7 +395,6 @@ class DshInstaller:
     def remove(self) -> dict[str, Any]:
         """Unregister PowerContext from one profile; drop the shared Skill and connection once no profile uses it."""
         from powercontext.cli.dsh_pet import ADAPTER
-        from powercontext.cli.git_source import linked_checkout
         from powercontext.cli.guidance import guidance_region
 
         target = self.dsh_target or DshTarget(DshProfile.WEB)
@@ -381,17 +415,15 @@ class DshInstaller:
             link = target.directory / "node_modules" / name
             if link.is_symlink():  # pnpm leaves the link of a removed linked package behind.
                 writes[link] = None
-        source = dependencies.get(DSH_PLUGIN_NAME, "")
-        checkout = (
-            linked_checkout(target.directory / source.removeprefix("link:")) if source.startswith("link:") else None
-        )
-        if checkout is not None and checkout.is_dir():
-            writes[checkout] = None
-        others = sorted(
-            path.parent.name
+        profiles = {
+            path.parent.name: _profile_dependencies(path.parent)
             for path in (dsh_home() / "profiles").glob("*/package.json")
-            if path.parent.name != target.profile and DSH_PLUGIN_NAME in _profile_dependencies(path.parent)
-        )
+            if path.parent.name != target.profile
+        }
+        others = sorted(name for name, other in profiles.items() if DSH_PLUGIN_NAME in other)
+        unshared, kept = _unshared_checkouts(target.directory, dependencies, profiles)
+        writes.update(dict.fromkeys(unshared))
+        notes.extend(kept)
         skill = dsh_home() / SKILL_DIRECTORY
         if not others and not skill.is_symlink() and (skill / "SKILL.md").is_file():
             try:
@@ -402,7 +434,7 @@ class DshInstaller:
                 writes[skill] = None
         publish(writes=writes)
         removed.extend(str(path) for path in writes)
-        outcome: dict[str, Any] = {"host_registration": "not_checked"} if notes else {}
+        outcome: dict[str, Any] = {"host_registration": "not_checked"} if registered and executable is None else {}
         if not others:
             return {"removed": removed + remove_connection("dsh"), "notes": notes, **outcome}
         # The saved connection names only the latest profile, so say which ones still need their own removal.

@@ -596,6 +596,68 @@ def test_claude_code_remove_without_its_cli_keeps_plugin_options(
     assert settings["pluginConfigs"] == options
 
 
+def test_dsh_remove_keeps_a_checkout_that_another_profile_links_into(
+    tmp_path: Path, monkeypatch, client_config: Path
+) -> None:
+    from powercontext.cli import dsh, dsh_runtime
+
+    home = tmp_path / "dsh"
+    monkeypatch.setenv("DSH_HOME", str(home))
+    # Web was set up from a GitHub source; Desktop was then set up with --source pointing into Web's checkout.
+    checkout = tmp_path / "data" / "checkouts" / "0123abcd"
+    plugin = checkout / "integrations" / "dsh" / "plugins" / "powercontext"
+    plugin.mkdir(parents=True)
+    links = {
+        "web": {"powercontext-dsh": plugin, "powercontext-dsh-pet": plugin.parent / "dsh-pet"},
+        "desktop": {"powercontext-dsh": plugin},
+    }
+    for profile, packages in links.items():
+        (home / "profiles" / profile).mkdir(parents=True)
+        manifest = {"dependencies": {name: f"link:{path}" for name, path in packages.items()}}
+        (home / "profiles" / profile / "package.json").write_text(json.dumps(manifest), encoding="utf-8")
+    client_config.write_text(json.dumps({"version": 1, "hosts": {"dsh": {"profile": "web"}}}), encoding="utf-8")
+
+    def fake_dsh(*arguments: str, executable: str | None = None) -> str:
+        match arguments:
+            case ("plugin", "--profile", profile, "remove", name):
+                manifest = json.loads((home / "profiles" / profile / "package.json").read_text(encoding="utf-8"))
+                del manifest["dependencies"][name]
+                (home / "profiles" / profile / "package.json").write_text(json.dumps(manifest), encoding="utf-8")
+            case _:
+                raise AssertionError(arguments)
+        return ""
+
+    monkeypatch.setattr(dsh, "_run_dsh", fake_dsh)
+    monkeypatch.setattr(dsh, "dsh_executable", lambda: "/usr/bin/dsh")
+    monkeypatch.setattr(
+        dsh_runtime,
+        "resolve_dsh_target",
+        lambda profile, _command: dsh_runtime.DshTarget(profile, "/usr/bin/dsh" if profile == "desktop" else None),
+    )
+
+    code, payload = _remove("dsh")
+
+    assert code == 0
+    row = payload["hosts"]["dsh"]
+    assert (row["removal"], row["host_registration"]) == ("removed", "checked")
+    assert row["result"]["remaining_profiles"] == ["desktop"]
+    assert checkout.is_dir()
+    assert str(checkout) not in row["result"]["removed"]
+    assert any(
+        note.startswith(f"Kept the source checkout {checkout} because DSH profile desktop")
+        for note in row["result"]["notes"]
+    )
+
+    code, payload = _remove("dsh", "--profile", "desktop")
+
+    assert code == 0
+    row = payload["hosts"]["dsh"]
+    assert row["removal"] == "removed"
+    assert not checkout.exists()
+    assert str(checkout) in row["result"]["removed"]
+    assert not any(note.startswith("Kept the source checkout") for note in row["result"]["notes"])
+
+
 def test_dsh_remove_without_its_command_forgets_the_connection(
     tmp_path: Path, monkeypatch, client_config: Path
 ) -> None:
