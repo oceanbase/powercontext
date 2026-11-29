@@ -105,6 +105,8 @@ class KimiGatewayStack:
     core: httpx.Client
     scope_id: str
     status_script: Path
+    # The plugin's scripts run with Node, whichever form launches Kimi.
+    node: str
 
     def run(
         self, prompt: str, *arguments: str, check: bool = True, **environment: str
@@ -127,7 +129,7 @@ class KimiGatewayStack:
     def status(self, session_id: str) -> dict[str, Any]:
         """Return the plugin's latest observation for one Kimi session."""
         result = subprocess.run(
-            [self.command[0], str(self.status_script), "--cwd", str(self.workspace), "--session-id", session_id],
+            [self.node, str(self.status_script), "--cwd", str(self.workspace), "--session-id", session_id],
             env=self.environment,
             capture_output=True,
             text=True,
@@ -374,7 +376,7 @@ def kimi_gateway(tmp_path: Path, short_tmp_path: Path, monkeypatch: pytest.Monke
         assert all(check.ok for check in diagnostics.values()), diagnostics
         command = [node, str(cli)] if cli.suffix in {".mjs", ".js", ".cjs"} else [str(cli)]
         status_script = Path(installed["plugin_path"]) / "scripts/status.mjs"
-        yield KimiGatewayStack(command, workspace, environment, model, recorder, core, scope_id, status_script)
+        yield KimiGatewayStack(command, workspace, environment, model, recorder, core, scope_id, status_script, node)
 
 
 def test_kimi_turns_take_context_and_capture_only_from_the_gateway(kimi_gateway: KimiGatewayStack) -> None:
