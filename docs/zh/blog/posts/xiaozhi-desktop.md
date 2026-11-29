@@ -35,7 +35,7 @@ pin: false
 ![alt text](../../../assets/blog/xiaozhi-desktop/fish.gif)
 在把“大肥鱼”连接到物理桌面之前，先要解决一个老问题：很多桌面宠物之所以玩两天就腻了，是因为它没有记忆，每次重启都像第一次见面。当然，这里可以直接看前面某期发的《教你如何多快好省地养大肥鱼》。
 
-上游仓库 [ob-labs/dsh-pet-powercontext](https://github.com/ob-labs/dsh-pet-powercontext) 是 **DeepSeek Harness (DSH)** 的桌面宠物插件（也可独立运行，桌面动画基于 Electron）。它本身支持点击、拖拽、抛掷等 100+ 动画交互，以及按宠物区分的性格、语音（TTS/ASR）、提醒与“碎碎念（whispers）”。
+上游仓库 ob-labs/dsh-pet-powercontext 是 **DeepSeek Harness (DSH)** 的桌面宠物插件（也可独立运行，桌面动画基于 Electron）。它本身支持点击、拖拽、抛掷等 100+ 动画交互，以及按宠物区分的性格、语音（TTS/ASR）、提醒与“碎碎念（whispers）”。
 
 更关键的是，它集成了 **PowerContext（1.5.2）** 与本地向量/混合存储 **seekdb**：
 
@@ -47,7 +47,7 @@ pin: false
 
 ## 二、技术实现：本地起个 Server，做双端神经中枢
 
-为了实现“大肥鱼”与“小智”的低延迟互联，我在 [beatenevo/dsh-pet-powercontext-xiaozhi](https://github.com/beatenevo/dsh-pet-powercontext-xiaozhi) 中并没有去重写一套全新的机器人固件协议，而是采用**本地轻量级中继 Server + 双向分离通道**的设计，在桌宠宿主（`dsh-pet`）与自建小智 Go 服务端（`xiaozhi-go`）之间搭起了一座连接虚拟桌面端与物理硬件端的“神经中枢”。
+为了实现“大肥鱼”与“小智”的低延迟互联，我在 `dsh-pet-powercontext-xiaozhi` 中并没有去重写一套全新的机器人固件协议，而是采用**本地轻量级中继 Server + 双向分离通道**的设计，在桌宠宿主（`dsh-pet`）与自建小智 Go 服务端（`xiaozhi-go`）之间搭起了一座连接虚拟桌面端与物理硬件端的“神经中枢”。
 
 ### 1. 架构拓扑与数据流向
 ![alt text](../../../assets/blog/xiaozhi-desktop/architecture.zh.png)
@@ -57,17 +57,17 @@ pin: false
 
 * **统一记忆挂载（PowerContext 接入）**：无论是你在电脑前通过桌宠交互，还是直接对桌上的小智开口说话，所有的对话流与事件上下文都会汇聚到同一套 PowerContext 记忆池中。这意味着小智知道你在电脑上干了什么，大肥鱼也记得你刚才和小智聊了什么。
 
-* **本地 Server 协议伪装与双向路由**：在 [xiaozhi-voice.ts](https://www.google.com/search?q=https://github.com/beatenevo/dsh-pet-powercontext-xiaozhi/blob/master/dsh-pet/src/host/robot/xiaozhi-voice.ts) 中，我通过 `startXiaozhiVoiceBridge` 在宿主本机 `127.0.0.1` 启动了一个基于 TypeScript / Node.js 的 HTTP + WebSocket 服务，负责监听和转发双端事件：
+* **本地 Server 协议伪装与双向路由**：在 `xiaozhi-voice.ts` 中，我通过 `startXiaozhiVoiceBridge` 在宿主本机 `127.0.0.1` 启动了一个基于 TypeScript / Node.js 的 HTTP + WebSocket 服务，负责监听和转发双端事件：
 
   * **硬件触发屏幕（上行对话与状态联动）**：本地 Server 对 `xiaozhi-go` 同时兼容了 **FunASR WebSocket 离线识别接口**与 **OpenAI Chat Completions 接口**（支持标准 JSON 与 `text/event-stream` 流式 SSE）。小智采集的 `16000Hz` 16-bit 单声道 PCM 音频（单次上限 60 秒）发往本地 Server 后，会封装 44 字节 RIFF/WAVE 头交给桌宠 `deps.speech.hear` 转写，再转交 `chatWithPet(...)` 结合 PowerContext 记忆生成回复并由小智 TTS 播报；同时，小智的“聆听、思考、回复”状态也能实时驱动屏幕上的大肥鱼做出对应动画。
 
-  * **屏幕触发硬件（下行主动播报与设备控制）**：通过 [xiaozhi.ts](https://www.google.com/search?q=https://github.com/beatenevo/dsh-pet-powercontext-xiaozhi/blob/master/dsh-pet/src/host/robot/xiaozhi.ts) 与 [service.ts](https://www.google.com/search?q=https://github.com/beatenevo/dsh-pet-powercontext-xiaozhi/blob/master/dsh-pet/src/host/robot/service.ts) 对接 `xiaozhi-go` 设备 OpenAPI（并由 [routes/robot.ts](https://www.google.com/search?q=https://github.com/beatenevo/dsh-pet-powercontext-xiaozhi/blob/master/dsh-pet/src/host/routes/robot.ts) 暴露控制路由）。当大肥鱼触发定时提醒、梦话或碎碎念时，可通过 `POST devices/inject-message`（显式设置 `skip_llm: true` 与 `mode: 'notify'`）让小智直接朗读原文；还可通过 `GET devices/<deviceId>/mcp-tools` 与 `POST devices/<deviceId>/mcp-call` 发现并调用设备 MCP 工具（配合 `AjvJsonSchemaValidator` 做严格的 JSON Schema 校验）。
+  * **屏幕触发硬件（下行主动播报与设备控制）**：通过 `xiaozhi.ts` 与 `service.ts` 对接 `xiaozhi-go` 设备 OpenAPI（并由 `routes/robot.ts` 暴露控制路由）。当大肥鱼触发定时提醒、梦话或碎碎念时，可通过 `POST devices/inject-message`（显式设置 `skip_llm: true` 与 `mode: 'notify'`）让小智直接朗读原文；还可通过 `GET devices/<deviceId>/mcp-tools` 与 `POST devices/<deviceId>/mcp-call` 发现并调用设备 MCP 工具（配合 `AjvJsonSchemaValidator` 做严格的 JSON Schema 校验）。
 
-* **声纹识别透传（让它知道“是谁在说话”）**：如果电脑和机器人由家长与孩子共用，光有记忆还不够。我在 [patches/xiaozhi-go/v0.6.5-speaker-audio.patch](https://www.google.com/search?q=https://github.com/beatenevo/dsh-pet-powercontext-xiaozhi/blob/master/patches/xiaozhi-go/v0.6.5-speaker-audio.patch) 中修复了 `xiaozhi-go` v0.6.5 里 `asr.go` 的流式声纹识别与首段语音裁剪逻辑；本地 Server 的 `readSpeakerPrompt` 会抽取系统提示词中的声纹身份并透传给 `chatWithPet`，让大肥鱼自然切换对应说话人的语气和记忆上下文。
+* **声纹识别透传（让它知道“是谁在说话”）**：如果电脑和机器人由家长与孩子共用，光有记忆还不够。我在 `patches/xiaozhi-go/v0.6.5-speaker-audio.patch` 中修复了 `xiaozhi-go` v0.6.5 里 `asr.go` 的流式声纹识别与首段语音裁剪逻辑；本地 Server 的 `readSpeakerPrompt` 会抽取系统提示词中的声纹身份，并在记忆召回后附加到 `chatWithPet` 的生成提示词中——在共享同一份宠物记忆（按 `petId` 隔离）的前提下，让大肥鱼认出当前对话人并自然调整称呼与语气。
 
-* **端侧低延迟与隐私安全**：本地桥接 Server 仅绑定回环地址 `127.0.0.1`，严格校验 `Host: 127.0.0.1:<port>`、Bearer Token 等长比对及 WebSocket 并发数（`< 4`），物理设备动作执行则采用**单次授权 + 串行队列**（不自动重试，宿主重启自动解除授权），并在 [index.ts](https://www.google.com/search?q=https://github.com/beatenevo/dsh-pet-powercontext-xiaozhi/blob/master/dsh-pet/src/host/index.ts) 中由 `ctx.effect` 托管优雅启停。双端状态同步达到毫秒级响应，桌面交互上下文无需经过繁琐的公网中转，既保证了流畅度，也守住了本地隐私边界。
+* **端侧低延迟与隐私安全**：本地桥接 Server 仅绑定回环地址 `127.0.0.1`，严格校验 `Host: 127.0.0.1:<port>`、Bearer Token 等长比对及 WebSocket 并发数（`< 4`），物理设备动作执行则采用**单次授权 + 串行队列**（不自动重试，宿主重启自动解除授权），并在 `index.ts` 中由 `ctx.effect` 托管优雅启停。双端状态同步达到毫秒级响应，桌面交互上下文无需经过繁琐的公网中转，既保证了流畅度，也守住了本地隐私边界。
 
-> 具体的启动配置与接口文档已整理在仓库的 README 与[中文小智集成指南](https://www.google.com/search?q=https://github.com/beatenevo/dsh-pet-powercontext-xiaozhi/blob/master/docs/zh/guides/xiaozhi.md)中，欢迎开发者直接拉取体验。
+> 具体的启动配置与接口文档已整理在仓库的 README 与[中文小智集成指南](https://github.com/beatenevo/dsh-pet-powercontext-xiaozhi/blob/master/docs/zh/guides/xiaozhi.md)中，欢迎开发者直接拉取体验。
 
 ![alt text](../../../assets/blog/xiaozhi-desktop/dance.gif)
 *大肥鱼与小智同步跳舞*
