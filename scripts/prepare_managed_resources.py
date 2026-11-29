@@ -260,11 +260,19 @@ def extract_runtime(  # noqa: C901 - one archive validation boundary
                 aliases.append({"path": name, "source": member.name.removeprefix("python/")})
         if sum(member.size for _name, member in files) > MAX_UNPACKED_BYTES:
             raise ValueError("Materialized runtime exceeds resource limits")
+        original_names = {member.name: name for name, member in members.items() if member.isfile()}
+        # Keep original files in archive order, then copy their aliases locally.
+        # Backward gzip seeks would decompress the archive prefix for each alias.
+        files.sort(key=lambda item: not members[item[0]].isfile())
         output.mkdir(parents=True)
         for name, member in files:
             destination = output / name
             destination.parent.mkdir(parents=True, exist_ok=True)
-            stream = source.extractfile(member)
+            stream = (
+                source.extractfile(member)
+                if members[name].isfile()
+                else (output / original_names[member.name]).open("rb")
+            )
             if stream is None:
                 raise ValueError("Runtime member has no file content")
             with stream, destination.open("xb") as written:

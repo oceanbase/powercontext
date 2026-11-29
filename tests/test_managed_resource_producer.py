@@ -179,6 +179,73 @@ def test_internal_file_alias_is_materialized_and_consumed_with_pinned_catalog(
         catalog.select_current()
 
 
+def test_runtime_aliases_do_not_reread_compressed_payload_for_each_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "python.tar.gz"
+    contents = {
+        "bin/python3": b"executable interpreter fixture",
+        "lib/stdlib.dat": hashlib.shake_256(b"runtime fixture").digest(256 * 1024),
+        "share/data": b"ordinary runtime data",
+    }
+    aliases = {"bin/early": "bin/python3"}
+    with tarfile.open(source, "w:gz") as archive:
+        early = tarfile.TarInfo("python/bin/early")
+        early.type = tarfile.SYMTYPE
+        early.linkname = "alias-00"
+        archive.addfile(early)
+        for name, content in contents.items():
+            member = tarfile.TarInfo("python/" + name)
+            member.size = len(content)
+            member.mode = 0o755 if name == "bin/python3" else 0o644
+            archive.addfile(member, io.BytesIO(content))
+        for index in range(16):
+            for target in ("bin/python3", "share/data"):
+                name = f"{target.rsplit('/', 1)[0]}/alias-{index:02}"
+                member = tarfile.TarInfo("python/" + name)
+                member.type = tarfile.LNKTYPE if index % 2 else tarfile.SYMTYPE
+                member.linkname = "python/" + target if member.islnk() else target.rsplit("/", 1)[1]
+                archive.addfile(member)
+                aliases[name] = target
+        member = tarfile.TarInfo("python/share/data.exe")
+        member.type = tarfile.SYMTYPE
+        member.linkname = "data"
+        archive.addfile(member)
+        aliases["share/data.exe"] = "share/data"
+
+    class MeasuredArchive(io.BytesIO):
+        bytes_read = 0
+
+        def read(self, size: int | None = -1) -> bytes:
+            data = super().read(size)
+            self.bytes_read += len(data)
+            return data
+
+    compressed = MeasuredArchive(source.read_bytes())
+    open_archive = tarfile.open
+
+    def measured_open(name, mode="r", **kwargs):
+        if name == source:
+            return open_archive(fileobj=compressed, mode=mode, **kwargs)
+        return open_archive(name, mode, **kwargs)
+
+    monkeypatch.setattr(tarfile, "open", measured_open)
+    tree = tmp_path / "runtime"
+    actual_aliases = extract_runtime(source, tree)
+    assert actual_aliases == [{"path": name, "source": target} for name, target in sorted(aliases.items())]
+    expected = {**contents, **{name: contents[target] for name, target in aliases.items()}}
+    files = inventory(tree)  # Also requires independent regular files, never links.
+    assert {file["path"] for file in files} == set(expected)
+    for name, content in expected.items():
+        assert (tree / name).read_bytes() == content
+        if os.name != "nt":
+            executable = name == "bin/python3" or aliases.get(name) == "bin/python3" or name.endswith(".exe")
+            assert (tree / name).stat().st_mode & 0o777 == (0o755 if executable else 0o644)
+    # Metadata validation plus extraction must remain a bounded number of
+    # archive reads; valid aliases must not multiply full gzip decompression.
+    assert compressed.bytes_read <= 4 * source.stat().st_size
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="case-distinct materialization requires a Linux filesystem")
 def test_linux_interpreter_keeps_case_distinct_runtime_paths(tmp_path: Path) -> None:
     source = tmp_path / "python.tar.gz"
