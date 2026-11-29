@@ -19,6 +19,7 @@
 //! 在后来请求中重放仍匹配的块，只有最新的用户消息可以触发准备。
 //! 锚点只在同一重放会话内比较，不用作会话身份。
 
+use crate::turn_message::last_user_index;
 use pc_gateway_protocol::{CanonicalRequest, Role};
 use std::collections::hash_map::RandomState;
 use std::collections::VecDeque;
@@ -42,12 +43,18 @@ pub(crate) struct PreparedBlock {
     pub binding: String,
 }
 
+/// An empty preparation is reusable; an invalidated preparation must never be replayed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ReplayState {
+    Prepared(Option<PreparedBlock>),
+    RefreshPending,
+}
+
 struct Entry {
     scope_id: String,
     conversation_id: String,
     anchor: u64,
-    /// `None` 表示 Core 返回空上下文：同样复用，不重复检索。
-    prepared: Option<PreparedBlock>,
+    state: ReplayState,
     expires_ms: u64,
 }
 
@@ -65,7 +72,7 @@ impl ReplayCache {
         request: &CanonicalRequest,
         list_key: &str,
     ) -> Vec<(usize, u64)> {
-        let Some(last_user) = request.messages.iter().rposition(|m| m.role == Role::User) else {
+        let Some(last_user) = last_user_index(request) else {
             return Vec::new();
         };
         let mut hasher = self.anchor_hasher.build_hasher();
@@ -91,14 +98,14 @@ impl ReplayCache {
         anchors
     }
 
-    /// 同一会话、同一锚点、未过期的结果：`Some(None)` 表示已知为空，`None` 表示需要准备。
+    /// Return the unexpired state for this exact scope, conversation and anchor.
     pub(crate) fn get(
         &self,
         scope_id: &str,
         conversation_id: &str,
         anchor: u64,
         now_ms: u64,
-    ) -> Option<Option<PreparedBlock>> {
+    ) -> Option<ReplayState> {
         let mut entries = lock(&self.entries);
         entries.retain(|e| e.expires_ms > now_ms);
         entries
@@ -106,7 +113,7 @@ impl ReplayCache {
             .find(|e| {
                 e.scope_id == scope_id && e.conversation_id == conversation_id && e.anchor == anchor
             })
-            .map(|e| e.prepared.clone())
+            .map(|e| e.state.clone())
     }
 
     /// Return the retained historical blocks in the order Core checks their locations.
@@ -130,7 +137,9 @@ impl ReplayCache {
                     && e.expires_ms > now_ms.saturating_add(HISTORY_EXPIRY_MARGIN_MS)
             })
             .filter_map(|e| {
-                let prepared = e.prepared.as_ref()?;
+                let ReplayState::Prepared(Some(prepared)) = &e.state else {
+                    return None;
+                };
                 let (index, _) = anchors.iter().find(|(_, anchor)| *anchor == e.anchor)?;
                 Some((*index, prepared.clone()))
             })
@@ -163,6 +172,41 @@ impl ReplayCache {
         });
     }
 
+    /// Invalidate matching entries, keeping only a bounded, payload-free marker
+    /// for an already prepared current turn eligible for a client retry.
+    pub(crate) fn defer_refresh(
+        &self,
+        scope_id: &str,
+        conversation_id: &str,
+        anchors: &[(usize, u64)],
+        retryable: bool,
+        now_ms: u64,
+    ) {
+        let current = anchors.last().map(|(_, anchor)| *anchor);
+        lock(&self.entries).retain_mut(|entry| {
+            if entry.scope_id != scope_id
+                || entry.conversation_id != conversation_id
+                || !anchors.iter().any(|(_, anchor)| *anchor == entry.anchor)
+            {
+                return true;
+            }
+            if retryable
+                && Some(entry.anchor) == current
+                && matches!(
+                    entry.state,
+                    ReplayState::Prepared(Some(_)) | ReplayState::RefreshPending
+                )
+            {
+                if entry.state != ReplayState::RefreshPending {
+                    entry.state = ReplayState::RefreshPending;
+                    entry.expires_ms = now_ms.saturating_add(MAX_REPLAY_MS);
+                }
+                return true;
+            }
+            false
+        });
+    }
+
     /// 写入一个锚点的结果（put-if-absent）：已有同一锚点时保留先写入的值并返回它，保证同一锚点只有
     /// 一种注入内容。同一会话的不同锚点并存、不互相替换，上一回合迟到完成的准备不会挤掉当前回合。
     pub(crate) fn put_if_absent(
@@ -175,10 +219,15 @@ impl ReplayCache {
         history: &[(usize, u64)],
     ) -> Option<PreparedBlock> {
         let mut entries = lock(&self.entries);
-        if let Some(existing) = entries.iter().find(|e| {
+        if let Some(existing) = entries.iter_mut().find(|e| {
             e.scope_id == scope_id && e.conversation_id == conversation_id && e.anchor == anchor
         }) {
-            return existing.prepared.clone();
+            if let ReplayState::Prepared(value) = &existing.state {
+                return value.clone();
+            }
+            existing.state = ReplayState::Prepared(prepared.clone());
+            existing.expires_ms = expires_ms;
+            return prepared;
         }
         let same_conversation =
             |e: &Entry| e.scope_id == scope_id && e.conversation_id == conversation_id;
@@ -203,7 +252,7 @@ impl ReplayCache {
             scope_id: scope_id.into(),
             conversation_id: conversation_id.into(),
             anchor,
-            prepared: prepared.clone(),
+            state: ReplayState::Prepared(prepared.clone()),
             expires_ms,
         });
         prepared
@@ -229,7 +278,10 @@ mod tests {
     fn entries_expire_and_are_bounded() {
         let cache = ReplayCache::default();
         cache.put_if_absent("s", "c", 1, block("x"), 100, &[]);
-        assert_eq!(cache.get("s", "c", 1, 50), Some(block("x")));
+        assert_eq!(
+            cache.get("s", "c", 1, 50),
+            Some(ReplayState::Prepared(block("x")))
+        );
         assert_eq!(cache.get("s", "c", 1, 100), None);
         for i in 0..=MAX_ENTRIES {
             cache.put_if_absent("s", &format!("c{i}"), 1, None, 1_000, &[]);
@@ -239,7 +291,10 @@ mod tests {
             None,
             "the oldest entry is evicted"
         );
-        assert_eq!(cache.get("s", &format!("c{MAX_ENTRIES}"), 1, 0), Some(None));
+        assert_eq!(
+            cache.get("s", &format!("c{MAX_ENTRIES}"), 1, 0),
+            Some(ReplayState::Prepared(None))
+        );
     }
 
     #[test]
@@ -276,7 +331,10 @@ mod tests {
             cache.history("s", "c", &anchors, 0),
             vec![(2, block(&large).unwrap())]
         );
-        assert_eq!(cache.get("s", "c", 1, 0), Some(block("stale")));
+        assert_eq!(
+            cache.get("s", "c", 1, 0),
+            Some(ReplayState::Prepared(block("stale")))
+        );
     }
 
     #[test]
@@ -289,9 +347,44 @@ mod tests {
         }
         let next = MAX_ANCHORS_PER_CONVERSATION as u64;
         cache.put_if_absent("s", "c", next, block("new"), 300_000, &history);
-        assert_eq!(cache.get("s", "c", 0, 0), Some(block("x")));
+        assert_eq!(
+            cache.get("s", "c", 0, 0),
+            Some(ReplayState::Prepared(block("x")))
+        );
         assert_eq!(cache.get("s", "c", next - 1, 0), None);
-        assert_eq!(cache.get("s", "c", next, 0), Some(block("new")));
+        assert_eq!(
+            cache.get("s", "c", next, 0),
+            Some(ReplayState::Prepared(block("new")))
+        );
+    }
+
+    #[test]
+    fn refresh_marker_is_scoped_expires_and_is_not_a_replay_block() {
+        let cache = ReplayCache::default();
+        let anchors = [(0, 1), (2, 2)];
+        for scope in ["scope", "other"] {
+            cache.put_if_absent(scope, "c", 1, block("earlier"), MAX_REPLAY_MS, &[]);
+            cache.put_if_absent(scope, "c", 2, block("current"), MAX_REPLAY_MS, &[]);
+        }
+        cache.defer_refresh("scope", "c", &anchors, true, 10);
+        assert_eq!(cache.get("scope", "c", 1, 10), None);
+        assert_eq!(
+            cache.get("scope", "c", 2, 10),
+            Some(ReplayState::RefreshPending)
+        );
+        assert!(cache.history("scope", "c", &anchors, 10).is_empty());
+        assert_eq!(cache.history("other", "c", &anchors, 10).len(), 2);
+        assert_eq!(cache.get("scope", "c", 2, 10 + MAX_REPLAY_MS), None);
+
+        cache.put_if_absent("scope", "c", 2, block("old"), 1_000, &[]);
+        cache.defer_refresh("scope", "c", &anchors, true, 10);
+        cache.put_if_absent("scope", "c", 2, block("fresh"), 1_000, &[]);
+        assert_eq!(
+            cache.get("scope", "c", 2, 10),
+            Some(ReplayState::Prepared(block("fresh")))
+        );
+        cache.defer_refresh("scope", "c", &anchors, false, 11);
+        assert_eq!(cache.get("scope", "c", 2, 11), None);
     }
 
     #[test]
@@ -300,8 +393,14 @@ mod tests {
         cache.put_if_absent("s", "c", 2, block("current"), 1_000, &[]);
         // A late completion for an earlier anchor must not replace the current one.
         cache.put_if_absent("s", "c", 1, block("late"), 1_000, &[]);
-        assert_eq!(cache.get("s", "c", 2, 0), Some(block("current")));
-        assert_eq!(cache.get("s", "c", 1, 0), Some(block("late")));
+        assert_eq!(
+            cache.get("s", "c", 2, 0),
+            Some(ReplayState::Prepared(block("current")))
+        );
+        assert_eq!(
+            cache.get("s", "c", 1, 0),
+            Some(ReplayState::Prepared(block("late")))
+        );
         for anchor in 10..(10 + MAX_ANCHORS_PER_CONVERSATION as u64) {
             cache.put_if_absent("s", "c", anchor, None, 1_000, &[]);
         }
