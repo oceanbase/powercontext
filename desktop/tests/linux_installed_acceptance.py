@@ -1,0 +1,247 @@
+# Copyright (c) 2026 OceanBase.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Qualify a real Debian package in the owner's current GNOME session."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from contextlib import suppress
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[2]
+PACKAGE_NAME = "power-context-desktop"
+EXECUTABLE = Path("/usr/bin/powercontext-desktop")
+SUPPORTED_SESSIONS = frozenset({"wayland", "x11"})
+
+sys.path.insert(0, str(ROOT / "scripts"))
+from desktop_linux_package import verify as verify_package  # noqa: E402
+
+
+def require(condition: bool, message: str) -> None:
+    if not condition:
+        raise ValueError(message)
+
+
+def command(
+    arguments: list[str], *, env: dict[str, str] | None = None, check: bool = True
+) -> subprocess.CompletedProcess[str]:
+    result = subprocess.run(  # noqa: S603 - command boundaries are fixed by this harness
+        arguments, capture_output=True, text=True, env=env, check=False
+    )
+    if check and result.returncode != 0:
+        detail = (result.stderr or result.stdout)[-2000:]
+        require(False, f"command failed ({result.returncode}): {' '.join(arguments)}\n{detail}")
+    return result
+
+
+def session_evidence(expected: str) -> dict[str, str]:
+    require(expected in SUPPORTED_SESSIONS, f"unsupported GNOME session type: {expected}")
+    actual = os.environ.get("XDG_SESSION_TYPE", "").strip().lower()
+    require(actual == expected, f"expected XDG_SESSION_TYPE={expected}, got {actual or '<unset>'}")
+    desktop = os.environ.get("XDG_CURRENT_DESKTOP", "")
+    require("GNOME" in desktop.upper(), f"expected a GNOME session, got {desktop or '<unset>'}")
+    if expected == "wayland":
+        require(bool(os.environ.get("WAYLAND_DISPLAY")), "Wayland session has no WAYLAND_DISPLAY")
+    else:
+        require(bool(os.environ.get("DISPLAY")), "X11 session has no DISPLAY")
+    return {
+        "session_type": actual,
+        "desktop": desktop,
+        "display": os.environ.get("DISPLAY", ""),
+        "wayland_display": os.environ.get("WAYLAND_DISPLAY", ""),
+    }
+
+
+def package_status() -> str:
+    return command(["dpkg-query", "-W", "-f", "${Status}", PACKAGE_NAME], check=False).stdout.strip()
+
+
+def install(package: Path) -> None:
+    command([
+        "sudo",
+        "-n",
+        "apt-get",
+        "install",
+        "--yes",
+        "--no-install-recommends",
+        str(package.resolve()),
+    ])
+
+
+def remove() -> None:
+    command(["sudo", "-n", "dpkg", "--remove", PACKAGE_NAME])
+
+
+def terminate_process_group(process: subprocess.Popen[bytes]) -> None:
+    if process.poll() is not None:
+        return
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        with suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+        process.wait(timeout=5)
+
+
+def launch_installed(env: dict[str, str], log_path: Path) -> dict[str, Any]:
+    require(EXECUTABLE.is_file() and not EXECUTABLE.is_symlink(), f"missing installed executable: {EXECUTABLE}")
+    started = time.monotonic()
+    with log_path.open("wb") as log:
+        process = subprocess.Popen(  # noqa: S603 - fixed installed executable
+            [str(EXECUTABLE)],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+    try:
+        deadline = started + 8
+        while time.monotonic() < deadline:
+            if process.poll() is not None:
+                detail = log_path.read_text(encoding="utf-8", errors="replace")[-4000:]
+                require(False, f"installed Desktop exited with {process.returncode}: {detail}")
+            time.sleep(0.2)
+        alive_for = time.monotonic() - started
+    finally:
+        terminate_process_group(process)
+    return {"started": True, "alive_seconds": round(alive_for, 2), "exit_code": process.returncode}
+
+
+def qualify(
+    package: Path,
+    session_type: str,
+    expected_version: str | None = None,
+    previous_package: Path | None = None,
+) -> dict[str, Any]:
+    session = session_evidence(session_type)
+    current = package_status()
+    require(current != "install ok installed", "refusing to remove or replace a pre-existing Desktop package")
+    package_evidence = verify_package(package, expected_version=expected_version)
+    previous_evidence = None
+    if previous_package is not None:
+        previous_evidence = verify_package(previous_package)
+        require(
+            previous_evidence["package"]["package"] == PACKAGE_NAME,
+            "previous package has a different product identity",
+        )
+
+    with tempfile.TemporaryDirectory(prefix="powercontext-linux-installed-") as directory:
+        root = Path(directory)
+        data_home = root / "data"
+        config_home = root / "config"
+        state_home = root / "state"
+        cache_home = root / "cache"
+        app_data = data_home / "com.powercontext.desktop"
+        app_data.mkdir(parents=True)
+        preserved = app_data / "08d-preserved-profile.marker"
+        preserved.write_text("must survive package removal\n", encoding="utf-8")
+        independent_data = root / "independent-server-data"
+        independent_data.mkdir()
+        independent_marker = independent_data / "must-survive-desktop-removal.marker"
+        independent_marker.write_text("independent Server data\n", encoding="utf-8")
+        environment = {
+            **os.environ,
+            "XDG_CONFIG_HOME": str(config_home),
+            "XDG_DATA_HOME": str(data_home),
+            "XDG_STATE_HOME": str(state_home),
+            "XDG_CACHE_HOME": str(cache_home),
+        }
+        installed = False
+        launch = None
+        try:
+            if previous_package is not None:
+                install(previous_package)
+                installed = True
+                require(package_status() == "install ok installed", "previous package was not installed")
+            install(package)
+            installed = True
+            require(package_status() == "install ok installed", "target package was not installed")
+            files = command(["dpkg", "-L", PACKAGE_NAME]).stdout.splitlines()
+            require(not any(path.startswith("/etc/systemd/") for path in files), "package installed a system unit")
+            launch = launch_installed(environment, root / "desktop.log")
+        finally:
+            if installed:
+                remove()
+        require(package_status() != "install ok installed", "Desktop package remained installed after removal")
+        require(preserved.read_text(encoding="utf-8") == "must survive package removal\n", "profile data was removed")
+        require(
+            independent_marker.read_text(encoding="utf-8") == "independent Server data\n",
+            "independent Server data was removed",
+        )
+        return {
+            "format_version": 1,
+            "status": (
+                "installed_package_qualification_passed"
+                if previous_package is not None
+                else "installed_package_partial_passed"
+            ),
+            "package": package_evidence,
+            "previous_package": previous_evidence,
+            "session": session,
+            "installation": {
+                "installed": True,
+                "launched": launch,
+                "removed": True,
+                "upgrade_tested": previous_package is not None,
+                "profile_preserved": True,
+                "independent_server_data_preserved": True,
+                "system_unit_created": False,
+            },
+            "owner": os.environ.get("USER", "unknown"),
+            "package_sha256": package_sha256(package),
+        }
+
+
+def package_sha256(package: Path) -> str:
+    with package.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--package", type=Path, required=True)
+    parser.add_argument("--previous-package", type=Path)
+    parser.add_argument("--session-type", choices=sorted(SUPPORTED_SESSIONS), required=True)
+    parser.add_argument("--version")
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    try:
+        evidence = qualify(args.package, args.session_type, args.version, args.previous_package)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        evidence = {"format_version": 1, "status": "installed_package_failed", "error": str(error)}
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(json.dumps(evidence, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        parser.exit(1, f"Linux installed-package acceptance failed: {error}\n")
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(json.dumps(evidence, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps(evidence, ensure_ascii=False, sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()

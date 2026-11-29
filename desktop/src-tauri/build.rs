@@ -34,6 +34,7 @@ fn main() {
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
             "foundation_info",
+            "copy_text",
             "local_diagnostics",
             "connect_local_server",
             "ops_references",

@@ -113,8 +113,9 @@ def load_and_compare(
     page: InstalledPage, server: httpx.Client, scope: str, period: str, language: str = "zh"
 ) -> dict[str, Any]:
     labels = LABELS[language]
-    page.click(
-        f"//section[contains(@class,'statistics')]//label[normalize-space(text())='{labels['period']}']/select/option[@value='{period}']"
+    page.select_value(
+        f"//section[contains(@class,'statistics')]//label[normalize-space(text())='{labels['period']}']/select",
+        period,
     )
     # Establish a new completed response, rather than accepting a previous table
     # while the click's React update is still pending.
@@ -232,11 +233,11 @@ def exercise_statistics(
     for period in ("today", "30d"):
         load_and_compare(page, server, scope, period)
     page.button("设置与诊断")
-    page.click("//select[@id='language']/option[@value='en']")
+    page.select_value("//select[@id='language']", "en")
     open_statistics(page, "en")
     load_and_compare(page, server, scope, "7d", "en")
     page.button("Settings & diagnostics")
-    page.click("//select[@id='language']/option[@value='zh']")
+    page.select_value("//select[@id='language']", "zh")
     open_statistics(page)
     load_and_compare(page, server, scope, "7d")
     created = server.post(

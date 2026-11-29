@@ -32,6 +32,7 @@ import { memoryMessages } from "./memory-messages";
 import { messages, type Language } from "./messages";
 import { PageFeedback, ErrorFeedback } from "./PageFeedback";
 import { useConfirmation } from "./useConfirmation";
+import { copyText } from "../shared/clipboard";
 import memoryIcon from "../assets/memory.svg";
 type Props = {
   state: DesktopState | null;
@@ -80,7 +81,7 @@ export function SubmittedDraftRecovery({
   const [feedback, setFeedback] = useState("");
   async function copy() {
     try {
-      await navigator.clipboard.writeText(draft.text);
+      await copyText(draft.text);
       setFeedback(t.copied);
     } catch {
       setFeedback(t.copyFailed);
@@ -763,7 +764,7 @@ function ReaderPane({
   }, [entry]);
   async function copy(reference: boolean) {
     try {
-      await navigator.clipboard.writeText(
+      await copyText(
         reference ? JSON.stringify(entry.artifact, null, 2) : entry.text,
       );
       setCopied(t.copied);

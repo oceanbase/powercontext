@@ -22,6 +22,7 @@ import { Modal } from "./Modal";
 import { PageFeedback } from "./PageFeedback";
 import { sessionMessages } from "./session-messages";
 import { useConfirmation } from "./useConfirmation";
+import { copyText } from "../shared/clipboard";
 
 export function SessionView({ language }: { language: Language }) {
   const t = sessionMessages[language];
@@ -469,7 +470,7 @@ function DiagnosticPreview({
     setCopying(true);
     setCopied(null);
     try {
-      await navigator.clipboard.writeText(text);
+      await copyText(text);
       if (request === copySequence.current) setCopied(true);
     } catch {
       if (request === copySequence.current) setCopied(false);

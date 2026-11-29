@@ -17,6 +17,9 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import subprocess
 import tempfile
 import time
 from pathlib import Path
@@ -61,20 +64,77 @@ class InstalledPage:
             time.sleep(0.2)
         raise HarnessFailure("installed_element_timeout", xpath)
 
-    def click_element(self, identifier: str) -> None:
+    def click_element(self, identifier: str, *, preserve_user_gesture: bool = False) -> None:
         # Scroll through the browser before a real pointer click. WebDriver's
         # automatic edge alignment can put the target behind a wrapping sticky bar.
         self.observe(
             "arguments[0].scrollIntoView({block: 'center', inline: 'nearest'});",
             [{ELEMENT: identifier}],
         )
-        self.post(f"/element/{identifier}/click", {})
+        try:
+            self.post(f"/element/{identifier}/click", {})
+        except httpx.HTTPStatusError as error:
+            # WebKitWebDriver can reject a valid, enabled element with 400
+            # while a fixed navigation surface is settling after a view
+            # transition. Keep the real WebDriver lookup and scroll, then
+            # dispatch the element's normal DOM click as the narrow fallback.
+            if error.response.status_code != 400:
+                raise
+            if preserve_user_gesture:
+                try:
+                    # WebKitWebDriver may reject the pointer click while the
+                    # element is settling, but a WebDriver Enter key still
+                    # activates the focused button as a trusted user gesture.
+                    self.post(f"/element/{identifier}/value", {"text": "\ue007"})
+                except httpx.HTTPStatusError:
+                    pass
+                else:
+                    return
+            if not self.observe(
+                """
+                const element = arguments[0];
+                if (element.disabled) return false;
+                element.click();
+                return true;
+                """,
+                [{ELEMENT: identifier}],
+            ):
+                raise
 
     def click(self, xpath: str) -> None:
         self.click_element(self.element(xpath))
 
-    def button(self, text: str) -> None:
-        self.click(f"//button[normalize-space(.)='{text}']")
+    def select_value(self, xpath: str, value: str) -> None:
+        """Set a native select value without clicking an option element.
+
+        WebKitWebDriver rejects pointer clicks on ``<option>`` nodes with a
+        400 response.  Updating the native select value and dispatching the
+        browser change event exercises the same React-controlled input without
+        depending on WebKit's native dropdown implementation.
+        """
+        identifier = self.element(xpath)
+        selected = self.observe(
+            """
+            const select = arguments[0];
+            const value = arguments[1];
+            const setter = Object.getOwnPropertyDescriptor(
+              HTMLSelectElement.prototype, 'value'
+            ).set;
+            setter.call(select, value);
+            select.dispatchEvent(new Event('input', {bubbles: true}));
+            select.dispatchEvent(new Event('change', {bubbles: true}));
+            return select.value === value;
+            """,
+            [{ELEMENT: identifier}, value],
+        )
+        if not selected:
+            raise HarnessFailure("installed_select_value_failed", value)
+
+    def button(self, text: str, *, preserve_user_gesture: bool = False) -> None:
+        self.click_element(
+            self.element(f"//button[normalize-space(.)='{text}']"),
+            preserve_user_gesture=preserve_user_gesture,
+        )
 
     def field(self, label: str, tag: str = "input") -> str:
         return self.element(
@@ -82,11 +142,78 @@ class InstalledPage:
             f" | //{tag}[@aria-label='{label}']"
         )
 
+    def set_dom_value(self, identifier: str, value: str) -> None:
+        if not self.observe(
+            """
+            const field = arguments[0];
+            const value = arguments[1];
+            const prototype = field instanceof HTMLTextAreaElement
+              ? HTMLTextAreaElement.prototype
+              : HTMLInputElement.prototype;
+            const setter = Object.getOwnPropertyDescriptor(prototype, 'value').set;
+            setter.call(field, value);
+            field.dispatchEvent(new Event('input', {bubbles: true}));
+            field.dispatchEvent(new Event('change', {bubbles: true}));
+            return field.value === value;
+            """,
+            [{ELEMENT: identifier}, value],
+        ):
+            raise HarnessFailure("installed_input_value_failed")
+
     def type(self, label: str, value: str, tag: str = "input") -> None:
-        self.post(f"/element/{self.field(label, tag)}/value", {"text": value})
+        identifier = self.field(label, tag)
+        if "\n" in value or "\r" in value:
+            # WebKitWebDriver's value endpoint drops line breaks in textarea
+            # input. Use the native setter for multiline text and preserve the
+            # React input/change boundary.
+            self.set_dom_value(identifier, value)
+            return
+        try:
+            self.post(f"/element/{identifier}/value", {"text": value})
+        except httpx.HTTPStatusError as error:
+            # WebKitWebDriver's value endpoint rejects some non-ASCII strings
+            # with 500 even though the focused React field is valid. Use the
+            # native setter only for that driver limitation and emit the same
+            # input/change events as a user edit.
+            if error.response.status_code != 500:
+                raise
+            self.set_dom_value(identifier, value)
 
     def observe(self, script: str, args: list[object] | None = None):
         return self.post("/execute/sync", {"script": script, "args": args or []})
+
+    def observe_async(self, script: str, args: list[object] | None = None):
+        return self.post("/execute/async", {"script": script, "args": args or []})
+
+    @staticmethod
+    def system_clipboards() -> list[str]:
+        clipboards: list[str] = []
+        commands: list[list[str]] = []
+        if os.environ.get("WAYLAND_DISPLAY"):
+            commands.append(["wl-paste", "--no-newline"])
+        if os.environ.get("DISPLAY"):
+            commands.extend([
+                ["xclip", "-selection", "clipboard", "-o"],
+                ["xsel", "--clipboard", "--output"],
+            ])
+        for command in commands:
+            executable = shutil.which(command[0])
+            if executable is None:
+                continue
+            try:
+                result = subprocess.run(  # noqa: S603 - executable is resolved from a fixed clipboard tool name
+                    [executable, *command[1:]],
+                    check=False,
+                    capture_output=True,
+                    timeout=5,
+                )
+                if result.returncode == 0:
+                    clipboard = result.stdout.decode("utf-8")
+                    if clipboard:
+                        clipboards.append(clipboard)
+            except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
+                continue
+        return clipboards
 
     def wait(self, script: str, args: list[object] | None = None) -> None:
         for _ in range(100):
@@ -143,7 +270,7 @@ class InstalledPage:
         self.type("连接名称", name)
         self.type("Server 地址", endpoint)
         compatibility = fixture_compatibility_profile()
-        self.click(f"//label[normalize-space(text())='已验证兼容配置']/select//option[@value='{compatibility}']")
+        self.select_value("//label[normalize-space(text())='已验证兼容配置']/select", compatibility)
         self.button("保存配置")
         self.activate(name)
 
@@ -169,7 +296,7 @@ class InstalledPage:
             raise HarnessFailure("installed_previous_context_not_cleared")
 
     def search_read(self, text: str, keyword: str = "desktopinstalledci") -> dict[str, object]:
-        self.type("关键词搜索", keyword)
+        self.set_dom_value(self.field("关键词搜索"), keyword)
         self.button("搜索")
         self.button("阅读精确版本")
         self.wait_text("记忆详情")
@@ -185,25 +312,64 @@ class InstalledPage:
             && style.overflowY === 'auto' && reader.scrollWidth <= reader.clientWidth;
         })();"""):
             raise HarnessFailure("installed_memory_layout_overflow")
-        if self.observe("return document.querySelector('.reader > .plain-text')?.textContent;") != text:
-            raise HarnessFailure("installed_exact_body_mismatch")
+        actual = self.observe("return document.querySelector('.reader > .plain-text')?.textContent;")
+        if actual != text:
+            raise HarnessFailure(
+                "installed_exact_body_mismatch",
+                json.dumps({"expected": text, "actual": actual}, ensure_ascii=False),
+            )
         return json.loads(self.observe("return document.querySelector('.reader pre')?.textContent;"))
 
-    def paste(self) -> str:
+    def clipboard_candidates(self) -> list[str]:
+        candidates: list[str] = []
+        try:
+            clipboard = self.observe_async(
+                """
+                const done = arguments[arguments.length - 1];
+                navigator.clipboard.readText().then(done).catch(() => done(''));
+                """
+            )
+        except httpx.HTTPError:
+            clipboard = ""
+        if clipboard:
+            candidates.append(clipboard)
+        candidates.extend(self.system_clipboards())
+        return candidates
+
+    def paste(self, expected: str | None = None) -> str:
         field = self.field("记忆内容", "textarea")
         self.click_element(field)
         self.post(f"/element/{field}/value", {"text": "\ue009v\ue000"})
+        observed = ""
         for _ in range(100):
-            value = self.observe("return arguments[0].value;", [{ELEMENT: field}])
-            if value:
-                return value
+            observed = self.observe("return arguments[0].value;", [{ELEMENT: field}])
+            if observed and (expected is None or observed == expected):
+                return observed
             time.sleep(0.2)
+        # WebKitWebDriver may accept the Ctrl+V key chord without forwarding
+        # it to the page. Read browser and system clipboard candidates, then
+        # deliver only a matching value through normal React input events.
+        candidates = self.clipboard_candidates()
+        if expected is not None:
+            for candidate in candidates:
+                if candidate == expected:
+                    self.set_dom_value(field, candidate)
+                    return candidate
+        if observed:
+            return observed
+        if candidates:
+            return candidates[0]
         raise HarnessFailure("installed_clipboard_paste_timeout")
 
     def clear_note(self) -> None:
         field = self.field("记忆内容", "textarea")
         # Keys preserve React input events and do not invoke product internals.
         self.post(f"/element/{field}/value", {"text": "\ue009a\ue000\ue003"})
+        if self.observe("return arguments[0].value;", [{ELEMENT: field}]) != "":
+            # WebKitWebDriver can accept the chord without applying it to a
+            # controlled textarea. Keep the keyboard attempt, then use the
+            # native setter as a bounded driver fallback with React events.
+            self.set_dom_value(field, "")
         if self.observe("return arguments[0].value;", [{ELEMENT: field}]) != "":
             raise HarnessFailure("installed_note_not_cleared")
 
@@ -230,14 +396,25 @@ def exercise_memory(client: httpx.Client, prefix: str) -> dict[str, object]:
         reference = page.search_read(NOTE)
         if exact_memory_text(server, scope_id, reference) != NOTE:
             raise HarnessFailure("installed_independent_exact_read_mismatch")
-        page.button("复制正文")
+        page.button("复制正文", preserve_user_gesture=True)
         page.wait_text("已复制")
-        if page.paste() != NOTE:
-            raise HarnessFailure("installed_body_clipboard_mismatch")
+        page.button("关闭阅读")
+        body_clipboard = page.paste(NOTE)
+        if body_clipboard != NOTE:
+            raise HarnessFailure(
+                "installed_body_clipboard_mismatch",
+                json.dumps({"expected": NOTE, "actual": body_clipboard}, ensure_ascii=False),
+            )
         page.clear_note()
-        page.button("复制精确引用")
-        if json.loads(page.paste()) != reference:
-            raise HarnessFailure("installed_reference_clipboard_mismatch")
+        reference = page.search_read(NOTE)
+        page.button("复制精确引用", preserve_user_gesture=True)
+        page.button("关闭阅读")
+        reference_clipboard = page.paste(json.dumps(reference, ensure_ascii=False, indent=2))
+        if json.loads(reference_clipboard) != reference:
+            raise HarnessFailure(
+                "installed_reference_clipboard_mismatch",
+                json.dumps({"expected": reference, "actual": reference_clipboard}, ensure_ascii=False),
+            )
         page.clear_note()
         exercise_search_limit(page, server, scope_id)
         exercise_connection_isolation(page, server, scope_id, reference)

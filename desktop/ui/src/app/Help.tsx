@@ -17,6 +17,7 @@
 import { useEffect, useRef, useState } from "react";
 import { messages, type Language } from "./messages";
 import { PageFeedback } from "./PageFeedback";
+import { copyText } from "../shared/clipboard";
 
 const documentation = {
   zh: "https://github.com/oceanbase/powercontext/blob/master/desktop/README.zh.md",
@@ -42,7 +43,7 @@ export function Help({ language }: { language: Language }) {
     const ticket = ++copySequence.current;
     const address = target === "documents" ? documentation[language] : issues;
     try {
-      await navigator.clipboard.writeText(address);
+      await copyText(address);
       if (ticket === copySequence.current) setResult({ target, success: true });
     } catch {
       if (ticket === copySequence.current)

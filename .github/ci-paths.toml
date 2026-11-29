@@ -159,8 +159,9 @@ packaging = [
   ".github/workflows/build-docker.yml", "docker/**",
 ]
 desktop = [
-  "desktop/**", "tests/test_desktop_fixture_qualification.py", "website/assets/**",
-  ".github/workflows/desktop.yml", ".github/actions/setup-openapi-generator/**",
+  "desktop/**", "tests/test_desktop_fixture_qualification.py", "tests/test_desktop_linux_installed.py", "website/assets/**",
+  ".github/workflows/desktop.yml", ".github/actions/setup-openapi-generator/**", "scripts/desktop_linux_package.py",
+  "tests/test_desktop_linux_package.py",
 ]
 managed_resources = [
   "scripts/*managed_resource*", "scripts/build_ops_bundle.py", "scripts/ci_ops_bundle_smoke.py",

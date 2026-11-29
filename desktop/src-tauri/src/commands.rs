@@ -31,6 +31,31 @@ pub struct HostState {
     pub manager: Result<ConnectionManager, SafeError>,
 }
 
+const MAX_CLIPBOARD_BYTES: usize = 256 * 1024;
+
+#[tauri::command]
+pub fn copy_text<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    text: String,
+) -> Result<(), SafeError> {
+    authorize_window(window.label())?;
+    if text.len() > MAX_CLIPBOARD_BYTES {
+        return Err(SafeError::InvalidInput);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let mut clipboard = arboard::Clipboard::new().map_err(|_| SafeError::ProcessFailure)?;
+        clipboard
+            .set_text(text)
+            .map_err(|_| SafeError::ProcessFailure)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = text;
+        Err(SafeError::ProcessFailure)
+    }
+}
+
 #[tauri::command]
 pub fn session_summary<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,

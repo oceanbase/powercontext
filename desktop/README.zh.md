@@ -160,9 +160,52 @@ lint、测试或构建失败导致下载结果无法复用。
 
 Ops Bridge 只处理已登记的 PowerContext 服务目标，并拒绝不可信窗口、远程来源和渲染器传入的任意输入。本地服务缺失或暂时不可用时，远程 Server 连接仍然可以使用。页面通过 `ops.inspect` 执行只读状态检查；在有效的 Linux binding 下，经过明确批准并通过 `ops.apply` 派发的计划可以安装、修复、启动、停止或重启个人服务。这些生命周期操作仍然必须遵守相同的归属和审批规则。
 
+## Linux Debian 安装包边界
+
+可选的 Ubuntu 24.04 Linux 构建使用 `src-tauri/tauri.linux.conf.json`，以正式的 `PowerContext Desktop` 身份生成 `amd64` Debian 安装包。包元数据声明 WebKitGTK、GTK、Ayatana AppIndicator 和 librsvg 运行时库；Linux Desktop 工作流会在上传前校验 Debian control 元数据、可执行文件、桌面入口、图标、版本和 SHA-256 证据。这是 08-C 的构建/工件检查，不代表已经完成 08-D 要求的 GNOME Wayland/X11 实机安装、升级/卸载或无障碍验收。
+
+## Ubuntu 安装包实机验收
+
+08-D 必须由指定的 Linux 负责人在真实 Ubuntu 24.04 GNOME 会话中执行一次 Wayland 和一次 X11。harness 会拒绝无头 runner、非 GNOME 桌面或会话类型不匹配的环境。在仓库根目录的交互式终端中，先执行 `sudo -v` 完成包管理授权，再运行：
+
+```sh
+uv run --locked python desktop/tests/linux_installed_acceptance.py \
+  --package 'desktop/src-tauri/target/release/bundle/deb/PowerContext Desktop_0.1.0_amd64.deb' \
+  --session-type wayland \
+  --version 0.1.0 \
+  --output .artifacts/linux-installed-wayland.json
+```
+
+切换到真实 GNOME X11 会话后，将 `--session-type` 改为 `x11` 并使用不同的证据文件路径重复执行。harness 会使用 `apt-get` 安装真实安装包，在当前用户会话中启动 `/usr/bin/powercontext-desktop`，确认没有安装系统级 unit，卸载安装包，并确认用户 profile 数据和独立 Server 数据仍然保留。不提供 `--previous-package` 的结果会明确标记为 partial；完整 08-D 升级证据必须提供精确的旧版 Debian 包，并通过 `--previous-package` 运行，最终状态应为 `installed_package_qualification_passed`。验证报告需要记录安装包 SHA-256、负责人、会话、GNOME/WebView 版本和两份证据文件。除非另有独立记录，本流程不代表签名发布或无障碍验收已经通过。
+
 服务单元写入当前用户的 `$XDG_CONFIG_HOME/systemd/user/`；未设置 `XDG_CONFIG_HOME` 时使用 `~/.config/systemd/user/`，所有管理器调用都使用 `systemctl --user`。正常安装和恢复不需要 `sudo`，不会写入 `/etc/systemd/system/` 之类的系统级 unit，也不会调用 `loginctl enable-linger`。用户登录时，已有的用户级 systemd manager 可以通过 `default.target` 激活已启用的服务；用户注销时，服务遵循该用户 manager 的正常生命周期。如果账户本来已经由用户或管理员启用了 linger，PowerContext 不会修改它，也不会默默创建系统级持久化。
 
 Linux 验收由 Desktop Rust IPC/Ops Bridge 测试和真实 systemd `--user` 生命周期测试共同覆盖，后者位于 [native personal service workflow](../.github/workflows/native-service.yml)。生命周期测试覆盖安装、重启、卸载、外部登记、无关用户服务、外部停止后的恢复、用户服务管理器不可用，以及用户会话边界。测试验证登录激活使用当前用户的 `default.target`，显式停止不会取消该激活，已有 linger 状态保持不变，也不会创建系统级 unit。测试不会强制注销 CI 账户；真实 GNOME 会话的注销/重新登录资格由 Ubuntu Desktop 打包验收覆盖。managed-resource candidate workflow 还会使用固定 SHA-256 的独立 Python runtime 生成真实 Linux Ops bundle，并通过原生 manifest/摘要信任边界验收；该 candidate 检查不等同于已签名发布包资格。
+
+安装包边界通过后，在同一个真实会话中验收已安装 UI。UI harness 使用临时 Server wheel 和兼容配置，因此需要先构建一个临时 fixture 安装包，不能直接复用普通 08-C 安装包：
+
+```sh
+uv sync --locked --python 3.12
+uv build --wheel --out-dir desktop/.artifacts/server-wheel
+uv run --no-sync python desktop/tests/fixture_qualification.py --server-commit "$(git rev-parse HEAD)"
+(cd desktop && pnpm tauri build --bundles deb --ci --features ci-fixtures \
+  --config src-tauri/tauri.linux.conf.json -- --locked)
+```
+
+`ci-fixtures` 只用于这个临时验收包，不能用于发布包。首次执行时安装原生 WebDriver 工具，用交互式终端执行 `sudo -v`，然后运行：
+
+```sh
+cargo install tauri-driver --locked
+sudo apt-get install --no-install-recommends webkit2gtk-driver wl-clipboard xclip xsel
+sudo -v
+uv run --locked python desktop/tests/installed_linux_ui.py \
+  --package 'desktop/src-tauri/target/release/bundle/deb/PowerContext Desktop_0.1.0_amd64.deb' \
+  --session-type wayland \
+  --version 0.1.0 \
+  --output .artifacts/linux-installed-ui-wayland.json
+```
+
+登录真实 GNOME X11 后改用 `--session-type x11` 重复执行。这个 harness 通过 `tauri-driver` 和 WebKitWebDriver 驱动真实安装包，执行连接→精确 Scope、保存、有界搜索、精确读取、剪贴板粘贴回读以及会话观察/重置流程，并记录安装包和驱动哈希、打包 origin、会话身份、流程结果、日志和截图。它拒绝无头/纯浏览器执行。IME、键盘/焦点、屏幕阅读器、高对比度和小窗口/缩放仍是 08-D 的人工检查项，需要单独记录。
 
 ## 本机 CLI 诊断
 

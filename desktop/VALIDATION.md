@@ -179,6 +179,73 @@ cargo test --locked --manifest-path desktop/src-tauri/Cargo.toml --tests
 
 One existing case is explicitly ignored. The passing suite includes the legacy compatibility
 regressions and bundled-product assertions; it does not establish installed GUI or platform acceptance.
+## Ubuntu GNOME installed-package qualification (08-D)
+
+The Linux package build and Debian metadata checks are only the 08-C input. 08-D
+requires the named Linux owner to run the installed-package harness in a real
+Ubuntu 24.04 GNOME login, once under Wayland and once under X11. The harness
+rejects headless/non-GNOME sessions, installs the exact `.deb` with `apt-get`,
+starts the installed `/usr/bin/powercontext-desktop` as the current user,
+checks that no system-level systemd unit was installed, removes the package,
+and verifies that the Desktop profile and independently managed Server data
+remain intact.
+
+Authorize package management in an interactive terminal first, then run from
+the repository root:
+
+```sh
+sudo -v
+uv run --locked python desktop/tests/linux_installed_acceptance.py \
+  --package 'desktop/src-tauri/target/release/bundle/deb/PowerContext Desktop_0.1.0_amd64.deb' \
+  --session-type wayland --version 0.1.0 \
+  --output build/linux-installed-wayland.json
+```
+
+Repeat the command from a real GNOME X11 login with `--session-type x11` and a
+separate output path. Both reports must record the package digest, Ubuntu/GNOME
+and WebView versions, session type, owner, installation/start/removal result,
+absence of system units, and preservation of profile/independent Server data.
+To qualify upgrade behavior, supply the exact previously qualified Debian
+package with `--previous-package`; a run without it is deliberately reported as
+`installed_package_partial_passed`. This procedure does not qualify signed
+release publication or accessibility/IME behavior unless those checks are
+recorded separately in the same session evidence.
+
+The installed UI boundary is exercised separately in the same GNOME login.
+Because the harness uses a disposable Server wheel and compatibility record,
+build a disposable fixture package first; do not use this feature for a
+release artifact:
+
+```sh
+uv sync --locked --python 3.12
+uv build --wheel --out-dir desktop/.artifacts/server-wheel
+uv run --no-sync python desktop/tests/fixture_qualification.py --server-commit "$(git rev-parse HEAD)"
+(cd desktop && pnpm tauri build --bundles deb --ci --features ci-fixtures \
+  --config src-tauri/tauri.linux.conf.json -- --locked)
+```
+
+Then install the native WebDriver tools once and run:
+
+```sh
+cargo install tauri-driver --locked
+sudo apt-get install --no-install-recommends webkit2gtk-driver wl-clipboard xclip xsel
+sudo -v
+uv run --locked python desktop/tests/installed_linux_ui.py \
+  --package 'desktop/src-tauri/target/release/bundle/deb/PowerContext Desktop_0.1.0_amd64.deb' \
+  --session-type wayland \
+  --version 0.1.0 \
+  --output .artifacts/linux-installed-ui-wayland.json
+```
+
+Run the same command with `--session-type x11` from a real GNOME X11 login.
+The UI harness starts the installed binary through `tauri-driver`/WebKitWebDriver
+and exercises the shared connection journey, exact Scope selection, Memory
+save/search/exact read, clipboard paste-back, session observations and reset.
+It records package and driver digests, the packaged `tauri.localhost` origin,
+session identity, results, logs and a screenshot. It refuses headless/browser-only
+execution; these results are distinct from mock tests and direct hook invocation.
+The named owner must additionally record manual IME, keyboard/focus,
+screen-reader, high-contrast and small-window/scaling checks for both sessions.
 
 ## Installed connection journey acceptance
 

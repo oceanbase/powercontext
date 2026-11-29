@@ -47,7 +47,7 @@ def exercise_connection_journey(client: httpx.Client, prefix: str) -> dict[str, 
             page.type("连接名称", name)
             page.type("Server 地址", str(server.base_url).rstrip("/"))
             qualification = fixture_compatibility_profile()
-            page.click(f"//label[normalize-space(text())='已验证兼容配置']/select//option[@value='{qualification}']")
+            page.select_value("//label[normalize-space(text())='已验证兼容配置']/select", qualification)
             page.button("保存配置")
             page.wait_text("配置已保存，尚未执行新的连接验证。")  # noqa: RUF001 - exact localized UI
             expect_disconnected(page)

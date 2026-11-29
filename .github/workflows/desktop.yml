@@ -343,13 +343,15 @@ jobs:
         working-directory: .
         run: uv run --no-sync python desktop/tests/real_cli.py
       - name: Build unsigned Debian package
-        run: pnpm tauri build --bundles deb --ci -- --locked
-      - name: Verify Debian package
+        run: pnpm tauri build --bundles deb --ci --config src-tauri/tauri.linux.conf.json -- --locked
+      - name: Verify Debian package contract
         run: |
           packages=(src-tauri/target/release/bundle/deb/*.deb)
           test "${#packages[@]}" -eq 1
-          dpkg-deb --info "${packages[0]}"
-          dpkg-deb --contents "${packages[0]}" >/dev/null
+          uv run --no-sync python ../scripts/desktop_linux_package.py \
+            --package "${packages[0]}" \
+            --version 0.1.0 \
+            --output .artifacts/linux-package-evidence.json
       - name: Upload Debian package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -357,6 +359,7 @@ jobs:
           path: |
             desktop/src-tauri/target/release/bundle/deb/*.deb
             desktop/.artifacts/ci-compatibility.json
+            desktop/.artifacts/linux-package-evidence.json
             desktop/.artifacts/real-cli.json
           if-no-files-found: error
 

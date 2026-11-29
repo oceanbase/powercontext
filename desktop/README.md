@@ -211,6 +211,49 @@ The unit is written to the current user's `$XDG_CONFIG_HOME/systemd/user/` direc
 
 Linux validation combines the Desktop Rust IPC/Ops Bridge tests with the real systemd `--user` lifecycle suite in the [native personal service workflow](../.github/workflows/native-service.yml). The lifecycle suite covers installation, restart, uninstall, foreign registrations, unrelated user services, recovery after an external stop, an unavailable user manager, and the user-session boundary. It verifies that login activation is the user's `default.target`, explicit stop leaves that activation enabled, the pre-existing linger state is unchanged, and no system unit is created. The suite does not force a logout of the CI account; actual GNOME session logout/login qualification belongs to the Ubuntu Desktop package acceptance. The managed-resource candidate workflow also generates a real Linux Ops bundle from a pinned standalone Python runtime and runs it through the native manifest/digest trust boundary; that candidate check does not claim signed release qualification.
 
+## Linux Debian package boundary
+
+The optional Ubuntu 24.04 Linux build uses `src-tauri/tauri.linux.conf.json` to produce the normal `PowerContext Desktop` identity as an `amd64` Debian package. Its package contract declares the WebKitGTK, GTK, Ayatana AppIndicator and librsvg runtime libraries, and the Linux Desktop workflow verifies the Debian control metadata, executable, desktop entry, icon, package version and SHA-256 evidence before uploading the artifact. This is the 08-C build/artifact check; it does not claim that the package has passed the installed GNOME Wayland/X11, upgrade/removal or accessibility qualification required by 08-D.
+
+## Installed Ubuntu package qualification
+
+08-D must be run by the named Linux owner in a real Ubuntu 24.04 GNOME session, once as Wayland and once as X11. The harness refuses a headless runner, a non-GNOME desktop, or a mismatched session type. From the repository root, first authorize the package-management commands in an interactive terminal with `sudo -v`, then run:
+
+```sh
+uv run --locked python desktop/tests/linux_installed_acceptance.py \
+  --package 'desktop/src-tauri/target/release/bundle/deb/PowerContext Desktop_0.1.0_amd64.deb' \
+  --session-type wayland \
+  --version 0.1.0 \
+  --output .artifacts/linux-installed-wayland.json
+```
+
+Repeat the command from an actual GNOME X11 login with `--session-type x11` and a separate evidence path. The harness installs the real package with `apt-get`, launches `/usr/bin/powercontext-desktop` under the current user session, verifies that no system unit is installed, removes the package, and checks that user profile data and independent Server data survive. A run without `--previous-package` is explicitly partial; complete 08-D upgrade evidence must provide the exact older Debian package with `--previous-package` and produce `installed_package_qualification_passed`. Record the package SHA-256, owner, session, GNOME/WebView versions and both evidence files in the validation report. This procedure does not claim signed-release or accessibility qualification unless those checks are separately recorded.
+
+After the package boundary passes, exercise the installed UI in the same real session. The UI harness uses a disposable Server wheel and compatibility record, so build a disposable fixture package rather than reusing the normal 08-C package artifact:
+
+```sh
+uv sync --locked --python 3.12
+uv build --wheel --out-dir desktop/.artifacts/server-wheel
+uv run --no-sync python desktop/tests/fixture_qualification.py --server-commit "$(git rev-parse HEAD)"
+(cd desktop && pnpm tauri build --bundles deb --ci --features ci-fixtures \
+  --config src-tauri/tauri.linux.conf.json -- --locked)
+```
+
+The `ci-fixtures` feature is for this disposable acceptance package only; it must not be used for a release artifact. Install the native WebDriver tools once, authorize package management with `sudo -v`, and run:
+
+```sh
+cargo install tauri-driver --locked
+sudo apt-get install --no-install-recommends webkit2gtk-driver wl-clipboard xclip xsel
+sudo -v
+uv run --locked python desktop/tests/installed_linux_ui.py \
+  --package 'desktop/src-tauri/target/release/bundle/deb/PowerContext Desktop_0.1.0_amd64.deb' \
+  --session-type wayland \
+  --version 0.1.0 \
+  --output .artifacts/linux-installed-ui-wayland.json
+```
+
+Repeat from a real GNOME X11 login with `--session-type x11`. This drives the installed Tauri package through `tauri-driver` and WebKitWebDriver and runs the shared connection-to-Scope journey, save, bounded search, exact read, clipboard paste-back and session-observation/reset flows. The report records package and driver hashes, the packaged origin, session identity, workflow results, logs and a screenshot. It refuses headless/browser-only execution. IME, keyboard/focus, screen reader, high contrast and small-window/scaling checks remain manual 08-D checklist items and must be recorded separately.
+
 ## Local CLI diagnostics
 
 Settings provides explicit local service and Agent integration checks. They remain separate from the active remote connection; a missing local CLI does not disable remote operations. Integration checks may start temporary Agent helpers and do not prove capture/recall.

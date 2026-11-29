@@ -50,7 +50,7 @@ def exercise_session(client: httpx.Client, prefix: str) -> dict[str, object]:
         raise HarnessFailure("installed_session_measurement_units_missing")
     if NOTE in text or "desktoplostuici" in text or "http://127.0.0.1" in text:
         raise HarnessFailure("installed_session_sensitive_text_exported")
-    page.button("复制预览文本")
+    page.button("复制预览文本", preserve_user_gesture=True)
     page.wait_text("安全诊断摘要已复制。")
     page.button("关闭预览")
     page.button("记忆")

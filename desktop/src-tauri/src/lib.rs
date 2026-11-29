@@ -43,6 +43,7 @@ pub fn run() {
         }))
         .invoke_handler(tauri::generate_handler![
             ipc::foundation_info,
+            commands::copy_text,
             commands::local_diagnostics,
             commands::connect_local_server,
             commands::ops_references,
@@ -117,6 +118,7 @@ pub fn run() {
             );
             let config = &app.config().app.windows[0];
             tauri::WebviewWindowBuilder::from_config(app, config)?
+                .enable_clipboard_access()
                 .on_navigation(ipc::allowed_navigation)
                 .build()?;
             Ok(())

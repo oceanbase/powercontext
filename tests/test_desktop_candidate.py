@@ -22,6 +22,7 @@ from pathlib import Path
 import pytest
 from desktop_candidate import (
     MANIFEST,
+    REQUIRED_TARGETS,
     TARGETS,
     UNQUALIFIED,
     assemble,
@@ -54,6 +55,17 @@ def synthetic_target(root: Path, target: str) -> str:
     wheel = f"powercontext-{RELEASE['server_version']}-py3-none-any.whl"
     for name in (package_name(RELEASE, target), wheel, names["server_archive"], names["ops_archive"]):
         (path / name).write_bytes(name.encode())
+    if target == "linux-x86_64":
+        package = path / package_name(RELEASE, target)
+        write(
+            path / "linux-package-evidence.json",
+            {
+                "format_version": 1,
+                "status": "debian_package_contract_passed",
+                "package": {"architecture": "amd64"},
+                "package_sha256": digest(package),
+            },
+        )
     producer = {"git_commit": SOURCE, "matches_committed_files": True}
     interpreter = {
         "platform": platform,
@@ -155,7 +167,7 @@ def synthetic_target(root: Path, target: str) -> str:
 
 @pytest.fixture
 def legs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    wheel_shas = {synthetic_target(tmp_path, target) for target in TARGETS}
+    wheel_shas = {synthetic_target(tmp_path, target) for target in REQUIRED_TARGETS}
     [wheel_sha] = wheel_shas
     matching = {
         "id": "matching",
@@ -196,6 +208,16 @@ def test_assemble_without_linux_and_never_promote_a_candidate(legs: Path) -> Non
         {"id": "matching", "evidence": "desktop/VALIDATION.md"}
     ]
     assert target["assets"]["desktop"]["name"] == "macos-arm64/powercontext-desktop-1.0.0-macos-arm64.dmg"
+
+
+def test_assemble_can_include_linux_as_an_optional_candidate_target(legs: Path) -> None:
+    synthetic_target(legs, "linux-x86_64")
+    assemble(legs, RELEASE)
+    manifest = json.loads((legs / MANIFEST).read_bytes())
+    assert set(manifest["targets"]) == set(TARGETS)
+    assert manifest["targets"]["linux-x86_64"]["assets"]["desktop"]["name"] == (
+        "linux-x86_64/powercontext-desktop-1.0.0-linux-x86_64.deb"
+    )
 
 
 @pytest.mark.parametrize(

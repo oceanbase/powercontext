@@ -423,6 +423,39 @@ def test_linux_desktop_only_is_an_optional_platform_gate():
     assert "continue-on-error" not in native["windows-task-scheduler"]
 
 
+def test_linux_desktop_build_uses_the_debian_product_contract_and_writes_evidence():
+    linux = workflow("desktop.yml")["jobs"]["linux"]
+    steps = linux["steps"]
+    build = next(step for step in steps if step.get("name") == "Build unsigned Debian package")
+    verify = next(step for step in steps if step.get("name") == "Verify Debian package contract")
+    assert "--bundles deb" in build["run"]
+    assert "src-tauri/tauri.linux.conf.json" in build["run"]
+    assert "desktop_linux_package.py" in verify["run"]
+    assert "--version 0.1.0" in verify["run"]
+    upload = next(step for step in steps if step.get("uses", "").startswith("actions/upload-artifact@"))
+    assert "desktop/.artifacts/linux-package-evidence.json" in upload["with"]["path"]
+
+
+def test_desktop_candidate_keeps_linux_optional_and_builds_a_deb_leg():
+    candidate = workflow("desktop-candidate.yml")["jobs"]["native"]
+    rows = candidate["strategy"]["matrix"]["include"]
+    linux = next(row for row in rows if row["target"] == "linux-x86_64")
+    assert linux == {
+        "target": "linux-x86_64",
+        "runner": "ubuntu-24.04",
+        "triple": "x86_64-unknown-linux-gnu",
+        "optional": True,
+    }
+    assert candidate["continue-on-error"] == "${{ matrix.optional }}"
+    build = next(step for step in candidate["steps"] if step.get("name") == "Build the unsigned product configuration")
+    verify = next(
+        step for step in candidate["steps"] if step.get("name") == "Verify optional Linux Debian package contract"
+    )
+    assert "tauri.linux.conf.json" in build["run"]
+    assert "--bundles deb" in build["run"]
+    assert "desktop_linux_package.py" in verify["run"]
+
+
 def test_cancelled_or_draft_runs_cannot_start_terminal_runner_jobs():
     jobs = workflow("master.yml")["jobs"]
     for name in ("upgrade-release-gate", "ci-result"):

@@ -8,6 +8,7 @@
   "permissions": [
     "core:webview:allow-set-webview-zoom",
     "allow-foundation-info",
+    "allow-copy-text",
     "allow-local-diagnostics",
     "allow-remember-memory",
     "allow-search-memory",
