@@ -361,17 +361,72 @@ def test_automatic_host_workflows_share_one_scope_and_admission_gate():
                 assert "fromJSON(inputs.suites || needs.changes.outputs.suites || '{}')" in child_job["if"]
 
 
-def test_upgrade_evidence_and_hosted_candidate_budgets():
+def test_upgrade_evidence_collects_all_cases():
     upgrade = workflow("upgrade-release.yml")["jobs"]["cases"]["strategy"]
     assert upgrade["fail-fast"] is False  # Complete upgrade evidence remains mandatory.
+
+
+@pytest.mark.parametrize(
+    ("targets", "expected_hosted_runners", "linux_selected"),
+    [
+        (["linux-x86_64"], {}, True),
+        (
+            ["windows-x86_64", "macos-arm64", "macos-x86_64"],
+            {
+                "windows-x86_64": "windows-2025",
+                "macos-arm64": "macos-15",
+                "macos-x86_64": "macos-15-intel",
+            },
+            False,
+        ),
+        (
+            None,
+            {
+                "windows-x86_64": "windows-2025",
+                "macos-arm64": "macos-15",
+                "macos-x86_64": "macos-15-intel",
+            },
+            True,
+        ),
+    ],
+)
+def test_managed_resource_target_selection_preserves_hosted_budget(targets, expected_hosted_runners, linux_selected):
     jobs = workflow("managed-resource-candidates.yml")["jobs"]
-    native = jobs["candidate"]["strategy"]
-    native_job = workflow("managed-resource-candidates.yml")["jobs"]["candidate"]
-    assert int(native["max-parallel"]) <= 2
-    assert native["matrix"] == "${{ fromJSON(needs.select-targets.outputs.matrix) }}"
     selector = jobs["select-targets"]
-    assert selector["outputs"]["matrix"] == "${{ steps.select.outputs.matrix }}"
-    assert native_job["continue-on-error"] == "${{ matrix.optional }}"
+    script = selector["steps"][0]["run"].split("\n", 1)[1].rsplit("\nPY", 1)[0]
+    selected = subprocess.run(
+        [sys.executable, "-c", script],
+        env={**os.environ, "TARGETS": json.dumps(targets) if targets is not None else ""},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert selected.returncode == 0, selected.stdout + selected.stderr
+    outputs = dict(line.split("=", 1) for line in selected.stdout.splitlines())
+    hosted = json.loads(outputs["hosted-matrix"])["include"]
+    assert {row["target"]: row["runner"] for row in hosted} == expected_hosted_runners
+    assert all(row["optional"] is False for row in hosted)
+    assert outputs["hosted-selected"] == str(bool(expected_hosted_runners)).lower()
+    assert outputs["linux-selected"] == str(linux_selected).lower()
+    for output in ("hosted-matrix", "hosted-selected", "linux-selected"):
+        assert selector["outputs"][output] == "${{ steps.select.outputs." + output + " }}"
+
+    candidate = jobs["candidate"]
+    assert candidate["strategy"] == {
+        "fail-fast": False,
+        "max-parallel": 2,
+        "matrix": "${{ fromJSON(needs.select-targets.outputs.hosted-matrix) }}",
+    }
+    linux = jobs["candidate-linux"]
+    assert linux["strategy"]["matrix"]["include"] == [
+        {"target": "linux-x86_64", "runner": "powercontext-ci-standard", "optional": True}
+    ]
+    assert "max-parallel" not in linux["strategy"]
+    assert linux["strategy"]["fail-fast"] is False
+    for job in (candidate, linux):
+        assert job["runs-on"] == "${{ matrix.runner }}"
+        assert job["continue-on-error"] == "${{ matrix.optional }}"
+        assert job["timeout-minutes"] == 90
 
 
 def test_managed_resource_linux_is_outside_required_main_result_gate():
@@ -388,8 +443,10 @@ def test_managed_resource_linux_is_outside_required_main_result_gate():
 
 def test_managed_resource_workflow_filters_called_targets():
     jobs = workflow("managed-resource-candidates.yml")["jobs"]
-    candidate = jobs["candidate"]
-    assert "matrix.target" not in candidate["if"]
+    for name, output in (("candidate", "hosted-selected"), ("candidate-linux", "linux-selected")):
+        candidate = jobs[name]
+        assert "matrix.target" not in candidate["if"]
+        assert f"needs.select-targets.outputs.{output} == 'true'" in candidate["if"]
     assert "inputs.targets" in jobs["select-targets"]["steps"][0]["env"]["TARGETS"]
     assert "inputs.concurrency_suffix" in workflow("managed-resource-candidates.yml")["concurrency"]["group"]
 

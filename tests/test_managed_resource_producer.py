@@ -25,7 +25,9 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import zipfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
@@ -234,6 +236,154 @@ def test_corrupt_cached_interpreter_is_rejected_without_network(tmp_path: Path) 
     assert artifact.read_bytes() == b"bad existing input"
 
 
+@pytest.fixture
+def candidate_download_origin():
+    responses: dict[str, tuple[int, bytes]] = {}
+    requests: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            requests.append(self.path)
+            status, content = responses.get(self.path, (404, b"missing"))
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(content)))
+            self.end_headers()
+            self.wfile.write(content)
+
+        def log_message(self, format, *args):  # noqa: A002 - HTTP server signature
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}", responses, requests
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+@pytest.mark.parametrize(
+    ("url", "route"),
+    [
+        ("https://files.pythonhosted.org/packages/ab/locked.whl", "/pypi/packages/ab/locked.whl"),
+        (
+            "https://github.com/astral-sh/python-build-standalone/releases/download/20261026/python.tar.gz",
+            "/python-build-standalone/20261026/python.tar.gz",
+        ),
+    ],
+)
+def test_internal_candidate_acquires_verified_cache_bytes_without_changing_provenance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, candidate_download_origin, url: str, route: str
+) -> None:
+    endpoint, responses, requests = candidate_download_origin
+    content = b"locked candidate distribution"
+    item = {"url": url, "sha256": hashlib.sha256(content).hexdigest(), "size": len(content)}
+    original = dict(item)
+    responses[route] = 200, content
+    monkeypatch.setenv("RUNNER_OS", "Linux")
+    monkeypatch.setenv("RUNNER_ENVIRONMENT", "self-hosted")
+    monkeypatch.setenv("PC_CI_PACKAGE_CACHE_ENDPOINT", endpoint)
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:1")
+    monkeypatch.setenv("no_proxy", "")
+    monkeypatch.setenv("NO_PROXY", "")
+    real_run = subprocess.run
+
+    def local_download(command: list[str], **options: Any):
+        assert command[-1].startswith(endpoint + "/"), "A cached candidate escaped to an upstream origin"
+        return real_run(command, **options)
+
+    monkeypatch.setattr(subprocess, "run", local_download)
+    for name in ("first", "next"):
+        destination = tmp_path / name / "artifact"
+        acquire(item, destination, tmp_path / "downloads")
+        assert destination.read_bytes() == content
+    assert requests == [route]
+    assert item == original
+
+
+@pytest.mark.parametrize("mirror_failure", ["transport", "timeout", "digest"])
+@pytest.mark.parametrize(
+    ("url", "cache_route", "mirror_url"),
+    [
+        (
+            "https://files.pythonhosted.org/packages/ab/locked.whl",
+            "/pypi/packages/ab/locked.whl",
+            "https://mirror.invalid/pypi/packages/ab/locked.whl",
+        ),
+        (
+            "https://github.com/astral-sh/python-build-standalone/releases/download/20261026/python%2Bbuild.tar.gz",
+            "/python-build-standalone/20261026/python%2Bbuild.tar.gz",
+            "https://registry.npmmirror.com/-/binary/python-build-standalone/20261026/python%2Bbuild.tar.gz",
+        ),
+    ],
+)
+def test_internal_candidate_falls_back_with_original_hash_and_clean_partial(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    candidate_download_origin,
+    mirror_failure: str,
+    url: str,
+    cache_route: str,
+    mirror_url: str,
+) -> None:
+    endpoint, _responses, requests = candidate_download_origin
+    content = b"locked candidate bytes"
+    item = {"url": url, "sha256": hashlib.sha256(content).hexdigest(), "size": len(content)}
+    monkeypatch.setenv("RUNNER_OS", "Linux")
+    monkeypatch.setenv("RUNNER_ENVIRONMENT", "self-hosted")
+    monkeypatch.setenv("PC_CI_PACKAGE_CACHE_ENDPOINT", endpoint)
+    monkeypatch.setenv("PC_CI_PYTHON_MIRROR", "https://mirror.invalid/pypi/simple/")
+    real_run = subprocess.run
+    upstream_requests = []
+
+    def download(command: list[str], **options: Any):
+        source = command[-1]
+        if source.startswith(endpoint + "/"):
+            return real_run(command, **options)
+        upstream_requests.append(source)
+        partial = Path(command[command.index("--output") + 1])
+        assert not partial.exists()
+        partial.write_bytes(b"x" * len(content) if source == mirror_url else content)
+        if source == mirror_url and mirror_failure == "transport":
+            raise subprocess.CalledProcessError(22, command)
+        if source == mirror_url and mirror_failure == "timeout":
+            raise subprocess.TimeoutExpired(command, 1900)
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(subprocess, "run", download)
+    destination = tmp_path / "artifact"
+    acquire(item, destination, tmp_path / "downloads")
+    assert destination.read_bytes() == content
+    assert requests == [cache_route]
+    assert upstream_requests == [mirror_url, url]
+    assert item["url"] == url
+    assert not list((tmp_path / "downloads").glob("*.partial"))
+
+
+@pytest.mark.parametrize("runner_os", ["macOS", "Windows", "Linux"])
+def test_hosted_candidate_keeps_original_downloads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runner_os: str
+) -> None:
+    content = b"locked hosted candidate"
+    url = "https://files.pythonhosted.org/packages/ab/locked.whl"
+    monkeypatch.setenv("RUNNER_OS", runner_os)
+    monkeypatch.setenv("RUNNER_ENVIRONMENT", "github-hosted")
+    monkeypatch.setenv("PC_CI_PACKAGE_CACHE_ENDPOINT", "http://unused.invalid")
+    item = {"url": url, "sha256": hashlib.sha256(content).hexdigest()}
+
+    def download(command: list[str], **_options: Any):
+        assert command[-1] == url
+        Path(command[command.index("--output") + 1]).write_bytes(content)
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(subprocess, "run", download)
+    destination = tmp_path / "artifact"
+    acquire(item, destination)
+    assert destination.read_bytes() == content
+
+
 @pytest.mark.parametrize("retry_succeeds", [True, False])
 @pytest.mark.parametrize("returncode", [35, 0xC0000005])
 def test_acquire_retries_transport_failure_or_windows_curl_crash_with_fresh_partial(
@@ -286,6 +436,7 @@ def test_acquire_rejects_corrupt_bytes_after_tls_retry(tmp_path: Path, monkeypat
         acquire(item, artifact)
     assert attempts == 2
     assert not artifact.exists()
+    assert (tmp_path / "wheel.whl.partial").read_bytes() == b"unexpected"
 
 
 def test_windows_layout_requires_console_and_windowless_interpreters(tmp_path: Path) -> None:

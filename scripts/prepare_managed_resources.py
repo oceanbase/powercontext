@@ -35,6 +35,7 @@ import subprocess
 import tarfile
 import tempfile
 import tomllib
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -105,7 +106,37 @@ def target_spec(target: str, *, native: bool = True) -> dict[str, Any]:
     return spec
 
 
-def _download(url: str, partial: Path) -> None:
+def _internal_linux_runner() -> bool:
+    return os.environ.get("RUNNER_OS") == "Linux" and os.environ.get("RUNNER_ENVIRONMENT") == "self-hosted"
+
+
+def _download_sources(url: str) -> Iterator[tuple[str, str | None]]:
+    """Yield transport URLs and the host to reach directly for an internal cache request."""
+    pypi = "https://files.pythonhosted.org/packages/"
+    standalone = "https://github.com/astral-sh/python-build-standalone/releases/download/"
+    if _internal_linux_runner() and url.startswith((pypi, standalone)):
+        if url.startswith(pypi):
+            suffix = url.removeprefix(pypi)
+            route = "/pypi/packages/"
+            index = (os.getenv("PC_CI_PYTHON_MIRROR") or "https://mirrors.aliyun.com/pypi/simple/").rstrip("/")
+            mirror = index.removesuffix("/simple") + "/packages/"
+        else:
+            suffix = url.removeprefix(standalone)
+            route = "/python-build-standalone/"
+            mirror = "https://registry.npmmirror.com/-/binary/python-build-standalone/"
+        endpoint = os.environ.get("PC_CI_PACKAGE_CACHE_ENDPOINT", "").rstrip("/")
+        cache = urlsplit(endpoint)
+        if cache.scheme in {"http", "https"} and cache.hostname:
+            yield endpoint + route + suffix, cache.hostname
+        yield mirror + suffix, None
+    yield url, None
+
+
+def _matches_lock(path: Path, item: dict[str, Any]) -> bool:
+    return ("size" not in item or path.stat().st_size == item["size"]) and sha256(path) == item["sha256"]
+
+
+def _download_locked(item: dict[str, Any], url: str, partial: Path, *, cache_host: str | None) -> None:
     command = [
         "curl",
         "--fail",
@@ -113,13 +144,14 @@ def _download(url: str, partial: Path) -> None:
         "--show-error",
         "--location",
         "--proto",
-        "=https",
+        "=http,https" if cache_host else "=https",
         "--proto-redir",
         "=https",
         "--retry",
         "2",
         "--max-time",
         "1800",
+        *(["--noproxy", cache_host] if cache_host else []),
         "--output",
         str(partial),
         url,
@@ -135,7 +167,9 @@ def _download(url: str, partial: Path) -> None:
                 raise
             partial.unlink(missing_ok=True)
         else:
-            return
+            break
+    if not _matches_lock(partial, item):
+        raise ValueError("Downloaded input does not match its locked digest and size")
 
 
 def acquire(item: dict[str, Any], destination: Path, cache: Path | None = None) -> None:
@@ -157,10 +191,16 @@ def acquire(item: dict[str, Any], destination: Path, cache: Path | None = None) 
     partial = destination.with_name(destination.name + ".partial")
     if partial.exists():
         raise ValueError("An incomplete input exists; inspect it before retrying")
-    _download(item["url"], partial)
-    if sha256(partial) != item["sha256"] or ("size" in item and partial.stat().st_size != item["size"]):
-        raise ValueError("Downloaded input does not match its locked digest and size")
-    partial.rename(destination)
+    for url, cache_host in _download_sources(item["url"]):
+        try:
+            _download_locked(item, url, partial, cache_host=cache_host)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError):
+            if url == item["url"]:
+                raise
+            partial.unlink(missing_ok=True)
+        else:
+            partial.rename(destination)
+            return
 
 
 def extract_runtime(  # noqa: C901 - one archive validation boundary
@@ -461,7 +501,7 @@ def prepare(args: argparse.Namespace) -> None:  # noqa: C901 - ordered acquisiti
             if any(item["kind"] == "intel-cryptography-sdist" for item in dependencies)
             else []
         )
-        with ThreadPoolExecutor(max_workers=4) as pool:
+        with ThreadPoolExecutor(max_workers=None if _internal_linux_runner() else 4) as pool:
             list(
                 pool.map(
                     lambda item: acquire(item, downloads / item["filename"], args.download_cache),
