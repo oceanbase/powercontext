@@ -46,6 +46,13 @@ def _free_port() -> int:
         return int(listener.getsockname()[1])
 
 
+def _free_ports(count: int) -> tuple[int, ...]:
+    ports: set[int] = set()
+    while len(ports) < count:
+        ports.add(_free_port())
+    return tuple(ports)
+
+
 def _body(size: int) -> bytes:
     prefix = b'{"choices":[{"message":{"role":"assistant","content":"synthetic\\n'
     suffix = b'"},"finish_reason":"stop"}],"model":"bench-model"}'
@@ -81,9 +88,6 @@ class _Provider(ThreadingHTTPServer):
 class _ProviderHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         server = cast(_Provider, self.server)
-        if self.headers.get("authorization") != f"Bearer {PROVIDER_KEY}":
-            self.send_error(401)
-            return
         length = int(self.headers.get("content-length", "0"))
         request = self.rfile.read(length)
         digest = hashlib.sha256(request).hexdigest()
@@ -93,6 +97,9 @@ class _ProviderHandler(BaseHTTPRequestHandler):
             if server.expected_request_sha256 is not None and digest != server.expected_request_sha256:
                 server.request_mismatches += 1
             body, status = server.body, server.status
+        if self.headers.get("authorization") != f"Bearer {PROVIDER_KEY}":
+            self.send_error(401)
+            return
         time.sleep(server.delay_seconds)
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
@@ -177,7 +184,7 @@ class GatewayProcessFixture:
         self._provider_thread = Thread(target=self._provider.serve_forever, daemon=True)
         self._provider_thread.start()
         self.provider_base = f"http://127.0.0.1:{self._provider.server_port}"
-        core_port, gateway_port = _free_port(), _free_port()
+        core_port, gateway_port = _free_ports(2)
         self.core_base = f"http://127.0.0.1:{core_port}"
         self.gateway_base = f"http://127.0.0.1:{gateway_port}"
         target = self.provider_base + "/v1/chat/completions"
@@ -246,23 +253,33 @@ class GatewayProcessFixture:
             raise
 
     async def __aexit__(self, exc_type: Any, exc: Any, traceback: Any) -> None:
-        for client in reversed(self._clients):
-            await client.aclose()
-        self._clients.clear()
-        self.gateway_client = self.core_client = None
-        self._stop(self.gateway_process)
-        self._stop(self.core_process)
-        self.gateway_process = self.core_process = None
-        if self._provider is not None:
-            self._provider.shutdown()
-            self._provider.server_close()
-        if self._provider_thread is not None:
-            self._provider_thread.join(timeout=5)
-        self._provider = None
-        self._provider_thread = None
-        if self._workspace is not None:
-            shutil.rmtree(self._workspace, ignore_errors=True)
-        self._workspace = None
+        try:
+            for client in reversed(self._clients):
+                await client.aclose()
+        finally:
+            self._clients.clear()
+            self.gateway_client = self.core_client = None
+            try:
+                self._stop(self.gateway_process)
+            finally:
+                self.gateway_process = None
+                try:
+                    self._stop(self.core_process)
+                finally:
+                    self.core_process = None
+                    try:
+                        if self._provider is not None:
+                            self._provider.shutdown()
+                    finally:
+                        if self._provider is not None:
+                            self._provider.server_close()
+                        if self._provider_thread is not None:
+                            self._provider_thread.join(timeout=5)
+                        self._provider = None
+                        self._provider_thread = None
+                        if self._workspace is not None:
+                            shutil.rmtree(self._workspace, ignore_errors=True)
+                        self._workspace = None
 
     def _clean_environment(self) -> dict[str, str]:
         env = {

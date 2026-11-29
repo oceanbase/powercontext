@@ -16,16 +16,25 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 from pathlib import Path
+from threading import Thread
 
+import httpx
 import pytest
 
-from tests.e2e.gateway_process_fixture import GatewayFixtureError, GatewayProcessFixture
+from tests.e2e.gateway_process_fixture import (
+    GatewayFixtureError,
+    GatewayProcessFixture,
+    ProviderProbe,
+    _Provider,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 CORE_PYTHON = PROJECT_ROOT / ".venv/bin/python"
 GATEWAY_BINARY = Path(os.environ.get("PC_GATEWAY_BINARY", str(PROJECT_ROOT / "gateway/target/release/pc-gateway")))
+SKIP_GATEWAY_REASON = "Build the configured Gateway binary first"
 
 
 def _request(size: int = 1024) -> bytes:
@@ -35,7 +44,7 @@ def _request(size: int = 1024) -> bytes:
 
 
 @pytest.mark.anyio
-@pytest.mark.skipif(not GATEWAY_BINARY.is_file(), reason="Build the release Gateway binary first")
+@pytest.mark.skipif(not GATEWAY_BINARY.is_file(), reason=SKIP_GATEWAY_REASON)
 async def test_fixture_uses_real_listeners_and_core_approved_target(tmp_path: Path) -> None:
     request = _request()
     response = (
@@ -73,6 +82,8 @@ async def test_fixture_uses_real_listeners_and_core_approved_target(tmp_path: Pa
         assert result.content == response
         assert probe.received_count == 1
         assert probe.request_mismatches == 0
+        core_log = (tmp_path / "core.log").read_text()
+        assert '"event": "core_context_check", "status": 200' in core_log
     assert fixture.core_process is None
     assert fixture.gateway_process is None
     assert not (tmp_path / "core-workspace").exists()
@@ -97,7 +108,7 @@ async def test_fixture_rejects_missing_binary_before_starting_processes(tmp_path
 @pytest.mark.anyio
 async def test_fixture_keeps_core_startup_diagnostics_and_cleans_up(tmp_path: Path) -> None:
     fixture = GatewayProcessFixture(
-        gateway_binary=Path("/usr/bin/false"),
+        gateway_binary=CORE_PYTHON,
         core_source=tmp_path / "missing-source",
         core_python=CORE_PYTHON,
         output_dir=tmp_path,
@@ -105,14 +116,14 @@ async def test_fixture_keeps_core_startup_diagnostics_and_cleans_up(tmp_path: Pa
     )
     with pytest.raises(GatewayFixtureError, match="process exited"):
         await fixture.__aenter__()
-    assert (tmp_path / "core.log").is_file()
+    assert "Core source tree is missing src/powercontext" in (tmp_path / "core.log").read_text()
     assert fixture.core_process is None
     assert fixture.gateway_process is None
     assert not (tmp_path / "core-workspace").exists()
 
 
 @pytest.mark.anyio
-@pytest.mark.skipif(not GATEWAY_BINARY.is_file(), reason="Build the release Gateway binary first")
+@pytest.mark.skipif(not GATEWAY_BINARY.is_file(), reason=SKIP_GATEWAY_REASON)
 async def test_fixture_input_block_has_zero_provider_sends(tmp_path: Path) -> None:
     request = _request().replace(b"x" * len(b"synthetic-forbidden-value"), b"synthetic-forbidden-value", 1)
     async with GatewayProcessFixture(
@@ -133,3 +144,23 @@ async def test_fixture_input_block_has_zero_provider_sends(tmp_path: Path) -> No
         assert result.status_code == 403, result.text
         assert probe.received_count == 0
         assert b"synthetic-forbidden-value" not in result.content
+
+
+@pytest.mark.anyio
+async def test_provider_probe_counts_unauthorized_requests() -> None:
+    server = _Provider(response_bytes=128, delay_ms=0)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        probe = ProviderProbe(server)
+        body = b"unauthorized provider payload"
+        async with httpx.AsyncClient(trust_env=False) as client:
+            response = await client.post(f"http://127.0.0.1:{server.server_port}/v1/chat/completions", content=body)
+
+        assert response.status_code == 401
+        assert probe.received_count == 1
+        assert probe.last_request_sha256 == hashlib.sha256(body).hexdigest()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)

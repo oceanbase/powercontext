@@ -24,7 +24,10 @@ from pathlib import Path
 
 def main() -> None:
     source, workspace, port, target = sys.argv[1:]
-    sys.path.insert(0, str(Path(source).resolve() / "src"))
+    source_path = Path(source).resolve()
+    if not (source_path / "src/powercontext").is_dir():
+        raise SystemExit(f"Core source tree is missing src/powercontext: {source_path}")  # noqa: TRY003
+    sys.path.insert(0, str(source_path / "src"))
 
     import uvicorn
     from pydantic import SecretStr
@@ -66,9 +69,16 @@ def main() -> None:
         ),
     )
     print(json.dumps({"event": "core_starting", "port": int(port)}), flush=True)
-    uvicorn.run(
-        create_server_app(settings=settings), host="127.0.0.1", port=int(port), access_log=False, log_level="warning"
-    )
+    app = create_server_app(settings=settings)
+
+    @app.middleware("http")
+    async def observe_context_checks(request, call_next):
+        response = await call_next(request)
+        if request.method == "POST" and request.url.path == "/v1/context/check":
+            print(json.dumps({"event": "core_context_check", "status": response.status_code}), flush=True)
+        return response
+
+    uvicorn.run(app, host="127.0.0.1", port=int(port), access_log=False, log_level="warning")
 
 
 if __name__ == "__main__":
