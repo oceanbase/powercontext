@@ -17,12 +17,17 @@ use axum::body::to_bytes;
 use axum::extract::{Request, State};
 use axum::response::IntoResponse;
 use axum::Router;
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use pc_gateway_core::HttpGateClient;
+use pc_gateway_types::ExpectedGatewayIdentity;
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::advance;
 
-type Reply = (StatusCode, Json<Value>, bool);
+const CORE_SERVER_ID: &str = "synthetic-private-server";
+const CORE_PRINCIPAL_ID: &str = "synthetic-private-identity";
+
+type Reply = (StatusCode, Json<Value>, Option<&'static str>);
 
 struct Call {
     path: String,
@@ -31,7 +36,21 @@ struct Call {
 
 impl Call {
     fn respond(self, status: StatusCode, body: Value) {
-        self.reply.send((status, Json(body), true)).unwrap();
+        self.respond_with(status, body, Some("true"));
+    }
+
+    fn respond_with(self, status: StatusCode, body: Value, confirmation: Option<&'static str>) {
+        self.reply.send((status, Json(body), confirmation)).unwrap();
+    }
+}
+
+fn expected_identity() -> ExpectedGatewayIdentity {
+    ExpectedGatewayIdentity {
+        server_id: CORE_SERVER_ID.into(),
+        principal: pc_gateway_types::GatewayPrincipal {
+            kind: "service".into(),
+            id: CORE_PRINCIPAL_ID.into(),
+        },
     }
 }
 
@@ -47,28 +66,45 @@ impl Core {
             .fallback(
                 |State(send): State<mpsc::UnboundedSender<Call>>, request: Request| async move {
                     let (reply, response) = oneshot::channel();
-                    assert_eq!(
-                        request
-                            .headers()
-                            .contains_key("x-powercontext-expected-gateway-identity"),
-                        request.uri().path() != "/v1/connection/identity",
-                    );
+                    let path = request.uri().path().to_owned();
+                    let header = request
+                        .headers()
+                        .get("x-powercontext-expected-gateway-identity");
+                    if path == "/v1/connection/identity" {
+                        assert!(
+                            header.is_none(),
+                            "identity discovery must not bind an identity"
+                        );
+                    } else {
+                        let encoded = header
+                            .expect("discovery request must carry the expected identity")
+                            .to_str()
+                            .expect("expected identity header must be ASCII");
+                        let decoded = STANDARD
+                            .decode(encoded)
+                            .expect("expected identity must be base64");
+                        let identity: ExpectedGatewayIdentity = serde_json::from_slice(&decoded)
+                            .expect("expected identity must be JSON");
+                        assert_eq!(identity, expected_identity());
+                    }
                     send.send(Call {
-                        path: request.uri().path().to_owned(),
+                        path: path.clone(),
                         reply,
                     })
                     .unwrap();
-                    let (status, body, acknowledge) = response.await.unwrap_or((
+                    let (status, body, confirmation) = response.await.unwrap_or((
                         StatusCode::SERVICE_UNAVAILABLE,
                         Json(Value::Null),
-                        false,
+                        None,
                     ));
                     let mut response = (status, body).into_response();
-                    if acknowledge && request.uri().path() != "/v1/connection/identity" {
-                        response.headers_mut().insert(
-                            "x-powercontext-gateway-identity-bound",
-                            axum::http::HeaderValue::from_static("true"),
-                        );
+                    if path != "/v1/connection/identity" {
+                        if let Some(confirmation) = confirmation {
+                            response.headers_mut().insert(
+                                "x-powercontext-gateway-identity-bound",
+                                axum::http::HeaderValue::from_static(confirmation),
+                            );
+                        }
                     }
                     response
                 },
@@ -131,13 +167,14 @@ impl Core {
 }
 
 fn confirm_identity(connection: Call) {
-    connection.respond(
+    connection.respond_with(
         StatusCode::OK,
         json!({
-            "server_id": "synthetic-private-server",
+            "server_id": CORE_SERVER_ID,
             "authentication": "authenticated", "access_mode": "enforced",
-            "principal": {"type": "service", "id": "synthetic-private-identity"}
+            "principal": {"type": "service", "id": CORE_PRINCIPAL_ID}
         }),
+        None,
     );
 }
 
@@ -243,13 +280,32 @@ async fn a_success_without_same_request_identity_confirmation_is_incompatible() 
                     "version": {"major": 1, "minor": 0}, "operations": ["prepare_context", "check_context"]
                 }}
             })),
-            false,
+            None,
         ))
         .unwrap();
     settle(|| startup.is_finished().then_some(())).await;
     assert!(matches!(
         startup.await.unwrap(),
         Err(ProbeFailure::ContractIncompatible)
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_mismatched_same_request_identity_confirmation_requires_a_restart() {
+    let (mut core, link) = Core::listen().await;
+    let startup = tokio::spawn(Readiness::start(link, "synthetic-scope".into()));
+    confirm_identity(core.start_round().await);
+    let call = core.next().await;
+    assert_eq!(call.path, "/v1/server-info");
+    call.respond_with(
+        StatusCode::FORBIDDEN,
+        json!({"error": {"code": "gateway_identity_mismatch"}}),
+        Some("mismatch"),
+    );
+    settle(|| startup.is_finished().then_some(())).await;
+    assert!(matches!(
+        startup.await.unwrap(),
+        Err(ProbeFailure::IdentityRejected)
     ));
 }
 
@@ -277,6 +333,80 @@ async fn incomplete_access_decisions_do_not_make_the_default_scope_ready() {
             json!({
                 "status": "ready", "restart_required": false,
                 "default_scope": {"status": "not_ready", "reason": "core_contract_incompatible"}
+            })
+        )
+    );
+    refresh.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn empty_or_oversized_access_reason_codes_do_not_make_the_default_scope_ready() {
+    for reason_code in [String::new(), "x".repeat(65)] {
+        let (mut core, link) = Core::listen().await;
+        let startup = tokio::spawn(Readiness::start(link, "synthetic-scope".into()));
+        confirm_identity(core.start_round().await);
+        core.check_instance(StatusCode::OK).await;
+        core.resolve_scope()
+            .await
+            .respond(StatusCode::OK, json!({"scope_id": "synthetic-scope"}));
+        let check = core.next().await;
+        assert_eq!(check.path, "/v1/access/check");
+        check.respond(
+            StatusCode::OK,
+            json!({
+                "allowed": true,
+                "decisions": [
+                    {"allowed": true, "reason_code": reason_code},
+                    {"allowed": true, "reason_code": "gateway.invoke"}
+                ]
+            }),
+        );
+        settle(|| startup.is_finished().then_some(())).await;
+        let (_, readiness, refresh) = startup.await.unwrap().unwrap();
+        assert_eq!(
+            report(&readiness).await,
+            (
+                StatusCode::OK,
+                json!({
+                    "status": "ready", "restart_required": false,
+                    "default_scope": {"status": "not_ready", "reason": "core_contract_incompatible"}
+                })
+            )
+        );
+        refresh.abort();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn complete_access_decisions_make_the_default_scope_ready() {
+    let (mut core, link) = Core::listen().await;
+    let startup = tokio::spawn(Readiness::start(link, "synthetic-scope".into()));
+    confirm_identity(core.start_round().await);
+    core.check_instance(StatusCode::OK).await;
+    core.resolve_scope()
+        .await
+        .respond(StatusCode::OK, json!({"scope_id": "synthetic-scope"}));
+    let check = core.next().await;
+    assert_eq!(check.path, "/v1/access/check");
+    check.respond(
+        StatusCode::OK,
+        json!({
+            "allowed": true,
+            "decisions": [
+                {"allowed": true, "reason_code": "scope.read"},
+                {"allowed": true, "reason_code": "gateway.invoke"}
+            ]
+        }),
+    );
+    settle(|| startup.is_finished().then_some(())).await;
+    let (_, readiness, refresh) = startup.await.unwrap().unwrap();
+    assert_eq!(
+        report(&readiness).await,
+        (
+            StatusCode::OK,
+            json!({
+                "status": "ready", "restart_required": false,
+                "default_scope": {"status": "ready"}
             })
         )
     );

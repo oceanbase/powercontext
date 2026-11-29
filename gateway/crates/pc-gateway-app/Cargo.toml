@@ -49,4 +49,5 @@ libc = "0.2"
 signal-hook-registry = "1"
 
 [dev-dependencies]
+base64 = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }

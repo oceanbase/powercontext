@@ -15,10 +15,11 @@
 //! UDS 连接池正确性回归：keep-alive 连接上的连续响应必须逐次正确解析。
 //! 覆盖三个场景：content-length 精确、chunked（含 trailer）、content-length 超读截断。
 
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use pc_gateway_core::{CoreDiscovery, GateClient, GateError, HttpGateClient, UdsGateClient};
 use pc_gateway_types::{
-    CaptureContentSource, CaptureContentSourcesRequest, ContextCheckRequest, ModelJsonPayload,
-    PrepareContextRequest,
+    CaptureContentSource, CaptureContentSourcesRequest, ContextCheckRequest,
+    ExpectedGatewayIdentity, GatewayPrincipal, ModelJsonPayload, PrepareContextRequest,
 };
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -206,6 +207,97 @@ async fn scenario_with_response(
     result
 }
 
+fn header_value(request: &[u8], name: &str) -> Option<String> {
+    let text = String::from_utf8_lossy(request);
+    let head = text.split("\r\n\r\n").next()?;
+    head.lines().find_map(|line| {
+        let (key, value) = line.split_once(':')?;
+        key.eq_ignore_ascii_case(name)
+            .then(|| value.trim().to_owned())
+    })
+}
+
+async fn identity_discovery_scenario(
+    uds: bool,
+    status_line: &str,
+    confirmation: Option<&str>,
+    body: &str,
+) -> Result<Value, GateError> {
+    static NEXT_SOCKET: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let socket_id = NEXT_SOCKET.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let socket_path = std::env::temp_dir().join(format!(
+        "pc-rpc-identity-{}-{socket_id}.sock",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&socket_path);
+    let unix = if uds {
+        Some(tokio::net::UnixListener::bind(&socket_path).unwrap())
+    } else {
+        None
+    };
+    let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", tcp.local_addr().unwrap());
+    let identity = ExpectedGatewayIdentity {
+        server_id: "synthetic-core".into(),
+        principal: GatewayPrincipal {
+            kind: "service".into(),
+            id: "synthetic-service".into(),
+        },
+    };
+    let encoded = STANDARD.encode(serde_json::to_vec(&identity).unwrap());
+    let status_line = status_line.to_owned();
+    let confirmation = confirmation.map(str::to_owned);
+    let body = body.to_owned();
+    let server = tokio::spawn(async move {
+        let accept = || async {
+            if let Some(unix) = &unix {
+                Box::new(unix.accept().await.unwrap().0) as Box<dyn Socket>
+            } else {
+                Box::new(tcp.accept().await.unwrap().0) as Box<dyn Socket>
+            }
+        };
+        let mut stream = accept().await;
+        let request = request(&mut stream).await;
+        assert_eq!(
+            header_value(&request, "x-powercontext-expected-gateway-identity"),
+            Some(encoded),
+            "discovery request must carry the bound identity"
+        );
+        let mut response = format!(
+            "HTTP/1.1 {status_line}\r\nContent-Length: {}\r\n",
+            body.len()
+        );
+        if let Some(confirmation) = confirmation {
+            response.push_str(&format!(
+                "x-powercontext-gateway-identity-bound: {confirmation}\r\n"
+            ));
+        }
+        response.push_str("Connection: close\r\n\r\n");
+        response.push_str(&body);
+        stream.write_all(response.as_bytes()).await.unwrap();
+        stream.shutdown().await.unwrap();
+    });
+    let result = if uds {
+        UdsGateClient::with_token(&socket_path, None)
+            .bind_identity(identity)
+            .discover(CoreDiscovery::ServerInfo)
+            .await
+    } else {
+        HttpGateClient::with_token(base, None)
+            .bind_identity(identity)
+            .discover(CoreDiscovery::ServerInfo)
+            .await
+    };
+    tokio::time::timeout(Duration::from_secs(3), server)
+        .await
+        .unwrap()
+        .unwrap();
+    if uds {
+        std::fs::remove_file(socket_path).unwrap();
+    }
+    result
+}
+
 #[tokio::test]
 async fn readonly_and_exact_capture_recover_from_response_loss_over_http_and_uds() {
     for uds in [false, true] {
@@ -219,6 +311,46 @@ async fn readonly_and_exact_capture_recover_from_response_loss_over_http_and_uds
             )
             .await;
         }
+    }
+}
+
+#[tokio::test]
+async fn discovery_identity_binding_is_enforced_over_http_and_uds() {
+    for uds in [false, true] {
+        let result = identity_discovery_scenario(
+            uds,
+            "200 OK",
+            Some("true"),
+            r#"{"server_id":"synthetic-core"}"#,
+        )
+        .await;
+        assert!(result.is_ok(), "{result:?}");
+
+        let result =
+            identity_discovery_scenario(uds, "200 OK", None, r#"{"server_id":"synthetic-core"}"#)
+                .await;
+        assert!(matches!(result, Err(GateError::Malformed(_))), "{result:?}");
+
+        let result = identity_discovery_scenario(
+            uds,
+            "200 OK",
+            Some("mismatch"),
+            r#"{"server_id":"synthetic-core"}"#,
+        )
+        .await;
+        assert!(matches!(result, Err(GateError::Malformed(_))), "{result:?}");
+
+        let result = identity_discovery_scenario(uds, "403 Forbidden", Some("mismatch"), "").await;
+        assert!(
+            matches!(result, Err(GateError::GatewayIdentityMismatch)),
+            "{result:?}"
+        );
+
+        let result = identity_discovery_scenario(uds, "403 Forbidden", None, "").await;
+        assert!(
+            matches!(result, Err(GateError::GateRejected(403))),
+            "{result:?}"
+        );
     }
 }
 
