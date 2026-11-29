@@ -14,10 +14,10 @@
 
 //! Core 连接形态：UDS（同机组合部署）或 TCP（独立运行）。
 
-use pc_gateway_core::{GateClient, GateError, HttpGateClient, UdsGateClient};
+use pc_gateway_core::{CoreDiscovery, GateClient, GateError, HttpGateClient, UdsGateClient};
 use pc_gateway_types::{
-    CaptureContentSourcesRequest, ContextCheckRequest, ContextCheckResult, PrepareContextRequest,
-    PrepareContextResult,
+    CaptureContentSourcesRequest, ContextCheckRequest, ContextCheckResult, ExpectedGatewayIdentity,
+    PrepareContextRequest, PrepareContextResult,
 };
 
 #[derive(Clone)]
@@ -27,15 +27,17 @@ pub enum CoreLink {
 }
 
 impl CoreLink {
-    pub fn from_env() -> Self {
-        if let Ok(sock) = std::env::var("PC_GATEWAY_CORE_UDS") {
-            tracing::info!("core link: UDS (combined deployment)");
-            Self::Uds(UdsGateClient::new(sock))
-        } else {
-            let base = std::env::var("PC_GATEWAY_CORE_BASE")
-                .unwrap_or_else(|_| "http://127.0.0.1:8000".into());
-            tracing::info!("core link: TCP (standalone deployment)");
-            Self::Http(HttpGateClient::new(base))
+    pub fn bind_identity(&self, identity: ExpectedGatewayIdentity) -> Self {
+        match self {
+            Self::Uds(client) => Self::Uds(client.clone().bind_identity(identity)),
+            Self::Http(client) => Self::Http(client.clone().bind_identity(identity)),
+        }
+    }
+
+    pub async fn discover(&self, operation: CoreDiscovery) -> Result<serde_json::Value, GateError> {
+        match self {
+            Self::Uds(client) => client.discover(operation).await,
+            Self::Http(client) => client.discover(operation).await,
         }
     }
 }

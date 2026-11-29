@@ -1571,17 +1571,6 @@ class CaptureContentSourceItem(BaseModel):
     ] = None
 
 
-class CaptureContentSourcesRequest(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-    )
-    scope_id: Annotated[StrictStr, Field(max_length=256, min_length=1, pattern=".*\\S.*")]
-    sources: Annotated[
-        list[CaptureContentSourceItem],
-        Field(description="Sources in journal order. Each source_id appears once.", max_length=128, min_length=1),
-    ]
-
-
 class WorkingNoteKind(StrEnum):
     INSPECTION = "inspection"
     ABANDONED_APPROACH = "abandoned_approach"
@@ -2042,45 +2031,12 @@ class Phase(StrEnum):
     BEFORE_SEND = "before_send"
 
 
-class CheckContextBeforeSend(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-    )
-    scope_id: Annotated[StrictStr, Field(max_length=256, min_length=1, pattern=".*\\S.*")]
-    phase: Literal["before_send"]
-    target_profile: Annotated[StrictStr, Field(max_length=128, min_length=1)]
-    payload: ModelJsonPayload
-    prepared_contexts: Annotated[list[PreparedContextLocation], Field(max_length=16)]
-
-
 class Phase1(StrEnum):
     BEFORE_RELEASE = "before_release"
 
 
 class Completion(StrEnum):
     COMPLETE = "complete"
-
-
-class CheckContextBeforeRelease(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-    )
-    scope_id: Annotated[StrictStr, Field(max_length=256, min_length=1, pattern=".*\\S.*")]
-    phase: Literal["before_release"]
-    target_profile: Annotated[StrictStr, Field(max_length=128, min_length=1)]
-    request_binding: Annotated[StrictStr, Field(max_length=65536, min_length=1)]
-    payload: ModelJsonPayload
-    upstream_payload: Annotated[
-        UpstreamResponsePayload | None,
-        Field(
-            description="Optional pre-conversion response evidence. Core inspects it in addition to the final payload; both bodies share the response byte limit."
-        ),
-    ] = None
-    completion: Completion
-
-
-class CheckContextRequest(RootModel[CheckContextBeforeSend | CheckContextBeforeRelease]):
-    root: Annotated[CheckContextBeforeSend | CheckContextBeforeRelease, Field(discriminator="phase")]
 
 
 class Profile(StrEnum):
@@ -4261,6 +4217,10 @@ class AccessPrincipal(BaseModel):
     description: Annotated[StrictStr | None, Field(max_length=255, min_length=1)] = None
 
 
+class GatewayServicePrincipalType(StrEnum):
+    SERVICE = "service"
+
+
 class Type3(StrEnum):
     GROUP = "group"
 
@@ -6074,6 +6034,22 @@ class SourcePage(BaseModel):
     next_cursor: Annotated[StrictStr | None, Field(...)]
 
 
+class GatewayServicePrincipal(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    type: GatewayServicePrincipalType
+    id: Annotated[StrictStr, Field(max_length=255, min_length=1)]
+
+
+class ExpectedGatewayIdentity(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    server_id: Annotated[StrictStr, Field(max_length=128, min_length=1)]
+    principal: GatewayServicePrincipal
+
+
 class ArtifactFamilyAccessCapability(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -6188,6 +6164,18 @@ class ExtractionStatus(BaseModel):
     observation: ExtractionObservation
 
 
+class CaptureContentSourcesRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    expected_gateway_identity: ExpectedGatewayIdentity | None = None
+    scope_id: Annotated[StrictStr, Field(max_length=256, min_length=1, pattern=".*\\S.*")]
+    sources: Annotated[
+        list[CaptureContentSourceItem],
+        Field(description="Sources in journal order. Each source_id appears once.", max_length=128, min_length=1),
+    ]
+
+
 class CaptureContentSourcesResponse(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -6254,6 +6242,41 @@ class PreparedContextRerankConfig(BaseModel):
     non_deterministic: StrictBool
 
 
+class CheckContextBeforeSend(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    expected_gateway_identity: ExpectedGatewayIdentity | None = None
+    scope_id: Annotated[StrictStr, Field(max_length=256, min_length=1, pattern=".*\\S.*")]
+    phase: Literal["before_send"]
+    target_profile: Annotated[StrictStr, Field(max_length=128, min_length=1)]
+    payload: ModelJsonPayload
+    prepared_contexts: Annotated[list[PreparedContextLocation], Field(max_length=16)]
+
+
+class CheckContextBeforeRelease(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    expected_gateway_identity: ExpectedGatewayIdentity | None = None
+    scope_id: Annotated[StrictStr, Field(max_length=256, min_length=1, pattern=".*\\S.*")]
+    phase: Literal["before_release"]
+    target_profile: Annotated[StrictStr, Field(max_length=128, min_length=1)]
+    request_binding: Annotated[StrictStr, Field(max_length=65536, min_length=1)]
+    payload: ModelJsonPayload
+    upstream_payload: Annotated[
+        UpstreamResponsePayload | None,
+        Field(
+            description="Optional pre-conversion response evidence. Core inspects it in addition to the final payload; both bodies share the response byte limit."
+        ),
+    ] = None
+    completion: Completion
+
+
+class CheckContextRequest(RootModel[CheckContextBeforeSend | CheckContextBeforeRelease]):
+    root: Annotated[CheckContextBeforeSend | CheckContextBeforeRelease, Field(discriminator="phase")]
+
+
 class ExperienceArtifact(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -6304,6 +6327,7 @@ class PrepareContextRequest(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
+    expected_gateway_identity: ExpectedGatewayIdentity | None = None
     scope_id: Annotated[StrictStr, Field(max_length=256, min_length=1, pattern=".*\\S.*")]
     query: Annotated[StrictStr, Field(max_length=8192, min_length=1, pattern=".*\\S.*")]
     max_bytes: Annotated[StrictInt, Field(ge=512, le=32768)] = 8000

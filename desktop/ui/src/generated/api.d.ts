@@ -4186,6 +4186,7 @@ export interface components {
             } | null;
         };
         CaptureContentSourcesRequest: {
+            expected_gateway_identity?: components["schemas"]["ExpectedGatewayIdentity"];
             scope_id: string;
             /** @description Sources in journal order. Each source_id appears once. */
             sources: components["schemas"]["CaptureContentSourceItem"][];
@@ -4596,6 +4597,7 @@ export interface components {
             location: components["schemas"]["ModelJsonTextLocation"];
         };
         CheckContextBeforeSend: {
+            expected_gateway_identity?: components["schemas"]["ExpectedGatewayIdentity"];
             scope_id: string;
             /**
              * @description discriminator enum property added by openapi-typescript
@@ -4607,6 +4609,7 @@ export interface components {
             prepared_contexts: components["schemas"]["PreparedContextLocation"][];
         };
         CheckContextBeforeRelease: {
+            expected_gateway_identity?: components["schemas"]["ExpectedGatewayIdentity"];
             scope_id: string;
             /**
              * @description discriminator enum property added by openapi-typescript
@@ -5416,6 +5419,7 @@ export interface components {
         };
         CodeQueryResponse: components["schemas"]["CodeQueryResult"] | components["schemas"]["CodeStatus"];
         PrepareContextRequest: {
+            expected_gateway_identity?: components["schemas"]["ExpectedGatewayIdentity"];
             scope_id: string;
             query: string;
             /** @default 8000 */
@@ -6157,6 +6161,17 @@ export interface components {
             type: "user" | "service";
             id: string;
             description?: string | null;
+        };
+        GatewayServicePrincipal: {
+            type: components["schemas"]["GatewayServicePrincipalType"];
+            id: string;
+        };
+        /** @enum {string} */
+        GatewayServicePrincipalType: "service";
+        /** @description Optional Gateway RPC precondition, not a permission grant. When provided, Core verifies the Server deployment and authenticated service Principal in enforced access mode before Scope authorization, returning 403 gateway_identity_mismatch if they differ. This identity is not part of retrieval, model payloads, bindings, or Source data. */
+        ExpectedGatewayIdentity: {
+            server_id: string;
+            principal: components["schemas"]["GatewayServicePrincipal"];
         };
         AccessGroup: {
             /**

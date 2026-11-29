@@ -31,8 +31,9 @@ from pathlib import Path
 import httpx
 import pytest
 
+from tests.e2e.gateway_tck import core_and_recordings
 from tests.e2e.test_rfc2086_transport_acceptance import completion, upstream
-from tests.e2e.test_server_uds import _TOKEN, _environment, _running_server
+from tests.e2e.test_server_uds import _TOKEN, _check_mcp, _environment, _running_server
 
 _ROOT = Path(__file__).resolve().parents[2]
 _KEY = "synthetic-gateway-key+/=="
@@ -67,7 +68,7 @@ def gateway_environment() -> dict[str, str]:
     return environment
 
 
-def rejected_gateway(gateway_binary: Path, environment: dict[str, str]) -> bytes:
+def rejected_gateway(gateway_binary: Path, environment: dict[str, str], setting: str = "PC_GATEWAY_API_KEY") -> bytes:
     with subprocess.Popen(
         [gateway_binary], env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
     ) as process:
@@ -78,7 +79,7 @@ def rejected_gateway(gateway_binary: Path, environment: dict[str, str]) -> bytes
             output, _ = process.communicate(timeout=5)
             pytest.fail(f"Gateway accepted invalid authentication configuration: {output.decode()}")
         assert process.returncode == 2, output.decode()
-        assert b"PC_GATEWAY_API_KEY" in output
+        assert setting.encode() in output
         return output
 
 
@@ -102,6 +103,28 @@ def test_invalid_key_configuration_is_rejected_without_disclosure(gateway_binary
 def test_non_unicode_key_configuration_is_rejected(gateway_binary: Path) -> None:
     environment = gateway_environment() | {"PC_GATEWAY_API_KEY": os.fsdecode(b"synthetic-invalid-\xff")}
     assert b"synthetic-invalid-" not in rejected_gateway(gateway_binary, environment)
+
+
+@pytest.mark.parametrize(
+    ("setting", "value"),
+    [
+        ("PC_GATEWAY_CORE_TOKEN", "synthetic invalid core token"),
+        ("PC_GATEWAY_CORE_TOKEN", _KEY),
+        ("PC_GATEWAY_CORE_UDS", ""),
+        ("PC_GATEWAY_CORE_UDS", os.fsdecode(b"synthetic-invalid-\xff")),
+        ("PC_GATEWAY_CORE_UDS", "/" + "synthetic-uds-path" * 10),
+        ("PC_GATEWAY_CORE_BASE", "http://synthetic-unsafe-core.example/v1"),
+        ("PC_GATEWAY_DEFAULT_SCOPE", "synthetic-padded-scope "),
+        ("PC_GATEWAY_MAX_ATTEMPTS", "0"),
+        ("PC_GATEWAY_INJECTION", "synthetic-unknown-switch"),
+    ],
+)
+def test_invalid_deployment_configuration_cannot_listen_or_fall_back(gateway_binary, setting, value):
+    environment = gateway_environment() | {"PC_GATEWAY_API_KEY": _KEY, setting: value}
+    output = rejected_gateway(gateway_binary, environment, setting)
+    if value.startswith(("synthetic", "/synthetic", "http://synthetic")):
+        assert os.fsencode(value) not in output
+    assert _KEY.encode() not in output
 
 
 @contextmanager
@@ -173,6 +196,7 @@ def test_model_ingress_authentication_with_real_core_and_provider(
     with upstream(response_body) as provider:
         endpoint = f"http://127.0.0.1:{provider.server_address[1]}/v1/{route}"
         environment = _environment(tmp_path)
+        environment["POWERCONTEXT_SERVER_MCP_ENABLED"] = "true"
         environment["POWERCONTEXT_SERVER_INFERENCE"] = json.dumps({
             "protection": {
                 "mode": mode,
@@ -191,43 +215,62 @@ def test_model_ingress_authentication_with_real_core_and_provider(
         })
         socket_path = short_tmp_path / "core.sock"
         with _running_server(tmp_path, socket_path, environment) as (_, core):
-            created = core.post(
-                "/v1/scopes",
-                json={
-                    "title": "Gateway auth",
-                    "summary": "Authentication acceptance",
-                    "idempotency_key": "gateway-auth",
-                },
-            )
-            assert created.status_code == 201, created.text
-            scope = created.json()["scope_id"]
-            for role in ("scope.contributor", "gateway.user"):
-                granted = core.post(
-                    "/v1/access/bindings/create",
+            scopes = {}
+            for label in ("default", "second", "denied"):
+                created = core.post(
+                    "/v1/scopes",
                     json={
-                        "subject": {"type": "service", "id": "server-token"},
-                        "resource": {"type": "scope", "scope_id": scope},
-                        "role": role,
-                        "idempotency_key": f"gateway-auth-{role}",
+                        "title": f"Gateway auth {label}",
+                        "summary": "Authentication acceptance",
+                        "idempotency_key": f"gateway-auth-{label}",
                     },
                 )
-                assert granted.status_code == 201, granted.text
+                assert created.status_code == 201, created.text
+                scopes[label] = created.json()["scope_id"]
+                if label != "denied":
+                    for role in ("scope.contributor", "gateway.user"):
+                        granted = core.post(
+                            "/v1/access/bindings/create",
+                            json={
+                                "subject": {"type": "service", "id": "server-token"},
+                                "resource": {"type": "scope", "scope_id": scopes[label]},
+                                "role": role,
+                                "idempotency_key": f"gateway-auth-{label}-{role}",
+                            },
+                        )
+                        assert granted.status_code == 201, granted.text
+                    remembered = core.post(
+                        "/v1/memory/remember",
+                        json={
+                            "scope_id": scopes[label],
+                            "kind": "fact",
+                            "text": f"The gateway fixture's answer in this Scope is marker-{label}-scope.",
+                        },
+                    )
+                    assert remembered.status_code == 200, remembered.text
             gateway_env = gateway_environment() | {
                 "PC_GATEWAY_CORE_UDS": str(socket_path),
+                "PC_GATEWAY_CORE_BASE": "not a TCP URL",
                 "PC_GATEWAY_CORE_TOKEN": _TOKEN,
                 "PC_GATEWAY_API_KEY": _KEY,
                 "PC_GATEWAY_UPSTREAM_API_KEY": _PROVIDER_KEY,
-                "PC_GATEWAY_DEFAULT_SCOPE": scope,
+                "PC_GATEWAY_DEFAULT_SCOPE": scopes["default"],
                 "PC_GATEWAY_UPSTREAM_PROFILE": "auth-test",
                 "PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES": "auth-test",
-                "PC_GATEWAY_INJECTION": "off",
+                "PC_GATEWAY_INJECTION": "on",
+                "PC_GATEWAY_SEDIMENT": "on",
             }
             payload: dict[str, object] = {"model": "rfc2086-controlled-model", "stream": False}
+            payload["expected_gateway_identity"] = {
+                "server_id": "client-declared-server",
+                "principal": {"type": "service", "id": "client-declared-principal"},
+            }
+            prompt = "What is the gateway fixture's answer?"
             payload |= (
-                {"messages": [{"role": "user", "content": "Return a safe answer."}], "max_tokens": 64}
+                {"messages": [{"role": "user", "content": prompt}], "max_tokens": 64}
                 if route == "chat/completions"
                 else {
-                    "input": [{"role": "user", "content": "Return a safe answer."}],
+                    "input": [{"role": "user", "content": prompt}],
                     "store": False,
                     "max_output_tokens": 64,
                 }
@@ -264,12 +307,84 @@ def test_model_ingress_authentication_with_real_core_and_provider(
                         assert rejected.status == 401
                         assert json.loads(rejected.read()) == {"error": "invalid_gateway_key"}
                     assert provider.received == []
-                for scheme in ["Bearer ", "bearer ", "BEARER   "]:
-                    response = client.post(path, headers={"Authorization": scheme + _KEY}, json=payload)
+                conversation = {"X-PowerContext-Conversation-ID": "shared-conversation"}
+                for scheme, scope in zip(["Bearer ", "bearer ", "BEARER   "], (None, "default", "second"), strict=True):
+                    headers = conversation | {"Authorization": scheme + _KEY}
+                    if scope:
+                        headers["X-PowerContext-Scope-ID"] = scopes[scope]
+                    response = client.post(path, headers=headers, json=payload)
                     assert response.status_code == 200, response.text
                     assert "gateway accepted" in response.text
                 assert len(provider.received) == 3
+                assert all(b"marker-default-scope" in body for body in provider.received[:2])
+                assert b"marker-second-scope" in provider.received[2]
+                assert b"marker-default-scope" not in provider.received[2]
+                assert all(b"expected_gateway_identity" not in body for body in provider.received)
                 assert provider.authorizations == [f"Bearer {_PROVIDER_KEY}"] * 3
+                _assert_scope_boundary(client, core, provider, scopes, path, payload)
                 assert client.get("/v1/capabilities").status_code == 401
                 assert client.get("/v1/capabilities", headers={"Authorization": f"Bearer {_KEY}"}).status_code == 401
                 assert client.get("/v1/capabilities", headers={"Authorization": f"Bearer {_TOKEN}"}).status_code == 200
+                client.headers["Authorization"] = f"Bearer {_TOKEN}"
+                _check_mcp(client)
+
+
+def test_legacy_core_contract_pauses_model_routes_until_gateway_restart(gateway_binary, tmp_path):
+    contracts = {}
+    with core_and_recordings(feature_contracts=contracts) as (core_base, profiles):
+        profiles["sdk-responses"] = f"{core_base}/v1/responses"
+        environment = gateway_environment() | {
+            "PC_GATEWAY_CORE_BASE": core_base,
+            "PC_GATEWAY_API_KEY": _KEY,
+            "PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES": "sdk-responses",
+        }
+        path = "/gateway/v1/responses"
+        headers = {"Authorization": f"Bearer {_KEY}"}
+        request = {"model": "gpt-4o-mini", "input": "hello"}
+        with running_gateway(gateway_binary, environment, tmp_path) as gateway:
+            paused = gateway.post(path, headers=headers, json=request)
+            assert paused.status_code == 503
+            assert paused.json()["error"] == "input_capacity_unconfirmed"
+            contracts["gateway.bound-execution"] = {
+                "version": {"major": 1, "minor": 0},
+                "operations": ["prepare_context", "check_context"],
+            }
+            assert gateway.post(path, headers=headers, json=request).status_code == 503
+        with running_gateway(gateway_binary, environment, tmp_path) as gateway:
+            resumed = gateway.post(path, headers=headers, json=request)
+            assert resumed.status_code == 200, resumed.text
+
+
+def _assert_scope_boundary(client, core, provider, scopes, path, payload):
+    headers = {
+        "Authorization": f"Bearer {_KEY}",
+        "X-PowerContext-Conversation-ID": "shared-conversation",
+        "X-PowerContext-Principal": "service:server-token",
+    }
+    for rejected in ([("X-PowerContext-Scope-ID", "a,b")], [("X-PowerContext-Scope-ID", scopes["second"])] * 2):
+        response = client.post(path, headers=[*headers.items(), *rejected], json=payload)
+        assert response.status_code == 400
+        assert response.json() == {"error": "invalid_scope_id"}
+    denied = client.post(path, headers=headers | {"X-PowerContext-Scope-ID": scopes["denied"]}, json=payload)
+    assert denied.status_code == 503, denied.text
+    assert len(provider.received) == 3
+    sources = {}
+    for label, scope_id in scopes.items():
+        listed = core.get(f"/v1/scopes/{scope_id}/sources")
+        assert listed.status_code == 200, listed.text
+        sources[label] = [source for source in listed.json()["items"] if source["source_id"].startswith("gw-turn-")]
+    assert len(sources["default"]) == len(sources["second"]) == 1
+    assert sources["denied"] == []
+    if path.endswith("/chat/completions"):
+        handle = sources["second"][0]["metadata"]["prefix_handle"]
+        extraction = {"handle": handle, "instruction": "Extract memory.", "max_output_tokens": 64}
+        url = "/gateway/v1/extract"
+        unauthorized = client.post(url, headers={"Authorization": "Bearer wrong"}, json=extraction)
+        assert unauthorized.status_code == 401, unauthorized.text
+        wrong_scope = client.post(url, headers=headers, json=extraction)
+        assert wrong_scope.status_code == 404
+        assert wrong_scope.json() == {"error": "prefix_unavailable"}
+        assert len(provider.received) == 3
+        matched = client.post(url, headers=headers | {"X-PowerContext-Scope-ID": scopes["second"]}, json=extraction)
+        assert matched.status_code == 200, matched.text
+        assert len(provider.received) == 4

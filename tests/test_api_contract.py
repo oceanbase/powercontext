@@ -534,6 +534,7 @@ def test_prepared_context_is_a_generic_typed_operation_outside_the_mcp_memory_to
     contract = yaml.safe_load(CONTRACT_PATH.read_text())
     schemas = contract["components"]["schemas"]
     assert set(schemas["PrepareContextRequest"]["properties"]) == {
+        "expected_gateway_identity",
         "scope_id",
         "query",
         "max_bytes",

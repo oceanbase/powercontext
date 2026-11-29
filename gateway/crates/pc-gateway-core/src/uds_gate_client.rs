@@ -21,10 +21,10 @@
 //! 池有上限；connect/read 均有超时，防止对端假死导致请求悬挂。
 //! 认证与 TCP 形态一致（UDS 不替代 bearer 认证）。
 
-use crate::{GateClient, GateError};
+use crate::{gate_client::encode_gateway_rpc, CoreDiscovery, GateClient, GateError};
 use pc_gateway_types::{
-    CaptureContentSourcesRequest, ContextCheckRequest, ContextCheckResult, PrepareContextRequest,
-    PrepareContextResult,
+    CaptureContentSourcesRequest, ContextCheckRequest, ContextCheckResult, ExpectedGatewayIdentity,
+    PrepareContextRequest, PrepareContextResult,
 };
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -42,6 +42,7 @@ const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
 pub struct UdsGateClient {
     socket: PathBuf,
     token: Option<String>,
+    identity: Option<ExpectedGatewayIdentity>,
     pool: Arc<Mutex<Vec<UnixStream>>>,
 }
 
@@ -64,8 +65,20 @@ impl UdsGateClient {
         Self {
             socket: socket.into(),
             token: token.filter(|t| !t.is_empty()),
+            identity: None,
             pool: Arc::new(Mutex::new(Vec::new())),
         }
+    }
+
+    pub fn bind_identity(mut self, identity: ExpectedGatewayIdentity) -> Self {
+        self.identity = Some(identity);
+        self
+    }
+
+    pub async fn discover(&self, operation: CoreDiscovery) -> Result<serde_json::Value, GateError> {
+        let path = operation.path();
+        let (_, body) = self.request("GET", path, None, true, false).await?;
+        serde_json::from_slice(&body).map_err(|_| GateError::Malformed(format!("decode {path}")))
     }
 
     fn take_idle(&self) -> Option<UnixStream> {
@@ -412,7 +425,7 @@ fn find_terminator(buf: &[u8]) -> Option<usize> {
 
 impl GateClient for UdsGateClient {
     async fn check(&self, request: ContextCheckRequest) -> Result<ContextCheckResult, GateError> {
-        let body = serde_json::to_vec(&request).expect("serialize gate request");
+        let body = encode_gateway_rpc(&request, self.identity.as_ref())?;
         let this = self.clone();
         {
             let (status, body) = this
@@ -433,24 +446,14 @@ impl GateClient for UdsGateClient {
     }
 
     async fn capabilities(&self) -> Result<serde_json::Value, GateError> {
-        let this = self.clone();
-        {
-            let (status, body) = this
-                .request("GET", "/v1/capabilities", None, true, false)
-                .await?;
-            if !(200..300).contains(&status) {
-                return Err(GateError::GateRejected(status));
-            }
-            serde_json::from_slice(&body)
-                .map_err(|e| GateError::Malformed(format!("decode capabilities: {e}")))
-        }
+        self.discover(CoreDiscovery::Capabilities).await
     }
 
     async fn prepare(
         &self,
         request: PrepareContextRequest,
     ) -> Result<PrepareContextResult, GateError> {
-        let body = serde_json::to_vec(&request).expect("serialize gate request");
+        let body = encode_gateway_rpc(&request, self.identity.as_ref())?;
         let this = self.clone();
         {
             let (status, body) = this
@@ -468,7 +471,7 @@ impl GateClient for UdsGateClient {
         &self,
         request: CaptureContentSourcesRequest,
     ) -> Result<serde_json::Value, GateError> {
-        let body = serde_json::to_vec(&request).expect("serialize gate request");
+        let body = encode_gateway_rpc(&request, self.identity.as_ref())?;
         let this = self.clone();
         {
             let (status, body) = this

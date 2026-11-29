@@ -107,6 +107,10 @@ Gateway 默认监听回环地址。同机组合部署时，将 `PC_GATEWAY_CORE_
 `PC_GATEWAY_UPSTREAM_PROFILE` 必须已存在于 Core，并包含服务商 endpoint、模型和 `openai-chat` 协议。
 Responses 路由还要设置 `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES`，并配置 `openai-responses` 目标。不要设置
 `PC_GATEWAY_UPSTREAM_URL*`；如果 `PC_GATEWAY_DEGRADE` 有任何非空值也要移除，这些旧设置都会导致启动失败。
+请使用声明兼容 `1.0` 版本的 `gateway.bound-execution` 的 Core 版本。Gateway 在启动时固定已认证的服务主体和
+Server ID。必需探测失败或凭据改映后，请修正 Core 配置并重启 Gateway。`PC_GATEWAY_DEFAULT_SCOPE`（默认值为
+`gateway:default`）仅在未发送 `X-PowerContext-Scope-ID` 时提供 Scope。单个 Gateway 可以服务多个已授权的 Scope；
+一把 Gateway key 不构成多用户隔离边界。
 `PC_GATEWAY_CORE_TOKEN` 必须代表服务主体；即使监听回环地址，
 也必须配置非空且不同于 Core Token 的 `PC_GATEWAY_API_KEY`。专用 Gateway 主体需要在客户端通过
 `X-PowerContext-Scope-ID` 选择的每个 Scope 上获得 `gateway.user`（`gateway.invoke`），而不只是

@@ -24,6 +24,9 @@ use axum::{
 use bytes::Bytes;
 use pc_gateway_types::CONTEXT_CHECK_BODY_LIMIT;
 use serde_json::{json, Value};
+
+#[path = "support/core_discovery.rs"]
+mod core_discovery;
 use std::{
     collections::VecDeque,
     convert::Infallible,
@@ -217,7 +220,7 @@ impl Gateway {
             chunked_response,
             fallback_seen: Mutex::new(vec![]),
         });
-        let app = Router::new()
+        let app = core_discovery::discovery(Router::new())
             .route("/v1/capabilities", get(|State(s): State<Arc<Receiver>>| async move { (if s.caps.is_null() { StatusCode::SERVICE_UNAVAILABLE } else { StatusCode::OK }, Json(s.caps.clone())) }))
             .route("/v1/context/check", post(check))
             .route("/v1/context/prepare", post(|| async { Json(json!({

@@ -111,6 +111,11 @@ routes. The selected `PC_GATEWAY_UPSTREAM_PROFILE` must already exist in Core an
 model and `openai-chat` protocol. For Responses, also set `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` to a Core target
 with the `openai-responses` protocol. Do not set `PC_GATEWAY_UPSTREAM_URL*`, and remove `PC_GATEWAY_DEGRADE` if it has any
 non-empty value; these legacy settings prevent startup.
+Use a Core release that advertises `gateway.bound-execution` compatible with version `1.0`. The Gateway fixes the
+authenticated service principal and server ID at startup. If required discovery fails or the credential is reassigned,
+fix the Core setup and restart the Gateway. `PC_GATEWAY_DEFAULT_SCOPE` (defaults to `gateway:default`) only supplies
+the Scope when `X-PowerContext-Scope-ID` is absent. A single Gateway can serve multiple authorized Scopes; one Gateway
+key is not a multi-user isolation boundary.
 `PC_GATEWAY_CORE_TOKEN` must identify a service principal, and `PC_GATEWAY_API_KEY` is required even on loopback and
 must be different from the Core token. A dedicated Gateway principal needs `gateway.user` (`gateway.invoke`) on every
 Scope selected with `X-PowerContext-Scope-ID`, not only `PC_GATEWAY_DEFAULT_SCOPE`, and `server.observer`

@@ -20,19 +20,24 @@ import asyncio
 import json
 import os
 import socket
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
 import httpx
 import pytest
 import uvicorn
+from starlette.types import Receive, Scope, Send
 
+from powercontext.builtin.authz import PrincipalRef
 from powercontext.builtin.authz.composition import open_builtin_access_control
 from powercontext.builtin.inference.privacy import InferenceProtectionConfig, UpstreamProfile
 from powercontext.builtin.runtime import InferenceConfig
 from powercontext.server.factory import create_server_app
 from tests.e2e.server_storage import prepare_server_database
 from tests.e2e.test_context_protection_transports import _ADMIN, _Authentication, _create_scope, _settings
+from tests.e2e.test_gateway_authentication import gateway_binary as gateway_binary
+from tests.e2e.test_gateway_authentication import gateway_environment
+from tests.e2e.test_rfc2086_transport_acceptance import upstream
 
 GATEWAY_BINARY = Path(__file__).resolve().parents[2] / "gateway/target/debug/pc-gateway"
 
@@ -41,6 +46,196 @@ def _free_port() -> int:
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         return listener.getsockname()[1]
+
+
+@asynccontextmanager
+async def _live_gateway(binary, environment, directory):
+    port = _free_port()
+    environment |= {"PC_GATEWAY_LISTEN": f"127.0.0.1:{port}"}
+    log = directory / "gateway.log"
+    with log.open("wb") as output:
+        process = await asyncio.create_subprocess_exec(binary, env=environment, stdout=output, stderr=output)
+        try:
+            async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", trust_env=False) as gateway:
+                for _ in range(100):
+                    assert process.returncode is None, log.read_text()
+                    try:
+                        if (await gateway.get("/healthz")).status_code == 200:
+                            break
+                    except httpx.ConnectError:
+                        await asyncio.sleep(0.05)
+                else:
+                    pytest.fail(f"Gateway listener did not start: {log.read_text()}")
+                yield gateway
+        finally:
+            if process.returncode is None:
+                process.terminate()
+                with suppress(TimeoutError):
+                    await asyncio.wait_for(process.wait(), timeout=5)
+                if process.returncode is None:
+                    process.kill()
+                    await process.wait()
+
+
+@pytest.mark.anyio
+async def test_gateway_rpc_identity_does_not_follow_a_remapped_credential(tmp_path, gateway_binary):  # noqa: C901
+    initial = PrincipalRef(type="service", id="gateway-service")
+    replacement = PrincipalRef(type="service", id="gateway-replacement")
+    authentication = _Authentication()
+    credential = "Bearer gateway-service"
+    auth_phase = ""
+
+    settings = _settings(tmp_path)
+    await asyncio.to_thread(prepare_server_database, settings)
+    async with open_builtin_access_control(
+        settings.database, bootstrap_administrators=(_ADMIN,), deployment_id="context-transports"
+    ):
+        pass
+
+    provider_reply = json.dumps({
+        "model": "test",
+        "choices": [{"message": {"role": "assistant", "content": "provider answer"}, "finish_reason": "stop"}],
+    }).encode()
+    with upstream(provider_reply) as provider:
+        profile = UpstreamProfile(
+            endpoint=f"http://127.0.0.1:{provider.server_port}/provider",
+            model="test",
+            protocol="openai-chat",
+            max_output_tokens=64,
+            context_window_tokens=65536,
+            validated_utf8_token_bound=True,
+        )
+        settings = settings.model_copy(
+            update={
+                "inference": InferenceConfig(
+                    protection=InferenceProtectionConfig(mode="disabled", targets={"model": profile})
+                )
+            }
+        )
+        app = create_server_app(settings=settings, authentication_provider=authentication)
+
+        async def remap_on_rpc(scope: Scope, receive: Receive, send: Send) -> None:
+            if scope["type"] != "http" or scope["method"] != "POST":
+                await app(scope, receive, send)
+                return
+            # This fixture changes the Authentication Provider's mapping, not the real Core verdict.
+            received = []
+            while True:
+                message = await receive()
+                received.append(message)
+                if not message.get("more_body", False):
+                    break
+            request = json.loads(b"".join(message.get("body", b"") for message in received))
+            phase = {
+                "/v1/context/prepare": "prepare",
+                "/v1/context/check": request.get("phase"),
+                "/v1/sources/content/batch": "capture",
+            }.get(scope["path"])
+
+            async def replay():
+                return received.pop(0) if received else await receive()
+
+            async def respond(message):
+                if phase == auth_phase and message["type"] == "http.response.start":
+                    authentication.principals[credential] = initial
+                await send(message)
+
+            if phase == auth_phase:
+                authentication.principals[credential] = replacement
+            await app(scope, replay, respond)
+
+        core_port = _free_port()
+        core = uvicorn.Server(uvicorn.Config(remap_on_rpc, host="127.0.0.1", port=core_port, log_level="error"))
+        server_task = asyncio.create_task(core.serve())
+        try:
+            async with httpx.AsyncClient(
+                base_url=f"http://127.0.0.1:{core_port}",
+                headers={"Authorization": "Bearer transport-admin"},
+                trust_env=False,
+            ) as admin:
+                for _ in range(100):
+                    if core.started:
+                        break
+                    await asyncio.sleep(0.05)
+                assert core.started
+                scope_id = await _create_scope(admin, "bound-gateway")
+                for principal in (initial, replacement, _ADMIN):
+                    roles = [("scope.contributor", {"type": "scope", "scope_id": scope_id})]
+                    if principal != _ADMIN:
+                        roles += [
+                            ("gateway.user", {"type": "scope", "scope_id": scope_id}),
+                            ("server.observer", {"type": "server", "deployment_id": "context-transports"}),
+                        ]
+                    for role, resource in roles:
+                        grant = await admin.post(
+                            "/v1/access/bindings/create",
+                            json={
+                                "subject": {"type": principal.type, "id": principal.id},
+                                "resource": resource,
+                                "role": role,
+                                "idempotency_key": f"{principal.id}-{role}",
+                            },
+                        )
+                        assert grant.status_code == 201, grant.text
+
+                env = gateway_environment() | {
+                    "PC_GATEWAY_CORE_BASE": str(admin.base_url),
+                    "PC_GATEWAY_CORE_TOKEN": "gateway-service",
+                    "PC_GATEWAY_API_KEY": "gateway-key",
+                    "PC_GATEWAY_DEFAULT_SCOPE": "missing-default-scope",
+                    "PC_GATEWAY_UPSTREAM_PROFILE": "model",
+                    "PC_GATEWAY_INJECTION": "on",
+                    "PC_GATEWAY_SEDIMENT": "on",
+                }
+                async with _live_gateway(gateway_binary, env, tmp_path) as gateway:
+                    path = "/gateway/v1/chat/completions"
+                    headers = {"Authorization": "Bearer gateway-key", "X-PowerContext-Scope-ID": scope_id}
+                    sources_path = f"/v1/scopes/{scope_id}/sources"
+                    assert (
+                        await gateway.get("/v1/capabilities", headers={"Authorization": credential})
+                    ).status_code == 404
+                    assert (
+                        await gateway.post(
+                            path,
+                            headers={"Authorization": "Bearer gateway-key"},
+                            json={
+                                "model": "test",
+                                "max_tokens": 64,
+                                "messages": [{"role": "user", "content": "no default"}],
+                            },
+                        )
+                    ).status_code == 503
+                    assert provider.received == []
+                    for phase, expected_status, sends, sources in (
+                        ("prepare", 503, 0, 0),
+                        ("before_send", 503, 0, 0),
+                        ("before_release", 503, 1, 0),
+                        ("capture", 200, 2, 0),
+                        ("", 200, 3, 1),
+                    ):
+                        auth_phase = phase
+                        response = await gateway.post(
+                            path,
+                            headers=headers,
+                            json={
+                                "model": "test",
+                                "max_tokens": 64,
+                                "messages": [{"role": "user", "content": f"turn {phase or 'authorized'}"}],
+                            },
+                        )
+                        assert response.status_code == expected_status, (phase, response.text)
+                        if expected_status == 503:
+                            assert response.json() == {"decision": "gate_paused", "detail": "gate rejected: HTTP 403"}
+                            assert "provider answer" not in response.text
+                        else:
+                            assert "provider answer" in response.text
+                        assert len(provider.received) == sends
+                        stored = await admin.get(sources_path)
+                        assert stored.status_code == 200, stored.text
+                        assert len(stored.json()["items"]) == sources
+        finally:
+            core.should_exit = True
+            await server_task
 
 
 @pytest.mark.anyio

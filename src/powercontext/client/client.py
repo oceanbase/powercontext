@@ -1477,6 +1477,8 @@ def _prepare_request(
 def _trim_prepare_context_payload(request: object, payload: dict[str, Any]) -> None:
     """Send only the Prepared Context fields an older Server already accepts, unless they are used."""
 
+    if payload.get("expected_gateway_identity") is None:
+        payload.pop("expected_gateway_identity", None)
     if isinstance(request, PrepareContextRequest) and "assembly" not in request.model_fields_set:
         payload.pop("assembly", None)
     if isinstance(payload.get("assembly"), dict):

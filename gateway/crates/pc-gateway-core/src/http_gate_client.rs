@@ -12,10 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{GateClient, GateError};
+use crate::{gate_client::encode_gateway_rpc, CoreDiscovery, GateClient, GateError};
 use pc_gateway_types::{
-    CaptureContentSourcesRequest, ContextCheckRequest, ContextCheckResult, PrepareContextRequest,
-    PrepareContextResult,
+    CaptureContentSourcesRequest, ContextCheckRequest, ContextCheckResult, ExpectedGatewayIdentity,
+    PrepareContextRequest, PrepareContextResult,
 };
 use serde::de::DeserializeOwned;
 use std::time::Duration;
@@ -23,12 +23,13 @@ use url::Host;
 
 /// 独立部署形态：HTTPS/TCP 直连 PowerContext Server 的公开契约。
 /// 同机组合部署用 `UdsGateClient`（HTTP over Unix Domain Socket）。
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct HttpGateClient {
     base_url: String,
     client: reqwest::Client,
     /// Server 认证令牌（POWERCONTEXT_SERVER_AUTH_TOKEN）；None 时不带认证头。
     token: Option<String>,
+    identity: Option<ExpectedGatewayIdentity>,
 }
 
 impl HttpGateClient {
@@ -53,7 +54,18 @@ impl HttpGateClient {
                 .build()
                 .expect("reqwest client build"),
             token: token.filter(|t| !t.is_empty()),
+            identity: None,
         }
+    }
+
+    pub fn bind_identity(mut self, identity: ExpectedGatewayIdentity) -> Self {
+        self.identity = Some(identity);
+        self
+    }
+
+    pub async fn discover(&self, operation: CoreDiscovery) -> Result<serde_json::Value, GateError> {
+        self.request(reqwest::Method::GET, operation.path(), None, true, false)
+            .await
     }
 
     /// Serialize once before entering recovery. The operation budget includes both
@@ -135,13 +147,7 @@ impl GateClient for HttpGateClient {
         if resolve_target {
             let url = reqwest::Url::parse(&self.base_url)
                 .map_err(|_| GateError::Malformed("invalid Core URL".into()))?;
-            let local_http = url.scheme() == "http"
-                && match url.host() {
-                    Some(Host::Ipv4(host)) => host.is_loopback(),
-                    Some(Host::Ipv6(host)) => host.is_loopback(),
-                    _ => false,
-                };
-            if url.scheme() != "https" && !local_http {
+            if !trusted_core_transport(&url) {
                 return Err(GateError::Malformed(
                     "privileged target resolution requires HTTPS or loopback Core".into(),
                 ));
@@ -150,7 +156,7 @@ impl GateClient for HttpGateClient {
         self.request(
             reqwest::Method::POST,
             "/v1/context/check",
-            Some(serde_json::to_vec(&request).expect("serialize check")),
+            Some(encode_gateway_rpc(&request, self.identity.as_ref())?),
             true,
             resolve_target,
         )
@@ -158,8 +164,7 @@ impl GateClient for HttpGateClient {
     }
 
     async fn capabilities(&self) -> Result<serde_json::Value, GateError> {
-        self.request(reqwest::Method::GET, "/v1/capabilities", None, true, false)
-            .await
+        self.discover(CoreDiscovery::Capabilities).await
     }
 
     async fn prepare(
@@ -169,7 +174,7 @@ impl GateClient for HttpGateClient {
         self.request(
             reqwest::Method::POST,
             "/v1/context/prepare",
-            Some(serde_json::to_vec(&request).expect("serialize prepare")),
+            Some(encode_gateway_rpc(&request, self.identity.as_ref())?),
             false,
             false,
         )
@@ -183,12 +188,22 @@ impl GateClient for HttpGateClient {
         self.request(
             reqwest::Method::POST,
             "/v1/sources/content/batch",
-            Some(serde_json::to_vec(&request).expect("serialize capture")),
+            Some(encode_gateway_rpc(&request, self.identity.as_ref())?),
             true,
             false,
         )
         .await
     }
+}
+
+pub fn trusted_core_transport(url: &reqwest::Url) -> bool {
+    url.scheme() == "https"
+        || (url.scheme() == "http"
+            && match url.host() {
+                Some(Host::Ipv4(host)) => host.is_loopback(),
+                Some(Host::Ipv6(host)) => host.is_loopback(),
+                _ => false,
+            })
 }
 
 // Use typed protocol evidence, never an error-string heuristic for replay decisions.

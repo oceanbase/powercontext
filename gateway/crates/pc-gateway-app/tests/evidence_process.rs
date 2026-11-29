@@ -19,6 +19,9 @@ use axum::{
     Json, Router,
 };
 use serde_json::{json, Value};
+
+#[path = "support/core_discovery.rs"]
+mod core_discovery;
 use std::io::{BufRead, Read};
 use std::process::{Child, Command, Stdio};
 use std::sync::{
@@ -39,7 +42,7 @@ impl Drop for Gateway {
 }
 
 async fn evidence_fixture() -> (String, tokio::task::JoinHandle<()>) {
-    let fixture = Router::new()
+    let fixture = core_discovery::discovery(Router::new())
         .route("/v1/capabilities", get(|| async { Json(json!({"context_protection": {
             "check_versions": ["powercontext.context-check.v1"], "payload_versions": ["powercontext.model-json-payload.v1"], "enforcing":true,
             "reuse_versions": [], "reuse_families": [],
@@ -67,7 +70,7 @@ async fn evidence_fixture() -> (String, tokio::task::JoinHandle<()>) {
         }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!(
-        "http://SYNTHETIC_CORE_USER:SYNTHETIC_CORE_PASSWORD@{}/SYNTHETIC_PRIVATE_PATH",
+        "http://{}/SYNTHETIC_PRIVATE_PATH",
         listener.local_addr().unwrap()
     );
     let fixture = Router::new().nest("/SYNTHETIC_PRIVATE_PATH", fixture);
@@ -98,7 +101,7 @@ async fn production_jsonl_and_explicit_noop_keep_real_requests_usable() {
             .env("PC_GATEWAY_UPSTREAM_PROFILE", "fixture")
             .env("PC_GATEWAY_API_KEY", "SYNTHETIC_GATEWAY_KEY")
             .env("PC_GATEWAY_UPSTREAM_API_KEY", "SYNTHETIC_PROVIDER_KEY")
-            .env("PC_GATEWAY_INJECTION", "SYNTHETIC_INVALID_INJECTION_VALUE")
+            .env("PC_GATEWAY_INJECTION", "off")
             .env("RUST_LOG", "info")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -240,8 +243,6 @@ fn rejected_startup_does_not_expose_uds_or_steering_paths() {
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
     let errors = String::from_utf8(output.stderr).unwrap();
-    assert!(errors.contains("core link: UDS"));
-    assert!(errors.contains("proxy: forwarding"));
     assert!(errors.contains("file cannot be read"));
     assert!(!errors.contains("SYNTHETIC_"));
 }

@@ -1,0 +1,283 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use crate::{authentication::is_bearer_token, steering};
+use pc_gateway_auth::{Subscription, SubscriptionAuth};
+use pc_gateway_core::{trusted_core_transport, HttpGateClient, UdsGateClient};
+use pc_gateway_types::ContextAssembly;
+use std::env::{self, VarError};
+use std::net::SocketAddr;
+use std::num::NonZeroU32;
+use std::path::{Path, PathBuf};
+
+use crate::link::CoreLink;
+
+enum CoreEndpoint {
+    Uds(PathBuf),
+    Tcp(reqwest::Url),
+}
+
+pub struct DeploymentConfig {
+    pub listen: SocketAddr,
+    core: CoreEndpoint,
+    core_token: String,
+    pub api_key: String,
+    pub chat_profile_name: String,
+    pub responses_profile_name: Option<String>,
+    pub upstream_chat_api_key: String,
+    pub upstream_responses_api_key: String,
+    pub subscription: Option<SubscriptionAuth>,
+    pub default_scope: String,
+    pub max_attempts: NonZeroU32,
+    pub max_body_bytes: usize,
+    pub max_concurrent: usize,
+    pub injection: Injection,
+    pub inject_responses: bool,
+    pub inject_code: bool,
+    pub assembly: ContextAssembly,
+    pub sediment: bool,
+    pub steering: Option<String>,
+    pub prefix_extraction: bool,
+    pub evidence: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Injection {
+    Off,
+    ConversationsOnly,
+    All,
+}
+
+impl DeploymentConfig {
+    pub fn load() -> Result<Self, String> {
+        let listen = setting("PC_GATEWAY_LISTEN")?
+            .as_deref()
+            .unwrap_or("127.0.0.1:8787")
+            .parse()
+            .map_err(|_| "PC_GATEWAY_LISTEN must be an IP address:port")?;
+        let api_key = bearer("PC_GATEWAY_API_KEY")?;
+        let core_token = bearer("PC_GATEWAY_CORE_TOKEN")?;
+        if api_key == core_token {
+            return Err("PC_GATEWAY_API_KEY must differ from PC_GATEWAY_CORE_TOKEN".into());
+        }
+        if [
+            "PC_GATEWAY_UPSTREAM_URL",
+            "PC_GATEWAY_UPSTREAM_URL_CHAT",
+            "PC_GATEWAY_UPSTREAM_URL_RESPONSES",
+        ]
+        .iter()
+        .any(|name| env::var_os(name).is_some())
+        {
+            return Err(
+                "Gateway upstream URLs are no longer accepted; configure Core target profiles"
+                    .into(),
+            );
+        }
+        if setting("PC_GATEWAY_DEGRADE")?.is_some_and(|value| !value.trim().is_empty()) {
+            return Err(
+                "PC_GATEWAY_DEGRADE is no longer accepted; configure Core target profiles".into(),
+            );
+        }
+
+        let core = core_endpoint()?;
+        let injection = match switch("PC_GATEWAY_INJECTION")? {
+            Some(true) => Injection::All,
+            Some(false) => Injection::Off,
+            None if matches!(core, CoreEndpoint::Uds(_)) => Injection::ConversationsOnly,
+            None => Injection::Off,
+        };
+        let default_scope =
+            setting("PC_GATEWAY_DEFAULT_SCOPE")?.unwrap_or_else(|| "gateway:default".into());
+        if default_scope.trim().is_empty()
+            || default_scope.trim() != default_scope
+            || default_scope.chars().count() > 256
+        {
+            return Err("PC_GATEWAY_DEFAULT_SCOPE must be a valid Scope ID".into());
+        }
+        let max_concurrent = number("PC_GATEWAY_MAX_CONCURRENT", 64_usize)?;
+        if !(1..=tokio::sync::Semaphore::MAX_PERMITS).contains(&max_concurrent) {
+            return Err("PC_GATEWAY_MAX_CONCURRENT is outside the supported range".into());
+        }
+        let assembly_limit: u32 = number("PC_GATEWAY_ASSEMBLY_LIMIT", 8)?;
+        if !(1..=8).contains(&assembly_limit) {
+            return Err("PC_GATEWAY_ASSEMBLY_LIMIT must be between 1 and 8".into());
+        }
+        let assembly = ContextAssembly::memory_only_with_limit(assembly_limit);
+
+        let default_upstream_key = provider_key("PC_GATEWAY_UPSTREAM_API_KEY")?.unwrap_or_default();
+        let steering = if switch("PC_GATEWAY_STEERING")?.unwrap_or(true) {
+            steering::load(setting("PC_GATEWAY_STEERING_FILE")?.as_deref())
+                .map_err(|reason| format!("PC_GATEWAY_STEERING_FILE: {reason}"))?
+        } else {
+            None
+        };
+        Ok(Self {
+            listen,
+            core,
+            core_token,
+            api_key,
+            chat_profile_name: profile("PC_GATEWAY_UPSTREAM_PROFILE", false)?
+                .unwrap_or_else(|| "default".into()),
+            responses_profile_name: profile("PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES", true)?,
+            upstream_chat_api_key: provider_key("PC_GATEWAY_UPSTREAM_API_KEY_CHAT")?
+                .unwrap_or_else(|| default_upstream_key.clone()),
+            upstream_responses_api_key: provider_key("PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES")?
+                .unwrap_or(default_upstream_key),
+            subscription: subscription()?,
+            default_scope,
+            max_attempts: number("PC_GATEWAY_MAX_ATTEMPTS", NonZeroU32::new(2).unwrap())?,
+            max_body_bytes: number("PC_GATEWAY_MAX_BODY_BYTES", 16 * 1024 * 1024)?,
+            max_concurrent,
+            injection,
+            inject_responses: switch("PC_GATEWAY_INJECTION_RESPONSES")?.unwrap_or(true),
+            inject_code: switch("PC_GATEWAY_INJECTION_CODE")?.unwrap_or(false),
+            assembly,
+            sediment: switch("PC_GATEWAY_SEDIMENT")?.unwrap_or(false),
+            steering,
+            prefix_extraction: switch("PC_GATEWAY_PREFIX_EXTRACTION")?.unwrap_or(true),
+            evidence: switch("PC_GATEWAY_EVIDENCE")?.unwrap_or(true),
+        })
+    }
+
+    pub fn core_link(&self) -> CoreLink {
+        let token = Some(self.core_token.clone());
+        match &self.core {
+            CoreEndpoint::Uds(path) => CoreLink::Uds(UdsGateClient::with_token(path, token)),
+            CoreEndpoint::Tcp(url) => {
+                CoreLink::Http(HttpGateClient::with_token(url.as_str(), token))
+            }
+        }
+    }
+
+    pub fn proxy_socket(&self) -> Option<&Path> {
+        match &self.core {
+            CoreEndpoint::Uds(path) => Some(path),
+            CoreEndpoint::Tcp(_) => None,
+        }
+    }
+}
+
+fn core_endpoint() -> Result<CoreEndpoint, String> {
+    if let Some(value) = setting("PC_GATEWAY_CORE_UDS")? {
+        if !valid_unix_socket_path(&value) {
+            return Err("PC_GATEWAY_CORE_UDS must be a valid Unix socket path".into());
+        }
+        return Ok(CoreEndpoint::Uds(value.into()));
+    }
+    let value = setting("PC_GATEWAY_CORE_BASE")?.unwrap_or_else(|| "http://127.0.0.1:8000".into());
+    let url =
+        reqwest::Url::parse(&value).map_err(|_| "PC_GATEWAY_CORE_BASE must be a valid Core URL")?;
+    if !trusted_core_transport(&url)
+        || url.host().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || value
+            .bytes()
+            .any(|byte| byte.is_ascii_whitespace() || byte.is_ascii_control())
+    {
+        return Err("PC_GATEWAY_CORE_BASE must be an HTTPS or literal loopback HTTP URL without credentials, query or fragment".into());
+    }
+    Ok(CoreEndpoint::Tcp(url))
+}
+
+#[cfg(unix)]
+fn valid_unix_socket_path(value: &str) -> bool {
+    !value.trim().is_empty() && std::os::unix::net::SocketAddr::from_pathname(value).is_ok()
+}
+
+#[cfg(not(unix))]
+fn valid_unix_socket_path(_value: &str) -> bool {
+    false
+}
+
+fn setting(name: &str) -> Result<Option<String>, String> {
+    match env::var(name) {
+        Ok(value) => Ok(Some(value)),
+        Err(VarError::NotPresent) => Ok(None),
+        Err(VarError::NotUnicode(_)) => Err(format!("{name} must be UTF-8")),
+    }
+}
+
+fn bearer(name: &str) -> Result<String, String> {
+    let value = setting(name)?
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| format!("{name} is required"))?;
+    if !is_bearer_token(&value) {
+        return Err(format!("{name} must be a valid Bearer token"));
+    }
+    Ok(value)
+}
+
+fn number<T: std::str::FromStr>(name: &str, default: T) -> Result<T, String> {
+    match setting(name)? {
+        Some(value) => value
+            .parse()
+            .map_err(|_| format!("{name} must be a valid integer")),
+        None => Ok(default),
+    }
+}
+
+fn switch(name: &str) -> Result<Option<bool>, String> {
+    match setting(name)?.as_deref() {
+        Some("on") => Ok(Some(true)),
+        Some("off") => Ok(Some(false)),
+        None => Ok(None),
+        _ => Err(format!("{name} must be on or off")),
+    }
+}
+
+fn profile(name: &str, optional: bool) -> Result<Option<String>, String> {
+    let value = setting(name)?;
+    if optional && value.as_deref() == Some("") {
+        return Ok(None);
+    }
+    if value
+        .as_ref()
+        .is_some_and(|value| value.trim().is_empty() || value.chars().count() > 128)
+    {
+        return Err(format!("{name} must be a valid Core profile name"));
+    }
+    Ok(value)
+}
+
+fn provider_key(name: &str) -> Result<Option<String>, String> {
+    let value = setting(name)?;
+    if value
+        .as_ref()
+        .is_some_and(|value| reqwest::header::HeaderValue::from_str(value).is_err())
+    {
+        return Err(format!("{name} must be a valid header value"));
+    }
+    Ok(value)
+}
+
+fn subscription() -> Result<Option<SubscriptionAuth>, String> {
+    let Some(value) = setting("PC_GATEWAY_SUBSCRIPTION")? else {
+        return Ok(None);
+    };
+    let kind = Subscription::parse(&value).map_err(|_| "PC_GATEWAY_SUBSCRIPTION is unsupported")?;
+    if kind == Subscription::Claude {
+        return Err(
+            "Claude CLI has unobservable internal sends and cannot use Core-bound egress".into(),
+        );
+    }
+    let path = env::var_os("PC_GATEWAY_SUBSCRIPTION_CREDENTIALS")
+        .filter(|path| !path.is_empty())
+        .ok_or("PC_GATEWAY_SUBSCRIPTION_CREDENTIALS is required")?;
+    SubscriptionAuth::new(kind, path.into())
+        .map(Some)
+        .map_err(|_| "PC_GATEWAY_SUBSCRIPTION_CREDENTIALS is invalid".into())
+}

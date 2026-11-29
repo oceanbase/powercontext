@@ -96,10 +96,43 @@ def process(command, env, health, log):
 
 
 @contextmanager
-def core_and_recordings():
+def core_and_recordings(*, feature_contracts=None):
     """Script only Core verdicts and model I/O; production code owns proxy behavior."""
 
     profiles: dict[str, str] = {}
+    if feature_contracts is None:
+        feature_contracts = {
+            "gateway.bound-execution": {
+                "version": {"major": 1, "minor": 0},
+                "operations": ["prepare_context", "check_context"],
+            }
+        }
+    discovery = {
+        "/v1/connection/identity": {
+            "server_id": "scripted-core",
+            "authentication": "authenticated",
+            "access_mode": "enforced",
+            "principal": {"type": "service", "id": "scripted-service"},
+        },
+        "/v1/server-info": {"server_id": "scripted-core", "feature_contracts": feature_contracts},
+        "/v1/capabilities": {
+            "context_protection": {
+                "enforcing": True,
+                "check_versions": ["powercontext.context-check.v1"],
+                "payload_versions": ["powercontext.model-json-payload.v1"],
+                "reuse_versions": [],
+                "reuse_families": [],
+                "limits": {
+                    "payload_bytes": 1_048_576,
+                    "binding_bytes": 8192,
+                    "prepared_contexts": 16,
+                    "dependencies": 256,
+                    "send_seconds": 60,
+                    "correlate_seconds": 300,
+                },
+            }
+        },
+    }
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format, *args):  # noqa: A002 - Match the standard library override signature.
@@ -113,29 +146,7 @@ def core_and_recordings():
             self.wfile.write(body)
 
         def do_GET(self):
-            if self.path == "/v1/capabilities":
-                # The gateway pauses model routes unless startup discovery returns the complete v1
-                # capability document, including the input capacity limits; this scripted Core
-                # advertises the same ceiling as Core's complete-body parser.
-                body = {
-                    "context_protection": {
-                        "enforcing": True,
-                        "check_versions": ["powercontext.context-check.v1"],
-                        "payload_versions": ["powercontext.model-json-payload.v1"],
-                        "reuse_versions": [],
-                        "reuse_families": [],
-                        "limits": {
-                            "payload_bytes": 1_048_576,
-                            "binding_bytes": 8192,
-                            "prepared_contexts": 16,
-                            "dependencies": 256,
-                            "send_seconds": 60,
-                            "correlate_seconds": 300,
-                        },
-                    }
-                }
-            else:
-                body = {"object": "list", "data": [{"id": "gpt-4o-mini", "object": "model"}]}
+            body = discovery.get(self.path, {"object": "list", "data": [{"id": "gpt-4o-mini", "object": "model"}]})
             self.send_body(json.dumps(body).encode())
 
         def do_POST(self):

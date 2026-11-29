@@ -22,6 +22,7 @@ x-powercontext-feature-contracts:
   access.principal: {major: 1, minor: 0}
   scope.selection: {major: 1, minor: 0}
   memory.explicit: {major: 1, minor: 0}
+  gateway.bound-execution: {major: 1, minor: 0}
 # Gateway model routes are served by the Rust listener, not the Python Core operations table.
 x-powercontext-gateway-lifecycle:
   paths:
@@ -1120,6 +1121,7 @@ paths:
         counts as stored and keeps its existing position. An item whose identity exists with different content or
         different metadata rejects the whole request. Accepted Source evidence does not mean Memory was extracted.
       operationId: capture_content_sources
+      x-powercontext-feature-contracts: [gateway.bound-execution]
       x-powercontext-access: {action: scope.contribute, resource: {type: scope, scope-id-from: scope_id}}
       x-powercontext-scope-mode: current
       requestBody:
@@ -1390,6 +1392,7 @@ paths:
         returned context value is not proof of host injection. Empty context is normal; use only the evidence actually
         returned.
       operationId: prepare_context
+      x-powercontext-feature-contracts: [gateway.bound-execution]
       x-powercontext-access: {action: scope.read, resource: {type: scope, scope-id-from: scope_id}}
       x-powercontext-scope-mode: current
       requestBody:
@@ -1427,6 +1430,7 @@ paths:
         model, or grant model execution authority. Only allow with complete coverage permits the corresponding
         phase. The execution adapter must send or release exactly the approved bytes before their deadline.
       operationId: check_context
+      x-powercontext-feature-contracts: [gateway.bound-execution]
       x-powercontext-access: {action: scope.read, resource: {type: scope, scope-id-from: scope_id}}
       x-powercontext-scope-mode: current
       parameters:
@@ -9446,6 +9450,8 @@ components:
       additionalProperties: false
       required: [scope_id, sources]
       properties:
+        expected_gateway_identity:
+          $ref: "#/components/schemas/ExpectedGatewayIdentity"
         scope_id:
           type: string
           minLength: 1
@@ -10381,6 +10387,8 @@ components:
       additionalProperties: false
       required: [scope_id, phase, target_profile, payload, prepared_contexts]
       properties:
+        expected_gateway_identity:
+          $ref: '#/components/schemas/ExpectedGatewayIdentity'
         scope_id: {type: string, minLength: 1, maxLength: 256, pattern: '.*\S.*'}
         phase: {type: string, enum: [before_send]}
         target_profile: {type: string, minLength: 1, maxLength: 128}
@@ -10396,6 +10404,8 @@ components:
       additionalProperties: false
       required: [scope_id, phase, target_profile, request_binding, payload, completion]
       properties:
+        expected_gateway_identity:
+          $ref: '#/components/schemas/ExpectedGatewayIdentity'
         scope_id: {type: string, minLength: 1, maxLength: 256, pattern: '.*\S.*'}
         phase: {type: string, enum: [before_release]}
         target_profile: {type: string, minLength: 1, maxLength: 128}
@@ -12512,6 +12522,8 @@ components:
       additionalProperties: false
       required: [scope_id, query]
       properties:
+        expected_gateway_identity:
+          $ref: '#/components/schemas/ExpectedGatewayIdentity'
         scope_id:
           type: string
           minLength: 1
@@ -14187,6 +14199,30 @@ components:
         type: {type: string, enum: [user, service]}
         id: {type: string, minLength: 1, maxLength: 255}
         description: {type: string, minLength: 1, maxLength: 255, nullable: true}
+    GatewayServicePrincipal:
+      type: object
+      additionalProperties: false
+      required: [type, id]
+      properties:
+        type:
+          $ref: '#/components/schemas/GatewayServicePrincipalType'
+        id: {type: string, minLength: 1, maxLength: 255}
+    GatewayServicePrincipalType:
+      type: string
+      enum: [service]
+    ExpectedGatewayIdentity:
+      type: object
+      additionalProperties: false
+      description: >-
+        Optional Gateway RPC precondition, not a permission grant. When provided, Core verifies the Server deployment
+        and authenticated service Principal in enforced access mode before Scope authorization, returning 403
+        gateway_identity_mismatch if they differ. This identity is not part of retrieval, model payloads, bindings,
+        or Source data.
+      required: [server_id, principal]
+      properties:
+        server_id: {type: string, minLength: 1, maxLength: 128}
+        principal:
+          $ref: '#/components/schemas/GatewayServicePrincipal'
     AccessGroup:
       type: object
       additionalProperties: false

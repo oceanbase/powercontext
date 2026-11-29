@@ -1478,6 +1478,8 @@ fn to_canonical_chat(chat: OpenAiChatRequest) -> Result<CanonicalRequest, String
             tool_call_id: m.tool_call_id,
         });
     }
+    let mut extra = chat.extra;
+    extra.remove("expected_gateway_identity");
     Ok(CanonicalRequest {
         model: chat.model,
         messages,
@@ -1492,7 +1494,7 @@ fn to_canonical_chat(chat: OpenAiChatRequest) -> Result<CanonicalRequest, String
         tool_choice: chat.tool_choice,
         store: None,
         previous_response_id: None,
-        passthrough_fields: (!chat.extra.is_empty()).then_some(chat.extra),
+        passthrough_fields: (!extra.is_empty()).then_some(extra),
         token_limit_field: if chat.max_completion_tokens.is_some() {
             Some("max_completion_tokens".into())
         } else if chat.max_tokens.is_some() {
@@ -1544,6 +1546,7 @@ fn to_canonical_responses(r: OpenAiResponsesRequest) -> Result<CanonicalRequest,
         });
     }
     let mut extra = r.extra;
+    extra.remove("expected_gateway_identity");
     // client_metadata 是客户端本地的回合元数据（Codex 的 x-codex-turn-metadata），不是发给模型的字段。
     extra.remove("client_metadata");
     Ok(CanonicalRequest {
@@ -1889,7 +1892,10 @@ pub(crate) mod tests {
             max_body_bytes: 1024 * 1024,
         });
         let router = crate::middleware::apply_chain(
-            crate::router(state, crate::proxy::ProxyState::from_env()),
+            crate::router(
+                state,
+                crate::proxy::ProxyState::from_config(None, 1024 * 1024),
+            ),
             vec![
                 crate::middleware::ResourceLimits::new(1024 * 1024, 1024 * 1024, 1),
                 Arc::new(crate::middleware::RequestId),
@@ -2626,7 +2632,10 @@ pub(crate) mod tests {
         use tower::ServiceExt;
         let (state, path) = codex_subscription_state("limit");
         std::fs::remove_file(&path).unwrap();
-        let router = crate::router(state, crate::proxy::ProxyState::from_env());
+        let router = crate::router(
+            state,
+            crate::proxy::ProxyState::from_config(None, 1024 * 1024),
+        );
         let response = router
             .oneshot(
                 Request::builder()

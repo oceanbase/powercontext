@@ -13,10 +13,28 @@
 // limitations under the License.
 
 use pc_gateway_types::{
-    CaptureContentSourcesRequest, ContextCheckRequest, ContextCheckResult, PrepareContextRequest,
-    PrepareContextResult,
+    CaptureContentSourcesRequest, ContextCheckRequest, ContextCheckResult, ExpectedGatewayIdentity,
+    PrepareContextRequest, PrepareContextResult,
 };
+use serde::Serialize;
 use std::future::Future;
+
+#[derive(Clone, Copy)]
+pub enum CoreDiscovery {
+    ConnectionIdentity,
+    ServerInfo,
+    Capabilities,
+}
+
+impl CoreDiscovery {
+    pub(crate) fn path(self) -> &'static str {
+        match self {
+            Self::ConnectionIdentity => "/v1/connection/identity",
+            Self::ServerInfo => "/v1/server-info",
+            Self::Capabilities => "/v1/capabilities",
+        }
+    }
+}
 
 /// Core 检查的客户端抽象（PR #2199：单端点两阶段契约）。
 /// 实现：TCP（独立部署形态）或 UDS（同机组合部署形态）；
@@ -54,4 +72,23 @@ pub enum GateError {
     GateRejected(u16),
     #[error("gate response malformed: {0}")]
     Malformed(String),
+}
+
+pub(crate) fn encode_gateway_rpc(
+    request: impl Serialize,
+    identity: Option<&ExpectedGatewayIdentity>,
+) -> Result<Vec<u8>, GateError> {
+    #[derive(Serialize)]
+    struct BoundRpc<'a, Request> {
+        #[serde(flatten)]
+        request: Request,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        expected_gateway_identity: Option<&'a ExpectedGatewayIdentity>,
+    }
+
+    serde_json::to_vec(&BoundRpc {
+        request,
+        expected_gateway_identity: identity,
+    })
+    .map_err(|_| GateError::Malformed("encode Core request".into()))
 }

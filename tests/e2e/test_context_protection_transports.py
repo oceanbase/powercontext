@@ -61,12 +61,19 @@ from tests.e2e.server_storage import prepare_server_database
 _FIXTURE_PATH = Path(__file__).resolve()
 _ADMIN = PrincipalRef(type="service", id="transport-admin")
 _OTHER = PrincipalRef(type="user", id="transport-other")
+_GATEWAY = PrincipalRef(type="service", id="gateway-service")
 
 
 class _Authentication:
+    def __init__(self):
+        self.principals = {
+            "Bearer transport-admin": _ADMIN,
+            "Bearer transport-other": _OTHER,
+            "Bearer gateway-service": _GATEWAY,
+        }
+
     async def authenticate(self, request):
-        principals = {"Bearer transport-admin": _ADMIN, "Bearer transport-other": _OTHER}
-        principal = principals.get(request.headers.get("authorization"))
+        principal = self.principals.get(request.headers.get("authorization"))
         if principal is None:
             raise AuthenticationRejectedError
         return AuthenticationResult(subject=principal, credential_id=principal.id)
@@ -103,10 +110,10 @@ def _settings(directory: Path) -> ServerSettings:
     )
 
 
-def _app(directory: Path):
+def _app(directory: Path, authentication: _Authentication | None = None):
     return create_server_app(
         settings=_settings(directory),
-        authentication_provider=_Authentication(),
+        authentication_provider=authentication or _Authentication(),
     )
 
 
@@ -468,3 +475,72 @@ def test_prepare_check_preserve_bytes_and_authority_over_real_transport(tmp_path
             assert missing.status_code == 422, missing.text
 
     asyncio.run(scenario())
+
+
+@pytest.mark.anyio
+async def test_gateway_identity_mismatch_is_rejected_before_scope_authorization(tmp_path):
+    settings = _settings(tmp_path)
+    await asyncio.to_thread(prepare_server_database, settings)
+    async with open_builtin_access_control(
+        settings.database,
+        bootstrap_administrators=(_ADMIN,),
+        deployment_id="context-transports",
+    ):
+        pass
+    app = _app(tmp_path)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://localhost",
+            headers={"Authorization": "Bearer transport-admin"},
+        ) as admin,
+    ):
+        scope_id = await _create_scope(admin, "gateway-identity-scope")
+        info = await admin.get("/v1/server-info")
+        assert info.status_code == 200, info.text
+        identity = {
+            "server_id": info.json()["server_id"],
+            "principal": {"type": "service", "id": "gateway-service"},
+        }
+        requests = [
+            ("/v1/context/prepare", {"scope_id": scope_id, "query": "identity"}),
+            (
+                "/v1/context/check",
+                {
+                    "scope_id": scope_id,
+                    "phase": "before_send",
+                    "target_profile": "test",
+                    "payload": {
+                        "schema": "powercontext.model-json-payload.v1",
+                        "headers": {"content-type": "application/json"},
+                        "body": "{}",
+                    },
+                    "prepared_contexts": [],
+                },
+            ),
+            (
+                "/v1/sources/content/batch",
+                {"scope_id": scope_id, "sources": [{"source_id": "identity", "content": "identity"}]},
+            ),
+        ]
+        responses = []
+        for path, request in requests:
+            mismatch = await admin.post(
+                path,
+                headers={"Authorization": "Bearer gateway-service"},
+                json=request
+                | {"expected_gateway_identity": identity | {"principal": {"type": "service", "id": "other-gateway"}}},
+            )
+            matched = await admin.post(
+                path,
+                headers={"Authorization": "Bearer gateway-service"},
+                json=request | {"expected_gateway_identity": identity},
+            )
+            responses.append((mismatch, matched))
+
+    for mismatch, matched in responses:
+        assert mismatch.status_code == 403
+        assert mismatch.json()["error"]["code"] == "gateway_identity_mismatch"
+        assert matched.status_code == 403
+        assert matched.json()["error"]["code"] == "forbidden"

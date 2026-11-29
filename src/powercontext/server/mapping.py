@@ -777,7 +777,9 @@ def topic_memory_get_request(value: GetTopicMemoryRequest) -> RuntimeGetTopicMem
 
 
 def prepare_context_request(value: TransportPrepareContextRequest) -> PrepareContextRequest:
-    return PrepareContextRequest.model_validate_json(value.model_dump_json(exclude={"scope_id"}, exclude_unset=True))
+    return PrepareContextRequest.model_validate_json(
+        value.model_dump_json(exclude={"scope_id", "expected_gateway_identity"}, exclude_unset=True)
+    )
 
 
 def bootstrap_context_request(value: TransportBootstrapContextRequest) -> RuntimeBootstrapContextRequest:

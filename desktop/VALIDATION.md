@@ -3991,3 +3991,40 @@ POWERCONTEXT_SERVER_ACCESS_MODE=enforced POWERCONTEXT_SERVER_AUTH_TOKEN=qualific
   POWERCONTEXT_SERVER_SOURCE_CONTENT_MAX_CHARS=64 \
   /tmp/pc-venv-limit7/bin/powercontext server run --host 127.0.0.1 --port 8246 --no-env-file
 ```
+
+## Gateway bound execution source snapshot protocol qualification
+
+`sqlite-gateway-bound-execution-3be9f5c2-v1` qualifies the thirteen Desktop protocol operations against
+the exact SQLite Server wheel from local Git source snapshot `3be9f5c2fd6403102429d2b2ed0ac6c2310efcb4`,
+based on `b8603175f8863d0e26274d5ddece2fddd23bf1d2`. The Gateway precondition changes the shared OpenAPI
+digest without changing the Desktop operation set. All 843 packaged runtime files match the snapshot byte for byte.
+
+- Normalized OpenAPI SHA-256: `e783ce24a1da55826cd2bae191120913672230a36c2ef57429d4b37962a52356`.
+- Wheel: `powercontext-1.6.0.dev0+g3be9f5c2f-py3-none-any.whl`.
+- Wheel SHA-256: `484715dee2a36dea985645ea0ccab5ae68867b55c2f6bd4a1c1e9c30bd5d698c`.
+- Native debug probe SHA-256: `bf078835284cb7b8d47599b7cadf31bbff524741fb8566753f14ce2dae956576`.
+- Harness report SHA-256: `ad6cfa6ec8b83fac9b4c9713be72c1a643a16fbcf01b4e7bb3d4d46327a70094`.
+
+On 2026-11-29, Linux x86_64 (WSL2), Python 3.14.4 and Rust 1.97.1 passed anonymous loopback, static
+Bearer, HTTPS with an explicit CA/base path, and injected-provider/enforced-access modes. The native
+probe used the ordinary product ConnectionManager without `ci-fixtures` and selected the matching
+record from the bundled catalog. The checks cover save, search, exact revision reads, lost write
+responses without replay, Server survival, Principal changes and revocation, Scope pagination, and
+scoped authorization without Server observation.
+
+Two runs reached the local harness's startup poll limit before the first Server became ready. The
+passing run used an ignored local wrapper that changes only the startup polling count from 100 to
+300, with the original 0.2-second interval. The checked-in harness, Server, native probe, HTTP
+assertions, and HTTP request timeouts were unchanged. The exact wheel, source archive, native
+probe, wrapper, startup measurements, and reports are retained under ignored
+`desktop/.artifacts/g2b-bound-execution/`.
+
+```sh
+evidence=desktop/.artifacts/g2b-bound-execution
+cargo +stable build --locked --manifest-path "$evidence/source/desktop/src-tauri/Cargo.toml" --example server_probe
+.venv/bin/python "$evidence/run-with-startup-budget.py"
+```
+
+This evidence covers local Desktop-to-Server SQLite protocol behavior only. It does not qualify
+Gateway execution, a real model provider, installed WebView or native credential persistence,
+other operating systems, or a release artifact.

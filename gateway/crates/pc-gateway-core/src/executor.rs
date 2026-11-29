@@ -43,9 +43,11 @@ use pc_gateway_transport::{
 };
 use pc_gateway_types::{
     parse_rfc3339_ms, CaptureContentSource, CaptureContentSourcesRequest, CheckDecision,
-    CheckPhase, ContextCheckRequest, ContextCheckResult, ModelJsonPayload, ModelJsonTextLocation,
-    PrepareContextRequest, PreparedContextLocation, TurnKind,
+    CheckPhase, ContextAssembly, ContextCheckRequest, ContextCheckResult, ExpectedGatewayIdentity,
+    ModelJsonPayload, ModelJsonTextLocation, PrepareContextRequest, PreparedContextLocation,
+    TurnKind,
 };
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::sync::{
@@ -143,6 +145,29 @@ struct RecallPolicy {
     reprepare: bool,
 }
 
+#[derive(Clone)]
+pub struct GatewayDeploymentIdentity {
+    core: Option<ExpectedGatewayIdentity>,
+    generation: String,
+}
+
+impl GatewayDeploymentIdentity {
+    pub fn generate(core: Option<ExpectedGatewayIdentity>) -> Result<Self, getrandom::Error> {
+        let mut random = [0; 16];
+        getrandom::fill(&mut random)?;
+        let generation = random.iter().map(|byte| format!("{byte:02x}")).collect();
+        Ok(Self { core, generation })
+    }
+
+    pub fn core(&self) -> Option<&ExpectedGatewayIdentity> {
+        self.core.as_ref()
+    }
+
+    pub fn generation(&self) -> &str {
+        &self.generation
+    }
+}
+
 impl RecallPolicy {
     fn allows_prepare(self) -> bool {
         self.kind == TurnKind::UserTurn || self.reprepare
@@ -152,6 +177,8 @@ impl RecallPolicy {
 pub struct Executor<G, T> {
     gate: G,
     transport: T,
+    deployment: Option<GatewayDeploymentIdentity>,
+    recall_assembly: ContextAssembly,
     max_attempts: NonZeroU32,
     model_admission: ModelAdmission,
     handoff: Mutex<()>,
@@ -232,6 +259,8 @@ where
         Self {
             gate,
             transport,
+            deployment: None,
+            recall_assembly: ContextAssembly::memory_only(),
             max_attempts,
             model_admission: ModelAdmission::default(),
             handoff: Mutex::new(()),
@@ -243,6 +272,21 @@ where
             prefixes: PrefixStore::default(),
             turn_counters: TurnCounters::default(),
         }
+    }
+
+    /// Replay and prefix stores are private to this executor's immutable deployment identity.
+    pub fn with_deployment_identity(mut self, deployment: GatewayDeploymentIdentity) -> Self {
+        self.deployment = Some(deployment);
+        self
+    }
+
+    pub fn deployment_identity(&self) -> Option<&GatewayDeploymentIdentity> {
+        self.deployment.as_ref()
+    }
+
+    pub fn with_recall_assembly(mut self, assembly: ContextAssembly) -> Self {
+        self.recall_assembly = assembly;
+        self
     }
 
     /// Permanently prevent new model attempts, including retries.
@@ -417,10 +461,16 @@ where
         tracing::debug!(turn_kind = kind.as_str(), "gateway request turn classified");
 
         let conversation = call.conversation_id.clone();
-        let replay = conversation
+        let replay_conversation = conversation
             .as_deref()
             .or(replay_identity)
             .filter(|_| call.inject_context)
+            .map(|id| match &self.deployment {
+                Some(deployment) => Cow::Owned(format!("{}:{id}", deployment.generation())),
+                None => Cow::Borrowed(id),
+            });
+        let replay = replay_conversation
+            .as_deref()
             .and_then(|id| Some((id, message_anchor(&pristine_request)?)));
         let mut refreshed = false;
         // Core 使已重放的块失效后，本请求需要重新准备一次；`refreshed` 保证每个请求至多刷新一次。
@@ -430,15 +480,19 @@ where
                 return stop;
             }
             if call.inject_context {
-                self.enrich(
-                    &mut call,
-                    RecallPolicy { kind, reprepare },
-                    replay,
-                    renderer.message_list_key(),
-                    recording,
-                    execution,
-                )
-                .await;
+                if let Err(outcome) = self
+                    .enrich(
+                        &mut call,
+                        RecallPolicy { kind, reprepare },
+                        replay,
+                        renderer.message_list_key(),
+                        recording,
+                        execution,
+                    )
+                    .await
+                {
+                    return outcome;
+                }
             }
 
             if let Err(stop) = execution.checkpoint() {
@@ -946,7 +1000,7 @@ where
         list_key: &str,
         recording: &mut CallRecorder<'_>,
         execution: &Execution,
-    ) {
+    ) -> Result<(), ManagedOutcome> {
         let cached = replay.and_then(|(conversation, anchor)| {
             self.replays
                 .get(&call.scope_id, conversation, anchor, now_ms())
@@ -958,15 +1012,15 @@ where
                 turn_kind = policy.kind.as_str(),
                 "skipping prepare for a non-user turn without a replay entry"
             );
-            return;
+            return Ok(());
         }
         let prepared = match cached {
             Some(prepared) => prepared,
             None => {
                 let Some((prepared, expires_at)) =
-                    self.prepare_turn(call, recording, execution).await
+                    self.prepare_turn(call, recording, execution).await?
                 else {
-                    return;
+                    return Ok(());
                 };
                 match replay {
                     Some((conversation, anchor)) => {
@@ -988,23 +1042,24 @@ where
             }
         };
         let Some(PreparedBlock { block, binding }) = prepared else {
-            return;
+            return Ok(());
         };
         self.inject(call, &block, &binding, list_key);
+        Ok(())
     }
 
-    /// 调用 prepare：失败返回 None（不缓存、不阻塞主请求）；
+    /// 已绑定部署的认证或授权失败会暂停请求；其他 prepare 失败不注入也不缓存。
     /// 成功返回（可注入的块，复用绑定到期时间）。
     async fn prepare_turn(
         &self,
         call: &ManagedCall,
         recording: &mut CallRecorder<'_>,
         execution: &Execution,
-    ) -> Option<(Option<PreparedBlock>, Option<String>)> {
-        let query = last_user_text(&call.request)?;
-        if execution.checkpoint().is_err() {
-            return None;
-        }
+    ) -> Result<Option<(Option<PreparedBlock>, Option<String>)>, ManagedOutcome> {
+        let Some(query) = last_user_text(&call.request) else {
+            return Ok(None);
+        };
+        execution.checkpoint()?;
         let prepared = self
             .gate
             .prepare(PrepareContextRequest {
@@ -1015,18 +1070,24 @@ where
                 include_code: call.include_code,
                 // P2 review：限定 memory-only（#2313 reuse 只支持 atomic-memory），
                 // 防止 Experience/Topic 加入后 check 拒绝导致注入静默失效。
-                assembly: Some(pc_gateway_types::ContextAssembly::memory_only()),
+                assembly: Some(self.recall_assembly.clone()),
             })
             .await;
-        if execution.checkpoint().is_err() {
-            return None;
-        }
+        execution.checkpoint()?;
         let prepared = match prepared {
             Ok(p) => p,
-            Err(_) => {
+            Err(error) => {
                 recording.prepare_failed();
+                if self
+                    .deployment_identity()
+                    .and_then(GatewayDeploymentIdentity::core)
+                    .is_some()
+                    && matches!(error, GateError::GateRejected(401 | 403))
+                {
+                    return Err(ManagedOutcome::GatePaused(classify_gate_error(error)));
+                }
                 tracing::warn!("prepare failed; injecting nothing");
-                return None;
+                return Ok(None);
             }
         };
         let expires_at = prepared.expires_at().map(str::to_owned);
@@ -1037,7 +1098,7 @@ where
             }),
             _ => None,
         };
-        Some((block, expires_at))
+        Ok(Some((block, expires_at)))
     }
 
     /// 把准备好的块注入最后一条用户消息，并声明它在渲染后请求体中的位置。
@@ -1299,6 +1360,14 @@ mod tests {
     use std::future::Future;
     use std::sync::atomic::AtomicUsize;
     use std::time::Duration;
+
+    #[test]
+    fn deployment_generation_is_preserved_by_cloning_but_not_by_new_startup() {
+        let deployment = GatewayDeploymentIdentity::generate(None).unwrap();
+        let restarted = GatewayDeploymentIdentity::generate(None).unwrap();
+        assert_eq!(deployment.generation(), deployment.clone().generation());
+        assert_ne!(deployment.generation(), restarted.generation());
+    }
 
     struct RejectingTransport(AtomicUsize);
 

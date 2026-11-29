@@ -258,6 +258,10 @@ FEATURE_CONTRACTS: dict[str, dict[str, JsonValue]] = {
         "version": {"major": 1, "minor": 0},
         "operations": ["remember_memory", "search_memory", "get_memory_entry"],
     },
+    "gateway.bound-execution": {
+        "version": {"major": 1, "minor": 0},
+        "operations": ["capture_content_sources", "prepare_context", "check_context"],
+    },
 }
 
 RequestT = TypeVar("RequestT")

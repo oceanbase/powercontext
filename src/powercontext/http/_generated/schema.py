@@ -1082,6 +1082,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "500": {"$ref": "#/components/responses/InternalError"},
                 },
+                "x-powercontext-feature-contracts": ["gateway.bound-execution"],
                 "x-powercontext-access": {
                     "action": "scope.contribute",
                     "resource": {"type": "scope", "scope-id-from": "scope_id"},
@@ -1387,6 +1388,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "500": {"$ref": "#/components/responses/InternalError"},
                 },
+                "x-powercontext-feature-contracts": ["gateway.bound-execution"],
                 "x-powercontext-access": {
                     "action": "scope.read",
                     "resource": {"type": "scope", "scope-id-from": "scope_id"},
@@ -1408,6 +1410,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "or release exactly the approved bytes "
                 "before their deadline.",
                 "operationId": "check_context",
+                "x-powercontext-feature-contracts": ["gateway.bound-execution"],
                 "x-powercontext-access": {
                     "action": "scope.read",
                     "resource": {"type": "scope", "scope-id-from": "scope_id"},
@@ -10602,6 +10605,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
             },
             "CaptureContentSourcesRequest": {
                 "properties": {
+                    "expected_gateway_identity": {"$ref": "#/components/schemas/ExpectedGatewayIdentity"},
                     "scope_id": {"type": "string", "maxLength": 256, "minLength": 1, "pattern": ".*\\S.*"},
                     "sources": {
                         "items": {"$ref": "#/components/schemas/CaptureContentSourceItem"},
@@ -11697,6 +11701,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
             },
             "CheckContextBeforeSend": {
                 "properties": {
+                    "expected_gateway_identity": {"$ref": "#/components/schemas/ExpectedGatewayIdentity"},
                     "scope_id": {"type": "string", "maxLength": 256, "minLength": 1, "pattern": ".*\\S.*"},
                     "phase": {"type": "string", "enum": ["before_send"]},
                     "target_profile": {"type": "string", "maxLength": 128, "minLength": 1},
@@ -11713,6 +11718,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
             },
             "CheckContextBeforeRelease": {
                 "properties": {
+                    "expected_gateway_identity": {"$ref": "#/components/schemas/ExpectedGatewayIdentity"},
                     "scope_id": {"type": "string", "maxLength": 256, "minLength": 1, "pattern": ".*\\S.*"},
                     "phase": {"type": "string", "enum": ["before_release"]},
                     "target_profile": {"type": "string", "maxLength": 128, "minLength": 1},
@@ -13595,6 +13601,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
             },
             "PrepareContextRequest": {
                 "properties": {
+                    "expected_gateway_identity": {"$ref": "#/components/schemas/ExpectedGatewayIdentity"},
                     "scope_id": {"type": "string", "maxLength": 256, "minLength": 1, "pattern": ".*\\S.*"},
                     "query": {"type": "string", "maxLength": 8192, "minLength": 1, "pattern": ".*\\S.*"},
                     "max_bytes": {"type": "integer", "maximum": 32768.0, "minimum": 512.0, "default": 8000},
@@ -15844,6 +15851,40 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "type": "object",
                 "required": ["type", "id"],
             },
+            "GatewayServicePrincipal": {
+                "properties": {
+                    "type": {"$ref": "#/components/schemas/GatewayServicePrincipalType"},
+                    "id": {"type": "string", "maxLength": 255, "minLength": 1},
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["type", "id"],
+            },
+            "GatewayServicePrincipalType": {"type": "string", "enum": ["service"]},
+            "ExpectedGatewayIdentity": {
+                "properties": {
+                    "server_id": {"type": "string", "maxLength": 128, "minLength": 1},
+                    "principal": {"$ref": "#/components/schemas/GatewayServicePrincipal"},
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["server_id", "principal"],
+                "description": "Optional Gateway RPC "
+                "precondition, not a "
+                "permission grant. When "
+                "provided, Core verifies "
+                "the Server deployment and "
+                "authenticated service "
+                "Principal in enforced "
+                "access mode before Scope "
+                "authorization, returning "
+                "403 "
+                "gateway_identity_mismatch "
+                "if they differ. This "
+                "identity is not part of "
+                "retrieval, model payloads, "
+                "bindings, or Source data.",
+            },
             "AccessGroup": {
                 "properties": {
                     "type": {"type": "string", "enum": ["group"]},
@@ -16743,6 +16784,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
         "access.principal": {"major": 1, "minor": 0},
         "scope.selection": {"major": 1, "minor": 0},
         "memory.explicit": {"major": 1, "minor": 0},
+        "gateway.bound-execution": {"major": 1, "minor": 0},
     },
     "x-powercontext-gateway-lifecycle": {
         "paths": ["/gateway/v1/chat/completions", "/gateway/v1/responses"],

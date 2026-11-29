@@ -16,6 +16,9 @@
 
 use axum::{body::Bytes, extract::State, http::HeaderMap, routing::post, Json, Router};
 use serde_json::{json, Value};
+
+#[path = "support/core_discovery.rs"]
+mod core_discovery;
 use std::{
     collections::{BTreeMap, VecDeque},
     path::Path,
@@ -245,7 +248,7 @@ impl Gateway {
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let peer_base = format!("http://{}", listener.local_addr().unwrap());
-        let router = Router::new()
+        let router = core_discovery::discovery(Router::new())
             .route("/v1/context/check", post(check))
             .route("/v1/context/prepare", post(prepare))
             .route("/v1/sources/content/batch", post(capture))
@@ -316,7 +319,7 @@ impl Gateway {
                 loop {
                     if let Some(status) = child.try_wait().unwrap() {
                         let output = std::fs::read_to_string(&log).unwrap_or_default();
-                        return if output.contains("Address already in use") {
+                        return if output.contains("AddrInUse") {
                             Startup::PortInUse
                         } else {
                             Startup::Exited(status, output)
