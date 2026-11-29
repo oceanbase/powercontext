@@ -163,7 +163,7 @@ Bundle 准备过程在隔离环境中安装固定版本的打包工具，并单�
 
 Linux 托管资源候选构建分别缓存构建宿主的 Python 下载、按摘要寻址的原始输入文件，以及 Cargo 依赖和第三方编译结果。输入快照包含平台、目标、原始锁文件和解释器/构建工具版本清单，每份恢复的输入仍会重新校验哈希。软件包服务为固定解释器及 Python 文件、Ubuntu 仓库和 Rust 分发路径提供缓存，并保留镜像与官方源回退。版本匹配的预装 Rust 工具链会直接复用。恢复 Cargo 快照后，独立的锁定下载步骤使用 rsproxy sparse 索引，下载失败时回退原有 crates.io 配置；原生测试沿用选中的配置，不重试失败的测试。临时镜像配置位于 Cargo 缓存目录之外。准备阶段仍从当前 Git 源码和源码发行包进行构建，验收仍离线按哈希锁定安装两份全新候选、比较其字节并运行真实原生 Ops bundle。准备完成的输入、已安装环境和候选产物不进入共享缓存。候选产物与诊断继续保存在 GitHub，供贡献者查看。
 
-Linux 候选验收需要真实的 systemd 用户管理器。`ci_native_user_manager.py` 通过 runner Pod 已有的 Docker daemon 启动管理器，使用仓库 Actions 变量 `PC_CI_NATIVE_MANAGER_IMAGE` 配置的固定摘要 runner 镜像。管理器使用独立的 PID、cgroup 命名空间，共享 Pod 网络和工作目录。其 `dbus-user-session` 安装使用现有 Ubuntu 缓存或镜像，并保留官方源回退。外侧测试获得属于当前用户的真实私有 runtime 目录，其中仅暴露实际 session bus，不暴露跨命名空间的管理器私有 socket。原 Python 和 Rust 检查仍在 runner 中执行，原生支持断言保持不变。启动失败时 helper 清理自己的资源；诊断完成后，无论任务成功与否，清理步骤都会删除记录的容器及 runtime 目录。该环境不修改 worker 宿主服务，也不增加资源限制。
+Linux 候选验收需要真实的 systemd 用户管理器。`ci_native_user_manager.py` 通过 runner Pod 已有的 Docker daemon 启动管理器，使用 runner 环境变量 `PC_CI_NATIVE_MANAGER_IMAGE` 提供的固定摘要 runner 镜像。管理器使用独立的 PID、cgroup 命名空间，共享 Pod 网络和工作目录。其 `dbus-user-session` 安装使用现有 Ubuntu 缓存或镜像，并保留官方源回退。外侧测试获得属于当前用户的真实私有 runtime 目录，其中仅暴露实际 session bus，不暴露跨命名空间的管理器私有 socket。原 Python 和 Rust 检查仍在 runner 中执行，原生支持断言保持不变。启动失败时 helper 清理自己的资源；诊断完成后，无论任务成功与否，清理步骤都会删除记录的容器及 runtime 目录。该环境不修改 worker 宿主服务，也不增加资源限制。
 
 内部 Linux 镜像可以在 `/opt/powercontext-ci-tools` 下预装固定版本的 `license-eye` 可执行文件和 `skill-up`。工作流复用匹配的已安装工具，工具不存在时保留原有下载或构建路径。Helm 同样复用符合要求的已安装版本。
 
