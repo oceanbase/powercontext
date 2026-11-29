@@ -110,6 +110,11 @@ not replace those schemas or enforce their constraints. It contains no scenario 
 - Required: `candidate_id: string`, `scope_id: string`.
 - Optional: (none).
 
+## mcp__powercontext__get_connection_identity
+
+- Required: (none).
+- Optional: (none).
+
 ## mcp__powercontext__get_dream_run
 
 - Required: `run_id: string`, `scope_id: string`.
