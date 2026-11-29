@@ -1941,7 +1941,16 @@ jobs:
           path: ${{ env.PLAYWRIGHT_BROWSERS_PATH }}
           key: ${{ steps.browser-key.outputs.key }}
       - name: Install browser for plugin navigation regressions
-        run: uv run --no-sync playwright install --with-deps chromium
+        run: |
+          sources=/etc/apt/sources.list.d/ubuntu.sources
+          backup="$RUNNER_TEMP/ubuntu.sources.before-playwright"
+          cp "$sources" "$backup"
+          sudo sed -E -i '/^URIs:/ s#https?://(archive|security)\.ubuntu\.com/ubuntu/?([[:space:]]|$)#https://mirrors.aliyun.com/ubuntu/\2#g' "$sources"
+          if ! uv run --no-sync playwright install-deps chromium; then
+            sudo cp "$backup" "$sources"
+            uv run --no-sync playwright install-deps chromium
+          fi
+          uv run --no-sync playwright install chromium
       - name: Save Playwright browser downloads
         if: steps.browser-cache.outputs.cache-hit != 'true'
         uses: ./.github/actions/cache-save
