@@ -17,6 +17,8 @@ WORKDIR /app
 
 COPY pyproject.toml uv.lock README.md LICENSE ./
 COPY src/ ./src/
+COPY integrations/codex/source_plugin/ ./integrations/codex/source_plugin/
+COPY integrations/codex/memory_source_plugin/ ./integrations/codex/memory_source_plugin/
 
 ARG POWERCONTEXT_VERSION
 ARG PC_CI_PYTHON_MIRROR
@@ -34,7 +36,8 @@ RUN --mount=type=cache,id=powercontext-uv,target=/root/.cache/uv \
     --extra tracing-otlp \
     --refresh-package powercontext \
     && test "$(.venv/bin/python -c 'from importlib.metadata import version; print(version("powercontext"))')" \
-    = "${POWERCONTEXT_VERSION}"
+    = "${POWERCONTEXT_VERSION}" \
+    && .venv/bin/python -c 'import powercontext_codex_history; import powercontext_codex_memory'
 
 
 FROM python:3.11-slim-bookworm AS runtime

@@ -39,6 +39,8 @@ RULES = tomllib.loads((ROOT / ".github/ci-paths.toml").read_text(encoding="utf-8
         (["website/public/install.sh"], {"website", "packaging"}),
         (["website/public/install.ps1"], {"website", "packaging"}),
         ([".github/workflows/installation.yml"], {"packaging"}),
+        (["docker/Dockerfile"], {"packaging", "harness"}),
+        ([".dockerignore"], {"packaging", "harness"}),
         ([".github/workflows/gateway-distribution.yml"], {"tests"}),
         (["scripts/gateway_distribution.py"], {"tests"}),
         (["tests/e2e/gateway_distribution_smoke.py"], {"tests"}),

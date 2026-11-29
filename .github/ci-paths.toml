@@ -122,6 +122,7 @@ website = [
 docs_tests = ["docs/**", "README*.md"]
 native = ["tests/native/**", "tests/test_service*.py", "tests/test_cursor_secret.py", "tests/test_server.py"]
 harness = [
+  "docker/Dockerfile", ".dockerignore",
   "scripts/oceanbase_ci.py",
   "e2e/**", "integrations/bub/**", "scripts/scan_e2e_evidence.sh", "tests/test_e2e_workflow_contract.py",
   ".github/workflows/e2e-harness.yml",
@@ -159,6 +160,7 @@ observability = [
   "tests/e2e/*observability*", "tests/builtin/runtime/*worker*", "tests/builtin/runtime/*model_usage*",
 ]
 packaging = [
+  ".dockerignore",
   "integrations/codex/source_plugin/**", "integrations/codex/memory_source_plugin/**",
   "integrations/langchain/**", "tests/langchain_middleware/test_packaging.py",
   "website/public/install.sh", "website/public/install.ps1", ".github/workflows/installation.yml",
