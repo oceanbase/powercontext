@@ -261,6 +261,8 @@ async def _load_runs(api, request, ctx, view):
     # Retain every structurally valid base record before any dependent detail read.
     items = [_base_run(ctx, value, operation, view["selected"]) for value in runs[:PAGE_SIZE]]
     view["runs"].extend(items)
+    if run_id is None:
+        view["pager"] = cursor_links(request, ctx, "operation_runs", result.get("next_cursor"))
     # Never follow the next cursor automatically or expand a complete Run history.
     semaphore = asyncio.Semaphore(DETAIL_CONCURRENCY)
 
@@ -269,8 +271,6 @@ async def _load_runs(api, request, ctx, view):
             await _run_details(api, ctx, item, view["selected"])
 
     await asyncio.gather(*(detail(item) for item in items))
-    if run_id is None:
-        view["pager"] = cursor_links(request, ctx, "operation_runs", result.get("next_cursor"))
 
 
 async def load_operation_outcomes(api, request, ctx):

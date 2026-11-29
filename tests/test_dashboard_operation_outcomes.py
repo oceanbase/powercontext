@@ -33,6 +33,7 @@ from powercontext.server.context import bind_principal, reset_principal
 from powercontext.server.dashboard.api import DashboardAPI
 from powercontext.server.dashboard.errors import ReadError
 from powercontext.server.dashboard.operation_outcomes import DETAIL_CONCURRENCY
+from powercontext.server.dashboard.pagination import PAGE_SIZE
 from powercontext.server.dashboard.preferences import CATALOGS
 from powercontext.sources import SourceRef
 from tests.test_dashboard import capture_source, commit_handoff, create_experience, create_scope
@@ -184,6 +185,13 @@ def outcome_section(response):
             "operation outcomes drawer",
         ),
     ))
+
+
+def operation_page_links(response):
+    parser = _Element(lambda tag, attrs: tag == "nav" and attrs.get("aria-label") == CATALOGS["en"]["pagination"])
+    parser.feed(outcome_section(response))
+    parser.close()
+    return [unescape(url) for url in re.findall(r'href="([^"]+)"', "".join(parser.parts))]
 
 
 def drawer_section(response):
@@ -394,6 +402,49 @@ def test_prompt_key_and_revision_are_not_inferred_from_latest_run(dashboard):
     assert "describe configuration, not generation outcomes" in response.text
 
 
+@pytest.mark.parametrize("status", [422, 413, 409])
+def test_rejected_profile_prompt_save_preserves_operation_evidence(dashboard, status):
+    scope = create_scope(dashboard, "Rejected Prompt keeps evidence")["scope_id"]
+    key = "profile.generate"
+    created = dashboard.post(
+        f"/v1/scopes/{scope}/artifacts",
+        json={
+            "family": "prompt",
+            "prompt_key": key,
+            "content": {
+                "schema_version": "powercontext.prompt.v1",
+                "mode": "auto",
+                "instructions": "",
+                "demonstrations": [],
+            },
+        },
+    )
+    assert created.status_code == 201, created.text
+    retain_run(
+        dashboard,
+        scope,
+        "saved-prompt-run",
+        operation="revise_prompt",
+        target={"family": "prompt", "artifact_id": key, "revision": 1},
+    )
+    opened = dashboard.get("/dashboard/prompts", params={"scope": scope, "prompt_key": key, "lang": "en"})
+    assert 'data-association="target"' in run_section(opened, "saved-prompt-run")
+    rejected = dashboard.post(
+        "/dashboard/prompts/profile-generate",
+        params={"scope": scope, "lang": "en"},
+        data={
+            "scope": scope,
+            "mode": "auto" if status == 409 else "custom",
+            "instructions": {422: "", 413: "x" * 512_001, 409: "Keep this unsaved draft."}[status],
+            "expected_etag": "",
+        },
+        headers={"Origin": "http://testserver", "HX-Request": "true"},
+    )
+    assert rejected.status_code == status
+    assert 'data-operation-run="saved-prompt-run"' in rejected.text
+    assert f"prompt/{key}@1" in rejected.text
+
+
 def test_handoff_commit_evidence_remains_separate_from_receiver_and_draft(dashboard):
     from tests.test_dashboard import commit_handoff
 
@@ -561,6 +612,7 @@ def test_bounded_pagination_exact_run_and_scope_switch(dashboard):
     assert 'data-operation-run="paged-0"' in next_page.text
     exact = dashboard.get("/dashboard/methods", params={"scope": scope, "outcome_run": "paged-0"})
     assert exact.status_code == 200 and exact.text.count('data-operation-run="') == 1
+    assert operation_page_links(exact) == []
     crossed = dashboard.get("/dashboard/methods", params={"scope": scope, "outcome_run": "foreign-run"})
     assert crossed.status_code == 200
     assert 'data-operation-run="foreign-run"' not in crossed.text
@@ -954,6 +1006,76 @@ def test_inspection_deadline_before_list_result_keeps_saved_content(dashboard, m
     assert CATALOGS["en"]["outcomes_read_unavailable"] in section
     assert CATALOGS["en"]["outcomes_no_records"] not in section
     assert 'data-operation-run="' not in section
+    assert operation_page_links(response) == []
+
+
+@pytest.mark.parametrize("failure", ["candidate", "result"])
+@pytest.mark.parametrize("page_index", [0, 1, 2], ids=["first", "middle", "last"])
+def test_detail_timeout_preserves_history_pagination(dashboard, monkeypatch, expire_inspection, failure, page_index):
+    scope = create_scope(dashboard, "Timeout keeps history navigation")["scope_id"]
+    candidate = propose(dashboard, scope, "History remains navigable")
+    if failure == "result":
+        approved = dashboard.post(
+            "/v1/candidates/approve",
+            json={"scope_id": scope, "candidate_id": candidate["candidate_id"], "expected_version": 1},
+        )
+        assert approved.status_code == 200, approved.text
+    for index in range(PAGE_SIZE * 2 + 1):
+        retain_run(
+            dashboard,
+            scope,
+            f"navigable-{index}",
+            order=index,
+            candidate={"candidate_id": candidate["candidate_id"], "version": 1},
+            status="succeeded",
+            outcome="proposed",
+        )
+    response = dashboard.get(
+        "/dashboard/methods",
+        params={
+            "scope": scope,
+            "lang": "en",
+            "period": "30d",
+            "kind": "experience",
+            "outcome_operation": "refine_experience",
+        },
+    )
+    for _ in range(page_index):
+        response = dashboard.get(operation_page_links(response)[-1])
+    expected_links = operation_page_links(response)
+    assert len(expected_links) == (2 if page_index == 1 else 1)
+    expected_run_count = response.text.count('data-operation-run="')
+    read = DashboardAPI.read
+
+    async def slow_candidate(self, path, payload=None):
+        if path == "/v1/candidates/get":
+            await expire_inspection()
+        return await read(self, path, payload)
+
+    async def slow_result(self, *args):
+        await expire_inspection()
+
+    if failure == "candidate":
+        monkeypatch.setattr(DashboardAPI, "read", slow_candidate)
+    else:
+        monkeypatch.setattr(DashboardAPI, "artifact_revision", slow_result)
+    timed_out = dashboard.get(str(response.url))
+    assert timed_out.status_code == 200
+    assert timed_out.text.count('data-operation-run="') == expected_run_count
+    assert CATALOGS["en"]["outcomes_read_unavailable"] in outcome_section(timed_out)
+    assert operation_page_links(timed_out) == expected_links
+    for url in expected_links:
+        query = parse_qs(urlsplit(url).query)
+        assert (
+            query.items()
+            >= {
+                "scope": [scope],
+                "kind": ["experience"],
+                "outcome_operation": ["refine_experience"],
+                "period": ["30d"],
+                "lang": ["en"],
+            }.items()
+        )
 
 
 def test_inspection_deadline_retains_base_records(dashboard, monkeypatch, expire_inspection):
