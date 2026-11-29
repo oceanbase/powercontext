@@ -1244,6 +1244,9 @@ capabilities = ["source_capture"]
 id = "create_work_contract"
 capabilities = ["work_contract"]
 [[toolsets.tools]]
+id = "get_connection_identity"
+capabilities = ["handoff"]
+[[toolsets.tools]]
 id = "handoff_current_work"
 capabilities = ["handoff"]
 [[toolsets.tools]]
