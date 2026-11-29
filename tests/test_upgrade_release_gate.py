@@ -478,20 +478,19 @@ def test_publishing_jobs_require_upgrade_acceptance_unless_manually_bypassed():
 
 @pytest.mark.skipif(shutil.which("bash") is None, reason="the Actions gate runs in Bash")
 @pytest.mark.parametrize(
-    ("scope_result", "selected", "upgrade_result", "passes"),
+    ("selected", "upgrade_result", "passes"),
     [
-        ("success", "false", "skipped", True),
-        ("success", "false", "failure", False),
-        ("success", "true", "success", True),
-        ("success", "true", "skipped", False),
-        ("success", "true", "failure", False),
-        ("success", "true", "cancelled", False),
-        ("failure", "", "skipped", False),
-        ("success", "", "skipped", False),
+        ("false", "skipped", True),
+        ("false", "failure", False),
+        ("true", "success", True),
+        ("true", "skipped", False),
+        ("true", "failure", False),
+        ("true", "cancelled", False),
+        ("", "skipped", False),
     ],
 )
 def test_upgrade_gate_distinguishes_not_required_from_missing_acceptance(
-    scope_result: str, selected: str, upgrade_result: str, passes: bool
+    selected: str, upgrade_result: str, passes: bool
 ) -> None:
     root = Path(__file__).parents[1]
     workflow = yaml.safe_load((root / ".github/workflows/master.yml").read_text())
@@ -500,7 +499,6 @@ def test_upgrade_gate_distinguishes_not_required_from_missing_acceptance(
         ["bash", "-e", "-c", script],  # noqa: S607 -- execute the checked-in Actions gate
         env={
             **os.environ,
-            "SCOPE_RESULT": scope_result,
             "UPGRADE_SELECTED": selected,
             "UPGRADE_RESULT": upgrade_result,
         },

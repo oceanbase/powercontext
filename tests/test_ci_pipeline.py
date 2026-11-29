@@ -289,19 +289,20 @@ def test_preflight_uses_one_runner_and_keeps_all_admission_checks_mandatory():
     assert checkouts[0]["with"]["fetch-depth"] == 0
     selection = next(step for step in steps if step.get("id") == "select")
     license_check = next(step for step in steps if step.get("uses") == "./.github/actions/check-license")
-    quality = next(step for step in steps if step.get("run") == "make check")
+    upgrade_policy = next(step for step in steps if step.get("run") == "make upgrade-policy-check")
+    quality = next(step for step in steps if step.get("run") == "make check-quality")
     contract = next(step for step in steps if step.get("run") == "make contract-test")
     assert selection["env"]["CI_BASELINE_WORKFLOW"] == "master.yml"
     assert license_check["with"] == {"config": ".licenserc.yaml", "mode": "check"}
     assert license_check["env"]["INSTALL_DIR"] == "${{ runner.temp }}"
     assert license_check["env"]["PATH"].startswith("${{ runner.temp }}:")
-    for step in (selection, license_check, quality, contract):
+    for step in (selection, license_check, upgrade_policy, quality, contract):
         assert not step.get("continue-on-error")
         assert "if" not in step  # A preceding failure prevents further admission work.
     for output in ("suites", "test-matrix", "required-jobs"):
         assert preflight["outputs"][output] == "${{ steps.select.outputs." + output + " }}"
     for name, job in jobs.items():
-        if name not in {"quality", "upgrade-release-gate", "ci-result"}:
+        if name not in {"quality", "ci-result"}:
             assert "quality" in job["needs"]
             assert "needs.quality.result == 'success'" in job["if"]
 

@@ -21,8 +21,10 @@ notebooks: ## Open the PowerContext feature tutorials and complete team workflow
 notebooks-test: ## Execute provider-free tutorials in fresh kernels; use ARGS for models, HTTP, and browser.
 	@uv run --locked --group notebooks python examples/jupyter/run.py $(ARGS)
 
-.PHONY: check
-check: schema-check version-check upgrade-policy-check workflow-actions-check integration-manifest-check integration-guidance-check integration-lifecycle-check ## Run code quality tools.
+.PHONY: check check-quality
+check: upgrade-policy-check check-quality ## Run all repository quality checks.
+
+check-quality: schema-check version-check workflow-actions-check integration-manifest-check integration-guidance-check integration-lifecycle-check ## Run schema, version, workflow, and integration checks.
 
 .PHONY: integration-guidance integration-guidance-check
 integration-guidance: ## Copy shared Skills into native packages.

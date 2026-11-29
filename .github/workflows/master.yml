@@ -102,17 +102,16 @@ jobs:
   upgrade-release-gate:
     name: Upgrade release gate
     needs: [quality, upgrade-acceptance]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    if: ${{ !cancelled() && needs.quality.result == 'success' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: powercontext-ci-light
     timeout-minutes: 5
     steps:
       - name: Require the selected parallel acceptance workflow
         env:
-          SCOPE_RESULT: ${{ needs.quality.result }}
           UPGRADE_SELECTED: ${{ fromJSON(needs.quality.outputs.suites || '{}').upgrade }}
           UPGRADE_RESULT: ${{ needs.upgrade-acceptance.result }}
         run: |
-          if [ "$SCOPE_RESULT" = success ] && [ "$UPGRADE_SELECTED" = false ]; then
+          if [ "$UPGRADE_SELECTED" = false ]; then
             test "$UPGRADE_RESULT" = skipped
             echo "Upgrade acceptance is not required by this change."
           else
@@ -234,6 +233,9 @@ jobs:
           path: ${{ steps.python-env.outputs.cache-path }}
           key: ${{ steps.python-env.outputs.cache-key }}
 
+      - name: Check upgrade policy and persistence digest
+        run: make upgrade-policy-check
+
       - name: Resolve Python version and hook cache directory
         id: python
         run: |
@@ -257,8 +259,8 @@ jobs:
           path: ${{ env.PREK_HOME }}
           key: ${{ steps.prek-cache.outputs.cache-primary-key }}
 
-      - name: Run checks
-        run: make check
+      - name: Run repository quality checks
+        run: make check-quality
 
       - name: Validate cumulative migration against the PR base
         if: github.event_name == 'pull_request'
