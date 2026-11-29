@@ -11,21 +11,25 @@ Agent 使用前仍需自行判断。
 
 ## 预览文件
 
-在 PowerContext 仓库中运行：
+使用安装 PowerContext 的 Python 环境运行：
 
 ```sh
-uv run python -m integrations.codex.memory_source_plugin preview \
+python -m powercontext_codex_memory preview \
   --codex-home "$HOME/.codex" --path .
 ```
+
+通过 `uv tool` 安装时，用 `uv tool run --from "powercontext[cli]" python` 替代 `python`。
+在源码仓库中，等价命令为 `uv run python -m integrations.codex.memory_source_plugin preview`。
 
 `--path` 相对于 `memories/`，可用 `MEMORY.md` 选择单个文件，或指定子目录。预览会列出相对路径、预期 Source ID、
 空文件和有限的失败原因，不会连接 Server。
 
 ## 安装插件并采集
 
-将 `integrations/codex/memory_source_plugin/` 复制到 Server 插件目录，并命名为 `codex-memory-history/`。读取文件的
-Server 进程或设备 Runner 必须设置 `CODEX_HOME`，指向该机器上的 Codex 主目录。通过当前的
-[Source 插件工作流](source-plugins.md) 加载插件并管理目标。
+wheel 和源码分发包包含 `powercontext_codex_memory` 插件。使用
+[安装版插件复制命令](source-plugins.md#codex-历史会话)将其部署到 Server 插件目录，并命名为 `codex-memory-history/`。
+也可以从源码仓库复制 `integrations/codex/memory_source_plugin/`。读取文件的 Server 进程或设备 Runner 必须设置
+`CODEX_HOME`，指向该机器上的 Codex 主目录。通过当前的 [Source 插件工作流](source-plugins.md) 加载插件并管理目标。
 
 在目标 Scope 中通过 `pc_source_add` 注册采集目标：
 

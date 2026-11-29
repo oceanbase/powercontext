@@ -11,21 +11,26 @@ untrusted evidence until an Agent explicitly uses them.
 
 ## Preview the selected files
 
-From a PowerContext checkout, run:
+Use the Python environment where PowerContext is installed:
 
 ```sh
-uv run python -m integrations.codex.memory_source_plugin preview \
+python -m powercontext_codex_memory preview \
   --codex-home "$HOME/.codex" --path .
 ```
+
+For a `uv tool` installation, use `uv tool run --from "powercontext[cli]" python` in place of `python`.
+From a checkout, the equivalent command is `uv run python -m integrations.codex.memory_source_plugin preview`.
 
 `--path` is relative to `memories/`; use `MEMORY.md` for one file or a subdirectory for a subset. The preview reports relative
 paths, prospective Source IDs, skipped empty files, and bounded failure reasons. It does not contact the Server.
 
 ## Add the plugin and collect
 
-Copy `integrations/codex/memory_source_plugin/` into the Server plugin directory as `codex-memory-history/`. The Server
-process or device runner that will read the files must have `CODEX_HOME` set to the Codex home on that machine. The plugin is
-loaded and targets are managed through the current [Source plugin workflow](source-plugins.md).
+The wheel and source distribution include the plugin as `powercontext_codex_memory`. Install it in the Server plugin
+directory as `codex-memory-history/` using the [installed-plugin copy command](source-plugins.md#codex-session-history).
+A checkout can also supply `integrations/codex/memory_source_plugin/`. The Server process or device runner that will read
+the files must have `CODEX_HOME` set to the Codex home on that machine. The plugin is loaded and targets are managed
+through the current [Source plugin workflow](source-plugins.md).
 
 Register a target in the destination Scope with `pc_source_add`:
 

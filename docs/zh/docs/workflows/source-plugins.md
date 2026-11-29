@@ -203,10 +203,35 @@ Agent Plugin 负责宿主专属的客户端接入：配置、认证、Skill、Ho
 
 ## Codex 历史会话
 
-仓库提供两个选择启用的 Source 插件，位于 `integrations/codex/`：`source_plugin/`（安装名 `codex-history`）读取指定
-JSONL 会话，`memory_source_plugin/`（安装名 `codex-memory-history`）读取 `memories/` 下指定文件或目录。将插件目录复制到
-Server 插件目录。若由另一台设备采集，该设备 Runner 也要安装相同插件。执行采集的进程必须设置 `CODEX_HOME`，指向该机器的
-Codex 主目录。
+wheel 和源码分发包提供两个选择启用的 Source 插件：`powercontext_codex_history`（部署名 `codex-history`）读取指定
+JSONL 会话，`powercontext_codex_memory`（部署名 `codex-memory-history`）读取 `memories/` 下指定文件或目录，无需源码仓库。
+
+使用安装 PowerContext 的 Python 环境，将两个插件复制到已配置的插件目录。目标目录必须尚不存在；替换已安装插件前，
+先停止 Server 或 Runner：
+
+```sh
+python - /absolute/path/to/plugins <<'PY'
+import importlib
+import shutil
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1]).expanduser()
+for module, name in (("powercontext_codex_history", "codex-history"),
+                     ("powercontext_codex_memory", "codex-memory-history")):
+    package = importlib.import_module(module)
+    shutil.copytree(Path(package.__file__).parent, root / name,
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+PY
+```
+
+通过 `uv tool` 安装时，用 `uv tool run --from "powercontext[cli]" python` 替代 `python`。
+在源码仓库中，也可以将 `integrations/codex/source_plugin/` 和 `integrations/codex/memory_source_plugin/` 复制到对应目标目录。
+若由另一台设备采集，该设备 Runner 也要安装相同插件。执行采集的进程必须设置 `CODEX_HOME`，指向该机器的 Codex 主目录。
+
+已移除的 `powercontext import-sessions` 命令由这些插件和显式 Source 目标替代。已有本地导入 checkpoint 不会迁移，
+需要重新选择文件和目标 Scope。此前采集的 Source 会继续保留。会话历史现在保存为 `codex-session-prompt` Source，
+因此已经实时采集为 `content` Source 的 Prompt 可能另行保留一份证据。
 
 只选择用户打算导入的文件。会话目标路径相对于 `CODEX_HOME/sessions/`；已有 Memory 的 `path` 相对于
 `CODEX_HOME/memories/`：

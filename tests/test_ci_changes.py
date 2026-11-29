@@ -53,6 +53,8 @@ RULES = tomllib.loads((ROOT / ".github/ci-paths.toml").read_text(encoding="utf-8
         (["tests/test_helm_chart.py"], {"tests", "helm"}),
         (["tests/e2e/helm_probe.py"], {"tests", "helm"}),
         (["integrations/langchain/src/powercontext_langchain/middleware.py"], {"tests", "packaging", "observability"}),
+        (["integrations/codex/source_plugin/plugin.py"], {"tests", "codex", "packaging"}),
+        (["integrations/codex/memory_source_plugin/__main__.py"], {"tests", "codex", "packaging"}),
         (["tests/langchain_middleware/test_default_langfuse_tracing.py"], {"tests", "observability"}),
         (["integrations/pi/plugins/powercontext/index.ts"], {"tests", "pi", "zcode"}),
         (["integrations/hermes/plugins/powercontext/__init__.py"], {"tests", "hermes"}),

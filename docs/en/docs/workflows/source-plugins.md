@@ -235,11 +235,38 @@ in Source plugins.
 
 ## Codex session history
 
-The repository provides two opt-in Source plugins under `integrations/codex/`: `source_plugin/` (installed as
-`codex-history`) reads one selected JSONL session, and `memory_source_plugin/` (installed as `codex-memory-history`) reads a
-selected file or directory under `memories/`. Copy each plugin directory to the Server's plugin directory. Device runners
-that collect from another machine need the same plugin directory. The process that runs collection must have `CODEX_HOME`
-set to the Codex home on that machine.
+The wheel and source distribution ship two opt-in Source plugins: `powercontext_codex_history` (deployed as
+`codex-history`) reads one selected JSONL session, and `powercontext_codex_memory` (deployed as `codex-memory-history`)
+reads a selected file or directory under `memories/`. A source checkout is not required.
+
+Use the Python environment where PowerContext is installed to copy both plugins to your configured plugin directory.
+The destination directories must not already exist; stop the Server or runner before replacing an installed plugin:
+
+```sh
+python - /absolute/path/to/plugins <<'PY'
+import importlib
+import shutil
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1]).expanduser()
+for module, name in (("powercontext_codex_history", "codex-history"),
+                     ("powercontext_codex_memory", "codex-memory-history")):
+    package = importlib.import_module(module)
+    shutil.copytree(Path(package.__file__).parent, root / name,
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+PY
+```
+
+For a `uv tool` installation, use `uv tool run --from "powercontext[cli]" python` in place of `python`.
+From a checkout, you can instead copy `integrations/codex/source_plugin/` and
+`integrations/codex/memory_source_plugin/` to those destination directories. Device runners that collect from another
+machine need the same plugins. Set `CODEX_HOME` on the collection process to that machine's Codex home.
+
+The removed `powercontext import-sessions` command is replaced by these plugins and explicit Source targets.
+Existing local import checkpoints are not migrated; select the intended files and destination Scope again.
+Previously collected Sources remain stored. Importing session history now creates `codex-session-prompt` Sources,
+so it may retain separate evidence for prompts already captured as live `content` Sources.
 
 Choose only the files the user intends to import. For a session, the target parameter is a path relative to
 `CODEX_HOME/sessions/`; for existing memory, `path` is relative to `CODEX_HOME/memories/`:

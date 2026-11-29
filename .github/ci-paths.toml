@@ -159,6 +159,7 @@ observability = [
   "tests/e2e/*observability*", "tests/builtin/runtime/*worker*", "tests/builtin/runtime/*model_usage*",
 ]
 packaging = [
+  "integrations/codex/source_plugin/**", "integrations/codex/memory_source_plugin/**",
   "integrations/langchain/**", "tests/langchain_middleware/test_packaging.py",
   "website/public/install.sh", "website/public/install.ps1", ".github/workflows/installation.yml",
   "tests/test_installation_contract.py", "tests/native/test_installation.py", "tests/native/test_install_sources.py",
