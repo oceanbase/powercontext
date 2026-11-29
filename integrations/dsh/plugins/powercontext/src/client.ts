@@ -34,6 +34,7 @@ import { traceContextHeaders, type TraceContext } from './trace-context.ts'
 
 // Cold readiness can spend 30s on inference, then 5s on access checks. Leave transport headroom.
 const MIN_READINESS_TIMEOUT_MS = 40_000
+export const HANDOFF_GENERATION_TIMEOUT_MS = 90_000
 
 export type JsonObject = Record<string, unknown>
 export type FetchFn = (input: string, init: RequestInit) => Promise<Response>
@@ -222,7 +223,9 @@ export class PowerContextClient {
   }
 
   requestTimeoutMsFor(id: string): number {
-    return id === 'get_readiness' ? Math.max(this.requestTimeoutMs, MIN_READINESS_TIMEOUT_MS) : this.requestTimeoutMs
+    if (id === 'get_readiness') return Math.max(this.requestTimeoutMs, MIN_READINESS_TIMEOUT_MS)
+    if (id === 'prepare_handoff') return HANDOFF_GENERATION_TIMEOUT_MS
+    return this.requestTimeoutMs
   }
 
   async request(

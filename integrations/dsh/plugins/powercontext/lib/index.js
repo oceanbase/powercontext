@@ -2035,6 +2035,7 @@ function traceContextHeaders(value) {
 //#endregion
 //#region src/client.ts
 const MIN_READINESS_TIMEOUT_MS = 4e4;
+const HANDOFF_GENERATION_TIMEOUT_MS = 9e4;
 function combineSignals(signals) {
 	const present = signals.filter(Boolean);
 	if (typeof AbortSignal.any === "function") return AbortSignal.any(present);
@@ -2172,7 +2173,9 @@ var PowerContextClient = class {
 		this.fetchImpl = options.fetch ?? fetch;
 	}
 	requestTimeoutMsFor(id) {
-		return id === "get_readiness" ? Math.max(this.requestTimeoutMs, MIN_READINESS_TIMEOUT_MS) : this.requestTimeoutMs;
+		if (id === "get_readiness") return Math.max(this.requestTimeoutMs, MIN_READINESS_TIMEOUT_MS);
+		if (id === "prepare_handoff") return HANDOFF_GENERATION_TIMEOUT_MS;
+		return this.requestTimeoutMs;
 	}
 	async request(id, payload, signal, options = {}) {
 		if (!(id in OPERATIONS)) throw new UnknownOperationError(id);
@@ -5933,9 +5936,11 @@ const MAX_EVENTS = 512;
 const MAX_MATERIAL_BYTES = 256 * 1024;
 const MAX_WORKSPACE_BYTES = 32 * 1024;
 const MAX_WORK_INPUT_BYTES = 32 * 1024;
-const CREDENTIAL_OPTION = /(?:^|[\s;&|])--(?:api[-_]key|access[-_](?:key|token)|client[-_]secret|secret(?:[-_]key)?|private[-_]key|password|passwd|passphrase|token|authorization)(?:[ \t]+|=)[^\s;&|]/iu;
-function containsCommandCredential(command$2) {
-	return CREDENTIAL_OPTION.test(command$2) || secret(command$2);
+const CREDENTIAL_OPTION = /(?:^|[\s;&|()<>])--(?:api[-_]key|access[-_](?:key|token)|client[-_]secret|secret(?:[-_]key)?|private[-_]key|password|passwd|passphrase|token|authorization)(?=[=\s;&|()<>]|$)/iu;
+function unsafeCommandEvidence(command$2) {
+	if (/[\\$`*?\[{}~!]/u.test(command$2)) return true;
+	const unquoted = command$2.replace(/['"]/gu, "");
+	return CREDENTIAL_OPTION.test(unquoted) || secret(command$2) || unquoted !== command$2 && secret(unquoted);
 }
 function boundary(value) {
 	if (!value || !trimmed(value.sessionId, 256) || !trimmed(value.messageId, 256) || !Number.isSafeInteger(value.throughSeq) || value.throughSeq < 0 || !trimmed(value.cwd, 4096) || value.cwd.includes("\0") || !trimmed(value.workspaceObservedAt, 64) || !Number.isFinite(Date.parse(value.workspaceObservedAt))) invalid();
@@ -6038,7 +6043,7 @@ async function collectMaterials(context, source$1, read, limit, locale) {
 				"not_run",
 				"unknown"
 			].includes(status)) invalid();
-			if (!available(command$2, 8192) || containsCommandCredential(command$2)) {
+			if (!available(command$2, 8192) || unsafeCommandEvidence(command$2)) {
 				note(status === "failed" ? "At least one observed check failed but its command could not be included." : "A check was observed but its command could not be included.", status === "failed" ? "至少有一项检查失败，其命令无法纳入。" : "已观测到检查，但其命令无法纳入。");
 				continue;
 			}
@@ -6241,7 +6246,7 @@ async function prepareCarrier(context, binding, input, deliveryId, resolve$1, re
 			source_ref: receipt.source
 		}],
 		max_bytes: generation.maxOutputBytes ?? 8e3
-	}, true, combineSignals([context.signal, AbortSignal.timeout(9e4)]))) }, true));
+	}, true, combineSignals([context.signal, AbortSignal.timeout(HANDOFF_GENERATION_TIMEOUT_MS)]))) }, true));
 	return validateCarrier({
 		kind: "prepared",
 		digest: preparedDigest(prepared),
@@ -10458,8 +10463,8 @@ function createBoundaryReader(host) {
 					continue;
 				}
 				const isCheck = /\b(?:pytest|vitest|tox|test|check|lint|typecheck|tsc|cargo\s+test)\b/i.test(command$2);
-				if (!isCheck && containsCommandCredential(command$2)) {
-					omissions.add(label("A shell observation was omitted because the command contained a credential argument.", "有一条 Shell 命令含有凭据参数，已省略该记录。"));
+				if (!isCheck && unsafeCommandEvidence(command$2)) {
+					omissions.add(label("A shell observation was omitted because the command could not be included safely.", "有一条 Shell 命令无法安全纳入交接，已省略该记录。"));
 					continue;
 				}
 				const commandBytes = Buffer.byteLength(command$2);

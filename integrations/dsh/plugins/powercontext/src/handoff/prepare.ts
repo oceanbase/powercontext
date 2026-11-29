@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import { combineSignals } from '../client.ts'
+import { combineSignals, HANDOFF_GENERATION_TIMEOUT_MS } from '../client.ts'
 import type { JsonObject, PowerContextClient } from '../client.ts'
 import { RequestNotSentError, ServerResponseError } from '../errors.ts'
 import { hasSecretContent } from '../secrets.ts'
@@ -103,7 +103,7 @@ export async function prepareCarrier(
     objective: materials.objective,
     evidence: [{ kind: 'source', source_ref: receipt.source }],
     max_bytes: generation.maxOutputBytes ?? 8000,
-  }, true, combineSignals([context.signal, AbortSignal.timeout(90_000)])))
+  }, true, combineSignals([context.signal, AbortSignal.timeout(HANDOFF_GENERATION_TIMEOUT_MS)])))
   // Core validates and checks the draft's exact evidence on finalize. Keep the receipt and the
   // draft unchanged; never send data returned by the model if it matches the plugin secret filter.
   const prepared = wire('PreparedHandoff', await call('finalize_handoff', { draft }, true))

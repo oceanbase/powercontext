@@ -84,7 +84,7 @@ it('keeps original human request, later instructions, assistant reports, and bou
     { seq: 1, time: 2, type: 'assistant/message', data: { turn: 1, message: { id: 'earlier', content: [{ type: 'text', text: 'The first change is in place.' }] } } },
     { seq: 2, time: 3, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
     { seq: 3, time: 4, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Continue, but do not change the profile.' }] } },
-    { seq: 4, time: 5, type: 'tool/call', data: { turn: 2, step: 1, callId: 'check', name: 'bash', arguments: JSON.stringify({ command: 'pnpm test' }) } },
+    { seq: 4, time: 5, type: 'tool/call', data: { turn: 2, step: 1, callId: 'check', name: 'bash', arguments: JSON.stringify({ command: 'pnpm test "ordinary case"' }) } },
     { seq: 5, time: 6, type: 'tool/result', data: { turn: 2, step: 1, message: { toolCallId: 'check', content: [{ type: 'text', text: '2 tests failed\n[exit code: 1]' }] } } },
     { seq: 6, time: 7, type: 'assistant/message', data: { turn: 2, message: { id: 'answer', content: [{ type: 'text', text: 'The failure remains.' }] } } },
     { seq: 7, time: 8, type: 'turn/end', data: { turn: 2, reason: { kind: 'completed' } } },
@@ -100,7 +100,7 @@ it('keeps original human request, later instructions, assistant reports, and bou
   expect(material.events).toEqual(expect.arrayContaining([
     expect.objectContaining({ kind: 'observation', text: expect.stringContaining('do not change the profile') }),
     expect.objectContaining({ kind: 'observation', text: expect.stringContaining('The first change is in place') }),
-    expect.objectContaining({ kind: 'check', command: 'pnpm test', status: 'unknown', details: expect.stringContaining('2 tests failed') }),
+    expect.objectContaining({ kind: 'check', command: 'pnpm test "ordinary case"', status: 'unknown', details: expect.stringContaining('2 tests failed') }),
   ]))
   expect(JSON.stringify(material)).not.toContain('A different later task')
   expect(material.omissions.join(' ')).toContain('exit status')
@@ -123,14 +123,20 @@ it.each([
 })
 
 it.each([
-  ['python3 publish.py', 'A shell observation was omitted because the command contained a credential argument.'],
-  ['pytest', 'A check was observed but its command could not be included.'],
-])('omits Shell evidence carrying credential arguments in %s', async (command, omission) => {
+  ['python3 publish.py --api_key', 'observation'],
+  ["python3 publish.py '--api_key'", 'observation'],
+  ['pytest --api_key', 'check'],
+  ['pytest "--api_key"', 'check'],
+  ["pytest --'api_key'=", 'check'],
+])('omits sensitive shell evidence from %s', async (prefix, kind) => {
   const value = 'fixture-option-value'
+  const command = prefix + (prefix.endsWith('=') ? '' : ' ') + value
+  const omission = kind === 'check' ? 'A check was observed but its command could not be included.'
+    : 'A shell observation was omitted because the command could not be included safely.'
   const events = [
     ...rows.slice(0, 3),
     { seq: 3, time: 4, type: 'tool/call', data: { turn: 1, step: 1, name: 'bash', callId: 'shell',
-      arguments: JSON.stringify({ command: `${command} --api_key ${value}` }) } },
+      arguments: JSON.stringify({ command }) } },
     { seq: 4, time: 5, type: 'tool/result', data: { turn: 1, step: 1,
       message: { toolCallId: 'shell', content: [{ type: 'text', text: 'The command ran.' }] } } },
     ...rows.slice(3).map(row => ({ ...row, seq: row.seq + 2, time: row.time + 2 })),

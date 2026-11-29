@@ -65,6 +65,22 @@ describe('PowerContextClient', () => {
       await rejected
     })
 
+    it.each([89_999, 90_001])('gives handoff generation its own 90-second budget (response at %i ms)', async delay => {
+      const client = new PowerContextClient({
+        baseUrl: 'http://127.0.0.1:8000', requestTimeoutMs: 3000,
+        fetch: async (_url, init) => new Promise<Response>((resolve, reject) => {
+          init.signal!.addEventListener('abort', () => reject(init.signal!.reason), { once: true })
+          setTimeout(() => resolve(jsonResponse(200, { objective: 'handoff fixture' })), delay)
+        }),
+      })
+      const pending = client.request('prepare_handoff', { scope_id: 'project' })
+      const outcome = delay < 90_000
+        ? expect(pending).resolves.toMatchObject({ status: 200, value: { objective: 'handoff fixture' } })
+        : expect(pending).rejects.toMatchObject({ cause: { name: 'TimeoutError' } })
+      await vi.advanceTimersByTimeAsync(Math.min(delay, 90_000))
+      await outcome
+    })
+
     it('preserves a longer configured readiness deadline for ordinary tool calls', async () => {
       const client = new PowerContextClient({
         baseUrl: 'http://127.0.0.1:8000', requestTimeoutMs: 60_000,
@@ -84,7 +100,7 @@ describe('PowerContextClient', () => {
       await result
     })
 
-    it('honors caller cancellation during the longer readiness budget', async () => {
+    it.each(['get_readiness', 'prepare_handoff'])('honors caller cancellation during the longer %s budget', async operation => {
       const controller = new AbortController()
       const client = new PowerContextClient({
         baseUrl: 'http://127.0.0.1:8000', requestTimeoutMs: 1000,
@@ -92,7 +108,7 @@ describe('PowerContextClient', () => {
           init.signal!.addEventListener('abort', () => reject(init.signal!.reason), { once: true })
         }),
       })
-      const pending = client.request('get_readiness', {}, controller.signal).catch(error => error)
+      const pending = client.request(operation, { scope_id: 'project' }, controller.signal).catch(error => error)
       await vi.advanceTimersByTimeAsync(2000)
       controller.abort()
       expect(await pending).toMatchObject({ cause: { name: 'AbortError' } })

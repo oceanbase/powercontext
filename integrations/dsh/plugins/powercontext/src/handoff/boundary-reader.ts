@@ -16,7 +16,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import { DeliveryError } from './contracts.ts'
-import { containsCommandCredential, type BoundaryReader, type WorkEvent } from './materials.ts'
+import { unsafeCommandEvidence, type BoundaryReader, type WorkEvent } from './materials.ts'
 
 interface Message {
   id?: string
@@ -139,9 +139,9 @@ export function createBoundaryReader(host: Pick<Context, 'get'>): BoundaryReader
           continue
         }
         const isCheck = /\b(?:pytest|vitest|tox|test|check|lint|typecheck|tsc|cargo\s+test)\b/i.test(command)
-        if (!isCheck && containsCommandCredential(command)) {
-          omissions.add(label('A shell observation was omitted because the command contained a credential argument.',
-            '有一条 Shell 命令含有凭据参数，已省略该记录。'))
+        if (!isCheck && unsafeCommandEvidence(command)) {
+          omissions.add(label('A shell observation was omitted because the command could not be included safely.',
+            '有一条 Shell 命令无法安全纳入交接，已省略该记录。'))
           continue
         }
         const commandBytes = Buffer.byteLength(command)
