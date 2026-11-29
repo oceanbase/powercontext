@@ -20,6 +20,7 @@ import argparse
 import json
 import math
 import os
+import secrets
 import socket
 import subprocess
 import sys
@@ -89,7 +90,12 @@ def observe_core(core_base, client):
             body = self.rfile.read(int(self.headers.get("content-length", "0")))
             headers = {
                 name: self.headers[name]
-                for name in ("content-type", "x-powercontext-scope-mode")
+                for name in (
+                    "authorization",
+                    "content-type",
+                    "x-powercontext-resolve-target",
+                    "x-powercontext-scope-mode",
+                )
                 if name in self.headers
             }
             response = client.request(self.command, core_base + self.path, content=body, headers=headers)
@@ -123,6 +129,16 @@ def seed_memories(client, base, fixture):
         json={"title": "Recall evaluation", "summary": "Synthetic fixtures", "idempotency_key": "recall-evaluation"},
     )
     scope = response.raise_for_status().json()["scope_id"]
+    for role in ("scope.contributor", "gateway.user"):
+        client.post(
+            base + "/v1/access/bindings/create",
+            json={
+                "subject": {"type": "service", "id": "server-token"},
+                "resource": {"type": "scope", "scope_id": scope},
+                "role": role,
+                "idempotency_key": f"recall-evaluation-{role}",
+            },
+        ).raise_for_status()
     records = {}
     for memory in fixture["memories"]:
         response = client.post(
@@ -218,13 +234,16 @@ def call_result(payload, verdict, purpose, route):
     return result
 
 
-def run_case(client, base, arm, case, iteration, prefix, args, checks, preparations, memories):
+def run_case(client, base, arm, case, iteration, prefix, args, checks, preparations, memories, gateway_token):
     checks.clear()
     preparations.clear()
     started = time.perf_counter()
     response = client.post(
         f"{base}/gateway/v1/{args.route}",
-        headers={"x-powercontext-conversation-id": str(uuid.uuid4())},
+        headers={
+            "authorization": f"Bearer {gateway_token}",
+            "x-powercontext-conversation-id": str(uuid.uuid4()),
+        },
         json=model_request(case, args.model, prefix, args.deepseek, args.route),
     )
     elapsed_ms = (time.perf_counter() - started) * 1000
@@ -324,7 +343,6 @@ def main():
     key = os.environ.get("PC_GATEWAY_UPSTREAM_API_KEY")
     if not key or args.runs < 1 or not 1 <= args.cases <= 24:
         parser.error("Set PC_GATEWAY_UPSTREAM_API_KEY, use at least one run, and choose 1-24 cases")
-    upstream_env = "PC_GATEWAY_UPSTREAM_URL_RESPONSES" if args.route == "responses" else "PC_GATEWAY_UPSTREAM_URL_CHAT"
     protocol = "openai-responses" if args.route == "responses" else "openai-chat"
     fixture = json.loads(FIXTURE.read_text())
     protection = {
@@ -344,7 +362,11 @@ def main():
     rows = []
     with TemporaryDirectory(prefix="pc-gateway-recall-") as temp, ExitStack() as stack:
         directory = Path(temp)
-        client = stack.enter_context(httpx.Client(trust_env=False, timeout=30))
+        core_token = secrets.token_urlsafe(32)
+        gateway_token = secrets.token_urlsafe(32)
+        client = stack.enter_context(
+            httpx.Client(headers={"authorization": f"Bearer {core_token}"}, trust_env=False, timeout=30)
+        )
         env = {k: v for k, v in os.environ.items() if not k.startswith(("PC_GATEWAY_", "POWERCONTEXT_", "OTEL_"))}
         env["no_proxy"] = env["NO_PROXY"] = "127.0.0.1,localhost"
         core_port = free_port()
@@ -368,7 +390,9 @@ def main():
                     POWERCONTEXT_HOME=str(directory / "home"),
                     POWERCONTEXT_SERVER_DATABASE_KIND="sqlite",
                     POWERCONTEXT_SERVER_DATABASE_URL=f"sqlite+aiosqlite:///{directory / 'core.db'}",
-                    POWERCONTEXT_SERVER_ACCESS_MODE="disabled",
+                    POWERCONTEXT_SERVER_AUTH_TOKEN=core_token,
+                    POWERCONTEXT_SERVER_ACCESS_MODE="enforced",
+                    POWERCONTEXT_SERVER_CURSOR_SIGNING_SECRET=secrets.token_hex(32),
                     POWERCONTEXT_SERVER_MCP_ENABLED="false",
                     POWERCONTEXT_SERVER_DASHBOARD_ENABLED="false",
                     POWERCONTEXT_SERVER_LOGGING_ACCESS="false",
@@ -394,12 +418,14 @@ def main():
                         env,
                         PC_GATEWAY_LISTEN=f"127.0.0.1:{port}",
                         PC_GATEWAY_CORE_BASE=proxy,
+                        PC_GATEWAY_CORE_TOKEN=core_token,
+                        PC_GATEWAY_API_KEY=gateway_token,
                         PC_GATEWAY_UPSTREAM_API_KEY=key,
                         PC_GATEWAY_DEFAULT_SCOPE=scope,
+                        PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES="default",
                         PC_GATEWAY_INJECTION="on",
                         PC_GATEWAY_STEERING="off",
                         PC_GATEWAY_CONTEXT_DISAMBIGUATION=setting,
-                        **{upstream_env: args.upstream},
                     ),
                     directory,
                     arm,
@@ -414,7 +440,17 @@ def main():
                     prefix = f"{arm} {run_id} {case['id']}"
                     rows.append(
                         run_case(
-                            client, base, arm, case, iteration, prefix, args, checks, preparations, fixture["memories"]
+                            client,
+                            base,
+                            arm,
+                            case,
+                            iteration,
+                            prefix,
+                            args,
+                            checks,
+                            preparations,
+                            fixture["memories"],
+                            gateway_token,
                         )
                     )
             print(case["id"], flush=True)
