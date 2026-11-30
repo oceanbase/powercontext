@@ -4554,3 +4554,31 @@ cargo test --locked --manifest-path desktop/src-tauri/Cargo.toml --test session
 
 The qualification covers the Desktop protocol with a packaged SQLite Server. Installed WebView, platform
 keyring and native database upgrades require separate validation.
+
+## Server b62f10eb 1.6 and keyed Memory protocol qualification
+
+`sqlite-memory-1-6-b62f10eb-v1` covers all thirteen bundled Desktop operations against Server source
+`b62f10eb69f1504c746c2d1922bbe792dbd66add`. The OpenAPI 1.6.0 contract includes configurable tag limits and keyed
+`remember_memory` creation.
+
+- Normalized OpenAPI SHA-256: `1b46ad9b1d1657652db32ad174b2207ba1c41e755fd1ef52a2d69e6c0f905f1d`.
+- Server wheel: `powercontext-1.5.3.dev564+gb62f10eb6-py3-none-any.whl`.
+- Server wheel SHA-256: `bd53af87fdcc8266d50e25fd4d487825dc48703f4b5d6174c36d5c8252d9f640`.
+- Native debug probe SHA-256: `d59134755d53b9ef06685a7cfd55572c9a94f7080fc16201816ea3941764ca53`.
+- All 844 packaged runtime files match the Git source byte for byte.
+
+On 2026-11-30, a Linux x86_64 container with Python 3.12.3, SQLite 3.45.1 and Rust 1.95.0 ran the native probe
+against the packaged Server. The probe selected the bundled product record and matched the contract digest
+in all four modes: anonymous loopback, static Bearer, HTTPS with a custom CA and base path, and enforced
+fixture Provider authentication. All nine native session tests passed.
+
+```sh
+cargo build --locked --manifest-path desktop/src-tauri/Cargo.toml --example server_probe
+python desktop/tests/real_server.py \
+  --product-qualification sqlite-memory-1-6-b62f10eb-v1 \
+  --wheel /path/to/powercontext-1.5.3.dev564+gb62f10eb6-py3-none-any.whl
+cargo test --locked --manifest-path desktop/src-tauri/Cargo.toml --test session
+```
+
+The qualification covers the Desktop protocol with a packaged SQLite Server. Installed WebView, platform
+keyring and native database upgrades require separate validation.
