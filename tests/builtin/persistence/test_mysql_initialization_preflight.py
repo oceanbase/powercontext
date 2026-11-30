@@ -260,7 +260,7 @@ def test_evidence_recovery_resumes_before_final_schema_marker(tmp_path, monkeypa
                 "v1_5_0_005",
                 "v1_5_0_006",
                 "v1_6_0",
-                "000",
+                "v1_6_1",
             )
             assert (database.read_bytes(), journal.path.read_bytes()) == before
             assert connection.exec_driver_sql("SELECT schema_version FROM pc_atomic_memory_evidence_schema").all() == []

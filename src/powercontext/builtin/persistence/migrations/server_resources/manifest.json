@@ -61,9 +61,9 @@
       "schemas/sqlite-v1_6_0.json",
       "schemas/mysql-v1_6_0.json"
     ],
-    "000": [
-      "schemas/sqlite-000.json",
-      "schemas/mysql-000.json"
+    "v1_6_1": [
+      "schemas/sqlite-v1_6_1.json",
+      "schemas/mysql-v1_6_1.json"
     ]
   },
   "sqlite_baselines": {
@@ -112,7 +112,7 @@
     "v1_6_0": [
       "ecebbef5e9c33c1445a3686a1e6753b7e513c13db70ab8fe79483eceba1930c7"
     ],
-    "000": [
+    "v1_6_1": [
       "7a748a60138e2c22057ed757927573a77790efa55956119138f07fed7e79b9ad"
     ]
   },
@@ -427,7 +427,7 @@
       "portable_storage",
       "atomic_memory_evidence_projection"
     ],
-    "000": [
+    "v1_6_1": [
       "source_collection",
       "portable_storage",
       "atomic_memory_evidence_projection"
@@ -456,7 +456,7 @@
     "schemas/mysql-v1_5_0_005.json",
     "schemas/mysql-v1_6_0.json",
     "schemas/mysql-v1_5_0_006.json",
-    "schemas/mysql-000.json"
+    "schemas/mysql-v1_6_1.json"
   ],
   "mysql_history": "mysql",
   "mysql_schema_extensions": {

@@ -12,13 +12,18 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Install the alias projection through the registered MySQL DDL executor."""
+"""Register the disposable historical Atomic Memory alias projection."""
 
-from alembic import context
+import json
+from pathlib import Path
 
-revision = "000"
+from alembic import op
+
+revision = 'v1_6_1'
 down_revision = "v1_6_0"
 
 
-def upgrade() -> None:
-    context.config.attributes["execute_revision"](revision)
+def upgrade():
+    resource = Path(__file__).parents[1] / 'schemas/sqlite-v1_6_1.json'
+    for statement in json.loads(resource.read_text(encoding="utf-8"))["statements"]:
+        op.get_bind().exec_driver_sql(statement)
