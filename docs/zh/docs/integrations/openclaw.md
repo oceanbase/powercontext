@@ -25,16 +25,23 @@ powercontext setup openclaw
 powercontext setup openclaw --source .
 ```
 
-`setup openclaw` 会用 pnpm 构建插件，通过 `openclaw plugins install --link --force` 安装，把它启用为 `memory`
-插件槽，把 PowerContext 工具加入 `tools.alsoAllow`，并重启 OpenClaw gateway。它不会启动 Server。启动 Server 后，
-开启新的 OpenClaw 会话：
+`setup openclaw` 会用 pnpm 构建插件，用 `pnpm pack` 打包，再通过
+`openclaw plugins install --force --no-enable <archive>` 安装该归档。随后它只补充缺失的激活设置：启用插件，把它选为
+`memory` 插件槽，开启 `autoRecall`、`autoCapture` 和会话访问，在首次激活时把 PowerContext 工具加入
+`tools.alsoAllow`，并重启 OpenClaw gateway。如果你已禁用或拒绝该插件、在非空的 `plugins.allow` 中没有列出它，
+或选择了其他 memory 插件，setup 不会激活它。它不会启动 Server。启动 Server 后，开启新的 OpenClaw 会话：
 
 ```bash
 powercontext server run
 openclaw
 ```
 
-插件要求 OpenClaw 2026.8.1-beta.2 或更新版本。
+setup 和插件都要求 OpenClaw 2026.8.1-beta.2 或更新版本。`plugins install` 不支持 `--no-enable` 的版本（如
+2026.8.1）会在安装时启用插件。在这些版本上，setup 运行
+`openclaw plugins install --force --accept-capabilities <archive>`（仅当该版本列出 `--accept-capabilities` 时才传入），
+并先检查安装不会覆盖你的选择。如果 `plugins.deny` 列出了该插件、`plugins.allow` 非空且不含该插件，
+或在该插件和全部插件都未被禁用时 `plugins.slots.memory` 选择了其他插件，setup 会直接停止，不做任何改动。在这些版本上，
+插件在安装完成时即已激活，早于 setup 写入其 endpoint；如果之后的 setup 步骤失败，请排除原因后重新运行 setup。
 
 ## 数据流与捕获控制
 
@@ -212,17 +219,23 @@ gateway 在 Chat Completions 路由上转发流式请求，并原样放行流式
 - 请让 Core 运行在非 enforcing 隐私模式（`disabled`、`shadow` 或 `advisory`）。OpenClaw 不向自定义 provider 发送 `store`
   字段，因此 enforcing 模式的 Core 会暂缓它的每个 Responses 请求，gateway 返回 HTTP 400。gateway 在启动时发现 Core
   的模式，修改模式后请重启 gateway。
-- 任何隐私模式下，Core 都需要为 `PC_GATEWAY_UPSTREAM_PROFILE` 指定的 profile（未设置时为 `default`）配置目标。
-  没有目标时，Core 以 `target_unsupported` 暂缓每个请求，gateway 返回 HTTP 400。
-  见[配置受支持的目标](../operate/inference-protection.md#配置受支持的目标)。
-- 把 `PC_GATEWAY_UPSTREAM_URL_RESPONSES` 和 `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` 设为供应商的 Responses 端点和密钥，
-  设置 `PC_GATEWAY_SEDIMENT=on`；Core 启用鉴权时还要设置 `PC_GATEWAY_CORE_TOKEN`。
+- 此处使用 Responses 路由，应将 `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` 设为 Core 中 endpoint、`openai-responses`
+  协议和模型均匹配的 target profile。未设置时该路由返回 HTTP 501 `responses_route_disabled`。
+  将 `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` 设为该目标的服务商 Key，并设置 `PC_GATEWAY_SEDIMENT=on`。
+  不要设置 `PC_GATEWAY_UPSTREAM_URL*`；这些旧变量会导致启动失败。
+- 即使监听回环地址也必须设置非空 `PC_GATEWAY_API_KEY`，并将 `PC_GATEWAY_CORE_TOKEN` 设为已认证的服务身份。
+  Core 访问控制必须为 `enforced`；在所选 Scope 上授予 `gateway.user`，并在 `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID`
+  对应的 Server resource 上授予 `server.observer`（默认 deployment ID 为 `powercontext`）。本指南开启了采集，
+  因此还要授予 `scope.contributor`（包含 `scope.read`）来替代 `scope.viewer`。
+  详见[Gateway 认证与目标要求](../operate/deploy-server.md#网关模型目标)。
 - gateway 在 `PC_GATEWAY_DEFAULT_SCOPE` 指定的同一个 Scope 中准备和采集所有会话，而不是插件为每个会话或项目解析的
   Scope。请把插件的 `scopeId` 和 `PC_GATEWAY_DEFAULT_SCOPE` 设为同一个已有的 Scope。
-- 设置 `PC_GATEWAY_INJECTION=on`。组合部署默认只向带有 `X-PowerContext-Conversation-ID`
-  或其他可识别会话头的请求注入上下文。OpenClaw 2026.8.1 只向 OpenAI 自己的端点发送会话头，而 provider 的 `headers`
-  对每个会话都相同，因此 OpenClaw 的请求不会标识会话。开启注入后，gateway 为每个请求分别准备，包括工具循环步骤。不要在
-  provider 的 `headers` 中放固定的 `X-PowerContext-Conversation-ID`，否则 gateway 会把所有会话当作同一个会话。
+- OpenClaw 2026.8.1 只向 OpenAI 自己的端点发送会话头，而 provider 的 `headers` 对每个会话都相同，
+  因此 OpenClaw 的请求不会标识会话。组合部署（`PC_GATEWAY_CORE_UDS`）会改为推导会话：在自定义 provider 上，
+  OpenClaw 每次请求都发送会话的完整历史，开头是它的系统提示词和第一条用户消息，因此 gateway 每条用户消息准备一次，
+  并把结果重放给工具循环步骤。系统提示词和第一条消息都相同的会话会共享推导出的会话。独立运行的
+  gateway（`PC_GATEWAY_CORE_BASE`）只有设置 `PC_GATEWAY_INJECTION=on` 才会注入。不要在 provider 的 `headers`
+  中放固定的 `X-PowerContext-Conversation-ID`，否则 gateway 会把所有会话当作同一个会话。
 
 见[网关上下文注入](../operate/deploy-server.md#网关上下文注入)和[网关认证边界](../operate/deploy-server.md#网关认证边界)。
 

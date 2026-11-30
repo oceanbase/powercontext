@@ -735,6 +735,9 @@ capabilities = ["handoff"]
 id = "pc_handoff_continue:continue_handoff"
 capabilities = ["handoff"]
 [[toolsets.tools]]
+id = "pc_task_outcome:record_task_outcome"
+capabilities = ["task_outcome"]
+[[toolsets.tools]]
 id = "pc_experience_generate:generate_experience"
 capabilities = ["experience_read_or_generate"]
 [[toolsets.tools]]
@@ -1005,7 +1008,7 @@ mode = "unsupported"
 [integrations.evidence]
 implementation = ["integrations/hermes/plugins/powercontext/operations.py", "integrations/hermes/plugins/powercontext/commands.py"]
 documentation = ["docs/en/docs/integrations/hermes.md", "docs/zh/docs/integrations/hermes.md"]
-tests = ["tests/integrations/test_hermes_provider.py", "tests/test_automatic_prompt_privacy.py"]
+tests = ["tests/integrations/test_hermes_provider.py", "tests/test_automatic_prompt_privacy.py", "tests/integration_conformance/hermes/test_real_manager.py"]
 
 [[integrations]]
 id = "openclaw"
@@ -1030,7 +1033,7 @@ tests = ["integrations/openclaw/plugins/memory-powercontext/src/lifecycle.test.t
 id = "opencode"
 kind = "agent_host"
 availability = "master_only"
-capabilities = ["memory_read", "memory_write", "source_capture", "context_injection", "handoff", "experience_read_or_generate", "skill_read_or_generate", "candidate_review"]
+capabilities = ["memory_read", "memory_write", "source_capture", "context_injection", "handoff", "task_outcome", "experience_read_or_generate", "skill_read_or_generate", "candidate_review"]
 profiles = ["minimal"]
 toolsets = ["opencode-tools"]
 [integrations.lifecycle.pre_compaction]
@@ -1140,7 +1143,7 @@ toolsets = ["bub-tools", "bub-lifecycle"]
 [integrations.evidence]
 implementation = ["integrations/bub/src/powercontext_bub/tools.py", "integrations/bub/src/powercontext_bub/plugin.py"]
 documentation = ["integrations/bub/README.md"]
-tests = ["e2e/bub/tests/test_workload_catalog.py", "tests/e2e/test_bub_service_chain.py"]
+tests = ["e2e/bub/tests/test_workload_catalog.py", "e2e/bub/tests/test_bub_prompt_privacy.py", "tests/e2e/test_bub_service_chain.py"]
 
 [[integrations]]
 id = "dify"
