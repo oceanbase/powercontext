@@ -333,6 +333,7 @@ mod tests {
             title: "Fix it".into(),
             priority: crate::model::Priority::High,
             confidence: 0.9,
+            evidence: Default::default(),
             analysis: "analysis".into(),
             plan: "plan".into(),
             reply: "reply".into(),

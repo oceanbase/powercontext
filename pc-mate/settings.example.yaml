@@ -81,7 +81,6 @@ feishu:
     - chatId: oc_xxxxxxxxxxxxxxxx
       name: community
   directMessages: true
-  observeAllMessages: false
   botId: ""
   appId: ""
   allowed: []

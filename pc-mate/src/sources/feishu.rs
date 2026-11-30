@@ -292,7 +292,9 @@ pub fn parse_event(value: &Value, config: &FeishuConfig) -> Option<Trigger> {
         }
         config.bot_id.is_empty() && config.app_id.is_empty()
     });
-    if !direct && !config.observe_all_messages && !mentioned {
+    // RFC 2919 L92 excludes full group ingestion. There is no switch to widen this: an unaddressed
+    // message in a group is not a trigger, and the only ways in are a mention or a direct message.
+    if !direct && !mentioned {
         return None;
     }
 
@@ -308,7 +310,7 @@ pub fn parse_event(value: &Value, config: &FeishuConfig) -> Option<Trigger> {
     if text.is_empty() {
         return None;
     }
-    if !direct && !config.observe_all_messages {
+    if !direct {
         let lower = text.to_ascii_lowercase();
         let addressed_by_name = mentions.iter().any(|mention| {
             mention

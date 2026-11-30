@@ -240,6 +240,72 @@ pub enum Priority {
     Low,
 }
 
+/// The four pieces of evidence #2899 requires before a report may become a tracking issue.
+///
+/// Each field is a plain string: the report is written by a person or by an agent reading a person's
+/// message, and a missing field must be distinguishable from a field saying "not applicable".
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Evidence {
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub reproduction: String,
+    #[serde(default, rename = "expectedActual")]
+    pub expected_actual: String,
+    #[serde(default)]
+    pub logs: String,
+}
+
+impl Evidence {
+    /// The fields that are still empty, named the way the reply names them.
+    pub fn missing(&self) -> Vec<&'static str> {
+        let mut missing = Vec::new();
+        if self.version.trim().is_empty() {
+            missing.push("版本");
+        }
+        if self.reproduction.trim().is_empty() {
+            missing.push("复现步骤");
+        }
+        if self.expected_actual.trim().is_empty() {
+            missing.push("期望与实际");
+        }
+        if self.logs.trim().is_empty() {
+            missing.push("日志");
+        }
+        missing
+    }
+
+    pub fn is_complete(&self) -> bool {
+        self.missing().is_empty()
+    }
+
+    pub fn present_count(&self) -> usize {
+        4 - self.missing().len()
+    }
+}
+
+/// What #2899's confidence gate permits. The thresholds are on its own 0–10 scale.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfidenceGate {
+    /// `≥ 8` with all four evidence fields: a tracking issue may be drafted.
+    File,
+    /// `2 ≤ score < 8`, or `≥ 8` without complete evidence: a draft stays in the thread and a person
+    /// confirms it.
+    Draft,
+    /// `< 2`: say the evidence is insufficient. Never guess, never file.
+    Insufficient,
+}
+
+impl ConfidenceGate {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::File => "file",
+            Self::Draft => "draft",
+            Self::Insufficient => "insufficient",
+        }
+    }
+}
+
 fn default_confidence() -> f64 {
     0.8
 }
@@ -255,6 +321,8 @@ pub struct TriageVerdict {
     #[serde(default = "default_confidence")]
     pub confidence: f64,
     #[serde(default)]
+    pub evidence: Evidence,
+    #[serde(default)]
     pub analysis: String,
     #[serde(default)]
     pub plan: String,
@@ -267,6 +335,27 @@ pub struct TriageVerdict {
 }
 
 impl TriageVerdict {
+    /// #2899 states the gate on a 0–10 scale; the model answer is a 0–1 probability.
+    pub fn confidence_score(&self) -> f64 {
+        self.confidence.clamp(0.0, 1.0) * 10.0
+    }
+
+    /// Which action the confidence gate allows.
+    ///
+    /// High confidence alone is not enough to file: #2899 requires the four evidence fields as well,
+    /// so a confident verdict with an empty evidence block is a draft, not a filing.
+    pub fn gate(&self) -> ConfidenceGate {
+        let score = self.confidence_score();
+        if score < 2.0 {
+            return ConfidenceGate::Insufficient;
+        }
+        if score >= 8.0 && self.evidence.is_complete() {
+            ConfidenceGate::File
+        } else {
+            ConfidenceGate::Draft
+        }
+    }
+
     pub fn is_actionable(&self) -> bool {
         !matches!(self.category, TriageCategory::Other)
             && !matches!(self.decision, TriageDecision::Ignore)
@@ -430,4 +519,95 @@ pub struct TicketSummary {
     pub title: String,
     pub updated_at: DateTime<Utc>,
     pub ticket_dir: PathBuf,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn verdict(confidence: f64, evidence: Evidence) -> TriageVerdict {
+        TriageVerdict {
+            category: TriageCategory::BugReport,
+            decision: TriageDecision::Implement,
+            title: "startup fails after upgrade".into(),
+            priority: Priority::High,
+            confidence,
+            evidence,
+            analysis: String::new(),
+            plan: String::new(),
+            reply: String::new(),
+            labels: Vec::new(),
+            reason: String::new(),
+        }
+    }
+
+    fn complete_evidence() -> Evidence {
+        Evidence {
+            version: "1.6.0 / linux-amd64".into(),
+            reproduction: "upgrade, then start".into(),
+            expected_actual: "expected a clean start, saw exit 1".into(),
+            logs: "paste#L12".into(),
+        }
+    }
+
+    #[test]
+    fn the_confidence_gate_uses_the_2899_scale() {
+        assert_eq!(
+            verdict(0.1, complete_evidence()).gate(),
+            ConfidenceGate::Insufficient
+        );
+        assert_eq!(
+            verdict(0.5, complete_evidence()).gate(),
+            ConfidenceGate::Draft
+        );
+        assert_eq!(
+            verdict(0.9, complete_evidence()).gate(),
+            ConfidenceGate::File
+        );
+    }
+
+    #[test]
+    fn high_confidence_without_evidence_is_a_draft_not_a_filing() {
+        // #2899 requires the four evidence fields as well as the score, so confidence alone must not
+        // open the filing path.
+        assert_eq!(
+            verdict(0.95, Evidence::default()).gate(),
+            ConfidenceGate::Draft
+        );
+        assert_eq!(
+            verdict(
+                0.95,
+                Evidence {
+                    logs: "one line".into(),
+                    ..Default::default()
+                }
+            )
+            .gate(),
+            ConfidenceGate::Draft
+        );
+    }
+
+    #[test]
+    fn missing_evidence_is_named_in_the_order_people_look_for_it() {
+        let missing = Evidence {
+            version: "1.6.0".into(),
+            ..Default::default()
+        }
+        .missing();
+        assert_eq!(missing, vec!["复现步骤", "期望与实际", "日志"]);
+        assert!(!Evidence::default().is_complete());
+        assert_eq!(Evidence::default().present_count(), 0);
+        assert_eq!(complete_evidence().present_count(), 4);
+    }
+
+    #[test]
+    fn a_question_is_never_implemented() {
+        let mut question = verdict(1.0, complete_evidence());
+        question.category = TriageCategory::Question;
+        question.decision = TriageDecision::Answer;
+        assert!(!question.wants_implementation());
+        // Even a mistaken `implement` decision on a question does not open the implementation path.
+        question.decision = TriageDecision::Implement;
+        assert!(!question.wants_implementation());
+    }
 }

@@ -185,7 +185,6 @@ pub struct FeishuConfig {
     pub cli: String,
     pub chats: Vec<FeishuChat>,
     pub direct_messages: bool,
-    pub observe_all_messages: bool,
     pub bot_id: String,
     pub app_id: String,
     pub allowed: Vec<String>,
@@ -198,7 +197,6 @@ impl Default for FeishuConfig {
             cli: "lark-cli".into(),
             chats: Vec::new(),
             direct_messages: true,
-            observe_all_messages: false,
             bot_id: String::new(),
             app_id: String::new(),
             allowed: Vec::new(),
@@ -501,7 +499,6 @@ feishu:
   cli: lark-cli
   chats: []
   directMessages: true
-  observeAllMessages: false
   botId: ""
   appId: ""
   allowed: []

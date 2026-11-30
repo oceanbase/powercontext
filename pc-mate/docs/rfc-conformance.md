@@ -16,6 +16,8 @@ does not, so a reviewer does not have to infer either from prose.
 | Only a verified bot identity is ignored, so the bot does not answer itself | `FeishuSource` compares `bot_id`/`app_id` | `parse` unit tests |
 | Unaddressed group chatter is not ingested by default | `observe_all_messages: false` (default) requires a mention or a direct message | `a_message_without_a_mention_is_ignored` |
 | A lesson is recorded only when it is actionable | `parse_lesson` requires both `rule` and `why`; `rule: none` records nothing | `a_lesson_is_recorded_only_when_it_is_actionable` |
+| Confidence decides the action (#2899) | `TriageVerdict::gate`: `< 2` answers that evidence is missing, `2..8` drafts in the thread, `≥ 8` **and** all four evidence fields may file | `the_confidence_gate_uses_the_2899_scale`, `high_confidence_without_evidence_is_a_draft_not_a_filing` |
+| Group ingestion cannot be widened | `FeishuSource` accepts only a mention or a direct message; the `observe_all_messages` switch is gone | `group_message_requires_a_mention` |
 | Credentials stay out of state and logs | `Settings::agent.environment()` allowlist; no secret is written by `StateStore` | `env_allowlist_excludes_unknown_variables` |
 | One poller at a time | `StateStore::lock` holds `poll.lock` with `fs2` | `seen_keys_survive_reopen` |
 
@@ -34,22 +36,17 @@ These are not implemented. Each is a real gap, not a local substitute that looks
    source. Here `meta/seen.json` is the dedupe record and it is written *after* the side effect
    (reply, ticket), so a crash between the two replays the trigger. Moving the dedupe write before
    the side effect, inside a transaction, is the next change.
-2. **Confidence gate.** `TriageVerdict.confidence` is parsed and logged but no branch reads it, so
-   #2899's "high confidence files a ticket, middle confidence drafts, low confidence declines" rule
-   does not exist yet.
-3. **Lifecycle and evidence-bound confirmation.** There is no case state machine, no confirmation
+2. **Lifecycle and evidence-bound confirmation.** There is no case state machine, no confirmation
    record, and no rule that only a reporter confirmation or a maintainer's verified evidence resolves
    an issue. `TicketState` is a delivery state, not a case lifecycle.
-4. **Approval and audit.** Nothing is written to any system of record other than the reply itself,
+3. **Approval and audit.** Nothing is written to any system of record other than the reply itself,
    and there is no approval step bound to the exact text a reviewer saw.
-5. **Usage record.** The RFC asks for what was recalled, what the answer cited, and the evidence
+4. **Usage record.** The RFC asks for what was recalled, what the answer cited, and the evidence
    reference. None of that is stored.
-6. **Group ingestion switch.** `observe_all_messages` can be turned on, which would ingest full group
-   history — the thing RFC L92 excludes. The default is off, but the switch should not exist.
-7. **Knowledge-base ingestion.** The PowerContext `knowledge-base` plugin has no public contract this
+5. **Knowledge-base ingestion.** The PowerContext `knowledge-base` plugin has no public contract this
    repository can verify against a running Core, so nothing is imported. A guessed endpoint plus a
    fixture test would look like conformance and prove nothing.
-8. **Real-platform acceptance.** Every test runs against scripted adapters. Feishu delivery, GitHub
+6. **Real-platform acceptance.** Every test runs against scripted adapters. Feishu delivery, GitHub
    replies and real model runs are unverified.
 
 ## Out of scope by the RFC

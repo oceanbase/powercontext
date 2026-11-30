@@ -20,8 +20,8 @@ use chrono::Utc;
 use crate::config::Settings;
 use crate::keynotes::KeynotesManager;
 use crate::model::{
-    AgentReport, Lesson, ReplyRecord, ReportState, Source, Ticket, TicketState, TriageDecision,
-    TriageMode, TriageRecord, Trigger,
+    AgentReport, ConfidenceGate, Lesson, ReplyRecord, ReportState, Source, Ticket, TicketState,
+    TriageDecision, TriageMode, TriageRecord, TriageVerdict, Trigger,
 };
 use crate::runner::{AgentRun, AgentRunner};
 use crate::site::SiteCache;
@@ -157,6 +157,76 @@ impl Workflow {
                 replied: false,
                 implemented: false,
             });
+        }
+
+        // #2899's confidence gate decides the action before anything is filed or promised, so it is
+        // checked here rather than being left to whether the model happened to write an implement
+        // decision. Two outcomes stop the pipeline early.
+        match verdict.gate() {
+            ConfidenceGate::Insufficient => {
+                let reply = insufficient_evidence_reply(&verdict);
+                let reply_id = match self.reply(&trigger, &reply).await {
+                    Ok(id) => id,
+                    Err(error) => {
+                        self.state.append_main_log(&format!(
+                            "insufficient-evidence reply failed for {}: {error:#}",
+                            trigger.id
+                        ))?;
+                        None
+                    }
+                };
+                record.replied = reply_id.is_some();
+                record.reply_id = reply_id;
+                self.state.append_triage_log(
+                    &trigger.id,
+                    &format!(
+                        "gate={} score={:.1}",
+                        ConfidenceGate::Insufficient.as_str(),
+                        verdict.confidence_score()
+                    ),
+                )?;
+                self.state.save_triage(&record)?;
+                let replied = record.replied;
+                return Ok(ProcessOutcome {
+                    triage: record,
+                    ticket: None,
+                    replied,
+                    implemented: false,
+                });
+            }
+            // A draft stays in the thread: a person decides whether it becomes a tracking issue.
+            ConfidenceGate::Draft if verdict.wants_implementation() => {
+                let reply = draft_reply(&verdict, self.settings.triage.max_reply_chars);
+                let reply_id = match self.reply(&trigger, &reply).await {
+                    Ok(id) => id,
+                    Err(error) => {
+                        self.state.append_main_log(&format!(
+                            "draft reply failed for {}: {error:#}",
+                            trigger.id
+                        ))?;
+                        None
+                    }
+                };
+                record.replied = reply_id.is_some();
+                record.reply_id = reply_id;
+                self.state.append_triage_log(
+                    &trigger.id,
+                    &format!(
+                        "gate={} score={:.1}",
+                        ConfidenceGate::Draft.as_str(),
+                        verdict.confidence_score()
+                    ),
+                )?;
+                self.state.save_triage(&record)?;
+                let replied = record.replied;
+                return Ok(ProcessOutcome {
+                    triage: record,
+                    ticket: None,
+                    replied,
+                    implemented: false,
+                });
+            }
+            _ => {}
         }
 
         let should_reply =
@@ -506,6 +576,31 @@ pub struct SiteCacheRefresh {
     pub warnings: Vec<String>,
 }
 
+/// #2899's lower gate: say the report is not actionable yet, name what is missing, and file nothing.
+fn insufficient_evidence_reply(verdict: &TriageVerdict) -> String {
+    let missing = verdict.evidence.missing();
+    if missing.is_empty() {
+        // Every field was filled but the verdict was still uncertain: say that, rather than blaming
+        // detail that is already there.
+        return "这个报告我无法可靠定位（置信度过低）。请补充你实际执行的操作和观察到的结果，我再重新判断；在此之前我不会猜测原因，也不会建跟踪单。"
+            .to_string();
+    }
+    format!(
+        "目前的描述还不足以定位问题：缺少{}。补齐后我会继续跟进；在证据齐备之前我不会猜测原因，也不会建跟踪单。",
+        missing.join("、")
+    )
+}
+
+/// #2899's middle band: a draft in the thread, which a person confirms before anything is filed.
+fn draft_reply(verdict: &TriageVerdict, max_chars: usize) -> String {
+    let body = format_reply(verdict, max_chars);
+    format!(
+        "{body}\n\n_草稿：置信度 {:.1}/10，四项证据已齐 {}/4。维护者确认后才转为跟踪单。_",
+        verdict.confidence_score(),
+        verdict.evidence.present_count()
+    )
+}
+
 /// The reply a proposal sends. It never claims the change was made, because none was.
 fn proposal_reply(ticket: &Ticket, report: &AgentReport) -> String {
     let mut lines = vec![format!("**{}**", ticket.verdict.title.trim())];
@@ -606,6 +701,7 @@ mod tests {
             title: "Fix startup".into(),
             priority: Priority::High,
             confidence: 0.9,
+            evidence: Default::default(),
             analysis: "verified".into(),
             plan: "edit src/lib.rs and test".into(),
             reply: "working on it".into(),
@@ -653,5 +749,27 @@ mod tests {
             Some("It belongs in config.rs.".to_string())
         );
         assert_eq!(first_paragraph("## Only heading"), None);
+    }
+
+    #[test]
+    fn the_insufficient_reply_names_what_is_missing_and_files_nothing() {
+        let mut verdict = ticket().verdict.clone();
+        verdict.confidence = 0.0;
+        let reply = insufficient_evidence_reply(&verdict);
+        assert!(reply.contains("版本"));
+        assert!(reply.contains("日志"));
+        assert!(reply.contains("不会建跟踪单"));
+    }
+
+    #[test]
+    fn a_draft_reply_says_it_is_a_draft_and_how_much_evidence_exists() {
+        let mut verdict = ticket().verdict.clone();
+        verdict.confidence = 0.5;
+        verdict.reply = "看起来是配置项没对齐。".into();
+        let reply = draft_reply(&verdict, 1000);
+        assert!(reply.contains("草稿"));
+        assert!(reply.contains("5.0/10"));
+        assert!(reply.contains("0/4"));
+        assert!(reply.contains("看起来是配置项没对齐"));
     }
 }
