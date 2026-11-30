@@ -38,6 +38,46 @@ The following is an illustrative scenario, not a description of a defect in an a
 
 If resolution is blocked, record the reason and next check time. Users can pause follow-up, and recurring problems can reopen. One GitHub issue may link to several community problems, each with independent resolution confirmation.
 
+```mermaid
+flowchart TD
+    ask["Question · clarify environment and symptoms"] --> recall["PC retrieval · check scope, revision, and applicability"]
+    recall --> track["Explicit tracking · Case, owner, next action"]
+    track --> publish{"Need a public issue and approval obtained?"}
+    publish -->|Yes| issue["Find or create issue · link evidence"]
+    publish -->|No| follow["Durable follow-up · distinguish merge and release"]
+    issue --> follow
+    follow --> verify{"Reporter confirmation or maintainer verification evidence?"}
+    verify -->|No · wait, pause, or investigate| follow
+    verify -->|Yes| resolved["Resolve Case · invalidate old reminders"]
+    resolved --> approve{"Reusable conclusion approved?"}
+    approve -->|Yes| save["PC capture · track save and indexing separately"]
+    approve -->|No| endcase["Keep outcome evidence only"]
+    save --> reuse["Later recall · recheck conditions; review Experience / Skill"]
+    classDef pc fill:#e6f5f2,stroke:#168576,color:#163d37
+    classDef gate fill:#fff3d6,stroke:#bc8318,color:#5a410e
+    classDef app fill:#edf3fc,stroke:#587ab0,color:#203652
+    class recall,save,reuse pc
+    class publish,verify,approve gate
+    class ask,track,issue,follow,resolved,endcase app
+```
+
+Teal indicates PC knowledge capabilities; amber indicates steps requiring explicit confirmation. A merged PR still needs verification, and confirming resolution is separate from approving experience.
+
+## Worked example: startup failure after an upgrade
+
+The problem ID and versions below are illustrative, not real defects. The user has agreed to tracking and the destination group has enabled the Bot. Public publishing and knowledge writes still require separate confirmation.
+
+| Situation | User-visible interaction | PC-Mate and PC behavior |
+| --- | --- | --- |
+| Initial question | User: “Startup fails after upgrading to example version X.” PC-Mate asks for the prior version, environment, and a redacted error summary | Retain the original conversation; retrieve current documentation and historical cases from PC without guessing when evidence is insufficient |
+| Evidence collection | PC-Mate cites document revision D3 and asks the user to check configuration compatibility. The user provides reproduction steps and reports that the check did not resolve the failure | Save the actual attempt and outcome; do not record the recommendation as a verified solution |
+| Start follow-up | PC-Mate: “Tracking CASE-001. A maintainer has claimed it; reproduction is next. Publish this issue summary?” | Record ownership only after an explicit claim; verify the repository and search existing issues. Create a public issue only after a maintainer confirms its destination and body |
+| Fix progress | PC-Mate: “The linked PR is merged, but release evidence is not yet available. Follow-up remains active.” | Read current GitHub state and retain the fact; update progress without resolving the Case |
+| Verification and learning | User: “Retested successfully on example version Y in the same environment.” PC-Mate previews the outcome record and reusable conclusion for maintainer confirmation | Save the confirming actor, conditions, and evidence; resolve the Case and invalidate old reminders. Approved actions write memory or generate a pending Experience Candidate |
+| Similar problem in another conversation | PC-Mate: “Historical CASE-001 has similar symptoms; first we need to compare your version and error.” | Use a new ConversationKey and authorized exact knowledge revisions from PC. Do not automatically merge Cases or apply the old solution unconditionally |
+
+If issue creation times out, PC-Mate reports “Outcome pending confirmation” and checks whether the remote issue exists. If PC capture fails, it reports “Problem resolved; knowledge save awaiting retry.” Business outcomes, external actions, and knowledge accumulation are recorded separately; success in one does not imply completion of all three.
+
 ## Interaction and proactive follow-up
 
 | Interaction | PC-Mate behavior |
@@ -65,19 +105,56 @@ Automatic code changes, PR merges, arbitrary shell execution, full historical ch
 
 ## Application boundaries
 
-```text
-Channel / collaboration adapters          Follow-up scheduler
-              ↓                                  ↓
-           Validate → Durable application events ← Due events
-                                  ↓
-                         Unified execution entry
-                                  ↓
-              CaseService ↔ AgentRunner ↔ PC HTTP Client
-                                  ↓
-                  State, execution records, and outbox
-                                  ↓
-                       Delivery through adapters
+```mermaid
+flowchart TB
+    subgraph adapters["Adapters · protocol and presentation"]
+      feishu["Feishu · messages and actions"]
+      github["GitHub · issue / PR events and actions"]
+      future["Additional channels · capability declarations"]
+    end
+    subgraph app["PC-Mate · Rust application"]
+      intake["Unified entry · durable intake and deduplication"]
+      route["Routing · ConversationKey / CaseId / authorization"]
+      cases["CaseService<br/>Deterministic state and verification"]
+      agent["AgentRunner<br/>Context, model, and authorized tools"]
+      store[("SQLite · events, conversations, Cases, actions")]
+      scheduler["Recoverable follow-up scheduler"]
+      outbox["Outbox · approvals, delivery, reconciliation"]
+      client["PC HTTP Client<br/>Authorized Scopes and exact evidence references"]
+      intake --> route
+      route --> cases
+      route --> agent
+      agent -->|Propose authorized actions| cases
+      cases <--> store
+      route --> store
+      store --> scheduler --> intake
+      cases --> outbox
+      agent --> outbox
+      outbox <--> store
+      agent --> client
+      cases -->|Approved knowledge writes| client
+    end
+    subgraph pc["PowerContext · knowledge authority"]
+      knowledge["Knowledge bases · import, retrieval, lifecycle"]
+      memory["Memory and Sources · evidence and revisions"]
+      experience["Experience / Skill · review and reuse"]
+    end
+    feishu --> intake
+    github --> intake
+    future -.-> intake
+    outbox -->|Route by connection and destination| adapters
+    client --> knowledge
+    client --> memory
+    client --> experience
+    classDef service fill:#edf3fc,stroke:#587ab0,color:#203652
+    classDef durable fill:#fff3d6,stroke:#bc8318,color:#5a410e
+    classDef knowledge fill:#e6f5f2,stroke:#168576,color:#163d37
+    class intake,route,cases,agent,client service
+    class store,scheduler,outbox durable
+    class knowledge,memory,experience knowledge
 ```
+
+The three areas represent integrations, the PC-Mate application, and PC services. The unified entry handles events, CaseService owns deterministic business state, and AgentRunner invokes a model when needed. External side effects execute through recoverable action records.
 
 PC-Mate is an ordinary PC client using public HTTP APIs, without reading Core databases or internal modules. The application owns model calls, tool authorization, scheduling, and platform identity. PC owns knowledge and evidence storage, retrieval, and reuse governance.
 

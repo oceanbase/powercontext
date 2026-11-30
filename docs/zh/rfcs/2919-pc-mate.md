@@ -38,6 +38,46 @@ PC-Mate，中文名“小派”，是基于 PowerContext 服务的社区协作�
 
 如果暂时无法解决，记录阻塞原因和下一次检查时间。用户可以暂停跟进；重现问题可以重新打开。一个 GitHub issue 可以关联多个社区问题，每个问题分别确认解决。
 
+```mermaid
+flowchart TD
+    ask["提问 · 澄清环境与症状"] --> recall["PC 检索 · 校验权限、版本与适用条件"]
+    recall --> track["明确跟进 · 问题编号、负责人、下一步"]
+    track --> publish{"需要公开 issue 且已获批准？"}
+    publish -->|是| issue["查找或创建 issue · 关联证据"]
+    publish -->|否| follow["持久化跟进 · 区分合并与发布"]
+    issue --> follow
+    follow --> verify{"用户确认或维护者提供验证证据？"}
+    verify -->|否 · 等待、暂停或继续调查| follow
+    verify -->|是| resolved["问题解决 · 失效旧提醒"]
+    resolved --> approve{"可复用结论已获批准？"}
+    approve -->|是| save["PC 保存 · 分别跟踪写入与索引"]
+    approve -->|否| endcase["仅保留结果证据"]
+    save --> reuse["后续召回 · 复核条件；审核经验与 Skill"]
+    classDef pc fill:#e6f5f2,stroke:#168576,color:#163d37
+    classDef gate fill:#fff3d6,stroke:#bc8318,color:#5a410e
+    classDef app fill:#edf3fc,stroke:#587ab0,color:#203652
+    class recall,save,reuse pc
+    class publish,verify,approve gate
+    class ask,track,issue,follow,resolved,endcase app
+```
+
+图中青绿色表示 PC 的知识能力，琥珀色表示需要明确确认的步骤。PR 合并后仍需验证；确认解决与批准经验是不同动作。
+
+## 贯穿示例：升级后启动失败
+
+以下问题编号和版本均为说明流程的虚构值，不表示真实缺陷。用户已同意跟进，目标群已启用 Bot；涉及公开发布和知识写入时仍分别确认。
+
+| 场景 | 用户看到的交互 | 小派与 PC 的处理 |
+| --- | --- | --- |
+| 首次提问 | 用户：“升级到示例版本 X 后启动失败。”小派：“请提供原版本、运行环境和脱敏后的错误摘要。” | 保留原话题；通过 PC 查当前文档和历史案例，证据不足时不猜原因 |
+| 收集证据 | 小派：“当前文档要求检查配置兼容性，来源见文档版本 D3；请确认检查结果。”用户补充复现步骤，表示检查后仍失败 | 保存本次实际尝试及结果；不将建议记作已验证解决方案 |
+| 建立跟进 | 小派：“已跟进 CASE-001。维护者已认领；下一步是复现。是否发布以下问题摘要？” | 在明确认领后记录负责人；核对目标仓库并搜索已有 issue；维护者确认目标与正文后才创建公开 issue |
+| 修复有进展 | 小派：“关联 PR 已合并，尚无发布依据。问题仍在跟进。” | 从 GitHub 查询当前状态并记录事实；只更新进展，不将 Case 设为 resolved |
+| 验证与积累 | 用户：“在示例版本 Y、同一环境中复测通过。”小派展示结果记录及拟保存结论，维护者确认 | 保存确认者、验证条件和证据；解决 Case，使旧提醒失效；按批准动作写入记忆或生成待审核 Experience |
+| 另一个话题出现相似问题 | 小派：“历史 CASE-001 有相似症状，但需要先核对你的版本和错误是否匹配。” | 使用新 ConversationKey，按权限召回 PC 中的精确知识版本；不自动合并为同一 Case，也不无条件套用旧方案 |
+
+如果创建 issue 的请求超时，小派显示“结果待确认”，核对远端是否已创建；如果 PC 保存失败，则显示“问题已解决，知识保存待重试”。业务结果、外部动作和知识积累分别记录，不因其中一步成功而宣称全部完成。
+
 ## 交互与主动跟进
 
 | 交互 | 小派的行为 |
@@ -65,19 +105,57 @@ GitHub 首期承担 issue/PR 状态接入、显式创建 issue 和授权评论�
 
 ## 应用边界
 
-```text
-渠道 / 协作平台适配器                 跟进调度器
-          ↓                             ↓
-       接入校验 → 持久化应用事件 ← 到期事件
-                         ↓
-                    统一执行入口
-                         ↓
-             CaseService ↔ AgentRunner ↔ PC HTTP Client
-                         ↓
-               状态、执行记录与待发送动作
-                         ↓
-                   对应适配器交付
+```mermaid
+flowchart TB
+    subgraph adapters["适配器 · 协议与呈现"]
+      feishu["飞书 · 消息与交互"]
+      github["GitHub · issue / PR 事件与操作"]
+      future["其他渠道 · 能力声明"]
+    end
+    subgraph app["PC-Mate · Rust 应用"]
+      intake["统一入口 · 持久化接收与去重"]
+      route["路由 · ConversationKey / CaseId / 授权"]
+      cases["CaseService<br/>确定性状态与结果确认"]
+      agent["AgentRunner<br/>上下文、模型与授权工具"]
+      store[("SQLite · 事件、会话、问题、操作记录")]
+      scheduler["可恢复跟进调度"]
+      outbox["Outbox · 审批、投递与结果核对"]
+      client["PC HTTP Client<br/>授权 Scope 与精确证据引用"]
+      intake --> route
+      route --> cases
+      route --> agent
+      agent -->|提出授权操作| cases
+      cases <--> store
+      route --> store
+      store --> scheduler --> intake
+      cases --> outbox
+      agent --> outbox
+      outbox <--> store
+      agent --> client
+      cases -->|已批准的知识写入| client
+    end
+    subgraph pc["PowerContext · 知识权威"]
+      knowledge["知识库 · 导入、检索、生命周期"]
+      memory["记忆与 Source · 证据及版本"]
+      experience["Experience / Skill · 审核与复用"]
+    end
+    feishu --> intake
+    github --> intake
+    future -.-> intake
+    outbox -->|按连接与目标路由| adapters
+    client --> knowledge
+    client --> memory
+    client --> experience
+    classDef service fill:#edf3fc,stroke:#587ab0,color:#203652
+    classDef durable fill:#fff3d6,stroke:#bc8318,color:#5a410e
+    classDef knowledge fill:#e6f5f2,stroke:#168576,color:#163d37
+    class intake,route,cases,agent,client service
+    class store,scheduler,outbox durable
+    class knowledge,memory,experience knowledge
 ```
+
+图中三个区域分别表示接入、小派应用和 PC 服务。统一入口处理事件，CaseService 管理确定性业务状态，AgentRunner 按需调用模型；所有外部副作用通过可恢复的动作记录执行。
+
 
 小派作为 PC 的普通客户端，通过公开 HTTP API 使用服务，不直接读取 Core 数据库或内部模块。模型调用、工具授权、问题调度和平台身份归应用负责。PC 负责知识与证据的保存、检索及复用治理。
 
