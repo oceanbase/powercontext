@@ -60,6 +60,9 @@ def client_config(tmp_path: Path, monkeypatch) -> Path:
     # Removal reads every agent's registrations before it deletes a checkout; keep those reads off the real home.
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+    # Removal deletes each host's stored credential; keep those paths off the real home too.
+    monkeypatch.setenv("OPENCODE_CONFIG_DIR", str(tmp_path / "opencode"))
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "pi"))
     monkeypatch.chdir(tmp_path)
     return path
 
