@@ -25,16 +25,26 @@ A local checkout works as well:
 powercontext setup openclaw --source .
 ```
 
-`setup openclaw` builds the plugin with pnpm, installs it with `openclaw plugins install --link --force`, enables it
-as the `memory` plugin slot, adds the PowerContext tools to `tools.alsoAllow`, and restarts the OpenClaw gateway. It
-does not start the Server. Start the Server, then start a new OpenClaw session:
+`setup openclaw` builds the plugin with pnpm, packs it with `pnpm pack`, and installs the archive with
+`openclaw plugins install --force --no-enable <archive>`. It then adds only the activation settings that are absent:
+it enables the plugin, selects it for the `memory` plugin slot, turns on `autoRecall`, `autoCapture` and
+conversation access, adds the PowerContext tools to `tools.alsoAllow` on first activation, and restarts the OpenClaw
+gateway. If you have disabled or denied the plugin, left it out of a non-empty `plugins.allow`, or selected another
+memory plugin, setup leaves it inactive. It does not start the Server. Start the Server, then start a new OpenClaw
+session:
 
 ```bash
 powercontext server run
 openclaw
 ```
 
-The plugin requires OpenClaw 2026.8.1-beta.2 or newer.
+Setup and the plugin require OpenClaw 2026.8.1-beta.2 or newer. Releases whose `plugins install` has no
+`--no-enable`, such as 2026.8.1, enable a plugin while installing it. On those releases setup runs
+`openclaw plugins install --force --accept-capabilities <archive>` (`--accept-capabilities` only when the release
+lists it) and first checks that installation would not override your choices. It stops without changing anything if
+`plugins.deny` lists the plugin, `plugins.allow` is non-empty and omits it, or `plugins.slots.memory` selects another
+plugin while neither this plugin nor all plugins are disabled. On those releases the plugin is active as soon as
+installation finishes, before setup writes its endpoint; if a later setup step fails, fix the cause and rerun setup.
 
 ## Data flow and capture controls
 
@@ -43,7 +53,7 @@ both default to `true` and operate independently; restart the gateway after conf
 
 | Event/entry | Data sent | Direct recipient | Default/trigger | Disable | Effect when disabled |
 | --- | --- | --- | --- | --- | --- |
-| `before_prompt_build` | Latest user text (or prompt fallback) with recognized credentials replaced by `[REDACTED]`, bounded to 8192 UTF-8 bytes, plus Scope and prepare budget | Configured PowerContext Server; returned context enters the host model request | `autoRecall=true`, eligible private session | `autoRecall=false` | Automatic preparation/injection stops; capture and explicit tools remain independent |
+| `before_prompt_build` | Latest user text (or prompt fallback) with recognized credentials replaced by `[REDACTED]`, then trimmed; when longer than 8192 characters or 8192 UTF-8 bytes, cut to its most recent text within both bounds; plus Scope and prepare budget | Configured PowerContext Server; returned context enters the host model request | `autoRecall=true`, eligible private session | `autoRecall=false` | Automatic preparation/injection stops; capture and explicit tools remain independent |
 | Successful `agent_end` | Latest user text prefixed with `User:`, deterministic Source ID and origin metadata; nothing when the text contains a recognized credential | Configured PowerContext Server | `autoCapture=true`, eligible private session | `autoCapture=false` | New automatic Sources stop; recall and explicit writes remain available |
 | `before_compaction` | Same bounded latest-user Source when capture is enabled; Scope for bounded flush | Configured PowerContext Server | Best-effort boundary event | `autoCapture=false` disables new capture, not pending flush | Previously accepted positions can still be flushed; compaction is not blocked |
 | `session_end` / `gateway_stop` | Scope for flushing already accepted pending positions; no new transcript | Configured PowerContext Server | Pending positions and available extraction | No separate flush-off setting | Turning off capture prevents new Sources, but does not cancel existing pending work |
@@ -172,6 +182,104 @@ openclaw gateway restart
 Do not put credentials in the endpoint. The CLI and plugin reject non-loopback HTTP by default. Use HTTPS or explicitly
 set `POWERCONTEXT_OPENCLAW_ALLOW_INSECURE_HTTP=true` (or the plugin's `allowInsecureHttp` setting). HTTPS certificate
 validation stays enabled. See [Connect to a remote Server](../operate/connect-remote-server.md) for setup and saved consent.
+
+## Leave prompt-time context to the gateway
+
+This section is about the PowerContext gateway (`pc-gateway`), which sits between OpenClaw and its model provider. It is
+not OpenClaw's own Gateway, the service that runs OpenClaw's agents and restarts with `openclaw gateway restart`.
+
+When OpenClaw sends its model requests through the PowerContext gateway, the gateway prepares and injects context for
+each model request and, with `PC_GATEWAY_SEDIMENT=on`, captures the turn. Core checks every request the gateway forwards
+and rejects a prepared-context block that the gateway did not inject, in every privacy mode: Core answers HTTP 422 and
+the gateway returns HTTP 503 `gate_paused`. The plugin's recall adds such a block to each prompt, so turn recall off,
+and turn capture off because the gateway captures the turns instead. Then restart OpenClaw's Gateway:
+
+```bash
+openclaw config set plugins.entries.memory-powercontext.config.autoRecall false --strict-json
+openclaw config set plugins.entries.memory-powercontext.config.autoCapture false --strict-json
+openclaw gateway restart
+```
+
+The memory tools keep working; none of them prepares context. With capture off, the plugin sends no Sources, so its
+boundary flushes have nothing to flush; the Server's scheduled extraction processes the turns the gateway captures.
+Start a new OpenClaw session after the change, because OpenClaw can keep the context a plugin added to an earlier turn
+in the session transcript. Keep the defaults where OpenClaw calls its model directly, because the PowerContext gateway
+does not carry that traffic.
+
+Add a provider for the gateway's `/gateway/v1` with `api: "openai-responses"` to `~/.openclaw/openclaw.json`, use the
+gateway's `PC_GATEWAY_API_KEY` value as its `apiKey`, and select its model, for example
+`powercontext-gateway/approved-model`, as `agents.defaults.model.primary`:
+
+```json5
+{
+  models: {
+    providers: {
+      "powercontext-gateway": {
+        baseUrl: "http://127.0.0.1:8787/gateway/v1",
+        apiKey: "${PC_GATEWAY_KEY}",
+        api: "openai-responses",
+        models: [
+          { id: "approved-model", name: "Approved model", contextWindow: 128000, maxTokens: 32000 },
+        ],
+      },
+    },
+  },
+}
+```
+
+`PC_GATEWAY_KEY` must reach OpenClaw's Gateway service, for example through `~/.openclaw/.env`. On the Responses route
+the gateway calls the model without streaming and replays the checked response as a stream, so a streamed turn completes
+and is captured. With `api: "openai-completions"`, the gateway forwards a streamed request on the Chat Completions route
+and releases the stream unchanged; with `PC_GATEWAY_SEDIMENT=on`, it captures the completed turn from it.
+
+The PowerContext gateway accepts a model request of at most 1 MiB, measured after it injects context and adds its cost
+guidance, and configuration cannot raise this ceiling; see
+[Gateway byte capacity](../operate/deploy-server.md#gateway-byte-capacity). A request that arrives larger fails with
+HTTP 413, and one that grows past it through injection or cost guidance fails with HTTP 403
+`request_payload_too_large`, before the model is called. OpenClaw sends the session's full history on every request, so
+a long session reaches the ceiling unless OpenClaw compacts it first. Set `contextWindow` low enough that OpenClaw
+compacts well before a request reaches 1 MiB.
+
+According to the source of OpenClaw 2026.8.1-beta.2, its embedded agent compacts when the context that the model last
+reported, which includes the tool definitions and system prompt, exceeds `contextWindow` minus a reserve of at least
+20000 tokens. By default it checks after each run ends and before the next prompt, not between the model requests of
+a tool loop. The example's `128000` therefore compacts by 108,000 tokens at the latest, about 432 KB at four UTF-8
+bytes per token, and leaves the rest of the ceiling for injected context, cost guidance, JSON overhead, and the tool
+results of one run. This value is derived from OpenClaw's source and the ceiling; it was not measured.
+
+Configure Core and the gateway as well:
+
+- Run Core in a non-enforcing privacy mode (`disabled`, `shadow`, or `advisory`). OpenClaw sends no `store` field to a
+  custom provider, so an enforcing Core withholds each of its Responses requests and the gateway returns HTTP 400.
+  Restart the gateway after changing the mode, because it discovers the mode at startup.
+- For this Responses route, set `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` to a Core target whose endpoint,
+  `openai-responses` protocol and model match the request. Without it, the route returns HTTP 501
+  `responses_route_disabled`. Set `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` to the provider key and
+  `PC_GATEWAY_SEDIMENT=on`. Do not set `PC_GATEWAY_UPSTREAM_URL*`; these legacy variables prevent startup.
+- Set a nonempty `PC_GATEWAY_API_KEY` even on loopback, and set `PC_GATEWAY_CORE_TOKEN` to an authenticated service
+  identity. Core access control must be `enforced`; grant it `gateway.user` on every Scope that requests select with
+  `X-PowerContext-Scope-ID`, not only on `PC_GATEWAY_DEFAULT_SCOPE`, and `server.observer` on the Server resource for
+  `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID` (default `powercontext`). Because this guide enables capture, grant
+  `scope.contributor` (which includes `scope.read`) on those Scopes rather than `scope.viewer`.
+  See [Gateway authentication and target requirements](../operate/deploy-server.md#gateway-model-destination).
+- The gateway prepares and captures in the Scope that a request selects with `X-PowerContext-Scope-ID`, and uses
+  `PC_GATEWAY_DEFAULT_SCOPE` when the header is absent. OpenClaw sends a provider's static `headers` with each request
+  to that provider, so they can select one Scope for every OpenClaw session that uses the provider, not the Scope this
+  plugin resolves for each session or project. Set the plugin's `scopeId` to an existing Scope, and either add
+  `headers: { "X-PowerContext-Scope-ID": "<scope-id>" }` with that Scope to the `powercontext-gateway` provider or set
+  `PC_GATEWAY_DEFAULT_SCOPE` to it. Any client that can call the gateway can select any Scope that the gateway's Core
+  credential can access; see [Gateway request Scope](../operate/deploy-server.md#gateway-request-scope).
+- OpenClaw 2026.8.1 sends its session headers only to OpenAI's own endpoints, and a provider's `headers` are the same
+  for every session, so no OpenClaw request names a conversation. A combined deployment (`PC_GATEWAY_CORE_UDS`) infers
+  it instead: on a custom provider OpenClaw sends the session's full history on every request, opening with its system
+  prompt and the first user message, so the gateway prepares once per user message and replays that context to the
+  tool-loop steps. Sessions that open with the same system prompt and first message share an inferred conversation. A
+  standalone gateway (`PC_GATEWAY_CORE_BASE`) injects only with `PC_GATEWAY_INJECTION=on`. Do not put a fixed
+  `X-PowerContext-Conversation-ID` in the provider's `headers`, because the gateway would then treat every session as
+  one conversation.
+
+See [Gateway context injection](../operate/deploy-server.md#gateway-context-injection) and [Gateway authentication
+boundaries](../operate/deploy-server.md#gateway-authentication-boundaries).
 
 ## Verify the installation
 

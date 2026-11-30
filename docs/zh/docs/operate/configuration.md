@@ -54,8 +54,12 @@ MemoryWriteGate 采用 fail-open 策略，只裁决写入，不修改权威历�
 `MEMORY_WRITE_GATE_PRIVACY_BOUNDARY=hosted_redacted` 和显式的 `MEMORY_WRITE_GATE_SANITIZER=known_secrets`。
 内置 sanitizer 覆盖已知的敏感环境变量/Codex 值及有限的 provider 前缀，不是通用的 PII 或口令检测器。sanitizer
 默认是 `none`；hosted-redacted 组合在未选择 sanitizer 时会以命名配置错误失败。
-合并结果仍遵守每个 Artifact 最多 32 个标签的限制。输入标签按规范化键去重后超过 32 个时，结果保留确定性选出的 32 个，
-合并及其 Source 窗口照常提交。选择顺序见[使用标签整理内容](../workflows/manage-artifact-tags.md#标签规则与存储)。
+合并结果遵守部署的 Artifact 标签上限：默认 32 个，可通过
+`POWERCONTEXT_SERVER_RUNTIME_TAG_MAX_PER_ARTIFACT` 提高到 256；查询标签上限默认 16，可通过
+`POWERCONTEXT_SERVER_RUNTIME_TAG_MAX_QUERY_LABELS` 提高到 64。两个设置都在重启后生效。
+要读写超过 32 个标签，客户端必须使用当前契约构建；旧契约构建的客户端会拒绝这些数据。
+输入标签按规范化键去重后超过生效上限时，结果保留确定性选出的该上限数量，合并及其 Source 窗口照常提交。
+选择顺序见[使用标签整理内容](../workflows/manage-artifact-tags.md#标签规则与存储)。
 
 ## 用户数据
 
@@ -95,6 +99,14 @@ Server 在下游解析之前按实际收到的字节限制请求体，默认上�
 并为 JSON envelope 留出空间。调低上限可能拒绝原本符合领域约束的操作。两个 HTTP 上限都必须是正整数。
 应按可用内存调整：64 个请求各保留 16 MiB，请求体本身就需要 1 GiB，尚未包括解析和业务开销。
 交给下游时会短暂复制一次已接收的请求体，随后释放输入缓冲。
+
+健康检查和已启用的 Dashboard 静态资源等不使用请求体的公开路由仍检查声明的 `Content-Length`，并跳过请求体缓冲。
+Dashboard 登录采用配置上限和 32 KiB 中较小的值。
+远程 Skill 注册仅接受 `POST`。除非启用 `POWERCONTEXT_SERVER_ALLOW_INSECURE_HTTP`，
+Server 在读取 JSON 请求体前要求连接使用 HTTPS 或来自回环地址。
+注册请求体上限取 8 KiB 和已配置的请求体上限中的较小值。
+远程 Skill reconciliation、Receipt 和包下载要求 Server 在读取请求体前验证 Receiver 凭据。
+
 按请求来源设置速率配额、上传超时、连接上限和跨 Server 进程的总额度由反向代理负责。
 
 MCP 使用 stateless Streamable HTTP，每次工具执行都采用当前请求的认证身份，不发放传输 Session ID，
@@ -113,6 +125,7 @@ MCP 使用 stateless Streamable HTTP，每次工具执行都采用当前请求�
 | `POWERCONTEXT_SERVER_PLUGIN_API_MAX_BODY_BYTES` | `33554432` | 插件接口（`/v1/plugins/{name}/api/...` 及 Dashboard 插件页面的转发）的请求体和响应体上限，替代上一项；插件路由可以声明更小的上限，不能超过此值 |
 | `POWERCONTEXT_SERVER_PLUGIN_HOST_PROCESSES` | `{}` | 按插件名覆盖插件声明的 `host_processes`，JSON 对象，例如 `{"knowledge-base": 4}`；值是每个 Server 进程中该插件宿主进程数的上限 |
 | `POWERCONTEXT_SERVER_PLUGIN_TOTAL_HOST_PROCESSES` | 未设置 | 每个 Server 进程中所有插件的宿主进程总数上限；达到上限时不再为负载增加进程，请求在已有进程上排队。每个插件常驻的第一个进程不受此限制 |
+| `POWERCONTEXT_SERVER_SOURCE_CONTENT_MAX_CHARS` | `200000` | 单条 Content Source 写入（采集、批量、Working Note 或创建 content Source）的生效字符上限，取值 `1` 到 `1000000`。调低后已有 Source 仍可读取，只有超过新上限的新采集会被拒绝。内置集成与 Gateway 仍按 20 万字符准备采集，尚未读取该端点，因此调低上限可能拒绝它们在新上限到 20 万之间的写入。`GET /v1/source-limits` 通过 `source_content_max_chars` 返回生效值 |
 | `POWERCONTEXT_SERVER_HTTP_MAX_CONCURRENT_REQUESTS` | `64` | 每进程进行中的外部 HTTP 请求上限，包括完整流式响应 |
 | `POWERCONTEXT_SERVER_WORKSPACE` | Server 启动目录 | 本机项目级 Agent Skill 目录的解析根目录 |
 | `POWERCONTEXT_SERVER_MCP_ENABLED` | `true` | 启用 Streamable HTTP MCP |
@@ -147,6 +160,8 @@ MCP 使用 stateless Streamable HTTP，每次工具执行都采用当前请求�
 | `POWERCONTEXT_SERVER_DATABASE_BUSY_TIMEOUT_MS` | `5000` | 业务连接等待 SQLite 单一写锁的毫秒数；它不约束用量记账，后者有自己的有界预算 |
 | `POWERCONTEXT_SERVER_RUNTIME_SCOPE_CACHE_SIZE` | `128` | Runtime 保留的非活动 scope composition 数量；进行中的 scope 不会被驱逐 |
 | `POWERCONTEXT_SERVER_RUNTIME_SOURCE_WINDOW_LIMIT` | `100` | 每次处理的 Source 日志位置上限；Memory 在生成超时后会缩小窗口 |
+| `POWERCONTEXT_SERVER_RUNTIME_TAG_MAX_PER_ARTIFACT` | `32` | 单个 Artifact 标签集的生效上限，取值 `1` 到 `256`；适用于标签替换、Dream/Catalog 审批和合并选标签 |
+| `POWERCONTEXT_SERVER_RUNTIME_TAG_MAX_QUERY_LABELS` | `16` | 单次标签查询或过滤的生效上限，取值 `1` 到 `64`；适用于标签查询以及 Artifact、Memory 标签过滤 |
 | `POWERCONTEXT_SERVER_RUNTIME_CONTEXT_ASSEMBLY_MAX_ENTRIES` | `8` | 显式 `assembly.sections[].limit` 之和的上限；正整数，各类别单独上限仍适用 |
 | `POWERCONTEXT_SERVER_RUNTIME_MEMORY_EXTRACTION_PROFILE` | `coding` | Memory 选择策略：`coding` 或 `conversation` |
 | `POWERCONTEXT_SERVER_RUNTIME_MEMORY_RERANK_ENABLED` | `false` | 在 Memory 粗召回后应用 listwise rerank |

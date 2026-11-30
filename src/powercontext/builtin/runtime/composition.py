@@ -512,7 +512,7 @@ def _artifact_merge_application(contexts: RelationalContexts, config: RuntimeCon
         artifacts=contexts.repositories.artifacts,
         adapter=ExperienceMergeAdapter(contexts.experience_index),
         security=ArtifactMergeAccess("experience"),
-        merge_tags=partial(merge_artifact_tags, family="experience"),
+        merge_tags=partial(merge_artifact_tags, family="experience", maximum=config.tag_max_per_artifact),
         preview_signer=signer,
     )
     return ArtifactMergeApplication(
@@ -837,6 +837,15 @@ async def open_builtin_runtime(  # noqa: C901
                 provider=contexts,
                 primary_database=contexts.database,
                 owner_write_transactions=True,
+                source_processing_families=tuple(
+                    sorted(
+                        set(processing_capabilities(config))
+                        | {binding.artifact_family for binding in processing_bindings}
+                        | ({"memory"} if contexts.memory_extraction else set())
+                        | ({"experience"} if contexts.experience_incubation else set())
+                        | ({"profile"} if contexts.profiles.generator is not None else set())
+                    )
+                ),
                 handoff_committer=contexts.commit_handoff,
                 capabilities=RuntimeCapabilities(
                     memory_extraction=contexts.memory_extraction,
@@ -1326,6 +1335,8 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
                 memory_write_gate=memory_write_gate,
                 decision_observation_retention_days=config.runtime.decision_observation_retention_days,
                 memory_rerank_candidate_limit=config.runtime.memory_rerank_candidate_limit,
+                tag_max_per_artifact=config.runtime.tag_max_per_artifact,
+                tag_max_query_labels=config.runtime.tag_max_query_labels,
                 recall_channel_weights=config.runtime.recall_channel_weights,
                 prompt_registry=prompt_registry,
                 prompt_demonstrators=prompt_demonstrators,
@@ -1410,6 +1421,8 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
             memory_reranker=memory_reranker,
             decision_model=decision_model,
             memory_rerank_candidate_limit=config.runtime.memory_rerank_candidate_limit,
+            tag_max_per_artifact=config.runtime.tag_max_per_artifact,
+            tag_max_query_labels=config.runtime.tag_max_query_labels,
             recall_channel_weights=config.runtime.recall_channel_weights,
             prompt_registry=prompt_registry,
             prompt_demonstrators=prompt_demonstrators,

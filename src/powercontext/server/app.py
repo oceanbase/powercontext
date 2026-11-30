@@ -22,6 +22,7 @@ import binascii
 import ipaddress
 import json
 import logging
+import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
 from copy import deepcopy
@@ -33,6 +34,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal, Protocol, TypeVar, ca
 from urllib.parse import quote, unquote
 from uuid import uuid4
 
+import rfc8785
 from fastapi import Depends, FastAPI, Header, Path, Query, Request, Response, status
 from fastapi import Path as PathParameter
 from fastapi.exceptions import RequestValidationError
@@ -685,6 +687,7 @@ from powercontext.http import (
     SkillPackageFile,
     SkillPackageManifest,
     SourceDefinitionManifest,
+    SourceLimits,
     SourceObservationReceipt,
     SourcePage,
     SourceRecord,
@@ -867,6 +870,7 @@ from powercontext.http._generated.operations import (
     GET_SKILL,
     GET_SKILL_PACKAGE_MANIFEST,
     GET_SOURCE,
+    GET_SOURCE_LIMITS,
     GET_STATS,
     GET_TOPIC_MEMORY,
     GET_TOPIC_MEMORY_PROCESSING_BLOCK,
@@ -952,6 +956,12 @@ from powercontext.http._generated.operations import (
     Operation,
 )
 from powercontext.http._generated.schema import OPENAPI_SCHEMA
+from powercontext.limits import (
+    MAX_QUERY_TAG_LABELS_CEILING,
+    MAX_SOURCE_CONTENT_CHARS,
+    MAX_SOURCE_CONTENT_CHARS_CEILING,
+    TagLimits,
+)
 from powercontext.server import mapping
 from powercontext.server.artifact_read_observation import observe_artifact_read
 from powercontext.server.atomic_memory import add_atomic_memory_routes
@@ -1226,6 +1236,8 @@ class _SkillApplication(Protocol):
 
 
 class _RemoteSkillApplication(Protocol):
+    async def authenticate_target(self, credential: str, /) -> None: ...
+
     async def list_targets(
         self,
         scope_id: str,
@@ -1503,6 +1515,7 @@ def create_app(
     access_mode: Literal["disabled", "enforced"] | None = None,
     authentication_provider: AuthenticationProvider | None = None,
     allow_insecure_remote_http: bool = False,
+    tag_limits: TagLimits | None = None,
 ) -> FastAPI:
     """Build the HTTP adapter around an optional Runtime application binding."""
 
@@ -1519,6 +1532,8 @@ def create_app(
     app.openapi_version = OPENAPI_VERSION
     app.state.plugin_manager = None
     app.state.plugin_api_max_body_bytes = 32 * 1024 * 1024
+    app.state.source_content_max_chars = MAX_SOURCE_CONTENT_CHARS
+    app.state.tag_limits = tag_limits or TagLimits()
     app.state.application = application
     app.state.capability_provider = capability_provider
     app.state.readiness_probe = readiness_probe
@@ -1585,10 +1600,7 @@ def create_app(
     @app.exception_handler(PowerContextError)
     @app.exception_handler(PersistenceError)
     async def application_error(request: Request, error: Exception) -> JSONResponse:
-        response_status, code, message, details = _map_error(error)
-        response = _error_response(response_status, code=code, message=message, details=details)
-        _set_error_headers(response, error)
-        return response
+        return _application_error_response(error)
 
     @app.exception_handler(Exception)
     async def unexpected_error(request: Request, error: Exception) -> JSONResponse:
@@ -1613,6 +1625,7 @@ def create_app(
     _add_route(app, GET_READINESS, get_readiness)
     _add_route(app, GET_SERVER_INFO, get_server_info)
     _add_route(app, GET_CAPABILITIES, get_capabilities)
+    _add_route(app, GET_SOURCE_LIMITS, get_source_limits)
     _add_route(app, LIST_PLUGINS, list_plugins)
     _add_route(app, GET_PLUGIN, get_plugin)
     _add_route(app, GET_PLUGIN_OPENAPI, get_plugin_openapi)
@@ -2100,6 +2113,15 @@ async def get_capabilities(request: Request) -> Capabilities:
     if added:
         value = value.model_copy(update={"artifact_families": [*value.artifact_families, *added]})
     return value
+
+
+async def get_source_limits(request: Request) -> SourceLimits:
+    """Report the deployment's effective Source capture limit; reads never depend on it."""
+
+    return SourceLimits(
+        source_content_max_chars=request.app.state.source_content_max_chars,
+        source_content_max_chars_ceiling=MAX_SOURCE_CONTENT_CHARS_CEILING,
+    )
 
 
 async def get_server_info(request: Request) -> ServerInfo:
@@ -2938,6 +2960,7 @@ async def create_source(
     if request.source_type != SourceType.CONTENT:
         return await _create_plugin_source(scope_id, request, response, http_request, application)
     _reject_reserved_handoff_receipt_content(request.content)
+    _require_source_content_length(http_request, request.content, ("body", "content"))
     result = await application.records.for_scope(scope_id).create_source(
         request.source_type,
         request.content,
@@ -3202,10 +3225,12 @@ def _list_artifacts_query(
     http_request: Request,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     cursor: Annotated[str | None, Query(min_length=1, max_length=4096)] = None,
-    tag: Annotated[list[str] | None, Query(min_length=1, max_length=16)] = None,
+    tag: Annotated[list[str] | None, Query(min_length=1, max_length=MAX_QUERY_TAG_LABELS_CEILING)] = None,
     tag_match: Annotated[TagMatch | None, Query()] = None,
 ) -> ListArtifactsRequest:
     _require_strict_query(http_request, {"limit", "cursor", "tag", "tag_match"}, repeatable={"tag"})
+    if tag is not None:
+        _require_tag_admission(http_request, len(tag), write=False, location=("query", "tag"))
     if tag is None and tag_match is not None:
         raise InvalidBaseAccessRequestError("tag_match", "requires at least one tag")
     return ListArtifactsRequest.model_validate({"limit": limit, "cursor": cursor, "tag": tag, "tag_match": tag_match})
@@ -3488,6 +3513,7 @@ async def replace_artifact_tags(
     application: Annotated[ServerApplication, Depends(_require_application)],
     if_match: Annotated[str | None, Header(alias="If-Match")] = None,
 ) -> ArtifactTagSet:
+    _require_tag_admission(http_request, len(request.tags), write=True, location=("body", "tags"))
     target = ArtifactTagTarget(family=_tag_family(family), artifact_id=artifact_id)
     if target.family == "atomic-memory":
         await _authorize_atomic_tag_write(http_request, scope_id, artifact_id, "replace_artifact_tags")
@@ -3534,6 +3560,28 @@ async def replace_memory_entry_tags(
     raise BaseOperationNotSupportedError("artifact_family", "memory", "entry tags")
 
 
+def _require_tag_admission(
+    request: Request,
+    count: int,
+    *,
+    write: bool,
+    location: tuple[str | int, ...],
+) -> None:
+    """Reject tag arrays beyond the deployment's effective policy, inside the contract ceiling."""
+
+    limits = request.app.state.tag_limits
+    limit = limits.max_per_artifact if write else limits.max_query_labels
+    if count > limit:
+        kind = "Artifact" if write else "query"
+        raise RequestValidationError([
+            {
+                "type": "too_long",
+                "loc": location,
+                "msg": f"tags must not exceed the deployment's {limit}-label {kind} limit.",
+            }
+        ])
+
+
 def _if_none_match_matches(if_none_match: str | None, etag: str) -> bool:
     if if_none_match is None:
         return False
@@ -3559,6 +3607,7 @@ async def query_artifact_tags(
     http_request: Request,
     application: Annotated[ServerApplication, Depends(_require_application)],
 ) -> ArtifactTagPage:
+    _require_tag_admission(http_request, len(request.tags), write=False, location=("body", "tags"))
     principal = current_principal()
     caller = (
         f"{principal.type}:{principal.id}"
@@ -3917,6 +3966,7 @@ def _source_record_response(value: RuntimeSourceRecord) -> SourceRecord:
         source_type=value.source_type,
         source_id=value.source_id,
         content=value.content,
+        metadata=value.metadata,
         position=value.position,
         content_digest=value.content_digest,
     )
@@ -4029,29 +4079,61 @@ def _require_report_size(estimated_bytes: int, report: Any) -> None:
     )
 
 
+def _source_content_characters(content: JsonValue) -> int:
+    """Characters of the stored Content Source text: raw for strings, canonical JSON otherwise."""
+
+    if isinstance(content, str):
+        return len(content)
+    try:
+        return len(rfc8785.dumps(cast(Any, content)).decode("utf-8"))
+    except (TypeError, ValueError):
+        # Persistence validates JSON content and reports the contract violation.
+        return 0
+
+
+def _require_source_content_length(request: Request, content: JsonValue, location: tuple[str | int, ...]) -> None:
+    """Enforce the deployment's effective Content Source limit behind the schema's storage ceiling."""
+
+    limit = request.app.state.source_content_max_chars
+    if _source_content_characters(content) > limit:
+        raise RequestValidationError([
+            {
+                "type": "string_too_long",
+                "loc": location,
+                "msg": f"Content must not exceed the deployment's {limit}-character Source limit.",
+            }
+        ])
+
+
 async def capture_content_source(
     request: CaptureContentSourceRequest,
+    http_request: Request,
     application: Annotated[ServerApplication, Depends(_require_application)],
 ) -> CaptureContentSourceResponse:
     _reject_reserved_handoff_receipt_content(request.content)
+    _require_source_content_length(http_request, request.content, ("body", "content"))
     result = await application.sources.for_scope(request.scope_id).capture(mapping.capture_request(request))
     return mapping.capture_response(result)
 
 
 async def capture_content_sources(
     request: CaptureContentSourcesRequest,
+    http_request: Request,
     application: Annotated[ServerApplication, Depends(_require_application)],
 ) -> CaptureContentSourcesResponse:
-    for item in request.sources:
+    for index, item in enumerate(request.sources):
         _reject_reserved_handoff_receipt_content(item.content)
+        _require_source_content_length(http_request, item.content, ("body", "sources", index, "content"))
     results = await application.sources.for_scope(request.scope_id).capture_many(mapping.capture_requests(request))
     return mapping.captures_response(results)
 
 
 async def capture_working_note(
     request: CaptureWorkingNoteRequest,
+    http_request: Request,
     application: Annotated[ServerApplication, Depends(_require_application)],
 ) -> CaptureContentSourceResponse:
+    _require_source_content_length(http_request, request.content, ("body", "content"))
     result = await application.sources.for_scope(request.scope_id).capture_working_note(
         mapping.working_note_capture_request(request)
     )
@@ -4581,6 +4663,10 @@ async def search_memory(
     application: Annotated[ServerApplication, Depends(_require_application)],
     http_request: Request,
 ) -> SearchMemoryResponse:
+    if request.tag_filter is not None:
+        _require_tag_admission(
+            http_request, len(request.tag_filter.tags), write=False, location=("body", "tag_filter", "tags")
+        )
     result = await _scoped_atomic_memory(application, request.scope_id).search(
         request.query,
         mode="text" if request.mode.value == "fts" else request.mode.value,
@@ -5001,6 +5087,10 @@ async def list_memory_entries(
     application: Annotated[ServerApplication, Depends(_require_application)],
     http_request: Request,
 ) -> ListMemoryEntriesResponse:
+    if request.tag_filter is not None:
+        _require_tag_admission(
+            http_request, len(request.tag_filter.tags), write=False, location=("body", "tag_filter", "tags")
+        )
     result = await _scoped_atomic_memory(application, request.scope_id).list(
         states=("active", "forgotten", "merged", "retired") if request.include_inactive else ("active",),
         limit=request.limit,
@@ -5577,6 +5667,20 @@ def _remote_skill_publication(publication: SkillPublication) -> RemoteSkillPubli
     })
 
 
+async def _authenticate_remote_skill_request(request: Request) -> Response | None:
+    try:
+        _require_secure_remote_transport(request)
+        if request.scope["path"] == ENROLL_REMOTE_SKILL_TARGET.path:
+            # The one-time enrollment code is in the size-limited JSON body.
+            return None
+        # The Receiver operation checks the credential again within its transaction.
+        credential = _target_credential(request)
+        await _require_application(request).remote_skills.authenticate_target(credential)
+    except (_RuntimeNotReadyError, PowerContextError, PersistenceError) as error:
+        return _application_error_response(error)
+    return None
+
+
 def _target_credential(request: Request) -> str:
     authorization = request.headers.get("authorization")
     if authorization is None:
@@ -6027,16 +6131,26 @@ async def approve_candidate(
         artifact = result.result_artifact
         if artifact is None:
             raise AccessUnavailableError("artifact_owner_pending")
-        await access.establish_artifact_owner(
-            ResourceRef.artifact(
-                request.scope_id,
-                family=artifact.family,
-                artifact_id=artifact.artifact_id,
-            ),
-            attestation.proposed_owner,
-            idempotency_key=bounded_idempotency_key("candidate-artifact-owner", request.scope_id, request.candidate_id),
-            context=_access_audit_context(APPROVE_CANDIDATE.operation_id),
-        )
+        try:
+            await access.establish_artifact_owner(
+                ResourceRef.artifact(
+                    request.scope_id,
+                    family=artifact.family,
+                    artifact_id=artifact.artifact_id,
+                ),
+                attestation.proposed_owner,
+                idempotency_key=bounded_idempotency_key(
+                    "candidate-artifact-owner", request.scope_id, request.candidate_id
+                ),
+                context=_access_audit_context(APPROVE_CANDIDATE.operation_id),
+            )
+        except AccessConflictError:
+            # Ownership migration may already have recorded this owner under its own idempotency key.
+            existing = await access.artifact_owner(
+                ResourceRef.artifact(request.scope_id, family=artifact.family, artifact_id=artifact.artifact_id)
+            )
+            if existing is None or existing.owner != attestation.proposed_owner:
+                raise
     return await _candidate_response(http_request, request.scope_id, result)
 
 
@@ -7001,6 +7115,17 @@ class _EncodedPathAPIRoute(APIRoute):
         return match, child_scope
 
 
+def _operation_error_status(error: Exception) -> tuple[int, str]:
+    """Classify an endpoint exception for logs, spans and metrics."""
+
+    # Endpoints may raise a validation error after dispatch, for example a deployment-configured
+    # Source limit. Report the 422 the exception handler returns instead of an internal failure.
+    if isinstance(error, (RequestValidationError, PydanticValidationError)):
+        return status.HTTP_422_UNPROCESSABLE_CONTENT, "invalid_request"
+    response_status, error_code, _, _ = _map_error(error)
+    return response_status, error_code
+
+
 def _observe_application_operation(
     app: FastAPI,
     operation: Operation[_RequestT, _ResponseT],
@@ -7038,7 +7163,7 @@ def _observe_application_operation(
                 _finish_span(span, "cancelled")
                 raise
             except Exception as error:
-                response_status, error_code, _, _ = _map_error(error)
+                response_status, error_code = _operation_error_status(error)
                 observe_artifact_read(
                     app.state.metrics,
                     operation.operation_id,
@@ -7290,6 +7415,13 @@ def _log_operation(
     if status_code is not None:
         extra["status_code"] = status_code
     log_safely(logger, level, message, exc_info=error, extra=extra)
+
+
+def _application_error_response(error: Exception) -> JSONResponse:
+    response_status, code, message, details = _map_error(error)
+    response = _error_response(response_status, code=code, message=message, details=details)
+    _set_error_headers(response, error)
+    return response
 
 
 def _error_response(
@@ -7675,6 +7807,7 @@ def _map_scope_error(error: Exception) -> tuple[int, str, str, dict[str, Any] | 
 
 
 _CANDIDATE_ERROR_REASONS = {
+    ("after_tags", "the candidate exceeds the deployment's"): ("after_tags", "tag_limit_exceeded"),
     ("artifacts", "must include the exact target"): ("artifact_refs", "target_not_in_artifact_refs"),
     ("artifacts", "new managed Skill lineage"): ("artifact_refs", "skill_lineage_not_permitted"),
     ("artifacts", "managed Skill lineage"): ("artifact_refs", "target_not_in_artifact_refs"),
@@ -7686,7 +7819,12 @@ _CANDIDATE_ERROR_REASONS = {
 def _candidate_error_details(error: InvalidCandidateError) -> dict[str, Any] | None:
     for (field, prefix), (public_field, reason) in _CANDIDATE_ERROR_REASONS.items():
         if error.field == field and error.detail.startswith(prefix):
-            return {"field": public_field, "reason": reason}
+            details: dict[str, Any] = {"field": public_field, "reason": reason}
+            if field == "after_tags":
+                limit = re.search(r"deployment's (\d+)-tag", error.detail)
+                if limit is not None:
+                    details["limit"] = int(limit.group(1))
+            return details
     # Internal-only fields (audit, basis, family) and reasons shared by several
     # public fields (evidence) have no stable name a caller can act on.
     return None
