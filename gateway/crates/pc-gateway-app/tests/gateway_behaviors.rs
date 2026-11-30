@@ -20,7 +20,10 @@ use std::{
     collections::{BTreeMap, VecDeque},
     path::Path,
     process::{Child, Command, Stdio},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
     time::Duration,
 };
 
@@ -189,18 +192,30 @@ impl Drop for Gateway {
         let _ = self.child.kill();
         let _ = self.child.wait();
         self.server.abort();
+        if std::thread::panicking() {
+            eprintln!(
+                "gateway at {}:\n{}",
+                self.base,
+                std::fs::read_to_string(&self.log).unwrap_or_default()
+            );
+        }
         let _ = std::fs::remove_file(&self.log);
     }
 }
 
-/// Outcome of one gateway startup attempt.
-enum Startup {
-    Ready,
-    /// The child exited after failing to bind the port chosen for it.
-    PortInUse,
-    /// The child exited for any other reason; startup must not be retried.
-    Exited(std::process::ExitStatus, String),
-    TimedOut,
+static NEXT_GATEWAY_LOG: AtomicUsize = AtomicUsize::new(0);
+
+fn bound_gateway_address(log: &str) -> Option<std::net::SocketAddr> {
+    let line = log
+        .lines()
+        .find(|line| line.contains("pc-gateway listening (port takeover mode)"))?;
+    let (_, suffix) = line.rsplit_once("127.0.0.1:")?;
+    let port: u16 = suffix
+        .split(|c: char| !c.is_ascii_digit())
+        .next()?
+        .parse()
+        .ok()?;
+    (port != 0).then(|| ([127, 0, 0, 1], port).into())
 }
 
 impl Gateway {
@@ -274,57 +289,38 @@ impl Gateway {
             .timeout(Duration::from_secs(10))
             .build()
             .unwrap();
-        // The gateway binds its own port, so probe a free one and hand it to the child. Between the
-        // probe and the child's bind another socket (including this process's outbound connections)
-        // can take it; the child then exits with AddrInUse, which is retried on a fresh port instead
-        // of failing the case. Any other startup exit is not a port race and fails immediately.
-        let mut attempts = 0;
-        let (child, address, log) = loop {
-            attempts += 1;
-            assert!(
-                attempts <= 5,
-                "gateway could not bind a free port in 5 attempts"
-            );
-            let reserved = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            let address = reserved.local_addr().unwrap();
-            drop(reserved);
-            let log = std::env::temp_dir().join(format!(
-                "pc-gateway-behavior-{}-{}.log",
-                std::process::id(),
-                address.port()
-            ));
-            let log_file = std::fs::File::create(&log).unwrap();
-            let mut child = Command::new(env!("CARGO_BIN_EXE_pc-gateway"))
-                .env_clear()
-                .env("PC_GATEWAY_LISTEN", address.to_string())
-                .env("PC_GATEWAY_CORE_BASE", &peer_base)
-                .env("PC_GATEWAY_UPSTREAM_PROFILE", "chat")
-                .env("PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES", "responses")
-                .env("PC_GATEWAY_CORE_TOKEN", "core-test-key")
-                .env("PC_GATEWAY_UPSTREAM_API_KEY", "provider-test-key")
-                .env("PC_GATEWAY_API_KEY", "gateway-test-key")
-                .env("PC_GATEWAY_INJECTION", "off")
-                .env("PC_GATEWAY_SEDIMENT", "off")
-                .envs(settings.iter().copied())
-                // Gateway diagnostics go to stdout/stderr; capture them per attempt and report
-                // them together with the exit status on failure.
-                .stdout(Stdio::from(log_file.try_clone().unwrap()))
-                .stderr(Stdio::from(log_file))
-                .spawn()
-                .unwrap();
-            let outcome = tokio::time::timeout(Duration::from_secs(10), async {
-                loop {
-                    if let Some(status) = child.try_wait().unwrap() {
-                        let output = std::fs::read_to_string(&log).unwrap_or_default();
-                        return if output.contains("Address already in use") {
-                            Startup::PortInUse
-                        } else {
-                            Startup::Exited(status, output)
-                        };
-                    }
-                    // Bound each probe on its own: an occupied port can accept a connection that
-                    // never answers, and one such probe must not consume the whole startup window
-                    // and hide the child's exit.
+        // Let the child allocate its own port and report it after bind. Probing a
+        // port released by the parent could accept another test gateway's health
+        // response and send requests to the wrong child.
+        let log = std::env::temp_dir().join(format!(
+            "pc-gateway-behavior-{}-{}.log",
+            std::process::id(),
+            NEXT_GATEWAY_LOG.fetch_add(1, Ordering::Relaxed),
+        ));
+        let log_file = std::fs::File::create(&log).unwrap();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_pc-gateway"))
+            .env_clear()
+            .env("PC_GATEWAY_LISTEN", "127.0.0.1:0")
+            .env("PC_GATEWAY_CORE_BASE", &peer_base)
+            .env("PC_GATEWAY_UPSTREAM_PROFILE", "chat")
+            .env("PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES", "responses")
+            .env("PC_GATEWAY_CORE_TOKEN", "core-test-key")
+            .env("PC_GATEWAY_UPSTREAM_API_KEY", "provider-test-key")
+            .env("PC_GATEWAY_API_KEY", "gateway-test-key")
+            .env("PC_GATEWAY_INJECTION", "off")
+            .env("PC_GATEWAY_SEDIMENT", "off")
+            .envs(settings.iter().copied())
+            .stdout(Stdio::from(log_file.try_clone().unwrap()))
+            .stderr(Stdio::from(log_file))
+            .spawn()
+            .unwrap();
+        let bound = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(status) = child.try_wait().unwrap() {
+                    return Err(format!("gateway exited during startup with {status}"));
+                }
+                let output = std::fs::read_to_string(&log).unwrap_or_default();
+                if let Some(address) = bound_gateway_address(&output) {
                     let probe = tokio::time::timeout(
                         Duration::from_millis(250),
                         client.get(format!("http://{address}/healthz")).send(),
@@ -332,32 +328,22 @@ impl Gateway {
                     .await;
                     if let Ok(Ok(response)) = probe {
                         if response.status().is_success() {
-                            return Startup::Ready;
+                            return Ok(address);
                         }
                     }
-                    tokio::time::sleep(Duration::from_millis(20)).await;
                 }
-            })
-            .await
-            .unwrap_or(Startup::TimedOut);
-            match outcome {
-                Startup::Ready => break (child, address, log),
-                Startup::PortInUse => {
-                    let _ = std::fs::remove_file(&log);
-                }
-                Startup::Exited(status, output) => {
-                    let _ = std::fs::remove_file(&log);
-                    panic!("gateway exited during startup with {status} ({address}):\n{output}");
-                }
-                Startup::TimedOut => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    let output = std::fs::read_to_string(&log).unwrap_or_default();
-                    let _ = std::fs::remove_file(&log);
-                    panic!("gateway startup timed out on {address}:\n{output}");
-                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
             }
-        };
+        })
+        .await
+        .unwrap_or_else(|_| Err("gateway startup timed out".into()));
+        let address = bound.unwrap_or_else(|reason| {
+            let _ = child.kill();
+            let _ = child.wait();
+            let output = std::fs::read_to_string(&log).unwrap_or_default();
+            let _ = std::fs::remove_file(&log);
+            panic!("{reason}:\n{output}");
+        });
         Self {
             child,
             server,
@@ -799,7 +785,12 @@ async fn an_internal_request_does_not_read_or_alter_existing_replay() {
             let sent = gateway.peers.sent.lock().unwrap();
             let payload = sent[index].1.as_ref();
             let checks = gateway.peers.checks.lock().unwrap();
-            assert_eq!(checks.len(), 2 * (index + 1));
+            let phases: Vec<_> = checks.iter().map(|check| &check["phase"]).collect();
+            assert_eq!(
+                checks.len(),
+                2 * (index + 1),
+                "{format}: request {index}, Core phases: {phases:?}"
+            );
             let send = &checks[2 * index];
             let release = &checks[2 * index + 1];
             assert_eq!(send["phase"], "before_send");
