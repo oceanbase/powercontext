@@ -2167,6 +2167,29 @@ fn degrade_setting_is_accepted_for_backward_compatibility() {
 }
 
 #[test]
+fn required_target_binding_rejects_unbound_startup() {
+    // requirement 模式是显式 fail-closed：Core 不能确认目标解析时必须启动失败，
+    // 而不是启动后在运行时才发现。
+    let output = Command::new(env!("CARGO_BIN_EXE_pc-gateway"))
+        .env_clear()
+        .env("PC_GATEWAY_LISTEN", "127.0.0.1:0")
+        .env("PC_GATEWAY_CORE_BASE", "http://127.0.0.1:9")
+        .env("PC_GATEWAY_API_KEY", "gateway-test-key")
+        .env("PC_GATEWAY_CORE_TOKEN", "core-test-key")
+        .env("PC_GATEWAY_TARGET_BINDING", "required")
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("PC_GATEWAY_TARGET_BINDING=required"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn invalid_default_feature_switches_reject_startup() {
     for setting in ["PC_GATEWAY_STEERING", "PC_GATEWAY_PREFIX_EXTRACTION"] {
         let mut child = Command::new(env!("CARGO_BIN_EXE_pc-gateway"))

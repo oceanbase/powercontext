@@ -523,7 +523,7 @@ async fn resolve_target_binding(
     link: link::CoreLink,
     caps: Option<&pc_gateway_types::ContextProtectionCapabilities>,
 ) -> TargetBinding {
-    use pc_gateway_core::{GateClient, GateError};
+    use pc_gateway_core::GateClient;
     let advertised = caps.is_some_and(|caps| {
         caps.check_versions
             .iter()
@@ -532,26 +532,40 @@ async fn resolve_target_binding(
     if !advertised {
         return TargetBinding::Unavailable;
     }
-    let value = match tokio::time::timeout(Duration::from_secs(10), link.access_principal()).await {
-        Ok(Ok(value)) => value,
-        Ok(Err(GateError::GateRejected(404))) => {
+    match tokio::time::timeout(Duration::from_secs(10), link.access_principal()).await {
+        Ok(result) => classify_access_probe(result),
+        Err(_) => {
+            tracing::warn!("Core access principal probe timed out");
+            TargetBinding::Unverified
+        }
+    }
+}
+
+/// 把一次 `/v1/access/me` 探测结果映射成绑定三态。
+///
+/// Core 广告了能力之后，只有「探测成功且确认是 enforced 模式下的 service 身份」才能
+/// 进 bound；404 表示端点不存在（旧 Core），属于确认不支持；其余失败（超时、5xx、
+/// 401/403、解码错误）都只是未确认，不能当作不支持。
+fn classify_access_probe(
+    result: Result<serde_json::Value, pc_gateway_core::GateError>,
+) -> TargetBinding {
+    use pc_gateway_core::GateError;
+    let value = match result {
+        Ok(value) => value,
+        Err(GateError::GateRejected(404)) => {
             tracing::warn!("Core access principal endpoint is not available (HTTP 404)");
             return TargetBinding::Unavailable;
         }
-        Ok(Err(GateError::GateUnavailable(reason))) => {
+        Err(GateError::GateUnavailable(reason)) => {
             tracing::warn!("Core access principal probe unavailable: {reason}");
             return TargetBinding::Unverified;
         }
-        Ok(Err(GateError::GateRejected(status))) => {
+        Err(GateError::GateRejected(status)) => {
             tracing::warn!("Core access principal probe rejected (HTTP {status})");
             return TargetBinding::Unverified;
         }
-        Ok(Err(GateError::Malformed(reason))) => {
+        Err(GateError::Malformed(reason)) => {
             tracing::warn!("Core access principal probe malformed: {reason}");
-            return TargetBinding::Unverified;
-        }
-        Err(_) => {
-            tracing::warn!("Core access principal probe timed out");
             return TargetBinding::Unverified;
         }
     };
@@ -732,5 +746,63 @@ mod injection_default_tests {
     fn unknown_values_never_enable_injection() {
         assert_eq!(injection_mode(Some("true"), true), Injection::Off);
         assert_eq!(injection_mode(Some(""), true), Injection::Off);
+    }
+}
+
+#[cfg(test)]
+mod target_binding_tests {
+    use super::{classify_access_probe, TargetBinding};
+    use pc_gateway_core::GateError;
+    use serde_json::json;
+
+    fn principal(kind: &str, mode: &str) -> serde_json::Value {
+        json!({
+            "principal": {"type": kind, "id": "svc"},
+            "mode": mode,
+            "resource_kinds": [],
+            "provider_capabilities": [],
+            "artifact_families": [],
+        })
+    }
+
+    #[test]
+    fn confirmed_service_identity_enables_binding() {
+        assert_eq!(
+            classify_access_probe(Ok(principal("service", "enforced"))),
+            TargetBinding::Confirmed
+        );
+    }
+
+    #[test]
+    fn non_service_or_disabled_identity_is_a_confirmed_absence() {
+        assert_eq!(
+            classify_access_probe(Ok(principal("user", "enforced"))),
+            TargetBinding::Unavailable
+        );
+        assert_eq!(
+            classify_access_probe(Ok(principal("service", "disabled"))),
+            TargetBinding::Unavailable
+        );
+    }
+
+    #[test]
+    fn missing_access_endpoint_is_a_confirmed_absence() {
+        assert_eq!(
+            classify_access_probe(Err(GateError::GateRejected(404))),
+            TargetBinding::Unavailable
+        );
+    }
+
+    #[test]
+    fn failed_discovery_of_an_advertised_capability_is_unverified() {
+        for error in [
+            GateError::GateRejected(401),
+            GateError::GateRejected(403),
+            GateError::GateRejected(503),
+            GateError::GateUnavailable("Core RPC transport failed".into()),
+            GateError::Malformed("decode access principal".into()),
+        ] {
+            assert_eq!(classify_access_probe(Err(error)), TargetBinding::Unverified);
+        }
     }
 }
