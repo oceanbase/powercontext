@@ -20,12 +20,14 @@ import asyncio
 import http.server
 import json
 import os
+import shlex
 import shutil
 import socket
 import subprocess
 import sys
 import threading
 import time
+import tomllib
 import urllib.request
 from contextlib import contextmanager
 from pathlib import Path
@@ -55,7 +57,7 @@ from powercontext_e2e.harbor_codex import PowerContextCodexAgent
 from powercontext_e2e.harbor_kimi_code import PowerContextKimiCodeAgent
 from powercontext_e2e.harbor_opencode import PowerContextOpenCodeAgent
 from powercontext_e2e.harbor_pi import PowerContextPiAgent
-from powercontext_e2e.hosts import host_adapter
+from powercontext_e2e.hosts import POWERCONTEXT_PACKAGE_PATHS, host_adapter
 from powercontext_e2e.runner import _job_config, prepare_runtime_task, require_runtime_models, run_tasks
 from powercontext_e2e.settings import (
     HarnessSettings,
@@ -1713,6 +1715,27 @@ def test_plugin_host_requires_a_model_and_the_server_url_before_any_run(monkeypa
     monkeypatch.setenv(host.model, "model-test")
     monkeypatch.setenv(host.server_url, "http://host-gateway:8000")
     require_runtime_models((_PAIRED_TASK,), adapter)
+
+
+def test_packaged_integrations_reach_both_server_and_agent_builds() -> None:
+    with (_REPOSITORY / "pyproject.toml").open("rb") as stream:
+        wheel = tomllib.load(stream)["tool"]["hatch"]["build"]["targets"]["wheel"]
+    packaged = {path for path in wheel["force-include"] if path.startswith("integrations/")}
+    mounted = {path for path in POWERCONTEXT_PACKAGE_PATHS if path.startswith("integrations/")}
+    copied = set()
+    dockerfile = (_REPOSITORY / "docker/Dockerfile").read_text(encoding="utf-8").replace("\\\n", " ")
+    for line in dockerfile.splitlines():
+        if not line.lstrip().upper().startswith("COPY "):
+            continue
+        parts = shlex.split(line, comments=True)
+        if not any(part.startswith("--from=") for part in parts):
+            copied.update(part.rstrip("/") for part in parts[1:-1] if part.startswith("integrations/"))
+    assert mounted == packaged, "Agent task mounts must include every packaged integration"
+    assert copied == packaged, "Server image inputs must include every packaged integration"
+    allowed = set((_REPOSITORY / ".dockerignore").read_text(encoding="utf-8").splitlines())
+    for path in packaged:
+        assert f"!{path}" in allowed, f"Docker context excludes {path}"
+        assert f"!{path}/**" in allowed, f"Docker context excludes the files inside {path}"
 
 
 def test_bub_task_package_builds_from_its_mounted_sources(tmp_path: Path) -> None:
