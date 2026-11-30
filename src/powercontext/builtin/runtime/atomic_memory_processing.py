@@ -136,7 +136,7 @@ class AtomicMemoryProcessingConfig:
     related_max_distance: float = 1.0
     related_page_size: int = DEFAULT_ATOMIC_MEMORY_RELATED_PAGE_SIZE
     related_fts_fallback: bool = False
-    alias_recall: bool = True
+    alias_recall: bool = False
     comparison_batch_size: int = 20
     input_tokens_limit: int = 64_000
     processing_mode: Literal["per_candidate", "one_pass"] = "per_candidate"

@@ -293,7 +293,8 @@ current 和 alias 列的维度。该 DDL 可能独立提交，整个过程必须
 身份也删除其出向别名。current 投影仍然只包含 active 记忆。
 
 `POWERCONTEXT_SERVER_RUNTIME_ATOMIC_MEMORY_ALIAS_RECALL`（`RuntimeConfig` 中的 `atomic_memory_alias_recall`）
-默认 `true`，控制协调阶段的别名召回。设为 `false` 时完全不查询别名。别名维护和显式重建独立于此开关。开启时，别名复用请求的
+默认 `false`，控制协调阶段的别名召回。设为 `true` 可开启别名召回；关闭时完全不查询别名。
+别名维护和显式重建独立于此开关。开启时，别名复用请求的
 FTS/vector/hybrid 模式、embedding profile 和距离阈值。匹配历史表述只提出与当前 active 后继记忆比较的候选，
 不强制合并，也不证明语义等同。公开搜索、生命周期状态、内容、协调动作和提示词保持现有语义。
 

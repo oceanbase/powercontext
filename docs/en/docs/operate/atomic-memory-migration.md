@@ -334,7 +334,8 @@ alias when that current row is already absent. Restoring an identity to active r
 forgotten and retired identities lose their outgoing aliases as well. The current projection remains active-only.
 
 `POWERCONTEXT_SERVER_RUNTIME_ATOMIC_MEMORY_ALIAS_RECALL` (`atomic_memory_alias_recall` in `RuntimeConfig`)
-defaults to `true` and controls alias recall during reconciliation. Setting it to `false` makes no alias query. Alias maintenance and
+defaults to `false` and controls alias recall during reconciliation. Set it to `true` to enable alias recall;
+while disabled, no alias query is made. Alias maintenance and
 explicit rebuilding are independent of this switch. When enabled, aliases use the request's FTS/vector/hybrid
 mode, embedding profile and distance threshold. Matching historical wording proposes a comparison with the
 currently active successor; it does not force a merge or prove semantic equivalence. Public search, lifecycle

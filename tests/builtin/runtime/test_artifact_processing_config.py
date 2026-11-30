@@ -83,6 +83,15 @@ def test_artifact_processing_configuration_rejects_invalid_bounds() -> None:
         )
 
 
+def test_atomic_memory_alias_recall_requires_explicit_opt_in() -> None:
+    assert RuntimeConfig().atomic_memory_alias_recall is False
+    assert AtomicMemoryProcessingConfig().alias_recall is False
+    assert AtomicMemoryProcessingConfig.from_runtime(RuntimeConfig()).alias_recall is False
+    assert (
+        AtomicMemoryProcessingConfig.from_runtime(RuntimeConfig(atomic_memory_alias_recall=True)).alias_recall is True
+    )
+
+
 def test_atomic_memory_processing_config_validates_the_page_size() -> None:
     assert AtomicMemoryProcessingConfig(related_page_size=60).related_page_size == 60
     assert AtomicMemoryProcessingConfig(related_page_size=1000).related_page_size == 1000
