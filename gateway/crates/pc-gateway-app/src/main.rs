@@ -25,9 +25,9 @@
 //! PC_GATEWAY_MAX_ATTEMPTS、PC_GATEWAY_TARGET_BINDING（=required 时非 bound
 //! 姿态启动失败）、PC_GATEWAY_UPSTREAM_PROXY（=direct 或显式代理地址）。
 //!
-//! 目标绑定是永久运维姿态而非迁移阶段：Core 广告 `powercontext.context-target.v1`
-//! 且身份为 enforced 模式的 service principal 时自动进入 bound；否则显式配置过
-//! 上游目标的部署保持 1.6.0 行为（compatible），两者都没有时暂停 model 路由。
+//! Core 广告 `powercontext.context-target.v1` 且身份为 enforced 模式的 service
+//! principal 时进入 bound；否则暂停 model 路由，保留健康检查与 Core 转发用于诊断。
+//! 旧的上游 URL 配置不构成发送授权。
 
 mod authentication;
 mod codex_task_outcome_guidance;
@@ -81,8 +81,6 @@ pub struct AppState {
     pub default_scope: String,
     /// Confirmed model input intersection in bytes; zero pauses model routes.
     pub max_body_bytes: usize,
-    /// 启动时推断的目标绑定姿态；`bound` 时 Core 是唯一目标来源。
-    pub target_posture: TargetPosture,
 }
 
 #[tokio::main]
@@ -273,16 +271,12 @@ async fn main() {
         .and_then(|caps| caps.input_payload_limit())
         .map(|limit| limit.min(max_body_bytes))
         .unwrap_or(0);
-    // 目标绑定姿态：token 回答「Core 能否解析批准目标」，access/me 回答「我们是否是
-    // enforced 模式下的 service 身份」。两者都过才是 bound；Core 确认不支持解析时，
-    // 显式声明过发送目标的部署保持旧行为并告警（compatible），连显式目标都没有则暂停
-    // model 路由——绝不回落到占位地址。Core 广告了能力但探测失败（超时/5xx/解码失败）
-    // 不是「不支持」：那会把 bound 静默降级成无绑定发送，因此一律暂停。
+    // Both capability and enforced service identity must be confirmed before enabling
+    // model routes. Legacy URLs never authorize unbound sends, even for older Cores.
     let explicit_target = !upstream_chat.is_empty() || !upstream_responses.is_empty();
     let binding = resolve_target_binding(core_link.clone(), capabilities.as_ref()).await;
     let target_posture = match binding {
         TargetBinding::Confirmed => TargetPosture::Bound,
-        TargetBinding::Unavailable if explicit_target => TargetPosture::Compatible,
         TargetBinding::Unavailable | TargetBinding::Unverified => TargetPosture::Paused,
     };
     match target_posture {
@@ -294,11 +288,6 @@ async fn main() {
         TargetPosture::Bound => {
             tracing::info!("Core resolves approved targets; sends are Core-bound");
         }
-        TargetPosture::Compatible => {
-            tracing::warn!(
-                "Core does not confirm approved-target resolution; explicitly configured upstream URLs send unbound (deprecated)"
-            );
-        }
         TargetPosture::Paused if binding == TargetBinding::Unverified => {
             tracing::warn!(
                 "Core advertises approved-target resolution but the gateway identity could not be confirmed; model routes paused until restart"
@@ -306,7 +295,7 @@ async fn main() {
         }
         TargetPosture::Paused => {
             tracing::warn!(
-                "no Core-approved target resolution and no explicit upstream target; model routes paused until restart"
+                "Core-approved target resolution is unavailable; configure Core target profiles and an enforced service principal, then restart; model routes paused"
             );
         }
     }
@@ -316,10 +305,10 @@ async fn main() {
     if target_binding_required && target_posture != TargetPosture::Bound {
         match binding {
             TargetBinding::Unverified => eprintln!(
-                "PC_GATEWAY_TARGET_BINDING=required, but the Core-approved target resolution could not be confirmed; retry startup once Core is reachable, or remove the setting"
+                "PC_GATEWAY_TARGET_BINDING=required, but the Core-approved target resolution could not be confirmed; retry startup once Core is reachable; removing this setting permits diagnostic startup only"
             ),
             _ => eprintln!(
-                "PC_GATEWAY_TARGET_BINDING=required, but approved-target resolution is unavailable; configure Core target profiles and a service principal, or remove the setting"
+                "PC_GATEWAY_TARGET_BINDING=required, but approved-target resolution is unavailable; configure Core target profiles and an enforced service principal; removing this setting permits diagnostic startup only"
             ),
         }
         std::process::exit(2);
@@ -371,17 +360,14 @@ async fn main() {
             .then(|| std::env::var_os("CLAUDE_CLI_EXECUTABLE").unwrap_or_else(|| "claude".into())),
     );
 
-    // v1.6.0 用单一 profile 同时服务 chat/responses；缺省时 Responses 复用 chat profile，
-    // 避免升级后 Responses 路由被 501 关闭。
+    // Keep the legacy profile default for configuration recognition. Core must still
+    // approve the route's actual protocol; sharing an incompatible profile cannot send.
     let chat_profile_name =
         std::env::var("PC_GATEWAY_UPSTREAM_PROFILE").unwrap_or_else(|_| "default".into());
     let responses_profile_name = std::env::var("PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES")
         .ok()
         .filter(|s| !s.is_empty())
         .or_else(|| Some(chat_profile_name.clone()));
-    // 只有 bound 部署请求 Core 解析批准目标；compatible/paused 保持 v1.6.0 的旧契约语义
-    // （Core 不解析目标，也不在所有模式下校验 model 身份）。
-    let core_link = core_link.with_target_resolution(target_posture == TargetPosture::Bound);
 
     let state = Arc::new(AppState {
         executor: Arc::new(
@@ -430,7 +416,6 @@ async fn main() {
         default_scope: std::env::var("PC_GATEWAY_DEFAULT_SCOPE")
             .unwrap_or_else(|_| "gateway:default".into()),
         max_body_bytes: model_body_bytes,
-        target_posture,
     });
 
     let executor = state.executor.clone();
@@ -494,14 +479,12 @@ fn gateway_credentials(
     }
 }
 
-/// 目标绑定姿态：永久运维姿态，具备能力时自动升级，永不强制翻转。
+/// 启动期确认目标解析能力后启用模型路由，否则保持零发送。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TargetPosture {
     /// Core 解析批准目标，每次发送都以 Core 批准端点为准。
     Bound,
-    /// Core 不能解析批准目标；显式配置过的上游目标按旧行为发送（弃用）。
-    Compatible,
-    /// 既无 Core 解析也无显式目标；model 路由暂停。
+    /// 未确认 Core 解析批准目标的能力或身份；model 路由暂停。
     Paused,
 }
 
@@ -509,9 +492,7 @@ pub enum TargetPosture {
 /// 1. capabilities 广告 `powercontext.context-target.v1`；
 /// 2. 网关身份是 enforced 模式下的 service principal。
 ///
-/// 三态：`Confirmed` 才进 bound；Core 确认不支持（或身份明确不满足）才允许
-/// compatible；Core 广告了能力但探测失败时是 `Unverified`，必须暂停而不是
-/// 降级为无绑定发送。
+/// 三态用于区分不支持与探测失败的诊断；只有 `Confirmed` 才启用模型路由。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TargetBinding {
     Confirmed,

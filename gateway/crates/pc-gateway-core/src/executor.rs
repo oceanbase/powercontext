@@ -60,10 +60,6 @@ pub struct ManagedCall {
     pub target_profile: String,
     pub request: CanonicalRequest,
     pub target_protocol: String,
-    /// Explicitly configured local upstream target. Used as the send destination
-    /// only when the Core verdict predates target binding (no approved endpoint);
-    /// when Core approves an endpoint it wins, and this value is not consulted.
-    pub target_url: String,
     /// A subscription credential may only accompany its own approved destination.
     pub credential_target: Option<String>,
     pub headers: Vec<(String, String)>,
@@ -193,9 +189,7 @@ impl ModelAdmission {
 /// 单次发送尝试的准入凭证。
 struct Admission {
     binding: String,
-    /// `None` when the Core verdict predates target binding: the send falls back
-    /// to `ManagedCall::target_url` (an explicitly configured local target).
-    target_endpoint: Option<String>,
+    target_endpoint: String,
     /// 截止时间（Unix 毫秒）。解析失败 = 0 = 立即过期（fail-closed，
     /// 不能因无法解析就当作没有截止时间照常发送）。
     valid_until_ms: u64,
@@ -207,43 +201,23 @@ impl Admission {
         result: &ContextCheckResult,
         protocol: &str,
         credential_target: Option<&str>,
-        target_url: &str,
         require_privacy_coverage: bool,
     ) -> Result<Self, ManagedOutcome> {
         let (binding, valid_until_ms) =
             validate_allow(result, CheckPhase::BeforeSend, require_privacy_coverage)?;
-        let target_endpoint = match approved_target(result, protocol)? {
-            Some(endpoint) => {
-                // A subscription credential may only accompany its declared
-                // destination, so it is asserted against the Core-approved
-                // endpoint. Plain routes pass no credential target: in `bound`
-                // posture Core is the only destination source.
-                if let Some(credential_target) = credential_target {
-                    let credential_url = reqwest::Url::parse(credential_target).map_err(|_| {
-                        ManagedOutcome::GatePaused("credential_target_mismatch".into())
-                    })?;
-                    if credential_url != endpoint {
-                        return Err(ManagedOutcome::GatePaused(
-                            "credential_target_mismatch".into(),
-                        ));
-                    }
-                }
-                Some(endpoint.to_string())
+        let target_endpoint = approved_target(result, protocol)?;
+        if let Some(credential_target) = credential_target {
+            let credential_url = reqwest::Url::parse(credential_target)
+                .map_err(|_| ManagedOutcome::GatePaused("credential_target_mismatch".into()))?;
+            if credential_url != target_endpoint {
+                return Err(ManagedOutcome::GatePaused(
+                    "credential_target_mismatch".into(),
+                ));
             }
-            None => {
-                // Core predates target binding: send only to an explicitly
-                // configured local target. Never to a generic placeholder.
-                if target_url.is_empty() {
-                    return Err(ManagedOutcome::GatePaused(
-                        "unbound_send_without_local_target".into(),
-                    ));
-                }
-                None
-            }
-        };
+        }
         Ok(Self {
             binding,
-            target_endpoint,
+            target_endpoint: target_endpoint.to_string(),
             valid_until_ms,
         })
     }
@@ -520,7 +494,6 @@ where
                         &result,
                         &call.target_protocol,
                         call.credential_target.as_deref(),
-                        &call.target_url,
                         self.require_privacy_coverage,
                     ) {
                         Ok(admission) => admission,
@@ -575,10 +548,7 @@ where
                 let send = AdmittedSend {
                     binding: current.binding.clone(),
                     payload: payload.bytes.clone(),
-                    target_url: current
-                        .target_endpoint
-                        .clone()
-                        .unwrap_or_else(|| call.target_url.clone()),
+                    target_url: current.target_endpoint.clone(),
                     headers: call.headers.clone(),
                     stream: call.request.stream,
                 };
@@ -632,7 +602,6 @@ where
                                     &r,
                                     &call.target_protocol,
                                     call.credential_target.as_deref(),
-                                    &call.target_url,
                                     self.require_privacy_coverage,
                                 ) {
                                     Ok(admission) => admission,
@@ -1235,26 +1204,19 @@ fn validate_allow(
     Ok((binding.to_string(), deadline))
 }
 
-/// An allow with the Core-derived endpoint must also carry the matching renderer
-/// protocol. A verdict with neither endpoint nor protocol predates target binding
-/// and is sent only to the explicitly configured local target (checked by caller).
+/// An allow without the Core-derived endpoint and matching renderer protocol is not a send plan.
 fn approved_target(
     result: &ContextCheckResult,
     protocol: &str,
-) -> Result<Option<reqwest::Url>, ManagedOutcome> {
-    let Some(url) = result.target_endpoint.as_deref() else {
-        if result.target_protocol.is_some() {
-            return Err(ManagedOutcome::GatePaused(
-                "malformed_verdict: missing approved target".into(),
-            ));
-        }
-        return Ok(None);
-    };
+) -> Result<reqwest::Url, ManagedOutcome> {
     if result.target_protocol.as_deref() != Some(protocol) {
         return Err(ManagedOutcome::GatePaused(
             "malformed_verdict: target protocol mismatch".into(),
         ));
     }
+    let url = result.target_endpoint.as_deref().ok_or_else(|| {
+        ManagedOutcome::GatePaused("malformed_verdict: missing approved target".into())
+    })?;
     let parsed = reqwest::Url::parse(url).map_err(|_| {
         ManagedOutcome::GatePaused("malformed_verdict: invalid approved target".into())
     })?;
@@ -1269,7 +1231,7 @@ fn approved_target(
             "malformed_verdict: unsafe approved target".into(),
         ));
     }
-    Ok(Some(parsed))
+    Ok(parsed)
 }
 
 fn classify_gate_error(e: GateError) -> String {

@@ -17,7 +17,7 @@
 
 use crate::codex_task_outcome_guidance::CODEX_TASK_OUTCOME_GUIDANCE;
 use crate::evidence_body::FirstContentOffset;
-use crate::{proxy::SharedProxy, AppState, Injection, TargetPosture};
+use crate::{proxy::SharedProxy, AppState, Injection};
 use axum::body::Bytes;
 use axum::extract::{Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
@@ -277,11 +277,6 @@ pub async fn extract(
         target_profile: profile.clone(),
         request: canonical,
         target_protocol: target_protocol.into(),
-        target_url: if state.target_posture == TargetPosture::Compatible {
-            channel.target_url.clone()
-        } else {
-            String::new()
-        },
         credential_target: state
             .subscription
             .as_ref()
@@ -774,11 +769,6 @@ async fn ingress_model(
             }
             Format::Chat => "openai-chat".into(),
             Format::Responses => "openai-responses".into(),
-        },
-        target_url: if state.target_posture == TargetPosture::Compatible {
-            channel.target_url.clone()
-        } else {
-            String::new()
         },
         credential_target: state
             .subscription
@@ -1904,7 +1894,6 @@ pub(crate) mod tests {
             prefix_extraction: false,
             default_scope: "test".into(),
             max_body_bytes: 1024 * 1024,
-            target_posture: TargetPosture::Bound,
         });
         let router = crate::middleware::apply_chain(
             crate::router(state, crate::proxy::ProxyState::from_env()),
@@ -2504,7 +2493,6 @@ pub(crate) mod tests {
             prefix_extraction: true,
             default_scope: "test".into(),
             max_body_bytes: 1024 * 1024,
-            target_posture: TargetPosture::Bound,
         })
     }
 

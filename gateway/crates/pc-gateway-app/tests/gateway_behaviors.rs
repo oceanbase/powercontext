@@ -238,6 +238,16 @@ impl Gateway {
         settings: &[(&str, &str)],
         enforcing: bool,
     ) -> Self {
+        Self::start_with_target_support(replies, deny, settings, enforcing, true).await
+    }
+
+    async fn start_with_target_support(
+        replies: Vec<Reply>,
+        deny: Option<(&'static str, &'static str)>,
+        settings: &[(&str, &str)],
+        enforcing: bool,
+        target_support: bool,
+    ) -> Self {
         let peers = Arc::new(Peers {
             replies: Mutex::new(replies.into()),
             deny,
@@ -261,7 +271,11 @@ impl Gateway {
                 "/v1/capabilities",
                 axum::routing::get(move || async move {
                     Json(json!({"context_protection": {
-                        "check_versions": ["powercontext.context-check.v1", "powercontext.context-target.v1"],
+                        "check_versions": if target_support {
+                            vec!["powercontext.context-check.v1", "powercontext.context-target.v1"]
+                        } else {
+                            vec!["powercontext.context-check.v1"]
+                        },
                         "payload_versions": ["powercontext.model-json-payload.v1"],
                         "reuse_versions": [], "reuse_families": [], "enforcing": enforcing,
                         "limits": {"payload_bytes": 1_048_576, "binding_bytes": 8192,
@@ -310,6 +324,25 @@ impl Gateway {
                 .env("PC_GATEWAY_API_KEY", "gateway-test-key")
                 .env("PC_GATEWAY_INJECTION", "off")
                 .env("PC_GATEWAY_SEDIMENT", "off")
+                // Only the legacy fixture declares local URLs; subscriptions retain
+                // their fixed credential destination constraints.
+                .envs(
+                    (!target_support)
+                        .then(|| {
+                            [
+                                (
+                                    "PC_GATEWAY_UPSTREAM_URL_CHAT",
+                                    format!("{peer_base}/v1/chat/completions"),
+                                ),
+                                (
+                                    "PC_GATEWAY_UPSTREAM_URL_RESPONSES",
+                                    format!("{peer_base}/v1/responses"),
+                                ),
+                            ]
+                        })
+                        .into_iter()
+                        .flatten(),
+                )
                 .envs(settings.iter().copied())
                 // Gateway diagnostics go to stdout/stderr; capture them per attempt and report
                 // them together with the exit status on failure.
@@ -2220,4 +2253,66 @@ fn invalid_default_feature_switches_reject_startup() {
         assert_eq!(result.status.code(), Some(2));
         assert!(String::from_utf8(result.stderr).unwrap().contains(setting));
     }
+}
+
+#[tokio::test]
+async fn legacy_core_with_explicit_upstream_urls_keeps_health_but_never_sends() {
+    let gateway = Gateway::start_with_target_support(
+        vec![
+            Reply::fixture("fantasy_chat_simple", 0),
+            Reply::fixture("fantasy_responses_simple", 0),
+        ],
+        None,
+        &[],
+        true,
+        false,
+    )
+    .await;
+    for (route, request) in [
+        (
+            "chat/completions",
+            json!({"model": "fixture", "messages": [{"role": "user", "content": "hi"}]}),
+        ),
+        ("responses", json!({"model": "fixture", "input": "hi"})),
+    ] {
+        let response = gateway.post(route, &request).await;
+        assert_eq!(response.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
+    }
+    assert!(gateway.peers.sent.lock().unwrap().is_empty());
+    assert!(gateway.peers.checks.lock().unwrap().is_empty());
+    let health = gateway
+        .client
+        .get(format!(
+            "{}/healthz",
+            gateway.base.trim_end_matches("/gateway/v1")
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(health.status(), reqwest::StatusCode::OK);
+}
+
+#[tokio::test]
+async fn incompatible_responses_profile_does_not_pause_bound_chat() {
+    let gateway = Gateway::start_with_env(
+        vec![Reply::fixture("fantasy_chat_simple", 0)],
+        None,
+        &[("PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES", "chat")],
+        true,
+    )
+    .await;
+    let responses = gateway
+        .post("responses", &json!({"model": "fixture", "input": "hi"}))
+        .await;
+    assert_eq!(responses.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
+    assert!(gateway.peers.sent.lock().unwrap().is_empty());
+
+    let chat = gateway
+        .post(
+            "chat/completions",
+            &json!({"model": "fixture", "messages": [{"role": "user", "content": "hi"}]}),
+        )
+        .await;
+    assert_eq!(chat.status(), reqwest::StatusCode::OK);
+    assert_eq!(gateway.peers.sent.lock().unwrap().len(), 1);
 }

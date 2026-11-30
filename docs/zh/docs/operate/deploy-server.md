@@ -198,13 +198,17 @@ Gemini 关闭 Gateway 上下文注入。Codex 的端点无法执行输出 token 
 ### 网关模型目标
 
 模型入口的可信 endpoint、协议和模型由 Core `InferenceConfig.protection.targets` 配置。
-Chat 入口选择 `PC_GATEWAY_UPSTREAM_PROFILE`；需要启用 Responses 入口时再设置
-`PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES`。每个 Gateway 实例的每个入口只选择一个 profile；同一入口中
+Chat 入口选择 `PC_GATEWAY_UPSTREAM_PROFILE`；Responses 入口选择 `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES`。
+后者默认复用 Chat profile，但各路由要求 Core 协议匹配；需要同时使用两条路由时请配置独立 profile。每个 Gateway 实例的每个入口只选择一个 profile；同一入口中
 请求其他模型会在发送前被拒绝。此前按请求选择模型的部署需要为这些模型分别配置 Gateway 实例。
-`PC_GATEWAY_CORE_TOKEN` 设置时应代表 Gateway 服务身份，并在两者都存在时与 `PC_GATEWAY_API_KEY` 不同；两者在
-1.6.0 兼容下均可选。Core-bound 发送要求 Core 将访问控制设为 `enforced`（包括组合 UDS 和非 enforcing 推理隐私
-模式）；关闭认证/访问控制的 Core 无法授权模型发送，此时 Gateway 以 `compatible` 姿态按 1.6.0 行为运行，
-设置 `PC_GATEWAY_TARGET_BINDING=required` 则改为启动失败。专用 Gateway 服务主体需要在客户端通过
+`PC_GATEWAY_CORE_TOKEN` 在模型发送时必须代表 Gateway 服务身份，并在两者都存在时与
+`PC_GATEWAY_API_KEY` 不同。省略 Core Token 只允许诊断启动。Gateway API Key 在回环监听时可选。
+模型发送要求 Core 将访问控制设为 `enforced`，包括组合 UDS 和非 enforcing 推理隐私模式。
+旧 Core 不支持批准目标解析、关闭访问控制或服务身份未确认时，两条模型路由都暂停，返回 503 且零发送，
+即使配置旧上游 URL 也一样。健康检查及已配置的 Core 转发仍可用。
+`PC_GATEWAY_TARGET_BINDING=required` 额外要求非 bound 时启动失败；不配置它不会启用无绑定发送。
+修复配置后重启 Gateway。
+专用 Gateway 服务主体需要在客户端通过
 `X-PowerContext-Scope-ID` 选择的每个 Scope 上获得 `gateway.user`（`gateway.invoke`），而不只是
 `PC_GATEWAY_DEFAULT_SCOPE`；同时要在该部署的 Server resource 上获得 `server.observer`（`server.observe`）。
 若设置 `PC_GATEWAY_SEDIMENT=on`，还要授予 `scope.contributor`，替代 `scope.viewer`；前者同时包含准备所需的
@@ -238,13 +242,14 @@ curl --fail "$CORE_URL/v1/access/bindings/create" -H "Authorization: Bearer $ACC
 `powercontext`。引导 Server Token 不需要为独立服务身份说明中的 `server.observer` 或 Scope reader 绑定。
 
 非内置可写 Provider 请使用其对应的角色绑定方式。网关只使用获准 `before_send` 返回的 endpoint 和协议；Core
-不可用、缺少目标解析或协议不匹配时不发送。
+不可用、缺少目标解析或协议不匹配时不发送。旧上游 URL 不能提供发送目的地，应迁移到 Core target profile。
+订阅 URL 仍用于约束凭据目的地，必须与 Core 批准目标匹配。
 服务商凭据仍由部署方通过 `PC_GATEWAY_UPSTREAM_API_KEY_CHAT` / `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES`
 （或共用的 `PC_GATEWAY_UPSTREAM_API_KEY`）管理；此阶段 Core **不校验**账号/区域身份。权限不同的凭据身份
 不能共用一个 profile。上游传输默认与 1.6.0 一致，继承环境代理设置
 （如 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY`）；`PC_GATEWAY_UPSTREAM_PROXY=direct` 忽略这些代理，
 `PC_GATEWAY_UPSTREAM_PROXY=<url>` 指定一个受信跳点。无法连通时发送会失败，不会回退使用其它代理。
-bound 姿态下 Core 无法批准目标时，Gateway 不会发送模型请求；compatible 姿态下发往显式配置的上游目标。
+Core 无法批准目标时，Gateway 不会发送模型请求。
 
 特权发送请求中的模型在所有隐私模式下都必须匹配 Core profile，包括 `disabled`、`shadow` 和 `advisory`。
 关闭隐私强制检查不会授予调用其他模型的权限。

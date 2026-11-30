@@ -42,7 +42,6 @@ const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
 pub struct UdsGateClient {
     socket: PathBuf,
     token: Option<String>,
-    target_resolution: bool,
     pool: Arc<Mutex<Vec<UnixStream>>>,
 }
 
@@ -65,15 +64,8 @@ impl UdsGateClient {
         Self {
             socket: socket.into(),
             token: token.filter(|t| !t.is_empty()),
-            target_resolution: true,
             pool: Arc::new(Mutex::new(Vec::new())),
         }
-    }
-
-    /// 只在 bound 部署请求 Core 解析批准目标。
-    pub fn with_target_resolution(mut self, enabled: bool) -> Self {
-        self.target_resolution = enabled;
-        self
     }
 
     fn take_idle(&self) -> Option<UnixStream> {
@@ -429,8 +421,7 @@ impl GateClient for UdsGateClient {
                     "/v1/context/check",
                     Some(&body),
                     true,
-                    self.target_resolution
-                        && matches!(request, ContextCheckRequest::BeforeSend { .. }),
+                    matches!(request, ContextCheckRequest::BeforeSend { .. }),
                 )
                 .await?;
             if !(200..300).contains(&status) {

@@ -22,6 +22,7 @@ import os
 import shutil
 import socket
 import subprocess
+import tempfile
 from contextlib import suppress
 from pathlib import Path
 
@@ -317,7 +318,7 @@ async def _wait_until_listening(process, port):
 
 @pytest.mark.anyio
 async def test_legacy_gateway_destination_configuration_still_starts():
-    """Legacy 1.6.0 PC_GATEWAY_UPSTREAM_URL* values must still be accepted; an upgrade must not refuse to start."""
+    """Legacy URL settings permit diagnostic startup without authorizing unbound model sends."""
     port = _free_port()
     environment = {key: value for key, value in os.environ.items() if not key.startswith("PC_GATEWAY_")}
     environment["PC_GATEWAY_LISTEN"] = f"127.0.0.1:{port}"
@@ -370,8 +371,8 @@ async def test_gateway_rejects_unsafe_credentials_before_listening(gateway_key, 
 
 
 @pytest.mark.anyio
-async def test_gateway_starts_without_a_core_token_like_v1_6_0():
-    """1.6.0 had no PC_GATEWAY_CORE_TOKEN; an upgrade must start without it."""
+async def test_gateway_starts_for_diagnostics_without_a_core_token():
+    """Missing Core credentials permit diagnostic startup, with model routes paused."""
     port = _free_port()
     environment = {key: value for key, value in os.environ.items() if not key.startswith("PC_GATEWAY_")}
     environment["PC_GATEWAY_LISTEN"] = f"127.0.0.1:{port}"
@@ -389,3 +390,89 @@ async def test_gateway_starts_without_a_core_token_like_v1_6_0():
             if process.returncode is None:
                 process.kill()
                 await process.wait()
+
+
+@pytest.mark.anyio
+async def test_unbound_real_core_keeps_uds_forwarding_but_sends_no_model_bytes(tmp_path):
+    received: list[bytes] = []
+
+    async def upstream(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        received.append(await reader.read(65536))
+        writer.write(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        await writer.drain()
+        writer.close()
+        await writer.wait_closed()
+
+    provider = await asyncio.start_server(upstream, "127.0.0.1", 0)
+    provider_port = provider.sockets[0].getsockname()[1]
+    original = _settings(tmp_path)
+    settings = original.model_copy(
+        update={
+            "access": original.access.model_copy(update={"mode": "disabled"}),
+            "inference": InferenceConfig(protection=InferenceProtectionConfig(mode="disabled")),
+        }
+    )
+    await asyncio.to_thread(prepare_server_database, settings)
+    app = create_server_app(settings=settings)
+    # Keep the private UDS below the platform's socket path limit.
+    with tempfile.TemporaryDirectory(prefix="pc-paused-") as directory:
+        uds = str(Path(directory) / "core.sock")
+        core = uvicorn.Server(uvicorn.Config(app, uds=uds, log_level="error"))
+        core_task = asyncio.create_task(core.serve())
+        process: asyncio.subprocess.Process | None = None
+        try:
+            deadline = asyncio.get_running_loop().time() + _LISTEN_TIMEOUT_SECONDS
+            while not core.started and asyncio.get_running_loop().time() < deadline:
+                if core_task.done():
+                    await core_task
+                await asyncio.sleep(0.05)
+            assert core.started
+            gateway_port = _free_port()
+            environment = {
+                key: value
+                for key, value in os.environ.items()
+                if not key.startswith(("PC_GATEWAY_", "POWERCONTEXT_SERVER_", "OPENAI_"))
+            }
+            environment.update({
+                "PC_GATEWAY_CORE_UDS": uds,
+                "PC_GATEWAY_LISTEN": f"127.0.0.1:{gateway_port}",
+                "PC_GATEWAY_API_KEY": "gateway-key",
+                "PC_GATEWAY_UPSTREAM_URL_CHAT": f"http://127.0.0.1:{provider_port}/v1/chat/completions",
+                "PC_GATEWAY_UPSTREAM_URL_RESPONSES": f"http://127.0.0.1:{provider_port}/v1/responses",
+                "PC_GATEWAY_UPSTREAM_API_KEY": "provider-key",
+            })
+            process = await asyncio.create_subprocess_exec(
+                str(GATEWAY_BINARY),
+                env=environment,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            await _wait_until_listening(process, gateway_port)
+            async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{gateway_port}", trust_env=False) as client:
+                for route, body in [
+                    ("chat/completions", {"model": "test", "messages": [{"role": "user", "content": "hi"}]}),
+                    ("responses", {"model": "test", "input": "hi"}),
+                ]:
+                    response = await client.post(
+                        f"/gateway/v1/{route}",
+                        headers={"Authorization": "Bearer gateway-key"},
+                        json=body,
+                    )
+                    assert response.status_code == 503, response.text
+                forwarded = await client.get("/v1/capabilities")
+                assert forwarded.status_code == 200, forwarded.text
+                assert "powercontext.context-target.v1" not in forwarded.json()["context_protection"]["check_versions"]
+                assert (await client.get("/healthz")).status_code == 200
+            assert received == []
+        finally:
+            if process is not None and process.returncode is None:
+                process.terminate()
+                try:
+                    await asyncio.wait_for(process.wait(), timeout=5)
+                except TimeoutError:
+                    process.kill()
+                    await process.wait()
+            core.should_exit = True
+            await asyncio.wait_for(core_task, timeout=10)
+            provider.close()
+            await provider.wait_closed()

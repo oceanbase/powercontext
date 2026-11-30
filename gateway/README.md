@@ -4,6 +4,12 @@ The optional Rust Gateway adds PowerContext recall and conversation capture to O
 
 The optional Gateway requires Core-issued target admission for every model send. Core must run with access control enforced, including for combined UDS deployments and non-enforcing inference privacy modes. See [Gateway deployment](../docs/en/docs/operate/deploy-server.md) and [installation](../docs/en/docs/operate/install-gateway.md) for the current authentication and target requirements.
 
+Startup confirms the `powercontext.context-target.v1` capability and an enforced service identity. Without both,
+model routes return 503 and send zero model requests; health checks and configured Core forwarding remain available.
+Legacy upstream URL settings permit diagnostic startup but never supply an unbound send destination. Set
+`PC_GATEWAY_TARGET_BINDING=required` to reject non-bound startup entirely. Upgrading a 1.6.0 deployment requires
+moving its model destinations into Core target profiles and configuring the Gateway service's access grants.
+
 ## Model traffic
 
 The Gateway serves `/gateway/v1/chat/completions` and `/gateway/v1/responses`. It checks the final request with Core before sending it, then buffers the response and checks it before releasing content. Clients requesting a stream receive buffered replay after approval, rather than live token delivery. Upstream error statuses are preserved.
@@ -77,7 +83,17 @@ PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES="$PROVIDER_RESPONSES_API_KEY" \
 
 The Rust process owns the public listener and forwards other routes to Core over UDS. For a standalone Gateway, set `PC_GATEWAY_CORE_BASE` to the Core HTTP URL instead; standalone mode does not reverse-proxy Core routes.
 
-`PC_GATEWAY_API_KEY` protects model routes: a non-loopback listener requires it, a loopback listener may start without it (1.6.0 parity), and when both are set it must differ from `PC_GATEWAY_CORE_TOKEN`. Forwarded Core API, MCP and Dashboard requests retain the client's credentials. `PC_GATEWAY_CORE_TOKEN` authenticates Gateway-initiated Core calls and may be omitted for 1.6.0 parity, in which case no Core authorization header is sent. Core-bound egress requires enforced access mode and a service identity with the required Scope grants; otherwise the Gateway starts in `compatible` posture with the 1.6.0 send behavior and logs the inferred posture. `PC_GATEWAY_UPSTREAM_URL*` and `PC_GATEWAY_DEGRADE` remain accepted: in `bound` posture a legacy URL is ignored (Core is the only destination source) and may be removed, while in `compatible` posture it remains the send destination; `passthrough` degrades to `pause` with a warning. Set `PC_GATEWAY_TARGET_BINDING=required` to fail startup instead of running unbound. Ambient `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` are inherited as in 1.6.0; `PC_GATEWAY_UPSTREAM_PROXY=direct` opts into the #2630 hardening, and `PC_GATEWAY_UPSTREAM_PROXY=<url>` names one explicit trusted hop.
+`PC_GATEWAY_API_KEY` protects model routes: a non-loopback listener requires it, a loopback listener may start
+without it, and configured Gateway and Core credentials must differ. Forwarded Core API, MCP and Dashboard requests
+retain the client's credentials. `PC_GATEWAY_CORE_TOKEN` authenticates Gateway-initiated Core calls. It can be
+omitted for diagnostic startup; then no Core authorization header is sent. Model sends require an enforced service
+identity with the required Scope grants and confirmed Core target-resolution support. Otherwise the Gateway logs
+`paused` and both model routes return 503 with zero sends. `PC_GATEWAY_UPSTREAM_URL*` and `PC_GATEWAY_DEGRADE` remain
+recognized: legacy URLs never supply an ordinary model send destination, and `passthrough` warns and acts as `pause`.
+Subscription endpoint constraints still apply. Set `PC_GATEWAY_TARGET_BINDING=required` to fail non-bound startup
+instead of permitting diagnostics. Ambient `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` are inherited;
+`PC_GATEWAY_UPSTREAM_PROXY=direct` ignores them, and `PC_GATEWAY_UPSTREAM_PROXY=<url>` names one explicit trusted hop.
+
 
 Request size, response buffering and concurrency have separate limits. The effective input limit includes Core's advertised capacity and the parser ceiling; increasing a deployment setting cannot bypass either. See [byte capacity](../docs/en/docs/operate/deploy-server.md#gateway-byte-capacity) for limits and failure statuses. Operational JSONL omits request and response bodies; its configuration is in [Gateway evidence](../docs/en/docs/operate/gateway-evidence.md).
 

@@ -198,15 +198,19 @@ be directly reachable so a proxy cannot forge a privileged target approval for a
 ### Gateway model destination
 
 Configure the trusted endpoint, protocol and model in Core `InferenceConfig.protection.targets`.
-Set `PC_GATEWAY_UPSTREAM_PROFILE` for Chat and, to enable Responses, `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES`.
+Set `PC_GATEWAY_UPSTREAM_PROFILE` for Chat and `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` for Responses.
+The latter defaults to the Chat profile, but each route requires its matching Core protocol; configure separate
+profiles to use both routes.
 Each route selects one profile per Gateway instance. A request for another model on that route is rejected
 before sending; deployments that previously selected models per request need separately configured Gateway
 instances for those models.
-`PC_GATEWAY_CORE_TOKEN` should identify the Gateway service principal and must differ from `PC_GATEWAY_API_KEY` when
-both are set; both are optional for 1.6.0 parity. Core access control must be `enforced` for Core-bound sends,
-including combined UDS and non-enforcing inference privacy modes. A Core with authentication/access control disabled
-cannot authorize model sends; the Gateway then starts in `compatible` posture with the 1.6.0 behavior, and
-`PC_GATEWAY_TARGET_BINDING=required` makes that a startup failure instead.
+`PC_GATEWAY_CORE_TOKEN` must identify the Gateway service principal for model sends and must differ from
+`PC_GATEWAY_API_KEY` when both are set. Omitting the Core token permits diagnostic startup only. The Gateway API key
+is optional on loopback listeners. Core access control must be `enforced` for model sends, including combined UDS
+and non-enforcing inference privacy modes. Older Cores without approved-target resolution, disabled access control,
+or an unconfirmed service identity pause both model routes with 503 and zero sends, even with legacy upstream URLs.
+Health checks and configured Core forwarding remain available. `PC_GATEWAY_TARGET_BINDING=required` additionally
+makes non-bound startup fail; omitting it never enables unbound sends. Correct the configuration and restart Gateway.
 Every dedicated Gateway service principal needs `gateway.user` (`gateway.invoke`) on every Scope that clients select
 with `X-PowerContext-Scope-ID`, not only `PC_GATEWAY_DEFAULT_SCOPE`, and `server.observer` (`server.observe`) on the
 Server resource for that deployment. If `PC_GATEWAY_SEDIMENT=on`, grant
@@ -249,10 +253,10 @@ Server resource with the configured deployment ID. The bootstrap Server token do
 `server.observer` or Scope-reader bindings described for a separate service identity.
 
 Use the configured identity provider's corresponding role-binding mechanism when it is not the built-in writable
-provider. In `bound` posture the Gateway uses only the endpoint and protocol returned on an authorized `before_send`;
-in `compatible` posture it sends to the explicitly configured upstream target without asking Core for one. Core
-absence in `bound` posture, missing target resolution, or a protocol mismatch pauses sending. The provider credential
-remains deployment-owned via
+provider. The Gateway uses only the endpoint and protocol returned on an authorized `before_send`. Core absence,
+missing target resolution, or a protocol mismatch pauses sending. Legacy upstream URLs cannot supply the destination;
+migrate them into Core target profiles. Subscription URLs remain credential destination constraints and must match
+Core approval. The provider credential remains deployment-owned via
 `PC_GATEWAY_UPSTREAM_API_KEY_CHAT` / `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` (or the shared
 `PC_GATEWAY_UPSTREAM_API_KEY`); account/region identity is **not** validated by Core in this iteration.
 Do not share a profile between provider credential identities with distinct permissions. The upstream transport

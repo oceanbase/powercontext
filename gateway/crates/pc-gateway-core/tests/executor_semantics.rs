@@ -301,7 +301,6 @@ fn call() -> ManagedCall {
             token_limit_field: None,
         },
         target_protocol: "openai-chat".into(),
-        target_url: "http://upstream.invalid/v1/chat/completions".into(),
         credential_target: None,
         headers: vec![("authorization".into(), "Bearer secret".into())],
         inject_context: false,
@@ -1029,6 +1028,7 @@ async fn checked_sends_preserve_their_transport_facts() {
 #[tokio::test]
 async fn missing_or_mismatched_core_target_never_sends() {
     for invalid in [
+        (None, None),
         (None, Some("openai-chat".to_string())),
         (Some("http://wrong.invalid/v1/chat".to_string()), None),
         (
@@ -1167,13 +1167,17 @@ async fn definite_not_sent_retry_uses_the_newly_approved_destination() {
 
 #[tokio::test]
 async fn retry_without_a_valid_target_never_reuses_the_previous_admission() {
-    for missing_target in [true, false] {
+    for (endpoint, protocol) in [
+        (None, None),
+        (None, Some("openai-chat".into())),
+        (
+            Some("http://upstream.invalid/v1/chat/completions".into()),
+            Some("openai-responses".into()),
+        ),
+    ] {
         let mut retry = result(CheckPhase::BeforeSend, CheckDecision::Allow, &[]);
-        if missing_target {
-            retry.target_endpoint = None;
-        } else {
-            retry.target_protocol = Some("openai-responses".into());
-        }
+        retry.target_endpoint = endpoint;
+        retry.target_protocol = protocol;
         let (executor, renderer, transport, _) = harness(
             vec![
                 Ok(result(CheckPhase::BeforeSend, CheckDecision::Allow, &[])),
