@@ -2483,6 +2483,51 @@ async fn disambiguation_falls_back_on_denial_invalid_output_and_uncertain_send()
 }
 
 #[tokio::test]
+async fn disambiguation_rejects_a_decision_in_a_malformed_response() {
+    let query = "Continue the pending task.";
+    for (route, list, auxiliary) in [
+        (
+            "chat/completions",
+            "messages",
+            json!({"choices": [{"finish_reason":"stop","message":{
+                "role":"assistant","content":r#"{"recall":false,"query":null}"#,
+                "tool_calls": {"id":"malformed"}
+            }}]}),
+        ),
+        (
+            "responses",
+            "input",
+            json!({"status":"completed","output":[
+                {"type":"message","role":"assistant","status":"completed",
+                 "content":[{"type":"output_text","text":r#"{"recall":false,"#}]},
+                {"type":"message","role":"assistant","status":"completed",
+                 "content":[{"type":"output_text","text":r#""query":null}"#}]}
+            ]}),
+        ),
+    ] {
+        let gateway = Gateway::start_with_env(
+            vec![
+                Reply {
+                    body: serde_json::to_vec(&auxiliary).unwrap(),
+                    content_type: "application/json",
+                    status: 200,
+                },
+                decision_reply(route, "Done."),
+            ],
+            None,
+            DISAMBIGUATION_ENV,
+            true,
+        )
+        .await;
+        let mut request = json!({"model":"fixture-model"});
+        request[list] = json!([{"role":"user","content":query}]);
+        assert_eq!(gateway.post(route, &request).await.status(), 200);
+        assert_eq!(*gateway.peers.queries.lock().unwrap(), [query], "{route}");
+        assert_eq!(gateway.peers.sent.lock().unwrap().len(), 2, "{route}");
+    }
+}
+
+#[tokio::test]
 async fn disambiguation_only_runs_once_across_refresh_and_replay() {
     let route = "chat/completions";
     let request = json!({

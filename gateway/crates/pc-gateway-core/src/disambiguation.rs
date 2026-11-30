@@ -95,9 +95,8 @@ pub(crate) fn parse_decision(body: &[u8], list_key: &str) -> Option<RecallDecisi
             || message["role"] != "assistant"
             || !message["refusal"].is_null()
             || !message["function_call"].is_null()
-            || message["tool_calls"]
-                .as_array()
-                .is_some_and(|calls| !calls.is_empty())
+            || !(message["tool_calls"].is_null()
+                || message["tool_calls"].as_array().is_some_and(Vec::is_empty))
         {
             return None;
         }
@@ -106,19 +105,25 @@ pub(crate) fn parse_decision(body: &[u8], list_key: &str) -> Option<RecallDecisi
         if response["status"] != "completed" {
             return None;
         }
+        let mut messages = response
+            .get("output")?
+            .as_array()?
+            .iter()
+            .filter(|item| item["type"] != "reasoning");
+        let item = messages.next()?;
+        if messages.next().is_some()
+            || item["type"] != "message"
+            || item["role"] != "assistant"
+            || item["status"] != "completed"
+        {
+            return None;
+        }
         let mut text = String::new();
-        for item in response.get("output")?.as_array()? {
-            match item["type"].as_str()? {
-                "reasoning" => continue,
-                "message" if item["role"] == "assistant" && item["status"] == "completed" => {}
-                _ => return None,
+        for part in item.get("content")?.as_array()? {
+            if part["type"] != "output_text" {
+                return None;
             }
-            for part in item.get("content")?.as_array()? {
-                if part["type"] != "output_text" {
-                    return None;
-                }
-                text.push_str(part.get("text")?.as_str()?);
-            }
+            text.push_str(part.get("text")?.as_str()?);
         }
         text
     };

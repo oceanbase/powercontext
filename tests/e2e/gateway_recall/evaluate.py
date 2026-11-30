@@ -103,7 +103,12 @@ def observe_core(core_base, client):
                 preparations.append((json.loads(body), response.json()))
             if self.path == "/v1/context/check":
                 check = json.loads(body)
-                checks.append((check["phase"], json.loads(check["payload"]["body"]), response.json()))
+                checks.append((
+                    check["phase"],
+                    json.loads(check["payload"]["body"]),
+                    response.json(),
+                    check.get("prepared_contexts", []),
+                ))
             self.send_response(response.status_code)
             self.send_header("content-type", response.headers.get("content-type", "application/json"))
             self.send_header("content-length", str(len(response.content)))
@@ -203,6 +208,14 @@ def input_tail(payload):
     return "".join(part.get("text", "") for part in (content or []) if isinstance(part, dict))
 
 
+def prepared_text(payload, location):
+    value = payload
+    for segment in location["pointer"].split("/")[1:]:
+        key = segment.replace("~1", "/").replace("~0", "~")
+        value = value[int(key)] if isinstance(value, list) else value[key]
+    return value.encode("utf-8")[location["start_byte"] : location["end_byte"]].decode("utf-8")
+
+
 def call_result(payload, verdict, purpose, route):
     usage = payload.get("usage") or {}
     input_key, output_key = (
@@ -250,20 +263,22 @@ def run_case(client, base, arm, case, iteration, prefix, args, checks, preparati
     if response.status_code == 402:
         response.raise_for_status()
     calls = []
-    injected = ""
+    injected = []
     current_purpose = "main"
-    for phase, payload, verdict in checks:
+    for phase, payload, verdict, prepared_contexts in checks:
         if phase == "before_send":
             last = input_tail(payload)
             auxiliary = last.startswith(INSTRUCTION_PREFIX)
             current_purpose = "auxiliary" if auxiliary else "main"
             if not auxiliary and verdict.get("decision") == "allow":
-                injected = last
+                injected = [prepared_text(payload, prepared["location"]) for prepared in prepared_contexts]
         if phase == "before_release":
             calls.append(call_result(payload, verdict, current_purpose, args.route))
     content = "\n".join((result.get("context") or {}).get("content") or "" for _, result in preparations)
     returned = [memory["id"] for memory in memories if memory["text"] in content]
-    occurrences = [memory["id"] for memory in memories for _ in range(injected.count(memory["text"]))]
+    occurrences = [
+        memory["id"] for memory in memories for block in injected for _ in range(block.count(memory["text"]))
+    ]
     expected = set(case["expected_memory_ids"])
     return {
         "arm": arm,
@@ -279,7 +294,7 @@ def run_case(client, base, arm, case, iteration, prefix, args, checks, preparati
         "returned_memory_ids": returned,
         "injected_memory_ids": occurrences,
         "expected_memory_ids": sorted(expected),
-        "hit": expected.issubset(occurrences) if expected else None,
+        "hit": (expected == set(occurrences) and len(expected) == len(occurrences)) if expected else None,
         "missed_prepare": bool(expected and not preparations),
         "unexpected_injection": sorted(set(occurrences) - expected),
         "duplicates": len(occurrences) - len(set(occurrences)),
