@@ -17,10 +17,13 @@
 import type { Language } from "./messages";
 
 export type DesktopTheme = "light" | "dark" | "system";
+export const desktopZoomLevels = ["100", "125", "150", "175", "200"] as const;
+type DesktopZoom = (typeof desktopZoomLevels)[number];
 
 export type DesktopPreferences = {
   language: Language;
   theme: DesktopTheme;
+  zoom: DesktopZoom;
   notificationsEnabled: boolean;
   openDesktopAtLogin: boolean;
 };
@@ -28,6 +31,7 @@ export type DesktopPreferences = {
 export const defaultDesktopPreferences: DesktopPreferences = {
   language: "zh",
   theme: "system",
+  zoom: "100",
   notificationsEnabled: true,
   openDesktopAtLogin: true,
 };
@@ -37,6 +41,7 @@ type PreferenceStorage = Pick<Storage, "getItem" | "setItem">;
 const storageKeys: Record<keyof DesktopPreferences, string> = {
   language: "desktop-language",
   theme: "desktop-theme",
+  zoom: "desktop-zoom",
   notificationsEnabled: "desktop-notifications-enabled",
   openDesktopAtLogin: "desktop-launch-at-login",
 };
@@ -64,6 +69,7 @@ export function loadDesktopPreferences(
   const storage = resolveStorage(providedStorage);
   const language = readValue(storage, storageKeys.language);
   const theme = readValue(storage, storageKeys.theme);
+  const zoom = readValue(storage, storageKeys.zoom);
   const notificationsEnabled = readValue(
     storage,
     storageKeys.notificationsEnabled,
@@ -76,6 +82,7 @@ export function loadDesktopPreferences(
       theme === "light" || theme === "dark" || theme === "system"
         ? theme
         : "system",
+    zoom: desktopZoomLevels.find((level) => level === zoom) ?? "100",
     notificationsEnabled:
       notificationsEnabled === "true"
         ? true

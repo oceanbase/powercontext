@@ -1902,8 +1902,8 @@ dd {
   font-size: var(--pc-text-fine);
 }
 .memory-row-copy mark {
-  color: inherit;
-  background: var(--pc-color-warning-surface);
+  color: var(--info);
+  background: var(--info-bg);
 }
 .memory-row-usage {
   flex: 0 0 150px;

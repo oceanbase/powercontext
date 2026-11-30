@@ -47,12 +47,14 @@ function SettingsHarness({ initial = defaultDesktopPreferences }) {
 test("loads valid preferences and falls back safely for malformed values", () => {
   globalThis.localStorage.setItem("desktop-language", "en");
   globalThis.localStorage.setItem("desktop-theme", "dark");
+  globalThis.localStorage.setItem("desktop-zoom", "500");
   globalThis.localStorage.setItem("desktop-notifications-enabled", "false");
   globalThis.localStorage.setItem("desktop-launch-at-login", "invalid");
 
   expect(loadDesktopPreferences()).toEqual({
     language: "en",
     theme: "dark",
+    zoom: "100",
     notificationsEnabled: false,
     openDesktopAtLogin: true,
   });
@@ -62,6 +64,7 @@ test("persists the complete preference model and tolerates unavailable storage",
   const preferences: DesktopPreferences = {
     language: "en",
     theme: "light",
+    zoom: "200",
     notificationsEnabled: false,
     openDesktopAtLogin: false,
   };
@@ -102,6 +105,14 @@ test("all preview settings update through one controlled preference model", asyn
     (screen.getByRole("combobox", { name: "Theme" }) as HTMLSelectElement)
       .value,
   ).toBe("dark");
+
+  const zoom = screen.getByRole<HTMLSelectElement>("combobox", {
+    name: "Interface zoom",
+  });
+  await user.selectOptions(zoom, "200");
+  expect(zoom.value).toBe("200");
+  await user.selectOptions(zoom, "100");
+  expect(zoom.value).toBe("100");
 
   const notifications = screen.getByRole("switch", {
     name: "System notifications",

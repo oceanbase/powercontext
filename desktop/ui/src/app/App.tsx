@@ -24,6 +24,7 @@ import {
   useState,
 } from "react";
 import { isTauri } from "@tauri-apps/api/core";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { resolvePreviewMode } from "./preview-mode";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Brain, Home, Server, Settings } from "lucide-react";
@@ -88,7 +89,8 @@ export function App() {
   const usesNativeWindowControls =
     document.documentElement.dataset.platform === "macos";
   const [preferences, setPreferences] = useState(loadDesktopPreferences);
-  const { language, theme } = preferences;
+  const { language, theme, zoom } = preferences;
+  const [zoomFailed, setZoomFailed] = useState(false);
   function updatePreference<Key extends keyof DesktopPreferences>(
     key: Key,
     value: DesktopPreferences[Key],
@@ -322,6 +324,29 @@ export function App() {
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
   }, [theme]);
+  useEffect(() => {
+    const scale = Number(zoom) / 100;
+    if (!isTauri()) {
+      if (!browserPreviewMode) return;
+      const style = document.documentElement.style;
+      style.zoom = String(scale);
+      return () => style.removeProperty("zoom");
+    }
+    let current = true;
+    void getCurrentWebview()
+      .setZoom(scale)
+      .then(
+        () => {
+          if (current) setZoomFailed(false);
+        },
+        () => {
+          if (current) setZoomFailed(true);
+        },
+      );
+    return () => {
+      current = false;
+    };
+  }, [browserPreviewMode, zoom]);
   useEffect(() => {
     const timer = globalThis.setInterval(
       () => setGuideClock(Date.now()),
@@ -709,6 +734,7 @@ export function App() {
             <SettingsPage
               preferences={preferences}
               onPreferenceChange={updatePreference}
+              zoomFailed={zoomFailed}
               preview={previewMode}
             />
           )}

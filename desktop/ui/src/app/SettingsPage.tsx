@@ -30,7 +30,10 @@ import {
   SelectValue,
 } from "../components/ui/select";
 import { Switch } from "../components/ui/switch";
-import type { DesktopPreferences } from "./desktop-preferences";
+import {
+  desktopZoomLevels,
+  type DesktopPreferences,
+} from "./desktop-preferences";
 
 const docs = {
   zh: "https://github.com/oceanbase/powercontext/blob/master/desktop/README.zh.md",
@@ -40,19 +43,22 @@ const docs = {
 export function SettingsPage({
   preferences,
   onPreferenceChange,
+  zoomFailed = false,
   preview = false,
 }: {
   preferences: DesktopPreferences;
+  zoomFailed?: boolean;
   preview?: boolean;
   onPreferenceChange: <Key extends keyof DesktopPreferences>(
     key: Key,
     value: DesktopPreferences[Key],
   ) => void;
 }) {
-  const { language, theme, notificationsEnabled, openDesktopAtLogin } =
+  const { language, theme, zoom, notificationsEnabled, openDesktopAtLogin } =
     preferences;
   const zh = language === "zh";
   const unavailable = zh ? "当前版本暂不可用" : "Unavailable in this build";
+  const zoomLabel = zh ? "界面缩放" : "Interface zoom";
 
   return (
     <div className="settings-page">
@@ -118,6 +124,38 @@ export function SettingsPage({
                 </SelectItem>
                 <SelectItem value="light">{zh ? "浅色" : "Light"}</SelectItem>
                 <SelectItem value="dark">{zh ? "深色" : "Dark"}</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="settings-control-row">
+            <span>
+              <strong>{zoomLabel}</strong>
+              {zoomFailed && (
+                <small role="status">
+                  {zh
+                    ? "无法应用缩放比例。"
+                    : "Could not apply the zoom level."}
+                </small>
+              )}
+            </span>
+            <Select
+              value={zoom}
+              onValueChange={(value) =>
+                onPreferenceChange("zoom", value as DesktopPreferences["zoom"])
+              }
+            >
+              <SelectTrigger
+                className="settings-select-trigger"
+                aria-label={zoomLabel}
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {desktopZoomLevels.map((level) => (
+                  <SelectItem key={level} value={level}>
+                    {level}%
+                  </SelectItem>
+                ))}
               </SelectContent>
             </Select>
           </div>
