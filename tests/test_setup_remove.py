@@ -738,6 +738,43 @@ def test_remove_forgets_the_connection_when_the_host_cli_is_gone(
     assert row["result"]["notes"][0].startswith(f"{cli} CLI is not on PATH")
 
 
+def test_opencode_remove_without_its_cli_forgets_the_connection(
+    tmp_path: Path, monkeypatch, client_config: Path
+) -> None:
+    import powercontext.cli.opencode as opencode_cli
+    from powercontext.cli.authorization import credential_path, write_stored_authorization
+
+    config, checkout = _install_opencode_from_github(tmp_path, monkeypatch)
+    write_stored_authorization(credential_path("opencode"), server_url="http://127.0.0.1:8000", value="test-token")
+    run_opencode = opencode_cli._run_opencode
+
+    def missing(*_arguments: str, **_options: object) -> str:
+        raise SetupError("OpenCode CLI is not installed or is not on PATH.")  # noqa: TRY003
+
+    monkeypatch.setattr(opencode_cli, "_run_opencode", missing)
+
+    code, payload = _remove("opencode")
+
+    assert code == 0
+    row = payload["hosts"]["opencode"]
+    assert (row["removal"], row["host_registration"]) == ("removed", "not_checked")
+    assert row["result"]["notes"][0].startswith(
+        "Cannot locate OpenCode's configuration directory (OpenCode CLI is not installed or is not on PATH)"
+    )
+    assert not credential_path("opencode").exists()
+    assert "opencode" not in _saved_hosts(client_config)
+    assert (config / "plugins" / "powercontext-opencode.js").is_file()
+    assert checkout.is_dir()
+
+    monkeypatch.setattr(opencode_cli, "_run_opencode", run_opencode)
+    code, payload = _remove("opencode")
+
+    assert code == 0
+    assert payload["hosts"]["opencode"]["removal"] == "removed"
+    assert not (config / "plugins" / "powercontext-opencode.js").exists()
+    assert not checkout.exists()
+
+
 def test_remove_keeps_the_credential_while_the_client_settings_are_invalid(
     tmp_path: Path, monkeypatch, client_config: Path
 ) -> None:

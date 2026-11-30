@@ -169,8 +169,9 @@ in `tui.json` or `tui.jsonc`, any source checkout that setup cloned, the stored 
 connection. Other entries and comments in that file stay. A checkout that anything else still links to stays: another
 entry in that file, a package in a DSH profile, or a Codex or Claude Code marketplace set up with `--source` pointing
 into it. So does any checkout while another agent's configuration can't be read, and the result names what kept it.
-Removal needs the OpenCode CLI on `PATH` to find the configuration directory. See [CLI](../develop/interfaces.md#cli)
-for what removal keeps.
+Without the OpenCode CLI on `PATH`, removal cannot find the configuration directory; it still deletes the stored
+credential and the saved connection, and the result says what is left. See [CLI](../develop/interfaces.md#cli) for
+what removal keeps.
 
 ## Automatic input privacy
 

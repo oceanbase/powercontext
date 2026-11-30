@@ -153,7 +153,8 @@ setup 克隆的源码 checkout，以及已保存的凭据和 OpenCode 连接。�
 其他链接仍指向的 checkout 会保留：该文件中的其他条目、DSH profile 中的 package，
 或用 `--source` 指向它的 Codex、Claude Code marketplace。
 无法读取其他 Agent 的配置时，checkout 也会保留，结果会说明保留的原因。
-移除需要 `PATH` 中有 OpenCode CLI，用来找到配置目录。移除会保留哪些内容见 [CLI](../develop/interfaces.md#cli)。
+如果 `PATH` 中没有 OpenCode CLI，移除就找不到配置目录；
+它仍会删除已保存的凭据和连接，结果会说明还剩哪些内容。移除会保留哪些内容见 [CLI](../develop/interfaces.md#cli)。
 
 ## 自动输入隐私
 

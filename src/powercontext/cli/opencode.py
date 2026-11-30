@@ -636,7 +636,19 @@ class OpenCodeInstaller:
         """Delete the owned plugin, manifest, and Skill, drop PowerContext TUI entries, and forget the connection."""
         from powercontext.cli.git_source import retained_checkouts
 
-        root = opencode_config_dir()
+        try:
+            root = opencode_config_dir()
+        except SetupError as error:
+            # OpenCode may already be uninstalled; PowerContext's own state must still be removable.
+            return {
+                "removed": remove_connection("opencode"),
+                "host_registration": "not_checked",
+                "notes": [
+                    f"Cannot locate OpenCode's configuration directory ({str(error).rstrip('.')}), so the PowerContext "
+                    "plugin, Skill, and TUI entries there, and any source checkout they load, were not removed; run "
+                    "`powercontext setup opencode --remove` again once the OpenCode CLI works, or delete them by hand."
+                ],
+            }
         plugin = root / "plugins" / f"{OPENCODE_PLUGIN_NAME}.js"
         skill = root / "skills" / "powercontext-project-context"
         writes: dict[Path, bytes | None] = {}
