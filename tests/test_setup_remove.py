@@ -735,6 +735,23 @@ def test_remove_forgets_the_connection_when_the_host_cli_is_gone(
     assert row["result"]["notes"][0].startswith(f"{cli} CLI is not on PATH")
 
 
+def test_remove_keeps_the_credential_while_the_client_settings_are_invalid(
+    tmp_path: Path, monkeypatch, client_config: Path
+) -> None:
+    import powercontext.cli.pi as pi_cli
+    from powercontext.cli.authorization import credential_path
+
+    monkeypatch.setattr(pi_cli, "which", lambda _name: None)
+    _save_connection(client_config, "pi")
+    client_config.write_text(json.dumps({"version": 2, "hosts": {"pi": {}}}), encoding="utf-8")
+
+    code, payload = _remove("pi")
+
+    assert code == 1
+    assert payload["hosts"]["pi"]["status"] == "failed"
+    assert credential_path("pi").is_file()
+
+
 def test_claude_code_remove_without_its_cli_keeps_plugin_options(
     tmp_path: Path, monkeypatch, client_config: Path, server_checks
 ) -> None:

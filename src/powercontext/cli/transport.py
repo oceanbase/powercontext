@@ -319,11 +319,22 @@ def setup_transport_updates(settings: SetupTransport, *, dsh_target: DshTarget |
 
 
 def remove_connection(host: str) -> list[str]:
-    """Undo ``configure_connection``: delete the host's stored credential, then its saved Client settings."""
+    """Undo ``configure_connection``: delete the host's stored credential, then its saved Client settings.
+
+    The settings are read and validated first, so invalid settings fail the removal before the credential goes.
+    """
     from powercontext.cli.authorization import clear_stored_authorization, credential_path
     from powercontext.cli.installation import write_bytes
     from powercontext.cli.system import SetupError
 
+    path = client_config_file()
+    try:
+        config: Any = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"version": 1, "hosts": {}}
+        if not isinstance(config, dict) or config.get("version") != 1 or not isinstance(config.get("hosts"), dict):
+            raise ValueError  # noqa: TRY301 - normalize invalid persisted configuration.
+    except (OSError, ValueError) as error:
+        raise SetupError(f"Could not update PowerContext Client settings at {path}") from error  # noqa: TRY003
+    saved = config["hosts"].pop(host, None) is not None
     removed: list[str] = []
     try:
         credential = credential_path(host)
@@ -333,14 +344,10 @@ def remove_connection(host: str) -> list[str]:
         removed.append(str(credential))
         with suppress(OSError):
             credential.parent.rmdir()  # Only the directory setup created, and only once it is empty.
-    path = client_config_file()
-    try:
-        config: Any = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"version": 1, "hosts": {}}
-        if not isinstance(config, dict) or config.get("version") != 1 or not isinstance(config.get("hosts"), dict):
-            raise ValueError  # noqa: TRY301 - normalize invalid persisted configuration.
-        if config["hosts"].pop(host, None) is not None:
+    if saved:
+        try:
             write_bytes(path, (json.dumps(config, ensure_ascii=False, indent=2) + "\n").encode())
-            removed.append(f"{path} hosts.{host}")
-    except (OSError, ValueError) as error:
-        raise SetupError(f"Could not update PowerContext Client settings at {path}") from error  # noqa: TRY003
+        except OSError as error:
+            raise SetupError(f"Could not update PowerContext Client settings at {path}") from error  # noqa: TRY003
+        removed.append(f"{path} hosts.{host}")
     return removed
