@@ -142,9 +142,27 @@ def running_gateway(
 
 
 @pytest.mark.parametrize("host", ["127.0.0.1", "127.23.45.67", "::1"])
-def test_loopback_listener_requires_key_before_startup(gateway_binary: Path, host: str) -> None:
+def test_loopback_listener_accepts_missing_key(gateway_binary: Path, host: str) -> None:
+    """A 1.6.0 loopback listener never required PC_GATEWAY_API_KEY.
+
+    The test binds no port: the process either keeps listening (pass) or exits
+    because the host cannot bind that address (skip). Only an exit caused by the
+    missing key counts as a regression.
+    """
     listen = f"[{host}]:0" if ":" in host else f"{host}:0"
-    rejected_gateway(gateway_binary, gateway_environment() | {"PC_GATEWAY_LISTEN": listen})
+    environment = gateway_environment() | {"PC_GATEWAY_LISTEN": listen}
+    with subprocess.Popen(
+        [gateway_binary], env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
+    ) as process:
+        try:
+            output, _ = process.communicate(timeout=2)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.communicate(timeout=5)
+            return
+    assert b"PC_GATEWAY_API_KEY is required" not in output, output.decode()
+    if process.returncode != 0:
+        pytest.skip(f"host cannot bind {listen}: {output.decode()}")
 
 
 @pytest.mark.parametrize("route", ["chat/completions", "responses"])

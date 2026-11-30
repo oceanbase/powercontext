@@ -271,41 +271,65 @@ async def test_real_gateway_sends_only_to_core_approved_a_and_never_to_b(tmp_pat
         await server_b.wait_closed()
 
 
+_LISTEN_TIMEOUT_SECONDS = 5.0
+
+
+async def _wait_until_listening(process, port):
+    async with httpx.AsyncClient() as client:
+        deadline = asyncio.get_running_loop().time() + _LISTEN_TIMEOUT_SECONDS
+        while asyncio.get_running_loop().time() < deadline:
+            if process.returncode is not None:
+                output, error = await process.communicate()
+                pytest.fail(f"Gateway exited before listening: {(output + error).decode()}")
+            try:
+                response = await client.get(f"http://127.0.0.1:{port}/healthz")
+                if response.status_code == 200:
+                    return
+            except httpx.HTTPError:
+                pass
+            await asyncio.sleep(0.05)
+        pytest.fail("Gateway did not listen in time")
+
+
 @pytest.mark.anyio
 @pytest.mark.skipif(not GATEWAY_BINARY.is_file(), reason="Build the real Gateway binary with cargo build first")
-async def test_legacy_gateway_destination_configuration_fails_before_listening(tmp_path):
+async def test_legacy_gateway_destination_configuration_still_starts():
+    """Legacy 1.6.0 PC_GATEWAY_UPSTREAM_URL* values must still be accepted; an upgrade must not refuse to start."""
+    port = _free_port()
     environment = {key: value for key, value in os.environ.items() if not key.startswith("PC_GATEWAY_")}
+    environment["PC_GATEWAY_LISTEN"] = f"127.0.0.1:{port}"
     environment["PC_GATEWAY_UPSTREAM_URL_CHAT"] = "http://127.0.0.1:1/v1/chat/completions"
     environment["PC_GATEWAY_API_KEY"] = "gateway-key"
     environment["PC_GATEWAY_CORE_TOKEN"] = "core-token"  # noqa: S105 - synthetic test token
     process = await asyncio.create_subprocess_exec(
-        str(GATEWAY_BINARY),
-        env=environment,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
+        str(GATEWAY_BINARY), env=environment, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
     )
     try:
-        output, error = await asyncio.wait_for(process.communicate(), timeout=5)
-        assert process.returncode == 2, (output + error).decode()
-        assert b"Gateway upstream URLs are no longer accepted" in output + error
+        await _wait_until_listening(process, port)
     finally:
         if process.returncode is None:
-            process.kill()
-            await process.wait()
+            process.terminate()
+            with suppress(TimeoutError):
+                await asyncio.wait_for(process.wait(), timeout=5)
+            if process.returncode is None:
+                process.kill()
+                await process.wait()
 
 
 @pytest.mark.anyio
 @pytest.mark.skipif(not GATEWAY_BINARY.is_file(), reason="Build the real Gateway binary with cargo build first")
 @pytest.mark.parametrize(
-    ("gateway_key", "core_token", "reason"),
+    ("gateway_key", "core_token", "listen_host", "reason"),
     [
-        (None, "core-token", "PC_GATEWAY_API_KEY is required"),
-        ("gateway-key", None, "PC_GATEWAY_CORE_TOKEN is required"),
-        ("same-token", "same-token", "must differ"),
+        # A non-loopback listener must carry a client key (1.6.0 semantics).
+        (None, "core-token", "0.0.0.0", "PC_GATEWAY_API_KEY is required"),  # noqa: S104 - non-loopback listener is the point
+        # When both credentials are configured they must differ.
+        ("same-token", "same-token", "127.0.0.1", "must differ"),
     ],
 )
-async def test_gateway_rejects_missing_or_shared_credentials_before_listening(gateway_key, core_token, reason):
+async def test_gateway_rejects_unsafe_credentials_before_listening(gateway_key, core_token, listen_host, reason):
     environment = {key: value for key, value in os.environ.items() if not key.startswith("PC_GATEWAY_")}
+    environment["PC_GATEWAY_LISTEN"] = f"{listen_host}:{_free_port()}"
     if gateway_key is not None:
         environment["PC_GATEWAY_API_KEY"] = gateway_key
     if core_token is not None:
@@ -321,3 +345,26 @@ async def test_gateway_rejects_missing_or_shared_credentials_before_listening(ga
         if process.returncode is None:
             process.kill()
             await process.wait()
+
+
+@pytest.mark.anyio
+@pytest.mark.skipif(not GATEWAY_BINARY.is_file(), reason="Build the real Gateway binary with cargo build first")
+async def test_gateway_starts_without_a_core_token_like_v1_6_0():
+    """1.6.0 had no PC_GATEWAY_CORE_TOKEN; an upgrade must start without it."""
+    port = _free_port()
+    environment = {key: value for key, value in os.environ.items() if not key.startswith("PC_GATEWAY_")}
+    environment["PC_GATEWAY_LISTEN"] = f"127.0.0.1:{port}"
+    environment["PC_GATEWAY_API_KEY"] = "gateway-key"
+    process = await asyncio.create_subprocess_exec(
+        str(GATEWAY_BINARY), env=environment, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+    )
+    try:
+        await _wait_until_listening(process, port)
+    finally:
+        if process.returncode is None:
+            process.terminate()
+            with suppress(TimeoutError):
+                await asyncio.wait_for(process.wait(), timeout=5)
+            if process.returncode is None:
+                process.kill()
+                await process.wait()
