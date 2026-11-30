@@ -631,10 +631,11 @@ another agent's configuration can't be read, and the result names what kept it. 
 dsh-pet memory state stay. Fully quit DSH Desktop before removing the plugin from its profile.
 
 While another profile still registers the plugin, the shared Skill, the stored credential, and the saved connection
-stay; the result names each such profile and the command that removes it. If the profile's DSH command is unavailable,
-removal still deletes PowerContext's files and shared state and prints the `dsh plugin` commands to run later. For the
-Desktop profile, run them with the Desktop-installed dsh, or rerun removal with
-`--dsh-command /path/to/Desktop/resources/runtime/cli/bin/dsh` (`dsh.cmd` on Windows). See
+stay; the result names each such profile and the command that removes it. They also stay while another profile's
+manifest can't be read; the result names the manifest, so fix or delete that profile and run removal again. If the
+profile's DSH command is unavailable, removal still deletes PowerContext's files and shared state and prints the
+`dsh plugin` commands to run later. For the Desktop profile, run them with the Desktop-installed dsh, or rerun removal
+with `--dsh-command /path/to/Desktop/resources/runtime/cli/bin/dsh` (`dsh.cmd` on Windows). See
 [CLI](../develop/interfaces.md#cli) for what removal keeps.
 
 ## Environment variables

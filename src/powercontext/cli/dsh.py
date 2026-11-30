@@ -191,19 +191,21 @@ def checkout_links() -> tuple[list[tuple[str, Path]], list[str]]:
     return links, unreadable
 
 
-def _registered_profiles(excluded: str) -> list[str]:
-    """Other profiles that register the plugin; DSH cannot load a profile whose manifest it cannot read either."""
-    profiles = []
+def _registered_profiles(excluded: str) -> tuple[list[str], list[Path]]:
+    """Other profiles that register the plugin, and the manifests that can't be read and so may register it too."""
+    profiles: list[str] = []
+    unreadable: list[Path] = []
     for manifest in sorted((dsh_home() / "profiles").glob("*/package.json")):
         if manifest.parent.name == excluded:
             continue
         try:
             registered = DSH_PLUGIN_NAME in _profile_dependencies(manifest.parent)
         except SetupError:
-            continue  # The checkout check names this manifest in its note.
+            unreadable.append(manifest)
+            continue
         if registered:
             profiles.append(manifest.parent.name)
-    return profiles
+    return profiles, unreadable
 
 
 def _removal_command(target: DshTarget) -> str | None:
@@ -422,13 +424,14 @@ class DshInstaller:
             link = target.directory / "node_modules" / name
             if link.is_symlink():  # pnpm leaves the link of a removed linked package behind.
                 writes[link] = None
-        others = _registered_profiles(target.profile)
+        others, unreadable = _registered_profiles(target.profile)
+        shared = bool(others or unreadable)  # The shared Skill, credential, and connection stay for these profiles.
         checkouts = {linked_checkout(path) for path in _package_links(target.directory, dependencies)}
         unused, kept = retained_checkouts(filter(None, checkouts), removing=f"DSH profile {target.profile}")
         writes.update(dict.fromkeys(unused))
         notes.extend(kept)
         skill = dsh_home() / SKILL_DIRECTORY
-        if not others and not skill.is_symlink() and (skill / "SKILL.md").is_file():
+        if not shared and not skill.is_symlink() and (skill / "SKILL.md").is_file():
             try:
                 managed = guidance_region((skill / "SKILL.md").read_text(encoding="utf-8")) is not None
             except (OSError, UnicodeError, ValueError):
@@ -438,13 +441,18 @@ class DshInstaller:
         publish(writes=writes)
         removed.extend(str(path) for path in writes)
         outcome: dict[str, Any] = {"host_registration": "not_checked"} if registered and executable is None else {}
-        if not others:
+        if not shared:
             return {"removed": removed + remove_connection("dsh"), "notes": notes, **outcome}
         # The saved connection names only the latest profile, so say which ones still need their own removal.
         notes.extend(
             f"PowerContext is still registered in DSH profile {name}; the shared Skill, credential, and connection "
             f"stay until it is removed with `powercontext setup dsh --remove --profile {name}`."
             for name in others
+        )
+        notes.extend(
+            f"Cannot read the DSH profile manifest {manifest}, so the shared Skill, credential, and connection stay; "
+            f"fix or delete that profile, then run `powercontext setup dsh --remove --profile {target.profile}` again."
+            for manifest in unreadable
         )
         return {"removed": removed, "remaining_profiles": others, "notes": notes, **outcome}
 

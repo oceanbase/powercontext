@@ -542,6 +542,8 @@ powercontext setup dsh --remove --profile desktop
 从 Desktop profile 移除插件前，请完全退出 DSH Desktop。
 
 只要还有其他 profile 注册了插件，共享的 Skill、已保存的凭据和连接就会保留，结果会列出这些 profile 和移除它们的命令。
+其他 profile 的 manifest 无法读取时，这些内容也会保留；
+结果会列出该 manifest，修复或删除该 profile 后再次移除即可。
 该 profile 的 DSH 命令不可用时，移除仍会删除 PowerContext 的文件和共享状态，并给出之后要运行的 `dsh plugin` 命令。
 对于 Desktop profile，请用 Desktop 安装的 dsh 运行这些命令，
 或带上 `--dsh-command /path/to/Desktop/resources/runtime/cli/bin/dsh`（Windows 上为 `dsh.cmd`）再次移除。

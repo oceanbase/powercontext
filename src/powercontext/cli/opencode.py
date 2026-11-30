@@ -636,7 +636,7 @@ class OpenCodeInstaller:
                 writes.update(dict.fromkeys(unused))
         publish(writes=writes)
         removed = [f"{config_path} plugin" if path == config_path else str(path) for path in writes]
-        return {"removed": removed + remove_connection("opencode"), **({"notes": notes} if notes else {})}
+        return {"removed": removed + remove_connection("opencode"), "notes": notes}
 
     def verify(self) -> dict[str, Diagnostic]:
         """Collect model-free diagnostics for the optional OpenCode integration."""

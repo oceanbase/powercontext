@@ -794,6 +794,43 @@ def test_remove_keeps_a_checkout_when_another_agents_state_cannot_be_read(
         note.startswith(f"Kept the source checkout {checkout} because ") and f"{unreadable} could not be read" in note
         for note in row["result"]["notes"]
     )
+    if (removed, broken) == ("dsh", "dsh-profile"):
+        assert "dsh" in _saved_hosts(client_config)
+
+
+def test_dsh_remove_keeps_shared_state_while_another_profile_manifest_cannot_be_read(
+    tmp_path: Path, monkeypatch, client_config: Path
+) -> None:
+    from powercontext.cli.authorization import credential_path, write_stored_authorization
+
+    source = tmp_path / "source" / "integrations" / "dsh" / "plugins" / "powercontext"
+    source.mkdir(parents=True)
+    home = tmp_path / "dsh"
+    _dsh_profiles(monkeypatch, home, {"web": {"powercontext-dsh": source}, "desktop": {"powercontext-dsh": source}})
+    manifest = home / "profiles" / "desktop" / "package.json"
+    manifest.write_text("{not json", encoding="utf-8")
+    skill = home / "skills" / "powercontext-project-context"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text(
+        "<!-- POWERCONTEXT-GUIDANCE:START -->\nguidance\n<!-- POWERCONTEXT-GUIDANCE:END -->\n", encoding="utf-8"
+    )
+    write_stored_authorization(credential_path("dsh"), server_url="http://127.0.0.1:8000", value="test-token")
+
+    code, payload = _remove("dsh")
+
+    assert code == 0
+    row = payload["hosts"]["dsh"]
+    assert row["removal"] == "removed"
+    assert row["result"]["remaining_profiles"] == []
+    assert any(
+        note.startswith(f"Cannot read the DSH profile manifest {manifest}")
+        and "`powercontext setup dsh --remove --profile web` again" in note
+        for note in row["result"]["notes"]
+    )
+    assert (skill / "SKILL.md").is_file()
+    assert credential_path("dsh").is_file()
+    assert "dsh" in _saved_hosts(client_config)
+    assert source.is_dir()
 
 
 def test_dsh_remove_without_its_command_forgets_the_connection(
