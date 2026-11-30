@@ -1,11 +1,11 @@
 ---
-title: "RFC 0000: PC-Mate community collaboration bot"
+title: "RFC 2919: PC-Mate community collaboration bot"
 description: "Validate PowerContext memory, retrieval, experience, and Skill reuse through Feishu and GitHub issue follow-up."
 ---
 
 - Proposal Name: `pc_mate`
 - Start Date: 2026-11-30
-- RFC PR: Not yet created
+- RFC PR: [oceanbase/powercontext#2919](https://github.com/oceanbase/powercontext/pull/2919)
 
 # Summary
 
@@ -217,6 +217,8 @@ Reusable conclusions include symptoms, applicable versions/environments, actions
 
 ## Authorization, publication boundaries, and data lifecycle
 
+Initially use a PC service identity granted access only to selected community knowledge scopes, with every answer recipient authorized for the content. Personal private Scopes are excluded from shared group conversations. PC-Mate checks platform identity and action permissions in the application without impersonating separate PC users through one shared credential or using an administrator credential for group retrieval. Future personal-knowledge integration requires a PC-verified identity bound per request and renewed audience authorization checks.
+
 Map platform accounts to explicit reporter or maintainer roles. Recheck identity and permission for GitHub writes, memory confirmation, and Candidate approval. Approval binds content and version; changed content requires new approval. By default, automatic replies and progress updates are limited to the original authorized conversation. Issue creation, public comments, and cross-channel disclosures require explicit authorization.
 
 Separate public repository knowledge from private group discussion by access boundaries. Scope organizes data and does not replace access control. The application verifies that both the caller and answer recipients may access retrieved material; private results cannot flow directly into public responses. Preview a redacted summary for maintainer confirmation before publication, and ingest only approved public content into public knowledge.
@@ -282,7 +284,9 @@ This design reuses PC workflows rather than requiring another knowledge system:
 
 RFCs describe intent; deployed availability follows public interfaces and actual capability checks.
 
-## Related issues and delivery boundaries
+## Related discussion, issues, and delivery boundaries
+
+This design relates to [Discussion #2899: Independent community Bot boundaries and evidence requirements](https://github.com/oceanbase/powercontext/discussions/2899). PC-Mate is an independent Rust application using PC public interfaces, owning channels, conversations, tool execution, and business state. PC continues to own knowledge, context, and evidence. Initial scope covers problem follow-up and knowledge reuse, excluding automated code changes and PR creation.
 
 - [#2869: Role-aware conversation Sources](https://github.com/oceanbase/powercontext/issues/2869): PC-Mate distinguishes user statements, Bot suggestions, and verified outcomes. Structured conversation intake is used only when the deployed version supports its contract. Initial delivery can capture task evidence with explicit attribution and confirmation state without depending on an unimplemented conversation format.
 - [#2856: Knowledge-base multi-format lifecycle and acceptance](https://github.com/oceanbase/powercontext/issues/2856): PC-Mate consumes existing PC knowledge-base import, versioning, processing-state, and retrieval capabilities and provides real-use feedback. Initial selected Markdown and FAQs do not take ownership of that issue's format implementation or three-backend acceptance.
