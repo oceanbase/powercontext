@@ -19,7 +19,8 @@ The package resolves an explicit Scope, a durable workspace binding, or the Serv
 `POWERCONTEXT_PI_BASE_URL`, `POWERCONTEXT_PI_SCOPE_ID`, and `POWERCONTEXT_PI_CAPTURE_PROMPTS` to adjust the connection,
 explicit override, and automatic prompt capture. Set `POWERCONTEXT_PI_PROMPT_RECALL=false` when Pi's model requests go
 through the PowerContext gateway, which then injects context itself, and set `POWERCONTEXT_PI_GATEWAY_PROVIDER` to the
-gateway's Pi provider so that the gateway works in the workspace's Scope.
+gateway's Pi provider so that the gateway works in the workspace's Scope. A Scope ID that the gateway's
+`X-PowerContext-Scope-ID` header does not accept is not sent, and the gateway then uses its default Scope.
 
 Pi's public `session_before_compact` event performs a best-effort checkpoint for accepted prompt Sources. A Source
 position remains pending until a complete flush response reports `current_cursor` at or beyond it. The package

@@ -206,8 +206,10 @@ Core 也在这个 Scope 中检查每个请求。
 发给其他 provider 的请求不带 Scope 请求头。package 为每条提示词重新解析 Scope，
 Pi 工作期间排队的 steer 或 follow-up 消息也包括在内，同一条提示词的工具循环中的每个请求都沿用这个 Scope，
 因此 binding 改变后，从下一条提示词起生效。
-未设置这个变量，或 package 无法解析 Scope 时，请求不带 Scope 请求头，gateway 使用 `PC_GATEWAY_DEFAULT_SCOPE`。
-见[Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。
+未设置这个变量、package 无法解析 Scope，
+或 Scope ID 不符合[Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)中的请求头语法时，
+请求不带 Scope 请求头，gateway 使用 `PC_GATEWAY_DEFAULT_SCOPE`。
+这样的 ID 会报告为诊断 `gateway_scope`，原因为 `scope_id_unsupported`，不包含 ID 本身。
 
 修改这些设置后请重启 Pi。已有会话可以继续：Pi 每一轮都重新构建 system prompt，不把 package 召回的上下文存进会话。
 `pc_prepare_context` 返回过上下文的会话还能继续对话，因为 gateway 会在每一轮的请求中把这个结果替换为占位文本。

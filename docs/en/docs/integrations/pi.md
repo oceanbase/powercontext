@@ -219,8 +219,10 @@ request to that provider, summaries included. The gateway then prepares and capt
 `PC_GATEWAY_DEFAULT_SCOPE`, and Core checks each request in it. Requests to any other provider carry no Scope header.
 The package resolves the Scope again for every prompt, including a steer or follow-up message queued while Pi works,
 and keeps it for every request of that prompt's tool loop, so a changed binding applies from the next prompt. When the
-variable is unset or the package cannot resolve the Scope, the request carries no Scope header and the gateway uses
-`PC_GATEWAY_DEFAULT_SCOPE`. See [Gateway request Scope](../operate/deploy-server.md#gateway-request-scope).
+variable is unset, the package cannot resolve the Scope, or the Scope ID does not meet the header syntax in
+[Gateway request Scope](../operate/deploy-server.md#gateway-request-scope), the request carries no Scope header and the
+gateway uses `PC_GATEWAY_DEFAULT_SCOPE`. Such an ID is reported as the diagnostic `gateway_scope` with the reason
+`scope_id_unsupported`, without the ID.
 
 Restart Pi after changing these settings. An existing session can continue: Pi rebuilds the system prompt for every turn
 and does not store the package's recalled context in the session. A session in which `pc_prepare_context` returned

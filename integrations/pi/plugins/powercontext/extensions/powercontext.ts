@@ -33,6 +33,8 @@ const CONVERSATION_ID = /^[\x21-\x7e]{1,256}$/
 const TURN_HEADER = 'X-PowerContext-Turn'
 /** Selects the Scope in which the gateway prepares, checks and captures a request, instead of its default Scope. */
 const SCOPE_HEADER = 'X-PowerContext-Scope-ID'
+// The gateway rejects a Scope header outside 1-256 visible ASCII characters or with a comma, so such an ID is not sent.
+const GATEWAY_SCOPE_ID = /^[\x21-\x2b\x2d-\x7e]{1,256}$/
 
 function createRuntime(): PluginRuntime {
   const config = resolveConfig()
@@ -111,15 +113,32 @@ export default function powercontextPi(pi: ExtensionAPI): void {
     const active = runtime
     const workspaceScope = (cwd: string): Promise<string | undefined> => {
       if (gatewayScope?.cwd !== cwd) {
-        const scopeId = active.resolveScope(cwd).catch((error: unknown) => {
-          // Without the header the gateway uses its default Scope; the request itself still proceeds.
-          try {
-            active.diagnostic?.('gateway_scope', error)
-          } catch {
-            // Diagnostics are best effort and must not affect the request.
-          }
-          return undefined
-        })
+        // Without the header the gateway uses its default Scope; the request itself still proceeds. Diagnostics are best
+        // effort and must not affect the request.
+        const scopeId = active.resolveScope(cwd).then(
+          (resolved) => {
+            if (GATEWAY_SCOPE_ID.test(resolved)) return resolved
+            try {
+              active.observe?.({
+                component: 'powercontext.pi',
+                event: 'gateway_scope',
+                outcome: 'skipped',
+                reason: 'scope_id_unsupported',
+              })
+            } catch {
+              // ignore
+            }
+            return undefined
+          },
+          (error: unknown) => {
+            try {
+              active.diagnostic?.('gateway_scope', error)
+            } catch {
+              // ignore
+            }
+            return undefined
+          },
+        )
         gatewayScope = { cwd, scopeId }
       }
       return gatewayScope.scopeId

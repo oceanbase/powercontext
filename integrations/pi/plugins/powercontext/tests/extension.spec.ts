@@ -911,6 +911,58 @@ describe('PowerContext Pi extension', () => {
     )
   })
 
+  it.each([
+    ['a comma', 'scp_team,ops'],
+    ['non-ASCII characters', '团队'],
+  ])('sends no Scope header for a Scope ID with %s', async (_case, scopeId) => {
+    vi.stubEnv('POWERCONTEXT_PI_PROMPT_RECALL', 'false')
+    vi.stubEnv('POWERCONTEXT_PI_GATEWAY_PROVIDER', 'powercontext-gateway')
+    vi.stubEnv('POWERCONTEXT_PI_DIAGNOSTICS', 'stderr')
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ scope_id: scopeId }))))
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const handlers = installExtension()
+    const context = {
+      cwd: '/workspace/repo',
+      model: { provider: 'powercontext-gateway', id: 'approved-model' },
+      sessionManager: { getSessionId: () => 'session-42' },
+    }
+    const request = async () => {
+      const headers: Record<string, string | null> = {}
+      await handlers.get('before_provider_headers')?.({ headers }, context)
+      return headers
+    }
+
+    // Two requests of one tool loop, then a branch summary, all with the same resolution.
+    await expect(request()).resolves.toEqual({ 'X-PowerContext-Conversation-ID': 'session-42' })
+    await expect(request()).resolves.toEqual({ 'X-PowerContext-Conversation-ID': 'session-42' })
+    await handlers.get('session_before_tree')?.({}, context)
+    await expect(request()).resolves.toEqual({ 'X-PowerContext-Turn': 'internal' })
+
+    expect(warning.mock.calls).toEqual([[
+      '{"component":"powercontext.pi","event":"gateway_scope","outcome":"skipped","reason":"scope_id_unsupported"}',
+    ]])
+  })
+
+  it('sends a Scope ID that the gateway accepts', async () => {
+    vi.stubEnv('POWERCONTEXT_PI_PROMPT_RECALL', 'false')
+    vi.stubEnv('POWERCONTEXT_PI_GATEWAY_PROVIDER', 'powercontext-gateway')
+    vi.stubEnv('POWERCONTEXT_PI_DIAGNOSTICS', 'stderr')
+    const scopeId = `!team~${'a'.repeat(250)}`
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ scope_id: scopeId }))))
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const headers: Record<string, string | null> = {}
+
+    await installExtension().get('before_provider_headers')?.({ headers }, {
+      cwd: '/workspace/repo',
+      model: { provider: 'powercontext-gateway', id: 'approved-model' },
+      sessionManager: { getSessionId: () => 'session-42' },
+    })
+
+    expect(scopeId).toHaveLength(256)
+    expect(headers).toEqual({ 'X-PowerContext-Scope-ID': scopeId, 'X-PowerContext-Conversation-ID': 'session-42' })
+    expect(warning).not.toHaveBeenCalled()
+  })
+
   it('does not persist a secret-looking prompt', async () => {
     const fetch = scopeAwareFetch(async () => new Response(JSON.stringify({
       schema: 'powercontext.prepared-context.v1',
