@@ -23,6 +23,7 @@ from starlette.middleware import Middleware
 
 from powercontext.builtin.artifacts.topic_memory import TOPIC_MEMORY_SOURCE_WINDOW_BINDING
 from powercontext.builtin.inference import InferenceTimeoutError
+from powercontext.builtin.persistence.cursors import SourceCursorRepository
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.tables import TOPIC_MEMORY_WORK_BLOCKS_TABLE
 from powercontext.builtin.processing_status import ScopedProcessingStatusApplication
@@ -34,6 +35,7 @@ from powercontext.builtin.runtime.artifact_processing import (
 )
 from powercontext.builtin.runtime.family_processing import FAMILY_BINDINGS
 from powercontext.builtin.scope import ScopeDraft
+from powercontext.builtin.sources.journal import SourceCursor
 from powercontext.builtin.statistics.models import ProcessingObservation
 from powercontext.client import PowerContextClient
 from powercontext.http import ArtifactProcessingStatusResponse, GetArtifactProcessingStatusRequest
@@ -712,6 +714,10 @@ def test_mounted_status_cache_policy_covers_authentication_and_unhandled_errors(
             async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
                 denied = await client.get(path, params={"family": "handoff"})
                 assert denied.status_code == 401 and denied.headers.get("cache-control") == "no-store"
+                head = await client.head(
+                    path, params={"family": "handoff"}, headers={"Authorization": f"Bearer {credential}"}
+                )
+                assert head.headers.get("cache-control") == "no-store"
                 accepted = await client.get(
                     path, params={"family": "handoff"}, headers={"Authorization": f"Bearer {credential}"}
                 )
@@ -751,3 +757,68 @@ def test_status_failure_is_isolated_from_saved_content(dashboard, monkeypatch, f
     assert response.status_code == 503 and response.text == ""
     assert response.headers["cache-control"] == "no-store"
     assert "x-dashboard-html" not in response.headers
+
+
+def test_unobserved_scheduler_reports_unknown_freshness(tmp_path, monkeypatch):
+    async def scenario():
+        async with _runtime(tmp_path) as (runtime, scopes):
+
+            def observations(self, scope):
+                if scope != scopes[0]:
+                    return ()
+                return (
+                    ProcessingObservation(
+                        binding=FAMILY_BINDINGS["memory"],
+                        family="memory",
+                        state="idle",
+                        reason="unobserved",
+                        scheduler_observed=False,
+                        observed_at=datetime.now(UTC),
+                    ),
+                )
+
+            monkeypatch.setattr(ArtifactProcessingSupervisors, "observe_scope", observations)
+            runtime.artifact_processing_supervisor = ArtifactProcessingSupervisors(())
+            app = create_app(application=runtime)
+            app.include_router(router, prefix="/dashboard")
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                response = await client.get(
+                    f"/v1/scopes/{scopes[0]}/processing-status", params={"family": "atomic-memory"}
+                )
+                assert response.status_code == 200, response.text
+                assert response.json()["evidence"]["executor"]["freshness"] == "unknown"
+                html = await client.get(
+                    "/dashboard/artifact-processing-status",
+                    params={"scope": scopes[0], "family": "atomic-memory", "lang": "en"},
+                )
+                assert html.status_code == 200, html.text
+                assert "Current execution state is unavailable." in html.text
+                assert "Local observation is stale" not in html.text
+
+    asyncio.run(scenario())
+
+
+def test_drawer_shows_unavailable_progress_when_cursor_exceeds_head(tmp_path):
+    async def scenario():
+        async with _runtime(tmp_path) as (runtime, scopes):
+            async with runtime.primary_database.transaction() as connection:
+                await SourceCursorRepository().save(
+                    connection,
+                    scopes[0],
+                    FAMILY_BINDINGS["memory"],
+                    SourceCursor(sequence=5, updated_at=datetime.now(UTC)),
+                    expected_generation=None,
+                )
+            app = create_app(application=runtime)
+            app.include_router(router, prefix="/dashboard")
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                html = await client.get(
+                    "/dashboard/artifact-processing-status",
+                    params={"scope": scopes[0], "family": "atomic-memory", "lang": "en"},
+                )
+                assert html.status_code == 200, html.text
+                drawer = html.text.split("data-processing-drawer", maxsplit=1)[1]
+                assert "Input progress is unavailable" in drawer
+                assert "Consumed through 5; input head is 0." in drawer
+
+    asyncio.run(scenario())

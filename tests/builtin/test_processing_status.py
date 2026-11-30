@@ -651,3 +651,37 @@ def test_nonexistent_scope_and_unsupported_family_stay_distinct(tmp_path):
             assert result.progress is None and result.executor is None
 
     asyncio.run(scenario())
+
+
+def test_mysql_dream_status_applies_force_index_without_derived_table():
+    from sqlalchemy.dialects import mysql
+
+    compiled_sql: list[str] = []
+
+    class _EmptyScalars:
+        def all(self):
+            return []
+
+    class _FakeMySQLConnection:
+        dialect = mysql.dialect()
+
+        async def scalars(self, statement):
+            compiled_sql.append(str(statement.compile(dialect=self.dialect)))
+            return _EmptyScalars()
+
+        async def scalar(self, statement):
+            sql = str(statement.compile(dialect=self.dialect))
+            compiled_sql.append(sql)
+            # Force the probe loop to switch to the sparse indexed path.
+            if "LIMIT %s, %s" in sql and "FORCE INDEX" not in sql:
+                return "dr_more"
+            return None
+
+    async def scenario():
+        runs, pending = await ProcessingStatusInspector()._dream_status(_FakeMySQLConnection(), "scope-1", "handoff")
+        assert runs == () and pending is False
+
+    asyncio.run(scenario())
+    hinted = [sql for sql in compiled_sql if "FORCE INDEX (ix_pc_dream_dispatch)" in sql]
+    assert len(hinted) == 3
+    assert all("FROM pc_dream_runs FORCE INDEX (ix_pc_dream_dispatch) \nWHERE" in sql for sql in hinted)

@@ -154,9 +154,8 @@ limitations under the License.
     }
   });
   document.addEventListener('htmx:afterRequest', event => {
-    const {failed, xhr} = event.detail;
-    // HTMX sets failed for HTTP errors. A transport failure ends with XHR status 0.
-    if (!failed && xhr.status !== 0 && xhr.status !== 204) return;
+    const {xhr} = event.detail;
+    // If navigation ended without replacing this component (error, disconnect, 204, or cancelled swap), resume reads.
     for (const [root, state] of instances) {
       if (!root.isConnected || !state.suspended || state.navigation !== xhr) continue;
       state.navigation = null;

@@ -207,16 +207,23 @@ def _normalize_nullable_references(schemas: dict[str, JsonValue]) -> None:
     The model generator otherwise wraps JSON null in a RootModel instead of returning None.
     Keep the published OpenAPI schema intact.
     """
+    null_schema = {"type": "string", "nullable": True, "enum": [None]}
     for schema in schemas.values():
         properties = schema.get("properties") if isinstance(schema, dict) else None
         if not isinstance(properties, dict):
             continue
         for name, field in properties.items():
-            match field:
-                case {"anyOf": [{"$ref": str(reference)} as target, null_schema]} if len(field) == len(
-                    target
-                ) == 1 and null_schema == {"type": "string", "nullable": True, "enum": [None]}:
-                    properties[name] = {"$ref": reference, "nullable": True}
+            if not isinstance(field, dict):
+                continue
+            branches = field.get("anyOf")
+            if not isinstance(branches, list) or len(branches) != 2 or null_schema not in branches:
+                continue
+            other = branches[1] if branches[0] == null_schema else branches[0]
+            if isinstance(other, dict) and set(other) == {"$ref"} and isinstance(other["$ref"], str):
+                normalized = {key: value for key, value in field.items() if key != "anyOf"}
+                normalized["$ref"] = other["$ref"]
+                normalized["nullable"] = True
+                properties[name] = normalized
 
 
 def _inline_artifact_read_family(

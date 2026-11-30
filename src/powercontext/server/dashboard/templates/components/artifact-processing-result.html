@@ -15,7 +15,7 @@ limitations under the License.
 -->
 <div data-processing-snapshot data-scope="{{ status.scope_id }}" data-family="{{ status.family }}"
      {% if status.executor and status.evidence.executor.freshness == 'fresh' %}data-queried="{{ status.queried_at }}" data-expires="{{ status.executor_expires_at }}"{% endif %}>
-{% macro execution() %}{% if not status.executor %}{{ t.ps_unknown }}{% elif status.evidence.executor.freshness != 'fresh' %}{{ t.ps_stale }}{% else %}{{ t.get('ps_exec_' ~ status.executor.state, t.ps_unknown) }}{% endif %}{% endmacro %}
+{% macro execution() %}{% if not status.executor or status.evidence.executor.freshness == 'unknown' %}{{ t.ps_unknown }}{% elif status.evidence.executor.freshness != 'fresh' %}{{ t.ps_stale }}{% else %}{{ t.get('ps_exec_' ~ status.executor.state, t.ps_unknown) }}{% endif %}{% endmacro %}
 {% set invocation_notice = t['ps_invocation_' ~ status.invocation.state] if status.invocation and status.invocation.state in ['pending', 'dirty'] else none %}
 {% if status.unavailable_reason == 'family_not_supported' %}<p>{{ t.ps_unsupported }}</p>{% else %}
   {% if status.progress %}
@@ -36,7 +36,7 @@ limitations under the License.
   <div class="offcanvas-body">
     <p class="text-secondary small">{{ status.scope_id }} · {{ status.family|artifact_family_label(t) }}<br>{{ t.ps_scope }}</p>
     <section class="supporting-details"><h3 class="h4">{{ t.ps_source }}</h3>
-      {% if status.progress %}<p>{{ t.ps_positions.format(cursor=status.progress.source_cursor,head=status.progress.source_head) }}</p>{% if status.progress.target_source_through is not none %}<p>{{ t.ps_target }}{{ t.ps_label_separator }}{{ status.progress.target_source_through }}</p>{% endif %}{% else %}<p>{{ t.ps_not_applicable if status.availability.progress == 'not_applicable' else t.ps_unavailable }}</p>{% endif %}
+      {% if status.progress %}{% if status.availability.progress == 'unavailable' %}<p>{{ t.source_consumption_input_unavailable }}</p>{% endif %}<p>{{ t.ps_positions.format(cursor=status.progress.source_cursor,head=status.progress.source_head) }}</p>{% if status.progress.target_source_through is not none %}<p>{{ t.ps_target }}{{ t.ps_label_separator }}{{ status.progress.target_source_through }}</p>{% endif %}{% else %}<p>{{ t.ps_not_applicable if status.availability.progress == 'not_applicable' else t.ps_unavailable }}</p>{% endif %}
     </section>
     <section class="supporting-details"><h3 class="h4">{{ t.ps_invocation }}</h3>
       {% if status.invocation %}<p>{{ invocation_notice or t.ps_invocation_clear }}</p><p class="small">{{ t.ps_counters.format(requested=status.invocation.requested_generation,handled=status.invocation.handled_generation,dirty=status.invocation.dirty_generation,clean=status.invocation.clean_generation) }}</p>{% else %}<p>{{ t.ps_unavailable }}</p>{% endif %}

@@ -156,6 +156,21 @@ class SourceConsumptionStatus:
         return self.progress.input_state
 
 
+def _dream_dispatch_source(dialect: str):
+    if dialect == "sqlite":
+        # SQLAlchemy's SQLite compiler omits table hints.
+        return (
+            text("SELECT * FROM pc_dream_runs INDEXED BY ix_pc_dream_dispatch").columns(*DREAM_RUNS_TABLE.c).subquery()
+        )
+    return DREAM_RUNS_TABLE
+
+
+def _with_dream_dispatch_hint(statement, dialect: str):
+    if dialect == "mysql":
+        return statement.with_hint(DREAM_RUNS_TABLE, "FORCE INDEX (ix_pc_dream_dispatch)", dialect_name="mysql")
+    return statement
+
+
 def _local_observations(
     supervisors: ArtifactProcessingSupervisors | None, scope_id: str
 ) -> tuple[ProcessingObservation, ...]:
@@ -410,13 +425,9 @@ class ProcessingStatusInspector:
             spec.operation for spec in DREAM_OPERATIONS if spec.binding == binding or spec.operation == "revise_tags"
         ]
         table = DREAM_RUNS_TABLE
-        mysql = connection.dialect.name == "mysql"
-        if mysql:
-            dispatch = select(table).with_hint(table, "FORCE INDEX (ix_pc_dream_dispatch)", dialect_name="mysql")
-        else:
-            # SQLAlchemy's SQLite compiler omits table hints.
-            dispatch = text("SELECT * FROM pc_dream_runs INDEXED BY ix_pc_dream_dispatch").columns(*table.c)
-        indexed = dispatch.subquery()
+        dialect = connection.dialect.name
+        mysql = dialect == "mysql"
+        dispatch_source = _dream_dispatch_source(dialect)
 
         def matches(rows):
             target = func.json_extract(cast(rows.c.payload, Text), "$.request.tag_target.target.family")
@@ -431,8 +442,11 @@ class ProcessingStatusInspector:
         # Dense histories can be answered from a short chronological prefix. Cap the prefix
         # so unrelated tag revisions do not trigger repeated scans of the entire Scope.
         window = 32
-        candidates = select(indexed.c.operation).where(
-            indexed.c.scope_id == scope_id, indexed.c.operation.in_(operations)
+        candidates = _with_dream_dispatch_hint(
+            select(dispatch_source.c.operation).where(
+                dispatch_source.c.scope_id == scope_id, dispatch_source.c.operation.in_(operations)
+            ),
+            dialect,
         )
         while True:
             recent = (
@@ -459,13 +473,13 @@ class ProcessingStatusInspector:
                 window *= 2
                 continue
             # For sparse families rank keys from matching operations before fetching full records.
-            latest = (
-                select(indexed.c.run_id, indexed.c.accepted_at)
-                .where(matches(indexed))
-                .order_by(indexed.c.accepted_at.desc(), indexed.c.run_id.desc())
-                .limit(10)
-                .subquery()
-            )
+            latest = _with_dream_dispatch_hint(
+                select(dispatch_source.c.run_id, dispatch_source.c.accepted_at)
+                .where(matches(dispatch_source))
+                .order_by(dispatch_source.c.accepted_at.desc(), dispatch_source.c.run_id.desc())
+                .limit(10),
+                dialect,
+            ).subquery()
             payloads = (
                 await connection.scalars(
                     select(table.c.payload)
@@ -494,7 +508,12 @@ class ProcessingStatusInspector:
                 )
             )
         pending = await connection.scalar(
-            select(indexed.c.run_id).where(matches(indexed), indexed.c.status.in_(("queued", "running"))).limit(1)
+            _with_dream_dispatch_hint(
+                select(dispatch_source.c.run_id)
+                .where(matches(dispatch_source), dispatch_source.c.status.in_(("queued", "running")))
+                .limit(1),
+                dialect,
+            )
         )
         return tuple(runs), pending is not None
 

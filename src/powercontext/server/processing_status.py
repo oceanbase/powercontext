@@ -42,7 +42,7 @@ class ProcessingStatusCacheControl:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        path = get_route_path(scope) if scope["type"] == "http" and scope["method"] == "GET" else ""
+        path = get_route_path(scope) if scope["type"] == "http" and scope["method"] in {"GET", "HEAD"} else ""
         if path != "/dashboard/artifact-processing-status" and not (
             path.endswith("/processing-status") and _STATUS_PATH.fullmatch(get_route_path(encoded_routing_scope(scope)))
         ):
@@ -104,12 +104,12 @@ def processing_status_response(value: ArtifactProcessingStatus) -> ArtifactProce
     block = value.block
     executor = value.executor
     expires = None if executor is None else executor.observed_at + timedelta(seconds=EXECUTOR_TTL_SECONDS)
-    fresh = (
-        executor is not None
-        and expires is not None
-        and executor.scheduler_observed
-        and executor.observed_at <= now < expires
-    )
+    if executor is None or not executor.scheduler_observed:
+        executor_freshness = "unknown"
+    elif expires is not None and executor.observed_at <= now < expires:
+        executor_freshness = "fresh"
+    else:
+        executor_freshness = "stale"
     progress_availability = "not_applicable" if supported else "unavailable"
     if progress is not None:
         progress_availability = "unavailable" if progress.input_state == "unavailable" else "available"
@@ -141,7 +141,7 @@ def processing_status_response(value: ArtifactProcessingStatus) -> ArtifactProce
             "binding": executor.binding if dimension == "executor" and executor is not None else value.binding,
             "observed_at": observation,
             "read_at": now if dimension == "executor" else value.observed_at,
-            "freshness": ("fresh" if fresh else "stale") if dimension == "executor" else "not_applicable",
+            "freshness": executor_freshness if dimension == "executor" else "not_applicable",
         }
     return ArtifactProcessingStatusResponse.model_validate({
         "scope_id": value.scope_id,
