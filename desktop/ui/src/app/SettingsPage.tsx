@@ -22,6 +22,9 @@
  */
 
 import { ArrowUpRight } from "lucide-react";
+import { useState, type MouseEvent } from "react";
+import { isTauri } from "@tauri-apps/api/core";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   Select,
   SelectContent,
@@ -30,6 +33,7 @@ import {
   SelectValue,
 } from "../components/ui/select";
 import { Switch } from "../components/ui/switch";
+import { PageFeedback } from "../components/ui/feedback";
 import {
   desktopZoomLevels,
   type DesktopPreferences,
@@ -59,6 +63,16 @@ export function SettingsPage({
   const zh = language === "zh";
   const unavailable = zh ? "当前版本暂不可用" : "Unavailable in this build";
   const zoomLabel = zh ? "界面缩放" : "Interface zoom";
+  const [supportLinkFailed, setSupportLinkFailed] = useState(false);
+
+  function openSupportLink(event: MouseEvent<HTMLAnchorElement>) {
+    if (!isTauri()) return;
+    event.preventDefault();
+    setSupportLinkFailed(false);
+    void openUrl(event.currentTarget.href).catch(() =>
+      setSupportLinkFailed(true),
+    );
+  }
 
   return (
     <div className="settings-page">
@@ -213,7 +227,12 @@ export function SettingsPage({
       <section className="settings-section" aria-labelledby="support-settings">
         <h3 id="support-settings">{zh ? "帮助与关于" : "Help and about"}</h3>
         <div className="settings-link-list settings-panel">
-          <a href={docs[language]} target="_blank" rel="noreferrer">
+          <a
+            href={docs[language]}
+            target="_blank"
+            rel="noreferrer"
+            onClick={openSupportLink}
+          >
             <span>
               <strong>{zh ? "使用帮助" : "Usage help"}</strong>
               <small>
@@ -228,6 +247,7 @@ export function SettingsPage({
             href="https://github.com/oceanbase/powercontext/issues"
             target="_blank"
             rel="noreferrer"
+            onClick={openSupportLink}
           >
             <span>
               <strong>{zh ? "问题反馈" : "Report an issue"}</strong>
@@ -240,6 +260,13 @@ export function SettingsPage({
             <ArrowUpRight aria-hidden="true" />
           </a>
         </div>
+        {supportLinkFailed && (
+          <PageFeedback
+            compact
+            kind="error"
+            title={zh ? "无法打开浏览器" : "Could not open the browser"}
+          />
+        )}
       </section>
     </div>
   );

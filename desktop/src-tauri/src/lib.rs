@@ -38,15 +38,16 @@ pub fn run() {
     #[cfg(target_os = "macos")]
     set_macos_display_name();
 
-    let builder =
-        tauri::Builder::default().plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+    let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             // A second launch only activates the existing editor; never replaces its context.
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.show();
                 let _ = window.unminimize();
                 let _ = window.set_focus();
             }
-        }));
+        }))
+        .plugin(tauri_plugin_opener::init());
     builder
         .invoke_handler(tauri::generate_handler![
             ipc::foundation_info,

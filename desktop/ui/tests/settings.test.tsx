@@ -17,7 +17,9 @@
 import { useState } from "react";
 import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
+import { isTauri } from "@tauri-apps/api/core";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   defaultDesktopPreferences,
   loadDesktopPreferences,
@@ -26,9 +28,16 @@ import {
 } from "../src/app/desktop-preferences";
 import { SettingsPage } from "../src/app/SettingsPage";
 
+vi.mock("@tauri-apps/api/core", () => ({ isTauri: vi.fn(() => false) }));
+vi.mock("@tauri-apps/plugin-opener", () => ({
+  openUrl: vi.fn().mockResolvedValue(undefined),
+}));
+
 afterEach(() => {
   cleanup();
   globalThis.localStorage.clear();
+  vi.clearAllMocks();
+  vi.mocked(isTauri).mockReturnValue(false);
 });
 
 function SettingsHarness({ initial = defaultDesktopPreferences }) {
@@ -124,4 +133,24 @@ test("all preview settings update through one controlled preference model", asyn
   await user.click(launch);
   expect(notifications.getAttribute("aria-checked")).toBe("false");
   expect(launch.getAttribute("aria-checked")).toBe("false");
+});
+
+test("opens desktop support links in the system browser", async () => {
+  vi.mocked(isTauri).mockReturnValue(true);
+  const user = userEvent.setup();
+  render(
+    <SettingsHarness
+      initial={{ ...defaultDesktopPreferences, language: "en" }}
+    />,
+  );
+
+  await user.click(screen.getByRole("link", { name: /Usage help/ }));
+  await user.click(screen.getByRole("link", { name: /Report an issue/ }));
+
+  expect(openUrl).toHaveBeenCalledWith(
+    "https://github.com/oceanbase/powercontext/blob/master/desktop/README.md",
+  );
+  expect(openUrl).toHaveBeenCalledWith(
+    "https://github.com/oceanbase/powercontext/issues",
+  );
 });
