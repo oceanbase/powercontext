@@ -289,6 +289,21 @@ gateway 在启动时发现 Core 的模式，修改模式后请重启 gateway。
   否则每个模型请求都会带上标记，gateway 既不准备也不采集任何内容。
   不要把标记放进 `model.extra_headers`，因为 Hermes 会把它加到自己构建的每个客户端上。
   Hermes 中其他使用主模型的辅助任务仍不带标记。
+- 使用 Hermes 0.22.7 或更高版本时，后台复盘（`auxiliary.background_review`，默认开启）
+  会在需要进行记忆或技能复盘时于回合结束后运行（默认每 10 个用户回合复盘记忆，或每 10 次工具迭代复盘技能）。
+  它通过 agent 自己的客户端，带着复盘提示词重放整个会话，因此带有主条目的请求头。
+  所以 gateway 会把它当作该会话的一个回合：为它准备并注入上下文；
+  设置 `PC_GATEWAY_SEDIMENT=on` 后，还会采集它。
+  把 `auxiliary.background_review.provider` 指向内部条目，并不能为它加上标记。
+  若要让复盘不进入 gateway 的准备和采集，请在 `auxiliary` 部分关闭它：
+
+  ```yaml
+  auxiliary:
+    background_review:
+      enabled: false
+  ```
+
+  这也会关闭 Hermes 自动进行的记忆和技能复盘。`/refine` 仍可按需运行复盘，gateway 对它的处理方式相同。
 - 独立部署的 gateway（`PC_GATEWAY_CORE_BASE`）只有在 `PC_GATEWAY_INJECTION=on` 时才注入。
   不要在 `extra_headers` 中放固定的 `X-PowerContext-Conversation-ID`，否则 gateway 会把所有会话当作同一个会话。
 
