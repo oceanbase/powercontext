@@ -302,6 +302,8 @@ release_schema = ["release-schema"]
 seekdb_lock = ["seekdb-lock"]
 skill_guidance = ["skill-guidance"]
 gateway = ["gateway-validation"]
+# Every scope must name the caller job that reports its result, or the preflight refuses to run.
+pc-mate = ["pc-mate-validation"]
 
 # Native prerequisites join the result gate only on scheduled or manual runs.
 [nightly_checks]
