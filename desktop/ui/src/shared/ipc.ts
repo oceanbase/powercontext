@@ -23,12 +23,10 @@ import type {
   AtomicMemoryDetail,
   ArtifactReference,
   MemorySearchResponse,
-  DiagnosticKind,
   RuntimeFact,
   RuntimeCapabilities,
   HealthResponse,
   ReadinessStatus,
-  DiagnosticReport,
   DesktopState,
   ProfileInput,
   ScopePage,
@@ -73,8 +71,6 @@ export const desktopApi = {
     invoke<AtomicMemoryDetail>("atomic_memory_entry", { generation, artifact }),
   cancelMemory: (generation: number) =>
     invoke<void>("cancel_memory_reads", { generation }),
-  diagnostics: (kind: DiagnosticKind) =>
-    invoke<DiagnosticReport>("local_diagnostics", { kind }),
   state: () => invoke<DesktopState>("desktop_state"),
   save: (input: ProfileInput) =>
     invoke<DesktopState>("save_profile", { input }),

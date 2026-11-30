@@ -13,7 +13,6 @@
     "core:window:allow-toggle-maximize",
     "allow-foundation-info",
     "allow-set-menu-language",
-    "allow-local-diagnostics",
     "allow-connect-local-server",
     "allow-remember-memory",
     "allow-search-memory",

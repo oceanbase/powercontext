@@ -192,29 +192,6 @@ pub fn cancel_scope_reads<R: tauri::Runtime>(
 }
 
 #[tauri::command]
-pub async fn local_diagnostics<R: tauri::Runtime>(
-    window: tauri::WebviewWindow<R>,
-    state: tauri::State<'_, crate::diagnostics::DiagnosticHost>,
-    kind: crate::diagnostics::DiagnosticKind,
-) -> Result<crate::diagnostics::DiagnosticReport, SafeError> {
-    authorize_window(window.label())?;
-    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-    {
-        state
-            .local
-            .as_ref()
-            .ok_or(SafeError::NotFound)?
-            .run(kind)
-            .await
-    }
-    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-    {
-        let _ = (state, kind);
-        Err(SafeError::NotFound)
-    }
-}
-
-#[tauri::command]
 pub async fn observe_runtime_liveness<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,
     state: tauri::State<'_, HostState>,

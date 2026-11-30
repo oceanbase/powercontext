@@ -2,7 +2,7 @@
 
 这是 #1654 的 Windows 和 macOS 内部工程预览。已建立 Tauri 2、React、TypeScript 和 Vite 独立工程，提供首页、连接、我的记忆、双语设置及浅色／深色／系统主题。无连接时保存和搜索不可用，不展示示例业务数据。
 
-已实现连接配置、显式激活、身份与就绪检查、精确范围选择和本地诊断。已实现共享笔记表单、FTS 搜索和精确版本阅读；原生交互闭环仍待完整验收。当前不是已签名的正式发行版。
+已实现连接配置、显式激活、身份与就绪检查和精确范围选择。已实现共享笔记表单、FTS 搜索和精确版本阅读；原生交互闭环仍待完整验收。当前不是已签名的正式发行版。
 
 丢弃草稿、移除连接配置和未知写入再次提交均使用应用内双语确认框。初始焦点位于“取消”；Escape 或点击遮罩会取消操作，Tab 保持在对话框内，确认后仅执行所请求的操作。Scope 选择使用相同的模态交互；关闭后焦点返回实际触发按钮，按钮不可用时返回页面标题。
 
@@ -99,25 +99,9 @@ pnpm --dir desktop desktop:dev
 
 [安全边界](SECURITY.md)记录具体约束。构建成功、Mock 测试和当前用户机器上的运行都不能代替标准用户、签名、通知冷启动激活、独立服务和 Agent 宿主验收。
 
-## 本机 CLI 诊断
+## 服务与 Agent 检查
 
-设置中的诊断只检查当前电脑，与远程连接状态分开。程序不从 PATH 自动选择 CLI，也不安装或启动 Server。集成检查可能运行临时 Agent 辅助进程；结果不代表实际 capture/recall 已验证。
-
-显式信任某个本地 PowerContext 安装后，在 `%APPDATA%/com.powercontext.desktop/diagnostic-cli.json` 写入下面的配置。`executable` 必须是 `powercontext.exe` 的绝对路径，`sha256` 是该文件经核对的 SHA-256。无需配置版本号；已有配置中的 `version` 字段会被忽略。兼容性由诊断响应是否符合适配器支持的输出格式决定。程序文件发生变化时，需要更新登记的摘要。不要把文件摘要匹配当作发布者签名认证；Python 安装及其依赖也必须来自你信任的环境。
-
-```json
-{
-  "executable": "C:/trusted/powercontext/Scripts/powercontext.exe",
-  "sha256": "填写经核对的64位SHA256摘要",
-  "source": "explicit_local_installation"
-}
-```
-
-在 Linux 上，配置文件放在 `$XDG_DATA_HOME/com.powercontext.desktop/diagnostic-cli.json`；如果没有设置 `XDG_DATA_HOME`，则使用 `~/.local/share/com.powercontext.desktop/diagnostic-cli.json`。`executable` 必须是名为 `powercontext` 的文件的绝对路径（不是 `powercontext.exe`），`sha256` 必须是经核对的 64 位摘要，`source` 必须为 `explicit_local_installation`。
-
-Desktop 在每次诊断前检查固定路径和摘要，然后只允许 `service status --json` 或 `doctor codex claude-code dsh openclaw opencode pi hermes workbuddy kimi-code zcode --json`。收到符合格式的诊断响应后，尝试读取实际 CLI 版本用于显示；版本查询失败时显示“未知”，不阻止有效诊断结果。版本查询最长 15 秒，服务检查最长 20 秒，集成检查最长 60 秒；每次进程调用的 stdout/stderr 合计最多 256 KiB。Windows 辅助进程运行在专属 Windows Job 中；Linux 和 macOS 辅助进程运行在专属 POSIX 进程组中。完成、超时或取消时会清理辅助进程及其后代，不影响其他无关进程。界面只显示允许的状态字段，不显示任意 detail、路径或原始输出。合法 JSON 配合退出码 1 仍可显示不健康结果。
-
-未配置或未通过核验时，本机诊断不可用，独立远程业务仍可使用。进程树清理和隔离真实 CLI 测试已通过；安装后交互与完整 S2 资格仍待验收。
+在「服务与 Agent」中，对已保存的服务选择「检查连接状态」。Desktop 通过 HTTP 查询 Server 的发现信息、存活状态、访问身份和能力。Agent 连接验证目前显示预览用的模拟结果。
 
 ## 保存、搜索和阅读记忆
 
@@ -158,5 +142,3 @@ pnpm desktop:build
 应用位于 `src-tauri/target/release/bundle/macos/`，安装镜像位于 `src-tauri/target/release/bundle/dmg/`。打开 DMG 并把应用拖入「应用程序」后启动 **PowerContext Desktop**。更新时先退出 Desktop，再用新版 DMG 替换「应用程序」里的应用。记忆操作需要已有独立 Server。Bearer 凭据可持久保存到 macOS 钥匙串，也可显式选择仅本次会话。移除应用不会删除 Server 数据或钥匙串凭据；如需一并删除凭据，请先在应用内移除已保存的连接配置。
 
 构建产物是未签名的内部预览。Developer ID 签名、公证、干净机器上的 Gatekeeper、辅助功能权限、真实输入法输入以及安装版钥匙串弹窗仍需单独验收。macOS CI 任务会测试 Apple Silicon 和 Intel 构建，但任务本身的存在不代表运行已通过。
-
-macOS 本机诊断读取 `~/Library/Application Support/com.powercontext.desktop/diagnostic-cli.json`。登记与 Windows 使用相同的 JSON 契约：绝对路径的 `powercontext` 可执行文件、经核对的 SHA-256 摘要和 `source: "explicit_local_installation"`。渲染进程无法提供可执行文件或参数。原生适配器只执行经过核验的 launcher 的私有只读副本。请使用自包含可执行文件，或解释器路径为绝对路径的 launcher；以自身位置查找依赖的 launcher 不适用。CLI 不能依赖 shell 配置或交互式终端。诊断沿用既有的输出上限与超时，并在完成、超时和取消时终止自己的私有进程组。应用正常退出前会拒绝新诊断、取消当前诊断，并等待进程组清理和 launcher 回收完成。应用不会安装或管理 LaunchAgent。

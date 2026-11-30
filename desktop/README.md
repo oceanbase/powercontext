@@ -1,6 +1,6 @@
 # PowerContext Desktop preview
 
-Internal Windows and macOS preview for [#1654](https://github.com/oceanbase/powercontext/issues/1654), following RFC #1455. It provides a packaged Tauri 2 shell with Home, Memories, Services & Agents, and bilingual Settings with light, dark, and system themes. Connection profiles, explicit activation, identity/readiness checks, exact Scope selection and local diagnostics are implemented. Shared note saving, bounded FTS search and exact-version reading are implemented; release qualification remains open.
+Internal Windows and macOS preview for [#1654](https://github.com/oceanbase/powercontext/issues/1654), following RFC #1455. It provides a packaged Tauri 2 shell with Home, Memories, Services & Agents, and bilingual Settings with light, dark, and system themes. Connection profiles, explicit activation, identity/readiness checks and exact Scope selection are implemented. Shared note saving, bounded FTS search and exact-version reading are implemented; release qualification remains open.
 
 See [中文说明](README.zh.md) and the [security boundary](SECURITY.md). This is not a supported or signed release, and does not close #1654 or #1428.
 
@@ -134,25 +134,9 @@ This explicit probe creates a uniquely named synthetic credential in the Desktop
 
 The Windows CI workflow runs on PRs and the preview branch, verifies native vault persistence, builds an unsigned internal installer, and tests Chinese-path installation/uninstallation on its disposable runner. CI and mocked IPC tests do not prove clean-machine installation, notification activation, independent service login or Agent capture/recall.
 
-## Local CLI diagnostics
+## Service and Agent checks
 
-Settings provides explicit local service and Agent integration checks. They remain separate from the active remote connection; a missing local CLI does not disable remote operations. Integration checks may start temporary Agent helpers and do not prove capture/recall.
-
-Register an explicitly trusted local installation in `%APPDATA%/com.powercontext.desktop/diagnostic-cli.json`:
-
-```json
-{
-  "executable": "C:/trusted/powercontext/Scripts/powercontext.exe",
-  "sha256": "REPLACE_WITH_VERIFIED_64_CHARACTER_SHA256",
-  "source": "explicit_local_installation"
-}
-```
-
-On Linux, put the same file at `$XDG_DATA_HOME/com.powercontext.desktop/diagnostic-cli.json`; when `XDG_DATA_HOME` is unset, this resolves to `~/.local/share/com.powercontext.desktop/diagnostic-cli.json`. The registered executable must be the absolute path to the `powercontext` file (not `powercontext.exe`), and the `sha256` value must be the verified 64-character digest. The `source` must be `explicit_local_installation`.
-
-The native adapter verifies the absolute executable path and pinned digest before running either `service status --json` or `doctor codex claude-code dsh openclaw opencode pi hermes workbuddy kimi-code zcode --json`. Registration does not require a version; legacy `version` fields are ignored. Compatibility is determined by the diagnostic response matching the adapter's supported output schema. The observed CLI version is collected for display after a valid diagnostic response; an unavailable version is shown as unknown and does not reject the response. This is a local installation pin, not publisher-signature verification; the Python environment and dependencies must also be trusted. Update the registered digest if the executable changes. No PATH-first CLI selection or renderer-provided commands are accepted.
-
-The optional version query has a 15-second deadline, service status 20 seconds, and integration diagnostics 60 seconds. Each invocation limits combined stdout/stderr to 256 KiB. Windows helpers run hidden in an owned Windows Job; Linux and macOS helpers run in a private POSIX process group. Completion, timeout and cancellation clean up the helper and its descendants without affecting unrelated processes. Only allowlisted status fields reach the UI. Valid unhealthy JSON remains useful even with exit code 1.
+In **Services & Agents**, select **Check connection status** on a saved service. Desktop checks Server discovery, liveness, access identity, and capabilities over HTTP. Agent connection verification currently shows simulated results for the preview.
 
 ## Windows installer smoke test
 
@@ -190,14 +174,3 @@ in the app first if their credentials must also be deleted.
 Builds are unsigned internal previews. Developer ID signing, notarization, clean-machine Gatekeeper,
 accessibility, actual IME input and installed-app Keychain prompts require separate qualification.
 The macOS CI jobs test Apple Silicon and Intel builds; their existence is not evidence of a passed run.
-
-macOS local diagnostics read `diagnostic-cli.json` under
-`~/Library/Application Support/com.powercontext.desktop/`. Register an absolute executable
-named `powercontext`, its SHA-256 digest, and `source: "explicit_local_installation"`, using the same
-JSON contract as Windows. A renderer cannot supply the executable or arguments. The native adapter
-executes a private read-only copy of the verified launcher. Use a self-contained executable or a
-launcher with an absolute interpreter path; launchers that locate dependencies relative to themselves
-are unsuitable. The CLI must not depend on a shell profile or an interactive terminal.
-Diagnostics keep the existing output limits and deadlines and terminate their private process group
-on completion, timeout and cancellation. Before normal application exit, Desktop rejects new diagnostics,
-cancels active work and waits for process-group cleanup and launcher reaping. The app does not install or manage a LaunchAgent.

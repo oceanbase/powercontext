@@ -17,12 +17,6 @@
 pub mod commands;
 pub mod connections;
 pub mod credentials;
-#[cfg(windows)]
-mod diagnostic_process;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-#[path = "diagnostic_process_macos.rs"]
-mod diagnostic_process;
-pub mod diagnostics;
 pub mod error;
 pub mod ipc;
 pub mod native_menu;
@@ -57,7 +51,6 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             ipc::foundation_info,
             native_menu::set_menu_language,
-            commands::local_diagnostics,
             commands::connect_local_server,
             commands::ops_references,
             commands::ops_inspect,
@@ -126,9 +119,6 @@ pub fn run() {
             );
             app.manage(observations.clone());
             app.manage(commands::HostState { manager });
-            app.manage(diagnostics::DiagnosticHost::new(
-                app.path().app_data_dir().ok(),
-            ));
             app.manage(
                 ops_bridge::OpsHost::new(app.path().resource_dir().ok(), local_data, home)
                     .with_observations(observations),
@@ -142,13 +132,6 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("desktop host failed")
         .run(|app, event| {
-            if matches!(event, tauri::RunEvent::Exit)
-                && let Some(host) = app.try_state::<diagnostics::DiagnosticHost>()
-            {
-                // Tauri exits directly after this callback; worker Drop alone
-                // cannot supervise child processes once the application exits.
-                host.shutdown();
-            }
             if matches!(event, tauri::RunEvent::Exit)
                 && let Some(host) = app.try_state::<ops_bridge::OpsHost>()
             {

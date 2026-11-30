@@ -40,7 +40,6 @@ fn main() {
         tauri_build::AppManifest::new().commands(&[
             "foundation_info",
             "set_menu_language",
-            "local_diagnostics",
             "connect_local_server",
             "ops_references",
             "ops_inspect",

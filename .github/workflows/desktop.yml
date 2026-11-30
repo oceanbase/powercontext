@@ -79,8 +79,6 @@ jobs:
       - name: Test Windows IPC and Desktop behavior
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml
       - run: pnpm ipc:check
-      - name: Verify diagnostic process containment
-        run: cargo run --locked --manifest-path src-tauri/Cargo.toml --example diagnostic_process_probe
       - name: Verify Windows vault across processes
         run: cargo run --locked --manifest-path src-tauri/Cargo.toml --example credential_probe
       - name: Set up Python fixture tooling
@@ -112,13 +110,10 @@ jobs:
         working-directory: .
         run: uv run --no-sync python -m pytest tests/test_desktop_fixture_qualification.py
       - name: Build native API acceptance client
-        run: cargo build --locked --manifest-path src-tauri/Cargo.toml --example server_probe --example diagnostic_cli_probe
+        run: cargo build --locked --manifest-path src-tauri/Cargo.toml --example server_probe
       - name: Test native adapter with real SQLite Server
         working-directory: .
         run: uv run --no-sync python desktop/tests/real_server.py
-      - name: Test native diagnostics with isolated real CLI
-        working-directory: .
-        run: uv run --no-sync python desktop/tests/real_cli.py
       - name: Build unsigned internal Windows installer
         run: pnpm desktop:build
       - name: Prepare matching WebView2 driver
@@ -142,7 +137,6 @@ jobs:
             desktop/.artifacts/ci-compatibility.json
             desktop/.artifacts/real-server.json
             desktop/.artifacts/real-server-*/
-            desktop/.artifacts/real-cli.json
             desktop/.artifacts/installed-ui-failure.png
           if-no-files-found: ignore
           retention-days: 7
@@ -294,33 +288,6 @@ jobs:
             eval "$(printf "%s\n" powercontext-ci | gnome-keyring-daemon --daemonize --login --components=secrets)"
             cargo run --locked --manifest-path src-tauri/Cargo.toml --example credential_probe
           '
-      - name: Set up Python fixture tooling
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-        with:
-          version: "0.10.12"
-          enable-cache: true
-          cache-suffix: desktop-${{ github.job }}-py3.12
-          cache-dependency-glob: |
-            pyproject.toml
-            uv.lock
-            integrations/langchain/pyproject.toml
-            integrations/langgraph/pyproject.toml
-            integrations/opendal/pyproject.toml
-            integrations/deepagents/pyproject.toml
-      - name: Install locked Server test dependencies
-        working-directory: .
-        run: uv sync --locked --python 3.12
-      - name: Build Server wheel for isolated acceptance
-        working-directory: .
-        run: uv build --wheel --out-dir desktop/.artifacts/server-wheel
-      - name: Qualify the disposable checkout and built-wheel fixture
-        working-directory: .
-        run: uv run --no-sync python desktop/tests/fixture_qualification.py --server-commit $GITHUB_SHA
-      - name: Build native Linux diagnostic acceptance client
-        run: cargo build --locked --manifest-path src-tauri/Cargo.toml --example diagnostic_cli_probe
-      - name: Test native diagnostics with isolated real Linux CLI
-        working-directory: .
-        run: uv run --no-sync python desktop/tests/real_cli.py
       - name: Build unsigned Debian package
         run: pnpm tauri build --bundles deb --ci -- --locked
       - name: Verify Debian package
@@ -333,8 +300,5 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: desktop-linux-ubuntu-24.04-internal-unsigned
-          path: |
-            desktop/src-tauri/target/release/bundle/deb/*.deb
-            desktop/.artifacts/ci-compatibility.json
-            desktop/.artifacts/real-cli.json
+          path: desktop/src-tauri/target/release/bundle/deb/*.deb
           if-no-files-found: error
