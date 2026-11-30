@@ -111,14 +111,15 @@ async def seed_alias(contexts):
     return records, successor
 
 
-@pytest.mark.parametrize("enabled", [False, True])
+@pytest.mark.parametrize("enabled", [None, False, True], ids=["default", "disabled", "enabled"])
 @pytest.mark.parametrize("observation", [OLD, UNRELATED])
 def test_historical_vector_recall_prevents_duplicate_and_preserves_unrelated_create(tmp_path, enabled, observation):
     async def scenario():
         config = _config(tmp_path)
-        config = config.model_copy(
-            update={"runtime": config.runtime.model_copy(update={"atomic_memory_alias_recall": enabled})}
-        )
+        if enabled is not None:
+            config = config.model_copy(
+                update={"runtime": config.runtime.model_copy(update={"atomic_memory_alias_recall": enabled})}
+            )
         recorder = RecordingReconciler()
         extractor = RecordingExtractor()
         pipeline = AtomicMemoryGenerationPipeline(
