@@ -452,6 +452,32 @@ def test_opencode_remove_drops_the_plugin_array_that_it_empties(
     assert all(comment in text for comment in comments)
 
 
+def test_opencode_remove_refuses_an_edit_that_would_lose_comments(
+    tmp_path: Path, monkeypatch, client_config: Path
+) -> None:
+    import powercontext.cli.opencode as opencode_cli
+
+    config = tmp_path / "config"
+    config.mkdir()
+    monkeypatch.setattr(git_source, "clone_github_source", lambda _source, _ref, target: write_opencode_plugin(target))
+    _patch_opencode_runtime(tmp_path, monkeypatch, tmp_path / "unused", config)
+    install_plugin("opencode", source="oceanbase/powercontext", ref="master")
+    tui = next(path for path in (config / "tui.json", config / "tui.jsonc") if path.is_file())
+    entries = json.loads(opencode_cli._strip_jsonc(tui.read_text(encoding="utf-8")))["plugin"]
+    # An escaped key name is valid JSONC that the in-place edits don't recognize.
+    text = f'// keep this comment\n{{"\\u0070lugin": {json.dumps(entries)}}}\n'
+    tui.write_text(text, encoding="utf-8")
+
+    code, payload = _remove("opencode")
+
+    assert code == 1
+    row = payload["hosts"]["opencode"]
+    assert row["status"] == "failed"
+    assert "without losing its comments" in row["error"]
+    assert tui.read_text(encoding="utf-8") == text
+    assert (config / "plugins" / "powercontext-opencode.js").is_file()
+
+
 def test_opencode_remove_keeps_user_tui_entries_and_deletes_its_checkout(
     tmp_path: Path, monkeypatch, client_config: Path
 ) -> None:

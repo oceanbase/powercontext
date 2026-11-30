@@ -353,6 +353,30 @@ def _checked_jsonc(text: str | None, payload: dict[str, object]) -> str | None:
         return None
 
 
+def _without_tui_entries(config_path: Path, payload: dict[str, object], kept: list[object]) -> str:
+    """Return the TUI config with only the ``kept`` plugin entries, edited in place so its comments survive.
+
+    Each edit must parse back to exactly the intended config. Removal drops the plugin array once it is empty, as setup
+    creates it when it is missing; failing that, the array stays empty; failing that, plain JSON is rewritten.
+    """
+    original = config_path.read_text(encoding="utf-8")
+    payload["plugin"] = kept
+    text = _checked_jsonc(_rewrite_jsonc_plugin_array(original, kept), payload)
+    if not kept:
+        del payload["plugin"]
+        text = _checked_jsonc(_drop_jsonc_plugin_member(original), payload) or text
+    if text is not None:
+        return text
+    try:
+        json.loads(original)
+    except ValueError:  # Rewriting this JSONC file as plain JSON would drop its comments.
+        raise SetupError(  # noqa: TRY003
+            f"Cannot remove PowerContext's entries from {config_path} without losing its comments; "
+            "remove them from its plugin array by hand, then run the removal again."
+        ) from None
+    return json.dumps(payload, indent=2) + "\n"
+
+
 def _strip_jsonc(text: str) -> str:
     # OpenCode accepts tui.jsonc, so comments and trailing commas are valid user
     # configuration. Strings are copied verbatim so "http://..." survives.
@@ -680,14 +704,7 @@ class OpenCodeInstaller:
             owned = [entry for entry in plugins if _owns_tui_entry(entry, target=plugin)]
             if owned:
                 kept = [entry for entry in plugins if entry not in owned]
-                original = config_path.read_text(encoding="utf-8")
-                payload["plugin"] = kept
-                # Edit the text in place so comments survive; a rewrite that doesn't parse back is not written.
-                text = _checked_jsonc(_rewrite_jsonc_plugin_array(original, kept), payload)
-                if not kept:  # Setup creates the plugin array when it is missing, so an emptied one goes.
-                    del payload["plugin"]
-                    text = _checked_jsonc(_drop_jsonc_plugin_member(original), payload) or text
-                writes[config_path] = (text if text is not None else json.dumps(payload, indent=2) + "\n").encode()
+                writes[config_path] = _without_tui_entries(config_path, payload, kept).encode()
                 # The OpenCode reader runs before the config is rewritten, so the entries that stay keep their checkout.
                 unused, notes = retained_checkouts(
                     (OPENCODE_TUI_USER, path) for entry in owned if (path := _tui_entry_path(entry)) is not None
