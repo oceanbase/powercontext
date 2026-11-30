@@ -311,8 +311,8 @@ def test_knowledge_base_import_edit_forget_and_space_selection(tmp_path, real_mo
             hits = (await call("POST", base + "/retrieve", json={"query": "health endpoint", "mode": "fts"}))["hits"]
             hit = next(item for item in hits if item["document"]["artifact_id"] == guide["document_id"])
             assert hit["heading_path"] == ["Knowledge base guide", "Verification"]
-            assert hit["locator"]["span_unit"] == "char"
-            assert hit["locator"]["span_start"] <= hit["locator"]["span_end"]
+            assert hit["locator"]["xml_path"].startswith("/doc/main/")
+            assert "span_unit" not in hit["locator"]
             assert hit["source"]["source_type"] == "knowledge-base-file"
             assert hit["source"]["source_id"]
             guide_chunks = base + f"/documents/{guide['document_id']}/revisions/1/chunks"
@@ -320,7 +320,7 @@ def test_knowledge_base_import_edit_forget_and_space_selection(tmp_path, real_mo
             assert listing["total"] >= 1
             detail = await call("GET", guide_chunks + "/" + listing["items"][0]["chunk_id"])
             assert detail["text"]
-            assert detail["locator"]["span_unit"] == "char"
+            assert detail["locator"]["xml_path"].startswith("/doc/main/")
 
     asyncio.run(scenario())
 

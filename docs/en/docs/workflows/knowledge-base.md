@@ -91,7 +91,11 @@ its documents, retrieval tests and settings share the full content area. The hos
 The Dashboard supports selecting or dragging files, and explicit Server-directory imports. Markdown references to embedded images
 remain references; independently imported PNG/JPEG/WebP images use RapidOCR with ONNX Runtime. OCR produces Markdown text blocks
 with original polygons, reading order and confidence. HTML is extracted with trafilatura, which removes navigation, ads and
-footers and emits structured blocks for headings, paragraphs, lists, tables, code and quotes located by character spans.
+footers and emits structured blocks for headings, paragraphs, lists, tables, code and quotes, each carrying the path of the
+node it was mapped from.
+HTML blocks publish no character span: the node path is verified by replaying the stored snapshot with the recorded parser
+profile, while `block_char_start` and `block_char_end` point into the chunk text the API returns. Markdown keeps
+`line_start` and `line_end` over the stored file.
 Markdown and HTML use heading-aware block packing, OCR text keeps its reading order, and all three
 formats then share bounded sentence/line splits. Default limits are 360 characters and 40-character overlap; complete embedding input is checked against the tokenizer limit.
 Markdown HTML blocks, including HTML tables, retain their literal content and source lines in chunks.

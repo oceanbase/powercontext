@@ -225,14 +225,12 @@ def _clone(blocks):
     ]
 
 
-def _table(start, end, rows, cols):
+def _table(index, rows, cols):
     return {
         "text": f"table{rows}",
         "heading_path": ["H"],
         "locator": {
-            "span_start": start,
-            "span_end": end,
-            "span_unit": "char",
+            "xml_path": f"/doc/main/table[{index}]",
             "block_type": "table",
             "rows": rows,
             "cols": cols,
@@ -241,18 +239,18 @@ def _table(start, end, rows, cols):
 
 
 def test_packing_same_type_clears_source_specific_fields(monkeypatch):
-    blocks = [_table(0, 6, 2, 2), _table(8, 14, 3, 4)]
+    blocks = [_table(1, 2, 2), _table(2, 3, 4)]
     monkeypatch.setitem(content.PARSERS, ".html", lambda data: _clone(blocks))
     chunks = parse(b"", "pack.html", {"max_chars": 12000, "overlap": 0})
     assert len(chunks) == 1
     locator = chunks[0]["locator"]
-    assert (locator["span_start"], locator["span_end"]) == (0, 14)
+    assert locator["xml_path"] == "/doc/main/table[1]"
     assert locator["block_type"] == "table"
     assert "rows" not in locator and "cols" not in locator
 
 
 def test_packing_mixed_types_clears_the_block_type(monkeypatch):
-    blocks = [_table(0, 6, 2, 2), {"text": "note", "heading_path": ["H"], "locator": {"span_start": 8, "span_end": 12}}]
+    blocks = [_table(1, 2, 2), {"text": "note", "heading_path": ["H"], "locator": {"xml_path": "/doc/main/p[1]"}}]
     monkeypatch.setitem(content.PARSERS, ".html", lambda data: _clone(blocks))
     chunks = parse(b"", "pack.html", {"max_chars": 12000, "overlap": 0})
     assert len(chunks) == 1
@@ -270,7 +268,7 @@ def test_html_parsing_merges_adjacent_blocks_without_reference_definitions():
     chunks = parse(source, "guide.html", {"max_chars": 12000, "overlap": 0})
     assert len(chunks) == 1
     assert chunks[0]["heading_path"] == ["Deployment Guide"]
-    assert chunks[0]["locator"]["span_unit"] == "char"
+    assert chunks[0]["locator"]["xml_path"] == "/doc/main/head"
 
 
 def test_short_html_still_produces_a_block():
@@ -329,7 +327,37 @@ def test_html_paths_and_profiles_are_registered():
 def test_markdown_line_locators_are_unchanged():
     chunks = parse(b"# Start\n\nalpha\n\nbeta\n", "steps.md", {"max_chars": 360, "overlap": 0})
     assert all("line_start" in chunk["locator"] for chunk in chunks)
-    assert all("span_unit" not in chunk["locator"] for chunk in chunks)
+    assert all("xml_path" not in chunk["locator"] for chunk in chunks)
+
+
+def test_html_chunk_offsets_slice_the_text_the_api_returns():
+    source = (
+        b"<html><body><article><h1>Deploy</h1>"
+        b"<p>Install the package and restart the service before verification.</p>"
+        b"<p>Check the health endpoint after the restart completes.</p>"
+        b"</article></body></html>"
+    )
+    chunks = parse(source, "guide.html", {"max_chars": 100, "overlap": 0})
+    assert len(chunks) > 1
+    for chunk in chunks:
+        start = chunk["locator"]["block_char_start"]
+        end = chunk["locator"]["block_char_end"]
+        assert chunk["text"][start:end] == chunk["text"].split("\n\n[", 1)[0]
+
+
+def test_markdown_line_range_locates_the_chunk_in_the_stored_document():
+    document = (
+        "# Restart\n\nStop the node first, then wait for the drain to finish.\n\n"
+        "Start the node afterwards and check the health endpoint.\n"
+    )
+    lines = document.splitlines()
+    chunks = parse(document.encode(), "restart.md", {"max_chars": 100, "overlap": 0})
+    assert len(chunks) > 1
+    for chunk in chunks:
+        start = chunk["locator"]["line_start"]
+        end = chunk["locator"]["line_end"]
+        cited = "\n".join(lines[start - 1 : end])
+        assert chunk["text"].split("\n\n[", 1)[0] in cited
 
 
 @pytest.mark.parametrize(

@@ -78,7 +78,10 @@ Server／Worker 必须共享本地文件系统。本期不包含远端对象存�
 
 Dashboard 支持选择／拖拽上传，以及明确指定 Server 目录文件。Markdown 内图片保留引用；
 独立导入的 PNG／JPEG／WebP 图片使用 RapidOCR 和 ONNX Runtime，生成带原始文字框、阅读顺序、置信度的 Markdown 文本块。
-HTML 由 trafilatura 抽取正文并清理导航、广告和页脚，按标题、段落、列表、表格、代码和引用生成结构化块，位置使用字符区间。
+HTML 由 trafilatura 抽取正文并清理导航、广告和页脚，按标题、段落、列表、表格、代码和引用生成结构化块，
+并保留每个块所映射到的正文节点路径。
+HTML 块不发布字符区间：节点路径通过存档快照与记录的 parser profile 重放校验，`block_char_start`、
+`block_char_end` 指向接口返回的 chunk 文本；Markdown 保留指向存档文件的 `line_start`、`line_end`。
 Markdown 与 HTML 都按标题组织和合并块，OCR 文本按阅读顺序排列；三种格式随后统一按句子／行及长度切分。默认最大 360 字符、重叠 40 字符；向量化前检查完整输入的 tokenizer 长度。
 Markdown 中的 HTML 块（包括 HTML 表格）在 chunk 中保留原始内容和出处行号。
 

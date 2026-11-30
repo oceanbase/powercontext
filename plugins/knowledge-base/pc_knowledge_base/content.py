@@ -391,7 +391,7 @@ def html_blocks(xml_text):
         return []
 
     tree = root.getroottree()
-    headings, blocks, cursor = [], [], 0
+    headings, blocks = [], []
     covered = set()
     for element in main.iter():
         if any(ancestor in covered for ancestor in element.iterancestors()):
@@ -403,12 +403,8 @@ def html_blocks(xml_text):
         if not text.strip():
             continue
         block["heading_path"] = [title for _, title in headings]
-        block["locator"]["span_start"] = cursor
-        block["locator"]["span_end"] = cursor + len(text)
-        block["locator"]["span_unit"] = "char"
         blocks.append(block)
         covered.add(element)
-        cursor += len(text) + 2  # Matches the "\n\n" join used when packing adjacent blocks.
     return blocks
 
 
@@ -440,12 +436,9 @@ def parse_html(data):
     return blocks
 
 
-def _packable_span(locator):
-    if "span_start" in locator:
-        return "span_start", "span_end"
-    if "line_start" in locator:
-        return "line_start", "line_end"
-    return None
+def _packable(locator):
+    """OCR lines stay separate so their polygons keep the recognised reading order."""
+    return "line_start" in locator or "xml_path" in locator
 
 
 # Settings that shape the XML rendered from an in-memory snapshot. Download and byte-size
@@ -505,19 +498,19 @@ def parse(data, path, config):  # noqa: C901
     maximum, overlap = config["max_chars"], config["overlap"]
     if overlap >= maximum:
         raise ContentError("Overlap must be smaller than chunk size")  # noqa: TRY003
-    # Pack adjacent blocks within a heading, retaining their complete source range.
+    # Pack adjacent blocks within a heading; only a stored line range widens with the merge.
     packed = []
     for block in blocks:
-        span = _packable_span(block["locator"])
         if (
             packed
-            and span is not None
+            and _packable(block["locator"])
             and packed[-1]["heading_path"] == block["heading_path"]
             and len(packed[-1]["text"]) + len(block["text"]) + 2 <= maximum
         ):
             packed[-1]["text"] += "\n\n" + block["text"]
             packed[-1].setdefault("references", {}).update(block.get("references", {}))
-            packed[-1]["locator"][span[1]] = block["locator"][span[1]]
+            if "line_start" in packed[-1]["locator"]:
+                packed[-1]["locator"]["line_end"] = block["locator"]["line_end"]
             if packed[-1]["locator"].get("block_type") != block["locator"].get("block_type"):
                 packed[-1]["locator"].pop("block_type", None)
             for field in ("rows", "cols", "language"):

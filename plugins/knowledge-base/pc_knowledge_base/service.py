@@ -744,9 +744,6 @@ class KnowledgeBase:
                     "block_char_end": row["locator"].get("block_char_end"),
                     "line_start": row["locator"].get("line_start"),
                     "line_end": row["locator"].get("line_end"),
-                    "span_start": row["locator"].get("span_start"),
-                    "span_end": row["locator"].get("span_end"),
-                    "span_unit": row["locator"].get("span_unit"),
                 }.items()
                 if value is not None
             }
