@@ -201,7 +201,7 @@ memory 工具照常工作，它们都不准备上下文。关闭采集后，插�
         apiKey: "${PC_GATEWAY_KEY}",
         api: "openai-responses",
         models: [
-          { id: "approved-model", name: "Approved model", contextWindow: 400000, maxTokens: 32000 },
+          { id: "approved-model", name: "Approved model", contextWindow: 128000, maxTokens: 32000 },
         ],
       },
     },
@@ -214,6 +214,19 @@ memory 工具照常工作，它们都不准备上下文。关闭采集后，插�
 gateway 在 Chat Completions 路由上转发流式请求，并原样放行流式响应；设置 `PC_GATEWAY_SEDIMENT=on` 后，
 还会从中采集完成的一轮。
 
+PowerContext gateway 接受的模型请求最多为 1 MiB，按注入上下文并加入成本指引之后的大小计算，配置无法提高这个上限；
+见 [Gateway 字节容量](../operate/deploy-server.md#gateway-字节容量)。到达时就超过上限的请求以 HTTP 413 失败，
+因注入或成本指引而超过上限的请求在调用模型之前以 HTTP 403 `request_payload_too_large` 失败。
+OpenClaw 在每个请求中发送会话的完整历史，因此长会话会达到这个上限，除非 OpenClaw 先压缩会话。
+请把 `contextWindow` 设得足够低，让 OpenClaw 在请求接近 1 MiB 之前就压缩。
+
+根据 OpenClaw 2026.8.1-beta.2 的源码，它的内嵌 agent 在模型上一次报告的上下文超过 `contextWindow`
+减去至少 20000 个 token 的预留时压缩，报告的上下文包括工具定义和 system prompt。
+默认情况下，它在每次运行结束后、下一个提示词之前检查，不在工具循环的各个模型请求之间检查。
+因此示例中的 `128000` 最晚在 108,000 个 token 时压缩，按每个 token 约四个 UTF-8 字节计约为 432 KB，
+上限的其余部分留给注入的上下文、成本指引、JSON 开销和一次运行内的工具结果。
+这个值是根据 OpenClaw 的源码和这个上限推算的，没有实际测量。
+
 配置 Core 和 gateway 时还需要：
 
 - 请让 Core 运行在非 enforcing 隐私模式（`disabled`、`shadow` 或 `advisory`）。OpenClaw 不向自定义 provider 发送 `store`
@@ -224,12 +237,19 @@ gateway 在 Chat Completions 路由上转发流式请求，并原样放行流式
   将 `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` 设为该目标的服务商 Key，并设置 `PC_GATEWAY_SEDIMENT=on`。
   不要设置 `PC_GATEWAY_UPSTREAM_URL*`；这些旧变量会导致启动失败。
 - 即使监听回环地址也必须设置非空 `PC_GATEWAY_API_KEY`，并将 `PC_GATEWAY_CORE_TOKEN` 设为已认证的服务身份。
-  Core 访问控制必须为 `enforced`；在所选 Scope 上授予 `gateway.user`，并在 `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID`
+  Core 访问控制必须为 `enforced`；在请求以 `X-PowerContext-Scope-ID` 选择的每个 Scope 上（而不只是
+  `PC_GATEWAY_DEFAULT_SCOPE`）授予 `gateway.user`，并在 `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID`
   对应的 Server resource 上授予 `server.observer`（默认 deployment ID 为 `powercontext`）。本指南开启了采集，
-  因此还要授予 `scope.contributor`（包含 `scope.read`）来替代 `scope.viewer`。
+  因此还要在这些 Scope 上授予 `scope.contributor`（包含 `scope.read`）来替代 `scope.viewer`。
   详见[Gateway 认证与目标要求](../operate/deploy-server.md#网关模型目标)。
-- gateway 在 `PC_GATEWAY_DEFAULT_SCOPE` 指定的同一个 Scope 中准备和采集所有会话，而不是插件为每个会话或项目解析的
-  Scope。请把插件的 `scopeId` 和 `PC_GATEWAY_DEFAULT_SCOPE` 设为同一个已有的 Scope。
+- gateway 在请求以 `X-PowerContext-Scope-ID` 选择的 Scope 中准备和采集，
+  未发送该请求头时使用 `PC_GATEWAY_DEFAULT_SCOPE`。OpenClaw 会在发给某个 provider 的每个请求中带上该 provider 的静态
+  `headers`，因此它们可以为使用这个 provider 的所有 OpenClaw 会话选择同一个 Scope，
+  而不是插件为每个会话或项目解析的 Scope。请把插件的 `scopeId` 设为一个已有的 Scope，
+  然后在 `powercontext-gateway` provider 中加入 `headers: { "X-PowerContext-Scope-ID": "<scope-id>" }`
+  并填入这个 Scope，或把 `PC_GATEWAY_DEFAULT_SCOPE` 设为它。
+  任何能调用 gateway 的客户端，都能选择 gateway 的 Core 凭据可访问的任何 Scope。
+  见[Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。
 - OpenClaw 2026.8.1 只向 OpenAI 自己的端点发送会话头，而 provider 的 `headers` 对每个会话都相同，
   因此 OpenClaw 的请求不会标识会话。组合部署（`PC_GATEWAY_CORE_UDS`）会改为推导会话：在自定义 provider 上，
   OpenClaw 每次请求都发送会话的完整历史，开头是它的系统提示词和第一条用户消息，因此 gateway 每条用户消息准备一次，

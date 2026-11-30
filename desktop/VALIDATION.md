@@ -3992,16 +3992,36 @@ POWERCONTEXT_SERVER_ACCESS_MODE=enforced POWERCONTEXT_SERVER_AUTH_TOKEN=qualific
   /tmp/pc-venv-limit7/bin/powercontext server run --host 127.0.0.1 --port 8246 --no-env-file
 ```
 
-## Artifact processing overview protocol qualification
+## Server b7399de tag limits protocol qualification
 
-The macOS arm64 native client selected `sqlite-processing-status-f3775cb8-v1` against the SQLite server built from the reviewed artifact processing implementation. All 13 operations in the Desktop transport manifest were qualified. Anonymous loopback, static Bearer, HTTPS with an explicit CA and base path, and enforced Provider authentication passed. The verification checkout `f18a6ca12fb8c388cb0620491ce1b9d8929e6f95` regenerated the Desktop bindings and built the ordinary native probe with the candidate profile. [Qualification run and retained evidence](https://github.com/oceanbase/powercontext/actions/runs/46356589919)
+`sqlite-tag-limits-b7399de-v1` covers all thirteen Desktop protocol operations against Server source
+`b7399deae0965226d4aa4bb4ebcb10adee5d2bbc`. The contract makes the per-Artifact and per-query tag limits deployment
+settings, widens the candidate response contract to the same ceiling, rejects over-limit proposals and revisions before
+they are stored, and applies the query limit to plugin listings without changing page sizes; the Desktop operations and
+their request or response shapes are unchanged.
 
-| Input | Identity |
-| --- | --- |
-| Server source | `f3775cb8b1d280a86ca9331a79a7aec2b80ebd66` |
-| OpenAPI SHA-256 | `98f38838a51cbc30859882bbe095eeab650a5a29ca72bb32f33b226f14746b8b` |
-| Wheel | `powercontext-1.6.1.dev180+gf3775cb8b-py3-none-any.whl` |
-| Wheel SHA-256 | `3e22e85116b6f71d4dc3609c87cadf5dac6034f9c883c024bb51e00fc50170dd` |
-| Native probe SHA-256 | `5564521d4f3e973c9fe69bba8bdd646284a666fb1c617323ce86c6cf9016742b` |
+- Normalized OpenAPI SHA-256: `4a632917abc6a54f117d2c7dd299b105534a5cbe576f653750cf130ada1e69d5`.
+- Wheel: `powercontext-0.1.dev2+gb7399deae-py3-none-any.whl`.
+- Wheel SHA-256: `7e2d4630af1688bcfd9fa9e273b65575a6a76079198d34365e084916d72fc7ed`.
 
-The `desktop-protocol-qualification-2725` artifact contains the wheel and four-mode report. With the product `server_probe` built, run `uv run python desktop/tests/real_server.py --product-qualification sqlite-processing-status-f3775cb8-v1 --wheel PATH_TO_WHEEL` using that wheel.
+On 2026-11-29, Linux x86_64 (WSL2) with Python 3.14 and that wheel passed static Bearer mode with an enforced token:
+unauthenticated requests returned 401, and the bundled Python client exercised all thirteen operations. The Server ran
+with `POWERCONTEXT_SERVER_RUNTIME_TAG_MAX_PER_ARTIFACT=64` and `POWERCONTEXT_SERVER_RUNTIME_TAG_MAX_QUERY_LABELS=20`:
+64 Artifact labels were accepted and 65 rejected with a `422` naming the limit; a 20-label tag query succeeded and a
+21-label query was rejected with a `400` naming the limit; a 21-label Atomic Memory list filter was rejected with the
+same `422` query-limit error.
+
+The native `server_probe` was not rebuilt for this record because the validation environment has no Rust toolchain. This
+record therefore establishes HTTP protocol compatibility between the new client contract and the exact wheel; it does not
+establish native-probe, installed-WebView, Windows/macOS or release acceptance.
+
+Reproduce against the recorded artifact:
+
+```sh
+uv build --wheel --out-dir /tmp/pc-wheel-tags7
+uv pip install --python ~/pc-venv-tags/bin/python \
+  "/tmp/pc-wheel-tags7/powercontext-0.1.dev2+gb7399deae-py3-none-any.whl[server,cli]"
+POWERCONTEXT_SERVER_ACCESS_MODE=enforced POWERCONTEXT_SERVER_AUTH_TOKEN=qualification-token \
+  POWERCONTEXT_SERVER_RUNTIME_TAG_MAX_PER_ARTIFACT=64 POWERCONTEXT_SERVER_RUNTIME_TAG_MAX_QUERY_LABELS=20 \
+  ~/pc-venv-tags/bin/powercontext server run --host 127.0.0.1 --port 8250 --no-env-file
+```
