@@ -106,7 +106,7 @@ curl -fsSL https://powercontext.oceanbase.io/install.sh | bash -s -- --gateway
 
 网关路径由网关负责每一轮的上下文和采集。保留插件，但关闭它的提示词召回和采集，避免重复处理；下文的启动脚本会设置这两项。先向用户说明：
 
-- 插件工具仍通过已配置的 Server 连接使用，操作插件绑定的 Scope。网关按 `X-PowerContext-Scope-ID` 选择 Scope，没有该请求头时使用 `PC_GATEWAY_DEFAULT_SCOPE`。如果插件和网关需要使用同一份记忆，请对齐这些设置，见 [Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。
+- 插件工具仍通过已配置的 Server 连接使用，操作插件绑定的 Scope。网关按 `X-PowerContext-Scope-ID` 选择 Scope，没有该请求头时使用 `PC_GATEWAY_DEFAULT_SCOPE`。如果插件和网关需要使用同一份记忆，请对齐这些设置，见 [Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。下文的 OpenCode 启动脚本会为 OpenCode 对齐这些设置。
 - Codex：已有会话可以继续。网关在转发历史前，会从保留的 developer 消息中移除完整、可识别的插件 prepared-context 块。见 [Codex 指南](../integrations/codex.md#把提示词时上下文交给-gateway)。
 - OpenCode：已有会话可以继续，包括包含完整、成功的 `pc_prepare_context` 结果的会话。网关会把该结果替换为省略标记，并保留工具调用 ID。见 [OpenCode 指南](../integrations/opencode.md#把提示词时上下文交给-gateway)。
 
@@ -286,8 +286,15 @@ exec codex --profile powercontext-gateway "$@"
 export OPENCODE_CONFIG="$HOME/powercontext/opencode-gateway.json"
 export POWERCONTEXT_OPENCODE_PROMPT_RECALL=false
 export POWERCONTEXT_OPENCODE_CAPTURE_PROMPTS=false
+export POWERCONTEXT_OPENCODE_GATEWAY_PROVIDER=powercontext-gateway
+export POWERCONTEXT_OPENCODE_SCOPE_ID=<scope_id>
+export POWERCONTEXT_OPENCODE_BASE_URL=http://127.0.0.1:17429
 exec opencode "$@"
 ```
+
+请把 `<scope_id>` 替换为上文创建的 Scope ID。`POWERCONTEXT_OPENCODE_*` 设置只在装有插件时起作用。
+
+设置 `POWERCONTEXT_OPENCODE_GATEWAY_PROVIDER` 后，插件会在 `X-PowerContext-Scope-ID` 请求头中把每个 Session 的 Scope 发给网关，网关在这个 Scope 中准备和采集每一轮。`POWERCONTEXT_OPENCODE_SCOPE_ID` 让每个 Session 都使用 `<scope_id>`，也就是网关的 `PC_GATEWAY_DEFAULT_SCOPE`，因此 OpenCode 的对话留在下文验收时查询的 Scope 中，插件的 `pc_*` 工具也使用同一个 Scope。不设置它时，每个 Session 使用插件为它解析的 Scope：它的 Session binding 或 workspace binding，或者 Server 的默认 Scope。显式指定的 Scope 优先于 Session binding 和 workspace binding，因此接入网关前开始的会话经 `opencode-pc` 继续时也使用 `<scope_id>`。`POWERCONTEXT_OPENCODE_BASE_URL` 让插件连接上文配置的 Server，`<scope_id>` 就在这个 Server 上。见[把提示词时上下文交给 gateway](../integrations/opencode.md#把提示词时上下文交给-gateway)。
 
 ## 3b. 插件路径
 
