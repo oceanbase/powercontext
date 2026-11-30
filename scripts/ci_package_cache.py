@@ -55,7 +55,30 @@ DEFAULT_ORIGINS = {
     "pypi-packages": ("https://mirrors.aliyun.com/pypi/packages/", "https://files.pythonhosted.org/packages/"),
     "debian": ("https://mirrors.aliyun.com/debian/", "https://deb.debian.org/debian/"),
     "debian-security": ("https://mirrors.aliyun.com/debian-security/", "https://deb.debian.org/debian-security/"),
+    "ubuntu": ("https://mirrors.aliyun.com/ubuntu/", "https://archive.ubuntu.com/ubuntu/"),
+    "ubuntu-security": ("https://mirrors.aliyun.com/ubuntu/", "https://security.ubuntu.com/ubuntu/"),
+    "python-build-standalone": (
+        "https://registry.npmmirror.com/-/binary/python-build-standalone/",
+        "https://github.com/astral-sh/python-build-standalone/releases/download/",
+    ),
+    "rustup-dist": ("https://rsproxy.cn/dist/", "https://static.rust-lang.org/dist/"),
 }
+
+
+def immutable_path(kind: str, suffix: str) -> bool:
+    if kind == "pypi-packages":
+        return True
+    if kind in {"debian", "debian-security", "ubuntu", "ubuntu-security"}:
+        return suffix.startswith("pool/") or "/by-hash/" in suffix
+    if kind == "python-build-standalone":
+        return re.fullmatch(r"\d{8}/[^/]+", suffix) is not None
+    if kind == "rustup-dist":
+        name = suffix.rsplit("/", 1)[-1]
+        archive = re.fullmatch(r".+\.tar\.(?:gz|xz)(?:\.(?:sha256|asc))?", name)
+        # Channel manifests/checksums and undated nightly archives must refresh.
+        pinned = re.match(r"\d{4}-\d{2}-\d{2}/", suffix) or re.search(r"-\d+\.\d+\.\d+(?:-|\.tar\.)", name)
+        return archive is not None and pinned is not None
+    return False
 
 
 class OriginUnavailable(Exception):
@@ -169,6 +192,10 @@ class PackageCache:
             ("/pypi/packages/", "pypi-packages"),
             ("/debian/", "debian"),
             ("/debian-security/", "debian-security"),
+            ("/ubuntu/", "ubuntu"),
+            ("/ubuntu-security/", "ubuntu-security"),
+            ("/python-build-standalone/", "python-build-standalone"),
+            ("/rustup/dist/", "rustup-dist"),
         ):
             if parsed.path.startswith(prefix):
                 suffix = parsed.path[len(prefix) :]
@@ -176,9 +203,7 @@ class PackageCache:
                 if relative.scheme or relative.netloc or suffix.startswith("/"):
                     message = "Invalid package path"
                     raise ValueError(message)
-                immutable = kind == "pypi-packages" or (
-                    kind.startswith("debian") and (suffix.startswith("pool/") or "/by-hash/" in suffix)
-                )
+                immutable = immutable_path(kind, suffix)
                 return kind, suffix + ("?" + parsed.query if parsed.query else ""), immutable
         message = "Unknown package route"
         raise ValueError(message)
