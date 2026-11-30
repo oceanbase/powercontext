@@ -904,8 +904,7 @@ def _antigravity_prompt_hook_ids(root: Path) -> set[str]:
                 )
             else:
                 registered = any(
-                    isinstance(item, dict) and cmd_marker in str(item.get("command", ""))
-                    for item in entries
+                    isinstance(item, dict) and cmd_marker in str(item.get("command", "")) for item in entries
                 )
         complete = registered and all(marker in source for marker in markers)
         result.add(f"antigravity:{event}" if complete else f"antigravity:{event}:incomplete")

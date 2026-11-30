@@ -6,7 +6,7 @@ Antigravity's `PreToolUse` hook automatically binds PowerContext MCP data-plane 
 When the user explicitly asks to inspect, bind, or clear the current workspace Scope for later Antigravity sessions, run:
 
 ```sh
-"${PLUGIN_ROOT}/.venv/bin/python" "${PLUGIN_ROOT}/scripts/scope_binding.py" --cwd "$PWD" --bind-scope "SCOPE_ID"
+python3 "${PLUGIN_ROOT}/scripts/scope_binding.py" --cwd "$PWD" --bind-scope "SCOPE_ID"
 ```
 
 Run the same command without `--bind-scope "SCOPE_ID"` to inspect the effective workspace Scope, or with `--clear-scope` to remove an explicit binding. An explicit `POWERCONTEXT_ANTIGRAVITY_SCOPE_ID` overrides the stored workspace binding; do not rebind merely because the results differ.

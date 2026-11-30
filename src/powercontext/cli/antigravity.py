@@ -36,7 +36,13 @@ from powercontext.cli.authorization import (
     read_stored_authorization,
     setup_authorization_value,
 )
-from powercontext.cli.guidance import HOST_GUIDANCE, SKILL_FILE, preserve_installed_guidance
+from powercontext.cli.guidance import (
+    HOST_GUIDANCE,
+    SKILL_DIRECTORY,
+    SKILL_FILE,
+    preserve_installed_guidance,
+    refresh_skill,
+)
 from powercontext.cli.installation import SetupError, publish
 from powercontext.cli.memory_protocol import installed_memory_protocol, read_plugin_memory_protocol
 from powercontext.cli.system import Diagnostic, DiagnosticStatus, _request_json
@@ -482,11 +488,23 @@ class AntigravityInstaller:
                     ignore=shutil.ignore_patterns(".venv", "__pycache__", ".pytest_cache", "tests"),
                 )
                 _rewrite_installed_hooks_commands(staged)
-                if destination.is_dir() and not was_symlink:
+                _, python_cmd = _resolve_hook_python()
+                had_previous = destination.is_dir() and not was_symlink
+                if had_previous:
                     preserve_installed_guidance(destination, staged)
                     for name in ("powercontext.json", "mcp_config.json"):
                         if (destination / name).is_file():
                             shutil.copy2(destination / name, staged / name)
+                refresh_skill(
+                    plugin / SKILL_DIRECTORY,
+                    staged / SKILL_DIRECTORY,
+                    replacements={
+                        'python3 "${PLUGIN_ROOT}/scripts/scope_binding.py"': (
+                            f'{python_cmd} "${{PLUGIN_ROOT}}/scripts/scope_binding.py"'
+                        ),
+                    },
+                    previous=(destination / SKILL_DIRECTORY) if had_previous else None,
+                )
                 (staged / OWNER_MARKER).write_text("powercontext-antigravity-v1\n", encoding="utf-8")
                 if was_symlink:
                     destination.unlink()

@@ -29,8 +29,8 @@ if str(_PLUGIN_ROOT) not in sys.path:
     sys.path.insert(0, str(_PLUGIN_ROOT))
 
 from antigravity_host import ANTIGRAVITY  # noqa: E402
+from antigravity_settings import AntigravityPluginSettings  # noqa: E402
 from powercontext_lifecycle.scope_binding import bind_scope, clear_scope_binding, resolve_scope_id  # noqa: E402
-from settings import AntigravityPluginSettings  # noqa: E402
 
 
 def main(argv: Sequence[str] | None = None) -> int:

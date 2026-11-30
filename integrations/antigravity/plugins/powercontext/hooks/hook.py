@@ -33,6 +33,7 @@ if str(_PLUGIN_ROOT) not in sys.path:
     sys.path.insert(0, str(_PLUGIN_ROOT))
 
 from antigravity_host import ANTIGRAVITY, debug_log, resolve_cwd, resolve_session_id  # noqa: E402
+from antigravity_settings import AntigravityPluginSettings, host_bounded_http_budget  # noqa: E402
 from powercontext_lifecycle.scope_binding import read_error_code, resolve_scope_id  # noqa: E402
 from powercontext_lifecycle.session_start import (  # noqa: E402
     BootstrapConnection,
@@ -41,7 +42,6 @@ from powercontext_lifecycle.session_start import (  # noqa: E402
     run_session_start,
 )
 from powercontext_lifecycle.user_prompt_submit import UserPromptEvent, run_user_prompt_submit  # noqa: E402
-from settings import AntigravityPluginSettings, host_bounded_http_budget  # noqa: E402
 
 _USER_REQUEST_RE = re.compile(r"^\s*<USER_REQUEST>\s*([\s\S]*?)\s*</USER_REQUEST>")
 _INJECTED_RE = re.compile(r"<(?:powercontext|openviking)-context\b[^>]*>[\s\S]*?</(?:powercontext|openviking)-context>")
@@ -238,7 +238,7 @@ def _handle_pre_invocation(payload: dict[str, Any], settings: AntigravityPluginS
     state = _load_state(session_id)
     prompt_hash = hashlib.sha256(_same_text(last_user_input).encode("utf-8")).hexdigest()[:16]
     if turn_step > 0:
-        if state.get("last_recalled_step") == turn_step:
+        if state.get("last_recalled_step") == turn_step and state.get("last_recalled_hash") == prompt_hash:
             _emit_empty()
             return
         prompt_id = f"{session_id}:{turn_step}"
@@ -263,6 +263,7 @@ def _handle_pre_invocation(payload: dict[str, Any], settings: AntigravityPluginS
     )
     if turn_step > 0:
         state["last_recalled_step"] = turn_step
+        state["last_recalled_hash"] = prompt_hash
         state.pop("last_unindexed_hash", None)
     else:
         state["last_unindexed_hash"] = prompt_hash

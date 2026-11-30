@@ -80,7 +80,9 @@ def credential_path(host: str) -> Path:
     from powercontext.cli.dsh_runtime import dsh_home
 
     roots = {
-        "antigravity": Path(os.environ.get("ANTIGRAVITY_CONFIG_DIR", Path.home() / ".gemini" / "config")).expanduser(),
+        "antigravity": Path(
+            os.environ.get("ANTIGRAVITY_CONFIG_DIR", "").strip() or (Path.home() / ".gemini" / "config")
+        ).expanduser(),
         "codex": Path(os.environ.get("CODEX_HOME", Path.home() / ".codex")).expanduser(),
         "claude-code": Path(os.environ.get("CLAUDE_CONFIG_DIR", Path.home() / ".claude")).expanduser(),
         "opencode": Path(os.environ.get("OPENCODE_CONFIG_DIR", Path.home() / ".config" / "opencode")).expanduser(),

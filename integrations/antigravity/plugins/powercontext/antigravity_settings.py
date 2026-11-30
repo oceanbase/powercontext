@@ -300,12 +300,22 @@ def _authorization_header(value: str | None) -> str | None:
     return normalized
 
 
+def _config_root() -> Path:
+    configured = os.environ.get("ANTIGRAVITY_CONFIG_DIR", "").strip()
+    if configured:
+        return Path(configured).expanduser()
+    plugin_dir = Path(__file__).resolve().parent
+    if (plugin_dir / ".powercontext-owned").is_file() and plugin_dir.parent.name == "plugins":
+        return plugin_dir.parents[1]
+    return Path.home() / ".gemini" / "config"
+
+
 def _credential_candidates() -> tuple[Path, ...]:
     candidates: list[Path] = []
     plugin_data = os.environ.get("PLUGIN_DATA")
     if plugin_data and plugin_data.strip():
         candidates.append(Path(plugin_data).expanduser() / "credentials.json")
-    candidates.append(Path.home() / ".gemini" / "config" / "powercontext" / "credentials.json")
+    candidates.append(_config_root() / "powercontext" / "credentials.json")
     return tuple(candidates)
 
 

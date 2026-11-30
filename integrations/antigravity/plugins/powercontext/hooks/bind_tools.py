@@ -48,13 +48,13 @@ def _deny(reason: str = _BINDING_FAILURE_REASON) -> None:
 
 try:
     from antigravity_host import ANTIGRAVITY, debug_log, resolve_cwd, resolve_session_id
-    from powercontext_lifecycle.scope_binding import binding_keys, resolve_scope_id, session_binding_key
-    from powercontext_lifecycle.scope_binding_errors import ScopeBindingRejectedError, ScopeBindingStatusError
-    from settings import (
+    from antigravity_settings import (
         PRE_TOOL_USE_HOST_TIMEOUT_SECONDS,
         AntigravityPluginSettings,
         host_bounded_http_budget,
     )
+    from powercontext_lifecycle.scope_binding import binding_keys, resolve_scope_id, session_binding_key
+    from powercontext_lifecycle.scope_binding_errors import ScopeBindingRejectedError, ScopeBindingStatusError
 except Exception:
     if __name__ != "__main__":
         raise
