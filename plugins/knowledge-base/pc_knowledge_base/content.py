@@ -262,6 +262,13 @@ def _preformatted(element):
     return "\n" in "".join(element.itertext()) or element.find(".//lb") is not None
 
 
+def _fenced_code(text, language):
+    """Wrap literal code in fences so a Markdown renderer never interprets its markup."""
+    longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
+    fence = "`" * max(3, longest + 1)
+    return f"{fence}{language.strip()}\n{text}\n{fence}"
+
+
 def _render(element, collapse=True):
     """Render element text, keeping block-level boundaries and explicit line breaks."""
     return _render_with_flag(element, collapse)[0]
@@ -287,7 +294,8 @@ def _render_with_flag(element, collapse):  # noqa: C901
             literal = True
             if parts:
                 parts.append("\n")
-            parts.append(_render_with_flag(child, False)[0].strip("\n"))
+            code = _render_with_flag(child, False)[0].strip("\n")
+            parts.append(_fenced_code(code, child.get("rend") or ""))
             if child.tail and child.tail.strip():
                 parts.append("\n")
                 parts.append(re.sub(r"\s+", " ", child.tail) if collapse else child.tail)
@@ -312,13 +320,6 @@ def _render_with_flag(element, collapse):  # noqa: C901
         return text, literal
     # Block separators already mark those boundaries; indentation whitespace around them is noise.
     return re.sub(r" *\n *", "\n", text), False
-
-
-def _fenced_code(text, language):
-    """Wrap literal code in fences so a Markdown renderer never interprets its markup."""
-    longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
-    fence = "`" * max(3, longest + 1)
-    return f"{fence}{language.strip()}\n{text}\n{fence}"
 
 
 def _table_text(element):

@@ -418,6 +418,29 @@ def test_dashboard_html_table_hit_has_visible_cell_text_without_embedding_html(t
     asyncio.run(scenario())
 
 
+def test_dashboard_renders_code_nested_in_a_list_as_literal_markup(tmp_path):
+    async def scenario():
+        async with dashboard(tmp_path) as (call, page, frame, origin, expect):
+            space = (await call("GET", "/me/default-space"))["space_scope_id"]
+            kb = await library(call, "Code reader", space)
+            await upload(
+                call,
+                tmp_path,
+                kb,
+                "snippets.html",
+                "<html><body><article><h1>Guide</h1><ul><li>Run this:<pre><code>&lt;div&gt;hello&lt;/div&gt;\n"
+                "&lt;span&gt;world&lt;/span&gt;</code></pre></li></ul></article></body></html>",
+            )
+            await page.goto(origin + "/dashboard/plugins/knowledge-base")
+            await select_library(frame, "Code reader")
+            await frame.get_by_role("button", name="浏览", exact=True).click()
+            code = frame.locator(".markdown-body pre code")
+            await expect(code).to_contain_text("<div>hello</div>")
+            await expect(code).to_contain_text("<span>world</span>")
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("cancel_loading_exit", [False, True], ids=["normal", "cancel-loading-exit"])
 def test_dashboard_retries_only_uncertain_upload_with_original_key_and_bytes(tmp_path, cancel_loading_exit):
     async def scenario():

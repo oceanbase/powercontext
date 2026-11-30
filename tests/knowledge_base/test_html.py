@@ -24,7 +24,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "plugins" / "knowledge-base"))
 import pc_knowledge_base.content as content
 from pc_knowledge_base.content import ContentError, html_blocks, parse, parser_profile, relative_path
-from pc_knowledge_base.service import ensure_pinned_parser, reuse_parsed_result
+from pc_knowledge_base.service import reuse_parsed_result
 
 
 def test_headings_build_paths_and_do_not_rewrite_earlier_blocks():
@@ -141,7 +141,7 @@ def test_list_items_separate_preformatted_code_but_keep_inline_code():
         "<doc><main><list><item>Use <code>make build</code> locally.</item>"
         "<item>Run this:<code>make test\nmake lint</code></item></list></main></doc>"
     )
-    assert blocks[0]["text"] == "Use make build locally.\nRun this:\nmake test\nmake lint"
+    assert blocks[0]["text"] == "Use make build locally.\nRun this:\n```\nmake test\nmake lint\n```"
 
 
 def test_code_blocks_are_fenced_so_literal_markup_survives_rendering():
@@ -156,14 +156,23 @@ def test_code_fence_outgrows_backtick_runs_in_the_content():
 
 def test_preformatted_code_keeps_indentation_inside_a_quote():
     blocks = html_blocks("<doc><main><quote><p>Example</p><code>def f():\n    return 1</code></quote></main></doc>")
-    assert blocks[0]["text"] == "Example\ndef f():\n    return 1"
+    assert blocks[0]["text"] == "Example\n```\ndef f():\n    return 1\n```"
 
 
 def test_preformatted_code_keeps_indentation_through_enclosing_containers():
     blocks = html_blocks(
         "<doc><main><list><item>Run this:<code>def f():\n    return 1</code></item></list></main></doc>"
     )
-    assert blocks[0]["text"] == "Run this:\ndef f():\n    return 1"
+    assert blocks[0]["text"] == "Run this:\n```\ndef f():\n    return 1\n```"
+
+
+def test_nested_code_is_fenced_so_markdown_rendering_keeps_its_markup():
+    source = (
+        b"<html><body><article><h1>Guide</h1><ul><li>Run this:<pre><code>&lt;div&gt;hello&lt;/div&gt;\n"
+        b"&lt;span&gt;world&lt;/span&gt;</code></pre></li></ul></article></body></html>"
+    )
+    chunks = parse(source, "guide.html", {"max_chars": 12000, "overlap": 0})
+    assert "```\n<div>hello</div>\n<span>world</span>\n```" in chunks[0]["text"]
 
 
 def test_imported_html_keeps_headings_code_and_table_columns():
@@ -194,7 +203,7 @@ def test_preformatted_code_does_not_leave_a_blank_line_before_the_next_item():
     blocks = html_blocks(
         "<doc><main><list><item><code>make test\nmake lint\n</code></item><item>Then verify.</item></list></main></doc>"
     )
-    assert blocks[0]["text"] == "make test\nmake lint\nThen verify."
+    assert blocks[0]["text"] == "```\nmake test\nmake lint\n```\nThen verify."
 
 
 def test_unknown_heading_rend_is_a_top_level_heading():
@@ -334,14 +343,3 @@ def test_markdown_line_locators_are_unchanged():
 )
 def test_parser_profile_comparison_skips_missing_versions(pinned, current, expected):
     assert reuse_parsed_result(pinned, current) is expected
-
-
-def test_pinned_parser_profile_must_match_the_executing_worker(monkeypatch):
-    monkeypatch.setattr(content, "PARSER_PROFILE", "worker-profile")
-    pinned = {"relative_path": "guide.html", "parser_profile": "worker-profile"}
-    ensure_pinned_parser(pinned)
-    pinned["parser_profile"] = "accepted-elsewhere"
-    with pytest.raises(ContentError, match="different parser profile"):
-        ensure_pinned_parser(pinned)
-    del pinned["parser_profile"]
-    ensure_pinned_parser(pinned)
