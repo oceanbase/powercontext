@@ -22,15 +22,15 @@ description: "定义组织、团队与项目的关系，并说明组织管理所
 
 ## 为自己部署 PowerContext
 
-小梅首次在空部署注册时，若没有组织邀请，PowerContext 会创建一个组织，将小梅加入为管理员，并将该
-组织作为她的默认组织。她可以直接使用入组时分配的个人 Scope 整理笔记，以后再按需要添加团队和项目。
+空部署中，小梅用部署管理员凭据申请一张未关联组织的注册邀请码。她用邀请码注册，创建账号和默认组织，
+并成为该组织的首位管理员。她可以用分配到的个人 Scope 整理笔记，以后再按需要添加团队和项目。
 已有部署中的 Scope 仍可按原方式使用。
 
 ## 加入组织
 
 组织是管理员接纳用户、管理成员资格的入口。管理员通过邮箱邀请小梅。如果小梅已有账号，她可以接受
-待处理邀请。如果她还没有账号，则使用邀请码完成注册。待处理邀请会出现在成员名册中，成员资格生效后，
-小梅就可以在组织内开展工作。
+待处理邀请。如果她还没有账号，管理员将关联到该组织的邀请码转交给她。小梅用邀请码注册后加入该组织。
+待处理邀请会出现在成员名册中，成员资格生效后，小梅就可以在组织内开展工作。
 
 ## 建立团队并安排项目成员
 
@@ -67,24 +67,31 @@ Organization
 
 # Reference-level explanation
 
-## 注册、默认组织与初始 Scope
+## 新组织开立与账号注册
 
-注册和邀请接受沿用现有账号身份。持有效组织邀请的账号加入邀请指定的组织。没有组织邀请的新账号注册时，
-如果逻辑数据库尚无组织，则创建组织，注册者成为初始管理员。如果已有组织，注册返回 `409`，需要由该
-组织发出邀请。无效、过期或已撤销的组织邀请应被拒绝，不进入创建组织的分支。
+开立组织和注册账号是两个动作，可以在首次注册时一起完成。注册需要有效邀请码。**邀请码是否关联组织，
+决定注册者加入已有组织还是开立默认组织。** 使用关联组织的邀请码注册时，注册者按邀请指定的角色加入目标组织。
+未关联组织的邀请码由部署管理员签发，用于在空库开立组织。持码注册者开立组织并成为首位组织管理员。
+首版每个逻辑库最多一个组织。库里已有组织时，新账号通过该组织签发的邀请加入。
 
 ```text
-Registration with an organization invitation --> join invited organization
-Registration without an organization invitation
-  +-- empty logical database -----------------> create organization + admin
-  +-- organization already exists ------------> invitation required
+Register with a valid invitation code -> Create account
+  |
+  +-- Code has org ID    -> Join that org with the invited role
+  +-- Code has no org ID -> Create default org and join as org admin
 
-Join or create --> activate membership + personal Scope --> first session
+Both paths -> Activate membership -> Allocate personal Scope -> Consume code -> First session
 ```
 
-两条成功路径共用成员激活流程。成员关系、个人 Scope 和 Access 绑定一并发布，重试复用同一个结果。
+新账号、凭据摘要、必要的组织记录、邀请码消费、成员关系、个人 Scope 和 Access 绑定在同一事务提交。
+使用相同邀请码和摘要重试时复用同一次开户结果。客户端生成并保存随机 Bearer Token，将它的 SHA-256 摘要和
+邀请码一起提交。后续请求通过 Server 现有 Bearer 认证使用该 Token。已有账号通过组织 API 接受自己的待处理邀请，
+建立或激活该组织的成员关系并获得个人 Scope。
 系统将本次加入或创建的组织作为账号的默认组织。首版每库只有一个组织，默认值从活跃成员记录推导，无需为
 账号另存字段。客户端在首次组织会话中选中该成员的个人 Scope。部署级默认 Scope、已有绑定和数据都保留。
+
+再次登录时，客户端用已保存的 Bearer Token 调用 `GET /v1/my/org-session`，从当前活跃的成员关系读取默认组织
+和个人 Scope。后续请求继续使用该 Token。
 
 之后的 Scope 选择沿用 [RFC 1345](1345_scope_organization_and_agent_integration.md) 的顺序，即显式
 选择、持久化绑定、配置的默认 Scope。默认组织和 Scope 选择本身不授予读写权限。
@@ -92,7 +99,7 @@ Join or create --> activate membership + personal Scope --> first session
 ## 组织边界与共享数据库
 
 首版每个**逻辑数据库**最多有一个组织。多个 Server 可以连接同一 OceanBase 实例中的同一逻辑数据库，
-共同服务该组织。Server 副本共享部署身份、组织记录、成员、团队、项目、Scope 和 Access 绑定。
+共同服务该组织。Server 副本共享部署身份、账号、凭据摘要、组织记录、成员、团队、项目、Scope 和 Access 绑定。
 连接同一物理实例但使用不同逻辑库的 Server，则各自使用其逻辑库的配置和数据。
 
 ```text
@@ -102,7 +109,8 @@ Server B ----+                                  +-- Teams
                                                 +-- Projects
 ```
 
-首位无组织邀请的获准注册者在共享数据库中建立组织。并发初始化必须得到同一个组织，配置不一致时初始化失败。
+部署管理员在共享数据库中签发开立组织的邀请码。兑换时，事务和唯一约束保证并发注册最多开立一个组织。
+用同一邀请码和凭据摘要重试成功的兑换，仍得到原结果。配置不一致时拒绝兑换。
 副本从共享数据库读取组织和角色状态，使用一致的 Access 部署
 标识与身份映射。副本的进程标识不进入组织、成员或 Scope 的键。同一账号通过任一副本发起请求，使用
 同一组织成员记录。邀请码消费、成员修改和 Scope 分配依赖共享数据库事务与约束。副本不得用过期的本地
@@ -142,15 +150,18 @@ PowerContext Server
 ## 数据结构与约束
 
 下表定义首版逻辑 SQL 结构，物理类型可由各后端映射。ID 为不透明字符串，时间戳使用 UTC，字段默认
-非空，表中 `?` 表示可空。账号 ID 来自现有 Server `PrincipalRef`，本 RFC 不增加账号或凭据表。
+非空，表中 `?` 表示可空。账号 ID 对应 Server `PrincipalRef`。自助开户的账号在共享库保存一份 Bearer 凭据摘要。
 
 | 表 | 列 | 键与约束 |
 | --- | --- | --- |
-| `pc_organizations` | `org_id, slug, name, state, creator_id, created_at, updated_at` | 主键 `org_id`，`slug` 唯一。由空部署内首位无组织邀请的获准注册者建立。状态为 `initializing / active / removed`。 |
+| `pc_organizations` | `org_id, slug, name, state, creator_id, created_at, updated_at` | 主键 `org_id`，`slug` 唯一。首版每库最多一条组织记录。持未关联组织的邀请码首次注册时创建，`creator_id` 为注册者账号 ID。状态为 `initializing / active / removed`。 |
+| `pc_organization_accounts` | `account_id, invited_email, name, token_digest, created_at` | 主键 `account_id`，受邀邮箱和凭据摘要各自唯一。邮箱记录管理员指定的受邀地址。 |
 | `pc_organization_members` | `member_id, org_id, account_id?, invite_email, kind, state, invited_at?, created_at, updated_at, team_id?, personal_scope_id?` | 主键 `member_id`，外键 `org_id`，账号绑定后 `(org_id, account_id)` 唯一；索引 `account_id` 与 `(org_id, invite_email)`。活跃成员必须绑定账号与个人 Scope。 |
-| `pc_invitation_codes` | `invitation_id, code, email, org_id, member_kind, expire_seconds, created_at, used_at?, deleted_at?` | 主键 `invitation_id`，`code` 唯一，外键 `org_id`。组织注册邀请码仅在未使用、未撤销且未过期时有效。 |
+| `pc_invitation_codes` | `invitation_id, code, email, org_id?, member_id?, org_name?, org_slug?, member_kind, expire_seconds, created_at, used_at?, deleted_at?` | 主键 `invitation_id`，`code` 唯一，可空外键 `org_id`。关联码指向目标组织及成员邀请。未关联码记录待开立组织的名称和 slug，兑换后记录成员 ID。 |
 | `pc_teams` | `org_id, team_id, name, scope_id` | 主键 `(org_id, team_id)`，外键 `org_id`，`scope_id` 唯一。 |
 | `pc_projects` | `org_id, project_id, name, scope_id` | 主键 `(org_id, project_id)`，外键 `org_id`，`scope_id` 唯一。 |
+
+邀请码的组织关联在签发时确定。未关联码保存空的 `org_id`，即使兑换后也保留这个值。
 
 成员的 `kind` 为 `admin` 或 `collaborator`，`state` 为 `invited / active / rejected / expired`。
 首版通过成员行上的可空 `team_id` 表达主要团队，使用 `(org_id, team_id)` 复合外键确保同组织。
@@ -160,40 +171,45 @@ PowerContext Server
 在成员表内唯一。三类绑定都引用现有 Scope，首版不接管已有 Scope，因此同一个 Scope 不能再次分配给其他对象。
 Scope 和归属记录一起发布，创建未完成的 Scope 不出现在任何发现入口。
 
-## 组织初始化与成员流程
+## 邀请与成员状态
 
-无组织邀请的首次注册创建组织时，组织先进入初始化状态，并为创建者建立管理员关系。邀请注册和已有
-账号接受邀请均沿用同一成员激活流程。首次建组织必须通过部署现有的引导授权。
+部署管理员在空库签发未关联组织的邀请码。组织管理员发出的注册邀请码关联到当前组织。首位管理员和后续
+新账号使用同一个注册接口兑换邀请码。
 
 ```text
 Invite a registered account --> pending membership --> accept / reject
 Invite an unregistered email -> pending membership + signup code
-                                                      |
-                                                      v
-                                           signup joins organization
+                             -> administrator shares code
+                             -> signup joins organization
 ```
 
-创建者的成员记录和个人 Scope 就绪后，组织才进入活跃状态。已有账号只处理绑定到自己的待接受记录，
-接受后转为活跃，拒绝后转为已拒绝。注册邀请码有效期为七天，注册身份必须匹配受邀邮箱。
+兑换未关联码时，组织与创建者的成员记录和个人 Scope 一起发布。兑换关联码时，目标组织必须存在且活跃。
+已有账号只处理绑定到自己的待接受记录，接受后转为活跃，拒绝后转为已拒绝。邀请码须未使用、未撤销且
+处于七天有效期内。新账号继承管理员指定的受邀地址。
+如果邀请码签发后账号在外部创建，管理员可以重新发邀请，将邀请绑定到该账号，由账号在站内接受。
 消费邀请码与激活成员必须一并成功。重试及并发接受不得创建重复的成员或个人 Scope。
 移除成员删除成员关系；移除尚未注册的受邀者还会撤销该组织和邮箱的注册邀请码。
 
 ## HTTP API
 
-以下路径相对于 `/v1`，均要求认证。路径参数 `slug` 是组织 slug，`member_id` 是该组织的成员记录 ID。
+以下路径相对于 `/v1`。开户使用邀请码授权，其余路径要求 Bearer 认证。路径参数 `slug` 是组织 slug，
+`member_id` 是该组织的成员记录 ID。
 JSON 使用小写下划线字段名。带对象或数组的成功响应为 `200`，空数组表示无记录，`204` 无响应体。
 请求体中的 `?` 表示字段可省略。
 
 | 方法和路径 | JSON 请求体 | 成功响应 | 行为 |
 | --- | --- | --- | --- |
+| `POST /org-bootstrap` | `{email, name, slug}` | `200 OrganizationBootstrapResponse` | 部署管理员在空库签发未关联组织的邀请码。 |
+| `POST /org-registration` | `{invitation_code, token_digest, name?}` | `200 OrganizationSession` | 创建账号。按邀请码关联加入已有组织或开立默认组织，并激活成员关系。 |
 | `GET /orgs/{slug}` | `—` | `Organization` | 活跃成员读取组织详情。 |
 | `POST /orgs/{slug}/edit` | `{name?, slug?}` | `204` | 管理员更新提供的字段。 |
 | `GET /orgs/{slug}/members` | `—` | `Member[]` | 活跃成员列出名册与状态。 |
 | `GET /orgs/{slug}/member-kinds` | `—` | `MemberKind[]` | 返回固定角色选项。 |
-| `POST /orgs/{slug}/members/invite` | `{email, org_member_kind}` | `204` | 管理员邀请已有账号或未注册邮箱。 |
+| `POST /orgs/{slug}/members/invite` | `{email, org_member_kind}` | `200 InviteOrganizationMemberResponse` | 管理员邀请已有账号或未注册邮箱。 |
 | `POST /orgs/{slug}/members/{member_id}/edit` | `{member_kind}` | `204` | 管理员更改目标成员的角色，不可编辑自己。 |
 | `DELETE /orgs/{slug}/members/{member_id}` | `—` | `204` | 管理员移除成员或取消邀请，不可移除自己。 |
 | `GET /my/orgs` | `—` | `Member[]` | 返回调用者当前的成员记录，最多一条。 |
+| `GET /my/org-session` | `—` | `OrganizationSession` | 从调用者的活跃成员关系解析默认组织和个人 Scope。 |
 | `GET /my/org-membership-requests` | `—` | `MembershipRequest[]` | 列出发给调用者的待接受邀请。 |
 | `POST /my/org-membership-requests/{slug}/accept` | `—` | `204` | 接受调用者自己的待处理邀请。 |
 | `POST /my/org-membership-requests/{slug}/reject` | `—` | `204` | 拒绝调用者自己的待处理邀请。 |
@@ -206,11 +222,15 @@ JSON 使用小写下划线字段名。带对象或数组的成功响应为 `200`
 | `Organization` | `name, member_count, state, created_at, updated_at`。其中 `member_count` 为整数，统计该组织的成员记录，包括待接受的记录。 |
 | `Member` | `id, account_id, account_name, account_email, account_avatar_url, org_slug, org_name, org_state, member_kind, state, created_at, updated_at`。 |
 | `MembershipRequest` | `org_name, org_slug, account_id, state, created_at, updated_at`。 |
+| `OrganizationBootstrapResponse` | `org_slug, invitation_code`。其中 `org_slug` 是待开立组织的 slug。 |
+| `OrganizationSession` | `org_slug, personal_scope_id`。 |
+| `InviteOrganizationMemberResponse` | 受邀邮箱未注册时，`invitation_code` 为字符串。已有账号时为 `null`。响应使用 `Cache-Control: no-store`。 |
 | `MemberKind` | `value`，为 `admin` 或 `collaborator`。 |
 
 参数无效返回 `400`，未认证返回 `401`，权限不足返回 `403`，目标组织、成员或调用者的待处理邀请
-不存在时返回 `404`，重复邀请活跃成员返回 `409`。错误使用现有 PowerContext HTTP 错误结构。
-组织创建由首次注册流程完成。向已有组织无邀请注册也返回 `409`。首版无需组织切换入口。记忆操作沿用现有 Scope API。
+不存在时返回 `404`。无效、过期或已撤销的注册邀请码返回 `403`。重复邀请活跃成员或注册已有账号返回
+`409`。错误使用现有 PowerContext HTTP 错误结构。
+库中已有组织时，签发或首次兑换未关联码返回 `409`。首版无需组织切换入口。记忆操作沿用现有 Scope API。
 
 ### 团队与项目管理接口
 
@@ -231,6 +251,49 @@ JSON 使用小写下划线字段名。带对象或数组的成功响应为 `200`
 有权管理项目元数据的调用者仍须通过数据面检查才能读取其记忆。
 
 ## RBAC、属性检查与现有 Scope 权限
+
+### Bearer 认证与授权
+
+**Bearer Token 用来识别调用者。** 对受保护的请求，Server 先通过认证提供方将凭据解析为 Principal，
+再根据本次操作和目标资源判断部署、组织或 Scope 权限。
+
+```text
+Authorization: Bearer <token>
+  -> Authenticate
+       +-- Invalid credential -> 401
+       +-- Valid credential   -> Resolve Principal
+            +-- Deployment admin operation -> Check server.admin
+            +-- Organization operation ----> Check active membership and org role
+            +-- Managed Scope operation ---> Check organization ownership, active membership,
+                                              and permission for the target Scope and action
+```
+
+使用 `POWERCONTEXT_SERVER_AUTH_TOKEN` 作为兼容认证时，静态 Token 映射到固定的服务 Principal
+`server-token`。Server 为该 Principal 初始化部署管理员授权，持有同一凭据的调用者共享这个身份。
+组织协作使用账号级 Token。Server 通过认证提供方把它解析为具体的用户 Principal，再由现有 Access 判定权限。
+通过邀请码开户的账号使用共享数据库中的凭据摘要解析。见 [Server 配置](../docs/operate/configuration.md)。
+
+### 部署管理员、组织管理员和普通成员
+
+账号提供身份。Server Access、组织成员关系和 Scope Access 分别记录三个层级的授权。
+
+```text
+Account
+  +-- Server Access binding -> server.admin
+  +-- Organization membership -> admin | collaborator
+  +-- Scope Access bindings -> permissions on specific Scopes
+```
+
+| 身份或角色 | 职责 |
+| --- | --- |
+| 部署管理员 `server.admin` | 管理 Server 部署并签发开立组织的引导码。多个 Server 共用同一部署标识时，权限以该部署为范围。 |
+| 组织管理员 `admin` | 管理所属组织、成员邀请、团队名册和项目。开立组织的注册者获得这一角色。 |
+| 普通组织成员 `collaborator` | 以活跃成员身份参与组织，按对应 Scope 的授权使用项目和记忆。 |
+
+首次自部署时，同一个人可以同时拥有部署管理员和组织管理员权限。邀请另一位组织管理员，只在其成员关系上
+授予组织角色。团队、项目和个人记忆的读取仍须通过目标 Scope 的授权检查。
+
+### 组织操作与 Scope 授权
 
 组织读取允许活跃协作者和管理员，组织编辑要求活跃管理员。角色决定操作范围，
 账号、目标组织与成员状态是授权时检查的属性。路由中的 slug 用于解析目标组织。
@@ -276,6 +339,14 @@ Scope 的 `scope.contributor`，同时发布成员记录。
   访问，即使另有资源绑定。移除不迁移记忆或改变既有 Scope 的归属。以后重新加入须重新获得项目权限。
 - **访问边界。** 组织活跃、成员活跃与 Scope 操作权限必须同时满足。该检查应用于读取、写入、发现和
   Prepare Context 的候选 Scope；Context Reference 不代替授权。管理组织或名册本身不赋予读取记忆的权限。
+
+## 后台处理与便携归档
+
+Server 后台处理使用配置的服务身份，执行时检查该身份在目标 Scope 上的当前 Access 授权。对受管 Scope，
+后台还要验证其组织和归属。服务身份发起 HTTP 请求时，适用相同的组织资格规则。
+
+便携归档为每个受管 Scope 记录组织 ID、所有者类型和所有者 ID。恢复要求目标数据库中已存在同一 Scope、
+同一组织和同一归属。恢复组织目录本身使用原生数据库恢复流程。见[便携归档](../docs/operate/portable-archive.md)。
 
 # Drawbacks
 
