@@ -211,8 +211,12 @@ gateway 在启动时发现 Core 的模式，修改模式后请重启 gateway。
 ### 配置 gateway
 
 - 把 `PC_GATEWAY_UPSTREAM_URL_RESPONSES` 和 `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` 设为供应商的 Responses 端点和密钥，
-  把 `PC_GATEWAY_API_KEY` 设为 Hermes 发送的密钥，设置 `PC_GATEWAY_SEDIMENT=on`；
-  Core 启用鉴权时还要设置 `PC_GATEWAY_CORE_TOKEN`。
+  把 `PC_GATEWAY_API_KEY` 设为 Hermes 发送的密钥，并设置 `PC_GATEWAY_SEDIMENT=on`。
+- Core 启用鉴权时，把 `PC_GATEWAY_CORE_TOKEN` 设为经过认证的服务身份。请在
+  `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID`（默认 `powercontext`）对应的 Server 资源上授予它 `server.observer`；
+  启用采集时，还要在 `PC_GATEWAY_DEFAULT_SCOPE` 以及每个通过 `X-PowerContext-Scope-ID` 选择的 Scope 上
+  授予 `scope.contributor`（包含 `scope.read`），否则 `scope.viewer` 足以完成 gateway 的只读调用。
+  见[网关认证边界](../operate/deploy-server.md#网关认证边界)。
 - gateway 在请求以 `X-PowerContext-Scope-ID` 选择的 Scope 中准备和采集，
   未发送该请求头时使用 `PC_GATEWAY_DEFAULT_SCOPE`。
   请使用 `hermes powercontext status` 输出的 `scope_id`，或把 provider 的 `scope_id` 设为一个已有的 Scope 并使用它。

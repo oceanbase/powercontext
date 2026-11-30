@@ -222,8 +222,13 @@ discovers the mode at startup. See [Context reuse and final admission](../operat
 ### Configure the gateway
 
 - Set `PC_GATEWAY_UPSTREAM_URL_RESPONSES` and `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` to the provider's Responses
-  endpoint and key, `PC_GATEWAY_API_KEY` to the key Hermes sends, `PC_GATEWAY_SEDIMENT=on`, and
-  `PC_GATEWAY_CORE_TOKEN` when Core enforces authentication.
+  endpoint and key, `PC_GATEWAY_API_KEY` to the key Hermes sends, and `PC_GATEWAY_SEDIMENT=on`.
+- When Core enforces authentication, set `PC_GATEWAY_CORE_TOKEN` to an authenticated service identity. Grant it
+  `server.observer` on the Server resource for `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID` (default `powercontext`),
+  and, when capture is enabled, `scope.contributor` (which includes `scope.read`) on `PC_GATEWAY_DEFAULT_SCOPE`
+  and on every Scope that requests select with `X-PowerContext-Scope-ID`. Otherwise `scope.viewer` is sufficient for
+  the gateway's read-side calls. See
+  [Gateway authentication boundaries](../operate/deploy-server.md#gateway-authentication-boundaries).
 - The gateway prepares and captures in the Scope that a request selects with `X-PowerContext-Scope-ID`, and uses
   `PC_GATEWAY_DEFAULT_SCOPE` when the header is absent. Use the Scope that `hermes powercontext status` prints as
   `scope_id`, or set the provider's `scope_id` to an existing Scope and use that one. Set `PC_GATEWAY_DEFAULT_SCOPE`
