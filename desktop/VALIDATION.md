@@ -4073,3 +4073,38 @@ POWERCONTEXT_SERVER_ACCESS_MODE=enforced POWERCONTEXT_SERVER_AUTH_TOKEN=qualific
   POWERCONTEXT_SERVER_RUNTIME_TAG_MAX_PER_ARTIFACT=64 POWERCONTEXT_SERVER_RUNTIME_TAG_MAX_QUERY_LABELS=20 \
   ~/pc-venv-tags/bin/powercontext server run --host 127.0.0.1 --port 8250 --no-env-file
 ```
+
+## Server c87c7ee3 Source import protocol qualification
+
+`sqlite-source-import-c87c7ee3-v1` qualifies all thirteen Desktop protocol operations against Server commit
+`c87c7ee33944739684875be5d5401831ece744f7`. All 852 packaged runtime files, including both Codex Source plugins,
+match that Git archive byte-for-byte.
+
+- Normalized OpenAPI SHA-256: `eb8c7f0343836fec456ca8282de8e0ed9de4745838ee84b09e63f0cd1697000a`.
+- Wheel: `powercontext-1.6.1.dev198+gc87c7ee33-py3-none-any.whl`.
+- Wheel SHA-256: `feba3c6e1f0eeb9c61dd6a5f717fe033d658c4fd424328348e8e0283fb9d104a`.
+- Native debug probe SHA-256: `b72d1e83fda6482755a6f7502df83ba26f9408e03678e1b281dcfe1cb6a51535`.
+- Report SHA-256: `72d0129ee66cd0f74cfc55c7124a9d97d0e10592886827207578ae5a343001a5`.
+
+On 2026-12-01, `desktop/tests/real_server.py` and the native debug probe passed all four SQLite connection modes
+on macOS arm64 with Python 3.12.13: anonymous loopback, static Bearer, HTTPS with a custom CA and base path,
+and injected-provider authentication with enforced access. The product ConnectionManager selected the bundled
+record and reported matching contract digests. Checks cover save, search, exact revision reads, committed writes
+with lost responses remaining unknown without replay, Server survival after client exit, Principal changes and
+revocation, 51-Scope pagination, and scoped native authorization when Server observation is denied.
+
+The probe was built with Rust 1.95.0 and the product Cargo lock, without `ci-fixtures`. The working tree contained
+the new qualification record during execution. Model responses are controlled fixture inputs. This records local
+SQLite protocol behavior; installed Desktop/WebView, native Codex-host, external-provider, OceanBase, and
+installed-release upgrade acceptance require their own evidence.
+
+The wheel, source-equivalence report, and aggregate protocol report are retained under ignored
+`desktop/.artifacts/source-import-c87c7ee3/`; per-mode process diagnostics remain under ignored
+`desktop/.artifacts/real-server-*/`.
+
+```sh
+cargo +1.95.0 build --locked --manifest-path desktop/src-tauri/Cargo.toml --example server_probe
+uv run python desktop/tests/real_server.py \
+  --product-qualification sqlite-source-import-c87c7ee3-v1 \
+  --wheel desktop/.artifacts/source-import-c87c7ee3/powercontext-1.6.1.dev198+gc87c7ee33-py3-none-any.whl
+```
