@@ -255,7 +255,7 @@ Configure Core and the gateway as well:
 - For this Responses route, set `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` to a Core target whose endpoint,
   `openai-responses` protocol and model match the request. Without it, the route returns HTTP 501
   `responses_route_disabled`. Set `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` to the provider key and
-  `PC_GATEWAY_SEDIMENT=on`. Legacy `PC_GATEWAY_UPSTREAM_URL*` values are still accepted for 1.6.0 parity and are asserted against the Core-approved endpoint in `bound` posture.
+  `PC_GATEWAY_SEDIMENT=on`. Legacy `PC_GATEWAY_UPSTREAM_URL*` values are still accepted for 1.6.0 parity; in `bound` posture they are ignored (Core is the only destination source) and may be removed.
 - Set `PC_GATEWAY_API_KEY` on non-loopback listeners (a loopback listener may omit it), and set `PC_GATEWAY_CORE_TOKEN` to an authenticated service
   identity. Core access control must be `enforced` for Core-bound; grant it `gateway.user` on every Scope that requests select with
   `X-PowerContext-Scope-ID`, not only on `PC_GATEWAY_DEFAULT_SCOPE`, and `server.observer` on the Server resource for

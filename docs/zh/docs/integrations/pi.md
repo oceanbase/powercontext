@@ -223,7 +223,7 @@ gateway 不会替换这段文本，因此 Core 拒绝该请求，压缩或分支
 
 以组合部署（`PC_GATEWAY_CORE_UDS`）运行 gateway，它默认注入带有会话标识的请求。设置：
 
-- 将 `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` 设为 Pi Responses 路由使用的 Core profile。`PC_GATEWAY_UPSTREAM_URL*` 仍被接受（1.6.0 兼容），bound 姿态下会与 Core 批准端点做断言比对。将 `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` 设为供应商密钥，
+- 将 `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` 设为 Pi Responses 路由使用的 Core profile。`PC_GATEWAY_UPSTREAM_URL*` 仍被接受（1.6.0 兼容）；bound 姿态下会被忽略（Core 是唯一目标来源），可以随时移除。将 `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` 设为供应商密钥，
   将 `PC_GATEWAY_API_KEY` 设为 Pi 发送的密钥，将 `PC_GATEWAY_CORE_TOKEN` 设为 Gateway 服务凭据，并设置
   `PC_GATEWAY_SEDIMENT=on`。Core 的访问控制必须为 `enforced`；为服务身份授予 `gateway.user` 和 `server.observer`，
   开启采集时再授予 `scope.contributor`。绑定命令见[网关模型目标](../operate/deploy-server.md#网关模型目标)。

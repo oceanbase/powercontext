@@ -127,7 +127,7 @@ non-enforcing Core, including the default `disabled` mode, the gateway releases 
 `@ai-sdk/openai-compatible` uses the Chat route and requires `PC_GATEWAY_UPSTREAM_PROFILE` to select a Core target
 whose endpoint, `openai-chat` protocol and model match the request. `@ai-sdk/openai` uses Responses and requires
 `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` to select the corresponding `openai-responses` target; the Chat setting does
-not enable Responses. Without the Responses setting, requests return HTTP 501 `responses_route_disabled`. Legacy `PC_GATEWAY_UPSTREAM_URL*` values are still accepted for 1.6.0 parity and are asserted against the Core-approved endpoint in `bound` posture. Core access control must be `enforced` for Core-bound,
+not enable Responses. Without the Responses setting, requests return HTTP 501 `responses_route_disabled`. Legacy `PC_GATEWAY_UPSTREAM_URL*` values are still accepted for 1.6.0 parity; in `bound` posture they are ignored (Core is the only destination source) and may be removed. Core access control must be `enforced` for Core-bound,
 `PC_GATEWAY_CORE_TOKEN` must identify an authenticated service principal, and a nonempty `PC_GATEWAY_API_KEY` is
 required on non-loopback listeners (a loopback listener may omit it). Grant the service principal `gateway.user` on every Scope selected with
 `X-PowerContext-Scope-ID`, not only `PC_GATEWAY_DEFAULT_SCOPE`, and `server.observer` on the Server resource for

@@ -357,7 +357,7 @@ codex
 
 - `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` 设为 Core `InferenceConfig.protection.targets` 中包含 Responses
   endpoint、protocol 和 model 的 profile（上例为 `default`）。未设置时，Responses 路由返回 HTTP 501
-  `responses_route_disabled`。`PC_GATEWAY_UPSTREAM_URL*` 仍被接受（1.6.0 兼容），bound 姿态下会与 Core 批准端点做断言比对。
+  `responses_route_disabled`。`PC_GATEWAY_UPSTREAM_URL*` 仍被接受（1.6.0 兼容）；bound 姿态下会被忽略（Core 是唯一目标来源），可以随时移除。
 - `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` 设为该获准目标的供应商密钥。
 - `PC_GATEWAY_API_KEY` 设为 Codex 以 `PC_GATEWAY_KEY` 发送的非空密钥。
 - `PC_GATEWAY_CORE_TOKEN` 必须代表经过 Core 认证的服务身份，且与面向客户端的 Key 不同。即使推理隐私保护不是

@@ -111,8 +111,8 @@ Gateway 默认监听回环地址。同机组合部署时，将 `PC_GATEWAY_CORE_
 `PC_GATEWAY_UPSTREAM_PROFILE` 必须已存在于 Core，并包含服务商 endpoint、模型和 `openai-chat` 协议。
 `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` 可选，缺省复用 Chat profile；要拆分 Responses 路由时再显式设置为
 `openai-responses` 目标。`PC_GATEWAY_UPSTREAM_URL*` 与 `PC_GATEWAY_DEGRADE` 继续被接受：bound 姿态下旧 URL
-会与 Core 批准端点做断言比对（scheme/host/port/path 一致才发送，不一致则零发送），compatible 姿态下它就是发送
-目的地；`passthrough` 会告警并按 `pause` 处理。
+会被忽略（Core 是唯一目标来源）并可随时移除；compatible 姿态下它才是发送目的地；`passthrough` 会告警并按
+`pause` 处理。
 `PC_GATEWAY_CORE_TOKEN` 设置时必须代表服务主体；它本身是可选配置。专用 Gateway 主体需要在客户端通过
 `X-PowerContext-Scope-ID` 选择的每个 Scope 上获得 `gateway.user`（`gateway.invoke`），而不只是
 `PC_GATEWAY_DEFAULT_SCOPE`；同时要在 deployment ID 对应的 Server resource 上获得 `server.observer`

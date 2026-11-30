@@ -81,6 +81,8 @@ pub struct AppState {
     pub default_scope: String,
     /// Confirmed model input intersection in bytes; zero pauses model routes.
     pub max_body_bytes: usize,
+    /// 启动时推断的目标绑定姿态；`bound` 时 Core 是唯一目标来源。
+    pub target_posture: TargetPosture,
 }
 
 #[tokio::main]
@@ -158,8 +160,8 @@ async fn main() {
     let (default_chat, default_responses) = subscription_kind
         .map(pc_gateway_auth::Subscription::default_targets)
         .unwrap_or(("", ""));
-    // 显式上游目标继续被接受：Core 能解析批准目标时它退化为一致性断言，
-    // Core 不能解析时它仍是部署显式声明过的发送目的地。绝不回落到占位地址。
+    // 显式上游目标继续被接受：Core 能解析批准目标时它被忽略（Core 是唯一目标来源），
+    // Core 不能解析时它才是部署显式声明过的发送目的地。绝不回落到占位地址。
     let upstream_chat = std::env::var("PC_GATEWAY_UPSTREAM_URL_CHAT")
         .or_else(|_| std::env::var("PC_GATEWAY_UPSTREAM_URL"))
         .unwrap_or_else(|_| default_chat.into());
@@ -288,7 +290,7 @@ async fn main() {
     match target_posture {
         TargetPosture::Bound if explicit_target => {
             tracing::info!(
-                "Core resolves approved targets; PC_GATEWAY_UPSTREAM_URL* is now a consistency assertion"
+                "Core resolves approved targets; PC_GATEWAY_UPSTREAM_URL* is ignored in bound posture and may be removed"
             );
         }
         TargetPosture::Bound => {
@@ -420,6 +422,7 @@ async fn main() {
         default_scope: std::env::var("PC_GATEWAY_DEFAULT_SCOPE")
             .unwrap_or_else(|_| "gateway:default".into()),
         max_body_bytes: model_body_bytes,
+        target_posture,
     });
 
     let executor = state.executor.clone();
@@ -485,7 +488,7 @@ fn gateway_credentials(
 
 /// 目标绑定姿态：永久运维姿态，具备能力时自动升级，永不强制翻转。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TargetPosture {
+pub enum TargetPosture {
     /// Core 解析批准目标，每次发送都以 Core 批准端点为准。
     Bound,
     /// Core 不能解析批准目标；显式配置过的上游目标按旧行为发送（弃用）。

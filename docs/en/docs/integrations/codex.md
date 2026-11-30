@@ -414,7 +414,7 @@ default. Set:
 
 - `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` to the Core `InferenceConfig.protection.targets` profile for the Responses
   endpoint, protocol, and model (for the example above, `default`). Without this setting, the Responses route returns
-  HTTP 501 `responses_route_disabled`. Legacy `PC_GATEWAY_UPSTREAM_URL*` values are still accepted for 1.6.0 parity and are asserted against the Core-approved endpoint in `bound` posture.
+  HTTP 501 `responses_route_disabled`. Legacy `PC_GATEWAY_UPSTREAM_URL*` values are still accepted for 1.6.0 parity; in `bound` posture they are ignored (Core is the only destination source) and may be removed.
 - `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` to the provider key for that approved target.
 - `PC_GATEWAY_API_KEY` to a nonempty key that Codex sends as `PC_GATEWAY_KEY`.
 - `PC_GATEWAY_CORE_TOKEN` to an authenticated Core service identity, distinct from the client-facing key. Core access

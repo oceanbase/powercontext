@@ -161,7 +161,7 @@ the mode at startup. See [Context reuse and final admission](../../docs/en/docs/
 
 ### Configure the gateway
 
-- Set `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` to the Core profile for Bub's Responses route. Legacy `PC_GATEWAY_UPSTREAM_URL*` values are still accepted for 1.6.0 parity and are asserted against the Core-approved endpoint in `bound` posture. Set `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` to
+- Set `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` to the Core profile for Bub's Responses route. Legacy `PC_GATEWAY_UPSTREAM_URL*` values are still accepted for 1.6.0 parity; in `bound` posture they are ignored (Core is the only destination source) and may be removed. Set `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` to
   the provider key, `PC_GATEWAY_API_KEY` to the key Bub sends, `PC_GATEWAY_CORE_TOKEN` to the Gateway service credential,
   and `PC_GATEWAY_SEDIMENT=on`. Core access control must be `enforced` for Core-bound; grant the service identity `server.observer`,
   and on every Scope that requests select with `X-PowerContext-Scope-ID`, not only on `PC_GATEWAY_DEFAULT_SCOPE`, grant

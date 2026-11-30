@@ -175,7 +175,7 @@ checkpointer 的 thread ID，长度为 1～256 个可见 ASCII 字符；不要�
 - 此处使用 Responses 路由，应将 `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` 设为 Core 中 endpoint、`openai-responses`
   协议和模型均匹配的 target profile。未设置时该路由返回 HTTP 501 `responses_route_disabled`。
   将 `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` 设为该目标的服务商 Key，并设置 `PC_GATEWAY_SEDIMENT=on`。
-  `PC_GATEWAY_UPSTREAM_URL*` 仍被接受（1.6.0 兼容），bound 姿态下会与 Core 批准端点做断言比对。
+  `PC_GATEWAY_UPSTREAM_URL*` 仍被接受（1.6.0 兼容）；bound 姿态下会被忽略（Core 是唯一目标来源），可以随时移除。
 - 非回环监听必须设置 `PC_GATEWAY_API_KEY`（回环监听可省略），并将 `PC_GATEWAY_CORE_TOKEN` 设为已认证的服务身份。
   Core 访问控制必须为 `enforced`（仅 Core-bound 发送需要）；在请求以 `X-PowerContext-Scope-ID` 选择的每个 Scope 上（而不只是
   `PC_GATEWAY_DEFAULT_SCOPE`）授予 `gateway.user`，并在 `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID`

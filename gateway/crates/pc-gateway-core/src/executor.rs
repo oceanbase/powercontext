@@ -62,7 +62,7 @@ pub struct ManagedCall {
     pub target_protocol: String,
     /// Explicitly configured local upstream target. Used as the send destination
     /// only when the Core verdict predates target binding (no approved endpoint);
-    /// when Core approves an endpoint it wins, and this value is asserted against.
+    /// when Core approves an endpoint it wins, and this value is not consulted.
     pub target_url: String,
     /// A subscription credential may only accompany its own approved destination.
     pub credential_target: Option<String>,
@@ -214,10 +214,10 @@ impl Admission {
             validate_allow(result, CheckPhase::BeforeSend, require_privacy_coverage)?;
         let target_endpoint = match approved_target(result, protocol)? {
             Some(endpoint) => {
-                // A credential may only accompany its declared destination. When
-                // the deployment also configured a legacy local target, that value
-                // is asserted against the Core-approved endpoint instead of being
-                // silently ignored.
+                // A subscription credential may only accompany its declared
+                // destination, so it is asserted against the Core-approved
+                // endpoint. Plain routes pass no credential target: in `bound`
+                // posture Core is the only destination source.
                 if let Some(credential_target) = credential_target {
                     let credential_url = reqwest::Url::parse(credential_target).map_err(|_| {
                         ManagedOutcome::GatePaused("credential_target_mismatch".into())

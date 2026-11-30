@@ -117,8 +117,8 @@ absent the Gateway sends no Core authorization header, so an authenticated Core 
 `openai-chat` protocol. `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` is optional and defaults to the Chat profile, so
 Responses stays enabled as in 1.6.0; set it explicitly to a Core target with the `openai-responses` protocol to split
 the routes. `PC_GATEWAY_UPSTREAM_URL` / `_CHAT` / `_RESPONSES` and `PC_GATEWAY_DEGRADE` are accepted again for 1.6.0
-deployments: in `bound` posture a legacy URL is asserted against the Core-approved endpoint (same scheme, host, port
-and path) and a mismatch fails the send, while in `compatible` posture it remains the send destination.
+deployments: in `bound` posture a legacy URL is ignored (Core is the only destination source) and may be removed,
+while in `compatible` posture it remains the send destination.
 `PC_GATEWAY_DEGRADE=pause` keeps its meaning; `passthrough` is accepted with a warning and pauses degraded sends.
 `PC_GATEWAY_CORE_TOKEN`, when set, must identify a service principal; it is optional for 1.6.0 parity. A dedicated
 Gateway principal needs `gateway.user` (`gateway.invoke`) on every
