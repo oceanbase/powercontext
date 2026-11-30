@@ -203,7 +203,9 @@ pi
 workspace 解析的 Scope（即 `/pc` 打印的 Scope）作为 `X-PowerContext-Scope-ID`，发送到这个 provider 的每个请求上，
 摘要请求也包括在内。gateway 随后在这个 Scope 而不是 `PC_GATEWAY_DEFAULT_SCOPE` 中准备和采集各轮，
 Core 也在这个 Scope 中检查每个请求。
-发给其他 provider 的请求不带 Scope 请求头。package 每条提示词解析一次 Scope，因此 binding 改变后，从下一条提示词起生效。
+发给其他 provider 的请求不带 Scope 请求头。package 为每条提示词重新解析 Scope，
+Pi 工作期间排队的 steer 或 follow-up 消息也包括在内，同一条提示词的工具循环中的每个请求都沿用这个 Scope，
+因此 binding 改变后，从下一条提示词起生效。
 未设置这个变量，或 package 无法解析 Scope 时，请求不带 Scope 请求头，gateway 使用 `PC_GATEWAY_DEFAULT_SCOPE`。
 见[Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。
 

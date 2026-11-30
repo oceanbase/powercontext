@@ -829,7 +829,7 @@ describe('PowerContext Pi extension', () => {
     expect(resolutions()).toHaveLength(1)
 
     // The next prompt resolves the Scope again, so a changed binding applies to it.
-    await handlers.get('before_agent_start')?.({ prompt: 'next', systemPrompt: 'Base' }, context('powercontext-gateway'))
+    await handlers.get('message_start')?.({ message: { role: 'user', content: 'next' } }, context('powercontext-gateway'))
     await sent(handlers, 'powercontext-gateway')
     await sent(handlers, 'powercontext-gateway')
     expect(resolutions()).toHaveLength(2)
@@ -840,6 +840,52 @@ describe('PowerContext Pi extension', () => {
       'X-PowerContext-Conversation-ID': 'session-42',
     })
     expect(resolutions()).toHaveLength(2)
+  })
+
+  it('resolves the Scope again for a queued prompt and once for a tool loop', async () => {
+    vi.stubEnv('POWERCONTEXT_PI_PROMPT_RECALL', 'false')
+    vi.stubEnv('POWERCONTEXT_PI_CAPTURE_PROMPTS', 'false')
+    vi.stubEnv('POWERCONTEXT_PI_GATEWAY_PROVIDER', 'powercontext-gateway')
+    // Each resolution returns the binding's current Scope, which changes while the agent runs.
+    const bindings = ['scp_first', 'scp_steer', 'scp_follow']
+    const fetch = vi.fn(async (url: string) => {
+      if (!url.endsWith('/v1/scope-bindings/resolve')) throw new Error(`unexpected request: ${url}`)
+      return new Response(JSON.stringify({ scope_id: bindings.shift() }))
+    })
+    vi.stubGlobal('fetch', fetch)
+    const handlers = installExtension()
+    const context = {
+      cwd: '/workspace/repo',
+      model: { provider: 'powercontext-gateway', id: 'approved-model' },
+      sessionManager: { getSessionId: () => 'session-42', getBranch: () => [] },
+    }
+    const scope = async () => {
+      const headers: Record<string, string | null> = {}
+      await handlers.get('before_provider_headers')?.({ headers }, context)
+      return headers['X-PowerContext-Scope-ID']
+    }
+    const message = (role: string) => handlers.get('message_start')?.({ message: { role, content: 'text' } }, context)
+
+    // The prompt itself goes through before_agent_start and the agent loop's user message_start.
+    await handlers.get('before_agent_start')?.({ prompt: 'first', systemPrompt: 'Base' }, context)
+    await message('user')
+    expect(await scope()).toBe('scp_first')
+    // Its tool loop: the assistant's tool call and the tool result start no new prompt.
+    await message('assistant')
+    await message('toolResult')
+    expect(await scope()).toBe('scp_first')
+    await message('assistant')
+    await message('toolResult')
+    expect(await scope()).toBe('scp_first')
+    expect(fetch).toHaveBeenCalledTimes(1)
+
+    // A steer prompt queued during the run reaches the loop only as a user message_start, without before_agent_start.
+    await message('user')
+    expect(await scope()).toBe('scp_steer')
+    // So does a follow-up prompt queued for after the run.
+    await message('user')
+    expect(await scope()).toBe('scp_follow')
+    expect(fetch).toHaveBeenCalledTimes(3)
   })
 
   it('leaves the gateway default Scope in place when the workspace Scope cannot be resolved', async () => {

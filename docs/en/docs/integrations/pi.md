@@ -217,8 +217,9 @@ provider serves the request.
 the package sends the Scope it resolves for the workspace, the one `/pc` prints, as `X-PowerContext-Scope-ID` on every
 request to that provider, summaries included. The gateway then prepares and captures turns in that Scope instead of
 `PC_GATEWAY_DEFAULT_SCOPE`, and Core checks each request in it. Requests to any other provider carry no Scope header.
-The package resolves the Scope once per prompt, so a changed binding applies from the next prompt. When the variable
-is unset or the package cannot resolve the Scope, the request carries no Scope header and the gateway uses
+The package resolves the Scope again for every prompt, including a steer or follow-up message queued while Pi works,
+and keeps it for every request of that prompt's tool loop, so a changed binding applies from the next prompt. When the
+variable is unset or the package cannot resolve the Scope, the request carries no Scope header and the gateway uses
 `PC_GATEWAY_DEFAULT_SCOPE`. See [Gateway request Scope](../operate/deploy-server.md#gateway-request-scope).
 
 Restart Pi after changing these settings. An existing session can continue: Pi rebuilds the system prompt for every turn

@@ -85,13 +85,12 @@ export default function powercontextPi(pi: ExtensionAPI): void {
   // gateway conversation, so they carry no conversation header and are marked internal. Pi emits no end event for a
   // cancelled or failed summary, so the next agent turn also ends the summary window.
   let summarizing = false
-  // The workspace Scope sent to the gateway provider, resolved once per prompt so a changed binding applies to the
-  // next prompt and every request of one turn uses the same Scope.
+  // The workspace Scope sent to the gateway provider, resolved once per user message so a changed binding applies to
+  // the next prompt and every request of one prompt's tool loop uses the same Scope.
   let gatewayScope: { cwd: string; scopeId: Promise<string | undefined> } | undefined
 
   pi.on('before_agent_start', async (event, ctx) => {
     summarizing = false
-    gatewayScope = undefined
     if (!runtime) return undefined
     const systemPrompt = `${event.systemPrompt}\n\n${GUIDANCE}`
     const recalled = await recallBeforeAgentStart({
@@ -139,6 +138,11 @@ export default function powercontextPi(pi: ExtensionAPI): void {
       }
       const conversation = ctx.sessionManager.getSessionId()
       if (CONVERSATION_ID.test(conversation)) event.headers[CONVERSATION_HEADER] = conversation
+    })
+    // Pi 0.82 emits a user message_start before the next model request for every prompt, including steer and
+    // follow-up prompts queued while the agent runs, which skip before_agent_start. Tool-loop steps emit none.
+    pi.on('message_start', (event) => {
+      if (event.message.role === 'user') gatewayScope = undefined
     })
     pi.on('turn_start', () => {
       summarizing = false
