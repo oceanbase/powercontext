@@ -73,6 +73,12 @@ class ProcessingStatusProgress:
     def pending_inputs(self) -> bool:
         return self.source_head > self.source_cursor
 
+    @property
+    def input_state(self) -> Literal["pending", "caught_up", "unavailable"]:
+        if self.source_cursor > self.source_head:
+            return "unavailable"
+        return "pending" if self.pending_inputs else "caught_up"
+
 
 @dataclass(frozen=True, slots=True)
 class ProcessingStatusBlock:
@@ -147,9 +153,19 @@ class SourceConsumptionStatus:
 
     @property
     def input_state(self) -> Literal["pending", "caught_up", "unavailable"]:
-        if self.progress.source_cursor > self.progress.source_head:
-            return "unavailable"
-        return "pending" if self.progress.pending_inputs else "caught_up"
+        return self.progress.input_state
+
+
+def _local_observations(
+    supervisors: ArtifactProcessingSupervisors | None, scope_id: str
+) -> tuple[ProcessingObservation, ...]:
+    if supervisors is None:
+        return ()
+    try:
+        return supervisors.observe_scope(scope_id)
+    except Exception:
+        # Local sampling cannot invalidate evidence from the database snapshot.
+        return ()
 
 
 class ProcessingStatusInspector:
@@ -183,24 +199,18 @@ class ProcessingStatusInspector:
         progress = await self._source_progress(connection, scope_id, binding)
         intent = await ArtifactProcessingIntentRepository().load(connection, scope_id, binding)
         policy = await ProfilePolicyRepository().get(connection, scope_id) if processing_family == "profile" else None
-        executor = None
-        if supervisors is not None:
-            try:
-                sampled_at = datetime.now(UTC)
-                executor = next(
-                    (
-                        row
-                        for row in supervisors.observe_scope(scope_id)
-                        if row.binding == binding
-                        and row.family == processing_family
-                        and row.scheduler_observed
-                        and sampled_at - timedelta(seconds=5) <= row.observed_at <= datetime.now(UTC)
-                    ),
-                    None,
-                )
-            except Exception:
-                # Local observer failure cannot erase independently readable durable progress.
-                executor = None
+        sampled_at = datetime.now(UTC)
+        executor = next(
+            (
+                row
+                for row in _local_observations(supervisors, scope_id)
+                if row.binding == binding
+                and row.family == processing_family
+                and row.scheduler_observed
+                and sampled_at - timedelta(seconds=5) <= row.observed_at <= datetime.now(UTC)
+            ),
+            None,
+        )
         return SourceConsumptionStatus(
             scope_id=scope_id,
             family="atomic-memory" if processing_family == "memory" else processing_family,
@@ -264,16 +274,23 @@ class ProcessingStatusInspector:
                 runs, pending = await self._dream_status(connection, scope_id, processing_family)
             except (SQLAlchemyError, InvalidStoredColumnError, InvalidStoredPayloadError):
                 unavailable = "dream_query_failed"
-        executor = None
-        if supervisors is not None:
-            executor = next((row for row in supervisors.observe_scope(scope_id) if row.binding == binding), None)
+        executor = next(
+            (
+                row
+                for row in _local_observations(supervisors, scope_id)
+                if row.binding == binding and row.family == processing_family
+            ),
+            None,
+        )
         has_work = (
             (progress is not None and (progress.pending_inputs or progress.target_source_through is not None))
             or (invocation is not None and invocation.state in {"pending", "dirty"})
             or pending is True
         )
         state = ProcessingStatusState.PENDING if has_work else ProcessingStatusState.IDLE
-        if unavailable is not None and not has_work:
+        if not has_work and (
+            unavailable is not None or (progress is not None and progress.input_state == "unavailable")
+        ):
             state = ProcessingStatusState.UNKNOWN
         if block is not None and pending is not True:
             state = ProcessingStatusState.BLOCKED

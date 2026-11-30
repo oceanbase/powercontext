@@ -996,7 +996,7 @@
   "ps_denied": "You cannot read processing status for this Scope.",
   "ps_previous": "Showing the previous observation.",
   "ps_refresh": "Refresh status",
-  "ps_details": "View details",
+  "ps_details": "View artifact processing details",
   "ps_close": "Close",
   "ps_queried": "Read at",
   "ps_source": "Source consumption",

@@ -19,7 +19,7 @@ limitations under the License.
 {% set invocation_notice = t['ps_invocation_' ~ status.invocation.state] if status.invocation and status.invocation.state in ['pending', 'dirty'] else none %}
 {% if status.unavailable_reason == 'family_not_supported' %}<p>{{ t.ps_unsupported }}</p>{% else %}
   {% if status.progress %}
-    <p class="mb-1"><strong>{{ t.ps_source }}{{ t.ps_label_separator }}</strong>{% if status.block %}{{ t.ps_block }}{% elif status.progress.pending_inputs %}{{ t.ps_pending }}{% else %}{{ t.ps_caught_up }}{% endif %}</p>
+    <p class="mb-1"><strong>{{ t.ps_source }}{{ t.ps_label_separator }}</strong>{% if status.availability.progress == 'unavailable' %}{{ t.source_consumption_input_unavailable }}{% elif status.block %}{{ t.ps_block }}{% elif status.progress.pending_inputs %}{{ t.ps_pending }}{% else %}{{ t.ps_caught_up }}{% endif %}</p>
     <p class="small text-secondary mb-2">{{ t.ps_positions.format(cursor=status.progress.source_cursor,head=status.progress.source_head) }}{% if status.progress.target_source_through is not none %} {{ t.ps_target }}{{ t.ps_label_separator }}{{ status.progress.target_source_through }}{% endif %}</p>
   {% endif %}
   {% if invocation_notice %}<p class="mb-2">{{ invocation_notice }}</p>{% endif %}
