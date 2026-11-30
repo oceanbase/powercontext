@@ -1607,13 +1607,14 @@ class CodexInstaller:
 
         if _codex_path_executable() is None:
             # Codex may already be uninstalled; PowerContext's own state must still be removable.
-            removed = self._clear_desktop_authorization()
+            removed, notes = self._clear_desktop_authorization()
             return {
                 "removed": removed + remove_connection("codex"),
                 "host_registration": "not_checked",
                 "notes": [
                     "Codex CLI is not on PATH, so the Codex plugin registration was not checked; if Codex is still "
-                    f"installed, find the plugin with `codex plugin list` and run `codex plugin remove {PLUGIN_NAME}@<marketplace>`."
+                    f"installed, find the plugin with `codex plugin list` and run `codex plugin remove {PLUGIN_NAME}@<marketplace>`.",
+                    *notes,
                 ],
             }
         removed: list[str] = []
@@ -1629,24 +1630,32 @@ class CodexInstaller:
             if name in names and name not in used and _codex_marketplace_offers_only_powercontext(marketplace):
                 _run_codex_json("plugin", "marketplace", "remove", name)
                 removed.append(f"Codex marketplace {name}")
-        return {"removed": removed + self._clear_desktop_authorization() + remove_connection("codex")}
+        cleared, notes = self._clear_desktop_authorization()
+        return {"removed": removed + cleared + remove_connection("codex"), "notes": notes}
 
     @staticmethod
-    def _clear_desktop_authorization() -> list[str]:
+    def _clear_desktop_authorization() -> tuple[list[str], list[str]]:
+        """Delete the Windows user environment value that setup wrote, before the credential that identifies it goes.
+
+        The credential records its own Server URL, so this works after the Client settings are gone. A value that
+        doesn't match it may be the user's own, so it stays with a note.
+        """
         from powercontext.cli.authorization import (
             clear_codex_desktop_authorization,
             credential_path,
-            read_stored_authorization,
+            read_codex_desktop_authorization,
+            stored_authorization,
         )
-        from powercontext.cli.transport import load_client_settings
 
-        server_url = load_client_settings("codex").get("server_url")
-        if not isinstance(server_url, str):
-            return []
-        stored = read_stored_authorization(credential_path("codex"), server_url=server_url).authorization
+        if read_codex_desktop_authorization() is None:
+            return [], []
+        stored = stored_authorization(credential_path("codex"))
         if stored is not None and clear_codex_desktop_authorization(stored):
-            return ["Windows user environment POWERCONTEXT_CODEX_AUTHORIZATION"]
-        return []
+            return ["Windows user environment POWERCONTEXT_CODEX_AUTHORIZATION"], []
+        return [], [
+            "The Windows user environment value POWERCONTEXT_CODEX_AUTHORIZATION does not match PowerContext's saved "
+            "Codex credential, so it stays; if setup wrote it, delete it from your user environment variables."
+        ]
 
     def verify(self) -> dict[str, Diagnostic]:
         """Collect plugin and native MCP diagnostics for the optional Codex integration."""

@@ -151,6 +151,18 @@ def read_stored_authorization(path: Path, *, server_url: str) -> AuthorizationRe
     return AuthorizationResolution("configured", authorization)
 
 
+def stored_authorization(path: Path) -> str | None:
+    """Return a safe credential's value for the Server URL it records, or None, to recognize copies of it."""
+
+    try:
+        server_url = json.loads(Path(path).expanduser().read_text(encoding="utf-8"))["server_url"]
+    except (OSError, TypeError, KeyError, ValueError):
+        return None
+    if not isinstance(server_url, str):
+        return None
+    return read_stored_authorization(path, server_url=server_url).authorization
+
+
 def clear_stored_authorization(path: Path) -> Literal["cleared", "not_configured"]:
     """Delete a PowerContext-owned credential without following symlinks."""
 
@@ -290,6 +302,7 @@ __all__ = [
     "read_codex_desktop_authorization",
     "read_stored_authorization",
     "setup_authorization_value",
+    "stored_authorization",
     "validate_setup_authorization",
     "write_stored_authorization",
 ]

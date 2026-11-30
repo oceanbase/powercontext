@@ -775,6 +775,44 @@ def test_opencode_remove_without_its_cli_forgets_the_connection(
     assert not checkout.exists()
 
 
+@pytest.mark.parametrize("value", ["Bearer test-token", "Bearer my-own-token"], ids=["setup-value", "user-value"])
+def test_codex_remove_clears_the_desktop_value_without_client_settings(
+    value: str, tmp_path: Path, monkeypatch, client_config: Path
+) -> None:
+    # Windows only: setup copies the token into the user environment for Codex Desktop. Model that environment here.
+    from powercontext.cli import authorization as authorization_cli
+    from powercontext.cli import system
+    from powercontext.cli.authorization import credential_path, write_stored_authorization
+
+    name = "POWERCONTEXT_CODEX_AUTHORIZATION"
+    environment = {name: value}
+
+    def clear(expected: str) -> bool:
+        if environment.get(name) != authorization_cli.normalize_authorization(expected):
+            return False
+        del environment[name]
+        return True
+
+    monkeypatch.setattr(authorization_cli, "read_codex_desktop_authorization", lambda: environment.get(name))
+    monkeypatch.setattr(authorization_cli, "clear_codex_desktop_authorization", clear)
+    monkeypatch.setattr(system, "_codex_path_executable", lambda: None)
+    write_stored_authorization(credential_path("codex"), server_url="http://127.0.0.1:8000", value="test-token")
+
+    code, payload = _remove("codex")
+
+    assert code == 0
+    result = payload["hosts"]["codex"]["result"]
+    assert not credential_path("codex").exists()
+    if value == "Bearer test-token":
+        assert environment == {}
+        assert f"Windows user environment {name}" in result["removed"]
+    else:
+        assert environment == {name: value}
+        assert any(
+            note.startswith(f"The Windows user environment value {name} does not match") for note in result["notes"]
+        )
+
+
 def test_remove_keeps_the_credential_while_the_client_settings_are_invalid(
     tmp_path: Path, monkeypatch, client_config: Path
 ) -> None:
