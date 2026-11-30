@@ -806,7 +806,7 @@ def test_drawer_shows_unavailable_progress_when_cursor_exceeds_head(tmp_path):
                     connection,
                     scopes[0],
                     FAMILY_BINDINGS["memory"],
-                    SourceCursor(sequence=5, updated_at=datetime.now(UTC)),
+                    SourceCursor(sequence=5),
                     expected_generation=None,
                 )
             app = create_app(application=runtime)
