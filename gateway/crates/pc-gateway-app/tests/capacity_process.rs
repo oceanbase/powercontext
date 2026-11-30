@@ -44,7 +44,7 @@ use tokio::{
 
 fn capabilities(limit: Value) -> Value {
     json!({"context_protection": {
-        "check_versions": ["powercontext.context-check.v1"],
+        "check_versions": ["powercontext.context-check.v1", "powercontext.context-target.v1"],
         "payload_versions": ["powercontext.model-json-payload.v1"],
         "reuse_versions": [], "reuse_families": [], "enforcing": true,
         "limits": {"payload_bytes": limit, "binding_bytes": 8192, "prepared_contexts": 16,
@@ -220,6 +220,11 @@ impl Gateway {
         let app = Router::new()
             .route("/v1/capabilities", get(|State(s): State<Arc<Receiver>>| async move { (if s.caps.is_null() { StatusCode::SERVICE_UNAVAILABLE } else { StatusCode::OK }, Json(s.caps.clone())) }))
             .route("/v1/context/check", post(check))
+            .route("/v1/access/me", get(|| async { Json(json!({
+                "principal": {"type": "service", "id": "capacity-test"},
+                "mode": "enforced",
+                "resource_kinds": [], "provider_capabilities": [], "artifact_families": []
+            })) }))
             .route("/v1/context/prepare", post(|| async { Json(json!({
                 "schema": "powercontext.prepared-context-with-reuse.v1",
                 "context": {"schema": "powercontext.prepared-context.v1", "status": "ready",

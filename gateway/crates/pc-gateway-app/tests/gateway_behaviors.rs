@@ -246,6 +246,11 @@ impl Gateway {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let peer_base = format!("http://{}", listener.local_addr().unwrap());
         let router = Router::new()
+            .route("/v1/access/me", axum::routing::get(|| async {
+                Json(json!({"principal": {"type": "service", "id": "behavior-fixture"},
+                    "mode": "enforced",
+                    "resource_kinds": [], "provider_capabilities": [], "artifact_families": []}))
+            }))
             .route("/v1/context/check", post(check))
             .route("/v1/context/prepare", post(prepare))
             .route("/v1/sources/content/batch", post(capture))
@@ -256,7 +261,7 @@ impl Gateway {
                 "/v1/capabilities",
                 axum::routing::get(move || async move {
                     Json(json!({"context_protection": {
-                        "check_versions": ["powercontext.context-check.v1"],
+                        "check_versions": ["powercontext.context-check.v1", "powercontext.context-target.v1"],
                         "payload_versions": ["powercontext.model-json-payload.v1"],
                         "reuse_versions": [], "reuse_families": [], "enforcing": enforcing,
                         "limits": {"payload_bytes": 1_048_576, "binding_bytes": 8192,
@@ -2118,8 +2123,12 @@ async fn prefix_extraction_defaults_on_but_respects_off_and_subscription_boundar
 }
 
 #[test]
-fn removed_degrade_setting_rejects_startup() {
+fn degrade_setting_is_accepted_for_backward_compatibility() {
+    // v1.6.0 接受 PC_GATEWAY_DEGRADE；#2630 曾把任何非空值变成启动失败。
+    // 平滑升级要求这些部署仍能启动：pause/空保持原行为，passthrough 告警后按 pause 处理。
     for degrade in [
+        "pause",
+        "",
         "passthrough",
         "Passthrough",
         " passthrough ",
@@ -2136,7 +2145,7 @@ fn removed_degrade_setting_rejects_startup() {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
         let mut exited = false;
         while std::time::Instant::now() < deadline {
             if child.try_wait().unwrap().is_some() {
@@ -2149,11 +2158,11 @@ fn removed_degrade_setting_rejects_startup() {
             child.kill().unwrap();
         }
         let result = child.wait_with_output().unwrap();
-        assert!(exited, "PC_GATEWAY_DEGRADE={degrade:?} was accepted");
-        assert_eq!(result.status.code(), Some(2));
-        assert!(String::from_utf8(result.stderr)
-            .unwrap()
-            .contains("PC_GATEWAY_DEGRADE"));
+        assert!(
+            !exited,
+            "PC_GATEWAY_DEGRADE={degrade:?} must not reject startup: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
     }
 }
 

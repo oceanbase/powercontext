@@ -141,6 +141,12 @@ impl GateClient for FakeGate {
         Ok(serde_json::json!({ "enforcing": false }))
     }
 
+    async fn access_principal(&self) -> Result<serde_json::Value, GateError> {
+        Err(GateError::GateUnavailable(
+            "access_principal not exercised".into(),
+        ))
+    }
+
     fn prepare(
         &self,
         request: PrepareContextRequest,
@@ -295,6 +301,7 @@ fn call() -> ManagedCall {
             token_limit_field: None,
         },
         target_protocol: "openai-chat".into(),
+        target_url: "http://upstream.invalid/v1/chat/completions".into(),
         credential_target: None,
         headers: vec![("authorization".into(), "Bearer secret".into())],
         inject_context: false,
@@ -351,6 +358,10 @@ impl GateClient for FakeGateRef {
     }
     fn capabilities(&self) -> impl Future<Output = Result<serde_json::Value, GateError>> + Send {
         GateClient::capabilities(&*self.0)
+    }
+
+    async fn access_principal(&self) -> Result<serde_json::Value, GateError> {
+        GateClient::access_principal(&*self.0).await
     }
 
     fn prepare(
@@ -1074,7 +1085,7 @@ async fn subscription_credentials_never_leave_for_a_different_core_approved_targ
         .await;
     assert!(matches!(
         outcome,
-        ManagedOutcome::GatePaused(ref reason) if reason == "subscription_target_mismatch"
+        ManagedOutcome::GatePaused(ref reason) if reason == "credential_target_mismatch"
     ));
     assert!(transport.destinations.lock().unwrap().is_empty());
 }

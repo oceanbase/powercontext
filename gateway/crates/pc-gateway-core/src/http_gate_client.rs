@@ -29,6 +29,7 @@ pub struct HttpGateClient {
     client: reqwest::Client,
     /// Server 认证令牌（POWERCONTEXT_SERVER_AUTH_TOKEN）；None 时不带认证头。
     token: Option<String>,
+    target_resolution: bool,
 }
 
 impl HttpGateClient {
@@ -53,7 +54,14 @@ impl HttpGateClient {
                 .build()
                 .expect("reqwest client build"),
             token: token.filter(|t| !t.is_empty()),
+            target_resolution: true,
         }
+    }
+
+    /// 只在 bound 部署请求 Core 解析批准目标。
+    pub fn with_target_resolution(mut self, enabled: bool) -> Self {
+        self.target_resolution = enabled;
+        self
     }
 
     /// Serialize once before entering recovery. The operation budget includes both
@@ -131,7 +139,8 @@ impl HttpGateClient {
 
 impl GateClient for HttpGateClient {
     async fn check(&self, request: ContextCheckRequest) -> Result<ContextCheckResult, GateError> {
-        let resolve_target = matches!(request, ContextCheckRequest::BeforeSend { .. });
+        let resolve_target =
+            self.target_resolution && matches!(request, ContextCheckRequest::BeforeSend { .. });
         if resolve_target {
             let url = reqwest::Url::parse(&self.base_url)
                 .map_err(|_| GateError::Malformed("invalid Core URL".into()))?;
@@ -159,6 +168,11 @@ impl GateClient for HttpGateClient {
 
     async fn capabilities(&self) -> Result<serde_json::Value, GateError> {
         self.request(reqwest::Method::GET, "/v1/capabilities", None, true, false)
+            .await
+    }
+
+    async fn access_principal(&self) -> Result<serde_json::Value, GateError> {
+        self.request(reqwest::Method::GET, "/v1/access/me", None, true, false)
             .await
     }
 

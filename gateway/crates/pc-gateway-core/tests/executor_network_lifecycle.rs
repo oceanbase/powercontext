@@ -88,6 +88,7 @@ fn call() -> ManagedCall {
             passthrough_fields: None,
         },
         target_protocol: "openai-chat".into(),
+        target_url: "https://upstream.invalid/v1/chat/completions".into(),
         credential_target: None,
         headers: vec![],
         inject_context: true,

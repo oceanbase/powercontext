@@ -488,6 +488,7 @@ async fn subscription_wire_evidence_blocks_release_through_real_core_and_http() 
                     _ => "openai-chat",
                 }
                 .into(),
+                target_url: "https://upstream.invalid".into(),
                 credential_target: None,
                 headers: vec![],
                 inject_context: false,

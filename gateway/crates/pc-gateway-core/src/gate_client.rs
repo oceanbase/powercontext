@@ -32,6 +32,11 @@ pub trait GateClient: Send + Sync {
     /// GET_CAPABILITIES 能力发现：获知支持的模式、必需规则等。
     fn capabilities(&self) -> impl Future<Output = Result<serde_json::Value, GateError>> + Send;
 
+    /// GET_ACCESS_PRINCIPAL：读取 Core 的访问控制姿态（principal.type 与 mode），
+    /// 用于启动期目标绑定姿态推导。失败不改变运行时裁决——运行时仍按每请求 fail-closed。
+    fn access_principal(&self)
+        -> impl Future<Output = Result<serde_json::Value, GateError>> + Send;
+
     /// PREPARE_CONTEXT：检索并装配注入内容（智力全在 Core；网关只放置）。
     fn prepare(
         &self,

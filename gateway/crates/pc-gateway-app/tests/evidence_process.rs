@@ -41,11 +41,16 @@ impl Drop for Gateway {
 async fn evidence_fixture() -> (String, tokio::task::JoinHandle<()>) {
     let fixture = Router::new()
         .route("/v1/capabilities", get(|| async { Json(json!({"context_protection": {
-            "check_versions": ["powercontext.context-check.v1"], "payload_versions": ["powercontext.model-json-payload.v1"], "enforcing":true,
+            "check_versions": ["powercontext.context-check.v1", "powercontext.context-target.v1"], "payload_versions": ["powercontext.model-json-payload.v1"], "enforcing":true,
             "reuse_versions": [], "reuse_families": [],
             "limits": {"payload_bytes": 1048576, "binding_bytes": 8192, "prepared_contexts": 16,
                 "dependencies": 256, "send_seconds": 60, "correlate_seconds": 300}
         }})) }))
+        .route("/v1/access/me", get(|| async { Json(json!({
+            "principal": {"type": "service", "id": "evidence-fixture"},
+            "mode": "enforced",
+            "resource_kinds": [], "provider_capabilities": [], "artifact_families": []
+        })) }))
         .route("/v1/context/check", post(|headers: axum::http::HeaderMap, Json(request): Json<Value>| async move {
             let host = headers.get("host").and_then(|value| value.to_str().ok()).unwrap();
             Json(json!({

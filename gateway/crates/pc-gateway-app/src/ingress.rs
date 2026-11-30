@@ -148,7 +148,8 @@ pub(crate) struct ModelContent;
 
 /// 网关密钥认证（替代服务商 key；上游凭据由受控配置持有）。
 fn unauthorized(state: &AppState, headers: &HeaderMap) -> Option<Response> {
-    (!crate::authentication::authenticate(&state.api_key, headers)).then(|| {
+    let expected = state.api_key.as_ref()?;
+    (!crate::authentication::authenticate(expected, headers)).then(|| {
         (
             StatusCode::UNAUTHORIZED,
             [(header::WWW_AUTHENTICATE, "Bearer")],
@@ -276,7 +277,8 @@ pub async fn extract(
         target_profile: profile.clone(),
         request: canonical,
         target_protocol: target_protocol.into(),
-        credential_target: state.subscription.as_ref().map(|_| channel.target_url),
+        target_url: channel.target_url.clone(),
+        credential_target: (!channel.target_url.is_empty()).then(|| channel.target_url.clone()),
         headers: channel.headers,
         inject_context: false,
         include_code: false,
@@ -766,7 +768,8 @@ async fn ingress_model(
             Format::Chat => "openai-chat".into(),
             Format::Responses => "openai-responses".into(),
         },
-        credential_target: state.subscription.as_ref().map(|_| channel.target_url),
+        target_url: channel.target_url.clone(),
+        credential_target: (!channel.target_url.is_empty()).then(|| channel.target_url.clone()),
         headers: channel.headers,
         inject_context,
         include_code: state.inject_code,
@@ -1878,7 +1881,7 @@ pub(crate) mod tests {
             upstream_chat_api_key: "SYNTHETIC_SENSITIVE_CREDENTIAL".into(),
             upstream_responses_api_key: String::new(),
             subscription: None,
-            api_key: "gateway-key".into(),
+            api_key: Some("gateway-key".into()),
             injection: Injection::Off,
             inject_responses: false,
             inject_code: false,
@@ -2477,7 +2480,7 @@ pub(crate) mod tests {
             upstream_chat_api_key: String::new(),
             upstream_responses_api_key: "SYNTHETIC_STATIC_KEY".into(),
             subscription,
-            api_key: "gateway-key".into(),
+            api_key: Some("gateway-key".into()),
             injection: Injection::Off,
             inject_responses: false,
             inject_code: false,

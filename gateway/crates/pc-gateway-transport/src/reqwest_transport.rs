@@ -38,19 +38,33 @@ pub struct ReqwestTransport {
 
 impl ReqwestTransport {
     pub fn new(timeout: Duration) -> Self {
-        let client = reqwest::Client::builder()
+        let mut builder = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
-            // Only the Core-approved endpoint may receive model bytes or provider credentials.
-            // reqwest otherwise inherits HTTP_PROXY/HTTPS_PROXY/ALL_PROXY from the process.
-            .no_proxy()
             .retry(reqwest::retry::never())
             // hyper can silently reconnect a stale pooled HTTP/1 connection. Using
             // fresh HTTP/1 connections keeps every attempt under Executor admission.
             .http1_only()
             .pool_max_idle_per_host(0)
-            .timeout(timeout)
-            .build()
-            .expect("reqwest client build");
+            .timeout(timeout);
+        match std::env::var("PC_GATEWAY_UPSTREAM_PROXY") {
+            Ok(proxy) if proxy.trim().eq_ignore_ascii_case("direct") => {
+                // 显式直连：保留 #2630 的「绝不继承环境代理」硬化。
+                builder = builder.no_proxy();
+            }
+            Ok(proxy) if !proxy.trim().is_empty() => {
+                // 显式声明的出口代理是受信跳点，由运维人员命名。
+                let proxy = reqwest::Proxy::all(&proxy).unwrap_or_else(|reason| {
+                    eprintln!("PC_GATEWAY_UPSTREAM_PROXY: {reason}");
+                    std::process::exit(2);
+                });
+                builder = builder.proxy(proxy);
+            }
+            _ => {
+                // 未显式配置时保持 v1.6.0 语义：继承 HTTP_PROXY/HTTPS_PROXY/ALL_PROXY。
+                // 需要不继承环境代理时设 PC_GATEWAY_UPSTREAM_PROXY=direct。
+            }
+        }
+        let client = builder.build().expect("reqwest client build");
         Self {
             client,
             max_buffer_bytes: pc_gateway_types::CONTEXT_CHECK_BODY_LIMIT,

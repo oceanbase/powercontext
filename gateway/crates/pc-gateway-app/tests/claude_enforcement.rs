@@ -57,6 +57,20 @@ async fn core_bound_egress_never_starts_a_model_cli() {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        if enforcing == Some(false) {
+            // v1.6.0 语义：Core 非 enforcing 时 Claude 允许降级启动，但启动期不拉 CLI。
+            let mut child = command.spawn().unwrap();
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            assert!(
+                child.try_wait().unwrap().is_none(),
+                "gateway exited for a non-enforcing Core"
+            );
+            child.kill().await.ok();
+            assert!(!marker.exists());
+            peer.abort();
+            std::fs::remove_dir_all(directory).unwrap();
+            continue;
+        }
         let result = tokio::time::timeout(Duration::from_secs(5), command.output())
             .await
             .unwrap()

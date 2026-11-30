@@ -22,7 +22,12 @@
 //! 环境变量：PC_GATEWAY_LISTEN、PC_GATEWAY_CORE_UDS、PC_GATEWAY_CORE_BASE、
 //! PC_GATEWAY_API_KEY（网关密钥，替代服务商 key）、PC_GATEWAY_CORE_TOKEN、
 //! PC_GATEWAY_UPSTREAM_API_KEY、PC_GATEWAY_UPSTREAM_PROFILE、
-//! PC_GATEWAY_MAX_ATTEMPTS。
+//! PC_GATEWAY_MAX_ATTEMPTS、PC_GATEWAY_TARGET_BINDING（=required 时非 bound
+//! 姿态启动失败）、PC_GATEWAY_UPSTREAM_PROXY（=direct 或显式代理地址）。
+//!
+//! 目标绑定是永久运维姿态而非迁移阶段：Core 广告 `powercontext.context-target.v1`
+//! 且身份为 enforced 模式的 service principal 时自动进入 bound；否则显式配置过
+//! 上游目标的部署保持 1.6.0 行为（compatible），两者都没有时暂停 model 路由。
 
 mod authentication;
 mod codex_task_outcome_guidance;
@@ -42,6 +47,7 @@ use axum::Router;
 use pc_gateway_core::Executor;
 use pc_gateway_evidence::{EvidenceSink, JsonEvidenceSink, NoopEvidenceSink};
 use pc_gateway_transport::{GatewayTransport, ReqwestTransport};
+use std::net::SocketAddr;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
@@ -57,7 +63,7 @@ pub struct AppState {
     pub upstream_chat_api_key: String,
     pub upstream_responses_api_key: String,
     pub subscription: Option<pc_gateway_auth::SubscriptionAuth>,
-    pub api_key: String,
+    pub api_key: Option<String>,
     /// 是否调 prepare 注入上下文（默认关）。
     pub injection: Injection,
     /// Responses 入口是否注入：默认跟随 injection，
@@ -133,25 +139,15 @@ async fn main() {
         eprintln!("{reason}");
         std::process::exit(2);
     });
-    let api_key = gateway_credentials(selected_key, std::env::var("PC_GATEWAY_CORE_TOKEN").ok())
-        .unwrap_or_else(|reason| {
-            eprintln!("{reason}");
-            std::process::exit(2);
-        });
-
-    if [
-        "PC_GATEWAY_UPSTREAM_URL",
-        "PC_GATEWAY_UPSTREAM_URL_CHAT",
-        "PC_GATEWAY_UPSTREAM_URL_RESPONSES",
-    ]
-    .iter()
-    .any(|name| std::env::var_os(name).is_some())
-    {
-        tracing::error!(
-            "Gateway upstream URLs are no longer accepted; configure Core target profiles"
-        );
+    let api_key = gateway_credentials(
+        addr,
+        selected_key,
+        std::env::var("PC_GATEWAY_CORE_TOKEN").ok(),
+    )
+    .unwrap_or_else(|reason| {
+        eprintln!("{reason}");
         std::process::exit(2);
-    }
+    });
     let core_link = CoreLink::from_env();
     let proxy_state = proxy::ProxyState::from_env();
     let subscription = subscription_from_env().unwrap_or_else(|reason| {
@@ -162,8 +158,22 @@ async fn main() {
     let (default_chat, default_responses) = subscription_kind
         .map(pc_gateway_auth::Subscription::default_targets)
         .unwrap_or(("", ""));
-    let upstream_chat = default_chat.to_string();
-    let upstream_responses = default_responses.to_string();
+    // 显式上游目标继续被接受：Core 能解析批准目标时它退化为一致性断言，
+    // Core 不能解析时它仍是部署显式声明过的发送目的地。绝不回落到占位地址。
+    let upstream_chat = std::env::var("PC_GATEWAY_UPSTREAM_URL_CHAT")
+        .or_else(|_| std::env::var("PC_GATEWAY_UPSTREAM_URL"))
+        .unwrap_or_else(|_| default_chat.into());
+    let upstream_responses = std::env::var("PC_GATEWAY_UPSTREAM_URL_RESPONSES")
+        .unwrap_or_else(|_| default_responses.into());
+    if let Some(kind) = subscription_kind {
+        let valid = (!upstream_responses.is_empty() || !upstream_chat.is_empty())
+            && (upstream_responses.is_empty() || kind.validate_target(&upstream_responses).is_ok())
+            && (upstream_chat.is_empty() || kind.validate_target(&upstream_chat).is_ok());
+        if !valid {
+            eprintln!("subscription requires its approved upstream endpoints");
+            std::process::exit(2);
+        }
+    }
 
     let max_attempts: u32 = std::env::var("PC_GATEWAY_MAX_ATTEMPTS")
         .ok()
@@ -178,11 +188,18 @@ async fn main() {
         .and_then(|v| v.parse().ok())
         .filter(|v| *v > 0)
         .unwrap_or(64);
-    if std::env::var("PC_GATEWAY_DEGRADE").is_ok_and(|value| !value.trim().is_empty()) {
-        tracing::error!(
-            "PC_GATEWAY_DEGRADE is no longer accepted; remove it and configure Core target profiles"
-        );
-        std::process::exit(2);
+    // PC_GATEWAY_DEGRADE 恢复接受：pause/空 是保留行为；passthrough 与 fail-closed
+    // 目标绑定矛盾，不再存在，按 pause 处理并告警。任何取值都不再拒绝启动。
+    if let Ok(value) = std::env::var("PC_GATEWAY_DEGRADE") {
+        if value.trim().eq_ignore_ascii_case("passthrough") {
+            tracing::warn!(
+                "PC_GATEWAY_DEGRADE=passthrough is no longer supported; degraded sends pause"
+            );
+        } else if !value.trim().is_empty() && !value.trim().eq_ignore_ascii_case("pause") {
+            tracing::warn!(
+                "PC_GATEWAY_DEGRADE={value}: unknown degrade mode; degraded sends pause"
+            );
+        }
     }
 
     let steering_enabled = default_on("PC_GATEWAY_STEERING").unwrap_or_else(|reason| {
@@ -254,6 +271,55 @@ async fn main() {
         .and_then(|caps| caps.input_payload_limit())
         .map(|limit| limit.min(max_body_bytes))
         .unwrap_or(0);
+    // 目标绑定姿态：token 回答「Core 能否解析批准目标」，access/me 回答「我们是否是
+    // enforced 模式下的 service 身份」。两者都过才是 bound；否则若部署显式声明过发送
+    // 目标，保持旧行为并告警（compatible），若连显式目标都没有则暂停 model 路由——
+    // 绝不回落到占位地址。
+    let explicit_target = !upstream_chat.is_empty() || !upstream_responses.is_empty();
+    let binding_available =
+        target_binding_available(core_link.clone(), capabilities.as_ref()).await;
+    let target_posture = if binding_available {
+        TargetPosture::Bound
+    } else if explicit_target {
+        TargetPosture::Compatible
+    } else {
+        TargetPosture::Paused
+    };
+    match target_posture {
+        TargetPosture::Bound if explicit_target => {
+            tracing::info!(
+                "Core resolves approved targets; PC_GATEWAY_UPSTREAM_URL* is now a consistency assertion"
+            );
+        }
+        TargetPosture::Bound => {
+            tracing::info!("Core resolves approved targets; sends are Core-bound");
+        }
+        TargetPosture::Compatible => {
+            tracing::warn!(
+                "Core does not confirm approved-target resolution; explicitly configured upstream URLs send unbound (deprecated)"
+            );
+        }
+        TargetPosture::Paused => {
+            tracing::warn!(
+                "no Core-approved target resolution and no explicit upstream target; model routes paused until restart"
+            );
+        }
+    }
+    let target_binding_required = std::env::var("PC_GATEWAY_TARGET_BINDING")
+        .ok()
+        .is_some_and(|value| value == "required");
+    if target_binding_required && target_posture != TargetPosture::Bound {
+        eprintln!(
+            "PC_GATEWAY_TARGET_BINDING=required, but approved-target resolution is unavailable; configure Core target profiles and a service principal, or remove the setting"
+        );
+        std::process::exit(2);
+    }
+    let model_body_bytes = if target_posture == TargetPosture::Paused {
+        0
+    } else {
+        model_body_bytes
+    };
+    let degradation_allowed = capabilities.as_ref().is_some_and(|caps| !caps.enforcing);
     let sediment = matches!(std::env::var("PC_GATEWAY_SEDIMENT").as_deref(), Ok("on"));
     let capture_batch = capabilities
         .as_ref()
@@ -264,7 +330,7 @@ async fn main() {
             "PC_GATEWAY_SEDIMENT=on, but Core does not offer batch Source capture; turns are not sedimented until Core is upgraded and the gateway restarted"
         );
     }
-    if subscription_kind == Some(pc_gateway_auth::Subscription::Claude) {
+    if subscription_kind == Some(pc_gateway_auth::Subscription::Claude) && !degradation_allowed {
         eprintln!("Claude CLI has unobservable internal sends and cannot use Core-bound egress");
         std::process::exit(2);
     }
@@ -273,9 +339,7 @@ async fn main() {
     let prefix_extraction = prefix_extraction_requested
         && match subscription_kind {
             None => true,
-            Some(pc_gateway_auth::Subscription::Codex) => {
-                capabilities.as_ref().is_some_and(|caps| !caps.enforcing)
-            }
+            Some(pc_gateway_auth::Subscription::Codex) => degradation_allowed,
             Some(_) => false,
         };
     if prefix_extraction_requested && !prefix_extraction {
@@ -297,6 +361,18 @@ async fn main() {
             .then(|| std::env::var_os("CLAUDE_CLI_EXECUTABLE").unwrap_or_else(|| "claude".into())),
     );
 
+    // v1.6.0 用单一 profile 同时服务 chat/responses；缺省时 Responses 复用 chat profile，
+    // 避免升级后 Responses 路由被 501 关闭。
+    let chat_profile_name =
+        std::env::var("PC_GATEWAY_UPSTREAM_PROFILE").unwrap_or_else(|_| "default".into());
+    let responses_profile_name = std::env::var("PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .or_else(|| Some(chat_profile_name.clone()));
+    // 只有 bound 部署请求 Core 解析批准目标；compatible/paused 保持 v1.6.0 的旧契约语义
+    // （Core 不解析目标，也不在所有模式下校验 model 身份）。
+    let core_link = core_link.with_target_resolution(target_posture == TargetPosture::Bound);
+
     let state = Arc::new(AppState {
         executor: Arc::new(
             Executor::new(
@@ -314,11 +390,8 @@ async fn main() {
             .with_core_enforcement(capabilities.as_ref().is_none_or(|caps| caps.enforcing)),
         ),
         evidence,
-        chat_profile_name: std::env::var("PC_GATEWAY_UPSTREAM_PROFILE")
-            .unwrap_or_else(|_| "default".into()),
-        responses_profile_name: std::env::var("PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES")
-            .ok()
-            .filter(|s| !s.is_empty()),
+        chat_profile_name,
+        responses_profile_name,
         upstream_chat,
         upstream_responses,
         subscription,
@@ -385,22 +458,97 @@ async fn main() {
 }
 
 fn gateway_credentials(
+    addr: SocketAddr,
     api_key: Option<String>,
     core_token: Option<String>,
-) -> Result<String, &'static str> {
-    let api_key = api_key
-        .filter(|key| !key.is_empty())
-        .ok_or("PC_GATEWAY_API_KEY is required")?;
-    let core_token = core_token
-        .filter(|token| !token.is_empty())
-        .ok_or("PC_GATEWAY_CORE_TOKEN is required")?;
-    if !authentication::is_bearer_token(&core_token) {
-        return Err("PC_GATEWAY_CORE_TOKEN must be a valid Bearer token");
+) -> Result<Option<String>, &'static str> {
+    // v1.6.0 没有 PC_GATEWAY_CORE_TOKEN：允许缺失（不带认证头），存在时才校验。
+    let core_token = core_token.filter(|token| !token.trim().is_empty());
+    if let Some(token) = &core_token {
+        if !authentication::is_bearer_token(token) {
+            return Err("PC_GATEWAY_CORE_TOKEN must be a valid Bearer token");
+        }
     }
-    if api_key == core_token {
-        return Err("PC_GATEWAY_API_KEY must differ from PC_GATEWAY_CORE_TOKEN");
+    let api_key = api_key.filter(|key| !key.trim().is_empty());
+    match api_key {
+        Some(key) => {
+            if core_token.as_deref() == Some(key.as_str()) {
+                return Err("PC_GATEWAY_API_KEY must differ from PC_GATEWAY_CORE_TOKEN");
+            }
+            Ok(Some(key))
+        }
+        // Loopback listeners may stay unauthenticated; non-loopback never may.
+        None if addr.ip().is_loopback() => Ok(None),
+        None => Err("PC_GATEWAY_API_KEY is required for non-loopback listeners"),
     }
-    Ok(api_key)
+}
+
+/// 目标绑定姿态：永久运维姿态，具备能力时自动升级，永不强制翻转。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TargetPosture {
+    /// Core 解析批准目标，每次发送都以 Core 批准端点为准。
+    Bound,
+    /// Core 不能解析批准目标；显式配置过的上游目标按旧行为发送（弃用）。
+    Compatible,
+    /// 既无 Core 解析也无显式目标；model 路由暂停。
+    Paused,
+}
+
+/// 启动期确认 Core 能否解析批准目标：
+/// 1. capabilities 广告 `powercontext.context-target.v1`；
+/// 2. 网关身份是 enforced 模式下的 service principal。
+///
+/// 两者都满足才进入 bound；任一缺失都是可观测的 compatible/paused 状态。
+async fn target_binding_available(
+    link: link::CoreLink,
+    caps: Option<&pc_gateway_types::ContextProtectionCapabilities>,
+) -> bool {
+    use pc_gateway_core::{GateClient, GateError};
+    let advertised = caps.is_some_and(|caps| {
+        caps.check_versions
+            .iter()
+            .any(|version| version == "powercontext.context-target.v1")
+    });
+    if !advertised {
+        return false;
+    }
+    let probe = tokio::time::timeout(Duration::from_secs(10), link.access_principal())
+        .await
+        .ok()
+        .and_then(|result| match result {
+            Ok(value) => Some(value),
+            Err(GateError::GateUnavailable(reason)) => {
+                tracing::warn!("Core access principal probe unavailable: {reason}");
+                None
+            }
+            Err(GateError::GateRejected(status)) => {
+                tracing::warn!("Core access principal probe rejected (HTTP {status})");
+                None
+            }
+            Err(GateError::Malformed(reason)) => {
+                tracing::warn!("Core access principal probe malformed: {reason}");
+                None
+            }
+        });
+    match probe {
+        Some(value) => {
+            let service = value
+                .get("principal")
+                .and_then(|principal| principal.get("type"))
+                .and_then(|kind| kind.as_str())
+                == Some("service");
+            let enforced = value.get("mode").and_then(|mode| mode.as_str()) == Some("enforced");
+            if !service || !enforced {
+                tracing::warn!(
+                    service = service,
+                    enforced = enforced,
+                    "Core resolves approved targets, but this gateway identity cannot use them"
+                );
+            }
+            service && enforced
+        }
+        None => false,
+    }
 }
 
 /// Default-on feature switches reject misspellings instead of silently enabling a feature.
@@ -506,21 +654,42 @@ mod injection_default_tests {
 
     #[test]
     fn gateway_and_core_require_separate_credentials() {
-        assert!(gateway_credentials(None, Some("core".into())).is_err());
-        assert!(gateway_credentials(Some("gateway".into()), None).is_err());
-        assert!(gateway_credentials(Some(String::new()), Some("core".into())).is_err());
-        assert!(gateway_credentials(Some("same".into()), Some("same".into())).is_err());
-        assert!(gateway_credentials(Some("gateway".into()), Some("core".into())).is_ok());
+        let loopback: std::net::SocketAddr = "127.0.0.1:9000".parse().unwrap();
+        let public: std::net::SocketAddr = "0.0.0.0:9000".parse().unwrap();
+        // Loopback listeners may skip the client key; non-loopback never may.
+        assert_eq!(
+            gateway_credentials(loopback, None, Some("core".into())),
+            Ok(None)
+        );
+        assert!(gateway_credentials(public, None, Some("core".into())).is_err());
+        // v1.6.0 没有 PC_GATEWAY_CORE_TOKEN：缺失时允许启动（不带认证头）。
+        assert_eq!(
+            gateway_credentials(loopback, Some("gateway".into()), None),
+            Ok(Some("gateway".into()))
+        );
+        // An empty key counts as absent.
+        assert_eq!(
+            gateway_credentials(loopback, Some(String::new()), Some("core".into())),
+            Ok(None)
+        );
+        assert!(gateway_credentials(loopback, Some("same".into()), Some("same".into())).is_err());
+        assert_eq!(
+            gateway_credentials(loopback, Some("gateway".into()), Some("core".into())),
+            Ok(Some("gateway".into()))
+        );
     }
 
     #[test]
     fn core_token_must_be_a_valid_bearer_token() {
+        let loopback: std::net::SocketAddr = "127.0.0.1:9000".parse().unwrap();
         for token in [
             "core key",
             "core\r\nx-powercontext-resolve-target: true",
             "core\0key",
         ] {
-            assert!(gateway_credentials(Some("gateway".into()), Some(token.into())).is_err());
+            assert!(
+                gateway_credentials(loopback, Some("gateway".into()), Some(token.into())).is_err()
+            );
         }
     }
 
