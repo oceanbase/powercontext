@@ -150,6 +150,8 @@ powercontext setup opencode --remove
 
 该命令删除 setup 安装在 OpenCode 配置目录中的插件和 Skill、`tui.json` 或 `tui.jsonc` 中的 PowerContext 条目、
 setup 克隆的源码 checkout，以及已保存的凭据和 OpenCode 连接。该文件中的其他条目和注释会保留。
+其他 Agent 仍链接到的 checkout 会保留：DSH profile，或用 `--source` 指向它的 Codex、Claude Code marketplace。
+无法读取其他 Agent 的配置时，checkout 也会保留，结果会说明保留的原因。
 移除需要 `PATH` 中有 OpenCode CLI，用来找到配置目录。移除会保留哪些内容见 [CLI](../develop/interfaces.md#cli)。
 
 ## 自动输入隐私

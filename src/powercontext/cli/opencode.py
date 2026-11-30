@@ -24,6 +24,7 @@ import socket
 import subprocess
 import tempfile
 import time
+from contextlib import suppress
 from pathlib import Path
 from shutil import which
 from typing import Any, cast
@@ -45,6 +46,7 @@ OPENCODE_TUI_BUNDLE = Path("lib") / "tui.js"
 OPENCODE_SKILL = SKILL_FILE
 SKILL_MANIFEST = ".powercontext.json"
 PLUGIN_MANIFEST = ".powercontext-opencode.json"
+OPENCODE_TUI_USER = "OpenCode's TUI plugin"
 MINIMUM_VERSION = (1, 18, 21)
 _VERSION = re.compile(r"^(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)")
 _ACTIVATION_PROBE_PATH = "POWERCONTEXT_OPENCODE_ACTIVATION_PROBE_PATH"
@@ -363,6 +365,27 @@ def _strip_jsonc(text: str) -> str:
     return "".join(without_trailing_commas)
 
 
+def checkout_links() -> tuple[list[tuple[str, Path]], list[str]]:
+    """Name the paths that OpenCode's TUI plugin entries load, and a config that can't be located or read.
+
+    Only the OpenCode CLI reports its configuration directory, so OpenCode is consulted only once PowerContext set it up.
+    """
+    from powercontext.client.transport_policy import load_client_settings
+
+    with suppress(ValueError):  # An unreadable Client configuration can't rule OpenCode out.
+        if not load_client_settings("opencode"):
+            return [], []
+    try:
+        config_path = _tui_config_path(opencode_config_dir())
+    except SetupError as error:
+        return [], [f"OpenCode's TUI config could not be located ({str(error).rstrip('.')})"]
+    try:
+        _, plugins = _read_tui_config(config_path)
+    except (OSError, TypeError, ValueError):
+        return [], [f"the OpenCode TUI config {config_path} could not be read"]
+    return [(OPENCODE_TUI_USER, path) for entry in plugins if (path := _tui_entry_path(entry)) is not None], []
+
+
 def _prepare_tui_config(config_dir: Path, plugin_path: Path) -> tuple[Path, str | None]:
     config_path = _tui_config_path(config_dir)
     try:
@@ -583,12 +606,13 @@ class OpenCodeInstaller:
 
     def remove(self) -> dict[str, Any]:
         """Delete the owned plugin, manifest, and Skill, drop PowerContext TUI entries, and forget the connection."""
-        from powercontext.cli.git_source import linked_checkout
+        from powercontext.cli.git_source import linked_checkout, retained_checkouts
 
         root = opencode_config_dir()
         plugin = root / "plugins" / f"{OPENCODE_PLUGIN_NAME}.js"
         skill = root / "skills" / "powercontext-project-context"
         writes: dict[Path, bytes | None] = {}
+        notes: list[str] = []
         if _owned_plugin(plugin):
             for path in (plugin, plugin.with_name(f"{OPENCODE_PLUGIN_NAME}-tui.js"), _plugin_manifest_path(plugin)):
                 if path.is_file() or path.is_symlink():
@@ -607,14 +631,12 @@ class OpenCodeInstaller:
                 text = _rewrite_jsonc_plugin_array(config_path.read_text(encoding="utf-8"), kept)
                 payload["plugin"] = kept
                 writes[config_path] = (text if text is not None else json.dumps(payload, indent=2) + "\n").encode()
-                for entry in owned:
-                    path = _tui_entry_path(entry)
-                    checkout = linked_checkout(path) if path is not None else None
-                    if checkout is not None and checkout.is_dir():
-                        writes[checkout] = None
+                checkouts = {linked_checkout(path) for entry in owned if (path := _tui_entry_path(entry)) is not None}
+                unused, notes = retained_checkouts(filter(None, checkouts), removing=OPENCODE_TUI_USER)
+                writes.update(dict.fromkeys(unused))
         publish(writes=writes)
         removed = [f"{config_path} plugin" if path == config_path else str(path) for path in writes]
-        return {"removed": removed + remove_connection("opencode")}
+        return {"removed": removed + remove_connection("opencode"), **({"notes": notes} if notes else {})}
 
     def verify(self) -> dict[str, Diagnostic]:
         """Collect model-free diagnostics for the optional OpenCode integration."""

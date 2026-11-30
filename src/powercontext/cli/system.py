@@ -22,6 +22,7 @@ import re
 import shlex
 import subprocess
 import sys
+import tomllib
 from contextlib import suppress
 from dataclasses import dataclass
 from enum import StrEnum
@@ -443,8 +444,27 @@ def _codex_plugin_root(marketplace: str, plugin_version: str) -> Path:
 
     if any(part in {"", ".", ".."} or "/" in part or "\\" in part for part in (marketplace, plugin_version)):
         raise SetupError("Invalid Codex plugin cache location")  # noqa: TRY003
-    codex_home = Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))).expanduser()
-    return codex_home / "plugins" / "cache" / marketplace / PLUGIN_NAME / plugin_version
+    return _codex_home() / "plugins" / "cache" / marketplace / PLUGIN_NAME / plugin_version
+
+
+def _codex_home() -> Path:
+    return Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))).expanduser()
+
+
+def codex_checkout_links() -> tuple[list[tuple[str, Path]], list[str]]:
+    """Name Codex's local marketplace roots; ``codex plugin list`` fails once a configured root is gone."""
+    path = _codex_home() / "config.toml"
+    if not path.exists():
+        return [], []
+    try:
+        marketplaces = tomllib.loads(path.read_text(encoding="utf-8")).get("marketplaces")
+    except (OSError, UnicodeError, tomllib.TOMLDecodeError):
+        return [], [f"the Codex config {path} could not be read"]
+    return [
+        (f"Codex marketplace {name}", Path(entry["source"]).expanduser())
+        for name, entry in (marketplaces.items() if isinstance(marketplaces, dict) else ())
+        if isinstance(entry, dict) and entry.get("source_type") == "local" and isinstance(entry.get("source"), str)
+    ], []
 
 
 def _sync_codex_plugin_runtime(plugin_root: Path, *options: str, timeout: float) -> subprocess.CompletedProcess[str]:
@@ -1246,6 +1266,23 @@ def _normalize_claude_marketplace_source(source: str, *, ref: str) -> str:
 def _claude_config_dir() -> Path:
     configured = os.environ.get("CLAUDE_CONFIG_DIR")
     return Path(configured).expanduser() if configured else Path.home() / ".claude"
+
+
+def claude_checkout_links() -> tuple[list[tuple[str, Path]], list[str]]:
+    """Name Claude Code's directory marketplaces; Claude Code reports a load error once one is gone."""
+    path = _claude_config_dir() / "plugins" / "known_marketplaces.json"
+    if not path.exists():
+        return [], []
+    try:
+        marketplaces = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return [], [f"the Claude Code marketplace list {path} could not be read"]
+    links = []
+    for name, entry in marketplaces.items() if isinstance(marketplaces, dict) else ():
+        source = entry.get("source") if isinstance(entry, dict) else None
+        if isinstance(source, dict) and source.get("source") == "directory" and isinstance(source.get("path"), str):
+            links.append((f"Claude Code marketplace {name}", Path(source["path"]).expanduser()))
+    return links, []
 
 
 def _claude_marketplace(value: object, name: str) -> dict[str, Any] | None:

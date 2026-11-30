@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+from collections.abc import Iterable
 from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -112,6 +113,41 @@ def linked_checkout(path: Path) -> Path | None:
     except (OSError, RuntimeError, ValueError):
         return None
     return root / relative.parts[0] if relative.parts else None
+
+
+def retained_checkouts(checkouts: Iterable[Path], *, removing: str) -> tuple[list[Path], list[str]]:
+    """Split managed ``checkouts`` into those no other agent registration links into, and notes for the rest.
+
+    ``removing`` labels the registration being removed, so its own links don't count. A local ``--source`` can point
+    any agent into another agent's checkout, so every agent's registrations are consulted. When one of them cannot be
+    read, it might link into any checkout, so every checkout stays.
+    """
+    from powercontext.cli import dsh, opencode
+    from powercontext.cli.system import claude_checkout_links, codex_checkout_links
+
+    candidates = sorted({checkout for checkout in checkouts if checkout.is_dir()})
+    if not candidates:
+        return [], []
+    links: list[tuple[str, Path | None]] = []
+    unreadable: list[str] = []
+    for read in (dsh.checkout_links, opencode.checkout_links, codex_checkout_links, claude_checkout_links):
+        found, failures = read()
+        links.extend((user, linked_checkout(path)) for user, path in found if user != removing)
+        unreadable.extend(failures)
+    deletable: list[Path] = []
+    notes: list[str] = []
+    for checkout in candidates:
+        users = sorted({user for user, linked in links if linked == checkout})
+        if users:
+            notes.append(f"Kept the source checkout {checkout} because it is still linked from {', '.join(users)}.")
+        elif unreadable:
+            notes.append(
+                f"Kept the source checkout {checkout} because {'; '.join(unreadable)}; "
+                "delete it once no agent links to it."
+            )
+        else:
+            deletable.append(checkout)
+    return deletable, notes
 
 
 def resolve_plugin_source(source: str, ref: str, host: str) -> Path:

@@ -534,8 +534,11 @@ powercontext setup dsh --remove --profile desktop
 
 移除作用于已保存的 profile，或 `--profile` 指定的 profile。
 它用 `dsh plugin --profile <profile> remove` 注销 `powercontext-dsh`；如果注册了 `powercontext-dsh-pet`，也会一并注销。
-随后删除 package 链接，以及 setup 克隆的源码 checkout；其他 profile 仍链接到的 checkout 会保留，
-直到移除最后一个使用它的 profile。该 profile 的 `cordis.patch.yml` 和 dsh-pet 记忆状态会保留。
+随后删除 package 链接，以及 setup 克隆的源码 checkout。
+其他 Agent 仍链接到的 checkout 会保留：其他 DSH profile、OpenCode，
+或用 `--source` 指向它的 Codex、Claude Code marketplace。
+无法读取其他 Agent 的配置时，checkout 也会保留，结果会说明保留的原因。
+该 profile 的 `cordis.patch.yml` 和 dsh-pet 记忆状态会保留。
 从 Desktop profile 移除插件前，请完全退出 DSH Desktop。
 
 只要还有其他 profile 注册了插件，共享的 Skill、已保存的凭据和连接就会保留，结果会列出这些 profile 和移除它们的命令。

@@ -625,9 +625,10 @@ powercontext setup dsh --remove --profile desktop
 
 Removal applies to the saved profile, or to the profile that `--profile` selects. It unregisters `powercontext-dsh`, and
 `powercontext-dsh-pet` when registered, with `dsh plugin --profile <profile> remove`, then deletes the package link and
-any source checkout that setup cloned. A checkout that another profile still links to stays until the last of those
-profiles is removed. The profile's `cordis.patch.yml` and the dsh-pet memory state stay. Fully quit DSH Desktop before
-removing the plugin from its profile.
+any source checkout that setup cloned. A checkout that another agent still links to stays: another DSH profile,
+OpenCode, or a Codex or Claude Code marketplace set up with `--source` pointing into it. So does any checkout while
+another agent's configuration can't be read, and the result names what kept it. The profile's `cordis.patch.yml` and the
+dsh-pet memory state stay. Fully quit DSH Desktop before removing the plugin from its profile.
 
 While another profile still registers the plugin, the shared Skill, the stored credential, and the saved connection
 stay; the result names each such profile and the command that removes it. If the profile's DSH command is unavailable,

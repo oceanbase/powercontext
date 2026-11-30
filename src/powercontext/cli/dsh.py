@@ -165,39 +165,45 @@ def _profile_dependencies(directory: Path) -> dict[str, str]:
     return {name: value for name, value in dependencies.items() if isinstance(value, str)}
 
 
-def _linked_checkouts(directory: Path, dependencies: dict[str, str]) -> set[Path]:
-    """Managed source checkouts that a profile's PowerContext packages link into."""
+def _package_links(directory: Path, dependencies: dict[str, str]) -> list[Path]:
+    """Paths that a profile's PowerContext packages link to; ``dsh plugin add`` records a local package as ``link:``."""
     from powercontext.cli.dsh_pet import ADAPTER
-    from powercontext.cli.git_source import linked_checkout
 
-    checkouts = set()
-    for name in (ADAPTER, DSH_PLUGIN_NAME):
-        source = dependencies.get(name, "")
-        checkout = linked_checkout(directory / source.removeprefix("link:")) if source.startswith("link:") else None
-        if checkout is not None:
-            checkouts.add(checkout)
-    return checkouts
+    return [
+        directory / source.removeprefix("link:")
+        for name in (ADAPTER, DSH_PLUGIN_NAME)
+        if (source := dependencies.get(name, "")).startswith("link:")
+    ]
 
 
-def _unshared_checkouts(
-    directory: Path, dependencies: dict[str, str], profiles: dict[str, dict[str, str]]
-) -> tuple[list[Path], list[str]]:
-    """Split this profile's checkouts into those to delete and notes for those that other ``profiles`` link into."""
-    unshared: list[Path] = []
-    kept: list[str] = []
-    # Another profile set up with --source pointing into this checkout links to it too; keep it for that profile.
-    for checkout in sorted(_linked_checkouts(directory, dependencies)):
-        users = sorted(
-            name for name, other in profiles.items() if checkout in _linked_checkouts(directory.parent / name, other)
-        )
-        if users:
-            kept.append(
-                f"Kept the source checkout {checkout} because DSH profile {', '.join(users)} still links to it; "
-                "removing the last profile that uses it deletes it."
-            )
-        elif checkout.is_dir():
-            unshared.append(checkout)
-    return unshared, kept
+def checkout_links() -> tuple[list[tuple[str, Path]], list[str]]:
+    """Name each DSH profile with the paths its PowerContext packages link to, and the manifests that can't be read."""
+    links: list[tuple[str, Path]] = []
+    unreadable: list[str] = []
+    for manifest in sorted((dsh_home() / "profiles").glob("*/package.json")):
+        try:
+            dependencies = _profile_dependencies(manifest.parent)
+        except SetupError:
+            unreadable.append(f"the DSH profile manifest {manifest} could not be read")
+            continue
+        user = f"DSH profile {manifest.parent.name}"
+        links.extend((user, path) for path in _package_links(manifest.parent, dependencies))
+    return links, unreadable
+
+
+def _registered_profiles(excluded: str) -> list[str]:
+    """Other profiles that register the plugin; DSH cannot load a profile whose manifest it cannot read either."""
+    profiles = []
+    for manifest in sorted((dsh_home() / "profiles").glob("*/package.json")):
+        if manifest.parent.name == excluded:
+            continue
+        try:
+            registered = DSH_PLUGIN_NAME in _profile_dependencies(manifest.parent)
+        except SetupError:
+            continue  # The checkout check names this manifest in its note.
+        if registered:
+            profiles.append(manifest.parent.name)
+    return profiles
 
 
 def _removal_command(target: DshTarget) -> str | None:
@@ -395,6 +401,7 @@ class DshInstaller:
     def remove(self) -> dict[str, Any]:
         """Unregister PowerContext from one profile; drop the shared Skill and connection once no profile uses it."""
         from powercontext.cli.dsh_pet import ADAPTER
+        from powercontext.cli.git_source import linked_checkout, retained_checkouts
         from powercontext.cli.guidance import guidance_region
 
         target = self.dsh_target or DshTarget(DshProfile.WEB)
@@ -415,14 +422,10 @@ class DshInstaller:
             link = target.directory / "node_modules" / name
             if link.is_symlink():  # pnpm leaves the link of a removed linked package behind.
                 writes[link] = None
-        profiles = {
-            path.parent.name: _profile_dependencies(path.parent)
-            for path in (dsh_home() / "profiles").glob("*/package.json")
-            if path.parent.name != target.profile
-        }
-        others = sorted(name for name, other in profiles.items() if DSH_PLUGIN_NAME in other)
-        unshared, kept = _unshared_checkouts(target.directory, dependencies, profiles)
-        writes.update(dict.fromkeys(unshared))
+        others = _registered_profiles(target.profile)
+        checkouts = {linked_checkout(path) for path in _package_links(target.directory, dependencies)}
+        unused, kept = retained_checkouts(filter(None, checkouts), removing=f"DSH profile {target.profile}")
+        writes.update(dict.fromkeys(unused))
         notes.extend(kept)
         skill = dsh_home() / SKILL_DIRECTORY
         if not others and not skill.is_symlink() and (skill / "SKILL.md").is_file():
