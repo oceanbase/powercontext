@@ -1,10 +1,11 @@
 ---
-title: "RFC 0000：Scope 统一继承机制"
+title: "RFC 2916：Scope 统一继承机制"
 description: "定义通用父子 Scope 继承语义，首批接入现有操作 Prompt 和画像生成开关，并明确其他现有对象的数据与权限边界。"
 ---
 
 - Proposal Name: `scope_configuration_inheritance`
 - Start Date: 2026-11-19
+- RFC PR: [oceanbase/powercontext#2916](https://github.com/oceanbase/powercontext/pull/2916)
 
 # Summary
 

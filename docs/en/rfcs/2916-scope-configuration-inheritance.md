@@ -1,10 +1,11 @@
 ---
-title: "RFC 0000: Unified Scope inheritance"
+title: "RFC 2916: Unified Scope inheritance"
 description: "General parent-child Scope inheritance semantics, with existing operational Prompts and profile-generation enablement as the first supported types and explicit boundaries for other existing objects."
 ---
 
 - Proposal Name: `scope_configuration_inheritance`
 - Start Date: 2026-11-19
+- RFC PR: [oceanbase/powercontext#2916](https://github.com/oceanbase/powercontext/pull/2916)
 
 # Summary
 
