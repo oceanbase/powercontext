@@ -378,6 +378,8 @@ RFC 描述设计意图；部署可用性以公开接口与实际能力检查为�
 
 本设计关联 [Discussion #2899：独立社区 Bot 的边界与证据要求](https://github.com/oceanbase/powercontext/discussions/2899)。PC-Mate 是通过 PC 公开接口运行的独立 Rust 应用，拥有渠道、会话、工具执行和业务状态；PC 继续负责知识、上下文与证据。首期范围是问题跟进和知识复用，不包含自动代码修改或 PR 创建。
 
+[Discussion #2922：PC-Mate 设计边界与接口语义](https://github.com/oceanbase/powercontext/discussions/2922) 提供公共知识供给、读取路径审计和部署版本核对等讨论依据。本 RFC 的实施范围为 Rust 应用与阶段 A 完整闭环，包含授权 GitHub 操作和 PC 知识积累；不设置全局只读阶段。日常流程按操作处理失败并保留待办，不以额外阶段签字阻塞使用。
+
 - [#2869：保留消息角色的会话 Source](https://github.com/oceanbase/powercontext/issues/2869)：小派需要区分用户陈述、Bot 建议与实际验证结果。只有部署版本支持相应契约时才使用结构化会话摄入；首期可保存明确标注来源和确认状态的任务证据，不将尚未落地的会话格式作为启动前提。
 - [#2856：知识库多格式生命周期与验收](https://github.com/oceanbase/powercontext/issues/2856)：小派消费 PC 已有知识库导入、版本、处理状态和检索能力，并提供真实使用反馈；首期选定 Markdown 与 FAQ，不承担该议题的格式实现和三后端验收。
 
