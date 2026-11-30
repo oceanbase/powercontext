@@ -120,7 +120,7 @@ def core_and_recordings():
                 body = {
                     "context_protection": {
                         "enforcing": True,
-                        "check_versions": ["powercontext.context-check.v1"],
+                        "check_versions": ["powercontext.context-check.v1", "powercontext.context-target.v1"],
                         "payload_versions": ["powercontext.model-json-payload.v1"],
                         "reuse_versions": [],
                         "reuse_families": [],
@@ -133,6 +133,14 @@ def core_and_recordings():
                             "correlate_seconds": 300,
                         },
                     }
+                }
+            elif self.path == "/v1/access/me":
+                body = {
+                    "principal": {"type": "service", "id": "protocol-fixture"},
+                    "mode": "enforced",
+                    "resource_kinds": [],
+                    "provider_capabilities": [],
+                    "artifact_families": [],
                 }
             else:
                 body = {"object": "list", "data": [{"id": "gpt-4o-mini", "object": "model"}]}
