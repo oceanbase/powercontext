@@ -37,6 +37,9 @@ clap = { version = "4", features = ["derive", "env"] }
 fs2 = "0.4"
 hex = "0.4"
 regex = "1"
+# The recovery source of truth for events and audit records (RFC 2919 L210). Bundled so the binary
+# does not depend on a system SQLite version.
+rusqlite = { version = "0.37", features = ["bundled"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

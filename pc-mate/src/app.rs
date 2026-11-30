@@ -25,6 +25,7 @@ use crate::model::Trigger;
 use crate::runner::{self, AgentRun};
 use crate::sources::{FeishuEventStream, FeishuSource, GithubSource};
 use crate::state::StateStore;
+use crate::store::{AuditEntry, Reserve, Store};
 use crate::workflow::{ProcessOutcome, Workflow};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -40,6 +41,7 @@ pub struct PollSummary {
 pub struct App {
     settings: Arc<Settings>,
     state: Arc<StateStore>,
+    store: Arc<Store>,
     keynotes: Arc<KeynotesManager>,
     workflow: Workflow,
     github: Option<GithubSource>,
@@ -57,6 +59,7 @@ impl App {
     pub fn new(settings: Settings) -> Result<Self> {
         let settings = Arc::new(settings);
         let state = Arc::new(StateStore::open(settings.state_path())?);
+        let store = Arc::new(Store::open(&settings.state_path().join("state.db"))?);
         let keynotes = Arc::new(KeynotesManager::from_settings(&settings));
         let runner = runner::from_settings(&settings);
         let workflow = Workflow::new(settings.clone(), state.clone(), keynotes.clone(), runner);
@@ -71,6 +74,7 @@ impl App {
         Ok(Self {
             settings,
             state,
+            store,
             keynotes,
             workflow,
             github,
@@ -84,6 +88,10 @@ impl App {
 
     pub fn state(&self) -> &StateStore {
         &self.state
+    }
+
+    pub fn store(&self) -> &Store {
+        &self.store
     }
 
     pub fn keynotes(&self) -> &KeynotesManager {
@@ -297,7 +305,7 @@ impl App {
     }
 
     pub async fn execute_triage(&mut self, trigger: Trigger) -> Result<ProcessOutcome> {
-        if self.state.is_seen(&trigger.id) || self.state.read_triage(&trigger.id)?.is_some() {
+        if self.state.read_triage(&trigger.id)?.is_some() {
             return Err(anyhow!("trigger already triaged: {}", trigger.id));
         }
         let outcome = self.workflow.process(trigger).await?;
@@ -329,23 +337,36 @@ impl App {
         };
         for trigger in poll.triggers {
             if baseline {
+                self.store.skip(&trigger.id, "baseline")?;
                 self.state.mark_seen(&trigger.id)?;
                 summary.github_skipped += 1;
                 continue;
             }
-            if self.state.is_seen(&trigger.id) || self.state.read_triage(&trigger.id)?.is_some() {
+            if self.state.read_triage(&trigger.id)?.is_some() {
                 summary.github_skipped += 1;
                 continue;
             }
-            match self.workflow.process(trigger).await {
-                Ok(outcome) => {
-                    self.after_process(outcome).await?;
-                    summary.github_processed += 1;
+            let key = trigger.id.clone();
+            match self.claim(&trigger)? {
+                Some(_attempt) => {
+                    match self.workflow.process(trigger).await {
+                        Ok(outcome) => {
+                            // The authoritative mark comes first: if the process dies while writing
+                            // the file mirror, the event must not be replayed.
+                            self.store.complete(&key)?;
+                            self.after_process(outcome).await?;
+                            summary.github_processed += 1;
+                        }
+                        Err(error) => {
+                            self.store.fail(&key, &format!("{error:#}"))?;
+                            summary.errors += 1;
+                            self.state
+                                .append_main_log(&format!("github trigger failed: {error:#}"))?;
+                        }
+                    }
                 }
-                Err(error) => {
-                    summary.errors += 1;
-                    self.state
-                        .append_main_log(&format!("github trigger failed: {error:#}"))?;
+                None => {
+                    summary.github_skipped += 1;
                 }
             }
         }
@@ -361,15 +382,85 @@ impl App {
     }
 
     async fn process_trigger_result(&mut self, trigger: Trigger) -> Result<()> {
-        if self.state.is_seen(&trigger.id) || self.state.read_triage(&trigger.id)?.is_some() {
+        if self.state.read_triage(&trigger.id)?.is_some() {
             return Ok(());
         }
-        let outcome = self.workflow.process(trigger).await?;
-        self.after_process(outcome).await
+        let key = trigger.id.clone();
+        if self.claim(&trigger)?.is_none() {
+            return Ok(());
+        }
+        match self.workflow.process(trigger).await {
+            Ok(outcome) => {
+                self.store.complete(&key)?;
+                self.after_process(outcome).await?;
+                Ok(())
+            }
+            Err(error) => {
+                self.store.fail(&key, &format!("{error:#}"))?;
+                Err(error)
+            }
+        }
+    }
+
+    /// Claim an event before any side effect.
+    ///
+    /// `None` means someone else owns it or it is already finished, and the caller must do nothing:
+    /// that is what stops a redelivery from producing a second reply.
+    fn claim(&mut self, trigger: &Trigger) -> Result<Option<u32>> {
+        match self
+            .store
+            .reserve(&trigger.id, trigger.source.as_str(), &trigger.id)?
+        {
+            Reserve::Granted { attempt } => {
+                self.store.record_audit(&AuditEntry {
+                    at: Utc::now(),
+                    event: "event.reserved".to_string(),
+                    trigger_id: Some(trigger.id.clone()),
+                    actor: Some(trigger.actor.clone()),
+                    outcome: "reserved".to_string(),
+                    detail: Some(format!("attempt {attempt}")),
+                })?;
+                Ok(Some(attempt))
+            }
+            Reserve::AlreadyDone => Ok(None),
+            Reserve::InFlight => {
+                self.state.append_main_log(&format!(
+                    "event already in flight, not started again: {}",
+                    trigger.id
+                ))?;
+                Ok(None)
+            }
+            Reserve::Exhausted {
+                attempts,
+                last_error,
+            } => {
+                self.state.append_main_log(&format!(
+                    "event gave up after {attempts} attempts and needs a person: {} ({})",
+                    trigger.id,
+                    last_error.unwrap_or_else(|| "no error recorded".to_string())
+                ))?;
+                Ok(None)
+            }
+        }
     }
 
     async fn after_process(&self, outcome: ProcessOutcome) -> Result<()> {
+        // The file mirror keeps `cat meta/seen.json` meaningful; SQLite remains the record that
+        // decides whether an event runs again.
         self.state.mark_seen(&outcome.triage.trigger_id)?;
+        self.store.record_audit(&AuditEntry {
+            at: Utc::now(),
+            event: "triage.completed".to_string(),
+            trigger_id: Some(outcome.triage.trigger_id.clone()),
+            actor: Some(outcome.triage.actor.clone()),
+            outcome: "done".to_string(),
+            detail: Some(format!(
+                "category={} decision={} ticket={:?}",
+                outcome.triage.verdict.category.as_str(),
+                outcome.triage.verdict.decision.as_str(),
+                outcome.ticket.as_ref().map(|ticket| ticket.id.clone())
+            )),
+        })?;
         if let Some(ticket) = &outcome.ticket {
             self.state.append_ticket_log(
                 &ticket.id,

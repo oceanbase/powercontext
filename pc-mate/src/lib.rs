@@ -22,6 +22,7 @@ pub mod runner;
 pub mod site;
 pub mod sources;
 pub mod state;
+pub mod store;
 pub mod triage;
 pub mod util;
 pub mod workflow;

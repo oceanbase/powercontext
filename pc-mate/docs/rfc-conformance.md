@@ -18,6 +18,9 @@ does not, so a reviewer does not have to infer either from prose.
 | A lesson is recorded only when it is actionable | `parse_lesson` requires both `rule` and `why`; `rule: none` records nothing | `a_lesson_is_recorded_only_when_it_is_actionable` |
 | Confidence decides the action (#2899) | `TriageVerdict::gate`: `< 2` answers that evidence is missing, `2..8` drafts in the thread, `≥ 8` **and** all four evidence fields may file | `the_confidence_gate_uses_the_2899_scale`, `high_confidence_without_evidence_is_a_draft_not_a_filing` |
 | Group ingestion cannot be widened | `FeishuSource` accepts only a mention or a direct message; the `observe_all_messages` switch is gone | `group_message_requires_a_mention` |
+| An event is recorded before its side effects, and a restart recovers from the database (L210) | `Store::reserve` writes the row first; `complete`/`fail` follow the side effects. A crash leaves a `reserved` row that becomes retryable, a `done` row is never replayed | `a_reserved_event_is_not_reserved_twice`, `a_finished_event_is_never_rerun`, `a_reservation_left_by_a_crash_becomes_retryable` |
+| A failing event is not retried forever | `MAX_ATTEMPTS = 3`, then `Reserve::Exhausted` and a log line naming the event for a person | `a_failure_is_retried_until_the_attempt_budget_is_spent` |
+| Every state change is auditable | `audit` table, written with `event.reserved` and `triage.completed` | `audit_rows_come_back_in_the_order_they_happened` |
 | Credentials stay out of state and logs | `Settings::agent.environment()` allowlist; no secret is written by `StateStore` | `env_allowlist_excludes_unknown_variables` |
 | One poller at a time | `StateStore::lock` holds `poll.lock` with `fs2` | `seen_keys_survive_reopen` |
 
@@ -26,16 +29,16 @@ does not, so a reviewer does not have to infer either from prose.
 | Item | RFC 2919 asks for | What this workspace does | Why |
 | --- | --- | --- | --- |
 | Placement | A separate `pc-mate` repository (L162) | In-tree at `pc-mate/` | So reviewers can compare it against this repository's contracts. It shares no Cargo workspace with the Gateway and adds no dependency to the Python package, so moving it later needs no code change. |
-| State | SQLite as the recovery source, with transactions and version checks (L162, L210) | File-backed `stateDir` with atomic renames | Not yet done; see gaps below. |
+| State | SQLite as the recovery source (L162, L210) | Events and audit are in `state.db`; triage and ticket records are still JSON files kept as a readable mirror | Partly done. The file mirror is intentional — `cat` is how this service is inspected — but case and usage records still live only in files. |
 
 ## Gaps
 
 These are not implemented. Each is a real gap, not a local substitute that looks like conformance.
 
-1. **SQLite recovery.** RFC L210 says memory only wakes workers and the database is the recovery
-   source. Here `meta/seen.json` is the dedupe record and it is written *after* the side effect
-   (reply, ticket), so a crash between the two replays the trigger. Moving the dedupe write before
-   the side effect, inside a transaction, is the next change.
+1. **Recovered work is not resumed.** `Store::unfinished()` lists events a restart must not forget,
+   but nothing calls it yet: the poller re-derives candidates from GitHub and Feishu, so a `reserved`
+   row is retried only because the same trigger is delivered again. A startup sweep that replays
+   `unfinished()` is the remaining step, and it needs the side effects to be idempotent first.
 2. **Lifecycle and evidence-bound confirmation.** There is no case state machine, no confirmation
    record, and no rule that only a reporter confirmation or a maintainer's verified evidence resolves
    an issue. `TicketState` is a delivery state, not a case lifecycle.

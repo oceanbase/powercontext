@@ -54,6 +54,7 @@ for a report file produced an empty one that looked like a model failure.
 
 ```text
 stateDir/
+├── state.db                 # SQLite: events and audit — the recovery source
 ├── triage/<hash>.json       # verdict, reply id, mode, ticket id
 ├── tickets/<id>/ticket.json # ticket, proposal, reply
 ├── tickets/<id>/log.md      # human-readable transition log
@@ -65,8 +66,11 @@ stateDir/
 └── site-cache/              # readable official-site extracts
 ```
 
-`ls` and `cat` are enough to inspect the whole service. Only one poller can run
-at a time; `stateDir/poll.lock` is held for the lifetime of the process.
+`ls` and `cat` are enough to understand the service, but the files are a mirror. The
+record that decides whether an event runs again is `stateDir/state.db`: an event is
+reserved there *before* any side effect and marked done *after* it, so a crash between
+the two is retried and a redelivery is not replayed. Only one poller can run at a time;
+`stateDir/poll.lock` is held for the lifetime of the process.
 
 ## Quick start
 
