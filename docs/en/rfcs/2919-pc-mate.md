@@ -80,6 +80,8 @@ If issue creation times out, PC-Mate reports “Outcome pending confirmation” 
 
 ## Interaction and proactive follow-up
 
+Keep the default interaction short: retrieve and answer questions directly, maintain state and agreed reminders after the user requests tracking, and synchronize authorized material and evidence in the background. Confirmation appears only where a person must decide, such as public publication, remembering a conclusion, or approving experience. Do not repeat confirmation for the same destination and content. Configuration and permission checks belong at deployment or execution boundaries, without user-facing stage sign-offs.
+
 | Interaction | PC-Mate behavior |
 | --- | --- |
 | @小派 + question | Answer or ask for information; state uncertainty when evidence is insufficient |
@@ -92,6 +94,8 @@ If issue creation times out, PC-Mate reports “Outcome pending confirmation” 
 Initially, process only @Bot mentions and explicit actions in the designated group, plus events related to tracked problems in the designated repository. Do not learn from all group conversations. Proactive messages cover important state changes and agreed follow-up times; combine notifications about the same development. Configure reminder intervals and a maximum count at deployment. At the limit, pause automatic reminders, retain the problem, and hand it to maintainers.
 
 GitHub initially supports issue/PR status intake, explicit issue creation, and authorized comments, without automatically answering every issue. Natural-language requests and buttons invoke the same business actions.
+
+Suspected-defect drafts collect version and environment, reproduction steps, expected and actual behavior, and redacted error evidence where available. Mark missing information for follow-up without blocking tracking or claiming a confirmed defect. A maintainer may approve an incomplete issue for collaborative investigation. Feature requests record the use case and expected outcome. Search existing issues before publication; similarity suggests a link, which the maintainer can accept within the same publication confirmation.
 
 ## Initial scope and subsequent validation
 
@@ -296,6 +300,10 @@ Reusable conclusions include symptoms, applicable versions/environments, actions
 
 Initially use a PC service identity granted access only to selected community knowledge scopes, with every answer recipient authorized for the content. Personal private Scopes are excluded from shared group conversations. PC-Mate checks platform identity and action permissions in the application without impersonating separate PC users through one shared credential or using an administrator credential for group retrieval. Future personal-knowledge integration requires a PC-verified identity bound per request and renewed audience authorization checks.
 
+PC authentication and authorization enforce the service identity's permissions; Scope parameters supplied by the Bot cannot restrict a shared administrator credential. Configure community knowledge access and required read/write permissions at deployment. Personal identity mapping is introduced only for personal knowledge and does not block community document import, evidence capture, or memory reuse. If a PC operation is unauthorized or unavailable, report it and retain that pending item; answers and problem tracking continue with available capabilities.
+
+GitHub uses a GitHub App installed on the target repositories and short-lived installation tokens, requesting only permissions required for state reads, issues, and comments. Adapters handle credential renewal and retain pending work on failure. Reconcile unknown public-action outcomes against remote state to avoid duplicate publication.
+
 Map platform accounts to explicit reporter or maintainer roles. Recheck identity and permission for GitHub writes, memory confirmation, and Candidate approval. Approval binds content and version; changed content requires new approval. By default, automatic replies and progress updates are limited to the original authorized conversation. Issue creation, public comments, and cross-channel disclosures require explicit authorization.
 
 Separate public repository knowledge from private group discussion by access boundaries. Scope organizes data and does not replace access control. The application verifies that both the caller and answer recipients may access retrieved material; private results cannot flow directly into public responses. Preview a redacted summary for maintainer confirmation before publication, and ingest only approved public content into public knowledge.
@@ -372,7 +380,16 @@ These issues cover related PC capabilities rather than tracking PC-Mate implemen
 
 # Unresolved questions
 
-Before implementation, determine authorized administrators for the initial group and repository, application deployment ownership, evidence retention, and reminder intervals and limits. Actual identifiers and credentials belong in deployment configuration, not this RFC. Pin and record model and service versions during initial acceptance to enable replay comparisons.
+Assign role owners and decision deadlines below before implementation reaches the affected capability. Actual people, group and repository identifiers, and credentials belong only in deployment configuration. Stage A validates daily workflows; Stage B validates experience and Skills.
+
+| Unresolved item | Responsible role | Decision deadline | Consequence if undecided |
+| --- | --- | --- | --- |
+| Authorization management for initial groups, repositories, and approvers | Community maintainer | Before Stage A real-platform connection | Initial connection targets and approvers cannot be determined |
+| Deployment ownership, service Principal, and PC authorization configuration | Deployment owner and PC authorization maintainer | Before enabling PC capabilities in Stage A | Affected PC operations cannot run; retain pending work and continue problem tracking |
+| Raw-evidence retention, withdrawal, and redaction rules | Community maintainer and data steward | Before first evidence storage or synchronization | Keep necessary state and source references; raw-content storage awaits configuration |
+| Reminder intervals, count limits, and model/tool budgets | Application owner and community maintainer | Before enabling automatic follow-up in Stage A | Use bounded defaults; the owner checks suitability for initial usage before launch |
+| Model and PC service versions and acceptance environment | Application owner | Before Stage A acceptance; recheck for Stage B | Effect comparisons are not reproducible; record versions before comparing |
+| Per-request identity mapping and reply-audience checks for personal knowledge | PC authorization maintainer and application owner | Before any personal-knowledge integration | Personal Scopes remain excluded from shared chats; community-scoped Stage A is not blocked |
 
 # Future possibilities
 
