@@ -19,11 +19,11 @@ from pathlib import Path
 
 from alembic import op
 
-revision = 'v1_6_1'
+revision = "v1_6_1"
 down_revision = "v1_6_0"
 
 
 def upgrade():
-    resource = Path(__file__).parents[1] / 'schemas/sqlite-v1_6_1.json'
+    resource = Path(__file__).parents[1] / "schemas/sqlite-v1_6_1.json"
     for statement in json.loads(resource.read_text(encoding="utf-8"))["statements"]:
         op.get_bind().exec_driver_sql(statement)
