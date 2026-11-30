@@ -68,20 +68,14 @@ class UpstreamProfile(BaseModel):
     def exact_endpoint(cls, value: str) -> str:
         if value == "claude-cli://execute":
             return value
-        try:
-            parsed = urlsplit(value)
-            # urlsplit accepts non-numeric and out-of-range ports unless .port is read.
-            port = parsed.port
-        except ValueError:
-            raise ValueError("profile endpoint must be a valid HTTP URL") from None  # noqa: TRY003
+        parsed = urlsplit(value)
         if (
             parsed.scheme not in {"https", "http"}
             or not parsed.hostname
             or parsed.username is not None
             or parsed.password is not None
-            or port == 0
-            or "?" in value
-            or "#" in value
+            or parsed.query
+            or parsed.fragment
         ):
             raise ValueError("profile endpoint must be an exact HTTP URL without credentials or query")  # noqa: TRY003
         return value
