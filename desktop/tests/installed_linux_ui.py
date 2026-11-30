@@ -45,14 +45,18 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 from desktop_linux_package import verify as verify_package  # noqa: E402
 from installed_connections import exercise_connection_journey  # noqa: E402
+from installed_fixture import exact_memory_text, isolated_server, saved_reference  # noqa: E402
 from installed_session import exercise_session  # noqa: E402
-from installed_workflow import exercise_memory  # noqa: E402
+from installed_workflow import InstalledPage, exercise_memory  # noqa: E402
 from linux_installed_acceptance import (  # noqa: E402
     EXECUTABLE,
+    PERSISTED_PROFILE_NAME,
     SUPPORTED_SESSIONS,
     command,
     package_status,
+    read_seeded_profile,
     require,
+    seed_profile,
     session_evidence,
     terminate_process_group,
 )
@@ -141,6 +145,7 @@ def screenshot(client: httpx.Client, prefix: str, destination: Path) -> bool:
 
 def start_driver(
     driver: Path,
+    native_driver: Path,
     environment: dict[str, str],
     log_path: Path,
     port: int,
@@ -150,7 +155,13 @@ def start_driver(
     log = log_path.open("wb")
     try:
         process = subprocess.Popen(  # noqa: S603 - path is verified and owner supplied
-            [str(driver), f"--port={port}", f"--native-port={native_port}"],
+            [
+                str(driver),
+                f"--port={port}",
+                f"--native-port={native_port}",
+                "--native-driver",
+                str(native_driver),
+            ],
             env=environment,
             stdin=subprocess.DEVNULL,
             stdout=log,
@@ -169,6 +180,9 @@ def run_ui(
     environment: dict[str, str],
     artifacts: Path,
     report: dict[str, object],
+    *,
+    profile_name: str | None = None,
+    full_workflow: bool = True,
 ) -> None:
     driver = executable_in_path("tauri-driver", environment)
     native_driver = executable_in_path("WebKitWebDriver", environment)
@@ -180,8 +194,19 @@ def run_ui(
     report["webkitWebDriver"] = str(native_driver)
 
     driver_environment = dict(environment, TAURI_WEBVIEW_AUTOMATION="true")
+    artifacts.mkdir(parents=True, exist_ok=True)
+    report["artifacts"] = {
+        "directory": str(artifacts),
+        "driverLog": str(artifacts / "linux-installed-ui-driver.log"),
+        "screenshot": str(artifacts / "linux-installed-ui.png"),
+    }
     process = start_driver(
-        driver, driver_environment, artifacts / "linux-installed-ui-driver.log", driver_port, native_port
+        driver,
+        native_driver,
+        driver_environment,
+        artifacts / "linux-installed-ui-driver.log",
+        driver_port,
+        native_port,
     )
     session_prefix: str | None = None
     try:
@@ -202,12 +227,17 @@ def run_ui(
             report["browserVersion"] = value.get("capabilities", {}).get("browserVersion")
             report["stage"] = "packaged_page"
             report["packagedUrl"] = wait_packaged_page(client, session_prefix)
-            report["stage"] = "connection_journey"
-            report["connectionJourney"] = exercise_connection_journey(client, session_prefix)
-            report["stage"] = "memory_workflow"
-            report["workflow"] = exercise_memory(client, session_prefix)
-            report["stage"] = "session_observations"
-            report["sessionObservations"] = exercise_session(client, session_prefix)
+            page = InstalledPage(client, session_prefix)
+            if profile_name is not None:
+                page.expect_profile_loaded(profile_name)
+                report["persistedProfileLoaded"] = True
+            if full_workflow:
+                report["stage"] = "connection_journey"
+                report["connectionJourney"] = exercise_connection_journey(client, session_prefix)
+                report["stage"] = "memory_workflow"
+                report["workflow"] = exercise_memory(client, session_prefix)
+                report["stage"] = "session_observations"
+                report["sessionObservations"] = exercise_session(client, session_prefix)
             report["screenshotCaptured"] = screenshot(client, session_prefix, artifacts / "linux-installed-ui.png")
             report["stage"] = "complete"
     finally:
@@ -226,11 +256,13 @@ def qualify(
     session_type: str,
     previous_package: Path | None = None,
     expected_version: str | None = None,
+    artifacts: Path | None = None,
 ) -> dict[str, Any]:
     session = session_evidence(session_type)
     require(package_status() != "install ok installed", "refusing to replace a pre-existing Desktop package")
     environment = dict(os.environ)
     package_evidence = verify_package(package, expected_version=expected_version)
+    artifact_directory = artifacts or package.parent / f"{package.stem}.artifacts"
     with tempfile.TemporaryDirectory(prefix="powercontext-linux-installed-ui-") as directory:
         root = Path(directory)
         data_home = root / "data"
@@ -240,14 +272,7 @@ def qualify(
             "XDG_STATE_HOME": str(root / "state"),
             "XDG_CACHE_HOME": str(root / "cache"),
         })
-        profile = data_home / "com.powercontext.desktop"
-        profile.mkdir(parents=True)
-        preserved = profile / "08d-preserved-profile.marker"
-        preserved.write_text("must survive package removal\n", encoding="utf-8")
-        independent = root / "independent-server-data"
-        independent.mkdir()
-        independent_marker = independent / "must-survive-desktop-removal.marker"
-        independent_marker.write_text("independent Server data\n", encoding="utf-8")
+        profile_path = seed_profile(data_home)
         installed = False
         report: dict[str, object] = {
             "format_version": 1,
@@ -262,8 +287,39 @@ def qualify(
                 "webkitGtkVersion": optional_version("dpkg-query", "-W", "-f=${Version}", "libwebkit2gtk-4.1-0"),
             },
         }
-        try:
-            if previous_package is not None:
+        with isolated_server() as (server, scope, _wheel_digest):
+            seeded = server.post(
+                "/v1/memory/remember",
+                json={"scope_id": scope, "kind": "note", "text": "desktop UI upgrade record"},
+            )
+            seeded.raise_for_status()
+            reference = saved_reference(seeded.json())
+            try:
+                if previous_package is not None:
+                    command([
+                        "sudo",
+                        "-n",
+                        "apt-get",
+                        "install",
+                        "--yes",
+                        "--no-install-recommends",
+                        str(previous_package.resolve()),
+                    ])
+                    installed = True
+                    read_seeded_profile(profile_path)
+                    previous_report: dict[str, object] = {
+                        "format_version": 1,
+                        "status": "previous_package_smoke_passed",
+                    }
+                    run_ui(
+                        EXECUTABLE,
+                        environment,
+                        artifact_directory / "previous",
+                        previous_report,
+                        profile_name=PERSISTED_PROFILE_NAME,
+                        full_workflow=False,
+                    )
+                    report["previousPackage"] = previous_report
                 command([
                     "sudo",
                     "-n",
@@ -271,25 +327,31 @@ def qualify(
                     "install",
                     "--yes",
                     "--no-install-recommends",
-                    str(previous_package.resolve()),
+                    str(package.resolve()),
                 ])
                 installed = True
-            command(["sudo", "-n", "apt-get", "install", "--yes", "--no-install-recommends", str(package.resolve())])
-            installed = True
-            require(package_status() == "install ok installed", "target package was not installed")
-            require(EXECUTABLE.is_file() and not EXECUTABLE.is_symlink(), "installed Desktop executable is missing")
-            report["desktopExecutableSha256"] = hashlib.sha256(EXECUTABLE.read_bytes()).hexdigest()
-            files = command(["dpkg", "-L", PACKAGE_NAME]).stdout.splitlines()
-            require(not any(path.startswith("/etc/systemd/") for path in files), "package installed a system unit")
-            run_ui(EXECUTABLE, environment, root, report)
-        finally:
-            if installed:
-                command(["sudo", "-n", "dpkg", "--remove", PACKAGE_NAME])
-        require(package_status() != "install ok installed", "Desktop package remained installed after removal")
-        if preserved.read_text(encoding="utf-8") != "must survive package removal\n":
-            require(False, "profile data was removed")
-        if independent_marker.read_text(encoding="utf-8") != "independent Server data\n":
-            require(False, "independent Server data was removed")
+                require(package_status() == "install ok installed", "target package was not installed")
+                require(EXECUTABLE.is_file() and not EXECUTABLE.is_symlink(), "installed Desktop executable is missing")
+                report["desktopExecutableSha256"] = hashlib.sha256(EXECUTABLE.read_bytes()).hexdigest()
+                files = command(["dpkg", "-L", PACKAGE_NAME]).stdout.splitlines()
+                require(not any(path.startswith("/etc/systemd/") for path in files), "package installed a system unit")
+                read_seeded_profile(profile_path)
+                if exact_memory_text(server, scope, reference) != "desktop UI upgrade record":
+                    raise HarnessFailure("installed_independent_server_record_unreadable_after_upgrade")
+                run_ui(
+                    EXECUTABLE,
+                    environment,
+                    artifact_directory / "current",
+                    report,
+                    profile_name=PERSISTED_PROFILE_NAME,
+                )
+            finally:
+                if installed:
+                    command(["sudo", "-n", "dpkg", "--remove", PACKAGE_NAME])
+            require(package_status() != "install ok installed", "Desktop package remained installed after removal")
+            read_seeded_profile(profile_path)
+            if exact_memory_text(server, scope, reference) != "desktop UI upgrade record":
+                raise HarnessFailure("installed_independent_server_record_unreadable_after_removal")
         report["status"] = "installed_ui_qualification_passed"
         report["installation"] = {
             "installed": True,
@@ -297,6 +359,8 @@ def qualify(
             "upgrade_tested": previous_package is not None,
             "profile_preserved": True,
             "independent_server_data_preserved": True,
+            "persisted_profile_read": True,
+            "independent_server_record_read": True,
             "system_unit_created": False,
         }
         return report
@@ -311,8 +375,14 @@ def main() -> None:
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     try:
-        evidence = qualify(args.package, args.session_type, args.previous_package, args.version)
-    except (OSError, ValueError, subprocess.SubprocessError, HarnessFailure) as error:
+        evidence = qualify(
+            args.package,
+            args.session_type,
+            args.previous_package,
+            args.version,
+            args.output.with_name(f"{args.output.stem}-artifacts"),
+        )
+    except (OSError, ValueError, subprocess.SubprocessError, HarnessFailure, httpx.HTTPError) as error:
         evidence = {"format_version": 1, "status": "installed_ui_qualification_failed", "error": str(error)}
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(evidence, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

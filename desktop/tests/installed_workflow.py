@@ -252,6 +252,14 @@ class InstalledPage:
             f"//ul[@class='profile-list']//span[@class='profile-name'][normalize-space(.)='{name}']/ancestor::button"
         )
 
+    def expect_profile_loaded(self, name: str) -> None:
+        self.open_connection_menu()
+        self.wait(
+            """return [...document.querySelectorAll('.profile-name')].some(
+              profile => profile.textContent.trim() === arguments[0]);""",
+            [name],
+        )
+
     def open_connection_menu(self) -> None:
         self.click("//div[contains(@class,'topbar')]/div[contains(@class,'menu-wrap')][1]/button")
 

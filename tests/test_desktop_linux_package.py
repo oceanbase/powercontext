@@ -24,6 +24,7 @@ from desktop_linux_package import (
     EXECUTABLE_PATH,
     REQUIRED_DEPENDENCIES,
     dependency_names,
+    package_contents,
     package_metadata,
 )
 
@@ -67,6 +68,19 @@ def test_dependency_names_ignore_versions_and_alternatives() -> None:
         "libgtk-3-0",
         "libfoo",
         "libssl3",
+    }
+
+
+def test_package_contents_normalizes_dpkg_prefix_and_ignores_directories() -> None:
+    raw = "\n".join([
+        "drwxr-xr-x root/root 0 2026-11-30 06:08 ./",
+        "drwxr-xr-x root/root 0 2026-11-30 06:08 ./usr/bin/",
+        "-rwxr-xr-x root/root 17 2026-11-30 06:08 ./usr/bin/powercontext-desktop",
+        "-rw-r--r-- root/root 12 2026-11-30 06:08 ./usr/share/applications/PowerContext.desktop",
+    ])
+    assert package_contents(raw) == {
+        "usr/bin/powercontext-desktop",
+        "usr/share/applications/PowerContext.desktop",
     }
 
 

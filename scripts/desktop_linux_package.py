@@ -109,15 +109,24 @@ def dpkg_deb(package: Path, *arguments: str) -> str:
     return result.stdout
 
 
+def package_contents(raw: str) -> set[str]:
+    """Return normalized non-directory paths from ``dpkg-deb --contents``."""
+    contents: set[str] = set()
+    for line in raw.splitlines():
+        if not line.strip():
+            continue
+        columns = line.split(maxsplit=5)
+        require(len(columns) == 6, f"malformed Debian contents line: {line!r}")
+        if columns[0].startswith("d"):
+            continue
+        contents.add(columns[5].removeprefix("./"))
+    return contents
+
+
 def verify(package: Path, output: Path | None = None, expected_version: str | None = None) -> dict[str, Any]:
     require(package.is_file() and not package.is_symlink(), "Debian package must be a regular file")
     control = parse_control(dpkg_deb(package, "--field"))
-    contents = set()
-    for line in dpkg_deb(package, "--contents").splitlines():
-        if line.strip():
-            columns = line.split(maxsplit=5)
-            require(len(columns) == 6, f"malformed Debian contents line: {line!r}")
-            contents.add(columns[5])
+    contents = package_contents(dpkg_deb(package, "--contents"))
     metadata = package_metadata(control, contents, expected_version)
     with package.open("rb") as stream:
         package_sha256 = hashlib.file_digest(stream, "sha256").hexdigest()

@@ -29,13 +29,19 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
+import httpx
+
 ROOT = Path(__file__).resolve().parents[2]
 PACKAGE_NAME = "power-context-desktop"
 EXECUTABLE = Path("/usr/bin/powercontext-desktop")
 SUPPORTED_SESSIONS = frozenset({"wayland", "x11"})
+PERSISTED_PROFILE_NAME = "Desktop persisted profile"
+PERSISTED_PROFILE_ID = "desktop-00000000-0000-4000-8000-000000002111"
 
+sys.path.insert(0, str(ROOT / "desktop/tests"))
 sys.path.insert(0, str(ROOT / "scripts"))
 from desktop_linux_package import verify as verify_package  # noqa: E402
+from installed_fixture import exact_memory_text, isolated_server, saved_reference  # noqa: E402
 
 
 def require(condition: bool, message: str) -> None:
@@ -75,6 +81,50 @@ def session_evidence(expected: str) -> dict[str, str]:
 
 def package_status() -> str:
     return command(["dpkg-query", "-W", "-f", "${Status}", PACKAGE_NAME], check=False).stdout.strip()
+
+
+def seed_profile(data_home: Path) -> Path:
+    """Write the real ProfileRepository document used by the installed app."""
+    app_data = data_home / "com.powercontext.desktop"
+    app_data.mkdir(parents=True, exist_ok=True)
+    path = app_data / "profiles.json"
+    path.write_text(
+        json.dumps(
+            {
+                "schema": 1,
+                "profiles": [
+                    {
+                        "id": PERSISTED_PROFILE_ID,
+                        "revision": 1,
+                        "name": PERSISTED_PROFILE_NAME,
+                        "endpoint": "http://127.0.0.1:9/",
+                        "authentication": "unauthenticated_loopback",
+                        "caPem": None,
+                        "compatibility": None,
+                        "credentialRef": None,
+                    }
+                ],
+                "pendingDeletions": [],
+            },
+            ensure_ascii=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+def read_seeded_profile(path: Path) -> dict[str, Any]:
+    document = json.loads(path.read_text(encoding="utf-8"))
+    require(document.get("schema") == 1, "persisted profile schema changed")
+    profiles = document.get("profiles")
+    require(isinstance(profiles, list), "persisted profile document is malformed")
+    profile = next((item for item in profiles if item.get("id") == PERSISTED_PROFILE_ID), None)
+    require(isinstance(profile, dict), "persisted profile was not retained")
+    require(profile.get("id") == PERSISTED_PROFILE_ID, "persisted profile identity changed")
+    require(profile.get("name") == PERSISTED_PROFILE_NAME, "persisted profile name changed")
+    require(profile.get("endpoint") == "http://127.0.0.1:9/", "persisted profile endpoint changed")
+    return profile
 
 
 def install(package: Path) -> None:
@@ -157,14 +207,7 @@ def qualify(
         config_home = root / "config"
         state_home = root / "state"
         cache_home = root / "cache"
-        app_data = data_home / "com.powercontext.desktop"
-        app_data.mkdir(parents=True)
-        preserved = app_data / "08d-preserved-profile.marker"
-        preserved.write_text("must survive package removal\n", encoding="utf-8")
-        independent_data = root / "independent-server-data"
-        independent_data.mkdir()
-        independent_marker = independent_data / "must-survive-desktop-removal.marker"
-        independent_marker.write_text("independent Server data\n", encoding="utf-8")
+        profile_path = seed_profile(data_home)
         environment = {
             **os.environ,
             "XDG_CONFIG_HOME": str(config_home),
@@ -174,26 +217,41 @@ def qualify(
         }
         installed = False
         launch = None
-        try:
-            if previous_package is not None:
-                install(previous_package)
+        with isolated_server() as (server, scope, _wheel_digest):
+            seeded = server.post(
+                "/v1/memory/remember",
+                json={"scope_id": scope, "kind": "note", "text": "desktop package upgrade record"},
+            )
+            seeded.raise_for_status()
+            reference = saved_reference(seeded.json())
+            previous_launch = None
+            try:
+                if previous_package is not None:
+                    install(previous_package)
+                    installed = True
+                    require(package_status() == "install ok installed", "previous package was not installed")
+                    previous_launch = launch_installed(environment, root / "previous-desktop.log")
+                    read_seeded_profile(profile_path)
+                install(package)
                 installed = True
-                require(package_status() == "install ok installed", "previous package was not installed")
-            install(package)
-            installed = True
-            require(package_status() == "install ok installed", "target package was not installed")
-            files = command(["dpkg", "-L", PACKAGE_NAME]).stdout.splitlines()
-            require(not any(path.startswith("/etc/systemd/") for path in files), "package installed a system unit")
-            launch = launch_installed(environment, root / "desktop.log")
-        finally:
-            if installed:
-                remove()
-        require(package_status() != "install ok installed", "Desktop package remained installed after removal")
-        require(preserved.read_text(encoding="utf-8") == "must survive package removal\n", "profile data was removed")
-        require(
-            independent_marker.read_text(encoding="utf-8") == "independent Server data\n",
-            "independent Server data was removed",
-        )
+                require(package_status() == "install ok installed", "target package was not installed")
+                files = command(["dpkg", "-L", PACKAGE_NAME]).stdout.splitlines()
+                require(not any(path.startswith("/etc/systemd/") for path in files), "package installed a system unit")
+                launch = launch_installed(environment, root / "desktop.log")
+                read_seeded_profile(profile_path)
+                require(
+                    exact_memory_text(server, scope, reference) == "desktop package upgrade record",
+                    "independent Server record was not readable after upgrade",
+                )
+            finally:
+                if installed:
+                    remove()
+            require(package_status() != "install ok installed", "Desktop package remained installed after removal")
+            read_seeded_profile(profile_path)
+            require(
+                exact_memory_text(server, scope, reference) == "desktop package upgrade record",
+                "independent Server record was not readable after removal",
+            )
         return {
             "format_version": 1,
             "status": (
@@ -207,11 +265,14 @@ def qualify(
             "installation": {
                 "installed": True,
                 "launched": launch,
+                "previous_launched": previous_launch,
                 "removed": True,
                 "upgrade_tested": previous_package is not None,
                 "profile_preserved": True,
                 "independent_server_data_preserved": True,
                 "system_unit_created": False,
+                "persisted_profile_read": True,
+                "independent_server_record_read": True,
             },
             "owner": os.environ.get("USER", "unknown"),
             "package_sha256": package_sha256(package),
@@ -233,7 +294,7 @@ def main() -> None:
     args = parser.parse_args()
     try:
         evidence = qualify(args.package, args.session_type, args.version, args.previous_package)
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, subprocess.SubprocessError, httpx.HTTPError) as error:
         evidence = {"format_version": 1, "status": "installed_package_failed", "error": str(error)}
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(evidence, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
