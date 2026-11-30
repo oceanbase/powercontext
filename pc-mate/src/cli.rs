@@ -32,7 +32,7 @@ use crate::state::StateStore;
 #[command(
     name = "pc-maintainer",
     version,
-    about = "Always-on, file-backed maintainer agent"
+    about = "Always-on maintainer agent: triage, follow-ups and proposals"
 )]
 struct Cli {
     #[arg(long, global = true, default_value = "settings.yaml")]
@@ -79,9 +79,14 @@ enum Command {
         tail: usize,
     },
     /// Run the configured agent directly in the checkout.
+    ///
+    /// A manual debugging command, and the only way to run the agent with write access. No pipeline
+    /// path calls it: RFC 2919 L102 excludes automatic code changes, and a person typing this is not
+    /// automatic.
     Run {
         #[arg(short = 'p', long)]
         prompt: String,
+        /// Allow the agent to write. Off by default, and never enabled by the service itself.
         #[arg(long)]
         write: bool,
     },
@@ -214,6 +219,9 @@ fn init(settings_path: &Path, directory: &Path, force: bool) -> Result<()> {
     }
     std::fs::write(&target, template).with_context(|| format!("write {}", target.display()))?;
     StateStore::open(&state_dir)?;
+    // Apply the schema now rather than on the first poll: a zero-byte `state.db` looks like a
+    // database and answers no query, which is worse than not existing.
+    crate::store::Store::open(&state_dir.join("state.db"))?;
     let keynotes = state_dir.join("keynotes.md");
     if !keynotes.exists() {
         std::fs::write(
@@ -343,6 +351,9 @@ fn status(settings_path: &Path, json: bool) -> Result<()> {
     let tickets = state.list_tickets()?;
     let keynotes = KeynotesManager::from_settings(&settings).stats(Utc::now())?;
     let last_github = state.read_meta::<serde_json::Value>("github")?;
+    let store = crate::store::Store::open(&settings.state_path().join("state.db"))?;
+    let case_states = store.case_states()?;
+    let action_states = store.action_states()?;
     let mut ticket_states = BTreeMap::<String, usize>::new();
     for ticket in &tickets {
         *ticket_states
@@ -360,6 +371,8 @@ fn status(settings_path: &Path, json: bool) -> Result<()> {
         "triageRecords": triage.len(),
         "tickets": tickets.len(),
         "ticketStates": ticket_states,
+        "cases": case_states,
+        "pendingActions": action_states,
         "keynotes": keynotes,
         "lastGithubPoll": last_github,
     });
@@ -371,6 +384,16 @@ fn status(settings_path: &Path, json: bool) -> Result<()> {
         println!("tickets: {}", tickets.len());
         for (state, count) in &ticket_states {
             println!("  {state}: {count}");
+        }
+        let cases: u64 = case_states.iter().map(|(_, count)| count).sum();
+        println!("cases: {cases}");
+        for (case_state, count) in &case_states {
+            println!("  {case_state}: {count}");
+        }
+        let actions: u64 = action_states.iter().map(|(_, count)| count).sum();
+        println!("pending actions: {actions}");
+        for (action_state, count) in &action_states {
+            println!("  {action_state}: {count}");
         }
         println!(
             "keynotes: {} entries, {}/{} lines{}",

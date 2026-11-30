@@ -296,25 +296,19 @@ impl GithubSource {
         Ok(())
     }
 
-    pub async fn create_draft_pr(
-        &self,
-        branch: &str,
-        base: &str,
-        title: &str,
-        body: &str,
-    ) -> Result<String> {
+    /// File a tracking issue. The only write this service performs on a system of record.
+    ///
+    /// RFC 2919 L74 is explicit that the target repository and the body are confirmed before a public
+    /// issue exists, so this is reached only through an approved pending action and never directly
+    /// from a triage run.
+    pub async fn create_issue(&self, repository: &str, title: &str, body: &str) -> Result<String> {
         let output = self
             .gh_with_stdin(
                 &[
-                    "pr".into(),
+                    "issue".into(),
                     "create".into(),
-                    "--draft".into(),
                     "--repo".into(),
-                    self.config.repository.trim().to_string(),
-                    "--head".into(),
-                    branch.to_string(),
-                    "--base".into(),
-                    base.to_string(),
+                    repository.trim().to_string(),
                     "--title".into(),
                     truncate_chars(title, 120),
                     "--body-file".into(),
@@ -323,9 +317,9 @@ impl GithubSource {
                 body,
             )
             .await
-            .context("create draft pull request")?;
+            .context("create GitHub issue")?;
         if !output.success() {
-            anyhow::bail!("gh pr create failed: {}", format_error(&output));
+            anyhow::bail!("gh issue create failed: {}", format_error(&output));
         }
         output
             .stdout
@@ -333,31 +327,7 @@ impl GithubSource {
             .map(str::trim)
             .rfind(|line| line.starts_with("http"))
             .map(str::to_string)
-            .ok_or_else(|| anyhow!("gh pr create returned no URL"))
-    }
-
-    pub async fn default_branch(&self) -> Result<String> {
-        let output = self
-            .gh(&[
-                "repo".into(),
-                "view".into(),
-                self.config.repository.trim().to_string(),
-                "--json".into(),
-                "defaultBranchRef".into(),
-            ])
-            .await
-            .context("read repository default branch")?;
-        if !output.success() {
-            anyhow::bail!("gh repo view failed: {}", format_error(&output));
-        }
-        let value: serde_json::Value =
-            serde_json::from_str(output.stdout.trim()).context("parse gh repo view")?;
-        value
-            .get("defaultBranchRef")
-            .and_then(|value| value.get("name"))
-            .and_then(|value| value.as_str())
-            .map(str::to_string)
-            .ok_or_else(|| anyhow!("repository default branch missing"))
+            .ok_or_else(|| anyhow!("gh issue create returned no URL"))
     }
 
     async fn gh(&self, args: &[String]) -> Result<crate::util::CommandOutput> {

@@ -44,27 +44,7 @@ impl AgentRunner for CodexRunner {
         let hidden = run.cwd.join(".pc-maintainer");
         tokio::fs::create_dir_all(&hidden).await?;
         let last_message = hidden.join("codex-last-message.txt");
-        let mut args = vec![
-            "exec".to_string(),
-            "--sandbox".to_string(),
-            if run.read_only {
-                "read-only".to_string()
-            } else {
-                "workspace-write".to_string()
-            },
-            "--skip-git-repo-check".to_string(),
-            "--json".to_string(),
-            "-o".to_string(),
-            last_message.to_string_lossy().into_owned(),
-            "-C".to_string(),
-            run.cwd.to_string_lossy().into_owned(),
-        ];
-        let model = run.model.as_ref().or(self.model.as_ref());
-        if let Some(model) = model {
-            args.extend(["-m".to_string(), model.clone()]);
-        }
-        args.extend(self.extra_args.iter().cloned());
-        args.push("-".to_string());
+        let args = self.args_for(&run, &last_message);
         let output = run_command(
             &self.binary,
             &args,
@@ -111,4 +91,77 @@ fn last_assistant_message(stdout: &str) -> String {
         }
     }
     found
+}
+
+impl CodexRunner {
+    /// The argument vector for one run. Read-only is the sandbox, which the binary enforces.
+    fn args_for(&self, run: &AgentRun, last_message: &std::path::Path) -> Vec<String> {
+        let mut args = vec![
+            "exec".to_string(),
+            "--sandbox".to_string(),
+            if run.read_only {
+                "read-only".to_string()
+            } else {
+                "workspace-write".to_string()
+            },
+            "--skip-git-repo-check".to_string(),
+            "--json".to_string(),
+            "-o".to_string(),
+            last_message.to_string_lossy().into_owned(),
+            "-C".to_string(),
+            run.cwd.to_string_lossy().into_owned(),
+        ];
+        let model = run.model.as_ref().or(self.model.as_ref());
+        if let Some(model) = model {
+            args.extend(["-m".to_string(), model.clone()]);
+        }
+        args.extend(self.extra_args.iter().cloned());
+        args.push("-".to_string());
+        args
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn runner() -> CodexRunner {
+        CodexRunner {
+            binary: "codex".to_string(),
+            model: None,
+            extra_args: Vec::new(),
+            env: BTreeMap::new(),
+        }
+    }
+
+    fn run(read_only: bool) -> AgentRun {
+        AgentRun {
+            prompt: "hi".to_string(),
+            cwd: PathBuf::from("/tmp/checkout"),
+            env: BTreeMap::new(),
+            model: None,
+            read_only,
+            timeout: Duration::from_secs(5),
+        }
+    }
+
+    fn sandbox(args: &[String]) -> Option<&str> {
+        let index = args.iter().position(|arg| arg == "--sandbox")?;
+        args.get(index + 1).map(String::as_str)
+    }
+
+    #[test]
+    fn a_read_only_run_is_confined_by_the_sandbox_flag() {
+        let args = runner().args_for(&run(true), std::path::Path::new("/tmp/m.txt"));
+        assert_eq!(sandbox(&args), Some("read-only"));
+        // The prompt arrives on stdin, so a `-` must be the last argument and nothing may follow it.
+        assert_eq!(args.last().map(String::as_str), Some("-"));
+    }
+
+    #[test]
+    fn a_writable_run_widens_the_sandbox_only_to_the_workspace() {
+        let args = runner().args_for(&run(false), std::path::Path::new("/tmp/m.txt"));
+        assert_eq!(sandbox(&args), Some("workspace-write"));
+    }
 }

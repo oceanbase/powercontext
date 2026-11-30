@@ -122,22 +122,25 @@ impl AgentConfig {
     }
 
     pub fn environment(&self) -> BTreeMap<OsString, OsString> {
-        let mut env = BTreeMap::new();
-        for (name, value) in std::env::vars_os() {
-            let key = name.to_string_lossy();
-            let exact = self
-                .env_allowlist
-                .iter()
-                .any(|allowed| allowed.eq_ignore_ascii_case(&key));
-            let prefixed = self.env_passthrough_prefixes.iter().any(|prefix| {
-                key.to_ascii_uppercase()
-                    .starts_with(&prefix.to_ascii_uppercase())
-            });
-            if exact || prefixed {
-                env.insert(name, value);
-            }
-        }
-        env
+        std::env::vars_os()
+            .filter(|(name, _)| self.passes_allowlist(&name.to_string_lossy()))
+            .collect()
+    }
+
+    /// Whether one variable may reach the child process.
+    ///
+    /// It is an allowlist, not a denylist: anything not named here stays in the parent, so a new
+    /// secret in the environment is excluded by default instead of leaking by default.
+    pub fn passes_allowlist(&self, key: &str) -> bool {
+        let exact = self
+            .env_allowlist
+            .iter()
+            .any(|allowed| allowed.eq_ignore_ascii_case(key));
+        let prefixed = self.env_passthrough_prefixes.iter().any(|prefix| {
+            key.to_ascii_uppercase()
+                .starts_with(&prefix.to_ascii_uppercase())
+        });
+        exact || prefixed
     }
 }
 
@@ -567,5 +570,19 @@ mod tests {
         assert_eq!(parsed.checkout, checkout);
         assert_eq!(parsed.agent.kind, AgentKind::Codex);
         assert_eq!(parsed.feishu.chats.len(), 0);
+    }
+
+    #[test]
+    fn the_environment_is_an_allowlist_not_a_denylist() {
+        let agent = AgentConfig::default();
+        // Named secrets pass, by exact name or by their documented prefix.
+        assert!(agent.passes_allowlist("GH_TOKEN"));
+        assert!(agent.passes_allowlist("gh_token"));
+        assert!(agent.passes_allowlist("ANTHROPIC_API_KEY"));
+        // An arbitrary variable is excluded, and so is one that ends in a secret-looking word: this
+        // is the property that a denylist would not have.
+        assert!(!agent.passes_allowlist("AWS_SECRET_ACCESS_KEY"));
+        assert!(!agent.passes_allowlist("SOME_UNLISTED_TOKEN"));
+        assert!(!agent.passes_allowlist("LD_PRELOAD"));
     }
 }

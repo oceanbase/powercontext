@@ -19,9 +19,13 @@ use anyhow::{anyhow, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::case::{
+    case_key, mentioned_case, parse_confirmation, Case, Confirmation, ConfirmationAttempt,
+};
 use crate::config::Settings;
 use crate::keynotes::KeynotesManager;
-use crate::model::Trigger;
+use crate::model::{Source, Trigger};
+use crate::outbox::{parse_approval, ActionTarget, ApprovalInput};
 use crate::runner::{self, AgentRun};
 use crate::sources::{FeishuEventStream, FeishuSource, GithubSource};
 use crate::state::StateStore;
@@ -62,7 +66,13 @@ impl App {
         let store = Arc::new(Store::open(&settings.state_path().join("state.db"))?);
         let keynotes = Arc::new(KeynotesManager::from_settings(&settings));
         let runner = runner::from_settings(&settings);
-        let workflow = Workflow::new(settings.clone(), state.clone(), keynotes.clone(), runner);
+        let workflow = Workflow::new(
+            settings.clone(),
+            state.clone(),
+            store.clone(),
+            keynotes.clone(),
+            runner,
+        );
         let github = settings
             .github
             .enabled
@@ -100,6 +110,10 @@ impl App {
 
     pub async fn poll_once(&mut self) -> Result<PollSummary> {
         let _lock = self.state.lock()?;
+        if let Err(error) = self.report_recovery() {
+            self.state
+                .append_main_log(&format!("recovery report failed: {error:#}"))?;
+        }
         self.workflow.refresh_site(true).await;
         let mut summary = PollSummary::default();
         if self.github.is_some() {
@@ -166,6 +180,10 @@ impl App {
             ));
         }
         let _lock = self.state.lock()?;
+        if let Err(error) = self.report_recovery() {
+            self.state
+                .append_main_log(&format!("recovery report failed: {error:#}"))?;
+        }
         self.workflow.refresh_site(false).await;
         let mut feishu_stream: Option<FeishuEventStream> = match &self.feishu_source {
             Some(source) => match source.start().await {
@@ -342,31 +360,15 @@ impl App {
                 summary.github_skipped += 1;
                 continue;
             }
-            if self.state.read_triage(&trigger.id)?.is_some() {
-                summary.github_skipped += 1;
-                continue;
-            }
-            let key = trigger.id.clone();
-            match self.claim(&trigger)? {
-                Some(_attempt) => {
-                    match self.workflow.process(trigger).await {
-                        Ok(outcome) => {
-                            // The authoritative mark comes first: if the process dies while writing
-                            // the file mirror, the event must not be replayed.
-                            self.store.complete(&key)?;
-                            self.after_process(outcome).await?;
-                            summary.github_processed += 1;
-                        }
-                        Err(error) => {
-                            self.store.fail(&key, &format!("{error:#}"))?;
-                            summary.errors += 1;
-                            self.state
-                                .append_main_log(&format!("github trigger failed: {error:#}"))?;
-                        }
-                    }
-                }
-                None => {
-                    summary.github_skipped += 1;
+            // One path for both sources: claiming, command handling and the file mirror must not
+            // differ between a GitHub poll and a Feishu push, or the two drift apart.
+            match self.process_trigger_result(trigger).await {
+                Ok(true) => summary.github_processed += 1,
+                Ok(false) => summary.github_skipped += 1,
+                Err(error) => {
+                    summary.errors += 1;
+                    self.state
+                        .append_main_log(&format!("github trigger failed: {error:#}"))?;
                 }
             }
         }
@@ -381,19 +383,36 @@ impl App {
         self.process_trigger_result(trigger).await.is_ok()
     }
 
-    async fn process_trigger_result(&mut self, trigger: Trigger) -> Result<()> {
+    /// Handle one message. `Ok(true)` means work was done, `Ok(false)` that the event was skipped.
+    async fn process_trigger_result(&mut self, trigger: Trigger) -> Result<bool> {
         if self.state.read_triage(&trigger.id)?.is_some() {
-            return Ok(());
+            return Ok(false);
         }
         let key = trigger.id.clone();
         if self.claim(&trigger)?.is_none() {
-            return Ok(());
+            return Ok(false);
+        }
+        // A confirmation or an approval is a deterministic command and is applied without a model.
+        // A model deciding whether a problem is resolved is exactly what RFC 2919 excludes.
+        match self.handle_command(&trigger).await {
+            Ok(true) => {
+                // The authoritative mark comes first: if the process dies while writing the file
+                // mirror, the event must not be replayed.
+                self.store.complete(&key)?;
+                self.state.mark_seen(&trigger.id)?;
+                return Ok(true);
+            }
+            Ok(false) => {}
+            Err(error) => {
+                self.store.fail(&key, &format!("{error:#}"))?;
+                return Err(error);
+            }
         }
         match self.workflow.process(trigger).await {
             Ok(outcome) => {
                 self.store.complete(&key)?;
                 self.after_process(outcome).await?;
-                Ok(())
+                Ok(true)
             }
             Err(error) => {
                 self.store.fail(&key, &format!("{error:#}"))?;
@@ -471,6 +490,271 @@ impl App {
             )?;
         }
         Ok(())
+    }
+
+    // ---------------------------------------------------------------- deterministic commands
+
+    /// Apply a typed command instead of asking a model what to do.
+    ///
+    /// Both commands are exact-match on purpose: a fuzzy reading of "已解决" would let chatter resolve
+    /// a problem, and a fuzzy reading of "确认写入" would let a sentence approve a publication.
+    async fn handle_command(&self, trigger: &Trigger) -> Result<bool> {
+        if let Some(attempt) = parse_confirmation(&trigger.text) {
+            self.confirm(trigger, attempt).await?;
+            return Ok(true);
+        }
+        if let Some(approval) = parse_approval(&trigger.text) {
+            self.approve(trigger, approval).await?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// Record a resolution. The only path that can set a case to `resolved` (RFC 2919 L216).
+    async fn confirm(&self, trigger: &Trigger, attempt: ConfirmationAttempt) -> Result<()> {
+        let Some(mut case) = self.lookup_case(trigger)? else {
+            self.reply(
+                trigger,
+                &format!(
+                    "没有找到与这条消息关联的问题记录（`{}`）。请在原来的话题中报告问题，或带上问题编号。",
+                    case_key(&trigger.channel)
+                ),
+            )
+            .await?;
+            return Ok(());
+        };
+        // A bot resolving a problem is not a confirmation, whatever its text says.
+        if !trigger.human {
+            self.reply(
+                trigger,
+                "只有真实用户或维护者的确认才能标记问题已解决，机器人身份不作为确认依据。",
+            )
+            .await?;
+            return Ok(());
+        }
+        match attempt {
+            ConfirmationAttempt::Incomplete(missing) => {
+                self.reply(
+                    trigger,
+                    &format!(
+                        "记录 {} 的解决还需要：{}。补齐后我再确认；在此之前它保持待验证，不会被视为已解决。",
+                        case.id,
+                        missing.join("、")
+                    ),
+                )
+                .await?;
+            }
+            ConfirmationAttempt::Complete(input) => {
+                let now = Utc::now();
+                let confirmation = Confirmation {
+                    confirmer: trigger.actor.clone(),
+                    confirmed_at: now,
+                    verification: input.verification,
+                    statement: input.statement,
+                    evidence: input.evidence,
+                    case_version: case.version,
+                };
+                match case.resolve(confirmation, now) {
+                    Ok(()) => {
+                        self.store.save_case(&case)?;
+                        self.store.record_audit(&AuditEntry {
+                            at: now,
+                            event: "case.resolved".to_string(),
+                            trigger_id: Some(trigger.id.clone()),
+                            actor: Some(trigger.actor.clone()),
+                            outcome: "resolved".to_string(),
+                            detail: Some(format!("case={} version={}", case.id, case.version)),
+                        })?;
+                        self.state.append_main_log(&format!(
+                            "case resolved by {}: {}",
+                            trigger.actor, case.id
+                        ))?;
+                        self.reply(
+                            trigger,
+                            &format!(
+                                "已记录确认并将 {} 标记为已解决。验证条件与证据已保存。",
+                                case.id
+                            ),
+                        )
+                        .await?;
+                    }
+                    Err(error) => {
+                        self.reply(
+                            trigger,
+                            &format!(
+                                "这次确认没有被接受（{}）：{error}。问题保持待验证。",
+                                error.code()
+                            ),
+                        )
+                        .await?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Send an approved action. The approval binds the text, so this cannot publish something the
+    /// approver did not read (RFC 2919 L208).
+    async fn approve(&self, trigger: &Trigger, approval: ApprovalInput) -> Result<()> {
+        let Some(mut action) = self.store.load_action(&approval.action_id)? else {
+            self.reply(
+                trigger,
+                &format!(
+                    "找不到待发送动作 `{}`。它可能已经被发送或不再等待确认。",
+                    approval.action_id
+                ),
+            )
+            .await?;
+            return Ok(());
+        };
+        if !trigger.human {
+            self.reply(trigger, "机器人身份不能批准对外发布。").await?;
+            return Ok(());
+        }
+        let version = self
+            .store
+            .load_case_by_id(&action.case_id)?
+            .map(|case| case.version)
+            .unwrap_or_default();
+        let now = Utc::now();
+        if let Err(error) = action.approve(&trigger.actor, &approval.token, version, now) {
+            self.reply(
+                trigger,
+                &format!(
+                    "这次确认没有被接受（{}）：{error}。请审阅当前正文后重新确认。",
+                    error.code()
+                ),
+            )
+            .await?;
+            return Ok(());
+        }
+        // The approval is stored before the send, so a crash in between leaves an approved action the
+        // recovery sweep reports, rather than a side effect nobody approved.
+        self.store.save_action(&action)?;
+        self.store.record_audit(&AuditEntry {
+            at: now,
+            event: "action.approved".to_string(),
+            trigger_id: Some(trigger.id.clone()),
+            actor: Some(trigger.actor.clone()),
+            outcome: "approved".to_string(),
+            detail: Some(format!(
+                "action={} target={} token={}",
+                action.id,
+                action.target.describe(),
+                action.token()
+            )),
+        })?;
+
+        let ActionTarget::GithubIssue { repository, title } = action.target.clone() else {
+            action.mark_failed(now);
+            self.store.save_action(&action)?;
+            self.reply(
+                trigger,
+                "这种动作还没有发送实现，已标记为失败；没有对外发布任何内容。",
+            )
+            .await?;
+            return Ok(());
+        };
+        match GithubSource::from_settings(&self.settings)
+            .create_issue(&repository, &title, &action.content)
+            .await
+        {
+            Ok(url) => {
+                action.mark_sent(Some(&url), now);
+                self.store.save_action(&action)?;
+                self.store.record_audit(&AuditEntry {
+                    at: now,
+                    event: "action.sent".to_string(),
+                    trigger_id: Some(trigger.id.clone()),
+                    actor: Some(trigger.actor.clone()),
+                    outcome: "sent".to_string(),
+                    detail: Some(format!("action={} remote={url}", action.id)),
+                })?;
+                self.reply(trigger, &format!("已按审阅通过的正文创建 issue：{url}"))
+                    .await?;
+            }
+            Err(error) => {
+                // A non-zero exit from the CLI means nothing was filed. An indeterminate outcome is a
+                // different state and must never be reported as failure or retried blindly.
+                action.mark_failed(now);
+                self.store.save_action(&action)?;
+                self.store.record_audit(&AuditEntry {
+                    at: now,
+                    event: "action.failed".to_string(),
+                    trigger_id: Some(trigger.id.clone()),
+                    actor: Some(trigger.actor.clone()),
+                    outcome: "failed".to_string(),
+                    detail: Some(format!("action={} error={error:#}", action.id)),
+                })?;
+                self.reply(
+                    trigger,
+                    &format!(
+                        "创建 issue 失败，没有对外发布任何内容：{error:#}。可以稍后重新确认。"
+                    ),
+                )
+                .await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Find the case a message refers to: an explicit number wins, the thread is the fallback.
+    fn lookup_case(&self, trigger: &Trigger) -> Result<Option<Case>> {
+        if let Some(id) = mentioned_case(&trigger.text) {
+            if let Some(case) = self.store.load_case_by_id(&id)? {
+                return Ok(Some(case));
+            }
+        }
+        self.store.load_case(&case_key(&trigger.channel))
+    }
+
+    async fn reply(&self, trigger: &Trigger, text: &str) -> Result<()> {
+        match trigger.source {
+            Source::Github => {
+                GithubSource::from_settings(&self.settings)
+                    .reply(trigger, text)
+                    .await?;
+            }
+            Source::Feishu => {
+                FeishuSource::from_settings(&self.settings)
+                    .reply(trigger, text)
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// RFC 2919 L235: after a restart, say what was left unfinished instead of losing it silently.
+    ///
+    /// An event whose trigger payload was never stored cannot be replayed, so it is reported with the
+    /// attempt count for a person. A pending action can be finished by approving it again, which is
+    /// why it is named here too.
+    fn report_recovery(&self) -> Result<()> {
+        let unfinished = self.store.unfinished()?;
+        let actions = self.store.open_actions()?;
+        if unfinished.is_empty() && actions.is_empty() {
+            return Ok(());
+        }
+        let events = if unfinished.is_empty() {
+            "none".to_string()
+        } else {
+            unfinished.join(", ")
+        };
+        let open = if actions.is_empty() {
+            "none".to_string()
+        } else {
+            actions
+                .iter()
+                .map(|action| format!("{} ({})", action.id, action.status.as_str()))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        self.state.append_main_log(&format!(
+            "recovery: {} unfinished event(s) [{events}], {} open action(s) [{open}]",
+            unfinished.len(),
+            actions.len()
+        ))
     }
 
     async fn prune_keynotes(&self) -> Result<()> {

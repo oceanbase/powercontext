@@ -41,6 +41,27 @@ impl AgentRunner for ClaudeRunner {
     }
 
     async fn run(&self, run: AgentRun, _agent: &AgentConfig) -> Result<AgentResult> {
+        let args = self.args_for(&run);
+        let output = run_command(
+            &self.binary,
+            &args,
+            &run.cwd,
+            &run.env,
+            Some(&run.prompt),
+            run.timeout,
+        )
+        .await?;
+        let final_text = last_result_text(&output.stdout);
+        Ok(finish_run(&run.cwd, output, final_text).await)
+    }
+}
+
+impl ClaudeRunner {
+    /// The argument vector for one run.
+    ///
+    /// Read-only is enforced by removing the write tools, not by asking the model to behave: a
+    /// restriction that depends on the model cooperating is not a restriction.
+    fn args_for(&self, run: &AgentRun) -> Vec<String> {
         let mut args = vec![
             "-p".to_string(),
             "--output-format".to_string(),
@@ -59,17 +80,7 @@ impl AgentRunner for ClaudeRunner {
             args.extend(["--model".to_string(), model.clone()]);
         }
         args.extend(self.extra_args.iter().cloned());
-        let output = run_command(
-            &self.binary,
-            &args,
-            &run.cwd,
-            &run.env,
-            Some(&run.prompt),
-            run.timeout,
-        )
-        .await?;
-        let final_text = last_result_text(&output.stdout);
-        Ok(finish_run(&run.cwd, output, final_text).await)
+        args
     }
 }
 
@@ -107,4 +118,56 @@ fn last_result_text(stdout: &str) -> String {
         }
     }
     last
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    fn runner() -> ClaudeRunner {
+        ClaudeRunner {
+            binary: "claude".to_string(),
+            model: None,
+            extra_args: Vec::new(),
+            dangerous_permissions: true,
+            env: BTreeMap::new(),
+        }
+    }
+
+    fn run(read_only: bool) -> AgentRun {
+        AgentRun {
+            prompt: "hi".to_string(),
+            cwd: PathBuf::from("/tmp"),
+            env: BTreeMap::new(),
+            model: None,
+            read_only,
+            timeout: Duration::from_secs(5),
+        }
+    }
+
+    #[test]
+    fn a_read_only_run_gets_no_write_tool_and_no_skip_permissions() {
+        let args = runner().args_for(&run(true));
+        let tools = args
+            .iter()
+            .position(|arg| arg == "--tools")
+            .map(|index| args[index + 1].as_str());
+        assert_eq!(tools, Some("Read,Grep,Glob"));
+        // A read-only run must not also ask for permissions that would skip the restriction.
+        assert!(!args
+            .iter()
+            .any(|arg| arg == "--dangerously-skip-permissions"));
+        assert!(!args.iter().any(|arg| arg == "--permission-mode"));
+    }
+
+    #[test]
+    fn a_writable_run_names_the_permission_mode_instead_of_a_tool_list() {
+        let args = runner().args_for(&run(false));
+        assert!(args
+            .iter()
+            .any(|arg| arg == "--dangerously-skip-permissions"));
+        assert!(!args.iter().any(|arg| arg == "--tools"));
+    }
 }

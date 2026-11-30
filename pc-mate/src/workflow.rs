@@ -15,18 +15,21 @@
 use std::sync::Arc;
 
 use anyhow::{anyhow, Context, Result};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 
+use crate::case::{case_key, Case, CaseState};
 use crate::config::Settings;
 use crate::keynotes::KeynotesManager;
 use crate::model::{
-    AgentReport, ConfidenceGate, Lesson, ReplyRecord, ReportState, Source, Ticket, TicketState,
-    TriageDecision, TriageMode, TriageRecord, TriageVerdict, Trigger,
+    short_hash, AgentReport, ConfidenceGate, Evidence, Lesson, ReplyRecord, ReportState, Source,
+    Ticket, TicketState, TriageDecision, TriageMode, TriageRecord, TriageVerdict, Trigger,
 };
+use crate::outbox::{ActionTarget, PendingAction};
 use crate::runner::{AgentRun, AgentRunner};
 use crate::site::SiteCache;
 use crate::sources::{FeishuSource, GithubSource};
 use crate::state::StateStore;
+use crate::store::Store;
 use crate::triage::{compose_triage_prompt, format_reply, parse_triage_verdict, TriageContext};
 use crate::util::{quote_untrusted, truncate_chars};
 
@@ -41,6 +44,7 @@ pub struct ProcessOutcome {
 pub struct Workflow {
     settings: Arc<Settings>,
     state: Arc<StateStore>,
+    store: Arc<Store>,
     keynotes: Arc<KeynotesManager>,
     runner: Arc<dyn AgentRunner>,
     site: SiteCache,
@@ -50,6 +54,7 @@ impl Workflow {
     pub fn new(
         settings: Arc<Settings>,
         state: Arc<StateStore>,
+        store: Arc<Store>,
         keynotes: Arc<KeynotesManager>,
         runner: Arc<dyn AgentRunner>,
     ) -> Self {
@@ -57,6 +62,7 @@ impl Workflow {
             site: SiteCache::from_settings(&settings),
             settings,
             state,
+            store,
             keynotes,
             runner,
         }
@@ -72,10 +78,32 @@ impl Workflow {
         }
     }
 
+    /// Triage one message and advance the case it belongs to.
+    ///
+    /// The case is the lifecycle; the ticket is one delivery. They are written together so a crash
+    /// between them cannot leave a problem whose last confirmed state is unknown.
     pub async fn process(&self, trigger: Trigger) -> Result<ProcessOutcome> {
         if self.state.read_triage(&trigger.id)?.is_some() {
             return Err(anyhow!("trigger already triaged: {}", trigger.id));
         }
+        let now = Utc::now();
+        let key = case_key(&trigger.channel);
+        let existing = self.store.load_case(&key)?;
+        let mut case = match &existing {
+            Some(case) => case.clone(),
+            None => Case::new(&key, now),
+        };
+        let outcome = self.process_with_case(trigger, &mut case).await;
+        // A case that never left `open` means nothing happened to the problem: an ignored message or
+        // an observation-only run. Creating a case for it would fill the table with non-events.
+        if existing.is_some() || case.state != CaseState::Open {
+            self.store.save_case(&case)?;
+        }
+        outcome
+    }
+
+    async fn process_with_case(&self, trigger: Trigger, case: &mut Case) -> Result<ProcessOutcome> {
+        let now = Utc::now();
         let keynotes = self
             .keynotes
             .summary_for_prompt(self.settings.triage.keynotes_summary_entries)?;
@@ -164,6 +192,12 @@ impl Workflow {
         // decision. Two outcomes stop the pipeline early.
         match verdict.gate() {
             ConfidenceGate::Insufficient => {
+                move_case(
+                    case,
+                    CaseState::WaitingReporter,
+                    &waiting_evidence_reason(&verdict),
+                    now,
+                )?;
                 let reply = insufficient_evidence_reply(&verdict);
                 let reply_id = match self.reply(&trigger, &reply).await {
                     Ok(id) => id,
@@ -196,6 +230,14 @@ impl Workflow {
             }
             // A draft stays in the thread: a person decides whether it becomes a tracking issue.
             ConfidenceGate::Draft if verdict.wants_implementation() => {
+                // A draft is waiting on a person, so the case says so instead of looking like an
+                // investigation that is still running.
+                move_case(
+                    case,
+                    CaseState::WaitingReporter,
+                    "等待维护者确认这份草稿是否转为跟踪单",
+                    now,
+                )?;
                 let reply = draft_reply(&verdict, self.settings.triage.max_reply_chars);
                 let reply_id = match self.reply(&trigger, &reply).await {
                     Ok(id) => id,
@@ -290,7 +332,7 @@ impl Workflow {
         record.ticket_id = Some(ticket.id.clone());
         self.state.save_triage(&record)?;
         let implemented = self
-            .propose_implementation(&trigger, &mut ticket, &mut record)
+            .propose_implementation(&trigger, &mut ticket, &mut record, case)
             .await?;
         Ok(ProcessOutcome {
             triage: record,
@@ -315,6 +357,7 @@ impl Workflow {
         trigger: &Trigger,
         ticket: &mut Ticket,
         record: &mut TriageRecord,
+        case: &mut Case,
     ) -> Result<bool> {
         ticket.touch(TicketState::Proposed);
         self.state.save_ticket(ticket)?;
@@ -379,7 +422,18 @@ impl Workflow {
             report.summary = "The analysis returned no content; nothing to hand over.".into();
         }
 
-        let final_reply = proposal_reply(ticket, &report);
+        // A filing is a side effect on a system of record, so it is stored as a pending action and
+        // waits for an approval that names the exact text (RFC 2919 L208). `File` is what lets the
+        // service *ask*; the approval is what lets it *act*.
+        let action = if report.state == ReportState::Failed {
+            None
+        } else {
+            self.propose_filing(ticket, record, case, Utc::now())?
+        };
+        let mut final_reply = proposal_reply(ticket, &report);
+        if let Some(action) = &action {
+            final_reply.push_str(&approval_request(action));
+        }
         let reply_id = match self
             .reply(
                 trigger,
@@ -415,6 +469,15 @@ impl Workflow {
             TicketState::Proposed
         });
         self.state.save_ticket(ticket)?;
+        let reason = if action.is_some() {
+            "等待维护者审阅拟公开的 issue 文本并确认"
+        } else {
+            "等待提问者确认修复是否生效"
+        };
+        move_case(case, CaseState::WaitingReporter, reason, Utc::now())?;
+        // RFC 2919 L235: the case update and the pending action commit in one transaction, so a
+        // restart never finds one without the other.
+        self.store.commit_case_and_action(case, action.as_ref())?;
         if reply_id.is_some() {
             record.reply_id = reply_id;
         }
@@ -422,6 +485,57 @@ impl Workflow {
             self.record_lesson(ticket, &report)?;
         }
         Ok(record.implemented)
+    }
+
+    /// Turn an accepted report into a pending filing, never into a filed issue.
+    ///
+    /// RFC 2919 L74 requires the target repository and the body to be confirmed first, and L216 keeps
+    /// the request inside the repository it came from: a message that arrived on Feishu has no
+    /// repository to file into, so guessing one would be exactly the unconfirmed target the RFC
+    /// forbids.
+    fn propose_filing(
+        &self,
+        ticket: &Ticket,
+        record: &TriageRecord,
+        case: &Case,
+        now: DateTime<Utc>,
+    ) -> Result<Option<PendingAction>> {
+        if !self.settings.proposal.enabled {
+            return Ok(None);
+        }
+        if ticket.trigger.source != Source::Github {
+            return Ok(None);
+        }
+        // `File` is the only verdict that may even ask to file; a draft stays in the thread.
+        if !matches!(record.verdict.gate(), ConfidenceGate::File) {
+            return Ok(None);
+        }
+        let Some(repository) = ticket
+            .trigger
+            .channel
+            .repository
+            .as_deref()
+            .map(str::trim)
+            .filter(|repository| !repository.is_empty())
+        else {
+            return Ok(None);
+        };
+        // A stable id per ticket: a second proposal replaces the text and therefore the approval,
+        // instead of leaving two competing actions for the same report.
+        let id = format!(
+            "act-{}",
+            short_hash(&format!("{}:{}", ticket.id, ticket.trigger.id))
+        );
+        Ok(Some(PendingAction::new(
+            id,
+            &case.id,
+            ActionTarget::GithubIssue {
+                repository: repository.to_string(),
+                title: ticket.verdict.title.trim().to_string(),
+            },
+            issue_body(ticket),
+            now,
+        )))
     }
 
     async fn reply(&self, trigger: &Trigger, text: &str) -> Result<Option<String>> {
@@ -631,6 +745,112 @@ fn proposal_reply(ticket: &Ticket, report: &AgentReport) -> String {
     lines.join("\n")
 }
 
+/// Move a case to the state the run implies, tolerating the state it is already in.
+///
+/// A second message in the same thread asks for the same thing again, and `waiting_reporter` twice in
+/// a row is not an illegal transition in the RFC — it is a new reason. It is an illegal transition in
+/// the state machine, which is why the caller goes through here instead of calling `transition`.
+fn move_case(case: &mut Case, target: CaseState, reason: &str, now: DateTime<Utc>) -> Result<()> {
+    if case.state == target {
+        // Same state, new reason: the RFC requires the reason to be concrete, so it is replaced
+        // rather than left describing a request nobody made.
+        case.update_waiting_reason(reason, now)?;
+        return Ok(());
+    }
+    if target == CaseState::WaitingReporter {
+        // A resolved or paused case returns through `investigating`: that move is allowed, going
+        // straight back to waiting is not, and the RFC does not pretend otherwise.
+        if matches!(case.state, CaseState::Resolved | CaseState::Paused) {
+            case.transition(CaseState::Investigating, None, now)?;
+        }
+        case.wait_for_reporter(reason, now)?;
+        return Ok(());
+    }
+    case.transition(target, Some(reason), now)?;
+    Ok(())
+}
+
+/// Why the case is waiting, in the terms the reply used.
+fn waiting_evidence_reason(verdict: &TriageVerdict) -> String {
+    let missing = verdict.evidence.missing();
+    if missing.is_empty() {
+        // Every field was filled but the verdict was still uncertain; saying "missing evidence" would
+        // blame detail that is already there.
+        "置信度过低，等待提问者说明实际执行的操作与观察到的结果".to_string()
+    } else {
+        format!("等待提问者补充：{}", missing.join("、"))
+    }
+}
+
+fn evidence_rows(evidence: &Evidence) -> [(&'static str, &str); 4] {
+    [
+        ("版本", evidence.version.as_str()),
+        ("复现步骤", evidence.reproduction.as_str()),
+        ("期望与实际", evidence.expected_actual.as_str()),
+        ("日志", evidence.logs.as_str()),
+    ]
+}
+
+/// The issue text a maintainer reviews. It is generated once and stored, so what is approved is
+/// literally what gets filed.
+fn issue_body(ticket: &Ticket) -> String {
+    let trigger = &ticket.trigger;
+    let verdict = &ticket.verdict;
+    let mut lines = vec![
+        "<!-- filed by pc-mate after a maintainer approved this exact text -->".to_string(),
+        String::new(),
+        format!("报告者：@{}", trigger.actor),
+    ];
+    if let Some(url) = &trigger.url {
+        lines.push(format!("来源：{url}"));
+    }
+    if !verdict.analysis.trim().is_empty() {
+        lines.push(String::new());
+        lines.push("## 分析".to_string());
+        lines.push(verdict.analysis.trim().to_string());
+    }
+    if !verdict.plan.trim().is_empty() {
+        lines.push(String::new());
+        lines.push("## 计划".to_string());
+        lines.push(verdict.plan.trim().to_string());
+    }
+    lines.push(String::new());
+    lines.push("## 证据".to_string());
+    for (label, value) in evidence_rows(&verdict.evidence) {
+        let value = value.trim();
+        lines.push(format!(
+            "- {label}：{}",
+            if value.is_empty() {
+                "（未提供）"
+            } else {
+                value
+            }
+        ));
+    }
+    lines.push(String::new());
+    lines.push("## 原始报告".to_string());
+    lines.push(String::new());
+    lines.push(truncate_chars(trigger.text.trim(), 4000));
+    lines.join("\n")
+}
+
+/// The approval line appended to a proposal reply.
+///
+/// It names the action and the digest of the text above it, because an approval that does not name
+/// what was read is an approval of whatever the service holds later.
+fn approval_request(action: &PendingAction) -> String {
+    let (repository, title) = match &action.target {
+        ActionTarget::GithubIssue { repository, title } => (repository.clone(), title.clone()),
+        other => (other.describe(), String::new()),
+    };
+    format!(
+        "\n\n---\n**拟公开 issue（尚未创建）** · `{repository}`\n标题：`{title}`\n\
+         审阅以上正文后回复：`确认写入 {id} {token}`\n正文改动或未经审阅时这次确认无效。",
+        id = action.id,
+        token = action.token(),
+    )
+}
+
 /// The first non-heading paragraph of the analysis, used as the reply summary.
 fn first_paragraph(text: &str) -> Option<String> {
     for block in text.split("\n\n") {
@@ -771,5 +991,107 @@ mod tests {
         assert!(reply.contains("5.0/10"));
         assert!(reply.contains("0/4"));
         assert!(reply.contains("看起来是配置项没对齐"));
+    }
+
+    #[test]
+    fn a_case_already_waiting_takes_the_newer_reason_instead_of_a_transition() {
+        // A second message in the same thread asks for the same thing again. `waiting_reporter` twice
+        // is not an illegal transition from a person's point of view, but it is from the machine's.
+        let mut case = Case::new("github:o/o#1", Utc::now());
+        let now = Utc::now();
+        move_case(&mut case, CaseState::WaitingReporter, "缺少版本", now).expect("wait");
+        let version = case.version;
+        move_case(&mut case, CaseState::WaitingReporter, "缺少日志", now).expect("wait again");
+        assert_eq!(case.state, CaseState::WaitingReporter);
+        assert_eq!(case.version, version, "no state change, no version bump");
+        assert_eq!(case.waiting_reason.as_deref(), Some("缺少日志"));
+        assert_eq!(case.next_step.as_deref(), Some("缺少日志"));
+    }
+
+    #[test]
+    fn a_resolved_case_reopens_through_investigation() {
+        let mut case = Case::new("github:o/o#1", Utc::now());
+        let now = Utc::now();
+        move_case(&mut case, CaseState::WaitingReporter, "缺少版本", now).expect("wait");
+        case.resolve(
+            crate::case::Confirmation {
+                confirmer: "alice".to_string(),
+                confirmed_at: now,
+                verification: "1.6.0".to_string(),
+                statement: "修好了".to_string(),
+                evidence: "om_1".to_string(),
+                case_version: case.version,
+            },
+            now,
+        )
+        .expect("resolve");
+        assert!(case.is_terminal());
+        // The problem came back. The RFC allows resolved -> investigating, and the earlier
+        // confirmation stays readable: reopening is not a rewrite.
+        move_case(&mut case, CaseState::WaitingReporter, "缺少日志", now).expect("reopen");
+        assert_eq!(case.state, CaseState::WaitingReporter);
+        assert_eq!(case.confirmations.len(), 1);
+    }
+
+    #[test]
+    fn an_insufficient_verdict_names_what_the_case_is_waiting_for() {
+        let mut verdict = ticket().verdict.clone();
+        assert_eq!(
+            waiting_evidence_reason(&verdict),
+            "等待提问者补充：版本、复现步骤、期望与实际、日志"
+        );
+        verdict.evidence = crate::model::Evidence {
+            version: "1.6.0".to_string(),
+            reproduction: "upgrade".to_string(),
+            expected_actual: "expected start".to_string(),
+            logs: "log#L1".to_string(),
+        };
+        // Every field filled and still uncertain: saying "missing evidence" would blame detail that
+        // is already there.
+        assert_eq!(
+            waiting_evidence_reason(&verdict),
+            "置信度过低，等待提问者说明实际执行的操作与观察到的结果"
+        );
+    }
+
+    #[test]
+    fn the_issue_body_carries_every_field_a_reviewer_checks() {
+        let mut ticket = ticket();
+        ticket.verdict.evidence = crate::model::Evidence {
+            version: "1.6.0 / linux-amd64".to_string(),
+            reproduction: "upgrade, then start".to_string(),
+            expected_actual: "expected a clean start, saw exit 1".to_string(),
+            logs: String::new(),
+        };
+        let body = issue_body(&ticket);
+        assert!(body.contains("- 版本：1.6.0 / linux-amd64"));
+        assert!(body.contains("- 复现步骤：upgrade, then start"));
+        assert!(body.contains("- 期望与实际：expected a clean start, saw exit 1"));
+        // A field the reporter did not provide is marked, not invented and not dropped.
+        assert!(body.contains("- 日志：（未提供）"));
+        assert!(body.contains("报告者：@alice"));
+        assert!(body.contains("## 原始报告"));
+    }
+
+    #[test]
+    fn the_approval_line_names_the_action_and_the_digest_of_the_text_above_it() {
+        let ticket = ticket();
+        let action = PendingAction::new(
+            "act_1",
+            "CASE-1",
+            ActionTarget::GithubIssue {
+                repository: "oceanbase/powercontext".to_string(),
+                title: "Fix startup".to_string(),
+            },
+            issue_body(&ticket),
+            Utc::now(),
+        );
+        let line = approval_request(&action);
+        assert!(line.contains("act_1"));
+        assert!(line.contains(&action.token()));
+        assert!(line.contains("oceanbase/powercontext"));
+        assert!(line.contains("尚未创建"));
+        // Nothing claims the issue exists yet.
+        assert!(!line.contains("已创建"));
     }
 }

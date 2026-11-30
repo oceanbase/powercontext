@@ -29,7 +29,10 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
+
+use crate::case::{Case, CaseState, Confirmation, FactKind, LinkedFact};
+use crate::outbox::{ActionStatus, PendingAction};
 
 /// How long a reservation may stand before another attempt may take it over. Long enough to cover a
 /// model run, short enough that a crashed event is not stuck for hours.
@@ -63,6 +66,65 @@ CREATE TABLE IF NOT EXISTS audit (
 );
 
 CREATE INDEX IF NOT EXISTS idx_audit_trigger ON audit (trigger_id, at);
+
+-- The case record (RFC 2919 L230). A delivery is remembered in `events`; a problem lives here, so a
+-- follow-up message can still find what it is following up on.
+CREATE TABLE IF NOT EXISTS cases (
+    key            TEXT PRIMARY KEY,
+    id             TEXT NOT NULL UNIQUE,
+    state          TEXT NOT NULL,
+    version        INTEGER NOT NULL,
+    owner          TEXT,
+    next_step      TEXT,
+    waiting_reason TEXT,
+    created_at     TEXT NOT NULL,
+    updated_at     TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_cases_state ON cases (state);
+
+-- Linked platform facts (L231). A closed issue or a merged pull request is progress, never a
+-- resolution, so recording one here never touches `cases.state`.
+CREATE TABLE IF NOT EXISTS case_facts (
+    case_id     TEXT NOT NULL,
+    reference   TEXT NOT NULL,
+    kind        TEXT NOT NULL,
+    observed_at TEXT NOT NULL,
+    state       TEXT NOT NULL,
+    PRIMARY KEY (case_id, reference)
+);
+
+-- Confirmations are append-only history (L218): a correction is a new row, never an edit.
+CREATE TABLE IF NOT EXISTS case_confirmations (
+    case_id      TEXT NOT NULL,
+    seq          INTEGER NOT NULL,
+    confirmer    TEXT NOT NULL,
+    confirmed_at TEXT NOT NULL,
+    verification TEXT NOT NULL,
+    statement    TEXT NOT NULL,
+    evidence     TEXT NOT NULL,
+    case_version INTEGER NOT NULL,
+    PRIMARY KEY (case_id, seq)
+);
+
+-- Side effects that leave the process (L232). `content_hash` is what an approval binds: the approver
+-- names the text they read, so editing the text afterwards invalidates the approval.
+CREATE TABLE IF NOT EXISTS pending_actions (
+    id                    TEXT PRIMARY KEY,
+    case_id               TEXT NOT NULL,
+    target                TEXT NOT NULL,
+    content               TEXT NOT NULL,
+    content_hash          TEXT NOT NULL,
+    status                TEXT NOT NULL,
+    approved_by           TEXT,
+    approved_hash         TEXT,
+    approved_case_version INTEGER,
+    remote_id             TEXT,
+    created_at            TEXT NOT NULL,
+    updated_at            TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_actions_case ON pending_actions (case_id, status);
 "#;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -277,6 +339,244 @@ impl Store {
         Ok(keys)
     }
 
+    // ---------------------------------------------------------------- cases
+
+    pub fn load_case(&self, key: &str) -> Result<Option<Case>> {
+        self.load_case_where("key", key)
+    }
+
+    /// Read a case by the number a reporter typed. Routing only — it authorizes nothing.
+    pub fn load_case_by_id(&self, id: &str) -> Result<Option<Case>> {
+        self.load_case_where("id", id)
+    }
+
+    fn load_case_where(&self, column: &str, value: &str) -> Result<Option<Case>> {
+        let conn = self.lock()?;
+        type CaseRow = (
+            String,
+            String,
+            String,
+            u64,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            String,
+            String,
+        );
+        let row: Option<CaseRow> = conn
+            .query_row(
+                &format!(
+                    "SELECT key, id, state, version, owner, next_step, waiting_reason, created_at,
+                            updated_at
+                     FROM cases WHERE {column} = ?1"
+                ),
+                params![value],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                        row.get(7)?,
+                        row.get(8)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((
+            key,
+            id,
+            state,
+            version,
+            owner,
+            next_step,
+            waiting_reason,
+            created_at,
+            updated_at,
+        )) = row
+        else {
+            return Ok(None);
+        };
+        let state = CaseState::parse(&state)
+            .with_context(|| format!("case {id} holds an unknown state {state:?}"))?;
+        let mut facts = Vec::new();
+        {
+            let mut statement = conn.prepare(
+                "SELECT reference, kind, observed_at, state FROM case_facts
+                 WHERE case_id = ?1 ORDER BY reference",
+            )?;
+            let rows = statement.query_map(params![id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            })?;
+            for row in rows {
+                let (reference, kind, observed_at, state) = row?;
+                let kind = FactKind::parse(&kind)
+                    .with_context(|| format!("case {id} holds an unknown fact kind {kind:?}"))?;
+                facts.push(LinkedFact {
+                    kind,
+                    reference,
+                    observed_at: parse_db_time(&observed_at)?,
+                    state,
+                });
+            }
+        }
+        let mut confirmations = Vec::new();
+        {
+            let mut statement = conn.prepare(
+                "SELECT confirmer, confirmed_at, verification, statement, evidence, case_version
+                 FROM case_confirmations WHERE case_id = ?1 ORDER BY seq",
+            )?;
+            let rows = statement.query_map(params![id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, u64>(5)?,
+                ))
+            })?;
+            for row in rows {
+                let (confirmer, confirmed_at, verification, statement, evidence, case_version) =
+                    row?;
+                confirmations.push(Confirmation {
+                    confirmer,
+                    confirmed_at: parse_db_time(&confirmed_at)?,
+                    verification,
+                    statement,
+                    evidence,
+                    case_version,
+                });
+            }
+        }
+        Ok(Some(Case {
+            id,
+            key,
+            state,
+            version,
+            owner,
+            next_step,
+            waiting_reason,
+            confirmations,
+            facts,
+            created_at: parse_db_time(&created_at)?,
+            updated_at: parse_db_time(&updated_at)?,
+        }))
+    }
+
+    pub fn save_case(&self, case: &Case) -> Result<()> {
+        self.commit_case_and_action(case, None)
+    }
+
+    /// Write the case and its pending action in one transaction (RFC 2919 L235).
+    ///
+    /// The two belong together: a stored case whose action was lost asks a reviewer to approve
+    /// something that no longer exists, and an action whose case was lost cannot be checked against
+    /// the version the reviewer saw.
+    pub fn commit_case_and_action(
+        &self,
+        case: &Case,
+        action: Option<&PendingAction>,
+    ) -> Result<()> {
+        let mut conn = self.lock()?;
+        let transaction = conn.transaction()?;
+        write_case(&transaction, case)?;
+        if let Some(action) = action {
+            write_action(&transaction, action)?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Case counts by state, for `status`. The state names come from the database, so a stored state
+    /// this build does not know still shows up instead of being silently dropped.
+    pub fn case_states(&self) -> Result<Vec<(String, u64)>> {
+        let conn = self.lock()?;
+        let mut statement =
+            conn.prepare("SELECT state, COUNT(*) FROM cases GROUP BY state ORDER BY state")?;
+        let rows = statement.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, u64>(1)?))
+        })?;
+        let mut counts = Vec::new();
+        for row in rows {
+            counts.push(row?);
+        }
+        Ok(counts)
+    }
+
+    pub fn action_states(&self) -> Result<Vec<(String, u64)>> {
+        let conn = self.lock()?;
+        let mut statement = conn.prepare(
+            "SELECT status, COUNT(*) FROM pending_actions GROUP BY status ORDER BY status",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, u64>(1)?))
+        })?;
+        let mut counts = Vec::new();
+        for row in rows {
+            counts.push(row?);
+        }
+        Ok(counts)
+    }
+
+    // ---------------------------------------------------------------- pending actions
+
+    pub fn save_action(&self, action: &PendingAction) -> Result<()> {
+        let mut conn = self.lock()?;
+        let transaction = conn.transaction()?;
+        write_action(&transaction, action)?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    pub fn load_action(&self, id: &str) -> Result<Option<PendingAction>> {
+        let conn = self.lock()?;
+        let mut statement = conn.prepare(&format!(
+            "SELECT {ACTION_COLUMNS} FROM pending_actions WHERE id = ?1"
+        ))?;
+        let mut rows = statement.query(params![id])?;
+        match rows.next()? {
+            Some(row) => Ok(Some(read_action(row)?)),
+            None => Ok(None),
+        }
+    }
+
+    pub fn actions_for_case(&self, case_id: &str) -> Result<Vec<PendingAction>> {
+        let conn = self.lock()?;
+        let mut statement = conn.prepare(&format!(
+            "SELECT {ACTION_COLUMNS} FROM pending_actions WHERE case_id = ?1 ORDER BY created_at, id"
+        ))?;
+        let mut rows = statement.query(params![case_id])?;
+        let mut actions = Vec::new();
+        while let Some(row) = rows.next()? {
+            actions.push(read_action(row)?);
+        }
+        Ok(actions)
+    }
+
+    /// Actions a restart must account for: not sent, not confirmed sent, not given up on.
+    pub fn open_actions(&self) -> Result<Vec<PendingAction>> {
+        let conn = self.lock()?;
+        let mut statement = conn.prepare(&format!(
+            "SELECT {ACTION_COLUMNS} FROM pending_actions
+             WHERE status IN ('pending', 'approved', 'unknown') ORDER BY created_at, id"
+        ))?;
+        let mut rows = statement.query([])?;
+        let mut actions = Vec::new();
+        while let Some(row) = rows.next()? {
+            actions.push(read_action(row)?);
+        }
+        Ok(actions)
+    }
+
     pub fn record_audit(&self, entry: &AuditEntry) -> Result<()> {
         let conn = self.lock()?;
         conn.execute(
@@ -332,6 +632,140 @@ impl Store {
             .lock()
             .map_err(|_| anyhow::anyhow!("state database lock poisoned"))
     }
+}
+
+const ACTION_COLUMNS: &str = "id, case_id, target, content, content_hash, status, approved_by, \
+                              approved_hash, approved_case_version, remote_id, created_at, updated_at";
+
+fn parse_db_time(raw: &str) -> Result<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(raw)
+        .map(|at| at.with_timezone(&Utc))
+        .with_context(|| format!("parse stored timestamp {raw:?}"))
+}
+
+fn write_case(transaction: &Transaction<'_>, case: &Case) -> Result<()> {
+    transaction.execute(
+        "INSERT INTO cases (key, id, state, version, owner, next_step, waiting_reason, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+         ON CONFLICT (key) DO UPDATE SET
+            id = excluded.id,
+            state = excluded.state,
+            version = excluded.version,
+            owner = excluded.owner,
+            next_step = excluded.next_step,
+            waiting_reason = excluded.waiting_reason,
+            updated_at = excluded.updated_at",
+        params![
+            case.key,
+            case.id,
+            case.state.as_str(),
+            case.version,
+            case.owner,
+            case.next_step,
+            case.waiting_reason,
+            case.created_at.to_rfc3339(),
+            case.updated_at.to_rfc3339()
+        ],
+    )?;
+    // Facts and confirmations are rewritten from the in-memory case, which only ever appends to
+    // them. Rewriting keeps the two views from drifting and loses nothing: the domain model has no
+    // operation that removes a confirmation or a fact.
+    transaction.execute(
+        "DELETE FROM case_facts WHERE case_id = ?1",
+        params![case.id],
+    )?;
+    for fact in &case.facts {
+        transaction.execute(
+            "INSERT INTO case_facts (case_id, reference, kind, observed_at, state)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                case.id,
+                fact.reference,
+                fact.kind.as_str(),
+                fact.observed_at.to_rfc3339(),
+                fact.state
+            ],
+        )?;
+    }
+    transaction.execute(
+        "DELETE FROM case_confirmations WHERE case_id = ?1",
+        params![case.id],
+    )?;
+    for (seq, confirmation) in case.confirmations.iter().enumerate() {
+        transaction.execute(
+            "INSERT INTO case_confirmations
+                (case_id, seq, confirmer, confirmed_at, verification, statement, evidence, case_version)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                case.id,
+                seq as i64,
+                confirmation.confirmer,
+                confirmation.confirmed_at.to_rfc3339(),
+                confirmation.verification,
+                confirmation.statement,
+                confirmation.evidence,
+                confirmation.case_version
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+fn write_action(transaction: &Transaction<'_>, action: &PendingAction) -> Result<()> {
+    let target = serde_json::to_string(&action.target).context("serialize action target")?;
+    transaction.execute(
+        "INSERT INTO pending_actions
+            (id, case_id, target, content, content_hash, status, approved_by, approved_hash,
+             approved_case_version, remote_id, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+         ON CONFLICT (id) DO UPDATE SET
+            target = excluded.target,
+            content = excluded.content,
+            content_hash = excluded.content_hash,
+            status = excluded.status,
+            approved_by = excluded.approved_by,
+            approved_hash = excluded.approved_hash,
+            approved_case_version = excluded.approved_case_version,
+            remote_id = excluded.remote_id,
+            updated_at = excluded.updated_at",
+        params![
+            action.id,
+            action.case_id,
+            target,
+            action.content,
+            action.content_hash,
+            action.status.as_str(),
+            action.approved_by,
+            action.approved_hash,
+            action.approved_case_version,
+            action.remote_id,
+            action.created_at.to_rfc3339(),
+            action.updated_at.to_rfc3339()
+        ],
+    )?;
+    Ok(())
+}
+
+fn read_action(row: &rusqlite::Row<'_>) -> Result<PendingAction> {
+    let target: String = row.get(2)?;
+    let status: String = row.get(5)?;
+    let id: String = row.get(0)?;
+    Ok(PendingAction {
+        id: id.clone(),
+        case_id: row.get(1)?,
+        target: serde_json::from_str(&target)
+            .with_context(|| format!("action {id} holds an unreadable target"))?,
+        content: row.get(3)?,
+        content_hash: row.get(4)?,
+        status: ActionStatus::parse(&status)
+            .with_context(|| format!("action {id} holds an unknown status {status:?}"))?,
+        approved_by: row.get(6)?,
+        approved_hash: row.get(7)?,
+        approved_case_version: row.get(8)?,
+        remote_id: row.get(9)?,
+        created_at: parse_db_time(&row.get::<_, String>(10)?)?,
+        updated_at: parse_db_time(&row.get::<_, String>(11)?)?,
+    })
 }
 
 #[cfg(test)]
@@ -437,5 +871,120 @@ mod tests {
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].event, "event.received");
         assert_eq!(entries[1].outcome, "done");
+    }
+
+    #[test]
+    fn a_case_survives_a_restart_with_its_facts_and_confirmations() {
+        use crate::case::{CaseState, FactKind, LinkedFact};
+        let store = Store::open_in_memory().unwrap();
+        let now = Utc::now();
+        let mut case = Case::new("github:oceanbase/powercontext#42", now);
+        case.transition(CaseState::Investigating, None, now)
+            .expect("investigate");
+        case.record_fact(
+            LinkedFact {
+                kind: FactKind::PullRequestMerged,
+                reference: "oceanbase/powercontext#2919".to_string(),
+                observed_at: now,
+                state: "merged".to_string(),
+            },
+            now,
+        )
+        .expect("record fact");
+        store.save_case(&case).unwrap();
+
+        let mut loaded = store.load_case(&case.key).unwrap().expect("case");
+        assert_eq!(loaded.state, CaseState::Investigating);
+        // A merged pull request is stored, and it changed nothing.
+        assert_eq!(loaded.facts.len(), 1);
+        assert_eq!(loaded.facts[0].reference, "oceanbase/powercontext#2919");
+
+        let version = loaded.version;
+        loaded
+            .resolve(
+                crate::case::Confirmation {
+                    confirmer: "ou_maintainer".to_string(),
+                    confirmed_at: now,
+                    verification: "1.6.0 / linux-amd64".to_string(),
+                    statement: "starts cleanly now".to_string(),
+                    evidence: "om_42".to_string(),
+                    case_version: version,
+                },
+                now,
+            )
+            .expect("resolve");
+        store.save_case(&loaded).unwrap();
+
+        let reloaded = store.load_case_by_id(&case.id).unwrap().expect("case");
+        assert_eq!(reloaded.state, CaseState::Resolved);
+        assert_eq!(reloaded.confirmations.len(), 1);
+        assert_eq!(
+            reloaded.confirmations[0].verification,
+            "1.6.0 / linux-amd64"
+        );
+        // The fact is still there: resolving does not erase what the platform reported.
+        assert_eq!(reloaded.facts.len(), 1);
+    }
+
+    #[test]
+    fn a_case_and_its_pending_action_are_written_together() {
+        use crate::outbox::{ActionTarget, PendingAction};
+        let store = Store::open_in_memory().unwrap();
+        let now = Utc::now();
+        let case = Case::new("github:oceanbase/powercontext#42", now);
+        let action = PendingAction::new(
+            "act_1",
+            &case.id,
+            ActionTarget::GithubIssue {
+                repository: "oceanbase/powercontext".to_string(),
+                title: "startup fails after upgrade".to_string(),
+            },
+            "body",
+            now,
+        );
+        store.commit_case_and_action(&case, Some(&action)).unwrap();
+        assert!(store.load_case(&case.key).unwrap().is_some());
+        let stored = store.load_action("act_1").unwrap().expect("action");
+        // The approval binding is the content digest, not the id: an id survives an edit.
+        assert_eq!(stored.content_hash, action.content_hash);
+        assert_eq!(stored.token(), action.token());
+        assert_eq!(store.actions_for_case(&case.id).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn only_unfinished_actions_are_reported_after_a_restart() {
+        use crate::outbox::{ActionTarget, PendingAction};
+        let store = Store::open_in_memory().unwrap();
+        let now = Utc::now();
+        let target = ActionTarget::GithubIssue {
+            repository: "oceanbase/powercontext".to_string(),
+            title: "t".to_string(),
+        };
+        let mut sent = PendingAction::new("act_sent", "CASE-1", target.clone(), "sent", now);
+        let token = sent.token();
+        sent.approve("ou_maintainer", &token, 1, now).unwrap();
+        sent.mark_sent(Some("https://example/1"), now);
+        store.save_action(&sent).unwrap();
+
+        let mut unknown = PendingAction::new("act_unknown", "CASE-1", target.clone(), "lost", now);
+        let token = unknown.token();
+        unknown.approve("ou_maintainer", &token, 1, now).unwrap();
+        unknown.mark_unknown(now);
+        store.save_action(&unknown).unwrap();
+
+        let pending = PendingAction::new("act_pending", "CASE-1", target, "waiting", now);
+        store.save_action(&pending).unwrap();
+
+        let open: Vec<String> = store
+            .open_actions()
+            .unwrap()
+            .into_iter()
+            .map(|action| action.id)
+            .collect();
+        // A sent action is finished. An unknown outcome and an unapproved one both need attention.
+        assert_eq!(
+            open,
+            vec!["act_pending".to_string(), "act_unknown".to_string()]
+        );
     }
 }

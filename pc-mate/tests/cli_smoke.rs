@@ -50,6 +50,26 @@ fn init_creates_settings_and_readable_state() {
     let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(value["tickets"], 0);
     assert_eq!(value["triageRecords"], 0);
+    // The case and action records are part of the readable state from the first run, so an operator
+    // never has to guess whether the database was created.
+    assert_eq!(value["cases"].as_array().map(Vec::len), Some(0));
+    assert_eq!(value["pendingActions"].as_array().map(Vec::len), Some(0));
+}
+
+#[test]
+fn init_applies_the_schema_instead_of_leaving_an_empty_file() {
+    let temp = tempfile::tempdir().unwrap();
+    assert!(binary()
+        .arg("init")
+        .arg(temp.path())
+        .output()
+        .unwrap()
+        .status
+        .success());
+    let database = temp.path().join(".pc-maintainer/state.db");
+    let bytes = std::fs::metadata(&database).expect("state.db").len();
+    // A zero-byte file looks like a database and answers no query.
+    assert!(bytes > 0, "state.db is empty");
 }
 
 #[test]
