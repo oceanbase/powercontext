@@ -4025,3 +4025,19 @@ POWERCONTEXT_SERVER_ACCESS_MODE=enforced POWERCONTEXT_SERVER_AUTH_TOKEN=qualific
   POWERCONTEXT_SERVER_RUNTIME_TAG_MAX_PER_ARTIFACT=64 POWERCONTEXT_SERVER_RUNTIME_TAG_MAX_QUERY_LABELS=20 \
   ~/pc-venv-tags/bin/powercontext server run --host 127.0.0.1 --port 8250 --no-env-file
 ```
+
+## Server 03a4bb50 candidate approval protocol qualification
+
+On 2026-11-30, the Python client exercised all thirteen Desktop HTTP operations against a loopback Server
+loaded from the installed wheel on macOS 15.7.3 (arm64), Python 3.14.6 and a fresh migrated SQLite database.
+The Server enforced static Bearer authentication and rejected an unauthenticated principal request with HTTP 401.
+The client checked identity, capabilities, principal, health, readiness and Server information, listed Scopes,
+resolved and read the default Scope, saved a Memory, verified its exact reference in FTS search, read its exact
+revision and original text, and read Scope statistics. This qualification covers the HTTP protocol.
+Native application and installed WebView acceptance require separate runs.
+
+- Profile `sqlite-candidate-approval-03a4bb50-v1`
+- Server source `03a4bb50850b907ee78b67dec0557ff30d3e2a4f`
+- Normalized OpenAPI SHA-256 `44bf89b77bead625d51da921ca317068041d1d5aea8dd8632bcfc0bf447bada3`
+- Wheel `powercontext-1.6.1.dev170+g03a4bb508-py3-none-any.whl`
+- Wheel SHA-256 `380896ffb866d60f616359a1f68023ce39df921f834cdf2eb46b5e729fd48255`
