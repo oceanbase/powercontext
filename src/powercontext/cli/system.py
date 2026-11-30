@@ -1653,8 +1653,8 @@ class CodexInstaller:
         if stored is not None and clear_codex_desktop_authorization(stored):
             return ["Windows user environment POWERCONTEXT_CODEX_AUTHORIZATION"], []
         return [], [
-            "The Windows user environment value POWERCONTEXT_CODEX_AUTHORIZATION does not match PowerContext's saved "
-            "Codex credential, so it stays; if setup wrote it, delete it from your user environment variables."
+            "The Windows user environment value POWERCONTEXT_CODEX_AUTHORIZATION can't be matched to PowerContext's "
+            "saved Codex credential, so it stays; if setup wrote it, delete it from your user environment variables."
         ]
 
     def verify(self) -> dict[str, Diagnostic]:

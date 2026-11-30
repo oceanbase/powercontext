@@ -811,7 +811,7 @@ def test_codex_remove_clears_the_desktop_value_without_client_settings(
     else:
         assert environment == {name: value}
         assert any(
-            note.startswith(f"The Windows user environment value {name} does not match") for note in result["notes"]
+            note.startswith(f"The Windows user environment value {name} can't be matched") for note in result["notes"]
         )
 
 
