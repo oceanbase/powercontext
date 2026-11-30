@@ -269,9 +269,11 @@ profile，再在同一个事务中读取最新正式标签。关闭向量时保�
 清除 embedding、profile 和输入摘要。SQLite 的全文辅助索引使用稳定的 Scope/Artifact 身份 token，
 不依赖 `VACUUM` 可能改变的 rowid。
 
-OceanBase 和 seekDB 的向量维度改变时，先在停服状态下清除派生向量、替换原生向量索引并调整
-current 和 alias 列的维度。该 DDL 可能独立提交，整个过程必须保持维护条件。维度相同但 profile 改变时，
-也会按目标 profile 为 active 和 merged 行重新准备向量；兼容的已存历史别名向量会保留。别名是派生状态，不是不可变向量归档。
+OceanBase 与嵌入式 SeekDB 的向量维度改变都会在任何向量索引或列 DDL 之前被拒绝。
+嵌入式 SeekDB 不支持修改现有原生 VECTOR 维度；请保持当前维度，或创建启用向量的新部署。OceanBase 的该 DDL 可能独立提交，
+整个过程必须保持维护条件。维度相同但 profile 改变时，active 和 merged 行都会按目标 profile 重新准备向量；
+兼容的已存历史别名向量会保留，别名是派生状态，不是不可变向量归档。
+失效的向量永远不会作为历史缓存保留。
 
 各行分别提交。中断后可能留下部分投影，保持停写并重复执行相同命令即可；重试复用兼容的已存向量，重新生成缺失或不兼容的向量，不使用进度表续跑。`--batch-size` 控制每批读取的身份数量（1–1000，默认 100），不是
 向量结果上限。JSON 输出包含 `profile_fingerprint`、`active_rows`、`obsolete_rows`、`alias_rows`、`obsolete_alias_rows`、

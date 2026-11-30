@@ -305,10 +305,12 @@ tags in that transaction. With vectors disabled, it retains body/full-text
 data and clears embedding, profile and input hashes. SQLite refreshes its derived FTS helper using stable
 Scope/Artifact identity tokens, independent of rowids changed by `VACUUM`.
 
-For OceanBase and seekDB, a changed vector dimension first clears the derived vectors, replaces the native
-vector index and reconfigures the current and alias columns offline. This DDL can commit independently; keep maintenance
-in force throughout the operation. Matching dimensions with a changed profile require active and merged rows to be embedded with
-the target profile. Compatible stored historical alias vectors are retained; aliases are derived state, not an immutable vector archive.
+For OceanBase and embedded SeekDB, a changed vector dimension is rejected before any vector-index
+or column DDL. Embedded SeekDB does not support changing an existing native VECTOR dimension; keep the current
+dimension or create a new vector-enabled deployment. OceanBase DDL can commit independently; keep maintenance
+in force throughout the operation. Matching dimensions with a changed profile require active and merged rows to be
+embedded with the target profile; compatible stored historical alias vectors are retained, and aliases are derived
+state, not an immutable vector archive. Invalidated vectors are never retained as a historical cache.
 
 Rows commit separately. An interrupted run can leave a partial projection; repeat the same command while
 writes remain stopped. It reuses compatible stored vectors and regenerates missing or incompatible ones rather than resuming through a progress table.

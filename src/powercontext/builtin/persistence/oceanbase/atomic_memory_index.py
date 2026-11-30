@@ -139,6 +139,32 @@ def oceanbase_atomic_memory_vector_sql(eligibility: str, /) -> str:
     )
 
 
+async def native_vector_dimension_error(
+    connection: AsyncConnection,
+    profile: EmbeddingProfile,
+    *,
+    current_table: str = "pc_atomic_memory_current",
+) -> str | None:
+    """Reject confirmed native cross-dimension transitions before any derived-schema DDL."""
+
+    if connection.dialect.name != "mysql":
+        return None
+    backend = {
+        "mysql+aseekdb": "embedded SeekDB",
+        "mysql+aoceanbase": "OceanBase",
+    }.get(connection.engine.url.drivername)
+    if backend is None:
+        return None
+    actual = await connection.scalar(_VECTOR_TYPE, {"table_name": current_table})
+    match = re.fullmatch(r"VECTOR\((\d+)\)", str(actual).strip(), flags=re.IGNORECASE)
+    if match is None or int(match[1]) == profile.dimension:
+        return None
+    return (
+        f"{backend} does not support changing the Atomic Memory VECTOR dimension; "
+        "keep the current dimension or create a new vector-enabled deployment"
+    )
+
+
 class OceanBaseAtomicMemoryIndex(RelationalAtomicMemoryIndex):
     """Native same-row retrieval; complete enumeration always uses exact L2.
 
@@ -263,6 +289,8 @@ class OceanBaseAtomicMemoryIndex(RelationalAtomicMemoryIndex):
 
         if connection.dialect.name != "mysql" or self.profile is None:
             raise AtomicMemoryIndexError("vector-schema", "Vector reconfiguration requires an OceanBase vector profile")
+        if error := await native_vector_dimension_error(connection, self.profile, current_table=self.table.name):
+            raise AtomicMemoryIndexError("vector-schema", error)
         try:
             expected = f"VECTOR({self.profile.dimension})"
             for table in (self.table, self.alias_table):
