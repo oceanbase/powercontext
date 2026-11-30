@@ -262,6 +262,8 @@ When a source is withdrawn or access narrows, immediately prevent PC-Mate from u
 
 Knowledge bases retain material and historical evidence. Live state such as whether a PR is currently merged or CI is currently passing is read through the collaboration adapter. Failed reads leave the state unconfirmed rather than treating a historical snapshot as current. Retrieval is limited to knowledge accessible to both the caller and answer audience; inaccessible knowledge bases are not fallback retrieval sources.
 
+Before initial use, the community maintainer selects and maintains the initial public documents and FAQ, identifying their sources and applicable versions, with retrieval provided by PC. If knowledge is not ready, PC-Mate states that evidence is insufficient and continues clarification and follow-up; local lesson files do not substitute for PC knowledge. Users can directly report “This answer is wrong.” PC-Mate retains the original answer and correction evidence and corrects the current problem. Corrections involving saved knowledge use PC update or retirement capabilities; one feedback message does not automatically overwrite historical knowledge.
+
 ## Memory and experience integration timing
 
 PC integration belongs to the unified execution flow, with the same rules for every channel:
@@ -278,6 +280,8 @@ PC integration belongs to the unified execution flow, with the same rules for ev
 Evidence jobs separately record pending synchronization, PC acceptance, and write failure, retaining returned exact references. If indexing or generation is asynchronous, verify processing completion and retrievability separately. Upload does not establish memory formation, and memory formation does not establish recall. Memory or Candidate operations depending on evidence wait for successful evidence writes; failures retain pending work without invented references.
 
 Synchronize only authorized task fragments and outcomes rather than entire group histories by default. Automatic evidence capture does not approve experience or Skills, and conversation compaction does not promote knowledge. Every subsequent reuse still checks permissions, current applicability, and valid revisions.
+
+The application prepares `PreparedContext` through HTTP `POST /v1/context/prepare` before model invocation; it is not a freely callable MCP tool for the model. Ordinary questions do not enable `include_reuse` or require a reuse binding. Distinguish knowledge reads from knowledge writes by business operation: reads may produce PC authorization audit and recall statistics. Those records do not establish captured problem evidence or formed memory, and the application does not promise zero database writes. Interface support and behavior depend on the deployed version, not historical MCP tool counts or source line numbers.
 
 ## PC capability mapping
 
@@ -386,6 +390,7 @@ Assign role owners and decision deadlines below before implementation reaches th
 | --- | --- | --- | --- |
 | Authorization management for initial groups, repositories, and approvers | Community maintainer | Before Stage A real-platform connection | Initial connection targets and approvers cannot be determined |
 | Deployment ownership, service Principal, and PC authorization configuration | Deployment owner and PC authorization maintainer | Before enabling PC capabilities in Stage A | Affected PC operations cannot run; retain pending work and continue problem tracking |
+| Initial public knowledge supply and maintenance | Community maintainer | Before first real questions | State evidence gaps and continue clarification and follow-up when no evidence is available |
 | Raw-evidence retention, withdrawal, and redaction rules | Community maintainer and data steward | Before first evidence storage or synchronization | Keep necessary state and source references; raw-content storage awaits configuration |
 | Reminder intervals, count limits, and model/tool budgets | Application owner and community maintainer | Before enabling automatic follow-up in Stage A | Use bounded defaults; the owner checks suitability for initial usage before launch |
 | Model and PC service versions and acceptance environment | Application owner | Before Stage A acceptance; recheck for Stage B | Effect comparisons are not reproducible; record versions before comparing |
