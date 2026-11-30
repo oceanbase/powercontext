@@ -159,9 +159,10 @@ def _profile_dependencies(directory: Path) -> dict[str, str]:
         manifest = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
         raise SetupError(f"Cannot read DSH profile manifest at {path}") from error  # noqa: TRY003
-    dependencies = manifest.get("dependencies") if isinstance(manifest, dict) else None
+    # A manifest that parses but has another shape may still register packages; treat it as unreadable too.
+    dependencies = manifest.get("dependencies", {}) if isinstance(manifest, dict) else None
     if not isinstance(dependencies, dict):
-        return {}
+        raise SetupError(f"Cannot read DSH profile manifest at {path}")  # noqa: TRY003
     return {name: value for name, value in dependencies.items() if isinstance(value, str)}
 
 

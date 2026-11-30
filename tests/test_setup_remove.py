@@ -999,7 +999,7 @@ def test_dsh_remove_keeps_a_checkout_that_a_local_marketplace_points_into(
 
 @pytest.mark.parametrize(
     ("removed", "broken"),
-    [("dsh", "opencode-tui"), ("dsh", "dsh-profile"), ("opencode", "dsh-profile")],
+    [("dsh", "opencode-tui"), ("dsh", "dsh-profile"), ("dsh", "dsh-profile-array"), ("opencode", "dsh-profile")],
 )
 def test_remove_keeps_a_checkout_when_another_agents_state_cannot_be_read(
     removed: str, broken: str, tmp_path: Path, monkeypatch, client_config: Path
@@ -1013,7 +1013,7 @@ def test_remove_keeps_a_checkout_when_another_agents_state_cannot_be_read(
     home = tmp_path / "dsh"
     _dsh_profiles(monkeypatch, home, {"web": {"powercontext-dsh": plugin} if removed == "dsh" else {}, "desktop": {}})
     unreadable = config / "tui.json" if broken == "opencode-tui" else home / "profiles" / "desktop" / "package.json"
-    unreadable.write_text("{not json", encoding="utf-8")
+    unreadable.write_text("[]" if broken == "dsh-profile-array" else "{not json", encoding="utf-8")
 
     code, payload = _remove(removed)
 
@@ -1026,12 +1026,15 @@ def test_remove_keeps_a_checkout_when_another_agents_state_cannot_be_read(
         note.startswith(f"Kept the source checkout {checkout} because ") and f"{unreadable} could not be read" in note
         for note in row["result"]["notes"]
     )
-    if (removed, broken) == ("dsh", "dsh-profile"):
+    if removed == "dsh" and broken != "opencode-tui":
         assert "dsh" in _saved_hosts(client_config)
 
 
+@pytest.mark.parametrize(
+    "content", ["{not json", "[]", '{"dependencies": []}'], ids=["invalid-json", "array", "dependencies-array"]
+)
 def test_dsh_remove_keeps_shared_state_while_another_profile_manifest_cannot_be_read(
-    tmp_path: Path, monkeypatch, client_config: Path
+    content: str, tmp_path: Path, monkeypatch, client_config: Path
 ) -> None:
     from powercontext.cli.authorization import credential_path, write_stored_authorization
 
@@ -1040,7 +1043,7 @@ def test_dsh_remove_keeps_shared_state_while_another_profile_manifest_cannot_be_
     home = tmp_path / "dsh"
     _dsh_profiles(monkeypatch, home, {"web": {"powercontext-dsh": source}, "desktop": {"powercontext-dsh": source}})
     manifest = home / "profiles" / "desktop" / "package.json"
-    manifest.write_text("{not json", encoding="utf-8")
+    manifest.write_text(content, encoding="utf-8")
     skill = home / "skills" / "powercontext-project-context"
     skill.mkdir(parents=True)
     (skill / "SKILL.md").write_text(
