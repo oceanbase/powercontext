@@ -996,7 +996,7 @@
   "ps_denied": "无权读取此 Scope 的处理状态。",
   "ps_previous": "当前显示上次查询结果。",
   "ps_refresh": "刷新状态",
-  "ps_details": "查看详情",
+  "ps_details": "查看产物处理详情",
   "ps_close": "关闭",
   "ps_queried": "查询时间",
   "ps_source": "Source 消费",

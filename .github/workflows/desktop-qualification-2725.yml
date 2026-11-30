@@ -16,8 +16,8 @@ jobs:
       CARGO_BUILD_JOBS: '2'
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_PROFILE_TEST_DEBUG: '0'
-      SERVER_COMMIT: 134602b0b3a7b6ed87623e2fdd889abf66410e1f
-      QUALIFICATION_ID: sqlite-processing-status-134602b0-v1
+      SERVER_COMMIT: f3775cb8b1d280a86ca9331a79a7aec2b80ebd66
+      QUALIFICATION_ID: sqlite-processing-status-f3775cb8-v1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:

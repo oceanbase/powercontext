@@ -481,6 +481,28 @@ def test_last_failed_attempt_is_scoped_and_clears_after_recovery(tmp_path):
     asyncio.run(scenario())
 
 
+def test_unavailable_local_observer_preserves_durable_status(tmp_path, monkeypatch):
+    def unavailable(self, scope):
+        raise RuntimeError
+
+    async def scenario():
+        async with _runtime(tmp_path) as (runtime, scopes):
+            await runtime.sources.for_scope(scopes[0]).capture(
+                CaptureSource(source_id="one", content="one", metadata={})
+            )
+            monkeypatch.setattr(ArtifactProcessingSupervisors, "observe_scope", unavailable)
+            runtime.artifact_processing_supervisor = ArtifactProcessingSupervisors(())
+            app = create_app(application=runtime)
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                response = await client.get(f"/v1/scopes/{scopes[0]}/processing-status", params={"family": "memory"})
+                assert response.status_code == 200, response.text
+                status = response.json()
+                assert status["progress"]["pending_inputs"] and status["progress"]["source_head"] == 1
+                assert status["executor"] is None and status["availability"]["executor"] == "unavailable"
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("age", [0, 60])
 def test_local_execution_observations_are_scoped_expiring_and_redacted(tmp_path, monkeypatch, age):
     async def scenario():

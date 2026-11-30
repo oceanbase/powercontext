@@ -110,8 +110,11 @@ def processing_status_response(value: ArtifactProcessingStatus) -> ArtifactProce
         and executor.scheduler_observed
         and executor.observed_at <= now < expires
     )
+    progress_availability = "not_applicable" if supported else "unavailable"
+    if progress is not None:
+        progress_availability = "unavailable" if progress.input_state == "unavailable" else "available"
     availability = {
-        "progress": "available" if progress else "not_applicable" if supported else "unavailable",
+        "progress": progress_availability,
         "invocation": "available" if value.invocation else "unavailable",
         "executor": "available" if executor else "unavailable",
         "block": "available" if value.family == "topic-memory" else "not_applicable" if supported else "unavailable",
