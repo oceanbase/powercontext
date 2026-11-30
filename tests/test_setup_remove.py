@@ -166,6 +166,41 @@ def test_workbuddy_remove_undoes_setup_and_keeps_user_configuration(
     assert payload["hosts"]["workbuddy"]["result"] == {"removed": [], "notes": []}
 
 
+@pytest.mark.parametrize(
+    "hooks",
+    [
+        None,
+        {"Stop": [{"hooks": [{"type": "command", "command": "echo stop"}]}]},
+        {
+            "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "echo mine"}]}],
+            "Stop": [{"hooks": [{"type": "command", "command": "echo stop"}]}],
+        },
+    ],
+    ids=["no-hooks", "other-event", "other-group"],
+)
+def test_workbuddy_remove_drops_the_containers_that_setup_created(
+    hooks: dict[str, Any] | None, tmp_path: Path, monkeypatch, client_config: Path, server_checks
+) -> None:
+    home = tmp_path / "workbuddy"
+    monkeypatch.setenv("WORKBUDDY_HOME", str(home))
+    monkeypatch.setenv("POWERCONTEXT_WORKBUDDY_AUTHORIZATION", "test-token")
+    checkout = tmp_path / "checkout"
+    write_workbuddy_plugin(checkout)
+    home.mkdir()
+    initial = {"theme": "dark"} | ({"hooks": hooks} if hooks is not None else {})
+    (home / "settings.json").write_text(json.dumps(initial), encoding="utf-8")
+    setup = CliRunner().invoke(create_cli([setup_app]), ["setup", "workbuddy", "--source", str(checkout)])
+    assert setup.exit_code == 0, setup.output
+
+    code, payload = _remove("workbuddy")
+
+    assert code == 0
+    assert payload["hosts"]["workbuddy"]["removal"] == "removed"
+    assert json.loads((home / "settings.json").read_text(encoding="utf-8")) == initial
+    # Setup created mcp.json; removal never deletes a file, so it stays without the server mapping.
+    assert json.loads((home / "mcp.json").read_text(encoding="utf-8")) == {}
+
+
 def test_workbuddy_remove_keeps_same_named_hook_files_without_powercontext_setup(
     tmp_path: Path, monkeypatch, client_config: Path
 ) -> None:
@@ -323,6 +358,64 @@ def test_zcode_remove_keeps_other_plugin_directories(
     assert _doctor("zcode")["checks"]["plugin"]["detail"] == "not registered"
 
 
+@pytest.mark.parametrize("initial", [None, {"model": "glm"}], ids=["no-config", "no-plugins-table"])
+def test_zcode_remove_drops_the_plugins_table_that_setup_created(
+    initial: dict[str, Any] | None, tmp_path: Path, monkeypatch, client_config: Path, server_checks
+) -> None:
+    from powercontext.cli import zcode
+
+    config_path = tmp_path / "home" / ".zcode" / "cli" / "config.json"
+    monkeypatch.setattr(zcode, "zcode_config_file", lambda: config_path)
+    monkeypatch.setattr(zcode, "zcode_executable", lambda: "zcode")
+    config_path.parent.mkdir(parents=True)
+    if initial is not None:
+        config_path.write_text(json.dumps(initial), encoding="utf-8")
+    checkout = tmp_path / "checkout"
+    write_zcode_checkout(checkout)
+    install_plugin("zcode", source=str(checkout), ref="unused")
+    assert json.loads(config_path.read_text(encoding="utf-8"))["plugins"]["enabled"] is True
+
+    code, payload = _remove("zcode")
+
+    assert code == 0
+    assert payload["hosts"]["zcode"]["removal"] == "removed"
+    assert json.loads(config_path.read_text(encoding="utf-8")) == (initial or {})
+
+
+@pytest.mark.parametrize(
+    ("initial", "expected"),
+    [
+        (None, {"$schema": "https://opencode.ai/tui.json"}),
+        ('{"theme": "dark"}\n', {"theme": "dark"}),
+        ('// keep this comment\n{\n  "plugin": [], // mine\n  "theme": "dark",\n}\n', {"theme": "dark"}),
+    ],
+    ids=["no-config", "no-plugin-key", "commented"],
+)
+def test_opencode_remove_drops_the_plugin_array_that_it_empties(
+    initial: str | None, expected: dict[str, Any], tmp_path: Path, monkeypatch, client_config: Path
+) -> None:
+    import powercontext.cli.opencode as opencode_cli
+
+    config = tmp_path / "config"
+    config.mkdir()
+    if initial is not None:
+        (config / "tui.jsonc").write_text(initial, encoding="utf-8")
+    monkeypatch.setattr(git_source, "clone_github_source", lambda _source, _ref, target: write_opencode_plugin(target))
+    _patch_opencode_runtime(tmp_path, monkeypatch, tmp_path / "unused", config)
+    install_plugin("opencode", source="oceanbase/powercontext", ref="master")
+    tui = next(path for path in (config / "tui.json", config / "tui.jsonc") if path.is_file())
+
+    code, payload = _remove("opencode")
+
+    assert code == 0
+    assert payload["hosts"]["opencode"]["removal"] == "removed"
+    text = tui.read_text(encoding="utf-8")
+    assert json.loads(opencode_cli._strip_jsonc(text)) == expected
+    if initial is not None and "//" in initial:
+        assert "// keep this comment" in text
+        assert "// mine" in text
+
+
 def test_opencode_remove_keeps_user_tui_entries_and_deletes_its_checkout(
     tmp_path: Path, monkeypatch, client_config: Path
 ) -> None:
@@ -402,9 +495,18 @@ class _FakeClaude:
         return CompletedProcess(command, 0, json.dumps(result) if output else "", "")
 
 
-@pytest.mark.parametrize("user_statusline", [False, True])
+@pytest.mark.parametrize(
+    ("user_statusline", "uninstall_drops_options"),
+    [(False, False), (True, False), (False, True)],
+    ids=["plain", "user-statusline", "uninstall-drops-options"],
+)
 def test_claude_code_remove_keeps_user_settings(
-    tmp_path: Path, monkeypatch, client_config: Path, server_checks, user_statusline: bool
+    tmp_path: Path,
+    monkeypatch,
+    client_config: Path,
+    server_checks,
+    user_statusline: bool,
+    uninstall_drops_options: bool,
 ) -> None:
     from powercontext.cli import system
     from powercontext.cli.authorization import credential_path
@@ -415,6 +517,16 @@ def test_claude_code_remove_keeps_user_settings(
     fake = _FakeClaude(tmp_path / "powercontext" / "plugins" / "claude-code")
     monkeypatch.setattr(system, "which", lambda name: f"/usr/bin/{name}")
     monkeypatch.setattr(system, "_run_claude", fake)
+    if uninstall_drops_options:  # As Claude Code does, leaving the mapping that setup created empty.
+
+        def uninstall(*arguments: str) -> CompletedProcess[str]:
+            if arguments[:2] == ("plugin", "uninstall"):
+                settings = json.loads((claude_home / "settings.json").read_text(encoding="utf-8"))
+                del settings["pluginConfigs"][arguments[2]]
+                (claude_home / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
+            return fake(*arguments)
+
+        monkeypatch.setattr(system, "_run_claude", uninstall)
     claude_home.mkdir()
     statusline = {"type": "command", "command": "my-status"}
     initial = {"permissions": {"allow": ["Bash(ls)"]}} | ({"statusLine": statusline} if user_statusline else {})
@@ -429,7 +541,7 @@ def test_claude_code_remove_keeps_user_settings(
 
     assert (fake.plugins, fake.marketplaces) == ([], [])
     settings = json.loads((claude_home / "settings.json").read_text(encoding="utf-8"))
-    assert settings == initial | {"pluginConfigs": {}}
+    assert settings == initial
     assert not credential_path("claude-code").exists()
     assert _doctor("claude-code")["checks"]["plugin"]["detail"] == "PowerContext plugin is not installed"
 

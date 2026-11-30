@@ -317,6 +317,34 @@ def _rewrite_jsonc_plugin_array(text: str, plugins: list[object]) -> str | None:
     return f"{text[:start]}{serialized}{text[end:]}"
 
 
+def _drop_jsonc_plugin_member(text: str) -> str | None:
+    """Delete the top-level ``"plugin"`` member so surrounding JSONC comments survive, or None when unsure how."""
+
+    span = _plugin_array_span(text)
+    if span is None:
+        return None
+    start, end = span
+    key = text.rfind('"plugin"', 0, start)
+    after = _skip_jsonc_space(text, end)
+    if after < len(text) and text[after] == ",":
+        following = after + 1
+        while following < len(text) and text[following].isspace():
+            following += 1
+        if following < len(text) and text[following] != "}":
+            return text[:key] + text[following:]  # The next member takes over this one's indentation.
+        start = after + 1  # A trailing comma: drop it with the member, as for the last member.
+    else:
+        start = end
+    before = key
+    while before > 0 and text[before - 1].isspace():
+        before -= 1
+    if before > 0 and text[before - 1] == ",":
+        return text[: before - 1] + text[start:]
+    if before > 0 and text[before - 1] == "{":
+        return text[:before] + text[start:]
+    return None
+
+
 def _strip_jsonc(text: str) -> str:
     # OpenCode accepts tui.jsonc, so comments and trailing commas are valid user
     # configuration. Strings are copied verbatim so "http://..." survives.
@@ -628,8 +656,13 @@ class OpenCodeInstaller:
             owned = [entry for entry in plugins if _owns_tui_entry(entry, target=plugin)]
             if owned:
                 kept = [entry for entry in plugins if entry not in owned]
-                text = _rewrite_jsonc_plugin_array(config_path.read_text(encoding="utf-8"), kept)
-                payload["plugin"] = kept
+                original = config_path.read_text(encoding="utf-8")
+                if kept:
+                    text = _rewrite_jsonc_plugin_array(original, kept)
+                    payload["plugin"] = kept
+                else:  # Setup creates the plugin array when it is missing, so an emptied one goes.
+                    text = _drop_jsonc_plugin_member(original) or _rewrite_jsonc_plugin_array(original, kept)
+                    del payload["plugin"]
                 writes[config_path] = (text if text is not None else json.dumps(payload, indent=2) + "\n").encode()
                 unused, notes = retained_checkouts(
                     ((OPENCODE_TUI_USER, path) for entry in owned if (path := _tui_entry_path(entry)) is not None),

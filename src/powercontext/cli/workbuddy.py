@@ -264,7 +264,13 @@ def _drop_powercontext_hook(settings: dict[str, Any]) -> bool:
                 matcher["hooks"] = remaining
         kept.append(matcher)
     if changed:
-        cast(dict[str, Any], hooks)["UserPromptSubmit"] = kept
+        events = cast(dict[str, Any], hooks)
+        if kept:
+            events["UserPromptSubmit"] = kept
+        else:  # Setup creates these containers when they are missing, so drop the ones that removal left empty.
+            del events["UserPromptSubmit"]
+            if not events:
+                del settings["hooks"]
     return changed
 
 
@@ -460,6 +466,8 @@ class WorkBuddyInstaller:
         )
         servers = config.get("mcpServers")
         if isinstance(servers, dict) and servers.pop(WORKBUDDY_PLUGIN_NAME, None) is not None:
+            if not servers:
+                del config["mcpServers"]
             writes[mcp_file] = (json.dumps(config, ensure_ascii=False, indent=2) + "\n").encode()
             removed.append(f"{mcp_file} mcpServers.{WORKBUDDY_PLUGIN_NAME}")
         if _owned_workbuddy_skill(skill) and not skill.is_symlink():

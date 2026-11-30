@@ -1268,6 +1268,21 @@ def _claude_config_dir() -> Path:
     return Path(configured).expanduser() if configured else Path.home() / ".claude"
 
 
+def _drop_plugin_options(settings: dict[str, Any], plugin_id: str, *, uninstalled: bool) -> list[str]:
+    """Drop the plugin's options, and the ``pluginConfigs`` mapping that setup creates once removal leaves it empty.
+
+    ``uninstalled`` says this removal uninstalled the plugin, which drops its options itself.
+    """
+    configs = settings.get("pluginConfigs")
+    if not isinstance(configs, dict):
+        return []
+    changed = [f"pluginConfigs.{plugin_id}"] if configs.pop(plugin_id, None) is not None else []
+    if not configs and (changed or uninstalled):
+        del settings["pluginConfigs"]
+        return changed or ["pluginConfigs"]
+    return changed
+
+
 def claude_checkout_links() -> tuple[list[tuple[str, Path]], list[str]]:
     """Name Claude Code's directory marketplaces; Claude Code reports a load error once one is gone."""
     path = _claude_config_dir() / "plugins" / "known_marketplaces.json"
@@ -1841,10 +1856,12 @@ class ClaudeInstaller:
         removed: list[str] = []
         cli_available = which("claude") is not None
         plugins: object = None
+        uninstalled = False
         if cli_available:
             if _claude_plugin(_run_claude_json("plugin", "list"), scope="user") is not None:
                 _run_claude("plugin", "uninstall", plugin_id, "--scope", "user")
                 removed.append(f"Claude Code plugin {plugin_id}")
+                uninstalled = True
             plugins = _run_claude_json("plugin", "list")
             marketplace_used = isinstance(plugins, list) and any(
                 isinstance(item, dict) and str(item.get("id", "")).endswith(f"@{CLAUDE_MARKETPLACE_NAME}")
@@ -1865,16 +1882,10 @@ class ClaudeInstaller:
         if _is_powercontext_statusline(settings.get("statusLine")):
             del settings["statusLine"]
             changed.append("statusLine")
-        plugin_configs = settings.get("pluginConfigs")
         # Claude Code drops these options on uninstall; an earlier manual uninstall may have left them. Without the
         # CLI an installed plugin cannot be ruled out, so its options stay.
-        if (
-            cli_available
-            and _claude_plugin(plugins) is None
-            and isinstance(plugin_configs, dict)
-            and plugin_configs.pop(plugin_id, None) is not None
-        ):
-            changed.append(f"pluginConfigs.{plugin_id}")
+        if cli_available and _claude_plugin(plugins) is None:
+            changed += _drop_plugin_options(settings, plugin_id, uninstalled=uninstalled)
         if changed:
             write_bytes(settings_file, (json.dumps(settings, indent=2) + "\n").encode())
             removed.extend(f"{settings_file} {name}" for name in changed)

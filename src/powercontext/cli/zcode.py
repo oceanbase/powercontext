@@ -323,6 +323,10 @@ class ZCodeInstaller:
         plugins = config.get("plugins", {})
         if str(destination) in plugins.get("dirs", []):
             plugins["dirs"] = [item for item in plugins["dirs"] if item != str(destination)]
+            if plugins == {"enabled": True, "dirs": []}:  # Exactly the table that setup creates when it is missing.
+                del config["plugins"]
+            elif not plugins["dirs"]:
+                del plugins["dirs"]
             writes[config_path] = (json.dumps(config, ensure_ascii=False, indent=2) + "\n").encode()
             removed.append(f"{config_path} plugins.dirs {destination}")
         if (destination / OWNER_MARKER).is_file() and not destination.is_symlink():
