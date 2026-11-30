@@ -14,10 +14,13 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import shutil
 import subprocess
 import sys
+import tarfile
 from pathlib import Path
 
 import pytest
@@ -408,8 +411,11 @@ def test_mise_bootstrap_does_not_publish_partial_successful_install(tmp_path: Pa
         assert "skipping" in result.stdout.lower()
 
 
-@pytest.mark.parametrize("changed_input", ["source", "included-fixture"])
-def test_cargo_restore_rebuilds_workspace_inputs_and_preserves_dependencies(tmp_path: Path, changed_input: str) -> None:
+@pytest.mark.parametrize("changed_input", ["source", "included-fixture", "build-script"])
+@pytest.mark.parametrize("dependency_source", ["path", "missing-registry-config", "incomplete-registry-index"])
+def test_cargo_restore_rebuilds_workspace_inputs_and_preserves_dependencies(
+    tmp_path: Path, changed_input: str, dependency_source: str
+) -> None:
     cargo = shutil.which("cargo")
     if cargo is None:
         pytest.skip("requires a Rust toolchain; also exercised in the Linux runner image")
@@ -418,32 +424,92 @@ def test_cargo_restore_rebuilds_workspace_inputs_and_preserves_dependencies(tmp_
     dependency = workspace / "dep"
     for directory in (app, dependency):
         (directory / "src").mkdir(parents=True)
-    (workspace / "Cargo.toml").write_text('[workspace]\nmembers=["app"]\nexclude=["dep"]\nresolver="2"\n')
-    (app / "Cargo.toml").write_text(
-        '[package]\nname="cache-fixture-app"\nversion="0.1.0"\nedition="2021"\n'
-        '[dependencies]\ncache-fixture-dep={path="../dep"}\n'
+    (workspace / "Cargo.toml").write_text(
+        '[workspace]\nmembers=["app"]\nexclude=["dep"]\nresolver="2"\n[profile.cache-check]\ninherits="dev"\n'
     )
-    (dependency / "Cargo.toml").write_text('[package]\nname="cache-fixture-dep"\nversion="0.1.0"\n')
+    dependency_name = "cache-fixture-app-dep"  # A workspace-name prefix must not match this dependency.
+    (dependency / "Cargo.toml").write_text(f'[package]\nname="{dependency_name}"\nversion="0.1.0"\n')
     (dependency / "src/lib.rs").write_text("pub fn value() -> u32 { 7 }\n")
+    dependency_spec = '{path="../dep"}'
+    unavailable = None
+    if dependency_source != "path":
+        # A real local registry keeps this regression offline and independent of
+        # public index availability while still exercising registry resolution.
+        registry = tmp_path / "registry"
+        entry = registry / "index" / "ca" / "ch" / dependency_name
+        entry.parent.mkdir(parents=True)
+        archive_path = registry / f"{dependency_name}-0.1.0.crate"
+        with tarfile.open(archive_path, "w:gz") as archive:
+            archive.add(dependency, arcname=f"{dependency_name}-0.1.0")
+        entry.write_text(
+            json.dumps({
+                "name": dependency_name,
+                "vers": "0.1.0",
+                "deps": [],
+                "cksum": hashlib.sha256(archive_path.read_bytes()).hexdigest(),
+                "features": {},
+                "yanked": False,
+            })
+            + "\n"
+        )
+        config = tmp_path / ".cargo" / "config.toml"
+        config.parent.mkdir()
+        config.write_text(
+            '[source.crates-io]\nreplace-with="fixture"\n'
+            f"[source.fixture]\nlocal-registry={json.dumps(str(registry))}\n"
+        )
+        unavailable = config if dependency_source == "missing-registry-config" else entry
+        dependency_spec = '"=0.1.0"'
+    (app / "Cargo.toml").write_text(
+        '[package]\nname="cache-fixture-app"\nversion="0.1.0"\nedition="2021"\nautobins=false\n'
+        '[[bin]]\nname="fixture-command"\npath="src/main.rs"\n'
+        f"[dependencies]\n{dependency_name}={dependency_spec}\n"
+    )
     source = app / "src/main.rs"
     fixture = tmp_path / "fixture.txt"
     fixture.write_text("A")
     if changed_input == "included-fixture":
         source.write_text(
-            'fn main() { println!("{} {}", include_str!("../../../fixture.txt"), cache_fixture_dep::value()); }\n'
+            'fn main() { println!("{} {}", include_str!("../../../fixture.txt"), cache_fixture_app_dep::value()); }\n'
+        )
+        changed_file = fixture
+    elif changed_input == "build-script":
+        source.write_text(
+            'fn main() { println!("{} {}", include_str!(concat!(env!("OUT_DIR"), "/value")), '
+            "cache_fixture_app_dep::value()); }\n"
+        )
+        (app / "build.rs").write_text(
+            'fn main() { let output = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("value"); '
+            'if !output.exists() { std::fs::write(output, std::fs::read("../../fixture.txt").unwrap()).unwrap(); } }\n'
         )
         changed_file = fixture
     else:
-        source.write_text('fn main() { println!("A {}", cache_fixture_dep::value()); }\n')
+        source.write_text('fn main() { println!("A {}", cache_fixture_app_dep::value()); }\n')
         changed_file = source
     original_mtime = changed_file.stat().st_mtime_ns
-    command = [cargo, "run", "--offline", "--quiet", "--manifest-path", str(workspace / "Cargo.toml")]
-    first = subprocess.run(command, capture_output=True, text=True, check=True)
+    environment = {**os.environ, "CARGO_HOME": str(tmp_path / "cargo-home")}
+    version = subprocess.run([cargo, "-vV"], env=environment, capture_output=True, text=True, check=True)
+    triple = next(line.removeprefix("host: ") for line in version.stdout.splitlines() if line.startswith("host: "))
+    target = tmp_path / "compiled"
+    command = [
+        cargo,
+        "run",
+        "--offline",
+        "--quiet",
+        "--manifest-path",
+        str(workspace / "Cargo.toml"),
+        "--target-dir",
+        str(target),
+        "--target",
+        triple,
+        "--profile",
+        "cache-check",
+    ]
+    first = subprocess.run(command, cwd=tmp_path, env=environment, capture_output=True, text=True, check=True)
     assert first.stdout.strip() == "A 7"
-    target = workspace / "target"
     snapshot = tmp_path / "snapshot"
     shutil.copytree(target, snapshot)
-    dependency_artifact = next(target.glob("debug/deps/libcache_fixture_dep-*.rlib"))
+    dependency_artifact = next(target.glob(f"{triple}/cache-check/deps/libcache_fixture_app_dep-*.rlib"))
     dependency_mtime = dependency_artifact.stat().st_mtime_ns
     changed_file.write_text(changed_file.read_text().replace("A", "B"))
     os.utime(changed_file, ns=(original_mtime, original_mtime))
@@ -452,11 +518,24 @@ def test_cargo_restore_rebuilds_workspace_inputs_and_preserves_dependencies(tmp_
     # An archive can be newer than this job's checkout. Cargo's mtime check alone
     # can then accept a different PR's workspace binary as fresh, including an
     # exact key hit when an embedded fixture lives outside the Cargo workspace.
-    stale = subprocess.run(command, capture_output=True, text=True, check=True)
+    stale = subprocess.run(command, cwd=tmp_path, env=environment, capture_output=True, text=True, check=True)
     assert stale.stdout.strip() == "A 7"
-    result, _, _ = run_cache(tmp_path, "cargo-clean", CI_CACHE_WORKSPACES="gateway -> target")
+    registry_state = b""
+    if unavailable is not None:
+        registry_state = unavailable.read_bytes()
+        unavailable.unlink()
+    result, _, _ = run_cache(
+        tmp_path,
+        "cargo-clean",
+        CI_CACHE_WORKSPACES="gateway -> ../compiled",
+        CARGO_HOME=environment["CARGO_HOME"],
+    )
     assert result.returncode == 0, result.stderr
-    rebuilt = subprocess.run(command, capture_output=True, text=True, check=True)
+    # Dependency setup may restore its configuration/index only after the build
+    # snapshot helper. Invalidating workspace units must not resolve that index.
+    if unavailable is not None:
+        unavailable.write_bytes(registry_state)
+    rebuilt = subprocess.run(command, cwd=tmp_path, env=environment, capture_output=True, text=True, check=True)
     assert rebuilt.stdout.strip() == "B 7"
     assert dependency_artifact.stat().st_mtime_ns == dependency_mtime
 

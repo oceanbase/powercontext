@@ -171,13 +171,16 @@ from langgraph.prebuilt import create_react_agent
 from powercontext_langgraph import PowerContextScope, powercontext_remember, powercontext_search
 
 
-def gateway_agent(thread_id: str):
+def gateway_agent(thread_id: str, scope_id: str):
     model = ChatOpenAI(
         model="approved-model",
         base_url="http://127.0.0.1:8787/gateway/v1",
         api_key=os.environ["PC_GATEWAY_KEY"],
         use_responses_api=True,
-        default_headers={"X-PowerContext-Conversation-ID": thread_id},
+        default_headers={
+            "X-PowerContext-Conversation-ID": thread_id,
+            "X-PowerContext-Scope-ID": scope_id,
+        },
     )
     return create_react_agent(
         model,
@@ -192,16 +195,23 @@ gateway. A thread in which the model called `powercontext_context` keeps that re
 custom graph, remove the recall node and have the model step read `messages`: `llm_input_messages` is graph state, so
 the checkpointer keeps the last recalled context there.
 
-`PC_GATEWAY_KEY` holds the gateway's `PC_GATEWAY_API_KEY` value. The header names the conversation: use the thread ID or
-another stable ID per conversation, of 1 to 256 visible ASCII characters, and never one ID for every conversation. A
-combined deployment (`PC_GATEWAY_CORE_UDS`) prepares once per user message of a conversation and replays that context to
-the tool-loop steps of the message. Without the header, it infers the conversation from the opening of the request:
-`ChatOpenAI` sends the thread's full history on every call unless `use_previous_response_id=True`, and a history that
-opens with system messages and a user message qualifies. The header still keeps apart conversations that open the same
-way, and gives capture and prefix extraction a conversation identity that stays the same across gateway restarts; an
-inferred ID is local to the gateway process and serves only preparation replay. A standalone gateway
-(`PC_GATEWAY_CORE_BASE`) injects only with `PC_GATEWAY_INJECTION=on`. See [Gateway context
-injection](../operate/deploy-server.md#gateway-context-injection).
+`PC_GATEWAY_KEY` holds the gateway's `PC_GATEWAY_API_KEY` value. `X-PowerContext-Conversation-ID` names the
+conversation: use the thread ID or another stable ID per conversation, of 1 to 256 visible ASCII characters, and never
+one ID for every conversation. A combined deployment (`PC_GATEWAY_CORE_UDS`) prepares once per user message of a
+conversation and replays that context to the tool-loop steps of the message. Without that header, it infers the
+conversation from the opening of the request: `ChatOpenAI` sends the thread's full history on every call unless
+`use_previous_response_id=True`, and a history that opens with system messages and a user message qualifies. The
+conversation header still keeps apart conversations that open the same way, and gives capture and prefix extraction a
+conversation identity that stays the same across gateway restarts; an inferred ID is local to the gateway process and
+serves only preparation replay. A standalone gateway (`PC_GATEWAY_CORE_BASE`) injects only with
+`PC_GATEWAY_INJECTION=on`. See [Gateway context injection](../operate/deploy-server.md#gateway-context-injection).
+
+`X-PowerContext-Scope-ID` selects the Scope in which the gateway prepares and captures the conversation, and Core
+checks each of its requests in that Scope. Pass the Scope the tools resolve for the run, as described in
+[Resolve the scope](#resolve-the-scope), so that they search and write the Memory the gateway recalls, and send the
+same Scope on every request of a conversation. Without the header, the gateway uses `PC_GATEWAY_DEFAULT_SCOPE`. Any
+client that can call the gateway can select any Scope that the gateway's Core credential can access; see
+[Gateway request Scope](../operate/deploy-server.md#gateway-request-scope).
 
 Use the Responses route (`use_responses_api=True`). There the gateway calls the model without streaming, captures the
 checked response, and replays it as a stream to a client that streams. On the Chat Completions route, an enforcing Core
@@ -214,13 +224,19 @@ Configure Core and the gateway as well:
   enforcing rules: an enforcing Core withholds a Responses request without `store: false` or without an output limit
   within the target's token budget, and the gateway returns HTTP 400. Restart the gateway after changing the mode,
   because it discovers the mode at startup.
-- Core needs a target for the profile that `PC_GATEWAY_UPSTREAM_PROFILE` names (`default` unless set), in every privacy
-  mode. Without one, Core withholds each request with `target_unsupported` and the gateway returns HTTP 400. See
-  [Configure a supported target](../operate/inference-protection.md#configure-a-supported-target).
-- Set `PC_GATEWAY_UPSTREAM_URL_RESPONSES` and `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` to the provider's Responses
-  endpoint and key, `PC_GATEWAY_SEDIMENT=on`, and `PC_GATEWAY_CORE_TOKEN` when Core enforces authentication.
-- The gateway prepares and captures every conversation in the one Scope that `PC_GATEWAY_DEFAULT_SCOPE` names. Set it to
-  the Scope the tools resolve, so that they search and write the Memory the gateway recalls.
+- For this Responses route, set `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` to a Core target whose endpoint,
+  `openai-responses` protocol and model match the request. Without it, the route returns HTTP 501
+  `responses_route_disabled`. Set `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` to the provider key and
+  `PC_GATEWAY_SEDIMENT=on`. Do not set `PC_GATEWAY_UPSTREAM_URL*`; these legacy variables prevent startup.
+- Set a nonempty `PC_GATEWAY_API_KEY` even on loopback, and set `PC_GATEWAY_CORE_TOKEN` to an authenticated service
+  identity. Core access control must be `enforced`; grant it `gateway.user` on every Scope that requests select with
+  `X-PowerContext-Scope-ID`, not only on `PC_GATEWAY_DEFAULT_SCOPE`, and `server.observer` on the Server resource for
+  `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID` (default `powercontext`). Because this guide enables capture, grant
+  `scope.contributor` (which includes `scope.read`) on those Scopes rather than `scope.viewer`.
+  See [Gateway authentication and target requirements](../operate/deploy-server.md#gateway-model-destination).
+- Set `PC_GATEWAY_DEFAULT_SCOPE` to the Scope for requests without `X-PowerContext-Scope-ID`. If the application does
+  not send the header, set it to the Scope the tools resolve, so that they search and write the Memory the gateway
+  recalls.
 
 ## Why this package does not implement `BaseStore`
 
