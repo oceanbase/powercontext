@@ -112,6 +112,8 @@ pub enum ActionStatus {
     /// The request left the process and the outcome is not known. Never resent blindly.
     Unknown,
     Failed,
+    /// The problem was resolved before anyone approved this, so it must never be published.
+    Cancelled,
 }
 
 impl ActionStatus {
@@ -122,6 +124,7 @@ impl ActionStatus {
             Self::Sent => "sent",
             Self::Unknown => "unknown",
             Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
         }
     }
 
@@ -132,6 +135,7 @@ impl ActionStatus {
             "sent" => Self::Sent,
             "unknown" => Self::Unknown,
             "failed" => Self::Failed,
+            "cancelled" => Self::Cancelled,
             _ => return None,
         })
     }
@@ -212,6 +216,26 @@ impl PendingAction {
         self.approved_by = Some(approver.trim().to_string());
         self.approved_hash = Some(self.content_hash.clone());
         self.approved_case_version = Some(case_version);
+        self.updated_at = now;
+        Ok(())
+    }
+
+    /// Retire the action because the problem it was written for no longer needs it.
+    ///
+    /// Only an action that never left the process can be retired: `Sent` has a remote id to keep, and
+    /// `Unknown` may or may not have been created, so calling either "cancelled" would assert
+    /// something this service cannot know.
+    pub fn cancel(&mut self, now: DateTime<Utc>) -> Result<(), OutboxError> {
+        match self.status {
+            ActionStatus::Pending | ActionStatus::Approved | ActionStatus::Failed => {}
+            other => {
+                return Err(OutboxError::IllegalTransition {
+                    from: other.as_str().to_string(),
+                    to: ActionStatus::Cancelled.as_str().to_string(),
+                });
+            }
+        }
+        self.status = ActionStatus::Cancelled;
         self.updated_at = now;
         Ok(())
     }
@@ -430,5 +454,39 @@ mod tests {
         assert_eq!(parse_approval("确认写入 act_1 abc"), None);
         // A non-hex token is not a digest.
         assert_eq!(parse_approval("确认写入 act_1 zzzzzzzz"), None);
+    }
+
+    #[test]
+    fn only_an_action_that_never_left_the_process_can_be_cancelled() {
+        let now = Utc::now();
+        let mut pending = action();
+        pending.cancel(now).expect("cancel pending");
+        assert_eq!(pending.status, ActionStatus::Cancelled);
+        // Cancelling twice is not an error state, it is a second attempt at the same result.
+        assert_eq!(
+            pending.cancel(now).expect_err("already cancelled").code(),
+            "illegal_transition"
+        );
+
+        // A sent action has a remote id: calling it cancelled would hide a real issue.
+        let mut sent = action();
+        sent.approve("alice", &sent.token(), 1, now)
+            .expect("approve");
+        sent.mark_sent(Some("https://example/1"), now);
+        assert_eq!(
+            sent.cancel(now)
+                .expect_err("sent cannot be cancelled")
+                .code(),
+            "illegal_transition"
+        );
+
+        // An unknown outcome is exactly the state where this service does not know.
+        let mut unknown = action();
+        unknown
+            .approve("alice", &unknown.token(), 1, now)
+            .expect("approve");
+        unknown.mark_unknown(now);
+        assert!(unknown.cancel(now).is_err());
+        assert_eq!(unknown.status, ActionStatus::Unknown);
     }
 }

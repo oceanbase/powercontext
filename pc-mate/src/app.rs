@@ -560,6 +560,9 @@ impl App {
                 match case.resolve(confirmation, now) {
                     Ok(()) => {
                         self.store.save_case(&case)?;
+                        // A resolved problem keeps no offer to publish. Without this the pending
+                        // action stays approvable and `status` counts it for the rest of time.
+                        let cancelled = self.store.cancel_actions_for_case(&case.id, now)?;
                         self.store.record_audit(&AuditEntry {
                             at: now,
                             event: "case.resolved".to_string(),
@@ -572,10 +575,15 @@ impl App {
                             "case resolved by {}: {}",
                             trigger.actor, case.id
                         ))?;
+                        let withdrawn = if cancelled == 0 {
+                            String::new()
+                        } else {
+                            format!("同时撤回了 {cancelled} 个尚未批准的建单动作。")
+                        };
                         self.reply(
                             trigger,
                             &format!(
-                                "已记录确认并将 {} 标记为已解决。验证条件与证据已保存。",
+                                "已记录确认并将 {} 标记为已解决。验证条件与证据已保存。{withdrawn}",
                                 case.id
                             ),
                         )
@@ -615,12 +623,40 @@ impl App {
             self.reply(trigger, "机器人身份不能批准对外发布。").await?;
             return Ok(());
         }
-        let version = self
-            .store
-            .load_case_by_id(&action.case_id)?
-            .map(|case| case.version)
-            .unwrap_or_default();
+        // The text was written for a problem that was open when it was proposed. If the problem has
+        // been resolved since, publishing now would open an issue about something already fixed, so
+        // the approval is refused and the offer is retired instead of honoured.
+        let Some(case) = self.store.load_case_by_id(&action.case_id)? else {
+            self.reply(trigger, "这个动作关联的问题记录已不存在，不会对外发布。")
+                .await?;
+            return Ok(());
+        };
         let now = Utc::now();
+        if case.is_terminal() {
+            action.cancel(now)?;
+            self.store.save_action(&action)?;
+            self.store.record_audit(&AuditEntry {
+                at: now,
+                event: "action.cancelled".to_string(),
+                trigger_id: Some(trigger.id.clone()),
+                actor: Some(trigger.actor.clone()),
+                outcome: "cancelled".to_string(),
+                detail: Some(format!(
+                    "action={} case={} reason=resolved",
+                    action.id, case.id
+                )),
+            })?;
+            self.reply(
+                trigger,
+                &format!(
+                    "{} 已标记为已解决，这个建单动作不再需要，已撤回；没有对外发布任何内容。若问题重现，请重新报告。",
+                    case.id
+                ),
+            )
+            .await?;
+            return Ok(());
+        }
+        let version = case.version;
         if let Err(error) = action.approve(&trigger.actor, &approval.token, version, now) {
             self.reply(
                 trigger,

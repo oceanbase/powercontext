@@ -549,6 +549,21 @@ impl Store {
         }
     }
 
+    /// Retire every not-yet-sent action of a case, and report how many were retired.
+    ///
+    /// A resolved problem must not keep a half-open offer to publish an issue: leaving it `pending`
+    /// means `status` counts it forever and the stored text stays approvable.
+    pub fn cancel_actions_for_case(&self, case_id: &str, now: DateTime<Utc>) -> Result<usize> {
+        let mut cancelled = 0;
+        for mut action in self.actions_for_case(case_id)? {
+            if action.cancel(now).is_ok() {
+                self.save_action(&action)?;
+                cancelled += 1;
+            }
+        }
+        Ok(cancelled)
+    }
+
     pub fn actions_for_case(&self, case_id: &str) -> Result<Vec<PendingAction>> {
         let conn = self.lock()?;
         let mut statement = conn.prepare(&format!(
@@ -986,5 +1001,35 @@ mod tests {
             open,
             vec!["act_pending".to_string(), "act_unknown".to_string()]
         );
+    }
+
+    #[test]
+    fn resolving_a_case_retires_its_unpublished_actions_and_keeps_what_was_sent() {
+        use crate::outbox::{ActionStatus, ActionTarget, PendingAction};
+        let store = Store::open_in_memory().unwrap();
+        let now = Utc::now();
+        let target = ActionTarget::GithubIssue {
+            repository: "oceanbase/powercontext".to_string(),
+            title: "startup fails".to_string(),
+        };
+        let pending = PendingAction::new("act_p", "CASE-1", target.clone(), "waiting", now);
+        store.save_action(&pending).unwrap();
+        let mut sent = PendingAction::new("act_s", "CASE-1", target, "sent", now);
+        sent.approve("alice", &sent.token(), 1, now).unwrap();
+        sent.mark_sent(Some("https://example/1"), now);
+        store.save_action(&sent).unwrap();
+
+        assert_eq!(store.cancel_actions_for_case("CASE-1", now).unwrap(), 1);
+        assert_eq!(
+            store.load_action("act_p").unwrap().unwrap().status,
+            ActionStatus::Cancelled
+        );
+        // What already left the process keeps its outcome; only real cancellations are silent.
+        assert_eq!(
+            store.load_action("act_s").unwrap().unwrap().status,
+            ActionStatus::Sent
+        );
+        // A cancelled action is no longer open work, so `status` stops counting it.
+        assert!(store.open_actions().unwrap().is_empty());
     }
 }
