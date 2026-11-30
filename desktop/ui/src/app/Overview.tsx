@@ -35,7 +35,7 @@ import type {
 import { contractSha256 } from "../generated/operations";
 import { desktopApi } from "../shared/ipc";
 import { messages, type Language } from "./messages";
-import { activeCheckReport } from "./context";
+import { activeCheckReport, refreshConnectionState } from "./context";
 import { connectionError, connectionMessages } from "./connection-messages";
 import { PageFeedback } from "@/components/ui/feedback";
 import {
@@ -82,6 +82,7 @@ type Props = {
   language: Language;
   onState?: (state: DesktopState) => boolean | void;
   onOpenLocalServer: () => void;
+  onOpenExistingServer: () => void;
   contextPending: boolean;
   preview?: boolean;
 };
@@ -731,7 +732,6 @@ const firstRunCopy = {
 
 function FirstRunHome(props: Props) {
   const t = firstRunCopy[props.language];
-  const [connectOpen, setConnectOpen] = useState(false);
   return (
     <>
       <div className="first-run-home" aria-labelledby="first-run-title">
@@ -752,7 +752,7 @@ function FirstRunHome(props: Props) {
           <Button
             variant="outline"
             className="first-run-choice"
-            onClick={() => setConnectOpen(true)}
+            onClick={props.onOpenExistingServer}
           >
             <Plug aria-hidden="true" />
             <strong>{t.existingTitle}</strong>
@@ -760,9 +760,6 @@ function FirstRunHome(props: Props) {
           </Button>
         </div>
       </div>
-      {connectOpen && (
-        <QuickConnectDialog {...props} onClose={() => setConnectOpen(false)} />
-      )}
     </>
   );
 }
@@ -772,10 +769,27 @@ export function QuickConnectDialog({
   language,
   onState,
   preview = false,
-  onClose,
+  open,
+  submitDisabled,
+  error,
+  onError: setError,
+  onPendingChange: setBusy,
+  busy,
+  returnFocus,
+  onDismiss,
+  onConnected,
   title,
-}: Pick<Props, "state" | "language" | "onState" | "preview"> & {
-  onClose: () => void;
+}: Pick<Props, "state" | "language" | "preview"> & {
+  onState: (state: DesktopState) => void;
+  open: boolean;
+  submitDisabled: boolean;
+  error: unknown;
+  onError: (error: unknown) => void;
+  busy: boolean;
+  onPendingChange: (pending: boolean) => void;
+  returnFocus: () => HTMLElement | null;
+  onDismiss: () => void;
+  onConnected: () => void;
   title?: string;
 }) {
   const [name, setName] = useState("");
@@ -788,8 +802,6 @@ export function QuickConnectDialog({
   const [savedProfile, setSavedProfile] = useState<ProfileView | null>(null);
   const [credentialVisible, setCredentialVisible] = useState(false);
   const [submitted, setSubmitted] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<unknown>(null);
   const zh = language === "zh";
   const t = connectionMessages[language];
   const dialogTitle = title ?? (zh ? "连接服务" : "Connect service");
@@ -814,7 +826,7 @@ export function QuickConnectDialog({
   };
 
   async function connect() {
-    if (busy) return;
+    if (busy || submitDisabled) return;
     if (
       !name.trim() ||
       !endpoint.trim() ||
@@ -834,7 +846,7 @@ export function QuickConnectDialog({
     setError(null);
     try {
       if (preview) {
-        onState?.(
+        onState(
           demoConnectedState(
             name.trim(),
             endpoint.trim(),
@@ -842,7 +854,7 @@ export function QuickConnectDialog({
             (state?.generation ?? 0) + 1,
           ),
         );
-        onClose();
+        onConnected();
         return;
       }
       const saved = await desktopApi.save({
@@ -861,9 +873,7 @@ export function QuickConnectDialog({
       );
       if (!profile) throw { code: "not_found" };
       setSavedProfile(profile);
-      onState?.(saved);
       const checked = await desktopApi.check(profile.id, true);
-      onState?.(checked);
       if (
         checked.active?.connectionId !== profile.id ||
         !checked.active.report.compatibilityVerified
@@ -876,18 +886,19 @@ export function QuickConnectDialog({
         checked.active.generation,
         defaultScope.scope_id,
       );
-      onState?.(selected);
-      onClose();
+      onState(selected);
+      onConnected();
     } catch (cause) {
       setError(cause);
+      if (!preview) await refreshConnectionState(onState);
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent>
+    <Dialog open={open} onOpenChange={(open) => !open && onDismiss()}>
+      <DialogContent returnFocus={returnFocus}>
         <form
           className="quick-connect-form contents"
           onSubmit={(event) => {
@@ -1107,12 +1118,12 @@ export function QuickConnectDialog({
             <Button
               variant="outline"
               type="button"
-              onClick={onClose}
+              onClick={onDismiss}
               disabled={busy}
             >
               {zh ? "取消" : "Cancel"}
             </Button>
-            <Button type="submit" disabled={busy}>
+            <Button type="submit" disabled={busy || submitDisabled}>
               {busy
                 ? zh
                   ? "正在连接…"

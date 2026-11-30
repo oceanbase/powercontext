@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import { MemoryWorkspaceContent } from "../src/app/MemoryWorkspaceContent";
 import { ServiceAgentWorkspace } from "../src/app/ServiceAgentWorkspace";
@@ -50,6 +50,7 @@ test("local-only state renders no invented remote service", () => {
   expect(state.active?.connectionId).toBe(previewLocalConnectionId);
   render(
     <ServiceAgentWorkspace
+      onOpenExistingServer={vi.fn()}
       state={state}
       language="zh"
       onState={() => {}}

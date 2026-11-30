@@ -60,7 +60,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { activeCheckReport } from "./context";
+import { activeCheckReport, refreshConnectionState } from "./context";
 import { useConfirmation } from "./useConfirmation";
 import {
   previewDesktopState,
@@ -205,7 +205,12 @@ export function App() {
   const [dirty, setDirty] = useState(false);
   const [createScopeOpen, setCreateScopeOpen] = useState(false);
   const [deploymentOpen, setDeploymentOpen] = useState(false);
-  const [quickConnectOpen, setQuickConnectOpen] = useState(false);
+  const [quickConnect, setQuickConnect] = useState<{
+    open: boolean;
+    fromServices: boolean;
+  } | null>(null);
+  const [quickConnectPending, setQuickConnectPending] = useState(false);
+  const [quickConnectError, setQuickConnectError] = useState<unknown>(null);
   const [connectionSelection, setConnectionSelection] = useState<{
     id: string;
     request: number;
@@ -259,7 +264,27 @@ export function App() {
   const localServerHeading = useRef<HTMLHeadingElement>(null);
   const settingsSection = useRef<"local-server" | undefined>(undefined);
   const scopeReturnFocus = useRef<HTMLElement | null>(null);
+  const quickConnectTrigger = useRef<HTMLElement | null>(null);
   const t = messages[language];
+  function openQuickConnect() {
+    const focused = document.activeElement;
+    quickConnectTrigger.current =
+      focused instanceof HTMLElement && focused !== document.body
+        ? focused
+        : null;
+    setQuickConnect((current) => ({
+      fromServices: current?.fromServices ?? page === "connections",
+      open: true,
+    }));
+  }
+  function dismissQuickConnect() {
+    if (quickConnectPending) {
+      setQuickConnect((current) => current && { ...current, open: false });
+    } else {
+      setQuickConnect(null);
+      setQuickConnectError(null);
+    }
+  }
   async function restoreSavedContext(next: DesktopState) {
     if (next.active?.scope || next.profiles.length === 0) return next;
     const storedConnectionId = globalThis.localStorage?.getItem(
@@ -384,6 +409,7 @@ export function App() {
     const active = displayedDesktop?.active;
     if (
       contextPending ||
+      quickConnectPending ||
       (active?.connectionId === profileId && active.scope) ||
       !(await confirmSwitch())
     )
@@ -410,6 +436,7 @@ export function App() {
       );
     } catch (error) {
       setNativeError(error);
+      await refreshConnectionState(receiveState);
       return false;
     } finally {
       connectionPending(false);
@@ -563,7 +590,7 @@ export function App() {
           state={displayedDesktop}
           language={language}
           loading={stateLoading}
-          contextPending={contextPending}
+          contextPending={contextPending || quickConnectPending}
           preview={previewMode}
           hideContent={page === "connections" || page === "settings"}
           onManageConnections={(profileId) =>
@@ -578,6 +605,7 @@ export function App() {
               return;
             }
             if (
+              quickConnectPending ||
               !desktop?.active ||
               scope.scope_id === desktop.active.scope?.scope_id
             )
@@ -632,12 +660,25 @@ export function App() {
               }
             />
           )}
+          {!quickConnect?.open && quickConnectError != null && (
+            <ErrorFeedback
+              error={quickConnectError}
+              language={language}
+              title={language === "zh" ? "连接失败" : "Connection failed"}
+              action={
+                <Button variant="outline" onClick={openQuickConnect}>
+                  {language === "zh" ? "查看连接" : "View connection"}
+                </Button>
+              }
+            />
+          )}
           {page === "home" && (
             <Overview
               state={displayedDesktop}
               language={language}
               onState={receiveState}
               onOpenLocalServer={() => setDeploymentOpen(true)}
+              onOpenExistingServer={openQuickConnect}
               contextPending={contextPending}
               preview={previewMode}
             />
@@ -656,7 +697,7 @@ export function App() {
                 submissions={memorySubmissions}
                 onManageConnections={() => navigate("connections")}
                 onOpenLocalServer={() => setDeploymentOpen(true)}
-                onOpenExistingServer={() => setQuickConnectOpen(true)}
+                onOpenExistingServer={openQuickConnect}
                 contextPending={contextPending}
                 preview={previewMode}
               />
@@ -667,6 +708,8 @@ export function App() {
               state={displayedDesktop}
               language={language}
               onState={receiveState}
+              onOpenExistingServer={openQuickConnect}
+              activationPending={quickConnectPending}
               onActivateConnection={(id) => {
                 void activateConnection(id).then((activated) => {
                   if (activated) void navigate("home");
@@ -791,13 +834,32 @@ export function App() {
           }}
         />
       )}
-      {quickConnectOpen && (
+      {quickConnect && (
         <QuickConnectDialog
           state={displayedDesktop}
           language={language}
           onState={receiveState}
           preview={previewMode}
-          onClose={() => setQuickConnectOpen(false)}
+          open={quickConnect.open}
+          submitDisabled={contextPending}
+          error={quickConnectError}
+          onError={setQuickConnectError}
+          busy={quickConnectPending}
+          onPendingChange={setQuickConnectPending}
+          returnFocus={() =>
+            quickConnectTrigger.current?.isConnected
+              ? quickConnectTrigger.current
+              : heading.current
+          }
+          onDismiss={dismissQuickConnect}
+          onConnected={() => setQuickConnect(null)}
+          title={
+            quickConnect.fromServices
+              ? language === "zh"
+                ? "连接已有 PowerContext 服务"
+                : "Connect an existing PowerContext service"
+              : undefined
+          }
         />
       )}
       {startupSuccessVisible ? (

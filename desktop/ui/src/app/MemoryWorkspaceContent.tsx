@@ -580,6 +580,9 @@ export function MemoryWorkspaceContent({
   const native = generation !== undefined;
   const operations = nativeContext?.report.supportedOperations;
   const [contextBlocked, setContextBlocked] = useState(false);
+  const [readAccessError, setReadAccessError] = useState<unknown>(null);
+  // Responses started before access was denied cannot restore private results.
+  const readAccessVersion = useRef(0);
   const canSearch =
     !native || (!contextBlocked && operations?.includes("search_memory"));
   const canRead =
@@ -616,6 +619,16 @@ export function MemoryWorkspaceContent({
   const selectedTriggerRef = useRef<HTMLButtonElement | null>(null);
   const detailScrollRef = useRef<HTMLElement | null>(null);
 
+  const clearPrivateResults = useCallback(() => {
+    readAccessVersion.current++;
+    setSavedItems([]);
+    setSearch((previous) => (previous?.error ? previous : undefined));
+    setDetail(undefined);
+    setSelectedId(null);
+    setDetailsExpanded(false);
+    setSavedNotice(false);
+  }, []);
+
   const refreshAfterFailure = useCallback(
     (error: unknown, current = true) => {
       const code = connectionErrorCode(error);
@@ -626,12 +639,7 @@ export function MemoryWorkspaceContent({
           code === "scope_required")
       ) {
         setContextBlocked(true);
-        setSavedItems([]);
-        setSearch((previous) => (previous?.error ? previous : undefined));
-        setDetail(undefined);
-        setSelectedId(null);
-        setDetailsExpanded(false);
-        setSavedNotice(false);
+        clearPrivateResults();
       }
       if (onState) {
         void desktopApi.state().then(
@@ -650,16 +658,31 @@ export function MemoryWorkspaceContent({
         );
       }
     },
-    [generation, onState],
+    [clearPrivateResults, generation, onState],
+  );
+
+  const refreshAfterReadFailure = useCallback(
+    (error: unknown, current: boolean, access: number) => {
+      if (access !== readAccessVersion.current) return;
+      const code = connectionErrorCode(error);
+      if (code === "forbidden" || code === "unauthorized") {
+        clearPrivateResults();
+        setReadAccessError(error);
+      }
+      refreshAfterFailure(error, current);
+    },
+    [clearPrivateResults, refreshAfterFailure],
   );
 
   useEffect(() => {
     if (generation === undefined || !canSearch || !searchTerm) return;
     let current = true;
     const timer = window.setTimeout(() => {
+      const access = readAccessVersion.current;
       void desktopApi.search(generation, searchTerm).then(
         ({ hits }) => {
-          if (current) {
+          if (current && access === readAccessVersion.current) {
+            setReadAccessError(null);
             setSearch({
               term: searchTerm,
               items: hits.map((hit) =>
@@ -669,8 +692,9 @@ export function MemoryWorkspaceContent({
           }
         },
         (error: unknown) => {
-          if (current) setSearch({ term: searchTerm, items: [], error });
-          refreshAfterFailure(error, current);
+          if (current && access === readAccessVersion.current)
+            setSearch({ term: searchTerm, items: [], error });
+          refreshAfterReadFailure(error, current, access);
         },
       );
     }, 250);
@@ -678,7 +702,7 @@ export function MemoryWorkspaceContent({
       current = false;
       window.clearTimeout(timer);
     };
-  }, [canSearch, generation, refreshAfterFailure, searchTerm]);
+  }, [canSearch, generation, refreshAfterReadFailure, searchTerm]);
 
   useEffect(() => {
     setMemoriesByScope((current) =>
@@ -733,7 +757,7 @@ export function MemoryWorkspaceContent({
 
   const visible = useMemo(() => {
     if (native) {
-      if (contextBlocked) return [];
+      if (contextBlocked || readAccessError != null) return [];
       if (!searchTerm) return savedItems;
       return search?.term === searchTerm ? search.items : [];
     }
@@ -755,6 +779,7 @@ export function MemoryWorkspaceContent({
     memories,
     native,
     query,
+    readAccessError,
     savedItems,
     search,
     searchTerm,
@@ -780,20 +805,23 @@ export function MemoryWorkspaceContent({
     )
       return;
     let current = true;
+    const access = readAccessVersion.current;
     setDetail(undefined);
     void desktopApi.atomicEntry(generation, selected.reference).then(
       (entry) => {
-        if (current) setDetail({ id: selected.id, text: entry.text });
+        if (current && access === readAccessVersion.current)
+          setDetail({ id: selected.id, text: entry.text });
       },
       (error: unknown) => {
-        if (current) setDetail({ id: selected.id, error });
-        refreshAfterFailure(error, current);
+        if (current && access === readAccessVersion.current)
+          setDetail({ id: selected.id, error });
+        refreshAfterReadFailure(error, current, access);
       },
     );
     return () => {
       current = false;
     };
-  }, [canRead, generation, refreshAfterFailure, selected]);
+  }, [canRead, generation, refreshAfterReadFailure, selected]);
 
   useEffect(() => {
     if (selectedId && selectedIndex < 0) {
@@ -882,6 +910,7 @@ export function MemoryWorkspaceContent({
       );
       setSaving(true);
       setSaveError(null);
+      const access = readAccessVersion.current;
       try {
         const outcome = await desktopApi.remember(
           nativeContext.generation,
@@ -906,17 +935,19 @@ export function MemoryWorkspaceContent({
           closeEntry();
           return;
         }
-        const recorded = outcome.result.records.map((record) =>
-          nativeMemoryItem(record.artifact, record.text),
-        );
-        setSavedItems((current) => [
-          ...recorded,
-          ...current.filter(
-            (item) => !recorded.some((record) => record.id === item.id),
-          ),
-        ]);
-        setQuery("");
-        setSelectedId(canRead ? (recorded[0]?.id ?? null) : null);
+        if (access === readAccessVersion.current && readAccessError == null) {
+          const recorded = outcome.result.records.map((record) =>
+            nativeMemoryItem(record.artifact, record.text),
+          );
+          setSavedItems((current) => [
+            ...recorded,
+            ...current.filter(
+              (item) => !recorded.some((record) => record.id === item.id),
+            ),
+          ]);
+          setQuery("");
+          setSelectedId(canRead ? (recorded[0]?.id ?? null) : null);
+        }
         setSavedNotice(true);
         closeEntry();
       } catch (error) {
@@ -1035,10 +1066,12 @@ export function MemoryWorkspaceContent({
         data-detail-expanded={detailsExpanded}
       >
         <section className="memory-list" aria-label={t.title}>
-          {native &&
-          searchTerm &&
-          search?.term === searchTerm &&
-          search.error ? (
+          {readAccessError != null ? (
+            <ErrorFeedback error={readAccessError} language={language} />
+          ) : native &&
+            searchTerm &&
+            search?.term === searchTerm &&
+            search.error ? (
             <ErrorFeedback error={search.error} language={language} />
           ) : native &&
             searchTerm &&

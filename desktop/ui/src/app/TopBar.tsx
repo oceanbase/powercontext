@@ -150,6 +150,7 @@ export function TopBar({
                 variant="context"
                 size="sm"
                 className="context-switcher service-switcher"
+                disabled={contextPending}
                 aria-label={`${language === "zh" ? "当前服务" : "Current service"}: ${activeProfile.name}, ${serviceStatusLabel}`}
               >
                 <span className="context-switcher-label">

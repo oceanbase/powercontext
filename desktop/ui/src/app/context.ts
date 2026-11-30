@@ -16,6 +16,14 @@
 
 import type { CheckReport, DesktopState } from "../generated/ipc";
 import type { operations } from "../generated/operations";
+import { desktopApi } from "../shared/ipc";
+
+export async function refreshConnectionState(
+  onState: (state: DesktopState) => void,
+) {
+  const next = await desktopApi.state().catch(() => null);
+  if (next) onState(next);
+}
 
 export function operationSupported(
   report: CheckReport | undefined,

@@ -57,12 +57,16 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import type { Language } from "./messages";
-import { ConnectAgentDialog, QuickConnectDialog } from "./Overview";
+import { ConnectAgentDialog } from "./Overview";
 import { useConfirmation } from "./useConfirmation";
 import { LocalServiceDeploymentDialog } from "./LocalServiceDeploymentDialog";
 import { AgentConnectionMenu } from "./AgentConnectionMenu";
 import { ConnectionRequiredGuide } from "./ConnectionRequiredGuide";
-import { connectionCheckReport, connectionVerified } from "./context";
+import {
+  connectionCheckReport,
+  connectionVerified,
+  refreshConnectionState,
+} from "./context";
 import { ErrorFeedback } from "./ErrorFeedback";
 import {
   buildServiceAgentWorkspaceModel,
@@ -389,6 +393,8 @@ type Props = {
   state: DesktopState | null;
   language: Language;
   onState: (state: DesktopState) => boolean | void;
+  onOpenExistingServer: () => void;
+  activationPending?: boolean;
   onActivateConnection?: (profileId: string) => void;
   onDeployLocal?: () => void;
   onDeploymentComplete?: () => void;
@@ -409,6 +415,8 @@ export function ServiceAgentWorkspace({
   state,
   language,
   onState,
+  onOpenExistingServer,
+  activationPending = false,
   onActivateConnection,
   onDeployLocal,
   onDeploymentComplete,
@@ -429,7 +437,6 @@ export function ServiceAgentWorkspace({
     (service) => !model.simulated || service.kind === "remote",
   );
   const profiles = savedServices.map((service) => service.profile);
-  const [connectOpen, setConnectOpen] = useState(false);
   const [deployOpen, setDeployOpen] = useState(false);
   const [agentDialog, setAgentDialog] = useState<{
     profileId: string;
@@ -653,7 +660,7 @@ export function ServiceAgentWorkspace({
           title={t.firstRunTitle}
           language={language}
           onDeploy={() => setDeployOpen(true)}
-          onConnect={() => setConnectOpen(true)}
+          onConnect={onOpenExistingServer}
         />
       ) : (
         <>
@@ -661,7 +668,7 @@ export function ServiceAgentWorkspace({
             <div>
               <h1>{t.title}</h1>
             </div>
-            <PageActionButton onClick={() => setConnectOpen(true)}>
+            <PageActionButton onClick={onOpenExistingServer}>
               {t.connectExisting}
             </PageActionButton>
           </header>
@@ -1060,6 +1067,7 @@ export function ServiceAgentWorkspace({
                 language={language}
                 agents={service.agents}
                 simulated={service.simulated}
+                activationPending={activationPending}
                 onActivate={
                   onActivateConnection && !service.simulated
                     ? () => onActivateConnection(service.profile.id)
@@ -1096,20 +1104,6 @@ export function ServiceAgentWorkspace({
             ))}
           </div>
         </>
-      )}
-      {connectOpen && (
-        <QuickConnectDialog
-          state={state}
-          language={language}
-          onState={onState}
-          preview={model.simulated}
-          onClose={() => setConnectOpen(false)}
-          title={
-            language === "zh"
-              ? "连接已有 PowerContext 服务"
-              : "Connect an existing PowerContext service"
-          }
-        />
       )}
       {deployOpen && (
         <LocalServiceDeploymentDialog
@@ -1315,6 +1309,7 @@ function SavedService({
   language,
   agents,
   simulated,
+  activationPending,
   onActivate,
   onConnectAgent,
   onState,
@@ -1329,6 +1324,7 @@ function SavedService({
   language: Language;
   agents: ServiceAgent[];
   simulated: boolean;
+  activationPending: boolean;
   onActivate?: () => void;
   onConnectAgent: () => void;
   onState: (state: DesktopState) => boolean | void;
@@ -1430,7 +1426,10 @@ function SavedService({
                   {onActivate &&
                     (state?.active?.connectionId !== profile.id ||
                       !state.active.scope) && (
-                      <DropdownMenuItem disabled={!!busy} onSelect={onActivate}>
+                      <DropdownMenuItem
+                        disabled={!!busy || activationPending}
+                        onSelect={onActivate}
+                      >
                         {t.useConnection}
                       </DropdownMenuItem>
                     )}
@@ -2584,6 +2583,7 @@ function EditConnectionDialog({
       onClose();
     } catch (cause) {
       setError(cause);
+      if (!simulated) await refreshConnectionState(onState);
     } finally {
       setBusy(false);
     }

@@ -49,6 +49,7 @@ function overviewProps(
     language: "zh" as const,
     onState: vi.fn(),
     onOpenLocalServer: vi.fn(),
+    onOpenExistingServer: vi.fn(),
     contextPending: false,
   };
 }

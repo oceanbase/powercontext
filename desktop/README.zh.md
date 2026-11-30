@@ -8,7 +8,7 @@
 
 ## Local Server 准备说明
 
-默认启动页为总览。顶部“开始使用 PowerContext”引导提供“查看本机设置”和“添加连接”。前者打开并聚焦同一个“设置与诊断 → Local Server”准备说明页；当前预览尚未接入安装和恢复，相关集成仍由 [#2306](https://github.com/oceanbase/powercontext/pull/2306) 推进。后者进入现有连接编辑器。已保存配置可通过选择器精确打开，核对、检查后再明确启用；重新打开 Desktop 不会恢复私有连接或 Scope。
+默认启动页为总览。顶部“开始使用 PowerContext”引导提供“查看本机设置”和“添加连接”。前者打开并聚焦同一个“设置与诊断 → Local Server”准备说明页；当前预览尚未接入安装和恢复，相关集成仍由 [#2306](https://github.com/oceanbase/powercontext/pull/2306) 推进。后者进入现有连接编辑器。已保存配置可通过选择器精确打开，核对、检查后再明确启用。
 
 连接激活后，引导打开共享的精确 Scope 选择器，只有明确选择成功才进入记忆页。已有 Scope 时，显示实际连接和完整 `scope_id`，提供现有保存、搜索、精确读取和复制流程的入口，并说明不可用操作。“连接之后”三步卡描述操作路径，不追踪首次记忆完成情况、使用次数或完整库存。“收起引导”会收起教程并保留下一步操作和恢复入口，“重新查看引导”可展开；该偏好仅保留到 Desktop 关闭。入口沿用键盘焦点、草稿丢弃确认、中英文和主题设置。
 
@@ -22,7 +22,7 @@
 
 在本分支的 GitHub Actions「Desktop validation」成功运行中，下载并解压 `desktop-windows-internal-unsigned` 产物。当前产物未签名，供内部验证。
 
-运行安装程序后，从开始菜单打开「PowerContext Desktop」。不需要先启动 Vite、Python 或本地 Server；首次打开没有活动连接，按下一节连接已有 Server 后才能保存和搜索。没有可用 Server 时仍可查看界面与设置。开发模式请使用下方命令。
+运行安装程序后，从开始菜单打开「PowerContext Desktop」。不需要先启动 Vite、Python 或本地 Server。没有可用 Server 时仍可查看界面与设置。开发模式请使用下方命令。
 
 在 Windows「已安装的应用」中卸载 Desktop。卸载不负责删除 Server、业务数据库或 Agent 配置；不要把清理 Server 数据作为卸载桌面的步骤。
 

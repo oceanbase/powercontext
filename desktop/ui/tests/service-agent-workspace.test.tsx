@@ -17,7 +17,6 @@
 import { afterEach, expect, test, vi } from "vitest";
 import {
   cleanup,
-  fireEvent,
   render,
   screen,
   waitFor,
@@ -87,7 +86,12 @@ test("requires the new address credential and keeps it in the session for a save
   const save = vi.spyOn(desktopApi, "save").mockResolvedValueOnce(native);
   const user = userEvent.setup();
   render(
-    <ServiceAgentWorkspace state={native} language="en" onState={vi.fn()} />,
+    <ServiceAgentWorkspace
+      state={native}
+      language="en"
+      onState={vi.fn()}
+      onOpenExistingServer={vi.fn()}
+    />,
   );
   await user.click(screen.getByRole("button", { name: "More actions" }));
   await user.click(screen.getByRole("menuitem", { name: "Edit connection" }));
@@ -139,6 +143,7 @@ test.each([
         language={language}
         onState={vi.fn()}
         onDeployLocal={vi.fn()}
+        onOpenExistingServer={vi.fn()}
       />,
     );
 
@@ -166,6 +171,7 @@ test("shows onboarding in the disconnected development preview", () => {
       state={{ ...state, profiles: [] }}
       language="zh"
       onState={vi.fn()}
+      onOpenExistingServer={vi.fn()}
     />,
   );
 
@@ -185,6 +191,7 @@ test("explains unavailable native local service installation from onboarding", a
       state={{ ...state, profiles: [] }}
       language="zh"
       onState={vi.fn()}
+      onOpenExistingServer={vi.fn()}
     />,
   );
 
@@ -208,34 +215,6 @@ test("explains unavailable native local service installation from onboarding", a
   ).toBe(true);
 });
 
-test("closing the existing-service dialog restores focus without scrolling the page", async () => {
-  const user = userEvent.setup();
-  const originalFocus = HTMLElement.prototype.focus;
-  const focus = vi
-    .spyOn(HTMLElement.prototype, "focus")
-    .mockImplementation(function (this: HTMLElement, options?: FocusOptions) {
-      if (options === undefined) originalFocus.call(this);
-      else originalFocus.call(this, options);
-    });
-  render(
-    <ServiceAgentWorkspace state={state} language="zh" onState={vi.fn()} />,
-  );
-
-  const trigger = screen.getByRole("button", { name: "连接已有服务" });
-  trigger.focus();
-  fireEvent.click(trigger);
-  focus.mockClear();
-  await user.click(
-    within(
-      screen.getByRole("dialog", { name: "连接已有 PowerContext 服务" }),
-    ).getByRole("button", { name: "取消" }),
-  );
-
-  expect(focus).toHaveBeenLastCalledWith({ preventScroll: true });
-  expect(focus.mock.instances[focus.mock.instances.length - 1]).toBe(trigger);
-  focus.mockRestore();
-});
-
 test("keeps all service content visible without collapse controls", async () => {
   const user = userEvent.setup();
   render(
@@ -244,6 +223,7 @@ test("keeps all service content visible without collapse controls", async () => 
       language="zh"
       onState={vi.fn()}
       model={simulatedModel(state)}
+      onOpenExistingServer={vi.fn()}
     />,
   );
 
@@ -268,12 +248,6 @@ test("keeps all service content visible without collapse controls", async () => 
   expect(screen.getByText("嵌入模型")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "连接本地服务" })).toBeNull();
   expect(screen.getByRole("button", { name: "连接已有服务" })).toBeTruthy();
-
-  await user.click(screen.getByRole("button", { name: "连接已有服务" }));
-  expect(
-    screen.getByRole("dialog", { name: "连接已有 PowerContext 服务" }),
-  ).toBeTruthy();
-  await user.click(screen.getByRole("button", { name: "关闭弹窗" }));
 
   expect(screen.getAllByText("http://127.0.0.1:8000")).toHaveLength(1);
   expect(screen.queryByText("本机 Agent")).toBeNull();
@@ -301,6 +275,7 @@ test("identifies the service and Agent when capture is disabled", async () => {
       language="zh"
       onState={vi.fn()}
       model={simulatedModel(state)}
+      onOpenExistingServer={vi.fn()}
     />,
   );
 
@@ -326,6 +301,7 @@ test("identifies the service and Agent when capture is enabled", async () => {
       language="zh"
       onState={vi.fn()}
       model={simulatedModel(state)}
+      onOpenExistingServer={vi.fn()}
     />,
   );
 
@@ -346,6 +322,7 @@ test("edits only a remote connection name and credential", async () => {
       language="zh"
       onState={vi.fn()}
       model={simulatedModel(previewDesktopState(null, "zh"))}
+      onOpenExistingServer={vi.fn()}
     />,
   );
 
@@ -392,6 +369,7 @@ test("adds edit and status checks before restart in the local service menu", asy
       language="zh"
       onState={vi.fn()}
       model={simulatedModel(state)}
+      onOpenExistingServer={vi.fn()}
     />,
   );
 
@@ -450,6 +428,7 @@ test("requires confirmation before starting a stopped local service", async () =
       language="zh"
       onState={vi.fn()}
       model={simulatedModel(state, false)}
+      onOpenExistingServer={vi.fn()}
     />,
   );
 
@@ -486,6 +465,7 @@ test("locks the local connection name while allowing address and credential upda
       language="zh"
       onState={vi.fn()}
       model={simulatedModel(state)}
+      onOpenExistingServer={vi.fn()}
     />,
   );
 
@@ -525,6 +505,7 @@ test("checks a remote connection in the same result dialog pattern as Agent veri
       language="zh"
       onState={vi.fn()}
       model={simulatedModel(previewDesktopState(null, "zh"))}
+      onOpenExistingServer={vi.fn()}
     />,
   );
 
@@ -557,6 +538,7 @@ test("confirms remote connection deletion with the local connection dialog patte
       language="zh"
       onState={vi.fn()}
       model={simulatedModel(previewDesktopState(null, "zh"))}
+      onOpenExistingServer={vi.fn()}
     />,
   );
 
@@ -601,6 +583,7 @@ test(
         language="zh"
         onState={vi.fn()}
         model={simulatedModel(state)}
+        onOpenExistingServer={vi.fn()}
       />,
     );
 
@@ -743,6 +726,7 @@ test("offers a manual model configuration form", async () => {
       language="zh"
       onState={vi.fn()}
       model={simulatedModel(state)}
+      onOpenExistingServer={vi.fn()}
     />,
   );
 
@@ -823,6 +807,7 @@ test("shows disabled model selectors and validates credentials before connectivi
       language="zh"
       onState={vi.fn()}
       model={simulatedModel(state)}
+      onOpenExistingServer={vi.fn()}
     />,
   );
 
