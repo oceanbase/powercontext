@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from powercontext.cli.authorization import normalize_authorization, setup_authorization_value
-from powercontext.cli.guidance import SKILL_FILE
+from powercontext.cli.guidance import SKILL_FILE, preserve_installed_guidance
 from powercontext.cli.installation import PluginSource, SetupError, publish, write_json
 from powercontext.cli.system import Diagnostic, DiagnosticStatus
 from powercontext.cli.transport import SetupTransport, setup_transport_updates
@@ -85,6 +85,7 @@ class AntigravityInstaller:
             for name in (_MCP, _SETTINGS):
                 if (target / name).is_file():
                     shutil.copy2(target / name, staged / name)
+            preserve_installed_guidance(target, staged)
             publish(replacements=[(staged, target)])
         return {"plugin": "powercontext", "plugin_path": str(target)}
 

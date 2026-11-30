@@ -86,6 +86,25 @@ def test_antigravity_setup_configure_and_doctor(tmp_path, monkeypatch, server_ch
     assert json.loads(result.output)["hosts"]["antigravity"]["checks"]["hooks"]["status"] == "failed"
 
 
+def test_antigravity_reinstall_preserves_user_skill_content(tmp_path, server_checks):
+    runner, cli = CliRunner(), create_cli()
+    args = ["setup", "antigravity", "--source", str(ROOT), "--server-url", "https://memory.example", "--json"]
+    result = runner.invoke(cli, args)
+    assert result.exit_code == 0, result.output
+    skill = tmp_path / ".gemini/config/plugins/powercontext/skills/powercontext-project-context"
+    entry = skill / "SKILL.md"
+    packaged = entry.read_text(encoding="utf-8")
+    personal = "\n## Personal workflow\n\nKeep my local build notes.\n"
+    entry.write_text(packaged + personal, encoding="utf-8")
+    resource = skill / "references/local-workflow.md"
+    resource.write_text("# Local reference\n", encoding="utf-8")
+
+    result = runner.invoke(cli, args)
+    assert result.exit_code == 0, result.output
+    assert entry.read_text(encoding="utf-8") == packaged + personal
+    assert resource.read_text(encoding="utf-8") == "# Local reference\n"
+
+
 @pytest.fixture
 def lifecycle_server():
     bootstrap_content = "Bootstrap context"
