@@ -47,7 +47,9 @@ Pi 开始 agent turn 前，package 会以默认 8000-byte 预算调用一次 `PO
 
 package 按 `POWERCONTEXT_PI_SCOPE_ID`、workspace 持久 binding、Server 默认 Scope 的顺序解析一个由 Server
 管理的 Scope。workspace 路径只会哈希为外部 binding key，不会成为 Scope ID。仅在宿主必须固定到某个已有
-Scope 时设置显式变量。
+Scope 时设置显式变量。在没有自己 workspace binding 的 linked Git worktree 中，
+解析会使用主 checkout 中同一目录的绑定，所以 checkout 的绑定也覆盖它的 linked worktree。这个回退来自 Git 报告的真实路径，
+因此只有 checkout 的绑定建立时所用路径不含符号链接，才能匹配。
 
 启用这些能力后，Pi 已满足仓库定义的 Full 核心接入 profile。
 
@@ -102,8 +104,11 @@ package 和 gateway。
 
 ### 选择 Core 目标
 
-Core 需要为 `PC_GATEWAY_UPSTREAM_PROFILE` 指定的 profile（未设置时为 `default`）配置目标。Pi
-发送输出上限（`max_output_tokens`，取自模型的 `maxTokens`）、`store: false`，以及（除非 `PI_CACHE_RETENTION=none`）
+在任何隐私模式下（包括 `disabled`），Core 都需要为 `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` 指定的 profile
+配置目标。请将该变量设为包含 Pi 获准 endpoint、模型和协议的 Responses profile。没有该 profile 时，Core
+以 `target_unsupported` 暂缓每个请求，gateway 对每一轮都返回 HTTP 400。见[配置受支持的目标](../operate/inference-protection.md#配置受支持的目标)。
+
+Pi 发送输出上限（`max_output_tokens`，取自模型的 `maxTokens`）、`store: false`，以及（除非 `PI_CACHE_RETENTION=none`）
 `prompt_cache_key`，因此目标满足以下条件时，enforcing 模式的 Core 会放行它的请求：
 
 - 声明 `context_window_tokens`、不小于 Pi 模型 `maxTokens` 的 `max_output_tokens`，以及 `validated_utf8_token_bound`；
@@ -149,7 +154,7 @@ export POWERCONTEXT_SERVER_INFERENCE_PROTECTION='{
       "baseUrl": "http://127.0.0.1:8787/gateway/v1",
       "api": "openai-responses",
       "apiKey": "$PC_GATEWAY_KEY",
-      "models": [{ "id": "approved-model", "contextWindow": 400000, "maxTokens": 32000 }]
+      "models": [{ "id": "approved-model", "contextWindow": 80000, "maxTokens": 32000 }]
     }
   }
 }
@@ -157,6 +162,22 @@ export POWERCONTEXT_SERVER_INFERENCE_PROTECTION='{
 
 在启动 Pi 的环境中，把 gateway 的 `PC_GATEWAY_API_KEY` 的值导出为 `PC_GATEWAY_KEY`，然后用 `/model` 或
 `pi --provider powercontext-gateway --model approved-model` 选择这个模型。
+
+gateway 接受的模型请求最多为 1 MiB，按注入上下文并加入成本指引之后的大小计算，配置无法提高这个上限；
+见 [Gateway 字节容量](../operate/deploy-server.md#gateway-字节容量)。到达时就超过上限的请求以 HTTP 413 失败，
+因注入或成本指引而超过上限的请求在调用模型之前以 HTTP 403 `request_payload_too_large` 失败。
+enforcing 模式的 Core 的窗口检查更严格：它把每个字节计为一个 token，
+因此示例目标会以 `context_window_exceeded` 暂缓超过约 368,000 字节（400000 减去 32000 的输出上限）的请求。
+Pi 在每个请求中发送会话的完整历史，因此长会话会达到这些上限，除非 Pi 先压缩会话。
+请把 `contextWindow` 设得足够低，让 Pi 在请求接近这些上限之前就压缩。
+
+根据源码，Pi 0.82.1 在模型上一次报告的上下文超过 `contextWindow` 减去 `compaction.reserveTokens`（默认 16384）时压缩，
+报告的上下文包括工具定义和 system prompt。Pi 在每个提示词的运行结束后、下一个提示词之前检查，
+不在工具循环的各个模型请求之间检查。因此示例中的 `80000` 会在超过 63,616 个 token 时压缩，
+按每个 token 约四个 UTF-8 字节计约为 254 KB，示例目标上限的其余部分留给注入的上下文、成本指引、JSON 开销和一个提示词内的工具结果。
+Core 不处于 enforcing 模式时只有 1 MiB 上限，`128000` 会在超过 111,616 个 token、约 446 KB 时压缩。
+这些值是根据 Pi 的源码和这些上限推算的，没有实际测量。值过小会让 Pi 频繁压缩，
+因为压缩之后的请求仍包含工具定义、system prompt、摘要和约 20000 个最近的 token（`compaction.keepRecentTokens`）。
 
 请使用 Responses API。Pi 总是流式请求。在 Responses 路由上，gateway 以非流式方式调用模型，
 再把检查通过的响应以流的形式重放给 Pi，因此这一轮能够完成并被采集。在 Chat Completions 路由（`openai-completions`）上，
@@ -202,11 +223,11 @@ gateway 不会替换这段文本，因此 Core 拒绝该请求，压缩或分支
 
 以组合部署（`PC_GATEWAY_CORE_UDS`）运行 gateway，它默认注入带有会话标识的请求。设置：
 
-- `PC_GATEWAY_UPSTREAM_URL_RESPONSES` 设为目标的 `endpoint`，`PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` 设为供应商密钥。
-  未设置 URL 时，Responses 路由返回 HTTP 501 `responses_route_disabled`。
-- `PC_GATEWAY_API_KEY` 设为 Pi 作为 `apiKey` 发送的密钥。监听非回环地址时必须设置。
-- Core 启用鉴权时，设置 `PC_GATEWAY_CORE_TOKEN`。
-- `PC_GATEWAY_SEDIMENT=on`，让 gateway 把每个完成的轮次采集为 Source。
+- 将 `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` 设为 Pi Responses 路由使用的 Core profile。不要设置
+  `PC_GATEWAY_UPSTREAM_URL*`；这些旧变量会阻止启动。将 `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` 设为供应商密钥，
+  将 `PC_GATEWAY_API_KEY` 设为 Pi 发送的密钥，将 `PC_GATEWAY_CORE_TOKEN` 设为 Gateway 服务凭据，并设置
+  `PC_GATEWAY_SEDIMENT=on`。Core 的访问控制必须为 `enforced`；为服务身份授予 `gateway.user` 和 `server.observer`，
+  开启采集时再授予 `scope.contributor`。绑定命令见[网关模型目标](../operate/deploy-server.md#网关模型目标)。
 - `PC_GATEWAY_DEFAULT_SCOPE` 设为 package 为该 workspace 解析的 Scope，`/pc` 会打印这个 Scope。
 
 gateway 把所有会话都放在 `PC_GATEWAY_DEFAULT_SCOPE` 指定的同一个 Scope 中准备和采集，而不是 package 为每个 workspace
