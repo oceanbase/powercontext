@@ -396,13 +396,16 @@ def _strip_jsonc(text: str) -> str:
 def checkout_links() -> tuple[list[tuple[str, Path]], list[str]]:
     """Name the paths that OpenCode's TUI plugin entries load, and a config that can't be located or read.
 
-    Only the OpenCode CLI reports its configuration directory, so OpenCode is consulted only once PowerContext set it up.
+    Only the OpenCode CLI reports its configuration directory, so OpenCode is consulted whenever that CLI is on
+    ``PATH``, whether or not PowerContext's OpenCode connection is still saved. Without the CLI, a saved connection
+    makes the config count as one that can't be located; with neither, there is no OpenCode to consult.
     """
     from powercontext.client.transport_policy import load_client_settings
 
-    with suppress(ValueError):  # An unreadable Client configuration can't rule OpenCode out.
-        if not load_client_settings("opencode"):
-            return [], []
+    if which("opencode") is None:
+        with suppress(ValueError):  # An unreadable Client configuration can't rule OpenCode out.
+            if not load_client_settings("opencode"):
+                return [], []
     try:
         config_path = _tui_config_path(opencode_config_dir())
     except SetupError as error:
@@ -646,7 +649,8 @@ class OpenCodeInstaller:
                 "notes": [
                     f"Cannot locate OpenCode's configuration directory ({str(error).rstrip('.')}), so the PowerContext "
                     "plugin, Skill, and TUI entries there, and any source checkout they load, were not removed; run "
-                    "`powercontext setup opencode --remove` again once the OpenCode CLI works, or delete them by hand."
+                    "`powercontext setup opencode --remove` again once the OpenCode CLI works, or delete them by hand. "
+                    "Until then, removing another agent can't see these TUI entries and may delete a checkout they load."
                 ],
             }
         plugin = root / "plugins" / f"{OPENCODE_PLUGIN_NAME}.js"
@@ -676,11 +680,9 @@ class OpenCodeInstaller:
                     text = _drop_jsonc_plugin_member(original) or _rewrite_jsonc_plugin_array(original, kept)
                     del payload["plugin"]
                 writes[config_path] = (text if text is not None else json.dumps(payload, indent=2) + "\n").encode()
+                # The OpenCode reader runs before the config is rewritten, so the entries that stay keep their checkout.
                 unused, notes = retained_checkouts(
-                    ((OPENCODE_TUI_USER, path) for entry in owned if (path := _tui_entry_path(entry)) is not None),
-                    remaining=(
-                        (OPENCODE_TUI_USER, path) for entry in kept if (path := _tui_entry_path(entry)) is not None
-                    ),
+                    (OPENCODE_TUI_USER, path) for entry in owned if (path := _tui_entry_path(entry)) is not None
                 )
                 writes.update(dict.fromkeys(unused))
         publish(writes=writes)

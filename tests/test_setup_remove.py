@@ -63,6 +63,8 @@ def client_config(tmp_path: Path, monkeypatch) -> Path:
     # Removal deletes each host's stored credential; keep those paths off the real home too.
     monkeypatch.setenv("OPENCODE_CONFIG_DIR", str(tmp_path / "opencode"))
     monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "pi"))
+    # Removal consults OpenCode whenever its CLI is on PATH; tests that use OpenCode fake the CLI themselves.
+    monkeypatch.setattr("powercontext.cli.opencode.which", lambda _name: None)
     monkeypatch.chdir(tmp_path)
     return path
 
@@ -968,6 +970,64 @@ def test_opencode_remove_keeps_a_checkout_that_a_remaining_tui_entry_links_into(
     assert row["result"]["notes"] == [
         f"Kept the source checkout {checkout} because it is still linked from OpenCode's TUI config."
     ]
+
+
+def test_dsh_remove_after_opencode_keeps_a_checkout_that_a_remaining_tui_entry_loads(
+    tmp_path: Path, monkeypatch, client_config: Path
+) -> None:
+    # OpenCode's own removal drops its saved connection; DSH's later removal must still see OpenCode's other entry.
+    from powercontext.cli import dsh
+
+    config, checkout = _install_opencode_from_github(tmp_path, monkeypatch)
+    other = checkout / "other-tui.js"
+    other.write_text("export default {}\n", encoding="utf-8")
+    tui = config / "tui.json"
+    payload = json.loads(tui.read_text(encoding="utf-8"))
+    payload["plugin"].append(other.as_uri())
+    tui.write_text(json.dumps(payload), encoding="utf-8")
+    plugin = checkout / "integrations" / "dsh" / "plugins" / "powercontext"
+    plugin.mkdir(parents=True)
+    _dsh_profiles(monkeypatch, tmp_path / "dsh", {"web": {"powercontext-dsh": plugin}})
+
+    code, payload = _remove("opencode")
+
+    assert code == 0
+    assert checkout.is_dir()
+    assert "opencode" not in _saved_hosts(client_config)
+    monkeypatch.setattr(dsh, "_removal_command", lambda _target: None)
+
+    code, payload = _remove("dsh")
+
+    assert code == 0
+    row = payload["hosts"]["dsh"]
+    assert (row["removal"], row["host_registration"]) == ("removed", "not_checked")
+    assert other.is_file()
+    assert str(checkout) not in row["result"]["removed"]
+    assert (
+        f"Kept the source checkout {checkout} because it is still linked from OpenCode's TUI config."
+        in row["result"]["notes"]
+    )
+
+
+def test_dsh_remove_keeps_a_checkout_while_a_saved_opencode_cannot_be_located(
+    tmp_path: Path, monkeypatch, client_config: Path
+) -> None:
+    checkout = tmp_path / "data" / "checkouts" / "0123abcd"
+    plugin = checkout / "integrations" / "dsh" / "plugins" / "powercontext"
+    plugin.mkdir(parents=True)
+    _dsh_profiles(monkeypatch, tmp_path / "dsh", {"web": {"powercontext-dsh": plugin}})
+    settings = json.loads(client_config.read_text(encoding="utf-8"))
+    settings["hosts"]["opencode"] = {"server_url": "http://127.0.0.1:8000"}
+    client_config.write_text(json.dumps(settings), encoding="utf-8")
+
+    code, payload = _remove("dsh")
+
+    assert code == 0
+    assert checkout.is_dir()
+    assert any(
+        note.startswith(f"Kept the source checkout {checkout} because OpenCode's TUI config could not be located")
+        for note in payload["hosts"]["dsh"]["result"]["notes"]
+    )
 
 
 @pytest.mark.parametrize("removed", ["opencode", "dsh"])
