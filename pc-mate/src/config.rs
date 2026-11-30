@@ -244,33 +244,20 @@ impl Default for TriageConfig {
     }
 }
 
+/// Whether the bot produces an implementation proposal.
+///
+/// RFC 2919 excludes automatic code changes, merging and pull requests, so there is nothing to
+/// configure beyond the switch itself: a proposal is handed to a person and the pipeline ends.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
-pub struct ImplementationConfig {
+pub struct ProposalConfig {
+    /// When false the bot stops after triage and no plan is requested.
     pub enabled: bool,
-    pub push: bool,
-    pub create_draft_pr: bool,
-    pub branch_prefix: String,
-    pub verify_commands: Vec<String>,
-    pub commit_name: String,
-    pub commit_email: String,
-    pub keep_worktree_on_failure: bool,
-    pub remove_worktree_on_success: bool,
 }
 
-impl Default for ImplementationConfig {
+impl Default for ProposalConfig {
     fn default() -> Self {
-        Self {
-            enabled: true,
-            push: true,
-            create_draft_pr: false,
-            branch_prefix: "maintainer/".into(),
-            verify_commands: Vec::new(),
-            commit_name: "pc-maintainer".into(),
-            commit_email: "pc-maintainer@users.noreply.github.com".into(),
-            keep_worktree_on_failure: true,
-            remove_worktree_on_success: true,
-        }
+        Self { enabled: true }
     }
 }
 
@@ -327,7 +314,7 @@ pub struct Settings {
     pub github: GithubConfig,
     pub feishu: FeishuConfig,
     pub triage: TriageConfig,
-    pub implementation: ImplementationConfig,
+    pub proposal: ProposalConfig,
     pub keynotes: KeynotesConfig,
     pub git: GitConfig,
 }
@@ -341,7 +328,7 @@ impl Default for Settings {
             github: GithubConfig::default(),
             feishu: FeishuConfig::default(),
             triage: TriageConfig::default(),
-            implementation: ImplementationConfig::default(),
+            proposal: ProposalConfig::default(),
             keynotes: KeynotesConfig::default(),
             git: GitConfig::default(),
         }
@@ -533,16 +520,8 @@ triage:
   websiteMaxChars: 20000
   keynotesSummaryEntries: 20
 
-implementation:
+proposal:
   enabled: true
-  push: true
-  createDraftPr: false
-  branchPrefix: "maintainer/"
-  verifyCommands: []
-  commitName: "pc-maintainer"
-  commitEmail: "pc-maintainer@users.noreply.github.com"
-  keepWorktreeOnFailure: true
-  removeWorktreeOnSuccess: true
 
 keynotes:
   enabled: true

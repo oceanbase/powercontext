@@ -40,7 +40,6 @@ impl StateStore {
             "tickets",
             "meta",
             "logs",
-            "work",
             "keynotes",
             "site-cache",
             "tmp",

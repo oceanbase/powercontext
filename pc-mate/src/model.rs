@@ -313,23 +313,11 @@ pub struct TriageRecord {
 #[serde(rename_all = "snake_case")]
 pub enum TicketState {
     Triaged,
-    Implementing,
-    Ready,
-    Blocked,
+    /// A read-only analysis produced an implementation plan and handed it to a person. This is the
+    /// terminal state of the pipeline: the bot does not edit code (RFC 2919 excludes it).
+    Proposed,
     Failed,
     Ended,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WorktreeRecord {
-    pub directory: PathBuf,
-    pub branch: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub base: Option<String>,
-    #[serde(default)]
-    pub pushed: bool,
-    #[serde(default)]
-    pub removed: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -350,8 +338,6 @@ pub struct Ticket {
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub worktree: Option<WorktreeRecord>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report: Option<AgentReport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply: Option<ReplyRecord>,
@@ -367,7 +353,6 @@ impl Ticket {
             state: TicketState::Triaged,
             created_at: now,
             updated_at: now,
-            worktree: None,
             report: None,
             reply: None,
         }

@@ -25,4 +25,3 @@ pub mod state;
 pub mod triage;
 pub mod util;
 pub mod workflow;
-pub mod worktree;

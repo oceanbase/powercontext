@@ -100,16 +100,10 @@ triage:
   websiteMaxChars: 20000
   keynotesSummaryEntries: 20
 
-implementation:
+# A proposal is where the pipeline ends: the bot never edits code, commits, pushes or opens a pull
+# request (RFC 2919 excludes those). Set enabled: false to stop after triage instead.
+proposal:
   enabled: true
-  push: false
-  createDraftPr: false
-  branchPrefix: "maintainer/"
-  verifyCommands: []
-  commitName: "pc-maintainer"
-  commitEmail: "pc-maintainer@users.noreply.github.com"
-  keepWorktreeOnFailure: true
-  removeWorktreeOnSuccess: true
 
 keynotes:
   enabled: true
