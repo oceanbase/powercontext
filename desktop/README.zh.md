@@ -26,7 +26,7 @@ macOS 的“检查更新…”由 Sparkle 2 提供原生窗口、下载、Ed2551
 
 ## 直接运行安装版
 
-在本分支的 GitHub Actions「Desktop validation」成功运行中，下载 `desktop-windows-internal-unsigned` 产物并解压，找到 `src-tauri/target/release/bundle/nsis/` 中的安装程序。对应 `.artifacts/windows-smoke.json` 记录提交、安装包 SHA-256 和签名状态，可用 `Get-FileHash -Algorithm SHA256 <安装包路径>` 核对下载文件。当前产物未签名，供内部验证。
+在本分支的 GitHub Actions「Desktop validation」成功运行中，下载并解压 `desktop-windows-internal-unsigned` 产物。当前产物未签名，供内部验证。
 
 运行安装程序后，从开始菜单打开「PowerContext Desktop Preview」。不需要先启动 Vite、Python 或本地 Server；首次打开没有活动连接，按下一节连接已有 Server 后才能保存和搜索。没有可用 Server 时仍可查看界面与设置。开发模式请使用下方命令。
 
@@ -142,8 +142,6 @@ Server 源码为 `7d89a97a` 时，选择 `sqlite-identity-stats-7d89a97a-v1`，�
 ## Windows 安装包冒烟验证
 
 Windows GitHub Actions 构建未签名的 NSIS 安装包，并将其安装到含中文字符的临时路径。测试通过与 WebView2 版本匹配且带有 Microsoft 签名的 WebDriver，确认打包应用能渲染首次使用界面。随后卸载桌面端，核对安装目录外的文件完整性。
-
-`desktop-windows-internal-unsigned` 工件包含安装包、冒烟报告、截图和驱动日志。如需复验预览工作流的已有安装包，在 `Desktop validation` 中填入该次运行的 `installer_run` ID。任务会在安装前核对原提交、文件大小和 SHA-256。
 
 连接、记忆保存、搜索和精确读回由独立的[原生 SQLite Server 验证](tests/real_server.py)覆盖。
 

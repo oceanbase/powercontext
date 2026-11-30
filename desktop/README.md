@@ -24,7 +24,7 @@ Prepare a Server independently using [Install and run](../docs/en/docs/get-start
 
 ## Run the installed preview
 
-Download and extract `desktop-windows-internal-unsigned` from a successful **Desktop validation** Actions run on this branch. The installer is under `src-tauri/target/release/bundle/nsis/`. Its accompanying `.artifacts/windows-smoke.json` records the commit, SHA-256 and signature status; compare the downloaded installer with `Get-FileHash -Algorithm SHA256 <installer-path>`. The current package is unsigned and intended for internal validation.
+Download and extract `desktop-windows-internal-unsigned` from a successful **Desktop validation** Actions run on this branch. The current package is unsigned and intended for internal validation.
 
 Install it, then open **PowerContext Desktop Preview** from the Windows Start menu. Vite, Python and a local Server are not prerequisites for launching the installed UI. No connection is active at startup; explicitly connect to an existing Server and select a Scope before saving or searching. Without a Server, the shell and settings remain available. Use the commands below for development mode.
 
@@ -138,7 +138,7 @@ cargo run --locked --manifest-path desktop/src-tauri/Cargo.toml --example creden
 
 This explicit probe creates a uniquely named synthetic credential in the preview namespace, loads it in another process and deletes it. It never reads another application's credential or prints a secret. Normal tests simulate unavailable storage and require an explicit session-only choice; a native-store failure never downgrades a persistent request or writes the secret to profile JSON. Do not treat the probe as end-to-end S2 credential-form verification.
 
-The Windows CI workflow runs on PRs and the preview branch, verifies native vault persistence, builds an unsigned internal installer, and tests Chinese-path installation/uninstallation on its disposable runner. It uploads the installer and a JSON smoke report. CI and mocked IPC tests do not prove clean-machine installation, notification activation, independent service login or Agent capture/recall.
+The Windows CI workflow runs on PRs and the preview branch, verifies native vault persistence, builds an unsigned internal installer, and tests Chinese-path installation/uninstallation on its disposable runner. CI and mocked IPC tests do not prove clean-machine installation, notification activation, independent service login or Agent capture/recall.
 
 ## Local CLI diagnostics
 
@@ -163,8 +163,6 @@ The optional version query has a 15-second deadline, service status 20 seconds, 
 ## Windows installer smoke test
 
 Windows GitHub Actions builds an unsigned NSIS installer and installs it in a temporary path containing Chinese characters. A matching Microsoft-signed WebDriver checks that the packaged WebView2 renders the first-run page. The runner then uninstalls Desktop and checks that a file outside the installation directory is intact.
-
-The `desktop-windows-internal-unsigned` artifact includes the installer, smoke reports, screenshot, and driver logs. To repeat the smoke test with an existing installer from the preview workflow, dispatch `Desktop validation` with its `installer_run` ID. The job checks the source commit, size, and SHA-256 before installing the package.
 
 Connection, memory save, search, and exact readback are covered by the separate [native SQLite Server probe](tests/real_server.py).
 

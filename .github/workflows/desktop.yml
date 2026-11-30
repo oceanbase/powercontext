@@ -7,25 +7,16 @@ on:
         description: Scope already selected by the Main orchestrator
         required: true
         type: string
-      installer_run:
-        type: string
-        default: ''
   push:
     branches: [codex/desktop-preview]
   workflow_dispatch:
-    inputs:
-      installer_run:
-        description: 'Optional run ID from this repository to diagnose its exact existing installer'
-        required: false
-        type: string
-        default: ''
 
 permissions:
   actions: read
   contents: read
 
 concurrency:
-  group: desktop-${{ github.event.pull_request.number || github.ref }}-${{ inputs.installer_run || 'build' }}-${{ github.event_name }}
+  group: desktop-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 jobs:
@@ -38,7 +29,7 @@ jobs:
   windows:
     needs: changes
     if: >-
-      ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.installer_run == '') &&
+      ${{ !cancelled() &&
           ((inputs.suites == '' && needs.changes.result != 'success') || fromJSON(inputs.suites || needs.changes.outputs.suites || '{}').desktop) }}
     runs-on: windows-2025
     timeout-minutes: 40
@@ -48,6 +39,7 @@ jobs:
         shell: pwsh
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -134,33 +126,31 @@ jobs:
       - name: Smoke test installed package
         timeout-minutes: 8
         run: ./scripts/windows-smoke.ps1
-      - name: Upload installer and acceptance evidence
+      - name: Upload Windows installer
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: always()
         with:
           name: desktop-windows-internal-unsigned
+          path: desktop/src-tauri/target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+      - name: Upload Windows failure diagnostics
+        if: ${{ failure() && steps.checkout.outcome == 'success' }}
+        uses: ./.github/actions/upload-ci-diagnostics
+        with:
+          name: desktop-windows-failure-diagnostics
           include-hidden-files: true
           path: |
-            desktop/src-tauri/target/release/bundle/nsis/*-setup.exe
-            desktop/.artifacts/windows-smoke.json
             desktop/.artifacts/ci-compatibility.json
             desktop/.artifacts/real-server.json
             desktop/.artifacts/real-server-*/
             desktop/.artifacts/real-cli.json
-            desktop/.artifacts/installed-ui.json
-            desktop/.artifacts/installed-ui.png
-            desktop/.artifacts/installed-ui-driver.log
-            desktop/.artifacts/installed-ui-app.log
-            desktop/.artifacts/installed-ui-processes.json
-            desktop/.artifacts/installed-ui-window.png
-          # Early validation failures can leave no installer or acceptance evidence.
-          # Still reject missing artifacts when every preceding step succeeded.
-          if-no-files-found: ${{ job.status == 'success' && 'error' || 'warn' }}
+            desktop/.artifacts/installed-ui-failure.png
+          if-no-files-found: ignore
+          retention-days: 7
 
   macos:
     needs: changes
     if: >-
-      ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.installer_run == '') &&
+      ${{ !cancelled() &&
           ((inputs.suites == '' && needs.changes.result != 'success') || fromJSON(inputs.suites || needs.changes.outputs.suites || '{}').desktop) }}
     strategy:
       fail-fast: false
@@ -237,7 +227,7 @@ jobs:
   linux:
     needs: changes
     if: >-
-      ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.installer_run == '') &&
+      ${{ !cancelled() &&
           ((inputs.suites == '' && needs.changes.result != 'success') || fromJSON(inputs.suites || needs.changes.outputs.suites || '{}').desktop) }}
     # Ubuntu Desktop qualification is optional under #2112; required Windows
     # and macOS validation must remain independent of a Linux failure.
@@ -350,66 +340,3 @@ jobs:
             desktop/.artifacts/ci-compatibility.json
             desktop/.artifacts/real-cli.json
           if-no-files-found: error
-
-  installed-package:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.installer_run != '' }}
-    runs-on: windows-2025
-    timeout-minutes: 15
-    permissions:
-      contents: read
-      actions: read
-    defaults:
-      run:
-        shell: pwsh
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-        with:
-          version: "0.10.12"
-          enable-cache: true
-          cache-suffix: desktop-${{ github.job }}-py3.12
-          cache-dependency-glob: |
-            pyproject.toml
-            uv.lock
-            integrations/langchain/pyproject.toml
-            integrations/langgraph/pyproject.toml
-            integrations/opendal/pyproject.toml
-            integrations/deepagents/pyproject.toml
-      - name: Install locked smoke test dependencies
-        run: uv sync --locked --python 3.12 --no-dev --no-install-project
-      - name: Retrieve and verify exact installer
-        env:
-          GH_TOKEN: ${{ github.token }}
-          INSTALLER_RUN: ${{ inputs.installer_run }}
-        run: |
-          if ($env:INSTALLER_RUN -notmatch '^\d+$') { throw 'Expected numeric workflow run ID.' }
-          $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:INSTALLER_RUN" | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if ($run.path -ne '.github/workflows/desktop.yml' -or $run.head_branch -ne 'codex/desktop-preview') { throw 'Expected Desktop preview workflow artifact.' }
-          gh run download $env:INSTALLER_RUN --repo $env:GITHUB_REPOSITORY --name desktop-windows-internal-unsigned --dir desktop/.artifacts/source-installer
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $packages = @(Get-ChildItem desktop/.artifacts/source-installer -Recurse -Filter '*-setup.exe')
-          $reports = @(Get-ChildItem desktop/.artifacts/source-installer -Recurse -Filter windows-smoke.json)
-          if ($packages.Count -ne 1 -or $reports.Count -ne 1) { throw 'Expected exactly one package and package report.' }
-          $report = Get-Content -LiteralPath $reports[0].FullName -Raw | ConvertFrom-Json
-          if ($report.commit -ne $run.head_sha -or (Get-FileHash -LiteralPath $packages[0].FullName).Hash -ne $report.installerSha256 -or $packages[0].Length -ne $report.installerBytes) { throw 'Installer identity mismatch.' }
-          $bundle = 'desktop/src-tauri/target/release/bundle/nsis'
-          New-Item -ItemType Directory -Path $bundle -Force | Out-Null
-          Copy-Item -LiteralPath $packages[0].FullName -Destination $bundle
-          "DESKTOP_INSTALLER_COMMIT=$($run.head_sha)" >> $env:GITHUB_ENV
-      - name: Prepare matching WebView2 driver
-        run: ./desktop/scripts/prepare-webdriver.ps1
-      - name: Smoke test existing installer
-        timeout-minutes: 8
-        run: ./desktop/scripts/windows-smoke.ps1
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: always()
-        with:
-          name: desktop-installed-diagnostics
-          include-hidden-files: true
-          path: |
-            desktop/.artifacts/windows-smoke.json
-            desktop/.artifacts/installed-ui*
-          if-no-files-found: warn
