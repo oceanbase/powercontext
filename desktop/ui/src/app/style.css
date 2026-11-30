@@ -871,6 +871,24 @@ main {
   color: var(--text-tertiary);
   font-size: var(--pc-text-xl);
 }
+.metric-strip dd .metric-unavailable {
+  color: var(--muted);
+  font: var(--pc-weight-body) var(--pc-text-base) / var(--pc-leading-body)
+    var(--pc-font-body);
+  letter-spacing: normal;
+}
+.metric-estimate {
+  min-width: 0;
+  text-align: end;
+}
+.metric-strip dd .metric-coverage {
+  display: block;
+  margin-top: var(--pc-space-1);
+  color: var(--muted);
+  font: var(--pc-weight-caption) var(--pc-text-caption) /
+    var(--pc-leading-caption) var(--pc-font-caption);
+  letter-spacing: normal;
+}
 .activity-overview h3 {
   margin: 0;
   font-size: var(--pc-text-caption);

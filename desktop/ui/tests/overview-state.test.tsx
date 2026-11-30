@@ -14,10 +14,11 @@
  * limitations under the License.
  */
 
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { isTauri } from "@tauri-apps/api/core";
 import { desktopApi } from "../src/shared/ipc";
+import type { ExactScopeStatistics } from "../src/generated/ipc";
 import { Overview } from "../src/app/Overview";
 import { TopBar } from "../src/app/TopBar";
 import {
@@ -87,10 +88,10 @@ test.each([false, true])(
     expect(container.querySelectorAll(".memory-summary-card dd")).toHaveLength(
       2,
     );
-    for (const value of container.querySelectorAll(
-      ".memory-summary-card dd, .metric-strip dd",
-    ))
+    for (const value of container.querySelectorAll(".memory-summary-card dd"))
       expect(value.textContent).toBe("0");
+    expect(screen.getByText("暂无估算")).toBeTruthy();
+    expect(screen.getByText("可比较样本 0 / 0")).toBeTruthy();
     expect(container.querySelector('[data-empty="true"]')).toBeTruthy();
     expect(screen.queryByText(/当前服务暂不支持空间统计/)).toBeNull();
 
@@ -128,6 +129,79 @@ test("keeps unsupported statistics feedback for a real service", () => {
   expect(screen.queryByRole("heading", { name: "使用成效" })).toBeNull();
   expect(desktopApi.stats).not.toHaveBeenCalled();
 });
+
+test.each([
+  { comparable: 0, estimate: "暂无估算" },
+  { comparable: 3, estimate: "0" },
+])(
+  "reports an unchecked Agent and token reduction with $comparable comparable samples",
+  async ({ comparable, estimate }) => {
+    const state = previewDesktopState(null, "zh");
+    const active = state.active!;
+    active.connectionId = "existing-service";
+    active.report.connectionId = active.connectionId;
+    active.report.supportedOperations.push("get_stats");
+    state.profiles[0].id = active.connectionId;
+    const scopeIds = [active.scope!.scope_id];
+    const period = {
+      preset: "30d",
+      start_date: "2026-11-01",
+      end_date: "2026-11-30",
+      timezone: "UTC",
+    } as const;
+    const modelUsage = { requests: 0, input_tokens: 0, output_tokens: 0 };
+    const stats: ExactScopeStatistics = {
+      selection: { mode: "exact", scope_ids: scopeIds },
+      scope_ids: scopeIds,
+      as_of: "2026-11-30T00:00:00Z",
+      inventory: {
+        sources: { total: 0, memory_processed: 0, memory_pending: 0 },
+        artifacts: { total: 0, by_family: [] },
+        candidates: {
+          total: 0,
+          pending: 0,
+          approved: 0,
+          rejected: 0,
+          by_family: [],
+        },
+        memory: { entries: { total: 0, active: 0, inactive: 0, by_kind: [] } },
+      },
+      usage: {
+        period,
+        totals: { generation: modelUsage, embedding: modelUsage },
+        by_purpose: [],
+        daily: [],
+      },
+      recall: {
+        period,
+        estimator: null,
+        daily: [],
+        totals: {
+          preparations: 10,
+          ready_preparations: 10,
+          comparable_preparations: comparable,
+          baseline_tokens: 0,
+          recalled_tokens: 0,
+          token_reduction: 0,
+        },
+      },
+      by_scope: [],
+    };
+    vi.mocked(desktopApi.stats).mockResolvedValueOnce(stats);
+
+    render(<Overview {...overviewProps(state)} />);
+
+    expect(
+      screen.getByRole("heading", { name: "Agent 连接未检查" }),
+    ).toBeTruthy();
+    expect(screen.queryByText("尚未连接本地 Agent")).toBeNull();
+    const tokenMetric = (await screen.findByText("Token 节约")).parentElement!;
+    expect(within(tokenMetric).getByText(estimate)).toBeTruthy();
+    expect(
+      within(tokenMetric).getByText(`可比较样本 ${comparable} / 10`),
+    ).toBeTruthy();
+  },
+);
 
 test("expresses an unavailable service through the global red status dot", () => {
   const state = previewDesktopState(null, "zh", undefined, previewDataScopeId);

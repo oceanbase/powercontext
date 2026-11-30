@@ -107,6 +107,7 @@ export type AgentBinding = {
 function AgentConnectionGuide({
   language,
   agent,
+  bindingUnchecked,
   onConnect,
   onManage,
   onCaptureSaved,
@@ -114,6 +115,7 @@ function AgentConnectionGuide({
 }: {
   language: Language;
   agent?: string;
+  bindingUnchecked: boolean;
   onConnect?: () => void;
   onManage: () => void;
   onCaptureSaved: () => void;
@@ -202,7 +204,9 @@ function AgentConnectionGuide({
         <AgentSetupIllustration />
       </div>
       <div className="agent-setup-copy">
-        <h2 id="agent-setup-title">{t.agentSetupTitle}</h2>
+        <h2 id="agent-setup-title">
+          {bindingUnchecked ? t.agentBindingUnchecked : t.agentSetupTitle}
+        </h2>
         <p>
           {onConnect
             ? t.agentSetupHint
@@ -210,9 +214,11 @@ function AgentConnectionGuide({
               ? "当前版本暂不支持在 Desktop 中连接 Agent。"
               : "Connecting an Agent from Desktop is unavailable in this build."}
         </p>
-        <Button size="sm" onClick={onConnect} disabled={!onConnect}>
-          {t.configureAgent}
-        </Button>
+        {onConnect && (
+          <Button size="sm" onClick={onConnect}>
+            {t.configureAgent}
+          </Button>
+        )}
       </div>
     </section>
   );
@@ -574,6 +580,8 @@ const copy = {
     period30: "最近30天",
     period: "统计周期",
     token: "Token 节约",
+    tokenEstimateUnavailable: "暂无估算",
+    comparisonCoverage: "可比较样本",
     recall: "召回命中",
     activeDays: "活跃天数",
     activity: "活跃情况",
@@ -587,6 +595,7 @@ const copy = {
     noAgentsHint: "完成 Agent 接入并开始新会话后，读取和写入活动会显示在这里。",
     connectAgent: "接入 Agent",
     agentSetupTitle: "尚未连接本地 Agent",
+    agentBindingUnchecked: "Agent 连接未检查",
     agentSetupHint: "配置一个 Agent 后，它会在当前空间开始读取和写入记忆。",
     configureAgent: "连接本地 Agent",
     connectedAgent: "已连接",
@@ -633,6 +642,8 @@ const copy = {
     period30: "Last 30 days",
     period: "Statistics period",
     token: "Token reduction",
+    tokenEstimateUnavailable: "No estimate yet",
+    comparisonCoverage: "Comparable samples",
     recall: "Recall hits",
     activeDays: "Active days",
     activity: "Activity",
@@ -647,6 +658,7 @@ const copy = {
       "After connecting an Agent and starting a new session, read and write activity will appear here.",
     connectAgent: "Connect Agent",
     agentSetupTitle: "No local Agent connected",
+    agentBindingUnchecked: "Agent connection unchecked",
     agentSetupHint:
       "Configure an Agent to start reading and writing memory in this Space.",
     configureAgent: "Connect local Agent",
@@ -1251,6 +1263,7 @@ function UsageDashboard({ state, language, contextPending, onState }: Props) {
     return data ? statsFromServer(data) : null;
   }, [active?.scope, data, period, preview]);
   const number = new Intl.NumberFormat(language, { notation: "compact" });
+  const counts = new Intl.NumberFormat(language);
   const isEmptyOverview = Boolean(
     !currentBinding?.agent &&
       summary &&
@@ -1276,6 +1289,7 @@ function UsageDashboard({ state, language, contextPending, onState }: Props) {
         <AgentConnectionGuide
           language={language}
           agent={currentBinding?.agent}
+          bindingUnchecked={!preview}
           onConnect={preview ? () => setAgentDialogMode("connect") : undefined}
           onManage={() => setAgentDialogMode("change")}
           onCaptureSaved={() => setAgentSuccess("captureSaved")}
@@ -1356,7 +1370,20 @@ function UsageDashboard({ state, language, contextPending, onState }: Props) {
               <dl className="metric-strip">
                 <div>
                   <dt>{t.token}</dt>
-                  <dd>{number.format(summary.token)}</dd>
+                  <dd className="metric-estimate">
+                    {summary.comparablePreparations > 0 ? (
+                      number.format(summary.token)
+                    ) : (
+                      <span className="metric-unavailable">
+                        {t.tokenEstimateUnavailable}
+                      </span>
+                    )}
+                    <span className="metric-coverage">
+                      {t.comparisonCoverage}{" "}
+                      {counts.format(summary.comparablePreparations)} /{" "}
+                      {counts.format(summary.preparations)}
+                    </span>
+                  </dd>
                 </div>
                 <div>
                   <dt>{t.recall}</dt>
@@ -1441,6 +1468,8 @@ function UsageDashboard({ state, language, contextPending, onState }: Props) {
 type ActivityDay = { date: string; ready_preparations: number };
 type DashboardStats = {
   token: number;
+  preparations: number;
+  comparablePreparations: number;
   hits: number;
   activeDays: number;
   activeMemory: number;
@@ -1455,6 +1484,8 @@ function statsFromServer(data: ExactScopeStatistics): DashboardStats {
   }));
   return {
     token: data.recall.totals.token_reduction,
+    preparations: data.recall.totals.preparations,
+    comparablePreparations: data.recall.totals.comparable_preparations,
     hits: data.recall.totals.ready_preparations,
     activeDays: daily.filter((day) => day.ready_preparations > 0).length,
     activeMemory: data.inventory.memory.entries.active,
@@ -1483,6 +1514,8 @@ function previewSpaceStats(
   const hasData = scope.scope_id !== previewEmptyScopeId;
   return {
     token: hasData ? hits * 184 : 0,
+    preparations: hits,
+    comparablePreparations: hits,
     hits,
     activeDays,
     activeMemory: hasData ? previewWorkspaceMemoryCount : 0,
@@ -1503,6 +1536,8 @@ function emptySpaceStats(period: StatsPeriod): DashboardStats {
   });
   return {
     token: 0,
+    preparations: 0,
+    comparablePreparations: 0,
     hits: 0,
     activeDays: 0,
     activeMemory: 0,
