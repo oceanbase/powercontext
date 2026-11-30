@@ -122,5 +122,27 @@ limitations under the License.
     <p class="small text-secondary mt-4">{{ t.outcomes_evidence_origin }} {{ t.outcomes_read_at }}: {{ outcomes.read_at|display_time }}</p>
     <p class="small text-secondary">{{ t.outcomes_historical }}</p>
   </div>
+  <script>
+    me().run(drawer => {
+      let cleaning = false;
+      drawer.on('htmx:beforeCleanupElement', event => {
+        if (event.detail.elt !== drawer || cleaning) return;
+        const instance = tabler.Offcanvas.getInstance(drawer);
+        if (!instance) return;
+        cleaning = true;
+        // Native dismissal restores scrolling before the detached instance is disposed.
+        const hide = () => instance.hide();
+        const dispose = () => {
+          drawer.off('shown.bs.offcanvas', hide);
+          drawer.off('hidden.bs.offcanvas', dispose);
+          instance.dispose();
+        };
+        drawer.on('hidden.bs.offcanvas', dispose);
+        if (drawer.classList.contains('showing')) drawer.on('shown.bs.offcanvas', hide);
+        instance.hide();
+        if (!drawer.hasAttribute('aria-modal')) dispose();
+      });
+    });
+  </script>
 </div>
 {% endif %}
