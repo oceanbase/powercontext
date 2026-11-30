@@ -1,11 +1,5 @@
 # PowerContext Desktop 预览版
 
-## macOS 原生更新
-
-macOS 的“检查更新…”由 Sparkle 2 提供原生窗口、下载、Ed25519 校验、跳过版本、退出时安装与重启。开发机先运行 `bash desktop/scripts/setup-sparkle.sh` 下载并校验固定版本的原生框架，再将 `desktop/src-tauri/Info.example.plist` 复制为 `Info.plist`，填写 HTTPS appcast 地址和 Sparkle 公钥，最后用 `pnpm --dir desktop desktop:build:macos` 构建。私钥只保存在发布钥匙串或 CI 密钥系统中，不得提交到仓库。
-
-`tauri dev` 不在 `.app` 包内，Sparkle 不会显示更新窗口；请使用已签名、已公证的旧版本应用对真实 appcast 进行验收。
-
 这是 #1654 的 Windows 和 macOS 内部工程预览。已建立 Tauri 2、React、TypeScript 和 Vite 独立工程，提供首页、连接、我的记忆、双语设置及浅色／深色／系统主题。无连接时保存和搜索不可用，不展示示例业务数据。
 
 已实现连接配置、显式激活、身份与就绪检查、精确范围选择和本地诊断。已实现共享笔记表单、FTS 搜索和精确版本阅读；原生交互闭环仍待完整验收。当前不是已签名的正式发行版。
@@ -158,11 +152,10 @@ cd desktop
 pnpm install --frozen-lockfile
 pnpm desktop:dev
 # Or build the app bundle and disk image:
-bash scripts/setup-sparkle.sh
-pnpm desktop:build:macos
+pnpm desktop:build
 ```
 
-应用位于 `src-tauri/target/release/bundle/macos/`，安装镜像位于 `src-tauri/target/release/bundle/dmg/`。打开 DMG 并把应用拖入「应用程序」后启动 **PowerContext Desktop**。记忆操作需要已有独立 Server。Bearer 凭据可持久保存到 macOS 钥匙串，也可显式选择仅本次会话。移除应用不会删除 Server 数据或钥匙串凭据；如需一并删除凭据，请先在应用内移除已保存的连接配置。
+应用位于 `src-tauri/target/release/bundle/macos/`，安装镜像位于 `src-tauri/target/release/bundle/dmg/`。打开 DMG 并把应用拖入「应用程序」后启动 **PowerContext Desktop**。更新时先退出 Desktop，再用新版 DMG 替换「应用程序」里的应用。记忆操作需要已有独立 Server。Bearer 凭据可持久保存到 macOS 钥匙串，也可显式选择仅本次会话。移除应用不会删除 Server 数据或钥匙串凭据；如需一并删除凭据，请先在应用内移除已保存的连接配置。
 
 构建产物是未签名的内部预览。Developer ID 签名、公证、干净机器上的 Gatekeeper、辅助功能权限、真实输入法输入以及安装版钥匙串弹窗仍需单独验收。macOS CI 任务会测试 Apple Silicon 和 Intel 构建，但任务本身的存在不代表运行已通过。
 

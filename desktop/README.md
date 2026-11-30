@@ -1,11 +1,5 @@
 # PowerContext Desktop preview
 
-## Native macOS updates
-
-The macOS **Check for Updates…** command uses Sparkle 2 for its native window, download lifecycle, Ed25519 verification, skipped versions, install-on-quit behavior and relaunch. Run `bash desktop/scripts/setup-sparkle.sh` to download and verify the pinned framework, then copy `desktop/src-tauri/Info.example.plist` to `Info.plist`, replace the HTTPS appcast URL and Sparkle public key, and build with `pnpm --dir desktop desktop:build:macos`. Keep the private key in the release Keychain or CI secret store; never commit it.
-
-Sparkle does not create an updater during `tauri dev` because that process is not running from an `.app` bundle. Qualify the flow with an older signed and notarized application against the real appcast.
-
 Internal Windows and macOS preview for [#1654](https://github.com/oceanbase/powercontext/issues/1654), following RFC #1455. It provides a packaged Tauri 2 shell with Home, Memories, Services & Agents, and bilingual Settings with light, dark, and system themes. Connection profiles, explicit activation, identity/readiness checks, exact Scope selection and local diagnostics are implemented. Shared note saving, bounded FTS search and exact-version reading are implemented; release qualification remains open.
 
 See [中文说明](README.zh.md) and the [security boundary](SECURITY.md). This is not a supported or signed release, and does not close #1654 or #1428.
@@ -182,12 +176,12 @@ cd desktop
 pnpm install --frozen-lockfile
 pnpm desktop:dev
 # Or build the app bundle and disk image:
-bash scripts/setup-sparkle.sh
-pnpm desktop:build:macos
+pnpm desktop:build
 ```
 
 The app is in `src-tauri/target/release/bundle/macos/`; the installer is in
 `src-tauri/target/release/bundle/dmg/`. Open the DMG and drag the app to Applications.
+To update, quit Desktop and replace it in Applications using the new DMG.
 Launch **PowerContext Desktop**. An independent Server is required for memory operations.
 Persistent Bearer credentials use macOS Keychain; session-only storage remains an explicit option.
 Removing the app does not remove Server data or Keychain credentials. Remove saved connection profiles

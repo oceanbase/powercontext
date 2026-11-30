@@ -17,10 +17,8 @@
 use crate::{error::SafeError, ipc::authorize_window};
 use tauri::{
     AppHandle, Runtime,
-    menu::{Menu, MenuBuilder, MenuItemBuilder, SubmenuBuilder},
+    menu::{Menu, MenuBuilder, SubmenuBuilder},
 };
-
-pub const CHECK_FOR_UPDATES_ID: &str = "check-for-updates";
 
 #[derive(Clone, Copy)]
 struct Labels {
@@ -30,7 +28,6 @@ struct Labels {
     window: &'static str,
     help: &'static str,
     about: &'static str,
-    check_for_updates: &'static str,
     services: &'static str,
     hide: &'static str,
     hide_others: &'static str,
@@ -56,7 +53,6 @@ const ZH: Labels = Labels {
     window: "窗口",
     help: "帮助",
     about: "关于 PowerContext Desktop",
-    check_for_updates: "检查更新…",
     services: "服务",
     hide: "隐藏 PowerContext Desktop",
     hide_others: "隐藏其他",
@@ -82,7 +78,6 @@ const EN: Labels = Labels {
     window: "Window",
     help: "Help",
     about: "About PowerContext Desktop",
-    check_for_updates: "Check for Updates…",
     services: "Services",
     hide: "Hide PowerContext Desktop",
     hide_others: "Hide Others",
@@ -111,12 +106,8 @@ fn labels(language: &str) -> Result<Labels, SafeError> {
 
 pub fn build<R: Runtime>(app: &AppHandle<R>, language: &str) -> Result<Menu<R>, SafeError> {
     let t = labels(language)?;
-    let check_for_updates = MenuItemBuilder::with_id(CHECK_FOR_UPDATES_ID, t.check_for_updates)
-        .build(app)
-        .map_err(|_| SafeError::Storage)?;
     let app_menu = SubmenuBuilder::new(app, "PowerContext Desktop")
         .about_with_text(t.about, None)
-        .item(&check_for_updates)
         .separator()
         .services_with_text(t.services)
         .separator()
@@ -162,30 +153,6 @@ pub fn build<R: Runtime>(app: &AppHandle<R>, language: &str) -> Result<Menu<R>, 
         .map_err(|_| SafeError::Storage)
 }
 
-#[cfg(target_os = "macos")]
-unsafe extern "C" {
-    fn powercontext_sparkle_start();
-    fn powercontext_sparkle_check_for_updates();
-}
-
-#[cfg(target_os = "macos")]
-pub fn start_updater() {
-    // Tauri setup and menu callbacks run on AppKit's main thread. Sparkle's
-    // controller is deliberately created and retained only on that thread.
-    unsafe { powercontext_sparkle_start() }
-}
-
-#[cfg(not(target_os = "macos"))]
-pub fn start_updater() {}
-
-#[cfg(target_os = "macos")]
-pub fn check_for_updates<R: Runtime>(_app: &AppHandle<R>) {
-    unsafe { powercontext_sparkle_check_for_updates() }
-}
-
-#[cfg(not(target_os = "macos"))]
-pub fn check_for_updates<R: Runtime>(_app: &AppHandle<R>) {}
-
 #[tauri::command]
 pub fn set_menu_language<R: Runtime>(
     window: tauri::WebviewWindow<R>,
@@ -206,12 +173,7 @@ mod tests {
     fn supports_complete_chinese_and_english_menu_labels() {
         assert_eq!(labels("zh").unwrap().file, "文件");
         assert_eq!(labels("zh").unwrap().quit, "退出 PowerContext Desktop");
-        assert_eq!(labels("zh").unwrap().check_for_updates, "检查更新…");
         assert_eq!(labels("en").unwrap().edit, "Edit");
-        assert_eq!(
-            labels("en").unwrap().check_for_updates,
-            "Check for Updates…"
-        );
         assert_eq!(
             labels("en").unwrap().bring_all_to_front,
             "Bring All to Front"

@@ -200,8 +200,6 @@ jobs:
           uv run --no-sync python -m pytest tests/test_desktop_product.py::test_tauri_cli_bundles_the_complete_helper_inventory -q
       - name: Verify native Keychain across processes
         run: cargo run --locked --manifest-path src-tauri/Cargo.toml --example credential_probe
-      - name: Prepare Sparkle for macOS packaging
-        run: bash scripts/setup-sparkle.sh
       - name: Build unsigned macOS app and DMG
         id: macos_build
         run: python3 scripts/build_macos.py

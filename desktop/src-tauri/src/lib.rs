@@ -54,16 +54,6 @@ pub fn run() {
             }
         }));
     builder
-        .on_menu_event(|app, event| {
-            if event.id().as_ref() == native_menu::CHECK_FOR_UPDATES_ID
-                && let Some(window) = app.get_webview_window("main")
-            {
-                let _ = window.show();
-                let _ = window.unminimize();
-                let _ = window.set_focus();
-                native_menu::check_for_updates(app);
-            }
-        })
         .invoke_handler(tauri::generate_handler![
             ipc::foundation_info,
             native_menu::set_menu_language,
@@ -104,7 +94,6 @@ pub fn run() {
             commands::preview_session_diagnostics
         ])
         .setup(|app| {
-            native_menu::start_updater();
             let menu = native_menu::build(app.handle(), "zh")
                 .map_err(|_| std::io::Error::other("failed to build the desktop menu"))?;
             app.set_menu(menu)?;
