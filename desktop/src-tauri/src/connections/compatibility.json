@@ -2168,5 +2168,27 @@
       "search_memory"
     ],
     "evidence": "desktop/VALIDATION.md#server-b7399de-tag-limits-protocol-qualification"
+  },
+  {
+    "id": "sqlite-merged-3a149dac-v1",
+    "serverCommit": "3a149dace2662f6c9e5e3a92b66871a0239c0f9a",
+    "contractSha256": "6280ab81452dd86c305c4f70b4f105ebc353d2e6aa1929442de255de53e870db",
+    "artifactSha256": "5b7f457dda4999272e806defabedd8a230f488ac6d785edeb7f6d30bc08481f0",
+    "operations": [
+      "get_access_principal",
+      "get_artifact_revision",
+      "get_capabilities",
+      "get_connection_identity",
+      "get_default_scope",
+      "get_liveness",
+      "get_readiness",
+      "get_scope",
+      "get_server_info",
+      "get_stats",
+      "list_scopes",
+      "remember_memory",
+      "search_memory"
+    ],
+    "evidence": "desktop/VALIDATION.md#merged-3a149dac-source-snapshot-protocol-qualification"
   }
 ]

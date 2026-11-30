@@ -4111,3 +4111,31 @@ POWERCONTEXT_SERVER_ACCESS_MODE=enforced POWERCONTEXT_SERVER_AUTH_TOKEN=qualific
   POWERCONTEXT_SERVER_RUNTIME_TAG_MAX_PER_ARTIFACT=64 POWERCONTEXT_SERVER_RUNTIME_TAG_MAX_QUERY_LABELS=20 \
   ~/pc-venv-tags/bin/powercontext server run --host 127.0.0.1 --port 8250 --no-env-file
 ```
+
+## Merged 3a149dac source snapshot protocol qualification
+
+`sqlite-merged-3a149dac-v1` qualifies the thirteen Desktop protocol operations against the exact wheel built from
+merge commit `3a149dace2662f6c9e5e3a92b66871a0239c0f9a`. The merged contract includes the Gateway identity/readiness
+preconditions and the configurable tag limits from both parent lines.
+
+- Normalized OpenAPI SHA-256: `6280ab81452dd86c305c4f70b4f105ebc353d2e6aa1929442de255de53e870db`.
+- Wheel: `powercontext-1.6.1.dev176+g3a149dace.d20261130-py3-none-any.whl`.
+- Wheel SHA-256: `5b7f457dda4999272e806defabedd8a230f488ac6d785edeb7f6d30bc08481f0`.
+- Native debug probe SHA-256: `c259dc2ff77b079afce6afb750a2935eb5faf8caf12f7a657897ff3349201d79`.
+- Harness report SHA-256: `57635825672d4ae7768f1eee0225c0683fc3a97206542fc794fbea660fae4908`.
+
+On 2026-11-30, macOS arm64 with Python 3.11.18 and Rust 1.95.0 passed loopback anonymous, loopback Bearer, HTTPS
+Bearer with a base path, and injected-provider modes. The native probe used the bundled product record without
+`ci-fixtures`. The harness verified save, search, exact revision reads, lost-write responses without replay, Server
+survival, provider identity changes and revocation, Scope pagination, and scoped authorization without Server
+observation. The exact wheel, probe, and report are retained under ignored `desktop/.artifacts/g2b-merged/`.
+
+```sh
+cargo build --locked --manifest-path desktop/src-tauri/Cargo.toml --example server_probe
+uv run python desktop/tests/real_server.py \
+  --product-qualification sqlite-merged-3a149dac-v1 \
+  --wheel desktop/.artifacts/g2b-merged/wheel/powercontext-1.6.1.dev176+g3a149dace.d20261130-py3-none-any.whl
+```
+
+This evidence covers local Desktop-to-Server SQLite protocol behavior only. It does not qualify a real model provider,
+installed WebView or native credential persistence, other operating systems, or a release artifact.
