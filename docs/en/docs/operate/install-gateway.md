@@ -88,6 +88,8 @@ Add `$HOME/.local/bin` to your shell's PATH if it is not already present.
 
 ## Connect to Core
 
+Core HTTP RPCs connect directly and ignore `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and their lowercase variants, so Core credentials and verdicts do not pass through an ambient proxy. Model HTTP requests still use environment proxy settings.
+
 Start Core first using [Server deployment](deploy-server.md). For a standalone Gateway connected to Core over HTTP,
 configure an accessible Scope and a matching approved upstream profile, then run:
 

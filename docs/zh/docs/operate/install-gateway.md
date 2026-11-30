@@ -85,6 +85,8 @@ Release 提供覆盖四个平台的 `powercontext-gateway-SHA256SUMS` 和 `power
 
 ## 连接 Core
 
+Core HTTP RPC 直接连接 Core，忽略 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY` 及其小写形式，避免 Core 凭据和判定经过环境代理。模型 HTTP 请求仍使用环境代理设置。
+
 先按 [Server 部署](deploy-server.md) 启动 Core。独立 Gateway 通过 HTTP 连接 Core 时，
 配置可访问的 Scope 和匹配的已批准上游 profile，然后运行：
 
