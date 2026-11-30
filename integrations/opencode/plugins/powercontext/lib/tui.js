@@ -15,7 +15,7 @@
  */
 import { createElement, insert, setProp } from "@opentui/solid";
 import { createSignal, onCleanup } from "solid-js";
-import { readFileSync, realpathSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createHash } from "node:crypto";
@@ -1918,6 +1918,36 @@ function resolveTransport(host, env, nativeUrl, nativeConsent, defaultUrl) {
 		source: environmentUrl ? "environment" : pluginUrl ? "plugin" : saved.server_url ? "saved" : "default"
 	};
 }
+const CREDENTIAL_DIRECTORIES = {
+	dsh: ["DSH_HOME", ".dsh"],
+	opencode: ["OPENCODE_CONFIG_DIR", ".config/opencode"],
+	pi: ["PI_CODING_AGENT_DIR", ".pi/agent"]
+};
+/**
+* Return the Authorization header that `powercontext setup` saved for this host and Server, or undefined.
+*
+* As in powercontext.cli.authorization.read_stored_authorization, the record counts only when it is a regular file
+* that no other user can access, has version 1, holds a complete Bearer header, and names the same Server as
+* `baseUrl`, so the credential never reaches another endpoint. Any other record is ignored, not reported.
+*/
+function storedAuthorization(host, env, baseUrl) {
+	const [variable, fallback] = CREDENTIAL_DIRECTORIES[host];
+	const home = optionalText(env.HOME) ?? homedir();
+	const configured = env[variable];
+	const path = join(!configured?.trim() ? join(home, fallback) : configured === "~" ? home : configured.startsWith("~/") ? join(home, configured.slice(2)) : configured, "powercontext", "credentials.json");
+	try {
+		const file = lstatSync(path);
+		if (!file.isFile() || process.platform !== "win32" && (file.mode & 63) !== 0) return void 0;
+		const record$1 = JSON.parse(readFileSync(path, "utf8"));
+		if (!record$1 || typeof record$1 !== "object" || Array.isArray(record$1)) return void 0;
+		const { version, server_url: serverUrl, authorization } = record$1;
+		if (version !== 1 || typeof serverUrl !== "string" || typeof authorization !== "string") return void 0;
+		if (normalizeServerUrl(serverUrl, true) !== normalizeServerUrl(baseUrl, true)) return void 0;
+		return /^Bearer [\x21-\x7e]+$/.test(authorization) ? authorization : void 0;
+	} catch {
+		return;
+	}
+}
 
 //#endregion
 //#region src/client.ts
@@ -2524,7 +2554,7 @@ function resolveConfig(env = process.env) {
 		baseUrl: transport.baseUrl,
 		allowInsecureHttp: transport.allowInsecureHttp,
 		scopeId: envString(env, "POWERCONTEXT_OPENCODE_SCOPE_ID"),
-		authorization: envString(env, "POWERCONTEXT_OPENCODE_AUTHORIZATION"),
+		authorization: envString(env, "POWERCONTEXT_OPENCODE_AUTHORIZATION") ?? storedAuthorization("opencode", env, transport.baseUrl),
 		promptRecall: envBoolean(env, "POWERCONTEXT_OPENCODE_PROMPT_RECALL") ?? DEFAULTS.promptRecall,
 		capturePrompts: envBoolean(env, "POWERCONTEXT_OPENCODE_CAPTURE_PROMPTS") ?? DEFAULTS.capturePrompts,
 		requestTimeoutMs,

@@ -290,12 +290,21 @@ export POWERCONTEXT_SERVER_AUTH_TOKEN="$POWERCONTEXT_LOCAL_TOKEN"
 powercontext server run
 ```
 
-Start Pi with the complete matching header:
+Supply the matching token while running setup, through the complete header in `POWERCONTEXT_PI_AUTHORIZATION` or the
+token in `POWERCONTEXT_CLIENT_API_TOKEN`:
 
 ```bash
 export POWERCONTEXT_PI_AUTHORIZATION="Bearer $POWERCONTEXT_LOCAL_TOKEN"
-pi
+powercontext setup pi
 ```
+
+Setup saves the credential for the Server URL it configures in `$PI_CODING_AGENT_DIR/powercontext/credentials.json`
+(by default, `~/.pi/agent/powercontext/credentials.json`), and the package sends it to that Server, so Pi needs no
+authorization export when it starts. The package ignores the saved credential when its Server URL differs from the one
+it was saved for, when the file is malformed, or when its POSIX permissions allow group or other access; it then sends
+no Authorization header. A complete `POWERCONTEXT_PI_AUTHORIZATION` header in the environment that starts Pi overrides
+the saved credential without changing it. Rerunning setup without a token keeps the saved credential; supplying a new
+token replaces it.
 
 Do not put credentials in `POWERCONTEXT_PI_BASE_URL`. Plain HTTP is allowed on loopback by default. For a non-loopback
 Server, use HTTPS or explicitly set `POWERCONTEXT_PI_ALLOW_INSECURE_HTTP=true`; HTTPS certificate validation stays enabled.
@@ -318,7 +327,7 @@ changing PowerContext environment variables.
 | `POWERCONTEXT_PI_BASE_URL` | `http://127.0.0.1:8000` | Server base URL |
 | `POWERCONTEXT_PI_ALLOW_INSECURE_HTTP` | `false` | Explicitly permit non-loopback plaintext HTTP |
 | `POWERCONTEXT_PI_SCOPE_ID` | unset | Explicit existing Scope before workspace binding and Server default |
-| `POWERCONTEXT_PI_AUTHORIZATION` | unset | Complete `Bearer <token>` header for package HTTP requests |
+| `POWERCONTEXT_PI_AUTHORIZATION` | unset | Complete `Bearer <token>` header for package HTTP requests; overrides the credential that setup saved |
 | `POWERCONTEXT_PI_CAPTURE_PROMPTS` | `true` | Capture eligible user prompts as Source evidence |
 | `POWERCONTEXT_PI_PROMPT_RECALL` | `true` | Prepare and add context for each prompt and offer `pc_prepare_context`; `false` leaves prompt-time context to the gateway and sends the gateway conversation and turn headers |
 | `POWERCONTEXT_PI_REQUEST_TIMEOUT_MS` | `3000` | Per-request timeout in milliseconds |

@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import { mkdirSync, readFileSync, renameSync, rmSync, statSync, unwatchFile, watchFile, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, unwatchFile, watchFile, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { randomUUID } from "node:crypto";
@@ -1859,6 +1859,9 @@ const OPERATION_IDS = Object.keys(OPERATIONS);
 
 //#endregion
 //#region src/transport.ts
+function optionalText(value$1) {
+	return typeof value$1 === "string" ? value$1.trim() || void 0 : void 0;
+}
 function optionalBoolean(value$1, name$1) {
 	if (value$1 === void 0) return void 0;
 	if (typeof value$1 !== "boolean") throw new Error(`${name$1} must be a boolean`);
@@ -1879,6 +1882,36 @@ function normalizeServerUrl(value$1, allowInsecureHttp = false, name$1 = "PowerC
 	const loopback = host === "localhost" || host === "::1" || octets.length === 4 && octets[0] === "127" && octets.every((octet) => /^\d{1,3}$/.test(octet) && Number(octet) <= 255);
 	if (url.protocol === "http:" && !loopback && !allowInsecureHttp) throw new Error(`${name$1} must use HTTPS outside loopback; explicitly enable allow_insecure_http to permit plaintext HTTP`);
 	return url.toString().replace(/\/+$/, "").replace(/\/mcp$/, "").replace(/\/+$/, "");
+}
+const CREDENTIAL_DIRECTORIES = {
+	dsh: ["DSH_HOME", ".dsh"],
+	opencode: ["OPENCODE_CONFIG_DIR", ".config/opencode"],
+	pi: ["PI_CODING_AGENT_DIR", ".pi/agent"]
+};
+/**
+* Return the Authorization header that `powercontext setup` saved for this host and Server, or undefined.
+*
+* As in powercontext.cli.authorization.read_stored_authorization, the record counts only when it is a regular file
+* that no other user can access, has version 1, holds a complete Bearer header, and names the same Server as
+* `baseUrl`, so the credential never reaches another endpoint. Any other record is ignored, not reported.
+*/
+function storedAuthorization(host, env, baseUrl) {
+	const [variable, fallback] = CREDENTIAL_DIRECTORIES[host];
+	const home = optionalText(env.HOME) ?? homedir();
+	const configured = env[variable];
+	const path = join(!configured?.trim() ? join(home, fallback) : configured === "~" ? home : configured.startsWith("~/") ? join(home, configured.slice(2)) : configured, "powercontext", "credentials.json");
+	try {
+		const file = lstatSync(path);
+		if (!file.isFile() || process.platform !== "win32" && (file.mode & 63) !== 0) return void 0;
+		const record$1 = JSON.parse(readFileSync(path, "utf8"));
+		if (!record$1 || typeof record$1 !== "object" || Array.isArray(record$1)) return void 0;
+		const { version, server_url: serverUrl, authorization } = record$1;
+		if (version !== 1 || typeof serverUrl !== "string" || typeof authorization !== "string") return void 0;
+		if (normalizeServerUrl(serverUrl, true) !== normalizeServerUrl(baseUrl, true)) return void 0;
+		return /^Bearer [\x21-\x7e]+$/.test(authorization) ? authorization : void 0;
+	} catch {
+		return;
+	}
 }
 
 //#endregion
@@ -2158,25 +2191,6 @@ var PowerContextClient = class {
 		});
 	}
 };
-
-//#endregion
-//#region src/config.ts
-function storedAuthorization(env, baseUrl) {
-	const configuredHome = env.DSH_HOME;
-	const path = join(configuredHome?.trim() ? configuredHome : join(homedir(), ".dsh"), "powercontext", "credentials.json");
-	try {
-		if (process.platform !== "win32" && (statSync(path).mode & 63) !== 0) return void 0;
-		const parsed = JSON.parse(readFileSync(path, "utf8"));
-		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return void 0;
-		const payload = parsed;
-		if (payload.version !== 1 || typeof payload.server_url !== "string" || normalizeServerUrl(payload.server_url, true) !== baseUrl) return void 0;
-		if (typeof payload.authorization !== "string") return void 0;
-		const authorization = payload.authorization;
-		return /^Bearer [^\s]+$/.test(authorization) ? authorization : void 0;
-	} catch {
-		return;
-	}
-}
 
 //#endregion
 //#region src/prepared-context.ts
@@ -2502,7 +2516,7 @@ function run(slot, root, home) {
 		return !signal.aborted && refresh() === "registered" && !signal.aborted && settings === target;
 	}
 	function authorization(target) {
-		if (target.identity.authentication === "authenticated") return storedAuthorization({ DSH_HOME: home }, target.server_url);
+		if (target.identity.authentication === "authenticated") return storedAuthorization("dsh", { DSH_HOME: home }, target.server_url);
 	}
 	async function connectedClient(target, signal) {
 		if (!current(target, signal)) return;

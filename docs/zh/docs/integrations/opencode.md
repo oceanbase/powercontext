@@ -66,8 +66,22 @@ Server 默认 Scope 的顺序解析。解析结果会固定到 Session，resume 
 解析会使用主 checkout 中同一目录的绑定，所以 checkout 的绑定也覆盖它的 linked worktree。这个回退来自 Git 报告的真实路径，
 因此只有 checkout 的绑定建立时所用路径不含符号链接，才能匹配。
 
-启用可选 Bearer 鉴权时，将完整请求头写入 `POWERCONTEXT_OPENCODE_AUTHORIZATION`，不要把凭据写入 URL。
-环回地址默认允许明文 HTTP；非环回地址使用 HTTPS，或显式设置 `POWERCONTEXT_OPENCODE_ALLOW_INSECURE_HTTP=true`，
+Server 启用 Bearer 鉴权时，在运行 setup 时提供其 token：
+把完整请求头写入 `POWERCONTEXT_OPENCODE_AUTHORIZATION`，或把 token 写入 `POWERCONTEXT_CLIENT_API_TOKEN`。
+
+```bash
+export POWERCONTEXT_OPENCODE_AUTHORIZATION="Bearer $POWERCONTEXT_LOCAL_TOKEN"
+powercontext setup opencode
+```
+
+setup 会把凭据与它配置的 Server URL 绑定，
+保存到 `$OPENCODE_CONFIG_DIR/powercontext/credentials.json`（默认为 `~/.config/opencode/powercontext/credentials.json`）。
+插件把它发送给该 Server，因此启动 OpenCode 时无需导出鉴权变量。插件的 Server URL 与保存时不同、文件格式错误，
+或 POSIX 权限允许组用户或其他用户访问时，插件会忽略已保存的凭据，不发送 Authorization 请求头。
+启动 OpenCode 的环境中如有完整的 `POWERCONTEXT_OPENCODE_AUTHORIZATION` 请求头，它会覆盖已保存的凭据，但不会修改它。
+不带 token 重新运行 setup 会保留已保存的凭据；提供新 token 则替换它。
+
+不要把凭据写入 URL。环回地址默认允许明文 HTTP；非环回地址使用 HTTPS，或显式设置 `POWERCONTEXT_OPENCODE_ALLOW_INSECURE_HTTP=true`，
 HTTPS 证书校验仍然启用。安装与持久化同意见[连接远程 Server](../operate/connect-remote-server.md)。
 不应采集当前提示词时，设置 `POWERCONTEXT_OPENCODE_CAPTURE_PROMPTS=false`。
 `POWERCONTEXT_OPENCODE_PROMPT_RECALL` 默认为 `true`；设为 `false` 后，插件不再为每个提示词准备和注入上下文。

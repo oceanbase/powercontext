@@ -72,10 +72,25 @@ boundary. In a linked Git worktree that has no workspace binding of its own, the
 main checkout applies, so a checkout's binding also covers its linked worktrees. That fallback comes from the real path
 that Git reports, so it matches a checkout binding made from a path without symlinks. Set the explicit variable only to an existing Server-owned Scope.
 
-For a Server using optional bearer authentication, set the complete header in
-`POWERCONTEXT_OPENCODE_AUTHORIZATION`. Never put credentials in the URL. Plain HTTP is allowed on loopback by default;
-for non-loopback HTTP, explicitly set `POWERCONTEXT_OPENCODE_ALLOW_INSECURE_HTTP=true`. HTTPS certificate validation
-stays enabled. See [Connect to a remote Server](../operate/connect-remote-server.md) for setup and saved consent.
+For a Server using bearer authentication, supply its token while running setup, through the complete header in
+`POWERCONTEXT_OPENCODE_AUTHORIZATION` or the token in `POWERCONTEXT_CLIENT_API_TOKEN`:
+
+```bash
+export POWERCONTEXT_OPENCODE_AUTHORIZATION="Bearer $POWERCONTEXT_LOCAL_TOKEN"
+powercontext setup opencode
+```
+
+Setup saves the credential for the Server URL it configures in `$OPENCODE_CONFIG_DIR/powercontext/credentials.json`
+(by default, `~/.config/opencode/powercontext/credentials.json`), and the plugin sends it to that Server, so OpenCode
+needs no authorization export when it starts. The plugin ignores the saved credential when its Server URL differs from
+the one it was saved for, when the file is malformed, or when its POSIX permissions allow group or other access; it
+then sends no Authorization header. A complete `POWERCONTEXT_OPENCODE_AUTHORIZATION` header in the environment that
+starts OpenCode overrides the saved credential without changing it. Rerunning setup without a token keeps the saved
+credential; supplying a new token replaces it.
+
+Never put credentials in the URL. Plain HTTP is allowed on loopback by default; for non-loopback HTTP, explicitly set
+`POWERCONTEXT_OPENCODE_ALLOW_INSECURE_HTTP=true`. HTTPS certificate validation stays enabled. See
+[Connect to a remote Server](../operate/connect-remote-server.md) for setup and saved consent.
 Set `POWERCONTEXT_OPENCODE_CAPTURE_PROMPTS=false` when prompts must not be persisted as Source evidence.
 `POWERCONTEXT_OPENCODE_PROMPT_RECALL` defaults to `true`; set it to `false` to stop preparing and injecting context
 for each prompt. With recall off, the plugin also does not offer the `pc_prepare_context` tool; `pc_search` stays
