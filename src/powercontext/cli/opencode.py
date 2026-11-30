@@ -266,8 +266,8 @@ def _matching_bracket(text: str, start: int) -> int | None:
     return None
 
 
-def _plugin_array_span(text: str) -> tuple[int, int] | None:
-    """Locate the top-level ``"plugin"`` array in the original JSONC text."""
+def _plugin_array_span(text: str) -> tuple[int, int, int] | None:
+    """Locate the top-level ``"plugin"`` member in the original JSONC text: its key's start and its array's span."""
 
     index = 0
     depth = 0
@@ -283,7 +283,7 @@ def _plugin_array_span(text: str) -> tuple[int, int] | None:
                     if cursor < length and text[cursor] == "[":
                         close = _matching_bracket(text, cursor)
                         if close is not None:
-                            return cursor, close + 1
+                            return index, cursor, close + 1
             index = end
             continue
         if character == "/" and index + 1 < length and text[index + 1] in "/*":
@@ -303,15 +303,13 @@ def _rewrite_jsonc_plugin_array(text: str, plugins: list[object]) -> str | None:
     span = _plugin_array_span(text)
     if span is None:
         return None
-    start, end = span
+    key, start, end = span
     serialized = json.dumps(plugins, indent=2)
-    key = text.rfind('"plugin"', 0, start)
     indent = ""
-    if key >= 0:
-        line_start = text.rfind("\n", 0, key) + 1
-        candidate = text[line_start:key]
-        if candidate and not candidate.strip():
-            indent = candidate
+    line_start = text.rfind("\n", 0, key) + 1
+    candidate = text[line_start:key]
+    if candidate and not candidate.strip():
+        indent = candidate
     if indent:
         serialized = serialized.replace("\n", f"\n{indent}")
     return f"{text[:start]}{serialized}{text[end:]}"
@@ -323,8 +321,7 @@ def _drop_jsonc_plugin_member(text: str) -> str | None:
     span = _plugin_array_span(text)
     if span is None:
         return None
-    start, end = span
-    key = text.rfind('"plugin"', 0, start)
+    key, start, end = span
     after = _skip_jsonc_space(text, end)
     if after < len(text) and text[after] == ",":
         following = after + 1
@@ -343,6 +340,17 @@ def _drop_jsonc_plugin_member(text: str) -> str | None:
     if before > 0 and text[before - 1] == "{":
         return text[:before] + text[start:]
     return None
+
+
+def _checked_jsonc(text: str | None, payload: dict[str, object]) -> str | None:
+    """Return a rewritten config only when it parses to exactly ``payload``, so no edit writes broken or lossy JSONC."""
+
+    if text is None:
+        return None
+    try:
+        return text if json.loads(_strip_jsonc(text)) == payload else None
+    except ValueError:
+        return None
 
 
 def _strip_jsonc(text: str) -> str:
@@ -432,7 +440,7 @@ def _prepare_tui_config(config_dir: Path, plugin_path: Path) -> tuple[Path, str 
     payload["plugin"] = resolved
     if config_path.exists():
         original = config_path.read_text(encoding="utf-8")
-        rewritten = _rewrite_jsonc_plugin_array(original, resolved)
+        rewritten = _checked_jsonc(_rewrite_jsonc_plugin_array(original, resolved), payload)
         if rewritten is not None:
             return config_path, rewritten
     return config_path, json.dumps(payload, indent=2) + "\n"
@@ -673,12 +681,12 @@ class OpenCodeInstaller:
             if owned:
                 kept = [entry for entry in plugins if entry not in owned]
                 original = config_path.read_text(encoding="utf-8")
-                if kept:
-                    text = _rewrite_jsonc_plugin_array(original, kept)
-                    payload["plugin"] = kept
-                else:  # Setup creates the plugin array when it is missing, so an emptied one goes.
-                    text = _drop_jsonc_plugin_member(original) or _rewrite_jsonc_plugin_array(original, kept)
+                payload["plugin"] = kept
+                # Edit the text in place so comments survive; a rewrite that doesn't parse back is not written.
+                text = _checked_jsonc(_rewrite_jsonc_plugin_array(original, kept), payload)
+                if not kept:  # Setup creates the plugin array when it is missing, so an emptied one goes.
                     del payload["plugin"]
+                    text = _checked_jsonc(_drop_jsonc_plugin_member(original), payload) or text
                 writes[config_path] = (text if text is not None else json.dumps(payload, indent=2) + "\n").encode()
                 # The OpenCode reader runs before the config is rewritten, so the entries that stay keep their checkout.
                 unused, notes = retained_checkouts(

@@ -388,16 +388,49 @@ def test_zcode_remove_drops_the_plugins_table_that_setup_created(
 
 
 @pytest.mark.parametrize(
-    ("initial", "expected"),
+    ("initial", "expected", "comments"),
     [
-        (None, {"$schema": "https://opencode.ai/tui.json"}),
-        ('{"theme": "dark"}\n', {"theme": "dark"}),
-        ('// keep this comment\n{\n  "plugin": [], // mine\n  "theme": "dark",\n}\n', {"theme": "dark"}),
+        (None, {"$schema": "https://opencode.ai/tui.json"}, []),
+        ('{"theme": "dark"}\n', {"theme": "dark"}, []),
+        (
+            '// keep this comment\n{\n  "plugin": [], // mine\n  "theme": "dark",\n}\n',
+            {"theme": "dark"},
+            ["// keep this comment", "// mine"],
+        ),
+        # A comment that names "plugin" between the key and its array is part of the removed member.
+        (
+            '// keep this comment\n{"plugin": /* "plugin" entries */ [], "theme": "dark"}\n',
+            {"theme": "dark"},
+            ["// keep this comment"],
+        ),
+        (
+            '// keep this comment\n{\n  "plugin": // "plugin" entries\n    [],\n  "theme": "dark"\n}\n',
+            {"theme": "dark"},
+            ["// keep this comment"],
+        ),
+        # Deleting a last member right after a comment can't be done safely, so the emptied array stays.
+        (
+            '{\n  "theme": "dark", // mine\n  // plugins\n  "plugin": []\n}\n',
+            {"theme": "dark", "plugin": []},
+            ["// mine", "// plugins"],
+        ),
     ],
-    ids=["no-config", "no-plugin-key", "commented"],
+    ids=[
+        "no-config",
+        "no-plugin-key",
+        "commented",
+        "block-comment-in-member",
+        "line-comment-in-member",
+        "comment-before-last-member",
+    ],
 )
 def test_opencode_remove_drops_the_plugin_array_that_it_empties(
-    initial: str | None, expected: dict[str, Any], tmp_path: Path, monkeypatch, client_config: Path
+    initial: str | None,
+    expected: dict[str, Any],
+    comments: list[str],
+    tmp_path: Path,
+    monkeypatch,
+    client_config: Path,
 ) -> None:
     import powercontext.cli.opencode as opencode_cli
 
@@ -416,9 +449,7 @@ def test_opencode_remove_drops_the_plugin_array_that_it_empties(
     assert payload["hosts"]["opencode"]["removal"] == "removed"
     text = tui.read_text(encoding="utf-8")
     assert json.loads(opencode_cli._strip_jsonc(text)) == expected
-    if initial is not None and "//" in initial:
-        assert "// keep this comment" in text
-        assert "// mine" in text
+    assert all(comment in text for comment in comments)
 
 
 def test_opencode_remove_keeps_user_tui_entries_and_deletes_its_checkout(
