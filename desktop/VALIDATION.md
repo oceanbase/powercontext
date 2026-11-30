@@ -4055,3 +4055,72 @@ cargo build --locked --manifest-path desktop/src-tauri/Cargo.toml --example serv
   --product-qualification sqlite-dream-source-limit-901247c5-v1 \
   --wheel desktop/.artifacts/pr2885-merge-901247c5/powercontext-1.6.0.dev0+g901247c5f-py3-none-any.whl
 ```
+
+## Server b7399de tag limits protocol qualification
+
+`sqlite-tag-limits-b7399de-v1` covers all thirteen Desktop protocol operations against Server source
+`b7399deae0965226d4aa4bb4ebcb10adee5d2bbc`. The contract makes the per-Artifact and per-query tag limits deployment
+settings, widens the candidate response contract to the same ceiling, rejects over-limit proposals and revisions before
+they are stored, and applies the query limit to plugin listings without changing page sizes; the Desktop operations and
+their request or response shapes are unchanged.
+
+- Normalized OpenAPI SHA-256: `4a632917abc6a54f117d2c7dd299b105534a5cbe576f653750cf130ada1e69d5`.
+- Wheel: `powercontext-0.1.dev2+gb7399deae-py3-none-any.whl`.
+- Wheel SHA-256: `7e2d4630af1688bcfd9fa9e273b65575a6a76079198d34365e084916d72fc7ed`.
+
+On 2026-11-29, Linux x86_64 (WSL2) with Python 3.14 and that wheel passed static Bearer mode with an enforced token:
+unauthenticated requests returned 401, and the bundled Python client exercised all thirteen operations. The Server ran
+with `POWERCONTEXT_SERVER_RUNTIME_TAG_MAX_PER_ARTIFACT=64` and `POWERCONTEXT_SERVER_RUNTIME_TAG_MAX_QUERY_LABELS=20`:
+64 Artifact labels were accepted and 65 rejected with a `422` naming the limit; a 20-label tag query succeeded and a
+21-label query was rejected with a `400` naming the limit; a 21-label Atomic Memory list filter was rejected with the
+same `422` query-limit error.
+
+The native `server_probe` was not rebuilt for this record because the validation environment has no Rust toolchain. This
+record therefore establishes HTTP protocol compatibility between the new client contract and the exact wheel; it does not
+establish native-probe, installed-WebView, Windows/macOS or release acceptance.
+
+Reproduce against the recorded artifact:
+
+```sh
+uv build --wheel --out-dir /tmp/pc-wheel-tags7
+uv pip install --python ~/pc-venv-tags/bin/python \
+  "/tmp/pc-wheel-tags7/powercontext-0.1.dev2+gb7399deae-py3-none-any.whl[server,cli]"
+POWERCONTEXT_SERVER_ACCESS_MODE=enforced POWERCONTEXT_SERVER_AUTH_TOKEN=qualification-token \
+  POWERCONTEXT_SERVER_RUNTIME_TAG_MAX_PER_ARTIFACT=64 POWERCONTEXT_SERVER_RUNTIME_TAG_MAX_QUERY_LABELS=20 \
+  ~/pc-venv-tags/bin/powercontext server run --host 127.0.0.1 --port 8250 --no-env-file
+```
+
+## Merged Dream and tag limits client protocol qualification
+
+`sqlite-client-dcf811e9-901247c5-v1` qualifies all thirteen Desktop protocol operations for the merged client contract
+`dcf811e96ef59a59016c1cba1233d1bb676d36c3010ddf7d763663410cdf899b` against the existing immutable Server wheel from
+source `901247c5ffc5876501f316e9a90fd3890fc53bd6`. The client contract combines the Dream operation filters with the
+configurable tag-limit ceilings. Generated Rust data fields remain unchanged; the reachable tag-filter constraints
+and documentation changed. Earlier qualification records retain their original contracts, artifacts and evidence.
+
+- Wheel: `powercontext-1.6.0.dev0+g901247c5f-py3-none-any.whl`.
+- Wheel SHA-256: `525587c6a35b6f566e7b0202b393f88c7d8d9afc797328f7b92ba65011e6e3b7`.
+- Native debug probe SHA-256: `3edf37420eee6f82c51309235a833848c9c168f90677ee1abbf8936266483957`.
+- Report SHA-256: `6391e2654ae076010cc8598c9cf0b0b9a5f161a54f5d612d12f80e64daa50248`.
+- Isolated probe Cargo lock SHA-256: `08a366f192f4fbd010c2591274f85526719bc70d5951c2a331ad1e3953099dda`.
+
+On 2026-11-30, Linux 6.8 x86_64 and Python 3.11.15 passed anonymous loopback, static Bearer, HTTPS with an explicit
+CA/base path, and injected-provider/enforced-access modes of `desktop/tests/real_server.py`. The ordinary product
+ConnectionManager selected this bundled qualification. The probe compiled the current unmodified product protocol
+modules in an isolated Cargo crate without Tauri/WebView or `ci-fixtures`, using vendored DBus and a separate
+transitive lock. The report and isolated build manifest/lock are retained under ignored
+`desktop/.artifacts/pr2885-merge-246f70be/`; the wheel remains under `desktop/.artifacts/pr2885-merge-901247c5/`.
+
+This establishes local SQLite compatibility for the thirteen exercised Desktop operations and the recorded Server
+artifact. It does not qualify every new tag-limit ceiling against that historical Server, the latest master Server,
+installed WebView, platform keyrings, Windows/macOS, native database performance or installed-release upgrades.
+No production model was called.
+
+Reproduce with the ordinary product probe:
+
+```sh
+cargo build --locked --manifest-path desktop/src-tauri/Cargo.toml --example server_probe
+.venv/bin/python desktop/tests/real_server.py \
+  --product-qualification sqlite-client-dcf811e9-901247c5-v1 \
+  --wheel desktop/.artifacts/pr2885-merge-901247c5/powercontext-1.6.0.dev0+g901247c5f-py3-none-any.whl
+```
