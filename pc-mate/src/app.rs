@@ -50,6 +50,8 @@ pub struct App {
     workflow: Workflow,
     github: Option<GithubSource>,
     feishu_source: Option<FeishuSource>,
+    /// The last recovery line written to the main log, so an unchanged snapshot is not repeated.
+    recovery_signature: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -89,6 +91,7 @@ impl App {
             workflow,
             github,
             feishu_source,
+            recovery_signature: None,
         })
     }
 
@@ -730,12 +733,9 @@ impl App {
     /// An event whose trigger payload was never stored cannot be replayed, so it is reported with the
     /// attempt count for a person. A pending action can be finished by approving it again, which is
     /// why it is named here too.
-    fn report_recovery(&self) -> Result<()> {
+    fn report_recovery(&mut self) -> Result<()> {
         let unfinished = self.store.unfinished()?;
         let actions = self.store.open_actions()?;
-        if unfinished.is_empty() && actions.is_empty() {
-            return Ok(());
-        }
         let events = if unfinished.is_empty() {
             "none".to_string()
         } else {
@@ -750,11 +750,25 @@ impl App {
                 .collect::<Vec<_>>()
                 .join(", ")
         };
-        self.state.append_main_log(&format!(
-            "recovery: {} unfinished event(s) [{events}], {} open action(s) [{open}]",
-            unfinished.len(),
-            actions.len()
-        ))
+        // Written on change, not on every pass. An action waiting for an approval is a normal resting
+        // state, and one identical line per poll would bury every other entry in the log.
+        let line = if unfinished.is_empty() && actions.is_empty() {
+            None
+        } else {
+            Some(format!(
+                "recovery: {} unfinished event(s) [{events}], {} open action(s) [{open}]",
+                unfinished.len(),
+                actions.len()
+            ))
+        };
+        if line == self.recovery_signature {
+            return Ok(());
+        }
+        self.recovery_signature = line.clone();
+        match line {
+            Some(line) => self.state.append_main_log(&line),
+            None => Ok(()),
+        }
     }
 
     async fn prune_keynotes(&self) -> Result<()> {
@@ -794,5 +808,54 @@ mod tests {
         assert!(json.contains("githubProcessed"));
         let parsed: PollSummary = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed.github_processed, 1);
+    }
+
+    #[test]
+    fn an_unchanged_recovery_snapshot_is_logged_once() {
+        use crate::outbox::{ActionTarget, PendingAction};
+        let temp = tempfile::tempdir().unwrap();
+        let settings = Settings {
+            state_dir: temp.path().join("state"),
+            checkout: temp.path().to_path_buf(),
+            ..Settings::default()
+        };
+        let mut app = App::new(settings).unwrap();
+        let log = app.state().root().join("logs").join("main.log");
+
+        // Nothing outstanding: nothing to report, and nothing written.
+        app.report_recovery().unwrap();
+        assert!(!log.exists());
+
+        let action = PendingAction::new(
+            "act_1",
+            "CASE-1",
+            ActionTarget::GithubIssue {
+                repository: "oceanbase/powercontext".to_string(),
+                title: "Fix startup".to_string(),
+            },
+            "body",
+            Utc::now(),
+        );
+        app.store().save_action(&action).unwrap();
+        app.report_recovery().unwrap();
+        let first = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(first.lines().count(), 1);
+        assert!(first.contains("act_1 (pending)"));
+
+        // A poll that changes nothing must not repeat the line.
+        app.report_recovery().unwrap();
+        app.report_recovery().unwrap();
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), first);
+
+        // A change is worth a new line.
+        let mut approved = action.clone();
+        approved
+            .approve("alice", &action.token(), 1, Utc::now())
+            .unwrap();
+        app.store().save_action(&approved).unwrap();
+        app.report_recovery().unwrap();
+        let after = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(after.lines().count(), 2);
+        assert!(after.contains("act_1 (approved)"));
     }
 }

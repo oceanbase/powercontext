@@ -91,6 +91,9 @@ triage:
   categories: [bug_report, feature_request, question]
   autoLabel: true
   allowCommunity: true
+  # Caps the analysis text in a reply. It does not cap the approval line that follows a
+  # proposal: a truncated digest is an action nobody can approve, so the body is shortened
+  # to make room for it instead.
   maxReplyChars: 4000
   guidelines: ""
   websiteUrls:

@@ -430,17 +430,16 @@ impl Workflow {
         } else {
             self.propose_filing(ticket, record, case, Utc::now())?
         };
-        let mut final_reply = proposal_reply(ticket, &report);
-        if let Some(action) = &action {
-            final_reply.push_str(&approval_request(action));
-        }
-        let reply_id = match self
-            .reply(
-                trigger,
-                &truncate_chars(&final_reply, self.settings.triage.max_reply_chars),
-            )
-            .await
-        {
+        // The approval line is the only part of this reply a person can act on, so the length cap
+        // applies to the analysis and never to it. Truncating the tail would publish a proposal whose
+        // token is cut in half, and the pending action behind it could never be approved.
+        let posted = compose_proposal_reply(
+            ticket,
+            &report,
+            action.as_ref(),
+            self.settings.triage.max_reply_chars,
+        );
+        let reply_id = match self.reply(trigger, &posted).await {
             Ok(id) => {
                 record.replied = true;
                 id
@@ -460,7 +459,9 @@ impl Workflow {
         ticket.reply = Some(ReplyRecord {
             source: trigger.source,
             id: reply_id.clone(),
-            text: final_reply,
+            // What was actually posted, not what was composed: the archive must not disagree with
+            // the thread a person is reading.
+            text: posted.clone(),
             at: Utc::now(),
         });
         ticket.touch(if report.state == ReportState::Failed {
@@ -834,6 +835,31 @@ fn issue_body(ticket: &Ticket) -> String {
     lines.join("\n")
 }
 
+/// Compose the proposal reply so the approval line survives the length cap.
+///
+/// `maxReplyChars` bounds the analysis a model produced; it does not bound the instruction a person
+/// has to type back. The body is shortened to make room instead, and when the configured cap is too
+/// small to hold both, the instruction still wins — a reader can re-read the proposal from the
+/// ticket, but nobody can reconstruct a truncated digest.
+fn compose_proposal_reply(
+    ticket: &Ticket,
+    report: &AgentReport,
+    action: Option<&PendingAction>,
+    max_chars: usize,
+) -> String {
+    let body = proposal_reply(ticket, report);
+    let Some(action) = action else {
+        return truncate_chars(&body, max_chars);
+    };
+    let approval = approval_request(action);
+    // Keep the headline and the first paragraph readable even when the reservation is large.
+    const MIN_BODY: usize = 400;
+    let budget = max_chars
+        .saturating_sub(approval.chars().count())
+        .max(MIN_BODY.min(max_chars));
+    format!("{}{}", truncate_chars(&body, budget), approval)
+}
+
 /// The approval line appended to a proposal reply.
 ///
 /// It names the action and the digest of the text above it, because an approval that does not name
@@ -1093,5 +1119,50 @@ mod tests {
         assert!(line.contains("尚未创建"));
         // Nothing claims the issue exists yet.
         assert!(!line.contains("已创建"));
+    }
+
+    #[test]
+    fn a_long_proposal_keeps_the_approval_line_whole() {
+        // The failure this guards against is silent: the reply goes out, the case moves to waiting,
+        // and the digest needed to approve it has been cut off the end.
+        let mut ticket = ticket();
+        ticket.verdict.plan = "重命名模块并更新调用点。".repeat(400);
+        let action = PendingAction::new(
+            "act_1",
+            "CASE-1",
+            ActionTarget::GithubIssue {
+                repository: "oceanbase/powercontext".to_string(),
+                title: "Fix startup".to_string(),
+            },
+            issue_body(&ticket),
+            Utc::now(),
+        );
+        let report = AgentReport {
+            summary: "The flag is read before the configuration is loaded.".into(),
+            state: ReportState::Ready,
+            ..AgentReport::default()
+        };
+        let reply = compose_proposal_reply(&ticket, &report, Some(&action), 500);
+        assert!(
+            reply.contains(&action.token()),
+            "the digest must survive: {reply}"
+        );
+        assert!(reply.contains(&format!("确认写入 {}", action.id)));
+        assert!(reply.contains("尚未创建"));
+        // The body yielded to it, so the whole thing stays near the cap instead of growing.
+        assert!(reply.chars().count() < 500 + approval_request(&action).chars().count());
+    }
+
+    #[test]
+    fn a_proposal_without_a_pending_action_is_still_capped() {
+        let ticket = ticket();
+        let report = AgentReport {
+            summary: "x".repeat(2000),
+            state: ReportState::Ready,
+            ..AgentReport::default()
+        };
+        let reply = compose_proposal_reply(&ticket, &report, None, 500);
+        assert!(reply.chars().count() <= 500);
+        assert!(!reply.contains("确认写入"));
     }
 }
