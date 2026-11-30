@@ -4025,3 +4025,41 @@ POWERCONTEXT_SERVER_ACCESS_MODE=enforced POWERCONTEXT_SERVER_AUTH_TOKEN=qualific
   POWERCONTEXT_SERVER_RUNTIME_TAG_MAX_PER_ARTIFACT=64 POWERCONTEXT_SERVER_RUNTIME_TAG_MAX_QUERY_LABELS=20 \
   ~/pc-venv-tags/bin/powercontext server run --host 127.0.0.1 --port 8250 --no-env-file
 ```
+
+## PowerContext 1.6.1 release protocol qualification
+
+`sqlite-release-1-6-1-959aa29a-v1` qualifies all thirteen generated Desktop protocol operations against
+Server source `959aa29a8418a4c6cdc7a66c6db781bdb4662e59` and its packaged SQLite Server.
+
+- Normalized OpenAPI SHA-256: `b2cd6734a32ba320e25d379b646be6fb07f39412cfbeb3af0168d51fbf2a3026`.
+- Wheel: `powercontext-1.6.1-py3-none-any.whl`.
+- Wheel SHA-256: `cf0e0964cacfe87a0949b5e17d450e177f834e2c375b182af4e710ea5c67c733`.
+- All 843 packaged runtime source files, excluding generated version metadata, match the recorded source.
+
+On 2026-11-30, Linux x86_64 with Python 3.12.13 passed anonymous loopback, static Bearer,
+HTTPS with explicit CA/base path, and enforced Provider modes through the native `server_probe`
+and ordinary product `ConnectionManager`. The harness checked the exact wheel hash and selected the bundled
+profile before starting isolated real Server processes. Checks cover saving, searching and exact revision reads,
+identity, readiness, Scope selection and statistics. Committed-write response loss remains unknown without replay;
+Provider mode additionally verifies identity-change invalidation, same-identity revocation, 51-Scope pagination,
+and scoped native authorization when Server observation is denied. All four Server processes exited cleanly.
+
+The host lacks GTK development libraries, so the probe was compiled in a separate protocol-only Cargo project:
+21 protocol source/resource files and the probe were copied unchanged; only the library module declarations and
+build manifest excluded the Tauri GUI. All 307 retained dependency versions and checksums match the Desktop lock
+file. A locked offline build passed. This qualifies the native protocol, not the complete Tauri application,
+installed WebView, system credential storage, Windows/macOS packages, external model providers or release acceptance.
+Statistics usage and authentication Provider inputs are controlled fixtures. An initial attempt timed out waiting
+for the Bearer Server to become ready; the complete repeat passed with unchanged configuration and timeouts.
+
+With the Desktop native build prerequisites installed, reproduce using the recorded wheel:
+
+```sh
+cargo build --locked --manifest-path desktop/src-tauri/Cargo.toml --example server_probe
+python desktop/tests/real_server.py \
+  --product-qualification sqlite-release-1-6-1-959aa29a-v1 \
+  --wheel /path/to/powercontext-1.6.1-py3-none-any.whl
+```
+
+The wheel identity is specific to this source build; a separately built publication artifact requires its own
+hash verification and acceptance. Existing historical qualification records retain their original identities.
