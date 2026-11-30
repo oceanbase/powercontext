@@ -1,5 +1,48 @@
 # Desktop validation
 
+## Atomic Memory recovery and tag limits qualification
+
+`sqlite-atomic-merge-5fe50614-v1` qualifies the thirteen generated Desktop operations against
+Server source snapshot `working-tree-sha256:5fe50614ac1f69adf5afaf7ba2a18b1abe22745b26379682bdd15856e7a0213d`.
+The snapshot combines PR source `761e62a9b9055f601e61c48c2559ba8e741b39d2` with master
+`246f70bebbabf59b028f961d892e05a7731f7e8d`, including configurable tag limits and Atomic Memory
+extraction-budget recovery with Dream fairness. Reconcile budget recovery remains outside this snapshot.
+The snapshot identity is not a published commit or release.
+
+- Normalized OpenAPI SHA-256: `ac8cad604c42ca4ecbbeccc516cf1a5a189080c329aed1495def91a9fa41392d`.
+- Wheel: `powercontext-1.6.0.dev0+pc2894.5fe50614-py3-none-any.whl`.
+- Wheel SHA-256: `05d9c042736d37fc9aa2d31fe229dad8b072cbd735a8d80771eff5210c2ef0c2`.
+
+All 846 packaged runtime files across `powercontext`, `powercontext_service_bootstrap` and
+`powercontext_integration_lifecycle` match source byte for byte. The source identity hashes sorted
+`path sha256` lines, each ending in a newline, for those files at their `src/` paths plus `pyproject.toml`,
+`uv.lock` and `openapi/powercontext.yaml`.
+
+On 2026-11-30, Linux x86_64, Python 3.11.15 and Rust 1.95.0 passed all four modes through
+`desktop/tests/real_server.py` and the native `server_probe`: anonymous loopback, static Bearer,
+HTTPS with an explicit CA/base path, and enforced authentication Provider. The harness selected the bundled
+product record, verified the actual wheel hash, and started independent real SQLite Server processes.
+Save, search, exact revision reads, Scope selection/pagination, identity changes, same-identity revocation,
+scoped authorization without Server observation, committed writes with lost responses without replay,
+and Server survival after client exit passed.
+
+All 27 copied native protocol files, excluding the isolated crate entry, match product source byte for byte.
+Native dependency versions, sources and checksums match the product Cargo lock. The isolated protocol crate uses
+vendored DBus and temporary OpenSSL development headers, and excludes the Tauri UI entry. Product dependencies
+and lock files are unchanged by this build accommodation. These results qualify the recorded SQLite protocol
+operations; installed GUI, system credential stores, Windows/macOS, OceanBase/seekDB and external model providers
+require separate acceptance. The three Atomic Memory recovery operations are outside the Desktop operation set.
+
+```sh
+uv run --no-sync python desktop/tests/real_server.py \
+  --product-qualification sqlite-atomic-merge-5fe50614-v1 \
+  --wheel desktop/.artifacts/atomic-memory-budget-master-246f70be/powercontext-1.6.0.dev0+pc2894.5fe50614-py3-none-any.whl
+```
+
+The wheel, source manifest, source/protocol equivalence records and four-mode aggregate report are retained
+under ignored `desktop/.artifacts/atomic-memory-budget-master-246f70be/`. Per-mode process evidence remains under
+ignored `desktop/.artifacts/real-server-*/`. Historical qualifications retain their exact source, contract and artifact identities.
+
 ## Atomic Memory recovery merged source qualification
 
 `sqlite-atomic-merge-5c22cc13-v1` qualifies the thirteen generated Desktop operations against
@@ -4126,4 +4169,38 @@ uv pip install --python /tmp/pc-venv-limit7/bin/python \
 POWERCONTEXT_SERVER_ACCESS_MODE=enforced POWERCONTEXT_SERVER_AUTH_TOKEN=qualification-token \
   POWERCONTEXT_SERVER_SOURCE_CONTENT_MAX_CHARS=64 \
   /tmp/pc-venv-limit7/bin/powercontext server run --host 127.0.0.1 --port 8246 --no-env-file
+```
+
+## Server b7399de tag limits protocol qualification
+
+`sqlite-tag-limits-b7399de-v1` covers all thirteen Desktop protocol operations against Server source
+`b7399deae0965226d4aa4bb4ebcb10adee5d2bbc`. The contract makes the per-Artifact and per-query tag limits deployment
+settings, widens the candidate response contract to the same ceiling, rejects over-limit proposals and revisions before
+they are stored, and applies the query limit to plugin listings without changing page sizes; the Desktop operations and
+their request or response shapes are unchanged.
+
+- Normalized OpenAPI SHA-256: `4a632917abc6a54f117d2c7dd299b105534a5cbe576f653750cf130ada1e69d5`.
+- Wheel: `powercontext-0.1.dev2+gb7399deae-py3-none-any.whl`.
+- Wheel SHA-256: `7e2d4630af1688bcfd9fa9e273b65575a6a76079198d34365e084916d72fc7ed`.
+
+On 2026-11-29, Linux x86_64 (WSL2) with Python 3.14 and that wheel passed static Bearer mode with an enforced token:
+unauthenticated requests returned 401, and the bundled Python client exercised all thirteen operations. The Server ran
+with `POWERCONTEXT_SERVER_RUNTIME_TAG_MAX_PER_ARTIFACT=64` and `POWERCONTEXT_SERVER_RUNTIME_TAG_MAX_QUERY_LABELS=20`:
+64 Artifact labels were accepted and 65 rejected with a `422` naming the limit; a 20-label tag query succeeded and a
+21-label query was rejected with a `400` naming the limit; a 21-label Atomic Memory list filter was rejected with the
+same `422` query-limit error.
+
+The native `server_probe` was not rebuilt for this record because the validation environment has no Rust toolchain. This
+record therefore establishes HTTP protocol compatibility between the new client contract and the exact wheel; it does not
+establish native-probe, installed-WebView, Windows/macOS or release acceptance.
+
+Reproduce against the recorded artifact:
+
+```sh
+uv build --wheel --out-dir /tmp/pc-wheel-tags7
+uv pip install --python ~/pc-venv-tags/bin/python \
+  "/tmp/pc-wheel-tags7/powercontext-0.1.dev2+gb7399deae-py3-none-any.whl[server,cli]"
+POWERCONTEXT_SERVER_ACCESS_MODE=enforced POWERCONTEXT_SERVER_AUTH_TOKEN=qualification-token \
+  POWERCONTEXT_SERVER_RUNTIME_TAG_MAX_PER_ARTIFACT=64 POWERCONTEXT_SERVER_RUNTIME_TAG_MAX_QUERY_LABELS=20 \
+  ~/pc-venv-tags/bin/powercontext server run --host 127.0.0.1 --port 8250 --no-env-file
 ```
