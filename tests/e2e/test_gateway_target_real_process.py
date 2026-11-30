@@ -19,7 +19,9 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
 import socket
+import subprocess
 from contextlib import suppress
 from pathlib import Path
 
@@ -34,7 +36,30 @@ from powercontext.server.factory import create_server_app
 from tests.e2e.server_storage import prepare_server_database
 from tests.e2e.test_context_protection_transports import _ADMIN, _Authentication, _create_scope, _settings
 
-GATEWAY_BINARY = Path(__file__).resolve().parents[2] / "gateway/target/debug/pc-gateway"
+_ROOT = Path(__file__).resolve().parents[2]
+GATEWAY_BINARY = _ROOT / "gateway/target/debug/pc-gateway"
+
+
+@pytest.fixture(scope="module", autouse=True)
+def gateway_binary() -> Path:
+    """Build the current checkout so a restored CI artifact cannot mask source changes."""
+    cargo = shutil.which("cargo")
+    if cargo is None:
+        pytest.skip("Gateway acceptance requires the Rust toolchain")
+    subprocess.run(
+        [
+            cargo,
+            "build",
+            "--locked",
+            "-p",
+            "pc-gateway-app",
+            "--manifest-path",
+            str(_ROOT / "gateway/Cargo.toml"),
+        ],
+        check=True,
+        timeout=600,
+    )
+    return GATEWAY_BINARY
 
 
 def _free_port() -> int:
@@ -44,7 +69,6 @@ def _free_port() -> int:
 
 
 @pytest.mark.anyio
-@pytest.mark.skipif(not GATEWAY_BINARY.is_file(), reason="Build the real Gateway binary with cargo build first")
 @pytest.mark.parametrize("route", ["chat/completions", "responses"])
 @pytest.mark.parametrize("mode", ["disabled", "shadow", "advisory", "enforcing"])
 async def test_real_gateway_sends_only_to_core_approved_a_and_never_to_b(tmp_path, route, mode):  # noqa: C901
@@ -292,7 +316,6 @@ async def _wait_until_listening(process, port):
 
 
 @pytest.mark.anyio
-@pytest.mark.skipif(not GATEWAY_BINARY.is_file(), reason="Build the real Gateway binary with cargo build first")
 async def test_legacy_gateway_destination_configuration_still_starts():
     """Legacy 1.6.0 PC_GATEWAY_UPSTREAM_URL* values must still be accepted; an upgrade must not refuse to start."""
     port = _free_port()
@@ -317,7 +340,6 @@ async def test_legacy_gateway_destination_configuration_still_starts():
 
 
 @pytest.mark.anyio
-@pytest.mark.skipif(not GATEWAY_BINARY.is_file(), reason="Build the real Gateway binary with cargo build first")
 @pytest.mark.parametrize(
     ("gateway_key", "core_token", "listen_host", "reason"),
     [
@@ -348,7 +370,6 @@ async def test_gateway_rejects_unsafe_credentials_before_listening(gateway_key, 
 
 
 @pytest.mark.anyio
-@pytest.mark.skipif(not GATEWAY_BINARY.is_file(), reason="Build the real Gateway binary with cargo build first")
 async def test_gateway_starts_without_a_core_token_like_v1_6_0():
     """1.6.0 had no PC_GATEWAY_CORE_TOKEN; an upgrade must start without it."""
     port = _free_port()
