@@ -278,6 +278,13 @@ def test_every_access_protected_operation_declares_the_unavailable_response() ->
             assert operation["responses"]["503"] == {"$ref": "#/components/responses/Unavailable"}
 
 
+def test_replace_artifact_declares_the_conflict_response() -> None:
+    contract = yaml.safe_load(CONTRACT_PATH.read_text())
+    operation = contract["paths"]["/v1/scopes/{scope_id}/artifacts/{family}/{artifact_id}"]["put"]
+
+    assert operation["responses"]["409"] == {"$ref": "#/components/responses/Conflict"}
+
+
 def test_source_ingestion_operations_preserve_the_access_boundary() -> None:
     contract = yaml.safe_load(CONTRACT_PATH.read_text())
     expected = {
