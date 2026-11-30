@@ -165,19 +165,17 @@ def _profile_dependencies(directory: Path) -> dict[str, str]:
     return {name: value for name, value in dependencies.items() if isinstance(value, str)}
 
 
-def _package_links(directory: Path, dependencies: dict[str, str]) -> list[Path]:
-    """Paths that a profile's PowerContext packages link to; ``dsh plugin add`` records a local package as ``link:``."""
-    from powercontext.cli.dsh_pet import ADAPTER
-
-    return [
-        directory / source.removeprefix("link:")
-        for name in (ADAPTER, DSH_PLUGIN_NAME)
-        if (source := dependencies.get(name, "")).startswith("link:")
-    ]
+def _package_links(directory: Path, dependencies: dict[str, str]) -> dict[str, Path]:
+    """Map each package of a profile to the path it links to; ``dsh plugin add`` records a local package as ``link:``."""
+    return {
+        name: directory / source.removeprefix("link:")
+        for name, source in dependencies.items()
+        if source.startswith("link:")
+    }
 
 
 def checkout_links() -> tuple[list[tuple[str, Path]], list[str]]:
-    """Name each DSH profile with the paths its PowerContext packages link to, and the manifests that can't be read."""
+    """Name each DSH profile with the paths its packages link to, and the manifests that can't be read."""
     links: list[tuple[str, Path]] = []
     unreadable: list[str] = []
     for manifest in sorted((dsh_home() / "profiles").glob("*/package.json")):
@@ -187,7 +185,7 @@ def checkout_links() -> tuple[list[tuple[str, Path]], list[str]]:
             unreadable.append(f"the DSH profile manifest {manifest} could not be read")
             continue
         user = f"DSH profile {manifest.parent.name}"
-        links.extend((user, path) for path in _package_links(manifest.parent, dependencies))
+        links.extend((user, path) for path in _package_links(manifest.parent, dependencies).values())
     return links, unreadable
 
 
@@ -403,7 +401,7 @@ class DshInstaller:
     def remove(self) -> dict[str, Any]:
         """Unregister PowerContext from one profile; drop the shared Skill and connection once no profile uses it."""
         from powercontext.cli.dsh_pet import ADAPTER
-        from powercontext.cli.git_source import linked_checkout, retained_checkouts
+        from powercontext.cli.git_source import retained_checkouts
         from powercontext.cli.guidance import guidance_region
 
         target = self.dsh_target or DshTarget(DshProfile.WEB)
@@ -426,8 +424,10 @@ class DshInstaller:
                 writes[link] = None
         others, unreadable = _registered_profiles(target.profile)
         shared = bool(others or unreadable)  # The shared Skill, credential, and connection stay for these profiles.
-        checkouts = {linked_checkout(path) for path in _package_links(target.directory, dependencies)}
-        unused, kept = retained_checkouts(filter(None, checkouts), removing=f"DSH profile {target.profile}")
+        links = _package_links(target.directory, dependencies)
+        unused, kept = retained_checkouts(
+            (f"DSH profile {target.profile}", links[name]) for name in packages if name in links
+        )
         writes.update(dict.fromkeys(unused))
         notes.extend(kept)
         skill = dsh_home() / SKILL_DIRECTORY

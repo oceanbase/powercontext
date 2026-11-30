@@ -46,7 +46,7 @@ OPENCODE_TUI_BUNDLE = Path("lib") / "tui.js"
 OPENCODE_SKILL = SKILL_FILE
 SKILL_MANIFEST = ".powercontext.json"
 PLUGIN_MANIFEST = ".powercontext-opencode.json"
-OPENCODE_TUI_USER = "OpenCode's TUI plugin"
+OPENCODE_TUI_USER = "OpenCode's TUI config"
 MINIMUM_VERSION = (1, 18, 21)
 _VERSION = re.compile(r"^(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)")
 _ACTIVATION_PROBE_PATH = "POWERCONTEXT_OPENCODE_ACTIVATION_PROBE_PATH"
@@ -606,7 +606,7 @@ class OpenCodeInstaller:
 
     def remove(self) -> dict[str, Any]:
         """Delete the owned plugin, manifest, and Skill, drop PowerContext TUI entries, and forget the connection."""
-        from powercontext.cli.git_source import linked_checkout, retained_checkouts
+        from powercontext.cli.git_source import retained_checkouts
 
         root = opencode_config_dir()
         plugin = root / "plugins" / f"{OPENCODE_PLUGIN_NAME}.js"
@@ -631,8 +631,12 @@ class OpenCodeInstaller:
                 text = _rewrite_jsonc_plugin_array(config_path.read_text(encoding="utf-8"), kept)
                 payload["plugin"] = kept
                 writes[config_path] = (text if text is not None else json.dumps(payload, indent=2) + "\n").encode()
-                checkouts = {linked_checkout(path) for entry in owned if (path := _tui_entry_path(entry)) is not None}
-                unused, notes = retained_checkouts(filter(None, checkouts), removing=OPENCODE_TUI_USER)
+                unused, notes = retained_checkouts(
+                    ((OPENCODE_TUI_USER, path) for entry in owned if (path := _tui_entry_path(entry)) is not None),
+                    remaining=(
+                        (OPENCODE_TUI_USER, path) for entry in kept if (path := _tui_entry_path(entry)) is not None
+                    ),
+                )
                 writes.update(dict.fromkeys(unused))
         publish(writes=writes)
         removed = [f"{config_path} plugin" if path == config_path else str(path) for path in writes]

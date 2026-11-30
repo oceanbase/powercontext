@@ -726,10 +726,73 @@ def test_dsh_remove_keeps_a_checkout_that_opencodes_tui_entry_links_into(
     assert (checkout / "integrations" / "opencode" / "plugins" / "powercontext" / "lib" / "tui.js").is_file()
     assert str(checkout) not in row["result"]["removed"]
     assert (
-        f"Kept the source checkout {checkout} because it is still linked from OpenCode's TUI plugin."
+        f"Kept the source checkout {checkout} because it is still linked from OpenCode's TUI config."
         in (row["result"]["notes"])
     )
     assert "dsh" not in _saved_hosts(client_config)
+
+
+@pytest.mark.parametrize("saved", [True, False], ids=["saved-connection", "unsaved-connection"])
+def test_opencode_remove_keeps_a_checkout_that_a_remaining_tui_entry_links_into(
+    saved: bool, tmp_path: Path, monkeypatch, client_config: Path
+) -> None:
+    import powercontext.cli.opencode as opencode_cli
+
+    config, checkout = _install_opencode_from_github(tmp_path, monkeypatch)
+    other = checkout / "other-tui.js"
+    other.write_text("export default {}\n", encoding="utf-8")
+    tui = config / "tui.json"
+    payload = json.loads(tui.read_text(encoding="utf-8"))
+    payload["plugin"].append(other.as_uri())
+    tui.write_text(json.dumps(payload), encoding="utf-8")
+    if not saved:  # For example, the Client settings were reset after setup.
+        settings = json.loads(client_config.read_text(encoding="utf-8"))
+        del settings["hosts"]["opencode"]
+        client_config.write_text(json.dumps(settings), encoding="utf-8")
+
+    code, result = _remove("opencode")
+
+    assert code == 0
+    row = result["hosts"]["opencode"]
+    assert row["removal"] == "removed"
+    assert json.loads(opencode_cli._strip_jsonc(tui.read_text(encoding="utf-8")))["plugin"] == [other.as_uri()]
+    assert other.is_file()
+    assert str(checkout) not in row["result"]["removed"]
+    assert row["result"]["notes"] == [
+        f"Kept the source checkout {checkout} because it is still linked from OpenCode's TUI config."
+    ]
+
+
+@pytest.mark.parametrize("removed", ["opencode", "dsh"])
+def test_remove_keeps_a_checkout_that_another_dsh_package_links_into(
+    removed: str, tmp_path: Path, monkeypatch, client_config: Path
+) -> None:
+    # Another DSH plugin was linked from the same checkout, by the profile being removed from or for OpenCode's.
+    if removed == "opencode":
+        _config, checkout = _install_opencode_from_github(tmp_path, monkeypatch)
+        packages: dict[str, Path] = {}
+    else:
+        checkout = tmp_path / "data" / "checkouts" / "0123abcd"
+        plugin = checkout / "integrations" / "dsh" / "plugins" / "powercontext"
+        plugin.mkdir(parents=True)
+        packages = {"powercontext-dsh": plugin}
+    other = checkout / "other-dsh-plugin"
+    other.mkdir()
+    _dsh_profiles(monkeypatch, tmp_path / "dsh", {"web": {**packages, "other-plugin": other}})
+
+    code, payload = _remove(removed)
+
+    assert code == 0
+    row = payload["hosts"][removed]
+    assert row["removal"] == "removed"
+    assert other.is_dir()
+    assert str(checkout) not in row["result"]["removed"]
+    assert (
+        f"Kept the source checkout {checkout} because it is still linked from DSH profile web."
+        in (row["result"]["notes"])
+    )
+    manifest = json.loads((tmp_path / "dsh" / "profiles" / "web" / "package.json").read_text(encoding="utf-8"))
+    assert manifest["dependencies"] == {"other-plugin": f"link:{other}"}
 
 
 @pytest.mark.parametrize("host", ["codex", "claude-code"])
