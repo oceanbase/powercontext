@@ -110,8 +110,10 @@ from powercontext.builtin.persistence.tables import (
     SCOPE_EXTERNAL_REFERENCES_TABLE,
     SCOPES_TABLE,
     SKILL_PACKAGES_TABLE,
+    SOURCE_COLLECT_TARGETS_TABLE,
     SOURCE_DEFINITION_MANIFESTS_TABLE,
     SOURCE_JOURNAL_HEADS_TABLE,
+    SOURCE_RUNNERS_TABLE,
     SOURCES_TABLE,
     TOPIC_MEMORY_REVISION_PUBLICATIONS_TABLE,
 )
@@ -123,6 +125,7 @@ from powercontext.builtin.sources.observation_validation import (
 )
 from powercontext.builtin.tags import normalize_tags
 from powercontext.errors import SourceError
+from powercontext.limits import MAX_TARGET_TAGS, MAX_TARGET_TAGS_CEILING
 from powercontext.sources import SourceDefinitionManifest, SourceLocator, SourceObservation, SourceRef
 from powercontext.sources.evidence import MemoryEvidenceDeclaration, SourceEvidence
 
@@ -177,6 +180,8 @@ RecordType = Literal[
     "source_journal_head",
     "source",
     "source_evidence_binding",
+    "source_runner",
+    "source_collect_target",
     "skill_package",
     "artifact_revision",
     "artifact_handle",
@@ -330,6 +335,20 @@ _SPECS: dict[RecordType, _RecordSpec] = {
         SOURCE_EVIDENCE_BINDINGS_TABLE,
         ("scope_id", "source_type", "source_id"),
         ("material_digest", "definition_name", "definition_version", "manifest_fingerprint", "declaration"),
+    ),
+    # A runner travels with the targets assigned to it so its name stays bound to the same principal.
+    # Its capabilities and last-seen time are refreshed by its next sync.
+    "source_runner": _RecordSpec(
+        SOURCE_RUNNERS_TABLE,
+        ("runner",),
+        ("display_name", "principal_type", "principal_id", "registration_id", "registered_at"),
+        scope_field=None,
+    ),
+    # Status columns are the runner's report and restart empty.
+    "source_collect_target": _RecordSpec(
+        SOURCE_COLLECT_TARGETS_TABLE,
+        ("scope_id", "target_id"),
+        ("runner", "capability", "target_key", "parameters", "enabled", "config_version", "updated_at", "updated_by"),
     ),
     "skill_package": _RecordSpec(
         SKILL_PACKAGES_TABLE,
@@ -525,8 +544,10 @@ class PortableBundleService:
         artifact_content_decoder: Callable[[Mapping[str, Any]], object] | None = None,
         candidate_decoder: Callable[[Mapping[str, Any]], object] | None = None,
         source_decoder: Callable[[Mapping[str, Any]], object] | None = None,
+        tag_limit: int = MAX_TARGET_TAGS,
     ) -> None:
         self._database = database
+        self._tag_limit = tag_limit
         self._projection_rebuilder = projection_rebuilder
         self._artifact_content_decoder = artifact_content_decoder
         self._candidate_decoder = candidate_decoder
@@ -543,6 +564,12 @@ class PortableBundleService:
         self._family_decoders[family] = decoder
         if self._supported_artifact_families is not None:
             self._supported_artifact_families = self._supported_artifact_families | {family}
+
+    def unregister_artifact_family(self, family: str) -> None:
+        """Forget the decoder of a family whose plugin was removed or now declares another family."""
+
+        if self._family_decoders.pop(family, None) is not None and self._supported_artifact_families is not None:
+            self._supported_artifact_families = self._supported_artifact_families - {family}
 
     async def export(
         self,
@@ -602,7 +629,9 @@ class PortableBundleService:
             # Reject missing dependencies and size-limit breaches
             # without replacing a previous usable backup at the destination.
             _parse_bundle(archive_path)
-            with _validate_dependencies(archive_path, candidate_decoder=self._candidate_decoder):
+            with _validate_dependencies(
+                archive_path, candidate_decoder=self._candidate_decoder, maximum=MAX_TARGET_TAGS_CEILING
+            ):
                 archive_path.replace(output)
             return BundleReceipt(bundle_id=bundle_id, record_count=count, total_digest=digest)
         finally:
@@ -626,7 +655,7 @@ class PortableBundleService:
         """Verify bundle integrity, dependencies, and optional adapter support."""
 
         inspection = _parse_bundle(source, progress=progress, phase="validate")
-        with _validate_dependencies(source, candidate_decoder=self._candidate_decoder) as (
+        with _validate_dependencies(source, candidate_decoder=self._candidate_decoder, maximum=self._tag_limit) as (
             required_sources,
             required_families,
             index,
@@ -870,7 +899,7 @@ class PortableBundleService:
             if (
                 conflicts == 0
                 and ARTIFACT_TAGS_TABLE.name in existing_tables
-                and not await _validate_target_tag_sets(connection, dependency_index)
+                and not await _validate_target_tag_sets(connection, dependency_index, maximum=self._tag_limit)
             ):
                 conflicts += 1
         return already_present, conflicts
@@ -1060,6 +1089,17 @@ async def _export_rows(
             yield cast(Mapping[str, Any], row)
         return
 
+    if kind == "source_runner":
+        targets = SOURCE_COLLECT_TARGETS_TABLE
+        runners = SOURCE_RUNNERS_TABLE
+        referenced = select(targets.c.runner).where(targets.c.scope_id.in_(scopes)).distinct()
+        rows = await connection.stream(
+            select(runners).where(runners.c.runner.in_(referenced)).order_by(runners.c.runner)
+        )
+        async for row in rows.mappings():
+            yield cast(Mapping[str, Any], row)
+        return
+
     # Definition manifests are global, but export authority is scope-bound.
     # Include immutable manifests referenced by observations or retained bindings.
     table = SOURCE_DEFINITION_MANIFESTS_TABLE
@@ -1199,6 +1239,8 @@ def _row_values(record: _Record) -> dict[str, Any]:
         values["value_search"] = str(record.payload["value"])
     elif record.record_type == "skill_package":
         values["created_at"] = datetime.now(UTC)
+    elif record.record_type == "source_runner":
+        values.update(capabilities=b"[]", capabilities_digest=hashlib.sha256(b"[]").hexdigest(), last_seen_at=None)
     return values
 
 
@@ -1558,6 +1600,22 @@ def _validate_record_values(record: _Record, /) -> None:  # noqa: C901 - one ver
         strings("fingerprint")
         bytes_values("manifest")
         _source_definition(record)
+    elif kind == "source_runner":
+        strings(
+            "display_name",
+            "principal_type",
+            "principal_id",
+            "registration_id",
+            "registered_at",
+            nullable=("registration_id",),
+        )
+        _validate_datetime_text(payload["registered_at"])
+    elif kind == "source_collect_target":
+        strings("runner", "capability", "target_key", "updated_at", "updated_by")
+        integers("config_version", positive=True)
+        bytes_values("parameters")
+        if type(payload["enabled"]) is not bool:
+            raise BundleFormatError("record payload has an invalid boolean field")
     elif kind == "source_evidence_binding":
         strings("material_digest", "definition_name", "definition_version")
         strings("manifest_fingerprint", nullable=("manifest_fingerprint",))
@@ -1743,7 +1801,7 @@ def _validate_record_values(record: _Record, /) -> None:  # noqa: C901 - one ver
         if identity["target_type"] == "memory_entry" and identity["family"] != "memory":
             raise BundleFormatError("artifact tag has invalid target")
         try:
-            normalized = normalize_tags((payload["tag"],))
+            normalized = normalize_tags((payload["tag"],), maximum=MAX_TARGET_TAGS_CEILING)
         except InvalidBaseAccessRequestError as error:
             raise BundleFormatError("artifact tag has invalid label") from error
         if identity["tag_key"] not in normalized:
@@ -1861,7 +1919,8 @@ def _validate_record_safe(record: _Record, /) -> None:
     """Reject secret-shaped configuration and host paths without echoing content."""
 
     # Source payloads are preserved evidence: capture metadata such as `cwd` is history, not host configuration.
-    host_paths = record.record_type != "source"
+    # A collection target's parameters name what its runner reads, which is often a path on the runner.
+    host_paths = record.record_type not in {"source", "source_collect_target"}
     for field, value in record.payload.items():
         encoded = cast(dict[str, object], value).get("base64") if isinstance(value, dict) else None
         if isinstance(encoded, str):
@@ -1874,6 +1933,12 @@ def _validate_record_safe(record: _Record, /) -> None:
             _validate_safe_value(decoded, field, host_paths=host_paths)
         else:
             _validate_safe_value(value, field, host_paths=host_paths)
+
+
+def require_exportable_target_parameters(parameters: Mapping[str, object], /) -> None:
+    """Refuse target parameters a bundle would refuse, so an accepted target never blocks its Scope's export."""
+
+    _validate_safe_value(dict(parameters), "parameters", host_paths=False)
 
 
 def _validate_safe_value(value: object, key: str | None = None, *, host_paths: bool) -> None:
@@ -1903,7 +1968,11 @@ def _validate_safe_value(value: object, key: str | None = None, *, host_paths: b
 
 @contextmanager
 def _validate_dependencies(
-    source: Path, /, *, candidate_decoder: Callable[[Mapping[str, Any]], object] | None = None
+    source: Path,
+    /,
+    *,
+    candidate_decoder: Callable[[Mapping[str, Any]], object] | None = None,
+    maximum: int = MAX_TARGET_TAGS,
 ) -> Iterator[tuple[set[str], set[str], sqlite3.Connection]]:
     """Validate dependencies with disk-backed identities and bounded metadata."""
 
@@ -1933,7 +2002,7 @@ def _validate_dependencies(
                     required_sources.add(str(record.identity["source_type"]))
             required_families.update(_required_artifact_families((record,)))
         _validate_publication_chains(index)
-        _validate_tag_sets(index)
+        _validate_tag_sets(index, maximum=maximum)
         yield required_sources, required_families, index
 
 
@@ -2015,7 +2084,7 @@ def _index_tag_set(index: sqlite3.Connection, record: _Record, /) -> None:
     )
 
 
-def _validate_tag_sets(index: sqlite3.Connection, /) -> None:
+def _validate_tag_sets(index: sqlite3.Connection, /, *, maximum: int = MAX_TARGET_TAGS) -> None:
     current: str | None = None
     labels: list[str] = []
     for target, label in index.execute("SELECT target, label FROM tag_labels ORDER BY target, tag_key"):
@@ -2024,12 +2093,14 @@ def _validate_tag_sets(index: sqlite3.Connection, /) -> None:
             labels.clear()
         labels.append(label)
         try:
-            normalize_tags(tuple(labels))
+            normalize_tags(tuple(labels), maximum=maximum)
         except InvalidBaseAccessRequestError as error:
             raise BundleFormatError("artifact tag set has invalid labels") from error
 
 
-async def _validate_target_tag_sets(connection: AsyncConnection, index: sqlite3.Connection, /) -> bool:
+async def _validate_target_tag_sets(
+    connection: AsyncConnection, index: sqlite3.Connection, /, *, maximum: int = MAX_TARGET_TAGS
+) -> bool:
     table = ARTIFACT_TAGS_TABLE
     fields = tuple(field for field in _SPECS["artifact_tag"].identity if field != "tag_key")
     pending = index.execute(
@@ -2054,7 +2125,7 @@ async def _validate_target_tag_sets(connection: AsyncConnection, index: sqlite3.
                 return False
             _index_tag_set(index, record)
     try:
-        _validate_tag_sets(index)
+        _validate_tag_sets(index, maximum=maximum)
     except BundleFormatError:
         return False
     return True
@@ -2148,6 +2219,9 @@ def _validate_record_dependencies(  # noqa: C901 - logical record kinds have dis
             },
         ):
             raise BundleFormatError("observation references missing or mismatched Source definition")
+    elif record.record_type == "source_collect_target":
+        if payload["runner"] != "server" and not contains("source_runner", {"runner": payload["runner"]}):
+            raise BundleFormatError("collection target references a missing runner")
     elif record.record_type == "source_evidence_binding":
         if not contains(
             "source",

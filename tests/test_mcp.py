@@ -71,6 +71,19 @@ def run_async(operation: Callable[[], Coroutine[Any, Any, ResultT]]) -> ResultT:
     return asyncio.run(operation())
 
 
+def test_capture_tools_report_the_effective_content_limit() -> None:
+    app = create_app()
+    app.state.source_content_max_chars = 64
+
+    async def inspect() -> dict[str, Any]:
+        async with Client(create_mcp_server(app)) as client:
+            return {tool.name: tool.inputSchema for tool in await client.list_tools()}
+
+    schemas = asyncio.run(inspect())
+    assert schemas["capture_content_source"]["properties"]["content"]["maxLength"] == 64
+    assert schemas["capture_working_note"]["properties"]["content"]["maxLength"] == 64
+
+
 def test_mcp_exposes_only_data_plane_and_integration_control_operations() -> None:
     async def inspect_components() -> tuple[list[str], int, int]:
         async with Client(create_mcp_server(create_app())) as client:
@@ -81,12 +94,14 @@ def test_mcp_exposes_only_data_plane_and_integration_control_operations() -> Non
 
     tool_names, resource_count, prompt_count = run_async(inspect_components)
 
+    # Plugin tools are named <plugin>__<handler>; no built-in name may take that form.
+    assert not [name for name in tool_names if "__" in name]
     assert set(tool_names) == {
         "pc_source_add",
-        "pc_source_capabilities",
-        "pc_source_instance_set_enabled",
-        "pc_source_instances",
+        "pc_source_runners",
         "pc_source_status",
+        "pc_source_target_delete",
+        "pc_source_target_transfer",
         "pc_source_target_set_enabled",
         "generate_experience",
         "get_experience",

@@ -106,6 +106,7 @@ from powercontext.builtin.persistence.tables import ARTIFACT_HEADS_TABLE, ARTIFA
 from powercontext.builtin.persistence.tags import tag_predicate
 from powercontext.builtin.records import BaseOperationNotSupportedError, InvalidBaseAccessRequestError
 from powercontext.builtin.runtime.artifact_merge import ArtifactMergeAccess, merge_artifact_tags
+from powercontext.builtin.runtime.diagnostic_text import memory_text
 from powercontext.builtin.runtime.errors import InvalidRuntimeRequestError
 from powercontext.builtin.runtime.receipt_capture import current_receipt_evidence
 from powercontext.builtin.source_eligibility import (
@@ -114,6 +115,7 @@ from powercontext.builtin.source_eligibility import (
     require_source_eligible,
 )
 from powercontext.builtin.tags import TagFilter
+from powercontext.limits import MAX_QUERY_TAG_LABELS, MAX_TARGET_TAGS
 
 logger = logging.getLogger(__name__)
 
@@ -366,6 +368,8 @@ class AtomicMemoryApplication:
         rerank_candidate_limit: int = 30,
         recall_channel_weights: RecallChannelWeights = DEFAULT_RECALL_CHANNEL_WEIGHTS,
         prompt_context_factory=None,
+        tag_limit: int = MAX_TARGET_TAGS,
+        tag_query_limit: int = MAX_QUERY_TAG_LABELS,
     ) -> None:
         if reranker is not None and not getattr(reranker, "supports_atomic_memory", False):
             raise BaseOperationNotSupportedError("artifact_family", "atomic-memory", "Atomic text candidate contract")
@@ -373,6 +377,8 @@ class AtomicMemoryApplication:
         self.rerank_candidate_limit = rerank_candidate_limit
         self.recall_channel_weights = recall_channel_weights
         self.prompt_context_factory = prompt_context_factory
+        self.tag_limit = tag_limit
+        self.tag_query_limit = tag_query_limit
         self.database = database
         self.artifacts = artifacts
         self.index = index
@@ -399,13 +405,24 @@ class AtomicMemoryApplication:
         return ScopedAtomicMemory(self, scope_id)
 
     async def merge_tags(self, connection, scope_id: str, result_id: str, input_ids: tuple[str, ...]) -> None:
-        await merge_artifact_tags(connection, scope_id, result_id, input_ids, family=self.security.family)
+        await merge_artifact_tags(
+            connection, scope_id, result_id, input_ids, family=self.security.family, maximum=self.tag_limit
+        )
 
 
 class ScopedAtomicMemory:
     def __init__(self, application: AtomicMemoryApplication, scope_id: str) -> None:
         self.application = application
         self.scope_id = scope_id
+
+    def _require_tag_query_limit(self, tag_filter: TagFilter | None) -> None:
+        if tag_filter is None:
+            return
+        limit = self.application.tag_query_limit
+        if len(tag_filter.tags) > limit:
+            raise InvalidBaseAccessRequestError(
+                "tags", f"must contain at most the deployment's {limit}-label query limit"
+            )
 
     @asynccontextmanager
     async def _read(self, context, *, pin: bool = True):
@@ -625,6 +642,7 @@ class ScopedAtomicMemory:
         context=None,
     ) -> RecallManifestPage:
         """Read only current metadata; never assemble content or infer summaries."""
+        self._require_tag_query_limit(tag_filter)
         _validate_limit(limit)
         if kind is not None:
             AtomicMemoryContent(kind=kind, text="validation", description="validation")
@@ -726,6 +744,7 @@ class ScopedAtomicMemory:
     ):
         """Build the canonical browse window; the caller owns its read transaction and PEP."""
         _validate_limit(limit)
+        self._require_tag_query_limit(tag_filter)
         if not states or len(set(states)) != len(states):
             raise InvalidBaseAccessRequestError("states", "must contain distinct lifecycle values")
         states = tuple(AtomicMemoryStateValue(state).value for state in states)
@@ -835,6 +854,7 @@ class ScopedAtomicMemory:
         cursor: str | None = None,
         context=None,
     ) -> AtomicMemoryPage:
+        self._require_tag_query_limit(tag_filter)
         async with self._read(context) as connection:
             statement, bound, after = self.list_query(
                 connection,
@@ -880,6 +900,7 @@ class ScopedAtomicMemory:
             query, mode, limit = artifact_request.query, plan.mode, artifact_request.limit
             kind, tag_filter = artifact_request.filters.kind, artifact_request.filters.as_tag_filter()
             admission = artifact_request.admission.as_floor()
+        self._require_tag_query_limit(tag_filter)
         _validate_limit(limit)
         normalize_query(query)
         if mode not in {"auto", "text", "vector", "hybrid"}:
@@ -1140,7 +1161,7 @@ class ScopedAtomicMemory:
                     available.append(candidate)
         return tuple(available)
 
-    async def _rerank(
+    async def _rerank(  # noqa: C901 -- Keep authorization, one rank call and its observed result together.
         self,
         query,
         mode,
@@ -1156,7 +1177,12 @@ class ScopedAtomicMemory:
     ):
         application = self.application
         reranker = application.reranker
+        evidence = current_receipt_evidence()
         if reranker is None or not candidates:
+            if evidence is not None:
+                evidence.text_snapshot(
+                    "search", "atomic-memory", self.scope_id, lambda: (memory_text(hit) for hit in candidates)
+                )
             return AtomicMemorySearchPage(
                 mode,
                 candidates[:limit],
@@ -1172,6 +1198,10 @@ class ScopedAtomicMemory:
             if artifact_request is None:
                 raise
             raise ArtifactSearchContractError("atomic-memory", "Selected exact revision is unavailable") from exc
+        if evidence is not None:
+            evidence.text_snapshot(
+                "search", "atomic-memory", self.scope_id, lambda: (memory_text(hit) for hit in candidates)
+            )
         if not candidates:
             return AtomicMemorySearchPage(
                 mode,
@@ -1179,6 +1209,10 @@ class ScopedAtomicMemory:
                 query_embedding,
                 embedding_calls,
                 embedding_fallback=embedding_fallback,
+            )
+        if evidence is not None:
+            evidence.text_snapshot(
+                "rerank-input", "atomic-memory", self.scope_id, lambda: (memory_text(hit) for hit in candidates)
             )
         complete_artifacts = []
         if artifact_request is not None:
@@ -1191,7 +1225,8 @@ class ScopedAtomicMemory:
         )
         binding = nullcontext() if prompt is None else prompt.service.bind(self.scope_id, "memory.rerank")
         started = perf_counter()
-        evidence = current_receipt_evidence()
+        if evidence is not None:
+            evidence.active_stage = "atomic-memory.rerank"
         async with binding as selected_prompt:
             try:
                 decision = await reranker.rerank(query, candidates, min(limit, len(candidates)))
@@ -1199,16 +1234,29 @@ class ScopedAtomicMemory:
                 _validate_rerank_ranks(ranks, limit, len(candidates))
             except Exception as error:
                 if evidence is not None:
+                    evidence.text_snapshot("rerank-output", "atomic-memory", self.scope_id, None, outcome="failed")
                     evidence.rerank(
                         configuration=_rerank_receipt_configuration(reranker, evidence),
                         prompt=selected_prompt,
                         outcome="failed",
                         fallback=_rerank_receipt_failure(error),
+                        input_count=len(candidates),
+                        scope_id=self.scope_id,
                     )
                 raise
             else:
                 if evidence is not None:
-                    _record_rerank_decision(evidence, reranker, selected_prompt, decision, len(candidates))
+                    _record_rerank_decision(
+                        evidence, reranker, selected_prompt, decision, len(candidates), self.scope_id
+                    )
+        if evidence is not None:
+            evidence.text_snapshot(
+                "rerank-output",
+                "atomic-memory",
+                self.scope_id,
+                lambda: (memory_text(candidates[rank - 1]) for rank in ranks),
+            )
+            evidence.active_stage = "atomic-memory.search"
         trace = AtomicMemoryRerankTrace(
             reranker.policy_id,
             candidates,
@@ -1321,7 +1369,7 @@ def _rerank_receipt_configuration(reranker, evidence):
         return None
 
 
-def _record_rerank_decision(evidence, reranker, prompt, decision, candidate_count: int) -> None:
+def _record_rerank_decision(evidence, reranker, prompt, decision, candidate_count: int, scope_id: str) -> None:
     if decision.used_fallback and decision.fallback_reason is None:
         evidence.incomplete = "rerank-fallback-reason-missing"
         return
@@ -1331,6 +1379,9 @@ def _record_rerank_decision(evidence, reranker, prompt, decision, candidate_coun
         outcome="fallback" if decision.used_fallback else "selected",
         fallback=(decision.fallback_reason or "none") if decision.used_fallback else "none",
         omitted_count=candidate_count - len(decision.selected_ranks),
+        input_count=candidate_count,
+        output_count=len(decision.selected_ranks),
+        scope_id=scope_id,
     )
 
 

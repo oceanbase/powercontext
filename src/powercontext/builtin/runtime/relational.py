@@ -21,7 +21,7 @@ import json
 import logging
 import secrets
 from collections.abc import Awaitable, Callable, Mapping
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import AbstractAsyncContextManager, AbstractContextManager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Literal, cast
@@ -254,6 +254,7 @@ from powercontext.errors import (
     SourceDefinitionNotFoundError,
     SourceNotFoundError,
 )
+from powercontext.limits import MAX_QUERY_TAG_LABELS, MAX_TARGET_TAGS
 from powercontext.sources import (
     TEXT_EVIDENCE_PROJECTION_KEY,
     ConnectorBinding,
@@ -517,6 +518,8 @@ class RelationalContexts:
         memory_write_gate: MemoryWriteGate | None = None,
         decision_observation_retention_days: int | None = None,
         memory_rerank_candidate_limit: int = 30,
+        tag_max_per_artifact: int = MAX_TARGET_TAGS,
+        tag_max_query_labels: int = MAX_QUERY_TAG_LABELS,
         recall_channel_weights: RecallChannelWeights = DEFAULT_RECALL_CHANNEL_WEIGHTS,
         id_factory: IdFactory | None = None,
         handoff_artifact_id: str = "handoff",
@@ -534,6 +537,8 @@ class RelationalContexts:
         model_usage_flush_timeout_seconds: float = 0.5,
     ) -> None:
         self.database = database
+        self._tag_max_per_artifact = tag_max_per_artifact
+        self._tag_max_query_labels = tag_max_query_labels
         self.scopes = ScopeApplication(database, cursor_secret=cursor_secret)
         self.source_registry = source_registry or BUILTIN_SOURCE_REGISTRY
         self.topic_memory_index = NoTopicMemoryIndex() if topic_memory_index is None else topic_memory_index
@@ -581,6 +586,8 @@ class RelationalContexts:
             id_factory=id_factory,
             preview_signer=preview_signer,
             restore_retry_budget=atomic_memory_restore_retry_budget,
+            tag_limit=tag_max_per_artifact,
+            tag_query_limit=tag_max_query_labels,
         )
         topic_memory_repository = TopicMemoryRepository(
             artifacts=artifact_repository,
@@ -615,6 +622,7 @@ class RelationalContexts:
             artifact_content_decoder=artifact_repository.decode_content,
             candidate_decoder=self.repositories.candidates.decode_candidate,
             source_decoder=source_repository.decode_source,
+            tag_limit=self._tag_max_per_artifact,
         )
         self.list_skills = SkillArtifactSearcher(database, self.repositories.artifacts, self.experience_index)
         self._model_usage = _ModelUsageRecorder(
@@ -703,6 +711,8 @@ class RelationalContexts:
             cursor_secret=cursor_secret,
             projection_hook=atomic_memory_index.refresh_tags,
             atomic_write_authorizer=self._authorize_atomic_tag_write,
+            tag_limit=self._tag_max_per_artifact,
+            tag_query_limit=self._tag_max_query_labels,
         )
         self.records = RelationalRecordService(
             database,
@@ -714,6 +724,7 @@ class RelationalContexts:
             processing_pending=self.repositories.processing_pending,
             source_processing_bindings=(TOPIC_MEMORY_SOURCE_WINDOW_BINDING,),
             tags=self.tags,
+            tag_query_limit=self._tag_max_query_labels,
             topic_memory_list_reader=TopicMemoryArtifactListReader(
                 database=database,
                 artifacts=artifact_repository,
@@ -744,6 +755,7 @@ class RelationalContexts:
         self._memory_reranker = memory_reranker
         self._decision_model = decision_model
         self._memory_rerank_candidate_limit = memory_rerank_candidate_limit
+        self._tag_max_per_artifact = tag_max_per_artifact
         self._handoff_artifact_id = handoff_artifact_id
         self._tracing = tracing
         self._scope_states: dict[str, _ScopeState] = {}
@@ -797,6 +809,7 @@ class RelationalContexts:
             id_factory=services.id_factory,
             tags=self.tags,
             connection=connection,
+            tag_limit=self._tag_max_per_artifact,
         )
 
     def dream(
@@ -936,16 +949,49 @@ class RelationalContexts:
         request: CommitConnectorCheckpoint,
         /,
     ) -> ConnectorCheckpointState:
-        """Commit one worker checkpoint only when its starting value still matches."""
+        """Commit one worker checkpoint only when its starting value still matches.
 
+        A binding that is a collection target is committed only by the target's runner, for the
+        configuration version it collected under. That check, the checkpoint, and the reported
+        status share this transaction, so a target that was changed, transferred, disabled, or
+        deleted meanwhile keeps its checkpoint, and a deleted target's checkpoint is not recreated.
+        """
+
+        from powercontext.builtin.persistence.source_collection import (
+            TARGET_CHECKPOINT_VERSION,
+            SourceCollectionRepository,
+        )
+
+        binding = request.binding
+        targets = SourceCollectionRepository()
         async with self.database.transaction() as connection:
+            target = None
+            commit = request.collection
+            # A commit also counts as a target's when it claims to be one, so that a deleted target's
+            # checkpoint is refused instead of being stored as an ordinary Connector checkpoint.
+            claimed = binding.connector_version == TARGET_CHECKPOINT_VERSION or (
+                commit is not None and commit.config_version is not None
+            )
+            if claimed or await targets.is_target(connection, binding.scope_id, binding.binding_id):
+                target = await targets.committable_by(connection, binding, commit)
+            if target is not None and commit is not None and commit.succeeded is not None:
+                # Written before the checkpoint: a first checkpoint is inserted under a savepoint, and on
+                # SQLite releasing a savepoint that opened the transaction would commit the insert alone.
+                await targets.record_status(
+                    connection,
+                    target.scope_id,
+                    target.target_id,
+                    target.runner,
+                    error_code=None if commit.succeeded else commit.error_code or "collection_failed",
+                    error_message=None if commit.succeeded else commit.error_message,
+                )
             await self.repositories.connector_checkpoints.save(
                 connection,
-                request.binding,
+                binding,
                 request.checkpoint,
                 expected=request.expected,
             )
-        return ConnectorCheckpointState(binding=request.binding, checkpoint=request.checkpoint)
+        return ConnectorCheckpointState(binding=binding, checkpoint=request.checkpoint)
 
     async def estimate_recall_tokens(
         self,
@@ -1411,7 +1457,10 @@ class RelationalContexts:
     async def rebuild_portable_projections(self, scope_ids: tuple[str, ...], /) -> None:
         """Rebuild target-local search projections after a logical restore."""
 
-        from powercontext.builtin.runtime.atomic_memory_rebuild import rebuild_atomic_memory_evidence
+        from powercontext.builtin.runtime.atomic_memory_rebuild import (
+            _publish_rebuilt_record,
+            rebuild_atomic_memory_evidence,
+        )
 
         for scope_id in scope_ids:
             async with self.database.transaction() as connection:
@@ -1419,8 +1468,13 @@ class RelationalContexts:
                 await connection.execute(
                     self.atomic_memory_index.table.delete().where(self.atomic_memory_index.table.c.scope_id == scope_id)
                 )
+                await connection.execute(
+                    self.atomic_memory_index.alias_table.delete().where(
+                        self.atomic_memory_index.alias_table.c.scope_id == scope_id
+                    )
+                )
             after = ""
-            rebuilt = 0
+            rebuilt = aliases_rebuilt = 0
             while True:
                 async with self.database.transaction() as connection:
                     heads = ARTIFACT_HEADS_TABLE
@@ -1429,8 +1483,8 @@ class RelationalContexts:
                         .where(
                             heads.c.scope_id == scope_id,
                             heads.c.family == AtomicMemory.family,
-                            heads.c.lifecycle_state == "active",
-                            heads.c.merged_into_id.is_(None),
+                            (heads.c.lifecycle_state == "active")
+                            | ((heads.c.lifecycle_state == "deprecated") & heads.c.merged_into_id.is_not(None)),
                             heads.c.artifact_id > after,
                         )
                         .order_by(heads.c.artifact_id)
@@ -1442,10 +1496,23 @@ class RelationalContexts:
                 if not records:
                     break
                 for record in records:
-                    prepared = await self.atomic_memory.publisher.prepare(record.artifact.content)
+                    publisher = self.atomic_memory.publisher
+                    fingerprint = publisher.profile_fingerprint
+                    prepared = await publisher.prepare(record.artifact.content)
                     async with self.database.transaction() as connection:
-                        await self.atomic_memory.publisher.publish(connection, scope_id, record, prepared)
-                    rebuilt += 1
+                        await _publish_rebuilt_record(
+                            connection,
+                            self.atomic_memory_index,
+                            self.repositories.artifacts,
+                            publisher,
+                            scope_id,
+                            record,
+                            prepared,
+                            None,
+                            fingerprint,
+                        )
+                    aliases_rebuilt += int(record.state.state == "merged")
+                    rebuilt += int(record.state.state == "active")
                 after = records[-1].artifact.artifact_id
             async with self.database.transaction() as connection:
                 projected = int(
@@ -1456,7 +1523,15 @@ class RelationalContexts:
                     )
                     or 0
                 )
-                if projected != rebuilt:
+                aliases_projected = int(
+                    await connection.scalar(
+                        select(func.count())
+                        .select_from(self.atomic_memory_index.alias_table)
+                        .where(self.atomic_memory_index.alias_table.c.scope_id == scope_id)
+                    )
+                    or 0
+                )
+                if projected != rebuilt or aliases_projected != aliases_rebuilt:
                     raise RuntimeError("restored Atomic Memory projection is incomplete")  # noqa: TRY003
                 await rebuild_atomic_memory_evidence(
                     connection, self.atomic_memory_index, sources=self.repositories.sources, scope_id=scope_id
@@ -1544,6 +1619,7 @@ class RelationalContexts:
         *,
         processing: ScopeInvocation | None = None,
         on_commit: ExperienceCommitHook | None = None,
+        commit_lock: AbstractAsyncContextManager[None] | None = None,
     ) -> ExperienceIncubationResult:
         """Process one independent Task Outcome Source window for Review."""
 
@@ -1553,7 +1629,7 @@ class RelationalContexts:
         return await _RelationalExperienceIncubator(
             services=services,
             lock=self._state_for(services.scope_id).scope_locks.setdefault("experience", asyncio.Lock()),
-        ).flush(limit=limit, processing=processing, on_commit=on_commit)
+        ).flush(limit=limit, processing=processing, on_commit=on_commit, commit_lock=commit_lock)
 
     async def get(
         self,
@@ -1833,7 +1909,9 @@ class _RelationalExperienceIncubator:
         limit: int,
         processing: ScopeInvocation | None = None,
         on_commit: ExperienceCommitHook | None = None,
+        commit_lock: AbstractAsyncContextManager[None] | None = None,
     ) -> ExperienceIncubationResult:
+        commit_lock = nullcontext() if commit_lock is None else commit_lock
         async with self._lock:
             async with self._services.database.transaction() as connection:
                 if processing is not None:
@@ -1870,7 +1948,7 @@ class _RelationalExperienceIncubator:
             action = transition.actions[0]
             eligible_rows = tuple(row for row in rows if is_generation_eligible(row.value))
             if not eligible_rows:
-                async with self._services.database.transaction() as connection:
+                async with commit_lock, self._services.database.transaction() as connection:
                     if processing is not None:
                         await processing.guard(connection)
                     await self._services.repositories.cursors.save(
@@ -1895,7 +1973,7 @@ class _RelationalExperienceIncubator:
             _validate_experience_plans(plans, eligible_rows)
             candidate_ids: list[str] = []
             candidates: list[Candidate[ExperienceContent]] = []
-            async with self._services.database.transaction() as connection:
+            async with commit_lock, self._services.database.transaction() as connection:
                 if processing is not None:
                     await processing.guard(connection)
                 review = self._services.review(connection)

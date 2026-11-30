@@ -27,8 +27,12 @@ PowerContext tool.
 
 The plugin's hooks and its MCP credential helper run through `uv` from `PATH`, so setup needs `uv` and, on a first
 install, access to the package index. Building the environment at setup keeps the first session from building it
-while Codex starts the hooks and MCP together. If the plugin is installed or updated by other means, `powercontext
-doctor codex` reports `plugin_runtime` as degraded until you rerun setup.
+while Codex starts the hooks and MCP together. uv rebuilds the environment when `UV_PYTHON` names a different
+interpreter from the one setup built it with: if Codex starts with such a `UV_PYTHON`, the first session's
+`SessionStart` hook rebuilds it, and that session can start without PowerContext's MCP tools. Later sessions reuse the
+rebuilt environment. To avoid this, run setup with the same `UV_PYTHON` as Codex, or leave it unset when starting
+Codex. If the plugin is installed or updated by other means, `powercontext doctor codex` reports `plugin_runtime` as
+degraded until you rerun setup.
 
 PowerContext's MCP server is optional to Codex, so an unavailable Server never blocks a session. Codex waits for
 optional servers for one second by default (`mcp_optional_startup_grace_ms`) before it lists a session's first tools;
@@ -62,6 +66,10 @@ and, when prompted, grant trust. `SessionStart` resolves the Session Scope and o
 traffic goes through the gateway, turn prompt-time recall off so the gateway prepares context; see
 [Leave prompt-time context to the gateway](#leave-prompt-time-context-to-the-gateway). The plugin also
 uses `PreToolUse` for MCP Scope binding. Loading the plugin or discovering MCP tools does not prove that these hooks ran.
+
+With recall or capture enabled and a resolved Scope, `UserPromptSubmit` also gives Codex per-turn guidance.
+When a task is actually complete or explicitly interrupted, Codex can call the MCP tool `record_task_outcome` if available.
+Intermediate turns, `Stop`, and session end leave the task outcome open on their own.
 
 If trust was skipped or denied, inspect the PowerContext entries in `/hooks` and follow the host's available controls
 to enable or trust them. Follow any instruction to open a new session; check the hooks again before retrying capture.
@@ -138,6 +146,14 @@ Repository and directory identities are lookup inputs only; they never generate 
 binding for recall and capture, while `PreToolUse` injects it into data-plane tools so Agent input cannot redirect a
 read or write. The host must create or bind a different Scope when the Session changes work boundaries.
 
+The hook binds every PowerContext tool call that names a Scope. A null `scope_id` or `selection` names none, like an
+omitted one: data-plane tools still receive the Session's Scope, and a Server-wide call such as the Source instance
+control view stays unscoped. When the hook cannot bind a call, it denies the call: the binding
+cannot be resolved, the call payload is incomplete, the hook fails unexpectedly, or the plugin's modules cannot load.
+Codex runs such a call with the Agent's own arguments only when the hook produces no decision at all: when its process
+cannot start, exits with an error before the hook's code runs, or exceeds the hook's 10-second timeout. The call can
+then still reach only the Scopes that the saved credential is authorized for.
+
 To keep later sessions in one Git root on an existing Scope, bind that checkout:
 
 ```bash
@@ -154,7 +170,10 @@ Scope, and it does not derive a `scope_id` from the path, remote, or branch. Run
 
 `POWERCONTEXT_CODEX_SCOPE_ID` still takes precedence. A Session that already started keeps the Session binding written
 at startup. A new Session in that Git root uses the workspace binding when no explicit variable and no earlier Session
-binding apply. The MCP `set_scope_binding` tool changes only the current Session and does not replace this command.
+binding apply. A linked Git worktree that has no workspace binding of its own uses its main checkout's binding, so a
+checkout's binding also covers its linked worktrees. Bind inside the worktree to give it a separate Scope; binding and
+clearing there change only the worktree's own binding. `powercontext session import` follows the same rule while the
+recorded worktree still exists. The MCP `set_scope_binding` tool changes only the current Session and does not replace this command.
 
 The Hook calls `POST /v1/context/prepare` once before Codex analyzes the prompt. It requests an 8000-byte total budget,
 strictly validates `powercontext.prepared-context.v1`, and injects the returned content unchanged. The recall query is
@@ -301,8 +320,78 @@ This adds inference latency to each prompt and is not the normal interactive set
 ## Leave prompt-time context to the gateway
 
 When Codex sends its model requests through the PowerContext gateway, the gateway prepares and injects context for
-each turn and, with `PC_GATEWAY_SEDIMENT=on`, captures the turn. Core checks every request the gateway forwards and
-rejects a prepared-context block that the gateway did not inject, so a turn that also carries the plugin's block fails.
+each turn and, with `PC_GATEWAY_SEDIMENT=on`, captures the turn. Codex stores the plugin's prepared context in
+developer messages and resends it with the thread history. The gateway omits complete PowerContext prepared-context
+blocks from those messages before Core and the model receive the request. The request and response still go through
+Core's normal checks.
+
+Keep the plugin defaults where Codex calls its model directly, because the gateway does not carry that traffic. With a
+ChatGPT subscription, the gateway can reuse the Codex CLI sign-in through an
+[OAuth subscription](../operate/deploy-server.md#gateway-oauth-subscriptions) (`PC_GATEWAY_SUBSCRIPTION=codex`) while
+Codex points at the gateway. To route Codex through the gateway, configure Core, Codex, the plugin, and the gateway as
+follows.
+
+### Run Core in a non-enforcing mode
+
+Codex does not send an output limit (`max_output_tokens`). An enforcing Core requires a token budget on the target and
+an output limit on every generation request, so it withholds each Codex request (for example with
+`output_limit_required`), the gateway returns HTTP 400, and the turn fails before the model receives it. Run Core with
+inference protection in `disabled`, `shadow`, or `advisory` mode, with a target for the profile named by
+`PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES`. Core withholds a check for an unknown target in every mode. For example,
+the following `default` target requires `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES=default`:
+
+```bash
+export POWERCONTEXT_SERVER_INFERENCE_PROTECTION='{
+  "mode": "advisory",
+  "targets": {
+    "default": {
+      "endpoint": "https://models.example/v1/responses",
+      "model": "approved-model",
+      "protocol": "openai-responses"
+    }
+  }
+}'
+```
+
+None of these modes stops delivery for a privacy rule. Core reports incomplete privacy coverage, which the gateway
+accepts only when it discovered a non-enforcing Core at startup, so restart the gateway after changing the mode. See
+[Context reuse and final admission](../operate/context-protection.md) and
+[Inference privacy protection](../operate/inference-protection.md) before choosing a mode.
+
+Codex sends `prompt_cache_key` with every request. A non-enforcing Core does not withhold the request for it, so
+adding `provider-default` to the target's `allowed_cache_retention` is optional.
+
+### Point Codex at the gateway
+
+Add a provider for the gateway's `/gateway/v1` to `~/.codex/config.toml` and select it. Codex 0.167 accepts only
+`wire_api = "responses"` for a custom provider, and on the Responses route the gateway identifies the conversation
+from Codex's `thread-id` header:
+
+```toml
+model = "approved-model"
+model_provider = "powercontext-gateway"
+
+[model_providers.powercontext-gateway]
+name = "PowerContext gateway"
+base_url = "http://127.0.0.1:8787/gateway/v1"
+wire_api = "responses"
+env_key = "PC_GATEWAY_KEY"
+```
+
+Keys at the top level of `~/.codex/config.toml` send every Codex session through the gateway. To choose per session,
+put the same keys in `~/.codex/powercontext-gateway.config.toml` and start Codex with
+`codex --profile powercontext-gateway`; Codex 0.167 rejects a `[profiles.<name>]` table in `config.toml`.
+
+Export the gateway's `PC_GATEWAY_API_KEY` value as `PC_GATEWAY_KEY` in the environment that starts Codex; Codex sends
+it as the bearer token. While `PC_GATEWAY_KEY` is unset, Codex stops with `Missing environment variable` before it
+sends a request. The gateway requires a nonempty `PC_GATEWAY_API_KEY` even on a loopback listener.
+
+In a combined deployment (`PC_GATEWAY_CORE_UDS`), the gateway forwards Core API and MCP requests to Core with the
+client's own credentials, so the plugin can use the gateway's address as its Server URL
+(`powercontext setup codex --server-url`).
+
+### Turn the plugin's prompt recall and capture off
+
 Turn the plugin's prompt-time recall and prompt capture off before starting Codex:
 
 ```bash
@@ -311,15 +400,44 @@ export POWERCONTEXT_CODEX_CAPTURE_PROMPTS=false
 codex
 ```
 
-With recall off, `UserPromptSubmit` sends no preparation request and adds no context. It still captures prompts while
-`POWERCONTEXT_CODEX_CAPTURE_PROMPTS` is `true`; with both off, it sends no request. The Session binding, bootstrap
-context, MCP tools, and diagnostics keep their own settings. Keep the default where Codex calls its model directly or
-signs in with a subscription account, because the gateway does not carry that traffic.
+You can continue an existing thread after changing these settings. When the gateway omits replayed context, it logs
+`PowerContext plugin prepared context omitted by the gateway.`
+
+With recall off, `UserPromptSubmit` sends no preparation request. It adds task-outcome guidance when prompt capture is enabled and Scope resolution succeeds. It still captures prompts while
+`POWERCONTEXT_CODEX_CAPTURE_PROMPTS` is `true`; with both off, it sends no request and adds no prompt-hook guidance. The Gateway's default steering does not supply this task-outcome guidance. The Session binding, bootstrap
+context, MCP tools, and diagnostics keep their own settings.
+
+### Configure the gateway
+
+Run the gateway in a combined deployment (`PC_GATEWAY_CORE_UDS`), which injects requests that carry a conversation by
+default. Set:
+
+- `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` to the Core `InferenceConfig.protection.targets` profile for the Responses
+  endpoint, protocol, and model (for the example above, `default`). Without this setting, the Responses route returns
+  HTTP 501 `responses_route_disabled`. Do not set `PC_GATEWAY_UPSTREAM_URL*`; legacy URL variables prevent startup.
+- `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` to the provider key for that approved target.
+- `PC_GATEWAY_API_KEY` to a nonempty key that Codex sends as `PC_GATEWAY_KEY`.
+- `PC_GATEWAY_CORE_TOKEN` to an authenticated Core service identity, distinct from the client-facing key. Core access
+  control must be `enforced` even when inference privacy protection is non-enforcing. Grant the identity `gateway.user`
+  (`gateway.invoke`) on the selected Scope, `server.observer` (`server.observe`) on the Server resource for
+  `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID` (default `powercontext`), and `scope.contributor` instead of
+  `scope.viewer` because capture is enabled. See [Gateway authentication and target requirements](../operate/deploy-server.md#gateway-model-destination) for the `/v1/access/me` and binding requests.
+- `PC_GATEWAY_SEDIMENT=on`, so that the gateway captures each completed turn as a Source.
+- `PC_GATEWAY_DEFAULT_SCOPE` to the fallback Scope. To use the Scope this plugin resolves for the workspace,
+  run `scope_binding.py` without
+  `--bind-scope`, as described in [Hand off the current work in one turn](#hand-off-the-current-work-in-one-turn),
+  to print that Scope.
+
+The gateway reads these settings at startup. For its authentication and injection settings, see
+[Deploy the Server](../operate/deploy-server.md#gateway-authentication-boundaries). A model request body through the
+gateway is limited to at most 1 MiB, so a long thread can be refused before it is sent; see
+[Gateway byte capacity](../operate/deploy-server.md#gateway-byte-capacity).
 
 With recall off, prompt-time context comes only from the gateway, with two differences:
 
-- The gateway prepares and captures in the Scope set by `PC_GATEWAY_DEFAULT_SCOPE`, not in the Scope this plugin
-  resolves for the Session or workspace. Set it to the same Scope.
+- The gateway prepares and captures in the Scope selected by `X-PowerContext-Scope-ID` and uses the fallback Scope
+  when the header is absent. The plugin's Session and workspace bindings are independent. See
+  [Gateway request Scope](../operate/deploy-server.md#gateway-request-scope).
 - The gateway does not send the bootstrap receipt, so Memory already injected by
   [Session bootstrap context](#opt-in-to-session-bootstrap-context) can appear again in the gateway's context.
 
@@ -460,7 +578,7 @@ Complete the [Source, topic evolution, and cross-session recall check](../get-st
 | `POWERCONTEXT_CODEX_CAPTURE_PROMPTS` | `true` | Capture user prompts as Source evidence |
 | `POWERCONTEXT_CODEX_FLUSH_ON_CAPTURE` | `false` | Wait for Source processing after capture |
 | `POWERCONTEXT_CODEX_REQUEST_TIMEOUT_SECONDS` | `3` | Per-request hook timeout |
-| `POWERCONTEXT_CODEX_HTTP_BUDGET_SECONDS` | `6` | Shared hook HTTP budget |
+| `POWERCONTEXT_CODEX_HTTP_BUDGET_SECONDS` | `6` | Shared hook HTTP budget; the `PreToolUse` and `Stop` hooks use at most 8 seconds so they finish within their 10-second timeout |
 | `POWERCONTEXT_CODEX_FLUSH_MAX_CALLS` | `4` | Maximum flush calls per prompt |
 
 Hooks allow loopback HTTP by default; remote HTTP requires explicit consent, and HTTPS certificate validation stays

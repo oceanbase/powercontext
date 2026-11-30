@@ -39,6 +39,7 @@ from powercontext.builtin.runtime.config import (
     InferenceConfig,
     RuntimeConfig,
 )
+from powercontext.limits import MAX_SOURCE_CONTENT_CHARS, MAX_SOURCE_CONTENT_CHARS_CEILING
 from powercontext.paths import default_database_path, default_seekdb_path, powercontext_data_dir, sqlite_url
 from powercontext.transport import is_loopback_host
 
@@ -167,22 +168,6 @@ class BearerAuthConfig(BaseModel):
         return self
 
 
-class SourceManagementConfig(BaseModel):
-    """One trusted manager and optional local background deployment."""
-
-    process_mode: Literal["background", "local-service"] = Field(
-        default="background",
-        description="Local collect deployment requires Linux; local-service also requires systemd --user.",
-    )
-    manager_subject: str | None = None
-    manager_id: str = "sources"
-    autostart: bool = False
-    state_dir: Path | None = None
-    request_seconds: float = Field(default=10, gt=0, le=60)
-    lease_seconds: float = Field(default=30, ge=3, le=300)
-    write_wait_timeout_seconds: float = Field(default=300, ge=1, le=300)
-
-
 class DashboardConfig(BaseModel):
     """Optional personal and demonstration UI sharing the Server access mode."""
 
@@ -255,7 +240,6 @@ class ServerSettings(BaseSettings):
     allow_insecure_http: bool = False
     mcp: McpConfig = Field(default_factory=McpConfig)
     auth: BearerAuthConfig = Field(default_factory=BearerAuthConfig)
-    source_management: SourceManagementConfig = Field(default_factory=SourceManagementConfig)
     dashboard: DashboardConfig = Field(default_factory=DashboardConfig)
     access: AccessControlConfig = Field(default_factory=AccessControlConfig)
     allow_unauthenticated_non_loopback: bool = False
@@ -267,15 +251,18 @@ class ServerSettings(BaseSettings):
     code: CodeConfig = Field(default_factory=CodeConfig)
     runtime: RuntimeConfig = Field(default_factory=RuntimeConfig)
     plugins_dir: Path | None = None
+    # How often each Server process rescans plugins_dir for added, changed, and removed plugins; 0 turns it off.
+    plugins_rescan_seconds: float = Field(default=60, ge=0)
     # Ceiling on plugin route request and response bodies; a route may declare a lower limit.
     plugin_api_max_body_bytes: int = Field(default=32 * 1024 * 1024, ge=1024)
     # Per-plugin ceilings on host processes, by plugin name, replacing the plugin's declared host_processes.
     plugin_host_processes: dict[str, Annotated[int, Field(ge=1)]] = Field(default_factory=dict)
     # Ceiling on host processes of all plugins; each plugin's first process starts regardless.
     plugin_total_host_processes: int | None = Field(default=None, ge=1)
-    source_plugins_dir: Path | None = None
     database: DatabaseConfig = Field(default_factory=_default_database, discriminator="kind")
     handoff_report: HandoffReportConfig = Field(default_factory=HandoffReportConfig)
+    # Effective maximum characters accepted in one Content Source capture on this deployment.
+    source_content_max_chars: int = Field(default=MAX_SOURCE_CONTENT_CHARS, ge=1, le=MAX_SOURCE_CONTENT_CHARS_CEILING)
     inference: InferenceConfig = Field(default_factory=InferenceConfig)
     external_skills: ExternalSkillsConfig = Field(default_factory=ExternalSkillsConfig)
 
@@ -295,6 +282,10 @@ class ServerSettings(BaseSettings):
                 # BaseSettings serializes nested model defaults before validation. Keep an
                 # omitted name implicit so legacy detection and environment selection work.
                 init_settings.init_kwargs["database"] = database.model_dump(exclude={"database"})
+            runtime = init_settings.init_kwargs.get("runtime")
+            if isinstance(runtime, RuntimeConfig) and "atomic_memory_processing_mode" not in runtime.model_fields_set:
+                # Preserve an omitted mode for environment overrides and the Gateway deployment default.
+                init_settings.init_kwargs["runtime"] = runtime.model_dump(exclude={"atomic_memory_processing_mode"})
         return super().settings_customise_sources(
             settings_cls, init_settings, env_settings, dotenv_settings, file_secret_settings
         )
@@ -325,6 +316,15 @@ class ServerSettings(BaseSettings):
     def configure_default_local_skill_targets(self) -> ServerSettings:
         if "external_skills" not in self.model_fields_set:
             self.external_skills = _default_local_external_skills(self.workspace)
+        return self
+
+    @model_validator(mode="after")
+    def configure_gateway_memory_processing(self) -> ServerSettings:
+        if (
+            self.inference.prefix_extraction_gateway_url is not None
+            and "atomic_memory_processing_mode" not in self.runtime.model_fields_set
+        ):
+            self.runtime = self.runtime.model_copy(update={"atomic_memory_processing_mode": "one_pass"})
         return self
 
     @field_validator("public_url")
@@ -398,8 +398,6 @@ class ServerSettings(BaseSettings):
                 raise ValueError("Configure either the identity map or the legacy token")  # noqa: TRY003
             if self.access.mode != "enforced":
                 raise ValueError("An identity map requires enforced Access Mode")  # noqa: TRY003
-        if self.source_management.manager_subject is not None and self.access.mode != "enforced":
-            raise ValueError("Source management requires authenticated enforced Access Mode")  # noqa: TRY003
         if (
             self.dashboard.enabled
             and self.access.mode == "enforced"

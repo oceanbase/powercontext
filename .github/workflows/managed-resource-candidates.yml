@@ -42,9 +42,11 @@ jobs:
 
   select-targets:
     name: Select candidate targets
-    runs-on: ubuntu-24.04
+    runs-on: powercontext-ci-light
     outputs:
-      matrix: ${{ steps.select.outputs.matrix }}
+      hosted-matrix: ${{ steps.select.outputs.hosted-matrix }}
+      hosted-selected: ${{ steps.select.outputs.hosted-selected }}
+      linux-selected: ${{ steps.select.outputs.linux-selected }}
     steps:
       - id: select
         env:
@@ -55,60 +57,79 @@ jobs:
           import os
 
           rows = [
-              {"target": "linux-x86_64", "runner": "ubuntu-24.04", "optional": True},
               {"target": "windows-x86_64", "runner": "windows-2025", "optional": False},
               {"target": "macos-arm64", "runner": "macos-15", "optional": False},
               {"target": "macos-x86_64", "runner": "macos-15-intel", "optional": False},
           ]
+          known = {row["target"] for row in rows} | {"linux-x86_64"}
           requested = os.environ["TARGETS"].strip()
-          selected = set(json.loads(requested)) if requested else {row["target"] for row in rows}
+          selected = set(json.loads(requested)) if requested else known
           if not selected:
               raise SystemExit("at least one managed-resource target must be selected")
-          known = {row["target"] for row in rows}
           unknown = selected - known
           if unknown:
               raise SystemExit(f"unsupported managed-resource target(s): {sorted(unknown)}")
-          print("matrix=" + json.dumps(
-              {"include": [row for row in rows if row["target"] in selected]},
-              separators=(",", ":"),
-          ))
+          hosted = [row for row in rows if row["target"] in selected]
+          print("hosted-matrix=" + json.dumps({"include": hosted}, separators=(",", ":")))
+          print("hosted-selected=" + str(bool(hosted)).lower())
+          print("linux-selected=" + str("linux-x86_64" in selected).lower())
           PY
 
   candidate:
     needs: [changes, select-targets]
     if: >-
-      ${{ !cancelled() &&
+      ${{ !cancelled() && needs.select-targets.outputs.hosted-selected == 'true' &&
           ((inputs.suites == '' && needs.changes.result != 'success') ||
            fromJSON(inputs.suites || needs.changes.outputs.suites || '{}').managed_resources) }}
     name: Candidate ${{ matrix.target }}
-    # Linux candidate qualification is optional for #2110. Keep its result and
-    # diagnostics visible without allowing it to fail the required Windows/macOS
-    # candidate aggregate.
     continue-on-error: ${{ matrix.optional }}
     strategy:
-      max-parallel: 2
       fail-fast: false
-      matrix: ${{ fromJSON(needs.select-targets.outputs.matrix) }}
+      max-parallel: 2
+      matrix: ${{ fromJSON(needs.select-targets.outputs.hosted-matrix) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
-    defaults:
+    defaults: &candidate-defaults
       run:
         shell: bash
-    env:
+    env: &candidate-env
       RESOURCE_TARGET: ${{ matrix.target }}
       PACKAGE_SOURCE_SHA: ${{ github.sha }}
       PACKAGE_VERSION: 0.0.0+candidate.${{ github.sha }}
-    steps:
+    steps: &candidate-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        if: matrix.target != 'linux-x86_64'
         with:
           version: '0.13.5'
           enable-cache: true
+      - name: Set up the Linux build-host cache and mirror
+        if: matrix.target == 'linux-x86_64'
+        id: linux-uv
+        uses: ./.github/actions/setup-uv
+        with:
+          version: '0.13.5'
+          enable-cache: 'true'
+          save-cache: 'false'
+          cache-suffix: managed-resources-resource-build
+          cache-dependency-glob: |
+            pyproject.toml
+            uv.lock
       - name: Install locked build-host checks
+        if: matrix.target != 'linux-x86_64'
         run: uv sync --locked --no-dev --group resource-build --python 3.12 --no-build-package cryptography --no-build-package jieba
+      - name: Install locked Linux build-host checks through the mirror
+        if: matrix.target == 'linux-x86_64'
+        run: python3 "$PC_CI_PYTHON_INSTALLER" sync --locked --no-dev --group resource-build --python 3.12 --no-build-package cryptography --no-build-package jieba
+      - name: Save Linux build-host Python downloads
+        if: matrix.target == 'linux-x86_64' && steps.linux-uv.outputs.cache-hit != 'true'
+        uses: ./.github/actions/cache-save
+        with:
+          path: ${{ steps.linux-uv.outputs.cache-path }}
+          key: ${{ steps.linux-uv.outputs.cache-key }}
       - name: Verify native source builders are not bootstrapped through Server extras
         run: |
           uv run --no-sync python - <<'PY'
@@ -125,6 +146,33 @@ jobs:
           uv run --no-sync ruff check --no-fix scripts/prepare_managed_resources.py scripts/produce_managed_resources.py scripts/ci_managed_resource_smoke.py scripts/build_intel_managed_wheel.py tests/test_managed_resource_producer.py
           uv run --no-sync ruff format --check scripts/prepare_managed_resources.py scripts/produce_managed_resources.py scripts/ci_managed_resource_smoke.py scripts/build_intel_managed_wheel.py tests/test_managed_resource_producer.py
           uv run --no-sync ty check scripts/prepare_managed_resources.py scripts/produce_managed_resources.py scripts/ci_managed_resource_smoke.py scripts/build_intel_managed_wheel.py tests/test_managed_resource_producer.py
+      - name: Identify the locked Linux input download cache
+        if: matrix.target == 'linux-x86_64'
+        id: input-cache-key
+        run: |
+          PYTHONPATH="$PWD/scripts" uv run --no-sync python - <<'PY'
+          import os
+          from pathlib import Path
+          from ci_cache import file_fingerprint, platform_key, write_command_file
+
+          root = Path.cwd()
+          pins = [root / name for name in (
+              "uv.lock", "scripts/managed_resource_interpreters.json", "scripts/managed_resource_build_tools.json",
+          )]
+          prefix = f"managed-resource-downloads-v1-{platform_key()}-{os.environ['RESOURCE_TARGET']}-"
+          write_command_file("GITHUB_OUTPUT", {
+              "key": prefix + file_fingerprint(pins, root),
+              "restore-key": prefix,
+          })
+          PY
+      - name: Restore locked Linux input downloads
+        if: matrix.target == 'linux-x86_64'
+        id: input-cache
+        uses: ./.github/actions/cache-restore
+        with:
+          path: build/resource-downloads
+          key: ${{ steps.input-cache-key.outputs.key }}
+          restore-keys: ${{ steps.input-cache-key.outputs.restore-key }}
       - name: Acquire pinned interpreter and freeze native wheel closure
         run: |
           uv run --no-sync python scripts/prepare_managed_resources.py --target "$RESOURCE_TARGET" --source-ref "$PACKAGE_SOURCE_SHA" --server-version "$PACKAGE_VERSION" --output build/resource-inputs --download-cache build/resource-downloads
@@ -139,39 +187,136 @@ jobs:
               output.write(f'POWERCONTEXT_RESOURCE_TEST_OUTPUT={Path("build/resource-candidate").resolve()}\n')
               output.write(f'POWERCONTEXT_RESOURCE_TEST_EVIDENCE={Path("build/resource-evidence").resolve()}\n')
           PY
+      - name: Save verified Linux input downloads
+        if: matrix.target == 'linux-x86_64' && steps.input-cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/cache-save
+        with:
+          path: build/resource-downloads
+          key: ${{ steps.input-cache.outputs.cache-primary-key }}
+      - name: Start the native Linux user manager
+        if: matrix.target == 'linux-x86_64'
+        run: python3 scripts/ci_native_user_manager.py start --state "$RUNNER_TEMP/native-user-manager.json" --work-dir "$(dirname "$RUNNER_TEMP")"
       - name: Produce twice, compare bytes, consume catalog, and run bundled launcher/Ops
         run: uv run --no-sync pytest -q tests/test_managed_resource_producer.py tests/test_ops_resources.py --junitxml build/resource-tests.xml
       - name: Install Linux Desktop dependencies for native Ops acceptance
         if: matrix.target == 'linux-x86_64'
         run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y \
-            build-essential \
-            dbus-x11 \
-            gnome-keyring \
-            libayatana-appindicator3-dev \
-            libgtk-3-dev \
-            libsecret-1-dev \
-            libssl-dev \
-            libwebkit2gtk-4.1-dev \
-            librsvg2-dev \
-            libxdo-dev \
-            openjdk-17-jre-headless \
-            pkg-config
+          sources=/etc/apt/sources.list.d/ubuntu.sources
+          backup="$RUNNER_TEMP/ubuntu.sources.before-native-ops"
+          cp "$sources" "$backup"
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+          from urllib.parse import urlsplit
+
+          cache = os.environ.get("PC_CI_PACKAGE_CACHE_ENDPOINT", "").rstrip("/")
+          repositories = {
+              "archive": cache + "/ubuntu/" if cache else "https://mirrors.aliyun.com/ubuntu/",
+              "security": cache + "/ubuntu-security/" if cache else "https://mirrors.aliyun.com/ubuntu/",
+          }
+          cache_host = urlsplit(repositories["archive"]).hostname
+          (Path(os.environ["RUNNER_TEMP"]) / "native-ops-apt-proxy.conf").write_text(
+              f'Acquire::http::Proxy::{cache_host} "DIRECT";\n'
+              f'Acquire::https::Proxy::{cache_host} "DIRECT";\n'
+          )
+          source = Path("/etc/apt/sources.list.d/ubuntu.sources").read_text()
+          mirrored = "".join(
+              re.sub(r"https?://(archive|security)\.ubuntu\.com/ubuntu/?(?=\s|$)",
+                     lambda match: repositories[match[1]], line) if line.startswith("URIs:") else line
+              for line in source.splitlines(keepends=True)
+          )
+          (Path(os.environ["RUNNER_TEMP"]) / "ubuntu.sources.native-ops").write_text(mirrored)
+          PY
+          sudo cp "$RUNNER_TEMP/ubuntu.sources.native-ops" "$sources"
+          sudo cp "$RUNNER_TEMP/native-ops-apt-proxy.conf" /etc/apt/apt.conf.d/99powercontext-native-cache
+          install_dependencies() {
+            sudo apt-get update &&
+            sudo apt-get install --no-install-recommends -y \
+              build-essential \
+              cmake \
+              dbus-x11 \
+              gnome-keyring \
+              libayatana-appindicator3-dev \
+              libgtk-3-dev \
+              libsecret-1-dev \
+              libssl-dev \
+              libwebkit2gtk-4.1-dev \
+              librsvg2-dev \
+              libxdo-dev \
+              openjdk-17-jre-headless \
+              pkg-config
+          }
+          if ! install_dependencies; then
+            sudo cp "$backup" "$sources"
+            install_dependencies
+          fi
       - name: Install pinned Rust toolchain for native Ops acceptance
         if: matrix.target == 'linux-x86_64'
-        run: rustup toolchain install 1.95.0 --profile minimal
+        run: |
+          if ! rustup run 1.95.0 rustc --version >/dev/null 2>&1; then
+            distribution="https://rsproxy.cn"
+            if [ -n "${PC_CI_PACKAGE_CACHE_ENDPOINT:-}" ]; then
+              distribution="${PC_CI_PACKAGE_CACHE_ENDPOINT%/}/rustup"
+              cache_host="$(python3 -c 'import os; from urllib.parse import urlsplit; print(urlsplit(os.environ["PC_CI_PACKAGE_CACHE_ENDPOINT"]).hostname or "")')"
+              export NO_PROXY="${NO_PROXY:+$NO_PROXY,}$cache_host"
+              export no_proxy="${no_proxy:+$no_proxy,}$cache_host"
+            fi
+            if ! RUSTUP_DIST_SERVER="$distribution" rustup toolchain install 1.95.0 --profile minimal; then
+              RUSTUP_DIST_SERVER=https://static.rust-lang.org rustup toolchain install 1.95.0 --profile minimal
+            fi
+          fi
+          rustup default 1.95.0
+      - name: Restore Linux native Ops Rust dependencies and compilation
+        if: matrix.target == 'linux-x86_64'
+        id: cargo-cache
+        uses: ./.github/actions/setup-rust-cache
+        with:
+          workspaces: desktop/src-tauri -> target
+          shared-key: desktop-native-ops
+          cache-bin: 'false'
+          cache-on-failure: 'true'
+      - name: Fetch locked Linux native Ops crates through the mirror
+        if: matrix.target == 'linux-x86_64'
+        id: cargo-downloads
+        run: |
+          config="$RUNNER_TEMP/native-ops-cargo-mirror.toml"
+          cat > "$config" <<'TOML'
+          [source.crates-io]
+          replace-with = "ci-mirror"
+          [source.ci-mirror]
+          registry = "sparse+https://rsproxy.cn/index/"
+          TOML
+          target="$(rustup run 1.95.0 rustc -vV | sed -n 's/^host: //p')"
+          if rustup run 1.95.0 cargo --config "$config" fetch --locked --manifest-path desktop/src-tauri/Cargo.toml --target "$target"; then
+            echo "config=$config" >> "$GITHUB_OUTPUT"
+          else
+            rustup run 1.95.0 cargo fetch --locked --manifest-path desktop/src-tauri/Cargo.toml --target "$target"
+            echo 'config=' >> "$GITHUB_OUTPUT"
+          fi
       - name: Verify the real Linux Ops bundle through the native trust boundary
         if: matrix.target == 'linux-x86_64'
+        env:
+          CARGO_MIRROR_CONFIG: ${{ steps.cargo-downloads.outputs.config }}
         run: |
           mkdir -p build/resource-evidence
           export POWERCONTEXT_OPS_TEST_BUNDLE="$GITHUB_WORKSPACE/build/resource-candidate/ops"
           export POWERCONTEXT_OPS_TEST_BUNDLE_SHA256="$(sha256sum "$POWERCONTEXT_OPS_TEST_BUNDLE/bundle.json" | cut -d ' ' -f1)"
+          cargo_options=()
+          if [ -n "$CARGO_MIRROR_CONFIG" ]; then
+            cargo_options=(--config "$CARGO_MIRROR_CONFIG")
+          fi
           {
             echo "bundle=$POWERCONTEXT_OPS_TEST_BUNDLE"
             echo "bundle_manifest_sha256=$POWERCONTEXT_OPS_TEST_BUNDLE_SHA256"
-            CARGO_BUILD_JOBS=2 rustup run 1.95.0 cargo test --locked --manifest-path desktop/src-tauri/Cargo.toml --lib actual_independent_bundle_runs_through_native_trust_and_read_only_bridge -- --ignored
+            rustup run 1.95.0 cargo "${cargo_options[@]}" test --locked --manifest-path desktop/src-tauri/Cargo.toml --lib actual_independent_bundle_runs_through_native_trust_and_read_only_bridge -- --ignored
           } 2>&1 | tee build/resource-evidence/native-ops-bridge.txt
+      - name: Save Linux native Ops Rust dependencies and compilation
+        if: (success() || failure()) && matrix.target == 'linux-x86_64' && steps.cargo-cache.outputs.cache-backend == 's3' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/cache-save
+        with:
+          path: ${{ steps.cargo-cache.outputs.cache-path }}
+          key: ${{ steps.cargo-cache.outputs.cache-key }}
       - name: Retain unqualified candidate evidence
         if: success()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -192,7 +337,7 @@ jobs:
           printf '%s\n' '{"status":"${{ job.status }}","target":"${{ matrix.target }}","qualification":"unqualified_candidate"}' > build/resource-evidence/workflow-status.json
       - name: Retain bounded diagnostics and input identities
         if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        uses: ./.github/actions/upload-ci-diagnostics
         with:
           name: managed-resource-diagnostics-${{ matrix.target }}-${{ github.sha }}
           path: |
@@ -202,3 +347,30 @@ jobs:
             build/resource-inputs/requirements.lock
           if-no-files-found: warn
           retention-days: 7
+
+      - name: Stop the native Linux user manager
+        if: always() && matrix.target == 'linux-x86_64'
+        run: python3 scripts/ci_native_user_manager.py stop --state "$RUNNER_TEMP/native-user-manager.json"
+
+  candidate-linux:
+    needs: [changes, select-targets]
+    if: >-
+      ${{ !cancelled() && needs.select-targets.outputs.linux-selected == 'true' &&
+          ((inputs.suites == '' && needs.changes.result != 'success') ||
+           fromJSON(inputs.suites || needs.changes.outputs.suites || '{}').managed_resources) }}
+    name: Candidate ${{ matrix.target }}
+    # Linux qualification is optional for #2110 and schedules independently of
+    # the hosted matrix. Preserve its full evidence without blocking Main.
+    continue-on-error: ${{ matrix.optional }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x86_64
+            runner: powercontext-ci-standard
+            optional: true
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    defaults: *candidate-defaults
+    env: *candidate-env
+    steps: *candidate-steps

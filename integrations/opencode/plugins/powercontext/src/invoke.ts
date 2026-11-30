@@ -19,7 +19,7 @@ import type { JsonObject, PowerContextClient } from './client.ts'
 import { InvalidResponseError, ServerResponseError, UnknownOperationError } from './errors.ts'
 import { OPERATIONS, type OperationId } from './operations.generated.ts'
 import { MemoryOperationError, requestMemoryOperation } from './memory-operations.ts'
-import { containsSecret } from './secrets.ts'
+import { containsSecret } from './prompt-privacy.ts'
 
 export interface ToolResult {
   ok: boolean
@@ -36,6 +36,7 @@ const WRITE_OPERATIONS = new Set<OperationId>([
   'remember_memory',
   'capture_content_source',
   'capture_working_note',
+  'record_task_outcome',
   'revise_memory_entry',
   'retire_memory_entry',
   'replace_artifact',

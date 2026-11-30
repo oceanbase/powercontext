@@ -25,8 +25,11 @@ powercontext doctor codex
 重复执行是安全的。`--ref` 应与安装 PowerContext 工具时使用的 ref 一致。
 
 插件的 Hook 和 MCP 凭据助手都通过 `PATH` 中的 `uv` 运行，因此 setup 需要 `uv`，首次安装时还需要能访问包索引。
-在 setup 时构建环境，可避免首次会话在 Codex 同时启动 Hook 和 MCP 时才去构建。如果插件通过其他方式安装或更新，
-在重新执行 setup 之前，`powercontext doctor codex` 会把 `plugin_runtime` 报告为 degraded。
+在 setup 时构建环境，可避免首次会话在 Codex 同时启动 Hook 和 MCP 时才去构建。`UV_PYTHON` 指向的解释器与 setup
+构建环境时所用的不同时，uv 会重建环境：如果 Codex 启动时带着这样的 `UV_PYTHON`，首次会话的 `SessionStart` Hook
+会重建环境，该会话可能没有 PowerContext 的 MCP 工具，之后的会话复用重建后的环境。要避免这种情况，请用与 Codex
+相同的 `UV_PYTHON` 运行 setup，或在启动 Codex 时不设置它。如果插件通过其他方式安装或更新，在重新执行 setup
+之前，`powercontext doctor codex` 会把 `plugin_runtime` 报告为 degraded。
 
 PowerContext 的 MCP server 对 Codex 是可选的，因此 Server 不可用时不会阻塞会话。Codex 默认只等待可选 server 一秒
 （`mcp_optional_startup_grace_ms`），然后列出会话首轮可用的工具；在较慢或负载较高的机器上，首轮可能没有 PowerContext
@@ -52,6 +55,9 @@ server 表下）设置 `mcp_optional_startup_grace_ms = 0`，改为最多等待�
 `SessionStart` 解析会话 Scope，并按配置加载启动上下文；`UserPromptSubmit` 准备相关上下文，并独立地将用户输入采集为 Source。Codex 的模型流量经过 gateway 时，
 请关闭提示词时召回，由 gateway 准备上下文，见[把提示词时上下文交给 gateway](#把提示词时上下文交给-gateway)。
 插件还使用 `PreToolUse` 绑定 MCP 操作的 Scope。插件已加载或 MCP 工具可发现，都不能证明这些 Hook 已执行。
+
+启用召回或采集且 Scope 已解析时，`UserPromptSubmit` 也会向 Codex 提供每轮指引。任务实际完成或明确中断时，
+Codex 可以调用可用的 MCP 工具 `record_task_outcome`。中间回合、`Stop` 和会话结束本身都不足以触发记录。
 
 如果跳过或拒绝信任，进入 `/hooks` 检查 PowerContext 条目，按当前宿主提供的操作启用或信任它们。
 如宿主要求开启新会话，按提示操作，在重新验收采集前再次检查 Hook。不同 Codex 版本的控件和提示可能不同。
@@ -119,6 +125,13 @@ host 管理的 workspace binding、Server 默认 Scope。解析出的 Scope 会�
 binding，不生成 Scope ID。Prompt Hook 使用该 binding 完成召回和采集；`PreToolUse` 将同一 binding 注入 data-plane
 工具，Agent 输入不能把读写重定向到其他 Scope。Session 切换工作边界时，应由 host 创建或绑定另一个 Scope。
 
+Hook 会为每个指定了 Scope 的 PowerContext 工具调用绑定 Scope。值为 null 的 `scope_id` 或 `selection` 与省略相同，
+不指定 Scope：data-plane 工具仍使用 Session 的 Scope，Source 实例 control 视图等 Server 级调用保持不限定 Scope。
+无法绑定时会拒绝该调用，包括：无法解析 binding、
+调用载荷不完整、Hook 意外失败，或插件模块无法加载。只有 Hook 完全没有给出决定时，Codex 才会按 Agent 自己的参数执行
+这类调用：Hook 进程无法启动、在 Hook 代码运行前出错退出，或超过 Hook 的 10 秒超时。此时调用仍只能访问已保存凭据
+有权访问的 Scope。
+
 已有 `scope_id` 时，把当前 Git 根登记到这个 Scope，供之后的新会话使用：
 
 ```bash
@@ -128,7 +141,7 @@ uv run --frozen --quiet --project "$PLUGIN_ROOT" python "$PLUGIN_ROOT/scripts/sc
 
 `$PLUGIN_ROOT` 是已安装 Codex 插件的根目录，与 Hook 使用的变量相同。在普通终端里把它换成实际目录，例如插件缓存中的 `powercontext/powercontext/<version>`，或本仓库的 `integrations/codex/plugins/powercontext`。命令写入 `integration=codex`、`kind=workspace` 的绑定，外部身份是 Git 根路径的 SHA-256。它不创建 Scope，也不从路径、远程地址或分支生成 `scope_id`。去掉 `--bind-scope` 再执行一次，可以打印该目录当前解析到的编号。`--clear-scope` 只删除这条 workspace binding，不删除 Scope 里的内容。
 
-`POWERCONTEXT_CODEX_SCOPE_ID` 仍然优先于这条登记。已经开着的会话保持启动时写下的 Session binding；在该 Git 根新开一场会话后，没有显式变量、也没有更早的 Session binding 时，会使用这条 workspace binding。MCP 的 `set_scope_binding` 只改当前会话，不能代替这条命令。
+`POWERCONTEXT_CODEX_SCOPE_ID` 仍然优先于这条登记。已经开着的会话保持启动时写下的 Session binding；在该 Git 根新开一场会话后，没有显式变量、也没有更早的 Session binding 时，会使用这条 workspace binding。没有自己 workspace binding 的 linked Git worktree 会使用其主 checkout 的绑定，所以 checkout 的绑定也覆盖它的 linked worktree。要让 worktree 使用单独的 Scope，在 worktree 内执行绑定；在那里绑定或清除，只会改动该 worktree 自己的绑定。记录中的 worktree 仍然存在时，`powercontext session import` 也遵循同一规则。MCP 的 `set_scope_binding` 只改当前会话，不能代替这条命令。
 
 Codex 开始分析提示词前，Hook 只调用一次 `POST /v1/context/prepare`，请求 8000-byte 总预算。它严格校验
 `powercontext.prepared-context.v1`，并原样注入返回内容。召回 query 先做凭据脱敏并去掉首尾空白，再定界：不超过 8192 个字符、
@@ -259,8 +272,72 @@ export POWERCONTEXT_CODEX_FLUSH_ON_CAPTURE=true
 ## 把提示词时上下文交给 gateway
 
 Codex 的模型请求经过 PowerContext gateway 时，gateway 为每一轮准备并注入上下文；设置 `PC_GATEWAY_SEDIMENT=on`
-后，gateway 也会采集这一轮。Core 检查 gateway 转发的每个请求，拒绝不是 gateway 注入的 prepared-context 块，
-因此同时带有插件上下文块的一轮会失败。启动 Codex 前，关闭插件的提示词时召回和提示词采集：
+后，gateway 也会采集这一轮。Codex 将插件准备的上下文保存在 developer 消息中，并随 thread 历史记录重新发送。
+在 Core 和模型收到请求前，gateway 会移除这些消息中完整的 PowerContext prepared-context 块。请求和响应仍会经过
+Core 的常规检查。
+
+Codex 直接调用模型时，gateway 不承载这些流量，请保留插件的默认值。使用 ChatGPT 订阅时，可以让 gateway 通过
+[OAuth 订阅](../operate/deploy-server.md#网关-oauth-订阅)（`PC_GATEWAY_SUBSCRIPTION=codex`）复用 Codex CLI 的登录，Codex 本身指向 gateway。
+要让 Codex 经过 gateway，按下面的步骤配置 Core、Codex、插件和 gateway。
+
+### 让 Core 运行在非 enforcing 模式
+
+Codex 不发送输出上限（`max_output_tokens`）。enforcing 模式的 Core 要求目标配置 token 预算，并要求每个生成请求
+带输出上限，因此会暂缓每个 Codex 请求（例如原因为 `output_limit_required`），gateway 返回 HTTP 400，这一轮在
+模型收到请求前失败。请把 Core 的推理保护设为 `disabled`、`shadow` 或 `advisory` 模式，并为
+`PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` 指定的 profile 配置目标。任何模式下，Core 都会暂缓目标未知的检查。
+例如，以下 `default` 目标需要设置 `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES=default`：
+
+```bash
+export POWERCONTEXT_SERVER_INFERENCE_PROTECTION='{
+  "mode": "advisory",
+  "targets": {
+    "default": {
+      "endpoint": "https://models.example/v1/responses",
+      "model": "approved-model",
+      "protocol": "openai-responses"
+    }
+  }
+}'
+```
+
+这几种模式都不会因隐私规则阻止交付。Core 报告不完整的隐私覆盖；只有 gateway 启动时发现 Core 不是 enforcing，
+它才接受这种覆盖，因此修改模式后请重启 gateway。选择模式前请阅读
+[上下文复用与最终准入](../operate/context-protection.md)和[推理隐私保护](../operate/inference-protection.md)。
+
+Codex 的每个请求都带 `prompt_cache_key`。非 enforcing 的 Core 不会因此暂缓请求，所以是否在目标的
+`allowed_cache_retention` 中加入 `provider-default` 可以自行决定。
+
+### 让 Codex 指向 gateway
+
+在 `~/.codex/config.toml` 中添加指向 gateway `/gateway/v1` 的 provider，并选择它。Codex 0.167 的自定义 provider
+只接受 `wire_api = "responses"`；在 Responses 路由上，gateway 根据 Codex 的 `thread-id` 请求头识别对话：
+
+```toml
+model = "approved-model"
+model_provider = "powercontext-gateway"
+
+[model_providers.powercontext-gateway]
+name = "PowerContext gateway"
+base_url = "http://127.0.0.1:8787/gateway/v1"
+wire_api = "responses"
+env_key = "PC_GATEWAY_KEY"
+```
+
+这些键写在 `~/.codex/config.toml` 顶层时，每个 Codex 会话都会经过 gateway。若要按会话选择，把同样的键写进
+`~/.codex/powercontext-gateway.config.toml`，再用 `codex --profile powercontext-gateway` 启动 Codex；Codex 0.167
+不接受 `config.toml` 中的 `[profiles.<name>]` 表。
+
+请在启动 Codex 的环境中，把 gateway 的 `PC_GATEWAY_API_KEY` 的值导出为 `PC_GATEWAY_KEY`；Codex 会把它作为 bearer
+token 发送。`PC_GATEWAY_KEY` 未设置时，Codex 会以 `Missing environment variable` 停止，不发送任何请求。即使监听
+回环地址，gateway 也要求非空的 `PC_GATEWAY_API_KEY`。
+
+在组合部署（`PC_GATEWAY_CORE_UDS`）中，gateway 把 Core API 和 MCP 请求连同客户端自己的凭据转发给 Core，因此插件
+可以把 gateway 的地址用作 Server URL（`powercontext setup codex --server-url`）。
+
+### 关闭插件的提示词召回和采集
+
+启动 Codex 前，关闭插件的提示词时召回和提示词采集：
 
 ```bash
 export POWERCONTEXT_CODEX_PROMPT_RECALL=false
@@ -268,14 +345,39 @@ export POWERCONTEXT_CODEX_CAPTURE_PROMPTS=false
 codex
 ```
 
-关闭召回后，`UserPromptSubmit` 不发送准备请求，也不添加上下文。`POWERCONTEXT_CODEX_CAPTURE_PROMPTS` 为 `true`
-时它仍会采集提示词；两项都关闭时，它不发送任何请求。Session binding、启动上下文、MCP 工具和诊断仍由各自的设置控制。
-Codex 直接调用模型或使用订阅账号登录时，gateway 不承载这些流量，请保留默认值。
+修改这些设置后可以继续已有的 thread。gateway 移除重发的上下文时，会记录
+`PowerContext plugin prepared context omitted by the gateway.`。
+
+关闭召回后，`UserPromptSubmit` 不发送准备请求。启用提示词采集且成功解析 Scope 时，仍会注入任务结果记录指引。
+`POWERCONTEXT_CODEX_CAPTURE_PROMPTS` 为 `true` 时它仍会采集提示词；两项都关闭时，它不发送任何请求，
+也不添加提示词 Hook 指引。Gateway 默认固定指令不包含此任务结果记录指引。Session binding、启动上下文、MCP 工具和诊断仍由各自的设置控制。
+
+### 配置 gateway
+
+以组合部署（`PC_GATEWAY_CORE_UDS`）运行 gateway，它默认注入带有对话 ID 的请求。设置：
+
+- `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` 设为 Core `InferenceConfig.protection.targets` 中包含 Responses
+  endpoint、protocol 和 model 的 profile（上例为 `default`）。未设置时，Responses 路由返回 HTTP 501
+  `responses_route_disabled`。不要设置 `PC_GATEWAY_UPSTREAM_URL*`；旧 URL 变量会导致启动失败。
+- `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` 设为该获准目标的供应商密钥。
+- `PC_GATEWAY_API_KEY` 设为 Codex 以 `PC_GATEWAY_KEY` 发送的非空密钥。
+- `PC_GATEWAY_CORE_TOKEN` 必须代表经过 Core 认证的服务身份，且与面向客户端的 Key 不同。即使推理隐私保护不是
+  enforcing，Core 访问控制也必须设为 `enforced`。在目标 Scope 上授予 `gateway.user`（`gateway.invoke`），并在
+  `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID` 对应的 Server resource 上授予 `server.observer`（默认 ID 为
+  `powercontext`）。本指南开启了采集，因此还要授予 `scope.contributor`（包含 `scope.read`）来替代 `scope.viewer`。
+  `/v1/access/me` 与绑定请求见[网关认证与目标要求](../operate/deploy-server.md#网关模型目标)。
+- `PC_GATEWAY_SEDIMENT=on`，让 gateway 把每个完成的轮次采集为 Source。
+- `PC_GATEWAY_DEFAULT_SCOPE` 设为回退 Scope。若要使用插件为该 workspace 解析的 Scope，按
+  [一句话交接当前工作](#一句话交接当前工作)中的说明，不带 `--bind-scope` 运行 `scope_binding.py`，即可打印这个 Scope。
+
+gateway 在启动时读取这些设置。gateway 的认证与授权要求见[部署 Server](../operate/deploy-server.md#网关模型目标)。
+经过 gateway 的模型请求正文最多 1 MiB，过长的 thread 可能在发送前被拒绝，见
+[Gateway 字节容量](../operate/deploy-server.md#gateway-字节容量)。
 
 关闭召回后，提示词时上下文只来自 gateway，有两点不同：
 
-- gateway 在 `PC_GATEWAY_DEFAULT_SCOPE` 指定的 Scope 中准备和采集，而不是插件为 Session 或 workspace 解析的 Scope。
-  请把它设为同一个 Scope。
+- gateway 在 `X-PowerContext-Scope-ID` 选择的 Scope 中准备和采集，未发送该请求头时使用回退 Scope。插件的
+  Session 和 workspace binding 独立生效。见 [Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。
 - gateway 不发送启动上下文的 receipt，因此[启动上下文](#选择启用-session-启动上下文)已经注入的 Memory
   可能再次出现在 gateway 的上下文中。
 
@@ -408,7 +510,7 @@ MCP 显示 connected 也不等于 Source 已采集。
 | `POWERCONTEXT_CODEX_CAPTURE_PROMPTS` | `true` | 把用户提示词采集为 Source 证据 |
 | `POWERCONTEXT_CODEX_FLUSH_ON_CAPTURE` | `false` | 采集后等待 Source 处理 |
 | `POWERCONTEXT_CODEX_REQUEST_TIMEOUT_SECONDS` | `3` | Hook 单次请求超时 |
-| `POWERCONTEXT_CODEX_HTTP_BUDGET_SECONDS` | `6` | Hook 共享 HTTP 时间预算 |
+| `POWERCONTEXT_CODEX_HTTP_BUDGET_SECONDS` | `6` | Hook 共享 HTTP 时间预算；`PreToolUse` 和 `Stop` Hook 最多使用 8 秒，以便在 10 秒超时内结束 |
 | `POWERCONTEXT_CODEX_FLUSH_MAX_CALLS` | `4` | 每个提示词最多执行的 flush 次数 |
 
 Hook 默认允许环回 HTTP，远程 HTTP 需要显式同意，HTTPS 证书校验仍然启用。setup 会保存同意并更新已安装插件的

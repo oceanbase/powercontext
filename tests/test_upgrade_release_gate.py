@@ -14,6 +14,7 @@
 
 """Release-blocking regressions, not evidence that any database upgrade works."""
 
+import inspect
 import json
 import os
 import re
@@ -574,6 +575,56 @@ def test_upgrade_cases_require_isolated_backends_and_always_clean_up():
     assert cleanup["if"] == "always() && matrix.backend == 'oceanbase'"
 
 
+def test_upgrade_job_leaves_time_for_configuration_setup_and_evidence():
+    root = Path(__file__).parents[1]
+    job = yaml.safe_load((root / ".github/workflows/upgrade-release.yml").read_text())["jobs"]["cases"]
+    minutes = job["timeout-minutes"]
+    # Every backend needs setup/cleanup space beyond the complete acceptance
+    # process. One command guard also exceeds the declared cold OB startup path.
+    command_timeout = inspect.signature(gate.run_owned).parameters["timeout"].default
+    assert isinstance(minutes, int)
+    assert minutes * 60 > gate.CONFIGURATION_ACCEPTANCE_TIMEOUT_SECONDS + command_timeout
+
+
+def test_configuration_acceptance_has_its_own_budget_without_extending_installation(tmp_path, monkeypatch):
+    # Observe the process-owner boundary without installing wheels or claiming native acceptance.
+    signature = inspect.signature(gate.run_owned)
+    observed = {}
+
+    def execute(command, **options):
+        bound = signature.bind(command, **options)
+        bound.apply_defaults()
+        observed[options["log"].name] = bound.arguments["timeout"]
+
+    monkeypatch.setattr(gate.sys, "platform", "linux")
+    monkeypatch.setattr(gate, "run_owned", execute)
+    monkeypatch.setattr(
+        gate,
+        "installed",
+        lambda python, *_: {"powercontext": "1.3.0" if python.parent.parent.name == "source" else "2.0.0"},
+    )
+    monkeypatch.setattr(gate, "wheel_version", lambda _: "2.0.0")
+    monkeypatch.setattr(gate, "validate_case_output", lambda *_: {"backend": "sqlite"})
+    case = {
+        "backend": "sqlite",
+        "configuration": "full-server-no-vector",
+        "source_version": "1.3.0",
+        "source_artifact": {"url": "https://example.invalid/source.whl", "sha256": "a" * 64},
+        "suite": "tests/release_upgrades/test_example.py",
+    }
+
+    result = gate.run_case(tmp_path, tmp_path / "target.whl", case, tmp_path / "evidence")
+
+    assert result["status"] == "passed"
+    command_timeout = signature.parameters["timeout"].default
+    assert command_timeout == 1800
+    assert observed["acceptance.log"] > command_timeout
+    assert observed["acceptance.log"] == gate.CONFIGURATION_ACCEPTANCE_TIMEOUT_SECONDS
+    installation = [timeout for name, timeout in observed.items() if name.endswith("-install.log")]
+    assert installation and all(timeout == command_timeout for timeout in installation)
+    assert all(timeout == command_timeout for name, timeout in observed.items() if name != "acceptance.log")
+
+
 def test_oceanbase_sources_and_profiles_use_separate_provisioned_databases(tmp_path, monkeypatch):
     urls = {
         "PC_UPGRADE_OCEANBASE_URL": "mysql+aoceanbase://root%40test:fixture@127.0.0.1:2881/pc_upgrade_test?charset=utf8mb4",
@@ -989,6 +1040,37 @@ def _process_identity(pid: int) -> str | None:
 
 def _process_exists(pid: int, identity: str) -> bool:
     return _process_identity(pid) == identity
+
+
+def test_vanished_descendant_is_absent_but_other_proc_read_errors_survive(monkeypatch):
+    read_text = Path.read_text
+
+    def exit_during_read(self, *args, **kwargs):
+        if self.as_posix().startswith("/proc/"):
+            raise ProcessLookupError(3, "No such process")
+        return read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", exit_during_read)
+    assert _process_identity(os.getpid()) is None
+    assert _process_exists(os.getpid(), "start-time") is False
+
+    def denied(self, *args, **kwargs):
+        if self.as_posix().startswith("/proc/"):
+            raise PermissionError(13, "Permission denied")
+        return read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", denied)
+    with pytest.raises(PermissionError):
+        _process_identity(os.getpid())
+
+    def exhausted(self, *args, **kwargs):
+        if self.as_posix().startswith("/proc/"):
+            raise OSError(24, "Too many open files")
+        return read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", exhausted)
+    with pytest.raises(OSError, match="Too many open files"):
+        _process_identity(os.getpid())
 
 
 @pytest.fixture

@@ -22,11 +22,19 @@ ignore = [
 
 [suites]
 
-gateway = ["gateway/**", ".github/workflows/gateway.yml", "tests/e2e/gateway_tck.py"]
+knowledge_base = ["frontend/knowledge-base/**", "plugins/knowledge-base/**", "tests/knowledge_base/**", "tests/e2e/test_knowledge_base*.py"]
+
+gateway = [
+  "gateway/**", ".github/workflows/gateway.yml", "tests/e2e/gateway_tck.py",
+  "tests/e2e/test_gateway_authentication.py", "tests/e2e/test_gateway_target_real_process.py",
+  "tests/e2e/test_gateway_http1_lifecycle.py",
+]
 
 helm = ["deploy/helm/**", "tests/test_helm*.py", "tests/e2e/helm_*.py"]
 tests = [
   "tests/**", "integrations/**", "examples/**", "scripts/generate_js_operations.py",
+  # The Claude Code plugin's contract tests read the repository's Marketplace.
+  ".claude-plugin/**",
   "scripts/ci_nightly_report.py", ".github/workflows/nightly-report.yml",
   "scripts/sync_dsh_plugin_tree.py", "scripts/generate_integration_manifest_docs.py",
   "scripts/generate_integration_lifecycle.py",
@@ -35,6 +43,7 @@ tests = [
   "scripts/check_atomic_memory_migration_shards.py",
   "scripts/oceanbase_ci.py", ".github/oceanbase-migration-durations.json",
   "scripts/ci_role_smoke.py", "scripts/ci_installation_roles.py",
+  ".github/workflows/gateway-distribution.yml", "scripts/gateway_distribution.py",
   # Release tooling is covered by unit tests; the packaging and publication workflows are manual.
   ".github/workflows/desktop-candidate.yml", "scripts/desktop_candidate.py",
   ".github/workflows/desktop-release.yml", "scripts/desktop_publication_manifest.py",
@@ -59,7 +68,10 @@ database = [
   "scripts/oceanbase_ci.py", ".github/oceanbase-migration-durations.json",
 ]
 dify = ["integrations/dify/**", "tests/*dify*"]
-hermes = ["integrations/hermes/**", "tests/*hermes*", "scripts/generate_integration_lifecycle.py"]
+# The real-manager conformance harness serves the Hermes provider through the e2e Server fixture.
+hermes = [
+  "integrations/hermes/**", "tests/*hermes*", "scripts/generate_integration_lifecycle.py", "tests/e2e/dream_support.py",
+]
 dsh = ["integrations/dsh/**", "tests/*dsh*", "scripts/generate_js_operations.py", "scripts/sync_dsh_plugin_tree.py"]
 cindy = [
   "integrations/cindy/**", "tests/e2e/*cindy*", "scripts/generate_js_operations.py",
@@ -67,21 +79,40 @@ cindy = [
   "integrations/dsh/plugins/powercontext/pnpm-lock.yaml", "integrations/dsh/plugins/powercontext/pnpm-workspace.yaml",
   "integrations/dsh/plugins/powercontext/tsconfig.json",
 ]
-# The Pi service chain reuses the cross-host Pi RPC client and the ZCode acceptance wire fixtures.
+# The Pi service chain reuses the cross-host Pi RPC client and the ZCode acceptance wire fixtures; the Pi gateway chain
+# also reuses the Responses host model and the gateway and UDS Server fixtures.
 pi = [
   "integrations/pi/**", "tests/*pi_*", "tests/e2e/cross_host_work_continuity/pi.py",
   "tests/e2e/zcode_acceptance/protocol.py", "tests/e2e/zcode_acceptance/runner.py",
+  "tests/e2e/host_models/responses.py", "tests/e2e/host_models/script.py",
+  "tests/e2e/test_gateway_authentication.py", "tests/e2e/test_server_uds.py",
 ]
 # The OpenCode service chain reuses the ZCode acceptance wire fixtures.
 opencode = [
   "integrations/opencode/**", "tests/*opencode*", "tests/e2e/zcode_acceptance/protocol.py",
   "tests/e2e/zcode_acceptance/runner.py",
 ]
-openclaw = ["integrations/openclaw/**", "tests/*openclaw*"]
+# The Bub service chain runs Bub from the harness environment and reuses the ZCode acceptance wire fixtures.
+bub = [
+  "integrations/bub/**", "e2e/bub/pyproject.toml", "e2e/bub/uv.lock", "tests/e2e/test_bub_service_chain.py",
+  "tests/e2e/zcode_acceptance/protocol.py", "tests/e2e/zcode_acceptance/runner.py",
+]
+# The OpenClaw service chain reuses the ZCode acceptance wire fixtures.
+openclaw = [
+  "integrations/openclaw/**", "tests/*openclaw*", "tests/e2e/zcode_acceptance/protocol.py",
+  "tests/e2e/zcode_acceptance/runner.py",
+]
 # The Codex service chain reuses the ZCode acceptance wire fixtures.
 codex = [
   "integrations/codex/**", "tests/e2e/test_codex_host_service_chain.py", "tests/e2e/host_models/**",
   "tests/e2e/zcode_acceptance/protocol.py", "tests/e2e/zcode_acceptance/runner.py",
+]
+# Setup installs the Claude Code plugin through the repository's Marketplace; the service chain reuses the shared
+# host model script and the ZCode acceptance wire fixtures.
+claude_code = [
+  "integrations/claude-code/**", ".claude-plugin/**", "tests/e2e/test_claude_code_host_service_chain.py",
+  "tests/e2e/test_host_model_messages.py", "tests/e2e/host_models/__init__.py", "tests/e2e/host_models/script.py",
+  "tests/e2e/host_models/messages.py", "tests/e2e/zcode_acceptance/protocol.py", "tests/e2e/zcode_acceptance/runner.py",
 ]
 opendal = ["integrations/opendal/**"]
 website = [
@@ -117,7 +148,7 @@ kimi = ["integrations/kimi-code/**", "tests/*kimi*", ".github/workflows/kimi-cod
 upgrade = [
   "scripts/oceanbase_ci.py",
   "scripts/run_atomic_memory_clean_migration.py", "scripts/build_ops_bundle.py",
-  "release/**", "scripts/upgrade_*.py", "scripts/ci_legacy_upgrade_rejection.py",
+  "release/**", "scripts/schema_release.py", "tests/test_schema*.py", "scripts/upgrade_*.py", "scripts/ci_legacy_upgrade_rejection.py",
   "scripts/ci_release_smoke.py", "scripts/ci_ops_bundle_smoke.py", "scripts/capture_release_schema.py",
   "tests/release_upgrades/**", "tests/test_upgrade*.py", "tests/test_registered_source_maintenance_cli.py",
   "tests/test_managed_*maintenance.py", "tests/e2e/*migration*", "tests/e2e/*managed_startup*",
@@ -142,7 +173,7 @@ packaging = [
 ]
 desktop = [
   "desktop/**", "tests/test_desktop_fixture_qualification.py", "website/assets/**",
-  ".github/workflows/desktop.yml",
+  ".github/workflows/desktop.yml", ".github/actions/setup-openapi-generator/**",
 ]
 managed_resources = [
   "scripts/*managed_resource*", "scripts/build_ops_bundle.py", "scripts/ci_ops_bundle_smoke.py",
@@ -194,19 +225,20 @@ patterns = [
 ]
 suites = ["tests", "dify", "hermes", "dsh", "pi", "opencode", "openclaw", "zcode", "kimi"]
 
-# The TypeScript lifecycle source is copied into these plugins; ZCode and Cindy run the Pi and DSH plugins.
+# The TypeScript lifecycle source is copied into these plugins, as JavaScript for Kimi Code and ZCode; ZCode and Cindy
+# also run the Pi and DSH plugins.
 [shared.lifecycle_typescript]
 patterns = ["integrations/lifecycle/**", "scripts/generate_integration_lifecycle.py"]
-suites = ["tests", "dsh", "cindy", "pi", "opencode", "openclaw", "zcode"]
+suites = ["tests", "dsh", "cindy", "pi", "opencode", "openclaw", "zcode", "kimi"]
 
 # Shared Python changes still exercise all runtime consumers. Diagnostic source
 # capture and lock probes have their own inputs rather than joining every build.
 [shared.runtime]
 patterns = ["src/**", "openapi/**", "pyproject.toml", "uv.lock"]
 suites = [
-  "tests", "evaluation", "database", "dify", "hermes", "dsh", "cindy", "pi", "opencode", "openclaw", "codex", "opendal",
-  "website", "native", "harness", "oceanbase_acceptance", "zcode", "kimi", "upgrade", "observability", "packaging", "desktop",
-  "managed_resources",
+  "tests", "evaluation", "database", "dify", "hermes", "dsh", "cindy", "pi", "opencode", "bub", "openclaw", "codex",
+  "claude_code", "opendal", "website", "native", "harness", "oceanbase_acceptance", "zcode", "kimi", "upgrade",
+  "observability", "packaging", "desktop", "managed_resources",
 ]
 
 [shared.openapi_guidance]
@@ -236,18 +268,21 @@ suites = ["upgrade", "packaging"]
 # A selected scope must produce successful root jobs, not silent skips.
 # Main's result gate consumes this contract; reusable workflows own their children.
 [checks]
+knowledge_base = ["knowledge-base"]
 helm = ["helm"]
 tests = ["tests", "windows-unit-portability"]
 evaluation = ["evaluation-tests"]
 database = ["oceanbase-engine-recovery", "code-seekdb", "atomic-memory-clean-seekdb", "harness-validation"]
 dify = ["dify-tools"]
-hermes = ["hermes-skills"]
+hermes = ["hermes-skills", "hermes-host"]
 dsh = ["dsh-package"]
 cindy = ["cindy-package"]
 pi = ["pi-package"]
 opencode = ["opencode-package"]
+bub = ["bub-host"]
 openclaw = ["openclaw-package"]
 codex = ["codex-host"]
+claude_code = ["claude-code-host"]
 opendal = ["opendal-package"]
 website = ["check-website", "website-link-validation-windows"]
 docs_tests = ["docs-tests"]
@@ -270,3 +305,8 @@ gateway = ["gateway-validation"]
 # Native prerequisites join the result gate only on scheduled or manual runs.
 [nightly_checks]
 upgrade = ["seekdb-managed-startup"]
+
+# Changes to unrelated root dependencies do not select the optional plugin suite.
+[dependency_suites.knowledge_base]
+extras = ["knowledge-base"]
+groups = ["knowledge-base-tests"]

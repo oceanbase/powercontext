@@ -15,9 +15,9 @@
  */
 
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { execFile, spawn } from 'node:child_process'
-import { cp, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import http from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -26,6 +26,9 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
 const plugin = fileURLToPath(new URL('..', import.meta.url))
+const manifest = JSON.parse(await readFile(new URL('../kimi.plugin.json', import.meta.url), 'utf8'))
+// The parent stopwatch includes Node startup as well as the Hook's internal budget.
+const hookTimeoutMs = manifest.hooks.find(hook => hook.event === 'UserPromptSubmit').timeout * 1000
 const prompt = 'The deployment color is teal-731.'
 const { cases: privacyCases } = JSON.parse(await readFile(
   new URL('../../../../../tests/fixtures/automatic_prompt_privacy.json', import.meta.url), 'utf8',
@@ -51,8 +54,8 @@ test('automatic prompt privacy preserves preparation and original accepted event
       assert.equal(prepares.length, 1, result.stderr)
       assert.equal(state.captures.length, sample.sensitive || !capture ? 0 : 1)
       if (sample.sensitive) {
-        assert.doesNotMatch(JSON.stringify(state.requests.map(item => item.body)), /synthetic[-_]value[-_]2084/)
-        assert.doesNotMatch(JSON.stringify(result), /synthetic[-_]value[-_]2084/)
+        assert.doesNotMatch(JSON.stringify(state.requests.map(item => item.body)), /synthetic[-_]?value[-_]?2084/i)
+        assert.doesNotMatch(JSON.stringify(result), /synthetic[-_]?value[-_]?2084/i)
       } else {
         assert.equal(state.captures[0].content, sample.prompt)
         assert.equal(prepares[0].body.query, sample.prompt)
@@ -118,7 +121,8 @@ async function fixture(t, overrides = {}, settings = {}, listenHost = '127.0.0.1
     child.stdin.end(JSON.stringify(input))
     const code = await new Promise(resolve => child.on('exit', resolve))
     assert.equal(code, 0, stderr)
-    return { output: JSON.parse(stdout), stderr }
+    // No stdout is no hook result; Kimi would add even `{}` to the conversation.
+    return { output: stdout ? JSON.parse(stdout) : {}, stdout, stderr }
   }
   async function status(session = 'session-test', cwd = workspace) {
     const args = [join(installed, 'scripts/status.mjs'), '--cwd', cwd]
@@ -271,10 +275,59 @@ test('an accepted write with a lost reply stays unknown without automatic retry'
 test('timeouts fail open within the automatic budget', async t => {
   const f = await fixture(t, { '/v1/scope-bindings/resolve': () => {} })
   const started = Date.now()
-  const { output, stderr } = await f.invoke()
-  assert.deepEqual(output, {})
+  const { stdout, stderr } = await f.invoke()
+  assert.equal(stdout, '')
   assert.match(stderr, /server_unavailable/)
-  assert.ok(Date.now() - started < 5000)
+  assert.ok(Date.now() - started < hookTimeoutMs)
+})
+
+test('context preparation taking longer than one second is still injected', { timeout: 10000 }, async t => {
+  const content = 'Historical context: deploy blue.'
+  const f = await fixture(t, { '/v1/context/prepare': (_req, res) => setTimeout(() => {
+    res.writeHead(200)
+    res.end(JSON.stringify({ schema: 'powercontext.prepared-context.v1', status: 'ready',
+      content, content_bytes: Buffer.byteLength(content) }))
+  }, 1500) })
+  const { output, stderr } = await f.invoke()
+  assert.equal(stderr, '')
+  assert.ok(output.message.endsWith(content), output.message)
+  assert.equal(f.captures.length, 1)
+})
+
+test('a prepare request stops at its own limit and leaves budget for capture', { timeout: 10000 }, async t => {
+  const f = await fixture(t, { '/v1/context/prepare': () => {} })
+  const started = Date.now()
+  const { output, stderr } = await f.invoke()
+  const elapsed = Date.now() - started
+  assert.doesNotMatch(output.message ?? '', /Historical context/)
+  assert.match(stderr, /server_unavailable/)
+  assert.equal(f.captures.length, 1)
+  assert.ok(elapsed >= 2900 && elapsed < hookTimeoutMs, `elapsed ${elapsed} ms`)
+})
+
+test('a capture that never answers cannot withdraw context that was already prepared', { timeout: 10000 }, async t => {
+  const content = 'Historical context: deploy blue.'
+  const f = await fixture(t, {
+    '/v1/scope-bindings/resolve': (_req, res) => setTimeout(() => {
+      res.writeHead(200); res.end(JSON.stringify({ scope_id: 'scope-test' }))
+    }, 500),
+    '/v1/context/prepare': (_req, res) => setTimeout(() => {
+      res.writeHead(200)
+      res.end(JSON.stringify({ schema: 'powercontext.prepared-context.v1', status: 'ready',
+        content, content_bytes: Buffer.byteLength(content) }))
+    }, 800),
+    '/v1/sources/content': () => {},
+  })
+  const started = Date.now()
+  const { output, stderr } = await f.invoke()
+  const elapsed = Date.now() - started
+  assert.ok(output.message?.endsWith(content), JSON.stringify(output))
+  assert.match(stderr, /capture_source/)
+  assert.ok(elapsed < hookTimeoutMs, `elapsed ${elapsed} ms`)
+  const status = await f.status()
+  assert.equal(status.stages.prepare.state, 'ready')
+  assert.equal(status.stages.capture.state, 'unknown')
+  assert.equal(status.stages.injection.state, 'emitted')
 })
 
 test('loopback aliases support automatic context and Source capture', async t => {
@@ -527,6 +580,47 @@ test('workspace bindings route Hooks and doctor while explicit Scope still overr
   assert.equal((await f.scope('resolve', undefined, other)).scope_id, 'scope-second')
 })
 
+// A checkout and a linked worktree of it, each with the same subdirectory.
+async function gitLayout(parent) {
+  await mkdir(parent, { recursive: true })
+  const root = await realpath(parent)
+  const git = (...args) => promisify(execFile)('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.com', ...args])
+  const checkout = join(root, 'checkout'), worktree = join(root, 'worktree')
+  await git('init', '-q', checkout)
+  await git('-C', checkout, 'commit', '-q', '--allow-empty', '-m', 'init')
+  await git('-C', checkout, 'worktree', 'add', '-q', worktree)
+  await mkdir(join(checkout, 'sub'))
+  await mkdir(join(worktree, 'sub'))
+  return { checkout: join(checkout, 'sub'), worktree: join(worktree, 'sub') }
+}
+
+test('a linked Git worktree uses its checkout binding until it binds its own', async t => {
+  const bindings = new Map()
+  function reply(res, value) { res.writeHead(200); res.end(JSON.stringify(value)) }
+  const f = await fixture(t, {
+    '/v1/scope-bindings': (_req, res, body) => { bindings.set(body.key.external_id, body.scope_id); reply(res, body) },
+    '/v1/scope-bindings/clear': (_req, res, body) => reply(res, { cleared: bindings.delete(body.key.external_id) }),
+    '/v1/scope-bindings/resolve': (_req, res, body) => reply(res, { scope_id: body.explicit_scope_id ??
+      body.binding_keys.map(key => bindings.get(key.external_id)).find(Boolean) ?? 'scope-default' }),
+  }, { scope_id: null })
+  const { checkout, worktree } = await gitLayout(join(f.workspace, '..', 'git'))
+  const hash = path => createHash('sha256').update(path).digest('hex')
+  assert.equal((await f.scope('bind', 'scope-checkout', checkout)).binding.status, 'saved')
+  assert.equal((await f.scope('resolve', undefined, worktree)).scope_id, 'scope-checkout')
+  const result = await f.invoke({ cwd: worktree, session_id: 'session-test', hook_event_name: 'UserPromptSubmit', prompt })
+  assert.equal(result.stderr, '')
+  assert.equal(f.captures.at(-1).scope_id, 'scope-checkout')
+  // The first key is still the hash of the real working directory, so bindings made before keep matching.
+  const resolved = f.requests.filter(item => item.path === '/v1/scope-bindings/resolve').at(-1)
+  assert.deepEqual(resolved.body.binding_keys.map(key => key.external_id), [hash(worktree), hash(checkout)])
+  assert.equal((await f.scope('bind', 'scope-worktree', worktree)).binding.status, 'saved')
+  assert.equal((await f.scope('resolve', undefined, worktree)).scope_id, 'scope-worktree')
+  assert.equal((await f.scope('resolve', undefined, checkout)).scope_id, 'scope-checkout')
+  assert.equal((await f.scope('unbind', undefined, worktree)).binding.status, 'cleared')
+  assert.equal((await f.scope('resolve', undefined, worktree)).scope_id, 'scope-checkout')
+  assert.equal((await f.scope('resolve', undefined, checkout)).scope_id, 'scope-checkout')
+})
+
 test('a confirmed binding survives later resolution failure and failed resolution never captures', async t => {
   const f = await fixture(t, {
     '/v1/scope-bindings': (_req, res, body) => { res.writeHead(200); res.end(JSON.stringify(body)) },
@@ -538,7 +632,7 @@ test('a confirmed binding survives later resolution failure and failed resolutio
   assert.equal(result.binding.scope_id, 'scope-saved')
   assert.equal(result.status, 'failed')
   const hook = await f.invoke()
-  assert.deepEqual(hook.output, {})
+  assert.equal(hook.stdout, '')
   assert.deepEqual(f.captures, [])
   assert.ok(f.requests.every(item => !['/v1/context/prepare', '/v1/sources/content'].includes(item.path)))
   const history = await f.status()

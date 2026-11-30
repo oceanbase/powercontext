@@ -1,6 +1,6 @@
 ---
 title: 安装和运行
-description: 安装 PowerContext 1.5.1，并运行本地 Server。
+description: 安装最新稳定版 PowerContext，并运行本地 Server。
 ---
 
 # 安装和运行
@@ -32,9 +32,17 @@ powershell -ExecutionPolicy Bypass -c "& ([scriptblock]::Create((irm https://pow
 
 使用 `wget` 时，执行 `wget -qO- https://powercontext.oceanbase.io/install.sh | bash`。
 
-先执行安装完成时打印的 PATH 命令，再在终端使用 `powercontext`。脚本会提示如何让终端找到已安装命令；shell 启动文件和 Windows 的持久 PATH 保持不变。
+先执行安装完成时打印的 PATH 命令，再在终端使用 `powercontext` 或启动 Agent。脚本会提示如何让终端找到已安装命令；shell 启动文件和 Windows 的持久 PATH 保持不变。
 
 默认安装最新稳定版及本地 Server 依赖。完成后继续配置个人服务。连接远程 Server 时，使用 `--profile client`，再按[远程连接指南](../operate/connect-remote-server.md)设置。
+
+传入 `--gateway` 可同时安装与 CLI 版本相同的 [Gateway](../operate/install-gateway.md)：
+
+```bash
+curl -fsSL https://powercontext.oceanbase.io/install.sh | bash -s -- --gateway
+```
+
+脚本在安装前检查平台，再从对应的 GitHub Release 下载压缩包，校验 SHA256 和 `pc-gateway --version` 报告的版本后，把 `pc-gateway` 放在 `powercontext` 所在的目录。该选项只适用于本地 Server 安装（`--profile local`），需要 Linux glibc 2.28+ 或 macOS 15+，Windows 安装脚本不提供该选项。安装 Gateway 不会配置或启动它。
 
 ## 配置并安装个人服务
 
@@ -82,15 +90,15 @@ powercontext setup codex --ref "powercontext-v$(powercontext --version)"
 
 ## 选择脚本安装版本
 
-默认的 `--version latest` 安装或升级到所选索引中兼容的最新稳定版。安装 PowerContext 1.5.1 时，选择对应平台的命令：
+不传 `--version` 时，默认安装或升级到所选索引中兼容的最新稳定版，等同于 `--version latest`。只有需要固定版本时才指定版本号，例如安装 PowerContext 1.6.0：
 
 ```bash tab="macOS / Linux"
-curl -fsSL https://powercontext.oceanbase.io/install.sh | bash -s -- --version 1.5.1
+curl -fsSL https://powercontext.oceanbase.io/install.sh | bash -s -- --version 1.6.0
 ```
 
 ```powershell tab="Windows"
 irm https://powercontext.oceanbase.io/install.ps1 -OutFile install.ps1
-powershell -ExecutionPolicy Bypass -File .\install.ps1 --version 1.5.1
+powershell -ExecutionPolicy Bypass -File .\install.ps1 --version 1.6.0
 ```
 
 也可以指定预发布版，例如 `1.3.0rc1`。所选索引缺少该版本时，安装失败并保留原工具；`latest` 则排除预发布版。镜像同步可能滞后，其最新版本可能与 PyPI 不同。
@@ -123,6 +131,8 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 --region cn
 
 自动镜像不可用时，可以回退官方源；可达包镜像缺少请求版本时，会返回安装错误。使用 `--region global` 或显式索引切换来源后重试。显式来源失败时仍保持选中。
 
+在 macOS 和 Linux 上，通过 `curl` 下载文件时，超时、连接被拒绝和暂时性 HTTP 错误会在选定来源最多重试三次。每次连接尝试为 DNS、TCP 和 TLS 建连保留最多 15 秒。这些重试仅重新获取文件，不会重新执行已经启动的安装器。
+
 ## 安装失败后恢复
 
 根据安装器报告的错误选择下一步：
@@ -140,15 +150,20 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 --region cn
 
 ## 使用 uv 手动安装
 
-已有 Python 和 uv 时，可以直接安装固定发行版。先选择版本，再安装所需的包 extras。
+已有 Python 和 uv 时，可以直接安装或升级到最新稳定版，再安装与实际版本匹配的 Agent 集成：
+
+```bash
+uv tool install --upgrade --force "powercontext[cli,server]"
+powercontext setup codex --ref "powercontext-v$(powercontext --version)"
+```
 
 ### 选择版本
 
-本页使用 PowerContext 1.5.1。包与 Agent 集成保持版本一致：Python 包版本为 `1.5.1`，对应 Git tag 为 `powercontext-v1.5.1`。
+如需固定版本，以 PowerContext 1.6.0 为例，包与 Agent 集成保持版本一致：Python 包版本为 `1.6.0`，对应 Git tag 为 `powercontext-v1.6.0`。
 
 ```bash
-uv tool install --force "powercontext[cli,server]==1.5.1"
-powercontext setup codex --ref powercontext-v1.5.1
+uv tool install --force "powercontext[cli,server]==1.6.0"
+powercontext setup codex --ref powercontext-v1.6.0
 ```
 
 宿主支持范围和维护状态见[能力矩阵](../integrations/capabilities.md)。标为 `experimental` 的能力在此版本中仍属于试验性能力。
@@ -158,13 +173,13 @@ powercontext setup codex --ref powercontext-v1.5.1
 需要在 macOS、Linux 或 Windows 上准备 Python 3.11 或更新版本、Git 和 [`uv`](https://docs.astral.sh/uv/)，然后从 PyPI 安装 PowerContext：
 
 ```bash
-uv tool install --force "powercontext[cli,server]==1.5.1"
+uv tool install --upgrade --force "powercontext[cli,server]"
 ```
 
-如需从源码安装同一版本：
+如需从源码安装固定版本，以 PowerContext 1.6.0 为例：
 
 ```bash
-uv tool install --force "powercontext[cli,server] @ git+https://github.com/oceanbase/powercontext.git@powercontext-v1.5.1"
+uv tool install --force "powercontext[cli,server] @ git+https://github.com/oceanbase/powercontext.git@powercontext-v1.6.0"
 ```
 
 只连接远程 Server 的机器安装 `cli` extra 即可使用 `setup`、`doctor` 和远程内容命令。运行本地 Server 或使用 `service` 命令时，还需安装 `server`。如果命令 provider 缺少依赖，CLI 会报告 provider 和缺失模块，便于修复安装。
@@ -222,7 +237,7 @@ powercontext server run --env-file /path/to/powercontext.env
 在有兼容 `pylibseekdb` wheel 的 Linux 和 macOS 系统上可以使用嵌入式 seekDB；Windows 不支持该嵌入式后端。安装或替换工具时加入可选的 seekDB extra：
 
 ```bash
-uv tool install --force "powercontext[cli,server,seekdb]==1.5.1"
+uv tool install --force "powercontext[cli,server,seekdb]==1.6.0"
 ```
 
 从 SQLite 切换时，需要从 Server 进程环境中删除 `POWERCONTEXT_SERVER_DATABASE_URL`；seekDB 不接受显式的 SQLAlchemy 数据库 URL。然后选择 seekDB 后端并启动 Server：
@@ -325,11 +340,11 @@ powercontext capabilities
 Python SDK 环境和 CLI 安装，使用匹配的发布版本或 Git ref，再恢复能力查询。此端点不会协商旧版响应格式；
 关闭保护不能恢复兼容性。客户端升级要求不能替代上述数据库升级门禁。
 
-安装 1.5.1 到独立环境以试用新建部署：
+安装 1.6.0 到独立环境以试用新建部署：
 
 ```bash
 uv venv /path/to/powercontext-preview
-uv pip install --python /path/to/powercontext-preview/bin/python "powercontext[cli,server]==1.5.1"
+uv pip install --python /path/to/powercontext-preview/bin/python "powercontext[cli,server]==1.6.0"
 ```
 
 在独立环境安装其他 Git ref：
@@ -345,7 +360,7 @@ uv pip install --python /path/to/powercontext-preview/bin/python "powercontext[c
 如果应用需要导入异步 Client SDK，应把它加入该应用自己的环境：
 
 ```bash
-uv add "powercontext[client]==1.5.1"
+uv add "powercontext[client]==1.6.0"
 ```
 
 进程内 Python 组合使用 `builtin`，服务使用 `server`，Python SDK 使用 `client`，基于 Server 的命令行使用 `cli`。只安装在 `uv tool` 隔离环境中的 extra 不能被另一个 Python 项目直接导入。

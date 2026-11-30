@@ -58,7 +58,7 @@ jobs:
           if ((git rev-parse refs/tags/powercontext-v1.0.0) -ne 'ec97efba5f26fc972e9d8bf5027d8233acab3ca1') {
             throw 'Unexpected Server version baseline tag'
           }
-      - uses: jdx/mise-action@8418fedb1110381a0d3ba51a7a415d7c1b884550 # v5.2.2
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
         with:
           working_directory: desktop
       - name: Install pinned Windows Rust toolchain
@@ -76,6 +76,8 @@ jobs:
           cache-bin: false
       - name: Install locked dependencies
         run: pnpm install --frozen-lockfile
+      - name: Prepare cached OpenAPI Generator
+        uses: ./.github/actions/setup-openapi-generator
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm test
@@ -91,7 +93,7 @@ jobs:
         run: cargo run --locked --manifest-path src-tauri/Cargo.toml --example credential_probe
       - name: Set up Python fixture tooling
         timeout-minutes: 5
-        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: "0.10.12"
           # Use the release source directly; a stalled mirror download can exhaust the job budget.
@@ -104,6 +106,7 @@ jobs:
             integrations/langchain/pyproject.toml
             integrations/langgraph/pyproject.toml
             integrations/opendal/pyproject.toml
+            integrations/deepagents/pyproject.toml
       - name: Install locked Server test dependencies
         working-directory: .
         run: uv sync --locked --python 3.12
@@ -185,7 +188,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: jdx/mise-action@8418fedb1110381a0d3ba51a7a415d7c1b884550 # v5.2.2
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
         with:
           working_directory: desktop
       - run: rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
@@ -195,6 +198,8 @@ jobs:
           key: macos-${{ matrix.runner }}
           cache-bin: false
       - run: pnpm install --frozen-lockfile
+      - name: Prepare cached OpenAPI Generator
+        uses: ./.github/actions/setup-openapi-generator
       - run: pnpm lint
       - run: pnpm test
       - run: pnpm build
@@ -204,7 +209,7 @@ jobs:
       - run: pnpm ipc:check
       - name: Set up Python for product resource bundle regression
         if: matrix.runner == 'macos-15'
-        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: '0.13.5'
           enable-cache: true
@@ -223,7 +228,7 @@ jobs:
         run: python3 scripts/build_macos.py
       - name: Upload macOS build diagnostics
         if: ${{ failure() || steps.macos_build.outputs.retried == 'true' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        uses: ./.github/actions/upload-ci-diagnostics
         with:
           name: desktop-macos-${{ matrix.runner }}-build-diagnostics
           include-hidden-files: true
@@ -275,7 +280,7 @@ jobs:
             libxdo-dev \
             openjdk-17-jre-headless \
             pkg-config
-      - uses: jdx/mise-action@9b200bcecbfd6303e69a4a261b2e09e3757440a7 # v5.2.0
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
         with:
           working_directory: desktop
       - name: Install pinned Linux Rust toolchain
@@ -293,6 +298,8 @@ jobs:
           cache-bin: false
       - name: Install locked dependencies
         run: pnpm install --frozen-lockfile
+      - name: Prepare cached OpenAPI Generator
+        uses: ./.github/actions/setup-openapi-generator
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm test
@@ -309,7 +316,7 @@ jobs:
             cargo run --locked --manifest-path src-tauri/Cargo.toml --example credential_probe
           '
       - name: Set up Python fixture tooling
-        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: "0.10.12"
           enable-cache: true
@@ -320,6 +327,7 @@ jobs:
             integrations/langchain/pyproject.toml
             integrations/langgraph/pyproject.toml
             integrations/opendal/pyproject.toml
+            integrations/deepagents/pyproject.toml
       - name: Install locked Server test dependencies
         working-directory: .
         run: uv sync --locked --python 3.12
@@ -372,7 +380,7 @@ jobs:
           git fetch --no-tags https://github.com/oceanbase/powercontext.git refs/tags/powercontext-v1.0.0:refs/tags/powercontext-v1.0.0
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ((git rev-parse refs/tags/powercontext-v1.0.0) -ne 'ec97efba5f26fc972e9d8bf5027d8233acab3ca1') { throw 'Unexpected Server version baseline tag' }
-      - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: "0.10.12"
           enable-cache: true
@@ -383,6 +391,7 @@ jobs:
             integrations/langchain/pyproject.toml
             integrations/langgraph/pyproject.toml
             integrations/opendal/pyproject.toml
+            integrations/deepagents/pyproject.toml
       - name: Prepare isolated Server fixture
         run: |
           uv sync --locked --python 3.12

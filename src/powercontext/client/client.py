@@ -58,6 +58,8 @@ from powercontext.http import (
     Capabilities,
     CaptureContentSourceRequest,
     CaptureContentSourceResponse,
+    CaptureContentSourcesRequest,
+    CaptureContentSourcesResponse,
     CaptureWorkingNoteRequest,
     CheckContextRequest,
     ClearScopeBindingRequest,
@@ -201,6 +203,7 @@ from powercontext.http import (
     SkillPackageDownload,
     SkillPackageManifest,
     SourceDefinitionManifest,
+    SourceLimits,
     SourceObservationReceipt,
     SourcePage,
     SourceRecord,
@@ -231,6 +234,7 @@ from powercontext.http._generated.operations import (
     APPROVE_CANDIDATE,
     BIND_ARTIFACT_HANDLE,
     CAPTURE_CONTENT_SOURCE,
+    CAPTURE_CONTENT_SOURCES,
     CAPTURE_WORKING_NOTE,
     CHECK_ACCESS,
     CHECK_CONTEXT,
@@ -281,6 +285,7 @@ from powercontext.http._generated.operations import (
     GET_SKILL,
     GET_SKILL_PACKAGE_MANIFEST,
     GET_SOURCE,
+    GET_SOURCE_LIMITS,
     GET_STATS,
     GET_TOPIC_MEMORY,
     GET_TOPIC_MEMORY_PROCESSING_BLOCK,
@@ -432,6 +437,11 @@ class PowerContextClient:
         """Read behavior enabled by the assembled runtime."""
 
         return await self._request(GET_CAPABILITIES)
+
+    async def get_source_limits(self) -> SourceLimits:
+        """Read the deployment's effective Content Source capture limit."""
+
+        return await self._request(GET_SOURCE_LIMITS)
 
     async def get_server_info(self) -> ServerInfo:
         """Read stable deployment identity and protocol compatibility metadata."""
@@ -591,6 +601,11 @@ class PowerContextClient:
         """Capture raw content as durable Source evidence."""
 
         return await self._request(CAPTURE_CONTENT_SOURCE, request)
+
+    async def capture_content_sources(self, request: CaptureContentSourcesRequest) -> CaptureContentSourcesResponse:
+        """Capture several content Sources in one transaction."""
+
+        return await self._request(CAPTURE_CONTENT_SOURCES, request)
 
     async def capture_working_note(self, request: CaptureWorkingNoteRequest) -> CaptureContentSourceResponse:
         """Capture explicit session-local work state as Source evidence."""

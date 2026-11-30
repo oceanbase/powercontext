@@ -172,7 +172,8 @@ operation 和 target 向 restorations 提交原 token：
 `changed: true` 时，`restored` 和 `retired` 均引用实际变化对象所追加的新版本。
 no-op 返回 `changed: false`，`restored` 保留当前主制品的引用，不追加版本。
 若要撤销创建结果 C 的合并，改用 `operation: "undo_merge"`、`target: {"artifact_id": "C"}`；
-该操作不能同时指定内容 revision。
+该操作不能同时指定内容 revision。其目标必须是合并结果：指定输入 A 或 B，或指定并非由合并创建的记忆，
+都会返回 `invalid_memory_state`，且不做任何修改。若要让某个输入重新在役，应改为恢复该输入。
 
 公共 Python runtime 可以按本次操作的主新版本查询精确的整组历史结果：
 
@@ -187,7 +188,7 @@ outcome = await runtime.artifact_merge.for_scope("S", "atomic-memory").restorati
 | `invalid_preview` | 422 | 检查 token、主体、Scope、operation、target 及共享签名配置 |
 | `preview_expired` | 409 | 重新预览 |
 | `preview_stale` | 409 | 重新读取影响范围并预览 |
-| `invalid_memory_state` | 409 | 不直接编辑 merged，也不恢复 retired |
+| `invalid_memory_state` | 409 | 不直接编辑 merged，不恢复 retired，也不对非合并结果的记忆撤销合并 |
 | `atomic_memory_changed` | 409 | 当前内容或状态已变，重新读取后决定是否重试 |
 | `invalid_memory_relation` | 409 | 关系数据不一致，需要排查存储数据 |
 
@@ -247,13 +248,13 @@ unsupported 通过 `ServerResponseError.status_code`、`.code`、`.details` 检�
 
 搜索和列表沿用 Memory、Topic Memory 的 Scope 边界，要求 `scope.read`。单条 Artifact 分享允许
 精确读取和历史读取，不授予整个 Scope 的列表或搜索权限。重排或上下文组装前若 Scope 读取权限已被
-撤销，请求返回 `403`，即使单条分享仍有效。Source 提取会在同 Scope 中枚举满足阈值、属于当前主体的
-记忆（首次调用一次性排出完整轻量排名，后续只按该排名逐页读取正文，直到枚举结束），再由实际配置的授权服务
-检查 Artifact 读取和写入权限后交给模型比较。页大小只限制单页正文与鉴权批量，不限制总数；排名固定后
-不因其他 Scope 的语料变化重算。每页读取与鉴权在同一一致性快照内完成，已比较身份的读取依赖保留到提交，
-提交时重新校验其正文 revision。排名之后若某条记忆发布新的正文 revision，该窗口以冲突重试，
-重试上限用尽即显式失败。明确拒绝的候选会被跳过；授权服务故障会终止处理。不可变的 Owner 列只用于
-提取时的所有者预筛选。
+撤销，请求返回 `403`，即使单条分享仍有效。Source 提取会在同 Scope 中枚举满足相关阈值的全部 active
+记忆，不按所有者预筛选（首次调用一次性排出完整轻量排名，后续只按该排名逐页读取正文，直到枚举结束），再由
+实际配置的授权服务检查 Artifact 读取和写入权限后交给模型比较。页大小只限制单页正文与鉴权批量，不限制总数；
+排名固定后不因其他 Scope 的语料变化重算。每页读取与鉴权在同一一致性快照内完成，已比较身份的读取依赖保留到
+提交，提交时重新校验其正文 revision。排名之后若某条记忆发布新的正文 revision，该窗口以冲突重试，重试上限
+用尽即显式失败。明确拒绝的候选会被跳过；授权服务故障会终止处理。在 fts 和 hybrid 关联模式下，词法阈值也会
+衡量记忆自身的索引词，较长的候选仍能找到同一事实的较短记忆。
 
 使用同一数据库的受支持 Builtin 或 Casbin 服务进行 Scope 检查时，授权读取与业务数据共享快照。
 独立的决策存储和自定义服务保留各自配置的读取一致性契约。

@@ -30,6 +30,8 @@ from typing_extensions import override
 from powercontext.client import ClientError, ServerResponseError
 from powercontext.http import CaptureContentSourceRequest, PrepareContextRequest, PreparedContext, PreparedContextStatus
 
+from ._prepared_context import bounded_recall_query
+from ._prompt_privacy import scrub_secrets
 from .client import open_client, resolve_config, resolve_server_scope
 from .scope import PowerContextScope
 from .tracing import genai_client_context, recall_content_observation
@@ -38,7 +40,6 @@ _LOGGER = logging.getLogger("powercontext.langchain")
 
 _CONTEXT_MARKER = "PowerContext host-supplied context"
 _CONFIGURATION_STATUS = frozenset({401, 403})
-_MAX_QUERY_CHARS = 8192
 _MAX_SOURCE_CHARS = 200_000
 _SOURCE_USER_HEADER = "User:\n"
 _SOURCE_ASSISTANT_HEADER = "\n\nAssistant:\n"
@@ -128,18 +129,19 @@ class PowerContextMiddleware(AgentMiddleware[AgentState[ResponseT], PowerContext
         await self._capture(user_text, assistant_text, _runtime_scope(runtime))
         return None
 
-    async def _prepare(self, query: str, scope: PowerContextScope | None) -> str | None:
+    async def _prepare(self, prompt: str, scope: PowerContextScope | None) -> str | None:
         try:
             config = resolve_config(scope)
+            query = bounded_recall_query(scrub_secrets(prompt, _authorization(config.token)))
             with (
-                recall_content_observation(query[:_MAX_QUERY_CHARS], enabled=self.trace_content) as record_output,
+                recall_content_observation(query, enabled=self.trace_content) as record_output,
                 genai_client_context(),
             ):
                 async with open_client(config) as client:
                     scope_id = await resolve_server_scope(client, config)
                     request = PrepareContextRequest(
                         scope_id=scope_id,
-                        query=query[:_MAX_QUERY_CHARS],
+                        query=query,
                         max_bytes=config.max_bytes,
                         **({"assembly": config.context_assembly} if config.context_assembly is not None else {}),
                     )
@@ -148,6 +150,10 @@ class PowerContextMiddleware(AgentMiddleware[AgentState[ResponseT], PowerContext
                         record_output(prepared.content, str(prepared.status))
         except ValidationError:
             _LOGGER.debug("PowerContext LangChain recall skipped: request validation failed.")
+            return None
+        except UnicodeEncodeError:
+            # Unpaired surrogates, such as a file name decoded with ``surrogateescape``, have no UTF-8 form to send.
+            _LOGGER.debug("PowerContext LangChain recall skipped: the query is not valid UTF-8 text.")
             return None
         except ClientError as exc:
             self._log_client_failure("recall", exc)
@@ -171,6 +177,12 @@ class PowerContextMiddleware(AgentMiddleware[AgentState[ResponseT], PowerContext
     ) -> None:
         try:
             config = resolve_config(scope)
+            authorization = _authorization(config.token)
+            for side, text in (("user", user_text), ("assistant", assistant_text)):
+                if scrub_secrets(text, authorization) != text:
+                    # A recognized credential on either side skips the whole turn rather than storing a redacted copy.
+                    _LOGGER.debug("PowerContext LangChain capture skipped: sensitive_content in the %s text.", side)
+                    return
             content, metadata = _source_content(user_text, assistant_text)
             with genai_client_context():
                 async with open_client(config) as client:
@@ -219,6 +231,10 @@ class PowerContextMiddleware(AgentMiddleware[AgentState[ResponseT], PowerContext
             )
             return
         _LOGGER.debug("PowerContext LangChain %s skipped after %s.", operation, type(exc).__name__)
+
+
+def _authorization(token: str | None) -> str | None:
+    return f"Bearer {token}" if token else None
 
 
 def _runtime_scope(runtime: Any | None) -> PowerContextScope | None:

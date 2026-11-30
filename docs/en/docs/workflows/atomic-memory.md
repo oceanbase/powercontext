@@ -184,7 +184,9 @@ Success returns `changed`, exact resulting `restored` references, `retired` and 
 When `changed: true`, both `restored` and `retired` reference the newly appended revisions of the objects actually changed.
 A no-op returns `changed: false` and retains the current primary Artifact reference in `restored`, without appending a revision.
 To undo the merge that created C, use `operation: "undo_merge"` and `target: {"artifact_id": "C"}`.
-That operation cannot also select a content revision.
+That operation cannot also select a content revision. Its target must be a merge result: naming input A or B, or a
+memory that no merge created, returns `invalid_memory_state` and changes nothing. To reactivate an input, restore it
+instead.
 
 The public Python runtime can read the exact historical group result using the operation's primary new revision:
 
@@ -200,7 +202,7 @@ restoration outcome and requires read permission for every affected Artifact.
 | `invalid_preview` | 422 | Check the token, principal, Scope, operation, target and shared signing configuration |
 | `preview_expired` | 409 | Preview again |
 | `preview_stale` | 409 | Read the impact and preview again |
-| `invalid_memory_state` | 409 | Do not edit merged content directly or restore retired content |
+| `invalid_memory_state` | 409 | Do not edit merged content directly, restore retired content, or undo a merge on a memory that is not a merge result |
 | `atomic_memory_changed` | 409 | Read the changed content/state before deciding to retry |
 | `invalid_memory_relation` | 409 | Investigate inconsistent stored relationships |
 
@@ -267,14 +269,16 @@ Client methods for creation, replacement and exact historical reads.
 Search and list require `scope.read`, following the Memory and Topic Memory Scope boundary. An individual
 Artifact share permits its exact get and history reads; it does not grant a Scope inventory or search.
 If Scope read is revoked before reranking or context assembly, the request returns `403` even when an individual share remains.
-Source extraction enumerates the same-Scope threshold set owned by its principal in pages until enumeration
-ends: the first call ranks the complete set once, and later calls only read that ranking's page bodies. The
-configured authorizer then checks Artifact read and write before comparing a memory. The page size limits one
-page's bodies and authorization batch only, never the total; the fixed ranking is not recomputed when another
-Scope changes the corpus. Each page's read and authorization share one consistent snapshot, and compared read
-dependencies survive release until commit rechecks their body revisions. A body revision published after ranking
-makes the window conflict and retry, and an exhausted retry budget fails explicitly. Denied candidates are
-skipped; authorization failures stop processing. The immutable Owner columns are only an extraction prefilter.
+Source extraction enumerates every active same-Scope memory that meets the related threshold, without an owner
+prefilter, in pages until enumeration ends: the first call ranks the complete set once, and later calls only read
+that ranking's page bodies. The configured authorizer then checks Artifact read and write before comparing a memory.
+The page size limits one page's bodies and authorization batch only, never the total; the fixed ranking is not
+recomputed when another Scope changes the corpus. Each page's read and authorization share one consistent snapshot,
+and compared read dependencies survive release until commit rechecks their body revisions. A body revision
+published after ranking makes the window conflict and retry, and an exhausted retry budget fails explicitly. Denied
+candidates are skipped; authorization failures stop processing. In fts and hybrid related modes the lexical
+threshold also measures the memory's own indexed words, so a long candidate still reaches a short memory of the same
+fact.
 
 Scope checks using the same database with supported Builtin or Casbin providers share the business snapshot.
 Independent decision stores and custom providers retain their configured read consistency contracts.

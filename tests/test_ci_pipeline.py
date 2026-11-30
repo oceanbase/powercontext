@@ -34,6 +34,21 @@ ROOT = Path(__file__).parents[1]
 RULES = tomllib.loads((ROOT / ".github/ci-paths.toml").read_text())
 
 
+def test_diagnostic_artifact_recovery_behaviors():
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node.js is required to execute the diagnostic artifact recovery tests")
+    result = subprocess.run(
+        [node, "--test", ".github/actions/upload-ci-diagnostics/artifact-state.test.cjs"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="macOS bundling uses POSIX executables")
 @pytest.mark.parametrize(
     ("failures", "expected_status", "expected_attempts"),
@@ -164,7 +179,7 @@ def combinations(matrix):
     return {(version, suite) for version in matrix["python-version"] for suite in matrix["suite"]}
 
 
-def test_ordinary_pr_has_three_compatibility_jobs():
+def test_ordinary_pr_keeps_three_python_suite_pairs():
     assert combinations(ci_changes.test_matrix("pull_request", ["src/powercontext/server/settings.py"], RULES)) == {
         ("3.11", "unit"),
         ("3.14", "unit"),
@@ -195,6 +210,64 @@ def test_explicit_full_pr_profile_overrides_the_small_matrix():
     )
 
 
+@pytest.mark.parametrize(
+    ("event", "paths", "full", "versions", "unit_versions"),
+    [
+        ("pull_request", ["src/powercontext/server/settings.py"], False, ["3.12"], ["3.11", "3.14"]),
+        ("push", [], False, ["3.11", "3.12", "3.13", "3.14"], ["3.11", "3.12", "3.13", "3.14"]),
+        ("pull_request", ["uv.lock"], False, ["3.11", "3.12", "3.13", "3.14"], ["3.11", "3.12", "3.13", "3.14"]),
+        ("pull_request", [], True, ["3.11", "3.12", "3.13", "3.14"], ["3.11", "3.12", "3.13", "3.14"]),
+    ],
+)
+def test_linux_matrix_runs_each_unit_once_and_each_e2e_shard_once(event, paths, full, versions, unit_versions):
+    rows = ci_changes.test_matrix(event, paths, RULES, full=full)["include"]
+    assert [row for row in rows if row["suite"] == "unit"] == [
+        {"python-version": version, "suite": "unit"} for version in unit_versions
+    ]
+    assert [row for row in rows if row["suite"] == "e2e"] == [
+        {"python-version": version, "suite": "e2e", "shard-index": index, "shard-count": 2}
+        for version in versions
+        for index in range(2)
+    ]
+    assert len(rows) == len(unit_versions) + 2 * len(versions)
+
+
+def test_main_matrix_fallback_preserves_the_full_partitioned_coverage():
+    expression = workflow("master.yml")["jobs"]["tests"]["strategy"]["matrix"]
+    fallback = json.loads(expression.split(" || '", 1)[1].split("'", 1)[0])
+    assert fallback == ci_changes.test_matrix("push", [], RULES)
+
+
+def test_ci_runs_serial_e2e_once_and_keeps_the_local_full_e2e_entrypoint():
+    steps = workflow("master.yml")["jobs"]["tests"]["steps"]
+    serial = next(
+        step for step in steps if step.get("name") == "Run the ZCode service chain with native Hook deadlines"
+    )
+    parallel = next(step for step in steps if step.get("name") == "Run remaining end-to-end tests")
+    assert serial["if"] == "matrix.suite == 'e2e' && matrix.shard-index == 0"
+    assert "make e2e-test-serial " in serial["run"]
+    assert "--ci-shard" not in serial["run"]
+    assert parallel["if"] == "matrix.suite == 'e2e'"
+    assert parallel["env"]["PYTEST_ADDOPTS"] == (
+        "--ci-shard-index=${{ matrix.shard-index }} --ci-shard-count=${{ matrix.shard-count }}"
+    )
+    assert "make e2e-test-parallel " in parallel["run"]
+    make = shutil.which("make")
+    if make is None:
+        pytest.skip("make is required to inspect the local E2E entrypoint")
+    commands = subprocess.run(
+        [make, "--no-print-directory", "-n", "e2e-test"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.splitlines()
+    pytest_commands = [line for line in commands if "python -m pytest" in line]
+    assert len(pytest_commands) == 2
+    assert "--ignore=tests/e2e/test_zcode_service_chain.py" in pytest_commands[0]
+    assert "-n 0 tests/e2e/test_zcode_service_chain.py" in pytest_commands[1]
+
+
 def test_selected_scopes_have_a_complete_terminal_result_contract():
     main = workflow("master.yml")["jobs"]
     assert RULES["checks"].keys() == RULES["suites"].keys()
@@ -215,7 +288,7 @@ def test_preflight_uses_one_runner_and_keeps_all_admission_checks_mandatory():
     assert len(checkouts) == 1
     assert checkouts[0]["with"]["fetch-depth"] == 0
     selection = next(step for step in steps if step.get("id") == "select")
-    license_check = next(step for step in steps if step.get("uses", "").startswith("apache/skywalking-eyes/header@"))
+    license_check = next(step for step in steps if step.get("uses") == "./.github/actions/check-license")
     quality = next(step for step in steps if step.get("run") == "make check")
     contract = next(step for step in steps if step.get("run") == "make contract-test")
     assert selection["env"]["CI_BASELINE_WORKFLOW"] == "master.yml"
@@ -240,18 +313,22 @@ def test_website_build_uses_the_standard_internal_runner():
 
 def test_all_end_to_end_suites_have_extended_timeout():
     timeout = workflow("master.yml")["jobs"]["tests"]["timeout-minutes"]
-    assert timeout == "${{ matrix.suite == 'e2e' && 55 || 50 }}"
+    assert timeout == "${{ matrix.suite == 'e2e' && 90 || 75 }}"
 
 
 def test_installation_roles_use_only_two_python_runners():
     job = workflow("master.yml")["jobs"]["isolated-installations"]
     assert job["strategy"]["matrix"] == {"python-version": ["3.11", "3.14"]}
-    build = [step for step in job["steps"] if "uv build --wheel" in step.get("run", "")]
+    build = [step for step in job["steps"] if "build --wheel" in step.get("run", "")]
     assert len(build) == 1
     verify = next(step for step in job["steps"] if "ci_installation_roles.py" in step.get("run", ""))
     assert not verify.get("continue-on-error")
     assert "if" not in verify
-    reports = next(step for step in job["steps"] if step.get("uses", "").startswith("actions/upload-artifact@"))
+    reports = next(
+        step
+        for step in job["steps"]
+        if step.get("with", {}).get("name") == "installation-roles-py${{ matrix.python-version }}-${{ github.sha }}"
+    )
     assert reports["if"] == "always()"
     assert "summary.json" in reports["with"]["path"]
     assert "logs/*.log" in reports["with"]["path"]
@@ -284,20 +361,72 @@ def test_automatic_host_workflows_share_one_scope_and_admission_gate():
                 assert "fromJSON(inputs.suites || needs.changes.outputs.suites || '{}')" in child_job["if"]
 
 
-def test_compatibility_and_upgrade_matrices_have_bounded_runner_bursts():
-    assert int(workflow("master.yml")["jobs"]["tests"]["strategy"]["max-parallel"]) <= 3
-    assert int(workflow("master.yml")["jobs"]["isolated-installations"]["strategy"]["max-parallel"]) <= 2
+def test_upgrade_evidence_collects_all_cases():
     upgrade = workflow("upgrade-release.yml")["jobs"]["cases"]["strategy"]
-    assert int(upgrade["max-parallel"]) <= 3
     assert upgrade["fail-fast"] is False  # Complete upgrade evidence remains mandatory.
+
+
+@pytest.mark.parametrize(
+    ("targets", "expected_hosted_runners", "linux_selected"),
+    [
+        (["linux-x86_64"], {}, True),
+        (
+            ["windows-x86_64", "macos-arm64", "macos-x86_64"],
+            {
+                "windows-x86_64": "windows-2025",
+                "macos-arm64": "macos-15",
+                "macos-x86_64": "macos-15-intel",
+            },
+            False,
+        ),
+        (
+            None,
+            {
+                "windows-x86_64": "windows-2025",
+                "macos-arm64": "macos-15",
+                "macos-x86_64": "macos-15-intel",
+            },
+            True,
+        ),
+    ],
+)
+def test_managed_resource_target_selection_preserves_hosted_budget(targets, expected_hosted_runners, linux_selected):
     jobs = workflow("managed-resource-candidates.yml")["jobs"]
-    native = jobs["candidate"]["strategy"]
-    native_job = workflow("managed-resource-candidates.yml")["jobs"]["candidate"]
-    assert int(native["max-parallel"]) <= 2
-    assert native["matrix"] == "${{ fromJSON(needs.select-targets.outputs.matrix) }}"
     selector = jobs["select-targets"]
-    assert selector["outputs"]["matrix"] == "${{ steps.select.outputs.matrix }}"
-    assert native_job["continue-on-error"] == "${{ matrix.optional }}"
+    script = selector["steps"][0]["run"].split("\n", 1)[1].rsplit("\nPY", 1)[0]
+    selected = subprocess.run(
+        [sys.executable, "-c", script],
+        env={**os.environ, "TARGETS": json.dumps(targets) if targets is not None else ""},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert selected.returncode == 0, selected.stdout + selected.stderr
+    outputs = dict(line.split("=", 1) for line in selected.stdout.splitlines())
+    hosted = json.loads(outputs["hosted-matrix"])["include"]
+    assert {row["target"]: row["runner"] for row in hosted} == expected_hosted_runners
+    assert all(row["optional"] is False for row in hosted)
+    assert outputs["hosted-selected"] == str(bool(expected_hosted_runners)).lower()
+    assert outputs["linux-selected"] == str(linux_selected).lower()
+    for output in ("hosted-matrix", "hosted-selected", "linux-selected"):
+        assert selector["outputs"][output] == "${{ steps.select.outputs." + output + " }}"
+
+    candidate = jobs["candidate"]
+    assert candidate["strategy"] == {
+        "fail-fast": False,
+        "max-parallel": 2,
+        "matrix": "${{ fromJSON(needs.select-targets.outputs.hosted-matrix) }}",
+    }
+    linux = jobs["candidate-linux"]
+    assert linux["strategy"]["matrix"]["include"] == [
+        {"target": "linux-x86_64", "runner": "powercontext-ci-standard", "optional": True}
+    ]
+    assert "max-parallel" not in linux["strategy"]
+    assert linux["strategy"]["fail-fast"] is False
+    for job in (candidate, linux):
+        assert job["runs-on"] == "${{ matrix.runner }}"
+        assert job["continue-on-error"] == "${{ matrix.optional }}"
+        assert job["timeout-minutes"] == 90
 
 
 def test_managed_resource_linux_is_outside_required_main_result_gate():
@@ -314,10 +443,106 @@ def test_managed_resource_linux_is_outside_required_main_result_gate():
 
 def test_managed_resource_workflow_filters_called_targets():
     jobs = workflow("managed-resource-candidates.yml")["jobs"]
-    candidate = jobs["candidate"]
-    assert "matrix.target" not in candidate["if"]
+    for name, output in (("candidate", "hosted-selected"), ("candidate-linux", "linux-selected")):
+        candidate = jobs[name]
+        assert "matrix.target" not in candidate["if"]
+        assert f"needs.select-targets.outputs.{output} == 'true'" in candidate["if"]
     assert "inputs.targets" in jobs["select-targets"]["steps"][0]["env"]["TARGETS"]
     assert "inputs.concurrency_suffix" in workflow("managed-resource-candidates.yml")["concurrency"]["group"]
+
+
+@pytest.fixture
+def native_manager_cli(tmp_path):
+    if sys.platform == "win32":
+        pytest.skip("The native Linux manager helper requires POSIX executables")
+    work = tmp_path / "work"
+    temporary = work / "_temp"
+    temporary.mkdir(parents=True)
+    commands = tmp_path / "commands.jsonl"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    docker = bin_dir / "docker"
+    docker.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, sys\n"
+        "from pathlib import Path\n"
+        "with Path(os.environ['TEST_COMMANDS']).open('a') as output:\n"
+        "    output.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+        "if sys.argv[1] == 'create':\n"
+        "    print('owned-native-manager')\n"
+        "if sys.argv[1] == os.environ.get('TEST_DOCKER_FAILURE'):\n"
+        "    raise SystemExit(23)\n"
+    )
+    docker.chmod(0o755)
+    systemctl = bin_dir / "systemctl"
+    systemctl.write_text("#!/bin/sh\nexit 0\n")
+    systemctl.chmod(0o755)
+    environment_file = tmp_path / "github-env"
+    env = {
+        **os.environ,
+        "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"],
+        "GITHUB_ENV": str(environment_file),
+        "PC_CI_NATIVE_MANAGER_IMAGE": "example.invalid/runner@sha256:" + "a" * 64,
+        "TEST_COMMANDS": str(commands),
+    }
+    state = temporary / "manager.json"
+
+    def run(action, **extra_env):
+        args = [sys.executable, str(ROOT / "scripts/ci_native_user_manager.py"), action, "--state", str(state)]
+        if action == "start":
+            args += ["--work-dir", str(work)]
+        return subprocess.run(args, env={**env, **extra_env}, capture_output=True, text=True, check=False)
+
+    return SimpleNamespace(run=run, state=state, temporary=temporary, commands=commands, env_file=environment_file)
+
+
+def test_native_manager_lifecycle_exports_real_client_directory_and_cleans_only_its_resources(native_manager_cli):
+    fixture = native_manager_cli
+    unrelated = fixture.temporary / "other-job"
+    unrelated.mkdir()
+    result = fixture.run("start")
+    assert result.returncode == 0, result.stdout + result.stderr
+    client = Path(fixture.env_file.read_text().removeprefix("XDG_RUNTIME_DIR=").strip())
+    assert client.is_dir() and not client.is_symlink()
+    assert client.stat().st_uid == os.getuid()
+    assert client.stat().st_mode & 0o777 == 0o700
+    assert (client / "bus").is_symlink()
+    assert not (client / "systemd/private").exists()
+    assert fixture.state.is_file()
+    inaccessible = (client / "bus").readlink().parent / "systemd/inaccessible/dir"
+    inaccessible.mkdir(parents=True)
+    (inaccessible.parent / "other-job").symlink_to(unrelated, target_is_directory=True)
+    (inaccessible / "owned-file").touch()
+    inaccessible.chmod(0)
+    for _ in range(2):
+        result = fixture.run("stop")
+        assert result.returncode == 0, result.stdout + result.stderr
+    assert not fixture.state.exists()
+    assert not client.exists()
+    assert unrelated.is_dir()
+    removals = [json.loads(line) for line in fixture.commands.read_text().splitlines() if json.loads(line)[0] == "rm"]
+    assert removals == [["rm", "--force", "owned-native-manager"]]
+
+
+def test_native_manager_start_failure_removes_container_and_runtime(native_manager_cli):
+    fixture = native_manager_cli
+    result = fixture.run("start", TEST_DOCKER_FAILURE="exec")
+    assert result.returncode != 0
+    assert not fixture.env_file.exists()
+    assert not fixture.state.exists()
+    assert not list(fixture.temporary.iterdir())
+    commands = [json.loads(line) for line in fixture.commands.read_text().splitlines()]
+    assert ["rm", "--force", "owned-native-manager"] in commands
+
+
+@pytest.mark.parametrize("image", ["", "runner:latest"])
+def test_native_manager_requires_configured_pinned_image_before_creating_resources(native_manager_cli, image):
+    fixture = native_manager_cli
+    result = fixture.run("start", PC_CI_NATIVE_MANAGER_IMAGE=image)
+    assert result.returncode != 0
+    assert "PC_CI_NATIVE_MANAGER_IMAGE" in result.stderr
+    assert not fixture.commands.exists()
+    assert not list(fixture.temporary.iterdir())
 
 
 def test_ci_result_ignores_only_the_separate_optional_linux_call():
@@ -469,3 +694,14 @@ def test_workflow_event_routes_native_jobs_and_backend_matrices(event):
         assert resolve(harness[name]["if"]) is native, name
     plan = next(step for step in harness["validate"]["steps"] if step.get("id") == "plan")
     assert resolve(plan["env"]["NATIVE_DATABASES"]) is native
+
+
+def test_gateway_distribution_runs_only_manually_or_from_release():
+    distribution = workflow("gateway-distribution.yml")
+    assert set(distribution["on"]) == {"workflow_dispatch", "workflow_call"}
+    assert not any(
+        job.get("uses", "").endswith("/gateway-distribution.yml") for job in workflow("master.yml")["jobs"].values()
+    )
+    release = workflow("release.yml")["jobs"]
+    assert release["gateway-release-build"]["uses"].endswith("/gateway-distribution.yml")
+    assert release["gateway-release-verify"]["with"]["published"] is True

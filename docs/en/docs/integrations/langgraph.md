@@ -127,6 +127,12 @@ Scope IDs are Server-owned opaque identifiers. The adapter never derives one fro
 Git remote, or a filesystem path. An explicit ID is validated by the Server before the operation continues; obtain it
 from the Scope API rather than inventing it locally.
 
+## Recall query
+
+`PowerContextRecall` sends the latest human message, trimmed, with recognized credentials replaced by `[REDACTED]` as
+described in [automatic prompt privacy](index.md#automatic-prompt-privacy). A message longer than 8,192 characters or
+8,192 UTF-8 bytes recalls from its most recent text, cut to the last 8,192 characters and then to the last 8,192 bytes.
+
 ## Treat recalled context as untrusted history
 
 `PowerContextRecall` injects the prepared content as a system message that starts with
@@ -145,6 +151,92 @@ returns the state unmodified, so the graph still reaches its end. A configuratio
 missing or wrong `POWERCONTEXT_LANGGRAPH_TOKEN` — is logged once at error level; other transient faults are logged at
 debug level. The Memory tools return a short `(PowerContext unavailable: ...)` string rather than raising, so a model
 that called a tool can retry or choose another strategy instead of concluding that no memory exists.
+
+## Leave prompt-time context to the gateway
+
+When the graph sends its model requests through the PowerContext gateway, the gateway prepares and injects context for
+each model call and, with `PC_GATEWAY_SEDIMENT=on`, captures the turn. Core checks every request the gateway forwards
+and rejects a prepared-context block that the gateway did not inject, in every privacy mode: Core answers HTTP 422 and
+the gateway returns HTTP 503 `gate_paused`. Two parts of this package produce such a block:
+
+- `PowerContextRecall` adds one to each model input. Leave the hook out.
+- `powercontext_context` returns one as its tool result, which stays in the `messages` history and makes Core reject
+  every later request of the thread. Offer only the other tools.
+
+```python
+import os
+
+from langchain_openai import ChatOpenAI
+from langgraph.prebuilt import create_react_agent
+from powercontext_langgraph import PowerContextScope, powercontext_remember, powercontext_search
+
+
+def gateway_agent(thread_id: str, scope_id: str):
+    model = ChatOpenAI(
+        model="approved-model",
+        base_url="http://127.0.0.1:8787/gateway/v1",
+        api_key=os.environ["PC_GATEWAY_KEY"],
+        use_responses_api=True,
+        default_headers={
+            "X-PowerContext-Conversation-ID": thread_id,
+            "X-PowerContext-Scope-ID": scope_id,
+        },
+    )
+    return create_react_agent(
+        model,
+        tools=[powercontext_search, powercontext_remember],
+        context_schema=PowerContextScope,
+        checkpointer=my_checkpointer,
+    )
+```
+
+The hook never writes recalled context to the checkpointed history, so an existing thread can continue behind the
+gateway. A thread in which the model called `powercontext_context` keeps that result; start a new thread instead. In a
+custom graph, remove the recall node and have the model step read `messages`: `llm_input_messages` is graph state, so
+the checkpointer keeps the last recalled context there.
+
+`PC_GATEWAY_KEY` holds the gateway's `PC_GATEWAY_API_KEY` value. `X-PowerContext-Conversation-ID` names the
+conversation: use the thread ID or another stable ID per conversation, of 1 to 256 visible ASCII characters, and never
+one ID for every conversation. A combined deployment (`PC_GATEWAY_CORE_UDS`) prepares once per user message of a
+conversation and replays that context to the tool-loop steps of the message. Without that header, it infers the
+conversation from the opening of the request: `ChatOpenAI` sends the thread's full history on every call unless
+`use_previous_response_id=True`, and a history that opens with system messages and a user message qualifies. The
+conversation header still keeps apart conversations that open the same way, and gives capture and prefix extraction a
+conversation identity that stays the same across gateway restarts; an inferred ID is local to the gateway process and
+serves only preparation replay. A standalone gateway (`PC_GATEWAY_CORE_BASE`) injects only with
+`PC_GATEWAY_INJECTION=on`. See [Gateway context injection](../operate/deploy-server.md#gateway-context-injection).
+
+`X-PowerContext-Scope-ID` selects the Scope in which the gateway prepares and captures the conversation, and Core
+checks each of its requests in that Scope. Pass the Scope the tools resolve for the run, as described in
+[Resolve the scope](#resolve-the-scope), so that they search and write the Memory the gateway recalls, and send the
+same Scope on every request of a conversation. Without the header, the gateway uses `PC_GATEWAY_DEFAULT_SCOPE`. Any
+client that can call the gateway can select any Scope that the gateway's Core credential can access; see
+[Gateway request Scope](../operate/deploy-server.md#gateway-request-scope).
+
+Use the Responses route (`use_responses_api=True`). There the gateway calls the model without streaming, captures the
+checked response, and replays it as a stream to a client that streams. On the Chat Completions route, an enforcing Core
+withholds a streamed response and the gateway returns HTTP 400. With a non-enforcing Core, the gateway releases the
+stream unchanged and, with `PC_GATEWAY_SEDIMENT=on`, captures the completed turn from it.
+
+Configure Core and the gateway as well:
+
+- Run Core in a non-enforcing privacy mode (`disabled`, `shadow`, or `advisory`) unless every request meets the
+  enforcing rules: an enforcing Core withholds a Responses request without `store: false` or without an output limit
+  within the target's token budget, and the gateway returns HTTP 400. Restart the gateway after changing the mode,
+  because it discovers the mode at startup.
+- For this Responses route, set `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` to a Core target whose endpoint,
+  `openai-responses` protocol and model match the request. Without it, the route returns HTTP 501
+  `responses_route_disabled`. Set `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` to the provider key and
+  `PC_GATEWAY_SEDIMENT=on`. Do not set `PC_GATEWAY_UPSTREAM_URL*`; these legacy variables prevent startup.
+- Set a nonempty `PC_GATEWAY_API_KEY` even on loopback, and set `PC_GATEWAY_CORE_TOKEN` to an authenticated service
+  identity. Core access control must be `enforced`; grant it `gateway.user` on every Scope that requests select with
+  `X-PowerContext-Scope-ID`, not only on `PC_GATEWAY_DEFAULT_SCOPE`, and `server.observer` on the Server resource for
+  `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID` (default `powercontext`). Because this guide enables capture, grant
+  `scope.contributor` (which includes `scope.read`) on those Scopes rather than `scope.viewer`.
+  See [Gateway authentication and target requirements](../operate/deploy-server.md#gateway-model-destination).
+- Set `PC_GATEWAY_DEFAULT_SCOPE` to the Scope for requests without `X-PowerContext-Scope-ID`. If the application does
+  not send the header, set it to the Scope the tools resolve, so that they search and write the Memory the gateway
+  recalls.
 
 ## Why this package does not implement `BaseStore`
 

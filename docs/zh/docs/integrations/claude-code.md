@@ -67,7 +67,8 @@ claude
 
 MCP endpoint 来自 setup 保存的 `server_url`，Hook 可被 `POWERCONTEXT_CLAUDE_SERVER_URL` 覆盖。
 修改环境地址后也要用同源 setup 的 `--server-url` 更新持久配置，保证两条路径一致。
-认证使用客户端文件的 `POWERCONTEXT_CLAUDE_AUTHORIZATION`，Hook 与 MCP headersHelper 都需要它。
+setup 会按该 `server_url` 保存客户端的 `POWERCONTEXT_CLAUDE_AUTHORIZATION`；Hook 与 MCP `headersHelper`
+都读取它。优先级与轮换方式参见[连接启用认证的 Server](#连接启用认证的-server)。
 桌面或其他启动方式可能不继承终端环境，改文件后要重启实际使用的 Claude 进程。
 
 再次执行 setup 会更新插件配置并验证已安装版本，不会删除已有的 PowerContext Server 数据。
@@ -113,6 +114,9 @@ exact Atomic Memory revisions；启动时被截短的 Artifact 和后续修订�
 配置 generation model 后，Source pipeline 可能进一步提取 Memory。提示词采集不会调用 `remember_memory`，
 Hook 也不会把普通 prompt 标记为 `task-outcome`。
 
+启用召回或采集且 Scope 已解析时，`UserPromptSubmit` 也会向 Claude Code 提供每轮指引。任务实际完成或明确中断时，
+Claude Code 可以调用可用的 MCP 工具 `record_task_outcome`。中间回合、`Stop` 和会话结束本身都不足以触发记录。
+
 v1 不安装 `Stop` Hook，不读取 transcript，也不自动采集 Claude 的最终回复。Memory 写入和持久化 Handoff
 里程碑仍然是由随附 Skill 指导的显式 MCP 操作。
 
@@ -132,6 +136,10 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/workspace_scope.py" \
 
 resolver 只把 workspace 路径哈希用作外部 binding key，不会根据 Git remote 或目录生成 Scope ID。只有确实需要
 主动隔离或共享时，才设置显式 Scope。
+
+workspace 指 Git 根目录，因此这条绑定也覆盖 checkout 的子目录。没有自己 workspace binding 的 linked Git worktree，
+会使用其主 checkout 的绑定，所以在这类 worktree 中启动的会话与 checkout 共用同一个 Scope。
+要让 worktree 使用单独的 Scope，在 worktree 内执行绑定；在那里绑定或清除，只会改动该 worktree 自己的绑定。
 
 ## 使用显式 Memory 和 Handoff 操作
 
@@ -185,15 +193,23 @@ export POWERCONTEXT_SERVER_AUTH_TOKEN="$POWERCONTEXT_LOCAL_TOKEN"
 powercontext server run
 ```
 
-在包含匹配完整 header 的环境中启动 Claude Code：
+在包含匹配完整 header 的环境中运行 setup：
 
 ```bash
 export POWERCONTEXT_CLAUDE_AUTHORIZATION="Bearer $POWERCONTEXT_LOCAL_TOKEN"
-claude
+powercontext setup claude-code
 ```
 
-Hook 会直接读取该进程环境变量，MCP 配置则把它展开到 `Authorization` header。变量不存在时，MCP header
-使用空值。不要把 token 放入 Server URL、插件选项、`.mcp.json`、Source metadata 或日志。
+setup 会把与 URL 绑定的凭据保存到 `$CLAUDE_CONFIG_DIR/powercontext/credentials.json`（默认为
+`~/.claude/powercontext/credentials.json`）。Hook 读取该记录，插件的 MCP server 则通过 `headersHelper` 读取它；
+helper 与 Hook 一样用 `python3` 运行 `scripts/mcp_headers.py`。新会话，包括由桌面版或其他启动方式启动的会话，
+都不需要导出 authorization。凭据对应的 endpoint 不同、存储格式错误或 POSIX 权限不安全时，会被拒绝；已保存
+的凭据只用于 HTTPS 或环回 Server。连接非环回 HTTP Server 时，启动 Claude Code 前导出该值。
+
+对 Hook 而言，显式的 `POWERCONTEXT_CLAUDE_AUTHORIZATION` 值会覆盖已保存的 authorization，但不会修改它。MCP
+只在其 endpoint 没有已保存凭据时才把该值作为静态 header 发送：Claude Code 在运行插件的 `headersHelper` 前会移除
+看起来像凭据的环境变量，因此 MCP 以已保存的凭据为准。轮换 token 时，用新值重新运行 setup；不带 token 重新运行
+setup 会保留已保存的凭据。不要把 token 放入 Server URL、插件选项、`.mcp.json`、Source metadata 或日志。
 
 环回地址默认允许明文 HTTP。连接非环回 Server 时，使用 HTTPS，或显式设置
 `POWERCONTEXT_CLAUDE_ALLOW_INSECURE_HTTP=true`。引导安装可以保存该同意，并同时配置 Hook 与原生 MCP 地址；
@@ -205,14 +221,17 @@ Hook 会直接读取该进程环境变量，MCP 配置则把它展开到 `Author
 两者都依赖当前 Scope：Scope 解析失败时，Hook 既不召回也不采集，并以 `scope_resolve` 事件报告该失败。
 无论哪种情况，Claude Code 都会继续处理当前 prompt。
 
+成功解析 Scope 后，即使准备结果为空或准备失败，Hook 仍会注入任务结果记录指引，但不会注入召回内容。
+Scope 解析失败时，两者均不注入。
+
 | 条件 | Hook 行为 |
 | --- | --- |
-| Prepared Context 为空 | 不注入内容，并记录 `empty` outcome |
-| HTTP 401 | 不注入内容，并记录 `authentication_failed` |
-| 必需路由返回不带错误码的 HTTP 404 | 不注入内容，并记录 `version_mismatch` |
-| HTTP 503 或 Server 不可用 | 不注入内容，并记录 `server_unavailable` |
-| 其他 HTTP 错误，包括 `scope_not_found` 这类带错误码的 404 | 不注入内容，并记录带状态码和错误码（如有）的 `invalid_response` |
-| 未知 schema、错误 JSON 或超大响应 | 不注入内容，并记录 `invalid_response` |
+| Prepared Context 为空 | 不注入召回内容，并记录 `empty` outcome |
+| HTTP 401 | 不注入召回内容，并记录 `authentication_failed` |
+| 必需路由返回不带错误码的 HTTP 404 | 不注入召回内容，并记录 `version_mismatch` |
+| HTTP 503 或 Server 不可用 | 不注入召回内容，并记录 `server_unavailable` |
+| 其他 HTTP 错误，包括 `scope_not_found` 这类带错误码的 404 | 不注入召回内容，并记录带状态码和错误码（如有）的 `invalid_response` |
+| 未知 schema、错误 JSON 或超大响应 | 不注入召回内容，并记录 `invalid_response` |
 
 诊断只包含 outcome、安全的数字 metadata 和 Server 返回的错误码（如有），不包含 prompt、scope、Prepared Context 正文、
 Authorization 值或响应正文。插件会拒绝重定向，并限制响应大小和 wall-clock 时间。
@@ -245,7 +264,7 @@ claude plugin marketplace remove powercontext
 | `POWERCONTEXT_CLAUDE_SERVER_URL` | `http://127.0.0.1:8000` | Hook 使用的 Server base URL |
 | `POWERCONTEXT_CLAUDE_ALLOW_INSECURE_HTTP` | `false` | 显式允许 PowerContext 请求使用非环回明文 HTTP |
 | `POWERCONTEXT_CLAUDE_SCOPE_ID` | 未设置 | 覆盖持久 binding 和 Server 默认 Scope |
-| `POWERCONTEXT_CLAUDE_AUTHORIZATION` | 未设置 | Hook 与 MCP 请求使用的完整 `Bearer <token>` header |
+| `POWERCONTEXT_CLAUDE_AUTHORIZATION` | 未设置 | 完整的 `Bearer <token>` header；Hook 优先使用它而非 setup 保存的凭据，MCP 只在没有已保存凭据时使用它 |
 | `POWERCONTEXT_CLAUDE_BOOTSTRAP_CONTEXT` | `false` | 在支持的 `SessionStart` 事件中注入精选启动 profile |
 | `POWERCONTEXT_CLAUDE_BOOTSTRAP_MAX_BYTES` | `4096` | 启动上下文总预算；有效范围为 512 到 8192 bytes |
 | `POWERCONTEXT_CLAUDE_BOOTSTRAP_HANDOFF` | 未设置 | 一个 exact committed Handoff 的 JSON 身份，例如 `{"artifact_id":"...","revision":3}` |
@@ -257,7 +276,7 @@ claude plugin marketplace remove powercontext
 
 `powercontext setup claude-code` 会把 `server_url` 和 `capture_prompts` 保存为非敏感的 Claude Code 插件
 选项。启动 Claude Code 的进程中，对应的 `POWERCONTEXT_CLAUDE_*` 环境变量优先级更高。
-Authorization 只能来自环境变量，不能加入 Server URL 或插件选项。
+Authorization 来自 setup 保存的凭据或环境变量，不能加入 Server URL 或插件选项。
 
 `UserPromptSubmit` Hook 的外层超时为十秒。召回与采集共用一个 wall-clock 时间预算，但会独立降级。
 显式允许 HTTP 不会关闭 HTTPS 证书校验。修改环境变量后需要重启 Claude Code。

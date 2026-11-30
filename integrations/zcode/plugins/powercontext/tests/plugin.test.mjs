@@ -58,8 +58,8 @@ test('automatic prompt privacy preserves preparation and original accepted event
       assert.equal(prepares.length, 1, result.stderr)
       assert.equal(captures.length, sample.sensitive || !capture ? 0 : 1)
       if (sample.sensitive) {
-        assert.doesNotMatch(JSON.stringify(requests), /synthetic[-_]value[-_]2084/)
-        assert.doesNotMatch(JSON.stringify(result), /synthetic[-_]value[-_]2084/)
+        assert.doesNotMatch(JSON.stringify(requests), /synthetic[-_]?value[-_]?2084/i)
+        assert.doesNotMatch(JSON.stringify(result), /synthetic[-_]?value[-_]?2084/i)
       } else {
         assert.equal(captures[0].body.content, sample.prompt)
         assert.equal(prepares[0].body.query, sample.prompt)
@@ -155,10 +155,13 @@ test('plugin declares a ZCode prompt hook and Server MCP endpoint', async () => 
   assert.equal(mcp.mcpServers.powercontext.url, 'http://127.0.0.1:8000/mcp')
 })
 
-test('hook resolves Scope, injects prepared context and captures one Source', async () => {
+test('hook resolves Scope, injects prepared context and captures one Source', async t => {
+  // Outside any Git repository, so the workspace keys do not depend on where the suite is checked out.
+  const cwd = await mkdtemp(join(tmpdir(), 'pc-zcode-hook-'))
+  t.after(() => rm(cwd, { recursive: true, force: true }))
   const payload = {
     hookEventName: 'UserPromptSubmit', sessionId: 'session-1', turnId: 'turn-2',
-    cwd: pluginRoot, prompt: 'What color is the deployment?',
+    cwd, prompt: 'What color is the deployment?',
   }
   const result = await invoke(payload)
   assert.equal(result.code, 0)

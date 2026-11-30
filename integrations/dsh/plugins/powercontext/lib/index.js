@@ -15,11 +15,13 @@
  */
 
 import { createRequire } from "node:module";
-import { readFileSync, statSync } from "node:fs";
+import { readFileSync, realpathSync, statSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { homedir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { createServer, request } from "node:http";
 import { request as request$1 } from "node:https";
 
@@ -345,6 +347,17 @@ const OPERATIONS = {
 		successStatuses: [200],
 		emptyStatuses: []
 	},
+	get_source_limits: {
+		method: "GET",
+		path: "/v1/source-limits",
+		location: null,
+		scopeMode: "none",
+		pathParameters: [],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [200],
+		emptyStatuses: []
+	},
 	list_scopes: {
 		method: "GET",
 		path: "/v1/scopes",
@@ -478,6 +491,17 @@ const OPERATIONS = {
 	capture_content_source: {
 		method: "POST",
 		path: "/v1/sources/content",
+		location: "body",
+		scopeMode: "current",
+		pathParameters: [],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [202],
+		emptyStatuses: []
+	},
+	capture_content_sources: {
+		method: "POST",
+		path: "/v1/sources/content/batch",
 		location: "body",
 		scopeMode: "current",
 		pathParameters: [],
@@ -734,6 +758,127 @@ const OPERATIONS = {
 		location: null,
 		scopeMode: "none",
 		pathParameters: ["name"],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [200],
+		emptyStatuses: []
+	},
+	get_plugin_openapi: {
+		method: "GET",
+		path: "/v1/plugins/{name}/openapi.json",
+		location: null,
+		scopeMode: "none",
+		pathParameters: ["name"],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [200],
+		emptyStatuses: []
+	},
+	pc_source_runners: {
+		method: "GET",
+		path: "/v1/source-runners",
+		location: null,
+		scopeMode: "none",
+		pathParameters: [],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [200],
+		emptyStatuses: []
+	},
+	register_source_runner: {
+		method: "POST",
+		path: "/v1/source-runners",
+		location: "body",
+		scopeMode: "none",
+		pathParameters: [],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [201, 200],
+		emptyStatuses: []
+	},
+	sync_source_runner: {
+		method: "POST",
+		path: "/v1/source-runners/{runner}/sync",
+		location: "body",
+		scopeMode: "none",
+		pathParameters: ["runner"],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [200],
+		emptyStatuses: []
+	},
+	update_source_runner: {
+		method: "PATCH",
+		path: "/v1/source-runners/{runner}",
+		location: "body",
+		scopeMode: "none",
+		pathParameters: ["runner"],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [200],
+		emptyStatuses: []
+	},
+	delete_source_runner: {
+		method: "DELETE",
+		path: "/v1/source-runners/{runner}",
+		location: null,
+		scopeMode: "none",
+		pathParameters: ["runner"],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [204],
+		emptyStatuses: [204]
+	},
+	pc_source_status: {
+		method: "GET",
+		path: "/v1/scopes/{scope_id}/source-targets",
+		location: null,
+		scopeMode: "none",
+		pathParameters: ["scope_id"],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [200],
+		emptyStatuses: []
+	},
+	pc_source_add: {
+		method: "POST",
+		path: "/v1/scopes/{scope_id}/source-targets",
+		location: "body",
+		scopeMode: "none",
+		pathParameters: ["scope_id"],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [201, 200],
+		emptyStatuses: []
+	},
+	pc_source_target_set_enabled: {
+		method: "PATCH",
+		path: "/v1/scopes/{scope_id}/source-targets/{target_id}",
+		location: "body",
+		scopeMode: "none",
+		pathParameters: ["scope_id", "target_id"],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [200],
+		emptyStatuses: []
+	},
+	pc_source_target_delete: {
+		method: "DELETE",
+		path: "/v1/scopes/{scope_id}/source-targets/{target_id}",
+		location: null,
+		scopeMode: "none",
+		pathParameters: ["scope_id", "target_id"],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [204],
+		emptyStatuses: [204]
+	},
+	pc_source_target_transfer: {
+		method: "POST",
+		path: "/v1/scopes/{scope_id}/source-targets/{target_id}/transfer",
+		location: "body",
+		scopeMode: "none",
+		pathParameters: ["scope_id", "target_id"],
 		queryParams: [],
 		headerParams: [],
 		successStatuses: [200],
@@ -1756,160 +1901,6 @@ const OPERATIONS = {
 		successStatuses: [200],
 		emptyStatuses: []
 	},
-	pc_source_capabilities: {
-		method: "POST",
-		path: "/v1/source-management/capabilities",
-		location: "body",
-		scopeMode: "none",
-		pathParameters: [],
-		queryParams: [],
-		headerParams: [],
-		successStatuses: [200],
-		emptyStatuses: []
-	},
-	pc_source_add: {
-		method: "POST",
-		path: "/v1/source-management/add",
-		location: "body",
-		scopeMode: "none",
-		pathParameters: [],
-		queryParams: [],
-		headerParams: [],
-		successStatuses: [200],
-		emptyStatuses: []
-	},
-	pc_source_status: {
-		method: "POST",
-		path: "/v1/source-management/status",
-		location: "body",
-		scopeMode: "none",
-		pathParameters: [],
-		queryParams: [],
-		headerParams: [],
-		successStatuses: [200],
-		emptyStatuses: []
-	},
-	pc_source_target_set_enabled: {
-		method: "POST",
-		path: "/v1/source-management/target-set-enabled",
-		location: "body",
-		scopeMode: "none",
-		pathParameters: [],
-		queryParams: [],
-		headerParams: [],
-		successStatuses: [200],
-		emptyStatuses: []
-	},
-	pc_source_instances: {
-		method: "POST",
-		path: "/v1/source-management/instances",
-		location: "body",
-		scopeMode: "none",
-		pathParameters: [],
-		queryParams: [],
-		headerParams: [],
-		successStatuses: [200],
-		emptyStatuses: []
-	},
-	pc_source_instance_set_enabled: {
-		method: "POST",
-		path: "/v1/source-management/instance-set-enabled",
-		location: "body",
-		scopeMode: "none",
-		pathParameters: [],
-		queryParams: [],
-		headerParams: [],
-		successStatuses: [200],
-		emptyStatuses: []
-	},
-	source_configure: {
-		method: "POST",
-		path: "/v1/source-management/configure",
-		location: "body",
-		scopeMode: "none",
-		pathParameters: [],
-		queryParams: [],
-		headerParams: [],
-		successStatuses: [200],
-		emptyStatuses: []
-	},
-	load_source_write_plugin: {
-		method: "POST",
-		path: "/v1/source-management/write/load",
-		location: "body",
-		scopeMode: "none",
-		pathParameters: [],
-		queryParams: [],
-		headerParams: [],
-		successStatuses: [200],
-		emptyStatuses: []
-	},
-	source_channel_open: {
-		method: "POST",
-		path: "/v1/source-management/channel/open",
-		location: "body",
-		scopeMode: "none",
-		pathParameters: [],
-		queryParams: [],
-		headerParams: [],
-		successStatuses: [200],
-		emptyStatuses: []
-	},
-	source_channel_catalog: {
-		method: "POST",
-		path: "/v1/source-management/channel/catalog",
-		location: "body",
-		scopeMode: "none",
-		pathParameters: [],
-		queryParams: [],
-		headerParams: [],
-		successStatuses: [200],
-		emptyStatuses: []
-	},
-	source_channel_poll: {
-		method: "POST",
-		path: "/v1/source-management/channel/poll",
-		location: "body",
-		scopeMode: "none",
-		pathParameters: [],
-		queryParams: [],
-		headerParams: [],
-		successStatuses: [200],
-		emptyStatuses: []
-	},
-	source_channel_reply: {
-		method: "POST",
-		path: "/v1/source-management/channel/reply",
-		location: "body",
-		scopeMode: "none",
-		pathParameters: [],
-		queryParams: [],
-		headerParams: [],
-		successStatuses: [200],
-		emptyStatuses: []
-	},
-	source_channel_close: {
-		method: "POST",
-		path: "/v1/source-management/channel/close",
-		location: "body",
-		scopeMode: "none",
-		pathParameters: [],
-		queryParams: [],
-		headerParams: [],
-		successStatuses: [200],
-		emptyStatuses: []
-	},
-	source_instance_exchange: {
-		method: "POST",
-		path: "/v1/source-management/instances/{instance_id}/{operation}",
-		location: "body",
-		scopeMode: "none",
-		pathParameters: ["instance_id", "operation"],
-		queryParams: [],
-		headerParams: [],
-		successStatuses: [200],
-		emptyStatuses: []
-	},
 	plan_access_ownership: {
 		method: "POST",
 		path: "/v1/access/ownership/plan",
@@ -2026,6 +2017,17 @@ function resolveTransport(host, env, nativeUrl, nativeConsent, defaultUrl) {
 		allowInsecureHttp,
 		source: environmentUrl ? "environment" : pluginUrl ? "plugin" : saved.server_url ? "saved" : "default"
 	};
+}
+
+//#endregion
+//#region src/trace-context.ts
+/** Invalid observation metadata is ignored without changing memory behavior. */
+function traceContextHeaders(value) {
+	const parent = value?.traceparent;
+	if (typeof parent !== "string") return {};
+	const match = /^00-([a-f0-9]{32})-([a-f0-9]{16})-([a-f0-9]{2})$/.exec(parent);
+	if (!match || /^0+$/.test(match[1]) || /^0+$/.test(match[2])) return {};
+	return { traceparent: parent };
 }
 
 //#endregion
@@ -2174,6 +2176,7 @@ var PowerContextClient = class {
 		if (!(id in OPERATIONS)) throw new UnknownOperationError(id);
 		const spec = OPERATIONS[id];
 		const prepared = prepareRequest(spec, payload);
+		Object.assign(prepared.headers, traceContextHeaders(options.traceContext));
 		const url = `${this.baseUrl}${prepared.path}${prepared.query}`;
 		const init = this.buildInit(spec, prepared, signal, this.requestTimeoutMsFor(id));
 		if (init.signal?.aborted) throw new RequestNotSentError(prepared.path, this.transportCause(void 0, init.signal));
@@ -3012,12 +3015,27 @@ async function requestMemoryOperation(client, operationId, payload, scopeId, sig
 }
 
 //#endregion
-//#region src/secrets.ts
-const SECRET_MARKERS = [
-	"sk-",
-	"api_key",
-	"BEGIN PRIVATE"
+//#region src/prompt-privacy.ts
+const SECRET_PATTERNS = [
+	/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/giu,
+	/(?<![\w-])["']?(?:HTTP(?:_[A-Za-z0-9]+)*_|(?:[A-Za-z0-9]+-)*)(?:authorization|cookie)\b["'`*]*[ \t]*[:=]\**(?![ \t]*(?:true|false|yes|no|on|off|null|none|(?:\$\{\{[^{}\r\n]*\}\}|\$\{[A-Za-z_][A-Za-z0-9_]*\})|"(?:\$\{\{[^{}\r\n]*\}\}|\$\{[A-Za-z_][A-Za-z0-9_]*\})"|'(?:\$\{\{[^{}\r\n]*\}\}|\$\{[A-Za-z_][A-Za-z0-9_]*\})')[`")'\]}]*[,.;]?[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*(?:$|\r?\n(?![ \t])))[ \t]*[^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*/giu,
+	/(?<![\w-])["']?(?!(?:bos|eos|pad|unk|sep|cls|mask)_token\b)[\w-]*?(?:api[_ -]?key|access[_ -]?(?:key(?:[_-]id)?|token)|client[_ -]?secret|secret(?:[_ -]?key)?|private[_ -]?key|password|passwd|passphrase|token|authorization|cookie)\b["'`*]*[\s \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*[:=]\**(?![ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*(?:\r?\n[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+)?(?:true|false|yes|no|on|off|null|none|(?:\$\{\{[^{}\r\n]*\}\}|\$\{[A-Za-z_][A-Za-z0-9_]*\})|"(?:\$\{\{[^{}\r\n]*\}\}|\$\{[A-Za-z_][A-Za-z0-9_]*\})"|'(?:\$\{\{[^{}\r\n]*\}\}|\$\{[A-Za-z_][A-Za-z0-9_]*\})')(?:[\s,;)\]}`'" \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]|\.(?![^\s \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff])|$))[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*(?:\r?\n[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+)?(?:(?:bearer|basic)[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+)?(?:"[^"\r\n]*"|'[^'\r\n]*'|`[^`\r\n]*`|[^\s,;}\] \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+)/giu,
+	/(?<![\w-])bearer[\s \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+[A-Za-z0-9._~+/=-]{8,}(?![\w-])/giu,
+	/(?<![\w-])(?:sk-[A-Za-z0-9][A-Za-z0-9_-]{7,}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{8,}|gh[pousr]_[A-Za-z0-9_]{8,}|xox[baprs]-[A-Za-z0-9-]{8,})(?![\w-])/giu
 ];
+/** Return text with recognized credential-shaped values replaced. */
+function scrubSecrets(text, authorization) {
+	const credential = authorization?.replace(/^Bearer\s+/iu, "");
+	if (credential) text = text.replaceAll(credential, "[REDACTED]");
+	return SECRET_PATTERNS.reduce((scrubbed, pattern) => scrubbed.replace(pattern, "[REDACTED]"), text);
+}
+/** Detect secrets without rejecting ordinary words that merely contain a marker. */
+function containsSecret(text, authorization) {
+	return scrubSecrets(text, authorization) !== text;
+}
+
+//#endregion
+//#region src/secrets.ts
 const PAYLOAD_WRITES = new Set([
 	"remember_memory",
 	"capture_content_source",
@@ -3027,7 +3045,8 @@ const PAYLOAD_WRITES = new Set([
 	"change_atomic_memory_lifecycle"
 ]);
 const CONTENT_FIELDS = new Map([
-	["pc_source_add", ["input"]],
+	["pc_source_add", ["parameters"]],
+	["pc_source_target_set_enabled", ["parameters"]],
 	["create_scope", [
 		"title",
 		"summary",
@@ -3050,37 +3069,18 @@ const CONTENT_FIELDS = new Map([
 	["finalize_handoff", ["draft"]],
 	["commit_handoff", ["handoff"]]
 ]);
-const SECRET_PATTERNS = [
-	/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/giu,
-	/(?<![\w-])["']?\b(?:authorization|proxy-authorization|cookie|set-cookie)\b["']?[ \t]*[:=][ \t]*[^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*/giu,
-	/(?<![\w-])["']?\b(?:api[_ -]?key|access[_ -]?(?:key|token)|client[_ -]?secret|secret(?:[_ -]?key)?|private[_ -]?key|password|passwd|passphrase|token|authorization|cookie)\b["']?\s*[:=]\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|`[^`\r\n]*`|[^\s,;}\]]+)/giu,
-	/(?<![\w-])bearer\s+[A-Za-z0-9._~+/=-]{8,}(?![\w-])/giu,
-	/(?<![\w-])(?:sk-[A-Za-z0-9][A-Za-z0-9_-]{7,}|github_pat_[A-Za-z0-9_]{8,}|gh[pousr]_[A-Za-z0-9_]{8,}|xox[baprs]-[A-Za-z0-9-]{8,})(?![\w-])/giu
-];
-/** Return text with recognized credential-shaped values replaced. */
-function scrubSecrets(text, authorization) {
-	const credential = authorization?.replace(/^Bearer\s+/iu, "");
-	if (credential) text = text.replaceAll(credential, "[REDACTED]");
-	return SECRET_PATTERNS.reduce((scrubbed, pattern) => scrubbed.replace(pattern, "[REDACTED]"), text);
-}
-/** Detect secrets without rejecting ordinary words that merely contain a marker. */
-function containsSecret(text, authorization) {
-	return scrubSecrets(text, authorization) !== text;
-}
-function containsSecretMarker(text) {
-	return SECRET_MARKERS.some((marker) => text.includes(marker));
-}
-function containsSecretValue(value) {
-	if (typeof value === "string") return containsSecretMarker(value);
+function containsSecretValue(value, authorization) {
+	if (typeof value === "string") return containsSecret(value, authorization);
 	if (!value || typeof value !== "object") return false;
-	return Object.values(value).some(containsSecretValue);
+	return Object.values(value).some((item) => containsSecretValue(item, authorization));
 }
-function hasSecretContent(operation, payload) {
-	if (PAYLOAD_WRITES.has(operation)) return containsSecretValue(payload);
+/** Detect secret content in an explicit write with the same rule as automatic capture. */
+function hasSecretContent(operation, payload, authorization) {
+	if (PAYLOAD_WRITES.has(operation)) return containsSecretValue(payload, authorization);
 	const fields = CONTENT_FIELDS.get(operation);
 	if (!fields || !payload || typeof payload !== "object") return false;
 	const content = payload;
-	return fields.some((field) => containsSecretValue(content[field]));
+	return fields.some((field) => containsSecretValue(content[field], authorization));
 }
 
 //#endregion
@@ -3334,7 +3334,7 @@ async function invokeOperation(client, operationId, payload, scopeId, signal, on
 	if (!(operationId in OPERATIONS)) return toToolResult(new UnknownOperationError(operationId));
 	const id = operationId;
 	const body = injectScope(id, payload, scopeId);
-	if (hasSecretContent(id, body)) return toToolResult(new SecretRejectedError());
+	if (hasSecretContent(id, body, client.authorization)) return toToolResult(new SecretRejectedError());
 	try {
 		if (signal?.aborted) throw new TransportError("", signal.reason);
 		return encodeSuccess(await requestMemoryOperation(client, id, body, scopeId, signal) ?? await client.request(id, body, signal));
@@ -3354,8 +3354,105 @@ async function reportDirectFailure(runtime, event, error) {
 }
 
 //#endregion
+//#region src/git-worktree.ts
+const GIT_ARGUMENTS = [
+	"rev-parse",
+	"--show-toplevel",
+	"--path-format=absolute",
+	"--git-dir",
+	"--git-common-dir"
+];
+const UNKNOWN_FORMAT = "\n--path-format=absolute";
+const BARE_ARGUMENTS = ["rev-parse", "--is-bare-repository"];
+const runGit = promisify(execFile);
+/**
+* Return the paths whose workspace bindings apply to `directory`, the worktree's own first.
+*
+* The first path is the one the host has always keyed: with `gitRoot`, the Git top level as Git prints it, or
+* `directory` outside a work tree; otherwise `directory` itself. In a linked worktree of a non-bare repository, a
+* second path follows from the main worktree: its root with `gitRoot`, otherwise the path at `directory`'s position in
+* it. Each host keys both paths the way it keys the first, so the second matches a binding made in the main checkout,
+* and resolves them in this order, so the worktree's own binding wins. Binding and clearing use only the first.
+*
+* A linked worktree's Git directory differs from the common directory, and its main worktree is the parent of the
+* common directory when that directory is named `.git` and Git confirms that the repository is not bare. A main
+* checkout, including one whose Git directory is separate, gets no second path, and neither do bare repositories,
+* including one in a directory named `.git`, and submodules. A linked worktree of a checkout with a separate Git
+* directory falls back to the parent of that directory, since Git records no other main worktree. A second path that
+* is the same directory as `directory` is left out. Both Git calls together stay within `timeout`.
+*/
+async function workspacePaths(directory, gitRoot, timeout) {
+	const deadline = Date.now() + timeout;
+	const [top = "", gitDir = "", common = ""] = gitPaths(await gitOutput([
+		"-C",
+		directory,
+		...GIT_ARGUMENTS
+	], timeout));
+	const first = gitRoot && top ? top : directory;
+	const main = mainPath(directory, top, gitDir, common, gitRoot);
+	if (main === void 0) return [first];
+	return (await gitOutput([
+		"-C",
+		directory,
+		"--git-dir",
+		common,
+		...BARE_ARGUMENTS
+	], deadline - Date.now())).trim() === "false" ? [first, main] : [first];
+}
+async function gitOutput(args, timeout) {
+	if (timeout <= 0) return "";
+	try {
+		return (await runGit("git", args, {
+			encoding: "utf8",
+			timeout,
+			windowsHide: true
+		})).stdout;
+	} catch {
+		return "";
+	}
+}
+function gitPaths(output) {
+	const lines = output.replace(/\r\n/gu, "\n").replace(/\n+$/u, "");
+	const commonSplit = lines.lastIndexOf("\n");
+	const rest = commonSplit < 0 ? "" : lines.slice(0, commonSplit);
+	const gitDirSplit = rest.lastIndexOf("\n");
+	const head = gitDirSplit < 0 ? "" : rest.slice(0, gitDirSplit);
+	if (head.endsWith(UNKNOWN_FORMAT)) return [
+		head.slice(0, -23).trim(),
+		"",
+		""
+	];
+	return [
+		head.trim(),
+		rest.slice(gitDirSplit + 1),
+		lines.slice(commonSplit + 1)
+	];
+}
+function mainPath(directory, top, gitDir, common, gitRoot) {
+	if (!top || !gitDir || !common || !isAbsolute(gitDir) || !isAbsolute(common)) return void 0;
+	const commonDirectory = realPath(common);
+	if (realPath(gitDir) === commonDirectory || basename(commonDirectory) !== ".git") return void 0;
+	const mainRoot = dirname(commonDirectory);
+	const worktreeRoot = realPath(top);
+	if (mainRoot === worktreeRoot) return void 0;
+	if (gitRoot) return mainRoot;
+	const position = relative(worktreeRoot, realPath(directory));
+	if (position === ".." || position.startsWith(".." + sep) || isAbsolute(position)) return void 0;
+	const main = join(mainRoot, position);
+	return realPath(main) === realPath(directory) ? void 0 : main;
+}
+function realPath(path) {
+	try {
+		return realpathSync(path);
+	} catch {
+		return resolve(path);
+	}
+}
+
+//#endregion
 //#region src/scope.ts
 const UNSCOPED_MESSAGE = "PowerContext could not resolve the current Scope.";
+const GIT_TIMEOUT_MS = 500;
 function sessionCwd(cwd) {
 	const value = cwd?.trim();
 	return value ? value : void 0;
@@ -3366,6 +3463,10 @@ function workspaceBindingKey(cwd) {
 		kind: "workspace",
 		external_id: createHash("sha256").update(resolve(cwd)).digest("hex")
 	};
+}
+/** Return the workspace keys that resolution tries in order, with a linked worktree's main checkout after its own. */
+async function workspaceBindingKeys(cwd) {
+	return (await workspacePaths(cwd, false, GIT_TIMEOUT_MS)).map(workspaceBindingKey);
 }
 function formatScopeRouting(scopeId, cwd) {
 	const workspace = sessionCwd(cwd);
@@ -3378,11 +3479,12 @@ function formatScopeRouting(scopeId, cwd) {
 		"If this routing metadata is unavailable, report the Scope as unavailable instead of guessing an identifier."
 	].join("\n");
 }
-async function resolveScopeId(client, cwd, configuredScopeId, signal) {
+async function resolveScopeId(client, cwd, configuredScopeId, signal, allowDefault = true) {
 	const workspace = sessionCwd(cwd);
 	const value = (await client.request("resolve_scope_binding", {
 		explicit_scope_id: configuredScopeId,
-		binding_keys: workspace ? [workspaceBindingKey(workspace)] : []
+		...allowDefault ? {} : { allow_default: false },
+		binding_keys: workspace ? await workspaceBindingKeys(workspace) : []
 	}, signal)).value;
 	const scopeId = value && typeof value === "object" ? value.scope_id : void 0;
 	return typeof scopeId === "string" && scopeId.trim() ? scopeId : void 0;
@@ -3671,7 +3773,7 @@ const DEFAULTS = {
 	authorization: void 0,
 	scopeId: void 0,
 	timeoutMs: 4e3,
-	requestTimeoutMs: 1e3,
+	requestTimeoutMs: 3e3,
 	maxBytes: 8e3,
 	capturePrompts: true,
 	flushOnCapture: false,
@@ -3805,11 +3907,11 @@ const MCP_OPERATIONS = {
 	"list_scopes": { "readOnly": true },
 	"merge_atomic_memories": { "readOnly": false },
 	"pc_source_add": { "readOnly": false },
-	"pc_source_capabilities": { "readOnly": true },
-	"pc_source_instance_set_enabled": { "readOnly": false },
-	"pc_source_instances": { "readOnly": true },
+	"pc_source_runners": { "readOnly": true },
 	"pc_source_status": { "readOnly": true },
+	"pc_source_target_delete": { "readOnly": false },
 	"pc_source_target_set_enabled": { "readOnly": false },
+	"pc_source_target_transfer": { "readOnly": false },
 	"prepare_handoff_hint": { "readOnly": true },
 	"preview_atomic_memory_restoration": { "readOnly": true },
 	"propose_experience": { "readOnly": false },
@@ -3976,13 +4078,6 @@ function rawOperation(name$1) {
 	return Object.prototype.hasOwnProperty.call(MCP_OPERATIONS, operation) ? operation : void 0;
 }
 function usesScope(operation, args) {
-	if ([
-		"pc_source_capabilities",
-		"pc_source_add",
-		"pc_source_status",
-		"pc_source_target_set_enabled"
-	].includes(operation)) return "current";
-	if (operation === "pc_source_instances") return isRecord(args) && args.view === "control" ? "none" : "current";
 	const metadata$1 = OPERATIONS[operation];
 	if (metadata$1.pathParameters.some((parameter) => parameter === "scope_id")) return "current";
 	return metadata$1.scopeMode;
@@ -3994,14 +4089,14 @@ function matchesScope(argumentsValue, mode, scopeId) {
 	if (!isRecord(selection) || selection.mode !== "exact" || !Array.isArray(selection.scope_ids)) return false;
 	return selection.scope_ids.length === 1 && selection.scope_ids[0] === scopeId;
 }
-function registerMcpPolicy(ctx, resolveScope) {
+function registerMcpPolicy(ctx, resolveScope, authorization) {
 	ctx.on("tools/pre-execute", (async (exec, next) => {
 		const operation = rawOperation(exec.name);
 		if (!operation) return exec.name.startsWith(MCP_TOOL_PREFIX) ? {
 			kind: "deny",
 			reason: "This PowerContext MCP operation is unavailable in the plugin catalog. No MCP request was sent; install a matching plugin and Server."
 		} : next();
-		if (hasSecretContent(operation, exec.arguments)) return {
+		if (hasSecretContent(operation, exec.arguments, authorization)) return {
 			kind: "deny",
 			reason: "secret_rejected: PowerContext refuses to send likely secret content. No MCP request was sent."
 		};
@@ -4297,51 +4392,58 @@ async function runRecallPreStep(input) {
 		skipAll("downstream_rejected");
 		return downstream;
 	}
-	const signal = combineSignals([...input.signal ? [input.signal] : [], AbortSignal.timeout(input.config.timeoutMs)]);
-	const automaticInput = {
-		...input,
-		signal
-	};
-	if (signal.aborted) {
-		skipAll(cancellationReason(signal));
-		return downstream;
-	}
-	const messages = downstream.messages ?? [];
-	if (messages.length === 0) {
-		skipAll("no_messages");
-		return downstream;
-	}
-	const query = messagesToQuery(messages);
-	if (!query) {
-		skipAll("empty_input");
-		return downstream;
-	}
-	const recalled = await recallThenCapture(automaticInput, query, messagesToUserPrompt(messages), observation);
-	if (recalled.content) observation?.record("injection", { state: "running" });
-	if (!recalled.scopeId && !recalled.content || signal.aborted) {
-		observation?.skip("injection", signal.aborted ? cancellationReason(signal) : "no_prepared_content");
-		return downstream;
-	}
+	const deadline = new AbortController();
+	const timer = setTimeout(() => deadline.abort(new DOMException("Automatic operation timed out", "TimeoutError")), input.config.timeoutMs);
 	try {
-		if (signal.aborted) throw new TransportError("", signal.reason);
-		const additions = [];
-		if (recalled.scopeId && input.wrapScope) additions.push(input.wrapScope(formatScopeRouting(recalled.scopeId, input.cwd)));
-		if (recalled.content) additions.push(input.wrapContent(formatUntrustedContext(recalled.content)));
-		const decision = {
-			...downstream,
-			messages: [...downstream.messages ?? [], ...additions]
+		const signal = combineSignals([...input.signal ? [input.signal] : [], deadline.signal]);
+		const automaticInput = {
+			...input,
+			signal
 		};
-		if (recalled.content) observation?.record("injection", { state: "appended" });
-		else observation?.skip("injection", "no_prepared_content");
-		return decision;
-	} catch (error) {
-		observation?.record("injection", {
-			state: "unavailable",
-			code: "message_wrap_failed",
-			message: "The host message wrapper failed; no PowerContext message was appended."
-		});
-		reportFailure(input.log, "context_inject", error);
-		return downstream;
+		if (signal.aborted) {
+			skipAll(cancellationReason(signal));
+			return downstream;
+		}
+		const messages = downstream.messages ?? [];
+		if (messages.length === 0) {
+			skipAll("no_messages");
+			return downstream;
+		}
+		const query = messagesToQuery(messages);
+		if (!query) {
+			skipAll("empty_input");
+			return downstream;
+		}
+		const recalled = await recallThenCapture(automaticInput, query, messagesToUserPrompt(messages), observation);
+		if (recalled.content) observation?.record("injection", { state: "running" });
+		const cancelled = input.signal?.aborted === true;
+		if (!recalled.scopeId && !recalled.content || cancelled) {
+			observation?.skip("injection", cancelled ? cancellationReason(input.signal) : signal.aborted ? cancellationReason(signal) : "no_prepared_content");
+			return downstream;
+		}
+		try {
+			if (input.signal?.aborted) throw new TransportError("", input.signal.reason);
+			const additions = [];
+			if (recalled.scopeId && input.wrapScope) additions.push(input.wrapScope(formatScopeRouting(recalled.scopeId, input.cwd)));
+			if (recalled.content) additions.push(input.wrapContent(formatUntrustedContext(recalled.content)));
+			const decision = {
+				...downstream,
+				messages: [...downstream.messages ?? [], ...additions]
+			};
+			if (recalled.content) observation?.record("injection", { state: "appended" });
+			else observation?.skip("injection", "no_prepared_content");
+			return decision;
+		} catch (error) {
+			observation?.record("injection", {
+				state: "unavailable",
+				code: "message_wrap_failed",
+				message: "The host message wrapper failed; no PowerContext message was appended."
+			});
+			reportFailure(input.log, "context_inject", error);
+			return downstream;
+		}
+	} finally {
+		clearTimeout(timer);
 	}
 }
 async function recallThenCapture(input, query, userPrompt, observation) {
@@ -4377,6 +4479,10 @@ async function recallThenCapture(input, query, userPrompt, observation) {
 	}
 	observation?.scope(scopeId);
 	const content = await recallContent(input, query, scopeId, observation);
+	const settled = input.signal?.aborted ? {} : {
+		scopeId,
+		content: content ?? void 0
+	};
 	observation?.skip("capture", input.signal?.aborted ? cancellationReason(input.signal) : "no_user_text");
 	observation?.skip("flush", "capture_skipped");
 	if (userPrompt && !input.signal?.aborted) try {
@@ -4396,10 +4502,7 @@ async function recallThenCapture(input, query, userPrompt, observation) {
 		observation?.fail("capture", error, true, input.signal);
 		reportFailure(input.log, "capture_content_source", error);
 	}
-	return input.signal?.aborted ? {} : {
-		scopeId,
-		content: content ?? void 0
-	};
+	return settled;
 }
 
 //#endregion
@@ -4467,6 +4570,116 @@ function registerGuidance(ctx) {
 		order: 120,
 		text: GUIDANCE
 	});
+}
+
+//#endregion
+//#region src/companion-memory.ts
+/** Read-only, optional memory access for companions running in the same trusted DSH host. */
+const COMPANION_MEMORY_SERVICE = "powercontextCompanionMemory";
+const COMPANION_MEMORY_PROTOCOL = "powercontext.companion-memory.v1";
+/** Keep the running client's credentials and transport policy inside the host plugin. */
+function registerCompanionMemory(ctx, runtime) {
+	if (typeof ctx.provide !== "function" || typeof ctx.effect !== "function") return;
+	const lifetime = new AbortController();
+	const cwdFor = (sessionId) => {
+		const cwd = ctx.get("sessions")?.get?.(sessionId)?.header?.cwd;
+		return typeof cwd === "string" && cwd.trim() ? resolve(cwd) : void 0;
+	};
+	const service = {
+		protocol: COMPANION_MEMORY_PROTOCOL,
+		async prepare(request$2) {
+			if (typeof request$2.sessionId !== "string" || !request$2.sessionId.trim() || request$2.sessionId.length > 256) return {
+				status: "unavailable",
+				reason: "session-required"
+			};
+			const signal = AbortSignal.any([
+				lifetime.signal,
+				AbortSignal.timeout(Math.max(1, runtime.config.timeoutMs)),
+				...request$2.signal ? [request$2.signal] : []
+			]);
+			const unavailable = {
+				status: "unavailable",
+				reason: "connection-unavailable"
+			};
+			const run = async () => {
+				signal.throwIfAborted();
+				const cwd = cwdFor(request$2.sessionId);
+				if (!cwd) return {
+					status: "unavailable",
+					reason: "workspace-unavailable"
+				};
+				const scopeId = await runtime.resolveScope(cwd, signal, false).catch((error) => {
+					if (error instanceof ServerResponseError && [404, 409].includes(error.statusCode)) return void 0;
+					throw error;
+				});
+				signal.throwIfAborted();
+				if (!scopeId) return {
+					status: "unavailable",
+					reason: "scope-unavailable"
+				};
+				if (cwdFor(request$2.sessionId) !== cwd) return {
+					status: "unavailable",
+					reason: "workspace-unavailable"
+				};
+				const binding = {
+					bindingId: createHash("sha256").update(JSON.stringify([
+						runtime.config.baseUrl,
+						runtime.config.authorization ?? "",
+						cwd,
+						scopeId
+					])).digest("hex"),
+					scopeId,
+					workspace: basename(cwd) || cwd
+				};
+				if (request$2.query === void 0) return {
+					status: "connected",
+					...binding
+				};
+				if (typeof request$2.query !== "string") return unavailable;
+				const query = boundedRecallQuery(scrubSecrets(request$2.query, runtime.config.authorization));
+				if (!query) return {
+					status: "empty",
+					...binding
+				};
+				const requested = request$2.maxBytes ?? runtime.config.maxBytes;
+				if (!Number.isInteger(requested) || requested < 512 || requested > 32768) return unavailable;
+				const maxBytes = Math.min(requested, runtime.config.maxBytes);
+				const result = await runtime.client.request("prepare_context", {
+					scope_id: scopeId,
+					query,
+					max_bytes: maxBytes,
+					assembly: { sections: [{
+						family: "memory",
+						limit: 3
+					}] }
+				}, signal, { traceContext: request$2.traceContext });
+				signal.throwIfAborted();
+				if (cwdFor(request$2.sessionId) !== cwd) return {
+					status: "unavailable",
+					reason: "workspace-unavailable"
+				};
+				const prepared = validatePreparedContext(result.kind === "json" ? result.value : void 0, "/v1/context/prepare", maxBytes);
+				return {
+					status: prepared.status,
+					...binding,
+					...prepared.content ? { content: prepared.content } : {}
+				};
+			};
+			let onAbort = () => {};
+			const cancelled = new Promise((resolveCancelled) => {
+				onAbort = () => resolveCancelled(unavailable);
+				if (signal.aborted) onAbort();
+				else signal.addEventListener("abort", onAbort, { once: true });
+			});
+			try {
+				return await Promise.race([run().catch(() => unavailable), cancelled]);
+			} finally {
+				signal.removeEventListener("abort", onAbort);
+			}
+		}
+	};
+	ctx.provide(COMPANION_MEMORY_SERVICE, service);
+	ctx.effect(() => () => lifetime.abort());
 }
 
 //#endregion
@@ -5532,7 +5745,7 @@ function createRuntime(ctx, config) {
 		status: new RuntimeStatus(),
 		client,
 		config: resolved,
-		resolveScope: (cwd, signal) => resolveScopeId(client, cwd, resolved.scopeId, signal),
+		resolveScope: (cwd, signal, allowDefault) => resolveScopeId(client, cwd, resolved.scopeId, signal, allowDefault),
 		log: (event) => {
 			const line = JSON.stringify({
 				component: "powercontext.dsh",
@@ -5635,15 +5848,16 @@ async function apply(ctx, config) {
 	const llmMod = await loadPeer("@deepseek-ai/dsh-llm");
 	const runtime = createRuntime(ctx, config);
 	const sessionScope = createSessionScopeResolver(runtime);
-	registerMcpPolicy(ctx, sessionScope.forTool);
+	registerMcpPolicy(ctx, sessionScope.forTool, runtime.config.authorization);
 	registerSkill(ctx);
 	registerGuidance(ctx);
 	registerRecall(ctx, runtime, llmMod.createUserMessage, sessionScope.forPreStep);
 	registerCommands(ctx, runtime);
+	registerCompanionMemory(ctx, runtime);
 	registerStatusBridge(ctx, runtime);
 	registerUpdateBridge(ctx, runtime);
 	await registerMcp(ctx, runtime.config);
 }
 
 //#endregion
-export { Config, apply, inject, name };
+export { COMPANION_MEMORY_PROTOCOL, COMPANION_MEMORY_SERVICE, Config, apply, inject, name };

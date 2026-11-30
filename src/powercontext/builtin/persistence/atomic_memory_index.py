@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import math
+import struct
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from hashlib import sha256
@@ -40,6 +41,7 @@ from powercontext.builtin.artifacts.search import (
     RecallChannelWeights,
     analyze_text,
     fts_query_requirements,
+    fts_required_matches,
     lexical_search_score,
 )
 from powercontext.builtin.inference import EmbeddingModel
@@ -49,12 +51,16 @@ from powercontext.builtin.persistence.atomic_memory_evidence import (
 )
 from powercontext.builtin.persistence.atomic_memory_evidence_schema import ATOMIC_MEMORY_EVIDENCE_TABLES
 from powercontext.builtin.persistence.atomic_memory_index_schema import (
+    ATOMIC_MEMORY_ALIAS_FORMAT,
     ATOMIC_MEMORY_EVIDENCE_PROJECTION_TABLE,
     ATOMIC_MEMORY_PROJECTION_FORMAT,
+    atomic_memory_alias_table,
 )
+from powercontext.builtin.persistence.database import SELECTION_BATCH_SIZE
 from powercontext.builtin.persistence.sources import SourceRepository
 from powercontext.builtin.persistence.tables import ARTIFACT_TAGS_TABLE
 from powercontext.builtin.tags import TagFilter
+from powercontext.sources import SourceRef
 from powercontext.sources.evidence import SourceEvidence
 
 AtomicMemorySearchMode = Literal["fts", "vector", "hybrid"]
@@ -222,6 +228,7 @@ class AtomicMemoryIndex(Protocol):
     """Caller-owned projection transactions, including initialization and current-row validation."""
 
     table: Table
+    alias_table: Table
     tables: tuple[Table, ...]
     capabilities: AtomicMemoryIndexCapabilities
 
@@ -243,6 +250,16 @@ class AtomicMemoryIndex(Protocol):
         sources: Sequence[SourceEvidence],
         /,
     ) -> AtomicMemoryEvidenceAnnotation: ...
+
+    async def capture_evidence_many(
+        self,
+        connection: AsyncConnection,
+        scope_id: str,
+        revisions: Sequence[tuple[ArtifactRef, Sequence[SourceRef]]],
+        /,
+        *,
+        sources: SourceRepository,
+    ) -> None: ...
 
     async def read_evidence(
         self, connection: AsyncConnection, scope_id: str, artifact_ref: ArtifactRef, /
@@ -279,7 +296,21 @@ class AtomicMemoryIndex(Protocol):
         """
         ...
 
+    async def related_ranks(
+        self, connection: AsyncConnection, scope_id: str, request: AtomicMemoryRelatedRequest, /
+    ) -> tuple[AtomicMemoryRelatedRank, ...]:
+        """Observe complete ranks in one statement; later body admission uses their exact versions."""
+        ...
+
     async def enumerate_related_with_heads(
+        self, connection: AsyncConnection, scope_id: str, request: AtomicMemoryRelatedRequest, /
+    ) -> tuple[tuple[AtomicMemoryIndexHit, ...], dict[str, dict[str, object]]]: ...
+
+    async def aliased_related_ranks(
+        self, connection: AsyncConnection, scope_id: str, request: AtomicMemoryRelatedRequest, /
+    ) -> tuple[AtomicMemoryRelatedRank, ...]: ...
+
+    async def enumerate_aliased_related(
         self, connection: AsyncConnection, scope_id: str, request: AtomicMemoryRelatedRequest, /
     ) -> tuple[tuple[AtomicMemoryIndexHit, ...], dict[str, dict[str, object]]]: ...
 
@@ -353,17 +384,15 @@ class AtomicMemoryProjectionPublisher:
             embedding_input_hash=None if vector is None else atomic_memory_embedding_input_hash(kind, body),
         )
 
-    async def capture_evidence(self, connection: AsyncConnection, scope_id: str, record: Any) -> None:
-        """Accept history only for a committed body write, never state-only republishing."""
-
-        artifact = record.artifact
-        if (
-            self._sources is not None
-            and await self.index.read_evidence(connection, scope_id, artifact.as_ref()) is None
-        ):
-            evidence = await self._sources.evidence(connection, scope_id, artifact.lineage.sources)
-            annotation = await self.index.save_evidence(connection, scope_id, artifact.as_ref(), evidence)
-            await self.index.project_evidence(connection, annotation)
+    async def capture_evidence_many(self, connection: AsyncConnection, scope_id: str, records: Sequence[Any]) -> None:
+        if self._sources is None or not records:
+            return
+        await self.index.capture_evidence_many(
+            connection,
+            scope_id,
+            tuple((record.artifact.as_ref(), record.artifact.lineage.sources) for record in records),
+            sources=self._sources,
+        )
 
     async def publish(
         self,
@@ -372,12 +401,10 @@ class AtomicMemoryProjectionPublisher:
         record: Any,
         prepared: PreparedAtomicMemoryProjection,
     ) -> None:
-        artifact = record.artifact
         if record.state.state != "active":
-            await self.remove(connection, scope_id, artifact.artifact_id)
+            await self.retire(connection, scope_id, record)
             return
-        tags = await load_atomic_memory_tags(connection, scope_id, artifact.artifact_id)
-        await self.index.replace_many(connection, scope_id, (self._projection(record, prepared, tags),))
+        await self.publish_many(connection, scope_id, ((record, prepared),))
 
     async def publish_many(
         self,
@@ -385,11 +412,16 @@ class AtomicMemoryProjectionPublisher:
         scope_id: str,
         records: Sequence[tuple[Any, PreparedAtomicMemoryProjection]],
     ) -> None:
-        """Publish independent, newly created and untagged revisions in one transaction."""
+        """Publish active revisions with their current tags in the caller's transaction."""
+        tags = await load_atomic_memory_tags_many(
+            connection, scope_id, tuple(record.artifact.artifact_id for record, _ in records)
+        )
         await self.index.replace_many(
             connection,
             scope_id,
-            tuple(self._projection(record, prepared, ()) for record, prepared in records),
+            tuple(
+                self._projection(record, prepared, tags[record.artifact.artifact_id]) for record, prepared in records
+            ),
         )
 
     def _projection(
@@ -412,23 +444,136 @@ class AtomicMemoryProjectionPublisher:
     async def remove(self, connection: AsyncConnection, scope_id: str, artifact_id: str) -> None:
         await self.index.delete(connection, scope_id, artifact_id)
 
+    async def retire(self, connection: AsyncConnection, scope_id: str, record: Any) -> None:
+        """Retire in the authority transaction, preserving the original stored vector."""
+        artifact_id = record.artifact.artifact_id
+        alias = self.index.alias_table
+        if record.state.state == "merged":
+            current = self.index.table
+            row = (
+                (
+                    await connection.execute(
+                        select(current).where(current.c.scope_id == scope_id, current.c.artifact_id == artifact_id)
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if row is not None:
+                await self._save_alias(connection, scope_id, record, row)
+        else:
+            await connection.execute(
+                delete(alias).where(alias.c.scope_id == scope_id, alias.c.alias_artifact_id == artifact_id)
+            )
+        await self.remove(connection, scope_id, artifact_id)
+
+    async def rebuild_alias(
+        self, connection: AsyncConnection, scope_id: str, record: Any, prepared: PreparedAtomicMemoryProjection
+    ) -> None:
+        """Publish authority-derived historical content prepared outside the write."""
+        if record.state.state != "merged":
+            raise AtomicMemoryIndexError("state", "Alias publication requires merged authority")
+        self.validate_prepared(prepared)
+        if prepared.kind != record.artifact.content.kind or prepared.text != record.artifact.content.text:
+            raise AtomicMemoryIndexError("prepared-content", "Alias preparation differs from authority")
+        values = {
+            "kind": prepared.kind,
+            "text": prepared.text,
+            "searchable_text": prepared.searchable_text,
+            "embedding": None
+            if prepared.embedding is None
+            else (
+                struct.pack(f"<{len(prepared.embedding)}f", *prepared.embedding)
+                if connection.dialect.name == "sqlite"
+                else prepared.embedding
+            ),
+            "profile_fingerprint": prepared.profile_fingerprint,
+            "embedding_input_hash": prepared.embedding_input_hash,
+        }
+        await self.retire(connection, scope_id, record)
+        await self._save_alias(connection, scope_id, record, values)
+
+    async def rebuild_alias_from_row(self, connection: AsyncConnection, scope_id: str, record: Any, row: Any) -> None:
+        """Repair alias authority metadata while retaining compatible vector bytes."""
+        content = record.artifact.content
+        expected_hash = (
+            None if self.profile_fingerprint is None else atomic_memory_embedding_input_hash(content.kind, content.text)
+        )
+        if record.state.state != "merged":
+            raise AtomicMemoryIndexError("state", "Alias publication requires merged authority")
+        if (
+            row["kind"] != content.kind
+            or row["text"] != content.text
+            or row["searchable_text"] != analyze_text(atomic_memory_embedding_input(content.kind, content.text))
+            or row["profile_fingerprint"] != self.profile_fingerprint
+            or row["embedding_input_hash"] != expected_hash
+            or (row["embedding"] is None) != (self.profile_fingerprint is None)
+        ):
+            raise AtomicMemoryIndexError("embedding-profile", "Retained alias content or embedding profile changed")
+        await self.retire(connection, scope_id, record)
+        await self._save_alias(connection, scope_id, record, row)
+
+    async def _save_alias(self, connection: AsyncConnection, scope_id: str, record: Any, row: Any) -> None:
+        table = self.index.alias_table
+        values = {
+            name: row[name]
+            for name in ("kind", "text", "searchable_text", "embedding", "profile_fingerprint", "embedding_input_hash")
+        }
+        values.update(
+            scope_id=scope_id,
+            alias_artifact_id=record.artifact.artifact_id,
+            target_artifact_id=record.state.merged_into_id,
+            alias_revision=record.artifact.revision,
+            merged_state_version=record.state.state_version,
+            projection_format=ATOMIC_MEMORY_ALIAS_FORMAT,
+        )
+        if connection.dialect.name == "sqlite":
+            statement = sqlite_insert(table).values(**values)
+            statement = statement.on_conflict_do_update(
+                index_elements=("scope_id", "alias_artifact_id"),
+                set_={
+                    name: getattr(statement.excluded, name)
+                    for name in values
+                    if name not in {"scope_id", "alias_artifact_id"}
+                },
+            )
+        else:
+            statement = mysql_insert(table).values(**values)
+            statement = statement.on_duplicate_key_update(**{
+                name: getattr(statement.inserted, name)
+                for name in values
+                if name not in {"scope_id", "alias_artifact_id"}
+            })
+        await connection.execute(statement)
+
 
 async def load_atomic_memory_tags(connection: AsyncConnection, scope_id: str, artifact_id: str) -> tuple[str, ...]:
-    rows = (
-        await connection.execute(
-            select(ARTIFACT_TAGS_TABLE.c.tag_key)
-            .where(
-                ARTIFACT_TAGS_TABLE.c.scope_id == scope_id,
-                ARTIFACT_TAGS_TABLE.c.family == "atomic-memory",
-                ARTIFACT_TAGS_TABLE.c.artifact_id == artifact_id,
-                ARTIFACT_TAGS_TABLE.c.target_type == "artifact",
-                ARTIFACT_TAGS_TABLE.c.target_id == artifact_id,
+    return (await load_atomic_memory_tags_many(connection, scope_id, (artifact_id,)))[artifact_id]
+
+
+async def load_atomic_memory_tags_many(
+    connection: AsyncConnection, scope_id: str, artifact_ids: Sequence[str]
+) -> dict[str, tuple[str, ...]]:
+    tags: dict[str, list[str]] = {identity: [] for identity in artifact_ids}
+    identities = tuple(tags)
+    for offset in range(0, len(identities), SELECTION_BATCH_SIZE):
+        rows = (
+            await connection.execute(
+                select(ARTIFACT_TAGS_TABLE.c.artifact_id, ARTIFACT_TAGS_TABLE.c.tag_key)
+                .where(
+                    ARTIFACT_TAGS_TABLE.c.scope_id == scope_id,
+                    ARTIFACT_TAGS_TABLE.c.family == "atomic-memory",
+                    ARTIFACT_TAGS_TABLE.c.artifact_id.in_(identities[offset : offset + SELECTION_BATCH_SIZE]),
+                    ARTIFACT_TAGS_TABLE.c.target_type == "artifact",
+                    ARTIFACT_TAGS_TABLE.c.target_id == ARTIFACT_TAGS_TABLE.c.artifact_id,
+                )
+                .order_by(ARTIFACT_TAGS_TABLE.c.artifact_id, ARTIFACT_TAGS_TABLE.c.tag_key)
+                .with_for_update()
             )
-            .order_by(ARTIFACT_TAGS_TABLE.c.tag_key)
-            .with_for_update()
-        )
-    ).scalars()
-    return tuple(str(row) for row in rows)
+        ).mappings()
+        for row in rows:
+            tags[row["artifact_id"]].append(str(row["tag_key"]))
+    return {identity: tuple(values) for identity, values in tags.items()}
 
 
 def atomic_memory_embedding_input(kind: str, body: str, /) -> str:
@@ -472,6 +617,56 @@ def oceanbase_fts_coverage_sql(terms: tuple[str, ...], /) -> tuple[str, dict[str
             for index in range(0, len(coverage), 2)
         ]
     return coverage[0] if coverage else "0", parameters
+
+
+def _memory_words_requirement(word_count: int, floor: AdmissionFloor | None) -> int:
+    floor = DEFAULT_ADMISSION_FLOOR if floor is None else floor
+    return max(floor.lexical_min_matched_terms, math.ceil(word_count * floor.lexical_coverage))
+
+
+def atomic_memory_related_requirement(
+    term_count: int, word_count: int, /, *, floor: AdmissionFloor | None = None
+) -> int:
+    """Return how many distinct candidate terms a stored memory must contain to be related.
+
+    The shared terms must meet the lexical admission threshold for the candidate's ``term_count`` distinct terms, or
+    number at least the minimum match count and cover the coverage fraction of the memory's own ``word_count`` indexed
+    words. The requirement never grows beyond what a short memory can supply, so a long candidate still finds a short
+    memory of the same fact. Prepare-time search keeps the query-only threshold.
+    """
+
+    return min(fts_required_matches(term_count, floor=floor), _memory_words_requirement(word_count, floor))
+
+
+def atomic_memory_related_requirement_sql(
+    term_count: int, dialect: Literal["sqlite", "mysql"], /, *, floor: AdmissionFloor | None = None
+) -> tuple[str, dict[str, object], int]:
+    """Render ``atomic_memory_related_requirement`` over each row's indexed words.
+
+    Returns the SQL expression, its parameters, and the lowest requirement any row can have. A shared-term count is an
+    integer, so comparing it with ``words * coverage`` equals comparing it with that product's ceiling. Both backends
+    multiply in double precision, as Python does, so SQL and Python admit the same rows.
+    """
+
+    floor = DEFAULT_ADMISSION_FLOOR if floor is None else floor
+    required = fts_required_matches(term_count, floor=floor)
+    parameters: dict[str, object] = {"fts_related_required": required}
+    lowest = min(required, floor.lexical_min_matched_terms)
+    if lowest == required:
+        return ":fts_related_required", parameters, lowest
+    length, least, greatest = ("length", "MIN", "MAX") if dialect == "sqlite" else ("CHAR_LENGTH", "LEAST", "GREATEST")
+    # Analyzed text joins encoded words with single spaces; encoded words never contain one.
+    words = (
+        f"(CASE WHEN searchable_text = '' THEN 0 ELSE {length}(searchable_text) - "
+        f"{length}(REPLACE(searchable_text, ' ', '')) + 1 END)"
+    )
+    parameters.update(
+        fts_related_min_matched=floor.lexical_min_matched_terms, fts_related_coverage=float(floor.lexical_coverage)
+    )
+    expression = (
+        f"{least}(:fts_related_required, {greatest}(:fts_related_min_matched, {words} * :fts_related_coverage))"
+    )
+    return expression, parameters, lowest
 
 
 def atomic_memory_filter_sql(
@@ -738,6 +933,49 @@ def combine_atomic_memory_channels(  # noqa: C901
     )
 
 
+def atomic_memory_related_vector_sql(eligibility: str, distance: str, invalid: str, /) -> str:
+    """Validate the whole eligible set and rank its admitted vectors in one read."""
+    return (
+        "WITH ranked AS (SELECT artifact_id, revision, state_version, kind, "  # noqa: S608
+        f"CASE WHEN {invalid} THEN NULL ELSE {distance} END AS distance, "
+        f"MAX(CASE WHEN {invalid} THEN 1 ELSE 0 END) OVER () AS invalid_vectors, "
+        "ROW_NUMBER() OVER () AS position FROM pc_atomic_memory_current "
+        f"WHERE scope_id = :scope_id AND ({eligibility})) "
+        "SELECT artifact_id, revision, state_version, kind, distance, invalid_vectors FROM ranked "
+        "WHERE (invalid_vectors = 0 AND distance <= :max_distance) "
+        "OR (invalid_vectors = 1 AND position = 1) ORDER BY distance, artifact_id"
+    )
+
+
+def atomic_memory_checked_vector_ranks(rows: Any, /) -> tuple[AtomicMemoryRelatedRank, ...]:
+    """Reject an incomplete eligible set, including rows outside the query distance."""
+    rows = tuple(rows)
+    if rows and rows[0]["invalid_vectors"]:
+        raise AtomicMemoryIndexError(
+            "incomplete-vector", "Eligible Atomic Memory vectors are incomplete or use another profile"
+        )
+    return atomic_memory_channel_ranks(rows, vector=True)
+
+
+def atomic_memory_related_hybrid_sql(fts: str, vector: str, /) -> str:
+    """Observe both channels and vector completeness at the same statement snapshot."""
+    return (
+        f"WITH text_ranks AS ({fts}), vector_ranks AS ({vector}) "  # noqa: S608
+        "SELECT 'text' AS channel, artifact_id, revision, state_version, kind, "
+        "score, raw_score, score_metric, NULL AS distance, 0 AS invalid_vectors FROM text_ranks "
+        "UNION ALL SELECT 'vector' AS channel, artifact_id, revision, state_version, kind, "
+        "NULL AS score, NULL AS raw_score, NULL AS score_metric, distance, invalid_vectors FROM vector_ranks "
+        "ORDER BY channel, score DESC, distance, artifact_id"
+    )
+
+
+def atomic_memory_hybrid_ranks(rows: Any, /) -> tuple[AtomicMemoryRelatedRank, ...]:
+    rows = tuple(rows)
+    vectors = atomic_memory_checked_vector_ranks(row for row in rows if row["channel"] == "vector")
+    lexical = atomic_memory_channel_ranks(row for row in rows if row["channel"] == "text")
+    return combine_atomic_memory_related_ranks(lexical, vectors)
+
+
 def atomic_memory_channel_ranks(rows: Any, /, *, vector: bool = False) -> tuple[AtomicMemoryRelatedRank, ...]:
     """Decode lightweight channel ranks without reading projection or authority bodies."""
 
@@ -810,8 +1048,10 @@ class RelationalAtomicMemoryIndex:
         if profile is not None and (profile.dimension < 1 or profile.distance != "l2"):
             raise AtomicMemoryIndexError("embedding-profile", "Atomic Memory requires a positive L2 embedding profile")
         self.table = table
+        self.alias_table = atomic_memory_alias_table(table.c.embedding.type)
         self.tables: tuple[Table, ...] = (
             table,
+            self.alias_table,
             ATOMIC_MEMORY_EVIDENCE_PROJECTION_TABLE,
             *ATOMIC_MEMORY_EVIDENCE_TABLES,
         )
@@ -830,6 +1070,17 @@ class RelationalAtomicMemoryIndex:
         /,
     ) -> AtomicMemoryEvidenceAnnotation:
         return await self._evidence.save(connection, scope_id, artifact_ref, sources)
+
+    async def capture_evidence_many(
+        self,
+        connection: AsyncConnection,
+        scope_id: str,
+        revisions: Sequence[tuple[ArtifactRef, Sequence[SourceRef]]],
+        /,
+        *,
+        sources: SourceRepository,
+    ) -> None:
+        await self._evidence.capture_many(connection, scope_id, revisions, sources=sources)
 
     async def read_evidence(
         self, connection: AsyncConnection, scope_id: str, artifact_ref: ArtifactRef, /
@@ -909,6 +1160,47 @@ class RelationalAtomicMemoryIndex:
         else:
             raise AtomicMemoryIndexError("dialect", "Atomic Memory projection needs SQLite or MySQL")
         await connection.execute(statement, values)
+        if self.alias_table not in self.tables:
+            # Frozen historical conversion publishes before the alias revision.
+            # Only the registered current layout owns outgoing alias cleanup.
+            return
+        for offset in range(0, len(projections), 900):
+            await connection.execute(
+                delete(self.alias_table).where(
+                    self.alias_table.c.scope_id == scope_id,
+                    self.alias_table.c.alias_artifact_id.in_([
+                        item.artifact_ref.artifact_id for item in projections[offset : offset + 900]
+                    ]),
+                )
+            )
+
+    async def aliased_related_ranks(
+        self, connection: AsyncConnection, scope_id: str, request: AtomicMemoryRelatedRequest, /
+    ) -> tuple[AtomicMemoryRelatedRank, ...]:
+        from powercontext.builtin.persistence.atomic_memory_alias import aliased_related_ranks
+
+        self.validate_request(request)
+        return await aliased_related_ranks(self, connection, scope_id, request)
+
+    async def enumerate_aliased_related(
+        self, connection: AsyncConnection, scope_id: str, request: AtomicMemoryRelatedRequest, /
+    ) -> tuple[tuple[AtomicMemoryIndexHit, ...], dict[str, dict[str, object]]]:
+        ranks = await self.aliased_related_ranks(connection, scope_id, request)
+        hits: list[AtomicMemoryIndexHit] = []
+        heads: dict[str, dict[str, object]] = {}
+        for offset in range(0, len(ranks), request.page_size):
+            page_ranks = ranks[offset : offset + request.page_size]
+            rows = (
+                await connection.execute(
+                    text(atomic_memory_body_select()).bindparams(bindparam("body_ids", expanding=True)),
+                    {"scope_id": scope_id, "body_ids": [rank.artifact_ref.artifact_id for rank in page_ranks]},
+                )
+            ).mappings()
+            texts, page_heads = atomic_memory_bodies_from_rows(rows)
+            page = atomic_memory_page_from_ranks(page_ranks, texts, page_heads, None)
+            hits.extend(page.hits)
+            heads.update(page.heads)
+        return tuple(hits), heads
 
     def _projection_values(self, scope_id: str, projection: AtomicMemoryProjection) -> dict[str, object]:
         if projection.artifact_ref.family != "atomic-memory":
@@ -990,11 +1282,11 @@ class RelationalAtomicMemoryIndex:
         if request.mode in {"fts", "hybrid"}:
             terms, required = fts_query_requirements(request.query, floor=request.admission)
             _, lower_required = fts_query_requirements(request.query, floor=floor)
+            if request.mode == "fts" and (lower_required >= required or lower_required > len(terms)):
+                return False
             if terms:
-                if dialect == "sqlite":
-                    lexical, coverage_parameters = sqlite_fts_coverage_sql(terms)
-                else:
-                    lexical, coverage_parameters = oceanbase_fts_coverage_sql(terms)
+                coverage_sql = sqlite_fts_coverage_sql if dialect == "sqlite" else oceanbase_fts_coverage_sql
+                lexical, coverage_parameters = coverage_sql(terms)
                 parameters.update(coverage_parameters)
                 parameters.update(probe_required=required, probe_lower_required=lower_required)
                 current.append(f"(({lexical}) >= :probe_required)")
@@ -1020,10 +1312,14 @@ class RelationalAtomicMemoryIndex:
         if not recoverable:
             return False
         new_channels = [f"({lower} AND NOT {admitted})" for admitted, lower in zip(current, recoverable, strict=True)]
-        probe = (
-            "SELECT 1 FROM pc_atomic_memory_current WHERE scope_id = :scope_id "  # noqa: S608
-            f"AND ({eligibility}) AND ({' OR '.join(new_channels)}) LIMIT 1"
-        )
+        # Keep channel predicates in separate query blocks. Expanding their OR
+        # inside one WHERE can make OceanBase duplicate long lexical expressions
+        # while planning, before it has inspected any eligible rows.
+        probes = [
+            "EXISTS (SELECT 1 FROM pc_atomic_memory_current WHERE scope_id = :scope_id "  # noqa: S608
+            f"AND ({eligibility}) AND {channel} LIMIT 1)"
+            for channel in new_channels
+        ]
         invalid = "0 = 1"
         profile = self.profile
         if request.mode in {"vector", "hybrid"} and profile is not None:
@@ -1039,7 +1335,7 @@ class RelationalAtomicMemoryIndex:
                 "OR profile_fingerprint IS NULL OR profile_fingerprint <> :profile "
                 f"OR projection_format <> :projection_format{length}) LIMIT 1)"
             )
-        statement = text(f"SELECT CASE WHEN {invalid} THEN -1 ELSE EXISTS ({probe}) END")
+        statement = text(f"SELECT CASE WHEN {invalid} THEN -1 ELSE ({' OR '.join(probes)}) END")
         if request.mode in {"vector", "hybrid"} and dialect == "mysql":
             statement = statement.bindparams(bindparam("probe_vector", type_=self.table.c.embedding.type))
         result = await connection.scalar(statement, parameters)
@@ -1117,6 +1413,8 @@ __all__ = [
     "atomic_memory_page_from_ranks",
     "atomic_memory_page_slice",
     "atomic_memory_profile_fingerprint",
+    "atomic_memory_related_requirement",
+    "atomic_memory_related_requirement_sql",
     "combine_atomic_memory_channels",
     "combine_atomic_memory_related_ranks",
     "load_atomic_memory_tags",

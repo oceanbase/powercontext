@@ -111,8 +111,10 @@ def mysql_inventory(
         ):
             raise MigrationError(
                 "unsupported_plugin_data",
-                "Plugins of the removed Artifact plugin framework still hold data; export it and remove those"
-                " plugins on the previous version before upgrading.",
+                "Plugins of the removed Artifact plugin framework still hold data; no supported in-place upgrade path"
+                " is available. Unloading plugins or exporting archives does not clear retained framework records."
+                " Keep this database on the previous version; do not manually delete framework records to bypass"
+                " this check.",
             )
     except DBAPIError as error:
         raise MigrationError(
@@ -389,6 +391,7 @@ class MySQLSchema:
         tables = dict(_parse_table(sql) for sql in definitions.values())
         atomic_name = "pc_atomic_memory_current"
         atomic = tables.pop(atomic_name)
+        self._extend_alias_vectors(atomic["columns"]["embedding"], profile.profile.dimension)
         source, target, *later = self.revisions
         for revision in self.revisions:
             for state in [*self._prefixes[revision], self._schemas[revision]]:
@@ -420,6 +423,22 @@ class MySQLSchema:
             for state in [*self._prefixes[revision], self._schemas[revision]]:
                 state["tables"][declaration_name] = copy.deepcopy(declaration)
         self.affected_objects = tuple(dict.fromkeys([*self.affected_objects, *tables, declaration_name]))
+
+    def _extend_alias_vectors(self, embedding_column: dict[str, Any], dimension: int) -> None:
+        alias_name = "pc_atomic_memory_alias"
+        # Alias vectors share the deployment's exact native embedding type.
+        # Keep the released profile resource unchanged; only revisions which
+        # introduce the alias relation receive this specialization.
+        for revision in self.revisions:
+            for state in [*self._prefixes[revision], self._schemas[revision]]:
+                if alias_name in state["tables"]:
+                    state["tables"][alias_name]["columns"]["embedding"] = copy.deepcopy(embedding_column)
+            self._statements[revision] = tuple(
+                re.sub(r"\bembedding BLOB\b", f"embedding VECTOR({dimension})", sql)
+                if sql.startswith(f"CREATE TABLE {alias_name} (")
+                else sql
+                for sql in self._statements[revision]
+            )
 
     def _matches(self, inventory: dict[str, Any], expected: dict[str, Any]) -> bool:
         actual = {**inventory, "tables": dict(inventory["tables"])}
@@ -1086,28 +1105,42 @@ def _table_matches(table: dict[str, Any], expected: dict[str, Any]) -> bool:
 
 def compatible_inventory(actual: dict[str, Any], expected: dict[str, Any]) -> bool:
     """Require managed semantics while allowing independently owned objects."""
-    required = copy.deepcopy(expected)
-    observed = copy.deepcopy(actual)
-    names = set(required["tables"])
-    if not names <= observed["tables"].keys():
+    names = expected["tables"].keys()
+    if actual.keys() != expected.keys() or not names <= actual["tables"].keys():
         return False
-    observed["tables"] = {name: observed["tables"][name] for name in names}
-    observed["views"] = [view for view in observed["views"] if view in required["views"]]
-    observed["triggers"] = [trigger for trigger in observed["triggers"] if trigger.get("Table") in names]
-    for name, target in required["tables"].items():
-        table = observed["tables"][name]
-        for column in set(table["columns"]) - target["columns"].keys():
+    observed = {
+        **actual,
+        "views": [view for view in actual["views"] if view in expected["views"]],
+        "triggers": [trigger for trigger in actual["triggers"] if trigger.get("Table") in names],
+    }
+    if any(value != expected[key] for key, value in observed.items() if key != "tables"):
+        return False
+    for name, target in expected["tables"].items():
+        table = actual["tables"][name]
+        columns = target["columns"].keys()
+        if not columns <= table["columns"].keys():
+            return False
+        for column in table["columns"].keys() - columns:
             definition = table["columns"][column]
             if not definition["nullable"] and definition["default"] is None:
                 return False
-            del table["columns"][column]
-        for index in set(table["indexes"]) - target["indexes"].keys():
-            if not table["indexes"][index]["unique"]:
-                del table["indexes"][index]
+        # Normalize only the maps used by the comparison; recovery checks many
+        # prefixes and must not copy or mutate the complete reflected inventory.
+        observed = {
+            **table,
+            "columns": {column: table["columns"][column] for column in columns},
+            "indexes": {
+                index: definition
+                for index, definition in table["indexes"].items()
+                if index in target["indexes"] or definition["unique"]
+            },
+            "checks": {digest(value): value for value in table["checks"].values()},
+        }
         # Constraint labels do not affect enforcement; expression trees do.
-        for definition in (table, target):
-            definition["checks"] = {digest(value): value for value in definition["checks"].values()}
-    return _matches(observed, required)
+        required = {**target, "checks": {digest(value): value for value in target["checks"].values()}}
+        if not _table_matches(observed, required):
+            return False
+    return True
 
 
 def _literal(lexeme: str) -> str:

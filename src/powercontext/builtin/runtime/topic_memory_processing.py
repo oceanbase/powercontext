@@ -32,7 +32,6 @@ from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncConnection
 from typing_extensions import override
 
-from powercontext._logging import log_safely
 from powercontext.artifacts import ArtifactRef
 from powercontext.builtin.artifacts.prompt.service import current_prompt
 from powercontext.builtin.artifacts.topic_memory import (
@@ -114,6 +113,7 @@ from powercontext.builtin.processing_diagnostics import (
     ProcessingFailureReason,
     ProcessingStage,
     attach_diagnostics,
+    classify_processing_storage_failure,
 )
 from powercontext.builtin.runtime.config import BuiltinConfig, InferenceConfig
 from powercontext.builtin.runtime.processing_contracts import (
@@ -376,7 +376,10 @@ class TopicMemoryAtomicPublisher:
             )
         ):
             raise TopicMemoryGenerationError("duplicate_operation")
-        async with self._database.transaction() as connection:
+        async with (
+            classify_processing_storage_failure("topic-memory-publish-storage"),
+            self._database.transaction() as connection,
+        ):
             await self._leases.require_fence(connection, assignment.fence)
             # Make SQLite acquire the outer write transaction before the Cursor
             # repository's insert-CAS savepoint. It also freezes Source capture
@@ -1475,30 +1478,8 @@ class TopicMemoryProcessor:
         if reporter is None:
             return nullcontext()
 
-        async def safe_report(
-            reported_purpose: ModelUsagePurpose,
-            operation: ModelUsageOperation,
-            usage: Any,
-        ) -> None:
-            try:
-                await reporter(reported_purpose, operation, usage)
-            except Exception as error:
-                log_safely(
-                    logger,
-                    logging.ERROR,
-                    "Topic Memory model usage recording failed",
-                    extra={
-                        "event": "topic_memory.usage.failed",
-                        "exception_type": type(error).__name__,
-                        "purpose": reported_purpose.value,
-                        "operation": operation.value,
-                        "outcome": "failure",
-                        "unit": "topic_memory",
-                    },
-                )
-
         return bind_usage_reporter(
-            safe_report,
+            reporter,
             generation_purpose=None if embedding else purpose,
             embedding_purpose=purpose if embedding else None,
         )
@@ -2100,6 +2081,8 @@ async def _open_topic_memory_processor(spec: TopicMemoryWorkerSpec, scope_id: st
                     contexts.repositories.sources,
                     contexts.token_estimator,
                     context_window_tokens=inference.generation_model_context_window_tokens,
+                    # Size windows against the Scope's selected probe Prompt, not the built-in one.
+                    probe_fixed_prompt=fixed_prompts["probe"],
                 ),
                 cursors=contexts.repositories.cursors,
                 leases=contexts.repositories.processing_leases,

@@ -1,6 +1,6 @@
 ---
 title: Install and run
-description: Install PowerContext 1.5.1 and run the local Server.
+description: Install the latest stable PowerContext release and run the local Server.
 ---
 
 # Install and run
@@ -32,9 +32,17 @@ powershell -ExecutionPolicy Bypass -c "& ([scriptblock]::Create((irm https://pow
 
 With `wget`, use `wget -qO- https://powercontext.oceanbase.io/install.sh | bash`.
 
-Run the PATH command printed at completion before using `powercontext` in your terminal. The script prints how to make the installed commands available; it leaves shell startup files and the persistent Windows PATH unchanged.
+Run the PATH command printed at completion before using `powercontext` or starting an Agent in your terminal. The script prints how to make the installed commands available; it leaves shell startup files and the persistent Windows PATH unchanged.
 
 The default installs the latest stable release and local Server dependencies. After installation, continue with the personal-service steps below. For a remote Server, use `--profile client` and follow the [remote connection guide](../operate/connect-remote-server.md).
+
+Pass `--gateway` to also install the [Gateway](../operate/install-gateway.md) with the same version as the CLI:
+
+```bash
+curl -fsSL https://powercontext.oceanbase.io/install.sh | bash -s -- --gateway
+```
+
+The script checks the platform before installing anything, downloads the archive from the matching GitHub Release, verifies its SHA256 and the version that `pc-gateway --version` reports, and places `pc-gateway` in the same directory as `powercontext`. The option applies only to a local Server installation (`--profile local`) and needs Linux glibc 2.28+ or macOS 15+; the Windows installer does not offer it. Installing the Gateway does not configure or start it.
 
 ## Configure and install a personal service
 
@@ -82,15 +90,15 @@ To install an integration with the package, pass `--host codex` to the installer
 
 ## Installer version selection
 
-The default `--version latest` installs or upgrades to the newest compatible stable release on the selected index. To install PowerContext 1.5.1, choose the command for your platform:
+Without `--version`, the default installs or upgrades to the newest compatible stable release on the selected index, equivalent to `--version latest`. Specify a version only when you need a pinned release, for example PowerContext 1.6.0:
 
 ```bash tab="macOS / Linux"
-curl -fsSL https://powercontext.oceanbase.io/install.sh | bash -s -- --version 1.5.1
+curl -fsSL https://powercontext.oceanbase.io/install.sh | bash -s -- --version 1.6.0
 ```
 
 ```powershell tab="Windows"
 irm https://powercontext.oceanbase.io/install.ps1 -OutFile install.ps1
-powershell -ExecutionPolicy Bypass -File .\install.ps1 --version 1.5.1
+powershell -ExecutionPolicy Bypass -File .\install.ps1 --version 1.6.0
 ```
 
 You can also request an explicit prerelease, such as `1.3.0rc1`. If the selected index lacks that version, installation fails and preserves the installed tool. `latest` excludes prereleases. A mirror may lag PyPI, so its latest available release may differ.
@@ -123,6 +131,8 @@ Existing uv settings take precedence over automatic mirrors. `--index-url` chang
 
 An unavailable automatic mirror can fall back to an official source. A reachable package mirror that lacks the requested version returns an installation error. Select `--region global` or an explicit index to retry elsewhere. Explicit sources stay selected when they fail.
 
+On macOS and Linux, file downloads through `curl` retry timeouts, connection refusals and temporary HTTP errors up to three times at the selected source. Each connection attempt allows up to 15 seconds for DNS, TCP and TLS setup. These retries fetch the file again; they do not rerun an installer that has already started.
+
 ## Recover a failed installation
 
 Use the error reported by the installer to choose the next step:
@@ -140,15 +150,20 @@ To choose installation locations, use `UV_INSTALL_DIR` for a missing uv and `UV_
 
 ## Install manually with uv
 
-If you already manage Python and uv, you can install a fixed release directly. Choose a version, then install the required package extras.
+If you already manage Python and uv, you can install or upgrade to the latest stable release directly, then install Agent integrations matching the installed version:
+
+```bash
+uv tool install --upgrade --force "powercontext[cli,server]"
+powercontext setup codex --ref "powercontext-v$(powercontext --version)"
+```
 
 ### Choose a version
 
-These instructions use PowerContext 1.5.1. Keep the package and Agent integration on the same version: package `1.5.1` and Git tag `powercontext-v1.5.1`.
+To pin a release, for example PowerContext 1.6.0, keep the package and Agent integration on the same version: package `1.6.0` and Git tag `powercontext-v1.6.0`.
 
 ```bash
-uv tool install --force "powercontext[cli,server]==1.5.1"
-powercontext setup codex --ref powercontext-v1.5.1
+uv tool install --force "powercontext[cli,server]==1.6.0"
+powercontext setup codex --ref powercontext-v1.6.0
 ```
 
 Check the [capability matrix](../integrations/capabilities.md) for host support and maintenance status. Capabilities marked `experimental` remain experimental in this release.
@@ -158,13 +173,13 @@ Check the [capability matrix](../integrations/capabilities.md) for host support 
 You need Python 3.11 or newer, Git, and [`uv`](https://docs.astral.sh/uv/) on macOS, Linux, or Windows. Then install PowerContext from PyPI:
 
 ```bash
-uv tool install --force "powercontext[cli,server]==1.5.1"
+uv tool install --upgrade --force "powercontext[cli,server]"
 ```
 
-For a source installation of the same version:
+For a source installation of a pinned release, for example PowerContext 1.6.0:
 
 ```bash
-uv tool install --force "powercontext[cli,server] @ git+https://github.com/oceanbase/powercontext.git@powercontext-v1.5.1"
+uv tool install --force "powercontext[cli,server] @ git+https://github.com/oceanbase/powercontext.git@powercontext-v1.6.0"
 ```
 
 For a machine that only connects to a remote Server, the `cli` extra includes `setup`, `doctor`, and remote content commands. Add `server` to run a local Server or use the `service` commands. If a command provider has a missing dependency, the CLI reports the provider and missing module so the installation can be repaired.
@@ -222,7 +237,7 @@ This minimal launch does not enable model-backed extraction or vector search. To
 Embedded seekDB is available on Linux and macOS when a compatible `pylibseekdb` wheel is available. Windows does not support this embedded backend. Install or replace the tool with the optional seekDB extra:
 
 ```bash
-uv tool install --force "powercontext[cli,server,seekdb]==1.5.1"
+uv tool install --force "powercontext[cli,server,seekdb]==1.6.0"
 ```
 
 When switching from SQLite, remove `POWERCONTEXT_SERVER_DATABASE_URL` from the Server process environment. An explicit SQLAlchemy database URL is not valid for seekDB. Then select the backend and start the Server:
@@ -332,11 +347,11 @@ release or Git ref before resuming capability reads. This endpoint does not nego
 disabling protection does not restore compatibility. This client requirement is additional to the database upgrade
 gates above.
 
-To install 1.5.1 in a separate environment for a fresh deployment:
+To install 1.6.0 in a separate environment for a fresh deployment:
 
 ```bash
 uv venv /path/to/powercontext-preview
-uv pip install --python /path/to/powercontext-preview/bin/python "powercontext[cli,server]==1.5.1"
+uv pip install --python /path/to/powercontext-preview/bin/python "powercontext[cli,server]==1.6.0"
 ```
 
 To install another Git ref in the separate environment:
@@ -352,7 +367,7 @@ Use the matching ref for clients and Agent integrations connected to the fresh d
 An application that imports the async Client SDK should add it to that application's environment:
 
 ```bash
-uv add "powercontext[client]==1.5.1"
+uv add "powercontext[client]==1.6.0"
 ```
 
 Use `builtin` for in-process Python composition, `server` for the service, `client` for the Python SDK, or `cli` for the Server-backed command line. An extra that is only present in the isolated `uv tool` environment is not importable by an unrelated Python project.

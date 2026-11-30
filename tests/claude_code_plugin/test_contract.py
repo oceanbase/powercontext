@@ -14,13 +14,20 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import re
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 from types import ModuleType
 from typing import Any, cast
 
 import pytest
+
+from tests.git_worktree_support import ScopeBindings, check_worktree_fallback, make_git_layout
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 PLUGIN_ROOT = REPOSITORY_ROOT / "integrations" / "claude-code" / "plugins" / "powercontext"
@@ -37,7 +44,7 @@ def test_repository_exposes_a_claude_marketplace() -> None:
             "name": "powercontext",
             "source": "./integrations/claude-code/plugins/powercontext",
             "description": "Restore project memory and transfer current work from Claude Code",
-            "version": "0.1.3",
+            "version": "0.1.4",
             "category": "Productivity",
         }
     ]
@@ -47,7 +54,7 @@ def test_plugin_uses_standard_component_discovery() -> None:
     manifest = json.loads((PLUGIN_ROOT / ".claude-plugin" / "plugin.json").read_text())
 
     assert manifest["name"] == "powercontext"
-    assert manifest["version"] == "0.1.3"
+    assert manifest["version"] == "0.1.4"
     assert "hooks" not in manifest
     assert "mcpServers" not in manifest
     assert (PLUGIN_ROOT / "hooks" / "hooks.json").is_file()
@@ -69,38 +76,108 @@ def test_hook_uses_exec_form_and_does_not_capture_stop() -> None:
     assert hook["args"] == ["${CLAUDE_PLUGIN_ROOT}/hooks/user_prompt_submit.py"]
 
 
-def test_mcp_uses_claude_top_level_server_map_and_environment_header() -> None:
+def test_mcp_uses_claude_top_level_server_map_and_authorization_headers() -> None:
     configuration = json.loads((PLUGIN_ROOT / ".mcp.json").read_text())
 
     assert set(configuration) == {"powercontext"}
+    # The helper's header overrides the static one; a host that cannot run the helper still sends the environment value.
     assert configuration["powercontext"] == {
         "type": "http",
         "url": "${user_config.server_url}/mcp",
         "headers": {"Authorization": "${POWERCONTEXT_CLAUDE_AUTHORIZATION:-}"},
+        "headersHelper": 'python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mcp_headers.py"',
     }
+
+
+def _mcp_headers(root: Path, *, mcp_url: str | None, authorization: str | None = None) -> dict[str, str]:
+    environment = {
+        name: value for name, value in os.environ.items() if not name.startswith(("CLAUDE_", "POWERCONTEXT_"))
+    }
+    environment.update(HOME=str(root), CLAUDE_CONFIG_DIR=str(root))
+    if mcp_url is not None:
+        environment["CLAUDE_CODE_MCP_SERVER_URL"] = mcp_url
+    if authorization is not None:
+        environment["POWERCONTEXT_CLAUDE_AUTHORIZATION"] = authorization
+    # -S leaves out site-packages, as for the hooks: the helper may import only the standard library.
+    result = subprocess.run(
+        [sys.executable, "-S", str(PLUGIN_ROOT / "scripts" / "mcp_headers.py")],
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+    return json.loads(result.stdout)
+
+
+@pytest.mark.parametrize(
+    ("mcp_url", "authorization", "expected"),
+    [
+        # Setup's saved credential is sent to the Server it was saved for.
+        ("http://127.0.0.1:8000/mcp", None, {"Authorization": "Bearer saved-token"}),
+        # A token is never sent to another endpoint.
+        ("https://memory.example/mcp", None, {}),
+        # Claude Code may strip credential-like variables from the helper, so the helper never reads the environment;
+        # the saved credential overrides the static environment header.
+        ("http://127.0.0.1:8000/mcp", "Bearer environment-token", {"Authorization": "Bearer saved-token"}),
+        # Without the endpoint, the helper cannot match a saved credential.
+        (None, None, {}),
+    ],
+)
+def test_mcp_headers_helper_sends_only_the_credential_for_its_endpoint(
+    tmp_path: Path, mcp_url: str | None, authorization: str | None, expected: dict[str, str]
+) -> None:
+    _write_credentials(tmp_path, server_url="http://127.0.0.1:8000", authorization="Bearer saved-token")
+
+    assert _mcp_headers(tmp_path, mcp_url=mcp_url, authorization=authorization) == expected
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the shell command is checked with a POSIX shell")
+def test_mcp_headers_helper_command_runs_from_a_plugin_root_with_spaces(tmp_path: Path) -> None:
+    configuration = json.loads((PLUGIN_ROOT / ".mcp.json").read_text())
+    root = tmp_path / "Application Support" / "powercontext"
+    shutil.copytree(PLUGIN_ROOT, root)
+    _write_credentials(tmp_path, server_url="http://127.0.0.1:8000", authorization="Bearer saved-token")
+    environment = {
+        name: value for name, value in os.environ.items() if not name.startswith(("CLAUDE_", "POWERCONTEXT_"))
+    }
+    environment.update(
+        HOME=str(tmp_path), CLAUDE_CONFIG_DIR=str(tmp_path), CLAUDE_CODE_MCP_SERVER_URL="http://127.0.0.1:8000/mcp"
+    )
+    # Claude Code substitutes the raw plugin root into the command and runs it through a shell.
+    command = configuration["powercontext"]["headersHelper"].replace("${CLAUDE_PLUGIN_ROOT}", str(root))
+
+    result = subprocess.run(  # noqa: S602 - the command is the plugin's own shipped helper.
+        command, shell=True, env=environment, capture_output=True, text=True, timeout=30, check=True
+    )
+
+    assert json.loads(result.stdout) == {"Authorization": "Bearer saved-token"}
 
 
 def test_scope_resolver_and_workspace_binding_use_the_server(
     scope_module: ModuleType,
+    scope_binding_client: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
     requests: list[tuple[str, dict[str, object], str]] = []
 
-    def request(path, payload, *, settings, deadline, method="POST"):
+    def request(path, payload, *, host, settings, deadline, method="POST"):
         requests.append((path, payload, method))
         return {"scope_id": "scp_00000000000000000000000000"}
 
-    monkeypatch.setattr(scope_module, "_request_json", request)
-    settings = scope_module.ClaudeCodePluginSettings(scope_id="scp_00000000000000000000000000")
+    monkeypatch.setattr(scope_binding_client, "_request_json", request)
+    settings = scope_module.ClaudeCodePluginSettings(scope_id="scp_00000000000000000000000000").scope_binding_settings()
 
-    resolved = scope_module.resolve_scope_id(
+    resolved = scope_binding_client.resolve_scope_id(
+        scope_module.CLAUDE_CODE,
         str(tmp_path),
         session_id="session-1",
         settings=settings,
         deadline=float("inf"),
     )
-    bound = scope_module.bind_scope(
+    bound = scope_binding_client.bind_scope(
+        scope_module.CLAUDE_CODE,
         str(tmp_path),
         resolved,
         settings=settings,
@@ -116,6 +193,47 @@ def test_scope_resolver_and_workspace_binding_use_the_server(
     assert binding_keys[1]["external_id"] != str(tmp_path)
     assert requests[1][0] == "/v1/scope-bindings"
     assert requests[1][2] == "PUT"
+
+
+def test_a_linked_worktree_resolves_to_its_checkouts_binding_until_it_has_its_own(
+    scope_module: ModuleType,
+    scope_binding_client: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    layout = make_git_layout(tmp_path, monkeypatch)
+    bindings = ScopeBindings()
+
+    def request(path, payload, *, host, settings, deadline, method="POST"):
+        if path == "/v1/scope-bindings/resolve":
+            return {"scope_id": bindings.resolve(payload["binding_keys"])}
+        if path == "/v1/scope-bindings":
+            bindings.set(payload["key"], payload["scope_id"])
+            return {"scope_id": payload["scope_id"]}
+        return {"cleared": bindings.clear(payload["key"])}
+
+    monkeypatch.setattr(scope_binding_client, "_request_json", request)
+    host = scope_module.CLAUDE_CODE
+    options = {"settings": scope_module.ClaudeCodePluginSettings().scope_binding_settings(), "deadline": float("inf")}
+
+    check_worktree_fallback(
+        checkout=layout.checkout,
+        worktree=layout.worktree_sub,
+        bare_worktree=layout.bare_worktree,
+        resolve=lambda cwd: scope_binding_client.resolve_scope_id(host, str(cwd), session_id=None, **options),
+        bind=lambda cwd, scope_id: scope_binding_client.bind_scope(host, str(cwd), scope_id, **options),
+        clear=lambda cwd: scope_binding_client.clear_scope_binding(host, str(cwd), **options),
+    )
+    # The first workspace key is still the hash of the resolved Git top level, so existing bindings keep matching.
+    keys = scope_binding_client.binding_keys(host, str(layout.worktree_sub), session_id="session-a")
+    assert [key["external_id"] for key in keys] == [
+        "session-a",
+        hashlib.sha256(os.fsencode(layout.worktree)).hexdigest(),
+        hashlib.sha256(os.fsencode(layout.checkout)).hexdigest(),
+    ]
+    assert scope_binding_client.binding_keys(host, str(layout.checkout_sub), session_id=None) == [
+        {"integration": host.integration, "kind": "workspace", "external_id": keys[2]["external_id"]}
+    ]
 
 
 @pytest.mark.parametrize(

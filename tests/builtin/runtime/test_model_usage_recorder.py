@@ -33,9 +33,10 @@ from pydantic import SecretStr
 from sqlalchemy import delete, event, insert, select, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
-from sqlalchemy.pool import QueuePool
+from sqlalchemy.pool import PoolProxiedConnection, QueuePool
 from sqlalchemy.util import await_only
 
+from powercontext.builtin import processing_diagnostics
 from powercontext.builtin.inference import InferenceUsage
 from powercontext.builtin.inference.models import InputEncodingReport
 from powercontext.builtin.persistence.database import AsyncDatabase, ModelUsageAttemptExpired
@@ -100,7 +101,10 @@ def test_flush_persists_copied_usage_with_unknown_tokens_and_original_date(tmp_p
     async def scenario() -> None:
         config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'usage.db'}") if file_backed else SQLiteConfig()
         async with _database(config) as database:
-            recorder = _ModelUsageRecorder(database, StatisticsRepository())
+            # Exact copied counts need write/flush time; separate tests cover deadline-driven drops.
+            recorder = _ModelUsageRecorder(
+                database, StatisticsRepository(), write_timeout_seconds=5.0, flush_timeout_seconds=10.0
+            )
             try:
                 usage = InferenceUsage(
                     requests=2,
@@ -158,7 +162,9 @@ def test_backlogged_usage_coalesces_without_losing_known_token_subtotals() -> No
                     writes += 1
 
             event.listen(database.engine.sync_engine, "before_cursor_execute", observe_write)
-            recorder = _ModelUsageRecorder(database, StatisticsRepository(), flush_timeout_seconds=5)
+            recorder = _ModelUsageRecorder(
+                database, StatisticsRepository(), write_timeout_seconds=5.0, flush_timeout_seconds=5
+            )
             try:
                 for _ in range(40):
                     _offer(recorder, InferenceUsage(requests=1, input_tokens=3, output_tokens=5))
@@ -195,7 +201,10 @@ def test_batch_preserves_scope_date_purpose_and_operation_boundaries() -> None:
                         version=1,
                     )
                 )
-            recorder = _ModelUsageRecorder(database, StatisticsRepository(), flush_timeout_seconds=5)
+            # Leave a loaded runner time to repeat a first attempt that outlives its slice.
+            recorder = _ModelUsageRecorder(
+                database, StatisticsRepository(), write_timeout_seconds=5, flush_timeout_seconds=5
+            )
             try:
                 expected = {}
                 for scope in (_SCOPE, other):
@@ -221,7 +230,12 @@ def test_batch_preserves_scope_date_purpose_and_operation_boundaries() -> None:
     asyncio.run(scenario())
 
 
-def test_queue_capacity_drops_without_sql_or_sensitive_logs(caplog: pytest.LogCaptureFixture) -> None:
+def test_queue_capacity_drops_without_sql_or_sensitive_logs(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(processing_diagnostics, "monotonic", lambda: 1.0)
+    monkeypatch.setattr(processing_diagnostics, "_failure_log_times", {})
+
     async def scenario() -> None:
         async with _database() as database:
             observations = []
@@ -238,19 +252,26 @@ def test_queue_capacity_drops_without_sql_or_sensitive_logs(caplog: pytest.LogCa
                 flush_timeout_seconds=capacity * write_budget + 1,
             )
             try:
-                for _ in range(8):
+                for _ in range(40):
                     _offer(recorder)
-                assert observations[-1] == (2, 2, 6, 0)
+                assert observations[-1] == (2, 2, 38, 0)
                 assert recorder.checkpoint() == 2
                 await recorder.flush()
                 assert (await _rows(database))[0].requests == 2
-                assert observations[-1] == (0, 2, 6, 0)
+                assert observations[-1] == (0, 2, 38, 0)
             finally:
                 await recorder.close()
 
     with caplog.at_level(logging.WARNING):
         asyncio.run(scenario())
     assert "queue full" in caplog.text
+    records = [
+        vars(record) for record in caplog.records if getattr(record, "event", None) == "model_usage.accounting.failed"
+    ]
+    assert len(records) == 16
+    assert {record["error_code"] for record in records} == {"usage_accounting_queue_full"}
+    assert {record["processing_stage"] for record in records} == {"usage_accounting"}
+    assert all("failure_reason" not in record for record in records)
     assert _SCOPE not in caplog.text
     assert "INSERT" not in caplog.text
 
@@ -295,8 +316,13 @@ def test_long_shared_transaction_drops_usage_without_invalidating_memory() -> No
                         raise ValueError("business rollback")  # noqa: TRY003
                 assert await _rows(database) == ()
                 await _assert_connection_restored(database)
+                # Give the same recorder a normal recovery budget after the blocked write settles.
+                recorder._write_timeout_seconds = 5.0
                 _offer(recorder)
-                await recorder.flush()
+                target = recorder.checkpoint()
+                async with asyncio.timeout(6.0):
+                    while recorder._settled < target:
+                        await recorder.flush(target)
                 assert (await _rows(database))[0].requests == 1
             finally:
                 await recorder.close()
@@ -444,6 +470,45 @@ def test_an_attempt_that_expires_at_checkout_is_repeated(tmp_path: Path, monkeyp
     asyncio.run(scenario())
 
 
+def test_an_attempt_that_expires_during_sqlite_setup_is_repeated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Setup expiry applies no usage, so the batch can spend its remaining budget."""
+
+    async def scenario() -> None:
+        config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'slow-setup.db'}")
+        async with _database(config) as database:
+            setup_delayed = False
+            original_raw_connection = AsyncConnection.get_raw_connection
+
+            async def raw_connection(connection: AsyncConnection) -> PoolProxiedConnection:
+                nonlocal setup_delayed
+                raw = await original_raw_connection(connection)
+                if not setup_delayed:
+                    setup_delayed = True
+                    # Expire the first 1.25-second slice before its SQL body,
+                    # leaving the rest of the five-second budget for a retry.
+                    await asyncio.sleep(1.5)
+                return raw
+
+            monkeypatch.setattr(AsyncConnection, "get_raw_connection", raw_connection)
+            recorder = _ModelUsageRecorder(
+                database, StatisticsRepository(), write_timeout_seconds=5.0, flush_timeout_seconds=5.0
+            )
+            try:
+                _offer(recorder)
+                await recorder.flush()
+                assert setup_delayed
+                rows = await _rows(database)
+                assert len(rows) == 1
+                assert rows[0].requests == 1
+                await _assert_connection_restored(database)
+            finally:
+                await recorder.close()
+
+    asyncio.run(scenario())
+
+
 class _SlowBodyRepository(StatisticsRepository):
     """Make the first write outlive its slice without leaving the event loop."""
 
@@ -491,6 +556,29 @@ def test_a_body_that_outlives_its_slice_is_repeated_not_dropped(tmp_path: Path) 
                 await _assert_connection_restored(database)
             finally:
                 await recorder.close()
+
+    asyncio.run(scenario())
+
+
+def test_close_repeats_an_attempt_that_outlives_its_slice() -> None:
+    """Shutdown drains a slow batch inside its own budget, as a flush does.
+
+    close() waits for the write and flush budgets together, so an attempt that
+    expired before its body committed is still repeated while that wait lasts.
+    """
+
+    async def scenario() -> None:
+        async with _database() as database:
+            # The first 1.25s slice expires during the 1.5s body. Leave several
+            # seconds for the real SQLite retry and commit on a loaded runner.
+            repository = _SlowBodyRepository(delay=1.5)
+            recorder = _ModelUsageRecorder(database, repository, write_timeout_seconds=5.0, flush_timeout_seconds=5.0)
+            _offer(recorder)
+            # Closing must drain accepted batches even without a prior flush.
+            await recorder.close()
+            assert repository.calls == 2
+            assert (await _rows(database))[0].requests == 1
+            await _assert_connection_restored(database)
 
     asyncio.run(scenario())
 
@@ -647,7 +735,9 @@ def test_close_under_a_held_writer_lock_is_bounded(tmp_path: Path) -> None:
                 _offer(recorder)
                 start = asyncio.get_running_loop().time()
                 await recorder.close()
-                assert asyncio.get_running_loop().time() - start < 1.0
+                # The regression boundary is SQLite's five-second busy timeout,
+                # not sub-second event-loop scheduling on a loaded runner.
+                assert asyncio.get_running_loop().time() - start < 2.5
             finally:
                 holder.rollback()
                 holder.close()
@@ -1001,9 +1091,16 @@ def test_native_sqlite_deadline_stops_vm_work_and_preserves_in_memory_database()
                 assert await _rows(database) == ()
                 await _assert_connection_restored(database)
                 repository.slow = False
+                # The tiny budget exercises interruption, not normal recovery writes.
+                recorder._write_timeout_seconds = 5.0
                 _offer(recorder)
-                await recorder.flush()
-                assert (await _rows(database))[0].requests == 1
+                target = recorder.checkpoint()
+                async with asyncio.timeout(6.0):
+                    while recorder._settled < target:
+                        await recorder.flush(target)
+                rows = await _rows(database)
+                assert len(rows) == 1
+                assert rows[0].requests == 1
             finally:
                 await recorder.close()
 
@@ -1046,6 +1143,17 @@ def test_an_interrupted_commit_reply_does_not_repeat_applied_usage(caplog: pytes
         asyncio.run(scenario())
     assert "will not be retried" in caplog.text
     assert "secret commit reply" not in caplog.text
+    (record,) = [
+        vars(item)
+        for item in caplog.records
+        if getattr(item, "event", None) == "model_usage.accounting.failed"
+        and getattr(item, "failure_location", None) == "write"
+    ]
+    assert record["processing_stage"] == "usage_accounting" and record["failure_reason"] == "storage_failure"
+    assert record["input_item_count"] == 1
+    assert record["family"] == "memory" and record["model_capability"] == "generation"
+    assert record["cause_exception_type"] == "OperationalError"
+    assert record["exc_info"] is None
 
 
 class _BlockingNativeRepository(StatisticsRepository):
@@ -1075,14 +1183,46 @@ class _BlockingNativeRepository(StatisticsRepository):
         await super().record(connection, scope_id, usage_date, purpose, operation, usage)
 
 
-def test_uninterruptible_native_call_keeps_connection_owned_until_real_cleanup() -> None:
+def test_uninterruptible_native_call_keeps_connection_owned_until_real_cleanup(monkeypatch: pytest.MonkeyPatch) -> None:
     async def scenario() -> None:
         async with _database(SQLiteConfig(busy_timeout_ms=137)) as database:
             repository = _BlockingNativeRepository()
-            recorder = _ModelUsageRecorder(database, repository, write_timeout_seconds=0.03, flush_timeout_seconds=0.02)
+            loop = asyncio.get_running_loop()
+            native_interrupted = asyncio.Event()
+            interrupted_while_blocked: list[bool] = []
+            call_at = loop.call_at
+
+            def observe_native_interrupt(when, callback, *args, **kwargs):
+                if getattr(callback, "__name__", None) == "interrupt" and isinstance(
+                    getattr(callback, "__self__", None), sqlite3.Connection
+                ):
+
+                    def interrupt() -> None:
+                        interrupted_while_blocked.append(
+                            repository.entered.is_set() and not repository.release.is_set()
+                        )
+                        callback(*args)
+                        native_interrupted.set()
+
+                    return call_at(when, interrupt, **kwargs)
+                return call_at(when, callback, *args, **kwargs)
+
+            monkeypatch.setattr(loop, "call_at", observe_native_interrupt)
+            # Let checkout and SQLite setup finish before exercising expiration
+            # inside the native call. The recorder still schedules the real
+            # interrupt; the observer neither reschedules nor invokes it early.
+            write_timeout_seconds = 30.0
+            recorder = _ModelUsageRecorder(
+                database, repository, write_timeout_seconds=write_timeout_seconds, flush_timeout_seconds=0.02
+            )
             try:
                 _offer(recorder)
-                assert await asyncio.to_thread(repository.entered.wait, 1)
+                assert await asyncio.to_thread(repository.entered.wait, 10)
+                await asyncio.wait_for(native_interrupted.wait(), write_timeout_seconds)
+                assert interrupted_while_blocked and all(interrupted_while_blocked)
+                # The already-running attempt owns its original deadline. Keep
+                # the short shutdown window after observing its real expiry.
+                recorder._write_timeout_seconds = 0.03
                 await recorder.close()
                 # sqlite3_interrupt cannot preempt a native user-defined
                 # function. Do not report cancellation or reuse the connection.
@@ -1091,7 +1231,9 @@ def test_uninterruptible_native_call_keeps_connection_owned_until_real_cleanup()
                 await asyncio.sleep(0)
                 assert not reader.done()
                 repository.release.set()
-                await asyncio.wait_for(reader, 1)
+                # This observes healthy cleanup after release, not the short
+                # write/close failure budgets exercised while the call is held.
+                await asyncio.wait_for(reader, 10)
                 await recorder.close()
                 assert recorder._consumer.done()
                 assert await _rows(database) == ()
@@ -1106,7 +1248,9 @@ def test_uninterruptible_native_call_keeps_connection_owned_until_real_cleanup()
 def test_cancelled_flush_propagates_without_cancelling_consumer() -> None:
     async def scenario() -> None:
         async with _database() as database:
-            recorder = _ModelUsageRecorder(database, StatisticsRepository())
+            recorder = _ModelUsageRecorder(
+                database, StatisticsRepository(), write_timeout_seconds=5.0, flush_timeout_seconds=10.0
+            )
             try:
                 async with database.transaction():
                     _offer(recorder)
@@ -1144,7 +1288,7 @@ def test_consumer_does_not_inherit_the_request_context() -> None:
     async def scenario() -> None:
         async with _database() as database:
             repository = ContextRepository()
-            recorder = _ModelUsageRecorder(database, repository)
+            recorder = _ModelUsageRecorder(database, repository, write_timeout_seconds=5.0, flush_timeout_seconds=10.0)
             try:
                 token = _REQUEST_CONTEXT.set("request")
                 try:
@@ -1201,6 +1345,33 @@ class _GatedRepository(StatisticsRepository):
         self.entered[index].set()
         await self.release[index].wait()
         await super().record(connection, scope_id, usage_date, purpose, operation, usage)
+
+
+def test_flush_timeout_does_not_report_a_lost_write(caplog: pytest.LogCaptureFixture) -> None:
+    async def scenario() -> None:
+        async with _database() as database:
+            repository = _GatedRepository()
+            recorder = _ModelUsageRecorder(database, repository, write_timeout_seconds=5, flush_timeout_seconds=0.02)
+            try:
+                _offer(recorder)
+                await asyncio.wait_for(repository.entered[0].wait(), timeout=2)
+                await recorder.flush()
+                (record,) = [
+                    vars(item)
+                    for item in caplog.records
+                    if getattr(item, "event", None) == "model_usage.accounting.failed"
+                ]
+                assert record["processing_stage"] == "usage_accounting"
+                assert record["failure_location"] == "flush_timeout"
+                assert record["failure_reason"] == "timeout"
+                assert "family" not in record or record["family"] is None
+            finally:
+                repository.release[0].set()
+                await recorder.close()
+            assert (await _rows(database))[0].requests == 1
+            assert all(getattr(item, "failure_location", None) != "write" for item in caplog.records)
+
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("explicit_checkpoint", [False, True])
@@ -1267,8 +1438,13 @@ def test_commit_unknown_is_not_retried(
 
             monkeypatch.setattr(database, "statistics_transaction", lost_commit_reply)
             observations = []
+            # Reach the committed-but-unknown outcome before testing that it is never retried.
             recorder = _ModelUsageRecorder(
-                database, StatisticsRepository(), observer=lambda *snapshot: observations.append(snapshot)
+                database,
+                StatisticsRepository(),
+                observer=lambda *snapshot: observations.append(snapshot),
+                write_timeout_seconds=5.0,
+                flush_timeout_seconds=10.0,
             )
             try:
                 for _ in range(records):

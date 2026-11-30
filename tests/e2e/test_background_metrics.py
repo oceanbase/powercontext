@@ -25,6 +25,7 @@ from powercontext.builtin.runtime.config import RuntimeConfig
 from powercontext.server.settings import ServerSettings
 from tests.e2e.atomic_memory_migration_backend import migration_profile
 from tests.e2e.oceanbase_process import CLI_BOOTSTRAP, StartupDeadline, run_cli
+from tests.e2e.server_startup import SERVER_STARTUP_TIMEOUT_SECONDS
 
 
 async def _database_objects(config: OceanBaseConfig) -> tuple[tuple[str, str], ...]:
@@ -114,7 +115,7 @@ def test_background_cli_serves_only_authorized_metrics_and_stops_cleanly(tmp_pat
         )
         try:
             base = f"http://127.0.0.1:{port}"
-            deadline = StartupDeadline(process, log_path.parent / "startup", timeout=90)
+            deadline = StartupDeadline(process, log_path.parent / "startup", timeout=SERVER_STARTUP_TIMEOUT_SECONDS)
             ready = False
             with httpx.Client(timeout=0.5) as client:
                 while deadline.pending() and process.poll() is None:

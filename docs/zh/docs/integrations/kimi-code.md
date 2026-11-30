@@ -51,7 +51,7 @@ Bash 使用 export POWERCONTEXT_KIMI_TOKEN='<原始 Server token>'。Hook 与 MC
 powercontext setup kimi-code --source /path/to/powercontext --no-capture-prompts
 ```
 
-Hook 总预算 4 秒，通过 Kimi 的 message 字段注入。message 包含本轮请求的 binding metadata；有可用上下文时，其后原样附上 Server 准备的上下文，该上下文以 Server 的信任声明开头，插件不再另加声明。失败时普通对话继续，stderr 输出脱敏诊断。已发送采集请求但丢失响应时，结果为 unknown，不自动重试；独立提交即使文字相同，也分配独立 Source ID。
+Hook 总预算 4 秒，处于 Kimi 的 5 秒 hook 超时之内。各请求共用前 3.7 秒，单个请求最长 3 秒；按时准备好的上下文通过 Kimi 的 message 字段注入，即使采集用完剩余预算也不受影响。message 包含本轮请求的 binding metadata；有可用上下文时，其后原样附上 Server 准备的上下文，该上下文以 Server 的信任声明开头，插件不再另加声明。失败时普通对话继续，stderr 输出脱敏诊断。已发送采集请求但丢失响应时，结果为 unknown，不自动重试；独立提交即使文字相同，也分配独立 Source ID。
 
 显式记忆读写不需要 Generation API。自动生成记忆需要 Server 配置 Generation 和定时处理；Source 接受不证明记忆已生成，插件不调用 flush。Kimi 登录凭据不等于 Server 的模型凭据。
 
@@ -72,7 +72,7 @@ node "<Kimi home>/plugins/managed/powercontext/scripts/scope.mjs" unbind --cwd /
 
 Hook、Scope 脚本和 doctor 共用 Server 的解析顺序：显式 Scope、工作区绑定、Server 默认 Scope。绑定目标缺失或不可用时解析失败，客户端不自行回退或创建 Scope。显式 Scope 解析不要求工作区键，该模式下 `scope.mjs resolve` 可以省略 `--cwd`。工作区模式的解析和所有 bind/unbind 操作均要求绝对工作目录。
 
-绑定键使用 integration `kimi-code`、kind `workspace`，external_id 为绝对工作目录经原生真实路径解析后的 SHA-256，不含原始路径。对于已有目录，symlink/junction 别名和文件系统认可的大小写变体共用绑定。POSIX 先跟随符号链接，再解释后续 `..` 分量；Windows 遵循原生路径语义。请使用 Kimi 会话实际提交的工作目录；子目录保留独立身份，不查找 Git 根目录。真实路径解析失败时，使用词法规范化后的绝对路径。请绑定已存在且可访问的目录；解析身份变化后需要重新绑定。本接入不提供 session binding。
+绑定键使用 integration `kimi-code`、kind `workspace`，external_id 为绝对工作目录经原生真实路径解析后的 SHA-256，不含原始路径。对于已有目录，symlink/junction 别名和文件系统认可的大小写变体共用绑定。POSIX 先跟随符号链接，再解释后续 `..` 分量；Windows 遵循原生路径语义。请使用 Kimi 会话实际提交的工作目录；子目录保留独立身份，不查找 Git 根目录。在 linked Git worktree 中，解析先尝试 worktree 自己的键，再尝试主 checkout 中同一目录的键，所以在 worktree 自己绑定之前，checkout 的绑定也覆盖它；bind 和 unbind 仍只写 worktree 自己的键。真实路径解析失败时，使用词法规范化后的绝对路径。请绑定已存在且可访问的目录；解析身份变化后需要重新绑定。本接入不提供 session binding。
 
 bind/unbind 只修改该工作区在 Server 上的绑定。JSON 将 `binding` 写入结果与后续解析分开：绑定保存成功后仍可能被显式 Scope 遮盖（`bound_scope_is_current: false`），或在后续解析失败时继续保留。无法确认的写入为 `unknown`，不自动重试；重新 resolve 成功后才能宣称当前 Scope 已切换。
 
