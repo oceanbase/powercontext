@@ -4025,3 +4025,17 @@ POWERCONTEXT_SERVER_ACCESS_MODE=enforced POWERCONTEXT_SERVER_AUTH_TOKEN=qualific
   POWERCONTEXT_SERVER_RUNTIME_TAG_MAX_PER_ARTIFACT=64 POWERCONTEXT_SERVER_RUNTIME_TAG_MAX_QUERY_LABELS=20 \
   ~/pc-venv-tags/bin/powercontext server run --host 127.0.0.1 --port 8250 --no-env-file
 ```
+
+## Artifact processing overview protocol qualification
+
+The macOS arm64 native client selected `sqlite-processing-status-2672c76a-v1` against the SQLite server built from the reviewed artifact processing implementation. All 13 operations in the Desktop transport manifest were qualified. Anonymous loopback, static Bearer, HTTPS with an explicit CA and base path, and enforced Provider authentication passed. The verification checkout `834b5040892397ee6f14a0accd56c30bf18524b0` regenerated the Desktop bindings and built the ordinary native probe with the candidate profile. [Qualification run and retained evidence](https://github.com/oceanbase/powercontext/actions/runs/46370755462)
+
+| Input | Identity |
+| --- | --- |
+| Server source | `2672c76ac9bd25635e49a567f6963da614036b73` |
+| OpenAPI SHA-256 | `f6687da0f5db1e8ac227156cedda2364db89c5665147de9d0561b73c6880a0e3` |
+| Wheel | `powercontext-1.6.1.dev191+g2672c76ac-py3-none-any.whl` |
+| Wheel SHA-256 | `d4b685fb19ed73e96c3af9425247e4d5252cbce38108189ba46499324ec19b8f` |
+| Native probe SHA-256 | `0e8e2d6979be259f9481b92361d521d939cbf7fa9c41a0a4ff2f1320451c2e03` |
+
+The `desktop-protocol-qualification-2725` artifact contains the wheel and four-mode report. With the product `server_probe` built, run `uv run python desktop/tests/real_server.py --product-qualification sqlite-processing-status-2672c76a-v1 --wheel PATH_TO_WHEEL` using that wheel.
