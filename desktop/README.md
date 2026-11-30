@@ -20,7 +20,7 @@ Prepare a Server independently using [Install and run](../docs/en/docs/get-start
 
 Download and extract `desktop-windows-internal-unsigned` from a successful **Desktop validation** Actions run on this branch. The current package is unsigned and intended for internal validation.
 
-Install it, then open **PowerContext Desktop Preview** from the Windows Start menu. Vite, Python and a local Server are not prerequisites for launching the installed UI. No connection is active at startup; explicitly connect to an existing Server and select a Scope before saving or searching. Without a Server, the shell and settings remain available. Use the commands below for development mode.
+Install it, then open **PowerContext Desktop** from the Windows Start menu. Vite, Python and a local Server are not prerequisites for launching the installed UI. No connection is active at startup; explicitly connect to an existing Server and select a Scope before saving or searching. Without a Server, the shell and settings remain available. Use the commands below for development mode.
 
 Uninstall Desktop through Windows **Installed apps**. Uninstallation does not manage the independent Server, business database or Agent configuration; removing Server data is not part of removing Desktop.
 
@@ -130,7 +130,7 @@ The canonical brand source is `website/assets/powercontext-color.png`, which is 
 cargo run --locked --manifest-path desktop/src-tauri/Cargo.toml --example credential_probe
 ```
 
-This explicit probe creates a uniquely named synthetic credential in the preview namespace, loads it in another process and deletes it. It never reads another application's credential or prints a secret. Normal tests simulate unavailable storage and require an explicit session-only choice; a native-store failure never downgrades a persistent request or writes the secret to profile JSON. Do not treat the probe as end-to-end S2 credential-form verification.
+This explicit probe creates a uniquely named synthetic credential in the Desktop credential namespace, loads it in another process and deletes it. It never reads another application's credential or prints a secret. Normal tests simulate unavailable storage and require an explicit session-only choice; a native-store failure never downgrades a persistent request or writes the secret to profile JSON. Do not treat the probe as end-to-end S2 credential-form verification.
 
 The Windows CI workflow runs on PRs and the preview branch, verifies native vault persistence, builds an unsigned internal installer, and tests Chinese-path installation/uninstallation on its disposable runner. CI and mocked IPC tests do not prove clean-machine installation, notification activation, independent service login or Agent capture/recall.
 
@@ -138,7 +138,7 @@ The Windows CI workflow runs on PRs and the preview branch, verifies native vaul
 
 Settings provides explicit local service and Agent integration checks. They remain separate from the active remote connection; a missing local CLI does not disable remote operations. Integration checks may start temporary Agent helpers and do not prove capture/recall.
 
-Register an explicitly trusted local installation in `%APPDATA%/com.powercontext.desktop.preview/diagnostic-cli.json`:
+Register an explicitly trusted local installation in `%APPDATA%/com.powercontext.desktop/diagnostic-cli.json`:
 
 ```json
 {
@@ -148,7 +148,7 @@ Register an explicitly trusted local installation in `%APPDATA%/com.powercontext
 }
 ```
 
-On Linux, put the same file at `$XDG_DATA_HOME/com.powercontext.desktop.preview/diagnostic-cli.json`; when `XDG_DATA_HOME` is unset, this resolves to `~/.local/share/com.powercontext.desktop.preview/diagnostic-cli.json`. The registered executable must be the absolute path to the `powercontext` file (not `powercontext.exe`), and the `sha256` value must be the verified 64-character digest. The `source` must be `explicit_local_installation`.
+On Linux, put the same file at `$XDG_DATA_HOME/com.powercontext.desktop/diagnostic-cli.json`; when `XDG_DATA_HOME` is unset, this resolves to `~/.local/share/com.powercontext.desktop/diagnostic-cli.json`. The registered executable must be the absolute path to the `powercontext` file (not `powercontext.exe`), and the `sha256` value must be the verified 64-character digest. The `source` must be `explicit_local_installation`.
 
 The native adapter verifies the absolute executable path and pinned digest before running either `service status --json` or `doctor codex claude-code dsh openclaw opencode pi hermes workbuddy kimi-code zcode --json`. Registration does not require a version; legacy `version` fields are ignored. Compatibility is determined by the diagnostic response matching the adapter's supported output schema. The observed CLI version is collected for display after a valid diagnostic response; an unavailable version is shown as unknown and does not reject the response. This is a local installation pin, not publisher-signature verification; the Python environment and dependencies must also be trusted. Update the registered digest if the executable changes. No PATH-first CLI selection or renderer-provided commands are accepted.
 
@@ -192,7 +192,7 @@ accessibility, actual IME input and installed-app Keychain prompts require separ
 The macOS CI jobs test Apple Silicon and Intel builds; their existence is not evidence of a passed run.
 
 macOS local diagnostics read `diagnostic-cli.json` under
-`~/Library/Application Support/com.powercontext.desktop.preview/`. Register an absolute executable
+`~/Library/Application Support/com.powercontext.desktop/`. Register an absolute executable
 named `powercontext`, its SHA-256 digest, and `source: "explicit_local_installation"`, using the same
 JSON contract as Windows. A renderer cannot supply the executable or arguments. The native adapter
 executes a private read-only copy of the verified launcher. Use a self-contained executable or a

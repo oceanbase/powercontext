@@ -108,7 +108,7 @@ pub fn run() {
                     )
                 })
                 .map(connections::session::ConnectionManager::new);
-            // Fail closed if another process owns this user's channel storage, including
+            // Fail closed if another process owns this user's profile storage, including
             // the interval before the single-instance plugin's activation window exists.
             if matches!(&manager, Err(error::SafeError::Busy)) {
                 return Err(

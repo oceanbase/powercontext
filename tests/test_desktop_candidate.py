@@ -222,10 +222,10 @@ def test_assembly_rejects_incomplete_or_unbound_required_outputs(legs: Path, wro
     assert not (legs / MANIFEST).exists()
 
 
-def test_rejects_preview_bundle_before_staging(tmp_path: Path) -> None:
+def test_staging_rejects_package_for_wrong_version(tmp_path: Path) -> None:
     nsis = tmp_path / "nsis"
     nsis.mkdir()
-    (nsis / "PowerContext Desktop Preview_0.1.0_x64-setup.exe").write_bytes(b"internal")
+    (nsis / "PowerContext Desktop_0.1.0_x64-setup.exe").write_bytes(b"different version")
     with pytest.raises(ValueError, match="normal product bundle"):
         stage_target(tmp_path / "output", tmp_path, tmp_path, tmp_path, tmp_path, RELEASE, "windows-x86_64")
 
