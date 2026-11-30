@@ -101,18 +101,27 @@ PC_GATEWAY_UPSTREAM_API_KEY_CHAT="$PROVIDER_API_KEY" \
 pc-gateway
 ```
 
-Core must run with `POWERCONTEXT_SERVER_ACCESS_MODE=enforced` and a supported authentication provider for every
-Gateway deployment, including combined UDS and non-enforcing inference privacy modes. A Core with authentication/access
-control disabled cannot authorize model sends. For a combined deployment, replace `PC_GATEWAY_CORE_BASE` with
+Core-bound sends require `POWERCONTEXT_SERVER_ACCESS_MODE=enforced` and a supported authentication provider, including
+in combined UDS and non-enforcing inference privacy modes. When Core cannot authorize a target the Gateway still
+starts: it logs the inferred posture (`bound`, `compatible`, `paused`) and keeps the 1.6.0 send behavior, unless
+`PC_GATEWAY_TARGET_BINDING=required` is set, in which case startup fails closed. In `bound` posture the Gateway asks
+Core to resolve the approved endpoint on every `before_send`; in `compatible` posture it sends to the explicitly
+configured upstream target and does not ask Core for a target; in `paused` posture (no Core resolution and no explicit
+target) model routes return 503 until restart. For a combined deployment, replace `PC_GATEWAY_CORE_BASE` with
 `PC_GATEWAY_CORE_UDS=/path/to/core.sock`; Core must already be listening on that private socket.
-`PC_GATEWAY_API_KEY` protects model routes and is required for every model listener, including loopback. It must be
-different from `PC_GATEWAY_CORE_TOKEN`; it does not replace Core's credentials for forwarded API, MCP or Dashboard
-routes. The selected `PC_GATEWAY_UPSTREAM_PROFILE` must already exist in Core and must contain the provider endpoint,
-model and `openai-chat` protocol. For Responses, also set `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` to a Core target
-with the `openai-responses` protocol. Do not set `PC_GATEWAY_UPSTREAM_URL*`, and remove `PC_GATEWAY_DEGRADE` if it has any
-non-empty value; these legacy settings prevent startup.
-`PC_GATEWAY_CORE_TOKEN` must identify a service principal, and `PC_GATEWAY_API_KEY` is required even on loopback and
-must be different from the Core token. A dedicated Gateway principal needs `gateway.user` (`gateway.invoke`) on every
+`PC_GATEWAY_API_KEY` protects model routes. A non-loopback listener requires it; a loopback listener may start without
+it, matching 1.6.0. When both are configured it must differ from `PC_GATEWAY_CORE_TOKEN`; it does not replace Core's
+credentials for forwarded API, MCP or Dashboard routes. `PC_GATEWAY_CORE_TOKEN` is optional for 1.6.0 parity: when it is
+absent the Gateway sends no Core authorization header, so an authenticated Core rejects the call. The selected
+`PC_GATEWAY_UPSTREAM_PROFILE` must already exist in Core and must contain the provider endpoint, model and
+`openai-chat` protocol. `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` is optional and defaults to the Chat profile, so
+Responses stays enabled as in 1.6.0; set it explicitly to a Core target with the `openai-responses` protocol to split
+the routes. `PC_GATEWAY_UPSTREAM_URL` / `_CHAT` / `_RESPONSES` and `PC_GATEWAY_DEGRADE` are accepted again for 1.6.0
+deployments: in `bound` posture a legacy URL is asserted against the Core-approved endpoint (same scheme, host, port
+and path) and a mismatch fails the send, while in `compatible` posture it remains the send destination.
+`PC_GATEWAY_DEGRADE=pause` keeps its meaning; `passthrough` is accepted with a warning and pauses degraded sends.
+`PC_GATEWAY_CORE_TOKEN`, when set, must identify a service principal; it is optional for 1.6.0 parity. A dedicated
+Gateway principal needs `gateway.user` (`gateway.invoke`) on every
 Scope selected with `X-PowerContext-Scope-ID`, not only `PC_GATEWAY_DEFAULT_SCOPE`, and `server.observer`
 (`server.observe`) on the Server resource whose deployment ID is configured by
 `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID` (default `powercontext`). With `PC_GATEWAY_SEDIMENT=on`, also grant
@@ -142,12 +151,15 @@ the bootstrap Server-token distinction are in [Gateway authentication and target
 request to `/v1/server-info` through the Gateway should return the same Server identity as Core. Standalone HTTP mode
 does not forward Core routes. Provider/model acceptance remains separate from startup and connection checks.
 
-For an upgrade, stop the Gateway, download and verify the matching release, and replace the executable. Before restart,
-remove any `PC_GATEWAY_UPSTREAM_URL*` settings, configure the approved Core profile and distinct mandatory Gateway/Core
-tokens, and grant the Gateway service `gateway.invoke`, `server.observe`, and (when capture is enabled)
-`scope.read` plus `scope.contribute` on their respective resources. Deployments that selected
-different models per request need a separate Gateway instance for each model; provider endpoints must be directly
-reachable without an ambient HTTP proxy. Follow the Server's database maintenance requirements separately. Keep the
+For an upgrade from 1.6.0, stop the Gateway, download and verify the matching release, and replace the executable. No
+configuration change is required: legacy upstream URLs, `PC_GATEWAY_DEGRADE`, a missing `PC_GATEWAY_CORE_TOKEN` and a
+loopback listener without `PC_GATEWAY_API_KEY` all keep their 1.6.0 behavior. To move to Core-bound egress, configure the
+approved Core profile, grant the Gateway service `gateway.invoke`, `server.observe`, and (when capture is enabled)
+`scope.read` plus `scope.contribute` on their respective resources, then restart and confirm the startup posture is
+`bound`. Set `PC_GATEWAY_TARGET_BINDING=required` to make a non-bound posture fail startup. Upstream proxy behavior is
+unchanged from 1.6.0: ambient `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` are inherited; `PC_GATEWAY_UPSTREAM_PROXY=direct`
+ignores them, and `PC_GATEWAY_UPSTREAM_PROXY=<url>` names one trusted hop. Deployments that selected different models
+per request still need a separate Gateway instance for each model until per-request target resolution lands. Follow the Server's database maintenance requirements separately. Keep the
 previous binary for operational rollback; replacing a Gateway binary does not roll back Core's database.
 
 ## Build from source

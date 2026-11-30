@@ -244,10 +244,9 @@ the request and the compaction or branch summary fails. Start a new session inst
 Run the gateway in a combined deployment (`PC_GATEWAY_CORE_UDS`), which injects requests that carry a conversation by
 default. Set:
 
-- Set `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` to the Core profile for Pi's Responses route. Do not set
-  `PC_GATEWAY_UPSTREAM_URL*`; those legacy variables prevent startup. Set `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` to
+- Set `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` to the Core profile for Pi's Responses route. Legacy `PC_GATEWAY_UPSTREAM_URL*` values are still accepted for 1.6.0 parity and are asserted against the Core-approved endpoint in `bound` posture. Set `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` to
   the provider key, `PC_GATEWAY_API_KEY` to the key Pi sends, `PC_GATEWAY_CORE_TOKEN` to the Gateway service
-  credential, and `PC_GATEWAY_SEDIMENT=on`. Core access control must be `enforced`; grant the service identity
+  credential, and `PC_GATEWAY_SEDIMENT=on`. Core access control must be `enforced` for Core-bound; grant the service identity
   `gateway.user` and `server.observer`, and grant `scope.contributor` when capture is enabled. See
   [Gateway model destination](../operate/deploy-server.md#gateway-model-destination) for the binding commands.
 - `PC_GATEWAY_DEFAULT_SCOPE` to the Scope this package resolves for the workspace, which `/pc` prints.

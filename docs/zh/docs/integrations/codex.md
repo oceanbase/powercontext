@@ -329,8 +329,7 @@ env_key = "PC_GATEWAY_KEY"
 不接受 `config.toml` 中的 `[profiles.<name>]` 表。
 
 请在启动 Codex 的环境中，把 gateway 的 `PC_GATEWAY_API_KEY` 的值导出为 `PC_GATEWAY_KEY`；Codex 会把它作为 bearer
-token 发送。`PC_GATEWAY_KEY` 未设置时，Codex 会以 `Missing environment variable` 停止，不发送任何请求。即使监听
-回环地址，gateway 也要求非空的 `PC_GATEWAY_API_KEY`。
+token 发送。`PC_GATEWAY_KEY` 未设置时，Codex 会以 `Missing environment variable` 停止，不发送任何请求。`PC_GATEWAY_API_KEY` 仅在非回环监听上必须配置；回环监听可以省略。
 
 在组合部署（`PC_GATEWAY_CORE_UDS`）中，gateway 把 Core API 和 MCP 请求连同客户端自己的凭据转发给 Core，因此插件
 可以把 gateway 的地址用作 Server URL（`powercontext setup codex --server-url`）。
@@ -358,7 +357,7 @@ codex
 
 - `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` 设为 Core `InferenceConfig.protection.targets` 中包含 Responses
   endpoint、protocol 和 model 的 profile（上例为 `default`）。未设置时，Responses 路由返回 HTTP 501
-  `responses_route_disabled`。不要设置 `PC_GATEWAY_UPSTREAM_URL*`；旧 URL 变量会导致启动失败。
+  `responses_route_disabled`。`PC_GATEWAY_UPSTREAM_URL*` 仍被接受（1.6.0 兼容），bound 姿态下会与 Core 批准端点做断言比对。
 - `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` 设为该获准目标的供应商密钥。
 - `PC_GATEWAY_API_KEY` 设为 Codex 以 `PC_GATEWAY_KEY` 发送的非空密钥。
 - `PC_GATEWAY_CORE_TOKEN` 必须代表经过 Core 认证的服务身份，且与面向客户端的 Key 不同。即使推理隐私保护不是

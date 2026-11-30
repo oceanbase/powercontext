@@ -448,7 +448,7 @@ PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES=
   printf 'PC_GATEWAY_CORE_TOKEN=%s\n' "$(sed -n 's/^POWERCONTEXT_SERVER_AUTH_TOKEN=//p' "$HOME/powercontext/.env")" >> "$HOME/powercontext/gateway.env"
   ```
 
-- 所有监听（包括回环地址）都必须配置非空的面向客户端 Key。成员用它访问模型路由，且它必须与 Core Token 不同。生成时不要显示：
+- 非回环监听必须配置非空的面向客户端 Key；回环监听可以省略。成员用它访问模型路由，且它必须与 Core Token 不同。生成时不要显示：
 
   ```bash
   printf 'PC_GATEWAY_API_KEY=%s\n' "$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')" >> "$HOME/powercontext/gateway.env"

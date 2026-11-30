@@ -449,7 +449,7 @@ PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES=
   printf 'PC_GATEWAY_CORE_TOKEN=%s\n' "$(sed -n 's/^POWERCONTEXT_SERVER_AUTH_TOKEN=//p' "$HOME/powercontext/.env")" >> "$HOME/powercontext/gateway.env"
   ```
 
-- The Gateway requires a nonempty client-facing key on every listener, including loopback. Members use this key for model routes; it must differ from the Core token. Generate it without showing it:
+- A non-loopback Gateway listener requires a nonempty client-facing key; a loopback listener may omit it. Members use this key for model routes; when set it must differ from the Core token. Generate it without showing it:
 
   ```bash
   printf 'PC_GATEWAY_API_KEY=%s\n' "$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')" >> "$HOME/powercontext/gateway.env"

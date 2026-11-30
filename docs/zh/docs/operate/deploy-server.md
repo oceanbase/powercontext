@@ -201,9 +201,10 @@ Gemini 关闭 Gateway 上下文注入。Codex 的端点无法执行输出 token 
 Chat 入口选择 `PC_GATEWAY_UPSTREAM_PROFILE`；需要启用 Responses 入口时再设置
 `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES`。每个 Gateway 实例的每个入口只选择一个 profile；同一入口中
 请求其他模型会在发送前被拒绝。此前按请求选择模型的部署需要为这些模型分别配置 Gateway 实例。
-`PC_GATEWAY_CORE_TOKEN` 必须代表 Gateway 服务身份，且不能与面向客户端的必填 `PC_GATEWAY_API_KEY` 相同。
-所有 Gateway 部署（包括组合 UDS 和非 enforcing 推理隐私模式）都要求 Core 将访问控制设为 `enforced`；
-关闭认证/访问控制的 Core 无法授权模型发送。专用 Gateway 服务主体需要在客户端通过
+`PC_GATEWAY_CORE_TOKEN` 设置时应代表 Gateway 服务身份，并在两者都存在时与 `PC_GATEWAY_API_KEY` 不同；两者在
+1.6.0 兼容下均可选。Core-bound 发送要求 Core 将访问控制设为 `enforced`（包括组合 UDS 和非 enforcing 推理隐私
+模式）；关闭认证/访问控制的 Core 无法授权模型发送，此时 Gateway 以 `compatible` 姿态按 1.6.0 行为运行，
+设置 `PC_GATEWAY_TARGET_BINDING=required` 则改为启动失败。专用 Gateway 服务主体需要在客户端通过
 `X-PowerContext-Scope-ID` 选择的每个 Scope 上获得 `gateway.user`（`gateway.invoke`），而不只是
 `PC_GATEWAY_DEFAULT_SCOPE`；同时要在该部署的 Server resource 上获得 `server.observer`（`server.observe`）。
 若设置 `PC_GATEWAY_SEDIMENT=on`，还要授予 `scope.contributor`，替代 `scope.viewer`；前者同时包含准备所需的
@@ -240,10 +241,10 @@ curl --fail "$CORE_URL/v1/access/bindings/create" -H "Authorization: Bearer $ACC
 不可用、缺少目标解析或协议不匹配时不发送。
 服务商凭据仍由部署方通过 `PC_GATEWAY_UPSTREAM_API_KEY_CHAT` / `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES`
 （或共用的 `PC_GATEWAY_UPSTREAM_API_KEY`）管理；此阶段 Core **不校验**账号/区域身份。权限不同的凭据身份
-不能共用一个 profile。上游传输直连 Core 批准的 endpoint，不使用进程环境中的 HTTP 代理设置
-（如 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY`）；请配置可直达的 Core 批准目标。
-此前依靠这些代理连接服务商的部署，升级前必须提供直连能力；无法直连时发送会失败，不会回退使用代理。
-Core 无法批准目标时，Gateway 不会发送模型请求。
+不能共用一个 profile。上游传输默认与 1.6.0 一致，继承环境代理设置
+（如 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY`）；`PC_GATEWAY_UPSTREAM_PROXY=direct` 忽略这些代理，
+`PC_GATEWAY_UPSTREAM_PROXY=<url>` 指定一个受信跳点。无法连通时发送会失败，不会回退使用其它代理。
+bound 姿态下 Core 无法批准目标时，Gateway 不会发送模型请求；compatible 姿态下发往显式配置的上游目标。
 
 特权发送请求中的模型在所有隐私模式下都必须匹配 Core profile，包括 `disabled`、`shadow` 和 `advisory`。
 关闭隐私强制检查不会授予调用其他模型的权限。
@@ -320,7 +321,7 @@ Rust Gateway 在启动时通过 `/v1/capabilities` 查询一次 `context_protect
   回合不沉淀，其他请求不受影响。段数超过该上限的回合同样不沉淀。
 - **Server：** 将 `POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_URL` 设为网关的监听地址；网关要求密钥时，
   将 `POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_HEADERS` 设为
-  `{"Authorization": "Bearer <PC_GATEWAY_API_KEY>"}`。所有 Gateway 监听（包括回环地址）都必须配置 Gateway Key。仍需配置生成模型，因为普通抽取是回退路径。
+  `{"Authorization": "Bearer <PC_GATEWAY_API_KEY>"}`。非回环监听必须配置 Gateway Key；回环监听可以不配置。仍需配置生成模型，因为普通抽取是回退路径。
 
 配置 `POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_URL` 后，Server 在没有显式指定处理模式时默认使用 `one_pass` 整理 Atomic Memory。设置 `POWERCONTEXT_SERVER_RUNTIME_ATOMIC_MEMORY_PROCESSING_MODE=per_candidate` 可保留逐候选处理，设为 `one_pass` 可显式选择单次整理。未配置回连地址的 Server 和直接使用 SDK 的配置仍默认使用 `per_candidate`。网关不会替独立启动的 Server 自动发现或配置这个地址。
 

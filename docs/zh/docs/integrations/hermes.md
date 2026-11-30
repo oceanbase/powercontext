@@ -210,8 +210,7 @@ gateway 在启动时发现 Core 的模式，修改模式后请重启 gateway。
 
 ### 配置 gateway
 
-- 把 `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` 设为 Hermes Responses 路由使用的 Core profile。不要设置
-  `PC_GATEWAY_UPSTREAM_URL*`；这些旧变量会阻止启动。把 `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` 设为供应商密钥，
+- 把 `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` 设为 Hermes Responses 路由使用的 Core profile。`PC_GATEWAY_UPSTREAM_URL*` 仍被接受（1.6.0 兼容），bound 姿态下会与 Core 批准端点做断言比对。把 `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` 设为供应商密钥，
   把 `PC_GATEWAY_API_KEY` 设为 Hermes 发送的密钥，把 `PC_GATEWAY_CORE_TOKEN` 设为 Gateway 服务凭据，并设置
   `PC_GATEWAY_SEDIMENT=on`。Core 的访问控制必须为 `enforced`；为服务身份授予 `server.observer`，
   并在请求以 `X-PowerContext-Scope-ID` 选择的每个 Scope 上（而不只是 `PC_GATEWAY_DEFAULT_SCOPE`）授予

@@ -202,9 +202,11 @@ Set `PC_GATEWAY_UPSTREAM_PROFILE` for Chat and, to enable Responses, `PC_GATEWAY
 Each route selects one profile per Gateway instance. A request for another model on that route is rejected
 before sending; deployments that previously selected models per request need separately configured Gateway
 instances for those models.
-`PC_GATEWAY_CORE_TOKEN` must identify the Gateway service principal and differ from the mandatory client-facing
-`PC_GATEWAY_API_KEY`. Core access control must be `enforced` in every Gateway deployment, including combined UDS and
-non-enforcing inference privacy modes. A Core with authentication/access control disabled cannot authorize model sends.
+`PC_GATEWAY_CORE_TOKEN` should identify the Gateway service principal and must differ from `PC_GATEWAY_API_KEY` when
+both are set; both are optional for 1.6.0 parity. Core access control must be `enforced` for Core-bound sends,
+including combined UDS and non-enforcing inference privacy modes. A Core with authentication/access control disabled
+cannot authorize model sends; the Gateway then starts in `compatible` posture with the 1.6.0 behavior, and
+`PC_GATEWAY_TARGET_BINDING=required` makes that a startup failure instead.
 Every dedicated Gateway service principal needs `gateway.user` (`gateway.invoke`) on every Scope that clients select
 with `X-PowerContext-Scope-ID`, not only `PC_GATEWAY_DEFAULT_SCOPE`, and `server.observer` (`server.observe`) on the
 Server resource for that deployment. If `PC_GATEWAY_SEDIMENT=on`, grant
@@ -247,15 +249,16 @@ Server resource with the configured deployment ID. The bootstrap Server token do
 `server.observer` or Scope-reader bindings described for a separate service identity.
 
 Use the configured identity provider's corresponding role-binding mechanism when it is not the built-in writable
-provider. The Gateway uses only the endpoint and protocol returned on an authorized `before_send`. Core absence,
-missing target resolution, or a protocol mismatch pauses sending. The provider credential remains deployment-owned via
+provider. In `bound` posture the Gateway uses only the endpoint and protocol returned on an authorized `before_send`;
+in `compatible` posture it sends to the explicitly configured upstream target without asking Core for one. Core
+absence in `bound` posture, missing target resolution, or a protocol mismatch pauses sending. The provider credential
+remains deployment-owned via
 `PC_GATEWAY_UPSTREAM_API_KEY_CHAT` / `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` (or the shared
 `PC_GATEWAY_UPSTREAM_API_KEY`); account/region identity is **not** validated by Core in this iteration.
 Do not share a profile between provider credential identities with distinct permissions. The upstream transport
-connects directly to the approved endpoint and ignores ambient HTTP proxy settings (`HTTP_PROXY`, `HTTPS_PROXY`,
-`ALL_PROXY`, etc.); configure a directly reachable Core-approved endpoint. Deployments that previously relied on these
-proxies to reach the provider must arrange direct connectivity before upgrading; an unreachable provider fails the
-send rather than falling back to the proxy.
+inherits ambient HTTP proxy settings (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, etc.) as in 1.6.0; set
+`PC_GATEWAY_UPSTREAM_PROXY=direct` to ignore them, or `PC_GATEWAY_UPSTREAM_PROXY=<url>` to route through one named
+trusted hop. An unreachable provider fails the send rather than falling back.
 
 The model in a privileged send request must match the Core profile in every privacy mode, including `disabled`,
 `shadow` and `advisory`. Turning off privacy enforcement does not authorize a different model.
@@ -341,7 +344,7 @@ provider's prompt cache for the agent's conversation instead of sending the tran
   other requests are unaffected. A turn with more parts than that limit is not captured either.
 - **Server:** `POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_URL` set to the gateway's listen address, and
   `POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_HEADERS` set to `{"Authorization": "Bearer <PC_GATEWAY_API_KEY>"}`.
-  The Gateway key is mandatory on every listener, including loopback. A generation model is still required, because normal extraction is the fallback.
+  A non-loopback listener requires the Gateway key; a loopback listener may run without it. A generation model is still required, because normal extraction is the fallback.
 
 With `POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_URL` configured, the Server defaults Atomic Memory processing to `one_pass` unless a mode was explicitly supplied. Set `POWERCONTEXT_SERVER_RUNTIME_ATOMIC_MEMORY_PROCESSING_MODE=per_candidate` to retain per-candidate extraction, or `one_pass` to select one-pass explicitly. A Server without the callback URL and direct SDK configurations keep their existing `per_candidate` default. The gateway cannot discover or configure this URL for a separately started Server.
 

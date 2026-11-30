@@ -48,7 +48,7 @@ For Gemini, set the credential path to the existing `oauth_creds.json`. The Gate
 
 Claude CLI cannot be used with Core-bound egress: its internal HTTP sends and retries are not observable by the Gateway. Selecting `PC_GATEWAY_SUBSCRIPTION=claude` fails at startup.
 
-HTTP subscription credentials are acquired for the provider's default endpoint, and Core must approve that exact endpoint before each send; redirects are disabled. `PC_GATEWAY_UPSTREAM_URL*` variables cause startup failure. Errors and uncertain delivery do not trigger authentication-layer model replay. An interrupted refresh can require a new login if the remote service rotated a token before its replacement was saved.
+HTTP subscription credentials are acquired for the provider's default endpoint, and Core must approve that exact endpoint before each send; redirects are disabled. `PC_GATEWAY_UPSTREAM_URL*` variables are still accepted for 1.6.0 parity, but in `bound` posture they are asserted against the Core-approved subscription endpoint, so a mismatch fails the send. Errors and uncertain delivery do not trigger authentication-layer model replay. An interrupted refresh can require a new login if the remote service rotated a token before its replacement was saved.
 
 ## Configure Core protection
 
