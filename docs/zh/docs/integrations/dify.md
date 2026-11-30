@@ -36,6 +36,7 @@ gateway 在请求以 `X-PowerContext-Scope-ID` 选择的 Scope 中准备和采�
 能召回工具写入的 Memory。也可以由 gateway 前受信任的代理为每个请求设置该请求头。Core 启用鉴权时，请把
 `PC_GATEWAY_CORE_TOKEN` 设为经过认证的服务身份，在 `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID`（默认
 `powercontext`）对应的 Server 资源上授予它 `server.observer`，并在 `PC_GATEWAY_DEFAULT_SCOPE` 以及每个通过 `X-PowerContext-Scope-ID`
-选择的 Scope 上授予 `scope.contributor`（包含 `scope.read`）；见
+选择的 Scope 上授予 `scope.contributor`（包含 `scope.read`）。本指南会启用采集，因此必须授予
+`scope.contributor`，仅 `scope.viewer` 不足以写入采集内容。见
 [Gateway 认证边界](../operate/deploy-server.md#网关认证边界)。任何能调用 gateway 的客户端，都能选择该身份可访问的
 任何 Scope。见[Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。

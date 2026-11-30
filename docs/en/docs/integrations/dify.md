@@ -38,7 +38,8 @@ gateway can instead set the header on each request. When Core enforces authentic
 an authenticated service identity. Grant it `server.observer` on the Server resource for
 `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID` (default `powercontext`), and `scope.contributor` (which includes
 `scope.read`) on `PC_GATEWAY_DEFAULT_SCOPE` and on every Scope that requests select with
-`X-PowerContext-Scope-ID`; see
+`X-PowerContext-Scope-ID`. This guide enables capture, so `scope.contributor` is required;
+`scope.viewer` is not sufficient for the captured writes. See
 [Gateway authentication boundaries](../operate/deploy-server.md#gateway-authentication-boundaries). Any client that
 can call the gateway can select any Scope that this identity can access; see
 [Gateway request Scope](../operate/deploy-server.md#gateway-request-scope).
