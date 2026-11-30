@@ -1,0 +1,58 @@
+name: PC-Mate
+
+on:
+  workflow_call:
+    inputs:
+      suites:
+        description: Scope already selected by the Main orchestrator
+        required: true
+        type: string
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: pc-mate-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    if: ${{ inputs.suites == '' }}
+    uses: ./.github/workflows/ci-changes.yml
+    with:
+      baseline-workflow: pc-mate.yml
+
+  check:
+    needs: changes
+    # The suite key contains a hyphen, so it is read as a subscript rather than a property.
+    if: >-
+      ${{ !cancelled() &&
+          ((inputs.suites == '' && needs.changes.result != 'success') ||
+           fromJSON(inputs.suites || needs.changes.outputs.suites || '{}')['pc-mate']) }}
+    runs-on: powercontext-ci-light
+    # Cold dependency build plus tests; the workspace is independent of the Gateway.
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install 1.95.0-x86_64-unknown-linux-gnu --profile minimal --component rustfmt --component clippy
+      - name: Cache Rust dependencies and compilation
+        id: cargo-cache
+        uses: ./.github/actions/setup-rust-cache
+        with:
+          workspaces: pc-mate -> target
+          shared-key: pc-mate
+          cache-bin: false
+          cache-on-failure: true
+      - name: Format check
+        run: cargo fmt --manifest-path pc-mate/Cargo.toml --all --check
+      - name: Lint
+        run: cargo clippy --locked --manifest-path pc-mate/Cargo.toml --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --locked --manifest-path pc-mate/Cargo.toml
+      - name: Build
+        run: cargo build --locked --manifest-path pc-mate/Cargo.toml

@@ -30,6 +30,10 @@ gateway = [
   "tests/e2e/test_gateway_http1_lifecycle.py",
 ]
 
+# PC-Mate is an independent Rust workspace inside this repository; it is not built by the Python
+# package, the Gateway, or the Desktop workspaces.
+pc-mate = ["pc-mate/**", ".github/workflows/pc-mate.yml"]
+
 helm = ["deploy/helm/**", "tests/test_helm*.py", "tests/e2e/helm_*.py"]
 tests = [
   "tests/**", "integrations/**", "examples/**", "scripts/generate_js_operations.py",
