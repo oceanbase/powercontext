@@ -1,0 +1,126 @@
+# Copyright (c) 2026 OceanBase.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# pc-maintainer settings
+# All durable state is plain JSON/Markdown under stateDir.
+stateDir: .pc-maintainer
+checkout: /absolute/path/to/powercontext
+
+agent:
+  kind: codex                 # claude | codex | opencode
+  binary: ""                  # empty uses the agent's own name on PATH
+  model: ""
+  extraArgs: []
+  readOnlyTimeoutSeconds: 300
+  implementTimeoutMinutes: 60
+  dangerousPermissions: false
+  envAllowlist:
+    - PATH
+    - HOME
+    - USER
+    - TMPDIR
+    - TEMP
+    - TMP
+    - LANG
+    - LC_ALL
+    - TERM
+    - SHELL
+    - USERPROFILE
+    - APPDATA
+    - LOCALAPPDATA
+    - WSL_INTEROP
+    - WSL_DISTRO_NAME
+    - WSLENV
+    - ComSpec
+    - SystemRoot
+    - PATHEXT
+    - RUSTUP_HOME
+    - CARGO_HOME
+    - SSH_AUTH_SOCK
+    - SSH_AGENT_PID
+    - GH_TOKEN
+    - GITHUB_TOKEN
+  envPassthroughPrefixes:
+    - ANTHROPIC_
+    - OPENAI_
+    - CLAUDE_
+    - CODEX_
+    - GH_
+    - GITHUB_
+    - GIT_
+    - GCM_
+    - LARK_
+    - FEISHU_
+
+github:
+  enabled: true
+  repository: owner/name
+  cli: gh
+  pollSeconds: 60
+  allowed: []
+  ignoreLabels: [wontfix, duplicate, invalid]
+  baselineOnFirstRun: true
+  maxOpenIssues: 50
+  triageOpenIssues: false
+
+feishu:
+  enabled: false
+  cli: lark-cli
+  chats:
+    - chatId: oc_xxxxxxxxxxxxxxxx
+      name: community
+  directMessages: true
+  observeAllMessages: false
+  botId: ""
+  appId: ""
+  allowed: []
+
+triage:
+  enabled: true
+  mode: observe              # observe | reply | auto
+  categories: [bug_report, feature_request, question]
+  autoLabel: true
+  allowCommunity: true
+  maxReplyChars: 4000
+  guidelines: ""
+  websiteUrls:
+    - https://powercontext.oceanbase.io/
+  websiteRefreshHours: 24
+  websiteMaxChars: 20000
+  keynotesSummaryEntries: 20
+
+implementation:
+  enabled: true
+  push: false
+  createDraftPr: false
+  branchPrefix: "maintainer/"
+  verifyCommands: []
+  commitName: "pc-maintainer"
+  commitEmail: "pc-maintainer@users.noreply.github.com"
+  keepWorktreeOnFailure: true
+  removeWorktreeOnSuccess: true
+
+keynotes:
+  enabled: true
+  file: keynotes.md
+  maxLines: 220
+  pruneIntervalDays: 7
+  staleDays: 90
+  promoteThreshold: 3
+  promoteTo: AGENTS.md
+  recordAfterImplementation: true
+
+git:
+  remote: origin
+  baseBranch: null

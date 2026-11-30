@@ -1,0 +1,226 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::path::Path;
+use std::process::Stdio;
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use chrono::{DateTime, NaiveDateTime, Utc};
+use tokio::io::AsyncWriteExt;
+use tokio::process::Command;
+
+#[derive(Debug, Clone)]
+pub struct CommandOutput {
+    pub status: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+    pub timed_out: bool,
+}
+
+impl CommandOutput {
+    pub fn success(&self) -> bool {
+        self.status == Some(0) && !self.timed_out
+    }
+
+    pub fn combined(&self) -> String {
+        match (self.stdout.trim(), self.stderr.trim()) {
+            ("", "") => String::new(),
+            ("", stderr) => stderr.to_string(),
+            (stdout, "") => stdout.to_string(),
+            (stdout, stderr) => format!("{stdout}\n{stderr}"),
+        }
+    }
+}
+
+pub async fn run_command(
+    program: &str,
+    args: &[String],
+    cwd: &Path,
+    env: &BTreeMap<OsString, OsString>,
+    stdin: Option<&str>,
+    timeout: Duration,
+) -> Result<CommandOutput> {
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    if env.is_empty() {
+        command.envs(env);
+    } else {
+        command.env_clear().envs(env);
+    }
+    let mut child = command
+        .spawn()
+        .with_context(|| format!("spawn {program} {}", args.join(" ")))?;
+    if let Some(mut input) = child.stdin.take() {
+        if let Some(text) = stdin {
+            input.write_all(text.as_bytes()).await?;
+        }
+        drop(input);
+    }
+    match tokio::time::timeout(timeout, child.wait_with_output()).await {
+        Ok(Ok(output)) => Ok(CommandOutput {
+            status: output.status.code(),
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            timed_out: false,
+        }),
+        Ok(Err(error)) => Err(error).context("wait for command"),
+        Err(_) => Ok(CommandOutput {
+            status: None,
+            stdout: String::new(),
+            stderr: format!("command timed out after {}s", timeout.as_secs()),
+            timed_out: true,
+        }),
+    }
+}
+
+pub async fn run_shell(
+    command: &str,
+    cwd: &Path,
+    env: &BTreeMap<OsString, OsString>,
+    timeout: Duration,
+) -> Result<CommandOutput> {
+    #[cfg(windows)]
+    {
+        run_command(
+            "cmd",
+            &["/C".to_string(), command.to_string()],
+            cwd,
+            env,
+            None,
+            timeout,
+        )
+        .await
+    }
+    #[cfg(not(windows))]
+    {
+        run_command(
+            "sh",
+            &["-c".to_string(), command.to_string()],
+            cwd,
+            env,
+            None,
+            timeout,
+        )
+        .await
+    }
+}
+
+pub fn parse_time(value: &str) -> DateTime<Utc> {
+    if let Ok(parsed) = DateTime::parse_from_rfc3339(value) {
+        return parsed.with_timezone(&Utc);
+    }
+    for format in ["%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%d %H:%M:%S"] {
+        if let Ok(parsed) = NaiveDateTime::parse_from_str(value, format) {
+            return parsed.and_utc();
+        }
+    }
+    if let Ok(epoch) = value.parse::<i64>() {
+        let millis = if epoch > 10_000_000_000 {
+            epoch
+        } else {
+            epoch * 1000
+        };
+        if let Some(parsed) = DateTime::from_timestamp_millis(millis) {
+            return parsed;
+        }
+    }
+    Utc::now()
+}
+
+pub fn truncate_chars(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let keep = max.saturating_sub(1);
+    let mut output: String = text.chars().take(keep).collect();
+    output.push('…');
+    output
+}
+
+pub fn quote_untrusted(text: &str, max_chars: usize) -> String {
+    let text = truncate_chars(text.trim(), max_chars);
+    if text.is_empty() {
+        return "> (empty)".to_string();
+    }
+    text.lines()
+        .map(|line| format!("> {line}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub fn slug(text: &str, max: usize) -> String {
+    let mut result = String::new();
+    let mut previous_dash = false;
+    for ch in text.chars() {
+        if ch.is_ascii_alphanumeric() {
+            result.push(ch.to_ascii_lowercase());
+            previous_dash = false;
+        } else if !previous_dash && !result.is_empty() {
+            result.push('-');
+            previous_dash = true;
+        }
+        if result.len() >= max {
+            break;
+        }
+    }
+    result.trim_matches('-').to_string()
+}
+
+pub fn normalize_ws(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+pub fn format_error(output: &CommandOutput) -> String {
+    let combined = output.combined();
+    if combined.trim().is_empty() {
+        format!("exit status {:?}", output.status)
+    } else {
+        truncate_chars(&combined, 1200)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncation_is_unicode_safe() {
+        assert_eq!(truncate_chars("一二三四", 3), "一二…");
+        assert_eq!(truncate_chars("abc", 3), "abc");
+    }
+
+    #[test]
+    fn slug_is_git_safe() {
+        assert_eq!(
+            slug("Fix: startup crash / upgrade", 40),
+            "fix-startup-crash-upgrade"
+        );
+        assert_eq!(slug("中文标题", 40), "");
+    }
+
+    #[test]
+    fn parses_epoch_milliseconds() {
+        let parsed = parse_time("1790000000000");
+        assert!(parsed.timestamp_millis() > 1_700_000_000_000);
+    }
+}
