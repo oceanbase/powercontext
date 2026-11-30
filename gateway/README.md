@@ -13,6 +13,7 @@ Requests with uncertain delivery are not automatically resent. When Core is unre
 The default upstream uses the same API format as the client. [Subscription adapters](SUBSCRIPTIONS.md) provide channel-specific conversions. The Gateway does not serve the Anthropic Messages API.
 
 Blocked calls return HTTP 403. Withheld calls return HTTP 400 unless the executor marks them retryable, in which case they return HTTP 409. Currently, only a nonempty reason list containing exclusively `context-refresh-required` is retryable. Admission expiry also returns HTTP 409. A retry after upstream generation may spend provider quota again.
+A Core check rejection with a 4xx returns HTTP 400 with `{"decision":"gate_rejected","code":...,"reason_codes":[...]}` and is not retryable; a 5xx, an unreachable Core or a malformed verdict stays a retryable HTTP 503 `gate_paused`.
 
 ## Memory
 

@@ -124,7 +124,8 @@ reasoning 一类条目以及服务商已在响应内执行完毕的工具为 ass
 ## 终态与发送事实
 
 `call` 记录包含 `terminal`、`sending`、`attempts`、`upstream_status`、归一化 `usage`、`internal`、
-可选 `interruption` 和计时字段。`internal` 为 true 表示宿主用 `X-PowerContext-Turn: internal` 标记了该请求；网关仍会执行检查并转发，但不准备、不注入、不重放，也不把它捕获为回合。终态取值为 `release_authorized`、`blocked`、`withheld`、
+`core_status`、`core_error_code`、`core_reason`、可选 `interruption` 和计时字段。`core_status`、`core_error_code` 和
+`core_reason` 仅在 Core 以 4xx 拒绝上下文检查时出现，分别携带 HTTP 状态、Core 错误码和有界的原因码，不含请求内容。`internal` 为 true 表示宿主用 `X-PowerContext-Turn: internal` 标记了该请求；网关仍会执行检查并转发，但不准备、不注入、不重放，也不把它捕获为回合。终态取值为 `release_authorized`、`blocked`、`withheld`、
 `send_indeterminate`、`not_sent`、`gate_paused`、`degraded`、`admission_expired`、`abandoned`。
 已知生命周期停止编码为 `{"stopped":"deadline_exceeded"}`、`{"stopped":"gateway_shutdown"}`
 或 `{"stopped":"request_cancelled"}`。
@@ -227,6 +228,8 @@ item-added 事件若确实包含函数名或输出文本，也可以建立内容
 Gateway 客户端可见的 HTTP 503 `gate_paused` 响应中，Core 不可用错误的 `detail` 归一化为
 `gate_unavailable`，Core 响应畸形错误的 `detail` 归一化为 `malformed_gate_response`，不再暴露原始诊断文本。
 客户端不应依赖原来的自由文本 detail，应使用状态码和 `decision` 处理结果。
+Core 以 4xx 拒绝检查时，网关改为返回不可重试的 HTTP 400，响应体含 `decision=gate_rejected`、可用的
+Core `code` 和 `reason_codes`；重复同一请求不会成功。
 自定义嵌入 sink 的同步回调必须有界、不阻塞且不执行 I/O；将阻塞 writer 接入 `JsonEvidenceSink`，
 每个宿主保留一个 sink。自定义 writer 应返回 I/O 错误，不应 panic。
 Rust 集成改为读取 `CallEvidence.usage` 中逐字段的数量与完整性，不再读取演示记录原来的扁平 token/completeness 字段。

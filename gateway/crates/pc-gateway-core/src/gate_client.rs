@@ -47,12 +47,104 @@ pub trait GateClient: Send + Sync {
     ) -> impl Future<Output = Result<serde_json::Value, GateError>> + Send;
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GateRejection {
+    pub status: u16,
+    /// Core's stable error code, for example `invalid_request`.
+    pub code: Option<String>,
+    /// Core's bounded reason code from `error.details.reason`, for example `context-binding-required`.
+    pub reason: Option<String>,
+}
+
+impl GateRejection {
+    pub fn from_status(status: u16) -> Self {
+        Self {
+            status,
+            ..Self::default()
+        }
+    }
+
+    /// Reason codes for the non-retryable gateway response. The specific Core reason wins
+    /// over the generic error code; the code stays available as its own response field.
+    pub fn reason_codes(&self) -> Vec<String> {
+        if let Some(reason) = self.reason.as_ref().filter(|value| !value.is_empty()) {
+            return vec![reason.clone()];
+        }
+        self.code
+            .as_ref()
+            .filter(|value| !value.is_empty())
+            .cloned()
+            .into_iter()
+            .collect()
+    }
+}
+
+impl From<u16> for GateRejection {
+    fn from(status: u16) -> Self {
+        Self::from_status(status)
+    }
+}
+
+impl std::fmt::Display for GateRejection {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{}", self.status)
+    }
+}
+
+/// Parse the bounded Core error body without assuming a particular message text.
+pub fn gate_rejection(status: u16, body: &[u8]) -> GateRejection {
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(body) else {
+        return GateRejection::from_status(status);
+    };
+    let text = |pointer: &str| {
+        value
+            .pointer(pointer)
+            .and_then(serde_json::Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+    };
+    GateRejection {
+        status,
+        code: text("/error/code"),
+        reason: text("/error/details/reason"),
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum GateError {
     #[error("gate unavailable: {0}")]
     GateUnavailable(String),
     #[error("gate rejected: HTTP {0}")]
-    GateRejected(u16),
+    GateRejected(GateRejection),
     #[error("gate response malformed: {0}")]
     Malformed(String),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{gate_rejection, GateRejection};
+
+    #[test]
+    fn rejection_body_names_the_core_reason() {
+        let rejection = gate_rejection(
+            422,
+            br#"{"error":{"code":"invalid_request","message":"The request is invalid.","details":{"reason":"context-binding-required"}}}"#,
+        );
+        assert_eq!(rejection.status, 422);
+        assert_eq!(rejection.code.as_deref(), Some("invalid_request"));
+        assert_eq!(
+            rejection.reason.as_deref(),
+            Some("context-binding-required")
+        );
+        assert_eq!(rejection.reason_codes(), ["context-binding-required"]);
+    }
+
+    #[test]
+    fn malformed_or_empty_body_keeps_the_status() {
+        for body in [b"not json".as_slice(), b"".as_slice()] {
+            let rejection = gate_rejection(403, body);
+            assert_eq!(rejection, GateRejection::from_status(403));
+            assert!(rejection.reason_codes().is_empty());
+        }
+    }
 }

@@ -140,9 +140,11 @@ and `RUST_LOG` filtering applies.
 ## Terminal and send facts
 
 The `call` record contains `terminal`, `sending`, `attempts`, `upstream_status`, normalized `usage`, optional
-`interruption`, `internal`, and timing fields. `internal` is true when the host marked the request with
-`X-PowerContext-Turn: internal`; the request is still checked and forwarded, but it is never prepared, injected,
-replayed or captured as a turn. Terminal values are `release_authorized`, `blocked`, `withheld`,
+`interruption`, `internal`, `core_status`, `core_error_code`, `core_reason`, and timing fields. `internal` is true when
+the host marked the request with `X-PowerContext-Turn: internal`; the request is still checked and forwarded, but it is
+never prepared, injected, replayed or captured as a turn. `core_status`, `core_error_code` and `core_reason` are present
+only when Core rejected a context check with a 4xx; they carry the HTTP status, Core's error code and its bounded reason
+code, never request content. Terminal values are `release_authorized`, `blocked`, `withheld`,
 `send_indeterminate`, `not_sent`, `gate_paused`, `degraded`, `admission_expired`, and `abandoned`.
 A known lifecycle stop is encoded as `{"stopped":"deadline_exceeded"}`, `{"stopped":"gateway_shutdown"}`,
 or `{"stopped":"request_cancelled"}`.
@@ -250,6 +252,8 @@ required. The JSON schema is separate from the Server's allowlisted Python log f
 The Gateway's client-visible HTTP 503 `gate_paused` body normalizes `detail` for Core-unavailable errors to
 `gate_unavailable`, and for malformed Core-response errors to `malformed_gate_response`, instead of exposing raw
 diagnostic text. Clients must not depend on the former free-form detail; use the status and `decision` for handling.
+A Core 4xx check rejection is instead a non-retryable HTTP 400 body with `decision=gate_rejected`,
+Core's `code` when available, and `reason_codes`; retrying the same request cannot succeed.
 Custom embedding sinks must keep synchronous callbacks bounded, nonblocking and free of I/O; route blocking writers
 through `JsonEvidenceSink` and keep one sink per host. Custom writers must return I/O errors without panicking.
 Rust integrations consume the nested per-field `CallEvidence.usage` instead of the demo record's former flat token/completeness fields. There is no production record-store migration. They must replace `RawResponse.ttft_ms` with the explicit first-byte/completion fields and handle

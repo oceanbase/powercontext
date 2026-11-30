@@ -129,6 +129,15 @@ pub struct CallEvidence {
     /// not prepared, injected, replayed or captured as a conversation turn.
     #[serde(default)]
     pub internal: bool,
+    /// HTTP status Core returned when it rejected the context check.
+    #[serde(default)]
+    pub core_status: Option<u16>,
+    /// Core's stable error code for the rejected check.
+    #[serde(default)]
+    pub core_error_code: Option<String>,
+    /// Core's bounded reason code for the rejected check.
+    #[serde(default)]
+    pub core_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

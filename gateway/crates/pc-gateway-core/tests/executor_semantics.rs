@@ -2296,7 +2296,7 @@ async fn release_allow_with_incomplete_coverage_pauses() {
 async fn gate_rejected_does_not_degrade() {
     // P2：Core 可达但返回 401/403/422（明确拒绝）→ 不降级（不是"不可达"）。
     let (executor, renderer, transport, _gate) = harness(
-        vec![Err(GateError::GateRejected(403))],
+        vec![Err(GateError::GateRejected(403.into()))],
         vec![raw_response()],
         2,
     );
@@ -3691,7 +3691,7 @@ async fn a_capture_conflict_is_recorded_without_blocking_release() {
     let (executor, renderer, _transport, gate) =
         harness(allow_runs(1), vec![chat_final_response("done again")], 2);
     // Core 对同一 Source ID 的不同内容返回 409 source_conflict。
-    *gate.capture_error.lock().unwrap() = Some(GateError::GateRejected(409));
+    *gate.capture_error.lock().unwrap() = Some(GateError::GateRejected(409.into()));
     let evidence = BufferedEvidenceSink::new();
     let mut c = tool_loop_call("fix the bug", 1, false);
     c.inject_context = false;
