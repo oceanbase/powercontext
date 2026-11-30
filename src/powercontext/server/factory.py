@@ -409,7 +409,14 @@ def create_server_app(  # noqa: C901
             app.state.access_control = active_access_control
             app.state.authentication_provider = configured_authentication
             readiness_probe.set_access_checks(_state_access_checks(app))
-            capabilities = await _server_capabilities(runtime)
+            capabilities = await _server_capabilities(
+                runtime,
+                # Advertise target resolution only when a bound deployment can
+                # actually exist: access control is enforced and Core-side
+                # target profiles are configured. Gateways key their startup
+                # posture off this token (pure additive, no OpenAPI change).
+                target_binding=(resolved.access.mode == "enforced" and bool(runtime.inference_protection.targets)),
+            )
 
             def current_capabilities() -> Capabilities:
                 extraction = runtime.extraction_status()
@@ -812,7 +819,11 @@ def _log_insecure_remote_http_warning() -> None:
     )
 
 
-async def _server_capabilities(runtime: BuiltinRuntime) -> Capabilities:
+async def _server_capabilities(
+    runtime: BuiltinRuntime,
+    *,
+    target_binding: bool,
+) -> Capabilities:
     capabilities = await runtime.capabilities()
     return Capabilities(
         source_types=[CONTENT_SOURCE_NAME],
@@ -843,7 +854,10 @@ async def _server_capabilities(runtime: BuiltinRuntime) -> Capabilities:
         search_modes=[MemorySearchMode(mode) for mode in capabilities.memory_search_modes],
         context_versions=[PreparedContextSchema(version) for version in capabilities.context_versions],
         context_protection=ContextProtectionCapabilities.model_validate({
-            "check_versions": ["powercontext.context-check.v1"],
+            "check_versions": [
+                "powercontext.context-check.v1",
+                *(["powercontext.context-target.v1"] if target_binding else []),
+            ],
             "payload_versions": ["powercontext.model-json-payload.v1"],
             "reuse_versions": list(capabilities.context_reuse_versions),
             "reuse_families": list(capabilities.context_reuse_families),
