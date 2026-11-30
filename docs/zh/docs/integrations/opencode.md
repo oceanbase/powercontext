@@ -102,7 +102,11 @@ gateway 会将该结果的文本替换为 `PowerContext plugin prepared context 
 gateway 随后在这个 Scope 而不是 `PC_GATEWAY_DEFAULT_SCOPE` 中准备、检查和采集每一轮。
 发给其他 provider 的请求不带 Scope 请求头。Session 始终使用它最初解析的 Scope，因此它的所有请求都选择同一个 Scope，
 恢复会话后也是如此。
-即使召回和采集都已关闭，插件也会在每个 OpenCode 进程中为每个 Session 解析一次 Scope，时机是 Session 开始时或它的第一个模型请求时。
+即使召回和采集都已关闭，每当 OpenCode 报告 Session 已创建或已更新时，插件都会解析 Scope，
+这在一轮中可能发生多次；插件需要 Scope 而没有缓存结果时（例如重启后或解析失败后），也会解析。
+每次解析都发送 `POST /v1/scope-bindings/resolve`；未设置 `POWERCONTEXT_OPENCODE_SCOPE_ID` 时，
+还会用 `PUT /v1/scope-bindings` 把结果写为 Session binding。
+Session binding 优先于 workspace binding，因此之后的每次解析都返回第一次解析的 Scope。
 未设置这个变量，或插件无法解析 Session 的 Scope 时，请求不带 Scope 请求头，
 gateway 使用 `PC_GATEWAY_DEFAULT_SCOPE`；未设置这个变量时，请把这个默认值设为插件解析的 Scope。
 插件会自行设置这个请求头，因此不要再在 provider 配置中添加它。

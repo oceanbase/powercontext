@@ -111,10 +111,14 @@ OpenCode provider that points at the gateway, by its key under `provider` in the
 is off, the plugin sends the Session's Scope, the one its `pc_*` tools use, as `X-PowerContext-Scope-ID` on every model
 request to that provider. The gateway then prepares, checks, and captures each turn in that Scope instead of
 `PC_GATEWAY_DEFAULT_SCOPE`. Requests to any other provider carry no Scope header. A Session keeps the Scope it resolved
-first, so all of its requests select the same Scope, also after a resume. The plugin resolves it once per Session in
-each OpenCode process, at the Session's start or its first model request, even with recall and capture both off. When
-the variable is unset or the plugin cannot resolve the Session's Scope, the request carries no Scope header and the
-gateway uses `PC_GATEWAY_DEFAULT_SCOPE`; with the variable unset, set that default to the Scope the plugin resolves.
+first, so all of its requests select the same Scope, also after a resume. Even with recall and capture both off, the
+plugin resolves the Scope each time OpenCode reports that the Session was created or updated, which can happen several
+times in one turn, and whenever it needs the Scope and has none cached, for example after a restart or a failed
+resolution. Each resolution sends `POST /v1/scope-bindings/resolve` and, unless `POWERCONTEXT_OPENCODE_SCOPE_ID` is
+set, writes the result as the Session binding with `PUT /v1/scope-bindings`. The Session binding takes precedence over
+the workspace binding, so every later resolution returns the Scope of the first one. When the variable is unset or the
+plugin cannot resolve the Session's Scope, the request carries no Scope header and the gateway uses
+`PC_GATEWAY_DEFAULT_SCOPE`; with the variable unset, set that default to the Scope the plugin resolves.
 The plugin sets the header itself, so do not also add it to the provider's configuration. A Scope whose ID the header
 cannot carry (Scopes from early releases can have one) also gets no header: the gateway uses its default Scope, and the
 plugin logs a warning once per Session. See [Gateway request Scope](../operate/deploy-server.md#gateway-request-scope)
