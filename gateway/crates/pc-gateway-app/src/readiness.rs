@@ -30,7 +30,7 @@ mod tests;
 
 const PROBE_BUDGET: Duration = Duration::from_secs(10);
 const REFRESH_INTERVAL: Duration = Duration::from_secs(30);
-const SNAPSHOT_TTL: Duration = Duration::from_secs(40);
+const SNAPSHOT_TTL: Duration = Duration::from_secs(50);
 
 type Diagnostic = Result<Result<(), ScopeFailure>, ProbeFailure>;
 

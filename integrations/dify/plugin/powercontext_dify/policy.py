@@ -19,6 +19,7 @@ HIDDEN_PARAMETERS = frozenset(
         "scope_id",
         "tag_filter",
         "expected_revision",
+        "expected_gateway_identity",
         "max_bytes",
         "include_code",
         "include_reuse",

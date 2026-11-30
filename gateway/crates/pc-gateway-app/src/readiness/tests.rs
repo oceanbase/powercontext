@@ -414,7 +414,7 @@ async fn complete_access_decisions_make_the_default_scope_ready() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn readiness_expires_during_a_delayed_refresh_and_recovers_without_catchup() {
+async fn readiness_keeps_previous_state_during_a_delayed_refresh_and_recovers_without_catchup() {
     let (mut core, link) = Core::listen().await;
     let startup = tokio::spawn(Readiness::start(link, "synthetic-scope".into()));
     confirm_identity(core.start_round().await);
@@ -446,16 +446,7 @@ async fn readiness_expires_during_a_delayed_refresh_and_recovers_without_catchup
     let delayed = core.start_round().await;
     assert_eq!(report(&readiness).await, expected);
     advance(Duration::from_secs(1)).await;
-    assert_eq!(
-        report(&readiness).await,
-        (
-            StatusCode::SERVICE_UNAVAILABLE,
-            json!({
-                "status": "not_ready", "restart_required": false, "reason": "core_unavailable",
-                "default_scope": {"status": "not_checked"}
-            })
-        )
-    );
+    assert_eq!(report(&readiness).await, expected);
 
     confirm_identity(delayed);
     core.check_instance(StatusCode::FORBIDDEN).await;
@@ -477,4 +468,20 @@ async fn readiness_expires_during_a_delayed_refresh_and_recovers_without_catchup
     );
     wait_for_report(&readiness, &expected).await;
     refresh.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn snapshot_ttl_includes_refresh_budget_margin() {
+    let (sender, receiver) = watch::channel::<(Instant, Diagnostic)>((Instant::now(), Ok(Ok(()))));
+    let readiness = Readiness(ReadinessState::Monitoring(receiver));
+
+    advance(Duration::from_secs(40)).await;
+    assert_eq!(readiness.response().status(), StatusCode::OK);
+
+    advance(Duration::from_secs(10)).await;
+    assert_eq!(
+        readiness.response().status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    drop(sender);
 }

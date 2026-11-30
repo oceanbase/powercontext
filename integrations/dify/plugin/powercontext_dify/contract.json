@@ -2034,6 +2034,25 @@
           }
         }
       },
+      "ExpectedGatewayIdentity": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Optional Gateway RPC precondition, not a permission grant. When provided, Core verifies the Server deployment and authenticated service Principal in enforced access mode before Scope authorization, returning 403 gateway_identity_mismatch if they differ. This identity is not part of retrieval, model payloads, bindings, or Source data.",
+        "required": [
+          "server_id",
+          "principal"
+        ],
+        "properties": {
+          "server_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "principal": {
+            "$ref": "#/components/schemas/GatewayServicePrincipal"
+          }
+        }
+      },
       "ExperienceArtifact": {
         "type": "object",
         "additionalProperties": false,
@@ -2198,6 +2217,30 @@
             "$ref": "#/components/schemas/HandoffDraft"
           }
         }
+      },
+      "GatewayServicePrincipal": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "id"
+        ],
+        "properties": {
+          "type": {
+            "$ref": "#/components/schemas/GatewayServicePrincipalType"
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          }
+        }
+      },
+      "GatewayServicePrincipalType": {
+        "type": "string",
+        "enum": [
+          "service"
+        ]
       },
       "GenerateExperienceRequest": {
         "type": "object",
@@ -3255,6 +3298,9 @@
           "query"
         ],
         "properties": {
+          "expected_gateway_identity": {
+            "$ref": "#/components/schemas/ExpectedGatewayIdentity"
+          },
           "scope_id": {
             "type": "string",
             "minLength": 1,

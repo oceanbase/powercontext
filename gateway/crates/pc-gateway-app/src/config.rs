@@ -65,11 +65,10 @@ impl DeploymentConfig {
             .unwrap_or("127.0.0.1:8787")
             .parse()
             .map_err(|_| "PC_GATEWAY_LISTEN must be an IP address:port")?;
-        let api_key = bearer("PC_GATEWAY_API_KEY")?;
-        let core_token = bearer("PC_GATEWAY_CORE_TOKEN")?;
-        if api_key == core_token {
-            return Err("PC_GATEWAY_API_KEY must differ from PC_GATEWAY_CORE_TOKEN".into());
-        }
+        let (api_key, core_token) = credentials(
+            setting("PC_GATEWAY_API_KEY")?,
+            setting("PC_GATEWAY_CORE_TOKEN")?,
+        )?;
         if [
             "PC_GATEWAY_UPSTREAM_URL",
             "PC_GATEWAY_UPSTREAM_URL_CHAT",
@@ -90,16 +89,7 @@ impl DeploymentConfig {
         }
 
         let core = core_endpoint()?;
-        let injection = match env::var("PC_GATEWAY_INJECTION").ok().as_deref() {
-            Some("on") => Injection::All,
-            Some("off") => Injection::Off,
-            None if matches!(core, CoreEndpoint::Uds(_)) => Injection::ConversationsOnly,
-            None => Injection::Off,
-            Some(_) => {
-                tracing::warn!("PC_GATEWAY_INJECTION must be on or off; injection disabled");
-                Injection::Off
-            }
-        };
+        let injection = injection_mode(env::var("PC_GATEWAY_INJECTION").ok().as_deref(), &core);
         let default_scope =
             setting("PC_GATEWAY_DEFAULT_SCOPE")?.unwrap_or_else(|| "gateway:default".into());
         if default_scope.trim().is_empty() || default_scope.chars().count() > 256 {
@@ -220,14 +210,39 @@ fn setting(name: &str) -> Result<Option<String>, String> {
     }
 }
 
-fn bearer(name: &str) -> Result<String, String> {
-    let value = setting(name)?
+fn credentials(
+    api_key: Option<String>,
+    core_token: Option<String>,
+) -> Result<(String, String), String> {
+    let api_key = bearer_value("PC_GATEWAY_API_KEY", api_key)?;
+    let core_token = bearer_value("PC_GATEWAY_CORE_TOKEN", core_token)?;
+    if api_key == core_token {
+        return Err("PC_GATEWAY_API_KEY must differ from PC_GATEWAY_CORE_TOKEN".into());
+    }
+    Ok((api_key, core_token))
+}
+
+fn bearer_value(name: &str, value: Option<String>) -> Result<String, String> {
+    let value = value
         .filter(|value| !value.is_empty())
         .ok_or_else(|| format!("{name} is required"))?;
     if !is_bearer_token(&value) {
         return Err(format!("{name} must be a valid Bearer token"));
     }
     Ok(value)
+}
+
+fn injection_mode(setting: Option<&str>, core: &CoreEndpoint) -> Injection {
+    match setting {
+        Some("on") => Injection::All,
+        Some("off") => Injection::Off,
+        None if matches!(core, CoreEndpoint::Uds(_)) => Injection::ConversationsOnly,
+        None => Injection::Off,
+        Some(_) => {
+            tracing::warn!("PC_GATEWAY_INJECTION must be on or off; injection disabled");
+            Injection::Off
+        }
+    }
 }
 
 fn number<T: std::str::FromStr>(name: &str) -> Option<T> {
@@ -305,4 +320,56 @@ fn subscription() -> Result<Option<SubscriptionAuth>, String> {
     SubscriptionAuth::new(kind, path.into())
         .map(Some)
         .map_err(|_| "PC_GATEWAY_SUBSCRIPTION_CREDENTIALS is invalid".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn http_endpoint() -> CoreEndpoint {
+        CoreEndpoint::Tcp(reqwest::Url::parse("http://127.0.0.1:8000").unwrap())
+    }
+
+    #[test]
+    fn gateway_and_core_require_separate_credentials() {
+        assert!(credentials(None, Some("core".into())).is_err());
+        assert!(credentials(Some("gateway".into()), None).is_err());
+        assert!(credentials(Some(String::new()), Some("core".into())).is_err());
+        assert!(credentials(Some("same".into()), Some("same".into())).is_err());
+        assert!(credentials(Some("gateway".into()), Some("core".into())).is_ok());
+    }
+
+    #[test]
+    fn credentials_reject_invalid_bearer_and_header_injection_values() {
+        for token in [
+            "core key",
+            "core\r\nx-powercontext-resolve-target: true",
+            "core\0key",
+        ] {
+            assert!(credentials(Some("gateway".into()), Some(token.into())).is_err());
+        }
+    }
+
+    #[test]
+    fn uds_defaults_to_conversation_scoped_injection() {
+        let core = CoreEndpoint::Uds("/tmp/powercontext.sock".into());
+        assert_eq!(injection_mode(None, &core), Injection::ConversationsOnly);
+        assert_eq!(injection_mode(Some("on"), &core), Injection::All);
+        assert_eq!(injection_mode(Some("off"), &core), Injection::Off);
+    }
+
+    #[test]
+    fn http_defaults_to_disabled_injection() {
+        let core = http_endpoint();
+        assert_eq!(injection_mode(None, &core), Injection::Off);
+        assert_eq!(injection_mode(Some("on"), &core), Injection::All);
+        assert_eq!(injection_mode(Some("off"), &core), Injection::Off);
+    }
+
+    #[test]
+    fn unknown_injection_values_never_enable_injection() {
+        let uds = CoreEndpoint::Uds("/tmp/powercontext.sock".into());
+        assert_eq!(injection_mode(Some("true"), &uds), Injection::Off);
+        assert_eq!(injection_mode(Some(""), &uds), Injection::Off);
+    }
 }
