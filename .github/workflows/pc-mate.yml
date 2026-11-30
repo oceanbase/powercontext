@@ -38,8 +38,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      # `cargo` on PATH is what runs, and rustup resolves the toolchain from the working directory,
+      # not from `--manifest-path`. There is no `rust-toolchain.toml` above `pc-mate/`, so installing
+      # 1.95.0 without selecting it would silently compile with the runner's default — the same
+      # mistake the Gateway job's comment warns about. Select it as rustup's default rather than
+      # through RUSTUP_TOOLCHAIN, which the cargo cache identity hashes.
       - name: Install pinned Rust toolchain
-        run: rustup toolchain install 1.95.0-x86_64-unknown-linux-gnu --profile minimal --component rustfmt --component clippy
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
+          rustup default 1.95.0
+          cargo --version
       - name: Cache Rust dependencies and compilation
         id: cargo-cache
         uses: ./.github/actions/setup-rust-cache
