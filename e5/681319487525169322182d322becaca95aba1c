@@ -1,0 +1,39 @@
+src/powercontext/server/dashboard/templates/components/artifact-processing-result.html
+  s_624ad8983708a5::t_616c94b91df5ea 22
+src/powercontext/server/dashboard/labels.en.json
+  s_624ad8983708a5::t_616c94b91df5ea 999
+src/powercontext/builtin/processing_status.py
+  s_624ad8983708a5::t_616c94b91df5ea 76-81,156-168,202-213,277-284,291-293
+src/powercontext/server/dashboard/templates/components/automatic-status.html
+  s_624ad8983708a5::t_616c94b91df5ea 66,77,90
+src/powercontext/server/dashboard/labels.json
+  s_624ad8983708a5::t_616c94b91df5ea 999
+tests/test_dashboard_artifact_processing.py
+  s_624ad8983708a5::t_4c815f713815e0 486
+  s_624ad8983708a5::t_616c94b91df5ea 490-492
+  s_624ad8983708a5::t_0f6feae30936a4 484-485,487-489,493-505
+docs/en/development/dashboard.md
+  s_624ad8983708a5::t_9dc4d5fbe996f0 278-279
+docs/zh/development/dashboard.md
+  s_624ad8983708a5::t_1dd67370881fde 263-264
+src/powercontext/server/processing_status.py
+  s_624ad8983708a5::t_7db2892f8c656c 113-115,117
+tests/e2e/test_dashboard_source_consumption.py
+  s_624ad8983708a5::t_7728ad81aff137 494,499-504,517-526
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "e5681319487525169322182d322becaca95aba1c",
+  "prompts": {},
+  "sessions": {
+    "s_624ad8983708a5": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1ab57-e572-7090-b0f7-d55ee829f4b0",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Frey <370805886@qq.com>"
+    }
+  }
+}
