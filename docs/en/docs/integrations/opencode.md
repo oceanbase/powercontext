@@ -115,8 +115,10 @@ first, so all of its requests select the same Scope, also after a resume. The pl
 each OpenCode process, at the Session's start or its first model request, even with recall and capture both off. When
 the variable is unset or the plugin cannot resolve the Session's Scope, the request carries no Scope header and the
 gateway uses `PC_GATEWAY_DEFAULT_SCOPE`; with the variable unset, set that default to the Scope the plugin resolves.
-The plugin sets the header itself, so do not also add it to the provider's configuration. See
-[Gateway request Scope](../operate/deploy-server.md#gateway-request-scope).
+The plugin sets the header itself, so do not also add it to the provider's configuration. A Scope whose ID the header
+cannot carry (Scopes from early releases can have one) also gets no header: the gateway uses its default Scope, and the
+plugin logs a warning once per Session. See [Gateway request Scope](../operate/deploy-server.md#gateway-request-scope)
+for the header's rule.
 
 OpenCode sends its session ID in the `x-opencode-session-id` header of every model request. A gateway connected to
 the Core over UDS therefore prepares and injects each OpenCode turn by default; a standalone gateway needs

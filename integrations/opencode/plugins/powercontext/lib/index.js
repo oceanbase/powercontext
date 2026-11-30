@@ -2608,6 +2608,7 @@ Use powercontext-project-context for a relevant detailed workflow if that Skill 
 const CONTEXT_PREFIX = "PowerContext host-supplied context.";
 /** Selects the Scope in which the gateway prepares, checks and captures a request, instead of its default Scope. */
 const SCOPE_HEADER = "X-PowerContext-Scope-ID";
+const GATEWAY_SCOPE_ID = /^[\x21-\x2b\x2d-\x7e]{1,256}$/;
 const PERMISSION = "powercontext";
 const DEFAULT_PERMISSION_KEYS = [...PERMISSION].map((_, index) => `${PERMISSION.slice(0, index)}?${PERMISSION.slice(index + 1)}`).reverse();
 const MAX_SOURCE_BYTES = 2e5;
@@ -2795,11 +2796,12 @@ function createRuntime(input, config) {
 			return context;
 		},
 		turns: /* @__PURE__ */ new Map(),
-		async log(event) {
+		unsupportedGatewayScopes: /* @__PURE__ */ new Set(),
+		async log(event, level) {
 			try {
 				await input.client.app.log({ body: {
 					service: PLUGIN_NAME,
-					level: event.outcome === "failed" ? "warn" : "debug",
+					level: level ?? (event.outcome === "failed" ? "warn" : "debug"),
 					message: JSON.stringify(event)
 				} });
 			} catch {}
@@ -3291,14 +3293,29 @@ const PowerContextPlugin = async (input) => {
 		"chat.headers": async (event, output) => {
 			const provider = runtime.config.gatewayProvider;
 			if (runtime.config.promptRecall || provider === void 0 || event.model.providerID !== provider) return;
+			let scopeId;
 			try {
-				output.headers[SCOPE_HEADER] = (await runtime.resolveSessionContext(event.sessionID)).scopeId;
+				scopeId = (await runtime.resolveSessionContext(event.sessionID)).scopeId;
 			} catch {
 				await runtime.log({
 					event: "gateway_scope",
 					outcome: "failed"
 				});
+				return;
 			}
+			if (GATEWAY_SCOPE_ID.test(scopeId)) {
+				output.headers[SCOPE_HEADER] = scopeId;
+				return;
+			}
+			const warned = runtime.unsupportedGatewayScopes;
+			if (warned.has(event.sessionID)) return;
+			warned.add(event.sessionID);
+			while (warned.size > MAX_SESSION_CACHE) warned.delete(warned.values().next().value);
+			await runtime.log({
+				event: "gateway_scope",
+				outcome: "skipped",
+				reason: "scope_id_unsupported"
+			}, "warn");
 		},
 		event: async ({ event }) => {
 			const value = event;
@@ -3312,6 +3329,7 @@ const PowerContextPlugin = async (input) => {
 			if (sessionID) {
 				runtime.sessionContexts.delete(sessionID);
 				runtime.turns.delete(sessionID);
+				runtime.unsupportedGatewayScopes.delete(sessionID);
 			}
 		}
 	};

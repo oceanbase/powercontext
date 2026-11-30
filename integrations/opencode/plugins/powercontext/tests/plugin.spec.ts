@@ -698,6 +698,34 @@ describe('PowerContextPlugin', () => {
     })
   })
 
+  it('sends no Scope header and warns once per Session for a Scope ID the gateway header cannot carry', async () => {
+    process.env.POWERCONTEXT_OPENCODE_PROMPT_RECALL = 'false'
+    process.env.POWERCONTEXT_OPENCODE_GATEWAY_PROVIDER = 'powercontext-gateway'
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => (
+      bindingResponse(url, JSON.parse(String(init.body))) ?? Response.json({}, { status: 404 })
+    )))
+
+    for (const scopeId of ['team,alpha', '团队']) {
+      process.env.POWERCONTEXT_OPENCODE_SCOPE_ID = scopeId
+      const input = pluginInput()
+      const hooks = await PowerContextPlugin(input)
+
+      expect(await modelHeaders(hooks, 'powercontext-gateway')).toEqual({})
+      expect(await modelHeaders(hooks, 'powercontext-gateway')).toEqual({})
+      const warnings = input.client.app.log.mock.calls
+        .map(([request]: any) => request.body)
+        .filter((body: any) => body.level === 'warn')
+      expect(warnings).toEqual([expect.objectContaining({
+        message: JSON.stringify({ event: 'gateway_scope', outcome: 'skipped', reason: 'scope_id_unsupported' }),
+      })])
+      expect(JSON.stringify(input.client.app.log.mock.calls)).not.toContain(scopeId)
+    }
+
+    process.env.POWERCONTEXT_OPENCODE_SCOPE_ID = 'project:test'
+    expect(await modelHeaders(await PowerContextPlugin(pluginInput()), 'powercontext-gateway'))
+      .toEqual({ 'X-PowerContext-Scope-ID': 'project:test' })
+  })
+
   it('fails open when the OpenCode session directory is unavailable', async () => {
     process.env.POWERCONTEXT_OPENCODE_SCOPE_ID = 'project:test'
     const fetchMock = vi.fn(async () => Response.json({

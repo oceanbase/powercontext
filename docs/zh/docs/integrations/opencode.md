@@ -106,7 +106,9 @@ gateway 随后在这个 Scope 而不是 `PC_GATEWAY_DEFAULT_SCOPE` 中准备、�
 未设置这个变量，或插件无法解析 Session 的 Scope 时，请求不带 Scope 请求头，
 gateway 使用 `PC_GATEWAY_DEFAULT_SCOPE`；未设置这个变量时，请把这个默认值设为插件解析的 Scope。
 插件会自行设置这个请求头，因此不要再在 provider 配置中添加它。
-见 [Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。
+如果 Scope 的 ID 无法放入这个请求头（早期版本的 Scope 可能有这样的 ID），请求同样不带 Scope 请求头：
+gateway 使用默认 Scope，插件在每个 Session 中记录一次警告。
+请求头的规则见 [Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。
 
 OpenCode 在每个模型请求的 `x-opencode-session-id` 头中发送会话 ID。因此，通过 UDS 连接 Core 的 gateway 默认为
 OpenCode 的每一轮准备并注入上下文；独立运行的 gateway 需要设置 `PC_GATEWAY_INJECTION=on`。见
