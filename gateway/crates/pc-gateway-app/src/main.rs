@@ -274,18 +274,16 @@ async fn main() {
         .map(|limit| limit.min(max_body_bytes))
         .unwrap_or(0);
     // 目标绑定姿态：token 回答「Core 能否解析批准目标」，access/me 回答「我们是否是
-    // enforced 模式下的 service 身份」。两者都过才是 bound；否则若部署显式声明过发送
-    // 目标，保持旧行为并告警（compatible），若连显式目标都没有则暂停 model 路由——
-    // 绝不回落到占位地址。
+    // enforced 模式下的 service 身份」。两者都过才是 bound；Core 确认不支持解析时，
+    // 显式声明过发送目标的部署保持旧行为并告警（compatible），连显式目标都没有则暂停
+    // model 路由——绝不回落到占位地址。Core 广告了能力但探测失败（超时/5xx/解码失败）
+    // 不是「不支持」：那会把 bound 静默降级成无绑定发送，因此一律暂停。
     let explicit_target = !upstream_chat.is_empty() || !upstream_responses.is_empty();
-    let binding_available =
-        target_binding_available(core_link.clone(), capabilities.as_ref()).await;
-    let target_posture = if binding_available {
-        TargetPosture::Bound
-    } else if explicit_target {
-        TargetPosture::Compatible
-    } else {
-        TargetPosture::Paused
+    let binding = resolve_target_binding(core_link.clone(), capabilities.as_ref()).await;
+    let target_posture = match binding {
+        TargetBinding::Confirmed => TargetPosture::Bound,
+        TargetBinding::Unavailable if explicit_target => TargetPosture::Compatible,
+        TargetBinding::Unavailable | TargetBinding::Unverified => TargetPosture::Paused,
     };
     match target_posture {
         TargetPosture::Bound if explicit_target => {
@@ -301,6 +299,11 @@ async fn main() {
                 "Core does not confirm approved-target resolution; explicitly configured upstream URLs send unbound (deprecated)"
             );
         }
+        TargetPosture::Paused if binding == TargetBinding::Unverified => {
+            tracing::warn!(
+                "Core advertises approved-target resolution but the gateway identity could not be confirmed; model routes paused until restart"
+            );
+        }
         TargetPosture::Paused => {
             tracing::warn!(
                 "no Core-approved target resolution and no explicit upstream target; model routes paused until restart"
@@ -311,9 +314,14 @@ async fn main() {
         .ok()
         .is_some_and(|value| value == "required");
     if target_binding_required && target_posture != TargetPosture::Bound {
-        eprintln!(
-            "PC_GATEWAY_TARGET_BINDING=required, but approved-target resolution is unavailable; configure Core target profiles and a service principal, or remove the setting"
-        );
+        match binding {
+            TargetBinding::Unverified => eprintln!(
+                "PC_GATEWAY_TARGET_BINDING=required, but the Core-approved target resolution could not be confirmed; retry startup once Core is reachable, or remove the setting"
+            ),
+            _ => eprintln!(
+                "PC_GATEWAY_TARGET_BINDING=required, but approved-target resolution is unavailable; configure Core target profiles and a service principal, or remove the setting"
+            ),
+        }
         std::process::exit(2);
     }
     let model_body_bytes = if target_posture == TargetPosture::Paused {
@@ -501,11 +509,20 @@ pub enum TargetPosture {
 /// 1. capabilities 广告 `powercontext.context-target.v1`；
 /// 2. 网关身份是 enforced 模式下的 service principal。
 ///
-/// 两者都满足才进入 bound；任一缺失都是可观测的 compatible/paused 状态。
-async fn target_binding_available(
+/// 三态：`Confirmed` 才进 bound；Core 确认不支持（或身份明确不满足）才允许
+/// compatible；Core 广告了能力但探测失败时是 `Unverified`，必须暂停而不是
+/// 降级为无绑定发送。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TargetBinding {
+    Confirmed,
+    Unavailable,
+    Unverified,
+}
+
+async fn resolve_target_binding(
     link: link::CoreLink,
     caps: Option<&pc_gateway_types::ContextProtectionCapabilities>,
-) -> bool {
+) -> TargetBinding {
     use pc_gateway_core::{GateClient, GateError};
     let advertised = caps.is_some_and(|caps| {
         caps.check_versions
@@ -513,45 +530,46 @@ async fn target_binding_available(
             .any(|version| version == "powercontext.context-target.v1")
     });
     if !advertised {
-        return false;
+        return TargetBinding::Unavailable;
     }
-    let probe = tokio::time::timeout(Duration::from_secs(10), link.access_principal())
-        .await
-        .ok()
-        .and_then(|result| match result {
-            Ok(value) => Some(value),
-            Err(GateError::GateUnavailable(reason)) => {
-                tracing::warn!("Core access principal probe unavailable: {reason}");
-                None
-            }
-            Err(GateError::GateRejected(status)) => {
-                tracing::warn!("Core access principal probe rejected (HTTP {status})");
-                None
-            }
-            Err(GateError::Malformed(reason)) => {
-                tracing::warn!("Core access principal probe malformed: {reason}");
-                None
-            }
-        });
-    match probe {
-        Some(value) => {
-            let service = value
-                .get("principal")
-                .and_then(|principal| principal.get("type"))
-                .and_then(|kind| kind.as_str())
-                == Some("service");
-            let enforced = value.get("mode").and_then(|mode| mode.as_str()) == Some("enforced");
-            if !service || !enforced {
-                tracing::warn!(
-                    service = service,
-                    enforced = enforced,
-                    "Core resolves approved targets, but this gateway identity cannot use them"
-                );
-            }
-            service && enforced
+    let value = match tokio::time::timeout(Duration::from_secs(10), link.access_principal()).await {
+        Ok(Ok(value)) => value,
+        Ok(Err(GateError::GateRejected(404))) => {
+            tracing::warn!("Core access principal endpoint is not available (HTTP 404)");
+            return TargetBinding::Unavailable;
         }
-        None => false,
+        Ok(Err(GateError::GateUnavailable(reason))) => {
+            tracing::warn!("Core access principal probe unavailable: {reason}");
+            return TargetBinding::Unverified;
+        }
+        Ok(Err(GateError::GateRejected(status))) => {
+            tracing::warn!("Core access principal probe rejected (HTTP {status})");
+            return TargetBinding::Unverified;
+        }
+        Ok(Err(GateError::Malformed(reason))) => {
+            tracing::warn!("Core access principal probe malformed: {reason}");
+            return TargetBinding::Unverified;
+        }
+        Err(_) => {
+            tracing::warn!("Core access principal probe timed out");
+            return TargetBinding::Unverified;
+        }
+    };
+    let service = value
+        .get("principal")
+        .and_then(|principal| principal.get("type"))
+        .and_then(|kind| kind.as_str())
+        == Some("service");
+    let enforced = value.get("mode").and_then(|mode| mode.as_str()) == Some("enforced");
+    if !service || !enforced {
+        tracing::warn!(
+            service = service,
+            enforced = enforced,
+            "Core resolves approved targets, but this gateway identity cannot use them"
+        );
+        return TargetBinding::Unavailable;
     }
+    TargetBinding::Confirmed
 }
 
 /// Default-on feature switches reject misspellings instead of silently enabling a feature.
