@@ -24,7 +24,7 @@ description: "定义通用父子 Scope 继承语义，首批接入现有操作 P
 
 # Motivation
 
-设计讨论：[oceanbase/powercontext#2915](https://github.com/oceanbase/powercontext/issues/2915)。
+需求跟踪：[oceanbase/powercontext#2915](https://github.com/oceanbase/powercontext/issues/2915)。
 
 Scope 已有单父关系，但缺少统一的“共享定义、局部覆盖、恢复跟随”语义。现有操作 Prompt 在当前 Scope
 选择 custom 或内置实现；多个相关 Scope 要复用同一套提取、重排或画像生成规则时，需要重复维护。

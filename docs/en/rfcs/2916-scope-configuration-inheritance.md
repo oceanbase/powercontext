@@ -17,7 +17,7 @@ This is a proposed design. The general mechanism, sharing settings, Prompt inher
 
 # Motivation
 
-Design discussion: [oceanbase/powercontext#2915](https://github.com/oceanbase/powercontext/issues/2915).
+Feature request: [oceanbase/powercontext#2915](https://github.com/oceanbase/powercontext/issues/2915).
 
 Scopes have a single-parent relationship but lack consistent semantics for shared definitions, local overrides, and restoring inheritance. Existing operational Prompts select custom content or a built-in implementation in the current Scope. Related Scopes must maintain duplicate extraction, reranking, or profile-generation rules.
 
