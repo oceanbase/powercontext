@@ -1,0 +1,331 @@
+---
+title: "RFC 0000: Unified Scope inheritance"
+description: "General parent-child Scope inheritance semantics, with existing operational Prompts and profile-generation enablement as the first supported types and explicit boundaries for other existing objects."
+---
+
+- Proposal Name: `scope_configuration_inheritance`
+- Start Date: 2026-11-19
+
+# Summary
+
+Build consistent inheritance on existing Scope Parent relationships. Each participating type defines its inheritance unit. Local definitions win; otherwise, the nearest shared definition along the single-parent chain applies. Restoring inheritance removes the local selection. After a parent save, following descendants use the new value on their next new operation. Resolution returns provenance and revisions without copying parent objects, expanding data searches, or propagating roles and permissions.
+
+**The first release supports existing operational Prompts and profile-generation enablement**: `prompt` overrides operation keys such as `memory.extract` and `profile.generate`; `profile_policy` initially exposes only `generation_enabled`. Bodies and policies remain in their domain stores, with unified inheritance semantics and effective reads. Other existing objects are assessed according to their domain semantics; matching fields or parent ownership do not automatically make them inheritable.
+
+This is a proposed design. The general mechanism, sharing settings, Prompt inherit mode, three-state profile policy, and provenance responses are new capabilities. Parent, operational Prompts, Artifact revisions, and authorization are existing foundations. New assistant system instructions, general Scope attributes, labels, and preference configuration are outside the first release and are not prerequisites for inheritance.
+
+# Motivation
+
+Design discussion: [oceanbase/powercontext#2915](https://github.com/oceanbase/powercontext/issues/2915).
+
+Scopes have a single-parent relationship but lack consistent semantics for shared definitions, local overrides, and restoring inheritance. Existing operational Prompts select custom content or a built-in implementation in the current Scope. Related Scopes must maintain duplicate extraction, reranking, or profile-generation rules.
+
+Inheritance should be a Scope primitive, with applications mapping their objects without predefined node types. The first complete workflow lets a parent maintain an operational Prompt, children follow or override it, and one parent update reach every follower with an explanation of the selected revision.
+
+These Prompts control internal PowerContext operations, **not external assistant conversation system prompts**. The first release can standardize internal operations such as memory extraction; it cannot claim instruction inheritance across all assistant hosts.
+
+Related contracts: [Scope organization](1345_scope_organization_and_agent_integration.md), [authorization](1396_handoff_access_control.md), [Prompt](1468_scope_owned_prompt_management.md), [Profile](1485_profile_artifact.md), [context assembly](1489_prepared_context_text_assembly.md), and [context receipts](1435_explainable_prepared_context_receipts.md).
+
+# Guide-level explanation
+
+## 1. General parent-child Scope model
+
+A Scope has at most one Parent and may have multiple children. Parent and child are relative positions: a node may both inherit and provide defaults. Roots have no special business type, and siblings do not inherit from one another. Cascading supports multiple levels without prescribing enterprise, project, or user depths.
+
+| Concept | Meaning |
+| --- | --- |
+| Inheritable type | An object type explicitly integrated with inheritance; initially prompt and profile_policy |
+| Inheritance key | An independently overridable unit within a type; Prompts use existing operation keys; profile policy uses generation_enabled |
+| Local definition | A selection or content persisted in the current Scope, editable only by its authorized editors |
+| Shared definition | A local definition available to descendants after enabling sharing for its type |
+| Effective selection | The result of prioritizing local, eligible ancestor, and product-default definitions, not a copied descendant object |
+| Provenance | Source Scope, object identifier, exact revision, and selection mode; product defaults record implementation versions |
+
+```text
+Root Scope R: operation key k = A (shared)
+  ├─ Scope P: operation key k = B (shared)
+  │    └─ Scope S: undefined → B
+  └─ Scope T: undefined → A
+```
+
+Resolution follows “local → nearest shared ancestor definition → more distant shared ancestor definitions → product default.” Each type owns its override unit and default. The general layer owns the chain, precedence, provenance, and snapshot; it does not deep-merge arbitrary JSON objects. Future types participate only after defining consumption and authorization semantics, not because callers submit arbitrary type names.
+
+## 2. First-release workflow
+
+An authorized administrator enables “Apply to child Scopes” per type in Scope inheritance settings. The page lists affected keys. Thereafter, ordinary saves in existing Prompt or profile-policy editors are sufficient, without publication, approval, per-child grants, or per-key publication. Existing content stays private on upgrade. Creation flows may offer sharing, but an authorized administrator must explicitly select it rather than silently exposing content.
+
+Children need no switch. Each operation key offers three choices:
+
+| Choice | Behavior |
+| --- | --- |
+| Follow parent | A missing local definition or explicit inherit selects the nearest shared ancestor, falling back to built-in when none applies |
+| Customize | Local custom replaces instructions and demonstrations for that key as a unit |
+| Use built-in | Local auto selects the deployed built-in implementation without searching ancestors for that key |
+
+The page shows both local mode and effective provenance, such as “Following Scope R · revision 7.” Restoring inheritance writes a new inherit revision without deleting history. Existing auto continues to mean built-in and must not silently become inheritance on upgrade. Blank custom instructions do not mean inheritance.
+
+Disabling descendant sharing makes only that node's local definitions unavailable to descendants; it does not block more distant shared ancestors. In the diagram, making P private leaves P on B, changes S to R's A, and leaves T unchanged. Parent changes do not replace child custom or auto selections, and child edits do not modify ancestors or siblings. The first release adds no configuration locks, dedicated roles, or synchronization that copies content to every descendant.
+
+
+The unified local states are `inherit` and `override`. Prompt custom and auto both map to override while preserving their domain meanings. Both true and false for profile generation are overrides; false is never absence.
+
+| Child profile-generation choice | With a parent sharing generation_enabled=true |
+| --- | --- |
+| Undefined or restored inheritance | Effective true; generate the child's own profile from its authorized data |
+| Explicitly disabled | Effective false, overriding parent enablement |
+| Explicitly enabled | Effective true, unaffected by a later parent disable |
+
+The generation switch and `profile.generate` Prompt are independent keys: inheriting a Prompt does not enable generation, and enabling generation does not share profile content. Without any applicable switch definition, the product default remains false. The switch permits operation but does not replace server scheduling configuration, Provider availability, or operation authorization.
+
+### 2.1. Reuse the existing Prompt editor
+
+The existing `/dashboard/prompts` editor supports `profile.generate`; other operation keys remain read-only in Dashboard. Add inheritance and provenance there, using existing Artifact APIs for other keys initially rather than assuming every key already has a web editor. See [manage Prompts](../docs/workflows/manage-prompts.md) for the current contract.
+
+Display effective values separately from local editing. “Restore inheritance” differs from “Use built-in.” Customization may copy the displayed source revision into a local draft, but saves target only the current Scope. First local creation checks for a local head; subsequent writes use its local ETag, never an ancestor ETag as current-Scope If-Match. Read back the local revision and effective value after saving. Retain drafts and submission targets on 409/412; Scope switches and browser Back/Forward must not save drafts to another Scope. Preserve local custom demonstrations during edits. Copying an ancestor copies instructions and demonstrations from the same exact revision; auto/inherit write empty content.
+
+Disabled capability still permits configuration/provenance reads and restoring auto/inherit; temporarily absent Providers must not remove configuration management. Custom saves retain existing supported-capability checks. Unknown or externally managed unreadable instructions display unavailable. Enforced mode retains current-Scope scope.admin for Prompt edits; trusted deployments with disabled Access Control retain existing behavior. Saving a Prompt invokes no inference, does not enable profile generation, and does not reprocess historical Sources.
+
+## 3. Decisions for existing objects
+
+| Existing object | First-release decision | Reason and appropriate usage |
+| --- | --- | --- |
+| Operational Prompt | Support inheritance | A reusable operation definition with stable keys, revisions, and consumers, allowing deterministic selection of a complete definition |
+| ProfilePolicy.generation_enabled | Support inheritance | Existing generation setting: unset follows, explicit false overrides. activation_mode remains local initially; runtime state such as pending_candidate_id never participates |
+| Profile | Do not inherit content | Complete current-Scope Markdown and generation evidence; propagating parent profiles changes fact ownership. Inherit `profile.generate` rules instead, while generation uses inputs authorized for the current operation and writes to the current Scope |
+| Memory | Do not inherit automatically | Memory content is not default configuration; parent memories are not child memories. Use authorized queries and supported direct references |
+| Atomic Memory | Do not inherit automatically | Preserve identity, provenance, and revisions; extraction/reconciliation Prompts can inherit without transferring memories |
+| Topic Memory | Do not inherit automatically | Topic state and consolidation results have their own provenance and lifecycle; generation Prompts can inherit without implicitly copying state as a child's initial value |
+| Source | Do not inherit automatically | Original input and evidence are governed by access and references; Prompt reuse must not add parent inputs to child reads |
+| Handoff | Do not inherit automatically | A handoff has its own content and access boundary rather than being a durable default; inheriting `handoff.generate` does not share handoff records |
+| Experience | Exclude initially | Provenanced experience objects may support explicit reuse, but have no operation-key-equivalent override contract; matching names do not imply replacement |
+| Skill | Exclude initially | Independent capabilities require explicit identity, revision, and authorization; Parent must not automatically confer execution capability |
+| Existing object labels, attributes, or metadata | Do not inherit independently | They belong to specific objects, not a general parent-Scope label set. Prompt selection retains necessary provenance without writing parent labels as child facts |
+| Scope title, summary, external_references | Do not inherit | These describe current-node identity and external relationships; summary is not hidden instruction configuration |
+| Parent, Context References, ScopeBinding | Do not inherit | Explicit relationships or routing; resolution uses Parent rather than copying relationships |
+| AccessBinding, roles, credentials, runtime state | Do not inherit | Owned by authorization, credential, and runtime lifecycles; definition reuse confers neither access nor execution rights |
+
+Distinguish inheriting generation rules from inheriting generated content. A child consuming the parent's `profile.generate` Prompt does not consume the parent's Profile or turn Prompt text into purported user statements. Objects excluded from inheritance retain their existing access and reuse paths; this proposal does not add restrictions on ordinary supported sharing.
+
+## 4. Two application mappings
+
+### 4.1. Enterprise → department → employee
+
+Map each level to an ordinary Scope. An enterprise shares `memory.extract` rule A, a department customizes and shares rule B, Employee A leaves the key undefined and uses B, and Employee B customizes C and uses C. When the department restores inheritance, Employee A uses A while Employee B retains C. Enterprise changes to A affect only operations following A. The enterprise can also share `profile.generate` to standardize generation requirements; employee profiles and memories still derive from their own authorized data rather than coworker or manager facts. Another enterprise's independent root is outside this lookup chain.
+
+The enterprise can also share generation enablement true: unset employees follow, explicitly disabled employees stay disabled, and each generates its own profile.
+
+This example standardizes internal operation configuration. Standardizing external assistant conversation instructions requires a separately defined instruction object and host consumption path.
+
+### 4.2. Project → environment → experiment
+
+A project shares `memory.rerank` rule A. A validation environment shares custom B, while a release environment does not override it. Experiment A under validation follows B; Experiment B selects auto and uses the deployed built-in rule. When the project updates A, release follows, while validation B and Experiment B's auto remain unchanged. Restoring inheritance for Experiment B selects B. If validation disables sharing, it retains B locally while following experiments select A.
+
+The project can share generation enablement true while validation overrides false: following experiments stay disabled and release remains enabled. Restoring inheritance at validation enables it and its followers again. Experiment records, Sources, and model credentials do not propagate with configuration. Experiments and environments are application names; Core uses the same fields, resolution rules, and authorization checks as in the first example.
+
+# Reference-level explanation
+
+## 5. Existing contracts and proposed changes
+
+Source baseline: `origin/main@a9ac8d0c937270d7283104b3a65b7ff58110d289`. Checked on 2026-11-30; the following evidence refers to this commit.
+
+| Existing capability and source | Required change |
+| --- | --- |
+| [Scope models](https://github.com/hidb4ai/powercontext/blob/a9ac8d0c937270d7283104b3a65b7ff58110d289/src/powercontext/builtin/scope/models.py) has Parent but no general attributes, preferences, or Scope labels | Add typed inheritance-sharing settings only, not general configuration content |
+| [ScopeApplication](https://github.com/hidb4ai/powercontext/blob/a9ac8d0c937270d7283104b3a65b7ff58110d289/src/powercontext/builtin/scope/application.py) supports single parents, cycle prevention, and Binding resolution | Reuse the chain and add target-parent admission authorization; avoid full subtree scans |
+| [Prompt models](https://github.com/hidb4ai/powercontext/blob/a9ac8d0c937270d7283104b3a65b7ff58110d289/src/powercontext/builtin/artifacts/prompt/models.py) v1 has auto/custom, instructions, demonstrations | Add inherit in v2 and reuse operation keys and size validation |
+| [Prompt service](https://github.com/hidb4ai/powercontext/blob/a9ac8d0c937270d7283104b3a65b7ff58110d289/src/powercontext/builtin/artifacts/prompt/service.py) reads local heads and supports request snapshots | Add ancestor selection and complete provenance snapshots while retaining retry selections |
+| [ProfileService](https://github.com/hidb4ai/powercontext/blob/a9ac8d0c937270d7283104b3a65b7ff58110d289/src/powercontext/builtin/artifacts/profile/service.py) reads current-Scope policy and filters locally enabled background candidates; [policy storage](https://github.com/hidb4ai/powercontext/blob/a9ac8d0c937270d7283104b3a65b7ff58110d289/src/powercontext/builtin/persistence/profile.py) creates false by default | Add mode distinctions, unified effective-policy consumption, and scheduler candidate discovery while preserving old false semantics |
+| [Profile models](https://github.com/hidb4ai/powercontext/blob/a9ac8d0c937270d7283104b3a65b7ff58110d289/src/powercontext/builtin/artifacts/profile/models.py) stores Markdown profiles and generation metadata | Keep content unchanged; only its generation operation may consume inherited Prompts |
+| [Runtime](https://github.com/hidb4ai/powercontext/blob/a9ac8d0c937270d7283104b3a65b7ff58110d289/src/powercontext/builtin/runtime/application.py) has current-Scope, direct Context Reference, and reuse constraints | Do not expand reads; validate snapshots in reuse paths affected by Prompt selection |
+| [Casbin](https://github.com/hidb4ai/powercontext/blob/a9ac8d0c937270d7283104b3a65b7ff58110d289/src/powercontext/builtin/authz/casbin.py) ROLE_CHILD_ACTIONS relates Scopes to contained resources | Do not use it as parent-child Scope role inheritance |
+| [Access profiles](https://github.com/hidb4ai/powercontext/blob/a9ac8d0c937270d7283104b3a65b7ff58110d289/src/powercontext/builtin/authz/profiles.py) has no directly grantable Prompt roles | Add narrow shared-Prompt consumption authorization rather than assuming an existing direct-sharing path |
+| [Dashboard Prompt editor](https://github.com/hidb4ai/powercontext/blob/a9ac8d0c937270d7283104b3a65b7ff58110d289/src/powercontext/server/dashboard/prompts_editor.py) supports profile.generate Auto/Custom editing, ETags, and retained conflict drafts | Extend the existing entry point with inheritance, distinguishing local write versions from ancestor source versions |
+| [Diagnostic reads](https://github.com/hidb4ai/powercontext/blob/a9ac8d0c937270d7283104b3a65b7ff58110d289/src/powercontext/builtin/runtime/scope_reads.py) return separately persisted prepare bodies with referenced-object authorization checks | Provenance must not become an ancestor-body diagnostic bypass or turn historical diagnostics into a cache |
+| [Host Binding helper](https://github.com/hidb4ai/powercontext/blob/a9ac8d0c937270d7283104b3a65b7ff58110d289/src/powercontext_integration_lifecycle/scope_binding.py) resolves session/workspace/main-checkout candidates | Host routing fallback is not Parent inheritance; select one Scope first |
+| [Persistence](https://github.com/hidb4ai/powercontext/blob/a9ac8d0c937270d7283104b3a65b7ff58110d289/src/powercontext/builtin/persistence/tables.py) has Scope versions and deployment-wide Binding/creation-idempotency keys | Include sharing in Scope versioning; integrations still own routing namespaces |
+
+This proposal extends the no-implicit-parent-Prompt-inheritance contract in RFC 1345/1468: only explicitly shared types participate. Parent does not grant ordinary ancestor data reads, and Scope IDs do not become identity or tenant credentials. Types not integrated retain existing behavior.
+
+## 6. General resolution and type integration contract
+
+The domain layer accepts the resolved current Scope, inheritable type, requested inheritance keys, and the current operation's authorization context. It returns effective selections and provenance. A participating type defines stable keys, persisted local states, defaults, complete-replacement semantics, consumption authorization, and source versions. Initially adapt prompt and profile_policy. Types are registered server-side, without arbitrary caller-defined names or dynamic code loading.
+
+| Adapter responsibility | Required contract |
+| --- | --- |
+| Capability description | Stable type/key, value schema, supported operations, and default selection |
+| Local reads and mode mapping | Return inherit or override; distinguish absence, false, and auto |
+| Value and replacement | Validation and override granularity; initial types replace a complete value per key without deep merge |
+| Authorization | Checks for local edits, descendant sharing, effective plaintext reads, and internal consumption |
+| Versions and dependencies | Local revision/version, absence marker, default implementation version, and invalidation dependencies |
+| Writes and restoring inheritance | Reuse domain commands, CAS, history, and side effects without duplicating bodies in the general layer |
+| Actual consumers | Wire effective values into execution, scheduling, and reuse rather than implementing only a query API |
+
+The shared resolver owns parent traversal, sharing filters, precedence, provenance, snapshots, and caching. New types implement adapters and domain consumers without duplicating resolution or adding type-specific effective-read routes. Registering a type never enables sharing on existing Scopes automatically.
+
+1. Resolve the current Scope through existing Binding/call arguments and authorize the operation.
+2. Walk Parent, reading relationship/sharing versions and detecting cycles without listing descendants.
+3. Check each key locally first; only absence or inherit continues to ancestors sharing that type, nearest first.
+4. Skip private definitions. Inherit continues; override stops and returns the type-defined value. Prompt custom selects a complete revision and auto selects built-in; profile false also stops lookup.
+5. With no applicable definition, select the existing product default. Record all dependencies and freeze the operation snapshot.
+
+Authorization errors, storage failures, and unknown content versions must not become silent missing-value fallbacks. Built-ins remain subject to existing supported/disabled/unsupported capability states; inheritance cannot enable unsupported operations. Cascading has no business-level depth limit, but retains cycle prevention and configurable resource budgets. Exhaustion returns an explicit error instead of silently truncating the chain.
+
+## 7. Storage and compatibility
+
+Add typed `inheritance` to Scope creation, mutation, and read models. Initially accept these per-type sharing policies:
+
+```json
+{
+  "inheritance": {
+    "prompt": {"share_with_children": true},
+    "profile_policy": {"share_with_children": true}
+  }
+}
+```
+
+This is inheritance metadata, not a business configuration store. Existing records and new Scopes omitting the field default to false. Omitting it during updates preserves the current setting; explicit false disables local sharing. The prompt policy covers all existing and future local operational Prompts; profile_policy initially covers only generation_enabled, and the enabling UI states that audience. Existing children need no backfill: absent local Prompts can follow directly. Reparenting copies no definitions; sharing policies and local overrides stay with their node.
+
+Sharing participates in Scope versioning alongside other fields. Add `inheritance_json` to `pc_scopes` for this typed document with a compatible private default, reusing Scope CAS. Do not add a scope_config Artifact, publication manifest, or per-descendant materialized table. This changes the database schema. Fold implementation into the shared cumulative revision `000`, not a new PR-numbered revision. This RFC registers no migration. Scope fields, the ProfilePolicy mode column, and data tasks join the existing `000`, reconciling SQLite/MySQL scripts, schema snapshots, fingerprints, recovery layouts, and source/profile registrations while preserving frozen history. Validate the merged result with `make schema-check`, frozen-baseline comparison, and selected installed-release upgrades. Rebuild development databases and recovery plans after `000` changes. Release preparation runs `make schema-freeze VERSION=X.Y.Z` to freeze the version revision. Follow [database migrations](../docs/operate/database-migrations.md), without independently bumping the release for this feature.
+
+Prompt content retains its existing family and operation-key identifiers. Add `powercontext.prompt.v2`, preserving auto/custom and adding inherit. Both inherit and auto require empty instructions/demonstrations; custom retains current validation. v1 auto always means built-in. Restoring inheritance writes v2 inherit without deleting history or copying the source Prompt to the current Scope. An ancestor origin does not change current-operation write ownership.
+
+Old clients continue handling v1 and must report unsupported v2 rather than interpret it as auto. Scope updates omitting inheritance must preserve it. Binary downgrade requires compatibility checks for the new column and content version. Business rollback writes old Prompt content as a new revision or disables sharing; arbitrary downgrades are not promised.
+
+### 7.1. Three-state profile enablement and existing data
+
+Retain ProfilePolicy's generation_enabled boolean and add `generation_mode` (inherit / override). Under override the boolean is an explicit local choice; under inherit the stored boolean does not participate. A missing policy row also follows. If no definition exists anywhere, return false without creating an implicit override row.
+
+Migrate all old rows to override, preserving true and false. The existing system can create false rows for internal coordination, so historical intent cannot reliably be inferred; preserve these as override too and offer explicit “Restore inheritance.” New internal coordination rows after upgrade use inherit, preventing manual profile writes or cursor creation from accidentally masking ancestors. Legacy PUT requests containing only generation_enabled map to override. New clients restore inheritance with generation_mode=inherit and no boolean value.
+
+Use ProfilePolicy.version CAS and update mode/value atomically. activation_mode, pending_candidate_id, and processing cursors remain local. GET returns effective generation_enabled plus generation_mode; use the unified effective endpoint for explicit local values and provenance. An old client reading then writing establishes an explicit override, which the UI should explain. The old GET may retain not-found behavior for missing rows; the unified endpoint can return inherited results without a row. Add a policy mode column in the same logical migration as Scope changes, validating old requests, serialization, and persisted readback.
+
+## 8. Authorization and relationship changes
+
+Reuse existing roles and operation permissions. Prompt body and profile-policy edits retain their respective write checks; changing sharing requires current-Scope `scope.admin`. Management does not grant body-read access, and sharing UI displays only bodies the caller may read. Initial sharing changes existing Prompts' audience and is therefore an explicit management action. Subsequent body edits require no additional approval or per-child AccessBinding.
+
+The proposed consumption rule permits an operation authorized in a child Scope to consume a selected ancestor definition when that ancestor shares the requested type and a valid Parent path connects them. Prompts continue checking applicable `prompt.use`; inherited profile enablement grants neither generation, data-read, nor review permissions. Do not grant ancestor `scope.read` or general `artifact.read`. Effective plaintext reads require the type-specific current-Scope read permission and the same sharing-path check. Provenance must not enable enumeration of unrelated ancestor data. External PDPs need an equivalent narrow rule; unsupported capability is explicit, never replaced by broad parent permissions.
+
+Shared Prompts can be visible to authorized descendant users and models, so they cannot serve as secret storage. Changing/disabling sharing, deleting/restoring related settings, and generic storage writes enforce the same domain checks. Roles and tool permissions do not inherit, and instructions do not bypass data or execution authorization.
+
+Parent changes alter the audience. Check management of the moved node and admission to the target parent, preferably defining this operation with the existing `scope.delegate` vocabulary instead of checking only child permissions. Concurrent moves must prevent cycles and preserve version consistency at the storage boundary. Existing tenant or other isolation boundaries still apply. Separate roots prevent Prompt lookup across trees but do not establish complete data isolation. Trusted local SDK usage needs no application authentication flow solely for inheritance; hosted services keep their identity and authorization boundaries.
+
+## 9. Binding, data reads, and execution
+
+| Existing mechanism | Rule with inheritance |
+| --- | --- |
+| ScopeBinding | Preserve explicit → first matched durable key → optional default; resolve the current Scope before Prompts without changing routing |
+| AccessBinding | Retain exact-resource authorization, without automatic Parent-based copying |
+| Context References | Remain direct, non-transitive data references, not another parent or multiple-inheritance source |
+| Context reuse Binding | Retain identity and expiry checks; add selection-snapshot checks for Prompt-dependent paths; tokens are not authorization |
+| Profile, Capture, and generated results | Still write to the current Scope; ancestor Prompts authorize neither ancestor data reads nor user-fact evidence |
+
+Host session, workspace, and linked-worktree main-checkout candidate keys may resolve to the same Scope. This only selects the current Scope and creates no Parent relationship. Workspaces resolving to one Scope share one local definition, without parent-child override semantics. Independent child configuration requires explicitly distinct Scopes and Parent relationships before workspace binding, preserving candidate order and session-binding behavior.
+
+Binding and creation-idempotency keys remain deployment-wide. Integrations need trusted namespaces for colliding external IDs. Integrations requiring isolation cannot gain correctness by falling back to a deployment-wide default when identity or destination is ambiguous. Prompt inheritance does not solve these routing issues.
+
+Internal operations and background tasks resolve through the same PromptService. Background tasks retain trusted execution identity rather than fabricating interactive-user permissions. The first release adds no assistant instruction block to Prepare Context, no external host system-prompt protocol, and no Gateway inheritance logic. Gateway retains Core-owned decisions and its existing two-phase, byte-exact protocol; operational Prompts must not become additional injections into user-facing model traffic.
+
+### 9.1. Actual profile execution and scheduling
+
+ProfileService generation entry points, scheduling, Dream, reuse, and result commits must use effective generation_enabled; changing GET presentation alone is insufficient. Existing background selection filters local generation_enabled=true. Replace that filter, or inherited enablement without a local true row will never run. Page through existing processable Source/task candidates and batch-resolve effective switches. Parent changes do not write to every descendant; existing backlog is discovered on the next complete scheduler traversal, while new input uses existing task entry points. Measure traversal periods and delay rather than promising every descendant in one tick. Inherited true does not start scheduling when server-level profile scheduling is disabled.
+
+Revalidate effective policy and dependency versions after scheduling and before result commit. Disabling, revocation, or reparenting that invalidates the snapshot must prevent stale automatic results from committing; finish or reschedule under existing conflict/disabled semantics. Already sent model requests cannot be recalled. Pending candidates are neither automatically deleted nor inherited. Existing review/manual-edit rules remain; generation_enabled=false does not delete profiles or forbid normal manual maintenance.
+
+## 10. Snapshots, caches, and scale
+
+Freeze required type selections per operation and reuse them on retries, subject to profile-policy commit revalidation above. New operations see parent updates; started operations do not switch Prompts midway. Snapshots record current Scope, ancestor chain/node versions, sharing settings, relevant Prompt heads and ProfilePolicy versions/modes encountered during lookup including missing/inherit states, selected revisions, and operation definition/builtin versions. Recording only the winning Prompt cannot detect a new intermediate override.
+
+Construct snapshots through consistent read transactions or post-read validation. Bound contention retries and then return a retryable error. Cache by complete dependency versions; processes validate stored versions, with notifications only accelerating invalidation. Saves write locally without descendant scans; resolution cost depends on chain depth and requested keys. Do not initially introduce a tree-wide epoch coordination table; measure before optimizing, and keep impact statistics off the ordinary save path.
+
+Recheck sharing and access before new operations and reuse. Disabled sharing must invalidate old ancestor selections; revoked access cannot be recovered through old tokens. Bytes already sent to a model cannot be recalled. Later model calls and output-release boundaries with authorization checks revalidate access. Historical provenance retains original revisions rather than reinterpreting old selections through today's chain. Referenced historical revisions are retained or explicitly marked unavailable for replay, never silently replaced by current content.
+
+### 10.1. Diagnostics and public receipts
+
+The built-in Server separately persists prepare queries, candidate text, and final bodies, while public Receipts and ordinary logs remain body-free. Preserve that collection contract rather than claiming all diagnostics are body-free or using historical diagnostics as an inheritance cache. Do not automatically copy ancestor Prompt bodies or inherited profile settings into prepare diagnostics; explain sources through the unified inheritance endpoint and revision identities. Any diagnostic view exposing new provenance must use current type-specific authorization and sharing-path checks, not infer raw ancestor Artifact access from child diagnostic-read permission. Historical configuration bodies must not bypass revoked sharing/access. Existing query/candidate/final-body reads retain diagnostic authorization, and ancestor configuration references must not expand prepare data-read Scopes.
+
+## 11. Unified interfaces and domain writes
+
+| Interface or structure | Contract |
+| --- | --- |
+| inheritance in Scope create/update/read | Sharing by type with Scope versioning; omitted types retain values and unknown types are rejected |
+| `GET /v1/inheritance/types` | Return caller-available types, keys/key rules, value schemas, defaults, and domain edit/restore operations, without Scope content |
+| `GET /v1/scopes/{scope_id}/inheritance/effective` | Unified effective reads; required type, repeatable key for batching within a type; omitted key selects all registered keys of that type |
+| Existing Prompt CRUD | Map custom/auto to override and v2 inherit to following; retain original Prompt Artifacts |
+| Existing ProfilePolicy GET/PUT | Add generation_mode; true/false map to override, inherit restores following, retaining policy version CAS |
+| Dashboard / SDK | Consistent follow/override interaction across types, schema-driven value editors, automatically carried versions |
+
+Use the following response envelope. Values remain typed: Prompt values include domain auto/custom selection and readable content; the profile switch is boolean. Return actual values only after authorization. Snapshot digests contain no bodies, and local.mode always uses inherit/override:
+
+```json
+{
+  "scope_id": "scp_child",
+  "type": "profile_policy",
+  "snapshot_digest": "sha256:example",
+  "items": [{
+    "key": "generation_enabled",
+    "capability": {"status": "supported", "reason": null},
+    "local": {"mode": "inherit", "value": null, "version": null},
+    "effective": {
+      "value": true,
+      "source": {"kind": "ancestor", "scope_id": "scp_parent", "version": 7, "object_ref": null}
+    }
+  }]
+}
+```
+
+Here local.value=null and version=null mean no local policy row; an existing inherit row returns its version. Explicit disable returns local.mode=override and local.value=false. source.kind is local/ancestor/default. Defaults have null scope_id and a product-default version. Prompt object_ref carries the actual Artifact identifier/revision, with version equal to that revision; ProfilePolicy uses its policy version. Ancestor auto still identifies that ancestor as source, with auto and builtin_version in the value, preserving the definition that stopped lookup.
+
+Each item includes capability.status (supported/disabled/unsupported) and capability.reason, distinguishing configuration selection from execution availability. Unknown type/key returns an explicit parameter error. Registered disabled/unsupported types or keys still return authorized local selections, provenance, and readable effective values. Unavailable content is null with a reason, without fabricating built-in text or selecting a different ancestor. Execution rejects unavailable operations; inspection does not fail merely because execution is paused. No local definition is ordinary inheritance rather than not-found. Unauthorized reads fail rather than skipping an item or pretending it is default. Batch reads share one snapshot and fail as a whole if any item fails. Do not return unrelated private types or accept client-supplied ancestor chains. Discovery describes capability without granting access.
+
+Unify states, response envelopes, and operation semantics rather than body-write storage. Edits and restoring inheritance delegate to existing domain APIs, keeping validation, CAS, and side effects in one implementation. Scope/policy/Prompt saves remain separately atomic, without cross-object transactions. Update OpenAPI, generated code, Python, and actually exposed MCP surfaces. These routes are proposed, not published APIs; do not retain a separate prompts/effective route. Archive/import/export preserves local modes, values, sharing, and version identity rather than storing effective results as local overrides.
+
+
+## 12. Acceptance and implementation order
+
+| Scenario | Required result |
+| --- | --- |
+| Shared root, child override, following grandchild, multiple keys | Nearest shared definition wins independently per key; restore preserves history |
+| Private intermediate node | Skip its local definition and use a more distant shared ancestor; the intermediate node is unchanged |
+| v1 auto/custom and v2 inherit | Preserve old meanings; auto stops lookup; unknown versions do not silently downgrade |
+| Existing-tree upgrade and first sharing | Upgrade exposes nothing; enabling sharing directly reaches children without local definitions |
+| Child consumes parent Prompt | Authorized operation succeeds without reading parent Source, Memory, Profile, or sibling content |
+| Profile follow/true/false and old false rows | Unset follows, explicit false stops; upgrade does not infer intent, new internal rows do not mask inheritance |
+| Enabled parent, no local policy row, Source backlog | Scheduler traversal discovers generation without a local-true filter; parent updates do not write per descendant |
+| Parent disabled/moved/access revoked during generation | Revalidate before commit, reject stale automatic results, retain existing profiles |
+| Existing Prompt editor, disabled capability, inherited provenance | Inspection and restore remain available; distinguish local/ancestor ETags; retain correct-Scope drafts on conflicts/navigation and copy demonstrations |
+| Workspaces sharing one Scope versus explicit child Scopes | The former share one local definition; only the latter use Parent; main-checkout fallback is not inheritance |
+| Historical diagnostics, provenance reads, disabled sharing | Diagnostics do not bypass ancestor authorization; new provenance does not expand data reads |
+| Discovery, unified reads, domain writes | Both types share envelopes, unknown keys fail clearly, no authorization bypass, local modes survive readback |
+| Inherited `profile.generate` | Rules come from ancestors; inputs/results retain current-Scope authorization and ownership |
+| Generic writes, reparenting, external PDP | No sharing-management or admission bypass; unsupported capability is explicit |
+| Concurrent saves/moves/new overrides, multiprocess use, restart | Complete snapshots and correct invalidation without mixed versions; retry selections remain stable |
+| Revocation, disabling sharing, reuse | No access recovery through caches/tokens and no historical provenance rewriting |
+| 100,000 descendants and deep chains | No per-descendant parent-save writes; measure real-backend reads, latency, and budget-exhaustion behavior |
+| Real internal operation execution | Actual model calls consume selected Prompts, not merely resolver outputs; explicitly report incomplete validation without a provider |
+
+Implement sharing policy/migration, general ancestor selection, and narrow authorization first, followed by Prompt v2/PromptService, ProfilePolicy three-state handling and actual scheduling, unified effective reads, and UI. Together they form the first complete workflow without hypothetical types. Run existing Scope, Prompt, and authorization tests before adding these cross-component cases. Report real database upgrades, multiprocess behavior, and real model execution separately; mocks do not replace them. Logs exclude Prompt bodies and operation inputs/outputs, recording only allowed operation metadata. Authorized interfaces expose detailed provenance. Documentation validation does not establish implementation acceptance.
+
+# Drawbacks
+
+Dynamic ancestor reads add cost. Shared Prompt edits can affect many descendants, requiring clear audience display. Complete Prompt overrides do not absorb partial parent text changes. v2 content and Scope storage changes require explicit upgrade compatibility. The first release does not solve external assistant instruction reuse or automatically share memories or skills: these have different consumption contracts that recursive reads cannot replace.
+
+# Rationale and alternatives
+
+| Approach | Assessment |
+| --- | --- |
+| Unified inheritance with Prompts and profile enablement first | Recommended: validates a complete inheritance workflow while reusing existing objects, keys, and consumers |
+| A general configuration store plus attributes, preferences, and assistant instructions | Exclude initially; adds content and consumers absent from the current product and obscures inheritance scope |
+| Deep-merge arbitrary parent object fields | Reject; breaks facts, object identity, and authorization boundaries without a shared override key |
+| Copy Prompts to every descendant | Reject; write amplification obscures local overrides versus inheritance |
+| Publication, per-key grants, locks, new roles | Exclude initially; enable sharing once, then save normally |
+| Context Reference multiple inheritance or client-side merges | Reject; conflates data references or produces divergent consumer semantics |
+
+The Java analogy is single-parent lookup and nearest overrides. Unlike class inheritance, object types explicitly participate, provenance has revisions, and consumption requires dynamic authorization. “Inherit all parent members” cannot apply to all Scope data.
+
+# Unresolved questions
+
+Before implementation, align unified response fields and naming with existing APIs, determine migrations for supported backends, and set performance acceptance targets. These do not expand the first-release scope of operational Prompts and profile-generation enablement. Each future inheritable type must define override keys, missing/disabled semantics, ownership, authorization, and actual consumers rather than claiming support merely because a general mechanism exists.
+
+# Future possibilities
+
+Evaluate explicit Skill/Experience template reuse later; references or copies may suit them better than implicit inheritance. Assistant system instructions, general attributes, preferences, and Scope labels need their own object and consumption contracts if they become product requirements, before considering inheritance. Do not preemptively add mandatory user options or restrictions for future extensions.
