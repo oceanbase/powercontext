@@ -299,7 +299,8 @@ def test_recall_accounting_shutdown_returns_within_bounded_budget_when_consumer_
             scope_id = await _create_scope(runtime, "recall-stalled-shutdown")
             await runtime.context.for_scope(scope_id).prepare(PrepareContextRequest(query="anything"))
             await asyncio.wait_for(started.wait(), timeout=2)
-            await asyncio.wait_for(runtime_cm.__aexit__(None, None, None), timeout=1)
+            async with asyncio.timeout(1):
+                await runtime_cm.__aexit__(None, None, None)
         finally:
             release.set()
             await asyncio.sleep(0)
@@ -357,7 +358,8 @@ def test_recall_accounting_shutdown_skips_write_after_drain_timeout(
             scope_id = await _create_scope(runtime, "recall-skip-write-on-shutdown")
             await runtime.context.for_scope(scope_id).prepare(PrepareContextRequest(query="anything"))
             await asyncio.wait_for(started.wait(), timeout=2)
-            await asyncio.wait_for(runtime_cm.__aexit__(None, None, None), timeout=1)
+            async with asyncio.timeout(1):
+                await runtime_cm.__aexit__(None, None, None)
         finally:
             release.set()
             recall_logger.removeHandler(handler)
