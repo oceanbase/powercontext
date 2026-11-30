@@ -63,7 +63,10 @@ companion rejects gateway invocations; use the provider's Hermes tools in gatewa
 
 The provider uses `http://127.0.0.1:8000` by default. The Server resolves an explicit Scope first, then durable session
 and workspace bindings, and finally its default Scope. Hermes hashes the workspace path only as an external binding
-key; it does not generate Scope IDs from profiles, users, repositories, or directories.
+key; it does not generate Scope IDs from profiles, users, repositories, or directories. In a linked Git worktree that
+has no workspace binding of its own, resolution uses the binding of the same directory in the main checkout, so a
+checkout's binding also covers its linked worktrees. A binding made in the worktree takes precedence, and binding or
+clearing there changes only the worktree's own binding.
 
 ## Configure the connection
 
@@ -195,10 +198,10 @@ assembles the assistant's text from a terminal stream and captures the completed
 
 ### Choose the Core target
 
-Core needs a target for the profile that `PC_GATEWAY_UPSTREAM_PROFILE` names (`default` unless set), in every privacy
-mode, including `disabled`. Without one, Core withholds each request with `target_unsupported`, and the gateway returns
-HTTP 400 for every turn. See
-[Configure a supported target](../operate/inference-protection.md#configure-a-supported-target).
+Core needs a target for the profile that `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` names, in every privacy mode, including
+`disabled`. Set that variable to the Responses profile containing Hermes' approved endpoint, model and protocol. Without
+that profile, Core withholds each request with `target_unsupported`, and the gateway returns HTTP 400 for every turn.
+See [Configure a supported target](../operate/inference-protection.md#configure-a-supported-target).
 
 Hermes 0.20.4 sends `store: false` and `prompt_cache_key` on every Responses request to a custom endpoint, and
 `max_output_tokens` only when `model.max_tokens` is set. An enforcing Core admits its requests when:
@@ -218,13 +221,36 @@ discovers the mode at startup. See [Context reuse and final admission](../operat
 
 ### Configure the gateway
 
-- Set `PC_GATEWAY_UPSTREAM_URL_RESPONSES` and `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` to the provider's Responses
-  endpoint and key, `PC_GATEWAY_API_KEY` to the key Hermes sends, `PC_GATEWAY_SEDIMENT=on`, and
-  `PC_GATEWAY_CORE_TOKEN` when Core enforces authentication.
-- The gateway prepares and captures every conversation in the one Scope that `PC_GATEWAY_DEFAULT_SCOPE` names, not in
-  the Scope this provider resolves for each workspace. Set `PC_GATEWAY_DEFAULT_SCOPE` to the Scope that
-  `hermes powercontext status` prints as `scope_id`, or set the provider's `scope_id` and `PC_GATEWAY_DEFAULT_SCOPE` to
-  the same existing Scope.
+- Set `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` to the Core profile for Hermes' Responses route. Do not set
+  `PC_GATEWAY_UPSTREAM_URL*`; those legacy variables prevent startup. Set `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` to
+  the provider key, `PC_GATEWAY_API_KEY` to the key Hermes sends, `PC_GATEWAY_CORE_TOKEN` to the Gateway service
+  credential, and `PC_GATEWAY_SEDIMENT=on`. Core access control must be `enforced`; grant the service identity
+  `server.observer`, and on every Scope that requests select with `X-PowerContext-Scope-ID`, not only on
+  `PC_GATEWAY_DEFAULT_SCOPE`, grant `gateway.user` and, when capture is enabled, `scope.contributor`. See
+  [Gateway model destination](../operate/deploy-server.md#gateway-model-destination) for the binding commands.
+- The gateway prepares and captures in the Scope that a request selects with `X-PowerContext-Scope-ID`, and uses
+  `PC_GATEWAY_DEFAULT_SCOPE` when the header is absent. Use the Scope that `hermes powercontext status` prints as
+  `scope_id`, or set the provider's `scope_id` to an existing Scope and use that one. Set `PC_GATEWAY_DEFAULT_SCOPE`
+  to it; when the gateway serves only Hermes, that is enough.
+- To send the Scope from Hermes, add `extra_headers` to the `model` section of `~/.hermes/config.yaml`:
+
+  ```yaml
+  model:
+    extra_headers:
+      X-PowerContext-Scope-ID: <scope-id>
+  ```
+
+  Hermes 0.20.4 adds these headers to the agent's model client and to the auxiliary clients it builds for a custom
+  endpoint, so auxiliary requests such as a title or a compression summary carry the Scope too. Hermes also sends them
+  to other OpenAI-compatible endpoints it calls, not only to the gateway.
+- Alternatively, add the same `extra_headers` to the `powercontext-gateway` entry under `providers`. Hermes adds an
+  entry's `extra_headers` only to clients for that entry's endpoint. Hermes 0.20.4 builds its auxiliary requests, such
+  as a title or a compression summary, without them, so the gateway prepares those requests in
+  `PC_GATEWAY_DEFAULT_SCOPE` and, with `PC_GATEWAY_SEDIMENT=on`, captures them there. On a gateway that other clients
+  share, that can be another client's Scope.
+- Either way the headers are the same for every session, so every Hermes session works in that one Scope, not in the
+  Scope this provider resolves for each workspace. Any client that can call the gateway can select any Scope that the
+  gateway's Core credential can access; see [Gateway request Scope](../operate/deploy-server.md#gateway-request-scope).
 - Run the gateway in a combined deployment (`PC_GATEWAY_CORE_UDS`), which injects Hermes' requests by default.
   Hermes 0.20.4 sends no per-session header to a custom Responses endpoint, and a provider's `extra_headers` are the
   same for every session, so the gateway infers the conversation from the request instead. Hermes sends the whole
