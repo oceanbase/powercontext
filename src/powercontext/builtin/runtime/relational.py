@@ -24,7 +24,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager, AbstractContextManager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import uuid4
 
 from sqlalchemy import func, select
@@ -271,6 +271,7 @@ logger = logging.getLogger(__name__)
 
 
 if TYPE_CHECKING:
+    from powercontext.builtin.authz.worker import WorkerSecurity
     from powercontext.builtin.runtime.processing_execution import ScopeInvocation
 
 
@@ -347,6 +348,9 @@ class _ScopedServices:
     atomic_memory_processor: AtomicMemorySourceWindowProcessor
     atomic_memory_service: AtomicMemoryService
     statistics_write_timeout_seconds: float
+    auto_approve_experience: bool
+    auto_approve_skill: bool
+    approval_security: WorkerSecurity | None
 
     def generation_sources(self) -> GenerationSourceAccess:
         return GenerationSourceAccess(self.repositories.sources)
@@ -410,14 +414,55 @@ class _ScopedServices:
             evidence=self.evidence(),
         )
 
+    async def approve_generated(self, connection: AsyncConnection, candidate: Candidate[Any]) -> Candidate[Any]:
+        from powercontext.builtin.authz.errors import AccessDeniedError, AccessUnavailableError
+        from powercontext.builtin.evidence.models import EvidenceResolutionError
+        from powercontext.builtin.persistence.candidates import store_candidate_provenance
+        from powercontext.builtin.review.errors import InvalidCandidateError
+
+        eligible = (
+            self.auto_approve_experience
+            if candidate.family == "experience"
+            else (
+                candidate.family == "skill"
+                and self.auto_approve_skill
+                and any(ref.family == "experience" for ref in candidate.artifacts)
+            )
+        )
+        if not eligible or candidate.target is not None:
+            return candidate
+        security = self.approval_security
+        try:
+            async with connection.begin_nested():
+                review = self.review(connection)
+                actor = "runtime"
+                owner = None
+                if security is not None:
+                    if not security.access.supports_write_transaction(connection.engine):
+                        return candidate
+                    owner, authorize = await security.automatic_reviewer(connection, self.scope_id, candidate)
+                    review.configure_authorization(authorize, nullcontext)
+                    actor = f"{security.principal.type}:{security.principal.id}"
+                approved = await review.approve(candidate.candidate_id, candidate.version)
+                if security is not None and owner is not None:
+                    await security.record_approved_owner(connection, self.scope_id, approved, owner)
+                approved = approved.model_copy(update={"auto_approved_by": actor})
+                await store_candidate_provenance(connection, self.scope_id, approved)
+                return approved
+        except (AccessDeniedError, AccessUnavailableError, InvalidCandidateError, EvidenceResolutionError):
+            return candidate
+
     def generation(self) -> ReviewedGenerationService:
+        review = self.review()
+        if self.auto_approve_experience or self.auto_approve_skill:
+            review.approve_generated = self.approve_generated
         return ReviewedGenerationService(
             prompt_context=ScopedPrompts(self.prompts, self.scope_id),
             database=self.database,
             scope_id=self.scope_id,
             sources=self.generation_sources(),
             artifacts=self.repositories.artifacts,
-            review=self.review(),
+            review=review,
             experience_generator=self.experience_generator,
             skill_generator=self.skill_generator,
         )
@@ -633,6 +678,9 @@ class RelationalContexts:
             write_timeout_seconds=model_usage_write_timeout_seconds,
             flush_timeout_seconds=model_usage_flush_timeout_seconds,
         )
+        self.experience_auto_approve_scopes: tuple[str, ...] = ()
+        self.skill_auto_approve_scopes: tuple[str, ...] = ()
+        self.approval_security: WorkerSecurity | None = None
         self._statistics_write_timeout_seconds = model_usage_write_timeout_seconds
         self._id_factory = _scoped_id_factory(id_factory)
         self.prompt_registry = prompt_registry or PromptRegistry(
@@ -1619,11 +1667,17 @@ class RelationalContexts:
         *,
         processing: ScopeInvocation | None = None,
         on_commit: ExperienceCommitHook | None = None,
+        automatic_approval: bool | None = None,
+        approval_security: WorkerSecurity | None = None,
         commit_lock: AbstractAsyncContextManager[None] | None = None,
     ) -> ExperienceIncubationResult:
         """Process one independent Task Outcome Source window for Review."""
 
         services = self._services_for(scope_id)
+        if automatic_approval is not None:
+            services = replace(
+                services, auto_approve_experience=automatic_approval, approval_security=approval_security
+            )
         if services.experience_pipeline is None:
             raise RuntimeError("Experience incubation pipeline is not configured")  # noqa: TRY003
         return await _RelationalExperienceIncubator(
@@ -1695,6 +1749,9 @@ class RelationalContexts:
             atomic_memory_processor=self.atomic_memory_processor,
             atomic_memory_service=self.atomic_memory.service,
             statistics_write_timeout_seconds=self._statistics_write_timeout_seconds,
+            auto_approve_experience=scope_id in self.experience_auto_approve_scopes,
+            auto_approve_skill=scope_id in self.skill_auto_approve_scopes,
+            approval_security=self.approval_security,
         )
 
 
@@ -2004,6 +2061,9 @@ class _RelationalExperienceIncubator:
                 )
                 if on_commit is not None:
                     await on_commit(connection, tuple(candidates))
+                if self._services.auto_approve_experience:
+                    for candidate in candidates:
+                        await self._services.approve_generated(connection, candidate)
                 if processing is not None:
                     await processing.complete(connection, remaining_work=action.through < high_watermark)
             return ExperienceIncubationResult(

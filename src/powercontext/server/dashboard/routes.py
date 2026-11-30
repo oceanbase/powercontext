@@ -826,7 +826,9 @@ async def method_generation(request: Request) -> Response:
         params = {"scope": scope, "period": ctx["period"], "lang": ctx["language"]}
         if result.candidate is not None:
             params.update(
-                candidate_id=result.candidate.candidate_id, candidate_kind="artifact", review_status="pending"
+                candidate_id=result.candidate.candidate_id,
+                candidate_kind="artifact",
+                review_status=result.candidate.status.value,
             )
             destination = "/dashboard/review"
         else:

@@ -3898,19 +3898,14 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
             "post": {
                 "tags": ["experience"],
                 "summary": "Generate an Experience Candidate",
-                "description": "Use the configured model and "
-                "caller-selected exact evidence; "
-                "persist only a schema-valid "
-                "pending Candidate. Generate a "
-                "proposed PowerContext Experience "
-                "from exact evidence only when the "
-                "user requests generation. The "
-                "result is a candidate for human "
-                "review, not an approved, "
-                "published, or executable artifact. "
-                "Inspect and report its actual "
-                "status; never approve it "
-                "automatically.",
+                "description": "Generate an Experience Candidate "
+                "from caller-selected exact "
+                "evidence when the user requests "
+                "generation. Report its actual "
+                "status. The Scope's automatic "
+                "approval policy may publish a new "
+                "Experience. A pending Candidate "
+                "requires explicit review.",
                 "operationId": "generate_experience",
                 "requestBody": {
                     "content": {
@@ -3920,7 +3915,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 },
                 "responses": {
                     "200": {
-                        "description": "A pending Candidate or an explicit semantic no-op.",
+                        "description": "A pending or automatically approved Candidate, or an explicit semantic no-op.",
                         "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
                         "content": {
                             "application/json": {"schema": {"$ref": "#/components/schemas/GeneratedCandidateResponse"}}
@@ -4015,17 +4010,14 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
             "post": {
                 "tags": ["skill"],
                 "summary": "Generate a managed Skill Candidate",
-                "description": "Use the configured model with an "
-                "explicit provenance shape; persist only "
-                "a schema-valid pending Candidate. "
-                "Generate a proposed PowerContext Skill "
-                "from exact evidence only when "
-                "requested. The returned candidate "
-                "requires human review; generation does "
-                "not approve, install, publish, or "
-                "execute the Skill. Report the actual "
-                "candidate status and preserve the "
-                "current host approval boundary.",
+                "description": "Generate a Skill Candidate from exact "
+                "evidence when requested. Report its "
+                "actual status. The Scope's automatic "
+                "approval policy may publish a new Skill "
+                "derived from Experience. A pending "
+                "Candidate requires explicit review. "
+                "Export, installation and execution "
+                "remain explicit operations.",
                 "operationId": "generate_skill",
                 "requestBody": {
                     "content": {"application/json": {"schema": {"$ref": "#/components/schemas/GenerateSkillRequest"}}},
@@ -4033,7 +4025,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 },
                 "responses": {
                     "200": {
-                        "description": "A pending Candidate or an explicit semantic no-op.",
+                        "description": "A pending or automatically approved Candidate, or an explicit semantic no-op.",
                         "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
                         "content": {
                             "application/json": {"schema": {"$ref": "#/components/schemas/GeneratedCandidateResponse"}}
@@ -8370,6 +8362,22 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
             },
             "Candidate": {
                 "properties": {
+                    "auto_approved_by": {
+                        "type": "string",
+                        "description": "Identity "
+                        "that "
+                        "automatically "
+                        "approved "
+                        "this "
+                        "version "
+                        "under "
+                        "its "
+                        "Scope "
+                        "and "
+                        "family "
+                        "configuration.",
+                        "nullable": True,
+                    },
                     "audit": {"$ref": "#/components/schemas/CandidateAudit", "nullable": True},
                     "permissions": {
                         "$ref": "#/components/schemas/CandidatePermissions",
@@ -14177,7 +14185,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "type": "object",
                 "required": ["scope_id", "origin", "source_refs", "artifact_refs"],
             },
-            "GeneratedCandidateStatus": {"type": "string", "enum": ["pending", "no_op"]},
+            "GeneratedCandidateStatus": {"type": "string", "enum": ["pending", "approved", "no_op"]},
             "GeneratedCandidateResponse": {
                 "properties": {
                     "status": {"$ref": "#/components/schemas/GeneratedCandidateStatus"},

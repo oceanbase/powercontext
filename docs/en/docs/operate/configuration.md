@@ -582,11 +582,20 @@ inspection and download, exact import, usage recording, and external Skill scan/
 
 Experience incubation has its own Supervisor binding and persisted Source cursor. Each invocation inspects a
 finite window controlled by `SOURCE_WINDOW_LIMIT` and exposes only Content Sources whose metadata contains
-`"kind": "task-outcome"` to the model. It creates pending Experience Candidates in the Review Inbox; it does not
-approve them, place them in PreparedContext, create a managed Skill, export it to an Agent target, or execute anything.
-Memory and Experience keep independent scheduling intervals, Worker quotas, and business cursors. Unsetting an interval
-stops new automatic admission for that Family while preserving accepted work.
-See [Create and review an Experience](../workflows/create-and-review-experience.md) for setup and verification steps.
+`"kind": "task-outcome"` to the model. Memory and Experience use independent scheduling intervals, Worker quotas and cursors. Unsetting an interval stops new admission and preserves accepted work.
+
+### Automatic approval by Scope
+
+Each setting lists the exact Scope IDs eligible for one family. Both lists default to empty. Replace the example ID with an existing Scope ID, apply the same settings to all API and background processes, and restart them.
+
+```dotenv
+POWERCONTEXT_SERVER_RUNTIME_EXPERIENCE_AUTO_APPROVE_SCOPES='["SCOPE_ID"]'
+POWERCONTEXT_SERVER_RUNTIME_SKILL_AUTO_APPROVE_SCOPES='["SCOPE_ID"]'
+```
+
+The Experience setting covers new Experience from explicit generation and scheduled incubation. The Skill setting covers new Skills generated from approved Experience. The service applies the existing approval checks, publishes in the candidate creation transaction, and records `auto_approved_by`. Enabling a setting accepts publication without human review or independent validation of effectiveness. Skill export, installation and execution remain explicit operations.
+
+With enforced access, approval uses the existing background principal (or the static identity in a local static administrator deployment). It needs Scope review and evidence read access. Candidates stay pending when the principal lacks permission or ownership cannot be confirmed in the same transaction. Existing pending candidates, replacements, manual proposals, Dream proposals, imports and Skills generated directly from Sources stay on their explicit review paths.
 
 ### Agent Skill targets
 

@@ -313,6 +313,7 @@
   "review_effect_skill": "Approval saves the Skill package without installing, executing, or distributing it.",
   "review_effect_handoff": "Approval commits a revision without activating the handoff or acknowledging for the receiver.",
   "review_effect_tag": "Approval checks the Tag ETag and content baseline together, replacing tags without creating an Artifact revision.",
+  "review_auto_approved_by": "Automatically approved by",
   "review_history": "Candidate versions and decisions",
   "review_unavailable": "Evidence unavailable; approval will recheck it.",
   "review_target_unavailable": "Target content unavailable; a complete diff cannot be shown.",

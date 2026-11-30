@@ -23,5 +23,5 @@ limitations under the License.
     {% include 'components/review-evidence-body.html' %}
   </details>
 {% else %}
-  <details class="mb-3" open><summary>{{ t.review_history }}</summary>{% for entry in inspection.history %}<p>{{ t.review_version }} {{ entry.version }} · {{ t['review_' ~ entry.status] }}{% if entry.decision_reason or entry.reason %} · {{ entry.decision_reason or entry.reason }}{% endif %}</p>{% endfor %}</details>
+  <details class="mb-3" open><summary>{{ t.review_history }}</summary>{% for entry in inspection.history %}<p>{{ t.review_version }} {{ entry.version }} · {{ t['review_' ~ entry.status] }}{% if entry.auto_approved_by %} · {{ t.review_auto_approved_by }} {{ entry.auto_approved_by }}{% endif %}{% if entry.decision_reason or entry.reason %} · {{ entry.decision_reason or entry.reason }}{% endif %}</p>{% endfor %}</details>
 {% endif %}

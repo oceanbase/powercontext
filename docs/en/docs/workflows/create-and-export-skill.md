@@ -54,8 +54,7 @@ powercontext skill generate \
   --reason "Create a Skill from the approved operating procedure."
 ```
 
-The response has either `status: pending` with a Candidate or `status: no_op` with no Candidate. Generation does not
-approve, install, export, or execute the proposal.
+Generation can return `pending`, `no_op`, or `approved`. When automatic approval is enabled for the Scope, a new Skill derived from approved Experience can proceed directly to export.
 
 ## 2. Review and approve the Candidate
 

@@ -3171,6 +3171,7 @@ class SkillGenerationOrigin(StrEnum):
 
 class GeneratedCandidateStatus(StrEnum):
     PENDING = "pending"
+    APPROVED = "approved"
     NO_OP = "no_op"
 
 
@@ -6682,6 +6683,12 @@ class Candidate(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
+    auto_approved_by: Annotated[
+        StrictStr | None,
+        Field(
+            description="Identity that automatically approved this version under its Scope and family configuration."
+        ),
+    ] = None
     audit: CandidateAudit | None = None
     permissions: Annotated[
         CandidatePermissions | None,

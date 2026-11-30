@@ -159,11 +159,17 @@ output_schema:
           type: string
           enum: &id001
           - pending
+          - approved
           - no_op
         candidate:
           $ref: '#/definitions/Result/properties/candidate'
           type: object
           properties:
+            auto_approved_by:
+              $ref: '#/definitions/Result/properties/candidate/anyOf/0/properties/auto_approved_by'
+              type: string
+              description: Identity that automatically approved this version under
+                its Scope and family configuration.
             audit:
               $ref: '#/definitions/Result/properties/candidate/anyOf/0/properties/audit'
               type: object
@@ -379,6 +385,12 @@ output_schema:
             - result_artifact
             - decision_reason
             properties:
+              auto_approved_by:
+                anyOf:
+                - type: string
+                  description: Identity that automatically approved this version under
+                    its Scope and family configuration.
+                - type: 'null'
               audit:
                 anyOf:
                 - type: object

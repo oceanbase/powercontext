@@ -1583,7 +1583,7 @@ export interface paths {
         put?: never;
         /**
          * Generate an Experience Candidate
-         * @description Use the configured model and caller-selected exact evidence; persist only a schema-valid pending Candidate. Generate a proposed PowerContext Experience from exact evidence only when the user requests generation. The result is a candidate for human review, not an approved, published, or executable artifact. Inspect and report its actual status; never approve it automatically.
+         * @description Generate an Experience Candidate from caller-selected exact evidence when the user requests generation. Report its actual status. The Scope's automatic approval policy may publish a new Experience. A pending Candidate requires explicit review.
          */
         post: operations["generate_experience"];
         delete?: never;
@@ -1643,7 +1643,7 @@ export interface paths {
         put?: never;
         /**
          * Generate a managed Skill Candidate
-         * @description Use the configured model with an explicit provenance shape; persist only a schema-valid pending Candidate. Generate a proposed PowerContext Skill from exact evidence only when requested. The returned candidate requires human review; generation does not approve, install, publish, or execute the Skill. Report the actual candidate status and preserve the current host approval boundary.
+         * @description Generate a Skill Candidate from exact evidence when requested. Report its actual status. The Scope's automatic approval policy may publish a new Skill derived from Experience. A pending Candidate requires explicit review. Export, installation and execution remain explicit operations.
          */
         post: operations["generate_skill"];
         delete?: never;
@@ -3406,6 +3406,8 @@ export interface components {
             next_cursor?: string | null;
         };
         Candidate: {
+            /** @description Identity that automatically approved this version under its Scope and family configuration. */
+            auto_approved_by?: string | null;
             audit?: components["schemas"]["CandidateAudit"];
             /** @description Current Principal permissions in enforced mode; advisory and checked again on mutation. */
             permissions?: components["schemas"]["CandidatePermissions"];
@@ -5540,7 +5542,7 @@ export interface components {
             reason?: string | null;
         };
         /** @enum {string} */
-        GeneratedCandidateStatus: "pending" | "no_op";
+        GeneratedCandidateStatus: "pending" | "approved" | "no_op";
         GeneratedCandidateResponse: {
             status: components["schemas"]["GeneratedCandidateStatus"];
             candidate: components["schemas"]["Candidate"];
@@ -9388,7 +9390,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description A pending Candidate or an explicit semantic no-op. */
+            /** @description A pending or automatically approved Candidate, or an explicit semantic no-op. */
             200: {
                 headers: {
                     "X-PowerContext-Request-ID": components["headers"]["RequestId"];
@@ -9481,7 +9483,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description A pending Candidate or an explicit semantic no-op. */
+            /** @description A pending or automatically approved Candidate, or an explicit semantic no-op. */
             200: {
                 headers: {
                     "X-PowerContext-Request-ID": components["headers"]["RequestId"];

@@ -312,3 +312,54 @@ def test_proposer_with_review_permission_can_approve_its_own_candidate(tmp_path:
                 assert approved.structured_content["status"] == "approved"
 
     asyncio.run(scenario())
+
+
+def test_configured_reviewer_requires_its_own_grant_for_automatic_publication(tmp_path: Path) -> None:
+    from tests.e2e.test_reviewed_generation import _ExperienceGenerator
+
+    async def scenario() -> None:
+        async with _review_server(tmp_path) as (_, scope_id):
+            pass
+        database = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'review.db'}")
+        settings = ServerSettings(
+            database=database,
+            runtime=RuntimeConfig(artifact_processing_families=(), experience_auto_approve_scopes=(scope_id,)),
+            access=AccessControlConfig(mode="enforced", background_principal_id="automatic-reviewer"),
+            mcp=McpConfig(enabled=False),
+        )
+        async with open_builtin_access_control(database, bootstrap_administrators=(ADMIN,)) as access:
+            app = create_server_app(
+                settings=settings,
+                authentication_provider=_Authentication(),
+                access_control=access,
+                experience_generator=_ExperienceGenerator(),
+            )
+            async with (
+                app.router.lifespan_context(app),
+                _http_client(app, "admin") as admin,
+                _http_client(app, "agent") as agent,
+            ):
+                manual = await _submit_candidate(agent, scope_id, "experience")
+                assert manual["status"] == "pending"
+                payload = {"scope_id": scope_id, "source_refs": manual["source_refs"], "artifact_refs": []}
+                denied = await agent.post("/v1/experience/generate", json=payload)
+                assert denied.is_success, denied.text
+                assert denied.json()["status"] == "pending"
+                grant = await admin.post(
+                    "/v1/access/bindings/create",
+                    json={
+                        "subject": {"type": "service", "id": "automatic-reviewer"},
+                        "resource": {"type": "scope", "scope_id": scope_id},
+                        "role": "scope.reviewer",
+                        "idempotency_key": "auto-reviewer",
+                    },
+                )
+                assert grant.is_success, grant.text
+                result = await agent.post("/v1/experience/generate", json=payload)
+                assert result.is_success, result.text
+                candidate = result.json()["candidate"]
+                assert candidate["status"] == "approved"
+                assert candidate["auto_approved_by"] == "service:automatic-reviewer"
+                assert candidate["result_artifact"]["revision"] == 1
+
+    asyncio.run(scenario())

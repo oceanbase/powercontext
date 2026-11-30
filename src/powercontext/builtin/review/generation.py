@@ -65,7 +65,7 @@ GeneratedCandidate: TypeAlias = Candidate[ExperienceContent] | Candidate[SkillCo
 
 
 class GeneratedCandidateResult(BaseModel):
-    """A pending Candidate or an explicit semantic no-op."""
+    """A generated Candidate with its committed status, or an explicit semantic no-op."""
 
     candidate: GeneratedCandidate | None = None
 

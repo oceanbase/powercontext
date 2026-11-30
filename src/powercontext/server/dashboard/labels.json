@@ -313,6 +313,7 @@
   "review_effect_skill": "批准后保存技能包，不会安装、执行或分发。",
   "review_effect_handoff": "批准后提交新版本，不会激活交接或代表接收方确认。",
   "review_effect_tag": "批准时同时校验标签 ETag 和内容版本；只替换标签，不产生制品版本。",
+  "review_auto_approved_by": "自动审批身份",
   "review_history": "候选版本与决定记录",
   "review_unavailable": "证据不可用；批准时会重新检查。",
   "review_target_unavailable": "目标内容暂不可用，无法显示完整差异。",

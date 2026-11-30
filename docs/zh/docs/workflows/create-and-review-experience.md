@@ -41,12 +41,13 @@ powercontext experience generate \
   --reason "从已完成任务中提取可复用经验。"
 ```
 
-Proposal 需要更多证据时，可以重复使用 `--source-ref` 或 `--artifact-ref`。响应有两种结果：
+Proposal 需要更多证据时，可以重复使用 `--source-ref` 或 `--artifact-ref`。响应有以下结果：
 
+- `status: approved`，表示 Scope 配置已自动批准新版本；
 - `status: pending`，并返回需要审核的 Candidate；
 - `status: no_op`，表示模型没有提出内容，因此没有 Candidate。
 
-Generation 不会批准 proposal，也不会让它进入召回。
+待审候选在获批后才有资格参与召回。
 
 ## 2. 检查并审核 Candidate
 
@@ -108,7 +109,6 @@ powercontext server run
 该 job 处理有界的 Content Source window，并且只考虑 metadata 包含 `"kind": "task-outcome"` 的 Source。每次
 activation 最多检查 32 条 Source，普通 Prompt Source 会被忽略。
 
-定时孵化只会创建 pending Experience Candidate。它不会自动批准，也不会把 pending 内容放入 `PreparedContext`。
-每个 Candidate 都需要通过 Review Inbox 决定。
+定时孵化同样遵循该 Scope 的 Experience 自动审批配置，默认进入 Review Inbox。
 
 配置默认值和 provider 设置见[配置](../operate/configuration.md)。
