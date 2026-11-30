@@ -33,6 +33,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::model::{short_hash, Channel, Source};
+use crate::util::strip_leading_mention;
 
 /// The identity of the conversation a case follows.
 ///
@@ -482,6 +483,9 @@ impl Case {
 /// A resolution a reporter or maintainer typed out, with the evidence the RFC requires.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfirmationInput {
+    /// The case version the confirmer was looking at. A stale confirmation must not resolve a
+    /// problem whose state changed after the command was written.
+    pub case_version: u64,
     /// Version and environment the verification ran on, e.g. `1.6.0 / linux-amd64`.
     pub verification: String,
     /// What the confirmer observed, in their words.
@@ -517,12 +521,16 @@ pub fn parse_confirmation(text: &str) -> Option<ConfirmationAttempt> {
     let mut environment = String::new();
     let mut statement = String::new();
     let mut evidence = String::new();
+    let mut case_version = String::new();
     for (key, value) in key_values(rest) {
         match key {
             "版本" | "version" => version = value,
             "环境" | "env" | "environment" => environment = value,
             "结果" | "result" | "statement" => statement = value,
             "证据" | "evidence" | "link" | "链接" => evidence = value,
+            "问题版本" | "caseVersion" | "case-version" | "case_version" => {
+                case_version = value
+            }
             // An unknown key is kept in the observation so nothing the confirmer wrote is dropped.
             _ => {
                 if !statement.is_empty() {
@@ -544,6 +552,9 @@ pub fn parse_confirmation(text: &str) -> Option<ConfirmationAttempt> {
     if verification.is_empty() {
         missing.push("版本/环境");
     }
+    if case_version.trim().is_empty() {
+        missing.push("问题版本");
+    }
     if statement.trim().is_empty() {
         missing.push("结果");
     }
@@ -553,7 +564,11 @@ pub fn parse_confirmation(text: &str) -> Option<ConfirmationAttempt> {
     if !missing.is_empty() {
         return Some(ConfirmationAttempt::Incomplete(missing));
     }
+    let Ok(case_version) = case_version.trim().parse::<u64>() else {
+        return Some(ConfirmationAttempt::Incomplete(vec!["问题版本"]));
+    };
     Some(ConfirmationAttempt::Complete(ConfirmationInput {
+        case_version,
         verification,
         statement: statement.trim().to_string(),
         evidence: evidence.trim().to_string(),
@@ -570,19 +585,6 @@ pub fn mentioned_case(text: &str) -> Option<String> {
             }
             Some(token.to_string())
         })
-}
-
-/// Drop a leading `@bot` token. The mention decides routing; it is not part of the command.
-fn strip_leading_mention(text: &str) -> &str {
-    let trimmed = text.trim_start();
-    if let Some(position) = trimmed.find(char::is_whitespace) {
-        if trimmed.starts_with('@') || trimmed.starts_with('＠') {
-            return &trimmed[position..];
-        }
-    } else if trimmed.starts_with('@') || trimmed.starts_with('＠') {
-        return "";
-    }
-    trimmed
 }
 
 /// Split `key=value` pairs where a value may contain spaces up to the next known key.
@@ -772,6 +774,39 @@ mod tests {
     }
 
     #[test]
+    fn a_parsed_confirmation_for_an_older_version_cannot_resolve_the_case() {
+        let mut case = case();
+        let now = Utc::now();
+        case.transition(CaseState::Investigating, None, now)
+            .expect("investigate");
+        let current = case.version;
+        let parsed = parse_confirmation(&format!(
+            "确认解决 问题版本={} 版本=1.6.0 环境=linux-amd64 结果=启动正常 证据=om_1",
+            current - 1
+        ));
+        let Some(ConfirmationAttempt::Complete(input)) = parsed else {
+            panic!("expected a complete confirmation");
+        };
+        assert_eq!(
+            case.resolve(
+                Confirmation {
+                    confirmer: "ou_maintainer".to_string(),
+                    confirmed_at: now,
+                    verification: input.verification,
+                    statement: input.statement,
+                    evidence: input.evidence,
+                    case_version: input.case_version,
+                },
+                now
+            )
+            .expect_err("expected this call to fail")
+            .code(),
+            "stale_version"
+        );
+        assert_eq!(case.state, CaseState::Investigating);
+    }
+
+    #[test]
     fn a_confirmation_without_evidence_cannot_resolve() {
         let mut case = case();
         let now = Utc::now();
@@ -886,11 +921,12 @@ mod tests {
     #[test]
     fn a_complete_confirmation_carries_every_auditable_field() {
         let parsed = parse_confirmation(
-            "确认解决 版本=1.6.0 环境=linux-amd64 结果=升级后启动正常 证据=https://feishu.example/om_5",
+            "确认解决 问题版本=3 版本=1.6.0 环境=linux-amd64 结果=升级后启动正常 证据=https://feishu.example/om_5",
         );
         assert_eq!(
             parsed,
             Some(ConfirmationAttempt::Complete(ConfirmationInput {
+                case_version: 3,
                 verification: "1.6.0 / linux-amd64".to_string(),
                 statement: "升级后启动正常".to_string(),
                 evidence: "https://feishu.example/om_5".to_string(),
@@ -900,15 +936,16 @@ mod tests {
 
     #[test]
     fn a_leading_mention_is_not_part_of_the_command() {
-        let parsed =
-            parse_confirmation("@小派 确认解决 version=2.0.0 result=starts now evidence=log#L12");
+        let parsed = parse_confirmation(
+            "@小派 确认解决 caseVersion=4 version=2.0.0 result=starts now evidence=log#L12",
+        );
         assert!(matches!(parsed, Some(ConfirmationAttempt::Complete(_))));
     }
 
     #[test]
     fn a_confirmation_without_evidence_is_incomplete_not_guessed() {
         assert_eq!(
-            parse_confirmation("确认解决 版本=1.6.0 结果=好了"),
+            parse_confirmation("确认解决 问题版本=2 版本=1.6.0 结果=好了"),
             Some(ConfirmationAttempt::Incomplete(vec!["证据"]))
         );
     }
@@ -922,6 +959,7 @@ mod tests {
             parse_confirmation("确认解决"),
             Some(ConfirmationAttempt::Incomplete(vec![
                 "版本/环境",
+                "问题版本",
                 "结果",
                 "证据"
             ]))
@@ -935,7 +973,7 @@ mod tests {
     #[test]
     fn a_value_may_contain_spaces_up_to_the_next_key() {
         let parsed = parse_confirmation(
-            "确认解决 版本=1.6.0 结果=启动失败后按文档改配置再启动成功 证据=https://x/1",
+            "确认解决 问题版本=5 版本=1.6.0 结果=启动失败后按文档改配置再启动成功 证据=https://x/1",
         );
         let Some(ConfirmationAttempt::Complete(input)) = parsed else {
             panic!("expected a complete confirmation");

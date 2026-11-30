@@ -18,16 +18,17 @@ use anyhow::{anyhow, Context, Result};
 use chrono::{DateTime, Utc};
 
 use crate::case::{case_key, Case, CaseState};
-use crate::config::Settings;
+use crate::config::{GithubWriteMode, Settings};
 use crate::keynotes::KeynotesManager;
 use crate::model::{
     short_hash, AgentReport, ConfidenceGate, Evidence, Lesson, ReplyRecord, ReportState, Source,
     Ticket, TicketState, TriageDecision, TriageMode, TriageRecord, TriageVerdict, Trigger,
 };
-use crate::outbox::{ActionTarget, PendingAction};
+use crate::outbox::{ActionStatus, ActionTarget, PendingAction};
+use crate::powercontext::PowerContextClient;
 use crate::runner::{AgentRun, AgentRunner};
 use crate::site::SiteCache;
-use crate::sources::{FeishuSource, GithubSource};
+use crate::sources::FeishuSource;
 use crate::state::StateStore;
 use crate::store::Store;
 use crate::triage::{compose_triage_prompt, format_reply, parse_triage_verdict, TriageContext};
@@ -82,10 +83,11 @@ impl Workflow {
     ///
     /// The case is the lifecycle; the ticket is one delivery. They are written together so a crash
     /// between them cannot leave a problem whose last confirmed state is unknown.
+    ///
+    /// Admission is not decided here. `App` claims the event through `Store::reserve` before calling
+    /// this, and a mirror left by an attempt whose reply never left is not evidence that the message
+    /// was handled — refusing on it would make a failed delivery permanent.
     pub async fn process(&self, trigger: Trigger) -> Result<ProcessOutcome> {
-        if self.state.read_triage(&trigger.id)?.is_some() {
-            return Err(anyhow!("trigger already triaged: {}", trigger.id));
-        }
         let now = Utc::now();
         let key = case_key(&trigger.channel);
         let existing = self.store.load_case(&key)?;
@@ -112,11 +114,42 @@ impl Workflow {
             let _ = self.state.append_main_log(&format!("site: {warning}"));
         }
         let site_text = (!site_context.text.is_empty()).then_some(site_context.text.as_str());
+        let prepared = if self.settings.powercontext.enabled {
+            match PowerContextClient::from_settings(&self.settings) {
+                Ok(client) => match client.prepare(&truncate_chars(&trigger.text, 8192)).await {
+                    Ok(result) => {
+                        if result.status == "empty" {
+                            self.state
+                                .append_main_log("powercontext: empty prepared context")?;
+                            Some(String::new())
+                        } else {
+                            result.content
+                        }
+                    }
+                    Err(error) => {
+                        // PC unavailability must not silently turn into a zero-write success. The
+                        // model is told the context is absent so it can say it does not know.
+                        self.state
+                            .append_main_log(&format!("powercontext prepare failed: {error:#}"))?;
+                        Some(String::new())
+                    }
+                },
+                Err(error) => {
+                    self.state.append_main_log(&format!(
+                        "powercontext configuration failed: {error:#}"
+                    ))?;
+                    Some(String::new())
+                }
+            }
+        } else {
+            None
+        };
         let prompt = compose_triage_prompt(TriageContext {
             trigger: &trigger,
             settings: &self.settings,
             keynotes: &keynotes,
             site_context: site_text,
+            powercontext: prepared.as_deref(),
         });
         let run = AgentRun {
             prompt,
@@ -199,7 +232,7 @@ impl Workflow {
                     now,
                 )?;
                 let reply = insufficient_evidence_reply(&verdict);
-                let reply_id = match self.reply(&trigger, &reply).await {
+                let reply_id = match self.reply(&trigger, &reply, case).await {
                     Ok(id) => id,
                     Err(error) => {
                         self.state.append_main_log(&format!(
@@ -239,7 +272,7 @@ impl Workflow {
                     now,
                 )?;
                 let reply = draft_reply(&verdict, self.settings.triage.max_reply_chars);
-                let reply_id = match self.reply(&trigger, &reply).await {
+                let reply_id = match self.reply(&trigger, &reply, case).await {
                     Ok(id) => id,
                     Err(error) => {
                         self.state.append_main_log(&format!(
@@ -275,7 +308,7 @@ impl Workflow {
             !matches!(verdict.decision, TriageDecision::Ignore) && !verdict.reply.trim().is_empty();
         if should_reply {
             let reply = format_reply(&verdict, self.settings.triage.max_reply_chars);
-            match self.reply(&trigger, &reply).await {
+            match self.reply(&trigger, &reply, case).await {
                 Ok(id) => {
                     record.replied = true;
                     record.reply_id = id;
@@ -292,7 +325,7 @@ impl Workflow {
         }
 
         if matches!(self.settings.triage.mode, TriageMode::Reply) {
-            self.try_labels(&trigger, &verdict.labels).await;
+            self.try_labels(&trigger, &verdict.labels, case).await;
             let replied = record.replied;
             self.state.save_triage(&record)?;
             return Ok(ProcessOutcome {
@@ -304,7 +337,7 @@ impl Workflow {
         }
 
         if !verdict.wants_implementation() {
-            self.try_labels(&trigger, &verdict.labels).await;
+            self.try_labels(&trigger, &verdict.labels, case).await;
             let replied = record.replied;
             self.state.save_triage(&record)?;
             return Ok(ProcessOutcome {
@@ -315,7 +348,7 @@ impl Workflow {
             });
         }
         if !self.settings.proposal.enabled {
-            self.try_labels(&trigger, &verdict.labels).await;
+            self.try_labels(&trigger, &verdict.labels, case).await;
             let replied = record.replied;
             self.state.save_triage(&record)?;
             return Ok(ProcessOutcome {
@@ -326,7 +359,6 @@ impl Workflow {
             });
         }
 
-        self.try_labels(&trigger, &verdict.labels).await;
         let mut ticket = Ticket::new(trigger.clone(), verdict.clone());
         self.state.save_ticket(&ticket)?;
         record.ticket_id = Some(ticket.id.clone());
@@ -334,10 +366,11 @@ impl Workflow {
         let implemented = self
             .propose_implementation(&trigger, &mut ticket, &mut record, case)
             .await?;
+        let replied = record.replied;
         Ok(ProcessOutcome {
             triage: record,
             ticket: Some(ticket),
-            replied: true,
+            replied,
             implemented,
         })
     }
@@ -348,7 +381,7 @@ impl Workflow {
     /// read-only on the checkout, records the plan it produced, and replies with that plan. Nothing is
     /// written, committed, pushed or opened: the proposal is where the pipeline ends.
     ///
-    /// The report is read from the model's final answer, not from `.pc-maintainer/report.json`, because
+    /// The report is read from the model's final answer, not from `.pc-mate/report.json`, because
     /// a read-only run cannot write that file — `claude` is limited to `Read,Grep,Glob` and `codex`
     /// runs under `--sandbox read-only`. Asking for the file produced an empty report that looks like
     /// a model failure.
@@ -422,26 +455,22 @@ impl Workflow {
             report.summary = "The analysis returned no content; nothing to hand over.".into();
         }
 
-        // A filing is a side effect on a system of record, so it is stored as a pending action and
-        // waits for an approval that names the exact text (RFC 2919 L208). `File` is what lets the
-        // service *ask*; the approval is what lets it *act*.
-        let action = if report.state == ReportState::Failed {
-            None
+        // The public comment and the filing are separate approvals. The comment never carries an
+        // approval token: a token pasted into a public thread could be typed back by anyone.
+        let posted = compose_proposal_reply(ticket, &report, self.settings.triage.max_reply_chars);
+        let filing = report.state != ReportState::Failed && self.proposal_may_file(ticket, record);
+        let reason = if filing {
+            "等待维护者审阅拟公开的 issue 文本并确认"
         } else {
-            self.propose_filing(ticket, record, case, Utc::now())?
+            "等待提问者确认修复是否生效"
         };
-        // The approval line is the only part of this reply a person can act on, so the length cap
-        // applies to the analysis and never to it. Truncating the tail would publish a proposal whose
-        // token is cut in half, and the pending action behind it could never be approved.
-        let posted = compose_proposal_reply(
-            ticket,
-            &report,
-            action.as_ref(),
-            self.settings.triage.max_reply_chars,
-        );
-        let reply_id = match self.reply(trigger, &posted).await {
+        // Move first. An action stored against the previous version could never pass the version
+        // check that binds an approval to what the reviewer saw.
+        move_case(case, CaseState::WaitingReporter, reason, Utc::now())?;
+
+        let reply_id = match self.reply(trigger, &posted, case).await {
             Ok(id) => {
-                record.replied = true;
+                record.replied = id.is_some();
                 id
             }
             Err(error) => {
@@ -453,14 +482,48 @@ impl Workflow {
                 None
             }
         };
+        self.try_labels(trigger, &record.verdict.labels, case).await;
+
+        // A filing is a side effect on a system of record, so it waits for an approval that names
+        // the exact text (RFC 2919 L208). `File` is what lets the service ask; the approval is what
+        // lets it act.
+        let mut action = if filing {
+            self.propose_filing(ticket, record, case, Utc::now())?
+        } else {
+            None
+        };
+        if let Some(candidate) = action.take() {
+            // A stable id means a new proposal replaces a queued text instead of leaving two
+            // competing offers. An action that already left, or one that is waiting to be sent,
+            // is never overwritten by a later proposal.
+            match self.store.load_action(&candidate.id)? {
+                Some(existing)
+                    if !matches!(
+                        existing.status,
+                        ActionStatus::Pending | ActionStatus::Failed
+                    ) =>
+                {
+                    self.state.append_main_log(&format!(
+                        "approval action {} already exists with status {}; not replacing it",
+                        candidate.id,
+                        existing.status.as_str()
+                    ))?;
+                }
+                Some(existing)
+                    if existing.content_hash == candidate.content_hash
+                        && existing.case_version == candidate.case_version => {}
+                Some(_) => action = Some(candidate),
+                None => action = Some(candidate),
+            }
+        }
         // `implemented` stays false. No code changed, and a status reader must not believe otherwise.
         record.implemented = false;
         ticket.report = Some(report.clone());
         ticket.reply = Some(ReplyRecord {
             source: trigger.source,
             id: reply_id.clone(),
-            // What was actually posted, not what was composed: the archive must not disagree with
-            // the thread a person is reading.
+            // The text this run produced. On GitHub it is queued for approval; on Feishu it was
+            // sent and `id` is the message id. The archive must not claim a post that did not happen.
             text: posted.clone(),
             at: Utc::now(),
         });
@@ -470,15 +533,12 @@ impl Workflow {
             TicketState::Proposed
         });
         self.state.save_ticket(ticket)?;
-        let reason = if action.is_some() {
-            "等待维护者审阅拟公开的 issue 文本并确认"
-        } else {
-            "等待提问者确认修复是否生效"
-        };
-        move_case(case, CaseState::WaitingReporter, reason, Utc::now())?;
         // RFC 2919 L235: the case update and the pending action commit in one transaction, so a
         // restart never finds one without the other.
         self.store.commit_case_and_action(case, action.as_ref())?;
+        if let Some(action) = &action {
+            self.notify_approval(action, case).await;
+        }
         if reply_id.is_some() {
             record.reply_id = reply_id;
         }
@@ -486,6 +546,11 @@ impl Workflow {
             self.record_lesson(ticket, &report)?;
         }
         Ok(record.implemented)
+    }
+
+    /// Whether this proposal is allowed to ask for a filing, before the case moves.
+    fn proposal_may_file(&self, ticket: &Ticket, record: &TriageRecord) -> bool {
+        may_file(&self.settings, ticket, record)
     }
 
     /// Turn an accepted report into a pending filing, never into a filed issue.
@@ -502,6 +567,9 @@ impl Workflow {
         now: DateTime<Utc>,
     ) -> Result<Option<PendingAction>> {
         if !self.settings.proposal.enabled {
+            return Ok(None);
+        }
+        if !matches!(self.settings.github.write_mode, GithubWriteMode::Approved) {
             return Ok(None);
         }
         if ticket.trigger.source != Source::Github {
@@ -530,24 +598,79 @@ impl Workflow {
         Ok(Some(PendingAction::new(
             id,
             &case.id,
+            case.version,
             ActionTarget::GithubIssue {
                 repository: repository.to_string(),
                 title: ticket.verdict.title.trim().to_string(),
             },
-            issue_body(ticket),
+            bounded_action_text(&issue_body(ticket)),
             now,
         )))
     }
 
-    async fn reply(&self, trigger: &Trigger, text: &str) -> Result<Option<String>> {
+    async fn reply(&self, trigger: &Trigger, text: &str, case: &Case) -> Result<Option<String>> {
         if text.trim().is_empty() {
             return Ok(None);
         }
         match trigger.source {
             Source::Github => {
-                GithubSource::from_settings(&self.settings)
-                    .reply(trigger, text)
-                    .await
+                if !matches!(
+                    self.settings.github.write_mode,
+                    crate::config::GithubWriteMode::Approved
+                ) {
+                    self.state.append_main_log(&format!(
+                        "GitHub reply withheld for {}: github.writeMode is off",
+                        trigger.id
+                    ))?;
+                    return Ok(None);
+                }
+                let (Some(repository), Some(number)) = (
+                    trigger.channel.repository.as_deref(),
+                    trigger.channel.number,
+                ) else {
+                    self.state.append_main_log(&format!(
+                        "GitHub reply withheld for {}: no repository or issue number",
+                        trigger.id
+                    ))?;
+                    return Ok(None);
+                };
+                let id = format!(
+                    "act-comment-{}",
+                    short_hash(&format!("{}:{}", case.id, trigger.id))
+                );
+                let action = PendingAction::new(
+                    id,
+                    &case.id,
+                    case.version,
+                    ActionTarget::GithubComment {
+                        repository: repository.to_string(),
+                        number,
+                    },
+                    bounded_action_text(text),
+                    Utc::now(),
+                );
+                match self.store.load_action(&action.id)? {
+                    Some(existing) if existing.content_hash == action.content_hash => {
+                        return Ok(None);
+                    }
+                    Some(existing)
+                        if !matches!(
+                            existing.status,
+                            ActionStatus::Pending | ActionStatus::Failed
+                        ) =>
+                    {
+                        self.state.append_main_log(&format!(
+                            "GitHub comment action {} already exists with status {}; not replacing it",
+                            action.id,
+                            existing.status.as_str()
+                        ))?;
+                        return Ok(None);
+                    }
+                    _ => {}
+                }
+                self.store.commit_case_and_action(case, Some(&action))?;
+                self.notify_approval(&action, case).await;
+                Ok(None)
             }
             Source::Feishu => {
                 FeishuSource::from_settings(&self.settings)
@@ -557,17 +680,96 @@ impl Workflow {
         }
     }
 
-    async fn try_labels(&self, trigger: &Trigger, labels: &[String]) {
+    async fn try_labels(&self, trigger: &Trigger, labels: &[String], case: &Case) {
         if !self.settings.triage.auto_label || trigger.source != Source::Github {
             return;
         }
-        if let Err(error) = GithubSource::from_settings(&self.settings)
-            .add_labels(trigger, labels)
+        if labels.is_empty() {
+            return;
+        }
+        if !matches!(
+            self.settings.github.write_mode,
+            crate::config::GithubWriteMode::Approved
+        ) {
+            let _ = self.state.append_main_log(&format!(
+                "GitHub labels withheld for {}: github.writeMode is off",
+                trigger.id
+            ));
+            return;
+        }
+        let (Some(repository), Some(number)) = (
+            trigger.channel.repository.as_deref(),
+            trigger.channel.number,
+        ) else {
+            return;
+        };
+        let id = format!(
+            "act-labels-{}",
+            short_hash(&format!("{}:{}", case.id, trigger.id))
+        );
+        let action = PendingAction::new(
+            id,
+            &case.id,
+            case.version,
+            ActionTarget::GithubLabels {
+                repository: repository.to_string(),
+                number,
+                labels: labels.to_vec(),
+            },
+            labels.join(", "),
+            Utc::now(),
+        );
+        match self.store.load_action(&action.id) {
+            Ok(Some(existing)) if existing.content_hash == action.content_hash => return,
+            Ok(Some(existing))
+                if !matches!(
+                    existing.status,
+                    ActionStatus::Pending | ActionStatus::Failed
+                ) =>
+            {
+                let _ = self.state.append_main_log(&format!(
+                    "GitHub label action {} already exists with status {}; not replacing it",
+                    action.id,
+                    existing.status.as_str()
+                ));
+                return;
+            }
+            Ok(_) => {}
+            Err(error) => {
+                let _ = self.state.append_main_log(&format!(
+                    "labels action read failed for {}: {error:#}",
+                    trigger.id
+                ));
+                return;
+            }
+        }
+        if let Err(error) = self.store.commit_case_and_action(case, Some(&action)) {
+            let _ = self.state.append_main_log(&format!(
+                "labels action save failed for {}: {error:#}",
+                trigger.id
+            ));
+            return;
+        }
+        self.notify_approval(&action, case).await;
+    }
+
+    async fn notify_approval(&self, action: &PendingAction, case: &Case) {
+        let Some(chat) = self.settings.approval_chat() else {
+            let _ = self.state.append_main_log(&format!(
+                "approval needed for {} but no Feishu approval chat is configured",
+                action.id
+            ));
+            return;
+        };
+        let text = approval_message(action, case);
+        if let Err(error) = FeishuSource::from_settings(&self.settings)
+            .send_to_chat(chat, &text)
             .await
         {
-            let _ = self
-                .state
-                .append_main_log(&format!("labels failed for {}: {error:#}", trigger.id));
+            let _ = self.state.append_main_log(&format!(
+                "approval request for {} failed: {error:#}",
+                action.id
+            ));
         }
     }
 
@@ -684,6 +886,56 @@ Otherwise write exactly `rule: none`.
             message = quote_untrusted(&ticket.trigger.text, 12_000),
         )
     }
+}
+
+/// The private request that asks a maintainer to approve one exact write.
+///
+/// The command is presented as a plain line, not inside backticks or quotes: `parse_approval`
+/// is exact, and a copied backtick would turn a valid approval into chatter.
+fn approval_message(action: &PendingAction, case: &Case) -> String {
+    format!(
+        "待审批 GitHub 写入\n动作：{}\n问题：{}（版本 {}）\n目标：{}\n\n完整正文：\n{}\n\n回复以下整行（不要带引号或反引号）：\n确认写入 {} {}",
+        action.id,
+        case.id,
+        action.case_version,
+        action.target.describe(),
+        action.content.trim(),
+        action.id,
+        action.token(),
+    )
+}
+
+/// The approval chat is the review surface, so an action must be short enough to show in full.
+/// Truncating here changes what gets published, and the hash binds the truncated text; nothing
+/// can be approved that the reviewer could not read.
+const MAX_APPROVAL_TEXT_CHARS: usize = 6000;
+
+fn bounded_action_text(text: &str) -> String {
+    if text.chars().count() <= MAX_APPROVAL_TEXT_CHARS {
+        return text.to_string();
+    }
+    const NOTE: &str = "\n\n[pc-mate: text truncated to fit the approval message]";
+    let budget = MAX_APPROVAL_TEXT_CHARS.saturating_sub(NOTE.chars().count());
+    format!("{}{NOTE}", truncate_chars(text, budget))
+}
+
+fn may_file(settings: &Settings, ticket: &Ticket, record: &TriageRecord) -> bool {
+    if !settings.proposal.enabled || ticket.trigger.source != Source::Github {
+        return false;
+    }
+    if !matches!(settings.github.write_mode, GithubWriteMode::Approved) {
+        return false;
+    }
+    if !matches!(record.verdict.gate(), ConfidenceGate::File) {
+        return false;
+    }
+    ticket
+        .trigger
+        .channel
+        .repository
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|repository| !repository.is_empty())
 }
 
 #[derive(Debug, Clone, Default)]
@@ -835,46 +1087,10 @@ fn issue_body(ticket: &Ticket) -> String {
     lines.join("\n")
 }
 
-/// Compose the proposal reply so the approval line survives the length cap.
-///
-/// `maxReplyChars` bounds the analysis a model produced; it does not bound the instruction a person
-/// has to type back. The body is shortened to make room instead, and when the configured cap is too
-/// small to hold both, the instruction still wins — a reader can re-read the proposal from the
-/// ticket, but nobody can reconstruct a truncated digest.
-fn compose_proposal_reply(
-    ticket: &Ticket,
-    report: &AgentReport,
-    action: Option<&PendingAction>,
-    max_chars: usize,
-) -> String {
-    let body = proposal_reply(ticket, report);
-    let Some(action) = action else {
-        return truncate_chars(&body, max_chars);
-    };
-    let approval = approval_request(action);
-    // Keep the headline and the first paragraph readable even when the reservation is large.
-    const MIN_BODY: usize = 400;
-    let budget = max_chars
-        .saturating_sub(approval.chars().count())
-        .max(MIN_BODY.min(max_chars));
-    format!("{}{}", truncate_chars(&body, budget), approval)
-}
-
-/// The approval line appended to a proposal reply.
-///
-/// It names the action and the digest of the text above it, because an approval that does not name
-/// what was read is an approval of whatever the service holds later.
-fn approval_request(action: &PendingAction) -> String {
-    let (repository, title) = match &action.target {
-        ActionTarget::GithubIssue { repository, title } => (repository.clone(), title.clone()),
-        other => (other.describe(), String::new()),
-    };
-    format!(
-        "\n\n---\n**拟公开 issue（尚未创建）** · `{repository}`\n标题：`{title}`\n\
-         审阅以上正文后回复：`确认写入 {id} {token}`\n正文改动或未经审阅时这次确认无效。",
-        id = action.id,
-        token = action.token(),
-    )
+/// The public proposal text. It never carries an approval token; approval requests go only to
+/// the configured maintainer chat.
+fn compose_proposal_reply(ticket: &Ticket, report: &AgentReport, max_chars: usize) -> String {
+    truncate_chars(&proposal_reply(ticket, report), max_chars)
 }
 
 /// The first non-heading paragraph of the analysis, used as the reply summary.
@@ -939,6 +1155,7 @@ mod tests {
             Utc::now(),
             Some("https://example/1".into()),
             "2026-11-30T00:00:00Z",
+            None,
             None,
         );
         let verdict = TriageVerdict {
@@ -1100,36 +1317,14 @@ mod tests {
     }
 
     #[test]
-    fn the_approval_line_names_the_action_and_the_digest_of_the_text_above_it() {
+    fn a_public_proposal_never_carries_an_approval_token() {
+        // A token in a public comment could be typed back by anyone. The approval request lives
+        // only in the maintainer chat.
         let ticket = ticket();
         let action = PendingAction::new(
             "act_1",
             "CASE-1",
-            ActionTarget::GithubIssue {
-                repository: "oceanbase/powercontext".to_string(),
-                title: "Fix startup".to_string(),
-            },
-            issue_body(&ticket),
-            Utc::now(),
-        );
-        let line = approval_request(&action);
-        assert!(line.contains("act_1"));
-        assert!(line.contains(&action.token()));
-        assert!(line.contains("oceanbase/powercontext"));
-        assert!(line.contains("尚未创建"));
-        // Nothing claims the issue exists yet.
-        assert!(!line.contains("已创建"));
-    }
-
-    #[test]
-    fn a_long_proposal_keeps_the_approval_line_whole() {
-        // The failure this guards against is silent: the reply goes out, the case moves to waiting,
-        // and the digest needed to approve it has been cut off the end.
-        let mut ticket = ticket();
-        ticket.verdict.plan = "重命名模块并更新调用点。".repeat(400);
-        let action = PendingAction::new(
-            "act_1",
-            "CASE-1",
+            1,
             ActionTarget::GithubIssue {
                 repository: "oceanbase/powercontext".to_string(),
                 title: "Fix startup".to_string(),
@@ -1142,27 +1337,87 @@ mod tests {
             state: ReportState::Ready,
             ..AgentReport::default()
         };
-        let reply = compose_proposal_reply(&ticket, &report, Some(&action), 500);
-        assert!(
-            reply.contains(&action.token()),
-            "the digest must survive: {reply}"
-        );
-        assert!(reply.contains(&format!("确认写入 {}", action.id)));
-        assert!(reply.contains("尚未创建"));
-        // The body yielded to it, so the whole thing stays near the cap instead of growing.
-        assert!(reply.chars().count() < 500 + approval_request(&action).chars().count());
+        let public = compose_proposal_reply(&ticket, &report, 500);
+        assert!(!public.contains(&action.token()));
+        assert!(!public.contains("确认写入"));
+        assert!(!public.contains("尚未创建"));
     }
 
     #[test]
-    fn a_proposal_without_a_pending_action_is_still_capped() {
+    fn the_private_approval_request_contains_the_exact_command_and_full_text() {
         let ticket = ticket();
+        let body = issue_body(&ticket);
+        let action = PendingAction::new(
+            "act_1",
+            "CASE-1",
+            1,
+            ActionTarget::GithubIssue {
+                repository: "oceanbase/powercontext".to_string(),
+                title: "Fix startup".to_string(),
+            },
+            &body,
+            Utc::now(),
+        );
+        let case = Case::new("github:oceanbase/powercontext#1", Utc::now());
+        let message = approval_message(&action, &case);
+        assert!(message.contains(&body), "the reviewer must see every byte");
+        // The command is a plain line: a copied backtick would make `parse_approval` refuse it.
+        let command = format!("确认写入 {} {}", action.id, action.token());
+        assert!(message.lines().any(|line| line == command));
+        assert!(!message.contains(&format!("`{command}`")));
+    }
+
+    #[test]
+    fn a_proposal_reply_is_capped_without_an_approval_tail() {
+        let mut ticket = ticket();
+        ticket.verdict.plan = "重命名模块并更新调用点。".repeat(400);
         let report = AgentReport {
-            summary: "x".repeat(2000),
+            summary: "The flag is read before the configuration is loaded.".into(),
             state: ReportState::Ready,
             ..AgentReport::default()
         };
-        let reply = compose_proposal_reply(&ticket, &report, None, 500);
+        let reply = compose_proposal_reply(&ticket, &report, 500);
         assert!(reply.chars().count() <= 500);
         assert!(!reply.contains("确认写入"));
+    }
+
+    #[test]
+    fn an_action_that_cannot_fit_the_approval_message_is_truncated_before_it_is_stored() {
+        let long = "长".repeat(MAX_APPROVAL_TEXT_CHARS + 100);
+        let bounded = bounded_action_text(&long);
+        assert!(bounded.chars().count() <= MAX_APPROVAL_TEXT_CHARS);
+        assert!(bounded.contains("text truncated"));
+        // Short text is stored byte-for-byte: the approved text is what will be published.
+        assert_eq!(bounded_action_text("short"), "short");
+    }
+
+    #[test]
+    fn m1_never_queues_a_github_filing_action() {
+        let mut ticket = ticket();
+        ticket.verdict.confidence = 0.9;
+        ticket.verdict.evidence = crate::model::Evidence {
+            version: "1.6.0".into(),
+            reproduction: "upgrade".into(),
+            expected_actual: "expected start".into(),
+            logs: "log#L1".into(),
+        };
+        let record = TriageRecord {
+            trigger_id: ticket.trigger.id.clone(),
+            source: Source::Github,
+            actor: ticket.trigger.actor.clone(),
+            url: None,
+            at: Utc::now(),
+            verdict: ticket.verdict.clone(),
+            mode: crate::model::TriageMode::Auto,
+            replied: false,
+            reply_id: None,
+            ticket_id: None,
+            implemented: false,
+        };
+        let mut settings = Settings::default();
+        assert_eq!(ticket.verdict.gate(), ConfidenceGate::File);
+        assert!(!may_file(&settings, &ticket, &record));
+        settings.github.write_mode = GithubWriteMode::Approved;
+        assert!(may_file(&settings, &ticket, &record));
     }
 }

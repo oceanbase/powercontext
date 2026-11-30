@@ -16,7 +16,7 @@ use std::path::Path;
 use std::process::Command;
 
 fn binary() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_pc-maintainer"))
+    Command::new(env!("CARGO_BIN_EXE_pc-mate"))
 }
 
 #[test]
@@ -29,8 +29,8 @@ fn init_creates_settings_and_readable_state() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(temp.path().join("settings.yaml").is_file());
-    assert!(temp.path().join(".pc-maintainer/keynotes.md").is_file());
-    assert!(temp.path().join(".pc-maintainer/meta").is_dir());
+    assert!(temp.path().join(".pc-mate/keynotes.md").is_file());
+    assert!(temp.path().join(".pc-mate/meta").is_dir());
 
     let settings = temp.path().join("settings.yaml");
     let output = binary()
@@ -66,7 +66,7 @@ fn init_applies_the_schema_instead_of_leaving_an_empty_file() {
         .unwrap()
         .status
         .success());
-    let database = temp.path().join(".pc-maintainer/state.db");
+    let database = temp.path().join(".pc-mate/state.db");
     let bytes = std::fs::metadata(&database).expect("state.db").len();
     // A zero-byte file looks like a database and answers no query.
     assert!(bytes > 0, "state.db is empty");

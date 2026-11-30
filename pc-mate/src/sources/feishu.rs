@@ -42,9 +42,25 @@ pub struct FeishuEventStream {
 
 impl FeishuSource {
     pub fn from_settings(settings: &Settings) -> Self {
+        // The lark-cli needs its app credentials but not the rest of the process environment.
+        // Keep the agent's base allowlist and add only LARK_/FEISHU_ variables.
+        let mut env = crate::config::AgentConfig::default().environment();
+        env.retain(|key, _| {
+            let name = key.to_string_lossy().to_ascii_uppercase();
+            !name.starts_with("ANTHROPIC_")
+                && !name.starts_with("OPENAI_")
+                && !name.starts_with("CLAUDE_")
+                && !name.starts_with("CODEX_")
+        });
+        for (key, value) in std::env::vars_os() {
+            let name = key.to_string_lossy().to_ascii_uppercase();
+            if name.starts_with("LARK_") || name.starts_with("FEISHU_") {
+                env.insert(key, value);
+            }
+        }
         Self {
             config: settings.feishu.clone(),
-            env: settings.agent.environment(),
+            env,
             checkout: settings.checkout.clone(),
         }
     }
@@ -103,7 +119,7 @@ impl FeishuSource {
                             }
                             Err(error) => {
                                 tracing::debug!(
-                                    target: "pc_maintainer::feishu",
+                                    target: "pc_mate::feishu",
                                     "ignored non-JSON event line: {error}"
                                 );
                             }
@@ -120,7 +136,7 @@ impl FeishuSource {
         tokio::spawn(async move {
             let mut lines = BufReader::new(stderr).lines();
             while let Ok(Some(line)) = lines.next_line().await {
-                tracing::debug!(target: "pc_maintainer::feishu", "{line}");
+                tracing::debug!(target: "pc_mate::feishu", "{line}");
             }
         });
         Ok(FeishuEventStream { child, receiver })
@@ -144,7 +160,7 @@ impl FeishuSource {
                 "--markdown".into(),
                 text.to_string(),
                 "--idempotency-key".into(),
-                format!("pc-maintainer-{key}"),
+                format!("pc-mate-{key}"),
             ]
         } else {
             vec![
@@ -156,7 +172,7 @@ impl FeishuSource {
                 text.to_string(),
                 "--reply-in-thread".into(),
                 "--idempotency-key".into(),
-                format!("pc-maintainer-{key}"),
+                format!("pc-mate-{key}"),
             ]
         };
         let output = run_command(
@@ -171,6 +187,48 @@ impl FeishuSource {
         .context("send Feishu reply")?;
         if !output.success() {
             anyhow::bail!("lark-cli reply failed: {}", format_error(&output));
+        }
+        let id = serde_json::from_str::<Value>(output.stdout.trim())
+            .ok()
+            .and_then(|value| {
+                value
+                    .get("message_id")
+                    .or_else(|| value.get("data").and_then(|data| data.get("message_id")))
+                    .and_then(|value| value.as_str())
+                    .map(str::to_string)
+            });
+        Ok(id)
+    }
+
+    /// Send an approval request to the configured maintainer chat. This is not a GitHub write and
+    /// does not require the GitHub approval it is asking for.
+    pub async fn send_to_chat(&self, chat_id: &str, text: &str) -> Result<Option<String>> {
+        let key = short_hash(&format!("approval:{chat_id}:{text}"));
+        let args = vec![
+            "im".into(),
+            "+messages-send".into(),
+            "--as".into(),
+            "bot".into(),
+            "--chat-id".into(),
+            chat_id.to_string(),
+            // Plain text: the body is untrusted model output and must not become a rendered link.
+            "--text".into(),
+            text.to_string(),
+            "--idempotency-key".into(),
+            format!("pc-mate-{key}"),
+        ];
+        let output = run_command(
+            &self.config.cli,
+            &args,
+            &self.checkout,
+            &self.env,
+            None,
+            Duration::from_secs(60),
+        )
+        .await
+        .context("send Feishu approval request")?;
+        if !output.success() {
+            anyhow::bail!("lark-cli send failed: {}", format_error(&output));
         }
         let id = serde_json::from_str::<Value>(output.stdout.trim())
             .ok()
@@ -252,11 +310,14 @@ pub fn parse_event(value: &Value, config: &FeishuConfig) -> Option<Trigger> {
         .and_then(Value::as_str)
         .unwrap_or("");
     let direct = chat_type.eq_ignore_ascii_case("p2p");
+    let approval_chat = !config.approval_chat.trim().is_empty()
+        && chat_id.eq_ignore_ascii_case(config.approval_chat.trim());
     if !direct {
         if !config
             .chats
             .iter()
             .any(|chat| chat.chat_id.eq_ignore_ascii_case(chat_id))
+            && !approval_chat
         {
             return None;
         }
@@ -294,7 +355,7 @@ pub fn parse_event(value: &Value, config: &FeishuConfig) -> Option<Trigger> {
     });
     // RFC 2919 L92 excludes full group ingestion. There is no switch to widen this: an unaddressed
     // message in a group is not a trigger, and the only ways in are a mention or a direct message.
-    if !direct && !mentioned {
+    if !direct && !mentioned && !approval_chat {
         return None;
     }
 
@@ -322,7 +383,7 @@ pub fn parse_event(value: &Value, config: &FeishuConfig) -> Option<Trigger> {
                 })
                 .unwrap_or(false)
         });
-        if !mentioned && !addressed_by_name {
+        if !mentioned && !addressed_by_name && !approval_chat {
             return None;
         }
     }
@@ -490,5 +551,27 @@ mod tests {
             }
         });
         assert!(parse_event(&event, &config()).is_none());
+    }
+
+    #[test]
+    fn the_approval_chat_is_accepted_without_a_mention() {
+        let mut config = config();
+        config.approval_chat = "oc_approvals".into();
+        let event = serde_json::json!({
+            "event": {
+                "sender": {"sender_id": {"open_id": "ou_alice"}, "sender_type": "user"},
+                "message": {
+                    "message_id": "om_5",
+                    "chat_id": "oc_approvals",
+                    "chat_type": "group",
+                    "message_type": "text",
+                    "content": "{\"text\":\"确认写入 act_1 0a1b2c3d4e5f\"}",
+                    "create_time": "1790000000000"
+                }
+            }
+        });
+        let trigger = parse_event(&event, &config).unwrap();
+        assert_eq!(trigger.text, "确认写入 act_1 0a1b2c3d4e5f");
+        assert_eq!(trigger.channel.chat_id.as_deref(), Some("oc_approvals"));
     }
 }

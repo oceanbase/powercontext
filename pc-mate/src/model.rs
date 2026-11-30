@@ -79,7 +79,14 @@ pub struct Trigger {
     pub source: Source,
     pub actor: String,
     pub at: DateTime<Utc>,
+    /// Everything the model is shown: the issue title and body plus the latest comment, or the
+    /// Feishu message. Assembled context, not a verbatim sentence anyone typed.
     pub text: String,
+    /// The message the actor actually sent, kept verbatim so a command is read from what was said
+    /// rather than from the assembled context around it. `None` means the actor's own text is not
+    /// separable from `text`; command parsing then falls back to `text`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
     pub channel: Channel,
@@ -92,6 +99,15 @@ pub struct Trigger {
 }
 
 impl Trigger {
+    /// The text a typed command is parsed from.
+    ///
+    /// A command is one sentence a person wrote. On GitHub that is the latest comment, never the
+    /// title-and-body context the model reads; on Feishu it is the message with its mention
+    /// normalized. Falls back to `text` when the source cannot separate the two.
+    pub fn command_text(&self) -> &str {
+        crate::util::strip_leading_mention(self.message.as_deref().unwrap_or(&self.text))
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn github(
         repository: &str,
@@ -103,6 +119,7 @@ impl Trigger {
         url: Option<String>,
         updated_at: &str,
         latest_comment_id: Option<u64>,
+        message: Option<String>,
     ) -> Self {
         let id = github_trigger_id(repository, number, updated_at, latest_comment_id);
         let text = if body.trim().is_empty() {
@@ -116,6 +133,7 @@ impl Trigger {
             actor: actor.to_string(),
             at,
             text,
+            message,
             url,
             channel: Channel::github(repository, number),
             human: is_human_login(actor),
@@ -147,6 +165,7 @@ impl Trigger {
             actor: actor.to_string(),
             at,
             text: text.to_string(),
+            message: Some(text.to_string()),
             url,
             channel: Channel::feishu(chat_id, message_id, direct),
             human: true,

@@ -30,7 +30,7 @@ use crate::state::StateStore;
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "pc-maintainer",
+    name = "pc-mate",
     version,
     about = "Always-on maintainer agent: triage, follow-ups and proposals"
 )]
@@ -212,7 +212,7 @@ fn init(settings_path: &Path, directory: &Path, force: bool) -> Result<()> {
             target.display()
         );
     }
-    let state_dir = directory.join(".pc-maintainer");
+    let state_dir = directory.join(".pc-mate");
     let template = crate::config::template(&directory, &state_dir);
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent)?;
@@ -295,6 +295,29 @@ async fn doctor(settings_path: &Path, json: bool) -> Result<()> {
     } else {
         checks.push(Check {
             name: "feishu".into(),
+            ok: true,
+            detail: "disabled".into(),
+        });
+    }
+    if settings.powercontext.enabled {
+        match crate::powercontext::PowerContextClient::from_settings(&settings) {
+            Ok(_) => checks.push(Check {
+                name: "powercontext".into(),
+                ok: true,
+                detail: format!(
+                    "{} -> {}",
+                    settings.powercontext.base_url, settings.powercontext.scope_id
+                ),
+            }),
+            Err(error) => checks.push(Check {
+                name: "powercontext".into(),
+                ok: false,
+                detail: format!("{error:#}"),
+            }),
+        }
+    } else {
+        checks.push(Check {
+            name: "powercontext".into(),
             ok: true,
             detail: "disabled".into(),
         });
@@ -438,6 +461,7 @@ async fn triage(settings_path: &Path, args: TriageArgs) -> Result<()> {
             None,
             &now.to_rfc3339(),
             None,
+            Some(args.text.clone()),
         )
     } else if args.source.eq_ignore_ascii_case("feishu") {
         Trigger::feishu(

@@ -12,19 +12,23 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# pc-maintainer settings
-# All durable state is plain JSON/Markdown under stateDir.
-stateDir: .pc-maintainer
+# pc-mate settings
+# SQLite under stateDir is the recovery source; JSON/Markdown files are readable mirrors.
+stateDir: .pc-mate
 checkout: /absolute/path/to/powercontext
 
 agent:
-  kind: codex                 # claude | codex | opencode
+  # claude | codex | opencode. `opencode` cannot restrict its own tools, so it is refused for the
+  # read-only triage and proposal paths and only works with `pc-mate run --write`.
+  kind: codex
   binary: ""                  # empty uses the agent's own name on PATH
   model: ""
   extraArgs: []
   readOnlyTimeoutSeconds: 300
   implementTimeoutMinutes: 60
   dangerousPermissions: false
+  # The agent gets these variables only. Bot credentials are kept out: the agent runs untrusted
+  # issue text and must not be able to authenticate a GitHub or Feishu write.
   envAllowlist:
     - PATH
     - HOME
@@ -47,32 +51,29 @@ agent:
     - PATHEXT
     - RUSTUP_HOME
     - CARGO_HOME
-    - SSH_AUTH_SOCK
-    - SSH_AGENT_PID
-    - GH_TOKEN
-    - GITHUB_TOKEN
   envPassthroughPrefixes:
     - ANTHROPIC_
     - OPENAI_
     - CLAUDE_
     - CODEX_
-    - GH_
-    - GITHUB_
-    - GIT_
-    - GCM_
-    - LARK_
-    - FEISHU_
 
 github:
   enabled: true
   repository: owner/name
-  cli: gh
   pollSeconds: 60
   allowed: []
   ignoreLabels: [wontfix, duplicate, invalid]
   baselineOnFirstRun: true
   maxOpenIssues: 50
   triageOpenIssues: false
+  # M2 write credentials. Leave appId/installationId at 0 and writeMode: off for M1.
+  appId: 0
+  installationId: 0
+  privateKeyPath: ""
+  apiBase: https://api.github.com
+  botLogin: ""
+  writeMode: off               # off | approved
+  maintainers: []              # GitHub logins allowed to resolve a case
 
 feishu:
   enabled: false
@@ -84,16 +85,29 @@ feishu:
   botId: ""
   appId: ""
   allowed: []
+  maintainers: []              # Feishu open_id values allowed to resolve or approve
+  # M2 uses this private chat for approval requests. It carries the exact write text and the
+  # approval token, so it must not be a public community group. Commands in this chat are accepted
+  # without an @ mention.
+  approvalChat: ""
+
+powercontext:
+  enabled: false
+  baseUrl: http://127.0.0.1:8000
+  scopeId: ""                  # a public, read-only Scope
+  tokenEnv: POWERCONTEXT_TOKEN # a Principal with scope.read only
+  maxBytes: 8000
+  includeCode: false
+  timeoutSeconds: 30
 
 triage:
   enabled: true
   mode: observe              # observe | reply | auto
   categories: [bug_report, feature_request, question]
-  autoLabel: true
+  autoLabel: false
   allowCommunity: true
-  # Caps the analysis text in a reply. It does not cap the approval line that follows a
-  # proposal: a truncated digest is an action nobody can approve, so the body is shortened
-  # to make room for it instead.
+  # Caps the analysis text in a reply. Approval text is sent separately to approvalChat and is
+  # never part of the public reply.
   maxReplyChars: 4000
   guidelines: ""
   websiteUrls:

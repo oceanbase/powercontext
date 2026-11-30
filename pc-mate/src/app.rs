@@ -24,9 +24,10 @@ use crate::case::{
 };
 use crate::config::Settings;
 use crate::keynotes::KeynotesManager;
-use crate::model::{Source, Trigger};
+use crate::model::{Source, TriageMode, Trigger};
 use crate::outbox::{parse_approval, ActionTarget, ApprovalInput};
 use crate::runner::{self, AgentRun};
+use crate::sources::github::WriteOutcome;
 use crate::sources::{FeishuEventStream, FeishuSource, GithubSource};
 use crate::state::StateStore;
 use crate::store::{AuditEntry, Reserve, Store};
@@ -40,6 +41,21 @@ pub struct PollSummary {
     pub github_skipped: usize,
     pub feishu_processed: usize,
     pub errors: usize,
+}
+
+/// A command a person typed, already parsed and not yet applied.
+enum Command {
+    Confirmation(ConfirmationAttempt),
+    Approval(ApprovalInput),
+}
+
+impl Command {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Confirmation(_) => "confirmation",
+            Self::Approval(_) => "approval",
+        }
+    }
 }
 
 pub struct App {
@@ -63,11 +79,23 @@ struct GithubState {
 
 impl App {
     pub fn new(settings: Settings) -> Result<Self> {
+        let runner = runner::from_settings(&settings);
+        Self::build(settings, runner)
+    }
+
+    #[cfg(test)]
+    pub fn with_runner(
+        settings: Settings,
+        runner: Arc<dyn crate::runner::AgentRunner>,
+    ) -> Result<Self> {
+        Self::build(settings, runner)
+    }
+
+    fn build(settings: Settings, runner: Arc<dyn crate::runner::AgentRunner>) -> Result<Self> {
         let settings = Arc::new(settings);
         let state = Arc::new(StateStore::open(settings.state_path())?);
         let store = Arc::new(Store::open(&settings.state_path().join("state.db"))?);
         let keynotes = Arc::new(KeynotesManager::from_settings(&settings));
-        let runner = runner::from_settings(&settings);
         let workflow = Workflow::new(
             settings.clone(),
             state.clone(),
@@ -388,9 +416,9 @@ impl App {
 
     /// Handle one message. `Ok(true)` means work was done, `Ok(false)` that the event was skipped.
     async fn process_trigger_result(&mut self, trigger: Trigger) -> Result<bool> {
-        if self.state.read_triage(&trigger.id)?.is_some() {
-            return Ok(false);
-        }
+        // Admission is `Store::reserve` alone. The readable triage mirror is written by a delivery
+        // that may then have failed, so treating the mirror as "already handled" would strand a
+        // failed reply forever: the reservation, not the file, decides whether work happens.
         let key = trigger.id.clone();
         if self.claim(&trigger)?.is_none() {
             return Ok(false);
@@ -501,16 +529,37 @@ impl App {
     ///
     /// Both commands are exact-match on purpose: a fuzzy reading of "已解决" would let chatter resolve
     /// a problem, and a fuzzy reading of "确认写入" would let a sentence approve a publication.
+    ///
+    /// The text is `Trigger::command_text` — the message the actor sent — because the assembled
+    /// triage context puts an issue title and a `Latest comment by …` header in front of the comment,
+    /// and a command that is only recognised at offset zero would never match there. A leading bot
+    /// mention is dropped for the same reason.
+    ///
+    /// `observe` is enforced here and not only in `Workflow::process_with_case`: a resolution or an
+    /// approval is a side effect too, and the mode is a property of the installation, not of the
+    /// message that arrives. The command is logged instead of applied so the operator can see what
+    /// was declined.
     async fn handle_command(&self, trigger: &Trigger) -> Result<bool> {
-        if let Some(attempt) = parse_confirmation(&trigger.text) {
-            self.confirm(trigger, attempt).await?;
+        let text = trigger.command_text();
+        let command = match (parse_confirmation(text), parse_approval(text)) {
+            (Some(attempt), _) => Command::Confirmation(attempt),
+            (None, Some(approval)) => Command::Approval(approval),
+            (None, None) => return Ok(false),
+        };
+        if matches!(self.settings.triage.mode, TriageMode::Observe) {
+            self.state.append_main_log(&format!(
+                "observe mode: {} from {} recognised and not applied ({})",
+                command.name(),
+                trigger.actor,
+                trigger.id
+            ))?;
             return Ok(true);
         }
-        if let Some(approval) = parse_approval(&trigger.text) {
-            self.approve(trigger, approval).await?;
-            return Ok(true);
+        match command {
+            Command::Confirmation(attempt) => self.confirm(trigger, attempt).await?,
+            Command::Approval(approval) => self.approve(trigger, approval).await?,
         }
-        Ok(false)
+        Ok(true)
     }
 
     /// Record a resolution. The only path that can set a case to `resolved` (RFC 2919 L216).
@@ -535,13 +584,19 @@ impl App {
             .await?;
             return Ok(());
         }
+        if !self.is_maintainer(trigger) {
+            self.reply(trigger, "只有配置的维护者才能确认问题已解决。")
+                .await?;
+            return Ok(());
+        }
         match attempt {
             ConfirmationAttempt::Incomplete(missing) => {
                 self.reply(
                     trigger,
                     &format!(
-                        "记录 {} 的解决还需要：{}。补齐后我再确认；在此之前它保持待验证，不会被视为已解决。",
+                        "记录 {}（问题版本={}）的解决还需要：{}。补齐后我再确认；在此之前它保持待验证，不会被视为已解决。",
                         case.id,
+                        case.version,
                         missing.join("、")
                     ),
                 )
@@ -555,7 +610,7 @@ impl App {
                     verification: input.verification,
                     statement: input.statement,
                     evidence: input.evidence,
-                    case_version: case.version,
+                    case_version: input.case_version,
                 };
                 match case.resolve(confirmation, now) {
                     Ok(()) => {
@@ -623,6 +678,11 @@ impl App {
             self.reply(trigger, "机器人身份不能批准对外发布。").await?;
             return Ok(());
         }
+        if !self.is_maintainer(trigger) {
+            self.reply(trigger, "只有配置的维护者才能批准对外发布。")
+                .await?;
+            return Ok(());
+        }
         // The text was written for a problem that was open when it was proposed. If the problem has
         // been resolved since, publishing now would open an issue about something already fixed, so
         // the approval is refused and the offer is retired instead of honoured.
@@ -633,7 +693,19 @@ impl App {
         };
         let now = Utc::now();
         if case.is_terminal() {
-            action.cancel(now)?;
+            if let Err(error) = action.cancel(now) {
+                self.reply(
+                    trigger,
+                    &format!(
+                        "{} 已标记为已解决，但这个动作当前状态是 {}（{}），不能撤回；没有执行新的发送。",
+                        case.id,
+                        action.status.as_str(),
+                        error.code()
+                    ),
+                )
+                .await?;
+                return Ok(());
+            }
             self.store.save_action(&action)?;
             self.store.record_audit(&AuditEntry {
                 at: now,
@@ -685,22 +757,35 @@ impl App {
             )),
         })?;
 
-        let ActionTarget::GithubIssue { repository, title } = action.target.clone() else {
-            action.mark_failed(now);
-            self.store.save_action(&action)?;
+        if let Err(error) = action.ready_to_send() {
             self.reply(
                 trigger,
-                "这种动作还没有发送实现，已标记为失败；没有对外发布任何内容。",
+                &format!(
+                    "这个动作不能发送（{}）：{error}。不会对外发布任何内容。",
+                    error.code()
+                ),
             )
             .await?;
             return Ok(());
-        };
-        match GithubSource::from_settings(&self.settings)
-            .create_issue(&repository, &title, &action.content)
-            .await
-        {
-            Ok(url) => {
-                action.mark_sent(Some(&url), now);
+        }
+        if let Err(error) = action.mark_sending(now) {
+            self.reply(
+                trigger,
+                &format!(
+                    "这个动作不能开始发送（{}）：{error}。不会对外发布任何内容。",
+                    error.code()
+                ),
+            )
+            .await?;
+            return Ok(());
+        }
+        // Persist the sending marker before the request leaves. If the process dies after GitHub
+        // accepts the write but before `mark_sent`, recovery sees `sending` and must reconcile it
+        // instead of allowing a second approval to create a duplicate.
+        self.store.save_action(&action)?;
+        match self.send_action(&action).await {
+            WriteOutcome::Sent { remote_id } => {
+                action.mark_sent(remote_id.as_deref(), now);
                 self.store.save_action(&action)?;
                 self.store.record_audit(&AuditEntry {
                     at: now,
@@ -708,14 +793,24 @@ impl App {
                     trigger_id: Some(trigger.id.clone()),
                     actor: Some(trigger.actor.clone()),
                     outcome: "sent".to_string(),
-                    detail: Some(format!("action={} remote={url}", action.id)),
+                    detail: Some(format!(
+                        "action={} remote={}",
+                        action.id,
+                        remote_id.as_deref().unwrap_or("unknown")
+                    )),
                 })?;
-                self.reply(trigger, &format!("已按审阅通过的正文创建 issue：{url}"))
-                    .await?;
+                self.reply(
+                    trigger,
+                    &format!(
+                        "已按审阅通过的正文执行 {}：{}",
+                        action.target.describe(),
+                        remote_id.as_deref().unwrap_or("已发送")
+                    ),
+                )
+                .await?;
             }
-            Err(error) => {
-                // A non-zero exit from the CLI means nothing was filed. An indeterminate outcome is a
-                // different state and must never be reported as failure or retried blindly.
+            WriteOutcome::Failed { error } => {
+                // A definite 4xx or a connection that never started means nothing was published.
                 action.mark_failed(now);
                 self.store.save_action(&action)?;
                 self.store.record_audit(&AuditEntry {
@@ -724,18 +819,57 @@ impl App {
                     trigger_id: Some(trigger.id.clone()),
                     actor: Some(trigger.actor.clone()),
                     outcome: "failed".to_string(),
-                    detail: Some(format!("action={} error={error:#}", action.id)),
+                    detail: Some(format!("action={} error={error}", action.id)),
                 })?;
                 self.reply(
                     trigger,
-                    &format!(
-                        "创建 issue 失败，没有对外发布任何内容：{error:#}。可以稍后重新确认。"
-                    ),
+                    &format!("发送失败，没有对外发布任何内容：{error}。可以稍后重新确认。"),
+                )
+                .await?;
+            }
+            WriteOutcome::Unknown { error } => {
+                // The request may have reached GitHub. Retrying could create a duplicate, so this is
+                // recorded for reconciliation and never re-sent automatically.
+                action.mark_unknown(now);
+                self.store.save_action(&action)?;
+                self.store.record_audit(&AuditEntry {
+                    at: now,
+                    event: "action.unknown".to_string(),
+                    trigger_id: Some(trigger.id.clone()),
+                    actor: Some(trigger.actor.clone()),
+                    outcome: "unknown".to_string(),
+                    detail: Some(format!("action={} error={error}", action.id)),
+                })?;
+                self.reply(
+                    trigger,
+                    &format!("发送结果未知，不会自动重试：{error}。需要维护者先在 GitHub 对账。"),
                 )
                 .await?;
             }
         }
         Ok(())
+    }
+
+    async fn send_action(&self, action: &crate::outbox::PendingAction) -> WriteOutcome {
+        let github = GithubSource::from_settings(&self.settings);
+        match &action.target {
+            ActionTarget::GithubIssue { repository, title } => {
+                github
+                    .create_issue(repository, title, &action.content)
+                    .await
+            }
+            ActionTarget::GithubComment { repository, number } => {
+                github.comment(repository, *number, &action.content).await
+            }
+            ActionTarget::GithubLabels {
+                repository,
+                number,
+                labels,
+            } => github.add_labels(repository, *number, labels).await,
+            ActionTarget::ChannelMessage { .. } => WriteOutcome::Failed {
+                error: "channel-message actions are not implemented".into(),
+            },
+        }
     }
 
     /// Find the case a message refers to: an explicit number wins, the thread is the fallback.
@@ -748,12 +882,25 @@ impl App {
         self.store.load_case(&case_key(&trigger.channel))
     }
 
+    fn is_maintainer(&self, trigger: &Trigger) -> bool {
+        let configured = match trigger.source {
+            Source::Github => &self.settings.github.maintainers,
+            Source::Feishu => &self.settings.feishu.maintainers,
+        };
+        configured
+            .iter()
+            .any(|actor| actor.eq_ignore_ascii_case(trigger.actor.trim()))
+    }
+
     async fn reply(&self, trigger: &Trigger, text: &str) -> Result<()> {
         match trigger.source {
             Source::Github => {
-                GithubSource::from_settings(&self.settings)
-                    .reply(trigger, text)
-                    .await?;
+                // A command response is itself a public comment. M2 never posts it without an
+                // approval, and the approval request path is the workflow's pending action.
+                self.state.append_main_log(&format!(
+                    "GitHub command response withheld for {}: {text}",
+                    trigger.id
+                ))?;
             }
             Source::Feishu => {
                 FeishuSource::from_settings(&self.settings)
@@ -831,7 +978,222 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use super::*;
+    use crate::outbox::{ActionStatus, PendingAction};
+    use crate::runner::{AgentResult, AgentRunner};
+    use crate::store::EventStatus;
+
+    /// A runner that answers without a model and counts how often it was asked.
+    struct StubRunner {
+        calls: Arc<AtomicUsize>,
+        answer: String,
+    }
+
+    #[async_trait::async_trait]
+    impl AgentRunner for StubRunner {
+        fn name(&self) -> &'static str {
+            "stub"
+        }
+
+        async fn available(&self) -> bool {
+            true
+        }
+
+        async fn run(
+            &self,
+            _run: crate::runner::AgentRun,
+            _agent: &crate::config::AgentConfig,
+        ) -> Result<AgentResult> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(AgentResult {
+                ok: true,
+                exit_code: Some(0),
+                final_text: self.answer.clone(),
+                ..AgentResult::default()
+            })
+        }
+    }
+
+    fn settings_in(temp: &tempfile::TempDir) -> Settings {
+        Settings {
+            state_dir: temp.path().join("state"),
+            checkout: temp.path().to_path_buf(),
+            ..Settings::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_delivery_is_retried_although_a_mirror_exists() {
+        let temp = tempfile::tempdir().unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut app = App::with_runner(
+            settings_in(&temp),
+            Arc::new(StubRunner {
+                calls: calls.clone(),
+                // Nothing actionable, so the retry finishes without a reply or a ticket.
+                answer: r#"{"category":"other","decision":"ignore"}"#.to_string(),
+            }),
+        )
+        .unwrap();
+        let trigger = Trigger::github(
+            "oceanbase/powercontext",
+            7,
+            "Fix startup",
+            "body",
+            "bob",
+            Utc::now(),
+            None,
+            "2026-11-30T00:00:00Z",
+            Some(11),
+            Some("still broken".to_string()),
+        );
+
+        // The shape of a delivery that wrote its readable mirror and then failed to send: the review
+        // reproduced exactly this, and a mirror treated as "already handled" stranded it.
+        app.store()
+            .reserve(&trigger.id, trigger.source.as_str(), &trigger.id)
+            .unwrap();
+        app.store().fail(&trigger.id, "send triage reply").unwrap();
+        app.state()
+            .save_triage(&crate::model::TriageRecord {
+                trigger_id: trigger.id.clone(),
+                source: trigger.source,
+                actor: trigger.actor.clone(),
+                url: None,
+                at: Utc::now(),
+                verdict: crate::model::TriageVerdict {
+                    category: crate::model::TriageCategory::Other,
+                    decision: crate::model::TriageDecision::Ignore,
+                    title: String::new(),
+                    priority: crate::model::Priority::default(),
+                    confidence: 0.0,
+                    evidence: crate::model::Evidence::default(),
+                    analysis: String::new(),
+                    plan: String::new(),
+                    reply: String::new(),
+                    labels: Vec::new(),
+                    reason: String::new(),
+                },
+                mode: TriageMode::Reply,
+                replied: false,
+                reply_id: None,
+                ticket_id: None,
+                implemented: false,
+            })
+            .unwrap();
+
+        let processed = app.process_trigger_result(trigger.clone()).await.unwrap();
+
+        assert!(processed, "a failed delivery must be picked up again");
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "the workflow must run");
+        let status = app.store().status(&trigger.id).unwrap().map(|(s, _)| s);
+        assert_eq!(status, Some(EventStatus::Done));
+    }
+
+    #[tokio::test]
+    async fn observe_mode_declines_a_typed_approval() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut settings = settings_in(&temp);
+        settings.triage.mode = TriageMode::Observe;
+        // The actor is a configured maintainer, so nothing but the mode stands between this command
+        // and a send. That is what makes the assertion below about the mode rather than about
+        // authorization.
+        settings.github.maintainers = vec!["alice".to_string()];
+        let app = App::new(settings).unwrap();
+        // A real case at the version the action was proposed for, so approving it would reach the
+        // send path instead of stopping at a missing case.
+        let case = crate::case::Case::new("oceanbase/powercontext#1", Utc::now());
+        app.store().save_case(&case).unwrap();
+        let action = PendingAction::new(
+            "act_1",
+            &case.id,
+            case.version,
+            ActionTarget::GithubIssue {
+                repository: "oceanbase/powercontext".to_string(),
+                title: "Fix startup".to_string(),
+            },
+            "body",
+            Utc::now(),
+        );
+        app.store().save_action(&action).unwrap();
+        let trigger = Trigger::github(
+            "oceanbase/powercontext",
+            1,
+            "Fix startup",
+            "body",
+            "alice",
+            Utc::now(),
+            None,
+            "2026-11-30T00:00:00Z",
+            Some(3),
+            Some(format!("确认写入 {} {}", action.id, action.token())),
+        );
+
+        let handled = app.handle_command(&trigger).await.unwrap();
+
+        assert!(
+            handled,
+            "the command is recognised, so it is not triage input"
+        );
+        let after = app.store().load_action(&action.id).unwrap().unwrap();
+        assert_eq!(
+            after.status,
+            ActionStatus::Pending,
+            "observe mode must not approve or send anything"
+        );
+        let log =
+            std::fs::read_to_string(app.state().root().join("logs").join("main.log")).unwrap();
+        assert!(log.contains("observe mode: approval"));
+    }
+
+    #[test]
+    fn a_command_is_read_from_the_message_not_the_assembled_context() {
+        // `GithubSource::poll` builds this: the issue title, its body, and the comment under a header.
+        let body =
+            "body\n\nLatest comment by @alice at 2026-11-30T00:00:00Z:\n确认写入 act_1 deadbeef";
+        let trigger = Trigger::github(
+            "oceanbase/powercontext",
+            1,
+            "Fix startup",
+            body,
+            "alice",
+            Utc::now(),
+            None,
+            "2026-11-30T00:00:00Z",
+            Some(9),
+            Some("确认写入 act_1 deadbeef".to_string()),
+        );
+
+        assert!(
+            parse_approval(&trigger.text).is_none(),
+            "the assembled context never starts with the command"
+        );
+        let parsed = parse_approval(trigger.command_text()).expect("approval");
+        assert_eq!(parsed.action_id, "act_1");
+    }
+
+    #[test]
+    fn a_mention_is_stripped_before_a_strict_command_match() {
+        // A group message must mention the bot to reach the parser, so the mention sits in front of
+        // the command. Both the trigger and the parser normalize it; neither depends on the other.
+        let trigger = Trigger::feishu(
+            "oc_chat",
+            "om_1",
+            "ou_alice",
+            "@PC-Mate 确认写入 act_1 deadbeef",
+            Utc::now(),
+            false,
+            true,
+            None,
+            None,
+        );
+        assert_eq!(trigger.command_text(), "确认写入 act_1 deadbeef");
+        assert!(parse_approval(trigger.command_text()).is_some());
+        assert!(parse_approval(&trigger.text).is_some());
+        assert!(parse_approval("@PC-Mate 确认写入 act_1").is_none());
+    }
 
     #[test]
     fn poll_summary_round_trips() {
@@ -865,6 +1227,7 @@ mod tests {
         let action = PendingAction::new(
             "act_1",
             "CASE-1",
+            1,
             ActionTarget::GithubIssue {
                 repository: "oceanbase/powercontext".to_string(),
                 title: "Fix startup".to_string(),
@@ -893,5 +1256,62 @@ mod tests {
         let after = std::fs::read_to_string(&log).unwrap();
         assert_eq!(after.lines().count(), 2);
         assert!(after.contains("act_1 (approved)"));
+    }
+
+    #[test]
+    fn only_an_actor_on_the_channels_maintainer_list_may_act() {
+        use chrono::Utc;
+
+        let temp = tempfile::tempdir().unwrap();
+        let settings = Settings {
+            state_dir: temp.path().join("state"),
+            checkout: temp.path().to_path_buf(),
+            github: crate::config::GithubConfig {
+                maintainers: vec!["alice".to_string()],
+                ..crate::config::GithubConfig::default()
+            },
+            feishu: crate::config::FeishuConfig {
+                maintainers: vec!["ou_alice".to_string()],
+                ..crate::config::FeishuConfig::default()
+            },
+            ..Settings::default()
+        };
+        let app = App::new(settings).unwrap();
+
+        let github = Trigger::github(
+            "oceanbase/powercontext",
+            1,
+            "title",
+            "body",
+            "Alice",
+            Utc::now(),
+            None,
+            "2026-11-30T00:00:00Z",
+            None,
+            None,
+        );
+        assert!(app.is_maintainer(&github));
+
+        let mut outsider = github.clone();
+        outsider.actor = "bob".to_string();
+        assert!(!app.is_maintainer(&outsider));
+
+        let feishu = Trigger::feishu(
+            "oc_chat",
+            "om_1",
+            "ou_alice",
+            "hello",
+            Utc::now(),
+            false,
+            false,
+            None,
+            None,
+        );
+        assert!(app.is_maintainer(&feishu));
+
+        // A Feishu open_id is not a GitHub login, and the lists are not interchangeable.
+        let mut cross_channel = github.clone();
+        cross_channel.actor = "ou_alice".to_string();
+        assert!(!app.is_maintainer(&cross_channel));
     }
 }

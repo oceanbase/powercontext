@@ -13,8 +13,8 @@
 // limitations under the License.
 
 fn main() {
-    if let Err(error) = pc_maintainer::cli::run() {
-        eprintln!("pc-maintainer: {error:#}");
+    if let Err(error) = pc_mate::cli::run() {
+        eprintln!("pc-mate: {error:#}");
         std::process::exit(1);
     }
 }

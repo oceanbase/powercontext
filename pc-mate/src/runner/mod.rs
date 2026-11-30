@@ -28,7 +28,7 @@ pub mod claude;
 pub mod codex;
 pub mod opencode;
 
-pub const REPORT_FILE: &str = ".pc-maintainer/report.json";
+pub const REPORT_FILE: &str = ".pc-mate/report.json";
 
 #[derive(Clone)]
 pub struct AgentRun {

@@ -23,6 +23,7 @@ pub struct TriageContext<'a> {
     pub settings: &'a Settings,
     pub keynotes: &'a [String],
     pub site_context: Option<&'a str>,
+    pub powercontext: Option<&'a str>,
 }
 
 pub fn compose_triage_prompt(context: TriageContext<'_>) -> String {
@@ -90,6 +91,20 @@ pub fn compose_triage_prompt(context: TriageContext<'_>) -> String {
             lines.push("## Official project material (freshly cached)".to_string());
             lines.push(String::new());
             lines.push(truncate_chars(site, settings.triage.website_max_chars));
+        }
+    }
+
+    if let Some(prepared) = context.powercontext {
+        lines.push(String::new());
+        lines.push("## PowerContext prepared evidence (read-only public Scope)".to_string());
+        lines.push(String::new());
+        if prepared.trim().is_empty() {
+            lines.push(
+                "PowerContext returned no evidence. Say that the available context is insufficient; do not guess."
+                    .to_string(),
+            );
+        } else {
+            lines.push(truncate_chars(prepared, settings.triage.max_reply_chars));
         }
     }
 

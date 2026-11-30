@@ -147,7 +147,7 @@ impl SiteCache {
 async fn fetch_page(url: &str) -> Result<String> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(20))
-        .user_agent("pc-maintainer/0.1")
+        .user_agent("pc-mate/0.1")
         .build()
         .context("build HTTP client")?;
     let response = client

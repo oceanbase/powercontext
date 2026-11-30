@@ -1,75 +1,114 @@
-# RFC 2919 conformance
+# PC-Mate conformance
 
-Status of the `pc-mate` workspace against [RFC #2919](https://github.com/oceanbase/powercontext/pull/2919)
-and [Discussion #2899](https://github.com/oceanbase/powercontext/discussions/2899).
+Status of the `pc-mate` workspace against [Discussion #2922](https://github.com/oceanbase/powercontext/discussions/2922),
+RFC [#2919](https://github.com/oceanbase/powercontext/pull/2919), and
+[Discussion #2899](https://github.com/oceanbase/powercontext/discussions/2899).
 
-Both are still open documents. This file records what the code actually enforces today, and what it
-does not, so a reviewer does not have to infer either from prose. Every test named here exists; a row
-that cannot name one says so.
+This file records what the code enforces today and what it does not. A row that cannot name a test
+says so. Platform behavior that was not exercised is labeled unverified rather than claimed.
+
+## Scope of this workspace
+
+- `pc-mate/` is a repository-root Rust sub-program with its own `Cargo.toml`; it is not an
+  `integrations/` entry and does not depend on the Python package.
+- M1 is read-only: one public PowerContext Scope through `POST /v1/context/prepare`, GitHub issue
+  reads through the public API, and no GitHub issue, comment, label or PR write.
+- M2 adds GitHub writes through a per-repository GitHub App installation token, only after a
+  configured maintainer approves the exact stored text at the current case version.
+- PC content writes, private Memory, group-message Source capture, knowledge ingestion and
+  automatic code changes remain out of scope.
 
 ## Enforced by code
 
 | Requirement | Where it is enforced | Test |
 | --- | --- | --- |
-| Triage never mutates the repository | `Workflow::process` runs `AgentRun { read_only: true }`; `claude` is stripped of every write tool, `codex` runs under `--sandbox read-only` | `a_read_only_run_gets_no_write_tool_and_no_skip_permissions`, `a_read_only_run_is_confined_by_the_sandbox_flag` |
-| Nothing is edited, committed, pushed or opened | The pipeline ends at `propose_implementation`; the crate has no worktree, commit, push or pull-request call | `a_proposal_reply_never_claims_the_code_changed` |
-| An accepted item becomes a proposal, not an implementation | `propose_implementation` sets `implemented = false` and `TicketState::Proposed` | `a_proposal_reply_never_claims_the_code_changed` |
-| Only a verified bot identity is ignored, so the bot does not answer itself | `FeishuSource` compares `bot_id`/`app_id` | `parse` unit tests |
-| Group ingestion cannot be widened | `FeishuSource` accepts only a mention or a direct message; there is no switch to relax it (L92) | `group_message_requires_a_mention` |
-| Confidence decides the action (#2899) | `TriageVerdict::gate`: `< 2` answers that evidence is missing, `2..8` drafts in the thread, `≥ 8` **and** all four evidence fields may file | `the_confidence_gate_uses_the_2899_scale`, `high_confidence_without_evidence_is_a_draft_not_a_filing` |
-| A problem has a lifecycle, not just a delivery state (L214) | `Case` with `open → investigating → waiting_reporter → resolved`, `paused`, and `resolved → investigating` on a reproduction; a bare transition to `resolved` or `waiting_reporter` is refused | `happy_path_reaches_resolved_only_through_confirmation`, `a_bare_transition_cannot_resolve`, `illegal_moves_are_refused` |
-| `waiting_reporter` always carries a concrete reason | `Case::wait_for_reporter` rejects an empty reason; `update_waiting_reason` replaces it without a state change | `waiting_requires_a_reason_and_pause_requires_one_too`, `a_new_reason_does_not_need_a_state_change_but_needs_to_be_concrete` |
-| Only a confirmation resolves a problem (L216) | `Case::resolve` requires confirmer, verification, statement and evidence, all non-empty | `a_confirmation_without_evidence_cannot_resolve` |
-| A merged pull request, a closed issue or a release is progress, never a resolution (L216) | `Case::record_fact` stores the fact and leaves `state` and `version` untouched | `merged_pull_request_never_resolves_a_case` |
-| An out-of-order observation cannot roll a fact backwards | `record_fact` compares `observed_at` and returns `FactChange::IgnoredStale` | `a_late_older_observation_does_not_roll_a_fact_back` |
-| A confirmation addresses a case version (L218) | `Confirmation::case_version` must equal `Case::version`, which every accepted state change bumps; a rejected confirmation is not recorded | `a_stale_confirmation_is_rejected` |
-| A confirmation is typed, not inferred | `parse_confirmation` accepts only `确认解决`/`confirm-resolved` with `版本`/`环境`/`结果`/`证据` keys; wording like "已解决" is not a confirmation | `plain_resolved_wording_is_not_a_confirmation`, `a_confirmation_without_evidence_is_incomplete_not_guessed` |
-| A bot cannot resolve a problem | `App::confirm` refuses a sender that is not a human identity, whatever the message says | (covered by the same command path; no scripted adapter harness yet) |
-| A publication is approved before it exists (L208) | `ConfidenceGate::File` creates a `PendingAction`; the issue is filed only after `确认写入 <id> <token>` | `the_approval_line_names_the_action_and_the_digest_of_the_text_above_it` |
-| The approval is bound to the text that was read | `PendingAction::approve` compares the token against `content_hash`; editing the content afterwards makes `ready_to_send` fail with `stale_approval` | `approval_is_bound_to_the_reviewed_content`, `editing_after_approval_invalidates_it` |
-| An unapproved or indeterminate action is not sent | `ready_to_send` requires `Approved`; an `Unknown` outcome is refused rather than retried | `an_unapproved_action_cannot_be_sent`, `an_unknown_outcome_is_not_resent` |
-| A resolved problem publishes nothing | `App::confirm` retires the case's unsent actions; `App::approve` refuses a terminal case and cancels the offer instead of filing | `resolving_a_case_retires_its_unpublished_actions_and_keeps_what_was_sent`, `only_an_action_that_never_left_the_process_can_be_cancelled` |
-| A typed approval is as strict as a button (L180) | `parse_approval` requires the action id and a digest of at least 8 hex characters, and refuses a trailing word | `an_approval_without_a_token_or_with_extra_words_is_refused` |
-| The case and its pending action commit together (L235) | `Store::commit_case_and_action` writes both in one transaction | `a_case_and_its_pending_action_are_written_together` |
-| An event is recorded before its side effects, and a restart recovers from the database (L210) | `Store::reserve` writes the row first; `complete`/`fail` follow the side effects. A crash leaves a `reserved` row that becomes retryable, a `done` row is never replayed | `a_reserved_event_is_not_reserved_twice`, `a_finished_event_is_never_rerun`, `a_reservation_left_by_a_crash_becomes_retryable` |
-| A failing event is not retried forever | `MAX_ATTEMPTS = 3`, then `Reserve::Exhausted` and a log line naming the event for a person | `a_failure_is_retried_until_the_attempt_budget_is_spent` |
-| A restart names what it did not finish | `App::report_recovery` logs unfinished events and open actions at startup | `only_unfinished_actions_are_reported_after_a_restart` |
-| Every state change is auditable | `audit` table, written with `event.reserved`, `triage.completed`, `case.resolved`, `action.approved`, `action.sent`, `action.failed` | `audit_rows_come_back_in_the_order_they_happened` |
-| Credentials stay out of state and logs | `AgentConfig::environment` is an allowlist, so an unlisted secret is excluded by default | `the_environment_is_an_allowlist_not_a_denylist` |
-| A case is keyed by the thread, so a follow-up finds it | `case_key` uses `repository#number` on GitHub and `chat#thread` on Feishu | `a_case_is_keyed_by_the_thread_nothing_else` |
+| Triage never mutates the repository | `Workflow::process` runs `AgentRun { read_only: true }`; `claude` gets only `Read,Grep,Glob`, `codex` runs under `--sandbox read-only` | `a_read_only_run_gets_no_write_tool_and_no_skip_permissions`, `a_read_only_run_is_confined_by_the_sandbox_flag` |
+| A typed command is read from the message, not the assembled context | `Trigger::message` keeps the latest GitHub comment or the Feishu message; `Trigger::command_text` strips a leading bot mention; `App::handle_command` parses only that | `a_command_is_read_from_the_message_not_the_assembled_context`, `a_mention_is_stripped_before_a_strict_command_match` |
+| `observe` refuses commands as well as triage | `App::handle_command` logs and returns before `confirm`/`approve`, so a resolution or an approval changes nothing | `observe_mode_declines_a_typed_approval` |
+| A failed delivery is retried | `App::process_trigger_result` admits work through `Store::reserve` only; the readable mirror is written for inspection and never decides admission | `a_failed_delivery_is_retried_although_a_mirror_exists` |
+| The model cannot reach MCP write tools | Claude is started with `--strict-mcp-config`, an empty MCP config, `--disallowedTools mcp__*`, and no setting sources; Codex uses `--ignore-user-config`, `--ignore-rules` and `--ephemeral` | runner unit tests |
+| A read-only run cannot write through the runner | Claude gets only `Read,Grep,Glob`; Codex runs under `--sandbox read-only`; OpenCode cannot remove its own write and shell tools, so a read-only run is refused before the CLI is spawned | `a_read_only_run_gets_no_write_tool_and_no_skip_permissions`, `a_read_only_run_is_confined_by_the_sandbox_flag`, `a_read_only_run_is_refused_rather_than_assumed_safe` |
+| Bot credentials do not reach the model or its shell | `AgentConfig::environment` is an allowlist that excludes `GH_TOKEN`, `GITHUB_TOKEN`, `LARK_*`, `FEISHU_*`, `GIT_ASKPASS` and SSH agent variables; only model-provider prefixes pass | `the_environment_is_an_allowlist_not_a_denylist` |
+| The Feishu CLI still gets its own credentials | `FeishuSource::from_settings` uses the process environment, while the agent child gets the restricted allowlist | compile-time separation; no live test |
+| M1 reads PowerContext only through `POST /v1/context/prepare` | `PowerContextClient::prepare`; no MCP catalogue is registered and `include_reuse` is `false` | `the_request_asks_for_no_reuse_binding_and_carries_no_receipt` |
+| An empty PowerContext result is explicit evidence absence | `Workflow::process_with_case` logs `status: empty` and tells the model not to guess | triage prompt test coverage |
+| GitHub reads do not need issue write permission | With `writeMode: off`, `GithubSource` reads the public API without a token | `parses_open_issue_payload` |
+| M2 writes require a per-repository GitHub App | `GithubConfig` requires `appId`, `installationId` and a private key; `validate_installation` accepts exactly one repository and requires `issues: write` | `a_minimal_one_repository_token_is_accepted`, `extra_permissions_are_rejected`, `tokens_for_more_than_one_repository_are_rejected`, `a_token_for_another_repository_is_rejected`, `missing_issue_write_is_rejected` |
+| M2 tokens are short-lived | `installation_token` requests a JWT bounded to ten minutes and rejects installation tokens that are expired or live longer than one hour | `a_long_lived_token_is_rejected` |
+| An approval binds the target, text and case version | `PendingAction` stores target, `content_hash`, `case_version`; `approve` rejects a mismatched token or a stale case version; `ready_to_send` rechecks the approved hash | `approval_is_bound_to_the_reviewed_content`, `editing_after_approval_invalidates_it`, `a_stale_case_version_cannot_be_approved` |
+| A public proposal never carries an approval token | `compose_proposal_reply` contains only the public text; the exact command is sent to the approval chat | `a_public_proposal_never_carries_an_approval_token` |
+| The approval request shows the exact text and a copyable command | `approval_message` prints the bounded stored content and a plain `确认写入 <id> <token>` line; the dedicated approval chat accepts the command without an `@` mention | `the_private_approval_request_contains_the_exact_command_and_full_text`, `the_approval_chat_is_accepted_without_a_mention` |
+| A case confirmation names the version it saw | `parse_confirmation` requires `问题版本`/`caseVersion`; `Case::resolve` rejects a stale version | `a_complete_confirmation_carries_every_auditable_field`, `a_stale_confirmation_is_rejected` |
+| Only a configured maintainer may resolve or approve | `App::is_maintainer` uses the GitHub list for GitHub actors and the Feishu list for Feishu actors; both commands refuse everyone else | `only_an_actor_on_the_channels_maintainer_list_may_act` |
+| A bot identity cannot resolve or approve | `App::confirm` and `App::approve` require `trigger.human` | command path; no scripted adapter harness |
+| Only a confirmation resolves a problem | `Case::resolve` requires confirmer, verification, statement, evidence and current version | `happy_path_reaches_resolved_only_through_confirmation`, `a_bare_transition_cannot_resolve` |
+| A resolved problem publishes nothing | `App::confirm` cancels unsent actions; `App::approve` refuses a terminal case and retires the action | `resolving_a_case_retires_its_unpublished_actions_and_keeps_what_was_sent`, `only_an_action_that_never_left_the_process_can_be_cancelled` |
+| A send cannot be retried blindly | `WriteOutcome::{Sent, Failed, Unknown}`; 4xx is `Failed`, 5xx/timeouts are `Unknown`; `mark_sending` is persisted before the request, so an in-flight send cannot be re-approved; only `Sent` marks sent and `Unknown` is never re-sent | `connect_failures_are_definite_but_timeouts_are_unknown`, `an_unknown_outcome_is_not_resent`, `a_started_send_cannot_be_reapproved_into_a_second_write` |
+| A failed send may be retried; an approved-but-unsent action may be finished | `PendingAction::approve` accepts `Pending`, `Failed` and `Approved`, always rechecking the token and version; `Sending` is intentionally excluded | `an_approved_action_can_be_finished_by_approving_it_again` |
+| GitHub comments and labels are not posted directly by the workflow | `Workflow::reply` and `try_labels` create pending `GithubComment` / `GithubLabels` actions; `App::reply` withholds GitHub command responses | `a_public_proposal_never_carries_an_approval_token`; no live platform test |
+| Every queued GitHub write asks the maintainer chat | `notify_approval` is called for comments, labels and issues; `feishu.approvalChat` is mandatory and has no public-chat fallback | `the_private_approval_request_contains_the_exact_command_and_full_text` |
+| A case and its pending action commit together | `Store::commit_case_and_action` writes both in one transaction | `a_case_and_its_pending_action_are_written_together` |
+| An event is recorded before its side effects and survives a restart | `Store::reserve` writes first; `complete`/`fail` follow; `MAX_ATTEMPTS = 3` | reserve/replay/attempt tests in `store.rs` |
+| Every state change is auditable | `audit` rows for reservation, triage, resolution, approval, send, failure, unknown and cancellation | `audit_rows_come_back_in_the_order_they_happened` |
+| A case is keyed by the thread | `case_key` uses `repository#number` on GitHub and `chat#thread` on Feishu | `a_case_is_keyed_by_the_thread_nothing_else` |
 | One poller at a time | `StateStore::lock` holds `poll.lock` with `fs2` | `seen_keys_survive_reopen` |
 
-## Deliberate deviations
+## Deliberate choices
 
-| Item | RFC 2919 asks for | What this workspace does | Why |
+| Item | Discussion #2922 / RFC 2919 asks for | What this workspace does | Why |
 | --- | --- | --- | --- |
-| Placement | A separate `pc-mate` repository (L162) | In-tree at `pc-mate/` | So reviewers can compare it against this repository's contracts. It shares no Cargo workspace with the Gateway and adds no dependency to the Python package, so moving it later needs no code change. |
-| State | SQLite as the recovery source (L210) | Events, audit, cases, confirmations, facts and pending actions are in `state.db`; triage and ticket records are still JSON files kept as a readable mirror | The mirror is intentional — `cat` is how this service is inspected — but it is not the record that decides whether anything runs. |
-| Approval target | Any side effect that needs approval (L208) | Only `GithubIssue` has a sender. A `ChannelMessage` or `GithubComment` action is written as a record and then marked failed instead of being sent | One sender that is bound to an approval is better than three that are not. The failure is recorded and replied, not swallowed. |
+| Placement | repository-root `pc-mate/` Rust sub-program, not an `integrations/` entry | exactly that: independent Cargo project, no `[[integrations]]`, no lifecycle copies | matches the updated decision |
+| State | SQLite for events, approvals and audit | events, cases, confirmations, facts, audit and actions are in `state.db`; triage/ticket JSON files are a readable mirror | the mirror is inspectable; SQLite owns replay and recovery |
+| PowerContext calling surface | `POST /v1/context/prepare` plus MCP `search_memory` / `get_artifact` | HTTP `prepare_context` only; no MCP client, and agent MCP is disabled | stricter than the allowlist: the bot cannot reach any MCP write tool |
+| Approval channel | a human approval bound to content and version | typed `确认写入 <id> <token>` in a private Feishu chat; GitHub command responses are withheld | M2 does not post to GitHub without approval, including command acknowledgements |
+| Label/channel sender | any side effect that needs approval | `GithubIssue`, `GithubComment`, `GithubLabels` use the same pending-action path; `ChannelMessage` is stored but not implemented | three GitHub senders are better than one; the unimplemented target fails explicitly |
+| OpenCode runner | an advertised `agent.kind` that can run read-only | writable manual runs only; every read-only run is refused with an error that names the alternative | the CLI exposes no per-run way to remove `edit`, `write` and `bash`, and an empty config only drops user configuration, not built-in tools |
 
 ## Gaps
 
-These are not implemented. Each is a real gap, not a local substitute that looks like conformance.
+These are not implemented. None is papered over by a local substitute.
 
-1. **A reporter and a maintainer are not distinguished.** `App::confirm` and `App::approve` check that
-   the sender is a human identity, which excludes a bot but not an unrelated human. The RFC gives
-   maintainers the authority to resolve and to approve a publication; without a configured allowlist
-   any human in the repository has it. This is the largest remaining authorization gap.
-2. **Recovered work is reported, not resumed.** `App::report_recovery` names unfinished events and
-   open actions at startup, and an approved action can be finished by approving it again, but an
-   event whose trigger payload was never stored cannot be replayed. Resuming it needs the payload
-   persisted first.
-3. **Usage record.** The RFC asks for what retrieval recalled, what the answer cited and the evidence
-   reference (L233). None of it is stored, because nothing records which references the model used.
-4. **Knowledge-base ingestion.** The PowerContext `knowledge-base` plugin has no public contract this
-   repository can verify against a running Core, so nothing is imported. A guessed endpoint plus a
-   fixture test would look like conformance and prove nothing.
-5. **Real-platform acceptance.** No test runs against Feishu, GitHub or a real model. Commands are
-   covered by their parsers and by domain tests, but `App::confirm` and `App::approve` have no
-   scripted-adapter harness, so their wiring is reviewed rather than executed.
+1. **GitHub issue/PR state is not refreshed.** The poll lists open issues, skips every item whose
+   `pull_request` field is set, and never reads a linked PR's state. `Case::record_fact` and the
+   `case_facts` table exist and are tested, but no live GitHub path calls them. M1's
+   "read existing issue/PR state for follow-up" acceptance is therefore incomplete.
+2. **PowerContext enforcement is a deployment precondition, not a code check.** `pc-mate` sends
+   `scope_id` and a bearer token; it cannot verify that the Server runs `access_mode=enforced`,
+   that the Principal has only `scope.read`, or that a private Scope would be refused. Those
+   acceptance cases must be run against the real Server.
+3. **M2 entry gates are not all in this PR.** The Feishu `open_id` to PC Principal mapping,
+   group-message Source capture, retention/redaction rules and private-Memory boundaries are not
+   implemented here. This PR implements the GitHub App and approval mechanism only.
+4. **Recovered work is reported, not replayed.** Startup logs unfinished events and open actions;
+   an approved-but-unsent action can be finished by approving the same text again, while an action
+   that had already started sending remains `sending` and must be reconciled by a maintainer. A
+   failed delivery is retried when the source offers the trigger again, but startup itself does not
+   replay it, and an event whose trigger payload was never stored cannot be replayed at all.
+5. **Usage record missing.** What retrieval recalled, what the answer cited and the evidence
+   reference (RFC 2919 L233) are not stored.
+6. **Real-platform acceptance missing.** No test runs against Feishu, GitHub or a real model.
+   GitHub App token validation is tested against a synthetic payload; the real installation
+   response shape is unverified. Local tests do not establish that GitHub grants exactly the
+   permissions the validator expects.
+7. **GitHub command acknowledgements are not public.** On GitHub, `App::reply` withholds command
+   responses instead of creating an approval for them. A maintainer who approves from GitHub sees
+   the result only in the local log or in the Feishu approval chat.
 
-## Out of scope by the RFC
+## Out of scope by the discussion
 
-Automatic code changes, merging, arbitrary shell, full group-history import, multi-tenancy and
-multi-agent orchestration (RFC L102). The first two were removed from this workspace after they were
-found in the prototype; see the commit that replaced the worktree path with a proposal.
+Automatic code changes, merging, arbitrary shell, full group-history import, multi-tenancy, multi-agent
+orchestration, PC content writes, private Memory in group chats, and automatic PR creation.
+
+## Verification
+
+Local:
+
+```text
+cargo check --locked --manifest-path pc-mate/Cargo.toml --all-targets
+cargo test  --locked --manifest-path pc-mate/Cargo.toml   # 116 tests
+cargo fmt   --manifest-path pc-mate/Cargo.toml --all --check
+cargo clippy --locked --manifest-path pc-mate/Cargo.toml --all-targets -- -D warnings
+```
+
+Not verified: real GitHub App installation token, real GitHub comment/issue/label writes, real
+Feishu approval delivery, real PowerContext Scope/Principal enforcement, real model runs.

@@ -44,6 +44,7 @@ pub fn approval_token(content: &str) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OutboxError {
     StaleApproval { approved: String, observed: String },
+    StaleVersion { proposed: u64, current: u64 },
     IllegalTransition { from: String, to: String },
     MissingEvidence { field: String },
     UnknownAction,
@@ -53,6 +54,7 @@ impl OutboxError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::StaleApproval { .. } => "stale_approval",
+            Self::StaleVersion { .. } => "stale_version",
             Self::IllegalTransition { .. } => "illegal_transition",
             Self::MissingEvidence { .. } => "missing_evidence",
             Self::UnknownAction => "unknown_action",
@@ -66,6 +68,10 @@ impl fmt::Display for OutboxError {
             Self::StaleApproval { approved, observed } => write!(
                 formatter,
                 "the approval named {approved} but the content is {observed}"
+            ),
+            Self::StaleVersion { proposed, current } => write!(
+                formatter,
+                "the action was written for case version {proposed}, but the current version is {current}"
             ),
             Self::IllegalTransition { from, to } => {
                 write!(formatter, "an action cannot move from {from} to {to}")
@@ -82,9 +88,22 @@ impl std::error::Error for OutboxError {}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum ActionTarget {
-    GithubIssue { repository: String, title: String },
-    GithubComment { repository: String, number: u64 },
-    ChannelMessage { chat_id: String },
+    GithubIssue {
+        repository: String,
+        title: String,
+    },
+    GithubComment {
+        repository: String,
+        number: u64,
+    },
+    GithubLabels {
+        repository: String,
+        number: u64,
+        labels: Vec<String>,
+    },
+    ChannelMessage {
+        chat_id: String,
+    },
 }
 
 impl ActionTarget {
@@ -97,6 +116,11 @@ impl ActionTarget {
             Self::GithubComment { repository, number } => {
                 format!("github comment {repository}#{number}")
             }
+            Self::GithubLabels {
+                repository,
+                number,
+                labels,
+            } => format!("github labels {repository}#{number}: {}", labels.join(",")),
             Self::ChannelMessage { chat_id } => format!("channel message {chat_id}"),
         }
     }
@@ -108,6 +132,9 @@ pub enum ActionStatus {
     /// Queued, waiting for a maintainer's approval.
     Pending,
     Approved,
+    /// The approved request has started leaving the process. A crash here is indeterminate and
+    /// must be reconciled, never re-approved into a second send.
+    Sending,
     Sent,
     /// The request left the process and the outcome is not known. Never resent blindly.
     Unknown,
@@ -121,6 +148,7 @@ impl ActionStatus {
         match self {
             Self::Pending => "pending",
             Self::Approved => "approved",
+            Self::Sending => "sending",
             Self::Sent => "sent",
             Self::Unknown => "unknown",
             Self::Failed => "failed",
@@ -132,6 +160,7 @@ impl ActionStatus {
         Some(match raw {
             "pending" => Self::Pending,
             "approved" => Self::Approved,
+            "sending" => Self::Sending,
             "sent" => Self::Sent,
             "unknown" => Self::Unknown,
             "failed" => Self::Failed,
@@ -150,6 +179,8 @@ pub struct PendingAction {
     pub content: String,
     pub content_hash: String,
     pub status: ActionStatus,
+    /// The case version this exact content was written against. A later state change invalidates it.
+    pub case_version: u64,
     pub approved_by: Option<String>,
     pub approved_hash: Option<String>,
     pub approved_case_version: Option<u64>,
@@ -162,6 +193,7 @@ impl PendingAction {
     pub fn new(
         id: impl Into<String>,
         case_id: impl Into<String>,
+        case_version: u64,
         target: ActionTarget,
         content: impl Into<String>,
         now: DateTime<Utc>,
@@ -174,6 +206,7 @@ impl PendingAction {
             content,
             target,
             status: ActionStatus::Pending,
+            case_version,
             approved_by: None,
             approved_hash: None,
             approved_case_version: None,
@@ -192,9 +225,15 @@ impl PendingAction {
         &mut self,
         approver: &str,
         expected_token: &str,
-        case_version: u64,
+        current_case_version: u64,
         now: DateTime<Utc>,
     ) -> Result<(), OutboxError> {
+        if current_case_version != self.case_version {
+            return Err(OutboxError::StaleVersion {
+                proposed: self.case_version,
+                current: current_case_version,
+            });
+        }
         if approver.trim().is_empty() {
             return Err(OutboxError::MissingEvidence {
                 field: "approver".to_string(),
@@ -206,7 +245,12 @@ impl PendingAction {
                 observed: self.token(),
             });
         }
-        if !matches!(self.status, ActionStatus::Pending | ActionStatus::Failed) {
+        // `Approved` is included so a crash between approval and send can be finished by approving
+        // the same unchanged text again. A different token still fails the content check first.
+        if !matches!(
+            self.status,
+            ActionStatus::Pending | ActionStatus::Failed | ActionStatus::Approved
+        ) {
             return Err(OutboxError::IllegalTransition {
                 from: self.status.as_str().to_string(),
                 to: ActionStatus::Approved.as_str().to_string(),
@@ -215,7 +259,7 @@ impl PendingAction {
         self.status = ActionStatus::Approved;
         self.approved_by = Some(approver.trim().to_string());
         self.approved_hash = Some(self.content_hash.clone());
-        self.approved_case_version = Some(case_version);
+        self.approved_case_version = Some(self.case_version);
         self.updated_at = now;
         Ok(())
     }
@@ -258,6 +302,12 @@ impl PendingAction {
                 observed: self.content_hash.clone(),
             });
         }
+        if self.approved_case_version != Some(self.case_version) {
+            return Err(OutboxError::StaleVersion {
+                proposed: self.case_version,
+                current: self.approved_case_version.unwrap_or_default(),
+            });
+        }
         Ok(())
     }
 
@@ -267,6 +317,23 @@ impl PendingAction {
             self.remote_id = Some(remote_id.to_string());
         }
         self.updated_at = now;
+    }
+
+    /// Record that the request is leaving before any bytes are handed to the network.
+    ///
+    /// This closes the restart window where GitHub accepted a write but the process died before
+    /// `mark_sent`: after this point a second approval is an illegal transition, so recovery reports
+    /// the action for reconciliation instead of duplicating the public write.
+    pub fn mark_sending(&mut self, now: DateTime<Utc>) -> Result<(), OutboxError> {
+        if self.status != ActionStatus::Approved {
+            return Err(OutboxError::IllegalTransition {
+                from: self.status.as_str().to_string(),
+                to: ActionStatus::Sending.as_str().to_string(),
+            });
+        }
+        self.status = ActionStatus::Sending;
+        self.updated_at = now;
+        Ok(())
     }
 
     /// The request was handed off but the response was lost. Recorded, never resent blindly.
@@ -296,7 +363,10 @@ pub struct ApprovalInput {
 /// word — "确认写入 act_1 abc123 快点" — is a different sentence, not an approval, so it is refused
 /// rather than read generously.
 pub fn parse_approval(text: &str) -> Option<ApprovalInput> {
-    let trimmed = text.trim();
+    // A Feishu group message must mention the bot to reach the parser, so the mention is dropped
+    // before the strict match. Cutting it here rather than at the call site keeps every entry point
+    // — adapter, replay and test — on the same rule.
+    let trimmed = crate::util::strip_leading_mention(text).trim();
     let rest = trimmed
         .strip_prefix("确认写入 ")
         .or_else(|| trimmed.strip_prefix("approve "))?;
@@ -338,6 +408,7 @@ mod tests {
         PendingAction::new(
             "act_1",
             "CASE-001",
+            1,
             ActionTarget::GithubIssue {
                 repository: "oceanbase/powercontext".to_string(),
                 title: "startup fails after upgrade".to_string(),
@@ -392,6 +463,35 @@ mod tests {
     }
 
     #[test]
+    fn a_stale_case_version_cannot_be_approved() {
+        let mut action = action();
+        let token = action.token();
+        assert_eq!(
+            action
+                .approve("ou_maintainer", &token, 2, Utc::now())
+                .expect_err("expected this call to fail")
+                .code(),
+            "stale_version"
+        );
+        assert_eq!(action.status, ActionStatus::Pending);
+    }
+
+    #[test]
+    fn an_approved_action_can_be_finished_by_approving_it_again() {
+        let now = Utc::now();
+        let mut action = action();
+        let token = action.token();
+        action
+            .approve("ou_maintainer", &token, 1, now)
+            .expect("approve");
+        // The send failed before any bytes left. Re-approving the same text is the recovery path.
+        action
+            .approve("ou_maintainer", &token, 1, now)
+            .expect("approve again");
+        action.ready_to_send().expect("ready");
+    }
+
+    #[test]
     fn an_unknown_outcome_is_not_resent() {
         let mut action = action();
         let token = action.token();
@@ -406,6 +506,30 @@ mod tests {
                 .code(),
             "illegal_transition"
         );
+    }
+
+    #[test]
+    fn a_started_send_cannot_be_reapproved_into_a_second_write() {
+        let mut action = action();
+        let token = action.token();
+        action
+            .approve("ou_maintainer", &token, 1, Utc::now())
+            .expect("approve");
+        action.mark_sending(Utc::now()).expect("mark sending");
+        assert_eq!(action.status, ActionStatus::Sending);
+        assert_eq!(
+            action
+                .approve("ou_maintainer", &token, 1, Utc::now())
+                .expect_err("a send already started")
+                .code(),
+            "illegal_transition"
+        );
+        assert!(action.ready_to_send().is_err());
+        // A definite failure may be retried; only an in-flight request is fenced off.
+        action.mark_failed(Utc::now());
+        action
+            .approve("ou_maintainer", &token, 1, Utc::now())
+            .expect("failed sends can be retried");
     }
 
     #[test]

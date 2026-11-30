@@ -239,7 +239,7 @@ impl StateStore {
             .open(&path)
             .with_context(|| format!("open {}", path.display()))?;
         file.try_lock_exclusive()
-            .with_context(|| format!("another pc-maintainer process holds {}", path.display()))?;
+            .with_context(|| format!("another pc-mate process holds {}", path.display()))?;
         file.set_len(0)?;
         writeln!(file, "pid={}", std::process::id())?;
         file.flush()?;
@@ -325,6 +325,7 @@ mod tests {
             Utc::now(),
             None,
             "2026-11-30T00:00:00Z",
+            None,
             None,
         );
         let verdict = crate::model::TriageVerdict {

@@ -15,7 +15,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 
-use anyhow::Result;
+use anyhow::{bail, Result};
 use async_trait::async_trait;
 
 use super::{check_binary, finish_run, AgentResult, AgentRun, AgentRunner};
@@ -40,6 +40,30 @@ impl AgentRunner for OpencodeRunner {
     }
 
     async fn run(&self, run: AgentRun, _agent: &AgentConfig) -> Result<AgentResult> {
+        // OpenCode has no documented flag that removes its write and shell tools for one run, and its
+        // `permission` schema differs between major versions. An empty config only removes user and
+        // project configuration — the built-in `edit`, `write` and `bash` tools stay available, so a
+        // triage run could modify the checkout before any approval. Until the restriction can be
+        // expressed at the tool boundary, read-only work is refused rather than assumed safe.
+        if run.read_only {
+            bail!(
+                "the opencode runner cannot run read-only work: its write and shell tools cannot be \
+                 disabled for a single run, so triage, proposal and every other read-only path \
+                 refuse it. Use agent.kind: claude or agent.kind: codex; `pc-mate run --write` is \
+                 still available for a manual run."
+            );
+        }
+        // Point OpenCode at an empty config so a user or project MCP server cannot expose write
+        // tools to a run that is supposed to be read-only.
+        let hidden = run.cwd.join(".pc-mate");
+        tokio::fs::create_dir_all(&hidden).await?;
+        let empty_config = hidden.join("opencode-empty.json");
+        tokio::fs::write(&empty_config, "{}\n").await?;
+        let mut env = run.env;
+        env.insert(
+            OsString::from("OPENCODE_CONFIG"),
+            empty_config.into_os_string(),
+        );
         let mut args = vec![
             "run".to_string(),
             "--format".to_string(),
@@ -57,7 +81,7 @@ impl AgentRunner for OpencodeRunner {
             &self.binary,
             &args,
             &run.cwd,
-            &run.env,
+            &env,
             Some(&run.prompt),
             run.timeout,
         )
@@ -88,4 +112,63 @@ fn last_text(stdout: &str) -> String {
         }
     }
     last
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runner::AgentRun;
+    use std::time::Duration;
+
+    fn runner() -> OpencodeRunner {
+        OpencodeRunner {
+            // The refusal happens before anything is spawned, so the binary does not need to exist.
+            binary: "pc-mate-test-no-such-opencode".to_string(),
+            model: None,
+            extra_args: Vec::new(),
+            env: BTreeMap::new(),
+        }
+    }
+
+    fn run(read_only: bool, cwd: &std::path::Path) -> AgentRun {
+        AgentRun {
+            prompt: "create a marker file".to_string(),
+            cwd: cwd.to_path_buf(),
+            env: BTreeMap::new(),
+            model: None,
+            read_only,
+            timeout: Duration::from_secs(1),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_read_only_run_is_refused_rather_than_assumed_safe() {
+        let temp = tempfile::tempdir().unwrap();
+        let Err(error) = runner()
+            .run(run(true, temp.path()), &AgentConfig::default())
+            .await
+        else {
+            panic!("read-only work must not reach the CLI");
+        };
+        assert!(
+            error.to_string().contains("cannot run read-only"),
+            "unexpected error: {error}"
+        );
+        // Nothing was written on the way to the refusal.
+        assert!(!temp.path().join(".pc-mate").exists());
+    }
+
+    #[tokio::test]
+    async fn a_writable_run_still_reaches_the_cli() {
+        let temp = tempfile::tempdir().unwrap();
+        // The refusal is specific to read-only work: a writable manual run proceeds to the spawn and
+        // fails on the missing binary instead.
+        let Err(error) = runner()
+            .run(run(false, temp.path()), &AgentConfig::default())
+            .await
+        else {
+            panic!("the stub binary does not exist");
+        };
+        assert!(!error.to_string().contains("cannot run read-only"));
+    }
 }

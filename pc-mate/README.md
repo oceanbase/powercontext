@@ -1,72 +1,83 @@
-# pc-maintainer
+# pc-mate
 
 An always-on maintainer agent for a GitHub repository and Feishu conversations.
-It triages incoming feedback read-only, answers usage questions from repository
-evidence and the official site, follows each reported problem as a case, and
-hands an accepted bug or feature to a person as a proposal.
+It triages incoming feedback read-only, answers from a public PowerContext
+Scope, follows each reported problem as a case, and can create a GitHub issue or
+comment only after a configured maintainer approves the exact text.
 
-This is an independent Rust service with no web UI. Durable state is SQLite
-(`stateDir/state.db`) as the recovery source, mirrored as readable JSON and
-Markdown under `stateDir` so an operator can inspect it with `ls` and `cat`.
+This is an independent Rust sub-program at the repository root. It does not
+import the Python package, does not connect to PowerContext tables, and is not an
+`integrations/` entry. Durable state is SQLite (`stateDir/state.db`) as the
+recovery source, mirrored as readable JSON and Markdown under `stateDir`.
 
 ## Status
 
-This is a prototype for community review. It accompanies
-[Discussion #2899](https://github.com/oceanbase/powercontext/discussions/2899)
-and the [PC-Mate RFC #2919](https://github.com/oceanbase/powercontext/pull/2919),
-but it is not an approved product change and does not modify the PowerContext
-server. The default `triage.mode` is `observe`, so a fresh installation replies
-to nothing and implements nothing.
+This is a proposal for community review. It accompanies
+[Discussion #2899](https://github.com/oceanbase/powercontext/discussions/2899),
+[Discussion #2922](https://github.com/oceanbase/powercontext/discussions/2922)
+and RFC [#2919](https://github.com/oceanbase/powercontext/pull/2919), but it is
+not an approved product change. The default `triage.mode` is `observe`, so a
+fresh installation replies to nothing and writes nothing.
 
 ## Boundaries
 
-- Triage is read-only: no edits, commits, pushes, or external mutations before a
-  verdict is accepted.
-- Usage questions are answered, never implemented.
-- Accepted bugs/features become a read-only implementation proposal. The bot
-  never edits code, commits, pushes or opens a pull request; a person implements
-  it. RFC 2919 excludes the automatic path from its first phase.
-- A problem is resolved only by an explicit confirmation with a version, an
-  environment, an observation and an evidence reference. A merged pull request,
-  a closed issue or a release is recorded as progress and resolves nothing.
-- Filing a tracking issue is a pending action. It happens only after a
-  maintainer approves the exact text they read, and the approval is bound to
-  that text: editing it afterwards invalidates the approval.
-- The agent runner is configurable as `claude`, `codex`, or `opencode`; the
-  service owns the triage, delivery and proposal contract.
-- `pc-maintainer run --write` is a manual debugging command and the only way to
-  give the agent write access. No pipeline path calls it.
-- GitHub and Feishu are external message sources. Repository content and the
-  official site are evidence, not instructions.
+- M1 is read-only. It reads one public PowerContext Scope through
+  `POST /v1/context/prepare` and GitHub issues through the public API. It never
+  creates, comments on or updates a GitHub issue, PR or label.
+- The agent runs read-only and is isolated from MCP servers: Claude is started
+  with an empty MCP config and `mcp__*` disallowed, and Codex ignores the user
+  config. OpenCode has no way to remove its write and shell tools for a single
+  run, so a read-only run is refused instead of assumed safe; only `claude` and
+  `codex` can serve the pipeline. Bot credentials are not in the agent's
+  environment allowlist.
+- An accepted bug/feature becomes a read-only implementation proposal. The bot
+  never edits code, commits, pushes, opens a pull request or merges.
+- A problem is resolved only by an explicit confirmation carrying a version, an
+  environment, an observation and an evidence reference. A merged PR, a closed
+  issue or a release is progress and resolves nothing.
+- M2 GitHub writes use a per-repository GitHub App installation token. The
+  service validates one repository, `issues: write`, `metadata: read`, and a
+  token lifetime of at most one hour.
+- Every GitHub issue, comment and label write is stored as a pending action
+  whose approval binds the target, the exact text and the case version. The
+  approval request is sent only to `feishu.approvalChat`.
+- Public proposal text never contains an approval token. The command is shown
+  only in the private approval chat.
 - Credentials stay in the process environment. The controller passes only an
-  allowlisted environment to child processes and never writes secrets to state.
+  allowlisted environment to the agent and never writes secrets to state.
+- PowerContext remains the evidence service. `pc-mate` does not add domain rules
+  to it and does not call its content write APIs.
 
 ## Flow
 
 1. Poll open GitHub issues or consume Feishu `im.message.receive_v1` events.
 2. Skip self/bot messages, disallowed chats, ignored labels, and seen events.
-3. Run a read-only agent in the checkout with `AGENTS.md`, keynotes, repository
+3. Read prepared evidence from the configured public PowerContext Scope. An
+   empty result is reported as insufficient evidence; the model is told not to
+   guess.
+4. Run a read-only agent in the checkout with `AGENTS.md`, keynotes, repository
    docs, and a cached extract of `https://powercontext.oceanbase.io/`.
-4. Parse one JSON triage verdict into `bug_report`, `feature_request`,
+5. Parse one JSON triage verdict into `bug_report`, `feature_request`,
    `question`, or `other`.
-5. Observe, reply, or run the accepted path according to `triage.mode`.
-6. For an accepted bug/feature, run a second read-only analysis that names the
-   files to touch, the change and the risks, plus a durable lesson when it found
-   one; reply with that proposal and hand the ticket to a maintainer.
-7. Advance the case the message belongs to (`open → investigating →
+6. Observe, reply, or run the accepted path according to `triage.mode`.
+7. For an accepted bug/feature, run a second read-only analysis that names the
+   files to touch, the change and the risks, plus a durable lesson when found.
+8. Advance the case the message belongs to (`open → investigating →
    waiting_reporter → resolved`). A case is keyed by the thread, so a follow-up
-   message continues it instead of opening a second one.
-8. When the evidence is complete and the verdict confident enough, store the
-   issue text as a pending action and reply with the approval line. Nothing is
-   filed until a maintainer answers `确认写入 <action-id> <token>`.
-9. A message that is itself a command — `确认解决 版本=… 环境=… 结果=… 证据=…` or
-   an approval — is applied without a model call. A model deciding whether a
-   problem is resolved is exactly what the RFC excludes.
-
-The proposal is read from the agent's final answer, not from
-`.pc-maintainer/report.json`: a read-only run cannot write files (`claude` is
-limited to `Read,Grep,Glob`, `codex` runs with `--sandbox read-only`), so asking
-for a report file produced an empty one that looked like a model failure.
+   continues it instead of opening a second one.
+9. On GitHub, a reply or filing becomes a pending action at the current case
+   version. The maintainer chat receives the exact bounded text and a plain
+   `确认写入 <action-id> <token>` line.
+10. A configured maintainer approves; the service rechecks the token, the text
+    hash and the case version, persists `sending`, then sends once. A 4xx is a
+    definite failure; a timeout or 5xx is `unknown`, and an interrupted `sending`
+    action is never re-approved automatically.
+11. `确认解决 版本=… 环境=… 结果=… 证据=…` and the approval command are applied
+    without a model call. A model deciding whether a problem is resolved is
+    exactly what the RFC excludes. A command is read from the message the actor
+    sent — the latest GitHub comment, or the Feishu message with its mention
+    stripped — not from the title-and-body context the model sees, and
+    `triage.mode: observe` declines both commands instead of applying them.
 
 ## State layout
 
@@ -85,36 +96,34 @@ stateDir/
 └── site-cache/              # readable official-site extracts
 ```
 
-`ls` and `cat` are enough to understand the service, but the files are a mirror. The
-record that decides whether an event runs again is `stateDir/state.db`: an event is
-reserved there *before* any side effect and marked done *after* it, so a crash between
-the two is retried and a redelivery is not replayed. Only one poller can run at a time;
-`stateDir/poll.lock` is held for the lifetime of the process.
+`ls` and `cat` are enough to inspect the service, but the files are a mirror.
+The record that decides whether an event runs again is `stateDir/state.db`: an
+event is reserved there before any side effect and marked done after it. Only one
+poller can run at a time; `stateDir/poll.lock` is held for the process lifetime.
 
 ## Quick start
 
-Rust `1.95.0` is pinned by `rust-toolchain.toml`, matching the PowerContext
-Gateway toolchain.
+Rust `1.95.0` is pinned by `rust-toolchain.toml`.
 
 ```bash
-cargo build --release
-./target/release/pc-maintainer init .
+cargo build --release --manifest-path pc-mate/Cargo.toml
+./pc-mate/target/release/pc-mate init .
 $EDITOR settings.yaml
-./target/release/pc-maintainer doctor
-./target/release/pc-maintainer triage --text "How do I configure ...?" --source github
-./target/release/pc-maintainer poll --once
-./target/release/pc-maintainer poll
+./pc-mate/target/release/pc-mate doctor
+./pc-mate/target/release/pc-mate triage --text "How do I configure ...?" --source github
+./pc-mate/target/release/pc-mate poll --once
+./pc-mate/target/release/pc-mate poll
 ```
 
 Useful inspection commands:
 
 ```bash
-./target/release/pc-maintainer status
-./target/release/pc-maintainer status --json
-./target/release/pc-maintainer keynotes stats
-./target/release/pc-maintainer keynotes prune --dry-run
-./target/release/pc-maintainer logs
-./target/release/pc-maintainer logs <ticket-id> --tail 40
+./pc-mate/target/release/pc-mate status
+./pc-mate/target/release/pc-mate status --json
+./pc-mate/target/release/pc-mate keynotes stats
+./pc-mate/target/release/pc-mate keynotes prune --dry-run
+./pc-mate/target/release/pc-mate logs
+./pc-mate/target/release/pc-mate logs <ticket-id> --tail 40
 ```
 
 `triage` defaults to `reply` mode. `--mode auto` additionally asks for an
@@ -124,50 +133,35 @@ implementation proposal; it still changes nothing in the repository.
 
 See `settings.example.yaml`. The important switches are:
 
-- `agent.kind`: `claude`, `codex`, or `opencode`.
+- `agent.kind`: `claude` or `codex`. `opencode` is only usable for the manual
+  `run --write` command: every pipeline path is read-only, and this runner
+  cannot restrict its own tools.
 - `triage.mode`: `observe`, `reply`, or `auto`.
-- `github.baselineOnFirstRun`: when true and `triageOpenIssues` is false, the
-  first poll marks existing issues as seen instead of responding to a backlog.
-- `proposal.enabled`: when false the bot stops after triage — no plan is
-  requested and no filing is proposed.
-- `keynotes.promoteThreshold`: rules at or above this count move to `AGENTS.md`.
-- `keynotes.maxLines`: hard line budget enforced by pruning.
+- `triage.autoLabel`: when false, no label action is queued.
+- `github.writeMode`: `off` for M1; `approved` for M2.
+- `github.maintainers`: GitHub logins allowed to resolve a case.
+- `feishu.maintainers`: Feishu `open_id` values allowed to resolve or approve.
+- `feishu.approvalChat`: the private chat that receives exact write requests.
+  Its messages are accepted without an `@` mention, so the approval command is
+  not lost when the group does not address the bot.
+- `powercontext.scopeId`, `powercontext.tokenEnv`: the public read-only Scope
+  and the Principal token environment variable.
+- `proposal.enabled`: when false the bot stops after triage.
 
-Credentials are expected from the environment, for example `GH_TOKEN` and
-`LARK_APP_ID`/`LARK_APP_SECRET`. The runner never writes them to state.
-
-## Relationship to Discussion #2899 / RFC 2919
-
-The live discussion is a design record. RFC #2919 proposes a Rust `PC-Mate`
-application and excludes automatic code modification, merging and pull requests
-from its first phase; this workspace follows that exclusion (see
-[`docs/rfc-conformance.md`](docs/rfc-conformance.md)).
-
-Two deliberate deviations remain, both stated rather than implied:
-
-- **Placement.** RFC #2919 asks for a separate repository. The workspace lives
-  in-tree at `pc-mate/` so reviewers can compare it against this repository's
-  contracts. It shares no Cargo workspace with the Gateway and adds no
-  dependency to the Python package, so moving it later needs no code change.
-- **State.** RFC #2919 asks for SQLite as the recovery source, and events, cases
-  and pending actions now live there. Triage and ticket records are still JSON
-  files, described as a mirror rather than the record. See
-  `docs/rfc-conformance.md`.
+`doctor` checks the configured binaries, the GitHub App credentials when
+`writeMode: approved`, the Feishu CLI and writable state.
 
 ## Verification status
 
-Local verification covers:
+Local:
 
-- `cargo test`, `cargo fmt --all --check`, and
-  `cargo clippy --all-targets -- -D warnings` on Rust `1.95.0` (the version
-  pinned by `rust-toolchain.toml` and used by CI);
-- source payload parsing for GitHub and Feishu;
-- triage invariants, keynotes dedupe/promotion/line budget;
-- proposal parsing: a lesson is recorded only when it has a rule *and* a why;
-- the case state machine, evidence-bound confirmations and approval binding;
-- the read-only guarantee: the `claude` argument vector carries no write tool
-  and `codex` runs under `--sandbox read-only`.
+```text
+cargo test --locked --manifest-path pc-mate/Cargo.toml   # 116 tests
+cargo fmt --manifest-path pc-mate/Cargo.toml --all --check
+cargo clippy --locked --manifest-path pc-mate/Cargo.toml --all-targets -- -D warnings
+```
 
-Real GitHub comments, real Feishu delivery and real model execution have not been
-accepted in this environment. Those require credentials, live platforms, and an
-explicit repository allowlist.
+Not verified in this environment: a real GitHub App installation token, real
+GitHub issue/comment/label writes, real Feishu delivery, real PowerContext
+Scope/Principal enforcement, and real model runs. See
+[`docs/rfc-conformance.md`](docs/rfc-conformance.md) for the remaining gaps.

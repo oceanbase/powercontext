@@ -41,7 +41,7 @@ impl AgentRunner for CodexRunner {
     }
 
     async fn run(&self, run: AgentRun, _agent: &AgentConfig) -> Result<AgentResult> {
-        let hidden = run.cwd.join(".pc-maintainer");
+        let hidden = run.cwd.join(".pc-mate");
         tokio::fs::create_dir_all(&hidden).await?;
         let last_message = hidden.join("codex-last-message.txt");
         let args = self.args_for(&run, &last_message);
@@ -98,6 +98,12 @@ impl CodexRunner {
     fn args_for(&self, run: &AgentRun, last_message: &std::path::Path) -> Vec<String> {
         let mut args = vec![
             "exec".to_string(),
+            // Do not load ~/.codex/config.toml: it can register MCP servers whose tools are not
+            // constrained by the filesystem sandbox. Auth still comes from CODEX_HOME.
+            "--ignore-user-config".to_string(),
+            // Project execpolicy rules can also start processes; the bot has no use for them.
+            "--ignore-rules".to_string(),
+            "--ephemeral".to_string(),
             "--sandbox".to_string(),
             if run.read_only {
                 "read-only".to_string()
@@ -155,6 +161,10 @@ mod tests {
     fn a_read_only_run_is_confined_by_the_sandbox_flag() {
         let args = runner().args_for(&run(true), std::path::Path::new("/tmp/m.txt"));
         assert_eq!(sandbox(&args), Some("read-only"));
+        // A user MCP server can perform network writes even when the filesystem is read-only.
+        assert!(args.iter().any(|arg| arg == "--ignore-user-config"));
+        assert!(args.iter().any(|arg| arg == "--ignore-rules"));
+        assert!(args.iter().any(|arg| arg == "--ephemeral"));
         // The prompt arrives on stdin, so a `-` must be the last argument and nothing may follow it.
         assert_eq!(args.last().map(String::as_str), Some("-"));
     }

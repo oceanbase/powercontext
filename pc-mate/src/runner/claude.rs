@@ -67,6 +67,15 @@ impl ClaudeRunner {
             "--output-format".to_string(),
             "stream-json".to_string(),
             "--verbose".to_string(),
+            // MCP tools are outside the built-in tool list; without these flags a project or
+            // user MCP server could still perform writes while the built-in tools are read-only.
+            "--disallowedTools".to_string(),
+            "mcp__*".to_string(),
+            "--strict-mcp-config".to_string(),
+            "--mcp-config".to_string(),
+            "{\"mcpServers\":{}}".to_string(),
+            "--setting-sources".to_string(),
+            String::new(),
         ];
         if run.read_only {
             args.extend(["--tools".to_string(), "Read,Grep,Glob".to_string()]);
@@ -160,6 +169,9 @@ mod tests {
             .iter()
             .any(|arg| arg == "--dangerously-skip-permissions"));
         assert!(!args.iter().any(|arg| arg == "--permission-mode"));
+        assert!(args.iter().any(|arg| arg == "--strict-mcp-config"));
+        assert!(args.iter().any(|arg| arg == "mcp__*"));
+        assert!(!args.iter().any(|arg| arg.contains("powercontext")));
     }
 
     #[test]

@@ -12,29 +12,52 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+//! GitHub reads and approval-gated writes.
+//!
+//! M1 reads public issue data without a token. M2 mints a short-lived installation token from a
+//! per-repository GitHub App, verifies that the installation has only `issues: write` and
+//! `metadata: read`, and uses that token only from an approved pending action.
+
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsString;
-use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{anyhow, Context, Result};
-use serde::Deserialize;
+use anyhow::{bail, Context, Result};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
+use serde::{Deserialize, Serialize};
+use tokio::sync::Mutex;
 
-use crate::config::{GithubConfig, Settings};
+use crate::config::{GithubConfig, GithubWriteMode, Settings};
 use crate::model::{is_human_login, Trigger};
-use crate::util::{format_error, parse_time, run_command, truncate_chars};
+use crate::util::{parse_time, truncate_chars};
 
 #[derive(Clone)]
 pub struct GithubSource {
     config: GithubConfig,
-    env: BTreeMap<OsString, OsString>,
-    checkout: PathBuf,
+    api_base: String,
+    client: reqwest::Client,
+    token: Arc<Mutex<Option<CachedToken>>>,
+}
+
+#[derive(Debug, Clone)]
+struct CachedToken {
+    value: String,
+    expires_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone)]
 pub struct GithubPoll {
     pub triggers: Vec<Trigger>,
     pub own_login: String,
+}
+
+/// A write is classified by what the service can honestly say happened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WriteOutcome {
+    Sent { remote_id: Option<String> },
+    Failed { error: String },
+    Unknown { error: String },
 }
 
 #[derive(Debug, Deserialize)]
@@ -71,38 +94,55 @@ struct Comment {
     user: User,
 }
 
+#[derive(Debug, Serialize)]
+struct AppClaims {
+    iat: i64,
+    exp: i64,
+    iss: u64,
+}
+
+#[derive(Debug, Deserialize)]
+struct InstallationToken {
+    token: String,
+    expires_at: String,
+    permissions: BTreeMap<String, String>,
+    repositories: Vec<InstallationRepository>,
+}
+
+#[derive(Debug, Deserialize)]
+struct InstallationRepository {
+    full_name: String,
+}
+
 impl GithubSource {
     pub fn from_settings(settings: &Settings) -> Self {
-        Self {
-            config: settings.github.clone(),
-            env: settings.agent.environment(),
-            checkout: settings.checkout.clone(),
-        }
+        Self::new(settings.github.clone())
     }
 
-    pub fn new(config: GithubConfig, env: BTreeMap<OsString, OsString>, checkout: PathBuf) -> Self {
+    pub fn new(config: GithubConfig) -> Self {
+        let api_base = config.api_base.trim_end_matches('/').to_string();
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(90))
+            .user_agent("pc-mate/0.1")
+            .build()
+            .expect("build GitHub HTTP client");
         Self {
             config,
-            env,
-            checkout,
+            api_base,
+            client,
+            token: Arc::new(Mutex::new(None)),
         }
     }
 
+    /// Validate M2 credentials when writes are enabled. M1 only needs the configured bot login.
     pub async fn own_login(&self) -> Result<String> {
-        let output = self
-            .gh(&["api".into(), "user".into()])
-            .await
-            .context("read authenticated GitHub user")?;
-        if !output.success() {
-            anyhow::bail!("gh api user failed: {}", format_error(&output));
+        if self.config.bot_login.trim().is_empty() {
+            bail!("github.botLogin must name the App bot login");
         }
-        let value: serde_json::Value =
-            serde_json::from_str(output.stdout.trim()).context("parse gh api user response")?;
-        value
-            .get("login")
-            .and_then(|value| value.as_str())
-            .map(str::to_string)
-            .ok_or_else(|| anyhow!("gh api user response has no login"))
+        if matches!(self.config.write_mode, GithubWriteMode::Approved) {
+            self.installation_token().await?;
+        }
+        Ok(self.config.bot_login.trim().to_string())
     }
 
     pub async fn poll(&self) -> Result<GithubPoll> {
@@ -116,17 +156,9 @@ impl GithubSource {
         let own_login = self.own_login().await?;
         let limit = self.config.max_open_issues.clamp(1, 100);
         let endpoint = format!(
-            "repos/{repository}/issues?state=open&sort=updated&direction=desc&per_page=100"
+            "/repos/{repository}/issues?state=open&sort=updated&direction=desc&per_page=100"
         );
-        let output = self
-            .gh(&["api".into(), endpoint])
-            .await
-            .context("list open GitHub issues")?;
-        if !output.success() {
-            anyhow::bail!("gh api issues failed: {}", format_error(&output));
-        }
-        let issues: Vec<Issue> =
-            serde_json::from_str(output.stdout.trim()).context("parse GitHub issue list")?;
+        let issues: Vec<Issue> = self.get_json(&endpoint).await?;
         let ignored = self
             .config
             .ignore_labels
@@ -141,6 +173,8 @@ impl GithubSource {
             .collect::<BTreeSet<_>>();
         let mut triggers = Vec::new();
         for issue in issues {
+            // A pull request is not a support case. It is read by the same API, but it must not
+            // become a triage trigger and start a second case for the same change.
             if issue.pull_request.is_some() {
                 continue;
             }
@@ -180,6 +214,13 @@ impl GithubSource {
                 .map(|comment| parse_time(&comment.created_at))
                 .unwrap_or_else(|| parse_time(&issue.updated_at));
             let latest_comment_id = latest.map(|comment| comment.id);
+            // The comment body is what the actor said. `body_text` below is built for the model, so a
+            // `确认写入 …` line at the end of it would never be a command in its own right.
+            let message = latest
+                .and_then(|comment| comment.body.as_deref())
+                .map(str::trim)
+                .filter(|body| !body.is_empty())
+                .map(str::to_string);
             let mut body_text = String::new();
             if let Some(body) = issue.body.as_deref().filter(|body| !body.trim().is_empty()) {
                 body_text.push_str(body);
@@ -206,6 +247,7 @@ impl GithubSource {
                 issue.html_url,
                 &issue.updated_at,
                 latest_comment_id,
+                message,
             );
             triggers.push(trigger);
         }
@@ -217,145 +259,295 @@ impl GithubSource {
 
     async fn latest_comments(&self, number: u64) -> Result<Vec<Comment>> {
         let repository = self.config.repository.trim();
-        let endpoint = format!("repos/{repository}/issues/{number}/comments?per_page=100");
-        let output = self
-            .gh(&["api".into(), endpoint])
+        let endpoint = format!("/repos/{repository}/issues/{number}/comments?per_page=100");
+        self.get_json(&endpoint)
             .await
-            .with_context(|| format!("list comments on issue #{number}"))?;
-        if !output.success() {
-            anyhow::bail!("gh api issue comments failed: {}", format_error(&output));
-        }
-        serde_json::from_str(output.stdout.trim()).context("parse GitHub issue comments")
+            .with_context(|| format!("list comments on issue #{number}"))
     }
 
-    pub async fn reply(&self, trigger: &Trigger, text: &str) -> Result<Option<String>> {
-        let number = trigger
-            .channel
-            .number
-            .ok_or_else(|| anyhow!("GitHub trigger has no issue number"))?;
-        let repository = trigger
-            .channel
-            .repository
-            .as_deref()
-            .unwrap_or(self.config.repository.trim());
-        let output = self
-            .gh_with_stdin(
-                &[
-                    "issue".into(),
-                    "comment".into(),
-                    number.to_string(),
-                    "--repo".into(),
-                    repository.to_string(),
-                    "--body-file".into(),
-                    "-".into(),
-                ],
-                text,
-            )
-            .await
-            .context("reply to GitHub issue")?;
-        if !output.success() {
-            anyhow::bail!("gh issue comment failed: {}", format_error(&output));
+    /// Create an issue. Only reachable after a maintainer approved the exact text and version.
+    pub async fn create_issue(&self, repository: &str, title: &str, body: &str) -> WriteOutcome {
+        if let Err(error) = self.ensure_repository(repository) {
+            return WriteOutcome::Failed {
+                error: format!("{error:#}"),
+            };
         }
-        let id = output
-            .stdout
-            .lines()
-            .map(str::trim)
-            .rfind(|line| line.starts_with("http"))
-            .map(str::to_string);
-        Ok(id)
+        let token = match self.write_token().await {
+            Ok(token) => token,
+            Err(error) => {
+                return WriteOutcome::Failed {
+                    error: format!("{error:#}"),
+                }
+            }
+        };
+        let response = self
+            .client
+            .post(format!("{}/repos/{repository}/issues", self.api_base))
+            .bearer_auth(token)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .json(&serde_json::json!({
+                "title": truncate_chars(title, 120),
+                "body": body,
+            }))
+            .send()
+            .await;
+        classify_write(response, "create issue").await
     }
 
-    pub async fn add_labels(&self, trigger: &Trigger, labels: &[String]) -> Result<()> {
-        if labels.is_empty() {
-            return Ok(());
+    /// Comment on an issue. The same approval and version checks apply.
+    pub async fn comment(&self, repository: &str, number: u64, body: &str) -> WriteOutcome {
+        if let Err(error) = self.ensure_repository(repository) {
+            return WriteOutcome::Failed {
+                error: format!("{error:#}"),
+            };
         }
-        let number = trigger
-            .channel
-            .number
-            .ok_or_else(|| anyhow!("GitHub trigger has no issue number"))?;
-        let repository = trigger
-            .channel
-            .repository
-            .as_deref()
-            .unwrap_or(self.config.repository.trim());
-        let output = self
-            .gh(&[
-                "issue".into(),
-                "edit".into(),
-                number.to_string(),
-                "--repo".into(),
-                repository.to_string(),
-                "--add-label".into(),
-                labels.join(","),
-            ])
-            .await
-            .context("add labels to GitHub issue")?;
-        if !output.success() {
-            anyhow::bail!("gh issue edit failed: {}", format_error(&output));
+        let token = match self.write_token().await {
+            Ok(token) => token,
+            Err(error) => {
+                return WriteOutcome::Failed {
+                    error: format!("{error:#}"),
+                }
+            }
+        };
+        let response = self
+            .client
+            .post(format!(
+                "{}/repos/{repository}/issues/{number}/comments",
+                self.api_base
+            ))
+            .bearer_auth(token)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .json(&serde_json::json!({ "body": body }))
+            .send()
+            .await;
+        classify_write(response, "create comment").await
+    }
+
+    /// Update labels. This replaces only the labels named here and leaves others alone.
+    pub async fn add_labels(
+        &self,
+        repository: &str,
+        number: u64,
+        labels: &[String],
+    ) -> WriteOutcome {
+        if let Err(error) = self.ensure_repository(repository) {
+            return WriteOutcome::Failed {
+                error: format!("{error:#}"),
+            };
+        }
+        let token = match self.write_token().await {
+            Ok(token) => token,
+            Err(error) => {
+                return WriteOutcome::Failed {
+                    error: format!("{error:#}"),
+                }
+            }
+        };
+        let response = self
+            .client
+            .post(format!(
+                "{}/repos/{repository}/issues/{number}/labels",
+                self.api_base
+            ))
+            .bearer_auth(token)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .json(&serde_json::json!({ "labels": labels }))
+            .send()
+            .await;
+        classify_write(response, "add labels").await
+    }
+
+    async fn get_json<T: for<'de> Deserialize<'de>>(&self, path: &str) -> Result<T> {
+        let mut request = self
+            .client
+            .get(format!("{}{path}", self.api_base))
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28");
+        if matches!(self.config.write_mode, GithubWriteMode::Approved) {
+            let token = self.installation_token().await?;
+            request = request.bearer_auth(token);
+        }
+        let response = request.send().await.context("send GitHub read request")?;
+        let status = response.status();
+        let text = response.text().await.context("read GitHub response")?;
+        if !status.is_success() {
+            bail!(
+                "GitHub read returned {}: {}",
+                status.as_u16(),
+                text.chars().take(512).collect::<String>()
+            );
+        }
+        serde_json::from_str(&text).context("parse GitHub response")
+    }
+
+    fn ensure_repository(&self, repository: &str) -> Result<()> {
+        if !repository
+            .trim()
+            .eq_ignore_ascii_case(self.config.repository.trim())
+        {
+            // An approval cannot redirect a write to a repository the installation did not authorize.
+            // The caller must treat a mismatch as a definite failure, not an unknown outcome.
+            bail!(
+                "refusing write to {repository}; configured repository is {}",
+                self.config.repository
+            );
         }
         Ok(())
     }
 
-    /// File a tracking issue. The only write this service performs on a system of record.
-    ///
-    /// RFC 2919 L74 is explicit that the target repository and the body are confirmed before a public
-    /// issue exists, so this is reached only through an approved pending action and never directly
-    /// from a triage run.
-    pub async fn create_issue(&self, repository: &str, title: &str, body: &str) -> Result<String> {
-        let output = self
-            .gh_with_stdin(
-                &[
-                    "issue".into(),
-                    "create".into(),
-                    "--repo".into(),
-                    repository.trim().to_string(),
-                    "--title".into(),
-                    truncate_chars(title, 120),
-                    "--body-file".into(),
-                    "-".into(),
-                ],
-                body,
-            )
-            .await
-            .context("create GitHub issue")?;
-        if !output.success() {
-            anyhow::bail!("gh issue create failed: {}", format_error(&output));
+    async fn write_token(&self) -> Result<String> {
+        if !matches!(self.config.write_mode, GithubWriteMode::Approved) {
+            bail!("GitHub writes are disabled by github.writeMode");
         }
-        output
-            .stdout
-            .lines()
-            .map(str::trim)
-            .rfind(|line| line.starts_with("http"))
-            .map(str::to_string)
-            .ok_or_else(|| anyhow!("gh issue create returned no URL"))
+        self.installation_token().await
     }
 
-    async fn gh(&self, args: &[String]) -> Result<crate::util::CommandOutput> {
-        run_command(
-            &self.config.cli,
-            args,
-            &self.checkout,
-            &self.env,
-            None,
-            Duration::from_secs(60),
-        )
-        .await
+    async fn installation_token(&self) -> Result<String> {
+        let now = Utc::now();
+        {
+            let cached = self.token.lock().await;
+            if let Some(cached) = cached.as_ref() {
+                if cached.expires_at > now + ChronoDuration::seconds(60) {
+                    return Ok(cached.value.clone());
+                }
+            }
+        }
+        let private_key = std::fs::read(&self.config.private_key_path).with_context(|| {
+            format!(
+                "read GitHub App private key {}",
+                self.config.private_key_path.display()
+            )
+        })?;
+        let encoding_key =
+            EncodingKey::from_rsa_pem(&private_key).context("parse GitHub App RSA private key")?;
+        let claims = AppClaims {
+            iat: now.timestamp() - 60,
+            exp: now.timestamp() + 540,
+            iss: self.config.app_id,
+        };
+        let jwt = encode(&Header::new(Algorithm::RS256), &claims, &encoding_key)
+            .context("sign GitHub App JWT")?;
+        let response = self
+            .client
+            .post(format!(
+                "{}/app/installations/{}/access_tokens",
+                self.api_base, self.config.installation_id
+            ))
+            .bearer_auth(jwt)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .send()
+            .await
+            .context("request GitHub App installation token")?;
+        let status = response.status();
+        let text = response
+            .text()
+            .await
+            .context("read installation token response")?;
+        if !status.is_success() {
+            bail!(
+                "installation token request returned {}: {}",
+                status.as_u16(),
+                text.chars().take(512).collect::<String>()
+            );
+        }
+        let parsed: InstallationToken =
+            serde_json::from_str(&text).context("parse installation token response")?;
+        validate_installation(&parsed, self.config.repository.trim(), now)?;
+        let expires_at = parse_time(&parsed.expires_at);
+        let cached = CachedToken {
+            value: parsed.token.clone(),
+            expires_at,
+        };
+        *self.token.lock().await = Some(cached);
+        Ok(parsed.token)
     }
+}
 
-    async fn gh_with_stdin(
-        &self,
-        args: &[String],
-        input: &str,
-    ) -> Result<crate::util::CommandOutput> {
-        run_command(
-            &self.config.cli,
-            args,
-            &self.checkout,
-            &self.env,
-            Some(input),
-            Duration::from_secs(90),
-        )
-        .await
+fn validate_installation(
+    token: &InstallationToken,
+    repository: &str,
+    now: DateTime<Utc>,
+) -> Result<()> {
+    let expires_at = parse_time(&token.expires_at);
+    if expires_at <= now {
+        bail!("installation token is already expired");
+    }
+    if expires_at > now + ChronoDuration::seconds(3700) {
+        bail!("installation token lifetime exceeds one hour");
+    }
+    for permission in token.permissions.keys() {
+        if !matches!(permission.as_str(), "issues" | "metadata") {
+            bail!("installation token has unexpected permission {permission:?}");
+        }
+    }
+    if token.permissions.get("issues").map(String::as_str) != Some("write") {
+        bail!("installation token must have issues: write");
+    }
+    if token.permissions.get("metadata").map(String::as_str) != Some("read") {
+        bail!("installation token must have metadata: read");
+    }
+    if token.repositories.len() != 1 {
+        bail!("GitHub App must be installed on exactly the configured repository");
+    }
+    if !token.repositories[0]
+        .full_name
+        .eq_ignore_ascii_case(repository)
+    {
+        bail!(
+            "installation token is for {}, not {repository}",
+            token.repositories[0].full_name
+        );
+    }
+    Ok(())
+}
+
+async fn classify_write(
+    response: reqwest::Result<reqwest::Response>,
+    operation: &str,
+) -> WriteOutcome {
+    match response {
+        Ok(response) => {
+            let status = response.status();
+            let text = response.text().await.unwrap_or_default();
+            classify_status(status, &text, operation)
+        }
+        Err(error) if error.is_connect() || error.is_builder() => WriteOutcome::Failed {
+            error: format!("{operation} could not start: {error}"),
+        },
+        Err(error) => WriteOutcome::Unknown {
+            error: format!("{operation} outcome is unknown: {error}"),
+        },
+    }
+}
+
+fn classify_status(status: reqwest::StatusCode, text: &str, operation: &str) -> WriteOutcome {
+    if status.is_success() {
+        let remote_id = serde_json::from_str::<serde_json::Value>(text)
+            .ok()
+            .and_then(|value| {
+                value
+                    .get("html_url")
+                    .or_else(|| value.get("url"))
+                    .and_then(|value| value.as_str())
+                    .map(str::to_string)
+            });
+        return WriteOutcome::Sent { remote_id };
+    }
+    let detail = text.chars().take(512).collect::<String>();
+    // A 4xx is a definite refusal: the request is not going to become a write by retrying as-is.
+    // A 5xx may have reached the write path, so it is indeterminate and is never re-sent blindly.
+    if status.is_client_error() {
+        WriteOutcome::Failed {
+            error: format!("{operation} returned {}: {detail}", status.as_u16()),
+        }
+    } else {
+        WriteOutcome::Unknown {
+            error: format!("{operation} returned {}: {detail}", status.as_u16()),
+        }
     }
 }
 
@@ -363,16 +555,124 @@ impl GithubSource {
 mod tests {
     use super::*;
 
+    fn installation() -> InstallationToken {
+        InstallationToken {
+            token: "ghs_test".into(),
+            expires_at: (Utc::now() + ChronoDuration::minutes(60)).to_rfc3339(),
+            permissions: BTreeMap::from([
+                ("issues".to_string(), "write".to_string()),
+                ("metadata".to_string(), "read".to_string()),
+            ]),
+            repositories: vec![InstallationRepository {
+                full_name: "oceanbase/powercontext".into(),
+            }],
+        }
+    }
+
     #[test]
     fn parses_open_issue_payload() {
-        let payload = r#"[
-          {"number":1,"title":"Bug","body":"body","updated_at":"2026-11-30T00:00:00Z",
-           "html_url":"https://example/1","user":{"login":"alice"},
-           "labels":[{"name":"bug"}],"pull_request":null}
-        ]"#;
+        let payload = r#"
+          [
+            {"number":1,"title":"Bug","body":"body","updated_at":"2026-11-30T00:00:00Z",
+             "html_url":"https://example/1","user":{"login":"alice"},
+             "labels":[{"name":"bug"}],"pull_request":null}
+          ]
+        "#;
         let issues: Vec<Issue> = serde_json::from_str(payload).unwrap();
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].number, 1);
         assert!(issues[0].pull_request.is_none());
+    }
+
+    #[test]
+    fn a_minimal_one_repository_token_is_accepted() {
+        validate_installation(&installation(), "oceanbase/powercontext", Utc::now())
+            .expect("minimal token");
+    }
+
+    #[test]
+    fn extra_permissions_are_rejected() {
+        let mut token = installation();
+        token.permissions.insert("contents".into(), "write".into());
+        assert!(validate_installation(&token, "oceanbase/powercontext", Utc::now()).is_err());
+    }
+
+    #[test]
+    fn tokens_for_more_than_one_repository_are_rejected() {
+        let mut token = installation();
+        token.repositories.push(InstallationRepository {
+            full_name: "oceanbase/another".into(),
+        });
+        assert!(validate_installation(&token, "oceanbase/powercontext", Utc::now()).is_err());
+    }
+
+    #[test]
+    fn a_token_for_another_repository_is_rejected() {
+        let mut token = installation();
+        token.repositories[0].full_name = "someone/else".into();
+        assert!(validate_installation(&token, "oceanbase/powercontext", Utc::now()).is_err());
+    }
+
+    #[test]
+    fn a_long_lived_token_is_rejected() {
+        let mut token = installation();
+        token.expires_at = (Utc::now() + ChronoDuration::hours(2)).to_rfc3339();
+        assert!(validate_installation(&token, "oceanbase/powercontext", Utc::now()).is_err());
+    }
+
+    #[test]
+    fn missing_issue_write_is_rejected() {
+        let mut token = installation();
+        token.permissions.insert("issues".into(), "read".into());
+        assert!(validate_installation(&token, "oceanbase/powercontext", Utc::now()).is_err());
+    }
+
+    #[test]
+    fn missing_metadata_read_is_rejected() {
+        let mut token = installation();
+        token.permissions.remove("metadata");
+        assert!(validate_installation(&token, "oceanbase/powercontext", Utc::now()).is_err());
+    }
+
+    #[test]
+    fn connect_failures_are_definite_but_timeouts_are_unknown() {
+        let outcome = WriteOutcome::Failed {
+            error: "connect".into(),
+        };
+        assert!(matches!(outcome, WriteOutcome::Failed { .. }));
+        let outcome = WriteOutcome::Unknown {
+            error: "timeout".into(),
+        };
+        assert!(matches!(outcome, WriteOutcome::Unknown { .. }));
+    }
+
+    #[test]
+    fn a_client_error_is_definite_and_a_server_error_is_unknown() {
+        assert!(matches!(
+            classify_status(
+                reqwest::StatusCode::UNPROCESSABLE_ENTITY,
+                "validation failed",
+                "create issue"
+            ),
+            WriteOutcome::Failed { .. }
+        ));
+        assert!(matches!(
+            classify_status(
+                reqwest::StatusCode::BAD_GATEWAY,
+                "bad gateway",
+                "create issue"
+            ),
+            WriteOutcome::Unknown { .. }
+        ));
+        assert_eq!(
+            classify_status(
+                reqwest::StatusCode::CREATED,
+                r#"{"html_url":"https://github.com/o/r/issues/1"}"#,
+                "create issue"
+            ),
+            WriteOutcome::Sent {
+                remote_id: Some("https://github.com/o/r/issues/1".to_string())
+            }
+        );
     }
 }

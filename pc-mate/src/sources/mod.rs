@@ -12,28 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use anyhow::Result;
-
-use crate::config::Settings;
-use crate::model::{Source, Trigger};
-
 pub mod feishu;
 pub mod github;
 
 pub use feishu::{FeishuEventStream, FeishuSource};
 pub use github::GithubSource;
-
-pub async fn reply(settings: &Settings, trigger: &Trigger, text: &str) -> Result<Option<String>> {
-    match trigger.source {
-        Source::Github => {
-            GithubSource::from_settings(settings)
-                .reply(trigger, text)
-                .await
-        }
-        Source::Feishu => {
-            FeishuSource::from_settings(settings)
-                .reply(trigger, text)
-                .await
-        }
-    }
-}

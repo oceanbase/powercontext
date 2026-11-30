@@ -115,6 +115,7 @@ CREATE TABLE IF NOT EXISTS pending_actions (
     target                TEXT NOT NULL,
     content               TEXT NOT NULL,
     content_hash          TEXT NOT NULL,
+    case_version          INTEGER NOT NULL,
     status                TEXT NOT NULL,
     approved_by           TEXT,
     approved_hash         TEXT,
@@ -200,6 +201,7 @@ impl Store {
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.execute_batch(SCHEMA)
             .with_context(|| format!("apply schema to {}", path.display()))?;
+        ensure_pending_action_columns(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -208,6 +210,7 @@ impl Store {
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory()?;
         conn.execute_batch(SCHEMA)?;
+        ensure_pending_action_columns(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -582,7 +585,7 @@ impl Store {
         let conn = self.lock()?;
         let mut statement = conn.prepare(&format!(
             "SELECT {ACTION_COLUMNS} FROM pending_actions
-             WHERE status IN ('pending', 'approved', 'unknown') ORDER BY created_at, id"
+             WHERE status IN ('pending', 'approved', 'sending', 'unknown') ORDER BY created_at, id"
         ))?;
         let mut rows = statement.query([])?;
         let mut actions = Vec::new();
@@ -649,8 +652,9 @@ impl Store {
     }
 }
 
-const ACTION_COLUMNS: &str = "id, case_id, target, content, content_hash, status, approved_by, \
-                              approved_hash, approved_case_version, remote_id, created_at, updated_at";
+const ACTION_COLUMNS: &str = "id, case_id, target, content, content_hash, case_version, status, \
+                              approved_by, approved_hash, approved_case_version, remote_id, \
+                              created_at, updated_at";
 
 fn parse_db_time(raw: &str) -> Result<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(raw)
@@ -730,13 +734,14 @@ fn write_action(transaction: &Transaction<'_>, action: &PendingAction) -> Result
     let target = serde_json::to_string(&action.target).context("serialize action target")?;
     transaction.execute(
         "INSERT INTO pending_actions
-            (id, case_id, target, content, content_hash, status, approved_by, approved_hash,
-             approved_case_version, remote_id, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+            (id, case_id, target, content, content_hash, case_version, status, approved_by,
+             approved_hash, approved_case_version, remote_id, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
          ON CONFLICT (id) DO UPDATE SET
             target = excluded.target,
             content = excluded.content,
             content_hash = excluded.content_hash,
+            case_version = excluded.case_version,
             status = excluded.status,
             approved_by = excluded.approved_by,
             approved_hash = excluded.approved_hash,
@@ -749,6 +754,7 @@ fn write_action(transaction: &Transaction<'_>, action: &PendingAction) -> Result
             target,
             action.content,
             action.content_hash,
+            action.case_version,
             action.status.as_str(),
             action.approved_by,
             action.approved_hash,
@@ -763,7 +769,7 @@ fn write_action(transaction: &Transaction<'_>, action: &PendingAction) -> Result
 
 fn read_action(row: &rusqlite::Row<'_>) -> Result<PendingAction> {
     let target: String = row.get(2)?;
-    let status: String = row.get(5)?;
+    let status: String = row.get(6)?;
     let id: String = row.get(0)?;
     Ok(PendingAction {
         id: id.clone(),
@@ -772,15 +778,37 @@ fn read_action(row: &rusqlite::Row<'_>) -> Result<PendingAction> {
             .with_context(|| format!("action {id} holds an unreadable target"))?,
         content: row.get(3)?,
         content_hash: row.get(4)?,
+        case_version: row.get(5)?,
         status: ActionStatus::parse(&status)
             .with_context(|| format!("action {id} holds an unknown status {status:?}"))?,
-        approved_by: row.get(6)?,
-        approved_hash: row.get(7)?,
-        approved_case_version: row.get(8)?,
-        remote_id: row.get(9)?,
-        created_at: parse_db_time(&row.get::<_, String>(10)?)?,
-        updated_at: parse_db_time(&row.get::<_, String>(11)?)?,
+        approved_by: row.get(7)?,
+        approved_hash: row.get(8)?,
+        approved_case_version: row.get(9)?,
+        remote_id: row.get(10)?,
+        created_at: parse_db_time(&row.get::<_, String>(11)?)?,
+        updated_at: parse_db_time(&row.get::<_, String>(12)?)?,
     })
+}
+
+fn ensure_pending_action_columns(conn: &Connection) -> Result<()> {
+    let mut statement = conn.prepare("PRAGMA table_info(pending_actions)")?;
+    let mut rows = statement.query([])?;
+    let mut has_case_version = false;
+    while let Some(row) = rows.next()? {
+        let name: String = row.get(1)?;
+        if name == "case_version" {
+            has_case_version = true;
+        }
+    }
+    if !has_case_version {
+        // An action written before the version binding cannot be tied to the state a reviewer saw.
+        // Defaulting to 0 makes it stale instead of silently approvable.
+        conn.execute(
+            "ALTER TABLE pending_actions ADD COLUMN case_version INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -950,6 +978,7 @@ mod tests {
         let action = PendingAction::new(
             "act_1",
             &case.id,
+            1,
             ActionTarget::GithubIssue {
                 repository: "oceanbase/powercontext".to_string(),
                 title: "startup fails after upgrade".to_string(),
@@ -975,19 +1004,20 @@ mod tests {
             repository: "oceanbase/powercontext".to_string(),
             title: "t".to_string(),
         };
-        let mut sent = PendingAction::new("act_sent", "CASE-1", target.clone(), "sent", now);
+        let mut sent = PendingAction::new("act_sent", "CASE-1", 1, target.clone(), "sent", now);
         let token = sent.token();
         sent.approve("ou_maintainer", &token, 1, now).unwrap();
         sent.mark_sent(Some("https://example/1"), now);
         store.save_action(&sent).unwrap();
 
-        let mut unknown = PendingAction::new("act_unknown", "CASE-1", target.clone(), "lost", now);
+        let mut unknown =
+            PendingAction::new("act_unknown", "CASE-1", 1, target.clone(), "lost", now);
         let token = unknown.token();
         unknown.approve("ou_maintainer", &token, 1, now).unwrap();
         unknown.mark_unknown(now);
         store.save_action(&unknown).unwrap();
 
-        let pending = PendingAction::new("act_pending", "CASE-1", target, "waiting", now);
+        let pending = PendingAction::new("act_pending", "CASE-1", 1, target, "waiting", now);
         store.save_action(&pending).unwrap();
 
         let open: Vec<String> = store
@@ -1012,9 +1042,9 @@ mod tests {
             repository: "oceanbase/powercontext".to_string(),
             title: "startup fails".to_string(),
         };
-        let pending = PendingAction::new("act_p", "CASE-1", target.clone(), "waiting", now);
+        let pending = PendingAction::new("act_p", "CASE-1", 1, target.clone(), "waiting", now);
         store.save_action(&pending).unwrap();
-        let mut sent = PendingAction::new("act_s", "CASE-1", target, "sent", now);
+        let mut sent = PendingAction::new("act_s", "CASE-1", 1, target, "sent", now);
         sent.approve("alice", &sent.token(), 1, now).unwrap();
         sent.mark_sent(Some("https://example/1"), now);
         store.save_action(&sent).unwrap();
