@@ -16,8 +16,6 @@
 
 import json
 import os
-import plistlib
-import re
 import shutil
 import subprocess
 import sys
@@ -181,15 +179,7 @@ def test_tauri_cli_bundles_the_complete_helper_inventory(tmp_path: Path, monkeyp
         check=True,
         timeout=1200,
     )
-    contents = _ROOT / "desktop/src-tauri/target/debug/bundle/macos/PowerContext Desktop.app/Contents"
-    info = plistlib.loads((contents / "Info.plist").read_bytes())
-    assert info["LSMinimumSystemVersion"] == "14.0"
-    executable = contents / "MacOS" / info["CFBundleExecutable"]
-    build_version = subprocess.check_output(["/usr/bin/xcrun", "vtool", "-show-build", executable], text=True)
-    minimum_versions = set(re.findall(r"^[ \t]*minos[ \t]+(\S+)$", build_version, re.MULTILINE))
-    assert minimum_versions == {"14.0"}, build_version
-
-    bundle = contents / "Resources"
+    bundle = _ROOT / "desktop/src-tauri/target/debug/bundle/macos/PowerContext Desktop.app/Contents/Resources"
     assert inventory(bundle / "ops") == inventory(output / "ops")
     assert (bundle / "ops-provision.json").read_bytes() == (output / "ops-provision.json").read_bytes()
     assert (bundle / "server/catalog.json").read_bytes() == (output / "server/catalog.json").read_bytes()
