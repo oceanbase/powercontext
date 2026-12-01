@@ -225,6 +225,9 @@ Profile 的候选审核复用 `/v1/candidates/*`。
 }
 ```
 
+`invalid_request` 的 `details` 在路由拒绝已知的请求级条件时可能包含 `{"reason": "<stable-code>"}`。reason 是固定的小写标识
+（例如 `context-binding-required`），不会回显请求内容。Gateway 使用该错误码报告不可重试的拒绝。
+
 Atomic Memory 正文最多为 8192 个 UTF-8 字节，超过限制返回 HTTP `422`。
 旧 citation 读取、修订、停用和集合级并发前提返回 `legacy_memory_operation_unsupported`，不能通过删除并发前提自动重试。
 新内容编辑缺少 `If-Match` 返回 `428`，版本过期返回 `412`；合并和生命周期状态冲突返回 `409`。

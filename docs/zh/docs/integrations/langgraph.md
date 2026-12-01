@@ -143,7 +143,7 @@ debug 级别记录。Memory 工具返回简短的 `(PowerContext unavailable: ..
 
 graph 的模型请求经过 PowerContext gateway 时，gateway 为每次模型调用准备并注入上下文；设置 `PC_GATEWAY_SEDIMENT=on` 后，
 gateway 也会采集这一轮。Core 检查 gateway 转发的每个请求，拒绝不是 gateway 注入的 prepared-context 块，
-在每种隐私模式下都是如此：Core 返回 HTTP 422，gateway 返回 HTTP 503 `gate_paused`。本包有两处会产生这样的块：
+在每种隐私模式下都是如此：Core 返回 HTTP 422，gateway 返回不可重试的 HTTP 400 `gate_rejected`，`reason_codes` 为 `["context-binding-required"]`。本包有两处会产生这样的块：
 
 - `PowerContextRecall` 向每次模型输入添加一个。不要使用这个 hook。
 - `powercontext_context` 的工具结果带有一个。它留在 `messages` 历史中，使 Core 拒绝该 thread 之后的每个请求。

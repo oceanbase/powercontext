@@ -22,6 +22,7 @@ use std::time::Duration;
 
 /// Cap how much of a rejected response body is retained for diagnostics.
 const MAX_GATE_ERROR_BODY: usize = 8 * 1024;
+const ERROR_BODY_TIMEOUT: Duration = Duration::from_secs(2);
 
 async fn bounded_error_body(mut response: reqwest::Response) -> Vec<u8> {
     let mut body = Vec::new();
@@ -115,7 +116,10 @@ impl HttpGateClient {
                 };
                 if !response.status().is_success() {
                     let status = response.status().as_u16();
-                    let body = bounded_error_body(response).await;
+                    let body =
+                        tokio::time::timeout(ERROR_BODY_TIMEOUT, bounded_error_body(response))
+                            .await
+                            .unwrap_or_default();
                     return Err(GateError::GateRejected(gate_rejection(status, &body)));
                 }
                 let bytes = match response.bytes().await {

@@ -69,7 +69,7 @@ framework observations. Do not sum the three units or count delivery events as a
 | Call `release_authorized` or `degraded`, observed upstream status < 400 | `success` |
 | Same terminals with observed upstream status >= 400 | `failure` |
 | Same terminals with missing upstream status | null |
-| Call `blocked`, `withheld`, `admission_expired` | `blocked` |
+| Call `blocked`, `withheld`, `admission_expired`, `gate_rejected` | `blocked` |
 | Call `send_indeterminate`, `not_sent`, `gate_paused`, or a confirmed `stopped` cause | `failure` |
 | Call `abandoned`, regardless of observed interruption intent/deadline | null |
 | Attempt `delivered` | `success` |
@@ -143,9 +143,10 @@ The `call` record contains `terminal`, `sending`, `attempts`, `upstream_status`,
 `interruption`, `internal`, `core_status`, `core_error_code`, `core_reason`, and timing fields. `internal` is true when
 the host marked the request with `X-PowerContext-Turn: internal`; the request is still checked and forwarded, but it is
 never prepared, injected, replayed or captured as a turn. `core_status`, `core_error_code` and `core_reason` are present
-only when Core rejected a context check with a 4xx; they carry the HTTP status, Core's error code and its bounded reason
-code, never request content. Terminal values are `release_authorized`, `blocked`, `withheld`,
-`send_indeterminate`, `not_sent`, `gate_paused`, `degraded`, `admission_expired`, and `abandoned`.
+only when Core rejected a context check with HTTP 400 or 422; they carry the HTTP status, Core's error code and its bounded
+reason code, never request content. Terminal values are `release_authorized`, `blocked`, `withheld`,
+`send_indeterminate`, `not_sent`, `gate_paused`, `gate_rejected`, `degraded`, `admission_expired`, and `abandoned`.
+`gate_rejected` is Core's non-retryable 400/422 request rejection; it is classified as `blocked`, not as a retryable pause.
 A known lifecycle stop is encoded as `{"stopped":"deadline_exceeded"}`, `{"stopped":"gateway_shutdown"}`,
 or `{"stopped":"request_cancelled"}`.
 Lifecycle snapshots and evidence share `ExecutionTerminal` and `ModelSendState` from `pc-gateway-types`;
@@ -252,8 +253,9 @@ required. The JSON schema is separate from the Server's allowlisted Python log f
 The Gateway's client-visible HTTP 503 `gate_paused` body normalizes `detail` for Core-unavailable errors to
 `gate_unavailable`, and for malformed Core-response errors to `malformed_gate_response`, instead of exposing raw
 diagnostic text. Clients must not depend on the former free-form detail; use the status and `decision` for handling.
-A Core 4xx check rejection is instead a non-retryable HTTP 400 body with `decision=gate_rejected`,
-Core's `code` when available, and `reason_codes`; retrying the same request cannot succeed.
+A Core 400/422 request rejection is instead a non-retryable HTTP 400 body with `decision=gate_rejected`,
+Core's `code` when available, and `reason_codes`; a missing or unusable Core code falls back to
+`core_http_<status>`. 401/403, 408, 409, 413 and 429 stay on the retryable `gate_paused` path.
 Custom embedding sinks must keep synchronous callbacks bounded, nonblocking and free of I/O; route blocking writers
 through `JsonEvidenceSink` and keep one sink per host. Custom writers must return I/O errors without panicking.
 Rust integrations consume the nested per-field `CallEvidence.usage` instead of the demo record's former flat token/completeness fields. There is no production record-store migration. They must replace `RawResponse.ttft_ms` with the explicit first-byte/completion fields and handle

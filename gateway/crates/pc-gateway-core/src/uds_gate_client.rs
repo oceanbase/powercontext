@@ -34,6 +34,8 @@ use tokio::net::UnixStream;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
+const ERROR_BODY_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_GATE_ERROR_BODY: usize = 8 * 1024;
 const MAX_IDLE_CONNECTIONS: usize = 8;
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
@@ -262,7 +264,38 @@ async fn read_response(rd: &mut ReadHalf<UnixStream>) -> Result<(u16, Vec<u8>, b
 
     let success = (200..300).contains(&status);
     let mut rest = buf.split_off(header_end + 4);
-    match read_body(rd, &mut rest, chunked, content_length, keep_alive).await {
+    let body_result = if success {
+        read_body(
+            rd,
+            &mut rest,
+            chunked,
+            content_length,
+            keep_alive,
+            MAX_BODY_BYTES,
+        )
+        .await
+    } else {
+        // A stalled error body must not delay the decision past the short diagnostic deadline.
+        // The request-wide timer and this one both guard the same read; a timeout keeps the
+        // status-only rejection instead of becoming a retryable transport failure.
+        match tokio::time::timeout(
+            ERROR_BODY_TIMEOUT,
+            read_body(
+                rd,
+                &mut rest,
+                chunked,
+                content_length,
+                keep_alive,
+                MAX_GATE_ERROR_BODY,
+            ),
+        )
+        .await
+        {
+            Ok(result) => result,
+            Err(_) => Ok((Vec::new(), false)),
+        }
+    };
+    match body_result {
         Ok((body, reusable)) if success => Ok((status, body, reusable)),
         // A rejection already carries the decision; a truncated error body must not turn it
         // into a retryable transport failure.
@@ -280,6 +313,7 @@ async fn read_body(
     chunked: bool,
     content_length: Option<usize>,
     mut keep_alive: bool,
+    limit: usize,
 ) -> Result<(Vec<u8>, bool), GateError> {
     let body = if chunked {
         // chunked：读完 0-chunk 后必须消费 trailer（至少终止空行），
@@ -292,7 +326,7 @@ async fn read_body(
     } else {
         let len = content_length.unwrap_or(rest.len());
         // P2 review：Content-Length 声明值超预算时立即拒绝，不读完再拒。
-        if len > MAX_BODY_BYTES {
+        if len > limit {
             return Err(GateError::Malformed("uds body too large".into()));
         }
         if rest.len() < len {
@@ -308,7 +342,7 @@ async fn read_body(
             std::mem::take(rest)
         }
     };
-    if body.len() > MAX_BODY_BYTES {
+    if body.len() > limit {
         return Err(GateError::Malformed("uds body too large".into()));
     }
     Ok((body, keep_alive))

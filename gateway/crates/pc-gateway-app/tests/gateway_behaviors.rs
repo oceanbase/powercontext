@@ -763,11 +763,28 @@ async fn a_check_rejection_names_core_reason_and_does_not_retry() {
     assert!(gateway.peers.sent.lock().unwrap().is_empty());
     assert_eq!(gateway.peers.checks.lock().unwrap().len(), 1);
 
-    *gateway.peers.reject_check.lock().unwrap() = Some((500, json!({"detail": "unavailable"})));
-    let retryable = gateway.post("chat/completions", &body).await;
-    assert_eq!(retryable.status(), 503);
-    let retryable_payload: Value = retryable.json().await.unwrap();
-    assert_eq!(retryable_payload["decision"], "gate_paused");
+    for status in [401, 403, 408, 409, 413, 429, 500] {
+        *gateway.peers.reject_check.lock().unwrap() = Some((
+            status,
+            json!({"error": {"code": "invalid_request", "details": {"reason": "temporary"}}}),
+        ));
+        let retryable = gateway.post("chat/completions", &body).await;
+        assert_eq!(retryable.status(), 503, "status {status}");
+        let retryable_payload: Value = retryable.json().await.unwrap();
+        assert_eq!(
+            retryable_payload["decision"], "gate_paused",
+            "status {status}"
+        );
+    }
+
+    // A proxy page with the same status is not Core's request-level rejection.
+    *gateway.peers.reject_check.lock().unwrap() = Some((422, json!({"detail": "proxy page"})));
+    let proxy = gateway.post("chat/completions", &body).await;
+    assert_eq!(proxy.status(), 503);
+    assert_eq!(
+        proxy.json::<Value>().await.unwrap()["decision"],
+        "gate_paused"
+    );
 
     let deadline = std::time::Instant::now() + Duration::from_secs(2);
     loop {
