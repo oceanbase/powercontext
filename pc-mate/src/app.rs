@@ -501,6 +501,17 @@ impl App {
                 return Err(error);
             }
         }
+        // The approval chat is admitted without a mention so typed approvals work. Anything else
+        // written there is private discussion, not a request addressed to the bot: it must not
+        // become model input, a case, or a reply.
+        if !trigger.addressed {
+            self.state
+                .append_main_log(&format!("ignored unaddressed message: {}", trigger.id))?;
+            self.store
+                .skip(&key, trigger.source.as_str(), &trigger.id, "unaddressed")?;
+            self.state.mark_seen(&trigger.id)?;
+            return Ok(false);
+        }
         // The switch has to stop the work, not just the wish to do it. Reads on `enabled` were
         // missing entirely, so `enabled: false` still ran the model and its replies. The event is
         // recorded as skipped rather than done: nothing was triaged.
@@ -1130,6 +1141,44 @@ mod tests {
             status,
             Some(EventStatus::Skipped),
             "nothing was triaged, so the event is skipped rather than done"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unaddressed_approval_chat_message_never_reaches_the_model() {
+        let temp = tempfile::tempdir().unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut settings = settings_in(&temp);
+        settings.triage.mode = TriageMode::Reply;
+        settings.feishu.approval_chat = "oc_approvals".into();
+        let mut app = App::with_runner(
+            settings,
+            Arc::new(StubRunner {
+                calls: calls.clone(),
+                answer: r#"{"category":"other","decision":"ignore"}"#.to_string(),
+            }),
+        )
+        .unwrap();
+        let trigger = Trigger::feishu(
+            "oc_approvals",
+            "om_private",
+            "alice",
+            "just discussing the release",
+            Utc::now(),
+            false,
+            false,
+            None,
+            None,
+            None,
+        );
+
+        let processed = app.process_trigger_result(trigger.clone()).await.unwrap();
+
+        assert!(!processed);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            app.store().status(&trigger.id).unwrap().map(|(s, _)| s),
+            Some(EventStatus::Skipped)
         );
     }
 
