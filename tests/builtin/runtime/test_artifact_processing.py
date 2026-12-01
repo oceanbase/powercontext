@@ -41,12 +41,14 @@ from powercontext.builtin.runtime.artifact_processing import (
     ArtifactProcessingWorkerOutcome,
     SpawnArtifactProcessingWorkerLauncher,
 )
+from powercontext.builtin.runtime.processing_contracts import WorkerEntrypoint
 
 BINDING = "topic-memory-source-window"
 SPAWN_STARTUP_TIMEOUT_SECONDS = 60.0
 # Completion includes cold imports and natural exit, before any ready-state fault boundary.
 SPAWN_COMPLETION_TIMEOUT_SECONDS = 60.0
 SPAWN_TEST_TIMEOUT_SECONDS = 10.0
+_LARGE_REPORT = ArtifactProcessingWorkerCompletion(held_count=1, hold_codes=("x" * (1024 * 1024),))
 
 
 async def _request(database: AsyncDatabase, scope_id: str) -> None:
@@ -55,8 +57,8 @@ async def _request(database: AsyncDatabase, scope_id: str) -> None:
 
 
 class _CapturingSpawnLauncher:
-    def __init__(self) -> None:
-        self._launcher = SpawnArtifactProcessingWorkerLauncher(_ignore_sigterm)
+    def __init__(self, entrypoint: WorkerEntrypoint | None = None) -> None:
+        self._launcher = SpawnArtifactProcessingWorkerLauncher(entrypoint or _ignore_sigterm)
         self.assignment: ArtifactProcessingWorkAssignment | None = None
         self.process_pid: int | None = None
         self.started = asyncio.Event()
@@ -71,6 +73,14 @@ class _CapturingSpawnLauncher:
 
 def _spawn_success(_assignment: ArtifactProcessingWorkAssignment) -> ArtifactProcessingWorkerCompletion:
     return ArtifactProcessingWorkerCompletion(ArtifactProcessingWorkerOutcome.SUCCEEDED)
+
+
+def _spawn_large_report(_assignment: ArtifactProcessingWorkAssignment) -> ArtifactProcessingWorkerCompletion:
+    return _LARGE_REPORT
+
+
+def _spawn_crash(_assignment: ArtifactProcessingWorkAssignment) -> ArtifactProcessingWorkerCompletion:
+    os._exit(1)
 
 
 def _ignore_sigterm(assignment: ArtifactProcessingWorkAssignment) -> ArtifactProcessingWorkerCompletion:
@@ -177,7 +187,15 @@ async def _wait_until(predicate, *, timeout_seconds: float = 3.0) -> None:
             await asyncio.sleep(0.01)
 
 
-def test_spawn_launcher_runs_a_real_child_process() -> None:
+@pytest.mark.parametrize(
+    "entrypoint, expected",
+    [
+        (_spawn_success, ArtifactProcessingWorkerCompletion()),
+        (_spawn_large_report, _LARGE_REPORT),
+    ],
+    ids=["success", "report-larger-than-pipe"],
+)
+def test_spawn_launcher_runs_a_real_child_process(entrypoint, expected) -> None:
     async def scenario() -> None:
         assignment = ArtifactProcessingWorkAssignment(
             binding_name=BINDING,
@@ -192,14 +210,44 @@ def test_spawn_launcher_runs_a_real_child_process() -> None:
             ),
             worker_id="00000000-0000-4000-8000-000000000001",
         )
-        handle = await SpawnArtifactProcessingWorkerLauncher(_spawn_success).start(assignment)
+        handle = await SpawnArtifactProcessingWorkerLauncher(entrypoint).start(assignment)
+        child_pid = cast(Any, handle)._process.pid
+        assert child_pid is not None
         try:
-            assert (
-                await asyncio.wait_for(handle.wait(), timeout=SPAWN_COMPLETION_TIMEOUT_SECONDS)
-                == ArtifactProcessingWorkerCompletion()
-            )
+            async with asyncio.timeout(SPAWN_COMPLETION_TIMEOUT_SECONDS):
+                assert await handle.wait() == expected
+            _assert_child_reaped(child_pid)
         finally:
             await handle.terminate()
+
+    asyncio.run(scenario())
+
+
+def test_supervisor_reaps_crashed_worker_and_releases_slot(tmp_path) -> None:
+    async def scenario() -> None:
+        config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'spawn-crash.db'}")
+        async with SQLiteProfile.open(config, tables=SHARED_TABLES) as profile:
+            await _request(profile.database, "scope-a")
+            launcher = _CapturingSpawnLauncher(_spawn_crash)
+            async with ArtifactProcessingSupervisor(
+                database=profile.database,
+                bindings=(ArtifactProcessingBinding(BINDING, "topic-memory", launcher, max_workers=1),),
+                lease_mode="single-process",
+                retry_base_seconds=60,
+            ) as supervisor:
+
+                async def worker_failed() -> bool:
+                    return supervisor.family_status["topic-memory"]["failed"] == 1
+
+                await _wait_until(worker_failed, timeout_seconds=SPAWN_COMPLETION_TIMEOUT_SECONDS)
+                status = supervisor.family_status["topic-memory"]
+                assert status["last_error"] == "worker_crash"
+                assert status["used_workers"] == 0
+                assert launcher.process_pid is not None
+                _assert_child_reaped(launcher.process_pid)
+                async with profile.database.transaction() as connection:
+                    intent = await ArtifactProcessingIntentRepository().load(connection, "scope-a", BINDING)
+                assert intent is not None and intent.requested_generation > intent.handled_generation
 
     asyncio.run(scenario())
 

@@ -19,7 +19,9 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from time import perf_counter
 from typing import Any, cast
 
 import pytest
@@ -37,10 +39,13 @@ from powercontext.builtin.scope import ScopeDraft
 from powercontext.sources import SourceSequenceLocator
 
 _MEMORY_TEXT = "The user prefers acceptance tests that exercise spawned workers."
+_PROFILE_TEXT = "The user prefers concise engineering discussions."
 
 
 class _GenerationServer(ThreadingHTTPServer):
     requests: list[dict[str, Any]]
+    memory_started: threading.Event | None = None
+    release_memory: threading.Event | None = None
 
 
 class _GenerationHandler(BaseHTTPRequestHandler):
@@ -49,7 +54,9 @@ class _GenerationHandler(BaseHTTPRequestHandler):
         server = cast(_GenerationServer, self.server)
         server.requests.append(payload)
         request = json.loads(next(message["content"] for message in payload["messages"] if message["role"] == "user"))
-        if "proposal" in request:
+        if "previous_content" in request:
+            output = {"content": _PROFILE_TEXT}
+        elif "proposal" in request:
             output = {
                 "action": "create",
                 "compared_ids": [item["item_id"] for item in request["related"]],
@@ -62,6 +69,10 @@ class _GenerationHandler(BaseHTTPRequestHandler):
                 "reason": "Keep the preference with the supplied Source evidence.",
             }
         else:
+            if server.memory_started is not None and server.release_memory is not None:
+                server.memory_started.set()
+                server.release_memory.wait(timeout=75)
+                return
             output = {
                 "candidates": [
                     {
@@ -227,6 +238,99 @@ def test_spawned_worker_reports_source_window_publication(tmp_path, monkeypatch,
     try:
         asyncio.run(scenario())
     finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+        assert not thread.is_alive()
+
+
+def test_slow_worker_leaves_executor_available_for_profile(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "hermetic-supervisor-key")
+    server = _GenerationServer(("127.0.0.1", 0), _GenerationHandler)
+    server.requests = []
+    memory_started = server.memory_started = threading.Event()
+    release_memory = server.release_memory = threading.Event()
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+
+    async def scenario(executor: ThreadPoolExecutor) -> None:
+        asyncio.get_running_loop().set_default_executor(executor)
+        config = BuiltinConfig(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'worker-executor.db'}"),
+            inference=InferenceConfig(
+                generation_model="openai-chat:gpt-4o-mini",
+                generation_base_url=AnyHttpUrl(f"http://127.0.0.1:{server.server_port}/v1"),
+            ),
+            runtime=RuntimeConfig(
+                artifact_processing_families=("memory", "profile"),
+                generation_concurrency=1,
+                memory_max_workers=1,
+                memory_worker_timeout_seconds=90,
+                profile_max_workers=1,
+                profile_worker_timeout_seconds=60,
+                atomic_memory_related_mode="fts",
+            ),
+        )
+        async with open_builtin_runtime(config) as runtime:
+            assert runtime.scopes is not None and runtime.profiles is not None
+            supervisor = runtime.artifact_processing_supervisor
+            assert supervisor is not None
+            scopes = {}
+            intents = ArtifactProcessingIntentRepository()
+            for family, content in (("memory", _MEMORY_TEXT), ("profile", _PROFILE_TEXT)):
+                scope = await runtime.scopes.create(
+                    ScopeDraft(title=family, summary="Executor isolation", idempotency_key=family)
+                )
+                scopes[family] = scope.scope_id
+                await runtime.sources.for_scope(scope.scope_id).capture(
+                    CaptureSource(source_id=family, content=content, metadata={"role": "user"})
+                )
+            await runtime.profiles.put_policy(scopes["profile"], generation_enabled=True, expected_version=0)
+
+            async def enqueue(family: str) -> None:
+                binding = FAMILY_BINDINGS[family]
+                async with runtime.primary_database.transaction() as connection:
+                    await intents.request(connection, scopes[family], binding)
+                supervisor.wake(binding)
+
+            try:
+                await enqueue("memory")
+                async with asyncio.timeout(60):
+                    while not memory_started.is_set():  # noqa: ASYNC110 - observe the HTTP handler thread
+                        await asyncio.sleep(0.05)
+                assert supervisor.family_status["memory"]["used_workers"] == 1
+                await enqueue("profile")
+
+                started = perf_counter()
+                try:
+                    await asyncio.wait_for(asyncio.to_thread(lambda: None), timeout=3)
+                except TimeoutError:
+                    pytest.fail(f"Default executor work starved for {perf_counter() - started:.3f}s during memory wait")
+                print(f"Default executor work finished in {perf_counter() - started:.3f}s")
+
+                async with asyncio.timeout(45):
+                    while supervisor.family_status["profile"]["completed"] == 0:
+                        status = supervisor.family_status["profile"]
+                        assert status["failed"] == 0 and status["timeouts"] == 0, status
+                        await asyncio.sleep(0.05)
+                print(f"Profile completed in {perf_counter() - started:.3f}s while memory was held")
+                assert supervisor.family_status["memory"]["used_workers"] == 1
+                assert supervisor.family_status["memory"]["completed"] == 0
+                assert supervisor.family_status["profile"]["used_workers"] == 0
+                profile = await runtime.records.for_scope(scopes["profile"]).get_artifact("profile", "profile")
+                assert profile.revision == 1
+                assert profile.content["content"] == f"{_PROFILE_TEXT}\n"
+
+                await asyncio.wait_for(supervisor.close(), timeout=10)
+                assert supervisor.family_status["memory"]["used_workers"] == 0
+            finally:
+                release_memory.set()
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            asyncio.run(scenario(executor))
+    finally:
+        release_memory.set()
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)

@@ -25,6 +25,7 @@ import time
 import traceback as traceback_module
 from collections import deque
 from collections.abc import Awaitable, Callable, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -360,18 +361,23 @@ class _SpawnedWorkerHandle:
     def __init__(self, process: BaseProcess, receiver: _WorkerResultReceiver) -> None:
         self._process = process
         self._receiver = receiver
+        # The pipe must be drained concurrently with reaping. Reserve both
+        # threads for this child so neither wait can delay another launch.
+        self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix=process.name)
         self._closed = False
         self._close_lock = asyncio.Lock()
-        self._join_task: asyncio.Task[None] | None = None
+        self._join_future: asyncio.Future[None] | None = None
+        self._result_future: asyncio.Future[object] | None = None
 
     async def wait(self) -> ArtifactProcessingWorkerCompletion:
-        # Start reaping immediately, but drain the report while join is pending.
-        # Cancellation must retain the join owner through exit-status publication.
-        if self._join_task is None:
-            self._join_task = asyncio.create_task(asyncio.to_thread(self._process.join))
+        join = self._start_join()
+        if self._result_future is None:
+            self._result_future = asyncio.get_running_loop().run_in_executor(self._executor, self._receiver.recv)
+        # Drain the report before awaiting join: send() can block on a full pipe.
+        # Leaving wait() must not cancel the read that termination also owns.
+        await asyncio.wait((self._result_future,))
         try:
-            # Drain the bounded report before joining: send() can block on a full pipe.
-            result = await asyncio.to_thread(self._receiver.recv)
+            result = self._result_future.result()
         except EOFError:
             result = ArtifactProcessingWorkerFailure(
                 stage="worker_process",
@@ -379,7 +385,7 @@ class _SpawnedWorkerHandle:
                 exception_type="WorkerProcessExit",
                 traceback="",
             )
-        await self._join()
+        await asyncio.shield(join)
         await self._close()
         if isinstance(result, ArtifactProcessingWorkerFailure):
             raise _WorkerExecutionError(result)
@@ -402,30 +408,36 @@ class _SpawnedWorkerHandle:
                 self._process.terminate()
                 try:
                     async with asyncio.timeout(_SPAWN_SIGTERM_GRACE_SECONDS):
-                        await self._join()
+                        await asyncio.shield(self._start_join())
                 except TimeoutError:
                     pass
             if self._process.is_alive():
                 self._process.kill()
-            await self._join()
-            self._receiver.close()
-            self._process.close()
-            self._closed = True
+            await asyncio.shield(self._start_join())
+            if self._result_future is not None:
+                # Exiting during send may leave a truncated report. Wait for the
+                # reader to finish before closing its connection.
+                await asyncio.wait((self._result_future,))
+                self._result_future.exception()
+            self._close_resources()
 
-    async def _join(self) -> None:
-        # Cancelling an async waiter cannot stop its executor thread. Keep one
-        # join owner until it publishes the exit status, including on shutdown.
-        if self._join_task is None:
-            self._join_task = asyncio.create_task(asyncio.to_thread(self._process.join))
-        await asyncio.shield(self._join_task)
+    def _start_join(self) -> asyncio.Future[None]:
+        # Retain one join owner through cancellation and shutdown so it can
+        # publish the exit status before the Process is closed.
+        if self._join_future is None:
+            self._join_future = asyncio.get_running_loop().run_in_executor(self._executor, self._process.join)
+        return self._join_future
 
     async def _close(self) -> None:
         async with self._close_lock:
-            if self._closed:
-                return
-            self._receiver.close()
-            self._process.close()
-            self._closed = True
+            if not self._closed:
+                self._close_resources()
+
+    def _close_resources(self) -> None:
+        self._receiver.close()
+        self._process.close()
+        self._executor.shutdown(wait=False)
+        self._closed = True
 
 
 class _WorkerExecutionError(RuntimeError):
