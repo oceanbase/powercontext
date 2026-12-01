@@ -224,16 +224,17 @@ Configure Core and the gateway as well:
   enforcing rules: an enforcing Core withholds a Responses request without `store: false` or without an output limit
   within the target's token budget, and the gateway returns HTTP 400. Restart the gateway after changing the mode,
   because it discovers the mode at startup.
-- For this Responses route, set `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` to a Core target whose endpoint,
-  `openai-responses` protocol and model match the request. Without it, the route returns HTTP 501
-  `responses_route_disabled`. Set `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` to the provider key and
-  `PC_GATEWAY_SEDIMENT=on`. Do not set `PC_GATEWAY_UPSTREAM_URL*`; these legacy variables prevent startup.
-- Set a nonempty `PC_GATEWAY_API_KEY` even on loopback, and set `PC_GATEWAY_CORE_TOKEN` to an authenticated service
-  identity. Core access control must be `enforced`; grant it `gateway.user` on every Scope that requests select with
-  `X-PowerContext-Scope-ID`, not only on `PC_GATEWAY_DEFAULT_SCOPE`, and `server.observer` on the Server resource for
-  `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID` (default `powercontext`). Because this guide enables capture, grant
-  `scope.contributor` (which includes `scope.read`) on those Scopes rather than `scope.viewer`.
-  See [Gateway authentication and target requirements](../operate/deploy-server.md#gateway-model-destination).
+- Core needs a target for the profile that `PC_GATEWAY_UPSTREAM_PROFILE` names (`default` unless set), in every privacy
+  mode. Without one, Core withholds each request with `target_unsupported` and the gateway returns HTTP 400. See
+  [Configure a supported target](../operate/inference-protection.md#configure-a-supported-target).
+- Set `PC_GATEWAY_UPSTREAM_URL_RESPONSES` and `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` to the provider's Responses
+  endpoint and key, and set `PC_GATEWAY_SEDIMENT=on`.
+- When Core enforces authentication, set `PC_GATEWAY_CORE_TOKEN` to an authenticated service identity. Grant it
+  `server.observer` on the Server resource for `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID` (default `powercontext`),
+  and `scope.contributor` (which includes `scope.read`) on `PC_GATEWAY_DEFAULT_SCOPE` and on every Scope
+  that requests select with `X-PowerContext-Scope-ID`. Because this guide enables capture, use `scope.contributor`
+  rather than `scope.viewer`. See
+  [Gateway authentication boundaries](../operate/deploy-server.md#gateway-authentication-boundaries).
 - Set `PC_GATEWAY_DEFAULT_SCOPE` to the Scope for requests without `X-PowerContext-Scope-ID`. If the application does
   not send the header, set it to the Scope the tools resolve, so that they search and write the Memory the gateway
   recalls.
