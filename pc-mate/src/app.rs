@@ -261,7 +261,9 @@ impl App {
                     }
                 }
                 if self.github.is_some() && now >= next_github {
-                    if let Err(error) = self.poll_github(false).await {
+                    // The persisted `initialized` flag makes this safe on every pass: only the first
+                    // poll of a fresh state can enter the baseline branch.
+                    if let Err(error) = self.poll_github(true).await {
                         self.state
                             .append_main_log(&format!("github poll failed: {error:#}"))?;
                     }
@@ -386,7 +388,12 @@ impl App {
         };
         for trigger in poll.triggers {
             if baseline {
-                self.store.skip(&trigger.id, "baseline")?;
+                self.store.skip(
+                    &trigger.id,
+                    trigger.source.as_str(),
+                    &trigger.id,
+                    "baseline",
+                )?;
                 self.state.mark_seen(&trigger.id)?;
                 summary.github_skipped += 1;
                 continue;
@@ -875,7 +882,10 @@ impl App {
 
     /// Find the case a message refers to: an explicit number wins, the thread is the fallback.
     fn lookup_case(&self, trigger: &Trigger) -> Result<Option<Case>> {
-        if let Some(id) = mentioned_case(&trigger.text) {
+        // A case number routes the message. It must come from what the actor typed, not from the
+        // assembled title/body context, or a number quoted in the issue body could outrank the
+        // command in the comment.
+        if let Some(id) = mentioned_case(trigger.command_text()) {
             if let Some(case) = self.store.load_case_by_id(&id)? {
                 return Ok(Some(case));
             }
@@ -962,7 +972,9 @@ impl App {
         let last = self.state.read_meta::<DateTime<Utc>>("keynotes-prune")?;
         let now = Utc::now();
         if self.keynotes.due_for_prune(last, now)? {
-            let report = self.keynotes.prune(false, now)?;
+            // The scheduled path may prune state, but it must not edit repository instructions:
+            // checkout writes need a person who asked for them.
+            let report = self.keynotes.prune_scheduled(now)?;
             self.state.save_meta("keynotes-prune", &now)?;
             self.state.append_main_log(&format!(
                 "keynotes pruned: before={} after={} merged={} promoted={} archived={}",
@@ -1194,6 +1206,101 @@ mod tests {
         assert!(parse_approval(trigger.command_text()).is_some());
         assert!(parse_approval(&trigger.text).is_some());
         assert!(parse_approval("@PC-Mate 确认写入 act_1").is_none());
+    }
+
+    #[test]
+    fn a_case_number_in_the_issue_body_does_not_outrank_the_command() {
+        let temp = tempfile::tempdir().unwrap();
+        let app = App::new(settings_in(&temp)).unwrap();
+        let now = Utc::now();
+        let decoy = crate::case::Case::new("oceanbase/powercontext#2", now);
+        let desired = crate::case::Case::new("oceanbase/powercontext#1", now);
+        app.store().save_case(&decoy).unwrap();
+        app.store().save_case(&desired).unwrap();
+        let trigger = Trigger::github(
+            "oceanbase/powercontext",
+            1,
+            "Fix startup",
+            &format!("body mentions {}", decoy.id),
+            "alice",
+            now,
+            None,
+            "2026-11-30T00:00:00Z",
+            Some(21),
+            Some(format!("{} is still broken", desired.id)),
+        );
+
+        let found = app.lookup_case(&trigger).unwrap().expect("case");
+        assert_eq!(found.id, desired.id);
+    }
+
+    #[tokio::test]
+    async fn an_answered_question_leaves_a_resolvable_case() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut settings = settings_in(&temp);
+        settings.triage.mode = TriageMode::Auto;
+        let mut app = App::with_runner(
+            settings,
+            Arc::new(StubRunner {
+                calls: Arc::new(AtomicUsize::new(0)),
+                answer: r#"{"category":"question","decision":"answer","confidence":0.9,"reply":"Run make install."}"#
+                    .to_string(),
+            }),
+        )
+        .unwrap();
+        let trigger = Trigger::github(
+            "oceanbase/powercontext",
+            1,
+            "How do I start?",
+            "body",
+            "alice",
+            Utc::now(),
+            None,
+            "2026-11-30T00:00:00Z",
+            Some(22),
+            Some("How do I start?".to_string()),
+        );
+
+        assert!(app.process_trigger_result(trigger.clone()).await.unwrap());
+        let case = app
+            .store()
+            .load_case(&case_key(&trigger.channel))
+            .unwrap()
+            .expect("the answered question must leave a case");
+        assert_eq!(case.state, crate::case::CaseState::WaitingReporter);
+    }
+
+    #[tokio::test]
+    async fn a_failed_feishu_reply_marks_the_event_failed() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut settings = settings_in(&temp);
+        settings.feishu.enabled = true;
+        settings.feishu.cli = "pc-mate-no-such-cli".to_string();
+        settings.triage.mode = TriageMode::Reply;
+        let mut app = App::with_runner(
+            settings,
+            Arc::new(StubRunner {
+                calls: Arc::new(AtomicUsize::new(0)),
+                answer: r#"{"category":"question","decision":"answer","confidence":0.9,"reply":"Run make install."}"#
+                    .to_string(),
+            }),
+        )
+        .unwrap();
+        let trigger = Trigger::feishu(
+            "oc_team",
+            "om_1",
+            "ou_alice",
+            "How do I start?",
+            Utc::now(),
+            true,
+            true,
+            None,
+            None,
+        );
+
+        assert!(app.process_trigger_result(trigger.clone()).await.is_err());
+        let status = app.store().status(&trigger.id).unwrap().map(|(s, _)| s);
+        assert_eq!(status, Some(EventStatus::Failed));
     }
 
     #[test]

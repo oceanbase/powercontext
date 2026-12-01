@@ -356,7 +356,23 @@ impl KeynotesManager {
             .unwrap_or(true))
     }
 
+    /// Prune the keynotes and promote rules into the checkout.
+    ///
+    /// This is the manual path (`pc-mate keynotes prune`): the operator asked for the checkout
+    /// write. The scheduled path must use [`Self::prune_scheduled`].
     pub fn prune(&self, dry_run: bool, now: DateTime<Utc>) -> Result<PruneReport> {
+        self.prune_with(dry_run, true, now)
+    }
+
+    /// Prune the keynotes without writing repository instructions.
+    ///
+    /// A scheduled run has no approval behind it, so promotion candidates stay in `keynotes.md`
+    /// (already under the state directory) for a person to promote deliberately.
+    pub fn prune_scheduled(&self, now: DateTime<Utc>) -> Result<PruneReport> {
+        self.prune_with(false, false, now)
+    }
+
+    fn prune_with(&self, dry_run: bool, promote: bool, now: DateTime<Utc>) -> Result<PruneReport> {
         let Some(raw) = self.read()? else {
             return Ok(PruneReport {
                 before_lines: 0,
@@ -382,7 +398,9 @@ impl KeynotesManager {
             let mut keep = Vec::new();
             for item in section.items.drain(..) {
                 match item {
-                    Item::Entry(entry) if entry.seen >= self.config.promote_threshold as u32 => {
+                    Item::Entry(entry)
+                        if promote && entry.seen >= self.config.promote_threshold as u32 =>
+                    {
                         promoted.push(entry.title.clone());
                         promoted_entries.push(entry);
                     }
@@ -863,25 +881,13 @@ fn dedupe(doc: &mut KeynotesDoc, merged: &mut usize) {
         for item in section.items.drain(..) {
             match item {
                 Item::Prose(text) => keep.push(Item::Prose(text)),
-                Item::Entry(mut entry) => {
+                Item::Entry(entry) => {
                     if let Some(existing) = seen
                         .iter_mut()
                         .find(|item| same_rule(&item.title, &entry.title))
                     {
                         *merged += 1;
-                        existing.seen += entry.seen;
-                        if entry.last_seen > existing.last_seen {
-                            existing.last_seen = entry.last_seen;
-                        }
-                        for bullet in entry.bullets.drain(..) {
-                            if !existing
-                                .bullets
-                                .iter()
-                                .any(|item| normalize(item) == normalize(&bullet))
-                            {
-                                existing.bullets.push(bullet);
-                            }
-                        }
+                        merge_entry(existing, &entry);
                     } else {
                         seen.push(entry.clone());
                         keep.push(Item::Entry(entry));
@@ -890,6 +896,36 @@ fn dedupe(doc: &mut KeynotesDoc, merged: &mut usize) {
             }
         }
         section.items = keep;
+    }
+    // The retained document entry is a different value from the `seen` clone used for matching.
+    // Copy the merged count, date and bullets back or pruning drops the duplicate's evidence.
+    for section in &mut doc.sections {
+        for item in &mut section.items {
+            if let Item::Entry(entry) = item {
+                if let Some(updated) = seen
+                    .iter()
+                    .find(|candidate| same_rule(&candidate.title, &entry.title))
+                {
+                    *entry = updated.clone();
+                }
+            }
+        }
+    }
+}
+
+fn merge_entry(existing: &mut LessonEntry, incoming: &LessonEntry) {
+    existing.seen += incoming.seen;
+    if incoming.last_seen > existing.last_seen {
+        existing.last_seen = incoming.last_seen.clone();
+    }
+    for bullet in &incoming.bullets {
+        if !existing
+            .bullets
+            .iter()
+            .any(|item| normalize(item) == normalize(bullet))
+        {
+            existing.bullets.push(bullet.clone());
+        }
     }
 }
 
@@ -1108,6 +1144,41 @@ mod tests {
             .any(|rule| rule.contains("focused test")));
         let agents = std::fs::read_to_string(dir.path().join("AGENTS.md")).unwrap();
         assert!(agents.contains("Promoted keynotes"));
+    }
+
+    #[test]
+    fn a_scheduled_prune_does_not_write_repository_instructions() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = manager(&dir);
+        manager
+            .record("Always run the focused test.", "trap", "test", "", None)
+            .unwrap();
+        manager
+            .record("Always run the focused test.", "trap", "test", "", None)
+            .unwrap();
+
+        let report = manager.prune_scheduled(Utc::now()).unwrap();
+
+        assert!(report.promoted.is_empty());
+        assert!(!dir.path().join("AGENTS.md").exists());
+        let raw = manager.read().unwrap().unwrap();
+        assert!(
+            raw.contains("Always run the focused test."),
+            "the candidate stays in keynotes.md for a person to review"
+        );
+    }
+
+    #[test]
+    fn dedupe_keeps_the_merged_count_and_bullets() {
+        let raw = "# Keynotes\n\n## Rules\n\n**Same rule.**\n- first\n- Seen 1× (2026-01-01).\n\n## More\n\n**Same rule.**\n- second\n- Seen 2× (2026-02-01).\n";
+        let mut doc = parse(raw);
+        let mut merged = 0;
+        dedupe(&mut doc, &mut merged);
+        let rendered = render(&doc);
+        assert_eq!(merged, 1);
+        assert!(rendered.contains("Seen 3×"), "rendered: {rendered}");
+        assert!(rendered.contains("first"));
+        assert!(rendered.contains("second"));
     }
 
     #[test]

@@ -155,15 +155,19 @@ fn trigger_from_issue(
     }
     let author = issue.user.login.as_str();
     let latest = comments.last();
+    // A latest comment from a bot is not a message from the reporter. Falling back to the issue
+    // author would attribute the bot's text to a human and let it pass the maintainer check.
     if latest
-        .map(|comment| comment.user.login.eq_ignore_ascii_case(own_login))
+        .map(|comment| {
+            !is_human_login(&comment.user.login)
+                || comment.user.login.eq_ignore_ascii_case(own_login)
+        })
         .unwrap_or(false)
     {
         return None;
     }
     let actor = latest
         .map(|comment| comment.user.login.as_str())
-        .filter(|login| is_human_login(login) && !login.eq_ignore_ascii_case(own_login))
         .unwrap_or(author);
     if !allowed.is_empty() && !allowed.contains(&actor.to_ascii_lowercase()) {
         return None;
@@ -291,10 +295,30 @@ impl GithubSource {
 
     async fn latest_comments(&self, number: u64) -> Result<Vec<Comment>> {
         let repository = self.config.repository.trim();
-        let endpoint = format!("/repos/{repository}/issues/{number}/comments?per_page=100");
-        self.get_json(&endpoint)
-            .await
-            .with_context(|| format!("list comments on issue #{number}"))
+        let mut page = 1usize;
+        let mut last_page = Vec::new();
+        loop {
+            // The newest comment is on the last page. Reading only page one made comment 100 look
+            // like the latest forever on a long issue.
+            let endpoint =
+                format!("/repos/{repository}/issues/{number}/comments?per_page=100&page={page}");
+            let batch: Vec<Comment> = self
+                .get_json(&endpoint)
+                .await
+                .with_context(|| format!("list comments on issue #{number} (page {page})"))?;
+            if batch.is_empty() {
+                return Ok(last_page);
+            }
+            let complete = batch.len() < 100;
+            last_page = batch;
+            if complete {
+                return Ok(last_page);
+            }
+            page += 1;
+            if page > 100 {
+                bail!("issue #{number} has more than 10,000 comments; refusing to page further");
+            }
+        }
     }
 
     /// Create an issue. Only reachable after a maintainer approved the exact text and version.
@@ -735,5 +759,31 @@ mod tests {
         assert!(crate::outbox::parse_approval(&trigger.text).is_none());
         let approval = crate::outbox::parse_approval(trigger.command_text()).unwrap();
         assert_eq!(approval.action_id, "act_1");
+    }
+
+    #[test]
+    fn a_latest_bot_comment_is_not_attributed_to_the_issue_author() {
+        let issues: Vec<Issue> = serde_json::from_str(
+            r#"[{"number":8,"title":"Fix startup","body":"body","updated_at":"2026-11-30T00:00:00Z","html_url":"https://example/8","user":{"login":"alice"},"labels":[],"pull_request":null}]"#,
+        )
+        .unwrap();
+        let comments: Vec<Comment> = serde_json::from_str(
+            r#"[{"id":12,"body":"确认解决 问题版本=1 版本=1.6.0 结果=ok 证据=log","created_at":"2026-11-30T00:01:00Z","user":{"login":"dependabot[bot]"}}]"#,
+        )
+        .unwrap();
+        let ignored = std::collections::BTreeSet::new();
+        let allowed = std::collections::BTreeSet::new();
+        assert!(
+            trigger_from_issue(
+                &issues[0],
+                &comments,
+                "oceanbase/powercontext",
+                &ignored,
+                &allowed,
+                "pc-mate[bot]",
+            )
+            .is_none(),
+            "a bot comment must not become a maintainer-authored command"
+        );
     }
 }

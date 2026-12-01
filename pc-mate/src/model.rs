@@ -45,6 +45,10 @@ pub struct Channel {
     pub chat_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_id: Option<String>,
+    /// Root message of a Feishu thread. A reply keeps its own `message_id` for delivery and
+    /// deduplication, while the case follows the root so a resolution finds the original report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
     #[serde(default)]
     pub direct: bool,
 }
@@ -57,6 +61,7 @@ impl Channel {
             number: Some(number),
             chat_id: None,
             message_id: None,
+            thread_id: None,
             direct: false,
         }
     }
@@ -68,6 +73,7 @@ impl Channel {
             number: None,
             chat_id: Some(chat_id.into()),
             message_id: Some(message_id.into()),
+            thread_id: None,
             direct,
         }
     }
@@ -159,6 +165,8 @@ impl Trigger {
         url: Option<String>,
         root_id: Option<String>,
     ) -> Self {
+        let mut channel = Channel::feishu(chat_id, message_id, direct);
+        channel.thread_id = root_id.clone().filter(|root| !root.is_empty() && !direct);
         Self {
             id: format!("feishu:{message_id}"),
             source: Source::Feishu,
@@ -167,7 +175,7 @@ impl Trigger {
             text: text.to_string(),
             message: Some(text.to_string()),
             url,
-            channel: Channel::feishu(chat_id, message_id, direct),
+            channel,
             human: true,
             addressed: direct || mentioned,
             meta: serde_json::json!({

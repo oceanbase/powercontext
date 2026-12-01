@@ -239,7 +239,8 @@ impl Workflow {
                             "insufficient-evidence reply failed for {}: {error:#}",
                             trigger.id
                         ))?;
-                        None
+                        self.state.save_triage(&record)?;
+                        return Err(error.context("send insufficient-evidence reply"));
                     }
                 };
                 record.replied = reply_id.is_some();
@@ -279,7 +280,8 @@ impl Workflow {
                             "draft reply failed for {}: {error:#}",
                             trigger.id
                         ))?;
-                        None
+                        self.state.save_triage(&record)?;
+                        return Err(error.context("send draft reply"));
                     }
                 };
                 record.replied = reply_id.is_some();
@@ -307,19 +309,30 @@ impl Workflow {
         let should_reply =
             !matches!(verdict.decision, TriageDecision::Ignore) && !verdict.reply.trim().is_empty();
         if should_reply {
+            // An answered question is a case that can still be resolved by the reporter. Leaving it
+            // `Open` means `process()` treats the run as a non-event and never stores it, so a later
+            // confirmation has nothing to resolve.
+            if case.state == CaseState::Open {
+                move_case(
+                    case,
+                    CaseState::WaitingReporter,
+                    "waiting for the reporter to confirm the answer resolved the problem",
+                    now,
+                )?;
+            }
             let reply = format_reply(&verdict, self.settings.triage.max_reply_chars);
             match self.reply(&trigger, &reply, case).await {
                 Ok(id) => {
-                    record.replied = true;
+                    record.replied = id.is_some();
                     record.reply_id = id;
                 }
                 Err(error) => {
                     self.state
                         .append_main_log(&format!("reply failed for {}: {error:#}", trigger.id))?;
-                    if matches!(self.settings.triage.mode, TriageMode::Reply) {
-                        self.state.save_triage(&record)?;
-                        return Err(error.context("send triage reply"));
-                    }
+                    // A failed Feishu send is not an answer. Persist the stage and let the event be
+                    // retried instead of marking it done with `replied=false`.
+                    self.state.save_triage(&record)?;
+                    return Err(error.context("send triage reply"));
                 }
             }
         }
@@ -468,6 +481,7 @@ impl Workflow {
         // check that binds an approval to what the reviewer saw.
         move_case(case, CaseState::WaitingReporter, reason, Utc::now())?;
 
+        let mut reply_error = None;
         let reply_id = match self.reply(trigger, &posted, case).await {
             Ok(id) => {
                 record.replied = id.is_some();
@@ -479,6 +493,7 @@ impl Workflow {
                     trigger.id
                 ))?;
                 record.replied = false;
+                reply_error = Some(error);
                 None
             }
         };
@@ -541,6 +556,11 @@ impl Workflow {
         }
         if reply_id.is_some() {
             record.reply_id = reply_id;
+        }
+        // The case, ticket and filing are durable at this point. A failed public reply still has to
+        // fail the event, otherwise a later poll would treat the undelivered answer as finished.
+        if let Some(error) = reply_error {
+            return Err(error.context("send proposal reply"));
         }
         if report.state != ReportState::Failed {
             self.record_lesson(ticket, &report)?;

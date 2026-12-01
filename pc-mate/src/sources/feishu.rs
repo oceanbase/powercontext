@@ -343,16 +343,15 @@ pub fn parse_event(value: &Value, config: &FeishuConfig) -> Option<Trigger> {
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    let mentioned = mentions.iter().any(|mention| {
-        let id = mention_id(mention).unwrap_or("");
-        if !config.bot_id.is_empty() && id.eq_ignore_ascii_case(&config.bot_id) {
-            return true;
-        }
-        if !config.app_id.is_empty() && id.eq_ignore_ascii_case(&config.app_id) {
-            return true;
-        }
-        config.bot_id.is_empty() && config.app_id.is_empty()
-    });
+    // Without a configured bot identity there is no way to tell the bot's mention from a mention of
+    // any other group member, so the mention path fails closed. Direct messages do not depend on it.
+    let bot_identity = !config.bot_id.is_empty() || !config.app_id.is_empty();
+    let mentioned = bot_identity
+        && mentions.iter().any(|mention| {
+            let id = mention_id(mention).unwrap_or("");
+            (!config.bot_id.is_empty() && id.eq_ignore_ascii_case(&config.bot_id))
+                || (!config.app_id.is_empty() && id.eq_ignore_ascii_case(&config.app_id))
+        });
     // RFC 2919 L92 excludes full group ingestion. There is no switch to widen this: an unaddressed
     // message in a group is not a trigger, and the only ways in are a mention or a direct message.
     if !direct && !mentioned && !approval_chat {
@@ -373,16 +372,17 @@ pub fn parse_event(value: &Value, config: &FeishuConfig) -> Option<Trigger> {
     }
     if !direct {
         let lower = text.to_ascii_lowercase();
-        let addressed_by_name = mentions.iter().any(|mention| {
-            mention
-                .get("name")
-                .and_then(Value::as_str)
-                .map(|name| {
-                    let name = name.to_ascii_lowercase();
-                    lower.contains(&format!("@{name}"))
-                })
-                .unwrap_or(false)
-        });
+        let addressed_by_name = bot_identity
+            && mentions.iter().any(|mention| {
+                mention
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(|name| {
+                        let name = name.to_ascii_lowercase();
+                        lower.contains(&format!("@{name}"))
+                    })
+                    .unwrap_or(false)
+            });
         if !mentioned && !addressed_by_name && !approval_chat {
             return None;
         }
@@ -534,6 +534,54 @@ mod tests {
         });
         let trigger = parse_event(&event, &config()).unwrap();
         assert_eq!(trigger.text, "@PC-Mate please check");
+    }
+
+    #[test]
+    fn a_group_mention_without_a_bot_identity_is_ignored() {
+        let mut config = config();
+        config.bot_id.clear();
+        config.app_id.clear();
+        let event = serde_json::json!({
+            "event": {
+                "sender": {"sender_id": {"open_id": "ou_alice"}, "sender_type": "user"},
+                "message": {
+                    "message_id": "om_alice",
+                    "chat_id": "oc_team",
+                    "chat_type": "group",
+                    "message_type": "text",
+                    "content": "{\"text\":\"@_user_1 hello\"}",
+                    "mentions": [
+                        {"key":"@_user_1","id":{"open_id":"ou_alice"},"name":"Alice"}
+                    ],
+                    "create_time": "1790000000000"
+                }
+            }
+        });
+        assert!(
+            parse_event(&event, &config).is_none(),
+            "an unidentifiable mention must not admit a group message"
+        );
+    }
+
+    #[test]
+    fn a_direct_message_still_works_without_a_bot_identity() {
+        let mut config = config();
+        config.bot_id.clear();
+        config.app_id.clear();
+        let event = serde_json::json!({
+            "event": {
+                "sender": {"sender_id": {"open_id": "ou_alice"}, "sender_type": "user"},
+                "message": {
+                    "message_id": "om_dm",
+                    "chat_id": "oc_dm",
+                    "chat_type": "p2p",
+                    "message_type": "text",
+                    "content": "{\"text\":\"hello\"}",
+                    "create_time": "1790000000000"
+                }
+            }
+        });
+        assert!(parse_event(&event, &config).is_some());
     }
 
     #[test]

@@ -1,4 +1,4 @@
 /target/
-/.pc-maintainer/
+/.pc-mate/
 *.tmp
 poll.lock

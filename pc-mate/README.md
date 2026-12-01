@@ -129,6 +129,10 @@ Useful inspection commands:
 `triage` defaults to `reply` mode. `--mode auto` additionally asks for an
 implementation proposal; it still changes nothing in the repository.
 
+The scheduled keynotes prune only rewrites state under the state directory. It does
+not promote rules into `checkout/promoteTo`; running `keynotes prune` without
+`--dry-run` is the explicit manual promotion.
+
 ## Settings
 
 See `settings.example.yaml`. The important switches are:

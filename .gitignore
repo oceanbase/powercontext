@@ -1,5 +1,8 @@
 docs/source
 
+# Local pc-mate state. It holds private approval text and SQLite cases.
+/.pc-mate/
+
 # Agent skills are restored from skills-lock.json.
 .agents/skills/
 

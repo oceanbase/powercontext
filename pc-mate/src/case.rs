@@ -51,8 +51,9 @@ pub fn case_key(channel: &Channel) -> String {
         Source::Feishu => {
             let conversation = channel.chat_id.as_deref().unwrap_or("unknown");
             let thread = channel
-                .message_id
+                .thread_id
                 .as_deref()
+                .or(channel.message_id.as_deref())
                 .filter(|_| !channel.direct)
                 .unwrap_or("");
             if thread.is_empty() {
@@ -590,7 +591,7 @@ pub fn mentioned_case(text: &str) -> Option<String> {
 
 /// Split `key=value` pairs where a value may contain spaces up to the next known key.
 fn key_values(text: &str) -> Vec<(&str, String)> {
-    const KEYS: [&str; 12] = [
+    const KEYS: [&str; 16] = [
         "版本",
         "version",
         "环境",
@@ -603,6 +604,10 @@ fn key_values(text: &str) -> Vec<(&str, String)> {
         "evidence",
         "link",
         "链接",
+        "问题版本",
+        "caseVersion",
+        "case-version",
+        "case_version",
     ];
     let mut pairs = Vec::new();
     let mut cursor = 0usize;
@@ -672,6 +677,12 @@ mod tests {
         // would open a second case instead of resolving the first.
         let group = Channel::feishu("oc_1", "om_7", false);
         assert_eq!(case_key(&group), "feishu:oc_1#om_7");
+        // A reply has its own message id, but the thread root still identifies the case.
+        let reply = Channel {
+            thread_id: Some("om_7".to_string()),
+            ..Channel::feishu("oc_1", "om_9", false)
+        };
+        assert_eq!(case_key(&reply), "feishu:oc_1#om_7");
         // A direct message has no thread, so the chat is the conversation.
         let direct = Channel::feishu("oc_2", "om_8", true);
         assert_eq!(case_key(&direct), "feishu:oc_2");
@@ -941,6 +952,24 @@ mod tests {
             "@小派 确认解决 caseVersion=4 version=2.0.0 result=starts now evidence=log#L12",
         );
         assert!(matches!(parsed, Some(ConfirmationAttempt::Complete(_))));
+    }
+
+    #[test]
+    fn a_case_version_field_does_not_have_to_come_first() {
+        // The delimiter list must know every alias, otherwise `caseVersion=2` is absorbed into the
+        // preceding environment value and a complete command is reported as missing a field.
+        let parsed = parse_confirmation(
+            "confirm-resolved version=1.6.0 env=linux caseVersion=2 result=works evidence=log",
+        );
+        assert_eq!(
+            parsed,
+            Some(ConfirmationAttempt::Complete(ConfirmationInput {
+                case_version: 2,
+                verification: "1.6.0 / linux".to_string(),
+                statement: "works".to_string(),
+                evidence: "log".to_string(),
+            }))
+        );
     }
 
     #[test]

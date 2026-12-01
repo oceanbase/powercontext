@@ -28,7 +28,8 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-/// Content digest used as the approval binding.
+/// Full digest of the exact content. Action identity uses this; an approval binds the wider
+/// envelope built by [`PendingAction::token`].
 pub fn content_hash(content: &str) -> String {
     format!("{:x}", Sha256::digest(content.as_bytes()))
 }
@@ -217,10 +218,27 @@ impl PendingAction {
     }
 
     pub fn token(&self) -> String {
-        approval_token(&self.content)
+        approval_token(&self.approval_envelope())
     }
 
-    /// Approve the exact content the reviewer saw, at the case version they saw it.
+    /// Everything the reviewer is approving, in a stable order.
+    ///
+    /// Hashing only the body let a changed target or case version keep the old token valid. The
+    /// envelope binds the case identity, the destination and the exact content together.
+    fn approval_envelope(&self) -> String {
+        let target =
+            serde_json::to_string(&self.target).expect("ActionTarget is a plain serializable enum");
+        format!(
+            "{}\n{}\n{}\n{}",
+            self.case_id, self.case_version, target, self.content
+        )
+    }
+
+    fn approval_digest(&self) -> String {
+        content_hash(&self.approval_envelope())
+    }
+
+    /// Approve the exact envelope the reviewer saw: target, case version and content.
     pub fn approve(
         &mut self,
         approver: &str,
@@ -258,7 +276,7 @@ impl PendingAction {
         }
         self.status = ActionStatus::Approved;
         self.approved_by = Some(approver.trim().to_string());
-        self.approved_hash = Some(self.content_hash.clone());
+        self.approved_hash = Some(self.approval_digest());
         self.approved_case_version = Some(self.case_version);
         self.updated_at = now;
         Ok(())
@@ -296,11 +314,9 @@ impl PendingAction {
             }
         }
         let approved = self.approved_hash.clone().unwrap_or_default();
-        if approved != self.content_hash {
-            return Err(OutboxError::StaleApproval {
-                approved,
-                observed: self.content_hash.clone(),
-            });
+        let observed = self.approval_digest();
+        if approved != observed {
+            return Err(OutboxError::StaleApproval { approved, observed });
         }
         if self.approved_case_version != Some(self.case_version) {
             return Err(OutboxError::StaleVersion {
@@ -431,6 +447,41 @@ mod tests {
             "stale_approval"
         );
         assert_eq!(action.status, ActionStatus::Pending);
+    }
+
+    #[test]
+    fn the_token_binds_the_target_and_case_version() {
+        let action = action();
+        let mut moved = action.clone();
+        moved.target = ActionTarget::GithubComment {
+            repository: "oceanbase/powercontext".to_string(),
+            number: 1,
+        };
+        assert_ne!(action.token(), moved.token());
+
+        let mut bumped = action.clone();
+        bumped.case_version += 1;
+        assert_ne!(action.token(), bumped.token());
+    }
+
+    #[test]
+    fn changing_the_target_after_approval_invalidates_it() {
+        let mut action = action();
+        let token = action.token();
+        action
+            .approve("ou_maintainer", &token, 1, Utc::now())
+            .expect("approve");
+        action.target = ActionTarget::GithubComment {
+            repository: "oceanbase/powercontext".to_string(),
+            number: 1,
+        };
+        assert_eq!(
+            action
+                .ready_to_send()
+                .expect_err("expected this call to fail")
+                .code(),
+            "stale_approval"
+        );
     }
 
     #[test]

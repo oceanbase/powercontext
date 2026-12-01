@@ -128,6 +128,7 @@ keynotes:
   pruneIntervalDays: 7
   staleDays: 90
   promoteThreshold: 3
+  # Written only by a manual `keynotes prune`; the scheduled prune keeps candidates in keynotes.md.
   promoteTo: AGENTS.md
   recordAfterImplementation: true
 

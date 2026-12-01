@@ -296,8 +296,25 @@ impl Store {
         self.set_status(key, EventStatus::Done, None)
     }
 
-    pub fn skip(&self, key: &str, reason: &str) -> Result<()> {
-        self.set_status(key, EventStatus::Skipped, Some(reason))
+    /// Persist an intentionally skipped event.
+    ///
+    /// Baselined triggers were never reserved, so an UPDATE-only path would silently do nothing on
+    /// a fresh database and the next poll would admit the same historical events as work.
+    pub fn skip(&self, key: &str, source: &str, trigger_id: &str, reason: &str) -> Result<()> {
+        let conn = self.lock()?;
+        let now = Utc::now().to_rfc3339();
+        conn.execute(
+            "INSERT OR IGNORE INTO events
+             (key, source, trigger_id, status, attempts, reserved_at, updated_at)
+             VALUES (?1, ?2, ?3, 'skipped', 0, ?4, ?4)",
+            params![key, source, trigger_id, now],
+        )?;
+        conn.execute(
+            "UPDATE events SET status = 'skipped', last_error = ?2, updated_at = ?3
+             WHERE key = ?1 AND status != 'done'",
+            params![key, reason, now],
+        )?;
+        Ok(())
     }
 
     pub fn fail(&self, key: &str, reason: &str) -> Result<()> {
@@ -887,10 +904,28 @@ mod tests {
     }
 
     #[test]
+    fn a_baselined_event_is_persisted_without_a_reservation() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .skip("github:o/r:1", "github", "github:o/r:1", "baseline")
+            .unwrap();
+        assert_eq!(
+            store.status("github:o/r:1").unwrap().map(|(s, _)| s),
+            Some(EventStatus::Skipped)
+        );
+        assert_eq!(
+            store
+                .reserve("github:o/r:1", "github", "github:o/r:1")
+                .unwrap(),
+            Reserve::AlreadyDone
+        );
+    }
+
+    #[test]
     fn a_skipped_event_is_not_reported_as_unfinished() {
         let store = Store::open_in_memory().unwrap();
         store.reserve("k1", "github", "t1").unwrap();
-        store.skip("k1", "baseline").unwrap();
+        store.skip("k1", "github", "t1", "baseline").unwrap();
         store.reserve("k2", "github", "t2").unwrap();
         assert_eq!(store.unfinished().unwrap(), vec!["k2".to_string()]);
     }

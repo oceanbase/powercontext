@@ -70,13 +70,24 @@ pub async fn run_command(
     let mut child = command
         .spawn()
         .with_context(|| format!("spawn {program} {}", args.join(" ")))?;
-    if let Some(mut input) = child.stdin.take() {
-        if let Some(text) = stdin {
-            input.write_all(text.as_bytes()).await?;
-        }
-        drop(input);
+    // Feed stdin concurrently. Writing the whole prompt before waiting let a child that stops
+    // reading stdin block this future indefinitely, with the timeout not yet started.
+    let writer = child.stdin.take().map(|mut input| {
+        let text = stdin.map(str::to_owned);
+        tokio::spawn(async move {
+            if let Some(text) = text {
+                let _ = input.write_all(text.as_bytes()).await;
+            }
+            let _ = input.shutdown().await;
+        })
+    });
+    let result = tokio::time::timeout(timeout, child.wait_with_output()).await;
+    // On timeout the child is killed when the wait future is dropped, which closes the pipe and
+    // releases the writer.
+    if let Some(writer) = writer {
+        let _ = writer.await;
     }
-    match tokio::time::timeout(timeout, child.wait_with_output()).await {
+    match result {
         Ok(Ok(output)) => Ok(CommandOutput {
             status: output.status.code(),
             stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -239,5 +250,23 @@ mod tests {
     fn parses_epoch_milliseconds() {
         let parsed = parse_time("1790000000000");
         assert!(parsed.timestamp_millis() > 1_700_000_000_000);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_child_that_ignores_stdin_still_times_out() {
+        // A prompt larger than the pipe buffer used to block before the timeout started.
+        let input = "x".repeat(1_000_000);
+        let output = run_command(
+            "sh",
+            &["-c".to_string(), "sleep 5".to_string()],
+            Path::new("."),
+            &BTreeMap::new(),
+            Some(&input),
+            Duration::from_millis(200),
+        )
+        .await
+        .expect("spawn sh");
+        assert!(output.timed_out);
     }
 }
