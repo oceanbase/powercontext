@@ -200,7 +200,7 @@ export async function invokeOperation(
       return {
         ok: false,
         code: 'unknown_write_outcome',
-        message: 'Generation timed out; it may have created a pending candidate. Use pc_review_list to retrieve it before retrying.',
+        message: 'Generation timed out. Use pc_review_list with status "pending" and again with status "approved" to check for the candidate. Empty results leave the write outcome unknown. Retrying may create a duplicate.',
       }
     }
     return toToolResult(error)
