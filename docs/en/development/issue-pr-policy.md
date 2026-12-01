@@ -1,0 +1,183 @@
+---
+title: Issue and PR collaboration
+description: Module ownership, response targets, review decisions, handoffs and release responsibilities.
+---
+
+# Issue and PR collaboration
+
+PowerContext organizes maintenance around Knowledge base, Gateway, Core, Desktop and pc-mate. The
+[module register](https://github.com/oceanbase/powercontext/blob/master/MAINTAINERS.md) records owners, backups and
+boundaries. Roles and authority follow [governance](https://github.com/oceanbase/powercontext/blob/master/GOVERNANCE.md).
+This policy applies after approval through that governance process. Personnel appointments are separate decisions.
+
+## Ownership and participation
+
+Each staffed module has a project owner and a community owner, both Active Committers. The project owner coordinates
+internal and community issues, involves affected modules and provides OB fallback coverage. An OB backup takes over
+when the project owner is unavailable. The community owner helps contributors clarify needs, develop changes and obtain
+reviews. Both owners remain responsible for follow-through when delegating tasks.
+
+Participation is voluntary. Owners may take leave, reduce scope or leave the role. Record a consenting delegate or a
+handoff in the module register; no private explanation is required. Unplanned absence triggers fallback, not blame.
+Repeated missed targets prompt a capacity discussion, narrower scope or recruitment, not individual rankings.
+
+Until an appointment is filled, existing Maintainers name an acting contact on the issue. A vacancy does not remove the
+team's response target. Maintainers identify a triage contact and alternate in a public tracking issue; no automated
+assignment or reminder is assumed to exist. They can perform these steps manually.
+
+## Module labels and notifications
+
+Use the following labels as the common routing, notification and reporting entry point for issues and PRs. The module
+register remains authoritative for personnel; do not maintain a separate owner list in notification rules.
+
+| Label | Primary module |
+| --- | --- |
+| `module:knowledge-base` | Knowledge base |
+| `module:gateway` | Gateway |
+| `module:core` | Core |
+| `module:desktop` | Desktop |
+| `module:pc-mate` | pc-mate |
+
+Every issue and PR must have **exactly one** of these primary module labels after triage. Other type, priority and status
+labels may coexist. For cross-module work, list collaborating modules in the description and mention their owners;
+do not add multiple primary module labels. The primary owner coordinates the work, without replacing affected modules'
+review authority.
+
+New issues and PRs may initially be unclassified. The triage contact adds or corrects the module label within 24 elapsed
+hours of creation, including for Draft PRs. Authors do not need to resubmit an incorrectly classified item. A PR normally
+inherits its linked issue's module. A PR implementing a subtask owned by another module may use that module instead;
+explain the difference and retain the issue link. Changing a label does not reset any response or review clock. The
+current follow-up contact remains responsible until the new contact explicitly accepts the handoff.
+
+The three assignments serve different purposes:
+
+- **Module label:** identifies the primary module and its owners.
+- **Assignee:** identifies the person following up on the issue or PR; it need not be the implementation author.
+- **Review request:** identifies the reviewer expected to assess a ready PR or a revised change.
+
+Applying a label alone does not notify module owners. When setting or changing a module, the triage contact mentions
+both owners on GitHub, names the follow-up assignee, and states the requested action and existing response deadline.
+For ready PRs, request review from the appropriate authorized reviewer as well. If an owner position is vacant or its
+permissions are unavailable, use the acting contact or an authorized Maintainer and record the arrangement. Send a
+Feishu reminder to the configured module channel or recipients when available; GitHub remains the decision record.
+
+GitHub Actions or pc-mate may later read the module register and send these notifications on label changes, PR readiness
+and review re-requests, and summarize overdue work by module. Handle repeated events without duplicate reminders and
+honor recorded delegates. Keep Feishu user/channel IDs in operational configuration and credentials in secret storage,
+not in the public roster. A successful notification is not a substantive owner response. The triage contact checks for
+responses and follows up manually if notification fails or automation is unavailable. The project owner or OB backup
+handles overdue work under the escalation rules below. This policy does not itself create labels or enable automation.
+
+## Issue triage and response
+
+Every issue has one primary module label, one named follow-up contact, a state and a next action. Related modules may be
+listed in the description. Authors can select an unknown module; the triage contact assigns an initial module within
+24 hours. Ownership disputes do not leave the issue unowned: the current contact continues until another accepts.
+
+The team provides a substantive first response within **72 elapsed hours** of issue creation. For requirement issues,
+**both the project owner and community owner**, or their recorded delegates, respond within that period. One can
+summarize and the other explicitly confirm or supplement the response. The clock runs through weekends and holidays;
+plan delegation in advance. Moving an issue between modules does not reset its clock. These are response targets, not
+promises to implement or resolve the request within three days.
+
+A substantive response explains the understood problem, asks specific questions, gives a reasoned disposition, or names
+an investigation step, responsible person and next update time. An automated acknowledgement alone does not count.
+
+| Trigger | Action |
+| --- | --- |
+| 48 hours without the required response | Triage contact reminds the missing owner and OB fallback. |
+| 72 hours without the required response | Mark the target missed; the project owner or OB backup takes over follow-up that day and posts the next action. Fallback does not erase the missed response. |
+| Capacity is still unavailable | Refer to the review committee and publish the constraint and next update time. |
+| Accepted work is actively progressing | Post an update at least weekly, including blockers or a changed plan. |
+
+Security reports use the repository's private security reporting channel rather than public reproduction details.
+Maintainers prioritize data loss and severe regressions and name a next update time; this policy does not establish a
+24-hour on-call service.
+
+## Discussion, acceptance and working groups
+
+Use these states: Needs triage → Discussing → Accepted/Available → In progress → Awaiting acceptance → Closed.
+Waiting for author, Deferred and Blocked are additional conditions with a reason and a resumption condition or next
+check date. Labels or a Project may represent these states; keep the issue readable without that tooling.
+
+Before substantial implementation, the owner and author agree on GitHub:
+
+- Problem and user scenario.
+- Included scope and observable acceptance criteria.
+- Primary module, collaborators and follow-up contact.
+- Next action, responsible person and expected update time.
+- Open disagreements and whether an RFC is needed.
+
+Accepting a direction does not commit a release date. Scheduling requires an implementer and maintenance capacity.
+Small, clear fixes can record this information in the PR directly. Larger goals use a tracking issue and a working group
+convened by the primary owner. Participation is open and voluntary. Record tasks, dependencies and acceptance criteria;
+hand completed work and remaining issues to the module team.
+
+Public APIs, persisted formats, authorization/privacy, cross-module contracts, core architecture and removal of released
+features require affected owners to discuss the proposal before implementation and follow the RFC process where
+applicable. Silence is not agreement. The project owner arranges qualified delegates or escalation if participants are
+unavailable. Prototypes may explore unresolved options but do not establish accepted contracts.
+
+Record decisions from meetings or chat in the issue, PR or RFC with rationale and next steps. Publish only shareable
+information and public references. When closing an issue, link the result and acceptance evidence. Keep uncompleted work
+open or link explicit follow-up issues. For information requested from an author, remind after 14 days and allow another
+14 days before a reasoned closure; reopen when the information arrives. Do not automatically close confirmed defects,
+accepted requests or PRs waiting on maintainers simply because they are inactive.
+
+## PR review and decisions
+
+A PR links its issue/RFC or explains a small standalone change, names its module, and describes validation, documentation
+and compatibility effects. Draft PRs are outside the formal review clock, but explicit requests for design feedback
+still receive a response. For a ready PR or a re-requested review after changes, an owner responds within **72 elapsed
+hours** with substantive review or a named reviewer and expected review time. Use the same reminder and fallback process
+as issues, measured from the ready/re-request event. Delegation must include a review date; delayed dates are surfaced
+in the weekly backlog review rather than repeatedly reset.
+
+The owner consolidates feedback and leads module-level decisions. Follow
+[REVIEW.md](https://github.com/oceanbase/powercontext/blob/master/REVIEW.md): distinguish demonstrated defects from
+non-blocking design suggestions. Authors should receive one coherent set of required outcomes.
+
+| Review situation | Owner action |
+| --- | --- |
+| Personal preference or unnecessary refactoring | Explain why it is non-blocking or not adopted. |
+| Duplicate, addressed or no longer applicable feedback | Record the reason and resolve the thread. |
+| Unsupported or inapplicable blocking review | Explain the disposition publicly; an authorized maintainer may dismiss the formal review with a recorded reason. |
+| Demonstrated correctness, security, data or compatibility defect | Fix it or change the contract through the applicable decision process; ownership alone cannot waive it. |
+
+Retain the original discussion and rationale. Owner authority does not mean deleting disagreeing comments. A primary
+owner cannot unilaterally waive another module's valid contract requirement. If the owner authored the PR, another
+qualified, authorized reviewer must approve; another owner or an uninvolved committee member handles disputed blockers.
+Required checks and branch protection still apply. Material updates require renewed review of the affected changes.
+
+At least one authorized, relevant Reviewer, Committer or Maintainer approves before merge, and a Maintainer or Committer
+with explicit merge permission performs the merge. Required CI must pass on the current change, blocking findings must
+be resolved, and integration with the current base must satisfy required checks. Missing or skipped required validation
+is not a pass. Review the tested merge result when integration risk or repository rules require it.
+
+Unresolved disputes go to the review committee for coordination. Overall direction and unresolved cross-module or
+governance disputes go to the PMC. Participants may appeal to the PMC; uninvolved members handle the appeal.
+
+## Tests, documentation and releases
+
+The feature owner ensures implementation, necessary regression tests, documentation and examples are delivered together.
+Tests and documentation follow functional ownership even when stored in shared directories. State whether validation used
+real backends/hosts or simulations. Update both documentation locales when public behavior changes.
+
+Before a release, owners report included changes, validation, compatibility/migration requirements, known issues and
+recovery or rollback constraints to the release coordinator. Unfinished validation is explicitly recorded; the coordinator
+and responsible Maintainer decide whether to defer the change or release. No response is not acceptance. Owners help
+triage regressions after release. Release permissions remain separate from module ownership.
+
+## Repository records and operation
+
+`GOVERNANCE.md` owns roles and authority; `MAINTAINERS.md` owns the module roster and availability; this policy owns daily
+handling. Maintain corresponding code review paths in `.github/CODEOWNERS`. Appointment proposals record consent,
+contribution and collaboration evidence, scope and permissions; PR count alone does not qualify a candidate.
+Templates should collect module, scenario, acceptance criteria and validation. Automation may remind and summarize;
+it cannot replace owner replies or technical decisions. pc-mate may assist when available, but this process works manually.
+
+A Maintainer coordinates a weekly review of unassigned issues, missed responses, waiting PRs and cross-module blockers.
+Use team-level response times, backlog age, fallback load and contributor feedback to adjust capacity, not to rank
+volunteers. Start a 30-day trial only when a public tracking issue records the approved policy, staffed modules or acting
+contacts, start/end dates and retrospective organizer. At the retrospective, publish findings and propose any rule changes
+through the normal governance process. Personnel and permission changes always require their own appointment records.
