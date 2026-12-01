@@ -393,9 +393,10 @@ def test_upgrade_evidence_collects_all_cases():
 def test_managed_resource_target_selection_preserves_hosted_budget(targets, expected_hosted_runners, linux_selected):
     jobs = workflow("managed-resource-candidates.yml")["jobs"]
     selector = jobs["select-targets"]
-    script = selector["steps"][0]["run"].split("\n", 1)[1].rsplit("\nPY", 1)[0]
+    select_step = next(step for step in selector["steps"] if step.get("id") == "select")
+    assert select_step["run"] == 'python3 scripts/ci_managed_resource_matrix.py >> "$GITHUB_OUTPUT"'
     selected = subprocess.run(
-        [sys.executable, "-c", script],
+        [sys.executable, str(ROOT / "scripts/ci_managed_resource_matrix.py")],
         env={**os.environ, "TARGETS": json.dumps(targets) if targets is not None else ""},
         capture_output=True,
         text=True,
@@ -447,7 +448,8 @@ def test_managed_resource_workflow_filters_called_targets():
         candidate = jobs[name]
         assert "matrix.target" not in candidate["if"]
         assert f"needs.select-targets.outputs.{output} == 'true'" in candidate["if"]
-    assert "inputs.targets" in jobs["select-targets"]["steps"][0]["env"]["TARGETS"]
+    select_step = next(step for step in jobs["select-targets"]["steps"] if step.get("id") == "select")
+    assert "inputs.targets" in select_step["env"]["TARGETS"]
     assert "inputs.concurrency_suffix" in workflow("managed-resource-candidates.yml")["concurrency"]["group"]
 
 

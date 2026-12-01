@@ -16,7 +16,7 @@ env:
 jobs:
   build:
     name: Build Linux amd64 and arm64 images
-    runs-on: ubuntu-24.04
+    runs-on: powercontext-ci-standard
     timeout-minutes: 45
 
     steps:
@@ -27,7 +27,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: ./.github/actions/setup-uv
         with:
           version: "0.10.12"
           enable-cache: true
@@ -70,6 +70,13 @@ jobs:
           IMAGE_TAG: ${{ steps.metadata.outputs.image_tag }}
         run: |
           mkdir -p docker-images
+          mirror="${PC_CI_PYTHON_MIRROR:-https://mirrors.aliyun.com/pypi/simple/}"
+          if [ -n "${PC_CI_PACKAGE_CACHE_ENDPOINT:-}" ]; then
+            mirror="${PC_CI_PACKAGE_CACHE_ENDPOINT%/}/pypi/simple/"
+            cache_host="$(python3 -c 'import os; from urllib.parse import urlsplit; print(urlsplit(os.environ["PC_CI_PACKAGE_CACHE_ENDPOINT"]).hostname or "")')"
+            export NO_PROXY="${NO_PROXY:+$NO_PROXY,}$cache_host"
+            export no_proxy="${no_proxy:+$no_proxy,}$cache_host"
+          fi
 
           for platform in linux/amd64 linux/arm64; do
             platform_suffix="${platform//\//-}"
@@ -80,6 +87,9 @@ jobs:
               --platform "$platform" \
               --tag "${IMAGE_NAME}:${IMAGE_TAG}" \
               --build-arg "POWERCONTEXT_VERSION=${{ steps.metadata.outputs.package_version }}" \
+              --build-arg "PC_CI_PYTHON_MIRROR=$mirror" \
+              --build-arg "NO_PROXY=${NO_PROXY:-}" \
+              --build-arg "no_proxy=${no_proxy:-}" \
               --cache-from "type=gha,scope=docker-${platform_suffix}" \
               --cache-to "type=gha,mode=max,scope=docker-${platform_suffix}" \
               --output "type=docker,dest=${output_file}" \

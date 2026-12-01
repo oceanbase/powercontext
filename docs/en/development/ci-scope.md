@@ -7,6 +7,33 @@ description: "How GitHub CI selects checks, assigns runners, reuses dependencies
 
 CI must validate affected behavior, avoid duplicate or obsolete work, and use available runner capacity fully. The upstream trunk branch is `master`, and automatic trunk validation listens only to that branch. Workflow policy, path ownership and required outcomes are reviewed with code. Release acceptance remains independent.
 
+## Adding or changing a CI job
+
+Start from the checked [CI examples](https://github.com/oceanbase/powercontext/tree/master/.github/ci-examples). They use the repository's existing helpers and are shared by both language versions of this guide. The files are outside `.github/workflows`, so they do not schedule jobs. Each is a complete manually triggered example; integrate automatic validation through `Main` and the existing scope selection rather than adding a second PR trigger.
+
+| Example | Runner and dependency setup |
+| --- | --- |
+| [Python regression](https://github.com/oceanbase/powercontext/blob/master/.github/ci-examples/python.yml) | Internal Python pool; `setup-python-env` installs locked dependencies through the shared mirror and saves the download cache before tests |
+| [Node regression](https://github.com/oceanbase/powercontext/blob/master/.github/ci-examples/node.yml) | Internal standard pool; `setup-mise`, `cache-pnpm`, the shared Node installer, and an explicit cache save after installation |
+| [Rust workflow reuse](https://github.com/oceanbase/powercontext/blob/master/.github/ci-examples/rust.yml) | Calls the Gateway workflow, which owns its internal runner, pinned toolchain, Cargo cache restore/save, builds and tests |
+| [Native platform matrix](https://github.com/oceanbase/powercontext/blob/master/.github/ci-examples/cross-platform.yml) | An explicit internal Linux row alongside native macOS/Windows rows, with shared Python setup and per-platform diagnostics |
+
+Choose the pool from the table below, then adapt the test command and dependency inputs for the workload. Keep the complete setup/install/save sequence: a cache hit still requires the real installation and tests. The Rust example demonstrates reusing an existing acceptance workflow; when adding Gateway cases, extend that workflow's checks. For a new Rust job, use `setup-rust-toolchain`, `setup-rust-cache` and `setup-cargo-mirror` in that order, then save the Cargo snapshot after the build. Toolchain setup verifies the requested installed components; Cargo mirror selection remains available to later Cargo subprocesses and preserves existing custom configuration. Official fallback applies to dependency downloads, not failed tests. A Cargo snapshot alone does not redirect new download paths; verify those using the cache guidance below.
+
+Runner configuration supplies the internal cache and mirror settings. Contributors, including fork PR authors, do not need to put service addresses or infrastructure credentials in a job. New dependency versions must work on a cache miss; do not add per-job manual prewarming. Preserve cold-install and first-launch tests when those are the behavior being checked.
+
+Check the executing job's `runs-on`, every matrix result and the called workflow's runner inputs. An internal selector or caller does not place downstream jobs internally. A dynamic matrix source must be covered by runner validation; a new expression or generator cannot be accepted merely because its result is unknown. A hosted Linux exception must identify its exact job/target, required capability and evidence in [the runner policy](https://github.com/oceanbase/powercontext/blob/master/.github/ci-runners.toml).
+
+Manual runner-selection inputs use finite `choice` or boolean values; an unrestricted text field cannot establish where a job will run. This applies only to inputs that choose the runner, not ordinary test parameters.
+
+Run the focused check while editing:
+
+```bash
+make ci-runners-check
+```
+
+`make check` and `CI preflight` include this check. It validates active workflows and the shared examples, and reports the workflow, job and runner that need attention. Fix the reported route using the matching example, then run the affected tests. Before requesting a merge, inspect the actual selected jobs on the current commit; a skipped job does not establish that its runner or dependency setup works.
+
 ## Entry points and admission
 
 Ordinary PRs targeting `master` and pushes to `master` start only `Main`. Its `CI preflight` job checks out the repository once and runs scope selection, license validation, quality checks and API-contract validation as separate steps on one runner. It then calls existing reusable workflows with the complete change scope. Called workflows reuse this selection without allocating another detector runner; directly invoked manual workflows retain their own scope detection. The Desktop `codex/desktop-preview` branch and workflow-specific manual diagnostics retain independent entry points.
@@ -47,7 +74,23 @@ An existing `ubuntu-*` value is configuration history, not an exception rational
 
 Reuse `setup-python-env`, `setup-uv`, `cache-npm`, `cache-pnpm` and other shared actions with their complete restore/install/save sequence. Switching labels or calling `setup-uv` or cache helpers alone does not wrap later raw install commands: use `setup-python-env` for ordinary Python installation and the installer exposed as `PC_CI_NODE_INSTALLER` for npm/pnpm installation. Retain the shared Aliyun mirror for Python, npmmirror for npm/pnpm, direct mirror routing, internal cache and official-source fallback without changing locked versions or hashes. Do not assume these helpers redirect or cache every tool URL, browser download or post-install network request; verify those paths separately.
 
+Use `install-ubuntu-packages` for Ubuntu build dependencies. It routes the archive and security repositories through the configured package cache, or Aliyun when no cache is configured, while retaining suites, components, signing keys, package versions and unrelated repositories. It restores the original source and proxy configuration after installation, and retries against the original sources when the mirrored installation fails.
+
+Use `setup-rust-toolchain` for pinned toolchains/components and `setup-cargo-mirror` after Cargo cache restoration. The Cargo helper keeps the selected registry available to later build subprocesses, preserves existing custom configuration, and retries only dependency fetching against the official registry when its mirror fails.
+
 A new commit or dependency version must start successfully on a cache miss without manual prewarming in every job. Cold-installation and first-launch acceptance must retain their cold semantics; cached tools or unrelated dependencies must not bypass the behavior under test. The dependency-cache section below documents the existing helpers.
+
+### Hosted Linux exceptions
+
+[`.github/ci-runners.toml`](https://github.com/oceanbase/powercontext/blob/master/.github/ci-runners.toml) records the exact hosted job and, where applicable, matrix target. The current exceptions have these capability boundaries:
+
+| Job or target | Required capability |
+| --- | --- |
+| `release.yml` / `npm-publish` | [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/) supports specified hosted runners and does not support self-hosted runners. This exception applies to npm publication, not the build or other release jobs. |
+| `gateway-distribution.yml` / `native` / `aarch64-unknown-linux-gnu` | The job executes the ARM64 distribution and its glibc baseline natively. The internal pools currently provide x86-64 workers; cross-compilation does not establish ARM64 execution acceptance. |
+| `native-service.yml` / `linux-systemd-user` | [Native lifecycle acceptance](https://github.com/oceanbase/powercontext/blob/master/tests/native/test_personal_service_lifecycle.py) exercises logind, `loginctl` linger and the system bus. Runner Pods lack a systemd PID 1 and system bus. The candidate helper supplies a user bus for bundle acceptance, not this host-session lifecycle. |
+
+An exception does not extend to other jobs or targets in the same file. When the required capability becomes available internally, validate the actual acceptance there and remove the corresponding exception. Ordinary publishing work does not require a hosted runner merely because it is part of a release workflow.
 
 ## Validation profiles
 
@@ -171,7 +214,7 @@ Docker image caching is separate from dependency snapshots. Runner configuration
 
 The internal mise cache also stores its bootstrap binary, version record and signed checksum files in a separate snapshot. It restores this snapshot after the installed tools, so an older tool snapshot cannot remove the bootstrap files. The pinned upstream action still verifies the cached binary locally, installs project tools and exports the environment. An exact installed-tools hit does not prevent saving a missing bootstrap snapshot; an explicit mise version selects its own bootstrap key. Only complete bootstrap snapshots are published. Missing checksum files skip the cache write without failing successful tool setup.
 
-Ordinary CI uses local `./.github/actions/` helpers from its source checkout, including nested helpers, so resolving them does not download a second repository archive. Historical-source bundle builds retain top-level `$/` references: these helpers are self-contained and load tooling relative to their own action directory while fingerprinting the requested source checkout. This requires GitHub.com and runner 2.336.0 or newer; see GitHub's [self-repository action reference announcement](https://github.blog/changelog/2026-07-30-reference-same-repository-actions-with-self-repository-syntax/).
+Ordinary CI uses local `./.github/actions/` helpers from its source checkout, including nested helpers, so resolving them does not download a second repository archive. Historical-source bundle builds and Gateway distribution tool setup retain top-level `$/` references: these helpers are self-contained and load tooling relative to their own action directory while fingerprinting the requested source checkout. This requires GitHub.com and runner 2.336.0 or newer; see GitHub's [self-repository action reference announcement](https://github.blog/changelog/2026-07-30-reference-same-repository-actions-with-self-repository-syntax/).
 
 Internal runners do not prewarm the repository archive before each job. The runner downloads an archive only when resolving a remote action reference. Older workflow revisions with nested `$/` references continue to use that native download path, which can be served by the runner infrastructure's download cache; it does not imply a fresh public-network transfer. Historical-source bundle builds keep their workflow-version tools. Verify the infrastructure's supported paths instead of assuming arbitrary URLs are cached.
 

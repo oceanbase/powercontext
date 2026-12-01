@@ -253,7 +253,7 @@ jobs:
     # Ubuntu Desktop qualification is optional under #2112; required Windows
     # and macOS validation must remain independent of a Linux failure.
     continue-on-error: true
-    runs-on: ubuntu-24.04
+    runs-on: powercontext-ci-standard
     timeout-minutes: 40
     defaults:
       run:
@@ -264,40 +264,39 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Linux Desktop dependencies
-        working-directory: .
-        run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y \
-            build-essential \
-            dbus-x11 \
-            gnome-keyring \
-            libayatana-appindicator3-dev \
-            libgtk-3-dev \
-            libsecret-1-dev \
-            libssl-dev \
-            libwebkit2gtk-4.1-dev \
-            librsvg2-dev \
-            libxdo-dev \
-            openjdk-17-jre-headless \
-            pkg-config
-      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+        uses: ./.github/actions/install-ubuntu-packages
+        with:
+          packages: >-
+            build-essential dbus-x11 gnome-keyring libayatana-appindicator3-dev
+            libgtk-3-dev libsecret-1-dev libssl-dev libwebkit2gtk-4.1-dev librsvg2-dev
+            libxdo-dev openjdk-17-jre-headless pkg-config
+      - uses: ./.github/actions/setup-mise
         with:
           working_directory: desktop
       - name: Install pinned Linux Rust toolchain
-        run: rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
+        uses: ./.github/actions/setup-rust-toolchain
+        with:
+          toolchain: '1.95.0'
+          components: rustfmt clippy
       - name: Cache desktop dependencies
         uses: ./.github/actions/cache-pnpm
         with:
           working-directory: desktop
           cache-dependency-glob: desktop/pnpm-lock.yaml
       - name: Cache Rust dependencies and compilation
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        id: rust-cache
+        uses: ./.github/actions/setup-rust-cache
         with:
           workspaces: desktop/src-tauri -> target
           key: linux
           cache-bin: false
+      - name: Fetch locked Rust dependencies through the mirror
+        uses: ./.github/actions/setup-cargo-mirror
+        with:
+          manifest-path: desktop/src-tauri/Cargo.toml
+          toolchain: '1.95.0'
       - name: Install locked dependencies
-        run: pnpm install --frozen-lockfile
+        run: node "$PC_CI_NODE_INSTALLER" pnpm install --frozen-lockfile
       - name: Prepare cached OpenAPI Generator
         uses: ./.github/actions/setup-openapi-generator
       - run: pnpm lint
@@ -316,7 +315,7 @@ jobs:
             cargo run --locked --manifest-path src-tauri/Cargo.toml --example credential_probe
           '
       - name: Set up Python fixture tooling
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: ./.github/actions/setup-uv
         with:
           version: "0.10.12"
           enable-cache: true
@@ -330,7 +329,7 @@ jobs:
             integrations/deepagents/pyproject.toml
       - name: Install locked Server test dependencies
         working-directory: .
-        run: uv sync --locked --python 3.12
+        run: python3 scripts/ci_python_mirror.py sync --locked --python 3.12
       - name: Build Server wheel for isolated acceptance
         working-directory: .
         run: uv build --wheel --out-dir desktop/.artifacts/server-wheel
@@ -350,6 +349,12 @@ jobs:
           test "${#packages[@]}" -eq 1
           dpkg-deb --info "${packages[0]}"
           dpkg-deb --contents "${packages[0]}" >/dev/null
+      - name: Save Linux Rust dependencies and compilation
+        if: (success() || failure()) && steps.rust-cache.outputs.cache-backend == 's3' && steps.rust-cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/cache-save
+        with:
+          path: ${{ steps.rust-cache.outputs.cache-path }}
+          key: ${{ steps.rust-cache.outputs.cache-key }}
       - name: Upload Debian package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
