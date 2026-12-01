@@ -27,8 +27,35 @@ use crate::{
         wire::{ScopeDescriptor, ScopePage},
     },
 };
+#[cfg(target_os = "linux")]
+use std::sync::Mutex;
+
 pub struct HostState {
     pub manager: Result<ConnectionManager, SafeError>,
+}
+
+/// Keeps the Linux clipboard selection owner alive until the Tauri application exits.
+///
+/// X11 and Wayland do not necessarily copy clipboard contents into a global store.  The
+/// application that set the selection may have to answer later paste requests, so dropping
+/// `arboard::Clipboard` at the end of the command would make a successful copy disappear.
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+pub struct ClipboardState(Mutex<Option<arboard::Clipboard>>);
+
+#[cfg(target_os = "linux")]
+impl ClipboardState {
+    fn set_text(&self, text: String) -> Result<(), SafeError> {
+        let mut owner = self.0.lock().map_err(|_| SafeError::ProcessFailure)?;
+        if owner.is_none() {
+            *owner = Some(arboard::Clipboard::new().map_err(|_| SafeError::ProcessFailure)?);
+        }
+        owner
+            .as_mut()
+            .ok_or(SafeError::ProcessFailure)?
+            .set_text(text)
+            .map_err(|_| SafeError::ProcessFailure)
+    }
 }
 
 const MAX_CLIPBOARD_BYTES: usize = 256 * 1024;
@@ -37,6 +64,7 @@ const MAX_CLIPBOARD_BYTES: usize = 256 * 1024;
 pub fn copy_text<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,
     text: String,
+    #[cfg(target_os = "linux")] state: tauri::State<'_, ClipboardState>,
 ) -> Result<(), SafeError> {
     authorize_window(window.label())?;
     if text.len() > MAX_CLIPBOARD_BYTES {
@@ -44,10 +72,7 @@ pub fn copy_text<R: tauri::Runtime>(
     }
     #[cfg(target_os = "linux")]
     {
-        let mut clipboard = arboard::Clipboard::new().map_err(|_| SafeError::ProcessFailure)?;
-        clipboard
-            .set_text(text)
-            .map_err(|_| SafeError::ProcessFailure)
+        state.set_text(text)
     }
     #[cfg(not(target_os = "linux"))]
     {

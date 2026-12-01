@@ -66,7 +66,7 @@ jobs:
             triple: x86_64-apple-darwin
             optional: false
           - target: linux-x86_64
-            runner: ubuntu-24.04
+            runner: powercontext-ci-standard
             triple: x86_64-unknown-linux-gnu
             optional: true
     # Linux is an advisory producer under #2112. Required Windows/macOS legs

@@ -109,6 +109,8 @@ pub fn run() {
             );
             app.manage(observations.clone());
             app.manage(commands::HostState { manager });
+            #[cfg(target_os = "linux")]
+            app.manage(commands::ClipboardState::default());
             app.manage(diagnostics::DiagnosticHost::new(
                 app.path().app_data_dir().ok(),
             ));

@@ -442,7 +442,7 @@ def test_desktop_candidate_keeps_linux_optional_and_builds_a_deb_leg():
     linux = next(row for row in rows if row["target"] == "linux-x86_64")
     assert linux == {
         "target": "linux-x86_64",
-        "runner": "ubuntu-24.04",
+        "runner": "powercontext-ci-standard",
         "triple": "x86_64-unknown-linux-gnu",
         "optional": True,
     }
