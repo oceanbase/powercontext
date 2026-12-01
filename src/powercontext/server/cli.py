@@ -21,6 +21,7 @@ import json
 import signal
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import AsyncExitStack, ExitStack, contextmanager, nullcontext
+from dataclasses import asdict
 from pathlib import Path
 from sqlite3 import SQLITE_CANTOPEN
 from typing import TYPE_CHECKING, Annotated, Any, Literal, Never, cast
@@ -55,6 +56,7 @@ from powercontext.builtin.persistence.seekdb import (
 )
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
 from powercontext.builtin.persistence.sqlite.atomic_memory_index import SQLiteAtomicMemoryIndex
+from powercontext.builtin.runtime import open_builtin_contexts
 from powercontext.builtin.runtime.atomic_memory_rebuild import rebuild_atomic_memory_projection
 from powercontext.builtin.runtime.composition import _embedding_models, open_builtin_runtime
 from powercontext.builtin.runtime.config import BuiltinConfig
@@ -68,6 +70,7 @@ from powercontext.server.configuration import (
     resolve_server_environment_file,
     server_settings_context,
 )
+from powercontext.server.context_diagnostics import DiagnosticsRetentionPolicy, PrepareDiagnosticsRetention
 from powercontext.server.database_migration import app as database_migration_app
 from powercontext.server.factory import _ServerReadinessProbe, create_background_metrics_app, create_server_app
 from powercontext.server.identity import open_server_identity_repository
@@ -122,6 +125,50 @@ app = typer.Typer(
     no_args_is_help=True,
 )
 app.add_typer(database_migration_app, name="db-migrate")
+
+diagnostics_app = typer.Typer(
+    name="diagnostics",
+    context_settings={"help_option_names": HELP_OPTION_NAMES},
+    help="Maintain Server-owned prepare diagnostics.",
+    no_args_is_help=True,
+)
+app.add_typer(diagnostics_app, name="diagnostics")
+
+
+@diagnostics_app.command("cleanup")
+def diagnostics_cleanup(
+    older_than_days: Annotated[
+        int | None, typer.Option("--older-than-days", min=1, help="Delete rows older than this many days.")
+    ] = None,
+    max_records: Annotated[
+        int | None, typer.Option("--max-records", min=0, help="Keep at most this many newest rows.")
+    ] = None,
+    max_bytes: Annotated[
+        int | None, typer.Option("--max-bytes", min=0, help="Keep retained payload bytes at or below this bound.")
+    ] = None,
+    chunk_size: Annotated[
+        int, typer.Option("--chunk-size", min=1, max=100_000, help="Rows per delete transaction.")
+    ] = 1000,
+    dry_run: Annotated[bool, typer.Option("--dry-run", help="Report the bounds without deleting rows.")] = False,
+    env_file: Annotated[Path | None, typer.Option(help="Load deployment settings from this environment file.")] = None,
+) -> None:
+    """Delete prepare diagnostics by age, row count or stored payload bytes."""
+
+    env_file = resolve_server_environment_file(env_file, discover=True)
+    with database_migration._operator_errors(), server_settings_context(env_file=env_file) as settings:
+        diagnostics = settings.diagnostics
+        policy = DiagnosticsRetentionPolicy(
+            retention_days=older_than_days if older_than_days is not None else diagnostics.retention_days,
+            max_records=max_records if max_records is not None else diagnostics.max_records,
+            max_bytes=max_bytes if max_bytes is not None else diagnostics.max_bytes,
+        )
+
+        async def cleanup():
+            async with open_builtin_contexts(BuiltinConfig(database=settings.database)) as contexts:
+                return await PrepareDiagnosticsRetention(chunk_size).sweep(contexts.database, policy, dry_run=dry_run)
+
+        report = asyncio.run(cleanup())
+    typer.echo(json.dumps(asdict(report), sort_keys=True))
 
 
 @app.callback()

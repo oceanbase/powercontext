@@ -161,6 +161,11 @@ MCP 使用 stateless Streamable HTTP，每次工具执行都采用当前请求�
 | `POWERCONTEXT_SERVER_RUNTIME_SCOPE_CACHE_SIZE` | `128` | Runtime 保留的非活动 scope composition 数量；进行中的 scope 不会被驱逐 |
 | `POWERCONTEXT_SERVER_RUNTIME_SOURCE_WINDOW_LIMIT` | `100` | 每次处理的 Source 日志位置上限；Memory 在生成超时后会缩小窗口 |
 | `POWERCONTEXT_SERVER_RUNTIME_TAG_MAX_PER_ARTIFACT` | `32` | 单个 Artifact 标签集的生效上限，取值 `1` 到 `256`；适用于标签替换、Dream/Catalog 审批和合并选标签 |
+| `POWERCONTEXT_SERVER_DIAGNOSTICS_ENABLED` | `true` | 是否采集 Server prepare 诊断；关闭后不再新增记录，已有记录保留，升级不会重新开启 |
+| `POWERCONTEXT_SERVER_DIAGNOSTICS_RETENTION_DAYS` | unset | 删除早于指定天数的诊断记录；未设置则保留 |
+| `POWERCONTEXT_SERVER_DIAGNOSTICS_MAX_RECORDS` | unset | 最多保留这么多条最新诊断记录；`0` 表示全部删除 |
+| `POWERCONTEXT_SERVER_DIAGNOSTICS_MAX_BYTES` | unset | 存储的诊断 payload 字节数不超过该上限，按最旧优先删除 |
+| `POWERCONTEXT_SERVER_DIAGNOSTICS_SWEEP_SECONDS` | 有界时推导为 `3600` | 定时清理间隔；`0` 关闭定时清理，显式入口仍是 `powercontext server diagnostics cleanup` |
 | `POWERCONTEXT_SERVER_RUNTIME_TAG_MAX_QUERY_LABELS` | `16` | 单次标签查询或过滤的生效上限，取值 `1` 到 `64`；适用于标签查询以及 Artifact、Memory 标签过滤 |
 | `POWERCONTEXT_SERVER_RUNTIME_CONTEXT_ASSEMBLY_MAX_ENTRIES` | `8` | 显式 `assembly.sections[].limit` 之和的上限；正整数，各类别单独上限仍适用 |
 | `POWERCONTEXT_SERVER_RUNTIME_MEMORY_EXTRACTION_PROFILE` | `coding` | Memory 选择策略：`coding` 或 `conversation` |

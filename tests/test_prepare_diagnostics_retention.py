@@ -1,0 +1,232 @@
+# Copyright (c) 2026 OceanBase.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Operator bounds and cleanup for the Server prepare diagnostic store."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from pydantic import ValidationError
+from sqlalchemy import func, select
+
+from powercontext.builtin.persistence.context_prepare_diagnostics import ContextPrepareDiagnosticsRepository
+from powercontext.builtin.persistence.sqlite import SQLiteConfig
+from powercontext.builtin.persistence.tables import CONTEXT_PREPARE_DIAGNOSTICS_TABLE
+from powercontext.builtin.runtime import InferenceConfig, RuntimeConfig
+from powercontext.server.cli import app as server_app
+from powercontext.server.context_diagnostics import (
+    DiagnosticsRetentionPolicy,
+    PrepareDiagnosticsRetention,
+)
+from powercontext.server.factory import create_server_app
+from powercontext.server.settings import DiagnosticsConfig, ServerSettings
+
+
+def _runtime(client: TestClient) -> Any:
+    app = client.app
+    assert isinstance(app, FastAPI)
+    return app.state.application
+
+
+def _app(tmp_path: Path, diagnostics: DiagnosticsConfig | None = None) -> FastAPI:
+    return create_server_app(
+        settings=ServerSettings(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'diagnostics.db'}"),
+            inference=InferenceConfig(generation_model="test"),
+            runtime=RuntimeConfig(artifact_processing_families=()),
+            diagnostics=diagnostics or DiagnosticsConfig(),
+        )
+    )
+
+
+def _record(index: int, *, finished_at: datetime, content: str = "") -> dict[str, Any]:
+    return {
+        "record_id": f"record-{index}",
+        "scope_id": "scope:diagnostics",
+        "started_at": finished_at - timedelta(milliseconds=5),
+        "finished_at": finished_at,
+        "duration_ms": 5.0,
+        "status": "ready",
+        "query_digest": "sha256:" + "0" * 64,
+        "requested_max_bytes": 8192,
+        "receipt_payload": None,
+        "prepared_content": content or None,
+        "diagnostics_payload": {"stages": []},
+        "query_text": f"query {index}",
+    }
+
+
+async def _seed(database, records: list[dict[str, Any]]) -> None:
+    async with database.transaction() as connection:
+        repository = ContextPrepareDiagnosticsRepository()
+        for record in records:
+            await repository.append(connection, record)
+
+
+async def _count(database) -> int:
+    async with database.transaction() as connection:
+        return int(
+            (await connection.execute(select(func.count()).select_from(CONTEXT_PREPARE_DIAGNOSTICS_TABLE))).scalar_one()
+        )
+
+
+def test_diagnostics_settings_defaults_and_derived_sweep() -> None:
+    assert DiagnosticsConfig().has_bounds is False
+    assert DiagnosticsConfig().sweep_seconds is None
+    assert DiagnosticsConfig(retention_days=30).sweep_seconds == 3600
+    assert DiagnosticsConfig(max_records=10, sweep_seconds=0).sweep_seconds == 0
+    assert DiagnosticsConfig(max_bytes=0).has_bounds is True
+    with pytest.raises(ValidationError):
+        DiagnosticsConfig(retention_days=0)
+
+
+def test_diagnostics_env_can_disable_capture_and_bounds(monkeypatch) -> None:
+    monkeypatch.setenv("POWERCONTEXT_SERVER_DIAGNOSTICS_ENABLED", "false")
+    monkeypatch.setenv("POWERCONTEXT_SERVER_DIAGNOSTICS_MAX_RECORDS", "7")
+    settings = ServerSettings()
+
+    assert settings.diagnostics.enabled is False
+    assert settings.diagnostics.max_records == 7
+    assert settings.diagnostics.sweep_seconds == 3600
+
+
+def test_capture_switch_stops_new_diagnostic_rows(tmp_path: Path) -> None:
+    with TestClient(_app(tmp_path, DiagnosticsConfig(enabled=False))) as client:
+        scope = client.post(
+            "/v1/scopes", json={"title": "Diagnostics", "summary": "disabled", "idempotency_key": "disabled"}
+        ).json()["scope_id"]
+        prepared = client.post(
+            "/v1/context/prepare", json={"scope_id": scope, "query": "hello", "assembly": {"sections": []}}
+        )
+        assert prepared.status_code == 200, prepared.text
+        assert asyncio.run(_count(_runtime(client).primary_database)) == 0
+
+
+def test_capture_on_still_records_prepare_diagnostics(tmp_path: Path) -> None:
+    with TestClient(_app(tmp_path)) as client:
+        scope = client.post(
+            "/v1/scopes", json={"title": "Diagnostics", "summary": "enabled", "idempotency_key": "enabled"}
+        ).json()["scope_id"]
+        prepared = client.post(
+            "/v1/context/prepare", json={"scope_id": scope, "query": "hello", "assembly": {"sections": []}}
+        )
+        assert prepared.status_code == 200, prepared.text
+        assert asyncio.run(_count(_runtime(client).primary_database)) == 1
+
+
+def test_age_and_record_bounds_delete_oldest_first(tmp_path: Path) -> None:
+    now = datetime.now(UTC)
+    with TestClient(_app(tmp_path)) as client:
+        database = _runtime(client).primary_database
+        asyncio.run(
+            _seed(
+                database,
+                [
+                    _record(0, finished_at=now - timedelta(days=3)),
+                    _record(1, finished_at=now - timedelta(days=2)),
+                    _record(2, finished_at=now - timedelta(hours=3)),
+                    _record(3, finished_at=now - timedelta(hours=2)),
+                    _record(4, finished_at=now - timedelta(hours=1)),
+                ],
+            )
+        )
+        report = asyncio.run(
+            PrepareDiagnosticsRetention(chunk_size=1).sweep(
+                database, DiagnosticsRetentionPolicy(retention_days=1, max_records=2)
+            )
+        )
+        assert report.deleted_rows == 3
+        assert report.remaining_rows == 2
+        rows = asyncio.run(_record_ids(database))
+        assert rows == ["record-3", "record-4"]
+
+
+async def _record_ids(database) -> list[str]:
+    table = CONTEXT_PREPARE_DIAGNOSTICS_TABLE
+    async with database.transaction() as connection:
+        rows = (
+            await connection.execute(select(table.c.record_id).order_by(table.c.finished_at, table.c.record_id))
+        ).scalars()
+        return list(rows)
+
+
+def test_byte_bound_and_dry_run_do_not_delete(tmp_path: Path) -> None:
+    now = datetime.now(UTC)
+    with TestClient(_app(tmp_path)) as client:
+        database = _runtime(client).primary_database
+        asyncio.run(
+            _seed(
+                database,
+                [
+                    _record(0, finished_at=now - timedelta(hours=3), content="a" * 200),
+                    _record(1, finished_at=now - timedelta(hours=2), content="b" * 200),
+                    _record(2, finished_at=now - timedelta(hours=1), content="c" * 200),
+                ],
+            )
+        )
+        planned = asyncio.run(
+            PrepareDiagnosticsRetention(chunk_size=1).sweep(
+                database, DiagnosticsRetentionPolicy(max_bytes=300), dry_run=True
+            )
+        )
+        assert planned.deleted_rows > 0
+        assert asyncio.run(_count(database)) == 3
+
+        report = asyncio.run(
+            PrepareDiagnosticsRetention(chunk_size=1).sweep(database, DiagnosticsRetentionPolicy(max_bytes=300))
+        )
+        assert report.deleted_rows >= 1
+        assert asyncio.run(_count(database)) <= 3
+        assert asyncio.run(_record_ids(database))[-1] == "record-2"
+
+
+def test_cli_cleanup_reports_json_and_is_durable(tmp_path: Path, monkeypatch) -> None:
+    from typer.testing import CliRunner
+
+    from powercontext.cli.app import create_cli
+
+    now = datetime.now(UTC)
+    database_url = f"sqlite+aiosqlite:///{tmp_path / 'diagnostics.db'}"
+    with TestClient(_app(tmp_path, DiagnosticsConfig(max_records=1, sweep_seconds=0))) as client:
+        database = _runtime(client).primary_database
+        asyncio.run(
+            _seed(
+                database,
+                [_record(index, finished_at=now - timedelta(hours=index)) for index in range(3)],
+            )
+        )
+    monkeypatch.setenv("POWERCONTEXT_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("POWERCONTEXT_SERVER_DATABASE_KIND", "sqlite")
+    monkeypatch.setenv("POWERCONTEXT_SERVER_DATABASE_URL", database_url)
+    monkeypatch.setenv("POWERCONTEXT_SERVER_DIAGNOSTICS_MAX_RECORDS", "1")
+    monkeypatch.setenv("POWERCONTEXT_SERVER_DIAGNOSTICS_SWEEP_SECONDS", "0")
+    runner = CliRunner()
+    result = runner.invoke(create_cli([server_app]), ["server", "diagnostics", "cleanup", "--dry-run"])
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output.strip().splitlines()[-1])
+    assert payload["deleted_rows"] == 2
+    assert payload["remaining_rows"] == 3  # dry-run keeps every row
+
+    applied = runner.invoke(create_cli([server_app]), ["server", "diagnostics", "cleanup"])
+    assert applied.exit_code == 0, applied.output
+    payload = json.loads(applied.output.strip().splitlines()[-1])
+    assert payload["remaining_rows"] == 1

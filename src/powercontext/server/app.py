@@ -4709,7 +4709,7 @@ async def prepare_context(
     reuse_arguments = {"binding_identity": _context_binding_identity()} if request.include_reuse else {}
     from powercontext.server.context_diagnostics import diagnostic_sink
 
-    sink = diagnostic_sink(application)
+    sink = diagnostic_sink(application, enabled=getattr(http_request.app.state, "diagnostics_enabled", True))
     if sink is not None:
         reuse_arguments["diagnostic_sink"] = sink
     access = access_control_for_mode(
