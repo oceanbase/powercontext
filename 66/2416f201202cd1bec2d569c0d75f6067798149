@@ -1,0 +1,45 @@
+scripts/prepare_managed_resources.py
+  s_2ef0feea0a110d::t_264160e75088d5 139,170-172,196-197,201
+  s_2ef0feea0a110d::t_2bd169b175f75f 200
+  s_2ef0feea0a110d::t_db72f080c1d6a7 38,109-138,147,154,194-195,198-199,202-203,504
+docs/en/development/ci-scope.md
+  s_2ef0feea0a110d::t_3cebd4264b82df 188,190
+  s_2ef0feea0a110d::t_eccce853b920de 164
+  s_2ef0feea0a110d::t_092041148689a7 46,165
+.github/workflows/managed-resource-candidates.yml
+  s_2ef0feea0a110d::t_41ae38acfdf03d 105,109-120,122,124-132,149-175,190-195,201-243,246-250,254-268,304-309
+  s_2ef0feea0a110d::t_fb85482f0c4762 47-49,64,66,72-75,81,88-89,92,99,340-362
+  s_2ef0feea0a110d::t_c1611f47b4a8a9 251-253
+  s_2ef0feea0a110d::t_3cebd4264b82df 95
+  s_2ef0feea0a110d::t_3f2c1f883d9ced 269-286,289-290,295-298,302
+docs/zh/development/ci-scope.md
+  s_2ef0feea0a110d::t_092041148689a7 46,165
+  s_2ef0feea0a110d::t_3cebd4264b82df 188,190
+  s_2ef0feea0a110d::t_eccce853b920de 164
+tests/test_ci_pipeline.py
+  s_2ef0feea0a110d::t_8de4b88058b52c 364,367-369,371,373-379,381-388,390-392,396-405
+  s_2ef0feea0a110d::t_23128cca72505f 370,372,380,389,393,406-429,446-449
+tests/test_managed_resource_producer.py
+  s_2ef0feea0a110d::t_580b1ef2597ab5 307-321,323-329,337,348-349,351,359-360
+  s_2ef0feea0a110d::t_e8417061a9ebba 288-290,306,352
+  s_2ef0feea0a110d::t_0a74bd0bd19233 322,330-336,338-347,350,353-358,361-386
+  s_2ef0feea0a110d::t_61bee74028858c 439
+  s_2ef0feea0a110d::t_c212adf51a50ce 28,30,239-287,291-303
+  s_2ef0feea0a110d::t_aa931e3eda747b 304-305
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "662416f201202cd1bec2d569c0d75f6067798149",
+  "prompts": {},
+  "sessions": {
+    "s_2ef0feea0a110d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1a9cf-a4e7-7f63-9c51-1284f7c332e8",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "frf12 <rongfeng.frf@antgroup.com>"
+    }
+  }
+}
