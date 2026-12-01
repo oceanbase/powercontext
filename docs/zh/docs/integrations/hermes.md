@@ -188,9 +188,9 @@ enforcing 模式的 Core 会扣留流式 Chat Completions 响应，gateway 返�
 
 ### 选择 Core 目标
 
-在任何隐私模式下（包括 `disabled`），Core 都需要为 `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` 指定的 profile
-配置目标。请将该变量设为包含 Hermes 获准 endpoint、模型和协议的 Responses profile。没有该 profile 时，Core
-以 `target_unsupported` 暂缓每个请求，gateway 对每一轮都返回 HTTP 400。
+在任何隐私模式下（包括 `disabled`），
+Core 都需要为 `PC_GATEWAY_UPSTREAM_PROFILE` 指定的 profile（未设置时为 `default`）配置目标。
+没有目标时，Core 以 `target_unsupported` 暂缓每个请求，gateway 对每一轮都返回 HTTP 400。
 见[配置受支持的目标](../operate/inference-protection.md#配置受支持的目标)。
 
 Hermes 0.20.4 向自定义端点发送的每个 Responses 请求都带有 `store: false` 和 `prompt_cache_key`，
@@ -210,13 +210,13 @@ gateway 在启动时发现 Core 的模式，修改模式后请重启 gateway。
 
 ### 配置 gateway
 
-- 把 `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` 设为 Hermes Responses 路由使用的 Core profile。不要设置
-  `PC_GATEWAY_UPSTREAM_URL*`；这些旧变量会阻止启动。把 `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` 设为供应商密钥，
-  把 `PC_GATEWAY_API_KEY` 设为 Hermes 发送的密钥，把 `PC_GATEWAY_CORE_TOKEN` 设为 Gateway 服务凭据，并设置
-  `PC_GATEWAY_SEDIMENT=on`。Core 的访问控制必须为 `enforced`；为服务身份授予 `server.observer`，
-  并在请求以 `X-PowerContext-Scope-ID` 选择的每个 Scope 上（而不只是 `PC_GATEWAY_DEFAULT_SCOPE`）授予
-  `gateway.user`，开启采集时再在这些 Scope 上授予 `scope.contributor`。
-  绑定命令见[网关模型目标](../operate/deploy-server.md#网关模型目标)。
+- 把 `PC_GATEWAY_UPSTREAM_URL_RESPONSES` 和 `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` 设为供应商的 Responses 端点和密钥，
+  把 `PC_GATEWAY_API_KEY` 设为 Hermes 发送的密钥，并设置 `PC_GATEWAY_SEDIMENT=on`。
+- Core 启用鉴权时，把 `PC_GATEWAY_CORE_TOKEN` 设为经过认证的服务身份。请在
+  `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID`（默认 `powercontext`）对应的 Server 资源上授予它 `server.observer`；
+  启用采集时，还要在 `PC_GATEWAY_DEFAULT_SCOPE` 以及每个通过 `X-PowerContext-Scope-ID` 选择的 Scope 上
+  授予 `scope.contributor`（包含 `scope.read`），否则 `scope.viewer` 足以完成 gateway 的只读调用。
+  见[网关认证边界](../operate/deploy-server.md#网关认证边界)。
 - gateway 在请求以 `X-PowerContext-Scope-ID` 选择的 Scope 中准备和采集，
   未发送该请求头时使用 `PC_GATEWAY_DEFAULT_SCOPE`。
   请使用 `hermes powercontext status` 输出的 `scope_id`，或把 provider 的 `scope_id` 设为一个已有的 Scope 并使用它。
