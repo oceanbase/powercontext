@@ -4072,3 +4072,17 @@ uv run --locked python desktop/tests/real_server.py \
   --product-qualification sqlite-session-capture-358eff6a1-v1 \
   --wheel /path/to/powercontext-1.5.2.dev653+g358eff6a1-py3-none-any.whl
 ```
+
+## Server 5a8d3a5ea Session Source and tag limit protocol qualification
+
+`sqlite-session-capture-5a8d3a5ea-v1` qualifies all thirteen bundled Desktop protocol operations against Server source
+`5a8d3a5ea1e1bcbebc4a56d3d268f4598792a1a8`. The contract includes Session Source capture and configurable Artifact and query tag limits.
+
+- Normalized OpenAPI SHA-256: `411f11628a9aa983f211afd1611927f85602a8bc83cbd2bd84b40bbeb5133c99`.
+- Wheel: `powercontext-1.6.1.dev179+g5a8d3a5ea-py3-none-any.whl`.
+- Wheel SHA-256: `77199209fdcd7f7a8b1b49895fa89c3d082f2711de684a2dac2a59d9c1739e4d`.
+
+The native Desktop probe used Rust 1.95.0, locked Cargo dependencies, and a real SQLite Server on macOS 26.5.1
+arm64 with Python 3.13.15. Anonymous loopback, static Bearer, HTTPS with an explicit CA and base path, and injected
+provider authentication passed. The probe verified save, search, exact revision reads, and committed-write response
+loss in each mode. Installed WebView and platform keyring behavior require separate acceptance.
