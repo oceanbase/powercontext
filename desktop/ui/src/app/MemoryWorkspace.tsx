@@ -17,7 +17,11 @@
 import type { DesktopState } from "../generated/ipc";
 import type { MemorySubmissions } from "./memory-submissions";
 import type { Language } from "./messages";
-import { ConnectionRequiredGuide } from "./ConnectionRequiredGuide";
+import {
+  ConnectionRequiredGuide,
+  SpaceSelectionGuide,
+} from "./ConnectionRequiredGuide";
+import { connectionVerified } from "./context";
 import { MemoryWorkspaceContent } from "./MemoryWorkspaceContent";
 import {
   previewDataScopeId,
@@ -55,6 +59,9 @@ export function MemoryWorkspace({
 
   const active = state.active;
   if (!active?.scope) {
+    if (active && connectionVerified(active.report)) {
+      return <SpaceSelectionGuide report={active.report} language={language} />;
+    }
     return (
       <ConnectionRequiredGuide
         title={

@@ -61,6 +61,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { activeCheckReport, refreshConnectionState } from "./context";
+import { selectDefaultScope } from "./connection-activation";
 import { useConfirmation } from "./useConfirmation";
 import {
   previewDesktopState,
@@ -424,16 +425,7 @@ export function App() {
     try {
       const checked = await desktopApi.check(profileId, true);
       if (!receiveState(checked)) return false;
-      if (
-        checked.active?.connectionId !== profileId ||
-        !checked.active.report.compatibilityVerified
-      )
-        throw { code: "compatibility_unverified" };
-      const generation = checked.active.generation;
-      const scope = await desktopApi.defaultScope(generation);
-      return receiveState(
-        await desktopApi.selectScope(generation, scope.scope_id),
-      );
+      return receiveState(await selectDefaultScope(checked, profileId));
     } catch (error) {
       setNativeError(error);
       await refreshConnectionState(receiveState);
@@ -852,7 +844,14 @@ export function App() {
               : heading.current
           }
           onDismiss={dismissQuickConnect}
-          onConnected={() => setQuickConnect(null)}
+          onConnected={(connected) => {
+            setQuickConnect(null);
+            if (!connected.active?.scope) {
+              setPage((current) =>
+                current === "connections" ? "home" : current,
+              );
+            }
+          }}
           title={
             quickConnect.fromServices
               ? language === "zh"

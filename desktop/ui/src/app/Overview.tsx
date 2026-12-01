@@ -35,7 +35,13 @@ import type {
 import { contractSha256 } from "../generated/operations";
 import { desktopApi } from "../shared/ipc";
 import { messages, type Language } from "./messages";
-import { activeCheckReport, refreshConnectionState } from "./context";
+import {
+  activeCheckReport,
+  connectionVerified,
+  refreshConnectionState,
+} from "./context";
+import { selectDefaultScope } from "./connection-activation";
+import { SpaceSelectionGuide } from "./ConnectionRequiredGuide";
 import { connectionError, connectionMessages } from "./connection-messages";
 import { PageFeedback } from "@/components/ui/feedback";
 import {
@@ -704,7 +710,15 @@ const copy = {
 
 export function Overview(props: Props) {
   if (!props.state) return null;
-  if (!props.state.active?.scope) return <FirstRunHome {...props} />;
+  const active = props.state.active;
+  if (!active?.scope) {
+    if (active && connectionVerified(active.report)) {
+      return props.contextPending ? null : (
+        <SpaceSelectionGuide report={active.report} language={props.language} />
+      );
+    }
+    return <FirstRunHome {...props} />;
+  }
   return <UsageDashboard {...props} />;
 }
 
@@ -789,7 +803,7 @@ export function QuickConnectDialog({
   onPendingChange: (pending: boolean) => void;
   returnFocus: () => HTMLElement | null;
   onDismiss: () => void;
-  onConnected: () => void;
+  onConnected: (state: DesktopState) => void;
   title?: string;
 }) {
   const [name, setName] = useState("");
@@ -846,15 +860,14 @@ export function QuickConnectDialog({
     setError(null);
     try {
       if (preview) {
-        onState(
-          demoConnectedState(
-            name.trim(),
-            endpoint.trim(),
-            authentication,
-            (state?.generation ?? 0) + 1,
-          ),
+        const connected = demoConnectedState(
+          name.trim(),
+          endpoint.trim(),
+          authentication,
+          (state?.generation ?? 0) + 1,
         );
-        onConnected();
+        onState(connected);
+        onConnected(connected);
         return;
       }
       const saved = await desktopApi.save({
@@ -874,20 +887,9 @@ export function QuickConnectDialog({
       if (!profile) throw { code: "not_found" };
       setSavedProfile(profile);
       const checked = await desktopApi.check(profile.id, true);
-      if (
-        checked.active?.connectionId !== profile.id ||
-        !checked.active.report.compatibilityVerified
-      )
-        throw { code: "compatibility_unverified" };
-      const defaultScope = await desktopApi.defaultScope(
-        checked.active.generation,
-      );
-      const selected = await desktopApi.selectScope(
-        checked.active.generation,
-        defaultScope.scope_id,
-      );
-      onState(selected);
-      onConnected();
+      const connected = await selectDefaultScope(checked, profile.id);
+      onState(connected);
+      onConnected(connected);
     } catch (cause) {
       setError(cause);
       if (!preview) await refreshConnectionState(onState);

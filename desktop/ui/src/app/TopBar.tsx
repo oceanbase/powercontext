@@ -81,9 +81,7 @@ export function TopBar({
   const canListSpaces =
     !!active?.report.supportedOperations.includes("list_scopes");
   const hasScopeMenu = hasService && (!!active?.scope || canListSpaces);
-  const scopeTitle =
-    active?.scope?.title ??
-    (language === "zh" ? "选择记忆空间" : "Select a memory space");
+  const scopeTitle = active?.scope?.title ?? t.selectMemorySpace;
   const activeReport = activeCheckReport(state);
   const serviceUnavailable =
     !!activeReport &&
@@ -338,12 +336,13 @@ function ScopeMenu({
   onSelect: (scope: ScopeDescriptor) => void;
   onCreate: () => void;
 }) {
-  const [cursor, setCursor] = useState<string | null>(null);
+  const [request, setRequest] = useState<{ cursor: string }>();
   const [page, setPage] = useState<ScopePage>();
   const [error, setError] = useState<unknown>(null);
   useEffect(() => {
     if (!list || preview) return;
     let current = true;
+    const cursor = request?.cursor ?? null;
     setError(null);
     void desktopApi.scopes(generation, "", cursor).then(
       (next) => {
@@ -361,8 +360,9 @@ function ScopeMenu({
     return () => {
       current = false;
     };
-  }, [cursor, generation, list, preview]);
+  }, [request, generation, list, preview]);
 
+  const nextCursor = page?.next_cursor;
   const scopes = preview ? previewScopes(language) : (page?.items ?? []);
   const choices =
     active && !scopes.some((scope) => scope.scope_id === active.scope_id)
@@ -405,11 +405,11 @@ function ScopeMenu({
           {messages[language].loadingScopes}
         </DropdownMenuItem>
       )}
-      {page?.next_cursor && (
+      {nextCursor && (
         <DropdownMenuItem
           onSelect={(event) => {
             event.preventDefault();
-            setCursor(page.next_cursor ?? null);
+            setRequest({ cursor: nextCursor });
           }}
         >
           {language === "zh" ? "加载更多空间" : "Load more spaces"}

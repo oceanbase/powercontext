@@ -69,6 +69,10 @@ export const messages = {
     liveness: "存活状态",
     lastChecked: "上次检查",
     loadingScopes: "正在查找范围…",
+    selectMemorySpace: "选择记忆空间",
+    spaceSelectionHint: "服务已连接。请在顶部栏选择可访问的记忆空间。",
+    spaceSelectionUnavailable: "无法选择记忆空间",
+    spaceSelectionUnavailableHint: "服务已连接，但当前连接不支持列出记忆空间。",
     selectingScope: "正在核对并选择精确 Scope…",
     scopeIdle: "尚未查找范围",
     scopeIdleHint: "输入名称并查找，只从 Server 返回的范围中选择精确目标。",
@@ -276,6 +280,12 @@ export const messages = {
     liveness: "Liveness",
     lastChecked: "Last checked",
     loadingScopes: "Finding scopes…",
+    selectMemorySpace: "Select a memory space",
+    spaceSelectionHint:
+      "Your service is connected. Choose an accessible space in the top bar.",
+    spaceSelectionUnavailable: "Space selection unavailable",
+    spaceSelectionUnavailableHint:
+      "Your service is connected, but this connection cannot list memory spaces.",
     selectingScope: "Verifying and selecting the exact Scope…",
     scopeIdle: "No Scope search has run",
     scopeIdleHint:
