@@ -119,38 +119,6 @@ pub async fn run_command(
     }
 }
 
-pub async fn run_shell(
-    command: &str,
-    cwd: &Path,
-    env: &BTreeMap<OsString, OsString>,
-    timeout: Duration,
-) -> Result<CommandOutput> {
-    #[cfg(windows)]
-    {
-        run_command(
-            "cmd",
-            &["/C".to_string(), command.to_string()],
-            cwd,
-            Some(env),
-            None,
-            timeout,
-        )
-        .await
-    }
-    #[cfg(not(windows))]
-    {
-        run_command(
-            "sh",
-            &["-c".to_string(), command.to_string()],
-            cwd,
-            Some(env),
-            None,
-            timeout,
-        )
-        .await
-    }
-}
-
 pub fn parse_time(value: &str) -> DateTime<Utc> {
     if let Ok(parsed) = DateTime::parse_from_rfc3339(value) {
         return parsed.with_timezone(&Utc);
