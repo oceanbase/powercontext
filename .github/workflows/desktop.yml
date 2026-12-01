@@ -282,6 +282,10 @@ jobs:
       - run: pnpm ipc:check
       - name: Verify Linux Secret Service across processes
         run: |
+          # Runner Pods have no login session to create the daemon discovery directory.
+          XDG_RUNTIME_DIR="$(mktemp -d "${RUNNER_TEMP:-/tmp}/desktop-runtime.XXXXXX")"
+          export XDG_RUNTIME_DIR
+          trap 'rm -rf -- "$XDG_RUNTIME_DIR"' EXIT
           dbus-run-session -- bash -lc '
             set -euo pipefail
             eval "$(printf "%s\n" powercontext-ci | gnome-keyring-daemon --daemonize --login --components=secrets)"
