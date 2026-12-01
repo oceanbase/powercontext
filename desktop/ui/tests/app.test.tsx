@@ -60,6 +60,7 @@ vi.mock("../src/shared/ipc", () => ({
 }));
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   globalThis.localStorage?.clear();
   vi.resetAllMocks();
 });
@@ -158,13 +159,7 @@ test.each(["stale_context", "forbidden"] as const)(
       artifact_id: "private-1",
       revision: 1,
     };
-    vi.mocked(desktopApi.state)
-      .mockResolvedValueOnce(connected)
-      .mockResolvedValueOnce(
-        code === "forbidden"
-          ? connected
-          : { ...connected, generation: 2, active: null },
-      );
+    vi.mocked(desktopApi.state).mockResolvedValue(connected);
     const saved: WriteOutcome = {
       record: { ...memoryReceipt("succeeded"), references: [reference] },
       result: {
@@ -188,16 +183,37 @@ test.each(["stale_context", "forbidden"] as const)(
       text: "Exact private detail",
       source_refs: [{ source_type: "note", source_id: "Private source" }],
     });
-    vi.mocked(desktopApi.search).mockRejectedValueOnce({ code });
-    const user = userEvent.setup();
-    render(
-      <TooltipProvider>
-        <App />
-      </TooltipProvider>,
-    );
-    await user.click(screen.getByRole("button", { name: "Memories" }));
-    await user.click(await enterMemory(user, "Private input"));
-    expect(await screen.findByText("Exact private detail")).toBeTruthy();
+    vi.mocked(desktopApi.search).mockImplementationOnce(() => {
+      if (code === "stale_context") {
+        vi.mocked(desktopApi.state).mockResolvedValue({
+          ...connected,
+          generation: 2,
+          active: null,
+        });
+      }
+      return Promise.reject({ code });
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await act(async () => {
+      render(
+        <TooltipProvider>
+          <App />
+        </TooltipProvider>,
+      );
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Memories" }));
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Record memory" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Memory content" }), {
+      target: { value: "Private input" },
+    });
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole("button", { name: "Save to current space" }),
+      );
+    });
+    expect(screen.getByText("Exact private detail")).toBeTruthy();
     expect(
       screen.getByRole("button", { name: "Cached private memory" }),
     ).toBeTruthy();
@@ -207,28 +223,37 @@ test.each(["stale_context", "forbidden"] as const)(
       screen.getByRole("complementary", { name: "Memory details" }),
     );
     expect(panel.getByText("note · Private source")).toBeTruthy();
-    await user.click(panel.getByRole("button", { name: "Revision details" }));
+    fireEvent.click(panel.getByRole("button", { name: "Revision details" }));
     expect(panel.getByText(reference.artifact_id)).toBeTruthy();
 
-    await user.type(search, "check access");
+    fireEvent.change(search, { target: { value: "check access" } });
+    // Run the debounce and flush the mocked IPC response before reading the DOM.
+    await act(async () => vi.runOnlyPendingTimersAsync());
     if (code === "forbidden") {
-      expect(
-        await screen.findByText(/this identity cannot perform/i),
-      ).toBeTruthy();
-      await user.clear(search);
+      expect(screen.getByText(/this identity cannot perform/i)).toBeTruthy();
+      fireEvent.change(search, { target: { value: "" } });
       expect(
         screen.getByRole("button", {
           name: /Current memory space: Original space/,
         }),
       ).toBeTruthy();
       vi.mocked(desktopApi.remember).mockResolvedValueOnce(saved);
-      await user.click(await enterMemory(user, "Another authorized write"));
+      fireEvent.click(screen.getByRole("button", { name: "Record memory" }));
+      fireEvent.change(screen.getByRole("textbox", { name: "Memory content" }), {
+        target: { value: "Another authorized write" },
+      });
+      await act(async () => {
+        fireEvent.click(
+          screen.getByRole("button", { name: "Save to current space" }),
+        );
+      });
+      expect(desktopApi.remember).toHaveBeenCalledTimes(2);
       expect(
-        await screen.findByText("Saved 1 memory to the current space"),
+        screen.getByText("Saved 1 memory to the current space"),
       ).toBeTruthy();
     } else {
       expect(
-        await screen.findByRole("heading", {
+        screen.getByRole("heading", {
           name: "No accessible memory spaces",
         }),
       ).toBeTruthy();
