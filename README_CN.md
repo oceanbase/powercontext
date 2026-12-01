@@ -224,7 +224,7 @@ Codex 为官方维护；其余 Agent 和 Python 框架集成为社区维护；Bu
 
 ## 最新动态
 
-- **2026-11-30 · [v1.6.1](https://powercontext.oceanbase.io/zh/docs/changelog/#v1-6-1)** — 改进 Atomic Memory 处理，完善 Gateway 对话与集成可靠性，并提供更清晰的处理状态。
+- **2026-12-01 · [v1.6.1](https://powercontext.oceanbase.io/zh/changelog/v1.6.1/)** — 改进 Atomic Memory 处理，完善 Gateway 对话与集成可靠性，并提供更清晰的处理状态。
 - **2026-11-23 · [v1.6.0](https://powercontext.oceanbase.io/zh/changelog/v1.6.0/)** — 知识库首次发布：导入 Markdown 和图片，混合检索并在 Dashboard 中管理版本化分块。Gateway 推出正式版并提供预编译二进制，记忆提取可复用 Agent 对话的提示词缓存。
 - **2026-11-16 · [v1.5.2](https://powercontext.oceanbase.io/zh/changelog/v1.5.2/)** — 批量写入和查询优化：维护者实测写入吞吐提升约 190%、查询吞吐提升约 171%（对比 v1.5.1）；Dashboard 原生展示处理进度、失败诊断和 Token 用量。
 - **2026-11-09 · [v1.5.1](https://powercontext.oceanbase.io/zh/changelog/v1.5.1/)** — 记忆可追溯到来源中的精确位置；新增可选的监控栈，覆盖指标、日志和链路追踪。

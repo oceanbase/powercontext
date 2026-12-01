@@ -33,7 +33,7 @@ export const releaseAnchor = (version: string) => version.replaceAll('.', '-');
 export const releases: Release[] = [
   {
     "version": "v1.6.1",
-    "date": "2026-11-30",
+    "date": "2026-12-01",
     "title": {
       "en": "Memory processing · Gateway and integration reliability",
       "zh": "记忆处理 · Gateway 与集成可靠性"
@@ -49,6 +49,7 @@ export const releases: Release[] = [
         "Install the Gateway alongside the CLI with verified native release binaries. Improve Gateway-owned recall across integrations, linked Git worktree bindings, completion-aware outcome guidance and recognized-credential redaction.",
         "Expose Content Source metadata and configurable size limits, show Source consumption and Topic Memory processing status in the Dashboard, and support viewing and editing Profile generation prompts.",
         "Harden request-body admission and remote Skill enrollment, validate Source scheduling, and clarify offline maintenance when widening Processing capabilities.",
+        "Configure per-Artifact and per-query tag limits with POWERCONTEXT_SERVER_RUNTIME_TAG_MAX_PER_ARTIFACT (default 32, maximum 256) and POWERCONTEXT_SERVER_RUNTIME_TAG_MAX_QUERY_LABELS (default 16, maximum 64). Changes take effect after Server restart.",
         "Upgrade Server, Gateway, SDK, CLI and integrations together. This release adds no schema revision; the managed schema head remains v1_6_0. Databases at earlier released schema revisions require explicit offline maintenance; databases created with unpublished migrations must be rebuilt. Installed-artifact upgrade acceptance is required for each supported source, backend and configuration; release preparation alone does not establish that acceptance."
       ],
       "zh": [
@@ -57,6 +58,7 @@ export const releases: Release[] = [
         "随 CLI 安装经过校验的 Gateway 原生发布二进制。完善各集成中由 Gateway 负责的召回、Git worktree 工作区绑定、任务完成结果引导和已识别凭证的脱敏。",
         "提供 Content Source 元数据和可配置的大小限制，在 Dashboard 中展示 Source 消费进度与 Topic Memory 处理状态，并支持查看和编辑 Profile 生成提示词。",
         "加强请求体准入和远程 Skill 登记限制，校验 Source 调度配置，并在扩展 Processing 能力时明确提示所需的离线维护。",
+        "通过 POWERCONTEXT_SERVER_RUNTIME_TAG_MAX_PER_ARTIFACT 配置单个 Artifact 的标签上限（默认 32，最高 256），通过 POWERCONTEXT_SERVER_RUNTIME_TAG_MAX_QUERY_LABELS 配置单次查询的标签上限（默认 16，最高 64）。配置修改在 Server 重启后生效。",
         "Server、Gateway、SDK、CLI 与集成需协调升级。本版本不新增数据库迁移，托管数据库的 schema head 保持为 v1_6_0。处于更早已发布 schema revision 的数据库需要显式离线维护；使用未发布迁移创建的数据库必须重建。每个受支持的源版本、后端和配置组合均需通过安装产物升级验收；发布准备本身不代表已经通过该验收。"
       ]
     },
