@@ -1183,6 +1183,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_category_outside_the_configured_set_has_no_side_effects() {
+        let temp = tempfile::tempdir().unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut settings = settings_in(&temp);
+        settings.triage.mode = TriageMode::Reply;
+        settings.triage.categories = vec![crate::model::TriageCategory::Question];
+        // Approved writes make an unfiltered reply queue a real action, so this test fails if the
+        // category policy is not applied before the reply path.
+        settings.github.write_mode = crate::config::GithubWriteMode::Approved;
+        let mut app = App::with_runner(
+            settings,
+            Arc::new(StubRunner {
+                calls: calls.clone(),
+                answer: r#"{"category":"bug_report","decision":"implement","confidence":0.9,"reply":"working on it","plan":"edit src/lib.rs"}"#
+                    .to_string(),
+            }),
+        )
+        .unwrap();
+        let trigger = Trigger::github(
+            "oceanbase/powercontext",
+            9,
+            "Fix startup",
+            "body",
+            "bob",
+            Utc::now(),
+            None,
+            "2026-11-30T00:00:00Z",
+            Some(13),
+            Some("it crashes".to_string()),
+        );
+
+        let processed = app.process_trigger_result(trigger.clone()).await.unwrap();
+
+        assert!(processed, "the event was handled, but filtered");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(app.store().open_actions().unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn a_failed_delivery_is_retried_although_a_mirror_exists() {
         let temp = tempfile::tempdir().unwrap();
         let calls = Arc::new(AtomicUsize::new(0));
