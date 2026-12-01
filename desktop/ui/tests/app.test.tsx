@@ -458,6 +458,9 @@ test.each(["success", "failure"] as const)(
     await user.click(
       within(dialog).getByRole("button", { name: "Confirm and connect" }),
     );
+    expect(desktopApi.save).toHaveBeenCalledWith(
+      expect.objectContaining({ caPem: null }),
+    );
     expect(
       within(dialog).getByRole("button", { name: /Connecting/ }),
     ).toBeTruthy();
@@ -500,6 +503,149 @@ test.each(["success", "failure"] as const)(
         within(reopened).getByText("Unable to reach the Server."),
       ).toBeTruthy();
     }
+  },
+);
+
+test.each(["https", "http"] as const)(
+  "keeps rejected CA input for correction and submits the right trust settings on %s retry",
+  async (retryScheme) => {
+    globalThis.localStorage.setItem("desktop-language", "en");
+    const connected = connectedMemoryState();
+    connected.compatibilityProfiles = [
+      {
+        id: "qualified",
+        serverCommit: "fixture",
+        contractSha256,
+        artifactSha256: "fixture",
+        operations: [],
+      },
+    ];
+    const disconnected = {
+      ...connected,
+      generation: 0,
+      profiles: [],
+      reports: [],
+      active: null,
+    };
+    const httpsEndpoint = "https://memory.example.com";
+    const retryEndpoint =
+      retryScheme === "https" ? httpsEndpoint : "http://127.0.0.1:8000";
+    const certificate =
+      "-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----";
+    vi.mocked(desktopApi.state).mockResolvedValue(disconnected);
+    vi.mocked(desktopApi.save)
+      .mockRejectedValueOnce({ code: "invalid_certificate" })
+      .mockResolvedValue({ ...connected, active: null });
+    if (retryScheme === "https") {
+      const active = connected.active!;
+      vi.mocked(desktopApi.check).mockResolvedValueOnce({
+        ...connected,
+        active: {
+          ...active,
+          scope: null,
+          report: {
+            ...active.report,
+            compatibilityVerified: false,
+            liveness: {
+              value: null,
+              error: { code: "tls", requestId: null, dispatched: false },
+            },
+          },
+        },
+      });
+    }
+    vi.mocked(desktopApi.check).mockResolvedValueOnce(connected);
+    vi.mocked(desktopApi.defaultScope).mockResolvedValueOnce(
+      connected.active!.scope!,
+    );
+    vi.mocked(desktopApi.selectScope).mockResolvedValueOnce(connected);
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(
+      await screen.findByRole("button", {
+        name: /Connect an existing service/,
+      }),
+    );
+    const dialog = within(
+      screen.getByRole("dialog", { name: "Connect service" }),
+    );
+    const address = dialog.getByLabelText("Server address");
+    expect(
+      dialog.queryByRole("button", { name: "Advanced settings" }),
+    ).toBeNull();
+    await user.type(dialog.getByLabelText("Connection name"), "Memory service");
+    fireEvent.change(address, { target: { value: httpsEndpoint } });
+    await user.type(dialog.getByLabelText("Credential"), "fixture-token");
+    await user.selectOptions(
+      dialog.getByRole("combobox", { name: "Verified compatibility profile" }),
+      "qualified",
+    );
+    const advanced = dialog.getByRole("button", { name: "Advanced settings" });
+    expect(advanced.getAttribute("aria-expanded")).toBe("false");
+    expect(
+      dialog.queryByRole("textbox", { name: "CA certificate (PEM, optional)" }),
+    ).toBeNull();
+    await user.click(advanced);
+    const caField = dialog.getByRole<HTMLTextAreaElement>("textbox", {
+      name: "CA certificate (PEM, optional)",
+    });
+    await user.type(caField, "invalid certificate");
+    await user.click(advanced);
+    const connect = dialog.getByRole("button", { name: "Confirm and connect" });
+    await user.click(connect);
+
+    expect(desktopApi.save).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ caPem: "invalid certificate" }),
+    );
+    expect(desktopApi.check).not.toHaveBeenCalled();
+    expect(await dialog.findByRole("alert")).toHaveProperty(
+      "textContent",
+      "The CA certificate is invalid or contains a private key.",
+    );
+    expect(advanced.getAttribute("aria-expanded")).toBe("true");
+    expect(caField.getAttribute("aria-invalid")).toBe("true");
+    expect(caField.value).toBe("invalid certificate");
+
+    fireEvent.change(caField, { target: { value: certificate } });
+    if (retryScheme === "http") {
+      fireEvent.change(address, { target: { value: retryEndpoint } });
+      expect(
+        dialog.queryByRole("button", { name: "Advanced settings" }),
+      ).toBeNull();
+    }
+    await user.click(connect);
+
+    expect(desktopApi.save).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        endpoint: retryEndpoint,
+        caPem: retryScheme === "https" ? certificate : null,
+      }),
+    );
+    expect(desktopApi.check).toHaveBeenCalledWith("memory-service", true);
+    if (retryScheme === "https") {
+      expect(
+        await dialog.findByText("Certificate or hostname verification failed."),
+      ).toBeTruthy();
+      expect(desktopApi.defaultScope).not.toHaveBeenCalled();
+      expect(caField.value).toBe(certificate);
+      await user.clear(caField);
+      await user.click(connect);
+      expect(desktopApi.save).toHaveBeenNthCalledWith(
+        3,
+        expect.objectContaining({
+          id: "memory-service",
+          revision: 1,
+          caPem: null,
+        }),
+      );
+    }
+    expect(
+      await screen.findByRole("button", {
+        name: /Current memory space: Original space/,
+      }),
+    ).toBeTruthy();
   },
 );
 
