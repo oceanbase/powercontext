@@ -23,7 +23,9 @@ from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import and_, delete, func, or_, select
+from sqlalchemy.ext.asyncio import AsyncConnection
+from sqlalchemy.types import LargeBinary
 
 from powercontext._logging import log_safely
 from powercontext.builtin.persistence.context_prepare_diagnostics import ContextPrepareDiagnosticsRepository
@@ -62,17 +64,30 @@ class DiagnosticsSweep:
 
 def _payload_bytes():
     table = CONTEXT_PREPARE_DIAGNOSTICS_TABLE
+    # CAST to a binary type so SQLite's length() counts UTF-8 bytes rather than characters.
+    # MySQL/OceanBase already count bytes for LENGTH(), so one expression stays consistent.
     return sum(
-        func.coalesce(func.length(table.c[name]), 0)
+        func.coalesce(func.length(func.cast(table.c[name], LargeBinary)), 0)
         for name in ("receipt_payload", "diagnostics_payload", "prepared_content", "query_text")
     )
+
+
+class _ScopeStream:
+    """One Scope's keyset cursor over (finished_at, record_id)."""
+
+    def __init__(self, scope_id: str) -> None:
+        self.scope_id = scope_id
+        self.cursor: tuple[datetime, str] | None = None
+        self.rows: list = []
+        self.exhausted = False
 
 
 class PrepareDiagnosticsRetention:
     """Age, row and byte bounds for the server-wide prepare diagnostic store.
 
-    Deletes are oldest-first by the read path's (finished_at, record_id) key and
-    chunked so one large backlog does not hold a long transaction.
+    Cleanup walks each Scope with the existing (scope_id, finished_at, record_id)
+    index and merges the per-Scope streams by (finished_at, record_id), so a
+    global oldest-first delete never needs an unindexed sort over the whole table.
     """
 
     def __init__(self, chunk_size: int = DEFAULT_CHUNK_SIZE) -> None:
@@ -80,7 +95,7 @@ class PrepareDiagnosticsRetention:
             raise ValueError("chunk_size must be positive")  # noqa: TRY003
         self._chunk_size = chunk_size
 
-    async def sweep(  # noqa: C901 - one policy runner keeps age/rows/bytes ordering explicit
+    async def sweep(
         self,
         database: AsyncDatabase,
         policy: DiagnosticsRetentionPolicy,
@@ -90,93 +105,179 @@ class PrepareDiagnosticsRetention:
     ) -> DiagnosticsSweep:
         table = CONTEXT_PREPARE_DIAGNOSTICS_TABLE
         size = _payload_bytes()
-        deleted_rows = 0
-        deleted_bytes = 0
-        chunks = 0
+        streams = [_ScopeStream(scope_id) for scope_id in await self._scopes(database)]
+        state = _SweepState()
         cutoff = None if policy.retention_days is None else datetime.now(UTC) - timedelta(days=policy.retention_days)
 
-        async def delete_oldest(where, remaining: int | None = None) -> int:
-            nonlocal deleted_rows, deleted_bytes, chunks
-            total = 0
-            while max_chunks is None or chunks < max_chunks:
-                limit = self._chunk_size if remaining is None else min(self._chunk_size, remaining - total)
-                if limit <= 0:
-                    break
-                async with database.transaction() as connection:
-                    rows = (
-                        await connection.execute(
-                            select(table.c.record_id, size.label("payload_bytes"))
-                            .where(where)
-                            .order_by(table.c.finished_at, table.c.record_id)
-                            .limit(limit)
-                        )
-                    ).all()
-                    if not rows:
-                        break
-                    if dry_run:
-                        deleted_rows += len(rows)
-                        deleted_bytes += sum(int(row.payload_bytes or 0) for row in rows)
-                        chunks += 1
-                        return total + len(rows)
-                    identifiers = [row.record_id for row in rows]
-                    result = await connection.execute(delete(table).where(table.c.record_id.in_(identifiers)))
-                    deleted = int(result.rowcount or 0)
-                    deleted_rows += deleted
-                    deleted_bytes += sum(int(row.payload_bytes or 0) for row in rows[:deleted])
-                    chunks += 1
-                    total += deleted
-                    if deleted < len(rows):
-                        break
-            return total
-
         if cutoff is not None:
-            await delete_oldest(table.c.finished_at < cutoff)
-        async with database.transaction() as connection:
-            remaining_rows = int((await connection.execute(select(func.count()).select_from(table))).scalar_one())
-            total_bytes = int((await connection.execute(select(func.coalesce(func.sum(size), 0)))).scalar_one())
-        if policy.max_records is not None and remaining_rows > policy.max_records:
-            await delete_oldest(table.c.record_id.is_not(None), remaining_rows - policy.max_records)
+            await self._delete_oldest(
+                database,
+                table,
+                size,
+                streams,
+                extra=table.c.finished_at < cutoff,
+                limit=None,
+                state=state,
+                dry_run=dry_run,
+                max_chunks=max_chunks,
+            )
+
+        remaining = await self._count(database, table)
+        streams = [_ScopeStream(scope_id) for scope_id in await self._scopes(database)]
+        if policy.max_records is not None and remaining > policy.max_records:
+            await self._delete_oldest(
+                database,
+                table,
+                size,
+                streams,
+                limit=remaining - policy.max_records,
+                state=state,
+                dry_run=dry_run,
+                max_chunks=max_chunks,
+            )
+
+        total_bytes = await self._total_bytes(database, size)
+        streams = [_ScopeStream(scope_id) for scope_id in await self._scopes(database)]
         if policy.max_bytes is not None and total_bytes > policy.max_bytes:
-            # The byte bound is enforced oldest-first until the retained payload fits.
             excess = total_bytes - policy.max_bytes
-            while excess > 0 and (max_chunks is None or chunks < max_chunks):
-                async with database.transaction() as connection:
-                    rows = (
-                        await connection.execute(
-                            select(table.c.record_id, size.label("payload_bytes"))
-                            .order_by(table.c.finished_at, table.c.record_id)
-                            .limit(self._chunk_size)
-                        )
-                    ).all()
-                    if not rows:
-                        break
-                    selected = []
-                    selected_bytes = 0
-                    for row in rows:
-                        selected.append(row.record_id)
-                        selected_bytes += int(row.payload_bytes or 0)
-                        if selected_bytes >= excess:
-                            break
-                    if dry_run:
-                        deleted_rows += len(selected)
-                        deleted_bytes += selected_bytes
-                        chunks += 1
-                        break
-                    result = await connection.execute(delete(table).where(table.c.record_id.in_(selected)))
-                    deleted = int(result.rowcount or 0)
-                    deleted_rows += deleted
-                    deleted_bytes += selected_bytes
-                    excess -= selected_bytes
-                    chunks += 1
-                    if deleted < len(selected):
-                        break
-        async with database.transaction() as connection:
-            remaining_rows = int((await connection.execute(select(func.count()).select_from(table))).scalar_one())
+            while excess > 0 and (max_chunks is None or state.chunks < max_chunks):
+                before = state.deleted_bytes
+                await self._delete_oldest(
+                    database,
+                    table,
+                    size,
+                    streams,
+                    limit=self._chunk_size,
+                    byte_target=excess,
+                    state=state,
+                    dry_run=dry_run,
+                    max_chunks=max_chunks,
+                )
+                consumed = state.deleted_bytes - before
+                if consumed <= 0:
+                    break
+                excess -= consumed
+
+        remaining = await self._count(database, table)
         return DiagnosticsSweep(
-            deleted_rows=deleted_rows,
-            deleted_bytes=deleted_bytes,
-            remaining_rows=remaining_rows,
+            deleted_rows=state.deleted_rows,
+            deleted_bytes=state.deleted_bytes,
+            remaining_rows=remaining,
         )
+
+    async def _scopes(self, database: AsyncDatabase) -> list[str]:
+        table = CONTEXT_PREPARE_DIAGNOSTICS_TABLE
+        async with database.transaction() as connection:
+            return list((await connection.execute(select(table.c.scope_id).distinct())).scalars())
+
+    async def _count(self, database: AsyncDatabase, table) -> int:
+        async with database.transaction() as connection:
+            return int((await connection.execute(select(func.count()).select_from(table))).scalar_one())
+
+    async def _total_bytes(self, database: AsyncDatabase, size) -> int:
+        async with database.transaction() as connection:
+            return int((await connection.execute(select(func.coalesce(func.sum(size), 0)))).scalar_one())
+
+    async def _delete_oldest(
+        self,
+        database: AsyncDatabase,
+        table,
+        size,
+        streams: list[_ScopeStream],
+        *,
+        extra=None,
+        limit: int | None,
+        byte_target: int | None = None,
+        state: _SweepState,
+        dry_run: bool,
+        max_chunks: int | None,
+    ) -> None:
+        while max_chunks is None or state.chunks < max_chunks:
+            async with database.transaction() as connection:
+                if not await self._refill(connection, table, size, streams, extra):
+                    break
+                selected = self._take(streams, limit, byte_target)
+                if not selected:
+                    break
+                if not dry_run:
+                    await connection.execute(
+                        delete(table).where(table.c.record_id.in_([row.record_id for row in selected]))
+                    )
+                state.deleted_rows += len(selected)
+                state.deleted_bytes += sum(int(row.payload_bytes or 0) for row in selected)
+                state.chunks += 1
+                self._advance(streams, selected)
+                if limit is not None and len(selected) >= limit:
+                    break
+                if byte_target is not None and state.deleted_bytes >= byte_target:
+                    break
+
+    async def _refill(self, connection: AsyncConnection, table, size, streams: list[_ScopeStream], extra) -> bool:
+        any_rows = False
+        for stream in streams:
+            if stream.rows or stream.exhausted:
+                any_rows = any_rows or bool(stream.rows)
+                continue
+            statement = select(
+                table.c.scope_id,
+                table.c.record_id,
+                table.c.finished_at,
+                size.label("payload_bytes"),
+            ).where(table.c.scope_id == stream.scope_id)
+            if extra is not None:
+                statement = statement.where(extra)
+            if stream.cursor is not None:
+                finished_at, record_id = stream.cursor
+                statement = statement.where(
+                    or_(
+                        table.c.finished_at > finished_at,
+                        and_(table.c.finished_at == finished_at, table.c.record_id > record_id),
+                    )
+                )
+            rows = list(
+                (
+                    await connection.execute(
+                        statement.order_by(table.c.finished_at, table.c.record_id).limit(self._chunk_size)
+                    )
+                ).all()
+            )
+            stream.rows = rows
+            stream.exhausted = len(rows) < self._chunk_size
+            any_rows = any_rows or bool(rows)
+        return any_rows
+
+    def _take(self, streams: list[_ScopeStream], limit: int | None, byte_target: int | None) -> list:
+        selected: list = []
+        selected_bytes = 0
+        while limit is None or len(selected) < limit:
+            candidates = [
+                (stream.rows[0].finished_at, stream.rows[0].record_id, stream) for stream in streams if stream.rows
+            ]
+            if not candidates:
+                break
+            stream = min(candidates)[2]
+            row = stream.rows.pop(0)
+            selected.append(row)
+            selected_bytes += int(row.payload_bytes or 0)
+            if byte_target is not None and selected_bytes >= byte_target:
+                break
+        return selected
+
+    def _advance(self, streams: list[_ScopeStream], selected: list) -> None:
+        by_scope = {}
+        for row in selected:
+            by_scope[row.scope_id] = row
+        for stream in streams:
+            row = by_scope.get(stream.scope_id)
+            if row is not None:
+                stream.cursor = (row.finished_at, row.record_id)
+
+
+class _SweepState:
+    def __init__(self) -> None:
+        self.deleted_rows = 0
+        self.deleted_bytes = 0
+        self.chunks = 0
 
 
 @asynccontextmanager

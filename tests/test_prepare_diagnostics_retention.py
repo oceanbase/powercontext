@@ -199,6 +199,27 @@ def test_byte_bound_and_dry_run_do_not_delete(tmp_path: Path) -> None:
         assert asyncio.run(_record_ids(database))[-1] == "record-2"
 
 
+def test_byte_bound_counts_utf8_bytes_not_characters(tmp_path: Path) -> None:
+    now = datetime.now(UTC)
+    with TestClient(_app(tmp_path)) as client:
+        database = _runtime(client).primary_database
+        asyncio.run(
+            _seed(
+                database,
+                [
+                    _record(0, finished_at=now - timedelta(hours=2), content="中" * 150),
+                    _record(1, finished_at=now - timedelta(hours=1), content="😀" * 100),
+                ],
+            )
+        )
+        report = asyncio.run(
+            PrepareDiagnosticsRetention(chunk_size=1).sweep(database, DiagnosticsRetentionPolicy(max_bytes=500))
+        )
+        assert report.deleted_rows == 1
+        assert report.remaining_rows == 1
+        assert asyncio.run(_record_ids(database)) == ["record-1"]
+
+
 def test_cli_cleanup_reports_json_and_is_durable(tmp_path: Path, monkeypatch) -> None:
     from typer.testing import CliRunner
 
