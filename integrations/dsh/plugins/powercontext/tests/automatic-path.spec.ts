@@ -17,7 +17,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { existsSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { apply, COMPANION_MEMORY_SERVICE } from '../src/index.ts'
+import { apply, COMPANION_MEMORY_SERVICE, Config } from '../src/index.ts'
 import type { PluginConfig } from '../src/config.ts'
 import type { PreStepDecision, PromptMessage } from '../src/recall.ts'
 import { formatScopeRouting } from '../src/scope.ts'
@@ -588,6 +588,125 @@ describe('registered automatic path', () => {
     for (const sessionId of [undefined, '', 'has space', 'x'.repeat(257), '会话']) {
       expect(h.providerHeaders!({ ...route, sessionId })).toEqual({ 'x-route': 'configured' })
     }
+  })
+
+  describe('gateway Scope header', () => {
+    const GATEWAY = 'powercontext-gateway'
+    const route = { provider: GATEWAY, model: 'approved-model', baseURL: 'http://127.0.0.1:8787/gateway/v1' }
+    const gatewayDiagnostics = (h: Awaited<ReturnType<typeof fixture>>) => (
+      h.diagnostics().filter(({ event }) => event === 'gateway_scope')
+    )
+
+    it.each([
+      ['plugin config', { gatewayProvider: GATEWAY }, {}],
+      ['environment', { gatewayProvider: 'other-provider' }, { POWERCONTEXT_DSH_GATEWAY_PROVIDER: GATEWAY }],
+    ] as const)('sends the prompt\'s Scope only to the gateway provider named through %s', async (_, config, env) => {
+      for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value)
+      const h = await fixture(successfulRequest, { promptRecall: false, ...config })
+      await h.run()
+      expect(h.providerHeaders!({ ...route, sessionId: 'test-session' })).toEqual({
+        'x-route': 'configured',
+        'x-powercontext-conversation-id': 'test-session',
+        'x-powercontext-scope-id': 'scope-test',
+      })
+      // Internal requests are checked by Core in the same Scope as the session's turns.
+      for (const purpose of ['compaction', 'session-title', 'auto-review']) {
+        expect(h.providerHeaders!({ ...route, sessionId: 'test-session', purpose })).toEqual({
+          'x-route': 'configured', 'x-powercontext-turn': 'internal', 'x-powercontext-scope-id': 'scope-test',
+        })
+      }
+      expect(h.providerHeaders!({ ...route, provider: 'direct-provider', sessionId: 'test-session' })).toEqual({
+        'x-route': 'configured', 'x-powercontext-conversation-id': 'test-session',
+      })
+      // Every request of a prompt reuses the prompt's resolution.
+      expect(h.requests.map(({ path }) => path)).toEqual([SCOPE, CAPTURE])
+      expect(h.diagnostics()).toEqual([])
+    })
+
+    it('sends no Scope header without a named gateway provider, or while recall is on', async () => {
+      const unnamed = await fixture(successfulRequest, { promptRecall: false })
+      await unnamed.run()
+      expect(unnamed.providerHeaders!({ ...route, sessionId: 'test-session' })).toEqual({
+        'x-route': 'configured', 'x-powercontext-conversation-id': 'test-session',
+      })
+      expect(unnamed.diagnostics()).toEqual([])
+      const recalling = await fixture(successfulRequest, { gatewayProvider: GATEWAY })
+      await recalling.run()
+      expect(recalling.providerHeaders).toBeUndefined()
+    })
+
+    it('sends no Scope header and reports once per prompt when the prompt resolved no Scope', async () => {
+      const h = await fixture(path => path === SCOPE ? failure(503) : successfulRequest(path),
+        { promptRecall: false, gatewayProvider: GATEWAY })
+      await h.run()
+      for (const purpose of [undefined, undefined, 'session-title']) {
+        expect(h.providerHeaders!({ ...route, sessionId: 'test-session', purpose })).not.toHaveProperty(
+          'x-powercontext-scope-id')
+      }
+      expect(gatewayDiagnostics(h)).toEqual([{
+        component: 'powercontext.dsh', event: 'gateway_scope', outcome: 'skipped', reason: 'scope_unresolved',
+      }])
+      await h.run()
+      h.providerHeaders!({ ...route, sessionId: 'test-session' })
+      expect(gatewayDiagnostics(h)).toHaveLength(2)
+      expect(JSON.stringify(h.diagnostics())).not.toContain(PRIVATE)
+    })
+
+    it('drops the previous prompt\'s Scope when the next prompt resolves none', async () => {
+      let unavailable = false
+      const h = await fixture(path => unavailable && path === SCOPE ? failure(503) : successfulRequest(path),
+        { promptRecall: false, gatewayProvider: GATEWAY })
+      await h.run()
+      expect(h.providerHeaders!({ ...route, sessionId: 'test-session' })).toHaveProperty(
+        'x-powercontext-scope-id', 'scope-test')
+      unavailable = true
+      await h.run()
+      expect(h.providerHeaders!({ ...route, sessionId: 'test-session' })).not.toHaveProperty('x-powercontext-scope-id')
+      expect(h.providerHeaders!({ ...route })).not.toHaveProperty('x-powercontext-scope-id')
+      expect(gatewayDiagnostics(h)).toHaveLength(2)
+    })
+
+    it.each([
+      ['a comma', 'team,alpha'],
+      ['a space', 'team alpha'],
+      ['non-ASCII Latin-1 text', 'café'],
+      ['non-Latin-1 text', '团队'],
+      ['more than 256 characters', 'x'.repeat(257)],
+    ])('sends no Scope header for a Scope ID with %s and reports it once per prompt', async (_, scopeId) => {
+      const h = await fixture(path => path === SCOPE ? response({ scope_id: scopeId }) : successfulRequest(path),
+        { promptRecall: false, gatewayProvider: GATEWAY })
+      await h.run()
+      expect(h.providerHeaders!({ ...route, sessionId: 'test-session' })).toEqual({
+        'x-route': 'configured', 'x-powercontext-conversation-id': 'test-session',
+      })
+      expect(h.providerHeaders!({ ...route, sessionId: 'test-session', purpose: 'session-title' })).toEqual({
+        'x-route': 'configured', 'x-powercontext-turn': 'internal',
+      })
+      expect(gatewayDiagnostics(h)).toEqual([{
+        component: 'powercontext.dsh', event: 'gateway_scope', outcome: 'skipped', reason: 'scope_id_unsupported',
+      }])
+      expect(JSON.stringify(h.diagnostics())).not.toContain(scopeId)
+      // Only the gateway header is skipped; capture still uses the resolved Scope.
+      expect(h.requests.find(({ path }) => path === CAPTURE)?.body).toMatchObject({ scope_id: scopeId })
+      await h.run()
+      h.providerHeaders!({ ...route, sessionId: 'test-session' })
+      expect(gatewayDiagnostics(h)).toHaveLength(2)
+    })
+
+    it.each(['!', '~', 'a+b-c', 'x'.repeat(256)])('sends the gateway-valid Scope ID %s', async (scopeId) => {
+      const h = await fixture(path => path === SCOPE ? response({ scope_id: scopeId }) : successfulRequest(path),
+        { promptRecall: false, gatewayProvider: GATEWAY })
+      await h.run()
+      expect(h.providerHeaders!({ ...route, sessionId: 'test-session' })).toHaveProperty(
+        'x-powercontext-scope-id', scopeId)
+      expect(gatewayDiagnostics(h)).toEqual([])
+    })
+
+    it('rejects a gateway provider that is not a string', () => {
+      expect(Config['~standard'].validate({ gatewayProvider: 1 }).issues).toEqual([
+        { message: 'gatewayProvider must be a string' },
+      ])
+    })
   })
 
   it('sends only Scope resolution for a prompt when recall and capture are both off', async () => {

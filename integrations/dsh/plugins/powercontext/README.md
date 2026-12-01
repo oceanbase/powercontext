@@ -129,9 +129,12 @@ make js-api-generate-check
 ```
 
 The plugin resolves an explicit Scope, a durable workspace binding, or the Server default. Environment overrides use
-the `POWERCONTEXT_DSH_` prefix for `BASE_URL`, `AUTHORIZATION`, `SCOPE_ID`, `PROMPT_RECALL`, `CAPTURE_PROMPTS`, and
-`FLUSH_ON_CAPTURE`. Set `POWERCONTEXT_DSH_PROMPT_RECALL=false` when DeepSeek Harness reaches its model through the
-PowerContext gateway, which then prepares context for each turn.
+the `POWERCONTEXT_DSH_` prefix for `BASE_URL`, `AUTHORIZATION`, `SCOPE_ID`, `PROMPT_RECALL`, `GATEWAY_PROVIDER`,
+`CAPTURE_PROMPTS`, and `FLUSH_ON_CAPTURE`. Set `POWERCONTEXT_DSH_PROMPT_RECALL=false` when DeepSeek Harness reaches its
+model through the PowerContext gateway, which then prepares context for each turn, and set
+`POWERCONTEXT_DSH_GATEWAY_PROVIDER` to the gateway's `llm-pi-ai` provider so that the gateway works in the workspace's
+Scope. A Scope whose ID the gateway's Scope header cannot carry, which can happen with a Scope from an early release,
+is not sent; the gateway then uses its default Scope, and the plugin logs a `gateway_scope` diagnostic.
 `timeoutMs`, `requestTimeoutMs`, `maxBytes`, `flushMaxCalls`, and `ownerLocal` are plugin patch settings. Context
 returned by recall is labelled as untrusted history. An unavailable Server never blocks normal Harness work.
 

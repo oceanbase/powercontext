@@ -3853,6 +3853,7 @@ function resolveConfig(config = {}, env = process.env) {
 	const transport = resolveTransport("dsh", env, config.baseUrl, config.allowInsecureHttp, DEFAULTS.baseUrl);
 	if (config.updateChannel !== void 0 && config.updateChannel !== "stable" && config.updateChannel !== "preview") throw new Error("updateChannel must be stable or preview");
 	if (config.updateHold !== void 0 && typeof config.updateHold !== "boolean") throw new Error("updateHold must be a boolean");
+	if (config.gatewayProvider !== void 0 && typeof config.gatewayProvider !== "string") throw new Error("gatewayProvider must be a string");
 	const maxBytes = config.maxBytes ?? DEFAULTS.maxBytes;
 	if (maxBytes < 512 || maxBytes > 32768) throw new Error("maxBytes must be between 512 and 32768");
 	return {
@@ -3870,6 +3871,7 @@ function resolveConfig(config = {}, env = process.env) {
 		requestTimeoutMs: config.requestTimeoutMs ?? DEFAULTS.requestTimeoutMs,
 		maxBytes,
 		promptRecall: envBoolean(env, "POWERCONTEXT_DSH_PROMPT_RECALL") ?? config.promptRecall ?? DEFAULTS.promptRecall,
+		gatewayProvider: envString(env, "POWERCONTEXT_DSH_GATEWAY_PROVIDER") ?? optionalText(config.gatewayProvider),
 		capturePrompts: envBoolean(env, "POWERCONTEXT_DSH_CAPTURE_PROMPTS") ?? config.capturePrompts ?? DEFAULTS.capturePrompts,
 		flushOnCapture: envBoolean(env, "POWERCONTEXT_DSH_FLUSH_ON_CAPTURE") ?? config.flushOnCapture ?? DEFAULTS.flushOnCapture,
 		flushMaxCalls: config.flushMaxCalls ?? DEFAULTS.flushMaxCalls,
@@ -5782,11 +5784,13 @@ function createRuntime(ctx, config) {
 }
 function createSessionScopeResolver(runtime) {
 	const cache = /* @__PURE__ */ new Map();
+	const attempts = /* @__PURE__ */ new Map();
 	const keyFor = (sessionId, cwd) => sessionId ? `session:${sessionId}` : `cwd:${cwd ?? ""}`;
 	const resolve$1 = async (request$2, refresh) => {
 		const key$1 = keyFor(request$2.sessionId, request$2.cwd);
 		const cached = cache.get(key$1);
 		if (!refresh && cached && cached.cwd === request$2.cwd) return cached.scopeId;
+		if (refresh) attempts.set(key$1, (attempts.get(key$1) ?? 0) + 1);
 		cache.delete(key$1);
 		const scopeId = await runtime.resolveScope(request$2.cwd, request$2.signal);
 		if (scopeId) cache.set(key$1, {
@@ -5798,6 +5802,17 @@ function createSessionScopeResolver(runtime) {
 	return {
 		forPreStep: (request$2) => resolve$1(request$2, true),
 		forTool: (request$2) => resolve$1(request$2, false),
+		forGateway: (sessionId) => {
+			if (!sessionId) return {
+				scopeId: void 0,
+				attempt: 0
+			};
+			const key$1 = keyFor(sessionId, void 0);
+			return {
+				scopeId: cache.get(key$1)?.scopeId,
+				attempt: attempts.get(key$1) ?? 0
+			};
+		},
 		current: (sessionId, cwd) => {
 			const cached = cache.get(keyFor(sessionId, cwd));
 			return cached && cached.cwd === cwd ? cached.scopeId : void 0;
@@ -5880,15 +5895,36 @@ const CONVERSATION_HEADER = "X-PowerContext-Conversation-ID";
 const CONVERSATION_ID = /^[\x21-\x7e]{1,256}$/;
 /** With the value `internal`, the gateway neither prepares, injects nor captures the request as a turn. */
 const TURN_HEADER = "X-PowerContext-Turn";
+/** Selects the Scope in which the gateway prepares, checks and captures a request, instead of its default Scope. */
+const SCOPE_HEADER = "X-PowerContext-Scope-ID";
+const GATEWAY_SCOPE_ID = /^[\x21-\x2b\x2d-\x7e]{1,256}$/;
 /**
 * Name the gateway conversation on each model request of a session's agent loop. DSH marks its other model
 * requests, such as compaction, session titles and auto review, with a `purpose`; they are not turns of the
-* conversation, so they are marked internal instead. The hook is synchronous and must not throw.
+* conversation, so they are marked internal instead. Requests to the configured gateway provider, internal ones
+* included, also carry the Scope that the session's latest prompt resolved, when the gateway accepts its ID. The hook
+* is synchronous and must not throw.
 */
-function registerGatewayHeaders(ctx) {
+function registerGatewayHeaders(ctx, runtime, sessionScope) {
+	const reported = /* @__PURE__ */ new Map();
 	ctx.on("llm-pi-ai/request-headers", ((request$2, _headers, next) => {
 		const result = next();
 		const conversation = request$2.sessionId;
+		const provider = runtime.config.gatewayProvider;
+		if (provider !== void 0 && request$2.provider === provider) {
+			const sessionId = typeof conversation === "string" ? conversation : "";
+			const resolved = sessionScope(sessionId);
+			if (resolved.scopeId !== void 0 && GATEWAY_SCOPE_ID.test(resolved.scopeId)) result.set(SCOPE_HEADER, resolved.scopeId);
+			else if (reported.get(sessionId) !== resolved.attempt) {
+				reported.set(sessionId, resolved.attempt);
+				const reason = resolved.scopeId === void 0 ? "scope_unresolved" : "scope_id_unsupported";
+				logSafely(runtime.log, {
+					event: "gateway_scope",
+					outcome: "skipped",
+					reason
+				});
+			}
+		}
 		if (request$2.purpose !== void 0) result.set(TURN_HEADER, "internal");
 		else if (typeof conversation === "string" && CONVERSATION_ID.test(conversation)) result.set(CONVERSATION_HEADER, conversation);
 		return result;
@@ -5919,7 +5955,7 @@ async function apply(ctx, config) {
 	registerGuidance(ctx);
 	registerRecall(ctx, runtime, llmMod.createUserMessage, sessionScope.forPreStep);
 	if (!runtime.config.promptRecall) {
-		registerGatewayHeaders(ctx);
+		registerGatewayHeaders(ctx, runtime, sessionScope.forGateway);
 		registerScopeRoutingContext(ctx, sessionScope.current);
 	}
 	registerCommands(ctx, runtime);

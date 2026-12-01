@@ -30,6 +30,8 @@ export interface PluginConfig {
   maxBytes?: number
   /** Prepare and inject context before each model step; turn off when a gateway does this. */
   promptRecall?: boolean
+  /** The `llm-pi-ai` provider that routes model requests through the gateway; only it receives the Scope header. */
+  gatewayProvider?: string
   capturePrompts?: boolean
   flushOnCapture?: boolean
   flushMaxCalls?: number
@@ -50,6 +52,8 @@ export interface ResolvedConfig {
   requestTimeoutMs: number
   maxBytes: number
   promptRecall: boolean
+  /** The `llm-pi-ai` provider that routes model requests through the gateway; only it receives the Scope header. */
+  gatewayProvider?: string
   capturePrompts: boolean
   flushOnCapture: boolean
   flushMaxCalls: number
@@ -147,6 +151,9 @@ export function resolveConfig(
   if (config.updateHold !== undefined && typeof config.updateHold !== 'boolean') {
     throw new Error('updateHold must be a boolean')
   }
+  if (config.gatewayProvider !== undefined && typeof config.gatewayProvider !== 'string') {
+    throw new Error('gatewayProvider must be a string')
+  }
   const maxBytes = config.maxBytes ?? DEFAULTS.maxBytes
   if (maxBytes < 512 || maxBytes > 32768) {
     throw new Error('maxBytes must be between 512 and 32768')
@@ -169,6 +176,7 @@ export function resolveConfig(
     requestTimeoutMs: config.requestTimeoutMs ?? DEFAULTS.requestTimeoutMs,
     maxBytes,
     promptRecall: envBoolean(env, 'POWERCONTEXT_DSH_PROMPT_RECALL') ?? config.promptRecall ?? DEFAULTS.promptRecall,
+    gatewayProvider: envString(env, 'POWERCONTEXT_DSH_GATEWAY_PROVIDER') ?? optionalText(config.gatewayProvider),
     capturePrompts: envBoolean(env, 'POWERCONTEXT_DSH_CAPTURE_PROMPTS') ?? config.capturePrompts ?? DEFAULTS.capturePrompts,
     flushOnCapture: envBoolean(env, 'POWERCONTEXT_DSH_FLUSH_ON_CAPTURE') ?? config.flushOnCapture ?? DEFAULTS.flushOnCapture,
     flushMaxCalls: config.flushMaxCalls ?? DEFAULTS.flushMaxCalls,
