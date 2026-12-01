@@ -89,7 +89,7 @@ Operational rules learned from this repository's work. Read this before changing
 
 ## How to use this file
 
-- Each rule is actionable, followed by why it matters and evidence.
+- Each rule is actionable, followed by why it must hold and the concrete observation (file, log, or behavior) that produced it. A rule you cannot tie to an observation does not belong here.
 - `Seen N×` counts separate tasks. Rules seen 3+ times promote to `AGENTS.md`.
 - Keep this file concise and under its line budget: merge duplicates and archive stale singletons.";
 
