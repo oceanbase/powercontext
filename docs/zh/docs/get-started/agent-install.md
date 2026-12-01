@@ -353,12 +353,6 @@ POWERCONTEXT_SERVER_INFERENCE_PROTECTION='{"mode":"disabled","targets":{"team-up
 POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_URL=http://127.0.0.1:8787
 ```
 
-Server 调用网关时还要带上网关的 Key。写好网关配置后，用下面的命令追加，不要显示 Key：
-
-```bash
-printf 'POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_HEADERS='"'"'{"Authorization":"Bearer %s"}'"'"'\n' "$(sed -n 's/^PC_GATEWAY_API_KEY=//p' "$HOME/powercontext/gateway.env")" >> "$HOME/powercontext/.env"
-```
-
 关闭 one-pass 时追加 `POWERCONTEXT_SERVER_RUNTIME_ATOMIC_MEMORY_PROCESSING_MODE=per_candidate`。
 
 **检查**：`powercontext config validate --env-file "$HOME/powercontext/.env"` 通过。
@@ -438,6 +432,26 @@ PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES=
   ```
 
 - 直接监听网络地址时，再追加 `PC_GATEWAY_LISTEN=0.0.0.0:8787`。
+
+开启前缀抽取时，将网关 Key 写入 Server 回调请求头，不要显示 Key，然后验证配置：
+
+```bash
+printf 'POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_HEADERS='"'"'{"Authorization":"Bearer %s"}'"'"'\n' "$(sed -n 's/^PC_GATEWAY_API_KEY=//p' "$HOME/powercontext/gateway.env")" >> "$HOME/powercontext/.env"
+powercontext config validate --env-file "$HOME/powercontext/.env"
+```
+
+通过反向代理或 SSH 转发使用个人服务时，重新安装服务，以记录并加载更新后的环境文件：
+
+```bash
+powercontext service install --env-file "$HOME/powercontext/.env"
+powercontext service status
+```
+
+直接监听网络地址、单独注册 systemd 服务时，改为重启该服务：
+
+```bash
+systemctl --user restart powercontext-server.service
+```
 
 执行 `chmod 600 "$HOME/powercontext/gateway.env"`，然后按[第 3a 步](#让网关自动启动)创建 `run-gateway.sh` 并让网关自动启动。
 
