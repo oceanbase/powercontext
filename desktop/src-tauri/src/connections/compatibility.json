@@ -2022,5 +2022,26 @@
       "remember_memory",
       "search_memory"
     ]
+  },
+  {
+    "id": "sqlite-source-import-fa85f54d-v1",
+    "serverCommit": "fa85f54deac91babb0e541a3de6b5cb2f0b9fcfa",
+    "contractSha256": "7ddfc3349f6b47df970f148569ce486b771017dff57d9bfeecd21fd02d6f7f43",
+    "artifactSha256": "202f392fa762669d0fff3aef8a2eb12e5e0baa5f3fcacd9e9998da2917495858",
+    "operations": [
+      "get_access_principal",
+      "get_artifact_revision",
+      "get_capabilities",
+      "get_connection_identity",
+      "get_default_scope",
+      "get_liveness",
+      "get_readiness",
+      "get_scope",
+      "get_server_info",
+      "get_stats",
+      "list_scopes",
+      "remember_memory",
+      "search_memory"
+    ]
   }
 ]
