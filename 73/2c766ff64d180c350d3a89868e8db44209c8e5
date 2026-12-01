@@ -1,0 +1,18 @@
+desktop/src-tauri/src/connections/compatibility.json
+  h_d8db45f291afbe 1962-2003
+desktop/src-tauri/src/transport/operations.json
+  h_d8db45f291afbe 2
+desktop/ui/src/generated/operations.ts
+  h_d8db45f291afbe 18
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "732c766ff64d180c350d3a89868e8db44209c8e5",
+  "prompts": {},
+  "humans": {
+    "h_d8db45f291afbe": {
+      "author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  }
+}
