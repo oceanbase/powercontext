@@ -38,6 +38,8 @@ make ci-runners-check
 
 面向 `master` 的普通 PR 和 `master` push 只启动 `Main`。其中 `CI preflight` 任务只检出一次仓库，在同一 runner 上分别执行范围检测、许可证、质量和 API 合约检查，再将完整变更范围传给现有可复用工作流。被调用工作流复用结果，不再分别分配 runner 检测变更；直接手动运行子工作流时仍自行检测范围。Desktop 的 `codex/desktop-preview` 分支和各工作流手动诊断入口仍可独立运行。
 
+Preflight 和 Docker 镜像构建使用 blobless checkout 保留全部提交和 tag：当前文件完整检出，历史文件内容在检查需要时再获取。历史依赖读取失败时，应选择当前事件允许的全部 CI 范围，不能将失败当成空依赖声明。迁移基线所需内容无法取得时，检查仍会失败。依赖缓存本身不缓存 Git 历史传输。
+
 ```mermaid
 flowchart TD
   E[PR / 主干 push / 每日 / 手动] --> Q[CI preflight: 范围、许可证、质量和 API 合约]
@@ -77,6 +79,8 @@ flowchart TD
 Ubuntu 构建依赖使用 `install-ubuntu-packages`。它将 archive 和 security 仓库接到已配置的软件包缓存；未配置缓存时使用阿里云镜像，同时保留 suite、component、签名密钥、软件包版本和无关仓库。安装结束后恢复原有源和代理配置；镜像安装失败时，使用原有源重试。
 
 固定版本的工具链和组件使用 `setup-rust-toolchain`，Cargo 缓存恢复后使用 `setup-cargo-mirror`。Cargo helper 让后续构建子进程沿用选定的 registry，保留现有自定义配置，镜像失败时只对依赖下载使用官方源回退。
+
+Docker 构建使用 `setup-buildx`。BuildKit 运行在另一个容器中，需要单独配置守护进程的代理和 registry mirror；只传 Dockerfile 构建参数，无法覆盖 frontend 和基础镜像下载。helper 复用 runner 提供的容器可达代理及已配置镜像源。镜像工作流按架构将构建层存入已有内部 S3 缓存；未配置该服务时，不使用持久构建层缓存。除非 registry 运行了按需回源缓存，否则只能提供实际存储的镜像，不能认为一次公网 pull 成功就已填充共享存储。
 
 新提交或新依赖版本在缓存未命中时也必须正常启动，不应给每个 job 增加人工预热。冷安装和首次启动验收要保留冷启动语义，不能用已缓存的工具或无关依赖绕过被测行为。已有 helper 的细节见下方依赖缓存存储章节。
 

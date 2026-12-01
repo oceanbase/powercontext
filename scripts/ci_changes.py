@@ -102,7 +102,20 @@ def dependency_snapshot(commit: str, config: dict[str, Any]) -> dict[str, Any]:
             text=True,
             check=False,
         )
-        return tomllib.loads(result.stdout) if result.returncode == 0 else {}
+        if result.returncode:
+            # A promisor remote can fail to supply an existing historical blob.
+            # Only a path absent from the tree is an empty dependency snapshot.
+            entry = subprocess.run(  # noqa: S603 -- validated commit SHA, fixed paths
+                ["git", "ls-tree", "--name-only", commit, "--", path],  # noqa: S607
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            if not entry.stdout:
+                return {}
+            result.check_returncode()
+        return tomllib.loads(result.stdout)
 
     project, lock = read("pyproject.toml"), read("uv.lock")
     extras, groups = config["extras"], config["groups"]

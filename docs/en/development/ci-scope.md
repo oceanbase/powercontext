@@ -38,6 +38,8 @@ make ci-runners-check
 
 Ordinary PRs targeting `master` and pushes to `master` start only `Main`. Its `CI preflight` job checks out the repository once and runs scope selection, license validation, quality checks and API-contract validation as separate steps on one runner. It then calls existing reusable workflows with the complete change scope. Called workflows reuse this selection without allocating another detector runner; directly invoked manual workflows retain their own scope detection. The Desktop `codex/desktop-preview` branch and workflow-specific manual diagnostics retain independent entry points.
 
+Preflight and Docker image builds keep the complete commit/tag history with a blobless checkout: current files are materialized, while historical file contents are fetched when a check needs them. A failed historical dependency read selects the full allowed CI scope; it must not be treated as an empty dependency declaration. Migration baseline reads still fail if their required content cannot be retrieved. Dependency caches do not themselves cache Git's history transfer.
+
 ```mermaid
 flowchart TD
   E[PR / trunk push / daily / manual] --> Q[CI preflight: scope, license, quality and API contract]
@@ -77,6 +79,8 @@ Reuse `setup-python-env`, `setup-uv`, `cache-npm`, `cache-pnpm` and other shared
 Use `install-ubuntu-packages` for Ubuntu build dependencies. It routes the archive and security repositories through the configured package cache, or Aliyun when no cache is configured, while retaining suites, components, signing keys, package versions and unrelated repositories. It restores the original source and proxy configuration after installation, and retries against the original sources when the mirrored installation fails.
 
 Use `setup-rust-toolchain` for pinned toolchains/components and `setup-cargo-mirror` after Cargo cache restoration. The Cargo helper keeps the selected registry available to later build subprocesses, preserves existing custom configuration, and retries only dependency fetching against the official registry when its mirror fails.
+
+Use `setup-buildx` for Docker builds. BuildKit runs in another container and needs its own daemon proxy and registry-mirror configuration; Dockerfile build arguments alone do not cover frontend or base-image downloads. The helper reuses the runner's container-reachable proxy and configured mirrors. The image workflow stores build layers in the existing internal S3 cache, separately for each architecture, and builds without persistent layer caching when that service is not configured. A registry mirror only serves the images it actually contains unless it is operated as a pull-through cache; do not assume that a successful public pull populated shared storage.
 
 A new commit or dependency version must start successfully on a cache miss without manual prewarming in every job. Cold-installation and first-launch acceptance must retain their cold semantics; cached tools or unrelated dependencies must not bypass the behavior under test. The dependency-cache section below documents the existing helpers.
 

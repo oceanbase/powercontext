@@ -199,6 +199,92 @@ def test_dependency_and_unclassified_pr_changes_keep_full_compatibility(path):
     assert len(combinations(ci_changes.test_matrix("pull_request", [path], RULES))) == 8
 
 
+@pytest.mark.parametrize("history", ["online", "offline", "absent"])
+def test_partial_checkout_dependency_selection_preserves_complete_scope(tmp_path, history):
+    origin = tmp_path / "origin"
+    origin.mkdir()
+
+    def git(repository, *arguments):
+        return subprocess.check_output(
+            ["git", "-C", str(repository), *arguments],  # noqa: S607
+            text=True,
+            stderr=subprocess.PIPE,
+        ).strip()
+
+    git(origin, "init", "--initial-branch=master")
+    git(origin, "config", "user.name", "CI scope test")
+    git(origin, "config", "user.email", "ci-scope@example.invalid")
+    git(origin, "config", "uploadpack.allowFilter", "true")
+    for relative in ("scripts/ci_changes.py", ".github/ci-paths.toml"):
+        destination = origin / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / relative, destination)
+    project = '[project]\nname = "scope-fixture"\nversion = "0.0.0"\n'
+    lock = 'version = 1\n[[package]]\nname = "scope-fixture"\nversion = "0.0.0"\n'
+    if history != "absent":
+        (origin / "pyproject.toml").write_text(
+            project
+            + '[project.optional-dependencies]\nknowledge-base = ["fixture-reader==1.0"]\n'
+            + '[dependency-groups]\nknowledge-base-tests = ["fixture-test==1.0"]\n'
+        )
+        (origin / "uv.lock").write_text(
+            lock
+            + '[package.optional-dependencies]\nknowledge-base = [{ name = "fixture-reader" }]\n'
+            + '[package.dev-dependencies]\nknowledge-base-tests = [{ name = "fixture-test" }]\n'
+            + '[[package]]\nname = "fixture-reader"\nversion = "1.0"\n'
+            + '[[package]]\nname = "fixture-test"\nversion = "1.0"\n'
+        )
+    git(origin, "add", ".")
+    git(origin, "commit", "-m", "Dependency baseline")
+    base = git(origin, "rev-parse", "HEAD")
+    (origin / "pyproject.toml").write_text(project)
+    (origin / "uv.lock").write_text(lock)
+    git(origin, "add", ".")
+    git(origin, "commit", "-m", "Remove optional dependency group")
+    head = git(origin, "rev-parse", "HEAD")
+    checkout = tmp_path / "checkout"
+    git(tmp_path, "clone", "--filter=blob:none", "--no-checkout", origin.as_uri(), str(checkout))
+    git(checkout, "checkout", "--detach", head)
+    assert git(checkout, "config", "remote.origin.promisor") == "true"
+    if history != "absent":
+        missing = set(git(checkout, "rev-list", "--objects", "--missing=print", "HEAD").splitlines())
+        # The current checkout is complete, while both historical dependency blobs
+        # must be fetched from the real promisor remote when the selector reads them.
+        for path in ("pyproject.toml", "uv.lock"):
+            assert f"?{git(checkout, 'rev-parse', f'{base}:{path}')}" in missing
+    if history == "offline":
+        origin.rename(tmp_path / "unavailable-origin")
+    output = tmp_path / "github-output"
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(checkout / "scripts/ci_changes.py"),
+            "--event-name",
+            "pull_request",
+            "--base",
+            base,
+            "--head",
+            head,
+        ],
+        env={**os.environ, "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(tmp_path / "summary")},
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    selected = json.loads(outputs["suites"])
+    required = json.loads(outputs["required-jobs"])
+    if history == "offline":
+        assert "trustworthy change baseline is unavailable" in result.stdout
+        assert {suite for suite, enabled in selected.items() if not enabled} == set(RULES["nightly_suites"])
+    else:
+        assert "::warning::" not in result.stdout
+        assert not selected["helm"]  # Valid dependency history keeps unrelated work unselected.
+    assert selected["knowledge_base"] is (history != "absent")
+    assert ("knowledge-base" in required) is (history != "absent")
+
+
 def test_explicit_full_pr_profile_overrides_the_small_matrix():
     assert (
         len(
