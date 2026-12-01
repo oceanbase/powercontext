@@ -199,8 +199,10 @@ export POWERCONTEXT_CODEX_BOOTSTRAP_HANDOFF='{"artifact_id":"HANDOFF_ID","revisi
 | 外部 Skill | `scan_external_skills`、`list_external_skills`、`resolve_external_skill`、`import_external_skill` |
 
 例如，可以要求 Codex“根据这些精确 Source 引用生成一个 Experience 候选”或“列出当前 Scope 已批准的 Skill”。
-生成需要在 Server 配置对应模型；直接提交完整内容的 proposal 不需要模型。生成和提案的结果都进入待审候选，
-`no_op` 表示没有创建候选。只有明确的审查决定才会产生已批准 Artifact；读取或导入不会安装或执行 Skill。
+生成需要在 Server 配置对应模型，直接提交完整内容的提案不需要模型。默认情况下，生成的候选进入 `pending` 待审状态。
+每个 Scope 可以分别为新 Experience 和基于已批准 Experience 生成的新 Skill 开启自动审批。返回 `approved` 时，
+按 `candidate.result_artifact` 中的精确版本读取制品。返回 `pending` 时，报告候选 ID 和版本以供审核。
+`no_op` 表示没有创建候选。手工提案和外部 Skill 导入均进入待审流程。安装和执行 Skill 需要单独操作。
 
 外部 Skill 扫描读取 **Server 所在主机** 配置的目录，远程 Server 不能扫描 Codex 工作站的文件系统。
 通过 `POWERCONTEXT_SERVER_EXTERNAL_SKILLS` 配置自定义目录和主机身份，详见

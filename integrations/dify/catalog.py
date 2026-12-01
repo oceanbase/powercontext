@@ -90,9 +90,10 @@ TOOLS = {
     ),
     "pc_experience_generate": (
         "generate_experience",
-        "Generate Experience from exact evidence. For approved results, read candidate.result_artifact. "
-        "Pending candidates require review.",
-        "按精确证据生成经验。已批准时使用 candidate.result_artifact 读取，待审时按候选版本送审。",
+        "Generate Experience from exact evidence. Check result.status. For approved, JSON-encode "
+        "result.candidate.result_artifact once for the read tool. Pending candidates require review.",
+        "按精确证据生成经验。检查 result.status。已批准时将 result.candidate.result_artifact "
+        "序列化为 JSON 文本一次，传给读取工具。待审时按候选版本送审。",
     ),
     "pc_experience_get": (
         "get_experience",
@@ -101,9 +102,10 @@ TOOLS = {
     ),
     "pc_skill_generate": (
         "generate_skill",
-        "Generate Skill from exact evidence. For approved results, read candidate.result_artifact. "
-        "Pending candidates require review.",
-        "按精确证据生成技能。已批准时使用 candidate.result_artifact 读取，待审时按候选版本送审。",
+        "Generate Skill from exact evidence. Check result.status. For approved, JSON-encode "
+        "result.candidate.result_artifact once for the read tool. Pending candidates require review.",
+        "按精确证据生成技能。检查 result.status。已批准时将 result.candidate.result_artifact "
+        "序列化为 JSON 文本一次，传给读取工具。待审时按候选版本送审。",
     ),
     "pc_skill_get": ("get_skill", "Read a Skill Artifact using its exact reference.", "按精确引用读取技能产物。"),
     "pc_review_list": (

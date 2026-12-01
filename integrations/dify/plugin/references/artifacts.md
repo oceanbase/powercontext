@@ -2,9 +2,9 @@
 
 Use `pc_experience_generate(source_refs,artifact_refs,...)` with exact retained evidence. Use `pc_skill_generate(origin,source_refs,artifact_refs,...)` with an origin supported by its tool declaration, such as approved Experience evidence. The combined evidence budget is 1–32 references.
 
-Read the returned generation status before choosing the next tool.
+In a Dify Workflow, check the top-level `ok` and `status` for tool success. On success, branch on `result.status` for the generation outcome.
 
-- For `approved`, pass the exact `candidate.result_artifact`, including its revision, to `pc_experience_get(artifact)` or `pc_skill_get(artifact)`.
+- For `approved`, select `result.candidate.result_artifact`, serialize the whole object to JSON text once, and pass that string as `artifact` to `pc_experience_get` or `pc_skill_get`, matching the returned family. For example, an Experience read could receive the text `{"family":"experience","artifact_id":"exp-1","revision":2}`. Use the ID and revision from the actual result.
 - For `pending`, report the candidate ID and version. An authorized reviewer can decide that version outside Dify. After approval, use the returned Artifact reference for the read.
 - For `no_op`, report that generation produced no candidate.
 
