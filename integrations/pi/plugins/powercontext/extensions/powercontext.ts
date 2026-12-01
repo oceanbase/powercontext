@@ -90,6 +90,10 @@ export default function powercontextPi(pi: ExtensionAPI): void {
   // The workspace Scope sent to the gateway provider, resolved once per user message so a changed binding applies to
   // the next prompt and every request of one prompt's tool loop uses the same Scope.
   let gatewayScope: { cwd: string; scopeId: Promise<string | undefined> } | undefined
+  // The provider of the model that Pi fixed for the coming requests. The headers hook sees only the session's current
+  // selection, which can change while a request is under way. Pi fixes a turn's model before turn_start and a summary's
+  // after the session_before_compact or session_before_tree handlers, so the provider is recorded there.
+  let requestProvider: string | undefined
 
   pi.on('before_agent_start', async (event, ctx) => {
     summarizing = false
@@ -144,10 +148,9 @@ export default function powercontextPi(pi: ExtensionAPI): void {
       return gatewayScope.scopeId
     }
     pi.on('before_provider_headers', async (event, ctx) => {
-      // Only the gateway reads the Scope, so a provider that Pi calls directly does not receive it. Pi 0.82 sends
-      // turns and summaries with the session's current model, which is the model in this context.
+      // Only the gateway reads the Scope, so a provider that Pi calls directly does not receive it.
       const provider = active.config.gatewayProvider
-      if (provider !== undefined && ctx.model?.provider === provider) {
+      if (provider !== undefined && requestProvider === provider) {
         const scopeId = await workspaceScope(ctx.cwd)
         if (scopeId !== undefined) event.headers[SCOPE_HEADER] = scopeId
       }
@@ -163,14 +166,16 @@ export default function powercontextPi(pi: ExtensionAPI): void {
     pi.on('message_start', (event) => {
       if (event.message.role === 'user') gatewayScope = undefined
     })
-    pi.on('turn_start', () => {
+    pi.on('turn_start', (_event, ctx) => {
       summarizing = false
+      requestProvider = ctx.model?.provider
     })
     pi.on('session_compact', () => {
       summarizing = false
     })
-    pi.on('session_before_tree', () => {
+    pi.on('session_before_tree', (_event, ctx) => {
       summarizing = true
+      requestProvider = ctx.model?.provider
     })
     pi.on('session_tree', () => {
       summarizing = false
@@ -181,9 +186,11 @@ export default function powercontextPi(pi: ExtensionAPI): void {
     void runtime?.flushPending?.('agent_end', ctx.signal)
   })
 
-  pi.on('session_before_compact', async (event, _ctx) => {
+  pi.on('session_before_compact', async (event, ctx) => {
     summarizing = true
     await runtime?.flushPending?.('session_before_compact', event.signal)
+    // Pi reads the compaction model after this handler, so a model change during the flush still applies.
+    requestProvider = ctx.model?.provider
   })
 
   pi.on('session_before_switch', async (_event, ctx) => {
