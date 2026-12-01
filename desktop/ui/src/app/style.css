@@ -863,6 +863,11 @@ main {
   overflow-wrap: anywhere;
   text-align: start;
 }
+.statistics-scope-id {
+  white-space: break-spaces;
+  -webkit-user-select: text;
+  user-select: text;
+}
 .metric-strip {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -947,6 +952,15 @@ main {
 .activity-calendar {
   display: grid;
   gap: var(--pc-space-4);
+}
+.activity-details {
+  margin-top: var(--pc-space-3);
+}
+.activity-details ul {
+  margin-top: var(--pc-space-2);
+  padding-inline-start: var(--pc-space-5);
+  list-style: disc;
+  font-size: var(--pc-text-caption);
 }
 .activity-grid {
   display: grid;

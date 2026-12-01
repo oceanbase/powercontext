@@ -15,6 +15,7 @@
  */
 
 import { cleanup, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
 import { isTauri } from "@tauri-apps/api/core";
 import { desktopApi } from "../src/shared/ipc";
@@ -264,7 +265,10 @@ const activityCopy = {
     noRequests: "当前周期没有准备请求。",
     noReady: "当前周期有准备请求，但没有就绪的召回结果。",
     ready: "2 个活跃日，共 3 个就绪召回结果。",
+    details: "每日活动明细",
+    readyDay: "2026-11-28 · 就绪召回结果：2 · 准备请求：3",
     requestedDay: "2026-11-29 · 就绪召回结果：0 · 准备请求：4",
+    quietDay: "2026-11-30 · 就绪召回结果：0 · 准备请求：0",
     overview: "使用成效",
     exactScope: "精确空间",
     coverage: "覆盖日期",
@@ -277,8 +281,11 @@ const activityCopy = {
     noReady:
       "Preparation requests occurred, but none produced ready recall results.",
     ready: "3 ready recall results across 2 active days.",
+    details: "Daily activity counts",
+    readyDay: "2026-11-28 · Ready recall results: 2 · Preparation requests: 3",
     requestedDay:
       "2026-11-29 · Ready recall results: 0 · Preparation requests: 4",
+    quietDay: "2026-11-30 · Ready recall results: 0 · Preparation requests: 0",
     overview: "Usage performance",
     exactScope: "Exact scope",
     coverage: "Covered dates",
@@ -290,7 +297,7 @@ const activityCopy = {
 test.each(["zh", "en"] as const)(
   "distinguishes recalled activity and shows API snapshot metadata in %s",
   async (language) => {
-    const scopeId = "project:exact-scope";
+    const scopeId = `project:legacy  scope-${"x".repeat(120)}`;
     const stats = statsFixture(scopeId, {
       "2026-11-21": [1, 1],
       "2026-11-28": [3, 2],
@@ -310,13 +317,56 @@ test.each(["zh", "en"] as const)(
 
     const overview = within(screen.getByRole("region", { name: t.overview }));
     expect(overview.getByText(t.exactScope)).toBeTruthy();
-    expect(overview.getByText(scopeId)).toBeTruthy();
+    expect(
+      overview.getByText(scopeId, { normalizer: (text) => text }),
+    ).toBeTruthy();
     expect(overview.getByText(t.coverage)).toBeTruthy();
     expect(overview.getByText("2026-11-01 – 2026-11-30 UTC")).toBeTruthy();
     expect(overview.getByText(t.observedAt)).toBeTruthy();
     expect(overview.getByText(t.timestamp).getAttribute("datetime")).toBe(
       stats.as_of,
     );
+  },
+);
+
+test.each(["zh", "en"] as const)(
+  "lets keyboard users open and read daily activity counts in %s",
+  async (language) => {
+    const user = userEvent.setup();
+    const scopeId = "project:daily-activity";
+    vi.mocked(desktopApi.stats).mockResolvedValueOnce(
+      statsFixture(scopeId, {
+        "2026-11-28": [3, 2],
+        "2026-11-29": [4, 0],
+      }),
+    );
+    const t = activityCopy[language];
+    render(<Overview {...connectedOverviewProps(language, scopeId)} />);
+
+    const chart = within(
+      await screen.findByRole("region", { name: t.activity }),
+    );
+    const details = chart.getByRole("button", { name: t.details });
+    expect(chart.queryByRole("list", { name: t.details })).toBeNull();
+
+    screen.getByRole("combobox").focus();
+    await user.tab();
+    expect(document.activeElement).toBe(details);
+    await user.keyboard("{Enter}");
+    const days = within(chart.getByRole("list", { name: t.details }));
+    expect(days.getAllByRole("listitem")).toHaveLength(30);
+    expect(days.getByText(t.readyDay)).toBeTruthy();
+    expect(days.getByText(t.requestedDay)).toBeTruthy();
+    expect(days.getByText(t.quietDay)).toBeTruthy();
+
+    await user.tab();
+    expect(chart.queryByRole("list")?.contains(document.activeElement)).toBe(
+      false,
+    );
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(details);
+    await user.keyboard(" ");
+    expect(chart.queryByRole("list", { name: t.details })).toBeNull();
   },
 );
 
@@ -328,6 +378,7 @@ test.each([
 ] as const)(
   "explains empty recall activity in %s with %i preparation requests",
   async (language, preparations) => {
+    const user = userEvent.setup();
     const scopeId = "project:no-ready-recall";
     vi.mocked(desktopApi.stats).mockResolvedValueOnce(
       statsFixture(scopeId, { "2026-11-29": [preparations, 0] }),
@@ -345,6 +396,13 @@ test.each([
       chart.queryByText(preparations ? t.noRequests : t.noReady),
     ).toBeNull();
     expect(chart.queryByRole("img")).toBeNull();
+    if (preparations) {
+      await user.click(chart.getByRole("button", { name: t.details }));
+      const days = within(chart.getByRole("list", { name: t.details }));
+      expect(days.getByText(t.requestedDay)).toBeTruthy();
+    } else {
+      expect(chart.queryByRole("button", { name: t.details })).toBeNull();
+    }
   },
 );
 

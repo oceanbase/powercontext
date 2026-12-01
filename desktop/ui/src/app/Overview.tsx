@@ -20,7 +20,7 @@ import {
   FieldError,
   FieldLabel,
 } from "@/components/ui/field";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import type {
   Authentication,
@@ -639,6 +639,7 @@ const copy = {
     noReadyRecalls: "当前周期有准备请求，但没有就绪的召回结果。",
     activitySummary: (hits: number, days: number, counts: Intl.NumberFormat) =>
       `${counts.format(days)} 个活跃日，共 ${counts.format(hits)} 个就绪召回结果。`,
+    dailyActivity: "每日活动明细",
     preparationRequests: "准备请求：",
     readyRecallResults: "就绪召回结果：",
     statisticsScope: "精确空间",
@@ -713,6 +714,7 @@ const copy = {
       "Preparation requests occurred, but none produced ready recall results.",
     activitySummary: (hits: number, days: number, counts: Intl.NumberFormat) =>
       `${counts.format(hits)} ready recall ${hits === 1 ? "result" : "results"} across ${counts.format(days)} active ${days === 1 ? "day" : "days"}.`,
+    dailyActivity: "Daily activity counts",
     preparationRequests: "Preparation requests: ",
     readyRecallResults: "Ready recall results: ",
     statisticsScope: "Exact scope",
@@ -1598,7 +1600,7 @@ function StatisticsMetadata({
     <dl className="statistics-metadata">
       <div>
         <dt>{t.statisticsScope}</dt>
-        <dd>{scopeId}</dd>
+        <dd className="statistics-scope-id">{scopeId}</dd>
       </div>
       <div>
         <dt>{t.coveredDates}</dt>
@@ -1626,38 +1628,61 @@ function ActivityGrid({
   counts: Intl.NumberFormat;
 }) {
   const t = copy[language];
-  if (hits === 0) {
-    return (
-      <p className="activity-empty">
-        {preparations === 0 ? t.noPreparations : t.noReadyRecalls}
-      </p>
-    );
+  const [showDaily, setShowDaily] = useState(false);
+  const dailyId = useId();
+  if (preparations === 0 && hits === 0) {
+    return <p className="activity-empty">{t.noPreparations}</p>;
   }
   const max = Math.max(1, ...daily.map((day) => day.ready_preparations));
+  const days = daily.map((day) => ({
+    ...day,
+    label: `${day.date} · ${t.readyRecallResults}${counts.format(day.ready_preparations)} · ${t.preparationRequests}${counts.format(day.preparations)}`,
+  }));
   return (
-    <div className="activity-calendar">
-      <div
-        className="activity-grid"
-        role="img"
-        aria-label={t.activitySummary(hits, activeDays, counts)}
-      >
-        {daily.map((day) => {
-          const level = Math.max(
-            0,
-            Math.min(4, Math.ceil((day.ready_preparations / max) * 4)),
-          );
-          const label = `${day.date} · ${t.readyRecallResults}${counts.format(day.ready_preparations)} · ${t.preparationRequests}${counts.format(day.preparations)}`;
-          return (
-            <span
-              key={day.date}
-              className={`activity-cell level-${level}`}
-              title={label}
-            />
-          );
-        })}
+    <>
+      {hits === 0 ? (
+        <p className="activity-empty">{t.noReadyRecalls}</p>
+      ) : (
+        <div className="activity-calendar">
+          <div
+            className="activity-grid"
+            role="img"
+            aria-label={t.activitySummary(hits, activeDays, counts)}
+          >
+            {days.map((day) => {
+              const level = Math.max(
+                0,
+                Math.min(4, Math.ceil((day.ready_preparations / max) * 4)),
+              );
+              return (
+                <span
+                  key={day.date}
+                  className={`activity-cell level-${level}`}
+                  title={day.label}
+                />
+              );
+            })}
+          </div>
+          <ActivityLegend quiet={t.activityQuiet} active={t.activityActive} />
+        </div>
+      )}
+      <div className="activity-details">
+        <Button
+          type="button"
+          variant="text"
+          aria-expanded={showDaily}
+          aria-controls={dailyId}
+          onClick={() => setShowDaily(!showDaily)}
+        >
+          {t.dailyActivity}
+        </Button>
+        <ul id={dailyId} aria-label={t.dailyActivity} hidden={!showDaily}>
+          {days.map((day) => (
+            <li key={day.date}>{day.label}</li>
+          ))}
+        </ul>
       </div>
-      <ActivityLegend quiet={t.activityQuiet} active={t.activityActive} />
-    </div>
+    </>
   );
 }
 
