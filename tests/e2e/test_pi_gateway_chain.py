@@ -256,6 +256,26 @@ def pi_gateway(tmp_path: Path, short_tmp_path: Path) -> Iterator[PiGatewayStack]
         yield PiGatewayStack(node, workspace, environment, model, recorder, core, scope_id, tmp_path / "gateway.log")
 
 
+def test_gateway_rejects_unbound_prepared_context_with_a_reason(pi_gateway: PiGatewayStack) -> None:
+    marker = "BEGIN_POWERCONTEXT_PREPARED_CONTEXT_V1\n{}\nEND_POWERCONTEXT_PREPARED_CONTEXT_V1"
+    with httpx.Client(
+        base_url=pi_gateway.environment["POWERCONTEXT_PI_BASE_URL"],
+        headers={"Authorization": f"Bearer {GATEWAY_KEY}"},
+        trust_env=False,
+    ) as client:
+        response = client.post(
+            "/gateway/v1/chat/completions",
+            json={
+                "model": MODEL,
+                "max_tokens": 64,
+                "messages": [{"role": "user", "content": marker}],
+            },
+        )
+    assert response.status_code == 400, response.text
+    assert response.json()["decision"] == "gate_rejected"
+    assert response.json()["reason_codes"] == ["context-binding-required"]
+
+
 def test_pi_turns_take_context_and_capture_only_from_the_gateway(pi_gateway: PiGatewayStack) -> None:
     first = "What is the verification color in the synthetic plover project?"
     second = "Repeat the plover verification color once more."
