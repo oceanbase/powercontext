@@ -99,6 +99,10 @@ def test_keyed_creation_after_prepare_diagnostics_upgrade(tmp_path: Path, source
     assert runner.verify().state == "ready"
     assert not runner.apply().changed
     with closing(sqlite3.connect(database)) as connection:
+        assert connection.execute(
+            "SELECT name FROM sqlite_schema WHERE type='table' AND name IN "
+            "('pc_atomic_memory_idempotency','pc_atomic_memory_alias')"
+        ).fetchall() == [("pc_atomic_memory_idempotency",)]
         assert connection.execute("SELECT runner,capabilities FROM pc_source_runners").fetchall() == [
             ("preserved", b"[]")
         ]
