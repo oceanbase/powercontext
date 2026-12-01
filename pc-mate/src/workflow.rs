@@ -204,7 +204,8 @@ impl Workflow {
             ),
         )?;
 
-        if !verdict.is_actionable() {
+        if !verdict.is_actionable() || !self.settings.triage.categories.contains(&verdict.category)
+        {
             self.state.save_triage(&record)?;
             return Ok(ProcessOutcome {
                 triage: record,
@@ -311,7 +312,11 @@ impl Workflow {
 
         let should_reply =
             !matches!(verdict.decision, TriageDecision::Ignore) && !verdict.reply.trim().is_empty();
-        if should_reply {
+        let proposal_replies_on_github = trigger.source == Source::Github
+            && matches!(self.settings.triage.mode, TriageMode::Auto)
+            && self.settings.proposal.enabled
+            && verdict.wants_implementation();
+        if should_reply && !proposal_replies_on_github {
             // An answered question is a case that can still be resolved by the reporter. Leaving it
             // `Open` means `process()` treats the run as a non-event and never stores it, so a later
             // confirmation has nothing to resolve.

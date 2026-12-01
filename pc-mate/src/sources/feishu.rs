@@ -169,6 +169,8 @@ impl FeishuSource {
             vec![
                 "im".into(),
                 "+messages-reply".into(),
+                "--as".into(),
+                "bot".into(),
                 "--message-id".into(),
                 message_id.to_string(),
                 "--markdown".into(),
@@ -388,6 +390,14 @@ pub fn parse_event(value: &Value, config: &FeishuConfig) -> Option<Trigger> {
         }
         text
     });
+    if !direct
+        && !mentioned
+        && approval_chat
+        && crate::outbox::parse_approval(&command).is_none()
+        && crate::case::parse_confirmation(&command).is_none()
+    {
+        return None;
+    }
     let mut text = raw;
     for mention in &mentions {
         let Some(key) = mention.get("key").and_then(Value::as_str) else {
@@ -706,6 +716,9 @@ mod tests {
         let trigger = parse_event(&event, &config).unwrap();
         assert_eq!(trigger.text, "确认写入 act_1 0a1b2c3d4e5f");
         assert_eq!(trigger.channel.chat_id.as_deref(), Some("oc_approvals"));
+        let mut chatter = event;
+        chatter["event"]["message"]["content"] = serde_json::json!({"text":"internal discussion"});
+        assert!(parse_event(&chatter, &config).is_none());
     }
 
     #[test]

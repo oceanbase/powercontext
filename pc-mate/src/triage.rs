@@ -104,7 +104,7 @@ pub fn compose_triage_prompt(context: TriageContext<'_>) -> String {
                     .to_string(),
             );
         } else {
-            lines.push(truncate_chars(prepared, settings.triage.max_reply_chars));
+            lines.push(truncate_chars(prepared, settings.powercontext.max_bytes));
         }
     }
 

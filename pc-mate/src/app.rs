@@ -73,8 +73,14 @@ pub struct App {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct GithubState {
     initialized: bool,
+    #[serde(default)]
+    repository: String,
+    #[serde(default)]
+    cursors: std::collections::BTreeMap<u64, crate::sources::github::CommentCursor>,
     own_login: String,
     last_poll: Option<DateTime<Utc>>,
+    #[serde(default)]
+    tracking_since: Option<DateTime<Utc>>,
 }
 
 impl App {
@@ -388,25 +394,40 @@ impl App {
         let Some(github) = &self.github else {
             return Ok(PollSummary::default());
         };
-        let poll = github.poll().await?;
-        self.state.append_main_log(&format!(
-            "github polled {} open candidate(s) as {}",
-            poll.triggers.len(),
-            poll.own_login
-        ))?;
         let mut state = self
             .state
             .read_meta::<GithubState>("github")?
             .unwrap_or_default();
+        let repository = self.settings.github.repository.trim();
+        if !state.repository.is_empty() && !state.repository.eq_ignore_ascii_case(repository) {
+            state = GithubState::default();
+        }
+        state.repository = repository.to_string();
+        let started = Utc::now();
+        let tracking_since = *state
+            .tracking_since
+            .get_or_insert(state.last_poll.unwrap_or(started));
         let first = initial && !state.initialized;
         let baseline = first
             && self.settings.github.baseline_on_first_run
             && !self.settings.github.triage_open_issues;
+        let mut poll = github
+            .poll_after(&state.cursors, first, Some(tracking_since))
+            .await?;
+        let mut blocked_issues = std::collections::BTreeSet::new();
         let mut summary = PollSummary {
             github_polled: poll.triggers.len(),
             ..PollSummary::default()
         };
         for trigger in poll.triggers {
+            let number = trigger
+                .channel
+                .number
+                .expect("GitHub poll returns issue triggers");
+            if blocked_issues.contains(&number) {
+                continue;
+            }
+            let key = trigger.id.clone();
             if baseline {
                 self.store.skip(
                     &trigger.id,
@@ -422,17 +443,31 @@ impl App {
             // differ between a GitHub poll and a Feishu push, or the two drift apart.
             match self.process_trigger_result(trigger).await {
                 Ok(true) => summary.github_processed += 1,
-                Ok(false) => summary.github_skipped += 1,
+                Ok(false) => {
+                    summary.github_skipped += 1;
+                    if matches!(
+                        self.store.status(&key)?,
+                        Some((crate::store::EventStatus::Reserved, _))
+                    ) {
+                        blocked_issues.insert(number);
+                    }
+                }
                 Err(error) => {
+                    blocked_issues.insert(number);
                     summary.errors += 1;
                     self.state
                         .append_main_log(&format!("github trigger failed: {error:#}"))?;
                 }
             }
         }
-        state.initialized = true;
+        state.initialized = !first || blocked_issues.is_empty();
         state.own_login = poll.own_login;
-        state.last_poll = Some(Utc::now());
+        poll.cursors
+            .retain(|number, _| !blocked_issues.contains(number));
+        state.cursors.extend(poll.cursors);
+        if blocked_issues.is_empty() {
+            state.last_poll = Some(started);
+        }
         self.state.save_meta("github", &state)?;
         Ok(summary)
     }

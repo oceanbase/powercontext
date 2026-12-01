@@ -38,15 +38,14 @@ pub struct GithubSource {
     api_base: String,
     client: reqwest::Client,
     token: Arc<Mutex<Option<CachedToken>>>,
-    issue_cache: Arc<Mutex<BTreeMap<u64, CachedIssue>>>,
     read_after: Arc<Mutex<Option<DateTime<Utc>>>>,
 }
 
-#[derive(Clone)]
-struct CachedIssue {
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommentCursor {
     updated_at: String,
     comments: usize,
-    trigger: Option<Trigger>,
+    last_id: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -59,6 +58,7 @@ struct CachedToken {
 pub struct GithubPoll {
     pub triggers: Vec<Trigger>,
     pub own_login: String,
+    pub cursors: BTreeMap<u64, CommentCursor>,
 }
 
 /// A write is classified by what the service can honestly say happened.
@@ -115,8 +115,15 @@ struct AppClaims {
 #[derive(Debug, Deserialize)]
 struct InstallationToken {
     token: String,
-    expires_at: String,
+    expires_at: DateTime<Utc>,
     permissions: BTreeMap<String, String>,
+    #[serde(default)]
+    repositories: Vec<InstallationRepository>,
+}
+
+#[derive(Deserialize)]
+struct InstallationRepositories {
+    total_count: usize,
     repositories: Vec<InstallationRepository>,
 }
 
@@ -218,7 +225,7 @@ fn trigger_from_issue(
         actor,
         at,
         issue.html_url.clone(),
-        &issue.updated_at,
+        latest.map_or(&issue.updated_at, |comment| &comment.created_at),
         latest_comment_id,
         message,
     ))
@@ -241,7 +248,6 @@ impl GithubSource {
             api_base,
             client,
             token: Arc::new(Mutex::new(None)),
-            issue_cache: Arc::default(),
             read_after: Arc::default(),
         }
     }
@@ -258,10 +264,20 @@ impl GithubSource {
     }
 
     pub async fn poll(&self) -> Result<GithubPoll> {
+        self.poll_after(&BTreeMap::new(), true, None).await
+    }
+
+    pub async fn poll_after(
+        &self,
+        committed: &BTreeMap<u64, CommentCursor>,
+        latest_only: bool,
+        previous_poll: Option<DateTime<Utc>>,
+    ) -> Result<GithubPoll> {
         if !self.config.enabled {
             return Ok(GithubPoll {
                 triggers: Vec::new(),
                 own_login: String::new(),
+                cursors: BTreeMap::new(),
             });
         }
         let repository = self.config.repository.trim();
@@ -284,70 +300,105 @@ impl GithubSource {
             .map(|login| login.to_ascii_lowercase())
             .collect::<BTreeSet<_>>();
         let mut triggers = Vec::new();
-        let visible: BTreeSet<_> = issues.iter().map(|issue| issue.number).collect();
-        self.issue_cache
-            .lock()
-            .await
-            .retain(|number, _| visible.contains(number));
-        for issue in issues {
-            if triggers.len() >= limit {
-                break;
-            }
-            // Keep the cheap filters before the comments request: a PR, a bot author or an ignored
-            // label must not cost an extra API call.
-            if !issue_is_eligible(&issue, &ignored, &allowed, &own_login) {
+        let mut cursors = BTreeMap::new();
+        for issue in issues
+            .into_iter()
+            .filter(|issue| issue_is_eligible(issue, &ignored, &allowed, &own_login))
+            .take(limit)
+        {
+            let cursor = committed.get(&issue.number);
+            if cursor
+                .is_some_and(|c| c.updated_at == issue.updated_at && c.comments == issue.comments)
+            {
                 continue;
             }
-            let cached = self.issue_cache.lock().await.get(&issue.number).cloned();
-            let trigger = match cached {
-                Some(last)
-                    if last.updated_at == issue.updated_at && last.comments == issue.comments =>
+            let previous_id = cursor.map_or(0, |c| c.last_id);
+            let comments = self
+                .unseen_comments(
+                    &issue,
+                    previous_id,
+                    latest_only && cursor.is_none(),
+                    previous_poll.filter(|_| cursor.is_none()),
+                )
+                .await?;
+            let last_id = comments
+                .last()
+                .map_or(previous_id, |comment| previous_id.max(comment.id));
+            if issue.comments == 0 {
+                if let Some(trigger) =
+                    trigger_from_issue(&issue, &[], repository, &ignored, &allowed, &own_login)
                 {
-                    last.trigger
+                    triggers.push(trigger);
                 }
-                _ => {
-                    let comments = self.latest_comments(&issue).await?;
-                    let trigger = trigger_from_issue(
-                        &issue, &comments, repository, &ignored, &allowed, &own_login,
-                    );
-                    self.issue_cache.lock().await.insert(
-                        issue.number,
-                        CachedIssue {
-                            updated_at: issue.updated_at,
-                            comments: issue.comments,
-                            trigger: trigger.clone(),
-                        },
-                    );
-                    trigger
-                }
-            };
-            if let Some(trigger) = trigger {
-                triggers.push(trigger);
             }
+            for comment in &comments {
+                if let Some(trigger) = trigger_from_issue(
+                    &issue,
+                    std::slice::from_ref(comment),
+                    repository,
+                    &ignored,
+                    &allowed,
+                    &own_login,
+                ) {
+                    triggers.push(trigger);
+                }
+            }
+            cursors.insert(
+                issue.number,
+                CommentCursor {
+                    updated_at: issue.updated_at,
+                    comments: issue.comments,
+                    last_id,
+                },
+            );
         }
         Ok(GithubPoll {
             triggers,
             own_login,
+            cursors,
         })
     }
 
-    async fn latest_comments(&self, issue: &Issue) -> Result<Vec<Comment>> {
-        if issue.comments == 0 {
-            return Ok(Vec::new());
+    async fn unseen_comments(
+        &self,
+        issue: &Issue,
+        after: u64,
+        latest_only: bool,
+        since: Option<DateTime<Utc>>,
+    ) -> Result<Vec<Comment>> {
+        let mut comments = Vec::new();
+        let mut page = issue.comments.div_ceil(100);
+        while page > 0 {
+            let endpoint = format!(
+                "/repos/{}/issues/{}/comments?per_page=100&page={page}",
+                self.config.repository.trim(),
+                issue.number
+            );
+            let batch: Vec<Comment> = self
+                .get_json(&endpoint)
+                .await
+                .with_context(|| format!("read issue #{} comments page {page}", issue.number))?;
+            anyhow::ensure!(
+                !batch.is_empty(),
+                "comment count changed for issue #{}; retry on the next poll",
+                issue.number
+            );
+            if latest_only {
+                comments.extend(batch.into_iter().next_back());
+                break;
+            }
+            let unseen = |comment: &Comment| {
+                comment.id > after && since.is_none_or(|at| parse_time(&comment.created_at) >= at)
+            };
+            let reached_cursor = !unseen(&batch[0]);
+            comments.extend(batch.into_iter().filter(unseen));
+            if reached_cursor {
+                break;
+            }
+            page -= 1;
         }
-        let number = issue.number;
-        let repository = self.config.repository.trim();
-        let page = issue.comments.div_ceil(100);
-        let endpoint =
-            format!("/repos/{repository}/issues/{number}/comments?per_page=100&page={page}");
-        let comments: Vec<Comment> = self
-            .get_json(&endpoint)
-            .await
-            .with_context(|| format!("list comments on issue #{number} (page {page})"))?;
-        anyhow::ensure!(
-            !comments.is_empty(),
-            "comment count changed for issue #{number}; retry on the next poll"
-        );
+        comments.sort_unstable_by_key(|comment| comment.id);
+        comments.dedup_by_key(|comment| comment.id);
         Ok(comments)
     }
 
@@ -563,10 +614,31 @@ impl GithubSource {
                 text.chars().take(512).collect::<String>()
             );
         }
-        let parsed: InstallationToken =
+        let mut parsed: InstallationToken =
             serde_json::from_str(&text).context("parse installation token response")?;
-        validate_installation(&parsed, self.config.repository.trim(), now)?;
-        let expires_at = parse_time(&parsed.expires_at);
+        if parsed.repositories.is_empty() {
+            let inventory: InstallationRepositories = self
+                .client
+                .get(format!(
+                    "{}/installation/repositories?per_page=2",
+                    self.api_base
+                ))
+                .bearer_auth(&parsed.token)
+                .header("Accept", "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28")
+                .send()
+                .await?
+                .error_for_status()?
+                .json()
+                .await?;
+            anyhow::ensure!(
+                inventory.total_count == 1,
+                "GitHub App must have access to exactly one repository"
+            );
+            parsed.repositories = inventory.repositories;
+        }
+        validate_installation(&parsed, self.config.repository.trim(), Utc::now())?;
+        let expires_at = parsed.expires_at;
         let cached = CachedToken {
             value: parsed.token.clone(),
             expires_at,
@@ -581,7 +653,8 @@ fn validate_installation(
     repository: &str,
     now: DateTime<Utc>,
 ) -> Result<()> {
-    let expires_at = parse_time(&token.expires_at);
+    let expires_at = token.expires_at;
+    anyhow::ensure!(!token.token.trim().is_empty(), "empty installation token");
     if expires_at <= now {
         bail!("installation token is already expired");
     }
@@ -667,7 +740,7 @@ mod tests {
     fn installation() -> InstallationToken {
         InstallationToken {
             token: "ghs_test".into(),
-            expires_at: (Utc::now() + ChronoDuration::minutes(60)).to_rfc3339(),
+            expires_at: Utc::now() + ChronoDuration::minutes(60),
             permissions: BTreeMap::from([
                 ("issues".to_string(), "write".to_string()),
                 ("metadata".to_string(), "read".to_string()),
@@ -693,10 +766,98 @@ mod tests {
         assert!(issues[0].pull_request.is_none());
     }
 
+    #[tokio::test]
+    async fn polling_a_changed_issue_keeps_unseen_human_comments_across_pages() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let api_base = format!("http://{}", listener.local_addr().unwrap());
+        let issue = |count| {
+            serde_json::json!([{"number":7,"title":"Bug","user":{"login":"alice"},
+            "updated_at":"2026-12-01T00:00:00Z","comments":count}])
+        };
+        let comment = |id, author, body| serde_json::json!({"id":id,"created_at":"2026-12-01T00:00:00Z","user":{"login":author},"body":body});
+        let last = comment(99, "alice", "old");
+        let responses = [
+            ("/issues?", issue(99)),
+            ("page=1 ", serde_json::json!([last])),
+            ("/issues?", issue(102)),
+            (
+                "page=2 ",
+                serde_json::json!([
+                    comment(101, "bob", "follow-up"),
+                    comment(102, "ci[bot]", "bot")
+                ]),
+            ),
+            (
+                "page=1 ",
+                serde_json::json!([last, comment(100, "alice", "confirm-resolved")]),
+            ),
+            ("/issues?", issue(102)),
+        ];
+        let (done, received) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for (path, response) in responses {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(&socket).read_line(&mut line).unwrap();
+                assert!(line.contains(path), "{line}");
+                let data = response.to_string();
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    data.len(),
+                    data
+                )
+                .unwrap();
+            }
+            done.send(()).unwrap();
+        });
+        let source = GithubSource::new(GithubConfig {
+            enabled: true,
+            api_base,
+            repository: "oceanbase/powercontext".into(),
+            bot_login: "maintainer[bot]".into(),
+            ..GithubConfig::default()
+        });
+        let baseline = source.poll().await.unwrap();
+        let next = source
+            .poll_after(&baseline.cursors, false, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            next.triggers
+                .iter()
+                .map(Trigger::command_text)
+                .collect::<Vec<_>>(),
+            ["confirm-resolved", "follow-up"]
+        );
+        assert!(source
+            .poll_after(&next.cursors, false, None)
+            .await
+            .unwrap()
+            .triggers
+            .is_empty());
+        received.recv_timeout(Duration::from_secs(2)).unwrap();
+    }
+
     #[test]
     fn a_minimal_one_repository_token_is_accepted() {
         validate_installation(&installation(), "oceanbase/powercontext", Utc::now())
             .expect("minimal token");
+    }
+
+    #[test]
+    fn token_expiration_must_be_rfc3339_and_repository_evidence_may_be_separate() {
+        let mut response = serde_json::json!({
+            "token":"installation", "expires_at":"not-a-date",
+            "permissions":{"issues":"write","metadata":"read"}
+        });
+        assert!(serde_json::from_value::<InstallationToken>(response.clone()).is_err());
+        response["expires_at"] =
+            serde_json::json!((Utc::now() + ChronoDuration::minutes(30)).to_rfc3339());
+        let parsed: InstallationToken = serde_json::from_value(response).unwrap();
+        assert!(validate_installation(&parsed, "oceanbase/powercontext", Utc::now()).is_err());
     }
 
     #[test]
@@ -725,7 +886,7 @@ mod tests {
     #[test]
     fn a_long_lived_token_is_rejected() {
         let mut token = installation();
-        token.expires_at = (Utc::now() + ChronoDuration::hours(2)).to_rfc3339();
+        token.expires_at = Utc::now() + ChronoDuration::hours(2);
         assert!(validate_installation(&token, "oceanbase/powercontext", Utc::now()).is_err());
     }
 
