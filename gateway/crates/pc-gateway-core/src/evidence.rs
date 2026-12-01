@@ -55,6 +55,10 @@ impl<'a> CallRecorder<'a> {
         }
     }
 
+    pub(crate) fn call_id(&self) -> &str {
+        &self.call.call_id
+    }
+
     pub(crate) fn gate_rejected(&mut self, rejection: &crate::GateRejection) {
         self.call.core_status = Some(rejection.status);
         self.call.core_error_code = rejection.code.clone();
