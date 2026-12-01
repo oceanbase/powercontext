@@ -14,7 +14,19 @@
  * limitations under the License.
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import {
+  Dialog,
+  DialogBody,
+  DialogCloseButton,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Field, FieldError, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Check, ChevronsUpDown, Plus } from "lucide-react";
 import {
@@ -37,6 +49,7 @@ import {
   activeCheckReport,
   connectionCheckReport,
   connectionVerified,
+  operationSupported,
 } from "./context";
 import { messages, type Language } from "./messages";
 import { previewScopes } from "./preview-data";
@@ -49,7 +62,9 @@ type Props = {
   preview?: boolean;
   onManageConnections: (profileId?: string) => void;
   onSelectConnection?: (profileId: string) => void;
-  onSelectScope?: (scope: ScopeDescriptor) => void;
+  onSelectScope?: (generation: number, scopeId: string) => Promise<void>;
+  onScopeError?: (error: unknown) => void;
+  fallbackFocus?: () => HTMLElement | null;
   onCreateScope?: (trigger: HTMLElement) => void;
   onOpenScopes?: (trigger: HTMLElement) => void;
   /** Kept optional for callers while the disconnect action is retired. */
@@ -66,13 +81,19 @@ export function TopBar({
   onManageConnections,
   onSelectConnection,
   onSelectScope,
+  onScopeError,
+  fallbackFocus,
   onCreateScope,
   hideContent = false,
 }: Props) {
   const t = messages[language];
   const [open, setOpen] = useState<"connection" | "scope" | null>(null);
+  const [exactScopeGeneration, setExactScopeGeneration] = useState<
+    number | null
+  >(null);
   const wrap = useRef<HTMLDivElement>(null);
   const scopeTrigger = useRef<HTMLButtonElement>(null);
+  const openingExactScope = useRef(false);
   const active = state?.active;
   const activeProfile = state?.profiles.find(
     (profile) => profile.id === active?.connectionId,
@@ -80,7 +101,12 @@ export function TopBar({
   const hasService = !!activeProfile;
   const canListSpaces =
     !!active?.report.supportedOperations.includes("list_scopes");
-  const hasScopeMenu = hasService && (!!active?.scope || canListSpaces);
+  const canSelectById =
+    !preview &&
+    !!onSelectScope &&
+    operationSupported(active?.report, "get_scope");
+  const hasScopeMenu =
+    hasService && (!!active?.scope || canListSpaces || canSelectById);
   const scopeTitle =
     active?.scope?.title ??
     (language === "zh" ? "选择记忆空间" : "Select a memory space");
@@ -217,6 +243,12 @@ export function TopBar({
                 <DropdownMenuContent
                   align="start"
                   className="context-menu min-w-[260px] max-w-[360px]"
+                  onCloseAutoFocus={(event) => {
+                    if (openingExactScope.current) {
+                      event.preventDefault();
+                      openingExactScope.current = false;
+                    }
+                  }}
                 >
                   <ScopeMenu
                     key={active.generation}
@@ -225,7 +257,20 @@ export function TopBar({
                     list={canListSpaces && open === "scope"}
                     preview={preview}
                     language={language}
-                    onSelect={(scope) => onSelectScope?.(scope)}
+                    onSelect={(scopeId) => {
+                      if (scopeId === active.scope?.scope_id) return;
+                      void onSelectScope?.(active.generation, scopeId).catch(
+                        onScopeError,
+                      );
+                    }}
+                    onSelectById={
+                      canSelectById
+                        ? () => {
+                            openingExactScope.current = true;
+                            setExactScopeGeneration(active.generation);
+                          }
+                        : undefined
+                    }
                     onCreate={() => {
                       const trigger = scopeTrigger.current;
                       if (trigger) onCreateScope?.(trigger);
@@ -236,6 +281,24 @@ export function TopBar({
             </>
           )}
         </div>
+      )}
+      {exactScopeGeneration !== null && onSelectScope && (
+        <ExactScopeDialog
+          language={language}
+          current={
+            !hideContent &&
+            canSelectById &&
+            active?.generation === exactScopeGeneration
+          }
+          pending={contextPending}
+          onSelect={(id) => onSelectScope(exactScopeGeneration, id)}
+          onDismiss={() => setExactScopeGeneration(null)}
+          returnFocus={() =>
+            scopeTrigger.current && !scopeTrigger.current.disabled
+              ? scopeTrigger.current
+              : (fallbackFocus?.() ?? null)
+          }
+        />
       )}
       <span
         className="topbar-spacer"
@@ -328,6 +391,7 @@ function ScopeMenu({
   preview,
   language,
   onSelect,
+  onSelectById,
   onCreate,
 }: {
   active: ScopeDescriptor | null;
@@ -335,7 +399,8 @@ function ScopeMenu({
   list: boolean;
   preview: boolean;
   language: Language;
-  onSelect: (scope: ScopeDescriptor) => void;
+  onSelect: (scopeId: string) => void;
+  onSelectById?: () => void;
   onCreate: () => void;
 }) {
   const [cursor, setCursor] = useState<string | null>(null);
@@ -373,12 +438,7 @@ function ScopeMenu({
     <>
       <DropdownMenuRadioGroup
         value={active?.scope_id ?? ""}
-        onValueChange={(value) => {
-          const scope = choices.find(
-            (candidate) => candidate.scope_id === value,
-          );
-          if (scope) onSelect(scope);
-        }}
+        onValueChange={onSelect}
       >
         {choices.map((scope) => (
           <DropdownMenuRadioItem
@@ -415,6 +475,16 @@ function ScopeMenu({
           {language === "zh" ? "加载更多空间" : "Load more spaces"}
         </DropdownMenuItem>
       )}
+      {onSelectById && (
+        <>
+          {(choices.length > 0 || list) && (
+            <DropdownMenuSeparator className="menu-separator" />
+          )}
+          <DropdownMenuItem className="menu-item" onSelect={onSelectById}>
+            {messages[language].selectScopeById}
+          </DropdownMenuItem>
+        </>
+      )}
       {preview && (
         <>
           <DropdownMenuSeparator className="menu-separator" />
@@ -428,5 +498,120 @@ function ScopeMenu({
         </>
       )}
     </>
+  );
+}
+
+function ExactScopeDialog({
+  language,
+  current,
+  pending,
+  onSelect,
+  onDismiss,
+  returnFocus,
+}: {
+  language: Language;
+  current: boolean;
+  pending: boolean;
+  onSelect: (id: string) => Promise<void>;
+  onDismiss: () => void;
+  returnFocus: () => HTMLElement | null;
+}) {
+  const t = messages[language];
+  const inputId = useId();
+  const input = useRef<HTMLInputElement>(null);
+  const [scopeId, setScopeId] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const selectionPending = useRef(false);
+  const feedback = error ?? (current ? null : { code: "stale_context" });
+  const canSubmit =
+    current && !pending && !busy && /\P{White_Space}/u.test(scopeId);
+
+  function close() {
+    // A submitted native selection can still switch the active space.
+    if (!selectionPending.current) onDismiss();
+  }
+
+  async function select() {
+    if (!canSubmit || selectionPending.current) return;
+    selectionPending.current = true;
+    setBusy(true);
+    setError(null);
+    try {
+      // A Scope ID is an exact identifier. Preserve the text as entered.
+      await onSelect(scopeId);
+    } catch (cause) {
+      setError(cause);
+      return;
+    } finally {
+      selectionPending.current = false;
+      setBusy(false);
+    }
+    onDismiss();
+  }
+
+  return (
+    <Dialog open onOpenChange={(open) => !open && close()}>
+      <DialogContent
+        returnFocus={returnFocus}
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          input.current?.focus();
+        }}
+      >
+        <form
+          className="contents"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void select();
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>{t.selectScopeById}</DialogTitle>
+            <DialogCloseButton label={t.closeDialog} disabled={busy} />
+          </DialogHeader>
+          <DialogBody>
+            <DialogDescription>{t.scopeIdHelp}</DialogDescription>
+            <Field>
+              <FieldLabel htmlFor={inputId}>{t.scopeIdLabel}</FieldLabel>
+              <Input
+                id={inputId}
+                ref={input}
+                value={scopeId}
+                readOnly={busy || !current}
+                autoComplete="off"
+                spellCheck={false}
+                aria-invalid={(current && error != null) || undefined}
+                aria-describedby={
+                  feedback != null ? `${inputId}-error` : undefined
+                }
+                onChange={(event) => {
+                  setScopeId(event.target.value);
+                  setError(null);
+                }}
+              />
+              {feedback != null && (
+                <FieldError id={`${inputId}-error`} role="alert">
+                  {connectionError(feedback, language)}
+                </FieldError>
+              )}
+            </Field>
+          </DialogBody>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={busy}
+              onClick={close}
+            >
+              {t.cancelAction}
+            </Button>
+            <Button type="submit" disabled={!canSubmit}>
+              {busy ? t.checkingScope : t.selectScopeAction}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   );
 }

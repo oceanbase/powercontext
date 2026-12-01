@@ -25,6 +25,21 @@ export async function refreshConnectionState(
   if (next) onState(next);
 }
 
+// Compare the common canonical address spellings without rewriting what native receives.
+export function connectionEndpointKey(input: string): string {
+  const address = input.trim().replace(/\/+$/, "");
+  const parts =
+    /^(https?:\/\/(?:[a-z0-9.-]+|\[[0-9a-f:.]+\])(?::[0-9]+)?)(\/.*)?$/i.exec(
+      address,
+    );
+  if (!parts) return address;
+  try {
+    return new URL(parts[1]).origin + (parts[2] ?? "");
+  } catch {
+    return address;
+  }
+}
+
 export function operationSupported(
   report: CheckReport | undefined,
   operation: keyof typeof operations,

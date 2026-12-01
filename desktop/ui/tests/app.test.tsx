@@ -21,6 +21,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -351,7 +352,25 @@ test("editing a remote address requires a fresh credential, service check and sp
   ).toBeTruthy();
   expect(desktopApi.save).not.toHaveBeenCalled();
 
-  await user.type(address, editedProfile.endpoint);
+  const credential = within(dialog).getByLabelText(
+    "Credential",
+  ) as HTMLInputElement;
+  fireEvent.change(address, {
+    target: { value: "https://first.example.com/api" },
+  });
+  await user.type(credential, "fixture-credential-for-first-address");
+  await user.click(
+    within(dialog).getByRole("button", { name: "Show credential" }),
+  );
+  fireEvent.change(address, {
+    target: { value: "  HTTPS://FIRST.EXAMPLE.COM:443/api///  " },
+  });
+  expect(credential.value).toBe("fixture-credential-for-first-address");
+  expect(credential.type).toBe("text");
+
+  fireEvent.change(address, { target: { value: editedProfile.endpoint } });
+  expect(credential.value).toBe("");
+  expect(credential.type).toBe("password");
   await user.click(save);
   expect(
     within(dialog).getByText(
@@ -361,7 +380,7 @@ test("editing a remote address requires a fresh credential, service check and sp
   expect(desktopApi.save).not.toHaveBeenCalled();
 
   const newCredential = "fixture-credential-for-new-address";
-  await user.type(within(dialog).getByLabelText("Credential"), newCredential);
+  await user.type(credential, newCredential);
   await user.click(save);
   expect(await screen.findByText(editedProfile.endpoint)).toBeTruthy();
   expect(desktopApi.save).toHaveBeenCalledWith(
@@ -414,6 +433,278 @@ test("editing a remote address requires a fresh credential, service check and sp
   expect(
     screen.queryByRole("heading", { name: "Choose a memory space" }),
   ).toBeNull();
+});
+
+test.each(["forbidden", "unavailable", "unqualified"] as const)(
+  "a saved service supports exact space selection when listing is %s",
+  async (listing) => {
+    globalThis.localStorage.setItem("desktop-language", "en");
+    const connected = connectedMemoryState();
+    const profile = connected.profiles[0];
+    const scope = {
+      ...connected.active!.scope!,
+      scope_id: " Team workspace 2026 ",
+      title: "Authorized space",
+    };
+    const activation = {
+      ...connected,
+      generation: 2,
+      active: {
+        connectionId: profile.id,
+        generation: 2,
+        report: {
+          ...connected.active!.report,
+          connectionIdentity: {
+            value: {
+              server_id: "restricted-deployment",
+              authentication: "authenticated" as const,
+              access_mode: "enforced" as const,
+              principal: { type: "user" as const, id: "restricted-user" },
+            },
+            error: null,
+          },
+          capabilities: {
+            value: null,
+            error: {
+              code: "forbidden" as const,
+              dispatched: true,
+              requestId: null,
+            },
+          },
+          supportedOperations: [
+            ...connected.active!.report.supportedOperations,
+            "get_scope",
+            ...(listing === "unqualified" ? [] : ["list_scopes"]),
+          ],
+        },
+        scope: null,
+      },
+    };
+    const saved = { ...connected, reports: [], active: null };
+    const selected = {
+      ...activation,
+      generation: 3,
+      active: { ...activation.active, generation: 3, scope },
+    };
+    vi.mocked(desktopApi.state)
+      .mockResolvedValueOnce(saved)
+      .mockResolvedValue(activation);
+    vi.mocked(desktopApi.check).mockResolvedValueOnce(activation);
+    vi.mocked(desktopApi.scopes).mockRejectedValue({
+      code: listing === "forbidden" ? "forbidden" : "network",
+    });
+    vi.mocked(desktopApi.selectScope)
+      .mockRejectedValueOnce({ code: "not_found" })
+      .mockResolvedValueOnce(selected);
+
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(
+      await screen.findByRole("button", { name: "Manage connections" }),
+    );
+    await user.click(screen.getByRole("button", { name: "More actions" }));
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Use this connection" }),
+    );
+    const picker = await screen.findByRole("button", {
+      name: "Select a memory space",
+    });
+    expect(desktopApi.check).toHaveBeenCalledWith(profile.id, true);
+    expect(desktopApi.defaultScope).not.toHaveBeenCalled();
+    expect(desktopApi.selectScope).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "Memories" }));
+    expect(
+      screen.getByRole("heading", { name: "Choose a memory space" }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Record memory" })).toBeNull();
+    picker.focus();
+    await user.keyboard("{Enter}");
+    if (listing === "unqualified") {
+      expect(desktopApi.scopes).not.toHaveBeenCalled();
+    } else {
+      expect(
+        await screen.findByRole("menuitem", {
+          name:
+            listing === "forbidden"
+              ? "This identity cannot perform this operation."
+              : "Unable to reach the Server.",
+        }),
+      ).toBeTruthy();
+    }
+    const exactAction = await screen.findByRole("menuitem", {
+      name: "Select space by ID",
+    });
+    await user.tab();
+    expect(document.activeElement).toBe(exactAction);
+    await user.keyboard("{Enter}");
+    const dialog = await screen.findByRole("dialog", {
+      name: "Select space by ID",
+    });
+    const input = within(dialog).getByRole("textbox", {
+      name: "Space ID",
+    }) as HTMLInputElement;
+    expect(document.activeElement).toBe(input);
+    expect(input.value).toBe("");
+    await user.keyboard("   {Enter}");
+    expect(desktopApi.selectScope).not.toHaveBeenCalled();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(document.activeElement).toBe(picker));
+    await user.keyboard("{Enter}");
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Select space by ID" }),
+    );
+    const reopened = screen.getByRole("dialog", { name: "Select space by ID" });
+    const scopeInput = within(reopened).getByRole("textbox", {
+      name: "Space ID",
+    }) as HTMLInputElement;
+
+    await user.type(scopeInput, "Missing workspace{Enter}");
+    expect((await within(reopened).findByRole("alert")).textContent).toBe(
+      "The target does not exist or is inaccessible.",
+    );
+    expect(scopeInput.value).toBe("Missing workspace");
+    expect(desktopApi.selectScope).toHaveBeenCalledWith(2, "Missing workspace");
+    expect(screen.queryByRole("button", { name: "Record memory" })).toBeNull();
+
+    await user.clear(scopeInput);
+    await user.type(scopeInput, `${scope.scope_id}{Enter}`);
+    expect(
+      await screen.findByRole("button", { name: "Record memory" }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", {
+        name: "Current memory space: Authorized space",
+      }),
+    ).toBeTruthy();
+    expect(desktopApi.selectScope).toHaveBeenLastCalledWith(2, scope.scope_id);
+  },
+);
+
+test("the exact space dialog stays open until its submitted selection finishes", async () => {
+  globalThis.localStorage.setItem("desktop-language", "en");
+  const connected = connectedMemoryState();
+  const original = connected.active!;
+  const activation = {
+    ...connected,
+    active: {
+      ...original,
+      report: { ...original.report, supportedOperations: ["get_scope"] },
+      scope: null,
+    },
+  };
+  const selected = {
+    ...activation,
+    generation: 2,
+    active: { ...activation.active, generation: 2, scope: original.scope },
+  };
+  let finishSelection!: (result: DesktopState) => void;
+  const pending = new Promise<DesktopState>((resolve) => {
+    finishSelection = resolve;
+  });
+  vi.mocked(desktopApi.state).mockResolvedValueOnce(activation);
+  vi.mocked(desktopApi.selectScope).mockReturnValueOnce(pending);
+
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(
+    await screen.findByRole("button", { name: "Select a memory space" }),
+  );
+  await user.click(
+    screen.getByRole("menuitem", { name: "Select space by ID" }),
+  );
+  const dialog = screen.getByRole("dialog", { name: "Select space by ID" });
+  await user.type(
+    within(dialog).getByRole("textbox", { name: "Space ID" }),
+    "original-space{Enter}",
+  );
+  expect(
+    within(dialog).getByRole("button", { name: "Checking space…" }),
+  ).toBeTruthy();
+
+  const close = within(dialog).getByRole<HTMLButtonElement>("button", {
+    name: "Close",
+  });
+  const cancel = within(dialog).getByRole<HTMLButtonElement>("button", {
+    name: "Cancel",
+  });
+  await user.keyboard("{Escape}");
+  expect(screen.getByRole("dialog", { name: "Select space by ID" })).toBe(
+    dialog,
+  );
+  expect(close.disabled).toBe(true);
+  expect(cancel.disabled).toBe(true);
+  await user.click(close);
+  await user.click(cancel);
+  expect(screen.getByRole("dialog", { name: "Select space by ID" })).toBe(
+    dialog,
+  );
+
+  await act(async () => finishSelection(selected));
+  expect(
+    screen.queryByRole("dialog", { name: "Select space by ID" }),
+  ).toBeNull();
+  expect(
+    screen.getByRole("button", {
+      name: "Current memory space: Original space",
+    }),
+  ).toBeTruthy();
+  expect(desktopApi.selectScope).toHaveBeenCalledExactlyOnceWith(
+    1,
+    "original-space",
+  );
+});
+
+test("an exact space selection cannot be retried after native invalidates the connection", async () => {
+  globalThis.localStorage.setItem("desktop-language", "en");
+  const connected = connectedMemoryState();
+  const activation = {
+    ...connected,
+    active: {
+      ...connected.active!,
+      report: {
+        ...connected.active!.report,
+        supportedOperations: ["get_scope", "remember_memory"],
+      },
+      scope: null,
+    },
+  };
+  vi.mocked(desktopApi.state)
+    .mockResolvedValueOnce(activation)
+    .mockResolvedValueOnce({ ...activation, generation: 2, active: null });
+  vi.mocked(desktopApi.selectScope).mockRejectedValueOnce({
+    code: "stale_context",
+  });
+  const user = userEvent.setup();
+  render(<App />);
+
+  await user.click(
+    await screen.findByRole("button", { name: "Select a memory space" }),
+  );
+  await user.click(
+    screen.getByRole("menuitem", { name: "Select space by ID" }),
+  );
+  const dialog = screen.getByRole("dialog", { name: "Select space by ID" });
+  const input = within(dialog).getByRole("textbox", { name: "Space ID" });
+  await user.type(input, "old-target-space{Enter}");
+  expect((await within(dialog).findByRole("alert")).textContent).toBe(
+    "The connection or scope changed. Try the operation again.",
+  );
+  expect(
+    (
+      within(dialog).getByRole("button", {
+        name: "Select space",
+      }) as HTMLButtonElement
+    ).disabled,
+  ).toBe(true);
+  await user.keyboard("{Enter}{Escape}");
+  expect(
+    await screen.findByRole("heading", { name: "Choose a saved service" }),
+  ).toBeTruthy();
+  expect(
+    screen.queryByRole("button", { name: "Select a memory space" }),
+  ).toBeNull();
+  expect(desktopApi.selectScope).toHaveBeenCalledTimes(1);
 });
 
 test("explains when the connected service does not offer space selection", async () => {
@@ -565,7 +856,7 @@ test.each(["switching services", "editing the current service"] as const)(
   },
 );
 
-test.each(["success", "failure"] as const)(
+test.each(["success", "failure", "restricted"] as const)(
   "keeps a submitted connection active after dismissal and presents its %s",
   async (outcome) => {
     globalThis.localStorage.setItem("desktop-language", "en");
@@ -590,7 +881,19 @@ test.each(["success", "failure"] as const)(
     const checked = {
       ...connected,
       generation: 2,
-      active: { ...connected.active!, generation: 2, scope: null },
+      active: {
+        ...connected.active!,
+        generation: 2,
+        scope: null,
+        report: {
+          ...connected.active!.report,
+          supportedOperations: [
+            "get_scope",
+            "get_default_scope",
+            "list_scopes",
+          ],
+        },
+      },
     };
     const selected = {
       ...connected,
@@ -609,6 +912,11 @@ test.each(["success", "failure"] as const)(
         connected.active!.scope!,
       );
       vi.mocked(desktopApi.selectScope).mockResolvedValueOnce(selected);
+    } else if (outcome === "restricted") {
+      vi.mocked(desktopApi.check).mockResolvedValueOnce(checked);
+      vi.mocked(desktopApi.defaultScope).mockRejectedValueOnce({
+        code: "forbidden",
+      });
     } else {
       vi.mocked(desktopApi.check).mockRejectedValueOnce({ code: "network" });
       vi.mocked(desktopApi.state).mockResolvedValueOnce({
@@ -632,6 +940,16 @@ test.each(["success", "failure"] as const)(
       within(dialog).getByLabelText("Credential"),
       "fixture-token",
     );
+    if (outcome === "restricted") {
+      const credential = within(dialog).getByLabelText(
+        "Credential",
+      ) as HTMLInputElement;
+      fireEvent.change(within(dialog).getByLabelText("Server address"), {
+        target: { value: "https://restricted.example.com" },
+      });
+      expect(credential.value).toBe("");
+      await user.type(credential, "fixture-token-for-restricted-target");
+    }
     await user.selectOptions(
       within(dialog).getByRole("combobox", {
         name: "Verified compatibility profile",
@@ -669,6 +987,26 @@ test.each(["success", "failure"] as const)(
         }),
       ).toBeTruthy();
       expect(screen.queryByRole("dialog")).toBeNull();
+    } else if (outcome === "restricted") {
+      expect(
+        await screen.findByRole("heading", { name: "Choose a memory space" }),
+      ).toBeTruthy();
+      expect(
+        screen.getByRole("button", { name: "Select a memory space" }),
+      ).toBeTruthy();
+      expect(
+        screen.queryByRole("button", { name: "View connection" }),
+      ).toBeNull();
+      expect(desktopApi.selectScope).not.toHaveBeenCalled();
+      expect(desktopApi.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          endpoint: "https://restricted.example.com",
+          credential: {
+            secret: "fixture-token-for-restricted-target",
+            storage: "persistent",
+          },
+        }),
+      );
     } else {
       expect(
         await screen.findByText("Unable to reach the Server."),

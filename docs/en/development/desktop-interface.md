@@ -56,7 +56,7 @@ Memories cannot be read or written while disconnected. The Memories page uses th
 While disconnected, this module owns installation and connection. The page says no service or Agent is available and offers “Install service” and “Connect service”. The flows themselves stay inside their dialogs. Do not add an intermediate page:
 
 - Local path: explain the install location and startup behavior. After completion, create the default space and return to Home.
-- Existing-service path: collect the service address and authentication details. After the check succeeds, activate the connection and enter the default space.
+- Existing-service path: collect the service address and authentication details. After the check succeeds, activate the connection. If the default space lookup is unavailable to the current identity, use the space picker to choose an authorized space.
 - Progress and failure stay inside the dialog that started the operation.
 
 ![Disconnected Services and Agents explaining that none are available, with install and connect actions](../../assets/desktop-interface/disconnected-services.png)
@@ -197,5 +197,8 @@ This is a design and interaction description. The current mocks can show the int
 
 Native connection management supports checking, editing, and removing saved local and remote connections. A connection check verifies reachability, identity, and compatibility. Readiness requires a separate probe. Service installation, Agent management, model configuration, service lifecycle, system notifications, and launch-at-login are unavailable in the corresponding native UI until wired to their owning interfaces.
 
-After a temporary outage, **Retry read** on Home verifies the original service identity and reopens the same space before loading statistics. To activate a saved service from its action menu, choose **Use this connection** to check it and enter its default space. **Check connection status** leaves the current service and space selection unchanged.
-When changing the address of a Bearer connection, enter the credential for the new address. Desktop keeps the credential's existing storage mode.
+After a temporary outage, **Retry read** on Home verifies the original service identity and reopens the same space before loading statistics. To activate a saved service, choose **Use this connection** from its action menu. After Desktop verifies the service, choose a space in the top bar. **Check connection status** leaves the current service and space selection unchanged.
+
+If the space list is unavailable and you know an authorized space's full ID, choose **Select space by ID** in the space menu. This requires a connection that supports exact space lookup. The service checks your access before Desktop opens the space.
+
+When changing the address of a Bearer connection, enter the credential for the new address. Desktop clears the credential typed for the previous address and keeps the credential's existing storage mode.

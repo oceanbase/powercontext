@@ -60,7 +60,11 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { activeCheckReport, refreshConnectionState } from "./context";
+import {
+  activeCheckReport,
+  operationSupported,
+  refreshConnectionState,
+} from "./context";
 import { useConfirmation } from "./useConfirmation";
 import {
   previewDesktopState,
@@ -254,7 +258,8 @@ export function App() {
   const activeWithoutSpace = !!active && !active.scope;
   const canChooseSpace =
     !!activeProfile &&
-    !!active?.report.supportedOperations.includes("list_scopes");
+    (operationSupported(active?.report, "list_scopes") ||
+      operationSupported(active?.report, "get_scope"));
   const shouldChooseSavedConnection =
     !!displayedDesktop?.profiles.length && !active;
   const heading = useRef<HTMLHeadingElement>(null);
@@ -424,6 +429,26 @@ export function App() {
       connectionPending(false);
     }
   }
+  async function selectScope(generation: number, scopeId: string) {
+    if (previewMode && scopeId.startsWith("preview-")) {
+      setPreviewScopeId(scopeId);
+      return;
+    }
+    if (currentState.current?.active?.generation !== generation)
+      throw { code: "stale_context" };
+    if (contextPending || quickConnectPending) throw { code: "busy" };
+    connectionPending(true);
+    setNativeError(null);
+    try {
+      const selected = await desktopApi.selectScope(generation, scopeId);
+      if (!receiveState(selected)) throw { code: "stale_context" };
+    } catch (error) {
+      await refreshConnectionState(receiveState);
+      throw error;
+    } finally {
+      connectionPending(false);
+    }
+  }
   const ready = activeReport?.readiness.value?.status === "ready";
   const localServiceReady =
     ready &&
@@ -581,24 +606,9 @@ export function App() {
           onSelectConnection={(profileId) => {
             void activateConnection(profileId);
           }}
-          onSelectScope={(scope) => {
-            if (previewMode && scope.scope_id.startsWith("preview-")) {
-              setPreviewScopeId(scope.scope_id);
-              return;
-            }
-            if (
-              quickConnectPending ||
-              !desktop?.active ||
-              scope.scope_id === desktop.active.scope?.scope_id
-            )
-              return;
-            connectionPending(true);
-            setNativeError(null);
-            void desktopApi
-              .selectScope(desktop.active.generation, scope.scope_id)
-              .then(receiveState, setNativeError)
-              .finally(() => connectionPending(false));
-          }}
+          onSelectScope={selectScope}
+          onScopeError={setNativeError}
+          fallbackFocus={() => heading.current}
           onCreateScope={(trigger) => {
             scopeReturnFocus.current = trigger;
             setCreateScopeOpen(true);
@@ -887,7 +897,10 @@ export function App() {
               : heading.current
           }
           onDismiss={dismissQuickConnect}
-          onConnected={() => setQuickConnect(null)}
+          onConnected={(needsSpace) => {
+            setQuickConnect(null);
+            if (needsSpace && page === "connections") void navigate("home");
+          }}
           title={
             quickConnect.fromServices
               ? language === "zh"

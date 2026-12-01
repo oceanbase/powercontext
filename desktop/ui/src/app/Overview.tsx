@@ -35,8 +35,17 @@ import type {
 import { contractSha256 } from "../generated/operations";
 import { desktopApi } from "../shared/ipc";
 import { messages, type Language } from "./messages";
-import { activeCheckReport, refreshConnectionState } from "./context";
-import { connectionError, connectionMessages } from "./connection-messages";
+import {
+  activeCheckReport,
+  connectionEndpointKey,
+  operationSupported,
+  refreshConnectionState,
+} from "./context";
+import {
+  connectionError,
+  connectionErrorCode,
+  connectionMessages,
+} from "./connection-messages";
 import { PageFeedback } from "@/components/ui/feedback";
 import {
   Dialog,
@@ -789,7 +798,7 @@ export function QuickConnectDialog({
   onPendingChange: (pending: boolean) => void;
   returnFocus: () => HTMLElement | null;
   onDismiss: () => void;
-  onConnected: () => void;
+  onConnected: (needsSpace?: boolean) => void;
   title?: string;
 }) {
   const [name, setName] = useState("");
@@ -879,15 +888,28 @@ export function QuickConnectDialog({
         !checked.active.report.compatibilityVerified
       )
         throw { code: "compatibility_unverified" };
-      const defaultScope = await desktopApi.defaultScope(
-        checked.active.generation,
-      );
-      const selected = await desktopApi.selectScope(
-        checked.active.generation,
-        defaultScope.scope_id,
-      );
-      onState(selected);
-      onConnected();
+      const { generation, report } = checked.active;
+      const canChooseById = operationSupported(report, "get_scope");
+      let defaultScope: ScopeDescriptor | null = null;
+      if (operationSupported(report, "get_default_scope") || !canChooseById) {
+        defaultScope = await desktopApi
+          .defaultScope(generation)
+          .catch((cause: unknown) => {
+            const code = connectionErrorCode(cause);
+            if (canChooseById && (code === "forbidden" || code === "not_found"))
+              return null;
+            throw cause;
+          });
+      }
+      if (defaultScope) {
+        onState(
+          await desktopApi.selectScope(generation, defaultScope.scope_id),
+        );
+        onConnected();
+      } else {
+        onState(checked);
+        onConnected(true);
+      }
     } catch (cause) {
       setError(cause);
       if (!preview) await refreshConnectionState(onState);
@@ -960,7 +982,15 @@ export function QuickConnectDialog({
                         : undefined
                     }
                     onChange={(event) => {
-                      setEndpoint(event.target.value);
+                      const next = event.target.value;
+                      if (
+                        connectionEndpointKey(next) !==
+                        connectionEndpointKey(endpoint)
+                      ) {
+                        setCredential("");
+                        setCredentialVisible(false);
+                      }
+                      setEndpoint(next);
                       setError(null);
                     }}
                   />

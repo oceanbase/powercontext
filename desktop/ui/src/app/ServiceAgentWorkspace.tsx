@@ -65,6 +65,7 @@ import { ConnectionRequiredGuide } from "./ConnectionRequiredGuide";
 import {
   connectionCheckReport,
   connectionVerified,
+  connectionEndpointKey,
   refreshConnectionState,
 } from "./context";
 import { ErrorFeedback } from "./ErrorFeedback";
@@ -2538,7 +2539,8 @@ function EditConnectionDialog({
   const [error, setError] = useState<unknown>(null);
   const savedEndpoint = endpoint.trim();
   const addressChanged =
-    savedEndpoint.replace(/\/+$/, "") !== profile.endpoint.replace(/\/+$/, "");
+    connectionEndpointKey(savedEndpoint) !==
+    connectionEndpointKey(profile.endpoint);
   const needsCredential =
     !simulated && addressChanged && profile.authentication === "bearer";
 
@@ -2641,7 +2643,18 @@ function EditConnectionDialog({
                   <Input
                     autoFocus={lockName}
                     value={endpoint}
-                    onChange={(event) => setEndpoint(event.target.value)}
+                    onChange={(event) => {
+                      const next = event.target.value;
+                      if (
+                        connectionEndpointKey(next) !==
+                        connectionEndpointKey(endpoint)
+                      ) {
+                        setCredential("");
+                        setCredentialVisible(false);
+                      }
+                      setEndpoint(next);
+                      setError(null);
+                    }}
                   />
                 </label>
               </div>
