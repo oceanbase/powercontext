@@ -2069,3 +2069,83 @@ def test_launchd_launcher_stops_after_a_bounded_number_of_rapid_failures(
 
     assert [service_bootstrap.main(arguments) for _ in range(4)] == [1, 1, 0, 0]
     assert not retry_token.exists()
+
+
+@pytest.mark.parametrize("adapter_kind", ["launchd", "systemd", "windows"])
+def test_legacy_v2_device_artifacts_remain_installed_and_reconcile_cleanly(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    adapter_kind: str,
+) -> None:
+    environment = tmp_path / "powercontext.env"
+    environment.write_text(
+        f"{POWERCONTEXT_HOME_ENV}={tmp_path / 'data'}\nPOWERCONTEXT_SERVER_HTTP_PORT=8000\n",
+        encoding="utf-8",
+    )
+    environment.chmod(0o600)
+    _secure_windows_file(environment)
+
+    identity = load_protected_environment_file(environment).identity
+    legacy_identity = replace(identity, device=environment.stat().st_dev + 99)
+    if adapter_kind == "launchd":
+        adapter: LaunchdUserAdapter | SystemdUserAdapter | WindowsTaskSchedulerAdapter = LaunchdUserAdapter(
+            home=tmp_path, uid=501
+        )
+    elif adapter_kind == "systemd":
+        adapter = SystemdUserAdapter(config_home=tmp_path)
+    else:
+        adapter = WindowsTaskSchedulerAdapter(
+            config_home=tmp_path,
+            user_account="DESKTOP\\user",
+            user_sid="S-1-5-21-1",
+        )
+        if os.name != "nt":
+            legacy_identity = replace(legacy_identity, owner_sid="S-1-5-21-1")
+
+    legacy_definition = _definition(tmp_path, env_file=legacy_identity)
+    legacy_content = adapter.render(legacy_definition)
+    encoding = "utf-16" if adapter_kind == "windows" else "utf-8"
+    assert "--env-file-device" in legacy_content.decode(encoding)
+    adapter.write(legacy_content)
+
+    inspected = adapter.inspect()
+    assert inspected.state is RegistrationState.INSTALLED
+    assert inspected.definition == legacy_definition
+    assert inspected.definition is not None and inspected.definition.env_file is not None
+    assert inspected.definition.env_file.device == legacy_identity.device
+    if adapter_kind != "windows" or os.name == "nt":
+        assert (
+            definition_state(
+                inspected.definition,
+                package_version=legacy_definition.package_version,
+                python_executable=legacy_definition.python_executable,
+            )
+            is DefinitionState.CURRENT
+        )
+
+    if adapter_kind == "windows" and os.name != "nt":
+        return
+
+    monkeypatch.setattr(adapter, "platform_support", lambda: (SupportState.SUPPORTED, "supported"))
+    monkeypatch.setattr(adapter, "support", lambda: (SupportState.SUPPORTED, "supported"))
+    monkeypatch.setattr(
+        adapter,
+        "loaded_registration",
+        lambda: ManagerRegistration(ManagerOwnershipState.NOT_LOADED),
+    )
+    monkeypatch.setattr(adapter, "reload", lambda: None)
+    monkeypatch.setattr(adapter, "enable", lambda: None)
+    monkeypatch.setattr(adapter, "start", lambda *, reload_definition: None)
+    controller = ServiceController(
+        adapter,
+        probe=lambda endpoint: ProbeResult(ProbeState.LIVE, f"{endpoint} status=ok"),
+    )
+
+    status = controller.install(env_file=environment)
+
+    assert status.definition is DefinitionState.CURRENT
+    updated = adapter.inspect()
+    assert updated.state is RegistrationState.INSTALLED
+    assert updated.content is not None and "--env-file-device" not in updated.content.decode(encoding)
+    assert updated.definition is not None and updated.definition.env_file is not None
+    assert updated.definition.env_file.device is None

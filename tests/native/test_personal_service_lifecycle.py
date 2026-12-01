@@ -29,6 +29,7 @@ import uuid
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, closing, contextmanager, suppress
+from dataclasses import replace
 from importlib.metadata import version
 from pathlib import Path
 from socketserver import BaseRequestHandler, TCPServer
@@ -305,7 +306,7 @@ def test_native_public_migration_switches_an_installed_130_service(
         python_executable=str(source_launcher.absolute()),
         endpoint=f"http://127.0.0.1:{port}",
         data_dir=str(tmp_path / "data"),
-        env_file=load_protected_environment_file(environment).identity,
+        env_file=replace(load_protected_environment_file(environment).identity, device=environment.stat().st_dev),
     )
     try:
         adapter.write(adapter.render(definition))
@@ -436,6 +437,8 @@ def test_native_public_migration_switches_an_installed_130_service(
             assert installed is not None
             assert installed.python_executable == service_python_executable()
             assert installed.package_version == version("powercontext")
+            assert installed.env_file is not None
+            assert installed.env_file.device is None
             if not originally_running:
                 assert adapter.manager_state() in {ManagerState.INACTIVE, ManagerState.FAILED}
                 assert controller.maintenance_path.exists()

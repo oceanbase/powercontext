@@ -83,10 +83,14 @@ def read_protected_file(
         if len(content) > max_bytes:
             raise ProtectedEnvironmentFileError("protected file exceeds its size limit")  # noqa: TRY003
         _reject_link_components(candidate)
-        after_sid = _validate_protection(candidate, os.fstat(descriptor))
+        after = os.fstat(descriptor)
+        after_path = candidate.stat()
+        after_sid = _validate_protection(candidate, after)
         if (
-            EnvironmentFileIdentity.from_stat(candidate, os.fstat(descriptor), owner_sid=after_sid) != identity
-            or EnvironmentFileIdentity.from_stat(candidate, candidate.stat(), owner_sid=after_sid) != identity
+            not _same_open_file(before, after)
+            or not _same_open_file(before, after_path)
+            or EnvironmentFileIdentity.from_stat(candidate, after, owner_sid=after_sid) != identity
+            or EnvironmentFileIdentity.from_stat(candidate, after_path, owner_sid=after_sid) != identity
         ):
             raise ProtectedEnvironmentFileError("protected file changed while reading")  # noqa: TRY003
         return LoadedProtectedFile(candidate, identity, content)
@@ -146,7 +150,11 @@ def ensure_protected_file(path: Path) -> EnvironmentFileIdentity:
         status = os.fstat(descriptor)
         owner_sid = _validate_protection(candidate, status)
         identity = EnvironmentFileIdentity.from_stat(candidate, status, owner_sid=owner_sid)
-        if EnvironmentFileIdentity.from_stat(candidate, candidate.stat(), owner_sid=owner_sid) != identity:
+        current = candidate.stat()
+        if (
+            not _same_open_file(status, current)
+            or EnvironmentFileIdentity.from_stat(candidate, current, owner_sid=owner_sid) != identity
+        ):
             raise ProtectedEnvironmentFileError("protected file changed while opening")  # noqa: TRY003
         return identity
     finally:
@@ -238,7 +246,10 @@ def load_protected_environment_file(
         content = _read_utf8(descriptor, candidate)
         after = os.fstat(descriptor)
         after_owner_sid = _validate_protection(candidate, after)
-        if EnvironmentFileIdentity.from_stat(candidate, after, owner_sid=after_owner_sid) != identity:
+        if (
+            not _same_open_file(before, after)
+            or EnvironmentFileIdentity.from_stat(candidate, after, owner_sid=after_owner_sid) != identity
+        ):
             raise ProtectedEnvironmentFileError(  # noqa: TRY003, TRY301
                 f"--env-file changed while it was being read: {candidate}"
             )
@@ -265,6 +276,10 @@ def environment_identity_is_current(identity: EnvironmentFileIdentity) -> bool:
     except (OSError, EnvironmentFileError):
         return False
     return True
+
+
+def _same_open_file(first: os.stat_result, second: os.stat_result) -> bool:
+    return (first.st_dev, first.st_ino) == (second.st_dev, second.st_ino)
 
 
 def _validate_protection(path: Path, status: os.stat_result) -> str | None:

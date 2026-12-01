@@ -572,6 +572,7 @@ class ServiceController:
             definition_version=DEFINITION_VERSION,
             package_version=self._server_target().package_version,
             python_executable=self._server_target().python_executable,
+            env_file=replace(definition.env_file, device=None) if definition.env_file is not None else None,
         )
         return ServiceMaintenanceSummary(
             self._adapter.identifier,
