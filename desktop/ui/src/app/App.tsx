@@ -251,12 +251,12 @@ export function App() {
     (p) => p.id === active?.connectionId,
   );
   const activeReport = activeCheckReport(displayedDesktop);
-  const needsSpaceChoice =
+  const activeWithoutSpace = !!active && !active.scope;
+  const canChooseSpace =
     !!activeProfile &&
-    !!active &&
-    !active.scope &&
-    active.report.supportedOperations.includes("list_scopes");
-  const hasSavedConnections = !!displayedDesktop?.profiles.length && !active;
+    !!active?.report.supportedOperations.includes("list_scopes");
+  const shouldChooseSavedConnection =
+    !!displayedDesktop?.profiles.length && !active;
   const heading = useRef<HTMLHeadingElement>(null);
   const localServerHeading = useRef<HTMLHeadingElement>(null);
   const settingsSection = useRef<"local-server" | undefined>(undefined);
@@ -274,6 +274,16 @@ export function App() {
       open: true,
     }));
   }
+  const setupActions = (
+    <>
+      <Button variant="outline" onClick={openQuickConnect}>
+        {t.guideAddConnection}
+      </Button>
+      <Button variant="outline" onClick={() => setDeploymentOpen(true)}>
+        {language === "zh" ? "安装服务" : "Install on this computer"}
+      </Button>
+    </>
+  );
   function dismissQuickConnect() {
     if (quickConnectPending) {
       setQuickConnect((current) => current && { ...current, open: false });
@@ -645,68 +655,86 @@ export function App() {
             />
           )}
           {(page === "home" || page === "memories") &&
-            needsSpaceChoice &&
+            activeWithoutSpace &&
             !contextPending &&
             !quickConnectPending && (
               <PageFeedback
-                kind="empty"
+                kind={canChooseSpace ? "empty" : "unavailable"}
                 title={
-                  language === "zh" ? "请选择记忆空间" : "Choose a memory space"
+                  canChooseSpace
+                    ? language === "zh"
+                      ? "请选择记忆空间"
+                      : "Choose a memory space"
+                    : language === "zh"
+                      ? "无法选择记忆空间"
+                      : "Space selection is unavailable"
+                }
+                action={
+                  !canChooseSpace || page === "home" ? (
+                    <>
+                      {!canChooseSpace && (
+                        <Button
+                          variant="outline"
+                          onClick={() => navigate("connections")}
+                        >
+                          {t.manageConnections}
+                        </Button>
+                      )}
+                      {page === "home" && setupActions}
+                    </>
+                  ) : undefined
                 }
               >
                 <p>
-                  {language === "zh"
-                    ? "在顶部选择此服务上可访问的记忆空间。"
-                    : "Use the space picker above to choose a space on this service."}
+                  {canChooseSpace
+                    ? language === "zh"
+                      ? "在顶部选择此服务上可访问的记忆空间。"
+                      : "Use the space picker above to choose a space on this service."
+                    : language === "zh"
+                      ? "此连接未提供空间选择功能。"
+                      : "This connection does not offer a space picker."}
                 </p>
               </PageFeedback>
             )}
-          {page === "home" && hasSavedConnections && (
-            <PageFeedback
-              kind="empty"
-              title={
-                language === "zh"
-                  ? "请选择已保存的服务"
-                  : "Choose a saved service"
-              }
-              action={
-                <>
-                  <Button onClick={() => navigate("connections")}>
-                    {t.manageConnections}
-                  </Button>
-                  <Button variant="outline" onClick={openQuickConnect}>
-                    {t.guideAddConnection}
-                  </Button>
-                  <Button
-                    variant="outline"
-                    onClick={() => setDeploymentOpen(true)}
-                  >
-                    {language === "zh"
-                      ? "安装服务"
-                      : "Install on this computer"}
-                  </Button>
-                </>
-              }
-            />
-          )}
-          {page === "home" && !hasSavedConnections && !needsSpaceChoice && (
-            <Overview
-              state={displayedDesktop}
-              language={language}
-              onState={receiveState}
-              onOpenLocalServer={() => setDeploymentOpen(true)}
-              onOpenExistingServer={openQuickConnect}
-              contextPending={contextPending}
-              preview={previewMode}
-            />
-          )}
+          {(page === "home" || page === "memories") &&
+            shouldChooseSavedConnection && (
+              <PageFeedback
+                kind="empty"
+                title={
+                  language === "zh"
+                    ? "请选择已保存的服务"
+                    : "Choose a saved service"
+                }
+                action={
+                  <>
+                    <Button onClick={() => navigate("connections")}>
+                      {t.manageConnections}
+                    </Button>
+                    {setupActions}
+                  </>
+                }
+              />
+            )}
+          {page === "home" &&
+            !shouldChooseSavedConnection &&
+            !activeWithoutSpace && (
+              <Overview
+                state={displayedDesktop}
+                language={language}
+                onState={receiveState}
+                onOpenLocalServer={() => setDeploymentOpen(true)}
+                onOpenExistingServer={openQuickConnect}
+                contextPending={contextPending}
+                preview={previewMode}
+              />
+            )}
           {page === "memories" && (
             <>
               <MemoryWriteRecovery
                 submissions={memorySubmissions}
                 language={language}
               />
-              {!needsSpaceChoice && (
+              {!shouldChooseSavedConnection && !activeWithoutSpace && (
                 <MemoryWorkspace
                   key={`memory-${displayedDesktop?.active?.connectionId ?? "none"}`}
                   state={displayedDesktop}

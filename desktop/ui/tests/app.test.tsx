@@ -218,7 +218,7 @@ test.each(["stale_context", "forbidden"] as const)(
     } else {
       expect(
         await screen.findByRole("heading", {
-          name: "No accessible memory spaces",
+          name: "Choose a saved service",
         }),
       ).toBeTruthy();
       expect(
@@ -388,10 +388,16 @@ test("editing a remote address requires a fresh credential, service check and sp
   const picker = await screen.findByRole("button", {
     name: "Select a memory space",
   });
+  expect(
+    screen.getByRole("heading", { name: "Choose a memory space" }),
+  ).toBeTruthy();
   expect(desktopApi.check).toHaveBeenCalledWith(profile.id, true);
   expect(desktopApi.defaultScope).not.toHaveBeenCalled();
   expect(desktopApi.selectScope).not.toHaveBeenCalled();
   await user.click(screen.getByRole("button", { name: "Memories" }));
+  expect(
+    screen.getByRole("heading", { name: "Choose a memory space" }),
+  ).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Record memory" })).toBeNull();
 
   await user.click(picker);
@@ -405,6 +411,37 @@ test("editing a remote address requires a fresh credential, service check and sp
     3,
     active.scope!.scope_id,
   );
+  expect(
+    screen.queryByRole("heading", { name: "Choose a memory space" }),
+  ).toBeNull();
+});
+
+test("explains when the connected service does not offer space selection", async () => {
+  globalThis.localStorage.setItem("desktop-language", "en");
+  const connected = connectedMemoryState();
+  vi.mocked(desktopApi.state).mockResolvedValueOnce({
+    ...connected,
+    active: { ...connected.active!, scope: null },
+  });
+  const user = userEvent.setup();
+  render(<App />);
+  await screen.findByRole("heading", {
+    name: "Space selection is unavailable",
+  });
+  expect(
+    screen.queryByRole("button", { name: "Select a memory space" }),
+  ).toBeNull();
+  expect(
+    screen.queryByRole("heading", { name: "Do you already have a service?" }),
+  ).toBeNull();
+
+  await user.click(screen.getByRole("button", { name: "Memories" }));
+  expect(
+    screen.getByRole("heading", { name: "Space selection is unavailable" }),
+  ).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Record memory" })).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Manage connections" }));
+  expect(screen.getByRole("button", { name: "More actions" })).toBeTruthy();
 });
 
 test("deleting a saved profile leaves no startup context to restore", async () => {
@@ -517,7 +554,7 @@ test.each(["switching services", "editing the current service"] as const)(
     await user.click(screen.getByRole("button", { name: "Memories" }));
     expect(
       await screen.findByRole("heading", {
-        name: "No accessible memory spaces",
+        name: "Choose a saved service",
       }),
     ).toBeTruthy();
     expect(
@@ -827,8 +864,17 @@ test.each(["endpoint", "deployment", "principal"] as const)(
       },
     });
     render(<App />);
+    await screen.findByRole("heading", { name: "Choose a saved service" });
+    expect(
+      screen.queryByRole("heading", { name: "Do you already have a service?" }),
+    ).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Memories" }));
+    expect(
+      await screen.findByRole("heading", { name: "Choose a saved service" }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Record memory" })).toBeNull();
     await user.click(
-      await screen.findByRole("button", { name: "Manage connections" }),
+      screen.getByRole("button", { name: "Manage connections" }),
     );
 
     expect(desktopApi.check).not.toHaveBeenCalled();
