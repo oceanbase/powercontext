@@ -35,7 +35,7 @@ D1–D6 和 D8 对应 RFC 中的负责方契约，D7 在本计划中跟踪人员
 | 平台 | 建议状态 | 验收 |
 | --- | --- | --- |
 | Windows 11 x64 + SQLite | 首个平台；当前项目 Windows 支持仍为 experimental | 签名标准用户安装、WebView2 有/无、Credential Manager、Task Scheduler/登录、通知/激活、非 ASCII 路径 |
-| macOS | 原生内部预览；发布验收待完成 | 具名架构、Keychain、LaunchAgent、签名/notarization、WebView/通知行为 |
+| macOS 14.0+（Apple Silicon 和 Intel） | 原生内部预览；发布验收待完成 | 最低版本 WebKit、Keychain、LaunchAgent、签名/公证、WebView/通知行为 |
 | Linux | 按发行版/桌面环境后续验收 | WebKitGTK/系统库、Secret Service、systemd 会话、托盘、包/激活 |
 
 不包含 Windows ARM 和 Windows 嵌入式 seekdb。框架编译通过不代表平台验收。P0 确定 Desktop/Install/Server/
@@ -146,14 +146,21 @@ Handoff 投递、Review/Handoff 通知、恢复、无障碍和保留数据的移
 ## macOS 内部预览
 
 Desktop 支持 macOS 原生 Keychain、WKWebView 本地页面和 `.app` / `.dmg` 打包。
-开发环境需要 macOS 12 或更新版本、Xcode Command Line Tools、Node 24.14.1、pnpm 11.13.1 和 Rust 1.95.0。
-在 `desktop/` 执行 `pnpm install --frozen-lockfile`，再执行 `pnpm desktop:dev` 或 `pnpm desktop:build`。
-安装包位于 `desktop/src-tauri/target/release/bundle/dmg/`，打开后将应用拖入 Applications。
+应用包和原生二进制的部署下限为 macOS 14.0。前端的 JavaScript 语法和 CSS 压缩以 Safari 17 为目标，
+对应 macOS 14.0 的系统 WKWebView。Windows 上 Evergreen WebView2 的构建目标为 Edge 111。
+开发环境和安装步骤见 [macOS 构建说明](https://github.com/oceanbase/powercontext/blob/master/desktop/README.zh.md#在-macos-上构建)。
 
 持久凭据使用 Keychain。用户仍可明确选择仅本次会话保存。诊断进程使用独立进程组，保留输出上限、超时与取消清理。
 诊断注册文件和 launcher 要求见 [Desktop README](https://github.com/oceanbase/powercontext/blob/master/desktop/README.md#build-on-macos)。
 应用不会安装或管理 LaunchAgent，也不会修改独立 Server 数据。
-CI 配置覆盖 Apple Silicon 和 Intel；实际通过情况必须以运行结果为准。
+
+[#2109](https://github.com/oceanbase/powercontext/issues/2109) 要求分别在 Apple Silicon 和 Intel
+的干净 macOS 14.0 环境中，使用对应版本的系统 WebKit，以标准用户从最终签名且已公证的 DMG 安装应用。
+打开连接对话框，检查并激活符合验收要求的 Server 连接，在精确 Scope 中浏览记忆，记录一条记忆，再搜索并精确读回。
+确认这些流程没有因缺少浏览器 API 或样式失效而出错。每次分别记录源码提交、Desktop 版本、应用包及资源摘要、
+Server 版本、OS 构建号、WebKit 版本、架构、负责人、步骤和结果。CI 在 Apple Silicon 和 Intel 上构建。
+在较新 macOS 上构建或运行应用无法代替最低版本验收。
+
 当前产物用于内部验证。Developer ID 签名、公证、干净机器安装、输入法、辅助功能和应用内 Keychain 提示仍需单独验收。
 
 部署与 `sqlite-atomic-d9a78567-v1` 匹配的 Server 后，在连接页选择该配置并重新检查连接，才能选择 Scope。

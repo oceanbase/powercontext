@@ -30,7 +30,7 @@
 
 ## 开发与构建
 
-Windows 11 x64 上需要 Node 24.14.1、pnpm 11.13.1、Rust 1.95.0 MSVC、JDK 11 或更高版本（确保 `java` 位于 `PATH` 中）、Visual Studio C++ Build Tools、Windows SDK 和 WebView2。安装后的用户程序不依赖 Node、Rust、Python 或本地 Server。
+Windows 11 x64 上需要 Node 24.14.1、pnpm 11.13.1、Rust 1.95.0 MSVC、JDK 11 或更高版本（确保 `java` 位于 `PATH` 中）、Visual Studio C++ Build Tools、Windows SDK 和 Evergreen WebView2。前端在 Windows 上的构建目标是 Edge 111，对应 Tailwind CSS v4 的 Chromium 111 基线。安装后的用户程序不依赖 Node、Rust、Python 或本地 Server。
 
 `generate` 和 `generate:check` 会启动基于 Java 的 OpenAPI Generator。首次运行时，`openapi-generator-cli` 可能从 Maven Central 下载固定版本的 Generator JAR，因此首次生成或漂移检查需要网络访问；后续运行可以复用已下载的 JAR。
 
@@ -127,7 +127,9 @@ Windows GitHub Actions 构建未签名的 NSIS 安装包，并将其安装到含
 
 ## 在 macOS 上构建
 
-使用 macOS 12 或更高版本、Xcode 命令行工具（`xcode-select --install`）、Node **24.14.1**、pnpm **11.13.1**、Rust **1.95.0** 和 **JDK 11 或更高版本（确保 `java` 位于 `PATH` 中）**。请在目标架构（Apple Silicon 或 Intel）上构建。
+Desktop 应用要求 macOS 14.0 或更高版本。前端以 macOS 14.0 自带的 [Safari 17 对应的 WebKit](https://webkit.org/blog/14445/webkit-features-in-safari-17-0/) 为构建目标，满足 [Tailwind CSS v4 的 Safari 16.4 基线](https://tailwindcss.com/docs/compatibility#browser-support)。
+
+开发需要 macOS 14.0 或更高版本、Xcode 命令行工具（`xcode-select --install`）、Node **24.14.1**、pnpm **11.13.1**、Rust **1.95.0** 和 **JDK 11 或更高版本（确保 `java` 位于 `PATH` 中）**。请在目标架构（Apple Silicon 或 Intel）上构建。
 
 `lint` 和 `build` 包含 `generate:check`，会启动 Java OpenAPI Generator。首次运行可能从 Maven Central 下载固定版本的 JAR，因此需要网络访问；后续运行可以复用已下载的 JAR。
 
@@ -142,3 +144,4 @@ pnpm desktop:build
 应用位于 `src-tauri/target/release/bundle/macos/`，安装镜像位于 `src-tauri/target/release/bundle/dmg/`。打开 DMG 并把应用拖入「应用程序」后启动 **PowerContext Desktop**。更新时先退出 Desktop，再用新版 DMG 替换「应用程序」里的应用。记忆操作需要已有独立 Server。Bearer 凭据可持久保存到 macOS 钥匙串，也可显式选择仅本次会话。移除应用不会删除 Server 数据或钥匙串凭据；如需一并删除凭据，请先在应用内移除已保存的连接配置。
 
 构建产物是未签名的内部预览。Developer ID 签名、公证、干净机器上的 Gatekeeper、辅助功能权限、真实输入法输入以及安装版钥匙串弹窗仍需单独验收。macOS CI 任务会测试 Apple Silicon 和 Intel 构建，但任务本身的存在不代表运行已通过。
+最低版本的安装验收步骤见 [macOS 验收流程](../docs/zh/development/desktop-delivery-plan.md#macos-内部预览)，由 [#2109](https://github.com/oceanbase/powercontext/issues/2109) 跟踪。

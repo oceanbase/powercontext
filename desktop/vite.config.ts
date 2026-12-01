@@ -29,7 +29,14 @@ export default defineConfig({
   },
   clearScreen: false,
   server: { port: 1420, strictPort: true },
-  build: { outDir: "../dist", emptyOutDir: true },
+  build: {
+    // macOS 14.0 ships the WebKit engine used by Safari 17. Windows uses
+    // Evergreen WebView2 with Tailwind v4's Chromium 111 baseline. Vite
+    // uses the same targets for CSS minification.
+    target: ["safari17", "edge111"],
+    outDir: "../dist",
+    emptyOutDir: true,
+  },
   test: {
     environment: "jsdom",
     include: ["tests/**/*.test.tsx"],
