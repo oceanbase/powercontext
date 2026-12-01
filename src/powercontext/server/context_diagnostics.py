@@ -22,6 +22,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -78,7 +79,7 @@ class _ScopeStream:
     def __init__(self, scope_id: str) -> None:
         self.scope_id = scope_id
         self.cursor: tuple[datetime, str] | None = None
-        self.rows: list = []
+        self.rows: list[Any] = []
         self.exhausted = False
 
 
@@ -246,8 +247,8 @@ class PrepareDiagnosticsRetention:
             any_rows = any_rows or bool(rows)
         return any_rows
 
-    def _take(self, streams: list[_ScopeStream], limit: int | None, byte_target: int | None) -> list:
-        selected: list = []
+    def _take(self, streams: list[_ScopeStream], limit: int | None, byte_target: int | None) -> list[Any]:
+        selected: list[Any] = []
         selected_bytes = 0
         while limit is None or len(selected) < limit:
             candidates = [
@@ -263,7 +264,7 @@ class PrepareDiagnosticsRetention:
                 break
         return selected
 
-    def _advance(self, streams: list[_ScopeStream], selected: list) -> None:
+    def _advance(self, streams: list[_ScopeStream], selected: list[Any]) -> None:
         by_scope = {}
         for row in selected:
             by_scope[row.scope_id] = row
