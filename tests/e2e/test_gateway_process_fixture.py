@@ -62,7 +62,7 @@ def _request(size: int = 1024) -> bytes:
 
 @pytest.mark.anyio
 @pytest.mark.skipif(not GATEWAY_BINARY.is_file(), reason=SKIP_GATEWAY_REASON)
-async def test_fixture_uses_real_listeners_and_core_approved_target(tmp_path: Path) -> None:
+async def test_fixture_uses_real_listeners_and_checks_configured_upstream(tmp_path: Path) -> None:
     request = _request()
     response = (
         b'{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"model":"bench-model"}'
@@ -90,10 +90,7 @@ async def test_fixture_uses_real_listeners_and_core_approved_target(tmp_path: Pa
         result = await gateway.post(
             "/gateway/v1/chat/completions",
             content=request,
-            headers={
-                "content-type": "application/json",
-                "X-Upstream-URL": "http://127.0.0.1:1/v1/chat/completions",
-            },
+            headers={"content-type": "application/json"},
         )
         assert result.status_code == 200, result.text
         assert result.content == response

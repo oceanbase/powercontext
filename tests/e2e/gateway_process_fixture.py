@@ -239,6 +239,7 @@ class GatewayProcessFixture:
                 "PC_GATEWAY_CORE_TOKEN": CORE_TOKEN,
                 "PC_GATEWAY_CORE_BASE": self.core_base,
                 "PC_GATEWAY_UPSTREAM_PROFILE": "bench",
+                "PC_GATEWAY_UPSTREAM_URL_CHAT": target,
                 "PC_GATEWAY_DEFAULT_SCOPE": self.scope_id,
                 "PC_GATEWAY_UPSTREAM_API_KEY_CHAT": PROVIDER_KEY,
                 "PC_GATEWAY_INJECTION": "off",
