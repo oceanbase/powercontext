@@ -29,6 +29,7 @@ import { TooltipProvider } from "../src/components/ui/tooltip";
 import type {
   DesktopState,
   ExactScopeStatistics,
+  WriteOutcome,
   WriteRecord,
 } from "../src/generated/ipc";
 import { desktopApi } from "../src/shared/ipc";
@@ -164,7 +165,7 @@ test.each(["stale_context", "forbidden"] as const)(
           ? connected
           : { ...connected, generation: 2, active: null },
       );
-    vi.mocked(desktopApi.remember).mockResolvedValueOnce({
+    const saved: WriteOutcome = {
       record: { ...memoryReceipt("succeeded"), references: [reference] },
       result: {
         changed: true,
@@ -179,7 +180,8 @@ test.each(["stale_context", "forbidden"] as const)(
           },
         ],
       },
-    });
+    };
+    vi.mocked(desktopApi.remember).mockResolvedValueOnce(saved);
     vi.mocked(desktopApi.atomicEntry).mockResolvedValueOnce({
       artifact: reference,
       kind: "note",
@@ -219,6 +221,11 @@ test.each(["stale_context", "forbidden"] as const)(
           name: /Current memory space: Original space/,
         }),
       ).toBeTruthy();
+      vi.mocked(desktopApi.remember).mockResolvedValueOnce(saved);
+      await user.click(await enterMemory(user, "Another authorized write"));
+      expect(
+        await screen.findByText("Saved 1 memory to the current space"),
+      ).toBeTruthy();
     } else {
       expect(
         await screen.findByRole("heading", {
@@ -237,7 +244,7 @@ test.each(["stale_context", "forbidden"] as const)(
   },
 );
 
-test("requires acknowledgement before resubmitting an uncertain save after navigation", async () => {
+test("copies and discards uncertain recovery text without unlocking a retry", async () => {
   globalThis.localStorage.setItem("desktop-language", "en");
   const connected = connectedMemoryState();
   const uncertain = memoryReceipt("unknown");
@@ -249,6 +256,9 @@ test("requires acknowledgement before resubmitting an uncertain save after navig
     result: null,
   });
   const user = userEvent.setup();
+  const writeClipboard = vi
+    .spyOn(navigator.clipboard, "writeText")
+    .mockResolvedValue(undefined);
   render(
     <TooltipProvider>
       <App />
@@ -260,6 +270,11 @@ test("requires acknowledgement before resubmitting an uncertain save after navig
     await screen.findByText(/review the original submission/),
   ).toBeTruthy();
   await user.click(screen.getByRole("button", { name: "Cancel" }));
+  await user.click(screen.getByRole("button", { name: "Record memory" }));
+  expect(
+    screen.getByLabelText<HTMLTextAreaElement>("Memory content").value,
+  ).toBe("");
+  await user.click(screen.getByRole("button", { name: "Cancel" }));
   await user.click(screen.getByRole("button", { name: "Home" }));
   await user.click(screen.getByRole("button", { name: "Memories" }));
 
@@ -270,17 +285,56 @@ test("requires acknowledgement before resubmitting an uncertain save after navig
   expect(recovered.readOnly).toBe(true);
   expect(
     screen.getByText(
-      /https:\/\/memory\.example\.com.*Original space \(original-space\)/,
+      "Original service: Memory service · https://memory.example.com",
     ),
   ).toBeTruthy();
+  expect(
+    screen.getByText("Original space: Original space (original-space)"),
+  ).toBeTruthy();
   expect(screen.getByText("original-deployment")).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "Copy recovery text" }));
+  expect(writeClipboard).toHaveBeenCalledWith("An uncertain save");
+  await user.click(
+    screen.getByRole("button", { name: "Discard recovery copy" }),
+  );
+  expect(
+    screen.queryByRole("textbox", { name: "Recover a memory submission" }),
+  ).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: "Copy recovery text" }),
+  ).toBeNull();
+  expect(desktopApi.remember).toHaveBeenCalledTimes(1);
+
   expect((await enterMemory(user, "An uncertain save")).disabled).toBe(true);
+  const draft = screen.getByLabelText("Memory content") as HTMLTextAreaElement;
+  await user.clear(draft);
+  await user.type(draft, "Different memory");
+  expect(
+    (
+      screen.getByRole("button", {
+        name: "Save to current space",
+      }) as HTMLButtonElement
+    ).disabled,
+  ).toBe(false);
+  await user.clear(draft);
+  await user.type(draft, "  An uncertain save  ");
   await user.click(screen.getByRole("button", { name: "Cancel" }));
   await user.click(
     screen.getByRole("button", { name: "I checked. Allow another submission" }),
   );
-  expect((await enterMemory(user, "An uncertain save")).disabled).toBe(false);
+  expect(
+    screen.queryByRole("region", { name: "Recover a memory submission" }),
+  ).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Record memory" }));
+  expect(
+    (
+      screen.getByRole("button", {
+        name: "Save to current space",
+      }) as HTMLButtonElement
+    ).disabled,
+  ).toBe(false);
   expect(desktopApi.remember).toHaveBeenCalledTimes(1);
+  writeClipboard.mockRestore();
 });
 
 test("reactivates a saved connection from Services after losing the active context", async () => {

@@ -23,13 +23,34 @@ import type { Language } from "./messages";
 
 type Draft = {
   id: number;
-  text: string;
   target: MemoryContext;
   serviceName: string;
   scopeTitle: string;
   phase: "pending" | "unknown" | "failed" | "unconfirmed";
   acknowledged: boolean;
-};
+} & (
+  | { text: string; discardedFingerprint?: never }
+  | { text: null; discardedFingerprint: { length: number; hash: bigint } }
+);
+
+function fingerprint(text: string) {
+  // FNV-1a over UTF-16 code units. A collision can only keep the retry guard on.
+  let hash = 0xcbf29ce484222325n;
+  for (let index = 0; index < text.length; index++) {
+    hash = BigInt.asUintN(
+      64,
+      (hash ^ BigInt(text.charCodeAt(index))) * 0x100000001b3n,
+    );
+  }
+  return hash;
+}
+
+function requiresCheck(draft: Draft) {
+  return (
+    !draft.acknowledged &&
+    (draft.phase === "unknown" || draft.phase === "unconfirmed")
+  );
+}
 
 export function useMemorySubmissions() {
   const [drafts, setDrafts] = useState<Draft[]>([]);
@@ -76,20 +97,96 @@ export function useMemorySubmissions() {
 
   function acknowledge(id: number) {
     setDrafts((current) =>
-      current.map((draft) =>
-        draft.id === id ? { ...draft, acknowledged: true } : draft,
-      ),
+      current.flatMap((draft) => {
+        if (draft.id !== id) return [draft];
+        return draft.text === null ? [] : [{ ...draft, acknowledged: true }];
+      }),
     );
   }
 
   function discard(id: number) {
-    setDrafts((current) => current.filter((draft) => draft.id !== id));
+    setDrafts((current) =>
+      current.flatMap((draft) => {
+        if (draft.id !== id || draft.text === null) return [draft];
+        if (!requiresCheck(draft)) return [];
+        const normalized = draft.text.trim();
+        return [
+          {
+            ...draft,
+            text: null,
+            discardedFingerprint: {
+              length: normalized.length,
+              hash: fingerprint(normalized),
+            },
+          },
+        ];
+      }),
+    );
   }
 
-  return { drafts, begin, acknowledge, discard };
+  function blocksRetry(connectionId: string, scopeId: string, text: string) {
+    const normalized = text.trim();
+    let matchFingerprint: bigint | undefined;
+    return drafts.some((draft) => {
+      if (
+        !requiresCheck(draft) ||
+        draft.target.connectionId !== connectionId ||
+        draft.target.scopeId !== scopeId
+      )
+        return false;
+      if (draft.text !== null) return draft.text.trim() === normalized;
+      if (draft.discardedFingerprint.length !== normalized.length) return false;
+      matchFingerprint ??= fingerprint(normalized);
+      return matchFingerprint === draft.discardedFingerprint.hash;
+    });
+  }
+
+  return { drafts, begin, acknowledge, discard, blocksRetry };
 }
 
 export type MemorySubmissions = ReturnType<typeof useMemorySubmissions>;
+
+const recoveryCopy = {
+  zh: {
+    label: "恢复记忆提交",
+    pending: "正在保存记忆",
+    failed: "记忆未保存",
+    unknown: "记忆保存结果未知",
+    copy: "复制恢复副本",
+    discard: "丢弃恢复副本",
+    acknowledge: "已核对，允许再次提交",
+    service: "原服务：",
+    space: "原空间：",
+    check: "再次提交前，请在原服务和空间中搜索这条记忆。",
+    discarded: "恢复副本已丢弃。再次提交相同内容前，请在原服务和空间中核对。",
+    copied: "已复制恢复内容。",
+    clipboardUnavailable: "无法访问剪贴板。请选中文本并手动复制。",
+  },
+  en: {
+    label: "Recover a memory submission",
+    pending: "Saving memory",
+    failed: "Memory was not saved",
+    unknown: "Memory save outcome is unknown",
+    copy: "Copy recovery text",
+    discard: "Discard recovery copy",
+    acknowledge: "I checked. Allow another submission",
+    service: "Original service: ",
+    space: "Original space: ",
+    check:
+      "Search for this memory in its original service and space before submitting it again.",
+    discarded:
+      "Recovery copy discarded. Check the original service and space before submitting the same text again.",
+    copied: "Recovery text copied.",
+    clipboardUnavailable:
+      "Clipboard unavailable. Select the text to copy it manually.",
+  },
+} as const;
+
+const recoveryKind = {
+  pending: "loading",
+  failed: "error",
+  unknown: "warning",
+} as const;
 
 export function MemoryWriteRecovery({
   submissions,
@@ -98,73 +195,115 @@ export function MemoryWriteRecovery({
   submissions: MemorySubmissions;
   language: Language;
 }) {
-  const zh = language === "zh";
-  const label = zh ? "恢复记忆提交" : "Recover a memory submission";
-  return submissions.drafts.map((draft) => {
-    const pending = draft.phase === "pending";
-    const failed = draft.phase === "failed";
-    const requiresCheck = !pending && !failed && !draft.acknowledged;
-    return (
-      <section key={draft.id} aria-label={label}>
-        <PageFeedback
-          compact
-          kind={pending ? "loading" : failed ? "error" : "warning"}
-          title={
-            pending
-              ? zh
-                ? "正在保存记忆"
-                : "Saving memory"
-              : failed
-                ? zh
-                  ? "记忆未保存"
-                  : "Memory was not saved"
-                : zh
-                  ? "记忆保存结果未知"
-                  : "Memory save outcome is unknown"
-          }
-          action={
-            requiresCheck ? (
+  return submissions.drafts.map((draft) => (
+    <MemoryRecoveryNotice
+      key={draft.id}
+      draft={draft}
+      language={language}
+      onAcknowledge={() => submissions.acknowledge(draft.id)}
+      onDiscard={() => submissions.discard(draft.id)}
+    />
+  ));
+}
+
+function MemoryRecoveryNotice({
+  draft,
+  language,
+  onAcknowledge,
+  onDiscard,
+}: {
+  draft: Draft;
+  language: Language;
+  onAcknowledge: () => void;
+  onDiscard: () => void;
+}) {
+  const [clipboardStatus, setClipboardStatus] = useState<
+    "copied" | "clipboardUnavailable"
+  >();
+  const t = recoveryCopy[language];
+  const phase = draft.phase === "unconfirmed" ? "unknown" : draft.phase;
+  const pending = draft.phase === "pending";
+  const needsCheck = requiresCheck(draft);
+
+  async function copy() {
+    if (draft.text === null) return;
+    try {
+      await navigator.clipboard.writeText(draft.text);
+      setClipboardStatus("copied");
+    } catch {
+      setClipboardStatus("clipboardUnavailable");
+    }
+  }
+
+  return (
+    <section aria-label={t.label}>
+      <PageFeedback
+        compact
+        kind={recoveryKind[phase]}
+        title={t[phase]}
+        action={
+          <>
+            {draft.text !== null && (
               <Button
+                type="button"
                 variant="outline"
                 size="sm"
-                onClick={() => submissions.acknowledge(draft.id)}
+                onClick={() => void copy()}
               >
-                {zh
-                  ? "已核对，允许再次提交"
-                  : "I checked. Allow another submission"}
+                {t.copy}
               </Button>
-            ) : !pending ? (
+            )}
+            {!pending && draft.text !== null && (
               <Button
+                type="button"
                 variant="outline"
                 size="sm"
-                onClick={() => submissions.discard(draft.id)}
+                onClick={onDiscard}
               >
-                {zh ? "丢弃恢复副本" : "Discard recovery copy"}
+                {t.discard}
               </Button>
-            ) : undefined
-          }
-        >
+            )}
+            {needsCheck && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={onAcknowledge}
+              >
+                {t.acknowledge}
+              </Button>
+            )}
+          </>
+        }
+      >
+        <p>
+          {t.service}
+          {draft.serviceName} · {draft.target.endpoint}
+        </p>
+        <p>
+          {t.space}
+          {draft.scopeTitle} ({draft.target.scopeId})
+        </p>
+        {(draft.target.serverId || draft.target.principal) && (
           <p>
-            {draft.serviceName} · {draft.target.endpoint} · {draft.scopeTitle} (
-            {draft.target.scopeId})
+            {[draft.target.serverId, draft.target.principal?.id]
+              .filter(Boolean)
+              .join(" · ")}
           </p>
-          {(draft.target.serverId || draft.target.principal) && (
-            <p>
-              {[draft.target.serverId, draft.target.principal?.id]
-                .filter(Boolean)
-                .join(" · ")}
-            </p>
-          )}
-          {requiresCheck && (
-            <p>
-              {zh
-                ? "再次提交前，请在原服务和空间中搜索这条记忆。"
-                : "Search for this memory in its original service and space before submitting it again."}
-            </p>
-          )}
-          <Textarea rows={2} aria-label={label} value={draft.text} readOnly />
-        </PageFeedback>
-      </section>
-    );
-  });
+        )}
+        {needsCheck && <p>{draft.text === null ? t.discarded : t.check}</p>}
+        {draft.text !== null && (
+          <>
+            <Textarea
+              rows={2}
+              aria-label={t.label}
+              value={draft.text}
+              readOnly
+            />
+            {clipboardStatus && <p>{t[clipboardStatus]}</p>}
+          </>
+        )}
+      </PageFeedback>
+    </section>
+  );
 }
