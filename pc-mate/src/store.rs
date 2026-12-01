@@ -55,6 +55,17 @@ CREATE TABLE IF NOT EXISTS events (
 
 CREATE INDEX IF NOT EXISTS idx_events_status ON events (status, reserved_at);
 
+CREATE TABLE IF NOT EXISTS approval_notices (
+    action_id TEXT PRIMARY KEY,
+    action_updated_at TEXT NOT NULL,
+    chat TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS command_replies (
+    event_key TEXT PRIMARY KEY,
+    body TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS audit (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     at         TEXT NOT NULL,
@@ -492,6 +503,52 @@ impl Store {
         }))
     }
 
+    pub fn command_reply(&self, event_key: &str) -> Result<Option<String>> {
+        Ok(self
+            .lock()?
+            .query_row(
+                "SELECT body FROM command_replies WHERE event_key = ?1",
+                [event_key],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn commit_resolution(
+        &self,
+        case: &Case,
+        event: &str,
+        audit: &AuditEntry,
+    ) -> Result<String> {
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+        write_case(&tx, case)?;
+        let cancelled = tx.execute(
+            "UPDATE pending_actions SET status='cancelled', updated_at=?1
+              WHERE case_id=?2 AND status IN ('pending','approved','failed')",
+            params![audit.at.to_rfc3339(), case.id],
+        )?;
+        let body = format!("已记录确认并将 {} 标记为已解决。验证条件与证据已保存。已撤回 {cancelled} 个未发送动作。", case.id);
+        write_command_result(&tx, event, &body, audit)?;
+        tx.commit()?;
+        Ok(body)
+    }
+
+    pub fn commit_action_result(
+        &self,
+        action: &PendingAction,
+        event: &str,
+        body: &str,
+        audit: &AuditEntry,
+    ) -> Result<()> {
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+        write_action(&tx, action)?;
+        write_command_result(&tx, event, body, audit)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn save_case(&self, case: &Case) -> Result<()> {
         self.commit_case_and_action(case, None)
     }
@@ -597,6 +654,27 @@ impl Store {
         Ok(actions)
     }
 
+    pub fn outstanding_notices(&self, chat: &str) -> Result<Vec<PendingAction>> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(&format!("SELECT {ACTION_COLUMNS} FROM pending_actions a
+            WHERE status IN ('pending','failed')
+              AND EXISTS (SELECT 1 FROM cases c WHERE c.id=a.case_id AND c.version=a.case_version AND c.state!='resolved')
+              AND NOT EXISTS (SELECT 1 FROM approval_notices n WHERE n.action_id=a.id AND n.chat=?1 AND n.action_updated_at=a.updated_at)
+            ORDER BY created_at,id"))?;
+        let mut rows = stmt.query([chat])?;
+        let mut actions = Vec::new();
+        while let Some(row) = rows.next()? {
+            actions.push(read_action(row)?);
+        }
+        Ok(actions)
+    }
+
+    pub fn record_notice(&self, action: &PendingAction, chat: &str) -> Result<()> {
+        self.lock()?.execute("INSERT OR REPLACE INTO approval_notices(action_id,action_updated_at,chat) VALUES (?1,?2,?3)",
+              params![action.id, action.updated_at.to_rfc3339(), chat])?;
+        Ok(())
+    }
+
     /// Actions a restart must account for: not sent, not confirmed sent, not given up on.
     pub fn open_actions(&self) -> Result<Vec<PendingAction>> {
         let conn = self.lock()?;
@@ -614,18 +692,7 @@ impl Store {
 
     pub fn record_audit(&self, entry: &AuditEntry) -> Result<()> {
         let conn = self.lock()?;
-        conn.execute(
-            "INSERT INTO audit (at, event, trigger_id, actor, outcome, detail)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![
-                entry.at.to_rfc3339(),
-                entry.event,
-                entry.trigger_id,
-                entry.actor,
-                entry.outcome,
-                entry.detail
-            ],
-        )?;
+        write_audit(&conn, entry)?;
         Ok(())
     }
 
@@ -679,8 +746,37 @@ fn parse_db_time(raw: &str) -> Result<DateTime<Utc>> {
         .with_context(|| format!("parse stored timestamp {raw:?}"))
 }
 
+fn write_command_result(
+    tx: &Transaction<'_>,
+    event: &str,
+    body: &str,
+    audit: &AuditEntry,
+) -> Result<()> {
+    tx.execute(
+        "INSERT INTO command_replies(event_key, body) VALUES (?1, ?2)",
+        params![event, body],
+    )?;
+    write_audit(tx, audit)
+}
+
+fn write_audit(conn: &Connection, entry: &AuditEntry) -> Result<()> {
+    conn.execute(
+        "INSERT INTO audit (at, event, trigger_id, actor, outcome, detail)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            entry.at.to_rfc3339(),
+            entry.event,
+            entry.trigger_id,
+            entry.actor,
+            entry.outcome,
+            entry.detail
+        ],
+    )?;
+    Ok(())
+}
+
 fn write_case(transaction: &Transaction<'_>, case: &Case) -> Result<()> {
-    transaction.execute(
+    let changed = transaction.execute(
         "INSERT INTO cases (key, id, state, version, owner, next_step, waiting_reason, created_at, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
          ON CONFLICT (key) DO UPDATE SET
@@ -690,7 +786,8 @@ fn write_case(transaction: &Transaction<'_>, case: &Case) -> Result<()> {
             owner = excluded.owner,
             next_step = excluded.next_step,
             waiting_reason = excluded.waiting_reason,
-            updated_at = excluded.updated_at",
+            updated_at = excluded.updated_at
+         WHERE cases.version <= excluded.version",
         params![
             case.key,
             case.id,
@@ -703,6 +800,12 @@ fn write_case(transaction: &Transaction<'_>, case: &Case) -> Result<()> {
             case.updated_at.to_rfc3339()
         ],
     )?;
+    anyhow::ensure!(
+        changed == 1,
+        "case {} advanced past version {}",
+        case.id,
+        case.version
+    );
     // Facts and confirmations are rewritten from the in-memory case, which only ever appends to
     // them. Rewriting keeps the two views from drifting and loses nothing: the domain model has no
     // operation that removes a confirmation or a fact.
@@ -991,7 +1094,23 @@ mod tests {
                 now,
             )
             .expect("resolve");
-        store.save_case(&loaded).unwrap();
+        let command_id = "message-42";
+        let reply = store
+            .commit_resolution(
+                &loaded,
+                command_id,
+                &AuditEntry {
+                    at: now,
+                    event: "case.resolved".into(),
+                    trigger_id: Some(command_id.into()),
+                    actor: Some("ou_maintainer".into()),
+                    outcome: "resolved".into(),
+                    detail: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(store.command_reply(command_id).unwrap(), Some(reply));
+        assert!(store.save_case(&case).is_err());
 
         let reloaded = store.load_case_by_id(&case.id).unwrap().expect("case");
         assert_eq!(reloaded.state, CaseState::Resolved);
@@ -1028,6 +1147,16 @@ mod tests {
         assert_eq!(stored.content_hash, action.content_hash);
         assert_eq!(stored.token(), action.token());
         assert_eq!(store.actions_for_case(&case.id).unwrap().len(), 1);
+        assert_eq!(
+            store.outstanding_notices("moderators").unwrap(),
+            vec![stored.clone()]
+        );
+        store.record_notice(&stored, "moderators").unwrap();
+        assert!(store.outstanding_notices("moderators").unwrap().is_empty());
+        assert_eq!(
+            store.outstanding_notices("new-moderators").unwrap(),
+            vec![stored]
+        );
     }
 
     #[test]

@@ -286,3 +286,6 @@ dev-*.db-shm
 powercontext/gateway/
 !integrations/dsh/plugins/dsh-pet/lib/
 !integrations/dsh/plugins/dsh-pet/lib/index.js
+
+# Local PC-Mate settings created by pc-mate init .
+/settings.yaml

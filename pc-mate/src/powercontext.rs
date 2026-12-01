@@ -35,6 +35,7 @@ pub struct PowerContextClient {
     token: String,
     max_bytes: usize,
     include_code: bool,
+    include_documents: bool,
     client: reqwest::Client,
 }
 
@@ -62,6 +63,7 @@ impl PowerContextClient {
             token,
             max_bytes: settings.powercontext.max_bytes,
             include_code: settings.powercontext.include_code,
+            include_documents: settings.powercontext.include_documents,
             client,
         })
     }
@@ -98,14 +100,23 @@ impl PowerContextClient {
     }
 
     fn request_body(&self, query: &str) -> serde_json::Value {
-        serde_json::json!({
+        let mut body = serde_json::json!({
             "scope_id": self.scope_id,
             "query": query,
             "max_bytes": self.max_bytes,
             "include_code": self.include_code,
             // M1 never creates or persists a reuse binding.
             "include_reuse": false,
-        })
+        });
+        if self.include_documents {
+            body["assembly"] = serde_json::json!({"sections": [
+                {"family": "document", "limit": 3, "search": {"mode": "fts"}},
+                {"family": "memory", "limit": 2},
+                {"family": "topic-memory", "limit": 2},
+                {"family": "experience", "limit": 1}
+            ]});
+        }
+        body
     }
 }
 
@@ -154,12 +165,18 @@ mod tests {
             },
             ..Settings::default()
         };
-        let client = PowerContextClient::from_settings(&settings).unwrap();
+        let mut client = PowerContextClient::from_settings(&settings).unwrap();
         let body = client.request_body("how do I configure it?");
         assert_eq!(body["scope_id"], "scope-public");
         assert_eq!(body["query"], "how do I configure it?");
         assert_eq!(body["include_reuse"], false);
         assert!(body.get("include_receipt").is_none());
+        assert_eq!(
+            body["assembly"]["sections"][0],
+            serde_json::json!({"family":"document","limit":3,"search":{"mode":"fts"}})
+        );
+        client.include_documents = false;
+        assert!(client.request_body("query").get("assembly").is_none());
         std::env::remove_var("PC_MATE_TEST_PREPARE_TOKEN");
     }
 

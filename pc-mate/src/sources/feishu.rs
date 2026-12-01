@@ -366,13 +366,27 @@ pub fn parse_event(value: &Value, config: &FeishuConfig) -> Option<Trigger> {
     // `@_user_1` becomes a display name. Expanding first breaks parsing whenever that name has a
     // space: `@PC Mate 确认写入 …` loses only `@PC` and the rest is sent to model triage.
     let command = mentions.iter().fold(raw.clone(), |text, mention| {
-        let Some(key) = mention.get("key").and_then(Value::as_str) else {
-            return text;
-        };
         if !is_bot_mention(mention, config, bot_identity) {
             return text;
         }
-        text.replace(key, "")
+        if let Some(key) = mention
+            .get("key")
+            .and_then(Value::as_str)
+            .filter(|key| !key.is_empty())
+        {
+            if text.contains(key) {
+                return text.replace(key, "");
+            }
+        }
+        // Processed CLI events already expanded the leading mention into the display name.
+        if let Some(name) = mention.get("name").and_then(Value::as_str) {
+            if let Some(rest) = text.trim_start().strip_prefix(&format!("@{name}")) {
+                if rest.starts_with(char::is_whitespace) {
+                    return rest.trim_start().to_owned();
+                }
+            }
+        }
+        text
     });
     let mut text = raw;
     for mention in &mentions {
@@ -454,15 +468,17 @@ fn is_bot_mention(mention: &Value, config: &FeishuConfig, bot_identity: bool) ->
 }
 
 fn mention_id(mention: &Value) -> Option<&str> {
-    mention
-        .get("id")
-        .and_then(|id| {
-            id.get("open_id")
-                .or_else(|| id.get("user_id"))
-                .or_else(|| id.get("union_id"))
-        })
-        .and_then(Value::as_str)
-        .or_else(|| mention.get("open_id").and_then(Value::as_str))
+    mention.get("id").and_then(Value::as_str).or_else(|| {
+        mention
+            .get("id")
+            .and_then(|id| {
+                id.get("open_id")
+                    .or_else(|| id.get("user_id"))
+                    .or_else(|| id.get("union_id"))
+            })
+            .and_then(Value::as_str)
+            .or_else(|| mention.get("open_id").and_then(Value::as_str))
+    })
 }
 
 fn extract_text(content: Option<&Value>) -> String {
@@ -521,6 +537,20 @@ mod tests {
         assert_eq!(trigger.actor, "ou_alice");
         assert_eq!(trigger.text, "hello");
         assert!(trigger.channel.direct);
+    }
+
+    #[test]
+    fn compact_group_event_matches_the_configured_bot_id() {
+        let mut event = serde_json::json!({
+            "message_id":"om_1", "sender_id":"ou_alice", "sender_type":"user",
+            "chat_id":"oc_team", "chat_type":"group", "message_type":"text",
+            "content":"@PC Mate 确认写入 act_1 abc", "mentions":[{"id":"ou_bot","name":"PC Mate"}]
+        });
+        let trigger = parse_event(&event, &config()).unwrap();
+        assert!(trigger.addressed);
+        assert_eq!(trigger.command_text(), "确认写入 act_1 abc");
+        event["mentions"][0]["id"] = serde_json::json!("ou_other");
+        assert!(parse_event(&event, &config()).is_none());
     }
 
     #[test]

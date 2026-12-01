@@ -126,7 +126,7 @@ Useful inspection commands:
 ./pc-mate/target/release/pc-mate logs <ticket-id> --tail 40
 ```
 
-`triage` defaults to `reply` mode. `--mode auto` additionally asks for an
+Manual `triage` keeps its records under `stateDir/manual` and does not send messages or queue external writes. It defaults to `reply` mode. `--mode auto` additionally asks for an
 implementation proposal; it still changes nothing in the repository.
 
 The scheduled keynotes prune only rewrites state under the state directory. It does
@@ -149,7 +149,8 @@ See `settings.example.yaml`. The important switches are:
   Its messages are accepted without an `@` mention, so the approval command is
   not lost when the group does not address the bot.
 - `powercontext.scopeId`, `powercontext.tokenEnv`: the public read-only Scope
-  and the Principal token environment variable.
+  and the Principal token environment variable. Document search uses the knowledge-base plugin. Set
+  `powercontext.includeDocuments: false` on installations that only provide built-in artifact families.
 - `proposal.enabled`: when false the bot stops after triage.
 
 `doctor` checks the configured binaries, the GitHub App credentials when
@@ -160,7 +161,7 @@ See `settings.example.yaml`. The important switches are:
 Local:
 
 ```text
-cargo test --locked --manifest-path pc-mate/Cargo.toml   # 116 tests
+cargo test --locked --manifest-path pc-mate/Cargo.toml
 cargo fmt --manifest-path pc-mate/Cargo.toml --all --check
 cargo clippy --locked --manifest-path pc-mate/Cargo.toml --all-targets -- -D warnings
 ```

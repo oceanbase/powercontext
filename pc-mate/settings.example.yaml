@@ -98,6 +98,7 @@ powercontext:
   tokenEnv: POWERCONTEXT_TOKEN # a Principal with scope.read only
   maxBytes: 8000
   includeCode: false
+  includeDocuments: true  # set false for a Server without the knowledge-base plugin
   timeoutSeconds: 30
 
 triage:

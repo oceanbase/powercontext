@@ -98,7 +98,10 @@ impl Workflow {
         let outcome = self.process_with_case(trigger, &mut case).await;
         // A case that never left `open` means nothing happened to the problem: an ignored message or
         // an observation-only run. Creating a case for it would fill the table with non-events.
-        if existing.is_some() || case.state != CaseState::Open {
+        if existing
+            .as_ref()
+            .map_or(case.state != CaseState::Open, |stored| stored != &case)
+        {
             self.store.save_case(&case)?;
         }
         outcome
@@ -552,7 +555,7 @@ impl Workflow {
         // restart never finds one without the other.
         self.store.commit_case_and_action(case, action.as_ref())?;
         if let Some(action) = &action {
-            self.notify_approval(action, case).await;
+            self.notify_approval(action).await;
         }
         if reply_id.is_some() {
             record.reply_id = reply_id;
@@ -689,9 +692,10 @@ impl Workflow {
                     _ => {}
                 }
                 self.store.commit_case_and_action(case, Some(&action))?;
-                self.notify_approval(&action, case).await;
+                self.notify_approval(&action).await;
                 Ok(None)
             }
+            Source::Feishu if !self.settings.feishu.enabled => Ok(None),
             Source::Feishu => {
                 FeishuSource::from_settings(&self.settings)
                     .reply(trigger, text)
@@ -770,22 +774,34 @@ impl Workflow {
             ));
             return;
         }
-        self.notify_approval(&action, case).await;
+        self.notify_approval(&action).await;
     }
 
-    async fn notify_approval(&self, action: &PendingAction, case: &Case) {
+    pub async fn retry_approval_notices(&self) -> Result<()> {
+        if !self.settings.github.enabled
+            || !matches!(self.settings.github.write_mode, GithubWriteMode::Approved)
+            || matches!(self.settings.triage.mode, TriageMode::Observe)
+            || !self.settings.feishu.enabled
+        {
+            return Ok(());
+        }
+        if let Some(chat) = self.settings.approval_chat() {
+            for action in self.store.outstanding_notices(chat)? {
+                self.notify_approval(&action).await;
+            }
+        }
+        Ok(())
+    }
+
+    async fn notify_approval(&self, action: &PendingAction) {
         let Some(chat) = self.settings.approval_chat() else {
-            let _ = self.state.append_main_log(&format!(
-                "approval needed for {} but no Feishu approval chat is configured",
-                action.id
-            ));
             return;
         };
-        let text = approval_message(action, case);
-        if let Err(error) = FeishuSource::from_settings(&self.settings)
-            .send_to_chat(chat, &text)
+        let result = FeishuSource::from_settings(&self.settings)
+            .send_to_chat(chat, &approval_message(action))
             .await
-        {
+            .and_then(|_| self.store.record_notice(action, chat));
+        if let Err(error) = result {
             let _ = self.state.append_main_log(&format!(
                 "approval request for {} failed: {error:#}",
                 action.id
@@ -912,11 +928,11 @@ Otherwise write exactly `rule: none`.
 ///
 /// The command is presented as a plain line, not inside backticks or quotes: `parse_approval`
 /// is exact, and a copied backtick would turn a valid approval into chatter.
-fn approval_message(action: &PendingAction, case: &Case) -> String {
+fn approval_message(action: &PendingAction) -> String {
     format!(
         "待审批 GitHub 写入\n动作：{}\n问题：{}（版本 {}）\n目标：{}\n\n完整正文：\n{}\n\n回复以下整行（不要带引号或反引号）：\n确认写入 {} {}",
         action.id,
-        case.id,
+        action.case_id,
         action.case_version,
         action.target.describe(),
         action.content.trim(),
@@ -1378,8 +1394,7 @@ mod tests {
             &body,
             Utc::now(),
         );
-        let case = Case::new("github:oceanbase/powercontext#1", Utc::now());
-        let message = approval_message(&action, &case);
+        let message = approval_message(&action);
         assert!(message.contains(&body), "the reviewer must see every byte");
         // The command is a plain line: a copied backtick would make `parse_approval` refuse it.
         let command = format!("确认写入 {} {}", action.id, action.token());

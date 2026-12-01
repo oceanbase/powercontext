@@ -442,8 +442,11 @@ fn status(settings_path: &Path, json: bool) -> Result<()> {
 async fn triage(settings_path: &Path, args: TriageArgs) -> Result<()> {
     let mut settings = Settings::load(settings_path)?;
     settings.triage.mode = args.mode.into();
-    let app_settings = settings;
-    let mut app = App::new(app_settings)?;
+    // Synthetic manual messages must never create production cases or contact a real channel.
+    settings.state_dir = settings.state_path().join("manual");
+    settings.github.write_mode = crate::config::GithubWriteMode::Off;
+    settings.feishu.enabled = false;
+    let mut app = App::new(settings)?;
     let now = Utc::now();
     let trigger = if args.source.eq_ignore_ascii_case("github") {
         let repository = if app.settings().github.repository.contains('/') {

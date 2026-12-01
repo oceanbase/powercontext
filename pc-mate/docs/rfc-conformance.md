@@ -83,7 +83,7 @@ These are not implemented. None is papered over by a local substitute.
    group-message Source capture, retention/redaction rules and private-Memory boundaries are not
    implemented here. This PR implements the GitHub App and approval mechanism only.
 4. **Recovered work is reported, not replayed.** Startup logs unfinished events and open actions;
-   an approved-but-unsent action can be finished by approving the same text again, while an action
+   pending approval notifications are retried on startup and subsequent GitHub polls using the channel idempotency key; an approved-but-unsent action can be finished by approving the same text again, while an action
    that had already started sending remains `sending` and must be reconciled by a maintainer. A
    failed delivery is retried when the source offers the trigger again, but startup itself does not
    replay it, and an event whose trigger payload was never stored cannot be replayed at all.
@@ -108,7 +108,7 @@ Local:
 
 ```text
 cargo check --locked --manifest-path pc-mate/Cargo.toml --all-targets
-cargo test  --locked --manifest-path pc-mate/Cargo.toml   # 116 tests
+cargo test  --locked --manifest-path pc-mate/Cargo.toml
 cargo fmt   --manifest-path pc-mate/Cargo.toml --all --check
 cargo clippy --locked --manifest-path pc-mate/Cargo.toml --all-targets -- -D warnings
 ```

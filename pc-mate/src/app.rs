@@ -145,6 +145,7 @@ impl App {
             self.state
                 .append_main_log(&format!("recovery report failed: {error:#}"))?;
         }
+        self.workflow.retry_approval_notices().await?;
         self.workflow.refresh_site(true).await;
         let mut summary = PollSummary::default();
         if self.github.is_some() {
@@ -174,8 +175,13 @@ impl App {
                             event = stream.next() => {
                                 match event {
                                     Some(Ok(trigger)) => {
-                                        if self.process_trigger(trigger).await {
-                                            summary.feishu_processed += 1;
+                                        match self.process_trigger_result(trigger).await {
+                                            Ok(true) => summary.feishu_processed += 1,
+                                            Ok(false) => {}
+                                            Err(error) => {
+                                                summary.errors += 1;
+                                                self.state.append_main_log(&format!("process trigger failed: {error:#}"))?;
+                                            }
                                         }
                                     }
                                     Some(Err(error)) => {
@@ -263,6 +269,7 @@ impl App {
                 if self.github.is_some() && now >= next_github {
                     // The persisted `initialized` flag makes this safe on every pass: only the first
                     // poll of a fresh state can enter the baseline branch.
+                    self.workflow.retry_approval_notices().await?;
                     if let Err(error) = self.poll_github(true).await {
                         self.state
                             .append_main_log(&format!("github poll failed: {error:#}"))?;
@@ -276,7 +283,10 @@ impl App {
                     }
                     last_prune = tokio::time::Instant::now();
                 }
-                let mut sleep_until = next_github;
+                let mut sleep_until = last_prune + Duration::from_secs(6 * 3600);
+                if self.github.is_some() {
+                    sleep_until = sleep_until.min(next_github);
+                }
                 if self.feishu_source.is_some() && feishu_stream.is_none() {
                     sleep_until = sleep_until.min(next_feishu_retry);
                 }
@@ -356,12 +366,22 @@ impl App {
     }
 
     pub async fn execute_triage(&mut self, trigger: Trigger) -> Result<ProcessOutcome> {
-        if self.state.read_triage(&trigger.id)?.is_some() {
-            return Err(anyhow!("trigger already triaged: {}", trigger.id));
+        let _lock = self.state.lock()?;
+        let key = trigger.id.clone();
+        if self.claim(&trigger)?.is_none() {
+            return Err(anyhow!("trigger not available for triage: {key}"));
         }
-        let outcome = self.workflow.process(trigger).await?;
-        self.after_process(outcome.clone()).await?;
-        Ok(outcome)
+        match self.workflow.process(trigger).await {
+            Ok(outcome) => {
+                self.store.complete(&key)?;
+                self.after_process(outcome.clone()).await?;
+                Ok(outcome)
+            }
+            Err(error) => {
+                self.store.fail(&key, &format!("{error:#}"))?;
+                Err(error)
+            }
+        }
     }
 
     async fn poll_github(&mut self, initial: bool) -> Result<PollSummary> {
@@ -418,7 +438,7 @@ impl App {
     }
 
     pub async fn process_trigger(&mut self, trigger: Trigger) -> bool {
-        self.process_trigger_result(trigger).await.is_ok()
+        self.process_trigger_result(trigger).await.unwrap_or(false)
     }
 
     /// Handle one message. `Ok(true)` means work was done, `Ok(false)` that the event was skipped.
@@ -580,6 +600,12 @@ impl App {
             ))?;
             return Ok(true);
         }
+        if trigger.human && self.is_maintainer(trigger) {
+            if let Some(reply) = self.store.command_reply(&trigger.id)? {
+                self.reply(trigger, &reply).await?;
+                return Ok(true);
+            }
+        }
         match command {
             Command::Confirmation(attempt) => self.confirm(trigger, attempt).await?,
             Command::Approval(approval) => self.approve(trigger, approval).await?,
@@ -639,35 +665,23 @@ impl App {
                 };
                 match case.resolve(confirmation, now) {
                     Ok(()) => {
-                        self.store.save_case(&case)?;
-                        // A resolved problem keeps no offer to publish. Without this the pending
-                        // action stays approvable and `status` counts it for the rest of time.
-                        let cancelled = self.store.cancel_actions_for_case(&case.id, now)?;
-                        self.store.record_audit(&AuditEntry {
-                            at: now,
-                            event: "case.resolved".to_string(),
-                            trigger_id: Some(trigger.id.clone()),
-                            actor: Some(trigger.actor.clone()),
-                            outcome: "resolved".to_string(),
-                            detail: Some(format!("case={} version={}", case.id, case.version)),
-                        })?;
+                        let body = self.store.commit_resolution(
+                            &case,
+                            &trigger.id,
+                            &AuditEntry {
+                                at: now,
+                                event: "case.resolved".to_string(),
+                                trigger_id: Some(trigger.id.clone()),
+                                actor: Some(trigger.actor.clone()),
+                                outcome: "resolved".to_string(),
+                                detail: Some(format!("case={} version={}", case.id, case.version)),
+                            },
+                        )?;
                         self.state.append_main_log(&format!(
                             "case resolved by {}: {}",
                             trigger.actor, case.id
                         ))?;
-                        let withdrawn = if cancelled == 0 {
-                            String::new()
-                        } else {
-                            format!("同时撤回了 {cancelled} 个尚未批准的建单动作。")
-                        };
-                        self.reply(
-                            trigger,
-                            &format!(
-                                "已记录确认并将 {} 标记为已解决。验证条件与证据已保存。{withdrawn}",
-                                case.id
-                            ),
-                        )
-                        .await?;
+                        self.reply(trigger, &body).await?;
                     }
                     Err(error) => {
                         self.reply(
@@ -808,70 +822,54 @@ impl App {
         // accepts the write but before `mark_sent`, recovery sees `sending` and must reconcile it
         // instead of allowing a second approval to create a duplicate.
         self.store.save_action(&action)?;
-        match self.send_action(&action).await {
+        let (outcome, detail, body) = match self.send_action(&action).await {
             WriteOutcome::Sent { remote_id } => {
                 action.mark_sent(remote_id.as_deref(), now);
-                self.store.save_action(&action)?;
-                self.store.record_audit(&AuditEntry {
-                    at: now,
-                    event: "action.sent".to_string(),
-                    trigger_id: Some(trigger.id.clone()),
-                    actor: Some(trigger.actor.clone()),
-                    outcome: "sent".to_string(),
-                    detail: Some(format!(
+                (
+                    "sent",
+                    format!(
                         "action={} remote={}",
                         action.id,
                         remote_id.as_deref().unwrap_or("unknown")
-                    )),
-                })?;
-                self.reply(
-                    trigger,
-                    &format!(
+                    ),
+                    format!(
                         "已按审阅通过的正文执行 {}：{}",
                         action.target.describe(),
                         remote_id.as_deref().unwrap_or("已发送")
                     ),
                 )
-                .await?;
             }
             WriteOutcome::Failed { error } => {
-                // A definite 4xx or a connection that never started means nothing was published.
                 action.mark_failed(now);
-                self.store.save_action(&action)?;
-                self.store.record_audit(&AuditEntry {
-                    at: now,
-                    event: "action.failed".to_string(),
-                    trigger_id: Some(trigger.id.clone()),
-                    actor: Some(trigger.actor.clone()),
-                    outcome: "failed".to_string(),
-                    detail: Some(format!("action={} error={error}", action.id)),
-                })?;
-                self.reply(
-                    trigger,
-                    &format!("发送失败，没有对外发布任何内容：{error}。可以稍后重新确认。"),
+                (
+                    "failed",
+                    format!("action={} error={error}", action.id),
+                    format!("发送失败，没有对外发布任何内容：{error}。可以稍后重新确认。"),
                 )
-                .await?;
             }
             WriteOutcome::Unknown { error } => {
-                // The request may have reached GitHub. Retrying could create a duplicate, so this is
-                // recorded for reconciliation and never re-sent automatically.
                 action.mark_unknown(now);
-                self.store.save_action(&action)?;
-                self.store.record_audit(&AuditEntry {
-                    at: now,
-                    event: "action.unknown".to_string(),
-                    trigger_id: Some(trigger.id.clone()),
-                    actor: Some(trigger.actor.clone()),
-                    outcome: "unknown".to_string(),
-                    detail: Some(format!("action={} error={error}", action.id)),
-                })?;
-                self.reply(
-                    trigger,
-                    &format!("发送结果未知，不会自动重试：{error}。需要维护者先在 GitHub 对账。"),
+                (
+                    "unknown",
+                    format!("action={} error={error}", action.id),
+                    format!("发送结果未知，不会自动重试：{error}。需要维护者先在 GitHub 对账。"),
                 )
-                .await?;
             }
-        }
+        };
+        self.store.commit_action_result(
+            &action,
+            &trigger.id,
+            &body,
+            &AuditEntry {
+                at: now,
+                event: format!("action.{outcome}"),
+                trigger_id: Some(trigger.id.clone()),
+                actor: Some(trigger.actor.clone()),
+                outcome: outcome.to_string(),
+                detail: Some(detail),
+            },
+        )?;
+        self.reply(trigger, &body).await?;
         Ok(())
     }
 
@@ -903,9 +901,7 @@ impl App {
         // assembled title/body context, or a number quoted in the issue body could outrank the
         // command in the comment.
         if let Some(id) = mentioned_case(trigger.command_text()) {
-            if let Some(case) = self.store.load_case_by_id(&id)? {
-                return Ok(Some(case));
-            }
+            return self.store.load_case_by_id(&id);
         }
         self.store.load_case(&case_key(&trigger.channel))
     }
@@ -1334,6 +1330,54 @@ mod tests {
             .unwrap()
             .expect("the answered question must leave a case");
         assert_eq!(case.state, crate::case::CaseState::WaitingReporter);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn redelivery_after_a_failed_confirmation_reply_preserves_the_committed_result() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut settings = settings_in(&temp);
+        settings.triage.mode = TriageMode::Reply;
+        settings.feishu.enabled = true;
+        settings.feishu.maintainers = vec!["ou_alice".into()];
+        settings.feishu.cli = "pc-mate-missing-test-cli".into();
+        let now = Utc::now();
+        let mut case = Case::new("feishu:oc_dm", now);
+        case.transition(crate::case::CaseState::Investigating, None, now)
+            .unwrap();
+        let text = format!(
+            "confirm-resolved caseVersion={} version=1 env=linux result=works evidence=log",
+            case.version
+        );
+        let trigger = Trigger::feishu(
+            "oc_dm", "om_1", "ou_alice", &text, now, true, true, None, None, None,
+        );
+        let mut app = App::new(settings.clone()).unwrap();
+        app.store.save_case(&case).unwrap();
+        assert!(app.process_trigger_result(trigger.clone()).await.is_err());
+        let reply = app.store.command_reply(&trigger.id).unwrap().unwrap();
+        assert!(reply.contains("已解决"));
+        drop(app);
+        settings.feishu.cli = "/usr/bin/true".into();
+        let mut restarted = App::new(settings).unwrap();
+        assert!(restarted
+            .process_trigger_result(trigger.clone())
+            .await
+            .unwrap());
+        assert_eq!(
+            restarted.store.command_reply(&trigger.id).unwrap(),
+            Some(reply)
+        );
+        assert_eq!(
+            restarted
+                .store
+                .load_case(&case.key)
+                .unwrap()
+                .unwrap()
+                .confirmations
+                .len(),
+            1
+        );
     }
 
     #[tokio::test]

@@ -233,6 +233,7 @@ pub struct PowerContextConfig {
     pub token_env: String,
     pub max_bytes: usize,
     pub include_code: bool,
+    pub include_documents: bool,
     pub timeout_seconds: u64,
 }
 
@@ -245,6 +246,7 @@ impl Default for PowerContextConfig {
             token_env: "POWERCONTEXT_TOKEN".into(),
             max_bytes: 8000,
             include_code: false,
+            include_documents: true,
             timeout_seconds: 30,
         }
     }
@@ -430,6 +432,12 @@ impl Settings {
                 self.checkout.display()
             );
         }
+        if self.triage.enabled
+            && (self.github.enabled || self.feishu.enabled)
+            && self.agent.kind == AgentKind::Opencode
+        {
+            bail!("automatic triage requires a read-only runner; select claude or codex");
+        }
         if self.github.enabled {
             let repository = self.github.repository.trim();
             if !repository.contains('/') || repository.split('/').count() != 2 {
@@ -461,6 +469,13 @@ impl Settings {
                     bail!(
                         "feishu.approvalChat must name a private maintainer chat for M2 approvals"
                     );
+                }
+                if self.feishu.chats.iter().any(|chat| {
+                    chat.chat_id
+                        .trim()
+                        .eq_ignore_ascii_case(self.feishu.approval_chat.trim())
+                }) {
+                    bail!("feishu.approvalChat must be separate from community chats");
                 }
                 if self.feishu.maintainers.is_empty() {
                     bail!("feishu.maintainers must name who may approve a public write");
@@ -642,6 +657,7 @@ powercontext:
   tokenEnv: POWERCONTEXT_TOKEN
   maxBytes: 8000
   includeCode: false
+  includeDocuments: true  # set false for a Server without the knowledge-base plugin
   timeoutSeconds: 30
 
 triage:

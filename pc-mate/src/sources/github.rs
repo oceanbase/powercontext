@@ -38,6 +38,15 @@ pub struct GithubSource {
     api_base: String,
     client: reqwest::Client,
     token: Arc<Mutex<Option<CachedToken>>>,
+    issue_cache: Arc<Mutex<BTreeMap<u64, CachedIssue>>>,
+    read_after: Arc<Mutex<Option<DateTime<Utc>>>>,
+}
+
+#[derive(Clone)]
+struct CachedIssue {
+    updated_at: String,
+    comments: usize,
+    trigger: Option<Trigger>,
 }
 
 #[derive(Debug, Clone)]
@@ -67,6 +76,8 @@ struct Issue {
     #[serde(default)]
     body: Option<String>,
     updated_at: String,
+    #[serde(default)]
+    comments: usize,
     html_url: Option<String>,
     user: User,
     #[serde(default)]
@@ -230,6 +241,8 @@ impl GithubSource {
             api_base,
             client,
             token: Arc::new(Mutex::new(None)),
+            issue_cache: Arc::default(),
+            read_after: Arc::default(),
         }
     }
 
@@ -271,6 +284,11 @@ impl GithubSource {
             .map(|login| login.to_ascii_lowercase())
             .collect::<BTreeSet<_>>();
         let mut triggers = Vec::new();
+        let visible: BTreeSet<_> = issues.iter().map(|issue| issue.number).collect();
+        self.issue_cache
+            .lock()
+            .await
+            .retain(|number, _| visible.contains(number));
         for issue in issues {
             if triggers.len() >= limit {
                 break;
@@ -280,10 +298,30 @@ impl GithubSource {
             if !issue_is_eligible(&issue, &ignored, &allowed, &own_login) {
                 continue;
             }
-            let comments = self.latest_comments(issue.number).await.unwrap_or_default();
-            if let Some(trigger) = trigger_from_issue(
-                &issue, &comments, repository, &ignored, &allowed, &own_login,
-            ) {
+            let cached = self.issue_cache.lock().await.get(&issue.number).cloned();
+            let trigger = match cached {
+                Some(last)
+                    if last.updated_at == issue.updated_at && last.comments == issue.comments =>
+                {
+                    last.trigger
+                }
+                _ => {
+                    let comments = self.latest_comments(&issue).await?;
+                    let trigger = trigger_from_issue(
+                        &issue, &comments, repository, &ignored, &allowed, &own_login,
+                    );
+                    self.issue_cache.lock().await.insert(
+                        issue.number,
+                        CachedIssue {
+                            updated_at: issue.updated_at,
+                            comments: issue.comments,
+                            trigger: trigger.clone(),
+                        },
+                    );
+                    trigger
+                }
+            };
+            if let Some(trigger) = trigger {
                 triggers.push(trigger);
             }
         }
@@ -293,32 +331,24 @@ impl GithubSource {
         })
     }
 
-    async fn latest_comments(&self, number: u64) -> Result<Vec<Comment>> {
-        let repository = self.config.repository.trim();
-        let mut page = 1usize;
-        let mut last_page = Vec::new();
-        loop {
-            // The newest comment is on the last page. Reading only page one made comment 100 look
-            // like the latest forever on a long issue.
-            let endpoint =
-                format!("/repos/{repository}/issues/{number}/comments?per_page=100&page={page}");
-            let batch: Vec<Comment> = self
-                .get_json(&endpoint)
-                .await
-                .with_context(|| format!("list comments on issue #{number} (page {page})"))?;
-            if batch.is_empty() {
-                return Ok(last_page);
-            }
-            let complete = batch.len() < 100;
-            last_page = batch;
-            if complete {
-                return Ok(last_page);
-            }
-            page += 1;
-            if page > 100 {
-                bail!("issue #{number} has more than 10,000 comments; refusing to page further");
-            }
+    async fn latest_comments(&self, issue: &Issue) -> Result<Vec<Comment>> {
+        if issue.comments == 0 {
+            return Ok(Vec::new());
         }
+        let number = issue.number;
+        let repository = self.config.repository.trim();
+        let page = issue.comments.div_ceil(100);
+        let endpoint =
+            format!("/repos/{repository}/issues/{number}/comments?per_page=100&page={page}");
+        let comments: Vec<Comment> = self
+            .get_json(&endpoint)
+            .await
+            .with_context(|| format!("list comments on issue #{number} (page {page})"))?;
+        anyhow::ensure!(
+            !comments.is_empty(),
+            "comment count changed for issue #{number}; retry on the next poll"
+        );
+        Ok(comments)
     }
 
     /// Create an issue. Only reachable after a maintainer approved the exact text and version.
@@ -417,6 +447,9 @@ impl GithubSource {
     }
 
     async fn get_json<T: for<'de> Deserialize<'de>>(&self, path: &str) -> Result<T> {
+        if let Some(until) = *self.read_after.lock().await {
+            anyhow::ensure!(Utc::now() >= until, "GitHub read budget resets at {until}");
+        }
         let mut request = self
             .client
             .get(format!("{}{path}", self.api_base))
@@ -428,6 +461,26 @@ impl GithubSource {
         }
         let response = request.send().await.context("send GitHub read request")?;
         let status = response.status();
+        let headers = response.headers();
+        let header = |name| {
+            headers
+                .get::<&str>(name)
+                .and_then(|value| value.to_str().ok())
+        };
+        let retry = header("retry-after")
+            .and_then(|s| s.parse::<u32>().ok())
+            .map(|seconds| Utc::now() + ChronoDuration::seconds(seconds.into()));
+        let reset = (header("x-ratelimit-remaining") == Some("0"))
+            .then(|| {
+                header("x-ratelimit-reset")?
+                    .parse()
+                    .ok()
+                    .and_then(|s| DateTime::from_timestamp(s, 0))
+            })
+            .flatten();
+        if let Some(until) = retry.into_iter().chain(reset).max() {
+            *self.read_after.lock().await = Some(until);
+        }
         let text = response.text().await.context("read GitHub response")?;
         if !status.is_success() {
             bail!(

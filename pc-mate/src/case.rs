@@ -614,18 +614,12 @@ fn key_values(text: &str) -> Vec<(&str, String)> {
     while cursor < text.len() {
         let rest = &text[cursor..];
         let Some(eq) = rest.find('=') else { break };
-        let key = rest[..eq].trim();
-        // Walk backwards to the start of the key token.
-        let key_start = key
-            .rfind(char::is_whitespace)
-            .map(|index| index + 1)
-            .unwrap_or(0);
-        let key = &key[key_start..];
+        let key = rest[..eq].split_whitespace().next_back();
         let value_start = cursor + eq + 1;
         let value_end = next_key_start(&text[value_start..], &KEYS)
             .map(|offset| value_start + offset)
             .unwrap_or(text.len());
-        if !key.is_empty() && !key.contains(char::is_whitespace) {
+        if let Some(key) = key {
             pairs.push((key, text[value_start..value_end].trim().to_string()));
         }
         cursor = value_end;
@@ -943,6 +937,17 @@ mod tests {
                 statement: "升级后启动正常".to_string(),
                 evidence: "https://feishu.example/om_5".to_string(),
             }))
+        );
+    }
+
+    #[test]
+    fn confirms_a_named_case_after_unicode_whitespace() {
+        let fields = "caseVersion=2 version=1 env=linux result=works evidence=log";
+        let expected = parse_confirmation(&format!("confirm-resolved {fields}"));
+        assert!(matches!(expected, Some(ConfirmationAttempt::Complete(_))));
+        assert_eq!(
+            parse_confirmation(&format!("confirm-resolved CASE-001　{fields}")),
+            expected
         );
     }
 
