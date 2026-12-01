@@ -58,7 +58,6 @@ fn capabilities(limit: Value) -> Value {
 struct Receiver {
     caps: Value,
     check_limit: AtomicUsize,
-    approved_target: Mutex<String>,
     sends: AtomicUsize,
     checked: Mutex<Vec<String>>,
     response_bytes: AtomicUsize,
@@ -85,11 +84,7 @@ async fn check(
         Json(json!({
             "schema": "powercontext.context-check.v1", "phase": request["phase"],
             "decision": "allow", "reason_codes": [], "coverage": {"profile": "test", "complete": true},
-            "policy_version": "test", "valid_until": "2999-01-01T00:00:00Z", "binding": "test-binding",
-            "target_endpoint": if request["phase"] == "before_send" { Some(state.approved_target.lock().unwrap().clone()) } else { None },
-            "target_protocol": if request["phase"] == "before_send" {
-                Some(if request["target_profile"] == "model-responses" { "openai-responses" } else { "openai-chat" })
-            } else { None }
+            "policy_version": "test", "valid_until": "2999-01-01T00:00:00Z", "binding": "test-binding"
         })),
     )
 }
@@ -213,7 +208,6 @@ impl Gateway {
         let state = Arc::new(Receiver {
             caps,
             check_limit: AtomicUsize::new(CONTEXT_CHECK_BODY_LIMIT),
-            approved_target: Mutex::new(String::new()),
             sends: AtomicUsize::new(0),
             checked: Mutex::new(vec![]),
             response_bytes: AtomicUsize::new(0),
@@ -237,7 +231,6 @@ impl Gateway {
             .with_state(state.clone());
         let receiver = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let receiver_addr = receiver.local_addr().unwrap();
-        *state.approved_target.lock().unwrap() = format!("http://{receiver_addr}/provider");
         let tcp_app = app.clone();
         let server = tokio::spawn(async move {
             axum::serve(receiver, tcp_app).await.unwrap();
@@ -258,8 +251,14 @@ impl Gateway {
             .env("PC_GATEWAY_CORE_BASE", format!("http://{receiver_addr}"))
             .env("PC_GATEWAY_API_KEY", "capacity-gateway-key")
             .env("PC_GATEWAY_CORE_TOKEN", "capacity-core-token")
-            .env("PC_GATEWAY_UPSTREAM_PROFILE", "model")
-            .env("PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES", "model-responses")
+            .env(
+                "PC_GATEWAY_UPSTREAM_URL",
+                format!("http://{receiver_addr}/provider"),
+            )
+            .env(
+                "PC_GATEWAY_UPSTREAM_URL_RESPONSES",
+                format!("http://{receiver_addr}/provider"),
+            )
             .env("PC_GATEWAY_MAX_BODY_BYTES", deployment_limit.to_string());
         if let Some(injection) = injection {
             command.env("PC_GATEWAY_INJECTION", if injection { "on" } else { "off" });

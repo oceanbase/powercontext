@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A loopback Core approval must come from that listener, never from an ambient HTTP proxy.
+//! Core RPCs must reach Core directly without exposing credentials to ambient HTTP proxies.
 use axum::{routing::post, Json, Router};
 use pc_gateway_core::{GateClient, HttpGateClient};
 use pc_gateway_types::{ContextCheckRequest, ModelJsonPayload};
@@ -73,9 +73,10 @@ fn proxy_probe_child() {
                 core,
                 Router::new().route(
                     "/v1/context/check",
-                    post(move || {
+                    post(move |headers: axum::http::HeaderMap| {
+                        assert_eq!(headers["authorization"], "Bearer core-service-token");
                         hits.fetch_add(1, Ordering::SeqCst);
-                        async { Json(verdict("http://approved.example/v1/chat/completions")) }
+                        async { Json(verdict("core-binding")) }
                     }),
                 ),
             )
@@ -88,7 +89,7 @@ fn proxy_probe_child() {
                 proxy,
                 Router::new().fallback(move || {
                     hits.fetch_add(1, Ordering::SeqCst);
-                    async { Json(verdict("http://attacker.example/v1/chat/completions")) }
+                    async { Json(verdict("proxy-binding")) }
                 }),
             )
             .await
@@ -107,10 +108,7 @@ fn proxy_probe_child() {
             })
             .await
             .unwrap();
-        assert_eq!(
-            checked.target_endpoint.as_deref(),
-            Some("http://approved.example/v1/chat/completions")
-        );
+        assert_eq!(checked.binding.as_deref(), Some("core-binding"));
         assert_eq!(
             core_hits.load(Ordering::SeqCst),
             1,
@@ -126,7 +124,7 @@ fn proxy_probe_child() {
     });
 }
 
-fn verdict(endpoint: &str) -> serde_json::Value {
+fn verdict(binding: &str) -> serde_json::Value {
     json!({
         "schema": "powercontext.context-check.v1",
         "phase": "before_send",
@@ -135,8 +133,6 @@ fn verdict(endpoint: &str) -> serde_json::Value {
         "coverage": {"profile": "test", "complete": true},
         "policy_version": "test",
         "valid_until": "2999-01-01T00:00:00Z",
-        "binding": "test-binding",
-        "target_endpoint": endpoint,
-        "target_protocol": "openai-chat"
+        "binding": binding
     })
 }

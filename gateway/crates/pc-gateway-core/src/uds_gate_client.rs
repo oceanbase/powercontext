@@ -97,7 +97,6 @@ impl UdsGateClient {
                 path,
                 request_body.as_deref(),
                 true,
-                false,
                 identity.as_deref(),
             )
             .await?;
@@ -127,7 +126,6 @@ impl UdsGateClient {
         path: &str,
         body: Option<&[u8]>,
         replay_safe: bool,
-        resolve_target: bool,
         discovery_identity: Option<&str>,
     ) -> Result<(u16, Vec<u8>), GateError> {
         tokio::time::timeout(READ_TIMEOUT, async {
@@ -138,14 +136,7 @@ impl UdsGateClient {
                     tokio::task::yield_now().await;
                 }
                 match self
-                    .request_once(
-                        method,
-                        path,
-                        body,
-                        attempt == 0,
-                        resolve_target,
-                        discovery_identity,
-                    )
+                    .request_once(method, path, body, attempt == 0, discovery_identity)
                     .await
                 {
                     Ok(response) => return Ok(response),
@@ -172,17 +163,8 @@ impl UdsGateClient {
         path: &str,
         body: Option<&[u8]>,
         prefer_pool: bool,
-        resolve_target: bool,
         discovery_identity: Option<&str>,
     ) -> Result<(u16, Vec<u8>), RpcFailure> {
-        if self.token.as_ref().is_some_and(|token| {
-            reqwest::header::HeaderValue::from_str(&format!("Bearer {token}")).is_err()
-        }) {
-            return Err(RpcFailure {
-                error: GateError::Malformed("invalid Core bearer token".into()),
-                handed_off: false,
-            });
-        }
         let mut leased = LeasedConnection::new(self.clone());
         let stream = leased.acquire(prefer_pool).await.map_err(|e| RpcFailure {
             error: GateError::GateUnavailable(format!("uds connect: {}", e.kind())),
@@ -196,9 +178,6 @@ impl UdsGateClient {
              x-powercontext-scope-mode: current\r\nContent-Length: {}\r\n",
             body.len()
         );
-        if resolve_target {
-            head.push_str("x-powercontext-resolve-target: true\r\n");
-        }
         if let Some(identity) = discovery_identity {
             head.push_str(&format!(
                 "{EXPECTED_GATEWAY_IDENTITY_HEADER}: {identity}\r\n"
@@ -542,14 +521,7 @@ impl GateClient for UdsGateClient {
         let this = self.clone();
         {
             let (status, body) = this
-                .request(
-                    "POST",
-                    "/v1/context/check",
-                    Some(&body),
-                    true,
-                    matches!(request, ContextCheckRequest::BeforeSend { .. }),
-                    None,
-                )
+                .request("POST", "/v1/context/check", Some(&body), true, None)
                 .await?;
             if !(200..300).contains(&status) {
                 return Err(GateError::GateRejected(status));
@@ -571,14 +543,7 @@ impl GateClient for UdsGateClient {
         let this = self.clone();
         {
             let (status, body) = this
-                .request(
-                    "POST",
-                    "/v1/context/prepare",
-                    Some(&body),
-                    false,
-                    false,
-                    None,
-                )
+                .request("POST", "/v1/context/prepare", Some(&body), false, None)
                 .await?;
             if !(200..300).contains(&status) {
                 return Err(GateError::GateRejected(status));
@@ -596,14 +561,7 @@ impl GateClient for UdsGateClient {
         let this = self.clone();
         {
             let (status, body) = this
-                .request(
-                    "POST",
-                    "/v1/sources/content/batch",
-                    Some(&body),
-                    true,
-                    false,
-                    None,
-                )
+                .request("POST", "/v1/sources/content/batch", Some(&body), true, None)
                 .await?;
             if !(200..300).contains(&status) {
                 return Err(GateError::GateRejected(status));

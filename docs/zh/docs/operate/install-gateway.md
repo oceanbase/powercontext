@@ -47,12 +47,12 @@ curl -fsSL https://powercontext.oceanbase.io/install.sh | bash -s -- --gateway
 
 ## 下载与校验
 
-以下以 1.6.0 为例，请选择与 Core 相同的发布版本。无需 Rust 编译器或仓库源码。
+以下以 1.6.1 为例，请选择与 Core 相同的发布版本。无需 Rust 编译器或仓库源码。
 从选定的 Release 下载压缩包及校验文件，在解压或安装之前完成校验：
 
 ```bash
 set -eu
-version=1.6.0
+version=1.6.1
 case "$(uname -s)/$(uname -m)" in
   Linux/x86_64) target=x86_64-unknown-linux-gnu ;;
   Linux/aarch64|Linux/arm64) target=aarch64-unknown-linux-gnu ;;
@@ -85,57 +85,36 @@ Release 提供覆盖四个平台的 `powercontext-gateway-SHA256SUMS` 和 `power
 
 ## 连接 Core
 
+Core HTTP RPC 直接连接 Core，忽略 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY` 及其小写形式，避免 Core 凭据和判定经过环境代理。模型 HTTP 请求仍使用环境代理设置。
+
 先按 [Server 部署](deploy-server.md) 启动 Core。独立 Gateway 通过 HTTP 连接 Core 时，
-配置可访问的 Scope 和匹配的已批准上游 profile，然后运行：
+配置可访问的 Scope 和上游服务商，然后运行：
 
 ```bash
 PC_GATEWAY_CORE_BASE=http://127.0.0.1:8000 \
 PC_GATEWAY_CORE_TOKEN="$POWERCONTEXT_DEPLOYMENT_TOKEN" \
+PC_GATEWAY_API_KEY="$GATEWAY_CLIENT_TOKEN" \
 PC_GATEWAY_DEFAULT_SCOPE=your-scope \
 PC_GATEWAY_UPSTREAM_PROFILE=approved-provider \
-PC_GATEWAY_API_KEY="$GATEWAY_CLIENT_TOKEN" \
+PC_GATEWAY_UPSTREAM_URL_CHAT=https://provider.example/v1/chat/completions \
 PC_GATEWAY_UPSTREAM_API_KEY_CHAT="$PROVIDER_API_KEY" \
 pc-gateway
 ```
 
-所有 Gateway 部署（包括组合 UDS 和非 enforcing 推理隐私模式）都要求 Core 设置
-`POWERCONTEXT_SERVER_ACCESS_MODE=enforced` 并配置受支持的认证 Provider。关闭认证/访问控制的 Core 无法批准模型发送。
 Gateway 默认监听回环地址。同机组合部署时，将 `PC_GATEWAY_CORE_BASE` 替换为
 `PC_GATEWAY_CORE_UDS=/path/to/core.sock`；Core 必须已经监听该私有 socket。
-`PC_GATEWAY_API_KEY` 保护模型路由，包括回环监听在内的所有模型监听都必须配置。它必须与
-`PC_GATEWAY_CORE_TOKEN` 不同；它不替代转发 API、MCP 和 Dashboard 路由所需的 Core 凭据。
-`PC_GATEWAY_UPSTREAM_PROFILE` 必须已存在于 Core，并包含服务商 endpoint、模型和 `openai-chat` 协议。
-Responses 路由还要设置 `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES`，并配置 `openai-responses` 目标。不要设置
-`PC_GATEWAY_UPSTREAM_URL*`；如果 `PC_GATEWAY_DEGRADE` 有任何非空值也要移除，这些旧设置都会导致启动失败。
+`PC_GATEWAY_API_KEY` 保护模型路由，所有监听（包括回环地址）都必须配置，且不能与 `PC_GATEWAY_CORE_TOKEN` 相同；
+它不替代转发 API、MCP 和 Dashboard 路由所需的
+Core 凭据。详见[认证边界](deploy-server.md#网关认证边界)。
+
+Gateway 接受配置的上游 URL（`PC_GATEWAY_UPSTREAM_URL_CHAT`、`PC_GATEWAY_UPSTREAM_URL_RESPONSES`，或旧的
+`PC_GATEWAY_UPSTREAM_URL`），并直接将请求发送到服务商。`PC_GATEWAY_UPSTREAM_PROFILE` 仍是 Core 检查中携带的
+profile 标签，不负责解析或替换服务商 URL。`PC_GATEWAY_DEGRADE=passthrough` 只有在 Core 确认部署为非 enforcing 时才会请求降级发送。
+
 请使用匹配的 Core 版本：该版本须声明兼容 `1.0` 版本的 `gateway.bound-execution`，并在每次探测调用中确认已认证身份。
-Gateway 在启动时固定服务主体和 Server ID。必需启动探测失败后，请修正 Core 配置并重启 Gateway。成功启动后，恢复原身份
-可在后续刷新时恢复就绪；采用另一身份则必须重启。`PC_GATEWAY_DEFAULT_SCOPE`（默认值为 `gateway:default`）仅在未发送
-`X-PowerContext-Scope-ID` 时提供 Scope。单个 Gateway 可以服务多个已授权的 Scope；一把 Gateway key 不构成多用户隔离边界。
-`PC_GATEWAY_CORE_TOKEN` 必须代表服务主体；即使监听回环地址，
-也必须配置非空且不同于 Core Token 的 `PC_GATEWAY_API_KEY`。专用 Gateway 主体需要在客户端通过
-`X-PowerContext-Scope-ID` 选择的每个 Scope 上获得 `gateway.user`（`gateway.invoke`），而不只是
-`PC_GATEWAY_DEFAULT_SCOPE`；同时要在 deployment ID 对应的 Server resource 上获得 `server.observer`
-（`server.observe`）。ID 由 `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID` 配置，默认值为 `powercontext`。
-设置 `PC_GATEWAY_SEDIMENT=on` 时，还需授予 `scope.contributor` 替代 `scope.viewer`；它同时包含 `scope.read` 和
-`scope.contribute`。关闭采集时，`scope.viewer` 即可。使用内置可写 Access Provider 时，先携带 Gateway Token
-调用 `GET /v1/access/me`，再由 Access 管理员通过 `POST /v1/access/bindings/create` 创建对应绑定；完整命令见
-[网关认证与目标要求](deploy-server.md#网关模型目标)。引导 Server Token 是管理员凭据并拥有静态 Scope 角色；
-单 Token 部署仍需在客户端选择的每个 Scope 上授予它 `gateway.user`，而不只是默认 Scope。管理员权限覆盖
-`server.observer`，静态 Scope 角色覆盖
-reader/contributor 权限。下面的 Scope 示例展示模型调用授权及专用身份使用的 reader 角色：
-
-```json
-{"subject":{"type":"service","id":"server-token"},"resource":{"type":"scope","scope_id":"your-scope"},"role":"gateway.user","idempotency_key":"gateway-user-your-scope"}
-```
-
-```json
-{"subject":{"type":"service","id":"server-token"},"resource":{"type":"scope","scope_id":"your-scope"},"role":"scope.viewer","idempotency_key":"gateway-viewer-your-scope"}
-```
-
-设置 `PC_GATEWAY_SEDIMENT=on` 时，请用 `scope.contributor` 替代 `scope.viewer`；还要在
-`{"type":"server","deployment_id":"powercontext"}` 上创建 `server.observer` 绑定（替换为实际 deployment ID）。
-将 `server-token` 替换为 `PC_GATEWAY_CORE_TOKEN` 对应的 service 主体。完整 curl 命令和引导 Server Token 的区别见
-[网关认证与目标要求](deploy-server.md#网关模型目标)。
+Gateway 在启动时固定服务主体和 Server ID；必需探测失败会暂停模型路由，直到重启。`PC_GATEWAY_DEFAULT_SCOPE`
+（默认值为 `gateway:default`）仅在未发送 `X-PowerContext-Scope-ID` 时提供 Scope。单个 Gateway 可以服务多个已授权的
+Scope；一把 Gateway key 不构成多用户隔离边界。
 
 `curl --fail http://127.0.0.1:8787/healthz` 检查 Gateway 进程存活。使用
 `curl -sS -w '\nHTTP %{http_code}\n' http://127.0.0.1:8787/readyz` 查看 HTTP 状态和独立的默认 Scope 诊断，HTTP 503
@@ -144,11 +123,7 @@ reader/contributor 权限。下面的 Scope 示例展示模型调用授权及专
 `/health/live` 和 `/health/ready`。独立 HTTP 模式不转发 Core 路由。故障原因和恢复方式见
 [Gateway 健康探测](deploy-server.md#gateway-健康探测)。供应商和模型验收与实例就绪相互独立。
 
-升级时先停止 Gateway，下载并校验匹配版本，然后替换可执行文件。重启前删除所有
-`PC_GATEWAY_UPSTREAM_URL*` 配置，配置 Core 批准的 profile 和相互不同的必填 Gateway/Core token，并为 Gateway
-服务身份在相应资源上授予 `gateway.invoke`、`server.observe`，以及（开启采集时）`scope.read` 和
-`scope.contribute`。此前按请求选择不同模型的部署需为每个模型
-单独配置 Gateway 实例；服务商 endpoint 必须可直连，不能依赖进程环境中的 HTTP 代理。
+升级时先停止 Gateway，下载并校验匹配版本，替换可执行文件后使用原配置重启。
 Server 的数据库维护要求需要单独遵循。保留旧二进制以便回退程序；替换 Gateway 二进制不会回退 Core 数据库。
 
 ## 从源码构建

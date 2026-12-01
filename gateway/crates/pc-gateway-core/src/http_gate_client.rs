@@ -54,8 +54,7 @@ impl HttpGateClient {
             base_url: base_url.into().trim_end_matches('/').to_string(),
             client: reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
-                // A proxy could impersonate a loopback Core and forge privileged target approval.
-                // Keep every Core RPC on a direct connection, regardless of ambient proxy settings.
+                // Keep Core credentials and verdicts off ambient model-egress proxies.
                 .no_proxy()
                 .retry(reqwest::retry::never())
                 // Avoid hyper's implicit stale pooled-connection resend as well.
@@ -86,15 +85,8 @@ impl HttpGateClient {
             reqwest::Method::GET
         };
         let identity = operation.identity_header(self.identity.as_ref())?;
-        self.request(
-            method,
-            operation.path(),
-            body,
-            true,
-            false,
-            identity.as_deref(),
-        )
-        .await
+        self.request(method, operation.path(), body, true, identity.as_deref())
+            .await
     }
 
     /// Serialize once before entering recovery. The operation budget includes both
@@ -105,7 +97,6 @@ impl HttpGateClient {
         path: &str,
         body: Option<Vec<u8>>,
         replay_safe: bool,
-        resolve_target: bool,
         discovery_identity: Option<&str>,
     ) -> Result<R, GateError> {
         let url = format!("{}{}", self.base_url, path);
@@ -121,9 +112,6 @@ impl HttpGateClient {
                     .request(method.clone(), &url)
                     .header("x-powercontext-scope-mode", "current")
                     .bearer_auth(self.token.clone().unwrap_or_default());
-                if resolve_target {
-                    request = request.header("x-powercontext-resolve-target", "true");
-                }
                 if let Some(identity) = discovery_identity {
                     request = request.header(EXPECTED_GATEWAY_IDENTITY_HEADER, identity);
                 }
@@ -220,22 +208,11 @@ async fn read_scope_rejection(mut response: reqwest::Response) -> Result<Vec<u8>
 
 impl GateClient for HttpGateClient {
     async fn check(&self, request: ContextCheckRequest) -> Result<ContextCheckResult, GateError> {
-        let resolve_target = matches!(request, ContextCheckRequest::BeforeSend { .. });
-        if resolve_target {
-            let url = reqwest::Url::parse(&self.base_url)
-                .map_err(|_| GateError::Malformed("invalid Core URL".into()))?;
-            if !trusted_core_transport(&url) {
-                return Err(GateError::Malformed(
-                    "privileged target resolution requires HTTPS or loopback Core".into(),
-                ));
-            }
-        }
         self.request(
             reqwest::Method::POST,
             "/v1/context/check",
             Some(encode_gateway_rpc(&request, self.identity.as_ref())?),
             true,
-            resolve_target,
             None,
         )
         .await
@@ -254,7 +231,6 @@ impl GateClient for HttpGateClient {
             "/v1/context/prepare",
             Some(encode_gateway_rpc(&request, self.identity.as_ref())?),
             false,
-            false,
             None,
         )
         .await
@@ -269,7 +245,6 @@ impl GateClient for HttpGateClient {
             "/v1/sources/content/batch",
             Some(encode_gateway_rpc(&request, self.identity.as_ref())?),
             true,
-            false,
             None,
         )
         .await
@@ -307,82 +282,4 @@ fn malformed_http(error: &reqwest::Error) -> bool {
         cause = error.source();
     }
     false
-}
-
-#[cfg(test)]
-mod target_security_tests {
-    use super::*;
-    use pc_gateway_types::ModelJsonPayload;
-    use std::collections::BTreeMap;
-
-    fn before_send() -> ContextCheckRequest {
-        ContextCheckRequest::BeforeSend {
-            scope_id: "test".into(),
-            target_profile: "test".into(),
-            payload: ModelJsonPayload::new(
-                BTreeMap::from([("content-type".into(), "application/json".into())]),
-                "{}".into(),
-            ),
-            prepared_contexts: vec![],
-        }
-    }
-
-    #[tokio::test]
-    async fn plain_http_requires_a_literal_loopback_address() {
-        for base in [
-            "http://model.example",
-            "http://localhost:8000",
-            "http://192.0.2.1:8000",
-            "http://[2001:db8::1]:8000",
-        ] {
-            let client = HttpGateClient::with_token(base, Some("private-token".into()));
-            let verdict = client.check(before_send()).await;
-            assert!(matches!(verdict, Err(GateError::Malformed(_))), "{base}");
-        }
-    }
-
-    #[tokio::test]
-    async fn ipv4_and_ipv6_loopback_can_resolve_targets_over_http() {
-        use axum::{http::HeaderMap, routing::post, Json, Router};
-
-        for address in ["127.0.0.1:0", "[::1]:0"] {
-            let listener = tokio::net::TcpListener::bind(address)
-                .await
-                .expect("loopback listener must bind");
-            let base = format!("http://{}", listener.local_addr().unwrap());
-            let app = Router::new().route(
-                "/v1/context/check",
-                post(
-                    |headers: HeaderMap, Json(request): Json<ContextCheckRequest>| async move {
-                        assert_eq!(headers["authorization"], "Bearer private-token");
-                        assert_eq!(headers["x-powercontext-resolve-target"], "true");
-                        assert!(matches!(request, ContextCheckRequest::BeforeSend { .. }));
-                        Json(serde_json::json!({
-                            "schema": "powercontext.context-check.v1",
-                            "phase": "before_send",
-                            "decision": "allow",
-                            "reason_codes": [],
-                            "coverage": {"profile": "test", "complete": true},
-                            "policy_version": "test",
-                            "binding": "loopback-binding",
-                            "valid_until": "2999-01-01T00:00:00Z",
-                            "target_endpoint": "https://model.example/v1/chat/completions",
-                            "target_protocol": "openai-chat"
-                        }))
-                    },
-                ),
-            );
-            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-            let client = HttpGateClient::with_token(&base, Some("private-token".into()));
-            let result = client.check(before_send()).await;
-            server.abort();
-            let result = result.unwrap_or_else(|error| panic!("{base}: {error:?}"));
-            assert_eq!(result.binding.as_deref(), Some("loopback-binding"));
-            assert_eq!(
-                result.target_endpoint.as_deref(),
-                Some("https://model.example/v1/chat/completions")
-            );
-            assert_eq!(result.target_protocol.as_deref(), Some("openai-chat"));
-        }
-    }
 }

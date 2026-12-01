@@ -279,7 +279,8 @@ def test_model_ingress_authentication_with_real_core_and_provider(
                 "PC_GATEWAY_UPSTREAM_API_KEY": _PROVIDER_KEY,
                 "PC_GATEWAY_DEFAULT_SCOPE": scopes["default"],
                 "PC_GATEWAY_UPSTREAM_PROFILE": "auth-test",
-                "PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES": "auth-test",
+                "PC_GATEWAY_UPSTREAM_URL_CHAT": endpoint,
+                "PC_GATEWAY_UPSTREAM_URL_RESPONSES": endpoint,
                 "PC_GATEWAY_INJECTION": "on",
                 "PC_GATEWAY_SEDIMENT": "on",
             }
@@ -355,14 +356,13 @@ def test_model_ingress_authentication_with_real_core_and_provider(
 def test_legacy_core_contract_pauses_model_routes_until_gateway_restart(gateway_binary, tmp_path):
     contracts = {}
     with (
-        core_and_recordings(feature_contracts=contracts) as (core_base, profiles),
+        core_and_recordings(feature_contracts=contracts) as core_base,
         upstream(b'{"fixture":"unexpected provider request"}') as provider,
     ):
-        profiles["sdk-responses"] = f"http://127.0.0.1:{provider.server_port}/v1/responses"
         environment = gateway_environment() | {
             "PC_GATEWAY_CORE_BASE": core_base,
             "PC_GATEWAY_API_KEY": _KEY,
-            "PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES": "sdk-responses",
+            "PC_GATEWAY_UPSTREAM_URL_RESPONSES": f"http://127.0.0.1:{provider.server_port}/v1/responses",
         }
         path = "/gateway/v1/responses"
         headers = {"Authorization": f"Bearer {_KEY}"}
@@ -390,7 +390,7 @@ def test_legacy_core_contract_pauses_model_routes_until_gateway_restart(gateway_
             assert gateway.get("/readyz").json() == readiness.json()
             assert gateway.post(path, headers=headers, json=request).status_code == 503
             assert provider.received == []
-        profiles["sdk-responses"] = f"{core_base}/v1/responses"
+        environment["PC_GATEWAY_UPSTREAM_URL_RESPONSES"] = f"{core_base}/v1/responses"
         with running_gateway(gateway_binary, environment, tmp_path) as gateway:
             assert gateway.get("/readyz").status_code == 200
             resumed = gateway.post(path, headers=headers, json=request)
@@ -462,6 +462,7 @@ def test_default_scope_readiness_is_read_only_and_does_not_gate_other_scopes(
                 "PC_GATEWAY_API_KEY": _KEY,
                 "PC_GATEWAY_UPSTREAM_API_KEY": _PROVIDER_KEY,
                 "PC_GATEWAY_UPSTREAM_PROFILE": "test",
+                "PC_GATEWAY_UPSTREAM_URL_CHAT": endpoint,
                 "PC_GATEWAY_DEFAULT_SCOPE": default,
             }
             server_resource = {"type": "server", "deployment_id": "gateway-readiness"}

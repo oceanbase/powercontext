@@ -32,8 +32,9 @@ pub struct DeploymentConfig {
     core: CoreEndpoint,
     core_token: String,
     pub api_key: String,
-    pub chat_profile_name: String,
-    pub responses_profile_name: Option<String>,
+    pub upstream_profile: String,
+    pub upstream_chat: String,
+    pub upstream_responses: String,
     pub upstream_chat_api_key: String,
     pub upstream_responses_api_key: String,
     pub subscription: Option<SubscriptionAuth>,
@@ -41,6 +42,7 @@ pub struct DeploymentConfig {
     pub max_attempts: NonZeroU32,
     pub max_body_bytes: usize,
     pub max_concurrent: usize,
+    pub degrade: pc_gateway_core::DegradePolicy,
     pub injection: Injection,
     pub inject_responses: bool,
     pub inject_code: bool,
@@ -69,25 +71,6 @@ impl DeploymentConfig {
             setting("PC_GATEWAY_API_KEY")?,
             setting("PC_GATEWAY_CORE_TOKEN")?,
         )?;
-        if [
-            "PC_GATEWAY_UPSTREAM_URL",
-            "PC_GATEWAY_UPSTREAM_URL_CHAT",
-            "PC_GATEWAY_UPSTREAM_URL_RESPONSES",
-        ]
-        .iter()
-        .any(|name| env::var_os(name).is_some())
-        {
-            return Err(
-                "Gateway upstream URLs are no longer accepted; configure Core target profiles"
-                    .into(),
-            );
-        }
-        if setting("PC_GATEWAY_DEGRADE")?.is_some_and(|value| !value.trim().is_empty()) {
-            return Err(
-                "PC_GATEWAY_DEGRADE is no longer accepted; configure Core target profiles".into(),
-            );
-        }
-
         let core = core_endpoint()?;
         let injection = injection_mode(env::var("PC_GATEWAY_INJECTION").ok().as_deref(), &core);
         let default_scope =
@@ -105,11 +88,19 @@ impl DeploymentConfig {
             .ok_or("PC_GATEWAY_MAX_ATTEMPTS must be positive")?;
         let max_body_bytes = number("PC_GATEWAY_MAX_BODY_BYTES").unwrap_or(16 * 1024 * 1024);
 
-        let responses_profile_name = profile("PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES", true)?;
         let subscription = subscription()?;
+        let (default_chat, default_responses) = subscription
+            .as_ref()
+            .map(|auth| auth.kind().default_targets())
+            .unwrap_or(("http://127.0.0.1:9000/v1/chat/completions", ""));
+        let upstream_chat = env::var("PC_GATEWAY_UPSTREAM_URL_CHAT")
+            .or_else(|_| env::var("PC_GATEWAY_UPSTREAM_URL"))
+            .unwrap_or_else(|_| default_chat.into());
+        let upstream_responses = env::var("PC_GATEWAY_UPSTREAM_URL_RESPONSES")
+            .unwrap_or_else(|_| default_responses.into());
         let (upstream_chat_api_key, upstream_responses_api_key) =
             if max_body_bytes > 0 && subscription.is_none() {
-                provider_keys(responses_profile_name.is_some())?
+                provider_keys(!upstream_responses.is_empty())?
             } else {
                 (String::new(), String::new())
             };
@@ -125,9 +116,10 @@ impl DeploymentConfig {
             core,
             core_token,
             api_key,
-            chat_profile_name: profile("PC_GATEWAY_UPSTREAM_PROFILE", false)?
+            upstream_profile: profile("PC_GATEWAY_UPSTREAM_PROFILE", false)?
                 .unwrap_or_else(|| "default".into()),
-            responses_profile_name,
+            upstream_chat,
+            upstream_responses,
             upstream_chat_api_key,
             upstream_responses_api_key,
             subscription,
@@ -135,6 +127,10 @@ impl DeploymentConfig {
             max_attempts,
             max_body_bytes,
             max_concurrent,
+            degrade: match env::var("PC_GATEWAY_DEGRADE").as_deref() {
+                Ok("passthrough") => pc_gateway_core::DegradePolicy::PassthroughWithoutMemory,
+                _ => pc_gateway_core::DegradePolicy::Pause,
+            },
             injection,
             inject_responses: !matches!(
                 env::var("PC_GATEWAY_INJECTION_RESPONSES").as_deref(),
@@ -310,9 +306,9 @@ fn subscription() -> Result<Option<SubscriptionAuth>, String> {
     };
     let kind = Subscription::parse(&value).map_err(|_| "PC_GATEWAY_SUBSCRIPTION is unsupported")?;
     if kind == Subscription::Claude {
-        return Err(
-            "Claude CLI has unobservable internal sends and cannot use Core-bound egress".into(),
-        );
+        return SubscriptionAuth::new(kind, "cli-managed".into())
+            .map(Some)
+            .map_err(|_| "Claude CLI subscription is unavailable".into());
     }
     let path = env::var_os("PC_GATEWAY_SUBSCRIPTION_CREDENTIALS")
         .filter(|path| !path.is_empty())

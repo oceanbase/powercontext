@@ -20,9 +20,9 @@
 //! - 独立运行：`PC_GATEWAY_CORE_BASE` 直连远端 PowerContext（无代理）。
 //!
 //! 环境变量：PC_GATEWAY_LISTEN、PC_GATEWAY_CORE_UDS、PC_GATEWAY_CORE_BASE、
-//! PC_GATEWAY_API_KEY（网关密钥，替代服务商 key）、PC_GATEWAY_CORE_TOKEN、
+//! PC_GATEWAY_API_KEY（网关密钥，替代服务商 key）、PC_GATEWAY_UPSTREAM_URL、
 //! PC_GATEWAY_UPSTREAM_API_KEY、PC_GATEWAY_UPSTREAM_PROFILE、
-//! PC_GATEWAY_MAX_ATTEMPTS。
+//! PC_GATEWAY_POLICY_VERSION、PC_GATEWAY_MAX_ATTEMPTS、PC_GATEWAY_DEGRADE。
 
 mod authentication;
 mod codex_task_outcome_guidance;
@@ -55,14 +55,16 @@ pub struct AppState {
     /// 单一执行器；线格式渲染器按请求格式传入（同格式进出）。
     pub executor: Arc<Executor<CoreLink, GatewayTransport>>,
     pub evidence: Arc<dyn EvidenceSink>,
-    pub chat_profile_name: String,
-    pub responses_profile_name: Option<String>,
+    pub upstream_profile: String,
+    /// chat-completions 上游（含 key；老变量 PC_GATEWAY_UPSTREAM_URL 仍作缺省）。
     pub upstream_chat: String,
+    /// responses 上游。
     pub upstream_responses: String,
     pub upstream_chat_api_key: String,
     pub upstream_responses_api_key: String,
     pub subscription: Option<pc_gateway_auth::SubscriptionAuth>,
-    pub api_key: String,
+    pub api_key: Option<String>,
+    pub degrade: pc_gateway_core::DegradePolicy,
     /// 是否调 prepare 注入上下文（默认关）。
     pub injection: Injection,
     /// Responses 入口是否注入：默认跟随 injection，
@@ -80,6 +82,8 @@ pub struct AppState {
     pub default_scope: String,
     /// Confirmed model input intersection in bytes; zero pauses model routes.
     pub max_body_bytes: usize,
+    /// 启动时查 capabilities 确定降级资格：enforcing=true 或查询失败 → 不允许。
+    pub degradation_allowed: bool,
 }
 
 #[tokio::main]
@@ -141,11 +145,17 @@ async fn main() {
     let core_link = config.core_link();
     let proxy_state = proxy::ProxyState::from_config(config.proxy_socket(), config.max_body_bytes);
     let subscription_kind = config.subscription.as_ref().map(|auth| auth.kind());
-    let (default_chat, default_responses) = subscription_kind
-        .map(pc_gateway_auth::Subscription::default_targets)
-        .unwrap_or(("", ""));
-    let upstream_chat = default_chat.to_string();
-    let upstream_responses = default_responses.to_string();
+    let upstream_chat = config.upstream_chat;
+    let upstream_responses = config.upstream_responses;
+    if let Some(kind) = subscription_kind {
+        let valid = (!upstream_responses.is_empty() || !upstream_chat.is_empty())
+            && (upstream_responses.is_empty() || kind.validate_target(&upstream_responses).is_ok())
+            && (upstream_chat.is_empty() || kind.validate_target(&upstream_chat).is_ok());
+        if !valid {
+            eprintln!("subscription requires its approved upstream endpoints");
+            std::process::exit(2);
+        }
+    }
 
     // stdout is reserved for body-free evidence JSONL; operational tracing uses stderr.
     let evidence: Arc<dyn EvidenceSink> = if !config.evidence {
@@ -194,6 +204,7 @@ async fn main() {
         .and_then(|caps| caps.input_payload_limit())
         .map(|limit| limit.min(config.max_body_bytes))
         .unwrap_or(0);
+    let degradation_allowed = capabilities.as_ref().is_some_and(|caps| !caps.enforcing);
     let capture_batch = snapshot
         .as_ref()
         .and_then(|snapshot| snapshot.capture_batch);
@@ -202,14 +213,16 @@ async fn main() {
             "PC_GATEWAY_SEDIMENT=on, but Core does not offer batch Source capture; turns are not sedimented until Core is upgraded and the gateway restarted"
         );
     }
+    if subscription_kind == Some(pc_gateway_auth::Subscription::Claude) && !degradation_allowed {
+        eprintln!("Claude CLI requires confirmed non-enforcing Core; its internal HTTP sends are not observable");
+        std::process::exit(2);
+    }
     // 订阅通道里只有 Codex 支持前缀抽取。它的请求重放加密推理，enforcing 的 Core 会暂缓每个抽取请求，
     // 所以只在 Core 确认为非 enforcing 时启用。
     let prefix_extraction = config.prefix_extraction
         && match subscription_kind {
             None => true,
-            Some(pc_gateway_auth::Subscription::Codex) => {
-                capabilities.is_some_and(|caps| !caps.enforcing)
-            }
+            Some(pc_gateway_auth::Subscription::Codex) => degradation_allowed,
             Some(_) => false,
         };
     if config.prefix_extraction && !prefix_extraction {
@@ -225,6 +238,10 @@ async fn main() {
             ))
             .with_codeassist_chat(subscription_kind == Some(pc_gateway_auth::Subscription::Gemini))
             .with_copilot_chat(subscription_kind == Some(pc_gateway_auth::Subscription::Copilot)),
+    )
+    .with_claude(
+        (subscription_kind == Some(pc_gateway_auth::Subscription::Claude))
+            .then(|| std::env::var_os("CLAUDE_CLI_EXECUTABLE").unwrap_or_else(|| "claude".into())),
     );
     let deployment = GatewayDeploymentIdentity::generate(
         snapshot.as_ref().map(|snapshot| snapshot.identity.clone()),
@@ -251,14 +268,14 @@ async fn main() {
                 .with_core_enforcement(capabilities.is_none_or(|caps| caps.enforcing)),
         ),
         evidence,
-        chat_profile_name: config.chat_profile_name,
-        responses_profile_name: config.responses_profile_name,
+        upstream_profile: config.upstream_profile,
         upstream_chat,
         upstream_responses,
         subscription: config.subscription,
         upstream_chat_api_key: config.upstream_chat_api_key,
         upstream_responses_api_key: config.upstream_responses_api_key,
-        api_key: config.api_key,
+        api_key: Some(config.api_key),
+        degrade: config.degrade,
         injection: config.injection,
         inject_code: config.inject_code,
         inject_responses: config.inject_responses,
@@ -267,6 +284,7 @@ async fn main() {
         prefix_extraction,
         default_scope: config.default_scope,
         max_body_bytes: model_body_bytes,
+        degradation_allowed,
     });
 
     let executor = state.executor.clone();

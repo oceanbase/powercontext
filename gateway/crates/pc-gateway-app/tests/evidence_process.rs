@@ -49,14 +49,10 @@ async fn evidence_fixture() -> (String, tokio::task::JoinHandle<()>) {
             "limits": {"payload_bytes": 1048576, "binding_bytes": 8192, "prepared_contexts": 16,
                 "dependencies": 256, "send_seconds": 60, "correlate_seconds": 300}
         }})) }))
-        .route("/v1/context/check", post(|headers: axum::http::HeaderMap, Json(request): Json<Value>| async move {
-            let host = headers.get("host").and_then(|value| value.to_str().ok()).unwrap();
-            Json(json!({
+        .route("/v1/context/check", post(|Json(request): Json<Value>| async move { Json(json!({
             "schema":"powercontext.context-check.v1", "phase":request["phase"], "decision":"allow",
             "reason_codes":[], "coverage":{"profile":"text-and-tools.v1", "complete":true},
-            "policy_version":"fixture", "valid_until":"2999-01-01T00:00:00Z", "binding":"fixture-binding",
-            "target_endpoint": if request["phase"] == "before_send" { Some(format!("http://{host}/SYNTHETIC_PRIVATE_PATH/v1/chat/completions")) } else { None },
-            "target_protocol": if request["phase"] == "before_send" { Some("openai-chat") } else { None }
+            "policy_version":"fixture", "valid_until":"2999-01-01T00:00:00Z", "binding":"fixture-binding"
         })) }))
         .route("/v1/chat/completions", post(|Json(request): Json<Value>| async move {
             if request["stream"] == true {
@@ -97,9 +93,12 @@ async fn production_jsonl_and_explicit_noop_keep_real_requests_usable() {
         }
         command
             .env("PC_GATEWAY_CORE_BASE", &base)
-            .env("PC_GATEWAY_LISTEN", address.to_string())
             .env("PC_GATEWAY_CORE_TOKEN", "SYNTHETIC_CORE_TOKEN")
-            .env("PC_GATEWAY_UPSTREAM_PROFILE", "fixture")
+            .env("PC_GATEWAY_LISTEN", address.to_string())
+            .env(
+                "PC_GATEWAY_UPSTREAM_URL",
+                format!("{base}/v1/chat/completions"),
+            )
             .env("PC_GATEWAY_API_KEY", "SYNTHETIC_GATEWAY_KEY")
             .env("PC_GATEWAY_UPSTREAM_API_KEY", "SYNTHETIC_PROVIDER_KEY")
             .env("PC_GATEWAY_INJECTION", "off")
@@ -260,10 +259,13 @@ async fn total_evidence_loss_is_reported_on_stderr_without_blocking_requests() {
             Command::new(env!("CARGO_BIN_EXE_pc-gateway"))
                 .env_clear()
                 .env("PC_GATEWAY_CORE_BASE", &base)
-                .env("PC_GATEWAY_LISTEN", address.to_string())
                 .env("PC_GATEWAY_API_KEY", "synthetic-gateway-token")
                 .env("PC_GATEWAY_CORE_TOKEN", "synthetic-core-token")
-                .env("PC_GATEWAY_UPSTREAM_PROFILE", "fixture")
+                .env("PC_GATEWAY_LISTEN", address.to_string())
+                .env(
+                    "PC_GATEWAY_UPSTREAM_URL",
+                    format!("{base}/v1/chat/completions"),
+                )
                 .env("PC_GATEWAY_UPSTREAM_API_KEY", "SYNTHETIC_PROVIDER_KEY")
                 .env("RUST_LOG", "info")
                 .env("NO_COLOR", "1")
