@@ -1,0 +1,29 @@
+tests/test_ci_cache.py
+  s_2ef0feea0a110d::t_7d69ac369dd8e7 428,444-454,459,466,495-506,528-531
+  s_2ef0feea0a110d::t_c75a67d9baa72a 464-465,477-483
+  s_2ef0feea0a110d::t_fdd3866a3af00a 523
+  s_2ef0feea0a110d::t_6c9408ddf43ff1 17-18,23,414-418,427,430-431,433-443,455-458,460-462,467,473-476,487,490-494,507-508,512,521,524-527,532,534-538
+  s_2ef0feea0a110d::t_1abeceb044d27c 463
+docs/zh/development/ci-scope.md
+  s_2ef0feea0a110d::t_1c778833a705e4 158
+docs/en/development/ci-scope.md
+  s_2ef0feea0a110d::t_c4b051c4c2d72b 158
+scripts/ci_cache.py
+  s_2ef0feea0a110d::t_300fbfa59a6f51 25-26,196,210-220
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "1753d71000b0b6a793845fc6f4e3fb57c62962f3",
+  "prompts": {},
+  "sessions": {
+    "s_2ef0feea0a110d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1a9cf-a4e7-7f63-9c51-1284f7c332e8",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "frf12 <rongfeng.frf@antgroup.com>"
+    }
+  }
+}
