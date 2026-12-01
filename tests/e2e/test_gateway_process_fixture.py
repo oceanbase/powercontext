@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import sys
 from pathlib import Path
 from threading import Thread
 
@@ -32,9 +33,25 @@ from tests.e2e.gateway_process_fixture import (
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-CORE_PYTHON = PROJECT_ROOT / ".venv/bin/python"
+
+
+def _default_core_python() -> Path:
+    """Return the project interpreter without assuming a POSIX virtualenv layout."""
+    executable = Path(sys.executable)
+    venv = PROJECT_ROOT / ".venv"
+    if executable.is_relative_to(venv):
+        return executable
+    provisioned = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    return provisioned if provisioned.is_file() else executable
+
+
+CORE_PYTHON = _default_core_python()
 GATEWAY_BINARY = Path(os.environ.get("PC_GATEWAY_BINARY", str(PROJECT_ROOT / "gateway/target/release/pc-gateway")))
 SKIP_GATEWAY_REASON = "Build the configured Gateway binary first"
+
+
+def _configured_core_python() -> Path:
+    return Path(os.environ.get("PC_GATEWAY_CORE_PYTHON", str(CORE_PYTHON)))
 
 
 def _request(size: int = 1024) -> bytes:
@@ -53,7 +70,7 @@ async def test_fixture_uses_real_listeners_and_core_approved_target(tmp_path: Pa
     async with GatewayProcessFixture(
         gateway_binary=GATEWAY_BINARY,
         core_source=PROJECT_ROOT,
-        core_python=Path(os.environ.get("PC_GATEWAY_CORE_PYTHON", str(CORE_PYTHON))),
+        core_python=_configured_core_python(),
         output_dir=tmp_path,
         response_bytes=1024,
         provider_delay_ms=0,
@@ -94,7 +111,7 @@ async def test_fixture_rejects_missing_binary_before_starting_processes(tmp_path
     fixture = GatewayProcessFixture(
         gateway_binary=tmp_path / "missing-pc-gateway",
         core_source=PROJECT_ROOT,
-        core_python=CORE_PYTHON,
+        core_python=_configured_core_python(),
         output_dir=tmp_path,
         response_bytes=1024,
     )
@@ -106,11 +123,30 @@ async def test_fixture_rejects_missing_binary_before_starting_processes(tmp_path
 
 
 @pytest.mark.anyio
+async def test_fixture_rejects_missing_core_interpreter_before_starting_processes(tmp_path: Path) -> None:
+    gateway_binary = tmp_path / "pc-gateway"
+    gateway_binary.write_bytes(b"")
+    fixture = GatewayProcessFixture(
+        gateway_binary=gateway_binary,
+        core_source=PROJECT_ROOT,
+        core_python=tmp_path / "missing-python",
+        output_dir=tmp_path,
+        response_bytes=1024,
+    )
+    with pytest.raises(GatewayFixtureError, match="Core interpreter does not exist"):
+        await fixture.__aenter__()
+    assert fixture.provider_probe is None
+    assert fixture.core_process is None
+    assert fixture.gateway_process is None
+    assert not (tmp_path / "core-workspace").exists()
+
+
+@pytest.mark.anyio
 async def test_fixture_keeps_core_startup_diagnostics_and_cleans_up(tmp_path: Path) -> None:
     fixture = GatewayProcessFixture(
         gateway_binary=CORE_PYTHON,
         core_source=tmp_path / "missing-source",
-        core_python=CORE_PYTHON,
+        core_python=_configured_core_python(),
         output_dir=tmp_path,
         response_bytes=1024,
     )
@@ -129,7 +165,7 @@ async def test_fixture_input_block_has_zero_provider_sends(tmp_path: Path) -> No
     async with GatewayProcessFixture(
         gateway_binary=GATEWAY_BINARY,
         core_source=PROJECT_ROOT,
-        core_python=CORE_PYTHON,
+        core_python=_configured_core_python(),
         output_dir=tmp_path,
         response_bytes=1024,
         provider_delay_ms=0,

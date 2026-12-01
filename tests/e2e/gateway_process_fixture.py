@@ -180,6 +180,8 @@ class GatewayProcessFixture:
         self.output_dir.mkdir(parents=True, exist_ok=True)
         if not self.gateway_binary.is_file():
             raise GatewayFixtureError(f"Gateway binary does not exist: {self.gateway_binary}")
+        if not self.core_python.is_file():
+            raise GatewayFixtureError(f"Core interpreter does not exist: {self.core_python}")
         self._provider = _Provider(self.response_bytes, self.provider_delay_ms)
         self._provider_thread = Thread(target=self._provider.serve_forever, daemon=True)
         self._provider_thread.start()
