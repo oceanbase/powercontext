@@ -187,7 +187,7 @@ def _target(row: Mapping[Any, Any]) -> Target:
             consecutive_failures=int(row["consecutive_failures"]),
             last_error_code=row["last_error_code"],
             last_error_message=row["last_error_message"],
-            has_more=bool(row["has_more"]),
+            has_more=bool(row["has_more"]) or not bool(row["completion_reported"]),
         ),
     )
 
@@ -456,6 +456,7 @@ class SourceCollectionRepository:
         ):
             # Results collected under the previous configuration are refused when they commit.
             values["config_version"] = _TARGETS.c.config_version + 1
+            values["completion_reported"] = False
         # ``target`` is what the caller compared with and was authorized for; it must still be the row.
         result = await connection.execute(update(_TARGETS).where(_unchanged(target)).values(**values))
         if result.rowcount != 1:
@@ -501,6 +502,7 @@ class SourceCollectionRepository:
                     config_version=_TARGETS.c.config_version + 1,
                     updated_at=now(),
                     updated_by=actor,
+                    completion_reported=False,
                 )
             )
         except IntegrityError:
@@ -656,7 +658,7 @@ class SourceCollectionRepository:
         *,
         error_code: str | None = None,
         error_message: str | None = None,
-        has_more: bool = False,
+        has_more: bool = True,
     ) -> bool:
         """Record one collection attempt of a target of this runner; False when no such target exists."""
 
@@ -670,6 +672,7 @@ class SourceCollectionRepository:
                 "last_error_code": None,
                 "last_error_message": None,
                 "has_more": has_more,
+                "completion_reported": not has_more,
             }
         else:
             values = {
@@ -678,6 +681,7 @@ class SourceCollectionRepository:
                 "last_error_code": error_code[:128],
                 "last_error_message": None if error_message is None else error_message[:1024],
                 "has_more": False,
+                "completion_reported": False,
             }
         result = await connection.execute(update(_TARGETS).where(matches).values(**values))
         return result.rowcount == 1
