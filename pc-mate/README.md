@@ -29,7 +29,10 @@ fresh installation replies to nothing and writes nothing.
   config. OpenCode has no way to remove its write and shell tools for a single
   run, so a read-only run is refused instead of assumed safe; only `claude` and
   `codex` can serve the pipeline. Bot credentials are not in the agent's
-  environment allowlist.
+  environment allowlist. After every read-only run the controller compares
+  `git status --porcelain` with the pre-run state and treats any change as a
+  failed run, so "never mutates the repository" is observed rather than only
+  requested from the CLI.
 - An accepted bug/feature becomes a read-only implementation proposal. The bot
   never edits code, commits, pushes, opens a pull request or merges.
 - A problem is resolved only by an explicit confirmation carrying a version, an
@@ -89,7 +92,7 @@ stateDir/
 ├── tickets/<id>/ticket.json # ticket, proposal, reply
 ├── tickets/<id>/log.md      # human-readable transition log
 ├── meta/seen.json           # recent event dedupe keys
-├── logs/main.log            # controller log
+├── logs/main.log            # controller log (one previous file kept at 8 MiB)
 ├── keynotes.md              # active operational lessons
 ├── keynotes/history.jsonl   # add/bump/prune/no-lesson history
 ├── keynotes/archive.md      # stale or over-budget entries

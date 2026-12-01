@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use anyhow::Result;
 use async_trait::async_trait;
 
-use super::{check_binary, finish_run, AgentResult, AgentRun, AgentRunner};
+use super::{check_binary, checkout_status, finish_run, AgentResult, AgentRun, AgentRunner};
 use crate::config::AgentConfig;
 use crate::util::run_command;
 
@@ -42,14 +42,17 @@ impl AgentRunner for CodexRunner {
     }
 
     async fn run(&self, run: AgentRun, _agent: &AgentConfig) -> Result<AgentResult> {
-        let hidden = run.cwd.join(".pc-mate");
-        tokio::fs::create_dir_all(&hidden).await?;
-        let last_message = last_message_path(&hidden);
+        let last_message = last_message_path();
         // Remove before spawning. The path is per-invocation, but a crash can still leave this
         // process' own earlier attempt behind, and a run that dies before writing would otherwise
         // report that text as its answer.
         let _ = tokio::fs::remove_file(&last_message).await;
         let args = self.args_for(&run, &last_message);
+        let checkout_before = if run.read_only {
+            checkout_status(&run.cwd).await
+        } else {
+            None
+        };
         let output = run_command(
             &self.binary,
             &args,
@@ -64,7 +67,7 @@ impl AgentRunner for CodexRunner {
             .filter(|text| !text.trim().is_empty())
             .unwrap_or_else(|| last_assistant_message(&output.stdout));
         let _ = tokio::fs::remove_file(&last_message).await;
-        Ok(finish_run(&run.cwd, output, final_text).await)
+        finish_run(&run.cwd, run.read_only, checkout_before, output, final_text).await
     }
 }
 
@@ -73,11 +76,13 @@ impl AgentRunner for CodexRunner {
 /// The name used to be shared per checkout, so a controller crash left the previous answer in place
 /// and the next run, failing before it overwrote the file, was read as if that old verdict were its
 /// own. The pid separates controllers and the counter separates runs inside one process.
-fn last_message_path(hidden: &std::path::Path) -> PathBuf {
+fn last_message_path() -> PathBuf {
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    hidden.join(format!(
-        "codex-last-message-{}-{sequence}.txt",
+    // Keep the helper's own file out of the checkout: a read-only run must not create `.pc-mate/`
+    // in the repository either.
+    std::env::temp_dir().join(format!(
+        "pc-mate-codex-last-message-{}-{sequence}.txt",
         std::process::id()
     ))
 }
@@ -197,13 +202,14 @@ mod tests {
     #[test]
     fn every_run_writes_its_own_message_file() {
         // A shared path let a crashed run leave its answer behind, and a later run that failed
-        // before writing reported that text as its own verdict.
-        let hidden = std::path::Path::new("/tmp/checkout/.pc-mate");
-        let first = last_message_path(hidden);
-        let second = last_message_path(hidden);
+        // before writing reported that text as its own verdict. The file also lives outside the
+        // checkout so a read-only run does not create `.pc-mate/` in the repository.
+        let first = last_message_path();
+        let second = last_message_path();
 
         assert_ne!(first, second);
-        assert_eq!(first.parent(), Some(hidden));
+        assert_eq!(first.parent(), Some(std::env::temp_dir().as_path()));
+        assert!(!first.to_string_lossy().contains(".pc-mate"));
         assert_ne!(
             first
                 .file_name()

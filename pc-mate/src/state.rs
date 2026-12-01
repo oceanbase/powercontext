@@ -178,7 +178,13 @@ impl StateStore {
 
     pub fn append_main_log(&self, line: &str) -> Result<()> {
         let path = self.root.join("logs").join("main.log");
-        append_line(&path, &format!("{} {line}\n", Utc::now().to_rfc3339()))
+        // The daemon's durable log has no supervisor-side rotation, so keep one previous file and
+        // bound the active one instead of letting an unattended process grow it forever.
+        append_rotated(
+            &path,
+            &format!("{} {line}\n", Utc::now().to_rfc3339()),
+            MAIN_LOG_MAX_BYTES,
+        )
     }
 
     pub fn save_meta<T: Serialize>(&self, name: &str, value: &T) -> Result<()> {
@@ -308,6 +314,20 @@ fn append_line(path: &Path, line: &str) -> Result<()> {
     Ok(())
 }
 
+const MAIN_LOG_MAX_BYTES: u64 = 8 * 1024 * 1024;
+
+fn append_rotated(path: &Path, line: &str, max_bytes: u64) -> Result<()> {
+    if fs::metadata(path)
+        .map(|metadata| metadata.len() >= max_bytes)
+        .unwrap_or(false)
+    {
+        let rotated = path.with_extension("log.1");
+        let _ = fs::remove_file(&rotated);
+        fs::rename(path, &rotated).with_context(|| format!("rotate {}", path.display()))?;
+    }
+    append_line(path, line)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -359,5 +379,21 @@ mod tests {
         }
         let state = StateStore::open(&root).unwrap();
         assert!(state.is_seen("github:issue:1"));
+    }
+
+    #[test]
+    fn the_main_log_keeps_one_previous_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("main.log");
+        let rotated = path.with_extension("log.1");
+
+        append_rotated(&path, "first\n", 4).unwrap();
+        append_rotated(&path, "second\n", 4).unwrap();
+        assert_eq!(fs::read_to_string(&rotated).unwrap(), "first\n");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "second\n");
+
+        append_rotated(&path, "third\n", 4).unwrap();
+        assert_eq!(fs::read_to_string(&rotated).unwrap(), "second\n");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "third\n");
     }
 }

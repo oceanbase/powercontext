@@ -88,7 +88,7 @@ impl AgentRunner for OpencodeRunner {
         )
         .await?;
         let final_text = last_text(&output.stdout);
-        Ok(finish_run(&run.cwd, output, final_text).await)
+        finish_run(&run.cwd, false, None, output, final_text).await
     }
 }
 

@@ -18,7 +18,7 @@ use std::ffi::OsString;
 use anyhow::Result;
 use async_trait::async_trait;
 
-use super::{check_binary, finish_run, AgentResult, AgentRun, AgentRunner};
+use super::{check_binary, checkout_status, finish_run, AgentResult, AgentRun, AgentRunner};
 use crate::config::AgentConfig;
 use crate::util::run_command;
 
@@ -42,6 +42,11 @@ impl AgentRunner for ClaudeRunner {
 
     async fn run(&self, run: AgentRun, _agent: &AgentConfig) -> Result<AgentResult> {
         let args = self.args_for(&run);
+        let checkout_before = if run.read_only {
+            checkout_status(&run.cwd).await
+        } else {
+            None
+        };
         let output = run_command(
             &self.binary,
             &args,
@@ -52,7 +57,7 @@ impl AgentRunner for ClaudeRunner {
         )
         .await?;
         let final_text = last_result_text(&output.stdout);
-        Ok(finish_run(&run.cwd, output, final_text).await)
+        finish_run(&run.cwd, run.read_only, checkout_before, output, final_text).await
     }
 }
 

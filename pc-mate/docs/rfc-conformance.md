@@ -22,7 +22,7 @@ says so. Platform behavior that was not exercised is labeled unverified rather t
 
 | Requirement | Where it is enforced | Test |
 | --- | --- | --- |
-| Triage never mutates the repository | `Workflow::process` runs `AgentRun { read_only: true }`; `claude` gets only `Read,Grep,Glob`, `codex` runs under `--sandbox read-only` | `a_read_only_run_gets_no_write_tool_and_no_skip_permissions`, `a_read_only_run_is_confined_by_the_sandbox_flag` |
+| Triage never mutates the repository | `Workflow::process` runs `AgentRun { read_only: true }`; `claude` gets only `Read,Grep,Glob`, `codex` runs under `--sandbox read-only`, and `finish_run` compares `git status --porcelain` before and after, failing the run if the checkout changed | `a_read_only_run_gets_no_write_tool_and_no_skip_permissions`, `a_read_only_run_is_confined_by_the_sandbox_flag`, `a_read_only_run_must_leave_the_checkout_unchanged` |
 | A typed command is read from the message, not the assembled context | `Trigger::message` keeps the latest GitHub comment or the Feishu message; `Trigger::command_text` strips a leading bot mention; `App::handle_command` parses only that | `a_command_is_read_from_the_message_not_the_assembled_context`, `a_mention_is_stripped_before_a_strict_command_match` |
 | `observe` refuses commands as well as triage | `App::handle_command` logs and returns before `confirm`/`approve`, so a resolution or an approval changes nothing | `observe_mode_declines_a_typed_approval` |
 | A failed delivery is retried | `App::process_trigger_result` admits work through `Store::reserve` only; the readable mirror is written for inspection and never decides admission | `a_failed_delivery_is_retried_although_a_mirror_exists` |

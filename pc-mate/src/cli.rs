@@ -181,7 +181,7 @@ async fn dispatch(cli: Cli) -> Result<()> {
                 let summary = app.poll_once().await?;
                 println!("{}", serde_json::to_string_pretty(&summary)?);
             } else {
-                crate::runloop::run(&mut app).await?;
+                app.run_forever().await?;
             }
             Ok(())
         }
