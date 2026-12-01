@@ -114,6 +114,13 @@ gateway 使用 `PC_GATEWAY_DEFAULT_SCOPE`；未设置这个变量时，请把这
 gateway 使用默认 Scope，插件在每个 Session 中记录一次警告。
 请求头的规则见 [Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。
 
+Core 启用鉴权时，把 `PC_GATEWAY_CORE_TOKEN` 设为经过认证的服务身份。
+请在 `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID`（默认 `powercontext`）对应的 Server 资源上授予它 `server.observer`；
+启用采集时，还要在 `PC_GATEWAY_DEFAULT_SCOPE` 以及插件发送的每个 Session Scope 上授予 `scope.contributor`（包含 `scope.read`），
+否则 `scope.viewer` 足以完成 gateway 的只读调用。
+任何能调用 gateway 的客户端，都能选择 gateway 的 Core 凭据可访问的任何 Scope。
+见[网关认证边界](../operate/deploy-server.md#网关认证边界)。
+
 OpenCode 在每个模型请求的 `x-opencode-session-id` 头中发送会话 ID。因此，通过 UDS 连接 Core 的 gateway 默认为
 OpenCode 的每一轮准备并注入上下文；独立运行的 gateway 需要设置 `PC_GATEWAY_INJECTION=on`。见
 [网关上下文注入](../operate/deploy-server.md#网关上下文注入)。

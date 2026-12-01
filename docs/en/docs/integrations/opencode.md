@@ -124,6 +124,13 @@ cannot carry (Scopes from early releases can have one) also gets no header: the 
 plugin logs a warning once per Session. See [Gateway request Scope](../operate/deploy-server.md#gateway-request-scope)
 for the header's rule.
 
+When Core enforces authentication, set `PC_GATEWAY_CORE_TOKEN` to an authenticated service identity. Grant it
+`server.observer` on the Server resource for `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID` (default `powercontext`),
+and, when capture is enabled, `scope.contributor` (which includes `scope.read`) on `PC_GATEWAY_DEFAULT_SCOPE` and on
+every Session Scope the plugin sends. Otherwise `scope.viewer` is sufficient for the gateway's read-side calls. Any
+client that can call the gateway can select any Scope that the gateway's Core credential can access. See
+[Gateway authentication boundaries](../operate/deploy-server.md#gateway-authentication-boundaries).
+
 OpenCode sends its session ID in the `x-opencode-session-id` header of every model request. A gateway connected to
 the Core over UDS therefore prepares and injects each OpenCode turn by default; a standalone gateway needs
 `PC_GATEWAY_INJECTION=on`. See [Gateway context injection](../operate/deploy-server.md#gateway-context-injection).
