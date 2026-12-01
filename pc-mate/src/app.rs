@@ -275,7 +275,13 @@ impl App {
                 if self.github.is_some() && now >= next_github {
                     // The persisted `initialized` flag makes this safe on every pass: only the first
                     // poll of a fresh state can enter the baseline branch.
-                    self.workflow.retry_approval_notices().await?;
+                    // A failed notice is a transient send or SQLite error. It must not take down a
+                    // daemon that is otherwise healthy; the next pass retries it.
+                    if let Err(error) = self.workflow.retry_approval_notices().await {
+                        self.state.append_main_log(&format!(
+                            "approval notice retry failed: {error:#}"
+                        ))?;
+                    }
                     if let Err(error) = self.poll_github(true).await {
                         self.state
                             .append_main_log(&format!("github poll failed: {error:#}"))?;
@@ -778,6 +784,12 @@ impl App {
         };
         let now = Utc::now();
         if case.is_terminal() {
+            // A redelivered approval is answered from the reply stored with the cancellation, so the
+            // reviewer sees the same explanation instead of a second "cannot cancel".
+            if let Some(reply) = self.store.command_reply(&trigger.id)? {
+                self.reply(trigger, &reply).await?;
+                return Ok(());
+            }
             if let Err(error) = action.cancel(now) {
                 self.reply(
                     trigger,
@@ -791,26 +803,27 @@ impl App {
                 .await?;
                 return Ok(());
             }
-            self.store.save_action(&action)?;
-            self.store.record_audit(&AuditEntry {
-                at: now,
-                event: "action.cancelled".to_string(),
-                trigger_id: Some(trigger.id.clone()),
-                actor: Some(trigger.actor.clone()),
-                outcome: "cancelled".to_string(),
-                detail: Some(format!(
-                    "action={} case={} reason=resolved",
-                    action.id, case.id
-                )),
-            })?;
-            self.reply(
-                trigger,
-                &format!(
-                    "{} 已标记为已解决，这个建单动作不再需要，已撤回；没有对外发布任何内容。若问题重现，请重新报告。",
-                    case.id
-                ),
-            )
-            .await?;
+            let body = format!(
+                "{} 已标记为已解决，这个建单动作不再需要，已撤回；没有对外发布任何内容。若问题重现，请重新报告。",
+                case.id
+            );
+            self.store.commit_action_cancellation(
+                &action,
+                &trigger.id,
+                &body,
+                &AuditEntry {
+                    at: now,
+                    event: "action.cancelled".to_string(),
+                    trigger_id: Some(trigger.id.clone()),
+                    actor: Some(trigger.actor.clone()),
+                    outcome: "cancelled".to_string(),
+                    detail: Some(format!(
+                        "action={} case={} reason=resolved",
+                        action.id, case.id
+                    )),
+                },
+            )?;
+            self.reply(trigger, &body).await?;
             return Ok(());
         }
         let version = case.version;
@@ -1063,6 +1076,12 @@ mod tests {
         answer: String,
     }
 
+    /// Answers triage, then fails the proposal run exactly as a read-only violation would.
+    struct FailingProposalRunner {
+        calls: Arc<AtomicUsize>,
+        answer: String,
+    }
+
     #[async_trait::async_trait]
     impl AgentRunner for StubRunner {
         fn name(&self) -> &'static str {
@@ -1085,6 +1104,35 @@ mod tests {
                 final_text: self.answer.clone(),
                 ..AgentResult::default()
             })
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl AgentRunner for FailingProposalRunner {
+        fn name(&self) -> &'static str {
+            "failing-proposal"
+        }
+
+        async fn available(&self) -> bool {
+            true
+        }
+
+        async fn run(
+            &self,
+            _run: crate::runner::AgentRun,
+            _agent: &crate::config::AgentConfig,
+        ) -> Result<AgentResult> {
+            if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                return Ok(AgentResult {
+                    ok: true,
+                    exit_code: Some(0),
+                    final_text: self.answer.clone(),
+                    ..AgentResult::default()
+                });
+            }
+            Err(anyhow::anyhow!(
+                "checkout changed during a read-only run: M src/secret.rs"
+            ))
         }
     }
 
@@ -1535,6 +1583,186 @@ mod tests {
         assert!(app.process_trigger_result(trigger.clone()).await.is_err());
         let status = app.store().status(&trigger.id).unwrap().map(|(s, _)| s);
         assert_eq!(status, Some(EventStatus::Failed));
+    }
+
+    #[tokio::test]
+    async fn a_failed_reply_does_not_reopen_a_resolved_case() {
+        // The insufficient-evidence path moves the case before it sends the reply. If the send
+        // fails, the old code still persisted that move, so a resolved problem silently became
+        // waiting_reporter again. A failed run must leave the stored case alone.
+        let temp = tempfile::tempdir().unwrap();
+        let mut settings = settings_in(&temp);
+        settings.feishu.enabled = true;
+        settings.feishu.cli = "pc-mate-no-such-cli".to_string();
+        settings.triage.mode = TriageMode::Reply;
+        let now = Utc::now();
+        let mut case = crate::case::Case::new("feishu:oc_dm", now);
+        case.transition(crate::case::CaseState::Investigating, None, now)
+            .unwrap();
+        case.resolve(
+            crate::case::Confirmation {
+                confirmer: "ou_alice".into(),
+                confirmed_at: now,
+                verification: "1.6.0".into(),
+                statement: "修好了".into(),
+                evidence: "om_1".into(),
+                case_version: case.version,
+            },
+            now,
+        )
+        .unwrap();
+        let resolved = case.clone();
+        let mut app = App::with_runner(
+            settings,
+            Arc::new(StubRunner {
+                calls: Arc::new(AtomicUsize::new(0)),
+                answer: r#"{"category":"bug_report","decision":"answer","confidence":0.0,"reply":"需要更多信息"}"#
+                    .to_string(),
+            }),
+        )
+        .unwrap();
+        app.store().save_case(&resolved).unwrap();
+        let trigger = Trigger::feishu(
+            "oc_dm",
+            "om_2",
+            "ou_alice",
+            "still broken",
+            now,
+            true,
+            true,
+            None,
+            None,
+            None,
+        );
+
+        assert!(app.process_trigger_result(trigger.clone()).await.is_err());
+        let stored = app
+            .store()
+            .load_case(&case_key(&trigger.channel))
+            .unwrap()
+            .expect("the resolved case");
+        assert_eq!(stored.state, crate::case::CaseState::Resolved);
+        assert_eq!(stored.version, resolved.version, "no version bump");
+    }
+
+    #[tokio::test]
+    async fn a_runner_error_in_the_proposal_fails_the_event_without_a_reply() {
+        // A read-only violation is a controller error, not a model verdict. It must not become a
+        // public "analysis failed" comment, and the event must not be recorded as handled.
+        let temp = tempfile::tempdir().unwrap();
+        let mut settings = settings_in(&temp);
+        settings.triage.mode = TriageMode::Auto;
+        let mut app = App::with_runner(
+            settings,
+            Arc::new(FailingProposalRunner {
+                calls: Arc::new(AtomicUsize::new(0)),
+                answer: r#"{"category":"bug_report","decision":"implement","confidence":0.9,"reply":"working on it","plan":"edit src/lib.rs","evidence":{"version":"1.6.0","reproduction":"upgrade","expectedActual":"expected start","logs":"log#L1"}}"#
+                    .to_string(),
+            }),
+        )
+        .unwrap();
+        let trigger = Trigger::github(
+            "oceanbase/powercontext",
+            1,
+            "Fix startup",
+            "body",
+            "alice",
+            Utc::now(),
+            None,
+            "2026-11-30T00:00:00Z",
+            Some(5),
+            Some("it crashes".to_string()),
+        );
+
+        assert!(app.process_trigger_result(trigger.clone()).await.is_err());
+        let status = app.store().status(&trigger.id).unwrap().map(|(s, _)| s);
+        assert_eq!(status, Some(EventStatus::Failed));
+        assert!(
+            app.store().open_actions().unwrap().is_empty(),
+            "a failed proposal must not queue or publish a comment"
+        );
+        assert!(
+            app.store()
+                .load_case(&case_key(&trigger.channel))
+                .unwrap()
+                .is_none(),
+            "a failed proposal must not advance the case"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_terminal_cancellation_stores_its_reply_once() {
+        // The cancellation and the explanation are one transaction. A redelivered approval is
+        // answered from the stored reply instead of trying to cancel a second time.
+        let temp = tempfile::tempdir().unwrap();
+        let mut settings = settings_in(&temp);
+        settings.triage.mode = TriageMode::Reply;
+        settings.github.maintainers = vec!["alice".to_string()];
+        let app = App::new(settings).unwrap();
+        let now = Utc::now();
+        let case = crate::case::Case::new("oceanbase/powercontext#1", now);
+        app.store().save_case(&case).unwrap();
+        let action = PendingAction::new(
+            "act_1",
+            &case.id,
+            case.version,
+            ActionTarget::GithubIssue {
+                repository: "oceanbase/powercontext".to_string(),
+                title: "Fix startup".to_string(),
+            },
+            "body",
+            now,
+        );
+        app.store().save_action(&action).unwrap();
+        // Resolve after proposing, so the approval arrives at a terminal case.
+        let mut case = case;
+        case.transition(crate::case::CaseState::Investigating, None, now)
+            .unwrap();
+        case.resolve(
+            crate::case::Confirmation {
+                confirmer: "alice".into(),
+                confirmed_at: now,
+                verification: "1.6.0".into(),
+                statement: "修好了".into(),
+                evidence: "om_1".into(),
+                case_version: case.version,
+            },
+            now,
+        )
+        .unwrap();
+        app.store().save_case(&case).unwrap();
+        let trigger = Trigger::github(
+            "oceanbase/powercontext",
+            1,
+            "Fix startup",
+            "body",
+            "alice",
+            now,
+            None,
+            "2026-11-30T00:00:00Z",
+            Some(6),
+            Some(format!("确认写入 {} {}", action.id, action.token())),
+        );
+
+        assert!(app.handle_command(&trigger).await.unwrap());
+        let reply = app.store().command_reply(&trigger.id).unwrap();
+        assert!(
+            reply.as_deref().is_some_and(|body| body.contains("已撤回")),
+            "the cancellation reply is stored with the action"
+        );
+        assert_eq!(
+            app.store().load_action(&action.id).unwrap().unwrap().status,
+            ActionStatus::Cancelled
+        );
+        assert!(app.handle_command(&trigger).await.unwrap());
+        let cancellations = app
+            .store()
+            .audit_for(&trigger.id)
+            .unwrap()
+            .into_iter()
+            .filter(|entry| entry.event == "action.cancelled")
+            .count();
+        assert_eq!(cancellations, 1, "a redelivery must not cancel twice");
     }
 
     #[test]

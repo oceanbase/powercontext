@@ -38,6 +38,9 @@ use crate::outbox::{ActionStatus, PendingAction};
 /// model run, short enough that a crashed event is not stuck for hours.
 pub const STALE_RESERVATION: Duration = Duration::from_secs(30 * 60);
 
+/// Wait for a competing writer instead of failing the caller on the first lock conflict.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// How often one event may be attempted before it is left for a person.
 pub const MAX_ATTEMPTS: u32 = 3;
 
@@ -208,6 +211,10 @@ impl Store {
                 .with_context(|| format!("create {}", parent.display()))?;
         }
         let conn = Connection::open(path).with_context(|| format!("open {}", path.display()))?;
+        // WAL readers and writers still contend for the write lock. Without a busy timeout a
+        // concurrent poll and prune surfaces `database is locked` to the caller, and the daemon
+        // loop treats that as fatal.
+        conn.busy_timeout(BUSY_TIMEOUT)?;
         let _ = conn.pragma_update(None, "journal_mode", "WAL");
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.execute_batch(SCHEMA)
@@ -535,6 +542,26 @@ impl Store {
     }
 
     pub fn commit_action_result(
+        &self,
+        action: &PendingAction,
+        event: &str,
+        body: &str,
+        audit: &AuditEntry,
+    ) -> Result<()> {
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+        write_action(&tx, action)?;
+        write_command_result(&tx, event, body, audit)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Persist a cancellation together with the reply that explains it, in one transaction.
+    ///
+    /// A cancellation is the whole answer: without the stored reply, a redelivered approval would
+    /// find a `cancelled` action and answer "cannot cancel" instead of replaying the explanation
+    /// the reviewer already saw.
+    pub fn commit_action_cancellation(
         &self,
         action: &PendingAction,
         event: &str,

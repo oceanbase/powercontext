@@ -95,7 +95,11 @@ impl Workflow {
             Some(case) => case.clone(),
             None => Case::new(&key, now),
         };
-        let outcome = self.process_with_case(trigger, &mut case).await;
+        let outcome = self.process_with_case(trigger, &mut case).await?;
+        // A failed run must not advance the problem. `process_with_case` mutates the case before it
+        // sends the reply, so saving on `Err` would commit a state change the user never saw — and
+        // on a resolved case it would reopen it. The event is retried, and a retry starts from the
+        // stored case.
         // A case that never left `open` means nothing happened to the problem: an ignored message or
         // an observation-only run. Creating a case for it would fill the table with non-events.
         if existing
@@ -104,7 +108,7 @@ impl Workflow {
         {
             self.store.save_case(&case)?;
         }
-        outcome
+        Ok(outcome)
     }
 
     async fn process_with_case(&self, trigger: Trigger, case: &mut Case) -> Result<ProcessOutcome> {
@@ -427,49 +431,48 @@ impl Workflow {
             read_only: true,
             timeout: self.settings.agent_timeout_read_only(),
         };
-        let mut report = match self.runner.run(run, &self.settings.agent).await {
-            Ok(result) => {
-                if !result.ok {
-                    self.state.append_ticket_log(
-                        &ticket.id,
-                        &format!(
-                            "proposal agent exit={:?} timed_out={} stderr={}",
-                            result.exit_code,
-                            result.timed_out,
-                            truncate_chars(result.stderr.trim(), 1000)
-                        ),
-                    )?;
-                }
-                let text = result.text().to_string();
-                let ok = result.ok;
-                AgentReport {
-                    summary: first_paragraph(&text).unwrap_or_else(|| {
-                        if ok {
-                            "The analysis completed without a usable proposal.".into()
-                        } else {
-                            "The analysis failed before producing a proposal.".into()
-                        }
-                    }),
-                    state: if ok {
-                        ReportState::Ready
-                    } else {
-                        ReportState::Failed
-                    },
-                    details: truncate_chars(&text, 6000),
-                    lesson: parse_lesson(&text),
-                    ..AgentReport::default()
-                }
-            }
+        // A runner error is a controller failure, not a model verdict: it includes a read-only
+        // violation, a missing binary, or a checkout status that could not be read. Those must not
+        // become a public "analysis failed" comment — the error text can carry checkout paths or
+        // command output — and they must not be reported as handled. Log locally and fail closed.
+        let result = match self.runner.run(run, &self.settings.agent).await {
+            Ok(result) => result,
             Err(error) => {
-                self.state
-                    .append_ticket_log(&ticket.id, &format!("proposal agent failed: {error:#}"))?;
-                AgentReport {
-                    summary: "The analysis failed before producing a proposal.".into(),
-                    state: ReportState::Failed,
-                    details: format!("{error:#}"),
-                    ..AgentReport::default()
-                }
+                let _ = self
+                    .state
+                    .append_ticket_log(&ticket.id, &format!("proposal agent failed: {error:#}"));
+                return Err(error.context("run read-only proposal"));
             }
+        };
+        if !result.ok {
+            self.state.append_ticket_log(
+                &ticket.id,
+                &format!(
+                    "proposal agent exit={:?} timed_out={} stderr={}",
+                    result.exit_code,
+                    result.timed_out,
+                    truncate_chars(result.stderr.trim(), 1000)
+                ),
+            )?;
+        }
+        let text = result.text().to_string();
+        let ok = result.ok;
+        let mut report = AgentReport {
+            summary: first_paragraph(&text).unwrap_or_else(|| {
+                if ok {
+                    "The analysis completed without a usable proposal.".into()
+                } else {
+                    "The analysis failed before producing a proposal.".into()
+                }
+            }),
+            state: if ok {
+                ReportState::Ready
+            } else {
+                ReportState::Failed
+            },
+            details: truncate_chars(&text, 6000),
+            lesson: parse_lesson(&text),
+            ..AgentReport::default()
         };
         if report.state == ReportState::Ready && report.details.trim().is_empty() {
             report.state = ReportState::Blocked;
@@ -678,7 +681,10 @@ impl Workflow {
                     Utc::now(),
                 );
                 match self.store.load_action(&action.id)? {
-                    Some(existing) if existing.content_hash == action.content_hash => {
+                    Some(existing)
+                        if existing.content_hash == action.content_hash
+                            && existing.case_version == action.case_version =>
+                    {
                         return Ok(None);
                     }
                     Some(existing)
@@ -749,7 +755,12 @@ impl Workflow {
             Utc::now(),
         );
         match self.store.load_action(&action.id) {
-            Ok(Some(existing)) if existing.content_hash == action.content_hash => return,
+            Ok(Some(existing))
+                if existing.content_hash == action.content_hash
+                    && existing.case_version == action.case_version =>
+            {
+                return;
+            }
             Ok(Some(existing))
                 if !matches!(
                     existing.status,

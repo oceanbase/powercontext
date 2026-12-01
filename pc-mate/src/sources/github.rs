@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
 use crate::config::{GithubConfig, GithubWriteMode, Settings};
-use crate::model::{is_human_login, Trigger};
+use crate::model::{is_human_login, short_hash, Trigger};
 use crate::util::{parse_time, truncate_chars};
 
 #[derive(Clone)]
@@ -217,6 +217,22 @@ fn trigger_from_issue(
             ));
         }
     }
+    // An issue with no comments has no stable event identity in `updated_at`: a label, assignee or
+    // milestone edit changes it, including our own approved label write. Key it on the content the
+    // model actually triages so a metadata-only change does not become a new event.
+    let updated_key = latest.map_or_else(
+        || {
+            format!(
+                "body-{}",
+                short_hash(&format!(
+                    "{}\n{}",
+                    issue.title,
+                    issue.body.as_deref().unwrap_or("")
+                ))
+            )
+        },
+        |comment| comment.created_at.clone(),
+    );
     Some(Trigger::github(
         repository,
         issue.number,
@@ -225,7 +241,7 @@ fn trigger_from_issue(
         actor,
         at,
         issue.html_url.clone(),
-        latest.map_or(&issue.updated_at, |comment| &comment.created_at),
+        &updated_key,
         latest_comment_id,
         message,
     ))
@@ -313,7 +329,7 @@ impl GithubSource {
                 continue;
             }
             let previous_id = cursor.map_or(0, |c| c.last_id);
-            let comments = self
+            let (comments, observed_high_water) = self
                 .unseen_comments(
                     &issue,
                     previous_id,
@@ -321,9 +337,7 @@ impl GithubSource {
                     previous_poll.filter(|_| cursor.is_none()),
                 )
                 .await?;
-            let last_id = comments
-                .last()
-                .map_or(previous_id, |comment| previous_id.max(comment.id));
+            let last_id = previous_id.max(observed_high_water);
             if issue.comments == 0 {
                 if let Some(trigger) =
                     trigger_from_issue(&issue, &[], repository, &ignored, &allowed, &own_login)
@@ -365,8 +379,11 @@ impl GithubSource {
         after: u64,
         latest_only: bool,
         since: Option<DateTime<Utc>>,
-    ) -> Result<Vec<Comment>> {
+    ) -> Result<(Vec<Comment>, u64)> {
         let mut comments = Vec::new();
+        // The highest ID seen on the pages, even when `since` filters the comment out. Without this
+        // the cursor stays at zero and the next comment re-emits every historical comment.
+        let mut high_water = 0u64;
         let mut page = issue.comments.div_ceil(100);
         while page > 0 {
             let endpoint = format!(
@@ -384,9 +401,13 @@ impl GithubSource {
                 issue.number
             );
             if latest_only {
-                comments.extend(batch.into_iter().next_back());
+                if let Some(comment) = batch.into_iter().next_back() {
+                    high_water = comment.id;
+                    comments.push(comment);
+                }
                 break;
             }
+            high_water = high_water.max(batch.iter().map(|comment| comment.id).max().unwrap_or(0));
             let unseen = |comment: &Comment| {
                 comment.id > after && since.is_none_or(|at| parse_time(&comment.created_at) >= at)
             };
@@ -399,7 +420,7 @@ impl GithubSource {
         }
         comments.sort_unstable_by_key(|comment| comment.id);
         comments.dedup_by_key(|comment| comment.id);
-        Ok(comments)
+        Ok((comments, high_water))
     }
 
     /// Create an issue. Only reachable after a maintainer approved the exact text and version.

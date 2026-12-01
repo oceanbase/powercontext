@@ -152,40 +152,13 @@ impl FeishuSource {
             .as_deref()
             .ok_or_else(|| anyhow!("Feishu trigger has no message id"))?;
         let key = short_hash(&format!("{}:{}", trigger.id, text));
-        let args = if trigger.channel.direct {
-            vec![
-                "im".into(),
-                "+messages-send".into(),
-                "--as".into(),
-                "bot".into(),
-                "--user-id".into(),
-                trigger.actor.clone(),
-                "--markdown".into(),
-                text.to_string(),
-                "--idempotency-key".into(),
-                format!("pc-mate-{key}"),
-            ]
-        } else {
-            vec![
-                "im".into(),
-                "+messages-reply".into(),
-                "--as".into(),
-                "bot".into(),
-                "--message-id".into(),
-                message_id.to_string(),
-                "--markdown".into(),
-                text.to_string(),
-                "--reply-in-thread".into(),
-                "--idempotency-key".into(),
-                format!("pc-mate-{key}"),
-            ]
-        };
+        let args = reply_args(trigger.channel.direct, &trigger.actor, message_id, &key);
         let output = run_command(
             &self.config.cli,
             &args,
             &self.checkout,
             Some(&self.env),
-            None,
+            Some(text),
             Duration::from_secs(60),
         )
         .await
@@ -209,25 +182,13 @@ impl FeishuSource {
     /// does not require the GitHub approval it is asking for.
     pub async fn send_to_chat(&self, chat_id: &str, text: &str) -> Result<Option<String>> {
         let key = short_hash(&format!("approval:{chat_id}:{text}"));
-        let args = vec![
-            "im".into(),
-            "+messages-send".into(),
-            "--as".into(),
-            "bot".into(),
-            "--chat-id".into(),
-            chat_id.to_string(),
-            // Plain text: the body is untrusted model output and must not become a rendered link.
-            "--text".into(),
-            text.to_string(),
-            "--idempotency-key".into(),
-            format!("pc-mate-{key}"),
-        ];
+        let args = chat_args(chat_id, &key);
         let output = run_command(
             &self.config.cli,
             &args,
             &self.checkout,
             Some(&self.env),
-            None,
+            Some(text),
             Duration::from_secs(60),
         )
         .await
@@ -269,6 +230,56 @@ impl Drop for FeishuEventStream {
     fn drop(&mut self) {
         let _ = self.child.start_kill();
     }
+}
+
+/// The payload itself must never be an argv value: lark-cli treats a leading `@path` as a file
+/// reference and would publish any file under the checkout. `-` plus stdin keeps untrusted text
+/// out of `@path` expansion and out of the process list.
+fn reply_args(direct: bool, actor: &str, message_id: &str, key: &str) -> Vec<String> {
+    if direct {
+        vec![
+            "im".into(),
+            "+messages-send".into(),
+            "--as".into(),
+            "bot".into(),
+            "--user-id".into(),
+            actor.to_string(),
+            "--markdown".into(),
+            "-".into(),
+            "--idempotency-key".into(),
+            format!("pc-mate-{key}"),
+        ]
+    } else {
+        vec![
+            "im".into(),
+            "+messages-reply".into(),
+            "--as".into(),
+            "bot".into(),
+            "--message-id".into(),
+            message_id.to_string(),
+            "--markdown".into(),
+            "-".into(),
+            "--reply-in-thread".into(),
+            "--idempotency-key".into(),
+            format!("pc-mate-{key}"),
+        ]
+    }
+}
+
+fn chat_args(chat_id: &str, key: &str) -> Vec<String> {
+    vec![
+        "im".into(),
+        "+messages-send".into(),
+        "--as".into(),
+        "bot".into(),
+        "--chat-id".into(),
+        chat_id.to_string(),
+        // Plain text: the body is untrusted model output and must not become a rendered link.
+        "--text".into(),
+        "-".into(),
+        "--idempotency-key".into(),
+        format!("pc-mate-{key}"),
+    ]
 }
 
 pub fn parse_event(value: &Value, config: &FeishuConfig) -> Option<Trigger> {
@@ -750,5 +761,16 @@ mod tests {
         assert_eq!(trigger.command_text(), "确认写入 act_1 0a1b2c3d4e5f");
         let approval = crate::outbox::parse_approval(trigger.command_text()).unwrap();
         assert_eq!(approval.action_id, "act_1");
+    }
+
+    #[test]
+    fn reply_payloads_are_read_from_stdin_not_argv() {
+        let reply = reply_args(false, "ou_alice", "om_3", "key");
+        let markdown = reply.iter().position(|arg| arg == "--markdown").unwrap();
+        assert_eq!(reply[markdown + 1], "-");
+
+        let chat = chat_args("oc_approvals", "key");
+        let text = chat.iter().position(|arg| arg == "--text").unwrap();
+        assert_eq!(chat[text + 1], "-");
     }
 }

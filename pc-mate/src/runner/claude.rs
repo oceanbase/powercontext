@@ -15,7 +15,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 
-use anyhow::Result;
+use anyhow::{bail, Result};
 use async_trait::async_trait;
 
 use super::{check_binary, checkout_status, finish_run, AgentResult, AgentRun, AgentRunner};
@@ -47,6 +47,14 @@ impl AgentRunner for ClaudeRunner {
         } else {
             None
         };
+        // Fail before spending a model call when the baseline is unavailable: without it the run can
+        // never be verified, so its answer must not reach triage or a proposal.
+        if run.read_only && checkout_before.is_none() {
+            bail!(
+                "could not read the checkout status before a read-only run in {}",
+                run.cwd.display()
+            );
+        }
         let output = run_command(
             &self.binary,
             &args,
@@ -186,5 +194,20 @@ mod tests {
             .iter()
             .any(|arg| arg == "--dangerously-skip-permissions"));
         assert!(!args.iter().any(|arg| arg == "--tools"));
+    }
+
+    #[tokio::test]
+    async fn a_read_only_run_without_a_baseline_never_spawns_the_agent() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut run = run(true);
+        run.cwd = temp.path().to_path_buf();
+        let error = runner()
+            .run(run, &crate::config::AgentConfig::default())
+            .await
+            .expect_err("no baseline means no run");
+        assert!(
+            format!("{error:#}").contains("could not read the checkout status before"),
+            "the baseline check must run before the agent: {error:#}"
+        );
     }
 }
