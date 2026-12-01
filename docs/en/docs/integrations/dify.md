@@ -29,4 +29,17 @@ See the source [README](https://github.com/oceanbase/powercontext/blob/master/in
 
 When Dify's model calls go through the PowerContext gateway, the gateway prepares and injects context for each model call. Core checks every request the gateway forwards and rejects a prepared-context block that the gateway did not inject, in every privacy mode: Core answers HTTP 422 and the gateway returns HTTP 503 `gate_paused`. The plugin is tools-only and has no prompt-time recall to turn off, but a `ready` `pc_prepare_context` result carries such a block, both in `result.content` and in the tool's text output. Behind the gateway, do not connect `result.content` to an LLM node's input, and do not offer `pc_prepare_context` to an Agent: the tool result stays in the Agent's messages, so Core rejects the request that returns it to the model and every later request that still carries it. The gateway's own preparation takes the place of the `pc_prepare_context` step described above. The other tools return no prepared-context block and are unaffected.
 
-A combined deployment (`PC_GATEWAY_CORE_UDS`) injects into a request when it can identify the conversation: from `X-PowerContext-Conversation-ID` or another recognized session header, or from the opening of a request that carries the full history. It sends a request it cannot identify without injection; `PC_GATEWAY_INJECTION=on` prepares such a request on its own. A standalone gateway (`PC_GATEWAY_CORE_BASE`) injects only with that setting. The gateway prepares and captures in the one Scope that `PC_GATEWAY_DEFAULT_SCOPE` names. Set it to the plugin's configured Scope, so that the gateway recalls the Memory the tools write. See [Gateway context injection](../operate/deploy-server.md#gateway-context-injection).
+A combined deployment (`PC_GATEWAY_CORE_UDS`) injects into a request when it can identify the conversation: from `X-PowerContext-Conversation-ID` or another recognized session header, or from the opening of a request that carries the full history. It sends a request it cannot identify without injection; `PC_GATEWAY_INJECTION=on` prepares such a request on its own. A standalone gateway (`PC_GATEWAY_CORE_BASE`) injects only with that setting. See [Gateway context injection](../operate/deploy-server.md#gateway-context-injection).
+
+The gateway prepares and captures in the Scope that a request selects with `X-PowerContext-Scope-ID`, and uses
+`PC_GATEWAY_DEFAULT_SCOPE` when the header is absent. Set `PC_GATEWAY_DEFAULT_SCOPE` to the plugin's configured Scope,
+so that a Dify model request without the header recalls the Memory the tools write. A trusted proxy in front of the
+gateway can instead set the header on each request. When Core enforces authentication, set `PC_GATEWAY_CORE_TOKEN` to
+an authenticated service identity. Grant it `server.observer` on the Server resource for
+`POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID` (default `powercontext`), and `scope.contributor` (which includes
+`scope.read`) on `PC_GATEWAY_DEFAULT_SCOPE` and on every Scope that requests select with
+`X-PowerContext-Scope-ID`. This guide enables capture, so `scope.contributor` is required;
+`scope.viewer` is not sufficient for the captured writes. See
+[Gateway authentication boundaries](../operate/deploy-server.md#gateway-authentication-boundaries). Any client that
+can call the gateway can select any Scope that this identity can access; see
+[Gateway request Scope](../operate/deploy-server.md#gateway-request-scope).
