@@ -110,12 +110,8 @@ Pi through the gateway, configure Core, Pi, the package, and the gateway as foll
 
 ### Choose the Core target
 
-Core needs a target for the profile that `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` names, in every privacy mode,
-including `disabled`. Set that variable to the Responses profile containing Pi's approved endpoint, model and protocol.
-Without that profile, Core withholds each request with `target_unsupported`, and the gateway returns HTTP 400 for every
-turn. See [Configure a supported target](../operate/inference-protection.md#configure-a-supported-target).
-
-Pi sends an output limit (`max_output_tokens`, from the model's `maxTokens`), `store: false`, and, unless
+Core needs a target for the profile that `PC_GATEWAY_UPSTREAM_PROFILE` names (`default` unless set). Pi sends an
+output limit (`max_output_tokens`, from the model's `maxTokens`), `store: false`, and, unless
 `PI_CACHE_RETENTION=none`, `prompt_cache_key`, so an enforcing Core admits its requests when the target:
 
 - declares `context_window_tokens`, `max_output_tokens` at least the Pi model's `maxTokens`, and
@@ -163,7 +159,7 @@ the gateway key as its `apiKey`; Pi sends it as the bearer token:
       "baseUrl": "http://127.0.0.1:8787/gateway/v1",
       "api": "openai-responses",
       "apiKey": "$PC_GATEWAY_KEY",
-      "models": [{ "id": "approved-model", "contextWindow": 400000, "maxTokens": 32000 }]
+      "models": [{ "id": "approved-model", "contextWindow": 80000, "maxTokens": 32000 }]
     }
   }
 }
@@ -171,6 +167,26 @@ the gateway key as its `apiKey`; Pi sends it as the bearer token:
 
 Export the gateway's `PC_GATEWAY_API_KEY` value as `PC_GATEWAY_KEY` where Pi starts, then select the model with
 `/model` or `pi --provider powercontext-gateway --model approved-model`.
+
+The gateway accepts a model request of at most 1 MiB, measured after it injects context and adds its cost guidance,
+and configuration cannot raise this ceiling; see
+[Gateway byte capacity](../operate/deploy-server.md#gateway-byte-capacity). A request that arrives larger fails with
+HTTP 413, and one that grows past it through injection or cost guidance fails with HTTP 403
+`request_payload_too_large`, before the model is called. The window check of an enforcing Core is tighter: it counts
+each byte as a token, so the example target withholds a request of more than about 368,000 bytes (400000 minus the
+32000 output limit) with `context_window_exceeded`. Pi sends the session's full history on every request, so a long
+session reaches these limits unless Pi compacts it first. Set `contextWindow` low enough that Pi compacts well before
+a request reaches them.
+
+According to its source, Pi 0.82.1 compacts when the context that the model last reported, which includes the tool
+definitions and system prompt, exceeds `contextWindow` minus `compaction.reserveTokens` (16384 by default). It checks
+after each prompt's run ends and before the next prompt, not between the model requests of a tool loop. The example's
+`80000` therefore compacts above 63,616 tokens, about 254 KB at four UTF-8 bytes per token, and leaves the rest of the
+example target's limit for injected context, cost guidance, JSON overhead, and the tool results of one prompt. With a
+non-enforcing Core, only the 1 MiB ceiling applies, and `128000` compacts above 111,616 tokens, about 446 KB. These
+values are derived from Pi's source and the limits; they were not measured. A much smaller value makes Pi compact
+often, because after compaction a request still carries the tool definitions, system prompt, summary, and about 20000
+recent tokens (`compaction.keepRecentTokens`).
 
 Use the Responses API. Pi always streams. On the Responses route, the gateway calls the model without streaming and
 replays the checked response to Pi as a stream, so the turn completes and is captured. On the Chat Completions route
@@ -224,12 +240,11 @@ the request and the compaction or branch summary fails. Start a new session inst
 Run the gateway in a combined deployment (`PC_GATEWAY_CORE_UDS`), which injects requests that carry a conversation by
 default. Set:
 
-- Set `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` to the Core profile for Pi's Responses route. Do not set
-  `PC_GATEWAY_UPSTREAM_URL*`; those legacy variables prevent startup. Set `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` to
-  the provider key, `PC_GATEWAY_API_KEY` to the key Pi sends, `PC_GATEWAY_CORE_TOKEN` to the Gateway service
-  credential, and `PC_GATEWAY_SEDIMENT=on`. Core access control must be `enforced`; grant the service identity
-  `gateway.user` and `server.observer`, and grant `scope.contributor` when capture is enabled. See
-  [Gateway model destination](../operate/deploy-server.md#gateway-model-destination) for the binding commands.
+- `PC_GATEWAY_UPSTREAM_URL_RESPONSES` to the target's `endpoint`, and `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` to the
+  provider key. Without the URL, the Responses route returns HTTP 501 `responses_route_disabled`.
+- `PC_GATEWAY_API_KEY` to the key that Pi sends as its `apiKey`. A non-loopback listener requires it.
+- `PC_GATEWAY_CORE_TOKEN` when Core enforces authentication.
+- `PC_GATEWAY_SEDIMENT=on`, so that the gateway captures each completed turn as a Source.
 - `PC_GATEWAY_DEFAULT_SCOPE` to the Scope this package resolves for the workspace, which `/pc` prints.
 
 The gateway prepares and captures every conversation in the one Scope set by `PC_GATEWAY_DEFAULT_SCOPE`, not in the
