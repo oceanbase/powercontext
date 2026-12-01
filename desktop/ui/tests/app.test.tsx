@@ -239,9 +239,12 @@ test.each(["stale_context", "forbidden"] as const)(
       ).toBeTruthy();
       vi.mocked(desktopApi.remember).mockResolvedValueOnce(saved);
       fireEvent.click(screen.getByRole("button", { name: "Record memory" }));
-      fireEvent.change(screen.getByRole("textbox", { name: "Memory content" }), {
-        target: { value: "Another authorized write" },
-      });
+      fireEvent.change(
+        screen.getByRole("textbox", { name: "Memory content" }),
+        {
+          target: { value: "Another authorized write" },
+        },
+      );
       await act(async () => {
         fireEvent.click(
           screen.getByRole("button", { name: "Save to current space" }),
