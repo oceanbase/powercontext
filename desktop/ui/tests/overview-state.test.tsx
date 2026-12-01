@@ -18,7 +18,11 @@ import { cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { isTauri } from "@tauri-apps/api/core";
 import { desktopApi } from "../src/shared/ipc";
-import type { ExactScopeStatistics } from "../src/generated/ipc";
+import type {
+  ExactScopeStatistics,
+  RecallTokenDay,
+} from "../src/generated/ipc";
+import type { Language } from "../src/app/messages";
 import { Overview } from "../src/app/Overview";
 import { TopBar } from "../src/app/TopBar";
 import {
@@ -43,14 +47,112 @@ afterEach(() => {
 
 function overviewProps(
   state = previewDesktopState(null, "zh", undefined, previewDataScopeId),
+  language: Language = "zh",
 ) {
   return {
     state,
-    language: "zh" as const,
+    language,
     onState: vi.fn(),
     onOpenLocalServer: vi.fn(),
     onOpenExistingServer: vi.fn(),
     contextPending: false,
+  };
+}
+
+function connectedOverviewProps(language: Language, scopeId: string) {
+  const state = previewDesktopState(null, language);
+  const active = state.active!;
+  active.connectionId = "existing-service";
+  active.report.connectionId = active.connectionId;
+  active.report.supportedOperations.push("get_stats");
+  active.scope = { ...active.scope!, scope_id: scopeId };
+  state.profiles[0].id = active.connectionId;
+  return overviewProps(state, language);
+}
+
+function statsFixture(
+  scopeId: string,
+  activity: Record<string, [preparations: number, ready: number]>,
+  comparable = 0,
+): ExactScopeStatistics {
+  const period = {
+    preset: "30d",
+    start_date: "2026-11-01",
+    end_date: "2026-11-30",
+    timezone: "UTC",
+  } as const;
+  const daily = Array.from({ length: 30 }, (_, index): RecallTokenDay => {
+    const date = `2026-11-${String(index + 1).padStart(2, "0")}`;
+    const [preparations, ready] = activity[date] ?? [0, 0];
+    return {
+      date,
+      preparations,
+      ready_preparations: ready,
+      comparable_preparations: index === 0 ? comparable : 0,
+      baseline_tokens: 0,
+      recalled_tokens: 0,
+      token_reduction: 0,
+    };
+  });
+  const modelUsage = { requests: 0, input_tokens: 0, output_tokens: 0 };
+  const inventory = {
+    sources: { total: 0, memory_processed: 0, memory_pending: 0 },
+    artifacts: { total: 0, by_family: [] },
+    candidates: {
+      total: 0,
+      pending: 0,
+      approved: 0,
+      rejected: 0,
+      by_family: [],
+    },
+    memory: { entries: { total: 0, active: 0, inactive: 0, by_kind: [] } },
+  };
+  const usage = {
+    period,
+    totals: { generation: modelUsage, embedding: modelUsage },
+    by_purpose: [],
+    daily: [],
+  };
+  const recall = {
+    period,
+    estimator: null,
+    daily,
+    totals: {
+      preparations: daily.reduce((total, day) => total + day.preparations, 0),
+      ready_preparations: daily.reduce(
+        (total, day) => total + day.ready_preparations,
+        0,
+      ),
+      comparable_preparations: comparable,
+      baseline_tokens: 0,
+      recalled_tokens: 0,
+      token_reduction: 0,
+    },
+  };
+  return {
+    selection: { mode: "exact", scope_ids: [scopeId] },
+    scope_ids: [scopeId],
+    as_of: "2026-12-01T01:27:43+08:00",
+    inventory,
+    usage,
+    recall,
+    by_scope: [
+      {
+        scope_id: scopeId,
+        inventory,
+        usage,
+        recall,
+        recurrence: {
+          selected: 0,
+          recurred: 0,
+          avoided: 0,
+          unknown: 0,
+          unlinked_handoff_citations: 0,
+          needing_review: 0,
+          top_revisions: [],
+        },
+      },
+    ],
   };
 }
 
@@ -85,7 +187,7 @@ test.each([false, true])(
 
     expect(screen.getByRole("heading", { name: "记忆概况" })).toBeTruthy();
     expect(screen.getByRole("heading", { name: "使用成效" })).toBeTruthy();
-    expect(screen.getByText("当前周期还没有使用记录")).toBeTruthy();
+    expect(screen.getByText("当前周期没有准备请求。")).toBeTruthy();
     expect(container.querySelectorAll(".memory-summary-card dd")).toHaveLength(
       2,
     );
@@ -115,7 +217,7 @@ test.each([false, true])(
         )}
       />,
     );
-    expect(screen.getByText("当前周期还没有使用记录")).toBeTruthy();
+    expect(screen.getByText("当前周期没有准备请求。")).toBeTruthy();
     expect(desktopApi.stats).not.toHaveBeenCalled();
   },
 );
@@ -137,60 +239,12 @@ test.each([
 ])(
   "reports an unchecked Agent and token reduction with $comparable comparable samples",
   async ({ comparable, estimate }) => {
-    const state = previewDesktopState(null, "zh");
-    const active = state.active!;
-    active.connectionId = "existing-service";
-    active.report.connectionId = active.connectionId;
-    active.report.supportedOperations.push("get_stats");
-    state.profiles[0].id = active.connectionId;
-    const scopeIds = [active.scope!.scope_id];
-    const period = {
-      preset: "30d",
-      start_date: "2026-11-01",
-      end_date: "2026-11-30",
-      timezone: "UTC",
-    } as const;
-    const modelUsage = { requests: 0, input_tokens: 0, output_tokens: 0 };
-    const stats: ExactScopeStatistics = {
-      selection: { mode: "exact", scope_ids: scopeIds },
-      scope_ids: scopeIds,
-      as_of: "2026-11-30T00:00:00Z",
-      inventory: {
-        sources: { total: 0, memory_processed: 0, memory_pending: 0 },
-        artifacts: { total: 0, by_family: [] },
-        candidates: {
-          total: 0,
-          pending: 0,
-          approved: 0,
-          rejected: 0,
-          by_family: [],
-        },
-        memory: { entries: { total: 0, active: 0, inactive: 0, by_kind: [] } },
-      },
-      usage: {
-        period,
-        totals: { generation: modelUsage, embedding: modelUsage },
-        by_purpose: [],
-        daily: [],
-      },
-      recall: {
-        period,
-        estimator: null,
-        daily: [],
-        totals: {
-          preparations: 10,
-          ready_preparations: 10,
-          comparable_preparations: comparable,
-          baseline_tokens: 0,
-          recalled_tokens: 0,
-          token_reduction: 0,
-        },
-      },
-      by_scope: [],
-    };
-    vi.mocked(desktopApi.stats).mockResolvedValueOnce(stats);
+    const scopeId = "project:token-comparison";
+    vi.mocked(desktopApi.stats).mockResolvedValueOnce(
+      statsFixture(scopeId, { "2026-11-01": [10, 10] }, comparable),
+    );
 
-    render(<Overview {...overviewProps(state)} />);
+    render(<Overview {...connectedOverviewProps("zh", scopeId)} />);
 
     expect(
       screen.getByRole("heading", { name: "Agent 连接未检查" }),
@@ -201,6 +255,96 @@ test.each([
     expect(
       within(tokenMetric).getByText(`可比较样本 ${comparable} / 10`),
     ).toBeTruthy();
+  },
+);
+
+const activityCopy = {
+  zh: {
+    activity: "活跃情况",
+    noRequests: "当前周期没有准备请求。",
+    noReady: "当前周期有准备请求，但没有就绪的召回结果。",
+    ready: "2 个活跃日，共 3 个就绪召回结果。",
+    requestedDay: "2026-11-29 · 就绪召回结果：0 · 准备请求：4",
+    overview: "使用成效",
+    exactScope: "精确空间",
+    coverage: "覆盖日期",
+    observedAt: "快照时间",
+    timestamp: "2026年11月30日 17:27:43 UTC",
+  },
+  en: {
+    activity: "Activity",
+    noRequests: "No preparation requests in this period.",
+    noReady:
+      "Preparation requests occurred, but none produced ready recall results.",
+    ready: "3 ready recall results across 2 active days.",
+    requestedDay:
+      "2026-11-29 · Ready recall results: 0 · Preparation requests: 4",
+    overview: "Usage performance",
+    exactScope: "Exact scope",
+    coverage: "Covered dates",
+    observedAt: "Snapshot time",
+    timestamp: "Nov 30, 2026, 5:27:43 PM UTC",
+  },
+};
+
+test.each(["zh", "en"] as const)(
+  "distinguishes recalled activity and shows API snapshot metadata in %s",
+  async (language) => {
+    const scopeId = "project:exact-scope";
+    const stats = statsFixture(scopeId, {
+      "2026-11-21": [1, 1],
+      "2026-11-28": [3, 2],
+      "2026-11-29": [4, 0],
+    });
+    vi.mocked(desktopApi.stats).mockResolvedValueOnce(stats);
+    const t = activityCopy[language];
+    render(<Overview {...connectedOverviewProps(language, scopeId)} />);
+
+    const chart = within(
+      await screen.findByRole("region", { name: t.activity }),
+    );
+    const image = chart.getByRole("img", { name: t.ready });
+    expect(within(image).getByTitle(t.requestedDay)).toBeTruthy();
+    expect(chart.queryByText(t.noRequests)).toBeNull();
+    expect(chart.queryByText(t.noReady)).toBeNull();
+
+    const overview = within(screen.getByRole("region", { name: t.overview }));
+    expect(overview.getByText(t.exactScope)).toBeTruthy();
+    expect(overview.getByText(scopeId)).toBeTruthy();
+    expect(overview.getByText(t.coverage)).toBeTruthy();
+    expect(overview.getByText("2026-11-01 – 2026-11-30 UTC")).toBeTruthy();
+    expect(overview.getByText(t.observedAt)).toBeTruthy();
+    expect(overview.getByText(t.timestamp).getAttribute("datetime")).toBe(
+      stats.as_of,
+    );
+  },
+);
+
+test.each([
+  ["zh", 0],
+  ["zh", 4],
+  ["en", 0],
+  ["en", 4],
+] as const)(
+  "explains empty recall activity in %s with %i preparation requests",
+  async (language, preparations) => {
+    const scopeId = "project:no-ready-recall";
+    vi.mocked(desktopApi.stats).mockResolvedValueOnce(
+      statsFixture(scopeId, { "2026-11-29": [preparations, 0] }),
+    );
+    const t = activityCopy[language];
+    render(<Overview {...connectedOverviewProps(language, scopeId)} />);
+
+    const chart = within(
+      await screen.findByRole("region", { name: t.activity }),
+    );
+    expect(
+      chart.getByText(preparations ? t.noReady : t.noRequests),
+    ).toBeTruthy();
+    expect(
+      chart.queryByText(preparations ? t.noRequests : t.noReady),
+    ).toBeNull();
+    expect(chart.queryByRole("img")).toBeNull();
   },
 );
 
