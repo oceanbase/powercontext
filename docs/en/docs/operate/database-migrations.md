@@ -17,8 +17,8 @@ The design follows [RFC #1771](https://github.com/oceanbase/powercontext/pull/17
 The full Server framework uses two normalization checkpoints before its shared migration chain for the PowerContext
 1.6.1 target (stored compatibility IDs shown below):
 
-- **1.3.0:** `s1300 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0 → v1_6_1`.
-- **1.4.0:** `r1400 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0 → v1_6_1` through a separate frozen source bridge.
+- **1.3.0:** `s1300 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0`.
+- **1.4.0:** `r1400 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0` through a separate frozen source bridge.
 
 Application release numbers and schema revisions are distinct. The 1.4.0 release is not the `s1400` checkpoint:
 its existing Candidate schema is current, but its Topic attempt storage still needs the registered bridge.
@@ -175,13 +175,12 @@ literal mutable draft ID `000`. The registered revisions are:
 | `v1_5_0_005` | 1.5.0 | 5 | `v1_5_0_005` | Remove previous plugin-framework storage and add nullable Artifact metadata |
 | `v1_5_0_006` | 1.5.0 | 6 | `v1_5_0_006` | Source collection runner and target tables; remove the write plugin registry |
 | `v1_6_0` | 1.6.0 | — | `v1_6_0` | Independent prepare diagnostics |
-| `v1_6_1` | 1.6.1 | — | `v1_6_1` | Disposable historical Atomic Memory alias projection |
 
-Both registered source paths reach `v1_6_1` after `v1_6_0`; only 1.3.0 is selected for CI upgrade acceptance:
+Both registered source paths reach `v1_6_0` after `v1_5_0_006`; only 1.3.0 is selected for CI upgrade acceptance:
 
 ```text
-1.3.0: v1_3_0_000 -> v1_4_1_001 -> v1_4_1_002 -> v1_4_1_003 -> v1_4_1_004 -> v1_4_1_005 -> v1_4_1_006 -> v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_0_006 -> v1_6_0 -> v1_6_1
-1.4.0: v1_4_0_000 -> v1_4_1_001 -> v1_4_1_002 -> v1_4_1_003 -> v1_4_1_004 -> v1_4_1_005 -> v1_4_1_006 -> v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_0_006 -> v1_6_0 -> v1_6_1
+1.3.0: v1_3_0_000 -> v1_4_1_001 -> v1_4_1_002 -> v1_4_1_003 -> v1_4_1_004 -> v1_4_1_005 -> v1_4_1_006 -> v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_0_006 -> v1_6_0
+1.4.0: v1_4_0_000 -> v1_4_1_001 -> v1_4_1_002 -> v1_4_1_003 -> v1_4_1_004 -> v1_4_1_005 -> v1_4_1_006 -> v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_0_006 -> v1_6_0
 ```
 
 `status` and `plan` show `source_migration`, `target_migration` and `pending_migrations`
@@ -296,7 +295,7 @@ then remain immutable; failures are fixed in the next cumulative migration.
 
 Published revision identities, resources and checksums remain unchanged. The released 1.5.2 database
 head is `v1_5_0_005`; Source collection follows it as `v1_5_0_006`. Development databases and recovery
-plans using the former PR-based Source collection identity must be rebuilt; there is no runtime alias. The 1.6.0 release froze the prepare-diagnostics migration as `v1_6_0`. Release 1.6.1 freezes the historical-alias projection as `v1_6_1`; new drafts depend on that head. No production
+plans using the former PR-based Source collection identity must be rebuilt; there is no runtime alias. The 1.6.0 release freezes the following cumulative migration as `v1_6_0`; new drafts depend on that head. No production
 draft is introduced without a real storage change.
 
 ## Initialization and maintenance ownership
@@ -440,11 +439,6 @@ archive, with no Atomic rows or archived evidence. Normal startup can complete t
 database before adding Topic tables; it does not treat the maintenance output as an empty database. Missing or altered
 objects, unexpected business tables and retained Atomic evidence are rejected before writes. This continuation is
 specific to the registered SQLite layout and does not register additional OceanBase or seekDB baselines.
-
-The Topic recovery bundle checksum covers the relative paths and exact contents of two resource files:
-`schema.json` and `atomic_maintenance_sqlite_v2.json`. Changes to either file invalidate reviewed plans.
-Documentation files such as `README.md` are excluded. Keep the original journal checksum for recovery.
-The compatibility rules for released schema-only checksums are described below.
 
 The conversion revokes every old processing lease once by advancing its generation, expiring it in UTC, and assigning
 the maintenance-window holder. Repeating an interrupted conversion does not advance that holder again. This follows
@@ -603,8 +597,6 @@ powercontext server db-migrate apply --env-file oceanbase.env --backup manual \
 powercontext server db-migrate verify --env-file oceanbase.env \
   --evidence-dir /var/lib/powercontext/migration-state --lock-coordination single-host
 ```
-
-Topic recovery checksums cover `schema.json` and `atomic_maintenance_sqlite_v2.json`, excluding `README.md`. Journals using the released schema-only checksum remain resumable only with the exact frozen schema. Recovery preserves the original journal and backup checksum identities; configuration and backup validation still apply.
 
 Replace `PLAN_ID` with the returned plan ID. Do not move evidence to an empty directory to bypass a recovery error.
 Missing or inconsistent evidence for an interrupted migration returns `recovery_required`; selecting manual backup or

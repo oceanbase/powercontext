@@ -224,7 +224,7 @@ Codex 連携は公式メンテナンス、その他の Agent と Python フレ�
 
 ## 最新情報
 
-- **2026-11-30 · [v1.6.1](https://powercontext.oceanbase.io/en/docs/changelog/#v1-6-1)** — 記憶の書き込み時の照合で重複作成を抑え、Gateway と連携の信頼性、処理状況の可視化を改善。
+- **2026-11-30 · [v1.6.1](https://powercontext.oceanbase.io/en/docs/changelog/#v1-6-1)** — Atomic Memory の処理を改善し、Gateway と連携の信頼性、処理状況の可視化を改善。
 - **2026-11-23 · [v1.6.0](https://powercontext.oceanbase.io/en/changelog/v1.6.0/)** — ナレッジベースを初公開。Markdown と画像を取り込み、ハイブリッド検索で探し、Dashboard でバージョン管理されたチャンクを管理できます。Gateway は安定版になりビルド済みバイナリを提供し、記憶の抽出で Agent の会話のプロンプトキャッシュを再利用できます。
 - **2026-11-16 · [v1.5.2](https://powercontext.oceanbase.io/en/changelog/v1.5.2/)** — 書き込みのバッチ化とクエリの最適化。メンテナーの計測では、v1.5.1 と比べて書き込みスループットが約 190%、クエリスループットが約 171% 向上しました。Dashboard で処理の進捗、失敗の診断、トークン使用量を確認できます。
 - **2026-11-09 · [v1.5.1](https://powercontext.oceanbase.io/en/changelog/v1.5.1/)** — 記憶を Source 内の正確な位置までたどれるようになり、メトリクス、ログ、トレースを扱う監視スタックを任意で追加できます。

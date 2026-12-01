@@ -35,29 +35,29 @@ export const releases: Release[] = [
     "version": "v1.6.1",
     "date": "2026-11-30",
     "title": {
-      "en": "Fewer duplicate memories · Gateway and integration reliability",
-      "zh": "减少重复记忆 · Gateway 与集成可靠性"
+      "en": "Memory processing · Gateway and integration reliability",
+      "zh": "记忆处理 · Gateway 与集成可靠性"
     },
     "summary": {
-      "en": "PowerContext v1.6.1 helps reduce duplicate memories during write-time reconciliation and improves Gateway conversation handling, installation and integration reliability, and processing visibility.",
-      "zh": "PowerContext v1.6.1 在记忆写入协调时帮助减少重复创建，并改进 Gateway 对话处理、安装与集成可靠性，以及处理状态的可见性。"
+      "en": "PowerContext v1.6.1 improves Atomic Memory processing, Gateway conversation handling, installation and integration reliability, and processing visibility.",
+      "zh": "PowerContext v1.6.1 改进 Atomic Memory 处理、Gateway 对话处理、安装与集成可靠性，以及处理状态的可见性。"
     },
     "changes": {
       "en": [
-        "During Atomic Memory write-time reconciliation, match historical wording from merged memories and follow recorded merge relationships to find current active memories for comparison, helping reduce duplicate creation. This does not extend public memory search or force a merge. Also improve one_pass completeness, candidate retention and prefixed keep-check error handling.",
-        "Improve Gateway conversation replay and context deduplication, bind model requests to explicit Scopes and Core-approved upstream targets, and support host-marked internal requests. Extend cost guidance and cached-prefix reuse to Chat Completions; actual savings depend on provider cache behavior.",
+        "Improve Atomic Memory one_pass completeness, candidate retention and prefixed keep-check error handling.",
+        "Improve Gateway conversation replay and context deduplication, route model requests to explicit Scopes, and support host-marked internal requests. Extend cost guidance and cached-prefix reuse to Chat Completions; actual savings depend on provider cache behavior.",
         "Install the Gateway alongside the CLI with verified native release binaries. Improve Gateway-owned recall across integrations, linked Git worktree bindings, completion-aware outcome guidance and recognized-credential redaction.",
         "Expose Content Source metadata and configurable size limits, show Source consumption and Topic Memory processing status in the Dashboard, and support viewing and editing Profile generation prompts.",
         "Harden request-body admission and remote Skill enrollment, validate Source scheduling, and clarify offline maintenance when widening Processing capabilities.",
-        "Upgrade Server, Gateway, SDK, CLI and integrations together. Freeze the cumulative historical-alias projection migration as v1_6_1 after v1_6_0. Existing managed databases require explicit offline maintenance; unpublished 000 databases must be rebuilt. Installed-artifact upgrade acceptance is required for each supported source, backend and configuration; release preparation alone does not establish that acceptance."
+        "Upgrade Server, Gateway, SDK, CLI and integrations together. This release adds no schema revision; the managed schema head remains v1_6_0. Databases at earlier released schema revisions require explicit offline maintenance; databases created with unpublished migrations must be rebuilt. Installed-artifact upgrade acceptance is required for each supported source, backend and configuration; release preparation alone does not establish that acceptance."
       ],
       "zh": [
-        "在 Atomic Memory 写入协调时，利用合并前的历史表述，沿已记录的合并关系找到当前有效记忆参与比较，帮助减少重复创建。此机制不扩展公开记忆搜索，也不强制合并。同时改进 one_pass 操作完整性、候选保留和前缀提取路径的 keep-check 错误处理。",
-        "完善 Gateway 对话重放与上下文去重，将模型请求绑定到显式 Scope 和 Core 批准的上游目标，并支持 Host 标记内部请求。将成本引导和缓存前缀复用扩展到 Chat Completions；实际节省取决于供应商缓存行为。",
+        "改进 Atomic Memory one_pass 操作完整性、候选保留和前缀提取路径的 keep-check 错误处理。",
+        "完善 Gateway 对话重放与上下文去重，将模型请求路由到显式 Scope，并支持 Host 标记内部请求。将成本引导和缓存前缀复用扩展到 Chat Completions；实际节省取决于供应商缓存行为。",
         "随 CLI 安装经过校验的 Gateway 原生发布二进制。完善各集成中由 Gateway 负责的召回、Git worktree 工作区绑定、任务完成结果引导和已识别凭证的脱敏。",
         "提供 Content Source 元数据和可配置的大小限制，在 Dashboard 中展示 Source 消费进度与 Topic Memory 处理状态，并支持查看和编辑 Profile 生成提示词。",
         "加强请求体准入和远程 Skill 登记限制，校验 Source 调度配置，并在扩展 Processing 能力时明确提示所需的离线维护。",
-        "Server、Gateway、SDK、CLI 与集成需协调升级。历史别名投影的累计迁移冻结为 v1_6_1，接在 v1_6_0 之后。已有托管数据库需要显式离线维护；未发布的 000 开发数据库必须重建。每个受支持的源版本、后端和配置组合均需通过安装产物升级验收；发布准备本身不代表已经通过该验收。"
+        "Server、Gateway、SDK、CLI 与集成需协调升级。本版本不新增数据库迁移，托管数据库的 schema head 保持为 v1_6_0。处于更早已发布 schema revision 的数据库需要显式离线维护；使用未发布迁移创建的数据库必须重建。每个受支持的源版本、后端和配置组合均需通过安装产物升级验收；发布准备本身不代表已经通过该验收。"
       ]
     },
     "installCommand": "uv tool install --force \"powercontext[cli,server]==1.6.1\"",
