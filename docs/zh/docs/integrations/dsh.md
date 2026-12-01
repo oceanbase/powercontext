@@ -515,11 +515,9 @@ DSH 直接调用模型时，gateway 不承载这些流量，请保留插件的�
 
 ### 选择 Core 目标
 
-在任何隐私模式下（包括 `disabled`），Core 都需要为 `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` 指定的 profile 配置目标。
-将该变量设为包含 DSH 已批准的 endpoint、模型和协议的 Responses profile；
-DSH provider 的模型必须是该目标的 `model`，gateway 会在发送前拒绝指定其他模型的请求。
-该 profile 没有目标时，Core 以 `target_unsupported` 扣留每个请求，gateway 对每一轮都返回 HTTP 400。
-见[配置受支持的目标](../operate/inference-protection.md#配置受支持的目标)。
+Core 需要为 `PC_GATEWAY_UPSTREAM_PROFILE` 指定的 profile（未设置时为 `default`）配置目标，
+包括 `disabled` 在内的每种隐私模式都需要。没有目标时，Core 以 `target_unsupported` 扣留每个请求，
+gateway 对每一轮都返回 HTTP 400。见[配置受支持的目标](../operate/inference-protection.md#配置受支持的目标)。
 
 DSH 发送输出上限（`max_output_tokens`，取自模型的 `maxTokens`）、`store: false`，
 并且除非 provider 设置了 `cacheRetention: "none"`，还会把会话 ID 作为 `prompt_cache_key` 发送。
@@ -638,15 +636,14 @@ DSH 之后的请求会再次发送它们，因此 Core 会拒绝这些请求。g
 
 以组合部署（`PC_GATEWAY_CORE_UDS`）运行 gateway，它默认注入带有会话标识的请求。设置：
 
-- `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` 设为 DSH Responses 路由使用的 Core profile。
-  未设置时，Responses 路由返回 HTTP 501 `responses_route_disabled`。不要设置 `PC_GATEWAY_UPSTREAM_URL*`；
-  这些旧变量会阻止启动。将 `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` 设为供应商密钥。
-- `PC_GATEWAY_API_KEY` 设为 DSH 通过 `apiKeyEnv` 发送的密钥。即使监听回环地址，它也不能为空。
-- `PC_GATEWAY_CORE_TOKEN` 设为 Gateway 服务凭据，它必须与 `PC_GATEWAY_API_KEY` 不同。
-  在任何隐私模式下，Core 的访问控制（`POWERCONTEXT_SERVER_ACCESS_MODE`）都必须为 `enforced`。
-  为服务身份授予 `PC_GATEWAY_DEFAULT_SCOPE` 所指 Scope 上的 `gateway.user`、Server 资源上的 `server.observer`，
-  并且因为开启了采集，授予 `scope.contributor` 而不是 `scope.viewer`。
-  绑定命令见[网关模型目标](../operate/deploy-server.md#网关模型目标)。
+- `PC_GATEWAY_UPSTREAM_URL_RESPONSES` 设为目标的 `endpoint`，`PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` 设为供应商密钥。
+  未设置 URL 时，Responses 路由返回 HTTP 501 `responses_route_disabled`。
+- `PC_GATEWAY_API_KEY` 设为 DSH 通过 `apiKeyEnv` 发送的密钥。监听非回环地址时必须设置。
+- Core 启用鉴权时，把 `PC_GATEWAY_CORE_TOKEN` 设为经过认证的服务身份。
+  请在 `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID`（默认 `powercontext`）对应的 Server 资源上授予它 `server.observer`，
+  并在 `PC_GATEWAY_DEFAULT_SCOPE` 以及每个通过 `X-PowerContext-Scope-ID` 选择的 Scope 上授予 `scope.contributor`（包含 `scope.read`）。
+  gateway 会采集各轮，因此请使用 `scope.contributor` 而不是 `scope.viewer`。
+  见[网关认证边界](../operate/deploy-server.md#网关认证边界)。
 - `PC_GATEWAY_SEDIMENT=on`，让 gateway 把每个完成的轮次采集为 Source。
 - `PC_GATEWAY_DEFAULT_SCOPE` 设为插件为该 workspace 解析的 Scope，`/pc` 会打印这个 Scope。
 
