@@ -230,16 +230,6 @@ export function App() {
         return false;
       currentState.current = next;
       setDesktop(next);
-      if (!previewMode && next.active?.scope) {
-        globalThis.localStorage?.setItem(
-          "active-connection-id",
-          next.active.connectionId,
-        );
-        globalThis.localStorage?.setItem(
-          "active-scope-id",
-          next.active.scope.scope_id,
-        );
-      }
       if (previewMode && next.active?.connectionId.startsWith("preview-")) {
         setPreviewConnected(true);
         setPreviewConnectionId(next.active.connectionId);
@@ -256,10 +246,17 @@ export function App() {
       return false;
     return true;
   }
+  const active = displayedDesktop?.active;
   const activeProfile = displayedDesktop?.profiles.find(
-    (p) => p.id === displayedDesktop.active?.connectionId,
+    (p) => p.id === active?.connectionId,
   );
   const activeReport = activeCheckReport(displayedDesktop);
+  const needsSpaceChoice =
+    !!activeProfile &&
+    !!active &&
+    !active.scope &&
+    active.report.supportedOperations.includes("list_scopes");
+  const hasSavedConnections = !!displayedDesktop?.profiles.length && !active;
   const heading = useRef<HTMLHeadingElement>(null);
   const localServerHeading = useRef<HTMLHeadingElement>(null);
   const settingsSection = useRef<"local-server" | undefined>(undefined);
@@ -285,51 +282,26 @@ export function App() {
       setQuickConnectError(null);
     }
   }
-  async function restoreSavedContext(next: DesktopState) {
-    if (next.active?.scope || next.profiles.length === 0) return next;
-    const storedConnectionId = globalThis.localStorage?.getItem(
-      "active-connection-id",
-    );
-    const profile = next.profiles.find(
-      (candidate) => candidate.id === storedConnectionId,
-    );
-    if (!next.active && !profile) return next;
-    let checked = next;
-    try {
-      if (!next.active && profile)
-        checked = await desktopApi.check(profile.id, true);
-      if (!checked.active || !checked.active.report.compatibilityVerified)
-        return checked;
-      const storedScopeId = globalThis.localStorage?.getItem("active-scope-id");
-      if (storedScopeId) {
-        try {
-          return await desktopApi.selectScope(
-            checked.active.generation,
-            storedScopeId,
-          );
-        } catch {
-          // A removed or inaccessible previous Space falls back to the service default.
-        }
-      }
-      const defaultScope = await desktopApi.defaultScope(
-        checked.active.generation,
-      );
-      return await desktopApi.selectScope(
-        checked.active.generation,
-        defaultScope.scope_id,
-      );
-    } catch {
-      return checked;
-    }
-  }
   async function loadState() {
     const request = ++stateRequest.current;
+    const previous = currentState.current;
     setStateLoading(true);
     setStateError(null);
     try {
-      receiveState(await restoreSavedContext(await desktopApi.state()));
+      const next = await desktopApi.state();
+      if (request !== stateRequest.current) return;
+      const current = currentState.current;
+      // A passive read can arrive after a more recent check or profile edit.
+      if (
+        current &&
+        current !== previous &&
+        next.generation <= current.generation
+      )
+        return;
+      receiveState(next);
     } catch (error) {
-      if (request === stateRequest.current) setStateError(error);
+      if (request === stateRequest.current && currentState.current === previous)
+        setStateError(error);
     } finally {
       if (request === stateRequest.current) setStateLoading(false);
     }
@@ -340,6 +312,10 @@ export function App() {
       setStateError(null);
       return;
     }
+    // Older versions stored only unbound IDs. Require an explicit connection
+    // and Space choice instead of reusing them on a potentially different service.
+    globalThis.localStorage?.removeItem("active-connection-id");
+    globalThis.localStorage?.removeItem("active-scope-id");
     void loadState();
   }, []);
   useEffect(() => {
@@ -429,11 +405,7 @@ export function App() {
         !checked.active.report.compatibilityVerified
       )
         throw { code: "compatibility_unverified" };
-      const generation = checked.active.generation;
-      const scope = await desktopApi.defaultScope(generation);
-      return receiveState(
-        await desktopApi.selectScope(generation, scope.scope_id),
-      );
+      return true;
     } catch (error) {
       setNativeError(error);
       await refreshConnectionState(receiveState);
@@ -672,7 +644,52 @@ export function App() {
               }
             />
           )}
-          {page === "home" && (
+          {(page === "home" || page === "memories") &&
+            needsSpaceChoice &&
+            !contextPending &&
+            !quickConnectPending && (
+              <PageFeedback
+                kind="empty"
+                title={
+                  language === "zh" ? "请选择记忆空间" : "Choose a memory space"
+                }
+              >
+                <p>
+                  {language === "zh"
+                    ? "在顶部选择此服务上可访问的记忆空间。"
+                    : "Use the space picker above to choose a space on this service."}
+                </p>
+              </PageFeedback>
+            )}
+          {page === "home" && hasSavedConnections && (
+            <PageFeedback
+              kind="empty"
+              title={
+                language === "zh"
+                  ? "请选择已保存的服务"
+                  : "Choose a saved service"
+              }
+              action={
+                <>
+                  <Button onClick={() => navigate("connections")}>
+                    {t.manageConnections}
+                  </Button>
+                  <Button variant="outline" onClick={openQuickConnect}>
+                    {t.guideAddConnection}
+                  </Button>
+                  <Button
+                    variant="outline"
+                    onClick={() => setDeploymentOpen(true)}
+                  >
+                    {language === "zh"
+                      ? "安装服务"
+                      : "Install on this computer"}
+                  </Button>
+                </>
+              }
+            />
+          )}
+          {page === "home" && !hasSavedConnections && !needsSpaceChoice && (
             <Overview
               state={displayedDesktop}
               language={language}
@@ -689,18 +706,20 @@ export function App() {
                 submissions={memorySubmissions}
                 language={language}
               />
-              <MemoryWorkspace
-                key={`memory-${displayedDesktop?.active?.connectionId ?? "none"}`}
-                state={displayedDesktop}
-                language={language}
-                onState={receiveState}
-                submissions={memorySubmissions}
-                onManageConnections={() => navigate("connections")}
-                onOpenLocalServer={() => setDeploymentOpen(true)}
-                onOpenExistingServer={openQuickConnect}
-                contextPending={contextPending}
-                preview={previewMode}
-              />
+              {!needsSpaceChoice && (
+                <MemoryWorkspace
+                  key={`memory-${displayedDesktop?.active?.connectionId ?? "none"}`}
+                  state={displayedDesktop}
+                  language={language}
+                  onState={receiveState}
+                  submissions={memorySubmissions}
+                  onManageConnections={() => navigate("connections")}
+                  onOpenLocalServer={() => setDeploymentOpen(true)}
+                  onOpenExistingServer={openQuickConnect}
+                  contextPending={contextPending}
+                  preview={previewMode}
+                />
+              )}
             </>
           )}
           {page === "connections" && (

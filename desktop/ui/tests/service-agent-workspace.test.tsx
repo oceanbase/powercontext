@@ -314,7 +314,7 @@ test("identifies the service and Agent when capture is enabled", async () => {
   ).toBeTruthy();
 }, 20_000);
 
-test("edits only a remote connection name and credential", async () => {
+test("edits a remote connection name, address and credential", async () => {
   const user = userEvent.setup();
   render(
     <ServiceAgentWorkspace
@@ -340,7 +340,7 @@ test("edits only a remote connection name and credential", async () => {
   const name = within(dialog).getByLabelText("连接名称");
   const address = within(dialog).getByLabelText("服务地址");
   const credential = within(dialog).getByLabelText("凭据");
-  expect(address.getAttribute("readonly")).not.toBeNull();
+  expect(address).toHaveProperty("readOnly", false);
   expect(address.matches(":disabled")).toBe(false);
   expect(address.getAttribute("value")).toBe(
     "https://powercontext.example.com",
@@ -355,9 +355,12 @@ test("edits only a remote connection name and credential", async () => {
 
   await user.clear(name);
   await user.type(name, "新的远程服务名称");
+  await user.clear(address);
+  await user.type(address, "https://replacement.example.com/api");
   await user.click(within(dialog).getByRole("button", { name: "保存" }));
   expect(screen.queryByRole("dialog", { name: "编辑连接" })).toBeNull();
   expect(screen.getByText("新的远程服务名称")).toBeTruthy();
+  expect(screen.getByText("https://replacement.example.com/api")).toBeTruthy();
   expect(screen.queryByText("团队远程服务")).toBeNull();
 });
 

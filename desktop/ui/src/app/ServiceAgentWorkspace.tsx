@@ -1189,7 +1189,7 @@ export function ServiceAgentWorkspace({
           profile={localProfile}
           language={language}
           simulated={localService?.simulated ?? model.simulated}
-          lockIdentity
+          lockName
           onState={onState}
           onPreviewSave={({ name, endpoint }) => {
             setLocalConnectionName(name);
@@ -1341,7 +1341,10 @@ function SavedService({
   >("idle");
   const [editOpen, setEditOpen] = useState(false);
   const [actionError, setActionError] = useState<unknown>(null);
-  const [displayName, setDisplayName] = useState(profile.name);
+  const [previewEdits, setPreviewEdits] =
+    useState<Pick<ProfileView, "name" | "endpoint">>();
+  const displayProfile =
+    simulated && previewEdits ? { ...profile, ...previewEdits } : profile;
   const [hiddenAgentIds, setHiddenAgentIds] = useState<string[]>([]);
   const [agentIdsNotCapturing, setAgentIdsNotCapturing] = useState<string[]>(
     [],
@@ -1351,7 +1354,6 @@ function SavedService({
   const hasError = !!report && !verified;
   const status = hasError ? t.attention : verified ? t.ready : t.unchecked;
   const statusTone = hasError ? "danger" : verified ? "success" : "neutral";
-  useEffect(() => setDisplayName(profile.name), [profile.name]);
 
   async function checkConnection() {
     if (busy) return;
@@ -1409,7 +1411,7 @@ function SavedService({
       {confirmation}
       <section className="service-connection remote-service-item">
         <ServiceHeader
-          name={displayName}
+          name={displayProfile.name}
           actions={
             <div className="service-header-actions">
               <DropdownMenu>
@@ -1473,7 +1475,7 @@ function SavedService({
         <ServiceMetadataCard
           type={kind === "local" ? t.localType : t.remote}
           status={status}
-          address={profile.endpoint}
+          address={displayProfile.endpoint}
           statusTone={statusTone}
           labels={{
             type: t.serviceType,
@@ -1564,12 +1566,14 @@ function SavedService({
       </section>
       {editOpen && (
         <EditConnectionDialog
-          profile={{ ...profile, name: displayName }}
+          profile={displayProfile}
           language={language}
           simulated={simulated}
-          lockIdentity={kind === "local"}
+          lockName={kind === "local"}
           onState={onState}
-          onPreviewSave={({ name }) => setDisplayName(name)}
+          onPreviewSave={({ name, endpoint }) =>
+            setPreviewEdits({ name, endpoint })
+          }
           onClose={() => setEditOpen(false)}
         />
       )}
@@ -2508,7 +2512,7 @@ function EditConnectionDialog({
   profile,
   language,
   simulated,
-  lockIdentity = false,
+  lockName = false,
   onState,
   onPreviewSave,
   onClose,
@@ -2516,7 +2520,7 @@ function EditConnectionDialog({
   profile: ProfileView;
   language: Language;
   simulated: boolean;
-  lockIdentity?: boolean;
+  lockName?: boolean;
   onState: (state: DesktopState) => boolean | void;
   onPreviewSave?: (value: {
     name: string;
@@ -2532,15 +2536,19 @@ function EditConnectionDialog({
   const [credentialVisible, setCredentialVisible] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const savedEndpoint = lockIdentity ? endpoint.trim() : profile.endpoint;
+  const savedEndpoint = endpoint.trim();
   const addressChanged =
     savedEndpoint.replace(/\/+$/, "") !== profile.endpoint.replace(/\/+$/, "");
   const needsCredential =
     !simulated && addressChanged && profile.authentication === "bearer";
 
   async function save() {
-    const savedName = lockIdentity ? profile.name : name.trim();
-    if (busy || !savedName || !savedEndpoint) return;
+    const savedName = lockName ? profile.name : name.trim();
+    if (busy) return;
+    if (!savedName || !savedEndpoint) {
+      setError({ code: savedEndpoint ? "invalid_input" : "invalid_endpoint" });
+      return;
+    }
     if (needsCredential && !credential.trim()) {
       setError({ code: "invalid_credential" });
       return;
@@ -2616,11 +2624,11 @@ function EditConnectionDialog({
                 <label>
                   {t.connectionName}
                   <Input
-                    autoFocus={!lockIdentity}
+                    autoFocus={!lockName}
                     value={name}
-                    readOnly={lockIdentity}
+                    readOnly={lockName}
                     onChange={
-                      lockIdentity
+                      lockName
                         ? undefined
                         : (event) => setName(event.target.value)
                     }
@@ -2631,18 +2639,13 @@ function EditConnectionDialog({
                 <label>
                   {t.serviceAddress}
                   <Input
-                    autoFocus={lockIdentity}
+                    autoFocus={lockName}
                     value={endpoint}
-                    readOnly={!lockIdentity}
-                    onChange={
-                      lockIdentity
-                        ? (event) => setEndpoint(event.target.value)
-                        : undefined
-                    }
+                    onChange={(event) => setEndpoint(event.target.value)}
                   />
                 </label>
               </div>
-              {((simulated && lockIdentity) ||
+              {((simulated && lockName) ||
                 profile.authentication !== "unauthenticated_loopback") && (
                 <div className="form-field">
                   <label>
