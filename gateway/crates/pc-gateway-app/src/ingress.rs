@@ -3454,7 +3454,16 @@ pub(crate) mod tests {
             .await
             .unwrap()
             .unwrap();
-        let spans = payload["resourceSpans"][0]["scopeSpans"][0]["spans"]
+        let resource_spans = payload["resourceSpans"].as_array().unwrap();
+        assert_eq!(resource_spans.len(), 1);
+        let attributes = resource_spans[0]["resource"]["attributes"]
+            .as_array()
+            .unwrap();
+        assert!(attributes.iter().any(|attribute| {
+            attribute["key"] == "service.name"
+                && attribute["value"]["stringValue"] == "powercontext-gateway"
+        }));
+        let spans = resource_spans[0]["scopeSpans"][0]["spans"]
             .as_array()
             .unwrap();
         let names: Vec<_> = spans

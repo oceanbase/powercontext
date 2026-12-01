@@ -259,6 +259,10 @@ impl SpanProcessor for CompletedCalls {
     fn shutdown_with_timeout(&self, timeout: Duration) -> OTelSdkResult {
         self.0.shutdown_with_timeout(timeout)
     }
+
+    fn set_resource(&mut self, resource: &Resource) {
+        self.0.set_resource(resource);
+    }
 }
 
 #[derive(Clone, Copy)]
