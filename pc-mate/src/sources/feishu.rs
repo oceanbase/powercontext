@@ -574,4 +574,30 @@ mod tests {
         assert_eq!(trigger.text, "确认写入 act_1 0a1b2c3d4e5f");
         assert_eq!(trigger.channel.chat_id.as_deref(), Some("oc_approvals"));
     }
+
+    #[test]
+    fn a_mentioned_group_approval_is_parsed_from_the_incoming_message() {
+        let event = serde_json::json!({
+            "event": {
+                "sender": {"sender_id": {"open_id": "ou_alice"}, "sender_type": "user"},
+                "message": {
+                    "message_id": "om_6",
+                    "chat_id": "oc_team",
+                    "chat_type": "group",
+                    "message_type": "text",
+                    "content": "{\"text\":\"@_user_1 确认写入 act_1 0a1b2c3d4e5f\"}",
+                    "mentions": [
+                        {"key":"@_user_1","id":{"open_id":"ou_bot"},"name":"PC-Mate"}
+                    ],
+                    "create_time": "1790000000000"
+                }
+            }
+        });
+        let trigger = parse_event(&event, &config()).unwrap();
+        assert_eq!(trigger.text, "@PC-Mate 确认写入 act_1 0a1b2c3d4e5f");
+        assert_eq!(trigger.message.as_deref(), Some(trigger.text.as_str()));
+        assert_eq!(trigger.command_text(), "确认写入 act_1 0a1b2c3d4e5f");
+        let approval = crate::outbox::parse_approval(trigger.command_text()).unwrap();
+        assert_eq!(approval.action_id, "act_1");
+    }
 }

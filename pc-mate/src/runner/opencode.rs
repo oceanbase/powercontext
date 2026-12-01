@@ -53,8 +53,9 @@ impl AgentRunner for OpencodeRunner {
                  still available for a manual run."
             );
         }
-        // Point OpenCode at an empty config so a user or project MCP server cannot expose write
-        // tools to a run that is supposed to be read-only.
+        // Only the explicit writable path reaches here. An empty config still keeps user and project
+        // MCP servers from adding tools to that manual run; the built-in edit/write/bash tools remain
+        // available by design and are why read-only work is refused above.
         let hidden = run.cwd.join(".pc-mate");
         tokio::fs::create_dir_all(&hidden).await?;
         let empty_config = hidden.join("opencode-empty.json");

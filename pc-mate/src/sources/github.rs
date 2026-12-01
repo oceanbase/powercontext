@@ -114,6 +114,101 @@ struct InstallationRepository {
     full_name: String,
 }
 
+fn issue_is_eligible(
+    issue: &Issue,
+    ignored: &BTreeSet<String>,
+    allowed: &BTreeSet<String>,
+    own_login: &str,
+) -> bool {
+    // A pull request is not a support case. It is read by the same API, but it must not become a
+    // triage trigger and start a second case for the same change.
+    if issue.pull_request.is_some() {
+        return false;
+    }
+    let author = issue.user.login.as_str();
+    if !is_human_login(author)
+        || author.eq_ignore_ascii_case(own_login)
+        || (!allowed.is_empty() && !allowed.contains(&author.to_ascii_lowercase()))
+    {
+        return false;
+    }
+    !issue
+        .labels
+        .iter()
+        .any(|label| ignored.contains(&label.name.to_ascii_lowercase()))
+}
+
+/// Map one GitHub issue and its comments to a trigger.
+///
+/// Kept separate from the HTTP reads so the payload-to-message mapping can be tested without a
+/// network: the command must come from the comment body, not from the assembled model context.
+fn trigger_from_issue(
+    issue: &Issue,
+    comments: &[Comment],
+    repository: &str,
+    ignored: &BTreeSet<String>,
+    allowed: &BTreeSet<String>,
+    own_login: &str,
+) -> Option<Trigger> {
+    if !issue_is_eligible(issue, ignored, allowed, own_login) {
+        return None;
+    }
+    let author = issue.user.login.as_str();
+    let latest = comments.last();
+    if latest
+        .map(|comment| comment.user.login.eq_ignore_ascii_case(own_login))
+        .unwrap_or(false)
+    {
+        return None;
+    }
+    let actor = latest
+        .map(|comment| comment.user.login.as_str())
+        .filter(|login| is_human_login(login) && !login.eq_ignore_ascii_case(own_login))
+        .unwrap_or(author);
+    if !allowed.is_empty() && !allowed.contains(&actor.to_ascii_lowercase()) {
+        return None;
+    }
+    let at = latest
+        .map(|comment| parse_time(&comment.created_at))
+        .unwrap_or_else(|| parse_time(&issue.updated_at));
+    let latest_comment_id = latest.map(|comment| comment.id);
+    // The comment body is what the actor said. `body_text` below is built for the model, so an
+    // approval instruction appended at the end of it would never be a command in its own right.
+    let message = latest
+        .and_then(|comment| comment.body.as_deref())
+        .map(str::trim)
+        .filter(|body| !body.is_empty())
+        .map(str::to_string);
+    let mut body_text = String::new();
+    if let Some(body) = issue.body.as_deref().filter(|body| !body.trim().is_empty()) {
+        body_text.push_str(body);
+    }
+    if let Some(comment) = latest {
+        let body = comment.body.as_deref().unwrap_or("").trim();
+        if !body.is_empty() {
+            if !body_text.is_empty() {
+                body_text.push_str("\n\n");
+            }
+            body_text.push_str(&format!(
+                "\n\nLatest comment by @{} at {}:\n{}",
+                comment.user.login, comment.created_at, body
+            ));
+        }
+    }
+    Some(Trigger::github(
+        repository,
+        issue.number,
+        &issue.title,
+        &body_text,
+        actor,
+        at,
+        issue.html_url.clone(),
+        &issue.updated_at,
+        latest_comment_id,
+        message,
+    ))
+}
+
 impl GithubSource {
     pub fn from_settings(settings: &Settings) -> Self {
         Self::new(settings.github.clone())
@@ -173,83 +268,20 @@ impl GithubSource {
             .collect::<BTreeSet<_>>();
         let mut triggers = Vec::new();
         for issue in issues {
-            // A pull request is not a support case. It is read by the same API, but it must not
-            // become a triage trigger and start a second case for the same change.
-            if issue.pull_request.is_some() {
-                continue;
-            }
             if triggers.len() >= limit {
                 break;
             }
-            let author = issue.user.login.as_str();
-            if !is_human_login(author)
-                || author.eq_ignore_ascii_case(&own_login)
-                || (!allowed.is_empty() && !allowed.contains(&author.to_ascii_lowercase()))
-            {
-                continue;
-            }
-            if issue
-                .labels
-                .iter()
-                .any(|label| ignored.contains(&label.name.to_ascii_lowercase()))
-            {
+            // Keep the cheap filters before the comments request: a PR, a bot author or an ignored
+            // label must not cost an extra API call.
+            if !issue_is_eligible(&issue, &ignored, &allowed, &own_login) {
                 continue;
             }
             let comments = self.latest_comments(issue.number).await.unwrap_or_default();
-            let latest = comments.last();
-            if latest
-                .map(|comment| comment.user.login.eq_ignore_ascii_case(&own_login))
-                .unwrap_or(false)
-            {
-                continue;
+            if let Some(trigger) = trigger_from_issue(
+                &issue, &comments, repository, &ignored, &allowed, &own_login,
+            ) {
+                triggers.push(trigger);
             }
-            let actor = latest
-                .map(|comment| comment.user.login.as_str())
-                .filter(|login| is_human_login(login) && !login.eq_ignore_ascii_case(&own_login))
-                .unwrap_or(author);
-            if !allowed.is_empty() && !allowed.contains(&actor.to_ascii_lowercase()) {
-                continue;
-            }
-            let at = latest
-                .map(|comment| parse_time(&comment.created_at))
-                .unwrap_or_else(|| parse_time(&issue.updated_at));
-            let latest_comment_id = latest.map(|comment| comment.id);
-            // The comment body is what the actor said. `body_text` below is built for the model, so a
-            // `确认写入 …` line at the end of it would never be a command in its own right.
-            let message = latest
-                .and_then(|comment| comment.body.as_deref())
-                .map(str::trim)
-                .filter(|body| !body.is_empty())
-                .map(str::to_string);
-            let mut body_text = String::new();
-            if let Some(body) = issue.body.as_deref().filter(|body| !body.trim().is_empty()) {
-                body_text.push_str(body);
-            }
-            if let Some(comment) = latest {
-                let body = comment.body.as_deref().unwrap_or("").trim();
-                if !body.is_empty() {
-                    if !body_text.is_empty() {
-                        body_text.push_str("\n\n");
-                    }
-                    body_text.push_str(&format!(
-                        "\n\nLatest comment by @{} at {}:\n{}",
-                        comment.user.login, comment.created_at, body
-                    ));
-                }
-            }
-            let trigger = Trigger::github(
-                repository,
-                issue.number,
-                &issue.title,
-                &body_text,
-                actor,
-                at,
-                issue.html_url,
-                &issue.updated_at,
-                latest_comment_id,
-                message,
-            );
-            triggers.push(trigger);
         }
         Ok(GithubPoll {
             triggers,
@@ -674,5 +706,34 @@ mod tests {
                 remote_id: Some("https://github.com/o/r/issues/1".to_string())
             }
         );
+    }
+
+    #[test]
+    fn poll_maps_the_latest_comment_to_the_command_message() {
+        let issues: Vec<Issue> = serde_json::from_str(
+            r#"[{"number":7,"title":"Fix startup","body":"body","updated_at":"2026-11-30T00:00:00Z","html_url":"https://example/7","user":{"login":"alice"},"labels":[],"pull_request":null}]"#,
+        )
+        .unwrap();
+        let comments: Vec<Comment> = serde_json::from_str(
+            r#"[{"id":11,"body":"确认写入 act_1 deadbeef","created_at":"2026-11-30T00:01:00Z","user":{"login":"alice"}}]"#,
+        )
+        .unwrap();
+        let ignored = std::collections::BTreeSet::new();
+        let allowed = std::collections::BTreeSet::new();
+        let trigger = trigger_from_issue(
+            &issues[0],
+            &comments,
+            "oceanbase/powercontext",
+            &ignored,
+            &allowed,
+            "pc-mate[bot]",
+        )
+        .unwrap();
+        assert_eq!(trigger.message.as_deref(), Some("确认写入 act_1 deadbeef"));
+        assert_eq!(trigger.command_text(), "确认写入 act_1 deadbeef");
+        // The assembled context still buries the command under a `Latest comment by` header.
+        assert!(crate::outbox::parse_approval(&trigger.text).is_none());
+        let approval = crate::outbox::parse_approval(trigger.command_text()).unwrap();
+        assert_eq!(approval.action_id, "act_1");
     }
 }

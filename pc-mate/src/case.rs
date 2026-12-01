@@ -503,11 +503,12 @@ pub enum ConfirmationAttempt {
     Incomplete(Vec<&'static str>),
 }
 
-/// Parse `确认解决 版本=… 环境=… 结果=… 证据=…` (or the English keys) out of a message.
+/// Parse a resolution command with version, environment, result and evidence fields out of a
+/// message; the Chinese and English spellings are both accepted.
 ///
-/// Deliberately not fuzzy. A sentence that merely contains "已解决" must never resolve a case, and a
-/// confirmation missing the version, the observation or the evidence is reported as incomplete rather
-/// than completed with invented values.
+/// Deliberately not fuzzy. A sentence that merely contains a resolution phrase must never resolve a
+/// case, and a confirmation missing the version, the observation or the evidence is reported as
+/// incomplete rather than completed with invented values.
 pub fn parse_confirmation(text: &str) -> Option<ConfirmationAttempt> {
     let body = strip_leading_mention(text);
     let mut rest = body.trim();

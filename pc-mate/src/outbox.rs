@@ -357,11 +357,12 @@ pub struct ApprovalInput {
     pub token: String,
 }
 
-/// Parse `确认写入 <action-id> <token>` (or `approve <action-id> <token>`) out of a message.
+/// Parse an approval command (`approve <action-id> <token>` and its Chinese spelling) out of a
+/// message.
 ///
-/// Strict on purpose. A message that merely contains 确认 must not approve anything, and a trailing
-/// word — "确认写入 act_1 abc123 快点" — is a different sentence, not an approval, so it is refused
-/// rather than read generously.
+/// Strict on purpose. A message that merely contains the approval word must not approve anything,
+/// and a trailing word after an otherwise complete command is a different sentence, not an approval,
+/// so it is refused rather than read generously.
 pub fn parse_approval(text: &str) -> Option<ApprovalInput> {
     // A Feishu group message must mention the bot to reach the parser, so the mention is dropped
     // before the strict match. Cutting it here rather than at the call site keeps every entry point

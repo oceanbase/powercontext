@@ -527,8 +527,9 @@ impl App {
 
     /// Apply a typed command instead of asking a model what to do.
     ///
-    /// Both commands are exact-match on purpose: a fuzzy reading of "已解决" would let chatter resolve
-    /// a problem, and a fuzzy reading of "确认写入" would let a sentence approve a publication.
+    /// Both commands are exact-match on purpose: a fuzzy reading of a resolution phrase would let
+    /// chatter resolve a problem, and a fuzzy reading of an approval phrase would let a sentence
+    /// approve a publication.
     ///
     /// The text is `Trigger::command_text` — the message the actor sent — because the assembled
     /// triage context puts an issue title and a `Latest comment by …` header in front of the comment,

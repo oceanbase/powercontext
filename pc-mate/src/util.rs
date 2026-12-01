@@ -149,9 +149,9 @@ pub fn parse_time(value: &str) -> DateTime<Utc> {
 
 /// Drop a leading `@bot` token. The mention decides routing; it is not part of the command.
 ///
-/// A Feishu group message reaches the parser as `@PC-Mate 确认写入 …` and a GitHub comment does not
-/// carry a mention at all, so both shapes are normalized here before a strict command match. The
-/// mention is not removed from the model context, only from the text that is parsed as a command.
+/// A Feishu group message reaches the parser with a leading `@PC-Mate` mention, while a GitHub
+/// comment carries no mention at all, so both shapes are normalized here before a strict command
+/// match. The mention is not removed from the model context, only from the text parsed as a command.
 pub fn strip_leading_mention(text: &str) -> &str {
     let trimmed = text.trim_start();
     if let Some(position) = trimmed.find(char::is_whitespace) {
