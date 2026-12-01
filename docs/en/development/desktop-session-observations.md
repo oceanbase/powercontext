@@ -9,7 +9,7 @@ Desktop owns an in-memory observation window under [#2107](https://github.com/oc
 Collection starts with the native host and does not depend on opening Observation. The typed native commands
 `session_summary`, `reset_session_observations`, and `preview_session_diagnostics` require the trusted main window
 and its capability. They remain available without an active connection or usable profile storage. They do not issue
-HTTP requests, probe readiness, launch diagnostics, write the clipboard, or upload anything. Observation → This session reads these native projections and offers an explicit preview/copy interaction.
+HTTP requests, probe readiness, write the clipboard, or upload anything. Observation → This session reads these native projections and offers an explicit preview/copy interaction.
 
 ## Measurement units and coverage
 
@@ -36,7 +36,7 @@ request time, not Server processing time; user-operation latency is native actio
 observation, not global Server/Agent tracing or authoritative evidence of persistence. The application connects the
 native Ops bridge to the same collector (`coverage.installerOps` is true), independently of connection-state storage.
 Its allowlisted snapshots appear in the separate `installerOps` section described below. An unattached collector
-reports false and the UI shows unavailable coverage, not zero setup failures. Local CLI diagnostics are excluded.
+reports false and the UI shows unavailable coverage, not zero setup failures.
 
 ## Outcomes
 

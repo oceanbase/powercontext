@@ -104,11 +104,8 @@ package 和 gateway。
 
 ### 选择 Core 目标
 
-在任何隐私模式下（包括 `disabled`），Core 都需要为 `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` 指定的 profile
-配置目标。请将该变量设为包含 Pi 获准 endpoint、模型和协议的 Responses profile。没有该 profile 时，Core
-以 `target_unsupported` 暂缓每个请求，gateway 对每一轮都返回 HTTP 400。见[配置受支持的目标](../operate/inference-protection.md#配置受支持的目标)。
-
-Pi 发送输出上限（`max_output_tokens`，取自模型的 `maxTokens`）、`store: false`，以及（除非 `PI_CACHE_RETENTION=none`）
+Core 需要为 `PC_GATEWAY_UPSTREAM_PROFILE` 指定的 profile（未设置时为 `default`）配置目标。Pi
+发送输出上限（`max_output_tokens`，取自模型的 `maxTokens`）、`store: false`，以及（除非 `PI_CACHE_RETENTION=none`）
 `prompt_cache_key`，因此目标满足以下条件时，enforcing 模式的 Core 会放行它的请求：
 
 - 声明 `context_window_tokens`、不小于 Pi 模型 `maxTokens` 的 `max_output_tokens`，以及 `validated_utf8_token_bound`；
@@ -154,7 +151,7 @@ export POWERCONTEXT_SERVER_INFERENCE_PROTECTION='{
       "baseUrl": "http://127.0.0.1:8787/gateway/v1",
       "api": "openai-responses",
       "apiKey": "$PC_GATEWAY_KEY",
-      "models": [{ "id": "approved-model", "contextWindow": 400000, "maxTokens": 32000 }]
+      "models": [{ "id": "approved-model", "contextWindow": 80000, "maxTokens": 32000 }]
     }
   }
 }
@@ -162,6 +159,22 @@ export POWERCONTEXT_SERVER_INFERENCE_PROTECTION='{
 
 在启动 Pi 的环境中，把 gateway 的 `PC_GATEWAY_API_KEY` 的值导出为 `PC_GATEWAY_KEY`，然后用 `/model` 或
 `pi --provider powercontext-gateway --model approved-model` 选择这个模型。
+
+gateway 接受的模型请求最多为 1 MiB，按注入上下文并加入成本指引之后的大小计算，配置无法提高这个上限；
+见 [Gateway 字节容量](../operate/deploy-server.md#gateway-字节容量)。到达时就超过上限的请求以 HTTP 413 失败，
+因注入或成本指引而超过上限的请求在调用模型之前以 HTTP 403 `request_payload_too_large` 失败。
+enforcing 模式的 Core 的窗口检查更严格：它把每个字节计为一个 token，
+因此示例目标会以 `context_window_exceeded` 暂缓超过约 368,000 字节（400000 减去 32000 的输出上限）的请求。
+Pi 在每个请求中发送会话的完整历史，因此长会话会达到这些上限，除非 Pi 先压缩会话。
+请把 `contextWindow` 设得足够低，让 Pi 在请求接近这些上限之前就压缩。
+
+根据源码，Pi 0.82.1 在模型上一次报告的上下文超过 `contextWindow` 减去 `compaction.reserveTokens`（默认 16384）时压缩，
+报告的上下文包括工具定义和 system prompt。Pi 在每个提示词的运行结束后、下一个提示词之前检查，
+不在工具循环的各个模型请求之间检查。因此示例中的 `80000` 会在超过 63,616 个 token 时压缩，
+按每个 token 约四个 UTF-8 字节计约为 254 KB，示例目标上限的其余部分留给注入的上下文、成本指引、JSON 开销和一个提示词内的工具结果。
+Core 不处于 enforcing 模式时只有 1 MiB 上限，`128000` 会在超过 111,616 个 token、约 446 KB 时压缩。
+这些值是根据 Pi 的源码和这些上限推算的，没有实际测量。值过小会让 Pi 频繁压缩，
+因为压缩之后的请求仍包含工具定义、system prompt、摘要和约 20000 个最近的 token（`compaction.keepRecentTokens`）。
 
 请使用 Responses API。Pi 总是流式请求。在 Responses 路由上，gateway 以非流式方式调用模型，
 再把检查通过的响应以流的形式重放给 Pi，因此这一轮能够完成并被采集。在 Chat Completions 路由（`openai-completions`）上，
@@ -220,20 +233,21 @@ gateway 不会替换这段文本，因此 Core 拒绝该请求，压缩或分支
 
 以组合部署（`PC_GATEWAY_CORE_UDS`）运行 gateway，它默认注入带有会话标识的请求。设置：
 
-- 将 `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` 设为 Pi Responses 路由使用的 Core profile。不要设置
-  `PC_GATEWAY_UPSTREAM_URL*`；这些旧变量会阻止启动。将 `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` 设为供应商密钥，
-  将 `PC_GATEWAY_API_KEY` 设为 Pi 发送的密钥，将 `PC_GATEWAY_CORE_TOKEN` 设为 Gateway 服务凭据，并设置
-  `PC_GATEWAY_SEDIMENT=on`。Core 的访问控制必须为 `enforced`；在 Pi 的请求所选的每个 Scope 上为服务身份授予
-  `gateway.user`，即 package 发送的每个 workspace Scope 和 `PC_GATEWAY_DEFAULT_SCOPE`，并在 Server 上授予
-  `server.observer`。开启采集时，再在这些 Scope 上授予 `scope.contributor`。
-  绑定命令见[网关模型目标](../operate/deploy-server.md#网关模型目标)。
+- `PC_GATEWAY_UPSTREAM_URL_RESPONSES` 设为目标的 `endpoint`，`PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` 设为供应商密钥。
+  未设置 URL 时，Responses 路由返回 HTTP 501 `responses_route_disabled`。
+- `PC_GATEWAY_API_KEY` 设为 Pi 作为 `apiKey` 发送的密钥。监听非回环地址时必须设置。
+- Core 启用鉴权时，把 `PC_GATEWAY_CORE_TOKEN` 设为经过认证的服务身份。请在
+  `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID`（默认 `powercontext`）对应的 Server 资源上授予它 `server.observer`，
+  并在 `PC_GATEWAY_DEFAULT_SCOPE` 以及 package 发送的每个 workspace Scope 上授予
+  `scope.contributor`（包含 `scope.read`）。本指南会启用采集，因此请使用 `scope.contributor` 而不是 `scope.viewer`。
+  见[网关认证边界](../operate/deploy-server.md#网关认证边界)。
+- `PC_GATEWAY_SEDIMENT=on`，让 gateway 把每个完成的轮次采集为 Source。
 - `PC_GATEWAY_DEFAULT_SCOPE` 设为不带 Scope 请求头的请求所用的 Scope。未设置 `POWERCONTEXT_PI_GATEWAY_PROVIDER` 时，
   把它设为 package 为该 workspace 解析的 Scope，`/pc` 会打印这个 Scope。
 
 gateway 密钥不限制请求选择哪个 Scope：任何能调用 gateway 的客户端，
-都能选择 gateway 服务身份持有 `gateway.user` 的任何 Scope，Core 以这个身份检查每个请求。
-Pi 在新的 workspace 中工作之前，请先在它的 Scope 上授予这些角色。对于没有授权或不存在的 Scope，Core 拒绝检查，
-gateway 返回 HTTP 503 `gate_paused`，不调用模型。
+都能选择 gateway 的 Core 凭据可访问的任何 Scope。见[Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。
+Core 启用鉴权时，请在 Pi 进入新的 workspace 工作之前，先在它的 Scope 上授予这些角色。
 gateway 的鉴权设置和请求大小上限见[部署 Server](../operate/deploy-server.md#网关认证边界)。
 
 ## 使用显式工具和命令
