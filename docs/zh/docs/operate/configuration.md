@@ -532,7 +532,7 @@ Experience 孵化使用独立的 Supervisor binding 和持久化 Source cursor�
 
 ### 按 Scope 自动审批
 
-下面两个配置项分别列出允许自动审批的 Scope ID，均默认为空列表。将示例 ID 替换为实际 Scope ID，在所有 API 和后台进程应用相同配置并重启。
+下面两个配置项分别列出允许自动审批的 Scope ID，均默认为空列表。开启自动审批前，先更新会读候选或生成结果的客户端，使其支持审批身份字段和生成结果的 `approved` 状态。将示例 ID 替换为实际 Scope ID，在所有 API 和后台进程应用相同配置并重启。
 
 ```dotenv
 POWERCONTEXT_SERVER_RUNTIME_EXPERIENCE_AUTO_APPROVE_SCOPES='["SCOPE_ID"]'

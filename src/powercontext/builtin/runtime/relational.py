@@ -432,25 +432,30 @@ class _ScopedServices:
         if not eligible or candidate.target is not None:
             return candidate
         security = self.approval_security
-        try:
-            async with connection.begin_nested():
-                review = self.review(connection)
-                actor = "runtime"
-                owner = None
-                if security is not None:
-                    if not security.access.supports_write_transaction(connection.engine):
-                        return candidate
-                    owner, authorize = await security.automatic_reviewer(connection, self.scope_id, candidate)
-                    review.configure_authorization(authorize, nullcontext)
-                    actor = f"{security.principal.type}:{security.principal.id}"
-                approved = await review.approve(candidate.candidate_id, candidate.version)
-                if security is not None and owner is not None:
-                    await security.record_approved_owner(connection, self.scope_id, approved, owner)
-                approved = approved.model_copy(update={"auto_approved_by": actor})
-                await store_candidate_provenance(connection, self.scope_id, approved)
-                return approved
-        except (AccessDeniedError, AccessUnavailableError, InvalidCandidateError, EvidenceResolutionError):
-            return candidate
+        audit_context = nullcontext()
+        if security is not None:
+            if not security.access.supports_write_transaction(connection.engine):
+                return candidate
+            # Flush the decision on the current transaction after the approval savepoint closes.
+            audit_context = security.access.with_connection(connection).defer_decision_audit()
+        async with audit_context:
+            try:
+                async with connection.begin_nested():
+                    review = self.review(connection)
+                    actor = "runtime"
+                    owner = None
+                    if security is not None:
+                        owner, authorize = await security.automatic_reviewer(connection, self.scope_id, candidate)
+                        review.configure_authorization(authorize, nullcontext)
+                        actor = f"{security.principal.type}:{security.principal.id}"
+                    approved = await review.approve(candidate.candidate_id, candidate.version)
+                    if security is not None and owner is not None:
+                        await security.record_approved_owner(connection, self.scope_id, approved, owner)
+                    approved = approved.model_copy(update={"auto_approved_by": actor})
+                    await store_candidate_provenance(connection, self.scope_id, approved)
+                    return approved
+            except (AccessDeniedError, AccessUnavailableError, InvalidCandidateError, EvidenceResolutionError):
+                return candidate
 
     def generation(self) -> ReviewedGenerationService:
         review = self.review()

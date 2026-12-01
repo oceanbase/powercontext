@@ -193,7 +193,7 @@ def _generate_models(
     evidence_models = _candidate_evidence_models(contract_schemas)
     source = _with_nested_model_defaults(f"{result.rstrip()}\n")
     source = _with_code_validation(source, contract_schemas)
-    source = _with_source_locator_validation(source, contract_schemas)
+    source = _with_wire_compatible_defaults(source, contract_schemas)
     source = _with_exclusive_fields(source, exclusive_schemas)
     source = _with_artifact_search_validation(source, contract_schemas)
     source = _with_family_dispatch(source, contract_schemas)
@@ -389,15 +389,20 @@ def _with_code_validation(source: str, schemas: dict[str, Schema | Reference]) -
     return source
 
 
-def _with_source_locator_validation(source: str, schemas: dict[str, Schema | Reference]) -> str:
-    """Keep Source positions bounded and absent locators byte-compatible with old references."""
+def _with_wire_compatible_defaults(source: str, schemas: dict[str, Schema | Reference]) -> str:
+    """Omit absent extension fields for older readers and validate Source line ranges."""
 
     for name, schema in schemas.items():
         if not isinstance(schema, Schema):
             continue
         is_range = (schema.model_extra or {}).get("x-powercontext-source-line-range")
-        field = "heading_path" if is_range else "locator"
-        if not is_range and name not in {"SourceReference", "SourceTypeReference", "DreamSourceReference"}:
+        if is_range:
+            field = "heading_path"
+        elif name in {"SourceReference", "SourceTypeReference", "DreamSourceReference"}:
+            field = "locator"
+        elif name == "Candidate":
+            field = "auto_approved_by"
+        else:
             continue
         header = f"class {name}(BaseModel):"
         start = source.find(header)

@@ -56,7 +56,7 @@ from powercontext.http import (
 )
 from powercontext.http._generated.models import PreparedContext
 from powercontext.server.factory import create_server_app
-from powercontext.server.settings import McpConfig, ServerSettings
+from powercontext.server.settings import DashboardConfig, McpConfig, ServerSettings
 from powercontext.sources import Source, SourceRef
 from tests.e2e.atomic_memory_migration_backend import MigrationBackend
 
@@ -153,6 +153,7 @@ def _app(database: Path, *, auto_scopes: tuple[str, ...] = ()):
                 experience_auto_approve_scopes=auto_scopes,
             ),
             inference=InferenceConfig(generation_model="test"),
+            dashboard=DashboardConfig(enabled=True),
             mcp=McpConfig(enabled=False),
         ),
     )
@@ -241,6 +242,11 @@ def test_scheduler_incubates_task_outcome_once_and_preserves_review_gating(
             assert (candidates[0].result_artifact is not None) == auto_approve
             assert candidates[0].auto_approved_by == ("runtime" if auto_approve else None)
             assert (prepared.status != "empty") == auto_approve
+            params = {"scope": scope_id, "candidate_id": candidates[0].candidate_id, "view": "history", "lang": "en"}
+            for path in ("/dashboard/review", "/dashboard/review/inspect"):
+                page = await transport.get(path, params=params)
+                assert page.status_code == 200, page.text
+                assert ("Automatically approved by runtime" in page.text) == auto_approve
 
         restored = _app(database)
         async with (

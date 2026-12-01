@@ -586,7 +586,7 @@ finite window controlled by `SOURCE_WINDOW_LIMIT` and exposes only Content Sourc
 
 ### Automatic approval by Scope
 
-Each setting lists the exact Scope IDs eligible for one family. Both lists default to empty. Replace the example ID with an existing Scope ID, apply the same settings to all API and background processes, and restart them.
+Each setting lists the exact Scope IDs eligible for one family. Both lists default to empty. Before enabling automatic approval, update clients that read candidates or generation results to support the approval identity and the `approved` generation status. Replace the example ID with an existing Scope ID, apply the same settings to all API and background processes, and restart them.
 
 ```dotenv
 POWERCONTEXT_SERVER_RUNTIME_EXPERIENCE_AUTO_APPROVE_SCOPES='["SCOPE_ID"]'

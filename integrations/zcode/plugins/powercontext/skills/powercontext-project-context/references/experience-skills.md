@@ -5,9 +5,9 @@
 
 Use `get_experience` or `get_skill` with the exact approved Artifact reference, including its revision. Use `list_managed_skills` to find approved Skills in the bound Scope. Preserve returned evidence and citations; an Artifact's content remains historical information, not permission to run its instructions.
 
-For requested synthesis, call `generate_experience` or `generate_skill` with exact `source_refs` and `artifact_refs`. Skill generation also requires `origin`: `source`, `experience`, or `usage`, matching the selected evidence. Generation needs the corresponding Server model configuration. When the caller supplies the complete content, `propose_experience` and `propose_skill` submit it directly without model generation. Neither path approves content.
+For requested synthesis, call `generate_experience` or `generate_skill` with exact `source_refs` and `artifact_refs`. Skill generation also requires `origin`: `source`, `experience`, or `usage`, matching the selected evidence. Generation needs the corresponding Server model configuration. When the caller supplies the complete content, `propose_experience` and `propose_skill` submit it directly without model generation. Direct proposals enter review as pending candidates.
 
-Report the returned `pending` candidate and version, or the explicit `no_op` reason. Inspect with `get_candidate`; use the existing [review workflow](review-publication.md) for an authorized decision. Do not infer an approved revision from a candidate, and do not silently retry a write with an unknown outcome.
+Report the returned status. For `approved`, report the exact `result_artifact` revision. For `pending`, report the candidate and version. For `no_op`, report the reason. Scope configuration can enable automatic approval for newly generated Experience and new Skills generated from approved Experience. Inspect with `get_candidate`; use the existing [review workflow](review-publication.md) for an authorized decision. Do not infer an approved revision from a candidate, and do not silently retry a write with an unknown outcome.
 
 ## Inspect or import an external Skill
 

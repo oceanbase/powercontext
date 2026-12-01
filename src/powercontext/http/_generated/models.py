@@ -6688,7 +6688,7 @@ class Candidate(BaseModel):
         Field(
             description="Identity that automatically approved this version under its Scope and family configuration."
         ),
-    ] = None
+    ] = Field(default=None, exclude_if=lambda value: value is None)
     audit: CandidateAudit | None = None
     permissions: Annotated[
         CandidatePermissions | None,

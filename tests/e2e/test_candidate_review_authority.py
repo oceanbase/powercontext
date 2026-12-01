@@ -341,10 +341,24 @@ def test_configured_reviewer_requires_its_own_grant_for_automatic_publication(tm
             ):
                 manual = await _submit_candidate(agent, scope_id, "experience")
                 assert manual["status"] == "pending"
+                assert "auto_approved_by" not in manual
                 payload = {"scope_id": scope_id, "source_refs": manual["source_refs"], "artifact_refs": []}
                 denied = await agent.post("/v1/experience/generate", json=payload)
                 assert denied.is_success, denied.text
                 assert denied.json()["status"] == "pending"
+                assert "auto_approved_by" not in denied.json()["candidate"]
+                audit = await admin.post(
+                    "/v1/access/audit/list",
+                    json={"resource": {"type": "scope", "scope_id": scope_id}, "action": "scope.review"},
+                )
+                assert audit.is_success, audit.text
+                assert any(
+                    event["operation"] == "auto_approve_candidate"
+                    and event["principal"]["type"] == "service"
+                    and event["principal"]["id"] == "automatic-reviewer"
+                    and event["allowed"] is False
+                    for event in audit.json()["items"]
+                )
                 grant = await admin.post(
                     "/v1/access/bindings/create",
                     json={
