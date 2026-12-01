@@ -119,9 +119,8 @@ Kimi 会把一些提醒作为单独的用户消息放在提示词之后：会话
 
 ### 选择 Core target
 
-在任何隐私模式下（包括 `disabled`），Core 都需要为 `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` 指定的 profile
-配置 target。请将该变量设为 endpoint、`openai-responses` 协议和模型都与 Kimi 请求一致的 Responses profile。
-请把 Kimi 模型条目的 `model` 设为该 target 的模型；请求其他模型时，请求会在发出前被拒绝。
+任何隐私模式下，Core 都需要为 `PC_GATEWAY_UPSTREAM_PROFILE` 指定的 profile（未设置时为 `default`）配置 target。
+没有 target 时，Core 以 `target_unsupported` 暂缓每个请求，gateway 返回 HTTP 400。
 见[配置受支持的目标](../operate/inference-protection.md#配置受支持的目标)。
 
 Kimi 发送 `max_output_tokens`、`store: false`，并把会话 ID 作为 `prompt_cache_key` 发送，因此当 target 声明
@@ -181,7 +180,8 @@ gateway 使用该请求头指定的 Scope；未发送该请求头时使用 `PC_G
 因此一个 provider 条目只选择一个 Scope。请让两者保持一致：运行 setup 时把 `--scope-id` 设为该请求头的 Scope，
 或为每个项目添加一个 provider 条目。
 `node "<Kimi home>/plugins/managed/powercontext/scripts/scope.mjs" resolve --cwd /absolute/project`
-会输出插件当前的 `scope_id`。
+会输出插件当前的 `scope_id`。任何能调用 gateway 的客户端，都能选择 gateway 的 Core 凭据可访问的任何 Scope。
+见[Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。
 
 在组合部署（`PC_GATEWAY_CORE_UDS`）中，gateway 用客户端自己的凭据把 Core API 请求转发给 Core，因此插件的 Server
 URL（Hook 和 MCP 工具共用）可以是 gateway 的地址。
@@ -211,18 +211,14 @@ MCP 工具和 Skill 照常工作，它们不返回 prepared-context 块。发送
 
 ### 配置 gateway
 
-- 把 `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` 设为 Kimi Responses 路由使用的 Core profile；未设置时，
-  该路由返回 HTTP 501 `responses_route_disabled`。不要设置 `PC_GATEWAY_UPSTREAM_URL*`；这些旧变量会阻止启动。
-  把 `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` 设为 provider key，
-  把 `PC_GATEWAY_API_KEY` 设为 Kimi provider 中的 key（即使监听回环地址也必须设置），
-  把 `PC_GATEWAY_CORE_TOKEN` 设为 Gateway 的服务凭据（必须与 `PC_GATEWAY_API_KEY` 不同），
-  并设置 `PC_GATEWAY_SEDIMENT=on`。
-- Core 的访问控制（`POWERCONTEXT_SERVER_ACCESS_MODE`）必须为 `enforced`。
-  它与[选择 Core target](#选择-core-target)中的 enforcing 隐私模式是两回事。
-  为 Gateway 的服务身份授予 Kimi 的 `X-PowerContext-Scope-ID` 请求头所指定 Scope 上的 `gateway.user`；请求省略该请求头时，
-  还要授予 `PC_GATEWAY_DEFAULT_SCOPE` 上的 `gateway.user`。再授予 Server 资源上的 `server.observer`；
-  由于开启了采集，请授予 `scope.contributor`，而不是 `scope.viewer`。
-  绑定命令见[网关模型目标](../operate/deploy-server.md#网关模型目标)。
+- 把 `PC_GATEWAY_UPSTREAM_URL_RESPONSES` 和 `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` 设为 target 的 `endpoint` 和
+  provider key。未设置 URL 时，Responses 路由返回 HTTP 501 `responses_route_disabled`。
+  把 `PC_GATEWAY_API_KEY` 设为 Kimi provider 中的 key（监听非回环地址时必须设置），并设置 `PC_GATEWAY_SEDIMENT=on`。
+- Core 启用鉴权时，把 `PC_GATEWAY_CORE_TOKEN` 设为经过认证的服务身份。请在
+  `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID`（默认 `powercontext`）对应的 Server 资源上授予它 `server.observer`，
+  并在 `PC_GATEWAY_DEFAULT_SCOPE` 以及每个通过 `X-PowerContext-Scope-ID` 选择的 Scope 上授予
+  `scope.contributor`（包含 `scope.read`）。本指南会启用采集，因此请使用 `scope.contributor` 而不是 `scope.viewer`。
+  见[网关认证边界](../operate/deploy-server.md#网关认证边界)。
 - 未发送 `X-PowerContext-Scope-ID` 时，gateway 在 `PC_GATEWAY_DEFAULT_SCOPE` 指定的同一个 Scope 中准备和采集所有会话。
   这种情况下，请把它设为插件的 Scope。
 - 请以组合部署（`PC_GATEWAY_CORE_UDS`）运行 gateway，它默认会向 Kimi 的请求注入上下文。
