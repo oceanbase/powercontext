@@ -15,7 +15,14 @@
  */
 
 import { Field, FieldError, FieldLabel } from "@/components/ui/field";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   ArrowDown,
   ArrowUp,
@@ -548,6 +555,7 @@ export function MemoryWorkspaceContent({
   nativeContext,
   onState,
   submissions,
+  onDraftChange,
 }: {
   language: Language;
   scopeTitle: string;
@@ -558,6 +566,7 @@ export function MemoryWorkspaceContent({
   nativeContext?: ActiveView;
   onState?: (state: DesktopState) => void;
   submissions?: MemorySubmissions;
+  onDraftChange?: (dirty: boolean) => void;
 }) {
   const t = copy[language];
   const [memoriesByScope, setMemoriesByScope] = useState<
@@ -572,6 +581,11 @@ export function MemoryWorkspaceContent({
   const [detailsExpanded, setDetailsExpanded] = useState(false);
   const [adding, setAdding] = useState(false);
   const [draft, setDraft] = useState("");
+  const hasDraft = draft.length > 0;
+  useLayoutEffect(() => {
+    onDraftChange?.(hasDraft);
+    return () => onDraftChange?.(false);
+  }, [hasDraft, onDraftChange]);
   const [addSubmitted, setAddSubmitted] = useState(false);
   const [showBackToTop, setShowBackToTop] = useState(false);
   const [stateNotification, setStateNotification] =

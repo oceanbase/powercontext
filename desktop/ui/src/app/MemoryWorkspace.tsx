@@ -33,6 +33,7 @@ type Props = {
   onOpenExistingServer?: () => void;
   onOpenLocalServer?: () => void;
   contextPending?: boolean;
+  onDraftChange?: (dirty: boolean) => void;
   preview?: boolean;
 };
 
@@ -49,6 +50,7 @@ export function MemoryWorkspace({
   onOpenExistingServer,
   onOpenLocalServer,
   contextPending = false,
+  onDraftChange,
   preview = false,
 }: Props) {
   if (!state || contextPending) return null;
@@ -89,6 +91,7 @@ export function MemoryWorkspace({
       nativeContext={preview ? undefined : active}
       onState={onState}
       submissions={submissions}
+      onDraftChange={onDraftChange}
     />
   );
 }

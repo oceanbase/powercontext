@@ -769,29 +769,22 @@ export function QuickConnectDialog({
   language,
   onState,
   preview = false,
-  open,
   submitDisabled,
-  error,
-  onError: setError,
   onPendingChange: setBusy,
   busy,
   returnFocus,
-  onDismiss,
-  onConnected,
+  onClose,
   title,
 }: Pick<Props, "state" | "language" | "preview"> & {
   onState: (state: DesktopState) => void;
-  open: boolean;
   submitDisabled: boolean;
-  error: unknown;
-  onError: (error: unknown) => void;
   busy: boolean;
   onPendingChange: (pending: boolean) => void;
   returnFocus: () => HTMLElement | null;
-  onDismiss: () => void;
-  onConnected: () => void;
+  onClose: () => void;
   title?: string;
 }) {
+  const [error, setError] = useState<unknown>(null);
   const [name, setName] = useState("");
   const [endpoint, setEndpoint] = useState("http://127.0.0.1:8000");
   const [authentication, setAuthentication] =
@@ -854,7 +847,7 @@ export function QuickConnectDialog({
             (state?.generation ?? 0) + 1,
           ),
         );
-        onConnected();
+        onClose();
         return;
       }
       const saved = await desktopApi.save({
@@ -887,7 +880,7 @@ export function QuickConnectDialog({
         defaultScope.scope_id,
       );
       onState(selected);
-      onConnected();
+      onClose();
     } catch (cause) {
       setError(cause);
       if (!preview) await refreshConnectionState(onState);
@@ -896,8 +889,12 @@ export function QuickConnectDialog({
     }
   }
 
+  function dismiss() {
+    if (!busy) onClose();
+  }
+
   return (
-    <Dialog open={open} onOpenChange={(open) => !open && onDismiss()}>
+    <Dialog open onOpenChange={(open) => !open && dismiss()}>
       <DialogContent returnFocus={returnFocus}>
         <form
           className="quick-connect-form contents"
@@ -908,7 +905,10 @@ export function QuickConnectDialog({
         >
           <DialogHeader>
             <DialogTitle>{dialogTitle}</DialogTitle>
-            <DialogCloseButton label={zh ? "关闭弹窗" : "Close dialog"} />
+            <DialogCloseButton
+              label={zh ? "关闭弹窗" : "Close dialog"}
+              disabled={busy}
+            />
           </DialogHeader>
           <DialogBody>
             {error != null && (
@@ -1118,7 +1118,7 @@ export function QuickConnectDialog({
             <Button
               variant="outline"
               type="button"
-              onClick={onDismiss}
+              onClick={dismiss}
               disabled={busy}
             >
               {zh ? "取消" : "Cancel"}

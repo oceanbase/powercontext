@@ -169,9 +169,11 @@ function DialogFooter({ className, ...props }: React.ComponentProps<"div">) {
 function DialogCloseButton({
   label,
   className,
+  disabled,
 }: {
   label: string;
   className?: string;
+  disabled?: boolean;
 }) {
   return (
     <DialogClose asChild>
@@ -179,6 +181,7 @@ function DialogCloseButton({
         type="button"
         variant="ghost"
         size="icon-sm"
+        disabled={disabled}
         className={cn("col-start-2 row-start-1", className)}
         aria-label={label}
       >
