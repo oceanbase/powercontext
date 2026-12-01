@@ -54,7 +54,8 @@ Saved consent applies only to its saved Server URL and is not reused when the UR
 
 The plugin never derives a Scope ID from the current directory, Git metadata, or a workspace path. It asks the Server
 to resolve the configured explicit Scope first, then an opaque stable binding key derived from Bub's workspace identity,
-and finally the Server default. Only the real Scope returned by the Server is cached and used for recall, capture, and
+then, in a linked Git worktree, the key of the same directory in the main checkout, and finally the Server default. A
+checkout's binding therefore also covers its linked worktrees until a worktree has a binding of its own. Only the real Scope returned by the Server is cached and used for recall, capture, and
 tools.
 
 The recall query is the user's text, trimmed, with recognized credentials, such as `api_key=…` assignments, Bearer
@@ -161,11 +162,26 @@ the mode at startup. See [Context reuse and final admission](../../docs/en/docs/
 ### Configure the gateway
 
 - Set `PC_GATEWAY_UPSTREAM_URL_RESPONSES` and `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` to the provider's Responses
-  endpoint and key, `PC_GATEWAY_API_KEY` to the key Bub sends, `PC_GATEWAY_SEDIMENT=on`, and `PC_GATEWAY_CORE_TOKEN`
-  when Core enforces authentication.
-- The gateway prepares and captures every session in the one Scope that `PC_GATEWAY_DEFAULT_SCOPE` names, not in the
-  Scope this plugin resolves for each workspace. Set `POWERCONTEXT_BUB_SCOPE_ID` and `PC_GATEWAY_DEFAULT_SCOPE` to the
-  same existing Scope, so that `powercontext.search` and `powercontext.remember` use the Scope the gateway fills.
+  endpoint and key, `PC_GATEWAY_API_KEY` to the key Bub sends, and `PC_GATEWAY_SEDIMENT=on`.
+- When Core enforces authentication, set `PC_GATEWAY_CORE_TOKEN` to an authenticated service identity. Grant it
+  `server.observer` on the Server resource for `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID` (default `powercontext`),
+  and, when capture is enabled, `scope.contributor` (which includes `scope.read`) on `PC_GATEWAY_DEFAULT_SCOPE`
+  and on every Scope that requests select with `X-PowerContext-Scope-ID`. Otherwise `scope.viewer` is sufficient for
+  the gateway's read-side calls. See
+  [Gateway authentication boundaries](../../docs/en/docs/operate/deploy-server.md#gateway-authentication-boundaries).
+- The gateway prepares and captures in the Scope that a request selects with `X-PowerContext-Scope-ID`, and uses
+  `PC_GATEWAY_DEFAULT_SCOPE` when the header is absent. Bub 0.6.1 sends the `headers` in `BUB_CLIENT_ARGS` with every
+  model request, so they can select one Scope for every Bub session, not the Scope this plugin resolves for each
+  workspace. Set `POWERCONTEXT_BUB_SCOPE_ID` to an existing Scope, so that `powercontext.search` and
+  `powercontext.remember` use the Scope the gateway fills. Either send that Scope in the header:
+
+  ```bash
+  export BUB_CLIENT_ARGS='{"headers": {"X-PowerContext-Scope-ID": "<scope-id>"}}'
+  ```
+
+  Merge `headers` into any `BUB_CLIENT_ARGS` you already set. Without the header, set `PC_GATEWAY_DEFAULT_SCOPE` to
+  that Scope instead. Any client that can call the gateway can select any Scope that the gateway's Core credential can
+  access; see [Gateway request Scope](../../docs/en/docs/operate/deploy-server.md#gateway-request-scope).
 - Run the gateway in a combined deployment (`PC_GATEWAY_CORE_UDS`), which injects Bub's requests by default. Bub 0.6.1
   sends no per-session header, and headers in `BUB_CLIENT_ARGS` are the same for every session, so the gateway infers
   the conversation from the request instead. Bub sends the session's tape since its last anchor on every request,

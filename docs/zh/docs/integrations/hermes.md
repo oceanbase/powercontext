@@ -63,7 +63,9 @@ Hermes tools。
 
 provider 默认连接 `http://127.0.0.1:8000`。Server 依次解析显式 Scope、持久 session binding、持久 workspace
 binding 和默认 Scope。Hermes 只把 workspace 路径哈希用作外部 binding key，不会根据 profile、user、repository
-或目录生成 Scope ID。
+或目录生成 Scope ID。在没有自己 workspace binding 的 linked Git worktree 中，解析会使用主 checkout 中同一目录的绑定，
+所以 checkout 的绑定也覆盖它的 linked worktree。在 worktree 中建立的绑定优先；在那里绑定或清除，
+只会改动该 worktree 自己的绑定。
 
 ## 配置连接
 
@@ -211,12 +213,36 @@ gateway 在启动时发现 Core 的模式，修改模式后请重启 gateway。
 ### 配置 gateway
 
 - 把 `PC_GATEWAY_UPSTREAM_URL_RESPONSES` 和 `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` 设为供应商的 Responses 端点和密钥，
-  把 `PC_GATEWAY_API_KEY` 设为 Hermes 发送的密钥，设置 `PC_GATEWAY_SEDIMENT=on`；
-  Core 启用鉴权时还要设置 `PC_GATEWAY_CORE_TOKEN`。
-- gateway 在 `PC_GATEWAY_DEFAULT_SCOPE` 指定的同一个 Scope 中准备和采集所有会话，
+  把 `PC_GATEWAY_API_KEY` 设为 Hermes 发送的密钥，并设置 `PC_GATEWAY_SEDIMENT=on`。
+- Core 启用鉴权时，把 `PC_GATEWAY_CORE_TOKEN` 设为经过认证的服务身份。请在
+  `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID`（默认 `powercontext`）对应的 Server 资源上授予它 `server.observer`；
+  启用采集时，还要在 `PC_GATEWAY_DEFAULT_SCOPE` 以及每个通过 `X-PowerContext-Scope-ID` 选择的 Scope 上
+  授予 `scope.contributor`（包含 `scope.read`），否则 `scope.viewer` 足以完成 gateway 的只读调用。
+  见[网关认证边界](../operate/deploy-server.md#网关认证边界)。
+- gateway 在请求以 `X-PowerContext-Scope-ID` 选择的 Scope 中准备和采集，
+  未发送该请求头时使用 `PC_GATEWAY_DEFAULT_SCOPE`。
+  请使用 `hermes powercontext status` 输出的 `scope_id`，或把 provider 的 `scope_id` 设为一个已有的 Scope 并使用它。
+  请把 `PC_GATEWAY_DEFAULT_SCOPE` 设为这个 Scope；gateway 只服务 Hermes 时，这样就够了。
+- 要由 Hermes 发送 Scope，请在 `~/.hermes/config.yaml` 的 `model` 部分加入 `extra_headers`：
+
+  ```yaml
+  model:
+    extra_headers:
+      X-PowerContext-Scope-ID: <scope-id>
+  ```
+
+  Hermes 0.20.4 会把这些请求头加到 agent 的模型客户端，以及它为自定义端点构建的辅助客户端上，
+  因此标题或压缩摘要等辅助请求也带有这个 Scope。Hermes 也会把它们发给它调用的其他 OpenAI 兼容端点，
+  而不只是 gateway。
+- 也可以把同样的 `extra_headers` 加到 `providers` 下的 `powercontext-gateway` 条目中。
+  Hermes 只把条目的 `extra_headers` 加到该条目端点的客户端上。
+  Hermes 0.20.4 构建辅助请求（例如标题或压缩摘要）时不带这些请求头，
+  因此 gateway 在 `PC_GATEWAY_DEFAULT_SCOPE` 中准备这些请求；设置 `PC_GATEWAY_SEDIMENT=on` 后，
+  也在其中采集它们。在与其他客户端共用的 gateway 上，这可能是另一个客户端的 Scope。
+- 无论哪种方式，这些请求头对每个会话都相同，因此所有 Hermes 会话都在这一个 Scope 中工作，
   而不是 provider 为每个 workspace 解析的 Scope。
-  请把 `PC_GATEWAY_DEFAULT_SCOPE` 设为 `hermes powercontext status` 输出的 `scope_id`，
-  或把 provider 的 `scope_id` 和 `PC_GATEWAY_DEFAULT_SCOPE` 设为同一个已有的 Scope。
+  任何能调用 gateway 的客户端，都能选择 gateway 的 Core 凭据可访问的任何 Scope。
+  见[Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。
 - 请以组合部署（`PC_GATEWAY_CORE_UDS`）运行 gateway，它默认会向 Hermes 的请求注入上下文。
   Hermes 0.20.4 不向自定义 Responses 端点发送按会话区分的请求头，而 provider 的 `extra_headers` 对每个会话都相同，
   因此 gateway 改为从请求本身推导会话。

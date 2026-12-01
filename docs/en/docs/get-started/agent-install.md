@@ -353,12 +353,6 @@ With prefix extraction, also append:
 POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_URL=http://127.0.0.1:8787
 ```
 
-The Server must also send the Gateway key when calling the Gateway. After writing the Gateway configuration, append it with the command below, without showing the key:
-
-```bash
-printf 'POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_HEADERS='"'"'{"Authorization":"Bearer %s"}'"'"'\n' "$(sed -n 's/^PC_GATEWAY_API_KEY=//p' "$HOME/powercontext/gateway.env")" >> "$HOME/powercontext/.env"
-```
-
 Without one-pass, append `POWERCONTEXT_SERVER_RUNTIME_ATOMIC_MEMORY_PROCESSING_MODE=per_candidate`.
 
 **Check:** `powercontext config validate --env-file "$HOME/powercontext/.env"` passes.
@@ -438,6 +432,26 @@ PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES=
   ```
 
 - When listening on a network address, also append `PC_GATEWAY_LISTEN=0.0.0.0:8787`.
+
+With prefix extraction enabled, add the Gateway key to the Server callback headers without displaying it, then validate the configuration:
+
+```bash
+printf 'POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_HEADERS='"'"'{"Authorization":"Bearer %s"}'"'"'\n' "$(sed -n 's/^PC_GATEWAY_API_KEY=//p' "$HOME/powercontext/gateway.env")" >> "$HOME/powercontext/.env"
+powercontext config validate --env-file "$HOME/powercontext/.env"
+```
+
+For the personal service used with a reverse proxy or SSH forwarding, reinstall it so the updated environment file is recorded and loaded:
+
+```bash
+powercontext service install --env-file "$HOME/powercontext/.env"
+powercontext service status
+```
+
+For the separately registered systemd service listening on a network address, restart it instead:
+
+```bash
+systemctl --user restart powercontext-server.service
+```
 
 Run `chmod 600 "$HOME/powercontext/gateway.env"`, then create `run-gateway.sh` and start the Gateway automatically as in [step 3a](#start-the-gateway-automatically).
 

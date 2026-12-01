@@ -43,6 +43,10 @@ traffic goes through the gateway, turn prompt-time recall off so the gateway pre
 Named `pc_*` tools expose curated Memory, Handoff, Experience, Skill, and read-only Candidate operations. OpenCode
 asks for confirmation before a durable mutation. Candidate approval and rejection remain explicit human CLI actions.
 
+The plugin gives OpenCode per-turn guidance to call `pc_task_outcome` when the task is actually complete or
+explicitly interrupted. Intermediate turns, `Stop`, and session end leave the task outcome open on their own.
+Recording uses the current Scope and the `record_task_outcome` permission pattern.
+
 The confirmation is OpenCode's `powercontext` permission, which the plugin sets to `ask`. A rule you configure that
 matches it, such as `"*": "allow"` in `permission` or in an agent's `permission`, takes precedence. Each request uses
 the operation as its pattern, so `"permission": {"powercontext": {"remember_memory": "allow"}}` saves memories
@@ -64,7 +68,9 @@ opencode
 
 Each OpenCode session resolves an explicit `POWERCONTEXT_OPENCODE_SCOPE_ID`, its durable Session binding, its
 workspace binding, then the Server default. The resolved Scope is fixed to the Session so resume keeps the same
-boundary. Set the explicit variable only to an existing Server-owned Scope.
+boundary. In a linked Git worktree that has no workspace binding of its own, the binding of the same directory in the
+main checkout applies, so a checkout's binding also covers its linked worktrees. That fallback comes from the real path
+that Git reports, so it matches a checkout binding made from a path without symlinks. Set the explicit variable only to an existing Server-owned Scope.
 
 For a Server using optional bearer authentication, set the complete header in
 `POWERCONTEXT_OPENCODE_AUTHORIZATION`. Never put credentials in the URL. Plain HTTP is allowed on loopback by default;
