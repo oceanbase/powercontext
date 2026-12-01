@@ -299,7 +299,7 @@ release-check: schema-release-check version-check upgrade-policy-check docs-inst
 
 .PHONY: upgrade-policy-check
 upgrade-policy-check: ## Verify the declared upgrade matrix, persistence review, and installation guidance.
-	@uv run python scripts/upgrade_release_gate.py
+	@uv run --locked python scripts/upgrade_release_gate.py
 
 .PHONY: upgrade-release-test
 upgrade-release-test: ## Validate distributions in dist and require successful installed-release upgrades.
