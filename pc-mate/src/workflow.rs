@@ -1178,7 +1178,10 @@ fn parse_lesson(text: &str) -> Option<Lesson> {
             evidence = value;
         }
     }
-    if rule.is_empty() || rule.eq_ignore_ascii_case("none") || why.is_empty() {
+    // The prompt requires the concrete observation; accepting an empty `evidence:` line would let an
+    // uncited rule into keynotes, where a repeated one can be promoted to AGENTS.md.
+    if rule.is_empty() || rule.eq_ignore_ascii_case("none") || why.is_empty() || evidence.is_empty()
+    {
         return None;
     }
     Some(Lesson {
@@ -1255,6 +1258,15 @@ mod tests {
         assert!(parse_lesson("## Lesson\nrule: none").is_none());
         // A rule without a why is not actionable, so it is not recorded.
         assert!(parse_lesson("## Lesson\nrule: something happened").is_none());
+        // A rule without the observation it came from is not citable, so it is not recorded.
+        assert!(
+            parse_lesson("## Lesson\nrule: read the config first\nwhy: the flag lives there")
+                .is_none()
+        );
+        assert!(parse_lesson(
+            "## Lesson\nrule: read the config first\nwhy: the flag lives there\nevidence:"
+        )
+        .is_none());
         // No section at all is also a valid answer.
         assert!(parse_lesson("## Where the change belongs\nsrc/lib.rs").is_none());
     }
