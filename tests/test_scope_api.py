@@ -480,16 +480,65 @@ def test_data_plane_rejects_an_unknown_scope(tmp_path) -> None:
     assert response.json()["error"]["code"] == "scope_not_found"
 
 
+def _initialize_managed_database(settings: ServerSettings) -> None:
+    from powercontext.builtin.persistence.migrations.deployment import deployment_runner
+
+    runner = deployment_runner(settings)
+    plan = runner.plan()
+    runner.apply(plan_id=plan.plan_id, accepted=True, maintenance_confirmed=True)
+
+
+def _run_scope_descriptors_maintenance(db_path: Path, env_file: Path) -> None:
+    import json
+
+    from typer.testing import CliRunner
+
+    from powercontext.server.database_migration import app as db_migrate_app
+
+    env_file.write_text(
+        f"POWERCONTEXT_SERVER_DATABASE_KIND=sqlite\nPOWERCONTEXT_SERVER_DATABASE_URL=sqlite+aiosqlite:///{db_path}\n",
+        encoding="utf-8",
+    )
+    cli = CliRunner()
+
+    plan_res = cli.invoke(db_migrate_app, ["plan", "--bundle", "scope-descriptors", "--env-file", str(env_file)])
+    assert plan_res.exit_code == 0, plan_res.output
+    plan_payload = json.loads(plan_res.stdout)
+    assert plan_payload["state"] == "migration_required"
+
+    apply_res = cli.invoke(
+        db_migrate_app,
+        [
+            "apply",
+            "--bundle",
+            "scope-descriptors",
+            "--env-file",
+            str(env_file),
+            "--backup",
+            "auto",
+            "--plan-id",
+            plan_payload["plan_id"],
+            "--yes",
+            "--maintenance-confirmed",
+        ],
+    )
+    assert apply_res.exit_code == 0, apply_res.output
+    apply_payload = json.loads(apply_res.stdout)
+    assert apply_payload["changed"] is True
+
+    verify_res = cli.invoke(db_migrate_app, ["verify", "--bundle", "scope-descriptors", "--env-file", str(env_file)])
+    assert verify_res.exit_code == 0, verify_res.output
+    verify_payload = json.loads(verify_res.stdout)
+    assert verify_payload["state"] == "ready"
+
+
 def test_historical_scope_backfill_upgrades_without_422(tmp_path) -> None:
-    from sqlalchemy import create_engine
-
-    from powercontext.builtin.persistence.migrations import historical
-
     db_path = tmp_path / "historical_upgrade.db"
     settings = ServerSettings(
         database=SQLiteConfig(url=f"sqlite+aiosqlite:///{db_path}"),
         mcp=McpConfig(enabled=False),
     )
+    _initialize_managed_database(settings)
 
     with TestClient(create_server_app(settings=settings)) as client:
         valid = client.post(
@@ -509,10 +558,8 @@ def test_historical_scope_backfill_upgrades_without_422(tmp_path) -> None:
         )
         conn.execute("DELETE FROM pc_scopes WHERE scope_id = ?", (historical_scope_id,))
 
-    # Upgrade through historical migration
-    engine = create_engine(f"sqlite:///{db_path}")
-    with engine.begin() as connection:
-        historical._scopes(connection)
+    # Upgrade through supported db-migrate maintenance
+    _run_scope_descriptors_maintenance(db_path, tmp_path / "historical.env")
 
     # Calling unfiltered GET /v1/scopes must return 200 with both scopes
     with TestClient(create_server_app(settings=settings)) as client:
@@ -530,15 +577,12 @@ def test_historical_scope_backfill_upgrades_without_422(tmp_path) -> None:
 
 
 def test_ready_database_repairs_invalid_descriptors(tmp_path) -> None:
-    from sqlalchemy import create_engine
-
-    from powercontext.builtin.persistence.migrations import historical
-
     db_path = tmp_path / "ready_repair.db"
     settings = ServerSettings(
         database=SQLiteConfig(url=f"sqlite+aiosqlite:///{db_path}"),
         mcp=McpConfig(enabled=False),
     )
+    _initialize_managed_database(settings)
 
     with TestClient(create_server_app(settings=settings)) as client:
         valid = client.post(
@@ -577,9 +621,7 @@ def test_ready_database_repairs_invalid_descriptors(tmp_path) -> None:
         assert row == ("", "")
 
     # Explicit managed maintenance persistently repairs the stored descriptor
-    engine = create_engine(f"sqlite:///{db_path}")
-    with engine.begin() as connection:
-        historical._scopes(connection)
+    _run_scope_descriptors_maintenance(db_path, tmp_path / "ready.env")
 
     with sqlite3.connect(db_path) as conn:
         repaired = conn.execute("SELECT title, summary FROM pc_scopes WHERE scope_id = ?", (invalid_id,)).fetchone()

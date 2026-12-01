@@ -38,7 +38,7 @@ def _recovery_fingerprint(database: Path) -> str:
     database_id = digest({"kind": "sqlite", "path": str(database)})
     paths = [root / "maintenance.json"] + [
         root / operation / database_id / "maintenance.json"
-        for operation in ("processing_configuration", "atomic_projection")
+        for operation in ("processing_configuration", "atomic_projection", "scope_descriptors")
     ]
     observations = []
     for path in paths:

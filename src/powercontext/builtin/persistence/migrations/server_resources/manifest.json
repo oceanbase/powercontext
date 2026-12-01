@@ -368,6 +368,20 @@
         "seekdb",
         "oceanbase"
       ]
+    },
+    {
+      "id": "scope_descriptors",
+      "revision": "000",
+      "kind": "data",
+      "module": "scope_descriptors.py",
+      "depends_on": [
+        "source_collection"
+      ],
+      "backends": [
+        "sqlite",
+        "seekdb",
+        "oceanbase"
+      ]
     }
   ],
   "domain_readiness": {
