@@ -26,7 +26,7 @@ use tokio::sync::mpsc;
 
 use crate::config::{FeishuConfig, Settings};
 use crate::model::{short_hash, Trigger};
-use crate::util::{format_error, parse_time, run_command};
+use crate::util::{apply_env, format_error, parse_time, run_command};
 
 #[derive(Clone)]
 pub struct FeishuSource {
@@ -82,11 +82,14 @@ impl FeishuSource {
         command
             .args(["event", "consume", "im.message.receive_v1", "--as", "bot"])
             .current_dir(&self.checkout)
-            .envs(&self.env)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        // The consumer is long-lived, so it must not inherit the controller's environment: the
+        // model-provider keys `from_settings` filters out would otherwise stay reachable for the
+        // whole process lifetime. `apply_env` clears before applying, exactly like the reply path.
+        apply_env(&mut command, Some(&self.env));
         let mut child = command
             .spawn()
             .with_context(|| format!("spawn {} event consume", self.config.cli))?;
@@ -179,7 +182,7 @@ impl FeishuSource {
             &self.config.cli,
             &args,
             &self.checkout,
-            &self.env,
+            Some(&self.env),
             None,
             Duration::from_secs(60),
         )
@@ -221,7 +224,7 @@ impl FeishuSource {
             &self.config.cli,
             &args,
             &self.checkout,
-            &self.env,
+            Some(&self.env),
             None,
             Duration::from_secs(60),
         )
@@ -358,7 +361,20 @@ pub fn parse_event(value: &Value, config: &FeishuConfig) -> Option<Trigger> {
         return None;
     }
 
-    let mut text = extract_text(message.get("content").or_else(|| event.get("content")));
+    let raw = extract_text(message.get("content").or_else(|| event.get("content")));
+    // The command is read from the message with the bot's own structured mention removed, before
+    // `@_user_1` becomes a display name. Expanding first breaks parsing whenever that name has a
+    // space: `@PC Mate 确认写入 …` loses only `@PC` and the rest is sent to model triage.
+    let command = mentions.iter().fold(raw.clone(), |text, mention| {
+        let Some(key) = mention.get("key").and_then(Value::as_str) else {
+            return text;
+        };
+        if !is_bot_mention(mention, config, bot_identity) {
+            return text;
+        }
+        text.replace(key, "")
+    });
+    let mut text = raw;
     for mention in &mentions {
         let Some(key) = mention.get("key").and_then(Value::as_str) else {
             continue;
@@ -423,7 +439,18 @@ pub fn parse_event(value: &Value, config: &FeishuConfig) -> Option<Trigger> {
         direct || mentioned,
         url,
         root_id,
+        Some(command.trim().to_string()).filter(|command| !command.is_empty()),
     ))
+}
+
+/// Whether this mention names the bot itself.
+fn is_bot_mention(mention: &Value, config: &FeishuConfig, bot_identity: bool) -> bool {
+    if !bot_identity {
+        return false;
+    }
+    let id = mention_id(mention).unwrap_or("");
+    (!config.bot_id.is_empty() && id.eq_ignore_ascii_case(&config.bot_id))
+        || (!config.app_id.is_empty() && id.eq_ignore_ascii_case(&config.app_id))
 }
 
 fn mention_id(mention: &Value) -> Option<&str> {
@@ -537,6 +564,34 @@ mod tests {
     }
 
     #[test]
+    fn a_command_survives_a_bot_name_containing_spaces() {
+        // `strip_leading_mention` removes one `@token`, so expanding `@_user_1` into `@PC Mate`
+        // first left `Mate 确认写入 …` and sent a real command to model triage.
+        let event = serde_json::json!({
+            "event": {
+                "sender": {"sender_id": {"open_id": "ou_alice"}, "sender_type": "user"},
+                "message": {
+                    "message_id": "om_spaced",
+                    "chat_id": "oc_team",
+                    "chat_type": "group",
+                    "message_type": "text",
+                    "content": "{\"text\":\"@_user_1 确认写入 act_1 0a1b2c3d4e5f\"}",
+                    "mentions": [
+                        {"key":"@_user_1","id":{"open_id":"ou_bot"},"name":"PC Mate"}
+                    ],
+                    "create_time": "1790000000000"
+                }
+            }
+        });
+
+        let trigger = parse_event(&event, &config()).unwrap();
+
+        assert_eq!(trigger.command_text(), "确认写入 act_1 0a1b2c3d4e5f");
+        // The model still reads the readable name: only command routing drops the mention.
+        assert_eq!(trigger.text, "@PC Mate 确认写入 act_1 0a1b2c3d4e5f");
+    }
+
+    #[test]
     fn a_group_mention_without_a_bot_identity_is_ignored() {
         let mut config = config();
         config.bot_id.clear();
@@ -643,7 +698,12 @@ mod tests {
         });
         let trigger = parse_event(&event, &config()).unwrap();
         assert_eq!(trigger.text, "@PC-Mate 确认写入 act_1 0a1b2c3d4e5f");
-        assert_eq!(trigger.message.as_deref(), Some(trigger.text.as_str()));
+        // The command text has the bot's mention removed before the name is expanded, so routing
+        // never depends on what that display name happens to look like.
+        assert_eq!(
+            trigger.message.as_deref(),
+            Some("确认写入 act_1 0a1b2c3d4e5f")
+        );
         assert_eq!(trigger.command_text(), "确认写入 act_1 0a1b2c3d4e5f");
         let approval = crate::outbox::parse_approval(trigger.command_text()).unwrap();
         assert_eq!(approval.action_id, "act_1");

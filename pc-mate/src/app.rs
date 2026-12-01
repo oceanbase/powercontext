@@ -446,6 +446,23 @@ impl App {
                 return Err(error);
             }
         }
+        // The switch has to stop the work, not just the wish to do it. Reads on `enabled` were
+        // missing entirely, so `enabled: false` still ran the model and its replies. The event is
+        // recorded as skipped rather than done: nothing was triaged.
+        if !self.settings.triage.enabled {
+            self.state.append_main_log(&format!(
+                "triage is disabled: ignored {} without calling the model",
+                trigger.id
+            ))?;
+            self.store.skip(
+                &key,
+                trigger.source.as_str(),
+                &trigger.id,
+                "triage disabled",
+            )?;
+            self.state.mark_seen(&trigger.id)?;
+            return Ok(false);
+        }
         match self.workflow.process(trigger).await {
             Ok(outcome) => {
                 self.store.complete(&key)?;
@@ -1038,6 +1055,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_disabled_triage_switch_stops_before_the_model() {
+        // `triage.enabled: false` used to change nothing: the workflow still called the model and
+        // sent replies. The switch has to stop the work, not just sit in the configuration.
+        let temp = tempfile::tempdir().unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut settings = settings_in(&temp);
+        settings.triage.enabled = false;
+        settings.triage.mode = TriageMode::Reply;
+        let mut app = App::with_runner(
+            settings,
+            Arc::new(StubRunner {
+                calls: calls.clone(),
+                answer:
+                    r#"{"category":"question","decision":"answer","confidence":0.9,"reply":"hi"}"#
+                        .to_string(),
+            }),
+        )
+        .unwrap();
+        let trigger = Trigger::github(
+            "oceanbase/powercontext",
+            8,
+            "How do I start?",
+            "body",
+            "bob",
+            Utc::now(),
+            None,
+            "2026-11-30T00:00:00Z",
+            Some(12),
+            Some("how do I start?".to_string()),
+        );
+
+        let processed = app.process_trigger_result(trigger.clone()).await.unwrap();
+
+        assert!(!processed, "a disabled switch processes nothing");
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "the model must not be called while triage is disabled"
+        );
+        let status = app.store().status(&trigger.id).unwrap().map(|(s, _)| s);
+        assert_eq!(
+            status,
+            Some(EventStatus::Skipped),
+            "nothing was triaged, so the event is skipped rather than done"
+        );
+    }
+
+    #[tokio::test]
     async fn a_failed_delivery_is_retried_although_a_mirror_exists() {
         let temp = tempfile::tempdir().unwrap();
         let calls = Arc::new(AtomicUsize::new(0));
@@ -1201,6 +1266,7 @@ mod tests {
             true,
             None,
             None,
+            None,
         );
         assert_eq!(trigger.command_text(), "确认写入 act_1 deadbeef");
         assert!(parse_approval(trigger.command_text()).is_some());
@@ -1294,6 +1360,7 @@ mod tests {
             Utc::now(),
             true,
             true,
+            None,
             None,
             None,
         );
@@ -1412,6 +1479,7 @@ mod tests {
             Utc::now(),
             false,
             false,
+            None,
             None,
             None,
         );

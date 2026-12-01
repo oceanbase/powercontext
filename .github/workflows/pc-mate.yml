@@ -66,3 +66,12 @@ jobs:
         run: cargo test --locked
       - name: Build
         run: cargo build --locked
+      # The internal backend is restored but never saved on its own: `cache-on-failure` configures the
+      # hosted backend only, so this workspace never populated its `pc-mate` snapshots. Same
+      # conditional save the Gateway job uses.
+      - name: Save Rust dependencies and compilation
+        if: (success() || failure()) && steps.cargo-cache.outputs.cache-backend == 's3' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/cache-save
+        with:
+          path: ${{ steps.cargo-cache.outputs.cache-path }}
+          key: ${{ steps.cargo-cache.outputs.cache-key }}

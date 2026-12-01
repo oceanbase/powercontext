@@ -98,7 +98,7 @@ pub async fn check_binary(binary: &str, env: &BTreeMap<OsString, OsString>) -> b
         binary,
         &["--version".to_string()],
         &std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
-        env,
+        Some(env),
         None,
         Duration::from_secs(10),
     )

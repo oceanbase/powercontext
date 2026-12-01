@@ -253,6 +253,9 @@ impl Default for PowerContextConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct TriageConfig {
+    /// The operator's brake on automatic triage. `false` stops the model call and every side effect
+    /// it leads to (labels, replies, queued actions), while typed confirmations and approvals still
+    /// work because they are commands, not triage.
     pub enabled: bool,
     pub mode: TriageMode,
     pub categories: Vec<TriageCategory>,
@@ -396,8 +399,28 @@ impl Settings {
         if !settings.github.private_key_path.as_os_str().is_empty() {
             settings.github.private_key_path = absolutize(base, &settings.github.private_key_path);
         }
+        settings.normalize_agent();
         settings.validate()?;
         Ok(settings)
+    }
+
+    /// Treat a blank agent field as absent.
+    ///
+    /// Both the generated settings and the example carry `model: ""`, which deserializes as
+    /// `Some("")`. Every runner would then pass an explicit empty `-m`/`--model` instead of letting
+    /// the agent use its own default, so the very first run after initialization asks the provider
+    /// for a model named "".
+    fn normalize_agent(&mut self) {
+        self.agent.model = self
+            .agent
+            .model
+            .take()
+            .filter(|value| !value.trim().is_empty());
+        self.agent.binary = self
+            .agent
+            .binary
+            .take()
+            .filter(|value| !value.trim().is_empty());
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -549,7 +572,7 @@ agent:
   # `pc-mate run --write`; every read-only path refuses it.
   kind: codex
   binary: ""                  # empty uses the agent's own name on PATH
-  model: ""
+  model: ""                   # empty uses the agent's own default
   extraArgs: []
   readOnlyTimeoutSeconds: 300
   implementTimeoutMinutes: 60
@@ -686,6 +709,24 @@ mod tests {
         assert_eq!(parsed.checkout, checkout);
         assert_eq!(parsed.agent.kind, AgentKind::Codex);
         assert_eq!(parsed.feishu.chats.len(), 0);
+    }
+
+    #[test]
+    fn a_blank_agent_model_is_treated_as_absent() {
+        // Both the generated settings and the example write `model: ""`, which deserializes as
+        // `Some("")` and would be passed on as an explicit empty `-m/--model`.
+        let dir = tempfile::tempdir().unwrap();
+        let checkout = dir.path().join("checkout");
+        std::fs::create_dir_all(&checkout).unwrap();
+        let settings = dir.path().join("settings.yaml");
+        let text =
+            template(&checkout, &dir.path().join("state")).replace("model: \"\"", "model: \"   \"");
+        std::fs::write(&settings, text).unwrap();
+
+        let parsed = Settings::load(&settings).unwrap();
+
+        assert_eq!(parsed.agent.model, None);
+        assert_eq!(parsed.agent.binary, None);
     }
 
     #[test]

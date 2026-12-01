@@ -46,11 +46,28 @@ impl CommandOutput {
     }
 }
 
+/// Give the child exactly `env`, or hand it the parent environment when `None`.
+///
+/// `Some(empty)` must not fall back to inheriting: an operator who empties `agent.envAllowlist`
+/// is asking for no credentials, and the earlier branch gave the child every secret in the
+/// controller instead. `None` is the explicit "inherit" case and stays available for commands that
+/// genuinely need the ambient environment.
+pub fn apply_env(command: &mut Command, env: Option<&BTreeMap<OsString, OsString>>) {
+    let Some(env) = env else {
+        return;
+    };
+    command.env_clear();
+    command.envs(env);
+}
+
+/// Run a program and collect its output.
+///
+/// `env` is the child's whole environment: `Some` replaces it, `None` inherits the parent's.
 pub async fn run_command(
     program: &str,
     args: &[String],
     cwd: &Path,
-    env: &BTreeMap<OsString, OsString>,
+    env: Option<&BTreeMap<OsString, OsString>>,
     stdin: Option<&str>,
     timeout: Duration,
 ) -> Result<CommandOutput> {
@@ -62,11 +79,7 @@ pub async fn run_command(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    if env.is_empty() {
-        command.envs(env);
-    } else {
-        command.env_clear().envs(env);
-    }
+    apply_env(&mut command, env);
     let mut child = command
         .spawn()
         .with_context(|| format!("spawn {program} {}", args.join(" ")))?;
@@ -82,9 +95,11 @@ pub async fn run_command(
         })
     });
     let result = tokio::time::timeout(timeout, child.wait_with_output()).await;
-    // On timeout the child is killed when the wait future is dropped, which closes the pipe and
-    // releases the writer.
+    // Abort the writer as soon as the wait ends. Killing the direct child does not close the pipe
+    // when a descendant inherited it, so awaiting a blocked `write_all` would push the deadline out
+    // by however long that descendant lives.
     if let Some(writer) = writer {
+        writer.abort();
         let _ = writer.await;
     }
     match result {
@@ -116,7 +131,7 @@ pub async fn run_shell(
             "cmd",
             &["/C".to_string(), command.to_string()],
             cwd,
-            env,
+            Some(env),
             None,
             timeout,
         )
@@ -128,7 +143,7 @@ pub async fn run_shell(
             "sh",
             &["-c".to_string(), command.to_string()],
             cwd,
-            env,
+            Some(env),
             None,
             timeout,
         )
@@ -261,12 +276,126 @@ mod tests {
             "sh",
             &["-c".to_string(), "sleep 5".to_string()],
             Path::new("."),
-            &BTreeMap::new(),
+            None,
             Some(&input),
             Duration::from_millis(200),
         )
         .await
         .expect("spawn sh");
         assert!(output.timed_out);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn an_empty_environment_still_starts_a_child_on_windows() {
+        // Clearing the map must not make the child unstartable: the loader resolves `cmd` from the
+        // parent's search path, not from the child's environment.
+        let empty = BTreeMap::new();
+        let output = run_command(
+            "cmd",
+            &["/C".to_string(), "echo hi".to_string()],
+            Path::new("."),
+            Some(&empty),
+            None,
+            Duration::from_secs(10),
+        )
+        .await
+        .expect("spawn cmd");
+        assert!(
+            output.success(),
+            "empty environment failed to start: {}",
+            output.combined()
+        );
+        assert_eq!(output.stdout.trim(), "hi");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_empty_map_clears_the_environment_instead_of_inheriting_it() {
+        // `sh` resolves its own path, so this works even with no PATH in the child.
+        let mut child_only = BTreeMap::new();
+        child_only.insert(
+            OsString::from("PC_MATE_CHILD_ONLY"),
+            OsString::from("passed"),
+        );
+        let output = run_command(
+            "/bin/sh",
+            &[
+                "-c".to_string(),
+                "echo \"${HOME:-absent} ${PC_MATE_CHILD_ONLY:-missing}\"".to_string(),
+            ],
+            Path::new("."),
+            Some(&child_only),
+            None,
+            Duration::from_secs(10),
+        )
+        .await
+        .expect("spawn sh");
+        assert_eq!(
+            output.stdout.trim(),
+            "absent passed",
+            "a supplied map must be the child's whole environment"
+        );
+
+        let empty = BTreeMap::new();
+        let cleared = run_command(
+            "/bin/sh",
+            &["-c".to_string(), "echo \"${HOME:-absent}\"".to_string()],
+            Path::new("."),
+            Some(&empty),
+            None,
+            Duration::from_secs(10),
+        )
+        .await
+        .expect("spawn sh");
+        assert_eq!(
+            cleared.stdout.trim(),
+            "absent",
+            "an empty allowlist must not inherit the parent environment"
+        );
+
+        let inherited = run_command(
+            "/bin/sh",
+            &["-c".to_string(), "echo \"${HOME:+present}\"".to_string()],
+            Path::new("."),
+            None,
+            None,
+            Duration::from_secs(10),
+        )
+        .await
+        .expect("spawn sh");
+        assert_eq!(
+            inherited.stdout.trim(),
+            "present",
+            "None must keep inheriting"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_descendant_holding_stdin_does_not_extend_the_deadline() {
+        // The direct child exits at once, but the background `sleep` keeps the stdin pipe open, so
+        // the prompt write stays blocked. Awaiting that writer used to outlive the timeout.
+        let input = "x".repeat(1_000_000);
+        let started = std::time::Instant::now();
+        let output = run_command(
+            "/bin/sh",
+            &[
+                "-c".to_string(),
+                "sleep 15 >/dev/null 2>&1 & exit 0".to_string(),
+            ],
+            Path::new("."),
+            None,
+            Some(&input),
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("spawn sh");
+        let elapsed = started.elapsed();
+        assert!(!output.timed_out, "the direct child finished on its own");
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "the writer delayed the result for {elapsed:?}"
+        );
     }
 }

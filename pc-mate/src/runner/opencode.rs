@@ -82,7 +82,7 @@ impl AgentRunner for OpencodeRunner {
             &self.binary,
             &args,
             &run.cwd,
-            &env,
+            Some(&env),
             Some(&run.prompt),
             run.timeout,
         )

@@ -164,6 +164,7 @@ impl Trigger {
         mentioned: bool,
         url: Option<String>,
         root_id: Option<String>,
+        message: Option<String>,
     ) -> Self {
         let mut channel = Channel::feishu(chat_id, message_id, direct);
         channel.thread_id = root_id.clone().filter(|root| !root.is_empty() && !direct);
@@ -173,7 +174,9 @@ impl Trigger {
             actor: actor.to_string(),
             at,
             text: text.to_string(),
-            message: Some(text.to_string()),
+            // The source removes the bot's structured mention before it expands display names, so
+            // this stays a command a parser can read even when that name contains a space.
+            message: message.or_else(|| Some(text.to_string())),
             url,
             channel,
             human: true,
@@ -333,10 +336,6 @@ impl ConfidenceGate {
     }
 }
 
-fn default_confidence() -> f64 {
-    0.8
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TriageVerdict {
     pub category: TriageCategory,
@@ -345,7 +344,12 @@ pub struct TriageVerdict {
     pub title: String,
     #[serde(default)]
     pub priority: Priority,
-    #[serde(default = "default_confidence")]
+    /// A response that omits the field gets zero, not a guess.
+    ///
+    /// The default used to be 0.8, which `confidence_score` turns into exactly the filing threshold:
+    /// a malformed verdict with a plan and four evidence fields could become a filing proposal
+    /// without the model ever assessing its confidence. Zero lands in `Insufficient` instead.
+    #[serde(default)]
     pub confidence: f64,
     #[serde(default)]
     pub evidence: Evidence,
@@ -612,6 +616,28 @@ mod tests {
             .gate(),
             ConfidenceGate::Draft
         );
+    }
+
+    #[test]
+    fn a_verdict_that_omits_confidence_cannot_file() {
+        // The default was 0.8, which is exactly the filing threshold once scaled to ten. A model
+        // response without the field therefore looked confident and could become a filing.
+        let parsed: TriageVerdict = serde_json::from_str(
+            r#"{
+                "category": "bug_report",
+                "decision": "implement",
+                "plan": "bump the lock file",
+                "evidence": {
+                    "version": "1.6.0",
+                    "reproduction": "upgrade",
+                    "expectedActual": "clean start",
+                    "logs": "paste#L12"
+                }
+            }"#,
+        )
+        .expect("verdict without confidence");
+        assert_eq!(parsed.confidence, 0.0);
+        assert_eq!(parsed.gate(), ConfidenceGate::Insufficient);
     }
 
     #[test]

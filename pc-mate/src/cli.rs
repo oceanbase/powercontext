@@ -478,6 +478,7 @@ async fn triage(settings_path: &Path, args: TriageArgs) -> Result<()> {
             true,
             None,
             None,
+            None,
         )
     } else {
         bail!("--source must be github or feishu");

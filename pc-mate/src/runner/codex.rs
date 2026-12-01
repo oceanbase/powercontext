@@ -15,6 +15,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::Result;
 use async_trait::async_trait;
@@ -43,13 +44,17 @@ impl AgentRunner for CodexRunner {
     async fn run(&self, run: AgentRun, _agent: &AgentConfig) -> Result<AgentResult> {
         let hidden = run.cwd.join(".pc-mate");
         tokio::fs::create_dir_all(&hidden).await?;
-        let last_message = hidden.join("codex-last-message.txt");
+        let last_message = last_message_path(&hidden);
+        // Remove before spawning. The path is per-invocation, but a crash can still leave this
+        // process' own earlier attempt behind, and a run that dies before writing would otherwise
+        // report that text as its answer.
+        let _ = tokio::fs::remove_file(&last_message).await;
         let args = self.args_for(&run, &last_message);
         let output = run_command(
             &self.binary,
             &args,
             &run.cwd,
-            &run.env,
+            Some(&run.env),
             Some(&run.prompt),
             run.timeout,
         )
@@ -61,6 +66,20 @@ impl AgentRunner for CodexRunner {
         let _ = tokio::fs::remove_file(&last_message).await;
         Ok(finish_run(&run.cwd, output, final_text).await)
     }
+}
+
+/// The output file for one invocation.
+///
+/// The name used to be shared per checkout, so a controller crash left the previous answer in place
+/// and the next run, failing before it overwrote the file, was read as if that old verdict were its
+/// own. The pid separates controllers and the counter separates runs inside one process.
+fn last_message_path(hidden: &std::path::Path) -> PathBuf {
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    hidden.join(format!(
+        "codex-last-message-{}-{sequence}.txt",
+        std::process::id()
+    ))
 }
 
 async fn read_last_message(path: &PathBuf) -> Option<String> {
@@ -173,5 +192,24 @@ mod tests {
     fn a_writable_run_widens_the_sandbox_only_to_the_workspace() {
         let args = runner().args_for(&run(false), std::path::Path::new("/tmp/m.txt"));
         assert_eq!(sandbox(&args), Some("workspace-write"));
+    }
+
+    #[test]
+    fn every_run_writes_its_own_message_file() {
+        // A shared path let a crashed run leave its answer behind, and a later run that failed
+        // before writing reported that text as its own verdict.
+        let hidden = std::path::Path::new("/tmp/checkout/.pc-mate");
+        let first = last_message_path(hidden);
+        let second = last_message_path(hidden);
+
+        assert_ne!(first, second);
+        assert_eq!(first.parent(), Some(hidden));
+        assert_ne!(
+            first
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned()),
+            Some("codex-last-message.txt".to_string()),
+            "the shared name must be gone"
+        );
     }
 }

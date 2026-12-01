@@ -22,7 +22,7 @@ agent:
   # read-only triage and proposal paths and only works with `pc-mate run --write`.
   kind: codex
   binary: ""                  # empty uses the agent's own name on PATH
-  model: ""
+  model: ""                   # empty uses the agent's own default
   extraArgs: []
   readOnlyTimeoutSeconds: 300
   implementTimeoutMinutes: 60
@@ -101,6 +101,8 @@ powercontext:
   timeoutSeconds: 30
 
 triage:
+  # The operator's brake: false stops the model call and everything it leads to (labels, replies,
+  # queued actions). Typed confirmations and approvals still work, because they are commands.
   enabled: true
   mode: observe              # observe | reply | auto
   categories: [bug_report, feature_request, question]

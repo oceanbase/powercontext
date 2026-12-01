@@ -46,7 +46,7 @@ impl AgentRunner for ClaudeRunner {
             &self.binary,
             &args,
             &run.cwd,
-            &run.env,
+            Some(&run.env),
             Some(&run.prompt),
             run.timeout,
         )
