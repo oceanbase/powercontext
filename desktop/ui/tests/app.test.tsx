@@ -49,6 +49,7 @@ vi.mock("../src/shared/ipc", () => ({
     save: vi.fn(),
     retryConnection: vi.fn(),
     defaultScope: vi.fn(),
+    scopes: vi.fn(),
     selectScope: vi.fn(),
     stats: vi.fn(),
     cancelStats: vi.fn(async () => undefined),
@@ -522,25 +523,16 @@ test("closing the existing-service dialog restores focus without scrolling the p
   focus.mockRestore();
 });
 
-test("Retry read restores Home in the same space after a service outage", async () => {
-  globalThis.localStorage.setItem("desktop-language", "en");
-  const connected = connectedMemoryState();
-  const active = connected.active!;
-  active.report.supportedOperations.push("get_stats");
-  const restored = {
-    ...connected,
-    generation: 3,
-    active: { ...active, generation: 3 },
-  };
+function homeStatistics(scopeId: string): ExactScopeStatistics {
   const period = {
     preset: "30d",
     start_date: "2026-11-01",
     end_date: "2026-11-30",
     timezone: "UTC",
   } as const;
-  const scopeIds = [active.scope!.scope_id];
+  const scopeIds = [scopeId];
   const modelUsage = { requests: 0, input_tokens: 0, output_tokens: 0 };
-  const statistics: ExactScopeStatistics = {
+  return {
     selection: { mode: "exact", scope_ids: scopeIds },
     scope_ids: scopeIds,
     as_of: "2026-11-30T00:00:00Z",
@@ -577,23 +569,254 @@ test("Retry read restores Home in the same space after a service outage", async 
     },
     by_scope: [],
   };
-  vi.mocked(desktopApi.state).mockResolvedValueOnce(connected);
-  vi.mocked(desktopApi.retryConnection).mockResolvedValueOnce(restored);
-  vi.mocked(desktopApi.stats)
-    .mockRejectedValueOnce({ code: "server" })
-    .mockImplementationOnce(async (generation) => {
-      if (generation !== restored.generation) throw { code: "not_connected" };
-      return statistics;
-    });
+}
 
-  render(<App />);
-  await userEvent.click(
-    await screen.findByRole("button", { name: "Retry read" }),
+async function selectOtherSpace(
+  user: ReturnType<typeof userEvent.setup>,
+  connected: DesktopState,
+) {
+  vi.mocked(desktopApi.scopes).mockResolvedValue({
+    items: [
+      connected.active!.scope!,
+      {
+        ...connected.active!.scope!,
+        scope_id: "other-space",
+        title: "Other space",
+      },
+    ],
+  });
+  await user.click(
+    await screen.findByRole("button", {
+      name: "Current memory space: Original space",
+    }),
   );
+  await user.click(
+    await screen.findByRole("menuitemradio", { name: /Other space/ }),
+  );
+}
 
+test.each(["statistics read", "Retry read", "space switch"] as const)(
+  "clears the replaced Server's context after a failed %s",
+  async (action) => {
+    globalThis.localStorage.setItem("desktop-language", "en");
+    const connected = connectedMemoryState();
+    const active = connected.active!;
+    active.report.supportedOperations.push("get_stats", "list_scopes");
+    const disconnected = {
+      ...connected,
+      generation: action === "Retry read" ? 3 : 2,
+      active: null,
+      reports: [],
+    };
+    const stale = {
+      code: "stale_context",
+      requestId: null,
+      dispatched: false,
+    };
+    let nativeState: DesktopState = connected;
+    async function rejectReplacedConnection(): Promise<never> {
+      nativeState = disconnected;
+      throw stale;
+    }
+    vi.mocked(desktopApi.state).mockImplementation(async () => nativeState);
+    if (action === "statistics read") {
+      vi.mocked(desktopApi.stats).mockImplementationOnce(
+        rejectReplacedConnection,
+      );
+    } else if (action === "Retry read") {
+      vi.mocked(desktopApi.stats).mockImplementationOnce(async () => {
+        nativeState = {
+          ...disconnected,
+          generation: 2,
+          retryGeneration: active.generation,
+        };
+        throw { code: "server" };
+      });
+      vi.mocked(desktopApi.retryConnection).mockImplementationOnce(
+        rejectReplacedConnection,
+      );
+    } else {
+      vi.mocked(desktopApi.stats).mockImplementation(async () => {
+        if (!nativeState.active) throw stale;
+        return homeStatistics(active.scope!.scope_id);
+      });
+      vi.mocked(desktopApi.selectScope).mockImplementationOnce(
+        rejectReplacedConnection,
+      );
+    }
+
+    const user = userEvent.setup();
+    render(<App />);
+    if (action === "Retry read") {
+      await user.click(
+        await screen.findByRole("button", { name: "Retry read" }),
+      );
+    } else if (action === "space switch") {
+      expect(await screen.findByText("12")).toBeTruthy();
+      await selectOtherSpace(user, connected);
+    }
+
+    await screen.findByRole("heading", {
+      name: "Do you already have a service?",
+    });
+    expect(
+      screen.queryByRole("button", {
+        name: "Current memory space: Original space",
+      }),
+    ).toBeNull();
+    expect(screen.queryByText("12")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry read" })).toBeNull();
+    expect(globalThis.localStorage.getItem("active-connection-id")).toBeNull();
+    expect(globalThis.localStorage.getItem("active-scope-id")).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Services & Agents" }));
+    await user.click(
+      await screen.findByRole("button", { name: "More actions" }),
+    );
+    expect(
+      screen.getByRole("menuitem", { name: "Use this connection" }),
+    ).toBeTruthy();
+    expect(desktopApi.check).not.toHaveBeenCalled();
+  },
+);
+
+test("keeps the current space and its statistics when the target space denies access", async () => {
+  globalThis.localStorage.setItem("desktop-language", "en");
+  const connected = connectedMemoryState();
+  const active = connected.active!;
+  active.report.supportedOperations.push("get_stats", "list_scopes");
+  vi.mocked(desktopApi.state).mockResolvedValue(connected);
+  vi.mocked(desktopApi.stats).mockResolvedValue(
+    homeStatistics(active.scope!.scope_id),
+  );
+  vi.mocked(desktopApi.selectScope).mockRejectedValueOnce({
+    code: "forbidden",
+    requestId: null,
+    dispatched: true,
+  });
+
+  const user = userEvent.setup();
+  render(<App />);
   expect(await screen.findByText("12")).toBeTruthy();
-  expect(screen.getByText("Original space")).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Retry read" })).toBeNull();
+  await selectOtherSpace(user, connected);
+
+  expect(
+    await screen.findByText("This identity cannot perform this operation."),
+  ).toBeTruthy();
+  expect(
+    screen.getByRole("button", {
+      name: "Current memory space: Original space",
+    }),
+  ).toBeTruthy();
+  expect(screen.getByText("12")).toBeTruthy();
+  expect(desktopApi.selectScope).toHaveBeenCalledWith(
+    active.generation,
+    "other-space",
+  );
+});
+
+test.each(["statistics read", "space switch"] as const)(
+  "Retry read restores the original space after a transient %s failure",
+  async (action) => {
+    globalThis.localStorage.setItem("desktop-language", "en");
+    const connected = connectedMemoryState();
+    const active = connected.active!;
+    active.report.supportedOperations.push("get_stats", "list_scopes");
+    const restored = {
+      ...connected,
+      generation: 3,
+      active: { ...active, generation: 3 },
+    };
+    const interrupted = {
+      ...connected,
+      generation: 2,
+      active: null,
+      reports: [],
+      retryGeneration: active.generation,
+    };
+    const unavailable = { code: "server", requestId: null, dispatched: false };
+    let nativeState: DesktopState = connected;
+    vi.mocked(desktopApi.state).mockImplementation(async () => nativeState);
+    vi.mocked(desktopApi.retryConnection)
+      .mockRejectedValueOnce(unavailable)
+      .mockImplementationOnce(async () => {
+        nativeState = restored;
+        return restored;
+      });
+    async function interruptConnection(): Promise<never> {
+      nativeState = interrupted;
+      throw unavailable;
+    }
+    vi.mocked(desktopApi.stats).mockImplementation(async (generation) => {
+      if (generation !== nativeState.active?.generation)
+        throw { code: "not_connected" };
+      return homeStatistics(active.scope!.scope_id);
+    });
+    if (action === "statistics read") {
+      vi.mocked(desktopApi.stats).mockImplementationOnce(interruptConnection);
+    } else {
+      vi.mocked(desktopApi.selectScope).mockImplementationOnce(
+        interruptConnection,
+      );
+    }
+
+    const user = userEvent.setup();
+    render(<App />);
+    if (action === "space switch") {
+      expect(await screen.findByText("12")).toBeTruthy();
+      await selectOtherSpace(user, connected);
+    }
+    await screen.findByText(
+      "The connection was interrupted. Retry to return to your space.",
+    );
+    expect(screen.queryByText("12")).toBeNull();
+    expect(
+      screen.queryByRole("button", {
+        name: "Current memory space: Original space",
+      }),
+    ).toBeNull();
+    await user.click(await screen.findByRole("button", { name: "Retry read" }));
+    expect(desktopApi.retryConnection).toHaveBeenCalledWith(active.generation);
+    await user.click(await screen.findByRole("button", { name: "Retry read" }));
+
+    expect(await screen.findByText("12")).toBeTruthy();
+    expect(screen.getByText("Original space")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Retry read" })).toBeNull();
+    expect(desktopApi.retryConnection).toHaveBeenLastCalledWith(
+      active.generation,
+    );
+    expect(desktopApi.stats).toHaveBeenLastCalledWith(
+      restored.generation,
+      "30d",
+    );
+    expect(desktopApi.check).not.toHaveBeenCalled();
+  },
+);
+
+test("uses the native retry handle when Home starts during an outage", async () => {
+  globalThis.localStorage.setItem("desktop-language", "en");
+  const connected = connectedMemoryState();
+  const active = connected.active!;
+  globalThis.localStorage.setItem("active-connection-id", active.connectionId);
+  globalThis.localStorage.setItem("active-scope-id", active.scope!.scope_id);
+  vi.mocked(desktopApi.state).mockResolvedValue({
+    ...connected,
+    active: null,
+    generation: 2,
+    reports: [],
+    retryGeneration: active.generation,
+  });
+  vi.mocked(desktopApi.retryConnection).mockRejectedValueOnce({
+    code: "server",
+  });
+
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(await screen.findByRole("button", { name: "Retry read" }));
+
+  expect(desktopApi.retryConnection).toHaveBeenCalledWith(active.generation);
+  expect(desktopApi.check).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: "Retry read" })).toBeTruthy();
 });
 
 test("restores a saved service directly into its default space", async () => {

@@ -121,6 +121,9 @@ pub struct DesktopState {
     pub profiles: Vec<ProfileView>,
     pub reports: Vec<CheckReport>,
     pub active: Option<ActiveView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub retry_generation: Option<u32>,
     pub compatibility_profiles: Vec<CompatibilityProfile>,
     pub pending_credential_cleanup: usize,
     pub last_write: Option<WriteRecord>,
@@ -319,6 +322,10 @@ impl ConnectionManager {
             profiles: inner.profiles.views(),
             reports: inner.reports.values().cloned().collect(),
             active: inner.active.as_ref().map(|a| a.view.clone()),
+            retry_generation: inner
+                .interrupted
+                .as_ref()
+                .map(|active| active.view.generation),
             compatibility_profiles: self.compatibility.clone(),
             pending_credential_cleanup: inner.profiles.pending_cleanup(),
             last_write: inner.last_write.clone(),
@@ -421,7 +428,8 @@ impl ConnectionManager {
             Ok(scope) => interrupted.view.scope = Some(scope),
             Err(error) => {
                 if !Self::retryable_interruption(error.code) {
-                    inner.interrupted = None;
+                    // Publish a new generation when the retry handle is retired.
+                    self.invalidate(&mut inner)?;
                 }
                 return Err(error);
             }

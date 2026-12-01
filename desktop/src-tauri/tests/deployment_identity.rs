@@ -703,11 +703,20 @@ async fn retry_reopens_the_original_scope_after_an_outage() {
     let failed = fixture.manager.search_memory(generation, "query").await;
     assert_eq!(failed.err().unwrap().code, SafeError::Server);
     fixture.assert_disconnected(generation);
+    assert_eq!(
+        fixture.manager.state().unwrap().retry_generation,
+        Some(generation)
+    );
     let still_down = fixture.manager.retry_connection(generation).await;
     assert_eq!(still_down.err().unwrap().code, SafeError::Server);
+    assert_eq!(
+        fixture.manager.state().unwrap().retry_generation,
+        Some(generation)
+    );
 
     fixture.state.lock().unwrap().identity_response = None;
     let restored = fixture.manager.retry_connection(generation).await.unwrap();
+    assert_eq!(restored.retry_generation, None);
     let active = restored.active.unwrap();
     assert_eq!(active.connection_id, fixture.id);
     assert_eq!(active.scope.unwrap().scope_id, "scope-b");
@@ -730,9 +739,12 @@ async fn retry_never_reopens_a_scope_on_a_replacement_service() {
 
     fixture.state.lock().unwrap().identity_response = None;
     fixture.replace();
+    let interrupted = fixture.manager.state().unwrap();
+    assert_eq!(interrupted.retry_generation, Some(generation));
     let retry = fixture.manager.retry_connection(generation).await;
     assert_eq!(retry.err().unwrap().code, SafeError::StaleContext);
-    fixture.assert_disconnected(generation);
+    fixture.assert_disconnected(interrupted.generation);
+    assert_eq!(fixture.manager.state().unwrap().retry_generation, None);
 }
 
 #[tokio::test]
