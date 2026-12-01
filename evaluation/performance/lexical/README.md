@@ -2,11 +2,11 @@
 
 This suite verifies and measures the production `powercontext.builtin.artifacts.search.analyze_text(str) -> str` entry point. Its Rust implementation belongs to `src/powercontext/builtin/artifacts/lexical/`; corpora, comparison scripts and measurement evidence belong here.
 
-Normal PowerContext wheels include `powercontext._lexical`. The search module imports its function directly. No plugin, backend setting or Python fallback is required. The retained Python span analyzer provides query/span behavior and an independent output reference. Database projections, analyzer version, query admission and public signatures are unchanged.
+Normal PowerContext wheels include `powercontext._lexical`. The search module imports its functions directly. Indexing, query words, spans and snippets all use the same native analyzer; no plugin, backend setting or Python fallback is required.
 
 ## Build and verify
 
-Source builds require Rust 1.97.1, matching gateway, and a platform C toolchain. On Windows select the MSVC toolchain. Hatchling builds the extension through maturin and includes it in the root `cp311-abi3` platform wheel. Installing a compatible wheel requires no compiler. The source distribution includes the hook, locked crate and Unicode data.
+Source builds require the repository Rust 1.97.1 pin and a platform C toolchain; the gateway e2e job separately pins 1.95.0. On Windows select the MSVC toolchain. Hatchling builds the extension through maturin and includes it in the root `cp311-abi3` platform wheel. Installing a compatible wheel requires no compiler. The source distribution includes the hook, locked crate and Rust source.
 
 ```powershell
 $env:RUSTUP_TOOLCHAIN = '1.97.1-x86_64-pc-windows-msvc'
@@ -26,16 +26,18 @@ python -I scripts/ci_role_smoke.py builtin
 python -I evaluation/performance/lexical/scripts/benchmark.py --output output/lexical-production/benchmark.json
 ```
 
-Run correctness checks on CPython 3.11, 3.12, 3.13 and 3.14. The verifier compares the real default native function with the running interpreter's Python span implementation, covering the frozen corpus, all casefold/decomposition characters, all supported Unicode word-range edges, surrogate strings, seeded mixed inputs and public documents. It also checks native identity and non-string errors. Read `cases.jsonl` using LF boundaries, because Unicode line separators occur inside recorded strings.
+Run correctness checks on CPython 3.11, 3.12, 3.13 and 3.14. The verifier compares the real default native function with the fixed 2026-11-20 Python recording in `cases.jsonl`, plus pinned surrogate, Han-boundary, composition and span cases. It also checks native identity, the analyzer version and non-string errors. Read `cases.jsonl` using LF boundaries, because Unicode line separators occur inside recorded strings.
 
 ## Compatibility inputs
 
-Unicode 14, 15, 15.1 and 16 tables come from the corresponding CPython versions. Regenerate each table with that interpreter using `scripts/generate_lexical_unicode.py`. NFC precedes casefold. Characters unassigned in older versions remain normalization boundaries. Jieba uses the fixed 0.42.1 effective dictionary, Han-only input and HMM disabled; a frequency correction of three preserves the reference total despite its duplicate dictionary row.
+The analyzer uses Unicode 16 library semantics on every supported Python version: `unicode-normalization` 0.1.24 for NFC, `caseless` 0.2.2 for full case folding, and `unicode-properties` 0.1.3 for word categories. NFC precedes casefold. Jieba uses the fixed 0.42.1 effective dictionary, Han-only input and HMM disabled; a frequency correction of three preserves the reference total despite its duplicate dictionary row.
 
-Lone surrogates become nonword boundaries during native conversion. This preserves this projection-only contract; it does not provide character offsets. Private tokenizer mutation and custom dictionaries are outside the fixed analyzer contract.
+`TEXT_ANALYZER_VERSION` is `unicode16-caseless0.2.2-jieba0.42.1-words-v2`. The version bump makes existing lexical projections rebuild through their normal refresh path; canonical revisions, vectors and schema do not change.
+
+Lone surrogates become nonword boundaries. The Python span wrappers replace each with one separator code point before calling the extension, so offsets stay in the caller's code-point coordinate space. Private tokenizer mutation and custom dictionaries are outside the fixed analyzer contract.
 
 ## Measurements
 
-The benchmark compares the retained Python projection with the installed production entry point, including the native call boundary and output allocation. It checks equality before alternating measurement order over nine warm, single-thread rounds. Document loading is outside timing. These measurements describe analyzer throughput, not full HTTP, inference, database or host latency.
+The benchmark compares the retired pre-migration Python analyzer, retained only inside `scripts/benchmark.py`, with the installed production entry point. It checks equality before alternating measurement order over nine warm, single-thread rounds and includes the native call boundary and output allocation. Document loading is outside timing. These measurements describe analyzer throughput, not full HTTP, inference, database or host latency.
 
 See [production results](results/production.md) for installation and timing evidence. The JSON files dated 2026-11-20 and [their report](results/README.md) retain the bounded experiment's original identities and measurements; they do not establish the production build's performance or platform support.

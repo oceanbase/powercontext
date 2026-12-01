@@ -13,36 +13,65 @@
 # limitations under the License.
 
 
-"""Compare the same public text in one thread, including the native call boundary."""
+"""Time the retired Python analyzer and the installed native entry point."""
 
 import argparse
 import hashlib
 import json
+import re
 import statistics
 import sys
 import time
+import unicodedata
 from pathlib import Path
+
+import jieba
 
 CRATE = Path(__file__).resolve().parents[1]
 ROOT = CRATE.parents[2]
+
+_HAN_RANGES = r"\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0002fa1f"
+_LEXICAL_RUN = re.compile(rf"([{_HAN_RANGES}]+)|[^{_HAN_RANGES}]+")
+_WORD = re.compile(r"\w+(?:['’]\w+)*")  # noqa: RUF001
+
+jieba.default_logger.setLevel(40)
+_TOKENIZER = jieba.Tokenizer()
+
+
+def encode(word):
+    if word.isascii() and word.isalnum() and 3 <= len(word) <= 80 and not word.startswith(("pcu", "pch")):
+        return word
+    raw = word.encode("utf-8")
+    return "pcu" + raw.hex() if len(raw) <= 40 else "pch" + hashlib.sha256(raw).hexdigest()
+
+
+def python_reference(value):
+    """Retired pre-migration analyzer, retained only as the timing baseline."""
+
+    normalized = unicodedata.normalize("NFC", value).casefold()
+    words = []
+    for run in _LEXICAL_RUN.finditer(normalized):
+        if run[1] is not None:
+            tokens = _TOKENIZER.tokenize(run[0], HMM=False)
+        else:
+            tokens = [(word[0], word.start(), word.end()) for word in _WORD.finditer(run[0])]
+        words.extend(word for word, _start, _end in tokens)
+    return " ".join(encode(word) for word in words)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=ROOT / "output/lexical-production/benchmark.json")
     args = parser.parse_args()
-    from powercontext.builtin.artifacts.search import analyze_text_with_spans
+    from powercontext import _lexical
+    from powercontext.builtin.artifacts.search import TEXT_ANALYZER_VERSION, analyze_text
 
-    def python_reference(value):
-        return " ".join(term for term, _start, _end in analyze_text_with_spans(value))
-
-    from powercontext import _lexical as _native
-
-    if _native.__file__ is None:
+    if analyze_text is not _lexical.analyze_text:
+        message = "The timed entry point must be the native analyzer"
+        raise AssertionError(message)
+    if _lexical.__file__ is None:
         message = "Native module has no build identity"
         raise RuntimeError(message)
-
-    from powercontext.builtin.artifacts.search import analyze_text
 
     metadata = json.loads((CRATE / "results/reference.json").read_text(encoding="utf-8"))
     groups = {
@@ -85,7 +114,11 @@ def main():
         "rounds": 9,
         "bridge_included": True,
         "scope": "warm offline corpus, not HTTP/backend/host latency",
-        "native_sha256": hashlib.sha256(Path(_native.__file__).read_bytes()).hexdigest(),
+        "baseline": "retired Python analyzer with Jieba 0.42.1",
+        "analyzer_version": TEXT_ANALYZER_VERSION,
+        "unicode_version": _lexical.UNICODE_VERSION,
+        "jieba": jieba.__version__,
+        "native_sha256": hashlib.sha256(Path(_lexical.__file__).read_bytes()).hexdigest(),
         "python": sys.version,
         "results": rows,
     }

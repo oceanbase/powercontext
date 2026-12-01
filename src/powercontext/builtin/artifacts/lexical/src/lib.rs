@@ -16,34 +16,43 @@
 
 use pyo3::prelude::*;
 use pyo3::types::PyString;
-use std::sync::OnceLock;
 
 pub mod port;
-static UNICODE: OnceLock<String> = OnceLock::new();
 
 #[pyfunction]
 fn analyze_text(value: &Bound<'_, PyString>) -> PyResult<String> {
-    // Surrogates are nonword separators in this projection-only contract.
-    // Lossy conversion preserves that boundary but must not be used for offsets.
+    // Surrogates are nonword separators; Python span wrappers replace each lone
+    // surrogate one-for-one so caller-visible offsets keep their code points.
     let owned = value.to_string_lossy().into_owned();
-    let unicode = UNICODE
-        .get()
-        .expect("module initialization selected Unicode tables");
-    value
+    Ok(value.py().detach(move || port::analyze_text(&owned)))
+}
+
+#[pyfunction]
+fn analyze_terms(value: &Bound<'_, PyString>) -> PyResult<Vec<(String, usize, usize)>> {
+    let owned = value.to_string_lossy().into_owned();
+    Ok(value.py().detach(move || port::analyze_terms(&owned)))
+}
+
+#[pyfunction]
+fn normalize_text(value: &Bound<'_, PyString>) -> PyResult<String> {
+    let owned = value.to_string_lossy().into_owned();
+    Ok(value.py().detach(move || port::normalize(&owned)))
+}
+
+#[pyfunction]
+fn normalize_with_spans(value: &Bound<'_, PyString>) -> PyResult<(String, Vec<(usize, usize)>)> {
+    let owned = value.to_string_lossy().into_owned();
+    Ok(value
         .py()
-        .detach(move || port::analyze_text(owned, unicode))
-        .map_err(pyo3::exceptions::PyRuntimeError::new_err)
+        .detach(move || port::normalize_with_spans(&owned)))
 }
 
 #[pymodule]
 fn _lexical(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    let unicode: String = m
-        .py()
-        .import("unicodedata")?
-        .getattr("unidata_version")?
-        .extract()?;
-    port::check_unicode(&unicode).map_err(pyo3::exceptions::PyImportError::new_err)?;
-    let _ = UNICODE.set(unicode);
+    m.add("UNICODE_VERSION", "16.0.0")?;
     m.add_function(wrap_pyfunction!(analyze_text, m)?)?;
+    m.add_function(wrap_pyfunction!(analyze_terms, m)?)?;
+    m.add_function(wrap_pyfunction!(normalize_text, m)?)?;
+    m.add_function(wrap_pyfunction!(normalize_with_spans, m)?)?;
     Ok(())
 }

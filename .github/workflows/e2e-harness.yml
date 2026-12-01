@@ -115,7 +115,6 @@ jobs:
             src/powercontext/builtin/artifacts/lexical/build.rs
             src/powercontext/builtin/artifacts/lexical/pyproject.toml
             src/powercontext/builtin/artifacts/lexical/src/*.rs
-            src/powercontext/builtin/artifacts/lexical/data/*.json
             integrations/langchain/pyproject.toml
             integrations/langgraph/pyproject.toml
             integrations/opendal/pyproject.toml

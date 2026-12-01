@@ -228,7 +228,6 @@ cache-keys = [
     { file = "src/powercontext/builtin/artifacts/lexical/build.rs" },
     { file = "src/powercontext/builtin/artifacts/lexical/pyproject.toml" },
     { file = "src/powercontext/builtin/artifacts/lexical/src/*.rs" },
-    { file = "src/powercontext/builtin/artifacts/lexical/data/*.json" },
     { git = { commit = true, tags = true } },
 ]
 

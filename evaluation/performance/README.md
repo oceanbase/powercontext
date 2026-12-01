@@ -6,8 +6,9 @@ Run their commands from the repository root. Each suite documents its Python env
 - [Experience input encoding](input_encoding/README.md): pinned public coding evidence, OFF/SHADOW/ACTIVE generation,
   real database readback, failure-inclusive usage, blinded grounding and downstream-use checks, and bounded load runs.
 
-- [Lexical analyzer](lexical/README.md): production native `analyze_text` implementation, exact output compatibility,
-  clean-wheel validation and offline throughput measurements; the default runtime remains Python.
+- [Lexical analyzer](lexical/README.md): production native analyzer implementation for text, terms, normalization and
+  spans, exact output compatibility, clean-wheel validation and offline throughput measurements; the default runtime
+  uses the native extension.
 
 Add load, stress, and capacity suites here, keeping each workload in its own directory with its setup and measurement
 contract. Put labeled-dataset quality evaluation in [memory](../memory/README.md).

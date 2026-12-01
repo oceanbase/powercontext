@@ -92,7 +92,6 @@ jobs:
           CIBW_MANYLINUX_X86_64_IMAGE: manylinux_2_28
           CIBW_MANYLINUX_AARCH64_IMAGE: manylinux_2_28
           CIBW_ENVIRONMENT_MACOS: 'MACOSX_DEPLOYMENT_TARGET=11.0 RUSTUP_TOOLCHAIN=1.97.1'
-          CIBW_TEST_REQUIRES: 'jieba==0.42.1'
           CIBW_TEST_COMMAND: 'python {project}/scripts/ci_verify_native_wheel.py'
         run: python -m cibuildwheel --output-dir wheelhouse
 

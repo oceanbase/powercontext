@@ -23,7 +23,7 @@ from importlib.metadata import distribution
 from pathlib import Path
 
 from powercontext import _lexical
-from powercontext.builtin.artifacts.search import analyze_text, analyze_text_with_spans
+from powercontext.builtin.artifacts.search import TEXT_ANALYZER_VERSION, analyze_text, analyze_text_with_spans
 
 
 def main() -> None:
@@ -37,6 +37,12 @@ def main() -> None:
         raise SystemExit("The lexical analyzer is not a native Python extension")  # noqa: TRY003 - command diagnostics describe the failed release check.
     if not inspect.isbuiltin(analyze_text) or analyze_text is not _lexical.analyze_text:
         raise SystemExit("The default search entry point does not use the native analyzer")  # noqa: TRY003 - command diagnostics describe the failed release check.
+    if _lexical.UNICODE_VERSION != "16.0.0":
+        raise SystemExit("The installed analyzer does not use the Unicode 16 contract")  # noqa: TRY003 - command diagnostics describe the failed release check.
+    if TEXT_ANALYZER_VERSION != "unicode16-caseless0.2.2-jieba0.42.1-words-v2":
+        raise SystemExit("The installed analyzer version does not match its contract")  # noqa: TRY003 - command diagnostics describe the failed release check.
+    if analyze_text("ABC ab ABC") != "abc pcu6162 abc":
+        raise SystemExit("The installed native analyzer changed a fixed expected result")  # noqa: TRY003 - command diagnostics describe the failed release check.
     for text in (
         "ABC ab ABC",
         "Straße CAFÉ",

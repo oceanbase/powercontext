@@ -16,27 +16,23 @@
 
 from __future__ import annotations
 
-import logging
 import math
 import re
 import sys
-import unicodedata
 from dataclasses import dataclass
 from functools import lru_cache
 from hashlib import sha256
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
 
-from powercontext._lexical import analyze_text
+from powercontext._lexical import analyze_terms as _analyze_terms
+from powercontext._lexical import analyze_text, normalize_text
+from powercontext._lexical import normalize_with_spans as _normalize_with_spans
 from powercontext.artifacts.search import ChannelScore
 
-if TYPE_CHECKING:
-    import jieba
-
 # Bump when document segmentation or token encoding changes; query stopwords do not affect projections.
-TEXT_ANALYZER_VERSION = "jieba-0.42.1-words-v1"
+TEXT_ANALYZER_VERSION = "unicode16-caseless0.2.2-jieba0.42.1-words-v2"
 
 _FTS_MIN_QUERY_COVERAGE = 0.25
 _FTS_MIN_MATCHED_TERMS = 2
@@ -92,9 +88,7 @@ _NEGATIONS = frozenset([
     "不是",
     "并非",
 ])
-_HAN_RANGES = r"\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0002fa1f"
-_LEXICAL_RUN = re.compile(rf"([{_HAN_RANGES}]+)|[^{_HAN_RANGES}]+")
-_WORD = re.compile(r"\w+(?:['’]\w+)*")  # noqa: RUF001 - normalize typographic apostrophes within words.
+_SURROGATE = re.compile("[\ud800-\udfff]")
 
 
 @lru_cache(maxsize=1)
@@ -102,7 +96,7 @@ def _query_stopwords() -> frozenset[str]:
     data = Path(__file__).with_name("lexical_data")
     return (
         frozenset(
-            unicodedata.normalize("NFC", word).casefold()
+            normalize_text(word)
             for name in ("en.txt", "zh.txt")
             for word in (data / name).read_text(encoding="utf-8").split()
         )
@@ -110,12 +104,12 @@ def _query_stopwords() -> frozenset[str]:
     )
 
 
-@lru_cache(maxsize=1)
-def _tokenizer() -> jieba.Tokenizer:
-    import jieba
+def _code_point_text(value: str) -> str:
+    """Replace lone surrogates one-for-one so native offsets stay in code points."""
 
-    jieba.default_logger.setLevel(logging.WARNING)
-    return jieba.Tokenizer()
+    if _SURROGATE.search(value) is None:
+        return value
+    return value.encode("utf-8", "replace").decode("utf-8")
 
 
 _QUOTED_QUERY_TEXT = re.compile(
@@ -303,7 +297,7 @@ class AdmissionCounts:
 def lexical_query_words(value: str) -> tuple[str, ...]:
     """Filter unquoted stopwords while retaining quoted identifiers and negation."""
     content: list[str] = []
-    for index, part in enumerate(_QUOTED_QUERY_TEXT.split(unicodedata.normalize("NFC", value).casefold())):
+    for index, part in enumerate(_QUOTED_QUERY_TEXT.split(normalize_text(_code_point_text(value)))):
         if index % 2:
             content.extend(word for word, _start, _end in lexical_terms_with_spans(part[1:-1]))
         else:
@@ -338,15 +332,13 @@ def _is_execution_sentence(value: str) -> bool:
 
 def lexical_terms_with_spans(value: str) -> tuple[tuple[str, int, int], ...]:
     """Segment Chinese with Jieba, retaining Latin identifiers and normalized offsets."""
-    normalized = unicodedata.normalize("NFC", value).casefold()
-    terms: list[tuple[str, int, int]] = []
-    for run in _LEXICAL_RUN.finditer(normalized):
-        if run[1] is not None:
-            words = _tokenizer().tokenize(run[0], HMM=False)
-        else:
-            words = ((word[0].replace("’", "'"), word.start(), word.end()) for word in _WORD.finditer(run[0]))  # noqa: RUF001
-        terms.extend((word, run.start() + start, run.start() + end) for word, start, end in words)
-    return tuple(terms)
+    return analyze_terms(value)
+
+
+def analyze_terms(value: str) -> tuple[tuple[str, int, int], ...]:
+    """Return normalized terms with code-point offsets in that normalized text."""
+
+    return tuple(_analyze_terms(_code_point_text(value)))
 
 
 def _encode_term(word: str) -> str:
@@ -361,6 +353,13 @@ def _encode_term(word: str) -> str:
 def analyze_text_with_spans(value: str) -> tuple[tuple[str, int, int], ...]:
     """Return backend-safe words and offsets in NFC+casefold text."""
     return tuple((_encode_term(word), start, end) for word, start, end in lexical_terms_with_spans(value))
+
+
+def normalize_with_spans(value: str) -> tuple[str, tuple[tuple[int, int], ...]]:
+    """Return NFC+casefold text and the source span of each normalized code point."""
+
+    normalized, spans = _normalize_with_spans(_code_point_text(value))
+    return normalized, tuple(spans)
 
 
 def fts_query_requirements(value: str, /, *, floor: AdmissionFloor | None = None) -> tuple[tuple[str, ...], int]:
@@ -429,11 +428,14 @@ __all__ = [
     "UnsupportedScoreMetric",
     "admits_fts_text",
     "analyze_fts_query",
+    "analyze_terms",
     "analyze_text",
     "analyze_text_with_spans",
     "fts_match_query",
     "fts_query_requirements",
     "fts_required_matches",
     "lexical_search_score",
+    "normalize_text",
+    "normalize_with_spans",
     "unit_l2_cosine_similarity",
 ]
