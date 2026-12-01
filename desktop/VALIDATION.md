@@ -4214,3 +4214,35 @@ python desktop/tests/real_server.py \
   --product-qualification sqlite-server-fb5d41b2-v1 \
   --wheel /path/to/powercontext-1.6.1-py3-none-any.whl
 ```
+
+## Merged cb415904 source snapshot protocol qualification
+
+`sqlite-merged-cb415904-v1` qualifies all thirteen Desktop protocol operations against the exact wheel built from
+Server source `cb415904f0b1cb20a4499c59ed735da9b304c790`. The contract includes deployment identity and readiness,
+the removal of Gateway upstream target binding and historical-alias recall, and the 1.6.1 API metadata.
+Every packaged runtime file matches that source commit. This is a source-build qualification, not acceptance of a
+published release artifact.
+
+- Normalized OpenAPI SHA-256: `d924d440a179d099e0a77158fe8dba9f1d0975d6257de04dce2c4feb8735d277`.
+- Wheel: `powercontext-1.6.1.dev181+gcb415904f-py3-none-any.whl`.
+- Wheel SHA-256: `9630e2c4357d1c8337968df4b4e55256297936d7cf6202916a89b6be427fa74c`.
+- Native debug probe SHA-256: `62e34be8ced3e40b3e16cb273252e3a2b0d5f67e951d1395d236994127c9248a`.
+- Harness report SHA-256: `bf61a46c55d40994d23bca2d0b149c7434be1fd826a6f1c5760593112d33ba84`.
+
+On 2026-12-01, macOS 14.7.2 arm64 with Python 3.11.18 and Rust 1.95.0 passed loopback anonymous, loopback Bearer,
+HTTPS Bearer with a base path, and injected-provider modes. The native probe used the bundled product record without
+`ci-fixtures`. The harness verified save, search, exact revision reads, lost-write responses without replay, Server
+survival, provider identity changes and revocation, 51-Scope pagination, and scoped authorization without Server
+observation. Authentication Provider and statistics inputs are controlled fixtures. The exact wheel, probe, and report
+are retained under ignored `desktop/.artifacts/g2b-remerge/`.
+
+```sh
+cargo build --locked --manifest-path desktop/src-tauri/Cargo.toml --example server_probe
+uv run python desktop/tests/real_server.py \
+  --product-qualification sqlite-merged-cb415904-v1 \
+  --wheel desktop/.artifacts/g2b-remerge/wheel/powercontext-1.6.1.dev181+gcb415904f-py3-none-any.whl
+```
+
+This evidence covers local Desktop-to-Server SQLite protocol behavior only. It does not qualify Gateway execution,
+a real model provider, installed WebView or native credential persistence, other operating systems, database upgrades,
+or a release artifact.
