@@ -29,7 +29,7 @@ from sqlalchemy.engine.interfaces import DBAPIConnection
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from powercontext.builtin.persistence.database import AsyncDatabase
-from powercontext.builtin.persistence.seekdb import SeekDBConfig, SeekDBProfile
+from powercontext.builtin.persistence.seekdb import SeekDBConfig, SeekDBInspectionError, SeekDBProfile
 from powercontext.builtin.persistence.seekdb import profile as seekdb_profile_module
 
 
@@ -123,6 +123,32 @@ def test_dialect_terminates_connections_on_close() -> None:
     seekdb_profile_module.AsyncSeekDBDialect().do_close(cast(DBAPIConnection, connection))
 
     assert connection.terminated
+
+
+def test_native_storage_recognizes_current_and_historical_layouts(tmp_path: Path) -> None:
+    sstable = tmp_path / "store" / "sstable"
+    sstable.mkdir(parents=True)
+    log = tmp_path / "store" / "redo" / "sys" / "log_stream" / "log"
+    log.mkdir(parents=True)
+    block_file = sstable / "block_file"
+    block_file.write_bytes(b"storage")
+    (log / "metadata").write_bytes(b"metadata")
+    (log / "0").touch()
+    (log / "1").mkdir()
+    assert not seekdb_profile_module.has_native_storage(tmp_path)
+    with pytest.raises(SeekDBInspectionError, match="recognized native storage"):
+        seekdb_profile_module._require_existing_storage(tmp_path)
+
+    (log / "2").write_bytes(b"redo")
+    assert seekdb_profile_module.has_native_storage(tmp_path)
+    block_file.write_bytes(b"")
+    assert not seekdb_profile_module.has_native_storage(tmp_path)
+
+    version_file = tmp_path / "etc" / "seekdb.data_version.bin"
+    version_file.parent.mkdir()
+    version_file.touch()
+    (sstable / "meta.db").touch()
+    assert seekdb_profile_module.has_native_storage(tmp_path)
 
 
 @pytest.mark.parametrize("database", [None, "test", "custom"])

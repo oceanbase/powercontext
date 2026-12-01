@@ -390,11 +390,13 @@ class TopicMemoryRecoveryMigrationRunner:
         schema = recovery_inventory(connection, include_leases=True) if connection is not None else {}
         costs = _budgets(connection) if connection is not None else _row_digest(())
         source_blocks = _row_digest(_imported_blocks(connection)) if connection is not None else _row_digest(())
+        coordination = self.connections.coordination(identity) if self.connections is not None else {}
+        ready = layout == "ready" and not active
         state = (
             "recovery_required"
-            if active
+            if active or coordination.get("pending_run_id")
             else "ready"
-            if layout == "ready"
+            if ready
             else "uninitialized"
             if layout in {"empty", "atomic-maintenance-sqlite-v1"}
             else "migration_required"
@@ -402,7 +404,7 @@ class TopicMemoryRecoveryMigrationRunner:
         policy = options.get("backup_policy", "auto")
         if policy not in {"auto", "manual", "skip"}:
             raise MigrationError("invalid_backup_policy", "Choose auto, manual or skip.")
-        available = self.database is not None
+        available = self.database is not None or ready or (layout == "empty" and not active)
         reasons = (
             ()
             if available
@@ -425,7 +427,7 @@ class TopicMemoryRecoveryMigrationRunner:
             "bundle_checksum": self.checksum,
             "configuration_digest": self.configuration,
             "state": state,
-            "revisions": () if state == "ready" else (self.revision,),
+            "revisions": () if ready else (self.revision,),
             "backup_policy": policy,
             "backup_available": available,
             "backup_reason": reasons,
@@ -433,7 +435,7 @@ class TopicMemoryRecoveryMigrationRunner:
             "retained_objects": (),
             "service": options.get("service"),
             "shared_database": options.get("shared_database", False),
-            "coordination": self.connections.coordination(identity) if self.connections is not None else None,
+            "coordination": coordination or None,
         }
         return MigrationPlan.model_validate({
             "plan_id": digest({**fields, "costs": costs, "blocks": source_blocks}),
@@ -487,38 +489,59 @@ class TopicMemoryRecoveryMigrationRunner:
             options,
         )
 
-        def execute(
-            connection: Connection | None, identity: BackendIdentity, verify: Callable[[], None]
-        ) -> MigrationResult:
-            if connection is None:
-                raise MigrationError("target_unavailable", "A writable maintenance connection is required.")
-            current = self._inspect(connection, identity, backup_policy=backup_policy, **options)
-            if current.plan_id != initial.plan_id:
-                raise MigrationError("plan_changed", "Schema or evidence changed while acquiring the migration lock.")
-            path = self._journal(identity)
-            evidence = self._prepare_evidence(connection, identity, backup_policy, backup_ref)
-            verify()
-            if connection.dialect.name == "sqlite":
-                connection.exec_driver_sql("BEGIN IMMEDIATE")
-            if evidence["source"] == "atomic-maintenance-sqlite-v1" and recovery_layout(connection) not in {
-                "atomic-maintenance-sqlite-v1",
-                "ready",
-            }:
-                raise MigrationError("plan_changed", "The Atomic maintenance initialization baseline changed.")
-            if _budgets(connection) != evidence["budgets"]:
-                raise MigrationError("evidence_conflict", "Consumed Topic allowance changed during maintenance.")
-            if (
-                ATTEMPTS in inspect(connection).get_table_names()
-                and _row_digest(_imported_blocks(connection)) != evidence["blocks"]
-            ):
-                raise MigrationError("evidence_conflict", "Retained retry evidence changed during maintenance.")
-            self._expand(connection, evidence, path, verify)
-            if connection.dialect.name == "mysql":
-                connection.commit()
-                connection.exec_driver_sql("START TRANSACTION")
-            return self._finish(connection, evidence, path, verify)
+        return self._run(
+            lambda connection, identity, verify: self._apply_locked(
+                connection, identity, verify, initial=initial, backup_ref=backup_ref
+            ),
+            writable=True,
+        )
 
-        return self._run(execute, writable=True)
+    def _apply_locked(
+        self,
+        connection: Connection | None,
+        identity: BackendIdentity,
+        verify: Callable[[], None],
+        *,
+        initial: MigrationPlan,
+        backup_ref: str | None,
+    ) -> MigrationResult:
+        if connection is None:
+            raise MigrationError("target_unavailable", "A writable maintenance connection is required.")
+        current = self._inspect(
+            connection,
+            identity,
+            backup_policy=initial.backup_policy,
+            service=initial.service,
+            shared_database=initial.shared_database,
+        )
+        if current.plan_id != initial.plan_id:
+            raise MigrationError("plan_changed", "Schema or evidence changed while acquiring the migration lock.")
+        if not current.revisions:
+            # The completed layout only needs the coordinator to clear its pending receipt.
+            verify()
+            return MigrationResult(revision=self.revision, changed=False)
+        path = self._journal(identity)
+        evidence = self._prepare_evidence(connection, identity, initial.backup_policy, backup_ref)
+        verify()
+        if connection.dialect.name == "sqlite":
+            connection.exec_driver_sql("BEGIN IMMEDIATE")
+        if evidence["source"] == "atomic-maintenance-sqlite-v1" and recovery_layout(connection) not in {
+            "atomic-maintenance-sqlite-v1",
+            "ready",
+        }:
+            raise MigrationError("plan_changed", "The Atomic maintenance initialization baseline changed.")
+        if _budgets(connection) != evidence["budgets"]:
+            raise MigrationError("evidence_conflict", "Consumed Topic allowance changed during maintenance.")
+        if (
+            ATTEMPTS in inspect(connection).get_table_names()
+            and _row_digest(_imported_blocks(connection)) != evidence["blocks"]
+        ):
+            raise MigrationError("evidence_conflict", "Retained retry evidence changed during maintenance.")
+        self._expand(connection, evidence, path, verify)
+        if connection.dialect.name == "mysql":
+            connection.commit()
+            connection.exec_driver_sql("START TRANSACTION")
+        return self._finish(connection, evidence, path, verify)
 
     def _prepare_evidence(self, connection, identity, backup_policy, backup_ref):
         path = self._journal(identity)
