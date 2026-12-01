@@ -1073,7 +1073,7 @@ export function MemoryWorkspaceContent({
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
       event.preventDefault();
-      if (detailsExpanded) {
+      if (detailsExpanded && !compactLayout) {
         setDetailsExpanded(false);
         detailToggleRef.current?.focus();
       } else {
@@ -1082,7 +1082,7 @@ export function MemoryWorkspaceContent({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [adding, closeDetails, detailOpen, detailsExpanded]);
+  }, [adding, closeDetails, compactLayout, detailOpen, detailsExpanded]);
 
   function selectMemory(id: string, trigger?: HTMLButtonElement) {
     if (trigger) selectedTriggerRef.current = trigger;
