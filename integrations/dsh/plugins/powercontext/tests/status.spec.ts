@@ -55,7 +55,7 @@ async function fixture(handler: (path: string, init: RequestInit) => Response | 
   const requests: string[] = []
   const registry = { register: (definition: { name: string; handler?: Command }) => {
     if (definition.name === 'pc') command = definition.handler
-  }, section: () => {} }
+  }, section: () => {}, context: () => {} }
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     const path = new URL(url).pathname
     requests.push(path)

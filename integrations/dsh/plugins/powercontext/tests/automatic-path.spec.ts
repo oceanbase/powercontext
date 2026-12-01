@@ -20,6 +20,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { apply, COMPANION_MEMORY_SERVICE } from '../src/index.ts'
 import type { PluginConfig } from '../src/config.ts'
 import type { PreStepDecision, PromptMessage } from '../src/recall.ts'
+import { formatScopeRouting } from '../src/scope.ts'
 import { shippedConfig } from './shipped-config.ts'
 
 const peers = vi.hoisted(() => ({ createUserMessage: vi.fn((input: unknown) => input) }))
@@ -63,12 +64,18 @@ async function fixture(
   let headerHook: HeaderHook | undefined
   const registered: Array<Record<string, unknown>> = []
   const provided = new Map<string, unknown>()
+  type RuntimeContext = { name: string; required?: boolean; interpolate?: boolean; text: (context: unknown) => string }
+  const contexts: RuntimeContext[] = []
   const registry = {
     register: (definition: Record<string, unknown>) => {
       registered.push(definition)
       return () => {}
     },
     section: () => () => {},
+    context: (context: RuntimeContext) => {
+      contexts.push(context)
+      return () => {}
+    },
   }
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
     const path = new URL(url).pathname
@@ -116,9 +123,18 @@ async function fixture(
     const headers = new Headers({ 'x-route': 'configured' })
     return Object.fromEntries(headerHook!(Object.freeze(request), headers, () => headers))
   })
+  // Mirrors how DSH refreshes runtime context for an agent's step; a bare assembly has no agent.
+  const scopeRoutingContext = contexts.find(({ name }) => name === 'powercontext:scope-routing')
+  const scopeRouting = scopeRoutingContext && ((options: { cwd?: string; sessionId?: string } | null = {}) => (
+    scopeRoutingContext.text(options === null ? {} : {
+      agent: { session: { header: { id: options.sessionId ?? 'test-session', cwd: options.cwd } } },
+    })
+  ))
   return {
     run,
     search,
+    scopeRoutingContext,
+    scopeRouting,
     providerHeaders,
     requests,
     logger,
@@ -514,6 +530,43 @@ describe('registered automatic path', () => {
     expect(h.provided.has(COMPANION_MEMORY_SERVICE)).toBe(false)
     expect(await h.search()).toEqual({ kind: 'allow' })
     expect(h.diagnostics()).toEqual([])
+  })
+
+  describe('Scope routing while recall is off', () => {
+    const cwd = '/work/api'
+
+    it('puts the routing in the runtime context instead of the step\'s messages', async () => {
+      const h = await fixture(successfulRequest, { promptRecall: false })
+      expect(h.scopeRoutingContext).toMatchObject({ required: true, interpolate: false })
+      expect(h.scopeRouting!({ cwd })).toBe('')
+      const result = await h.run({ cwd })
+      if (!('messages' in result) || !result.messages) throw new Error('downstream step did not enter')
+      expect(result.messages).toEqual([userMessage])
+      expect(h.scopeRouting!({ cwd })).toBe(formatScopeRouting('scope-test', cwd))
+      // Another session, or an assembly without an agent, has no resolved Scope to state.
+      expect(h.scopeRouting!({ cwd, sessionId: 'other-session' })).toBe('')
+      expect(h.scopeRouting!(null)).toBe('')
+    })
+
+    it('leaves the routing empty when the prompt resolves no Scope', async () => {
+      let unavailable = false
+      const h = await fixture(path => unavailable && path === SCOPE ? failure(503) : successfulRequest(path),
+        { promptRecall: false })
+      await h.run({ cwd })
+      expect(h.scopeRouting!({ cwd })).toContain('"scope-test"')
+      unavailable = true
+      await h.run({ cwd })
+      expect(h.scopeRouting!({ cwd })).toBe('')
+    })
+
+    it('keeps the routing in the step\'s messages while recall is on', async () => {
+      const h = await fixture(successfulRequest)
+      expect(h.scopeRoutingContext).toBeUndefined()
+      const result = await h.run({ cwd })
+      if (!('messages' in result) || !result.messages) throw new Error('downstream step did not enter')
+      expect(messageInSection(result.messages, 'PowerContext Scope routing').content[0].text).toBe(
+        formatScopeRouting('scope-test', cwd))
+    })
   })
 
   it('sends gateway headers on model requests only while recall is off', async () => {

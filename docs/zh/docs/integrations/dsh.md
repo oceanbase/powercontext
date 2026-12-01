@@ -386,7 +386,8 @@ MCP 面覆盖完整 PowerContext profile：Memory 读写、Source 采集、Work 
 Experience、托管和外部 Skill、候选审查、Scope 管理、持久 Scope binding 以及 Artifact 发布；同时还暴露
 profile 契约之外的 Server MCP 工具。插件不会注册 Pi/Hermes 风格的直接 HTTP 操作工具。
 
-依赖 Scope 的 MCP 操作（包括路径参数中的 `scope_id`）必须使用本轮路由元数据中暴露的宿主解析结果。
+依赖 Scope 的 MCP 操作（包括路径参数中的 `scope_id`）必须使用路由元数据中暴露的宿主解析结果；
+路由元数据位于本轮消息中，关闭提示词召回时则位于会话的运行时上下文中。
 不要通过 `mcp__powercontext__resolve_scope_binding` 和 `allow_default: true` 另选 Server 默认 Scope。
 插件会拒绝其他 Scope，而不会重写 MCP 参数；自动生命周期 hook 与模型操作使用相同的项目上下文。
 
@@ -601,15 +602,18 @@ dsh web
 ```
 
 插件 patch 配置 `promptRecall` 和 `capturePrompts` 的作用相同。关闭召回后，插件不发送准备请求，
-也不向这一步添加任何消息：既没有 PowerContext 上下文快照，也没有当前轮的 Scope 路由消息。
-gateway 把请求中最后一条用户消息当作这一轮的消息，因此加在提示词之后的任何消息，
-都会取代提示词成为 gateway 的召回查询和采集的用户文本。插件也不再提供[只读桌宠记忆服务](#只读桌宠记忆服务)，
+也不向这一步添加任何消息。gateway 把最近一条不是独立宿主提醒的用户消息当作这一轮的消息，
+因此加在提示词之后的其他消息，都会取代提示词成为 gateway 的召回查询和采集的用户文本。
+所以插件把 Scope 路由加到 DSH 的运行时上下文中，DSH 会把它作为 `<system-reminder>` 用户消息，
+放在这一步的消息之后发送。DSH 在会话的第一个请求上发送运行时上下文，
+之后只在其中任何部分变化时再次发送，例如 Scope、审批策略改变，或压缩替换了它，
+因此运行时上下文不变时，之后的提示词仍是最后一条用户消息。插件也不再提供[只读桌宠记忆服务](#只读桌宠记忆服务)，
 因为这个服务返回 prepared-context 块。
 
 插件仍会为每个提示词解析 Scope；`POWERCONTEXT_DSH_CAPTURE_PROMPTS` 为 `true` 时仍会采集提示词；
 两项都关闭时，它只为提示词解析 Scope。MCP 工具、`/pc` 命令、侧栏状态和 `/pc doctor` 照常工作，
-MCP 操作仍须使用宿主 Scope。没有路由消息时，模型在调用指定了其他 Scope 而被插件拒绝时得知这个 Scope；
-拒绝信息会写明宿主 Scope。在 `/pc` 中，`injection` 阶段报告 `skipped`，原因为 `recall_disabled`；
+MCP 操作仍须使用宿主 Scope，模型从运行时上下文中的路由读取这个 Scope。
+Scope 尚未解析时，运行时上下文中没有路由。在 `/pc` 中，`injection` 阶段报告 `skipped`，原因为 `recall_disabled`；
 Scope 解析成功后，`prepare` 阶段也是如此。
 
 关闭召回后，插件还会在会话 agent 循环的每个模型请求上，把 DSH 会话 ID 作为 `X-PowerContext-Conversation-ID` 发送。

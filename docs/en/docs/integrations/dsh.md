@@ -464,7 +464,8 @@ organization, persistent Scope binding, and artifact publication. It also expose
 are outside the profile contract. The plugin does not register Pi/Hermes-style direct HTTP operation tools.
 
 Scope-dependent MCP operations, including those with a path `scope_id`, must use the exact host-resolved Scope
-exposed in the current-turn routing metadata. Do not select a different Scope using
+exposed in the routing metadata: in the current turn's messages or, while prompt recall is off, in the session's
+runtime context. Do not select a different Scope using
 `mcp__powercontext__resolve_scope_binding` with `allow_default: true`. The plugin refuses another Scope instead of
 rewriting MCP arguments; automatic lifecycle hooks and model operations use the same project context.
 
@@ -699,18 +700,21 @@ dsh web
 ```
 
 The plugin patch settings `promptRecall` and `capturePrompts` do the same. With recall off, the plugin sends no
-preparation request and adds no message to the step: neither a PowerContext context snapshot nor the current-turn
-Scope routing message. The gateway takes a request's last user message as the turn's message, so any message added
-after the prompt would replace the prompt as the gateway's recall query and captured user text. The plugin does not
-provide the [companion memory service](#read-only-companion-memory-service) either, because that service returns a
-prepared-context block.
+preparation request and adds no message to the step. The gateway takes the latest user message that is not a
+standalone host reminder as the turn's message, so any other message added after the prompt would replace the prompt
+as the gateway's recall query and captured user text. The plugin therefore adds the Scope routing to DSH's runtime
+context instead, which DSH sends as a `<system-reminder>` user message after the step's messages. DSH sends the runtime
+context on a session's first request and again only when any part of it changes, such as the Scope, the approval
+policy, or a compaction that replaced it, so a later prompt stays the last user message while the context is
+unchanged. The plugin does not provide the [companion memory service](#read-only-companion-memory-service) either,
+because that service returns a prepared-context block.
 
 The plugin still resolves the Scope for each prompt and still captures prompts while
 `POWERCONTEXT_DSH_CAPTURE_PROMPTS` is `true`; with both off, it sends only Scope resolution for a prompt. The MCP
 tools, `/pc` commands, the sidebar status, and `/pc doctor` keep working, and MCP operations must still use the host
-Scope. Without the routing message, the model learns that Scope when the plugin refuses a call that names another
-Scope; the refusal names the host Scope. In `/pc`, the `injection` stage reports `skipped` with `recall_disabled`, and
-so does `prepare` once the Scope is resolved.
+Scope, which the model reads from the routing in the runtime context. While the Scope is unresolved, the runtime
+context carries no routing. In `/pc`, the `injection` stage reports `skipped` with `recall_disabled`, and so does
+`prepare` once the Scope is resolved.
 
 While recall is off, the plugin also sends the DSH session ID as `X-PowerContext-Conversation-ID` on each model request
 of the session's agent loop. A combined deployment (`PC_GATEWAY_CORE_UDS`) prepares once per user message of a

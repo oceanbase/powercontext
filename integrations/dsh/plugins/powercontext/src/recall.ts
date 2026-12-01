@@ -192,8 +192,9 @@ export async function runRecallPreStep(input: RecallInput): Promise<PreStepDecis
     }
     const userPrompt = messagesToUserPrompt(messages)
     const recalled = await recallThenCapture(automaticInput, query, userPrompt, observation)
-    // Behind a gateway the last user message is the turn: any appended message, even Scope routing, would replace
-    // the prompt as the gateway's recall query, injection target and captured user text.
+    // Behind a gateway the latest user message that is not a standalone host reminder is the turn: any appended
+    // message would replace the prompt as the gateway's recall query, injection target and captured user text. The
+    // Scope routing goes to the session's runtime context instead, which DSH sends as such a reminder.
     if (!input.config.promptRecall) {
       observation?.skip('injection', 'recall_disabled')
       return downstream
