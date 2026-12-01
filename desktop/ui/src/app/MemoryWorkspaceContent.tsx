@@ -764,7 +764,10 @@ export function MemoryWorkspaceContent({
   const native = generation !== undefined;
   const operations = nativeContext?.report.supportedOperations;
   const [contextBlocked, setContextBlocked] = useState(false);
+  const [readAccessDenied, setReadAccessDenied] = useState(false);
+  // Search errors belong to their query. This is the feedback for a detail read.
   const [readAccessError, setReadAccessError] = useState<unknown>(null);
+  const [searchRetry, setSearchRetry] = useState(0);
   // Responses started before access was denied cannot restore private results.
   const readAccessVersion = useRef(0);
   const canSearch =
@@ -802,11 +805,11 @@ export function MemoryWorkspaceContent({
   const clearPrivateResults = useCallback(() => {
     readAccessVersion.current++;
     setSavedItems([]);
-    setSearch((previous) => (previous?.error ? previous : undefined));
+    setSearch(undefined);
+    setReadAccessError(null);
     setDetail(undefined);
     setSelectedId(null);
     setDetailsExpanded(false);
-    setSavedCount(null);
   }, []);
 
   const refreshAfterFailure = useCallback(
@@ -820,6 +823,7 @@ export function MemoryWorkspaceContent({
       ) {
         setContextBlocked(true);
         clearPrivateResults();
+        setSavedCount(null);
       }
       if (onState) {
         void desktopApi.state().then(
@@ -842,14 +846,18 @@ export function MemoryWorkspaceContent({
   );
 
   const refreshAfterReadFailure = useCallback(
-    (error: unknown, current: boolean, access: number) => {
-      if (access !== readAccessVersion.current) return;
+    (error: unknown, current: boolean) => {
       const code = connectionErrorCode(error);
-      if (code === "forbidden" || code === "unauthorized") {
+      const denied = code === "forbidden" || code === "unauthorized";
+      if (denied) {
         clearPrivateResults();
-        setReadAccessError(error);
+        setReadAccessDenied(true);
+        // A superseded read can invalidate an in-flight search. Start it again
+        // using the new access version without reporting the old read's error.
+        if (!current) setSearchRetry((attempt) => attempt + 1);
       }
       refreshAfterFailure(error, current);
+      return denied;
     },
     [clearPrivateResults, refreshAfterFailure],
   );
@@ -862,6 +870,7 @@ export function MemoryWorkspaceContent({
       void desktopApi.search(generation, searchTerm).then(
         ({ hits }) => {
           if (current && access === readAccessVersion.current) {
+            setReadAccessDenied(false);
             setReadAccessError(null);
             setSearch({
               term: searchTerm,
@@ -872,9 +881,9 @@ export function MemoryWorkspaceContent({
           }
         },
         (error: unknown) => {
-          if (current && access === readAccessVersion.current)
-            setSearch({ term: searchTerm, items: [], error });
-          refreshAfterReadFailure(error, current, access);
+          if (access !== readAccessVersion.current) return;
+          refreshAfterReadFailure(error, current);
+          if (current) setSearch({ term: searchTerm, items: [], error });
         },
       );
     }, 250);
@@ -882,7 +891,7 @@ export function MemoryWorkspaceContent({
       current = false;
       window.clearTimeout(timer);
     };
-  }, [canSearch, generation, refreshAfterReadFailure, searchTerm]);
+  }, [canSearch, generation, refreshAfterReadFailure, searchRetry, searchTerm]);
 
   useEffect(() => {
     setMemoriesByScope((current) =>
@@ -939,7 +948,7 @@ export function MemoryWorkspaceContent({
 
   const visible = useMemo(() => {
     if (native) {
-      if (contextBlocked || readAccessError != null) return [];
+      if (contextBlocked || readAccessDenied) return [];
       if (!searchTerm) return savedItems;
       return search?.term === searchTerm ? search.items : [];
     }
@@ -961,7 +970,7 @@ export function MemoryWorkspaceContent({
     memories,
     native,
     query,
-    readAccessError,
+    readAccessDenied,
     savedItems,
     search,
     searchTerm,
@@ -996,9 +1005,10 @@ export function MemoryWorkspaceContent({
           setDetail({ item: selected, entry });
       },
       (error: unknown) => {
-        if (current && access === readAccessVersion.current)
-          setDetail({ item: selected, error });
-        refreshAfterReadFailure(error, current, access);
+        if (access !== readAccessVersion.current) return;
+        if (current) setDetail({ item: selected, error });
+        if (refreshAfterReadFailure(error, current) && current)
+          setReadAccessError(error);
       },
     );
     return () => {
@@ -1074,7 +1084,10 @@ export function MemoryWorkspaceContent({
   }
 
   function updateQuery(value: string) {
-    if (value.trim() !== searchTerm) setSearch(undefined);
+    if (value.trim() !== searchTerm) {
+      setSearch(undefined);
+      setReadAccessError(null);
+    }
     setQuery(value);
   }
 
@@ -1137,7 +1150,7 @@ export function MemoryWorkspaceContent({
         if (
           createdCount > 0 &&
           access === readAccessVersion.current &&
-          readAccessError == null
+          !readAccessDenied
         ) {
           const recorded = records.map((record) =>
             nativeMemoryItem(record.artifact, record.text),

@@ -44,7 +44,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
 afterEach(() => {
   cleanup();
-  vi.clearAllMocks();
+  vi.resetAllMocks();
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
@@ -370,6 +370,97 @@ test("copies exact native Memory content and citation", async () => {
   expect(screen.queryByRole("button", { name: "复制引用" })).toBeNull();
 });
 
+test("keeps a confirmed write receipt when its automatic detail read is forbidden", async () => {
+  const artifact = {
+    family: "atomic-memory",
+    artifact_id: "recorded",
+    revision: 1,
+  };
+  vi.spyOn(desktopApi, "remember").mockResolvedValueOnce({
+    record: {
+      operationId: "write",
+      context: {
+        connectionId: "connection-a",
+        endpoint: "http://127.0.0.1:8000",
+        serverId: null,
+        principal: null,
+        generation: 1,
+        scopeId: "scope-a",
+      },
+      status: "succeeded",
+      references: [artifact],
+      error: null,
+    },
+    result: {
+      changed: true,
+      records: [
+        {
+          artifact,
+          kind: "note",
+          text: "Private saved result",
+          state: "active",
+          state_version: 1,
+          merged_into_id: null,
+        },
+      ],
+    },
+  });
+  let deny!: (error: unknown) => void;
+  vi.spyOn(desktopApi, "atomicEntry").mockReturnValueOnce(
+    new Promise((_, reject) => {
+      deny = reject;
+    }),
+  );
+  const user = userEvent.setup();
+  const { rerender } = render(
+    <TooltipProvider>
+      <MemoryWorkspace state={connectedState} language="en" />
+    </TooltipProvider>,
+  );
+  await user.click(screen.getByRole("button", { name: "Record memory" }));
+  await user.type(screen.getByLabelText("Memory content"), "New memory");
+  await user.click(
+    screen.getByRole("button", { name: "Save to current space" }),
+  );
+
+  const receipt = "Saved 1 memory to the current space";
+  expect(await screen.findByText(receipt)).toBeTruthy();
+  expect(await screen.findByText("Reading memory…")).toBeTruthy();
+  expect(
+    screen.getByRole("button", { name: "Private saved result" }),
+  ).toBeTruthy();
+
+  await act(async () => deny({ code: "forbidden" }));
+  expect(screen.getByRole("alert").textContent).toContain(
+    "This identity cannot perform this operation.",
+  );
+  expect(screen.getByText(receipt)).toBeTruthy();
+  expect(screen.queryByText("Private saved result")).toBeNull();
+  expect(
+    screen.queryByRole("complementary", { name: "Memory details" }),
+  ).toBeNull();
+
+  const active = connectedState.active!;
+  rerender(
+    <TooltipProvider>
+      <MemoryWorkspace
+        state={{
+          ...connectedState,
+          generation: 2,
+          active: {
+            ...active,
+            generation: 2,
+            scope: { ...active.scope!, scope_id: "scope-b" },
+          },
+        }}
+        language="en"
+      />
+    </TooltipProvider>,
+  );
+  expect(screen.queryByText(receipt)).toBeNull();
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
 test.each([
   [false, 0],
   [false, 1],
@@ -512,6 +603,125 @@ test("waits for fresh results when a cleared keyword is entered again", async ()
   await act(async () => respond({ hits: [{ ...hit, text: "Fresh result" }] }));
   expect(screen.getByRole("button", { name: "Fresh result" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: hit.text })).toBeNull();
+});
+
+test.each(["beta", "alpha"])(
+  "shows loading for a new %s search after a denied alpha search",
+  async (keyword) => {
+    vi.useFakeTimers();
+    let respond!: (result: MemorySearchResponse) => void;
+    vi.spyOn(desktopApi, "search")
+      .mockRejectedValueOnce({ code: "forbidden" })
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          respond = resolve;
+        }),
+      );
+    render(
+      <TooltipProvider>
+        <MemoryWorkspace state={connectedState} language="en" />
+      </TooltipProvider>,
+    );
+    const input = screen.getByRole("textbox", { name: "Search memories" });
+    fireEvent.change(input, { target: { value: "alpha" } });
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    expect(screen.getByRole("alert").textContent).toContain(
+      "This identity cannot perform this operation.",
+    );
+    if (keyword === "alpha") {
+      fireEvent.change(input, { target: { value: "" } });
+    }
+
+    fireEvent.change(input, { target: { value: keyword } });
+    expect(screen.getByRole("status").textContent).toContain(
+      "Searching memories…",
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    expect(screen.getByRole("status").textContent).toContain(
+      "Searching memories…",
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    await act(async () =>
+      respond({
+        hits: [
+          {
+            artifact: {
+              family: "atomic-memory",
+              artifact_id: keyword,
+              revision: 1,
+            },
+            text: "Fresh result",
+            score: 1,
+            matched_by: ["fts"],
+          },
+        ],
+      }),
+    );
+    expect(screen.getByRole("button", { name: "Fresh result" })).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+  },
+);
+
+test("keeps a new search pending when an older detail read is denied", async () => {
+  vi.useFakeTimers();
+  const originalHit = {
+    artifact: { family: "atomic-memory", artifact_id: "original", revision: 1 },
+    text: "Original private result",
+    score: 1,
+    matched_by: ["fts"],
+  };
+  let denyDetail!: (error: unknown) => void;
+  vi.spyOn(desktopApi, "atomicEntry").mockReturnValueOnce(
+    new Promise((_, reject) => {
+      denyDetail = reject;
+    }),
+  );
+  let respondBeforeDenial!: (result: MemorySearchResponse) => void;
+  vi.spyOn(desktopApi, "search")
+    .mockResolvedValueOnce({ hits: [originalHit] })
+    .mockReturnValueOnce(
+      new Promise((resolve) => {
+        respondBeforeDenial = resolve;
+      }),
+    )
+    .mockResolvedValueOnce({
+      hits: [{ ...originalHit, text: "Fresh result" }],
+    });
+  render(
+    <TooltipProvider>
+      <MemoryWorkspace state={connectedState} language="en" />
+    </TooltipProvider>,
+  );
+  const input = screen.getByRole("textbox", { name: "Search memories" });
+  fireEvent.change(input, { target: { value: "prior" } });
+  await act(() => vi.advanceTimersByTimeAsync(250));
+  fireEvent.click(screen.getByRole("button", { name: originalHit.text }));
+  expect(screen.getByText("Reading memory…")).toBeTruthy();
+
+  fireEvent.change(input, { target: { value: "replacement" } });
+  await act(() => vi.advanceTimersByTimeAsync(250));
+  await act(async () => denyDetail({ code: "forbidden" }));
+  expect(screen.getByRole("status").textContent).toContain(
+    "Searching memories…",
+  );
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.queryByText(originalHit.text)).toBeNull();
+
+  await act(async () =>
+    respondBeforeDenial({
+      hits: [{ ...originalHit, text: "Result requested before denial" }],
+    }),
+  );
+  expect(screen.queryByText("Result requested before denial")).toBeNull();
+  expect(screen.getByRole("status").textContent).toContain(
+    "Searching memories…",
+  );
+
+  await act(() => vi.advanceTimersByTimeAsync(250));
+  expect(screen.getByRole("button", { name: "Fresh result" })).toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
 });
 
 test.each([
