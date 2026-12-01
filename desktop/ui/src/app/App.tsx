@@ -280,7 +280,7 @@ export function App() {
         {t.guideAddConnection}
       </Button>
       <Button variant="outline" onClick={() => setDeploymentOpen(true)}>
-        {language === "zh" ? "安装服务" : "Install on this computer"}
+        {t.installLocalServiceAction}
       </Button>
     </>
   );
@@ -662,12 +662,8 @@ export function App() {
                 kind={canChooseSpace ? "empty" : "unavailable"}
                 title={
                   canChooseSpace
-                    ? language === "zh"
-                      ? "请选择记忆空间"
-                      : "Choose a memory space"
-                    : language === "zh"
-                      ? "无法选择记忆空间"
-                      : "Space selection is unavailable"
+                    ? t.chooseServiceSpaceTitle
+                    : t.spacePickerUnavailableTitle
                 }
                 action={
                   !canChooseSpace || page === "home" ? (
@@ -687,12 +683,8 @@ export function App() {
               >
                 <p>
                   {canChooseSpace
-                    ? language === "zh"
-                      ? "在顶部选择此服务上可访问的记忆空间。"
-                      : "Use the space picker above to choose a space on this service."
-                    : language === "zh"
-                      ? "此连接未提供空间选择功能。"
-                      : "This connection does not offer a space picker."}
+                    ? t.chooseServiceSpaceHint
+                    : t.spacePickerUnavailableHint}
                 </p>
               </PageFeedback>
             )}
@@ -700,11 +692,7 @@ export function App() {
             shouldChooseSavedConnection && (
               <PageFeedback
                 kind="empty"
-                title={
-                  language === "zh"
-                    ? "请选择已保存的服务"
-                    : "Choose a saved service"
-                }
+                title={t.chooseSavedConnectionTitle}
                 action={
                   <>
                     <Button onClick={() => navigate("connections")}>
