@@ -14,37 +14,112 @@
 
 from __future__ import annotations
 
+import importlib
 import io
 import json
 import os
 import shutil
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
 from types import SimpleNamespace
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
 _PLUGIN_ROOT = Path(__file__).resolve().parents[2] / "integrations" / "antigravity" / "plugins" / "powercontext"
 _FIXTURES = Path(__file__).resolve().parent / "fixtures" / "recorded_antigravity_payloads.json"
 _HOOKS_DIR = _PLUGIN_ROOT / "hooks"
-for _path in (_PLUGIN_ROOT, _HOOKS_DIR):
-    if str(_path) not in sys.path:
-        sys.path.insert(0, str(_path))
-
-import antigravity_host  # noqa: E402
-import bind_tools  # noqa: E402
-import hook  # noqa: E402
-from antigravity_settings import (  # noqa: E402
-    PRE_TOOL_USE_HOST_TIMEOUT_SECONDS,
-    AntigravityPluginSettings,
-    host_bounded_http_budget,
+_PLUGIN_MODULE_NAMES = (
+    "antigravity_host",
+    "antigravity_settings",
+    "bind_tools",
+    "hook",
+    "plugin_version",
+    "scope_binding",
+    "powercontext_lifecycle",
+    "powercontext_lifecycle.bootstrap_context",
+    "powercontext_lifecycle.bootstrap_state",
+    "powercontext_lifecycle.client_config",
+    "powercontext_lifecycle.diagnostics",
+    "powercontext_lifecycle.git_worktree",
+    "powercontext_lifecycle.host_profile",
+    "powercontext_lifecycle.prepared_context",
+    "powercontext_lifecycle.prompt_privacy",
+    "powercontext_lifecycle.scope_binding",
+    "powercontext_lifecycle.scope_binding_errors",
+    "powercontext_lifecycle.session_start",
+    "powercontext_lifecycle.transport",
+    "powercontext_lifecycle.user_prompt_submit",
 )
-from powercontext_lifecycle.scope_binding_errors import ScopeBindingStatusError  # noqa: E402
+
+if TYPE_CHECKING:
+    import antigravity_host
+    import bind_tools
+    import hook
+    from antigravity_settings import (
+        PRE_TOOL_USE_HOST_TIMEOUT_SECONDS,
+        AntigravityPluginSettings,
+        host_bounded_http_budget,
+    )
+    from powercontext_lifecycle.scope_binding_errors import ScopeBindingStatusError
+else:
+    antigravity_host = cast("Any", None)
+    bind_tools = cast("Any", None)
+    hook = cast("Any", None)
+    PRE_TOOL_USE_HOST_TIMEOUT_SECONDS = 0.0
+    AntigravityPluginSettings = cast("Any", None)
+    host_bounded_http_budget = cast("Any", None)
+    ScopeBindingStatusError = Exception
+
+
+@pytest.fixture(autouse=True)
+def _isolated_antigravity_imports() -> Iterator[None]:
+    previous_path = list(sys.path)
+    tracked_names = set(_PLUGIN_MODULE_NAMES) | {
+        name for name in sys.modules if name.startswith("powercontext_lifecycle.")
+    }
+    previous_modules = {name: sys.modules.get(name) for name in tracked_names}
+    for name in tracked_names:
+        sys.modules.pop(name, None)
+    sys.path.insert(0, str(_HOOKS_DIR))
+    sys.path.insert(0, str(_PLUGIN_ROOT))
+    try:
+        ah = importlib.import_module("antigravity_host")
+        asettings = importlib.import_module("antigravity_settings")
+        bt = importlib.import_module("bind_tools")
+        hk = importlib.import_module("hook")
+        sbe = importlib.import_module("powercontext_lifecycle.scope_binding_errors")
+        globals().update(
+            antigravity_host=ah,
+            bind_tools=bt,
+            hook=hk,
+            PRE_TOOL_USE_HOST_TIMEOUT_SECONDS=asettings.PRE_TOOL_USE_HOST_TIMEOUT_SECONDS,
+            AntigravityPluginSettings=asettings.AntigravityPluginSettings,
+            host_bounded_http_budget=asettings.host_bounded_http_budget,
+            ScopeBindingStatusError=sbe.ScopeBindingStatusError,
+        )
+        yield
+    finally:
+        sys.path[:] = previous_path
+        cleanup_names = tracked_names | {name for name in sys.modules if name.startswith("powercontext_lifecycle.")}
+        for name in cleanup_names:
+            sys.modules.pop(name, None)
+        for name, module in previous_modules.items():
+            if module is not None:
+                sys.modules[name] = module
+        globals().update(
+            antigravity_host=None,
+            bind_tools=None,
+            hook=None,
+            PRE_TOOL_USE_HOST_TIMEOUT_SECONDS=0.0,
+            AntigravityPluginSettings=None,
+            host_bounded_http_budget=None,
+            ScopeBindingStatusError=Exception,
+        )
 
 
 def _settings(
@@ -999,3 +1074,9 @@ def test_custom_config_dir_credentials_and_installed_host_md_command(
         server.shutdown()
         thread.join()
         server.server_close()
+
+
+def test_plugin_version_inlined_and_codex_user_agent_unpolluted() -> None:
+    assert not (_PLUGIN_ROOT / "plugin_version.py").exists()
+    assert "plugin_version" not in sys.modules
+    assert antigravity_host.ANTIGRAVITY.user_agent == "powercontext-antigravity-plugin/0.1.0"

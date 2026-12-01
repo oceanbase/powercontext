@@ -24,10 +24,13 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
-from plugin_version import PLUGIN_VERSION
 from powercontext_lifecycle.bootstrap_state import BootstrapState
 from powercontext_lifecycle.diagnostics import DiagnosticThrottle
 from powercontext_lifecycle.host_profile import HostProfile
+
+PLUGIN_VERSION: str = json.loads((Path(__file__).resolve().parent / "plugin.json").read_text(encoding="utf-8"))[
+    "version"
+]
 
 ANTIGRAVITY = HostProfile(
     integration="antigravity",
