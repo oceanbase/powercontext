@@ -2052,6 +2052,9 @@ dd {
   overscroll-behavior-y: contain;
   scrollbar-gutter: stable;
 }
+.memory-detail-body :focus {
+  scroll-margin-block: var(--pc-space-2);
+}
 .memory-detail-main,
 .memory-detail-properties {
   display: grid;
@@ -2401,7 +2404,13 @@ dd {
 @media (max-width: 700px) {
   .app {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto auto minmax(0, 1fr);
+    /* Leave room for the context bar and padded main scroller under open navigation. */
+    grid-template-rows:
+      auto minmax(0, max-content)
+      minmax(
+        calc(var(--pc-layout-context-bar-min-height) + 2 * var(--pc-space-6)),
+        1fr
+      );
   }
   .mobile-bar {
     display: flex;
@@ -2454,6 +2463,8 @@ dd {
   }
   .sidebar.open {
     display: flex;
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
   }
   .brand,
   .sidebar .window-chrome {

@@ -1013,6 +1013,22 @@ export function MemoryWorkspaceContent({
   }, [adding, standaloneDetails]);
 
   useLayoutEffect(() => {
+    const focused = document.activeElement;
+    const body = detailBodyRef.current;
+    const main = detailMainRef.current;
+    const properties = detailPropertiesRef.current;
+    if (!focused || !body?.contains(focused)) return;
+
+    if (splitScroll && focused === body) {
+      main?.focus({ preventScroll: true });
+    } else if (!splitScroll && (focused === main || focused === properties)) {
+      body.focus({ preventScroll: true });
+    } else {
+      focused.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+  }, [splitScroll]);
+
+  useLayoutEffect(() => {
     if (detailOpen) return;
     const trigger = selectedTriggerRef.current;
     selectedTriggerRef.current = null;
@@ -1470,12 +1486,13 @@ export function MemoryWorkspaceContent({
               ref={detailBodyRef}
               className="memory-detail-body"
               data-preview-details={!!previewSelection}
-              tabIndex={splitScroll ? undefined : 0}
+              // Keep focus until the layout effect can move it to the active scroller.
+              tabIndex={splitScroll ? -1 : 0}
             >
               <div
                 ref={detailMainRef}
                 className="memory-detail-main memory-detail-scroll-region"
-                tabIndex={splitScroll ? 0 : undefined}
+                tabIndex={splitScroll ? 0 : -1}
               >
                 {currentDetail && "entry" in currentDetail ? (
                   <NativeMemoryDetail
@@ -1518,7 +1535,7 @@ export function MemoryWorkspaceContent({
                 <aside
                   ref={detailPropertiesRef}
                   className="memory-detail-properties memory-detail-scroll-region"
-                  tabIndex={splitScroll ? 0 : undefined}
+                  tabIndex={splitScroll ? 0 : -1}
                 >
                   <h4>{t.basicInfo}</h4>
                   <dl>
