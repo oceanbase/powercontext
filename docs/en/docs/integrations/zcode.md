@@ -458,10 +458,10 @@ fixture model.
 ZCode does not send `store: false` on the Responses route, and its provider configuration cannot add it. An enforcing
 Core requires `store: false` on a Responses request, so it withholds each ZCode request with
 `provider_state_unsupported`, the gateway returns HTTP 400, and the turn fails before the model receives it. Run Core
-with inference protection in `disabled`, `shadow`, or `advisory` mode, with a target for the profile that
-`PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` names. Set that variable to the Responses profile containing ZCode's approved
-endpoint, model and protocol (`default` in this example). Without that profile, Core withholds each request with
-`target_unsupported`, and the gateway returns HTTP 400 for every turn. For example:
+with inference protection in `disabled`, `shadow`, or `advisory` mode. In every privacy mode, Core needs a target for
+the profile that `PC_GATEWAY_UPSTREAM_PROFILE` names (`default` unless set). Without one, Core withholds each request
+with `target_unsupported` and the gateway returns HTTP 400. See
+[Configure a supported target](../operate/inference-protection.md#configure-a-supported-target). For example:
 
 ```bash
 export POWERCONTEXT_SERVER_INFERENCE_PROTECTION='{
@@ -479,9 +479,7 @@ export POWERCONTEXT_SERVER_INFERENCE_PROTECTION='{
 None of these modes stops delivery for a privacy rule. Core reports incomplete privacy coverage, which the gateway
 accepts only when it discovered a non-enforcing Core at startup, so restart the gateway after changing the mode. See
 [Context reuse and final admission](../operate/context-protection.md) and
-[Inference privacy protection](../operate/inference-protection.md) before choosing a mode. This is the inference
-privacy mode only: Core access control (`POWERCONTEXT_SERVER_ACCESS_MODE`) must still be `enforced`, as in every
-gateway deployment.
+[Inference privacy protection](../operate/inference-protection.md) before choosing a mode.
 
 ### Point ZCode at the gateway
 
@@ -554,8 +552,9 @@ Scope the plugin resolves for each workspace. Set it to the `scope_id` that
 `node ~/.zcode/cli/plugins/powercontext/scripts/scope.mjs resolve --cwd /absolute/project` prints, and set
 `POWERCONTEXT_ZCODE_SCOPE_ID` to the same Scope in the environment that starts ZCode, so the Hook and the Scope script
 select it too. Setup does not save this variable. Alternatively, add one provider per project. Without the header, the
-gateway uses `PC_GATEWAY_DEFAULT_SCOPE` (`gateway:default` when that is unset). Grant the gateway's service identity
-`gateway.user` on every Scope that a provider header selects, as well as on the default Scope.
+gateway uses `PC_GATEWAY_DEFAULT_SCOPE` (`gateway:default` when that is unset). Any client that can call the
+gateway can select any Scope that the gateway's Core credential can access; see
+[Gateway request Scope](../operate/deploy-server.md#gateway-request-scope).
 
 In a combined deployment (`PC_GATEWAY_CORE_UDS`), the gateway forwards Core API and MCP requests to Core with the
 client's own credentials, so the plugin's Server URL, which its Hook and MCP tools share, can be the gateway's address.
@@ -589,15 +588,16 @@ context again with later turns, so a resumed session carries no block that the g
 
 ### Configure the gateway
 
-- Set `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` to the Core profile for ZCode's Responses route. Without it, the
-  Responses route returns HTTP 501 `responses_route_disabled`. Do not set `PC_GATEWAY_UPSTREAM_URL*`; those legacy
-  variables prevent startup. Set `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` to the provider key.
-- Set `PC_GATEWAY_API_KEY` to the key in ZCode's provider. The gateway requires it on every listener, loopback
-  included.
-- Set `PC_GATEWAY_CORE_TOKEN` to the Gateway service credential, which must differ from `PC_GATEWAY_API_KEY`, and
-  `PC_GATEWAY_SEDIMENT=on`. Core access control must be `enforced`; grant the service identity `gateway.user` and
-  `server.observer`, and grant `scope.contributor` when capture is enabled. See
-  [Gateway model destination](../operate/deploy-server.md#gateway-model-destination) for the binding commands.
+- Set `PC_GATEWAY_UPSTREAM_URL_RESPONSES` and `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` to the target's `endpoint` and
+  the provider key. Without the URL, the Responses route returns HTTP 501 `responses_route_disabled`.
+- Set `PC_GATEWAY_API_KEY` to the key in ZCode's provider. A non-loopback listener requires it.
+- Set `PC_GATEWAY_SEDIMENT=on`.
+- When Core enforces authentication, set `PC_GATEWAY_CORE_TOKEN` to an authenticated service identity. Grant it
+  `server.observer` on the Server resource for `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID` (default `powercontext`),
+  and `scope.contributor` (which includes `scope.read`) on `PC_GATEWAY_DEFAULT_SCOPE` and on every Scope that requests
+  select with `X-PowerContext-Scope-ID`. Because this guide enables capture, use `scope.contributor` rather than
+  `scope.viewer`. See
+  [Gateway authentication boundaries](../operate/deploy-server.md#gateway-authentication-boundaries).
 - Without `X-PowerContext-Scope-ID`, the gateway prepares and captures every conversation in the one Scope that
   `PC_GATEWAY_DEFAULT_SCOPE` names. Set it to the plugin's Scope in that case.
 - Run the gateway in a combined deployment (`PC_GATEWAY_CORE_UDS`), which injects ZCode's requests by default. ZCode
