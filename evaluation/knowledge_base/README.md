@@ -214,9 +214,11 @@ uv run --locked --python 3.12.14 --no-default-groups --extra knowledge-base --ex
 ```
 
 Each later adapter writes `<fixture-name>.json` containing its real `ParsedDocument` to the results
-directory. For the complete corpus, omit `--subset`. Parsing is scored per fixture with an exact
-match after Unicode and whitespace normalization, complete ordered locator matches including expected
-geometry anchors, and exact coverage counts and structured warnings. The scorer reports active profiles.
+directory. For the complete corpus, omit `--subset`. Parsing is scored per fixture. The text score
+is the lowest similarity across corresponding ordered blocks after Unicode and whitespace normalization.
+Every block must match exactly at the 1.0 threshold. The scorer also requires complete ordered locator
+matches including expected geometry anchors, and exact coverage counts and structured warnings.
+It reports active profiles.
 It checks exact installed profiles for existing adapters and format for the proposed adapters.
 The export command reports wall time for existing adapters. The fixture set does not establish
 maximum-size resource performance.

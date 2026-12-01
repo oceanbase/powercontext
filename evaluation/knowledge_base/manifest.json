@@ -490,7 +490,7 @@
   },
   "parsing_threshold_basis": {
     "coverage": "Exact counts and warnings from authored extraction units and OCR unknown-total semantics.",
-    "min_text_similarity": "Exact normalized text in independent annotations for the legacy fixtures.",
+    "min_text_similarity": "Exact normalized text per ordered block in the independent annotations.",
     "ordered_locations": "Exact ordered match to independently authored source anchors."
   },
   "provisional_retrieval": {
@@ -516,7 +516,7 @@
     "unicode": "15.0.0"
   },
   "schema_version": 1,
-  "scorer_sha256": "59712308772712ee70a23f92e9553d05ce41d2027cd4575b2cbe30c4782b79df",
+  "scorer_sha256": "09a7dfe6631006830ff97443cd9f6bdfc3d9d4d0c3190d0298247d0b92185ad9",
   "thresholds": {
     "coverage": 1.0,
     "min_text_similarity": 1.0,

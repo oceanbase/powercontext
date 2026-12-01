@@ -101,7 +101,7 @@ def baseline_manifest(files, expected):
         **manifest(files, expected),
         "thresholds": THRESHOLDS,
         "parsing_threshold_basis": {
-            "min_text_similarity": "Exact normalized text in independent annotations for the legacy fixtures.",
+            "min_text_similarity": "Exact normalized text per ordered block in the independent annotations.",
             "ordered_locations": "Exact ordered match to independently authored source anchors.",
             "coverage": "Exact counts and warnings from authored extraction units and OCR unknown-total semantics.",
         },
@@ -184,14 +184,20 @@ def score_parse(results: dict[str, ParsedDocument], expected: dict[str, Expected
         target = expected[name]
         blocks = parsed.blocks
         expected_blocks = target["blocks"]
-        ordered = len(blocks) == len(expected_blocks) and all(
+        same_count = len(blocks) == len(expected_blocks)
+        ordered = same_count and all(
             matches_locator(label["locator"], context_locator(block.locator), label.get("region_center"))
             for label, block in zip(expected_blocks, blocks, strict=True)
         )
-        similarity = text_similarity(
-            "\n".join(block["text"] for block in expected_blocks),
-            "\n".join(block.text for block in blocks),
-        )
+        similarity = 0.0
+        if same_count:
+            similarity = min(
+                (
+                    text_similarity(label["text"], block.text)
+                    for label, block in zip(expected_blocks, blocks, strict=True)
+                ),
+                default=1.0,
+            )
         coverage = parsed.coverage.model_dump(include={"unit", "covered", "total"})
         coverage["warnings"] = [
             {
