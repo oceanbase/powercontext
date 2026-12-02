@@ -1,0 +1,69 @@
+name: Fetch locked Cargo dependencies through a shared mirror
+description: Keep the selected registry configuration available to later Cargo subprocesses
+inputs:
+  manifest-path:
+    description: Path to the Cargo manifest
+    required: true
+  toolchain:
+    description: Installed rustup toolchain to use
+    default: '1.95.0'
+  target:
+    description: Target triple; empty uses this toolchain's native host
+    default: ''
+runs:
+  using: composite
+  steps:
+    - name: Select the registry and fetch locked dependencies
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      env:
+        CI_CARGO_MANIFEST: ${{ inputs.manifest-path }}
+        CI_RUST_TOOLCHAIN: ${{ inputs.toolchain }}
+        CI_CARGO_TARGET: ${{ inputs.target }}
+      run: |
+        managed="$(python3 - <<'PY'
+        import os
+        from pathlib import Path
+
+        cargo_home = Path(os.environ.get("CARGO_HOME", str(Path.home() / ".cargo"))).resolve()
+        config = cargo_home / "config.toml"
+        mirror = '''# Managed by PowerContext setup-cargo-mirror.
+        [source.crates-io]
+        replace-with = "powercontext-ci-mirror"
+        [source.powercontext-ci-mirror]
+        registry = "sparse+https://rsproxy.cn/index/"
+        '''
+        directories = {Path.cwd(), Path(os.environ["CI_CARGO_MANIFEST"]).resolve().parent}
+        for directory in tuple(directories):
+            directories.update(directory.parents)
+        candidates = {directory / ".cargo" / name for directory in directories for name in ("config", "config.toml")}
+        candidates.update(cargo_home / name for name in ("config", "config.toml"))
+        custom = any(
+            path.is_file() and (path != config or path.read_text() != mirror)
+            for path in candidates
+        )
+        if custom:
+            if config.is_file() and config.read_text() == mirror:
+                config.unlink()
+            print("false")
+        else:
+            cargo_home.mkdir(parents=True, exist_ok=True)
+            config.write_text(mirror)
+            print("true")
+        PY
+        )"
+        target="$CI_CARGO_TARGET"
+        if [ -z "$target" ]; then
+          target="$(rustup run "$CI_RUST_TOOLCHAIN" rustc -vV | sed -n 's/^host: //p')"
+        fi
+        arguments=(run "$CI_RUST_TOOLCHAIN" cargo fetch --locked --manifest-path "$CI_CARGO_MANIFEST" --target "$target")
+        if [ "$managed" = true ]; then
+          if ! rustup "${arguments[@]}"; then
+            echo "Cargo mirror download failed; retrying the locked fetch with the original registry."
+            rm "${CARGO_HOME:-$HOME/.cargo}/config.toml"
+            rustup "${arguments[@]}"
+          fi
+        else
+          echo "Using the existing Cargo configuration for the locked fetch."
+          rustup "${arguments[@]}"
+        fi

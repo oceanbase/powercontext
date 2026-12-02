@@ -19,7 +19,7 @@ jobs:
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
-    runs-on: ubuntu-latest
+    runs-on: powercontext-ci-standard
     timeout-minutes: 20
     env:
       NEXT_PUBLIC_BASE_PATH: ''
@@ -46,7 +46,7 @@ jobs:
             website/pnpm-lock.yaml
 
       - name: Set up website tools
-        uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+        uses: ./.github/actions/setup-mise
 
       - name: Cache website dependencies
         uses: ./.github/actions/cache-pnpm
