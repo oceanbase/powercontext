@@ -23,7 +23,7 @@ from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "plugins" / "knowledge-base"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "plugins" / "knowledge-base" / "runtime"))
 from pc_knowledge_base.content import ContentError, Snapshots, parse, relative_path
 from pc_knowledge_base.store import Store
 

@@ -23,7 +23,7 @@ import pytest
 from PIL import Image, ImageDraw, ImageFont
 from pydantic import ValidationError
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "plugins" / "knowledge-base"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "plugins" / "knowledge-base" / "runtime"))
 from pc_knowledge_base import content
 from pc_knowledge_base.parser_contract import (
     CONTEXT_LOCATOR_MAX_BYTES,

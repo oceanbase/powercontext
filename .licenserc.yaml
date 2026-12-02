@@ -40,7 +40,7 @@ header:
     - 'examples/jupyter/*.ipynb'
     - '**/*.svg'
     - '.github/**'
-    - 'frontend/knowledge-base/.npmrc'
+    - 'plugins/knowledge-base/frontend/.npmrc'
     - '**/.gitignore'
     - '**/.dockerignore'
     - '**/.env.example'

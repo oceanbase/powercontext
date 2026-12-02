@@ -23,7 +23,7 @@ from types import SimpleNamespace
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "plugins" / "knowledge-base"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "plugins" / "knowledge-base" / "runtime"))
 from pc_knowledge_base.content import parse_document
 from pc_knowledge_base.service import KnowledgeBase
 

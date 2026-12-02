@@ -30,7 +30,7 @@ from tests.e2e.plugin_server import ADMIN_AUTHORIZATION_VALUE, running_server, w
 pytest.importorskip("opendal")
 
 P = "/v1/plugins/knowledge-base/api"
-PLUGIN = Path(__file__).resolve().parents[2] / "plugins" / "knowledge-base"
+PLUGIN = Path(__file__).resolve().parents[2] / "plugins" / "knowledge-base" / "runtime"
 
 
 @pytest.mark.parametrize("real_model", [False, True], ids=["fixture-embedding", "real-embedding"])
@@ -41,6 +41,11 @@ def test_knowledge_base_import_edit_forget_and_space_selection(tmp_path, real_mo
         pytest.importorskip("fastembed")
     directory = tmp_path / "plugins"
     shutil.copytree(PLUGIN, directory / "knowledge-base")
+    installed = directory / "knowledge-base"
+    assert (installed / "plugin.py").is_file()
+    assert not (installed / "runtime").exists()
+    assert not (installed / "frontend").exists()
+    assert not (installed / "node_modules").exists()
     if not real_model:
         entry = directory / "knowledge-base" / "plugin.py"
         entry.write_text(entry.read_text() + FIXTURE_MODEL)
