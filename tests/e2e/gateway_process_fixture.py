@@ -182,21 +182,22 @@ class GatewayProcessFixture:
             raise GatewayFixtureError(f"Gateway binary does not exist: {self.gateway_binary}")
         if not self.core_python.is_file():
             raise GatewayFixtureError(f"Core interpreter does not exist: {self.core_python}")
-        self._provider = _Provider(self.response_bytes, self.provider_delay_ms)
-        self._provider_thread = Thread(target=self._provider.serve_forever, daemon=True)
-        self._provider_thread.start()
-        self.provider_base = f"http://127.0.0.1:{self._provider.server_port}"
-        core_port, gateway_port = _free_ports(2)
-        self.core_base = f"http://127.0.0.1:{core_port}"
-        self.gateway_base = f"http://127.0.0.1:{gateway_port}"
-        target = self.provider_base + "/v1/chat/completions"
-        workspace = self.output_dir / "core-workspace"
-        workspace.mkdir(parents=True, exist_ok=True)
-        self._workspace = workspace
-        env = self._clean_environment()
-        core_log = self.output_dir / "core.log"
-        gateway_log = self.output_dir / "gateway.log"
         try:
+            self._provider = _Provider(self.response_bytes, self.provider_delay_ms)
+            provider_thread = Thread(target=self._provider.serve_forever, daemon=True)
+            provider_thread.start()
+            self._provider_thread = provider_thread
+            self.provider_base = f"http://127.0.0.1:{self._provider.server_port}"
+            core_port, gateway_port = _free_ports(2)
+            self.core_base = f"http://127.0.0.1:{core_port}"
+            self.gateway_base = f"http://127.0.0.1:{gateway_port}"
+            target = self.provider_base + "/v1/chat/completions"
+            workspace = self.output_dir / "core-workspace"
+            workspace.mkdir(parents=True, exist_ok=True)
+            self._workspace = workspace
+            env = self._clean_environment()
+            core_log = self.output_dir / "core.log"
+            gateway_log = self.output_dir / "gateway.log"
             self.core_process = self._start(
                 [
                     str(self.core_python),
@@ -271,7 +272,7 @@ class GatewayProcessFixture:
                 finally:
                     self.core_process = None
                     try:
-                        if self._provider is not None:
+                        if self._provider is not None and self._provider_thread is not None:
                             self._provider.shutdown()
                     finally:
                         if self._provider is not None:

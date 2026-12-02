@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import socket
 import sys
 from pathlib import Path
 from threading import Thread
@@ -136,6 +137,30 @@ async def test_fixture_rejects_missing_core_interpreter_before_starting_processe
     assert fixture.core_process is None
     assert fixture.gateway_process is None
     assert not (tmp_path / "core-workspace").exists()
+
+
+@pytest.mark.anyio
+async def test_fixture_closes_provider_when_workspace_setup_fails(tmp_path: Path) -> None:
+    workspace = tmp_path / "core-workspace"
+    workspace.write_text("existing file")
+    fixture = GatewayProcessFixture(
+        gateway_binary=CORE_PYTHON,
+        core_source=PROJECT_ROOT,
+        core_python=_configured_core_python(),
+        output_dir=tmp_path,
+        response_bytes=1024,
+    )
+    try:
+        with pytest.raises(FileExistsError):
+            await fixture.__aenter__()
+        assert fixture.core_process is None
+        assert fixture.gateway_process is None
+        host, port = fixture.provider_base.removeprefix("http://").split(":")
+        with pytest.raises(OSError), socket.create_connection((host, int(port)), timeout=1):
+            pass
+        assert workspace.read_text() == "existing file"
+    finally:
+        await fixture.__aexit__(None, None, None)
 
 
 @pytest.mark.anyio

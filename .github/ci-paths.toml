@@ -24,7 +24,12 @@ ignore = [
 
 knowledge_base = ["evaluation/knowledge_base/**", "frontend/knowledge-base/**", "plugins/knowledge-base/**", "tests/knowledge_base/**", "tests/e2e/test_knowledge_base*.py"]
 
-gateway = ["gateway/**", ".github/workflows/gateway.yml", "tests/e2e/gateway_tck.py", "tests/e2e/test_gateway_authentication.py", "tests/e2e/test_gateway_http1_lifecycle.py"]
+gateway = [
+  "gateway/**", ".github/workflows/gateway.yml", "tests/e2e/gateway_tck.py",
+  "tests/e2e/test_gateway_authentication.py", "tests/e2e/test_gateway_http1_lifecycle.py",
+  "tests/e2e/gateway_core_process.py", "tests/e2e/gateway_process_fixture.py",
+  "tests/e2e/test_gateway_process_fixture.py",
+]
 
 helm = ["deploy/helm/**", "tests/test_helm*.py", "tests/e2e/helm_*.py"]
 tests = [
