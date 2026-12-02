@@ -18,7 +18,7 @@ module roster together. Subsequent personnel changes follow the governance proce
 ```mermaid
 flowchart TD
     A[Create issue] --> B[Within 24 hours: one primary module label; name discussion contact in a comment]
-    B --> C[Notify both owners; discuss problem, scope and acceptance criteria on GitHub]
+    B --> C[Notify module owners; discuss problem, scope and acceptance criteria on GitHub]
     C --> D{Cross-module discussion or RFC needed?}
     D -->|Yes| E[Involve affected owners and record the decision through the applicable process]
     D -->|No| F{Sufficiently discussed and accepted?}
@@ -34,9 +34,9 @@ flowchart TD
     L -->|No| J
 ```
 
-The first substantive response target is 72 hours from issue creation; requirement issues need responses from
-both owners or their respective delegates. Remind missing responders at 48 hours; at 72 hours, mark the target
-missed and have the project owner or OceanBase community backup take over that day. Escalate capacity gaps to the
+The first substantive response target is 72 hours from issue creation; the response comes from
+the lead owner or a recorded delegate on behalf of the module team. Remind missing responders at 48 hours; at 72 hours, mark the target
+missed and have the OceanBase community fallback contacts take over that day. Escalate capacity gaps to the
 review committee. Module changes do not reset the clock, and fallback does not erase a missed target.
 See below for reminders and closure when awaiting author information; security issues use private reporting.
 
@@ -69,10 +69,10 @@ checks or branch protection. Merging a PR does not establish that every linked i
 
 ## Ownership and participation
 
-Each staffed module has a project owner and a community owner, both Active Committers. The project owner coordinates
-internal and community issues, involves affected modules and provides OceanBase community fallback coverage. An OceanBase community backup takes over
-when the project owner is unavailable. The community owner helps contributors clarify needs, develop changes and obtain
-reviews. Both owners remain responsible for follow-through when delegating tasks.
+All module owners are Active Committers with equal responsibilities and authority in requirements, technical decisions
+and review. Name one owner to lead each issue or PR: discuss it with the author, coordinate affected modules, progress
+review and follow through on delegated work. Other owners participate as needed. OceanBase community fallback contacts
+separately coordinate coverage and response continuity, without additional technical decision authority.
 
 Participation is voluntary. Owners may take leave, reduce scope or leave the role. Record a consenting delegate or a
 handoff in the module register; no private explanation is required. Unplanned absence triggers fallback, not blame.
@@ -123,7 +123,7 @@ The three assignments serve different purposes:
 - **Review request:** identifies the reviewer expected to assess a ready PR or a revised change.
 
 Applying a label alone does not notify module owners. When setting or changing a module, the triage contact mentions
-both owners of every affected module on GitHub, names the discussion contact in a comment or description, and states the requested action and
+the owners of every affected module on GitHub, names the discussion contact in a comment or description, and states the requested action and
 existing response deadline. Do not set an issue Assignee or assign implementation work before sufficient discussion.
 A PR may have a follow-up assignee immediately.
 For ready PRs, request review from the appropriate authorized reviewer as well. If an owner position is vacant or its
@@ -134,8 +134,8 @@ GitHub Actions or pc-mate may later read the module register and send these noti
 and review re-requests, and summarize overdue work by module. Handle repeated events without duplicate reminders and
 honor recorded delegates. Keep Feishu user/channel IDs in operational configuration and credentials in secret storage,
 not in the public roster. A successful notification is not a substantive owner response. The triage contact checks for
-responses and follows up manually if notification fails or automation is unavailable. The project owner or OceanBase community backup
-handles overdue work under the escalation rules below. This policy does not itself create labels or enable automation.
+responses and follows up manually if notification fails or automation is unavailable. The OceanBase community fallback contacts
+handle overdue work under the escalation rules below. This policy does not itself create labels or enable automation.
 
 ## Issue triage and response
 
@@ -143,9 +143,9 @@ Every issue has one primary module label, one named follow-up contact, a state a
 listed in the description. Authors can select an unknown module; the triage contact assigns an initial module within
 24 hours. Ownership disputes do not leave the issue unowned: the current contact continues until another accepts.
 
-The team provides a substantive first response within **72 elapsed hours** of issue creation. For requirement issues,
-**both the project owner and community owner**, or their recorded delegates, respond within that period. One can
-summarize and the other explicitly confirm or supplement the response. The clock runs through weekends and holidays;
+The team provides a substantive first response within **72 elapsed hours** of issue creation through the lead owner
+or a recorded delegate. The lead invites other owners or affected modules when their judgment is needed and records
+the conclusion publicly; every owner need not post a duplicate response. The clock runs through weekends and holidays;
 plan delegation in advance. Moving an issue between modules does not reset its clock. These are response targets, not
 promises to implement or resolve the request within three days.
 
@@ -155,7 +155,7 @@ an investigation step, responsible person and next update time. An automated ack
 | Trigger | Action |
 | --- | --- |
 | 48 hours without the required response | Triage contact reminds the missing owner and OceanBase community fallback. |
-| 72 hours without the required response | Mark the target missed; the project owner or OceanBase community backup takes over follow-up that day and posts the next action. Fallback does not erase the missed response. |
+| 72 hours without the required response | Mark the target missed; the OceanBase community fallback contacts take over follow-up that day and post the next action. Fallback does not erase the missed response. |
 | Capacity is still unavailable | Refer to the review committee and publish the constraint and next update time. |
 | Accepted work is actively progressing | Post an update at least weekly, including blockers or a changed plan. |
 
@@ -190,7 +190,7 @@ hand completed work and remaining issues to the module team.
 
 Public APIs, persisted formats, authorization/privacy, cross-module contracts, core architecture and removal of released
 features require affected owners to discuss the proposal before implementation and follow the RFC process where
-applicable. Silence is not agreement. The project owner arranges qualified delegates or escalation if participants are
+applicable. Silence is not agreement. The lead owner arranges qualified delegates or escalation if participants are
 unavailable. Prototypes may explore unresolved options but do not establish accepted contracts.
 
 Record decisions from meetings or chat in the issue, PR or RFC with rationale and next steps. Publish only shareable

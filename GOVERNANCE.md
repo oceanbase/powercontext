@@ -44,10 +44,11 @@ not a count of commits or a requirement to be continuously online. These roles d
 administration, branch-protection changes or release permissions. Existing Reviewer and Maintainer appointments remain
 valid; a Maintainer may also serve as an Active Committer.
 
-Each staffed module has a project owner and a community owner. The project owner coordinates internal and community
-work and provides OceanBase community fallback coverage; an OceanBase community backup covers that owner's absence. Both owners discuss requirement
-issues on GitHub within 72 elapsed hours, personally or through recorded delegates. The team remains responsible for
-response coverage. See the [module register](MAINTAINERS.md) and
+Each staffed module has owners serving as equal Active Committers. They share authority and responsibility for
+requirements, technical decisions and review. Name one owner to lead each issue or PR; other owners support the work.
+The module team provides a substantive response to requirement issues on GitHub within 72 elapsed hours through the
+lead owner or a recorded delegate. OceanBase community contacts separately coordinate coverage and fallback; that
+responsibility grants no additional technical decision authority. The team remains responsible for response coverage. See the [module register](MAINTAINERS.md) and
 [issue and PR policy](docs/en/development/issue-pr-policy.md) ([中文](docs/zh/development/issue-pr-policy.md)) for boundaries,
 response targets, escalation and delivery responsibilities. Issues must be sufficiently discussed and accepted before
 setting an Assignee or assigning implementation work. Before that, name a discussion contact in a comment or description.

@@ -11,30 +11,33 @@ This is the authoritative register for module ownership. Appointments and permis
 
 ## Ownership register / 维护名单
 
-Each module has project-side and community-side owners, all serving as Active Committers. Project-side owners
-coordinate internal and community work and provide OceanBase community fallback coverage. Merging
+Each module has owners serving as Active Committers, with equal responsibilities and authority in requirements,
+technical decisions and review. OceanBase community coordination and fallback are recorded separately and confer
+no additional technical decision authority. Merging
 [PR #2942](https://github.com/oceanbase/powercontext/pull/2942) into `master` constitutes approval of the governance
 rules and the appointments in this roster; no separate appointment decision is required for this roster.
 OceanBase community fallback contacts for all five modules are @frf12 and @hidb4ai.
 
-每个模块设置项目侧和社区侧 owner，均定位为 Active Committer。项目侧 owner 协调内部与社区工作并承担 OceanBase 社区兜底。
+每个模块的 owner 均为 Active Committer，在需求讨论、技术判断和 review 上权责平等。
+OceanBase 社区协调和兜底责任单独列明，不赋予额外的技术决策权。
 [PR #2942](https://github.com/oceanbase/powercontext/pull/2942) 合并到 `master` 即通过治理规则及本名单的任命决议，
 本名单无须再另行批准。五个模块的 OceanBase 社区兜底负责人统一为 @frf12 和 @hidb4ai。
 
-| Module / 模块 | Label / 标签 | Project owner / 项目侧 owner | Community owner / 社区侧 owner | OceanBase community backup / OceanBase 社区替补 |
-| --- | --- | --- | --- | --- |
-| Knowledge base / 知识库 | `module:knowledge-base` | [@Zxf-xufeng](https://github.com/Zxf-xufeng) | [@Alanxtl](https://github.com/Alanxtl) | [@frf12](https://github.com/frf12), [@hidb4ai](https://github.com/hidb4ai) |
-| Gateway / 网关 | `module:gateway` | [@frf12](https://github.com/frf12) | [@happy-v587](https://github.com/happy-v587), [@NeverENG](https://github.com/NeverENG) | [@frf12](https://github.com/frf12), [@hidb4ai](https://github.com/hidb4ai) |
-| Core / 核心服务 | `module:core` | [@hidb4ai](https://github.com/hidb4ai), [@frf12](https://github.com/frf12) | [@Fengzdadi](https://github.com/Fengzdadi), [@beatenevo](https://github.com/beatenevo) | [@frf12](https://github.com/frf12), [@hidb4ai](https://github.com/hidb4ai) |
-| Desktop / 桌面端 | `module:desktop` | [@PsiACE](https://github.com/PsiACE) | [@knqiufan](https://github.com/knqiufan) | [@frf12](https://github.com/frf12), [@hidb4ai](https://github.com/hidb4ai) |
-| pc-mate / 社区机器人 | `module:pc-mate` | [@hidb4ai](https://github.com/hidb4ai) | [@AlexStocks](https://github.com/AlexStocks) | [@frf12](https://github.com/frf12), [@hidb4ai](https://github.com/hidb4ai) |
+| Module / 模块 | Label / 标签 | Module owners / 模块 Owner | OceanBase community fallback / OceanBase 社区兜底负责人 |
+| --- | --- | --- | --- |
+| Knowledge base / 知识库 | `module:knowledge-base` | [@Zxf-xufeng](https://github.com/Zxf-xufeng), [@Alanxtl](https://github.com/Alanxtl) | [@frf12](https://github.com/frf12), [@hidb4ai](https://github.com/hidb4ai) |
+| Gateway / 网关 | `module:gateway` | [@frf12](https://github.com/frf12), [@happy-v587](https://github.com/happy-v587), [@NeverENG](https://github.com/NeverENG) | [@frf12](https://github.com/frf12), [@hidb4ai](https://github.com/hidb4ai) |
+| Core / 核心服务 | `module:core` | [@hidb4ai](https://github.com/hidb4ai), [@frf12](https://github.com/frf12), [@Fengzdadi](https://github.com/Fengzdadi), [@beatenevo](https://github.com/beatenevo) | [@frf12](https://github.com/frf12), [@hidb4ai](https://github.com/hidb4ai) |
+| Desktop / 桌面端 | `module:desktop` | [@PsiACE](https://github.com/PsiACE), [@knqiufan](https://github.com/knqiufan) | [@frf12](https://github.com/frf12), [@hidb4ai](https://github.com/hidb4ai) |
+| pc-mate / 社区机器人 | `module:pc-mate` | [@hidb4ai](https://github.com/hidb4ai), [@AlexStocks](https://github.com/AlexStocks) | [@frf12](https://github.com/frf12), [@hidb4ai](https://github.com/hidb4ai) |
 
-When a side has multiple owners, name one responding owner from each side on the issue or PR; the others support
-review and coverage. Both sides must provide the required response within the existing deadline. Naming responders
-neither creates another primary module nor resets the clock.
+Name one owner to lead follow-up on each issue or PR; other owners support discussion, review and coverage.
+The module team provides the required response within the deadline. Naming a lead neither creates another primary
+module nor resets the clock. OceanBase community fallback contacts coordinate coverage when the team is unavailable.
 
-同一侧有多位 owner 时，在 issue 或 PR 上分别明确项目侧、社区侧的一位响应负责人，其余人员协助评审与补位。
-双方仍须在既定时限内完成规定回应；指定响应人不增加主责模块，也不重置计时。
+每个 issue 或 PR 明确一位 owner 主责跟进，其他 owner 协助讨论、评审和补位。
+模块团队共同保证在既定时限内完成实质回应；指定跟进人不增加主责模块，也不重置计时。
+团队无人可接手时，由 OceanBase 社区兜底负责人协调补位。
 
 Issues use one primary module label. PRs use one to three module labels for the modules affected by their changes;
 the description or linked issue identifies one primary coordinator. Name issue discussion contacts in
