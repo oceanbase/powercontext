@@ -30,6 +30,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Brain, Home, Server, Settings } from "lucide-react";
 import { messages, type Language } from "./messages";
 import { desktopApi } from "../shared/ipc";
+import { opsApi } from "../shared/ops";
 import type { DesktopState } from "../generated/ipc";
 import logo from "../../../src-tauri/icons/brand.png";
 
@@ -47,7 +48,10 @@ import {
   type DesktopPreferences,
 } from "./desktop-preferences";
 import { ServiceAgentWorkspace } from "./ServiceAgentWorkspace";
-import { LocalServiceDeploymentDialog } from "./LocalServiceDeploymentDialog";
+import {
+  LocalServiceDeploymentDialog,
+  type LocalServiceAction,
+} from "./LocalServiceDeploymentDialog";
 import { connectionMessages } from "./connection-messages";
 import { ErrorFeedback } from "./ErrorFeedback";
 import { PageFeedback } from "@/components/ui/feedback";
@@ -153,7 +157,6 @@ export function App() {
     });
   }
   const [page, setPage] = useState<Page>("home");
-  const [, setServiceSetupMode] = useState<"local" | "existing" | null>(null);
   const [menu, setMenu] = useState(false);
   const [startOnLogin, setStartOnLogin] = useState(
     () => globalThis.localStorage?.getItem("start-on-login") === "true",
@@ -230,7 +233,8 @@ export function App() {
               language,
               previewConnectionId,
               previewScopeId,
-              browserPreviewState === "remote-only"
+              browserPreviewState === "remote-only" &&
+                previewConnectionId === previewRemoteConnectionId
                 ? [previewRemoteConnectionId]
                 : browserPreviewState === "local-only"
                   ? [previewLocalConnectionId]
@@ -255,7 +259,22 @@ export function App() {
   const stateRequest = useRef(0);
   const [dirty, setDirty] = useState(false);
   const [createScopeOpen, setCreateScopeOpen] = useState(false);
-  const [deploymentOpen, setDeploymentOpen] = useState(false);
+  const [localServiceAction, setLocalServiceAction] =
+    useState<LocalServiceAction | null>(null);
+  const [localServiceRevision, setLocalServiceRevision] = useState(0);
+  const [localServiceDialogOpen, setLocalServiceDialogOpen] = useState(false);
+  const localServiceTrigger = useRef<HTMLElement | null>(null);
+  function openLocalService(action?: LocalServiceAction) {
+    localServiceTrigger.current =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    if (action) setLocalServiceAction((current) => current ?? action);
+    setLocalServiceDialogOpen(true);
+  }
+  function openLocalSetup() {
+    openLocalService({ kind: "setup" });
+  }
   const [quickConnect, setQuickConnect] = useState<{
     open: boolean;
     fromServices: boolean;
@@ -300,6 +319,24 @@ export function App() {
     },
     [previewMode],
   );
+  function finishLocalSetup() {
+    setLocalServiceAction(null);
+    setLocalServiceDialogOpen(false);
+    setPage("home");
+    setMenu(false);
+  }
+  async function connectManagedLocalService(generation: number) {
+    connectionPending(true);
+    try {
+      if (!receiveState(await opsApi.connect(generation)))
+        throw { code: "stale_context" };
+    } catch (error) {
+      await refreshConnectionState(receiveState);
+      throw error;
+    } finally {
+      connectionPending(false);
+    }
+  }
   const memorySubmissions = useMemorySubmissions();
   const { confirm, confirmation } = useConfirmation(language);
   async function confirmSwitch() {
@@ -686,12 +723,21 @@ export function App() {
               }
             />
           )}
+          {localServiceAction && !localServiceDialogOpen && (
+            <div className="flex justify-end">
+              <Button variant="outline" onClick={() => openLocalService()}>
+                {language === "zh"
+                  ? "查看本机服务操作"
+                  : "View local service operation"}
+              </Button>
+            </div>
+          )}
           {page === "home" && (
             <Overview
               state={displayedDesktop}
               language={language}
               onState={receiveState}
-              onOpenLocalServer={() => setDeploymentOpen(true)}
+              onOpenLocalServer={openLocalSetup}
               onOpenExistingServer={openQuickConnect}
               contextPending={contextPending}
               preview={previewMode}
@@ -710,7 +756,7 @@ export function App() {
                 onState={receiveState}
                 submissions={memorySubmissions}
                 onManageConnections={() => navigate("connections")}
-                onOpenLocalServer={() => setDeploymentOpen(true)}
+                onOpenLocalServer={openLocalSetup}
                 onOpenExistingServer={openQuickConnect}
                 contextPending={contextPending}
                 preview={previewMode}
@@ -761,22 +807,9 @@ export function App() {
               onModelConfigurationRequestHandled={() =>
                 setModelConfigurationRequest(null)
               }
-              onDeployLocal={() => {
-                setServiceSetupMode("local");
-                if (previewMode)
-                  receiveState(
-                    previewDesktopState(
-                      desktop,
-                      language,
-                      previewLocalConnectionId,
-                      previewEmptyScopeId,
-                    ),
-                  );
-              }}
-              onDeploymentComplete={() => {
-                setPage("home");
-                setMenu(false);
-              }}
+              onDeployLocal={openLocalSetup}
+              onServiceOperation={openLocalService}
+              localServiceRevision={localServiceRevision}
               onCreateSpace={
                 previewMode
                   ? (trigger) => {
@@ -815,26 +848,32 @@ export function App() {
           returnFocus={() => scopeReturnFocus.current}
         />
       )}
-      {deploymentOpen && (
+      {localServiceAction && (
         <LocalServiceDeploymentDialog
           language={language}
-          available={previewMode}
-          onClose={() => setDeploymentOpen(false)}
-          run={async (signal) => {
-            if (signal.aborted) return;
-            await new Promise<void>((resolve, reject) => {
-              const timer = window.setTimeout(resolve, 650);
-              signal.addEventListener(
-                "abort",
-                () => {
-                  window.clearTimeout(timer);
-                  reject(new DOMException("Cancelled", "AbortError"));
-                },
-                { once: true },
-              );
-            });
+          action={localServiceAction}
+          open={localServiceDialogOpen}
+          preview={previewMode}
+          connectionPending={
+            !previewMode &&
+            (stateLoading || contextPending || quickConnectPending)
+          }
+          getGeneration={() => currentState.current?.generation}
+          connect={connectManagedLocalService}
+          onVerified={finishLocalSetup}
+          returnFocus={() =>
+            localServiceTrigger.current?.isConnected
+              ? localServiceTrigger.current
+              : heading.current
+          }
+          onServiceChanged={() =>
+            setLocalServiceRevision((current) => current + 1)
+          }
+          onClose={(pending) => {
+            setLocalServiceDialogOpen(false);
+            if (!pending) setLocalServiceAction(null);
           }}
-          onComplete={() => {
+          onPreviewComplete={() => {
             receiveState(
               previewDesktopState(
                 desktop,
@@ -843,8 +882,7 @@ export function App() {
                 previewEmptyScopeId,
               ),
             );
-            setDeploymentOpen(false);
-            setMenu(false);
+            finishLocalSetup();
           }}
         />
       )}

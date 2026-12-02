@@ -83,8 +83,8 @@ progress failure; accepted work may continue. Cancellation calls Ops and does no
 existing operation, then requires a newly approved plan; no automatic replay or parallel outcome journal exists.
 
 See [Local Server Ops](../docs/en/docs/operate/local-server-ops.md#desktop-native-bridge) for the exact optional Tauri
-resource configuration, producer pins, stable paths and recovery API. The bridge does not ship production resources or
-an installation wizard. Real service mutations, signing/notarization and clean-machine acceptance require separate
+resource configuration, producer pins, stable paths and recovery API. A provisioned Desktop build uses this bridge for
+managed installation and lifecycle controls. Distribution, signing, notarization and clean-machine acceptance require
 platform evidence.
 
 ## Explicit local connection handoff
