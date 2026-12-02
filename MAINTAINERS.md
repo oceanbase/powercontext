@@ -14,21 +14,21 @@ This is the authoritative register for module ownership. Appointments and permis
 Each module has project-side and community-side owners, all serving as Active Committers. Project-side owners
 coordinate internal and community work and provide OB fallback coverage. The roster below records the proposed
 appointments for [PR #2942](https://github.com/oceanbase/powercontext/pull/2942); it does not assert individual consent,
-completed approval or granted repository permissions. OB backups and review committee appointments remain unassigned.
+completed approval or granted repository permissions. OB fallback coverage for all five modules is assigned to @frf12 and @hidb4ai; review committee appointments remain unassigned.
 Until appointments take effect, existing Maintainers handle triage and explicitly assign an acting contact on each issue.
 
 每个模块设置项目侧和社区侧 owner，均定位为 Active Committer。项目侧 owner 协调内部与社区工作并承担 OB 兜底。
 下表记录 [PR #2942](https://github.com/oceanbase/powercontext/pull/2942) 中的任命人选，
-不表示已经取得每位候选人的同意、完成批准或授予仓库权限。OB 替补和 review 委员会人员仍待指定。
+不表示已经取得每位候选人的同意、完成批准或授予仓库权限。五个模块的 OB 兜底负责人统一为 @frf12 和 @hidb4ai；review 委员会人员仍待指定。
 任命生效前，由现有 Maintainer 分流，并在每个 issue 中明确临时跟进人。
 
 | Module / 模块 | Label / 标签 | Project owner / 项目侧 owner | Community owner / 社区侧 owner | OB backup / OB 替补 | Appointment / 任命记录 | Status / 状态 |
 | --- | --- | --- | --- | --- | --- | --- |
-| Knowledge base / 知识库 | `module:knowledge-base` | [@Zxf-xufeng](https://github.com/Zxf-xufeng) | [@Alanxtl](https://github.com/Alanxtl) | | [#2942](https://github.com/oceanbase/powercontext/pull/2942) | Proposed / 待批准 |
-| Gateway / 网关 | `module:gateway` | [@frf12](https://github.com/frf12) | [@happy-v587](https://github.com/happy-v587), [@NeverENG](https://github.com/NeverENG) | | [#2942](https://github.com/oceanbase/powercontext/pull/2942) | Proposed / 待批准 |
-| Core / 核心服务 | `module:core` | [@hidb4ai](https://github.com/hidb4ai), [@frf12](https://github.com/frf12) | [@Fengzdadi](https://github.com/Fengzdadi), [@beatenevo](https://github.com/beatenevo) | | [#2942](https://github.com/oceanbase/powercontext/pull/2942) | Proposed / 待批准 |
-| Desktop / 桌面端 | `module:desktop` | [@PsiACE](https://github.com/PsiACE) | [@knqiufan](https://github.com/knqiufan) | | [#2942](https://github.com/oceanbase/powercontext/pull/2942) | Proposed / 待批准 |
-| pc-mate / 社区机器人 | `module:pc-mate` | [@hidb4ai](https://github.com/hidb4ai) | [@AlexStocks](https://github.com/AlexStocks) | | [#2942](https://github.com/oceanbase/powercontext/pull/2942) | Proposed / 待批准 |
+| Knowledge base / 知识库 | `module:knowledge-base` | [@Zxf-xufeng](https://github.com/Zxf-xufeng) | [@Alanxtl](https://github.com/Alanxtl) | [@frf12](https://github.com/frf12), [@hidb4ai](https://github.com/hidb4ai) | [#2942](https://github.com/oceanbase/powercontext/pull/2942) | Proposed / 待批准 |
+| Gateway / 网关 | `module:gateway` | [@frf12](https://github.com/frf12) | [@happy-v587](https://github.com/happy-v587), [@NeverENG](https://github.com/NeverENG) | [@frf12](https://github.com/frf12), [@hidb4ai](https://github.com/hidb4ai) | [#2942](https://github.com/oceanbase/powercontext/pull/2942) | Proposed / 待批准 |
+| Core / 核心服务 | `module:core` | [@hidb4ai](https://github.com/hidb4ai), [@frf12](https://github.com/frf12) | [@Fengzdadi](https://github.com/Fengzdadi), [@beatenevo](https://github.com/beatenevo) | [@frf12](https://github.com/frf12), [@hidb4ai](https://github.com/hidb4ai) | [#2942](https://github.com/oceanbase/powercontext/pull/2942) | Proposed / 待批准 |
+| Desktop / 桌面端 | `module:desktop` | [@PsiACE](https://github.com/PsiACE) | [@knqiufan](https://github.com/knqiufan) | [@frf12](https://github.com/frf12), [@hidb4ai](https://github.com/hidb4ai) | [#2942](https://github.com/oceanbase/powercontext/pull/2942) | Proposed / 待批准 |
+| pc-mate / 社区机器人 | `module:pc-mate` | [@hidb4ai](https://github.com/hidb4ai) | [@AlexStocks](https://github.com/AlexStocks) | [@frf12](https://github.com/frf12), [@hidb4ai](https://github.com/hidb4ai) | [#2942](https://github.com/oceanbase/powercontext/pull/2942) | Proposed / 待批准 |
 
 When a side has multiple owners, name one responding owner from each side on the issue or PR; the others support
 review and coverage. Both sides must provide the required response within the existing deadline. Naming responders
