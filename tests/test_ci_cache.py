@@ -376,7 +376,7 @@ def test_mise_bootstrap_restores_after_tools_and_saves_even_when_tools_already_h
     assert selected == expected
     # The upstream verifier and hosted-runner cache behavior still own bootstrap/install.
     assert "if" not in by_id["mise"]
-    assert by_id["mise"]["uses"] == "jdx/mise-action@d5574b52816a478f9d4e6529a3f6ff17a8a36785"
+    assert by_id["mise"]["uses"] == "jdx/mise-action@" + by_id["snapshot"]["env"]["CI_CACHE_MISE_ACTION"]
     assert by_id["mise"]["with"] == {
         "working_directory": "${{ inputs.working_directory }}",
         "version": "${{ inputs.version }}",
