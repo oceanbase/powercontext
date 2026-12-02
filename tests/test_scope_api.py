@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import sqlite3
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -656,5 +657,39 @@ def test_managed_startup_succeeds_under_concurrent_database_write(tmp_path) -> N
             assert response.status_code == 200
 
         writer.execute("COMMIT")
+
+
+def test_scope_descriptors_backfill_ignores_access_audit(tmp_path) -> None:
+    db_path = tmp_path / "audit_probe.db"
+    settings = ServerSettings(
+        database=SQLiteConfig(url=f"sqlite+aiosqlite:///{db_path}"),
+        mcp=McpConfig(enabled=False),
+    )
+    _initialize_managed_database(settings)
+
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "INSERT INTO pc_access_audit ("
+            "event_id, occurred_at, transport, operation, principal_type, principal_id, "
+            "action, resource_type, scope_id, allowed, reason_code"
+            ") VALUES ("
+            "'evt-1', '2026-12-01T00:00:00Z', 'http', 'access.check', 'user', 'u-1', "
+            "'scope.read', 'scope', 'scp_denied_probe_only', 0, 'no-matching-binding'"
+            ")"
+        )
+        # Also insert an invalid pc_scopes row so maintenance has work to apply
+        conn.execute(
+            "INSERT INTO pc_scopes (scope_id, title, summary, scope_id_search, title_search, summary_search, version) "
+            "VALUES ('scp_blank', '', '', 'scp_blank', '', '', 1)"
+        )
+
+    _run_scope_descriptors_maintenance(db_path, tmp_path / "audit.env")
+
+    with sqlite3.connect(db_path) as conn:
+        probe_row = conn.execute(
+            "SELECT scope_id FROM pc_scopes WHERE scope_id = 'scp_denied_probe_only'"
+        ).fetchone()
+        assert probe_row is None
+
 
 

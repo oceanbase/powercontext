@@ -40,6 +40,8 @@ opencode
 具名 `pc_*` 工具提供精选的 Memory、Handoff、Experience、Skill 和只读 Candidate 操作。持久化变更前
 OpenCode 会要求确认；Candidate 的批准和拒绝仍由用户通过 CLI 显式执行。
 
+插件每轮都会向 OpenCode 提供指引，在任务实际完成或明确中断时调用 `pc_task_outcome`。中间回合、`Stop` 和会话结束本身都不足以触发记录。记录操作使用当前 Scope 和 `record_task_outcome` 权限模式。
+
 这项确认对应 OpenCode 的 `powercontext` 权限，插件将它设为 `ask`。你配置的匹配规则优先，例如 `permission` 或某个
 agent 的 `permission` 中的 `"*": "allow"`。每次请求以操作名作为模式，因此
 `"permission": {"powercontext": {"remember_memory": "allow"}}` 会让保存 Memory 时不再询问，其他写入仍会询问。
@@ -60,10 +62,26 @@ opencode
 
 每个 OpenCode session 按显式的 `POWERCONTEXT_OPENCODE_SCOPE_ID`、持久 Session binding、workspace binding、
 Server 默认 Scope 的顺序解析。解析结果会固定到 Session，resume 时继续使用同一边界。显式变量只能指向一个
-已存在且由 Server 管理的 Scope。
+已存在且由 Server 管理的 Scope。在没有自己 workspace binding 的 linked Git worktree 中，
+解析会使用主 checkout 中同一目录的绑定，所以 checkout 的绑定也覆盖它的 linked worktree。这个回退来自 Git 报告的真实路径，
+因此只有 checkout 的绑定建立时所用路径不含符号链接，才能匹配。
 
-启用可选 Bearer 鉴权时，将完整请求头写入 `POWERCONTEXT_OPENCODE_AUTHORIZATION`，不要把凭据写入 URL。
-环回地址默认允许明文 HTTP；非环回地址使用 HTTPS，或显式设置 `POWERCONTEXT_OPENCODE_ALLOW_INSECURE_HTTP=true`，
+Server 启用 Bearer 鉴权时，在运行 setup 时提供其 token：
+把完整请求头写入 `POWERCONTEXT_OPENCODE_AUTHORIZATION`，或把 token 写入 `POWERCONTEXT_CLIENT_API_TOKEN`。
+
+```bash
+export POWERCONTEXT_OPENCODE_AUTHORIZATION="Bearer $POWERCONTEXT_LOCAL_TOKEN"
+powercontext setup opencode
+```
+
+setup 会把凭据与它配置的 Server URL 绑定，
+保存到 `$OPENCODE_CONFIG_DIR/powercontext/credentials.json`（默认为 `~/.config/opencode/powercontext/credentials.json`）。
+插件把它发送给该 Server，因此启动 OpenCode 时无需导出鉴权变量。插件的 Server URL 与保存时不同、文件格式错误，
+或 POSIX 权限允许组用户或其他用户访问时，插件会忽略已保存的凭据，不发送 Authorization 请求头。
+启动 OpenCode 的环境中如有完整的 `POWERCONTEXT_OPENCODE_AUTHORIZATION` 请求头，它会覆盖已保存的凭据，但不会修改它。
+不带 token 重新运行 setup 会保留已保存的凭据；提供新 token 则替换它。
+
+不要把凭据写入 URL。环回地址默认允许明文 HTTP；非环回地址使用 HTTPS，或显式设置 `POWERCONTEXT_OPENCODE_ALLOW_INSECURE_HTTP=true`，
 HTTPS 证书校验仍然启用。安装与持久化同意见[连接远程 Server](../operate/connect-remote-server.md)。
 不应采集当前提示词时，设置 `POWERCONTEXT_OPENCODE_CAPTURE_PROMPTS=false`。
 `POWERCONTEXT_OPENCODE_PROMPT_RECALL` 默认为 `true`；设为 `false` 后，插件不再为每个提示词准备和注入上下文。
@@ -90,8 +108,9 @@ opencode
 gateway 会将该结果的文本替换为 `PowerContext plugin prepared context omitted by the gateway.`，并保留工具调用 ID。
 请求和响应仍会经过 Core 的常规检查。
 
-关闭召回后，提示词时上下文只来自 gateway。gateway 在 `PC_GATEWAY_DEFAULT_SCOPE` 指定的 Scope 中准备和采集，
-而不是插件为 Session 或 workspace 解析的 Scope。请把它设为同一个 Scope。
+关闭召回后，提示词时上下文只来自 gateway。gateway 在 `X-PowerContext-Scope-ID` 选择的 Scope 中准备和采集，
+未发送该请求头时使用 `PC_GATEWAY_DEFAULT_SCOPE`。若要使用插件为 Session 或 workspace 解析的 Scope，请在请求头
+中指定该 Scope，或将其设为默认值。见 [Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。
 
 OpenCode 在每个模型请求的 `x-opencode-session-id` 头中发送会话 ID。因此，通过 UDS 连接 Core 的 gateway 默认为
 OpenCode 的每一轮准备并注入上下文；独立运行的 gateway 需要设置 `PC_GATEWAY_INJECTION=on`。见
@@ -130,6 +149,20 @@ powercontext doctor opencode
 
 集成专用 doctor 会检查 OpenCode 版本、解析后的插件配置和 PowerContext 所有的 Skill。Server 状态由默认
 doctor 单独检查；Server 不可用不会阻止 OpenCode 正常工作。
+
+## 移除插件
+
+```bash
+powercontext setup opencode --remove
+```
+
+该命令删除 setup 安装在 OpenCode 配置目录中的插件和 Skill、`tui.json` 或 `tui.jsonc` 中的 PowerContext 条目、
+setup 克隆的源码 checkout，以及已保存的凭据和 OpenCode 连接。该文件中的其他条目和注释会保留。
+其他链接仍指向的 checkout 会保留：该文件中的其他条目、DSH profile 中的 package，
+或用 `--source` 指向它的 Codex、Claude Code marketplace。
+无法读取其他 Agent 的配置时，checkout 也会保留，结果会说明保留的原因。
+如果 `PATH` 中没有 OpenCode CLI，移除就找不到配置目录；
+它仍会删除已保存的凭据和连接，结果会说明还剩哪些内容。移除会保留哪些内容见 [CLI](../develop/interfaces.md#cli)。
 
 ## 自动输入隐私
 

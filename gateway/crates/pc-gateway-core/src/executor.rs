@@ -30,10 +30,11 @@
 
 use crate::evidence::CallRecorder;
 use crate::lifecycle::Execution;
-use crate::prefix_store::{PrefixEntry, PrefixStore};
+use crate::prefix_store::{PrefixEntry, PrefixOutput, PrefixStore};
 use crate::replay_cache::{message_anchor, PreparedBlock, ReplayCache, MAX_REPLAY_MS};
 use crate::transcript::turn_transcript;
 use crate::turn::{TurnCounterSnapshot, TurnCounters};
+use crate::turn_message::{is_text_part, last_user_index, text_part};
 
 /// Core 的 before_send 在复用证明的依赖已变化或证明已失效时给出的 withhold 原因。
 const CONTEXT_REFRESH_REQUIRED: &str = "context-refresh-required";
@@ -41,7 +42,7 @@ use crate::{GateClient, GateError};
 use crate::{LifecycleStopReason, ModelSendState, RequestControl};
 use pc_gateway_evidence::EvidenceSink;
 use pc_gateway_evidence::UsageMapping;
-use pc_gateway_protocol::{turn_kind, CanonicalRequest, WireRenderer};
+use pc_gateway_protocol::{turn_kind, CanonicalRequest, Role, WireRenderer};
 use pc_gateway_transport::{
     AdmittedSend, RawResponse, SendIndeterminateReason, SendOutcome, Transport,
 };
@@ -82,6 +83,8 @@ pub struct ManagedCall {
     /// 沉淀时保留本回合的上游请求与响应输出，供 Core 复用前缀缓存抽取记忆（#2413，默认关）。
     pub capture_prefix: bool,
     pub sediment: bool,
+    /// The host marked this request as a non-turn (`X-PowerContext-Turn: internal`).
+    pub internal: bool,
     pub prepared_contexts: Vec<PreparedContextLocation>,
 }
 
@@ -354,6 +357,7 @@ where
                 "messages" => Some(UsageMapping::OpenAiChat),
                 _ => None,
             },
+            call.internal,
         );
         let mut execution = control.start();
         let lifecycle = execution.lifecycle();
@@ -493,6 +497,7 @@ where
                                 capture_prefix: false,
                                 conversation_id: None,
                                 sediment: false,
+                                internal: call.internal,
                                 prepared_contexts: Vec::new(),
                             };
                             degraded_call.request.stream = call.request.stream;
@@ -773,6 +778,7 @@ where
                             // 前缀里、不在 Source 里，Core 的抽取指令说明标记内的内容不是证据。
                             let prefix = self.keep_prefix(
                                 &call,
+                                &pristine_request,
                                 &payload.bytes,
                                 &release_body,
                                 renderer.message_list_key(),
@@ -876,22 +882,60 @@ where
         self.prefixes.get(handle, scope_id, now_ms())
     }
 
-    /// 保留一个 Responses 回合的终止请求与响应输出，返回要写入 Source 元数据的句柄和前缀规模。只用于可信会话。
+    /// 保留一个回合的终止请求与响应输出，返回要写入 Source 元数据的句柄和前缀规模。只用于可信会话。
     /// 规模取自终止响应的用量：输入部分在抽取时命中缓存，输出部分作为新输入计费，Core 据此判断复用前缀是否比
     /// 普通抽取便宜。
     fn keep_prefix(
         &self,
         call: &ManagedCall,
+        pristine: &CanonicalRequest,
         sent: &bytes::Bytes,
         release_body: &str,
         list_key: &str,
     ) -> Option<Vec<(&'static str, serde_json::Value)>> {
-        if !call.capture_prefix || list_key != "input" {
+        if !call.capture_prefix {
+            return None;
+        }
+        // Core's prefix extractors start at the last wire user message. If
+        // that message is a reminder, use ordinary extraction from the
+        // captured Source, whose boundary is the actual prompt.
+        let prompt = last_user_index(pristine)?;
+        let last_user = pristine
+            .messages
+            .iter()
+            .rposition(|message| message.role == Role::User)?;
+        if prompt != last_user {
             return None;
         }
         let conversation_id = call.conversation_id.clone()?;
         let response: serde_json::Value = serde_json::from_str(release_body).ok()?;
-        let response_output = response.get("output")?.as_array()?.clone();
+        let (response_output, input_field, output_field) = match list_key {
+            "input" => (
+                PrefixOutput::Responses(response.get("output")?.as_array()?.clone()),
+                "input_tokens",
+                "output_tokens",
+            ),
+            "messages" => {
+                // Replay only a single completed text choice as a Chat assistant message.
+                let [choice] = response.get("choices")?.as_array()?.as_slice() else {
+                    return None;
+                };
+                let message = choice.get("message")?;
+                let text = message.get("content")?.as_str()?;
+                if choice.get("finish_reason")?.as_str()? != "stop"
+                    || message.get("role")?.as_str()? != "assistant"
+                    || text.trim().is_empty()
+                {
+                    return None;
+                }
+                (
+                    PrefixOutput::Chat(text.to_owned()),
+                    "prompt_tokens",
+                    "completion_tokens",
+                )
+            }
+            _ => return None,
+        };
         let usage = response.get("usage");
         let tokens = |field: &str| usage.and_then(|u| u.get(field)).and_then(|v| v.as_u64());
         let handle = self.prefixes.add(
@@ -913,7 +957,7 @@ where
             now_ms(),
         )?;
         let mut fields = vec![("prefix_handle", handle.into())];
-        if let (Some(input), Some(output)) = (tokens("input_tokens"), tokens("output_tokens")) {
+        if let (Some(input), Some(output)) = (tokens(input_field), tokens(output_field)) {
             fields.push(("prefix_input_tokens", input.into()));
             fields.push(("prefix_output_tokens", output.into()));
         }
@@ -1273,21 +1317,6 @@ fn classify_gate_error(e: GateError) -> String {
     }
 }
 
-/// 文本内容部件：Chat 为 `text`，Responses 的用户输入为 `input_text`。
-fn is_text_part(part: &serde_json::Value) -> bool {
-    matches!(
-        part.get("type").and_then(|t| t.as_str()),
-        Some("text" | "input_text")
-    )
-}
-
-fn last_user_index(request: &CanonicalRequest) -> Option<usize> {
-    request
-        .messages
-        .iter()
-        .rposition(|m| matches!(m.role, pc_gateway_protocol::Role::User))
-}
-
 fn last_user_text(request: &CanonicalRequest) -> Option<String> {
     let i = last_user_index(request)?;
     match request.messages[i].content.as_slice() {
@@ -1295,11 +1324,7 @@ fn last_user_text(request: &CanonicalRequest) -> Option<String> {
         // typed content parts：[{"type":"text"或"input_text","text":"..."},...] → 拼接 text 字段。
         // 这是 Chat 与 Responses 的合法形态；不处理会导致沉淀 user 为空 + 注入被跳过。
         parts if !parts.is_empty() => {
-            let texts: Vec<String> = parts
-                .iter()
-                .filter(|p| is_text_part(p))
-                .filter_map(|p| p.get("text").and_then(|t| t.as_str()).map(String::from))
-                .collect();
+            let texts: Vec<_> = parts.iter().filter_map(text_part).collect();
             if texts.is_empty() {
                 None
             } else {
@@ -1315,10 +1340,7 @@ fn last_user_text(request: &CanonicalRequest) -> Option<String> {
 /// 各自的标识。
 fn turn_digest(call: &ManagedCall, pristine: &CanonicalRequest) -> Option<String> {
     let conversation = call.conversation_id.as_deref()?;
-    let last_user = pristine
-        .messages
-        .iter()
-        .rposition(|m| matches!(m.role, pc_gateway_protocol::Role::User))?;
+    let last_user = last_user_index(pristine)?;
     let messages = serde_json::to_string(&pristine.messages[..=last_user]).ok()?;
     Some(simple_digest(&format!(
         "{}\n{}\n{}\n{messages}",

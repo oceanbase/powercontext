@@ -14,11 +14,143 @@
 
 """Cumulative 000 domain step for repairing blank or missing Scope descriptors."""
 
+from __future__ import annotations
+
+from sqlalchemy import Connection, column, distinct, inspect, select, table, text
+
 from powercontext.builtin.persistence.migrations.models import MigrationError
-from powercontext.builtin.persistence.migrations.scope_descriptors import (
-    count_invalid_scope_descriptors,
-    repair_scope_descriptors,
+
+# Authoritative historical domain tables that reference a Scope (excludes audit/probe tables
+# such as pc_access_audit so denied authorization checks cannot manufacture Scopes).
+AUTHORITATIVE_SCOPE_TABLES: tuple[str, ...] = (
+    "pc_scope_context_references",
+    "pc_scope_external_references",
+    "pc_scope_creation_requests",
+    "pc_scope_settings",
+    "pc_scope_bindings",
+    "pc_sources",
+    "pc_source_journal_heads",
+    "pc_artifacts",
+    "pc_artifact_handles",
+    "pc_artifact_heads",
+    "pc_artifact_lineage_sources",
+    "pc_artifact_source_locators",
+    "pc_artifact_lineage_artifacts",
+    "pc_candidate_versions",
+    "pc_candidate_heads",
+    "pc_profile_policies",
+    "pc_memory_source_windows",
+    "pc_source_cursors",
+    "pc_artifact_processing_pending",
+    "pc_artifact_processing_auto_wave_targets",
+    "pc_artifact_processing_intents",
+    "pc_topic_memory_processing_targets",
+    "pc_artifact_processing_migration_receipts",
+    "pc_topic_memory_work_budgets",
+    "pc_topic_memory_work_blocks",
+    "pc_topic_memory_revision_publications",
+    "pc_topic_memory_active_topics",
+    "pc_topic_memory_active_chunks",
+    "pc_connector_checkpoints",
+    "pc_source_collect_targets",
+    "pc_external_skill_registrations",
+    "pc_skill_packages",
+    "pc_agent_skill_targets",
+    "pc_skill_publications",
+    "pc_model_usage_daily",
+    "pc_recall_token_daily",
+    "pc_recall_effort_daily",
+    "pc_memory_entry_versions",
+    "pc_memory_entry_heads",
+    "pc_artifact_tags",
+    "pc_decision_observations",
+    "pc_dream_runs",
+    "pc_receipt_migration_review",
+    "pc_context_bootstrap_receipts",
+    "pc_context_prepare_diagnostics",
+    "pc_recurrence_match",
+    "pc_recurrence_observation",
 )
+
+
+def _missing_scope_ids(connection: Connection) -> set[str]:
+    scope_ids: set[str] = set()
+    inspector = inspect(connection)
+    existing_tables = set(inspector.get_table_names())
+    scope_col = column("scope_id")
+    for name in AUTHORITATIVE_SCOPE_TABLES:
+        if name not in existing_tables:
+            continue
+        columns = {c["name"] for c in inspector.get_columns(name)}
+        if "scope_id" not in columns:
+            continue
+        stmt = select(distinct(scope_col)).select_from(table(name)).where(scope_col.is_not(None))
+        rows = connection.execute(stmt)
+        scope_ids.update(str(row[0]) for row in rows if row[0])
+    if not scope_ids:
+        return set()
+    existing = {str(row[0]) for row in connection.execute(text("SELECT scope_id FROM pc_scopes"))}
+    return scope_ids - existing
+
+
+def count_invalid_scope_descriptors(connection: Connection) -> int:
+    """Return the count of pc_scopes rows or referenced scopes needing descriptor repair."""
+    blank_count = int(
+        connection.execute(
+            text(
+                "SELECT COUNT(*) FROM pc_scopes WHERE "
+                "title IS NULL OR trim(title) = '' OR "
+                "summary IS NULL OR trim(summary) = '' OR "
+                "scope_id_search IS NULL OR trim(scope_id_search) = '' OR "
+                "title_search IS NULL OR trim(title_search) = '' OR "
+                "summary_search IS NULL OR trim(summary_search) = ''"
+            )
+        ).scalar_one()
+    )
+    return blank_count + len(_missing_scope_ids(connection))
+
+
+def repair_scope_descriptors(connection: Connection) -> None:
+    """Backfill missing scopes and repair blank title/summary/search fields."""
+    for scope_id in sorted(_missing_scope_ids(connection)):
+        connection.execute(
+            text(
+                "INSERT INTO pc_scopes (scope_id,title,summary,scope_id_search,title_search,summary_search,version) "
+                "SELECT :scope,:scope,:scope,:scope,:scope,:scope,1 "
+                "WHERE NOT EXISTS (SELECT 1 FROM pc_scopes WHERE scope_id=:scope)"
+            ),
+            {"scope": scope_id},
+        )
+    connection.execute(
+        text(
+            "UPDATE pc_scopes SET title = scope_id, title_search = scope_id "
+            "WHERE title IS NULL OR trim(title) = ''"
+        )
+    )
+    connection.execute(
+        text(
+            "UPDATE pc_scopes SET summary = scope_id, summary_search = scope_id "
+            "WHERE summary IS NULL OR trim(summary) = ''"
+        )
+    )
+    connection.execute(
+        text(
+            "UPDATE pc_scopes SET scope_id_search = scope_id "
+            "WHERE scope_id_search IS NULL OR trim(scope_id_search) = ''"
+        )
+    )
+    connection.execute(
+        text(
+            "UPDATE pc_scopes SET title_search = title "
+            "WHERE title_search IS NULL OR trim(title_search) = ''"
+        )
+    )
+    connection.execute(
+        text(
+            "UPDATE pc_scopes SET summary_search = summary "
+            "WHERE summary_search IS NULL OR trim(summary_search) = ''"
+        )
+    )
 
 
 def preflight(connection, *, configuration):

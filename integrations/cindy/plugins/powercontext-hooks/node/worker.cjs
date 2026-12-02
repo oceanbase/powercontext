@@ -277,6 +277,17 @@ const OPERATIONS = {
 		successStatuses: [200],
 		emptyStatuses: []
 	},
+	get_source_limits: {
+		method: "GET",
+		path: "/v1/source-limits",
+		location: null,
+		scopeMode: "none",
+		pathParameters: [],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [200],
+		emptyStatuses: []
+	},
 	list_scopes: {
 		method: "GET",
 		path: "/v1/scopes",
@@ -1031,6 +1042,17 @@ const OPERATIONS = {
 		scopeMode: "none",
 		pathParameters: [],
 		queryParams: [],
+		headerParams: [],
+		successStatuses: [200],
+		emptyStatuses: []
+	},
+	get_artifact_processing_status: {
+		method: "GET",
+		path: "/v1/scopes/{scope_id}/processing-status",
+		location: "query",
+		scopeMode: "current",
+		pathParameters: ["scope_id"],
+		queryParams: ["family"],
 		headerParams: [],
 		successStatuses: [200],
 		emptyStatuses: []

@@ -163,6 +163,7 @@ def _generate_models(
     transport_data["paths"] = {}
     components = _JSON_OBJECT_ADAPTER.validate_python(transport_data["components"])
     transport_schemas = _JSON_OBJECT_ADAPTER.validate_python(components["schemas"])
+    _normalize_nullable_references(transport_schemas)
     _inline_artifact_read_family(contract_schemas, transport_schemas)
     for name in exclusive_schemas:
         schema_data = _JSON_OBJECT_ADAPTER.validate_python(transport_schemas[name])
@@ -198,6 +199,31 @@ def _generate_models(
     source = _with_artifact_search_validation(source, contract_schemas)
     source = _with_family_dispatch(source, contract_schemas)
     return _with_candidate_evidence_limits(source, evidence_models)
+
+
+def _normalize_nullable_references(schemas: dict[str, JsonValue]) -> None:
+    """Generate Python T | None for a reference union with an explicit null-only schema.
+
+    The model generator otherwise wraps JSON null in a RootModel instead of returning None.
+    Keep the published OpenAPI schema intact.
+    """
+    null_schema = {"type": "string", "nullable": True, "enum": [None]}
+    for schema in schemas.values():
+        properties = schema.get("properties") if isinstance(schema, dict) else None
+        if not isinstance(properties, dict):
+            continue
+        for name, field in properties.items():
+            if not isinstance(field, dict):
+                continue
+            branches = field.get("anyOf")
+            if not isinstance(branches, list) or len(branches) != 2 or null_schema not in branches:
+                continue
+            other = branches[1] if branches[0] == null_schema else branches[0]
+            if isinstance(other, dict) and set(other) == {"$ref"} and isinstance(other["$ref"], str):
+                normalized = {key: value for key, value in field.items() if key != "anyOf"}
+                normalized["$ref"] = other["$ref"]
+                normalized["nullable"] = True
+                properties[name] = normalized
 
 
 def _inline_artifact_read_family(

@@ -107,6 +107,15 @@ pub async fn check_connection<R: tauri::Runtime>(
 }
 
 #[tauri::command]
+pub async fn retry_connection<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    state: tauri::State<'_, HostState>,
+    generation: u32,
+) -> Result<DesktopState, ApiFailure> {
+    manager(&window, &state)?.retry_connection(generation).await
+}
+
+#[tauri::command]
 pub async fn probe_readiness<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,
     state: tauri::State<'_, HostState>,
@@ -180,29 +189,6 @@ pub fn cancel_scope_reads<R: tauri::Runtime>(
     manager(&window, &state)?
         .cancel_scope_reads(generation)
         .map_err(Into::into)
-}
-
-#[tauri::command]
-pub async fn local_diagnostics<R: tauri::Runtime>(
-    window: tauri::WebviewWindow<R>,
-    state: tauri::State<'_, crate::diagnostics::DiagnosticHost>,
-    kind: crate::diagnostics::DiagnosticKind,
-) -> Result<crate::diagnostics::DiagnosticReport, SafeError> {
-    authorize_window(window.label())?;
-    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-    {
-        state
-            .local
-            .as_ref()
-            .ok_or(SafeError::NotFound)?
-            .run(kind)
-            .await
-    }
-    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-    {
-        let _ = (state, kind);
-        Err(SafeError::NotFound)
-    }
 }
 
 #[tauri::command]

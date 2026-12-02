@@ -235,9 +235,11 @@ def _topic_memory_diagnostics(code: str) -> ProcessingDiagnostics | None:
     return None
 
 
-def _dream_error_diagnostics(code: str) -> ProcessingDiagnostics | None:
+def classify_dream_code(code: str | None) -> ProcessingDiagnostics | None:
     """Classify the bounded Dream and Evidence rejection vocabulary."""
 
+    if not code:
+        return None
     value = code.lower()
     if value == "capability_unavailable":
         return ProcessingDiagnostics(
@@ -399,6 +401,26 @@ def allow_processing_failure_log(family: str, operation: str, code: str, reason:
 
 
 @asynccontextmanager
+async def classify_processing_storage_failure(location: str | None, /) -> AsyncIterator[None]:
+    """Attach safe database evidence outside the transaction that owns the write."""
+    try:
+        yield
+    except DBAPIError as error:
+        with suppress(Exception):
+            if location is not None and safe_classify_processing_error(error) is None:
+                attach_diagnostics(
+                    error,
+                    ProcessingDiagnostics(
+                        stage=ProcessingStage.PERSISTENCE,
+                        reason=ProcessingFailureReason.STORAGE_FAILURE,
+                        failure_location=location,
+                        cause_exception_type=None if error.orig is None else type(error.orig).__name__,
+                    ),
+                )
+        raise
+
+
+@asynccontextmanager
 async def observe_processing_failure(
     family: str,
     operation: str,
@@ -410,19 +432,11 @@ async def observe_processing_failure(
 ) -> AsyncIterator[None]:
     """Observe one failed Artifact operation without changing its outcome."""
     try:
-        yield
+        async with classify_processing_storage_failure(storage_location):
+            yield
     except Exception as error:
         with suppress(Exception):
             diagnostics = safe_classify_processing_error(error)
-            if diagnostics is None and storage_location is not None and isinstance(error, DBAPIError):
-                with suppress(Exception):
-                    diagnostics = ProcessingDiagnostics(
-                        stage=ProcessingStage.PERSISTENCE,
-                        reason=ProcessingFailureReason.STORAGE_FAILURE,
-                        failure_location=storage_location,
-                        cause_exception_type=None if error.orig is None else type(error.orig).__name__,
-                    )
-                    attach_diagnostics(error, diagnostics)
             fields = safe_log_fields(diagnostics)
             code = processing_error_code(type(error))
             reason = diagnostics.reason if diagnostics is not None else None
@@ -590,7 +604,7 @@ def classify_processing_error(error: BaseException) -> ProcessingDiagnostics | N
             failure_location=capability or None,
         )
     if "DreamError" in names:
-        return _dream_error_diagnostics(str(getattr(error, "code", "") or ""))
+        return classify_dream_code(str(getattr(error, "code", "") or ""))
     if "InvalidHandoffGenerationError" in names:
         return _handoff_error_diagnostics(str(getattr(error, "code", "") or ""))
     if "HandoffGenerationUnavailableError" in names:
@@ -613,7 +627,7 @@ def classify_processing_error(error: BaseException) -> ProcessingDiagnostics | N
         return _prompt_error_diagnostics(getattr(error, "code", None))
     if "EvidenceResolutionError" in names:
         code = str(getattr(error, "code", "") or "").lower()
-        return _dream_error_diagnostics(code)
+        return classify_dream_code(code)
     return None
 
 
@@ -670,6 +684,7 @@ __all__ = [
     "attach_diagnostics",
     "classify_block_code",
     "classify_processing_error",
+    "classify_processing_storage_failure",
     "diagnostics_of",
     "observe_processing_failure",
     "processing_error_code",

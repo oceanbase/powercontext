@@ -16,7 +16,7 @@ openapi: 3.0.3
 info:
   title: PowerContext API
   description: Remote PowerContext transport. Runtime behavior is reported by /v1/capabilities.
-  version: 1.6.0
+  version: 1.6.1
 x-powercontext-feature-contracts:
   connection.identity: {major: 1, minor: 0}
   access.principal: {major: 1, minor: 0}
@@ -599,6 +599,34 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Capabilities"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /v1/source-limits:
+    get:
+      tags: [sources]
+      summary: Get effective Source capture limits
+      description: >-
+        Report the deployment's effective Content Source write limit so collectors can validate input before sending
+        it. The limit applies to Content Source captures, batch items, Working Notes and Source creation with
+        `source_type: content`; string content counts raw characters and other JSON values count their canonical JSON
+        characters. The value comes from deployment configuration. Storage may already hold larger Sources written
+        under a higher limit; reads of those Sources stay available.
+      operationId: get_source_limits
+      x-powercontext-access: {action: server.observe, resource: {type: server}}
+      responses:
+        "200":
+          description: Effective Source limits for this deployment.
+          headers:
+            X-PowerContext-Request-ID:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SourceLimits"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -2987,6 +3015,62 @@ paths:
           $ref: "#/components/responses/Unavailable"
         "500":
           $ref: "#/components/responses/InternalError"
+  /v1/scopes/{scope_id}/processing-status:
+    get:
+      tags:
+      - processing
+      summary: Inspect existing artifact processing evidence
+      description: Read bounded existing progress, safe blocks and Dream outcomes for one Scope and family without invoking
+        models, readiness probes, processing, retries or business-state writes. Requires Scope read access. Local observations
+        are not remote worker coverage.
+      operationId: get_artifact_processing_status
+      x-powercontext-access:
+        resolver: path_scope_read_access
+      x-powercontext-scope-mode: current
+      parameters:
+      - name: scope_id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 256
+          pattern: .*\S.*
+      - name: family
+        in: query
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+      responses:
+        '200':
+          description: Existing processing evidence; unsupported families are explicitly unavailable.
+          headers:
+            X-PowerContext-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            Cache-Control:
+              schema:
+                type: string
+              description: Always no-store.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ArtifactProcessingStatusResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/InvalidRequest'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /v1/scopes/{scope_id}/dream:
     post:
       tags:
@@ -4700,7 +4784,7 @@ paths:
           schema:
             type: array
             minItems: 1
-            maxItems: 16
+            maxItems: 64
             items: {type: string, minLength: 1, maxLength: 64}
         - name: tag_match
           in: query
@@ -6109,7 +6193,7 @@ components:
           items:
             type: string
             minLength: 1
-          maxItems: 16
+          maxItems: 64
         tag_match:
           $ref: '#/components/schemas/TagMatch'
         limit:
@@ -6345,7 +6429,7 @@ components:
           items:
             type: string
             minLength: 1
-          maxItems: 16
+          maxItems: 64
         tag_match:
           $ref: '#/components/schemas/TagMatch'
         limit:
@@ -6399,7 +6483,7 @@ components:
           items:
             type: string
             minLength: 1
-          maxItems: 16
+          maxItems: 64
         tag_match:
           $ref: '#/components/schemas/TagMatch'
         limit:
@@ -8781,6 +8865,389 @@ components:
           maxItems: 30
           items:
             $ref: "#/components/schemas/RecallTokenDay"
+    GetArtifactProcessingStatusRequest:
+      type: object
+      additionalProperties: false
+      required:
+      - family
+      properties:
+        family:
+          type: string
+          minLength: 1
+          maxLength: 128
+    ArtifactProcessingProgress:
+      type: object
+      additionalProperties: false
+      required:
+      - source_cursor
+      - source_head
+      - target_source_through
+      - pending_inputs
+      properties:
+        source_cursor:
+          type: integer
+          minimum: 0
+        source_head:
+          type: integer
+          minimum: 0
+        target_source_through:
+          type: integer
+          minimum: 0
+          nullable: true
+        pending_inputs:
+          type: boolean
+    ArtifactProcessingObservation:
+      type: object
+      additionalProperties: false
+      required:
+      - binding
+      - family
+      - state
+      - reason
+      - observed_at
+      - scheduler_observed
+      - requested_generation
+      - handled_generation
+      - dirty_generation
+      - clean_generation
+      - running_seconds
+      - next_check_seconds
+      - retry_failures
+      properties:
+        binding:
+          type: string
+        family:
+          type: string
+          nullable: true
+        state:
+          $ref: '#/components/schemas/ProcessingState'
+        reason:
+          $ref: '#/components/schemas/ProcessingReason'
+        observed_at:
+          type: string
+          format: date-time
+        scheduler_observed:
+          type: boolean
+        requested_generation:
+          type: integer
+          minimum: 0
+        handled_generation:
+          type: integer
+          minimum: 0
+        dirty_generation:
+          type: integer
+          minimum: 0
+        clean_generation:
+          type: integer
+          minimum: 0
+        running_seconds:
+          type: number
+          minimum: 0
+          nullable: true
+        next_check_seconds:
+          type: number
+          minimum: 0
+          nullable: true
+        retry_failures:
+          type: integer
+          minimum: 0
+          nullable: true
+    ArtifactProcessingExecutor:
+      type: object
+      additionalProperties: false
+      required:
+      - binding
+      - family
+      - state
+      - reason
+      - observed_at
+      - scheduler_observed
+      - running_seconds
+      - next_check_seconds
+      - retry_failures
+      properties:
+        binding:
+          type: string
+        family:
+          type: string
+          nullable: true
+        state:
+          $ref: '#/components/schemas/ProcessingState'
+        reason:
+          $ref: '#/components/schemas/ProcessingReason'
+        observed_at:
+          type: string
+          format: date-time
+        scheduler_observed:
+          type: boolean
+        running_seconds:
+          type: number
+          minimum: 0
+          nullable: true
+        next_check_seconds:
+          type: number
+          minimum: 0
+          nullable: true
+        retry_failures:
+          type: integer
+          minimum: 0
+          nullable: true
+        last_error_code:
+          type: string
+          nullable: true
+          description: Known failure category from the last observed failed attempt for this Scope and binding.
+        last_error_stage:
+          type: string
+          nullable: true
+          description: Safe observation boundary of that failure, when known.
+        last_error_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: Time of that failed attempt in the current local retry cycle.
+    ArtifactProcessingBlock:
+      type: object
+      additionalProperties: false
+      required:
+      - reason
+      - stage
+      - source_after
+      - source_through
+      - budget_source_through
+      - target_source_through
+      - attempts
+      - requests
+      - tokens
+      - block_id
+      - blocked_at
+      - persisted
+      properties:
+        reason:
+          type: string
+          nullable: true
+        stage:
+          type: string
+          nullable: true
+        source_after:
+          type: integer
+          minimum: 0
+        source_through:
+          type: integer
+          minimum: 0
+          nullable: true
+          description: Inclusive end of the attempted Source window, when recorded.
+        budget_source_through:
+          type: integer
+          minimum: 0
+          nullable: true
+          description: Inclusive end of the Source window used for budget accounting, when recorded.
+        target_source_through:
+          type: integer
+          minimum: 0
+        attempts:
+          type: integer
+          minimum: 0
+        requests:
+          type: integer
+          minimum: 0
+        tokens:
+          type: integer
+          minimum: 0
+        block_id:
+          type: string
+          nullable: true
+        blocked_at:
+          type: string
+          format: date-time
+          nullable: true
+        persisted:
+          type: boolean
+    ArtifactProcessingDream:
+      type: object
+      additionalProperties: false
+      required:
+      - run_id
+      - operation
+      - status
+      - outcome
+      - accepted_at
+      - completed_at
+      - candidate
+      - reason
+      - stage
+      properties:
+        run_id:
+          type: string
+        operation:
+          type: string
+        status:
+          $ref: '#/components/schemas/ArtifactProcessingDreamState'
+        outcome:
+          anyOf:
+          - $ref: '#/components/schemas/ArtifactProcessingDreamOutcome'
+          - {type: string, nullable: true, enum: [null]}
+        accepted_at:
+          type: string
+          format: date-time
+        completed_at:
+          type: string
+          format: date-time
+          nullable: true
+        candidate:
+          anyOf:
+          - $ref: '#/components/schemas/DreamCandidateRef'
+          - {type: string, nullable: true, enum: [null]}
+        reason:
+          type: string
+          nullable: true
+        stage:
+          type: string
+          nullable: true
+    ArtifactProcessingEvidence:
+      type: object
+      additionalProperties: false
+      required:
+      - origin
+      - durability
+      - scope_id
+      - binding
+      - observed_at
+      - read_at
+      - freshness
+      properties:
+        origin:
+          type: string
+        durability:
+          $ref: '#/components/schemas/ArtifactProcessingDurability'
+        scope_id:
+          type: string
+        binding:
+          type: string
+          nullable: true
+        observed_at:
+          type: string
+          format: date-time
+          nullable: true
+        read_at:
+          type: string
+          format: date-time
+        freshness:
+          $ref: '#/components/schemas/ArtifactProcessingFreshness'
+    ArtifactProcessingStatusResponse:
+      type: object
+      additionalProperties: false
+      required:
+      - scope_id
+      - family
+      - state
+      - observed_at
+      - queried_at
+      - source_consumption_applicable
+      - progress
+      - invocation
+      - executor
+      - executor_expires_at
+      - block
+      - dream_operations
+      - dream_pending
+      - unavailable_reason
+      - availability
+      - evidence
+      properties:
+        scope_id:
+          type: string
+        family:
+          type: string
+        state:
+          $ref: '#/components/schemas/ArtifactProcessingSummaryState'
+        observed_at:
+          type: string
+          format: date-time
+        queried_at:
+          type: string
+          format: date-time
+        source_consumption_applicable:
+          type: boolean
+        progress:
+          anyOf:
+          - $ref: '#/components/schemas/ArtifactProcessingProgress'
+          - {type: string, nullable: true, enum: [null]}
+        invocation:
+          anyOf:
+          - $ref: '#/components/schemas/ArtifactProcessingObservation'
+          - {type: string, nullable: true, enum: [null]}
+        executor:
+          anyOf:
+          - $ref: '#/components/schemas/ArtifactProcessingExecutor'
+          - {type: string, nullable: true, enum: [null]}
+        executor_expires_at:
+          type: string
+          format: date-time
+          nullable: true
+        block:
+          anyOf:
+          - $ref: '#/components/schemas/ArtifactProcessingBlock'
+          - {type: string, nullable: true, enum: [null]}
+        dream_operations:
+          type: array
+          maxItems: 10
+          items:
+            $ref: '#/components/schemas/ArtifactProcessingDream'
+        dream_pending:
+          type: boolean
+          nullable: true
+        unavailable_reason:
+          type: string
+          nullable: true
+        availability:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/ArtifactProcessingAvailability'
+        evidence:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/ArtifactProcessingEvidence'
+      description: Passive evidence for one Scope and family. Consumption, invocation acknowledgement, local execution, blocks
+        and historical Dream outcomes are independent. Idle does not prove publication. Missing execution observations do not
+        prove stopped work.
+    ArtifactProcessingSummaryState:
+      type: string
+      enum:
+      - idle
+      - pending
+      - blocked
+      - unknown
+    ArtifactProcessingDreamState:
+      type: string
+      enum:
+      - queued
+      - running
+      - succeeded
+      - failed
+    ArtifactProcessingDreamOutcome:
+      type: string
+      enum:
+      - proposed
+      - no_change
+      - needs_evidence
+    ArtifactProcessingDurability:
+      type: string
+      enum:
+      - durable
+      - process_local
+    ArtifactProcessingFreshness:
+      type: string
+      enum:
+      - fresh
+      - stale
+      - unknown
+      - not_applicable
+    ArtifactProcessingAvailability:
+      type: string
+      enum:
+      - available
+      - unavailable
+      - not_applicable
     ProcessingState:
       type: string
       enum: [idle, dirty, pending, acknowledged, queued, running, retry_wait, blocked]
@@ -9382,10 +9849,11 @@ components:
         content:
           type: string
           minLength: 1
-          maxLength: 200000
+          maxLength: 1000000
           description: >-
             Raw integration content. Server-reserved payload schemas, including handoff receipts, are rejected on
-            this generic capture operation and must be created through their dedicated workflow.
+            this generic capture operation and must be created through their dedicated workflow. The deployment's
+            effective limit is reported by `GET /v1/source-limits` as `source_content_max_chars`.
         metadata:
           type: object
           additionalProperties: true
@@ -9405,7 +9873,7 @@ components:
         content:
           type: string
           minLength: 1
-          maxLength: 200000
+          maxLength: 1000000
           description: Raw integration content, under the rules of the single ContentSource capture operation.
         metadata:
           type: object
@@ -9472,7 +9940,7 @@ components:
         content:
           type: string
           minLength: 1
-          maxLength: 200000
+          maxLength: 1000000
           pattern: '.*\S.*'
         session_id:
           type: string
@@ -13399,8 +13867,10 @@ components:
         content:
           description: >-
             JSON value persisted by the built-in content Source adapter, or the input of a plugin Source type.
-            Server-reserved payload schemas, including handoff receipts, are rejected and must be created through
-            their dedicated workflow. String values that are empty or whitespace-only are rejected.
+            For the built-in content type, the size counts toward `source_content_max_chars` as raw characters for
+            strings and canonical JSON characters for other values. Server-reserved payload schemas, including
+            handoff receipts, are rejected and must be created through their dedicated workflow. String values that
+            are empty or whitespace-only are rejected.
     TaggableArtifactFamily:
       type: string
       description: >-
@@ -13445,11 +13915,12 @@ components:
       type: object
       additionalProperties: false
       required: [tags]
+      description: Exact label filter. The deployment's configured query-label limit, 16 by default, applies.
       properties:
         tags:
           type: array
           minItems: 1
-          maxItems: 16
+          maxItems: 64
           items: {type: string, minLength: 1, maxLength: 64}
         match:
           $ref: '#/components/schemas/TagMatch'
@@ -13458,12 +13929,12 @@ components:
       type: object
       additionalProperties: false
       required: [tags]
-      description: Replace all labels atomically. Empty clears the set. Labels preserve display text, use NFC then casefold for exact matching, and reject normalized duplicates, outer whitespace, and Unicode control, surrogate or unassigned characters.
+      description: Replace all labels atomically. Empty clears the set. The deployment's configured Artifact tag limit, 32 by default, applies. Labels preserve display text, use NFC then casefold for exact matching, and reject normalized duplicates, outer whitespace, and Unicode control, surrogate or unassigned characters.
       properties:
         tags:
           type: array
           minItems: 0
-          maxItems: 32
+          maxItems: 256
           items: {type: string, minLength: 1, maxLength: 64}
     QueryArtifactTagsRequest:
       type: object
@@ -13473,7 +13944,7 @@ components:
         tags:
           type: array
           minItems: 1
-          maxItems: 16
+          maxItems: 64
           items: {type: string, minLength: 1, maxLength: 64}
         match:
           $ref: '#/components/schemas/TagMatch'
@@ -13504,7 +13975,7 @@ components:
         tags:
           type: array
           minItems: 0
-          maxItems: 32
+          maxItems: 256
           items: {type: string, minLength: 1, maxLength: 64}
         tag_digest:
           type: string
@@ -13520,7 +13991,7 @@ components:
         tags:
           type: array
           minItems: 0
-          maxItems: 32
+          maxItems: 256
           items: {type: string, minLength: 1, maxLength: 64}
         tag_digest:
           type: string
@@ -13544,7 +14015,7 @@ components:
         tag:
           type: array
           minItems: 1
-          maxItems: 16
+          maxItems: 64
           items: {type: string, minLength: 1, maxLength: 64}
         tag_match:
           $ref: '#/components/schemas/TagMatch'
@@ -13969,6 +14440,25 @@ components:
         sequence:
           type: integer
           minimum: 0
+    SourceLimits:
+      type: object
+      additionalProperties: false
+      required: [source_content_max_chars, source_content_max_chars_ceiling]
+      properties:
+        source_content_max_chars:
+          type: integer
+          minimum: 1
+          maximum: 1000000
+          description: >-
+            Effective maximum characters accepted in one Content Source write on this deployment. String content
+            counts raw characters; other JSON values count their canonical JSON characters.
+        source_content_max_chars_ceiling:
+          type: integer
+          minimum: 1
+          maximum: 1000000
+          description: >-
+            Largest limit this build accepts as configuration. Requests above the ceiling fail schema validation
+            before the deployment limit applies.
     SourceLineRangeLocator:
       type: object
       additionalProperties: false
@@ -14731,7 +15221,7 @@ components:
             type: string
             minLength: 1
             maxLength: 64
-          maxItems: 32
+          maxItems: 256
         after_tags: *id005
     CatalogTagResult:
       type: object
