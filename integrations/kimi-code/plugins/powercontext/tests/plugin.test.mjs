@@ -82,6 +82,7 @@ async function fixture(t, overrides = {}, settings = {}, listenHost = '127.0.0.1
   const installed = join(root, 'plugin')
   const home = join(root, 'home')
   const workspace = join(root, 'workspace')
+  await mkdir(workspace, { recursive: true })
   await cp(plugin, installed, { recursive: true, filter: path => !path.includes('tests') })
   const captures = []
   const requests = []

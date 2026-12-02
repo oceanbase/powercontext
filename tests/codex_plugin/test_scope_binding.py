@@ -779,7 +779,13 @@ def test_diagnose_scope_binding_identifies_the_matching_key(
     report = scope_binding_client.diagnose_scope_binding(
         scope_module.CODEX, str(tmp_path), session_id=None, settings=settings, deadline=float("inf")
     )
-    assert report == {"scope_id": "scp_legacy", "source": "binding", "matched_key": legacy_key}
+    assert report == {
+        "scope_id": "scp_legacy",
+        "source": "binding",
+        "matched_key": legacy_key,
+        "resolved_root": scope_binding_client.describe_workspace_root(str(tmp_path))[0],
+        "root_source": "directory",
+    }
 
 
 def test_cli_bind_scope_prints_the_bound_scope_id(

@@ -208,11 +208,14 @@ def _precompress_snapshot_after_capture(
     return captured_fingerprints
 
 
-def _shared_workspace_binding_key(path: str) -> dict[str, str]:
+def _shared_workspace_binding_key(path: str) -> dict[str, str] | None:
+    identity = workspace_identity(path)
+    if identity is None:
+        return None
     return {
         "integration": SHARED_WORKSPACE_INTEGRATION,
         "kind": "workspace",
-        "external_id": workspace_identity(path),
+        "external_id": identity,
     }
 
 
@@ -694,14 +697,19 @@ class PowerContextMemoryProvider(MemoryProvider):
         if self._session_id:
             keys.append({"integration": "hermes", "kind": "session", "external_id": self._session_id})
         for shared_root, host_path in workspace_locations(self._scope_binding_cwd, git_root=False):
-            keys.append(_shared_workspace_binding_key(shared_root))
+            shared_key = _shared_workspace_binding_key(shared_root)
+            if shared_key is not None:
+                keys.append(shared_key)
             if host_path is not None:
                 keys.append(_workspace_binding_key(host_path))
         return keys
 
     def _bind_workspace_scope(self, scope_id: str) -> None:
         shared_root, _host_path = workspace_locations(self._scope_binding_cwd, git_root=False)[0]
-        response = self._client.set_scope_binding(_shared_workspace_binding_key(shared_root), scope_id)
+        shared_key = _shared_workspace_binding_key(shared_root)
+        if shared_key is None:
+            raise InvalidScopeBindingError
+        response = self._client.set_scope_binding(shared_key, scope_id)
         if response.get("scope_id") != scope_id:
             raise InvalidScopeBindingError
         self._bound_scope_id = scope_id
@@ -710,7 +718,11 @@ class PowerContextMemoryProvider(MemoryProvider):
     def _clear_workspace_scope(self) -> bool:
         shared_root, _host_path = workspace_locations(self._scope_binding_cwd, git_root=False)[0]
         cleared_any = False
-        for key in (_shared_workspace_binding_key(shared_root), _workspace_binding_key(self._scope_binding_cwd)):
+        shared_key = _shared_workspace_binding_key(shared_root)
+        keys_to_clear = [
+            key for key in (shared_key, _workspace_binding_key(self._scope_binding_cwd)) if key is not None
+        ]
+        for key in keys_to_clear:
             response = self._client.clear_scope_binding(key)
             cleared = response.get("cleared")
             if not isinstance(cleared, bool):

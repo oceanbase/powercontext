@@ -28,12 +28,14 @@ type ScopeBindingKey = { integration: string; kind: string; external_id: string 
 
 const GIT_TIMEOUT_MS = 500
 
-export function sharedWorkspaceBindingKey(cwd: string): ScopeBindingKey {
+export function sharedWorkspaceBindingKey(cwd: string): ScopeBindingKey | undefined {
   const [sharedRoot = cwd] = workspaceLocationsSync(cwd, false, GIT_TIMEOUT_MS)[0] ?? [cwd]
+  const externalId = workspaceIdentity(sharedRoot)
+  if (externalId === undefined) return undefined
   return {
     integration: SHARED_WORKSPACE_INTEGRATION,
     kind: 'workspace',
-    external_id: workspaceIdentity(sharedRoot),
+    external_id: externalId,
   }
 }
 
@@ -45,7 +47,7 @@ export function legacyWorkspaceBindingKey(cwd: string): ScopeBindingKey {
   }
 }
 
-export function workspaceBindingKey(cwd: string): ScopeBindingKey {
+export function workspaceBindingKey(cwd: string): ScopeBindingKey | undefined {
   return sharedWorkspaceBindingKey(cwd)
 }
 
@@ -53,11 +55,14 @@ export function workspaceBindingKey(cwd: string): ScopeBindingKey {
 export async function workspaceBindingKeys(cwd: string): Promise<ScopeBindingKey[]> {
   const keys: ScopeBindingKey[] = []
   for (const [sharedRoot = cwd, hostPath] of await workspaceLocations(cwd, false, GIT_TIMEOUT_MS)) {
-    keys.push({
-      integration: SHARED_WORKSPACE_INTEGRATION,
-      kind: 'workspace',
-      external_id: workspaceIdentity(sharedRoot),
-    })
+    const externalId = workspaceIdentity(sharedRoot)
+    if (externalId !== undefined) {
+      keys.push({
+        integration: SHARED_WORKSPACE_INTEGRATION,
+        kind: 'workspace',
+        external_id: externalId,
+      })
+    }
     if (hostPath !== undefined) keys.push(legacyWorkspaceBindingKey(hostPath))
   }
   return keys

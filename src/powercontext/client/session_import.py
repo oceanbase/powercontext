@@ -36,6 +36,9 @@ from powercontext.http import (
 from powercontext.redaction import redact_known_secrets
 from powercontext_integration_lifecycle.git_worktree import (
     SHARED_WORKSPACE_INTEGRATION,
+    _darwin_canonical_path,
+    normalize_windows_real_path,
+    real_workspace_path,
     workspace_identity,
     workspace_locations,
 )
@@ -570,23 +573,52 @@ def _session_binding_keys(session_id: str | None) -> tuple[ScopeBindingKey, ...]
     return (ScopeBindingKey(integration="codex", kind="session", external_id=value),)
 
 
+def _offline_shared_identity(path: str) -> str | None:
+    online = workspace_identity(path)
+    if online is not None:
+        return online
+    current = os.path.realpath(os.path.expanduser(path))
+    tail: list[str] = []
+    while True:
+        if os.path.isdir(current):
+            try:
+                canon = _darwin_canonical_path(current)
+            except OSError:
+                canon = current
+            resolved = normalize_windows_real_path(os.path.join(canon, *tail) if tail else canon)
+            break
+        parent = os.path.dirname(current)
+        if parent == current:
+            resolved = normalize_windows_real_path(os.path.join(current, *tail) if tail else current)
+            break
+        tail.insert(0, os.path.basename(current))
+        current = parent
+    try:
+        return sha256(resolved.encode("utf-8")).hexdigest()
+    except UnicodeEncodeError:
+        return None
+
+
 def _workspace_binding_keys(cwd: str) -> list[ScopeBindingKey]:
-    # Try the shared workspace key ahead of Codex's own key at both the checkout and, in a linked worktree, its main.
+    # Try the shared workspace key ahead of Codex's legacy key at both the checkout and, in a linked worktree, its main.
     keys: list[ScopeBindingKey] = []
-    for shared_root, host_path in workspace_locations(cwd, git_root=True):
-        keys.append(
-            ScopeBindingKey(
-                integration=SHARED_WORKSPACE_INTEGRATION,
-                kind="workspace",
-                external_id=workspace_identity(shared_root),
+    locations = workspace_locations(cwd, git_root=True) if real_workspace_path(cwd) is not None else [(cwd, cwd)]
+    for shared_root, host_path in locations:
+        shared_id = _offline_shared_identity(shared_root)
+        if shared_id is not None:
+            keys.append(
+                ScopeBindingKey(
+                    integration=SHARED_WORKSPACE_INTEGRATION,
+                    kind="workspace",
+                    external_id=shared_id,
+                )
             )
-        )
         if host_path is not None:
             keys.append(
                 ScopeBindingKey(
                     integration="codex",
                     kind="workspace",
-                    external_id=workspace_identity(host_path),
+                    external_id=sha256(os.fsencode(Path(host_path).expanduser().resolve())).hexdigest(),
                 )
             )
     return keys

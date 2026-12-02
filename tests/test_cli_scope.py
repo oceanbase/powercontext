@@ -200,6 +200,7 @@ def test_scope_create_sends_wellformed_external_references(monkeypatch: pytest.M
 
 def test_scope_resolve_mirrors_the_plugin_binding_keys(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     workspace = tmp_path / "worktree"
+    workspace.mkdir()
     client, output = _invoke(
         monkeypatch,
         _descriptor("scp_resolved"),
@@ -217,7 +218,8 @@ def test_scope_resolve_mirrors_the_plugin_binding_keys(monkeypatch: pytest.Monke
     assert isinstance(request, ResolveScopeBindingRequest)
     assert request.allow_default is False
     assert request.explicit_scope_id is None
-    shared_id = hashlib.sha256(os.fsencode(workspace.resolve())).hexdigest()
+    shared_id = client_cli.workspace_identity(str(workspace))
+    assert shared_id is not None
     assert [(key.integration, key.kind, key.external_id) for key in request.binding_keys] == [
         ("opencode", "session", "ses_1"),
         ("shared", "workspace", shared_id),
@@ -468,9 +470,10 @@ def test_scope_binding_set_and_clear_with_cwd_manage_shared_and_host_keys(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     layout = make_git_layout(tmp_path, monkeypatch)
-    checkout_id = hashlib.sha256(os.fsencode(layout.checkout)).hexdigest()
+    checkout_id = client_cli.workspace_identity(str(layout.checkout))
+    assert checkout_id is not None
     sub_id = hashlib.sha256(os.fsencode(layout.checkout_sub)).hexdigest()
-    client, _ = _invoke(
+    client, set_output = _invoke(
         monkeypatch,
         ScopeBinding.model_validate({
             "key": {"integration": "shared", "kind": "workspace", "external_id": checkout_id},
@@ -485,6 +488,19 @@ def test_scope_binding_set_and_clear_with_cwd_manage_shared_and_host_keys(
         "workspace",
         checkout_id,
     )
+    assert "Workspace root:" in set_output
+
+    # Rejects non-shared --integration and non-existent --cwd on set.
+    bad_host = CliRunner().invoke(
+        create_cli([]),
+        ["scope", "binding", "set", "scp_repo", "--cwd", str(layout.checkout_sub), "--integration", "codex"],
+    )
+    assert bad_host.exit_code != 0
+    missing_set = CliRunner().invoke(
+        create_cli([]),
+        ["scope", "binding", "set", "scp_repo", "--cwd", str(tmp_path / "does-not-exist")],
+    )
+    assert missing_set.exit_code != 0
 
     clear_client, output = _invoke(
         monkeypatch,
@@ -499,6 +515,43 @@ def test_scope_binding_set_and_clear_with_cwd_manage_shared_and_host_keys(
     ]
     assert "Binding cleared." in output
 
+    # Default clear --cwd without --integration clears shared plus all 10 legacy host integrations.
+    clear_all_client, _ = _invoke(
+        monkeypatch,
+        ClearScopeBindingResponse(cleared=True),
+        ["scope", "binding", "clear", "--cwd", str(layout.checkout_sub)],
+    )
+    clear_all_calls = [call for call in clear_all_client.calls if isinstance(call, ClearScopeBindingRequest)]
+    cleared_names = {call.key.integration for call in clear_all_calls}
+    assert cleared_names == {
+        "shared",
+        "bub",
+        "claude-code",
+        "codex",
+        "dsh",
+        "hermes",
+        "kimi-code",
+        "opencode",
+        "pi",
+        "workbuddy",
+        "zcode",
+    }
+
+    # Deleting a directory still allows offline clear --cwd to derive and clear its shared key.
+    ephemeral = tmp_path / "ephemeral-worktree"
+    ephemeral.mkdir()
+    ephemeral_id = client_cli.workspace_identity(str(ephemeral))
+    assert ephemeral_id is not None
+    ephemeral.rmdir()
+    deleted_clear_client, deleted_out = _invoke(
+        monkeypatch,
+        ClearScopeBindingResponse(cleared=True),
+        ["scope", "binding", "clear", "--cwd", str(ephemeral), "--integration", "shared"],
+    )
+    deleted_calls = [call for call in deleted_clear_client.calls if isinstance(call, ClearScopeBindingRequest)]
+    assert [(call.key.integration, call.key.external_id) for call in deleted_calls] == [("shared", ephemeral_id)]
+    assert "directory missing" in deleted_out
+
     shared_resolve, _ = _invoke(
         monkeypatch,
         _descriptor(),
@@ -506,8 +559,10 @@ def test_scope_binding_set_and_clear_with_cwd_manage_shared_and_host_keys(
     )
     resolve_req = shared_resolve.calls[0]
     assert isinstance(resolve_req, ResolveScopeBindingRequest)
+    worktree_id = client_cli.workspace_identity(str(layout.worktree))
+    assert worktree_id is not None
     assert [(k.integration, k.external_id) for k in resolve_req.binding_keys] == [
-        ("shared", hashlib.sha256(os.fsencode(layout.worktree)).hexdigest()),
+        ("shared", worktree_id),
         ("shared", checkout_id),
     ]
 

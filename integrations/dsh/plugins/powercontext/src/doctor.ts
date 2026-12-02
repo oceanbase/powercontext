@@ -23,6 +23,7 @@ import { authenticationRejection, bodyFailureDetails, type BodyFailureDetails, I
 import type { PluginRuntime } from './invoke.ts'
 import { OPERATIONS, type OperationId } from './operations.generated.ts'
 import { PREPARED_CONTEXT_SCHEMA, validatePreparedContext } from './prepared-context.ts'
+import { describeWorkspaceRoot } from './git-worktree.ts'
 import { sessionCwd, workspaceBindingKeys } from './scope.ts'
 
 export interface DoctorCheck extends BodyFailureDetails {
@@ -368,6 +369,9 @@ export async function diagnoseServer(
         'Check the explicit Scope override, workspace binding and Server default Scope. Doctor does not create bindings.')
     }
     const workspace = sessionCwd(cwd)
+    const [resolvedRoot = '', rootSource = 'directory'] = workspace
+      ? await describeWorkspaceRoot(workspace, 500)
+      : ['', 'none']
     let matchedKey: string | undefined = runtime.config.scopeId ? 'explicit' : 'default'
     if (!runtime.config.scopeId && workspace) {
       for (const candidate of await workspaceBindingKeys(workspace)) {
@@ -395,6 +399,7 @@ export async function diagnoseServer(
     return {
       ...check('resolve_scope_binding', 'scope_resolved', 'The Server resolved the current session Scope.', undefined, 'ok'),
       ...(matchedKey ? { matched_key: matchedKey } : {}),
+      ...(workspace ? { resolved_root: resolvedRoot || null, root_source: rootSource } : {}),
     }
   })
   checks.prepare = scopeId ? await probe('prepare_context', async () => {

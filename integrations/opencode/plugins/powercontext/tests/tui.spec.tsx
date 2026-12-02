@@ -160,8 +160,8 @@ describe('PowerContextTuiPlugin', () => {
       kind: 'session',
       external_id: 'session-1',
     })
-    expect(resolveCalls[0]?.body.binding_keys[1]).toMatchObject({ integration: 'shared', kind: 'workspace' })
-    expect(resolveCalls[0]?.body.binding_keys[2]).toMatchObject({ integration: 'opencode', kind: 'workspace' })
+    expect(resolveCalls[0]?.body.binding_keys[1]).toMatchObject({ integration: 'opencode', kind: 'workspace' })
+    expect(resolveCalls[0]?.body.binding_keys).toHaveLength(2)
     expect(dialog.setSize).toHaveBeenCalledWith('large')
   })
 

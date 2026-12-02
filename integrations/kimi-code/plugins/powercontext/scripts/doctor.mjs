@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import { Failure, isScopeId, loadSettings, profileTools, request, resolveScope, workspaceKeys } from '../shared/runtime.mjs'
+import { describeWorkspace, Failure, isScopeId, loadSettings, profileTools, request, resolveScope, workspaceKeys } from '../shared/runtime.mjs'
 import { discoverTools } from '../shared/mcp.mjs'
 import { parseArgs } from 'node:util'
 import { queryObservations } from '../shared/observations.mjs'
@@ -59,9 +59,12 @@ if (settings) {
         }
       }
     }
+    const [resolvedRoot = '', rootSource = 'directory'] = describeWorkspace(input.cwd)
     checks.scope = { status: 'ok', detail: 'Current Scope is accessible.',
       checks: { scope_id: scopeId, selection: settings.scopeId ? 'explicit' : 'workspace_or_default',
-        ...(matchedKey ? { matched_key: matchedKey } : {}) } }
+        ...(matchedKey ? { matched_key: matchedKey } : {}),
+        ...(resolvedRoot ? { resolved_root: resolvedRoot } : {}),
+        root_source: rootSource } }
   } catch (error) { checks.scope = result(error) }
   if (values.mcp) {
     try { checks.mcp_discovery = await discoverTools(settings, profileTools(settings.profile)) }

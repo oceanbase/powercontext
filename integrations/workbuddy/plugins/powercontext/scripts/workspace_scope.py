@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -39,6 +40,7 @@ sys.path.insert(0, str(_PLUGIN_ROOT))
 
 from git_worktree import (  # noqa: E402
     SHARED_WORKSPACE_INTEGRATION,
+    describe_workspace_root,
     workspace_identity,
     workspace_locations,
 )
@@ -190,7 +192,10 @@ def clear_scope_binding(
     """Remove the shared workspace binding and WorkBuddy's legacy workspace binding."""
 
     shared_root, host_path = workspace_locations(cwd, git_root=True, timeout=_git_timeout(deadline))[0]
-    keys = [_shared_workspace_key(shared_root)]
+    keys: list[dict[str, str]] = []
+    shared_key = _shared_workspace_key(shared_root)
+    if shared_key is not None:
+        keys.append(shared_key)
     if host_path is not None:
         keys.append(_workspace_key(host_path))
     cleared_any = False
@@ -217,9 +222,16 @@ def diagnose_scope_binding(
 ) -> dict[str, Any]:
     """Resolve the active Scope and identify which candidate binding key matched."""
 
+    resolved_root, root_source = describe_workspace_root(cwd, timeout=_git_timeout(deadline))
     if settings.scope_id is not None:
         scope_id = resolve_scope_id(cwd, session_id=session_id, settings=settings, deadline=deadline)
-        return {"scope_id": scope_id, "source": "explicit", "matched_key": None}
+        return {
+            "scope_id": scope_id,
+            "source": "explicit",
+            "matched_key": None,
+            "resolved_root": resolved_root,
+            "root_source": root_source,
+        }
     for key in binding_keys(cwd, session_id=session_id, deadline=deadline):
         try:
             response = _request_json(
@@ -235,7 +247,13 @@ def diagnose_scope_binding(
         scope_id = response.get("scope_id")
         if not isinstance(scope_id, str) or not scope_id.strip() or scope_id != scope_id.strip():
             raise ScopeBindingError
-        return {"scope_id": scope_id, "source": "binding", "matched_key": key}
+        return {
+            "scope_id": scope_id,
+            "source": "binding",
+            "matched_key": key,
+            "resolved_root": resolved_root,
+            "root_source": root_source,
+        }
     response = _request_json(
         "/v1/scope-bindings/resolve",
         {"explicit_scope_id": None, "binding_keys": [], "allow_default": True},
@@ -245,7 +263,13 @@ def diagnose_scope_binding(
     scope_id = response.get("scope_id")
     if not isinstance(scope_id, str) or not scope_id.strip() or scope_id != scope_id.strip():
         raise ScopeBindingError
-    return {"scope_id": scope_id, "source": "default", "matched_key": None}
+    return {
+        "scope_id": scope_id,
+        "source": "default",
+        "matched_key": None,
+        "resolved_root": resolved_root,
+        "root_source": root_source,
+    }
 
 
 def binding_keys(cwd: str, *, session_id: str | None, deadline: float | None = None) -> list[dict[str, str]]:
@@ -253,7 +277,9 @@ def binding_keys(cwd: str, *, session_id: str | None, deadline: float | None = N
     if session_id is not None:
         keys.append(session_binding_key(session_id))
     for shared_root, host_path in workspace_locations(cwd, git_root=True, timeout=_git_timeout(deadline)):
-        keys.append(_shared_workspace_key(shared_root))
+        shared_key = _shared_workspace_key(shared_root)
+        if shared_key is not None:
+            keys.append(shared_key)
         if host_path is not None:
             keys.append(_workspace_key(host_path))
     return keys
@@ -270,18 +296,24 @@ def workspace_binding_key(cwd: str, *, deadline: float | None = None) -> dict[st
     """Return the shared key of the workspace's own Git top level, the key that binding writes."""
 
     shared_root, _host_path = workspace_locations(cwd, git_root=True, timeout=_git_timeout(deadline))[0]
-    return _shared_workspace_key(shared_root)
+    key = _shared_workspace_key(shared_root)
+    if key is None:
+        raise ScopeBindingError
+    return key
 
 
-def _shared_workspace_key(path: str) -> dict[str, str]:
-    return {"integration": SHARED_WORKSPACE_INTEGRATION, "kind": "workspace", "external_id": workspace_identity(path)}
+def _shared_workspace_key(path: str) -> dict[str, str] | None:
+    identity = workspace_identity(path)
+    if identity is None:
+        return None
+    return {"integration": SHARED_WORKSPACE_INTEGRATION, "kind": "workspace", "external_id": identity}
 
 
 def _workspace_key(path: str) -> dict[str, str]:
     return {
         "integration": "workbuddy",
         "kind": "workspace",
-        "external_id": workspace_identity(path),
+        "external_id": hashlib.sha256(os.fsencode(Path(path).expanduser().resolve())).hexdigest(),
     }
 
 

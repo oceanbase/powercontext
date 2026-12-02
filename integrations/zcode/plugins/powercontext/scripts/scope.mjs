@@ -42,8 +42,13 @@ try {
   const signal = AbortSignal.timeout(HOOK_BUDGET_MS)
   if (action !== 'resolve') {
     if (settings.remoteWorkspace) throw new Error('remote_binding_disabled')
-    const key = workspaceKey(cwd)
-    const keys = action === 'bind' ? [key] : [key, legacyWorkspaceKey(cwd)]
+    const sharedKey = action === 'bind' ? workspaceKey(cwd) : (() => {
+      try { return workspaceKey(cwd) } catch { return undefined }
+    })()
+    const keys = action === 'bind' ? [sharedKey] : [
+      ...(sharedKey ? [sharedKey] : []),
+      legacyWorkspaceKey(cwd),
+    ]
     const target = args.values['scope-id']
     binding = { action, status: 'unknown' }
     let clearedAny = false

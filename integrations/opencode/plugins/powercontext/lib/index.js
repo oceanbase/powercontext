@@ -16,7 +16,7 @@
 import { createHash } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { tool } from "@opencode-ai/plugin";
-import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { execFile } from "node:child_process";
@@ -2528,50 +2528,66 @@ function normalizeWindowsRealPath(value, win32) {
 	if (/^[a-z]:/u.test(resolved)) resolved = resolved.slice(0, 1).toUpperCase() + resolved.slice(1);
 	return resolved;
 }
-/** Return the canonical real path of `directory` with symbolic links resolved on existing ancestors. */
+/** Return the OS-canonical real path of an existing `directory`, or `undefined` when unavailable. */
 function realWorkspacePath(directory) {
-	const input = isAbsolute(directory) ? directory : process.cwd() + sep + directory;
+	if (!directory) return void 0;
+	let expanded = directory;
+	if (expanded === "~" || expanded.startsWith("~/") || expanded.startsWith("~\\")) {
+		const home = process.env.HOME || process.env.USERPROFILE || homedir();
+		expanded = expanded === "~" ? home : join(home, expanded.slice(2));
+	}
+	const input = isAbsolute(expanded) ? expanded : process.cwd() + sep + expanded;
 	try {
-		return normalizeWindowsRealPath(realpathSync.native(input));
-	} catch {}
-	const target = resolve(directory);
-	let current = target;
-	const suffix = [];
-	while (true) {
-		const parent = dirname(current);
-		if (parent === current) return normalizeWindowsRealPath(target);
-		suffix.unshift(basename(current));
-		current = parent;
-		try {
-			return normalizeWindowsRealPath(join(realpathSync.native(current), ...suffix));
-		} catch {}
+		const resolved = realpathSync.native(input);
+		if (!statSync(resolved).isDirectory()) return void 0;
+		return normalizeWindowsRealPath(resolved);
+	} catch {
+		return;
 	}
 }
-/** Return the lowercase hex SHA-256 of the canonical real path of `directory`. */
+/** Return the lowercase hex SHA-256 of the UTF-8 canonical real path of an existing `directory`. */
 function workspaceIdentity(directory) {
-	return createHash("sha256").update(realWorkspacePath(directory), "utf8").digest("hex");
+	const canonical = realWorkspacePath(directory);
+	if (canonical === void 0) return void 0;
+	if (/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(canonical)) return void 0;
+	return createHash("sha256").update(canonical, "utf8").digest("hex");
+}
+function guardedGitTop(directory, top) {
+	if (!top) return ["", "directory"];
+	const topReal = realWorkspacePath(top);
+	if (topReal === void 0) return ["", "directory"];
+	const dirReal = realWorkspacePath(directory);
+	if (dirReal !== void 0 && dirReal === topReal) return [top, "git_root"];
+	if (dirname(topReal) === topReal) return ["", "home_guard"];
+	const homeReal = realWorkspacePath(process.env.HOME || process.env.USERPROFILE || homedir());
+	if (homeReal !== void 0) {
+		let current = homeReal;
+		while (true) {
+			if (current === topReal) return ["", "home_guard"];
+			const parent = dirname(current);
+			if (parent === current) break;
+			current = parent;
+		}
+	}
+	return [top, "git_root"];
 }
 /**
 * Return `[sharedRoot, hostPath]` pairs for `directory` and, in a linked worktree, its main checkout.
 *
-* `sharedRoot` is always the Git top level inside a work tree, or `directory` outside Git. `hostPath` preserves the
-* host's legacy rule from the same Git invocation, and is omitted when the main-checkout counterpart is unavailable or
-* links back to `directory`.
+* `sharedRoot` is always the Git top level inside a work tree (unless guarded by home/filesystem-root rules), or
+* `directory` outside Git. `hostPath` preserves the host's legacy rule from the same Git invocation, and is omitted
+* when the main-checkout counterpart is unavailable or links back to `directory`.
 */
 async function workspaceLocations(directory, gitRoot, timeout) {
 	const deadline = Date.now() + timeout;
-	const [top = "", gitDir = "", common = ""] = gitPaths(await gitOutput([
-		"-C",
-		directory,
-		...GIT_ARGUMENTS
-	], timeout));
+	const [rawTop = "", gitDir = "", common = ""] = gitPaths(await gitOutput(directory, GIT_ARGUMENTS, timeout));
+	const [top = ""] = guardedGitTop(directory, rawTop);
 	const sharedOwn = top || directory;
-	const hostOwn = gitRoot ? sharedOwn : directory;
+	const hostOwn = gitRoot ? rawTop || directory : directory;
+	if (!top) return [[sharedOwn, hostOwn]];
 	const mainRoot = mainWorktreeRoot(top, gitDir, common);
 	if (mainRoot === void 0) return [[sharedOwn, hostOwn]];
-	if ((await gitOutput([
-		"-C",
-		directory,
+	if ((await gitOutput(directory, [
 		"--git-dir",
 		common,
 		...BARE_ARGUMENTS
@@ -2579,10 +2595,22 @@ async function workspaceLocations(directory, gitRoot, timeout) {
 	const hostMain = gitRoot ? mainRoot : mainWorktreeSubdir(directory, top, mainRoot);
 	return hostMain === void 0 ? [[sharedOwn, hostOwn], [mainRoot]] : [[sharedOwn, hostOwn], [mainRoot, hostMain]];
 }
-async function gitOutput(args, timeout) {
-	if (timeout <= 0) return "";
+function existingDirectory(directory) {
+	if (!directory) return false;
 	try {
-		return (await runGit("git", args, {
+		return statSync(directory, { throwIfNoEntry: false })?.isDirectory() === true;
+	} catch {
+		return false;
+	}
+}
+async function gitOutput(directory, args, timeout) {
+	if (timeout <= 0 || !existingDirectory(directory)) return "";
+	try {
+		return (await runGit("git", [
+			"-C",
+			directory,
+			...args
+		], {
 			encoding: "utf8",
 			timeout,
 			windowsHide: true
@@ -2651,10 +2679,11 @@ function legacyWorkspaceBindingKey(cwd) {
 async function workspaceBindingKeys(cwd) {
 	const keys = [];
 	for (const [sharedRoot = cwd, hostPath] of await workspaceLocations(cwd, false, GIT_TIMEOUT_MS)) {
-		keys.push({
+		const externalId = workspaceIdentity(sharedRoot);
+		if (externalId !== void 0) keys.push({
 			integration: SHARED_WORKSPACE_INTEGRATION,
 			kind: "workspace",
-			external_id: workspaceIdentity(sharedRoot)
+			external_id: externalId
 		});
 		if (hostPath !== void 0) keys.push(legacyWorkspaceBindingKey(hostPath));
 	}

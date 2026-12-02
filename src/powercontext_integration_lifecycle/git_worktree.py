@@ -22,6 +22,7 @@ from __future__ import annotations
 import hashlib
 import os
 import subprocess
+import sys
 import time
 from shutil import which
 
@@ -56,33 +57,95 @@ def normalize_windows_real_path(path: str, *, windows: bool = os.name == "nt") -
     return resolved
 
 
-def real_workspace_path(path: str) -> str:
-    """Return the canonical real path of ``path`` with symbolic links resolved and Windows drive prefixes normalized."""
+def _darwin_canonical_path(path: str) -> str:
+    if sys.platform != "darwin":
+        return path
+    import fcntl
 
-    return normalize_windows_real_path(os.path.realpath(path))
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        raw = fcntl.fcntl(fd, fcntl.F_GETPATH, b"\x00" * 1024)
+    finally:
+        os.close(fd)
+    return os.fsdecode(raw.split(b"\x00", 1)[0])
 
 
-def workspace_identity(path: str) -> str:
-    """Return the lowercase hex SHA-256 of the canonical real path of ``path``."""
+def real_workspace_path(path: str) -> str | None:
+    """Return the OS-canonical real path of an existing directory ``path``, or ``None`` when unavailable."""
 
-    if os.name == "nt":
-        return hashlib.sha256(real_workspace_path(path).encode("utf-8", errors="surrogatepass")).hexdigest()
-    return hashlib.sha256(os.fsencode(real_workspace_path(path))).hexdigest()
+    expanded = os.path.expanduser(path)
+    if not expanded or not os.path.isdir(expanded):
+        return None
+    try:
+        resolved = _darwin_canonical_path(os.path.realpath(expanded))
+    except OSError:
+        return None
+    if not os.path.isdir(resolved):
+        return None
+    return normalize_windows_real_path(resolved)
+
+
+def workspace_identity(path: str) -> str | None:
+    """Return the lowercase hex SHA-256 of the UTF-8 canonical real path of existing directory ``path``."""
+
+    canonical = real_workspace_path(path)
+    if canonical is None:
+        return None
+    try:
+        encoded = canonical.encode("utf-8")
+    except UnicodeEncodeError:
+        return None
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _guarded_git_top(cwd: str, top: str | None) -> tuple[str | None, str]:
+    if top is None:
+        return None, "directory"
+    top_real = real_workspace_path(top)
+    if top_real is None:
+        return None, "directory"
+    cwd_real = real_workspace_path(cwd)
+    if cwd_real is not None and cwd_real == top_real:
+        return top, "git_root"
+    if os.path.dirname(top_real) == top_real:
+        return None, "home_guard"
+    home_real = real_workspace_path("~")
+    if home_real is not None:
+        current = home_real
+        while True:
+            if current == top_real:
+                return None, "home_guard"
+            parent = os.path.dirname(current)
+            if parent == current:
+                break
+            current = parent
+    return top, "git_root"
+
+
+def describe_workspace_root(cwd: str, *, timeout: float = 2.0) -> tuple[str | None, str]:
+    """Return ``(canonical_root, root_source)`` for diagnostics and operator CLI output."""
+
+    raw_top, _git_dir, _common = _git_paths(_git_output(cwd, _ARGUMENTS, timeout))
+    effective_top, source = _guarded_git_top(cwd, raw_top)
+    return real_workspace_path(effective_top or cwd), source
 
 
 def workspace_locations(cwd: str, *, git_root: bool, timeout: float = 2.0) -> list[tuple[str, str | None]]:
     """Return ``(shared_root, host_path)`` pairs for ``cwd`` and, in a linked worktree, its main checkout.
 
-    ``shared_root`` is always the Git top level when inside a work tree, or ``cwd`` outside Git, so every host derives
-    the same shared workspace key. ``host_path`` preserves each host's legacy path rule (the Git top level when
-    ``git_root`` is true, otherwise ``cwd`` and its counterpart subdirectory in the main checkout) from the same Git
-    invocation, or ``None`` when the main-checkout counterpart is unavailable or links back to ``cwd``.
+    ``shared_root`` is always the Git top level when inside a work tree (unless guarded by home/filesystem-root rules),
+    or ``cwd`` outside Git, so every host derives the same shared workspace key. ``host_path`` preserves each host's
+    legacy path rule from the same Git invocation, or ``None`` when the main-checkout counterpart is unavailable or
+    links back to ``cwd``.
     """
 
     deadline = time.monotonic() + timeout
-    top, git_dir, common = _git_paths(_git_output(cwd, _ARGUMENTS, timeout))
+    raw_top, git_dir, common = _git_paths(_git_output(cwd, _ARGUMENTS, timeout))
+    top, _source = _guarded_git_top(cwd, raw_top)
     shared_own = top or cwd
-    host_own = shared_own if git_root else cwd
+    host_own = (raw_top or cwd) if git_root else cwd
+    if top is None:
+        return [(shared_own, host_own)]
     main_root = _main_worktree_root(top, git_dir, common)
     if main_root is None or common is None:
         return [(shared_own, host_own)]
@@ -121,8 +184,10 @@ def workspace_paths(cwd: str, *, git_root: bool, timeout: float = 2.0) -> list[s
 def _git_output(cwd: str, arguments: tuple[str, ...], timeout: float) -> str:
     """Return what Git prints for ``arguments`` in ``cwd``, or an empty string when it fails or time is up."""
 
+    if timeout <= 0 or not cwd or not os.path.isdir(cwd):
+        return ""
     executable = which("git")
-    if executable is None or timeout <= 0:
+    if executable is None:
         return ""
     try:
         completed = subprocess.run(  # noqa: S603 - git executable and arguments are integration-owned.
@@ -130,7 +195,8 @@ def _git_output(cwd: str, arguments: tuple[str, ...], timeout: float) -> str:
             cwd=cwd,
             check=True,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="surrogateescape",
             timeout=timeout,
         )
     except (OSError, subprocess.SubprocessError):

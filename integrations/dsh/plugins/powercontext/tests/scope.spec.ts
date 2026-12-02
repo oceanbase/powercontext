@@ -51,19 +51,24 @@ describe('Scope binding', () => {
   })
 
   it('delegates explicit, durable, and default precedence to the Server', async () => {
-    const request = vi.fn().mockResolvedValue({ value: { scope_id: 'scp_00000000000000000000000000' } })
-    const client = { request } as never
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'pc-dsh-scope-')))
+    try {
+      const request = vi.fn().mockResolvedValue({ value: { scope_id: 'scp_00000000000000000000000000' } })
+      const client = { request } as never
 
-    await expect(resolveScopeId(client, '/workspace', 'explicit-scope')).resolves.toBe(
-      'scp_00000000000000000000000000',
-    )
-    const [operation, input] = request.mock.calls[0]
-    expect(operation).toBe('resolve_scope_binding')
-    expect(input.explicit_scope_id).toBe('explicit-scope')
-    expect(input.binding_keys).toHaveLength(2)
-    expect(input.binding_keys[0]).toMatchObject({ integration: 'shared', kind: 'workspace' })
-    expect(input.binding_keys[1]).toMatchObject({ integration: 'dsh', kind: 'workspace' })
-    expect(input.binding_keys[0].external_id).not.toContain('/workspace')
+      await expect(resolveScopeId(client, dir, 'explicit-scope')).resolves.toBe(
+        'scp_00000000000000000000000000',
+      )
+      const [operation, input] = request.mock.calls[0]
+      expect(operation).toBe('resolve_scope_binding')
+      expect(input.explicit_scope_id).toBe('explicit-scope')
+      expect(input.binding_keys).toHaveLength(2)
+      expect(input.binding_keys[0]).toMatchObject({ integration: 'shared', kind: 'workspace' })
+      expect(input.binding_keys[1]).toMatchObject({ integration: 'dsh', kind: 'workspace' })
+      expect(input.binding_keys[0].external_id).not.toContain(dir)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   it('allows companion callers to refuse an implicit default Scope', async () => {

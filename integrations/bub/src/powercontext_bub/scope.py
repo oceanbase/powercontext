@@ -53,17 +53,22 @@ def workspace_binding_keys(workspace: str | Path | None) -> list[ScopeBindingKey
         return []
     keys: list[ScopeBindingKey] = []
     for shared_root, host_path in workspace_locations(str(Path(workspace).expanduser()), git_root=False):
-        keys.append(_shared_workspace_key(shared_root))
+        shared_key = _shared_workspace_key(shared_root)
+        if shared_key is not None:
+            keys.append(shared_key)
         if host_path is not None:
             keys.append(_legacy_workspace_key(host_path))
     return keys
 
 
-def _shared_workspace_key(workspace: str | Path) -> ScopeBindingKey:
+def _shared_workspace_key(workspace: str | Path) -> ScopeBindingKey | None:
+    identity = workspace_identity(str(Path(workspace).expanduser()))
+    if identity is None:
+        return None
     return ScopeBindingKey(
         integration=SHARED_WORKSPACE_INTEGRATION,
         kind="workspace",
-        external_id=workspace_identity(str(Path(workspace).expanduser())),
+        external_id=identity,
     )
 
 

@@ -322,6 +322,7 @@ def test_shared_workspace_binding_resolves_across_all_hosts_and_preserves_legacy
                 ).stdout
             )
             assert zcode_doc["checks"]["scope_probe"]["matched_key"] == "shared:workspace"
+            assert zcode_doc["checks"]["scope_probe"]["root_source"] == "git_root"
 
             kimi_doc = json.loads(
                 subprocess.run(
@@ -334,13 +335,32 @@ def test_shared_workspace_binding_resolves_across_all_hosts_and_preserves_legacy
                 ).stdout
             )
             assert kimi_doc["checks"]["scope"]["checks"]["matched_key"] == "shared:workspace"
+            assert kimi_doc["checks"]["scope"]["checks"]["root_source"] == "git_root"
 
             # 3. A linked worktree's own shared binding overrides the main checkout across all hosts.
             assert run_zcode_scope("bind", worktree_subdir, "--scope-id", worktree_scope)["scope_id"] == worktree_scope
             assert set(resolve_all_hosts(worktree_subdir).values()) == {worktree_scope}
             assert set(resolve_all_hosts(subdir).values()) == {main_scope}
 
-            # 4. Dual-key clear removes both shared:workspace and the invoking host's legacy workspace key.
+            # Removing the linked worktree directory from disk still lets offline CLI clear --cwd remove its binding.
+            shutil.rmtree(layout.worktree)
+            clear_deleted_wt = CliRunner().invoke(
+                create_cli(),
+                [
+                    "--server-url",
+                    base_url,
+                    "--json",
+                    "scope",
+                    "binding",
+                    "clear",
+                    "--cwd",
+                    str(layout.worktree),
+                ],
+            )
+            assert clear_deleted_wt.exit_code == 0, clear_deleted_wt.output
+            assert json.loads(clear_deleted_wt.output)["cleared"] is True
+
+            # 4. Scoped clear (--integration claude-code) clears shared + claude-code while preserving Pi's subdir legacy key.
             clear_claude = CliRunner().invoke(
                 create_cli(),
                 [
@@ -358,13 +378,11 @@ def test_shared_workspace_binding_resolves_across_all_hosts_and_preserves_legacy
             )
             assert clear_claude.exit_code == 0, clear_claude.output
             assert json.loads(clear_claude.output)["cleared"] is True
-
-            # Claude Code's legacy root binding was cleared alongside shared:workspace, so it falls back to default.
             assert run_py_script(CLAUDE_SCRIPT, "--cwd", str(subdir)) == default_scope
-            # Pi's subdir legacy binding was preserved until cleared by Pi / CLI --integration pi.
             assert _resolve_ts_hosts(node, base_url, subdir)["pi"] == legacy_pi_scope
 
-            clear_pi = CliRunner().invoke(
+            # 5. Default clear --cwd (no --integration) sweeps shared + all 10 legacy host keys at subdir.
+            clear_all_subdir = CliRunner().invoke(
                 create_cli(),
                 [
                     "--server-url",
@@ -373,14 +391,12 @@ def test_shared_workspace_binding_resolves_across_all_hosts_and_preserves_legacy
                     "scope",
                     "binding",
                     "clear",
-                    "--integration",
-                    "pi",
                     "--cwd",
                     str(subdir),
                 ],
             )
-            assert clear_pi.exit_code == 0, clear_pi.output
-            assert json.loads(clear_pi.output)["cleared"] is True
+            assert clear_all_subdir.exit_code == 0, clear_all_subdir.output
+            assert json.loads(clear_all_subdir.output)["cleared"] is True
             assert _resolve_ts_hosts(node, base_url, subdir)["pi"] == default_scope
     finally:
         server.should_exit = True

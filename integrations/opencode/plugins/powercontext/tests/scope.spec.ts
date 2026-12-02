@@ -43,24 +43,29 @@ const pathHash = (path: string) => createHash('sha256').update(path).digest('hex
 
 describe('Scope binding', () => {
   it('resolves session, workspace, and default precedence on the Server', async () => {
-    const request = vi.fn().mockResolvedValue({ value: { scope_id: 'scp_00000000000000000000000000' } })
-    const client = { request } as never
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'pc-opencode-scope-')))
+    try {
+      const request = vi.fn().mockResolvedValue({ value: { scope_id: 'scp_00000000000000000000000000' } })
+      const client = { request } as never
 
-    await expect(resolveScopeId(client, {
-      cwd: '/workspace/powercontext',
-      sessionID: 'session-a',
-      configuredScopeId: 'explicit-scope',
-    })).resolves.toBe('scp_00000000000000000000000000')
-    const firstCall = request.mock.calls[0]
-    expect(firstCall).toBeDefined()
-    if (!firstCall) throw new Error('resolve_scope_binding was not called')
-    const [operation, input] = firstCall
-    expect(operation).toBe('resolve_scope_binding')
-    expect(input.explicit_scope_id).toBe('explicit-scope')
-    expect(input.binding_keys[0]).toEqual({ integration: 'opencode', kind: 'session', external_id: 'session-a' })
-    expect(input.binding_keys[1]).toMatchObject({ integration: 'shared', kind: 'workspace' })
-    expect(input.binding_keys[2]).toMatchObject({ integration: 'opencode', kind: 'workspace' })
-    expect(input.binding_keys[1].external_id).not.toContain('/workspace/powercontext')
+      await expect(resolveScopeId(client, {
+        cwd: dir,
+        sessionID: 'session-a',
+        configuredScopeId: 'explicit-scope',
+      })).resolves.toBe('scp_00000000000000000000000000')
+      const firstCall = request.mock.calls[0]
+      expect(firstCall).toBeDefined()
+      if (!firstCall) throw new Error('resolve_scope_binding was not called')
+      const [operation, input] = firstCall
+      expect(operation).toBe('resolve_scope_binding')
+      expect(input.explicit_scope_id).toBe('explicit-scope')
+      expect(input.binding_keys[0]).toEqual({ integration: 'opencode', kind: 'session', external_id: 'session-a' })
+      expect(input.binding_keys[1]).toMatchObject({ integration: 'shared', kind: 'workspace' })
+      expect(input.binding_keys[2]).toMatchObject({ integration: 'opencode', kind: 'workspace' })
+      expect(input.binding_keys[1].external_id).not.toContain(dir)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   it('fixes a new session to its resolved Scope', async () => {
@@ -95,11 +100,11 @@ describe('Scope binding', () => {
     ])
   })
 
-  it('sends only the workspace key on a route without a session', async () => {
+  it('sends only the legacy workspace key when a synthetic path does not exist on disk', async () => {
     const request = vi.fn().mockResolvedValue({ value: { scope_id: 'scope-a' } })
 
     await resolveScopeId({ request } as never, {
-      cwd: '/workspace/powercontext',
+      cwd: '/workspace/powercontext-nonexistent-2879',
       configuredScopeId: 'explicit-scope',
     })
 
@@ -107,9 +112,8 @@ describe('Scope binding', () => {
     expect(firstCall).toBeDefined()
     if (!firstCall) throw new Error('resolve_scope_binding was not called')
     const input = firstCall[1]
-    expect(input.binding_keys).toHaveLength(2)
-    expect(input.binding_keys[0]).toMatchObject({ integration: 'shared', kind: 'workspace' })
-    expect(input.binding_keys[1]).toMatchObject({ integration: 'opencode', kind: 'workspace' })
+    expect(input.binding_keys).toHaveLength(1)
+    expect(input.binding_keys[0]).toMatchObject({ integration: 'opencode', kind: 'workspace' })
     expect(input.binding_keys[0].external_id).toHaveLength(64)
   })
 

@@ -32,8 +32,13 @@ try {
   const settings = loadSettings()
   const signal = AbortSignal.timeout(4000)
   if (action !== 'resolve') {
-    const key = workspaceKey(input.cwd)
-    const keys = action === 'bind' ? [key] : [key, legacyWorkspaceKey(input.cwd)]
+    const key = action === 'bind' ? workspaceKey(input.cwd) : (() => {
+      try { return workspaceKey(input.cwd) } catch { return undefined }
+    })()
+    const keys = action === 'bind' ? [key] : [
+      ...(key ? [key] : []),
+      legacyWorkspaceKey(input.cwd),
+    ]
     binding = { action, status: 'unknown' }
     let clearedAny = false
     for (const currentKey of keys) {

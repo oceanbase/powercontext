@@ -16,7 +16,8 @@
 
 import { execFile, execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { realpathSync } from 'node:fs'
+import { realpathSync, statSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
 
@@ -66,52 +67,84 @@ export function normalizeWindowsRealPath(value: string, win32?: boolean): string
   return resolved
 }
 
-/** Return the canonical real path of `directory` with symbolic links resolved on existing ancestors. */
-export function realWorkspacePath(directory: string): string {
-  const input = isAbsolute(directory) ? directory : process.cwd() + sep + directory
-  try {
-    return normalizeWindowsRealPath(realpathSync.native(input))
-  } catch {
-    // Resolve symbolic links on the deepest existing ancestor, matching Python's os.path.realpath.
+/** Return the OS-canonical real path of an existing `directory`, or `undefined` when unavailable. */
+export function realWorkspacePath(directory: string): string | undefined {
+  if (!directory) return undefined
+  let expanded = directory
+  if (expanded === '~' || expanded.startsWith('~/') || expanded.startsWith('~\\')) {
+    const home = process.env.HOME || process.env.USERPROFILE || homedir()
+    expanded = expanded === '~' ? home : join(home, expanded.slice(2))
   }
-  const target = resolve(directory)
-  let current = target
-  const suffix = []
-  while (true) {
-    const parent = dirname(current)
-    if (parent === current) return normalizeWindowsRealPath(target)
-    suffix.unshift(basename(current))
-    current = parent
-    try {
-      const resolvedAncestor = realpathSync.native(current)
-      return normalizeWindowsRealPath(join(resolvedAncestor, ...suffix))
-    } catch {
-      // Keep walking up until an existing directory is found.
-    }
+  const input = isAbsolute(expanded) ? expanded : process.cwd() + sep + expanded
+  try {
+    const resolved = realpathSync.native(input)
+    if (!statSync(resolved).isDirectory()) return undefined
+    return normalizeWindowsRealPath(resolved)
+  } catch {
+    return undefined
   }
 }
 
-/** Return the lowercase hex SHA-256 of the canonical real path of `directory`. */
-export function workspaceIdentity(directory: string): string {
-  return createHash('sha256').update(realWorkspacePath(directory), 'utf8').digest('hex')
+/** Return the lowercase hex SHA-256 of the UTF-8 canonical real path of an existing `directory`. */
+export function workspaceIdentity(directory: string): string | undefined {
+  const canonical = realWorkspacePath(directory)
+  if (canonical === undefined) return undefined
+  if (/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(canonical)) return undefined
+  return createHash('sha256').update(canonical, 'utf8').digest('hex')
+}
+
+function guardedGitTop(directory: string, top: string): string[] {
+  if (!top) return ['', 'directory']
+  const topReal = realWorkspacePath(top)
+  if (topReal === undefined) return ['', 'directory']
+  const dirReal = realWorkspacePath(directory)
+  if (dirReal !== undefined && dirReal === topReal) return [top, 'git_root']
+  if (dirname(topReal) === topReal) return ['', 'home_guard']
+  const homeReal = realWorkspacePath(process.env.HOME || process.env.USERPROFILE || homedir())
+  if (homeReal !== undefined) {
+    let current = homeReal
+    while (true) {
+      if (current === topReal) return ['', 'home_guard']
+      const parent = dirname(current)
+      if (parent === current) break
+      current = parent
+    }
+  }
+  return [top, 'git_root']
+}
+
+/** Return `[canonicalRootOrEmpty, rootSource]` for diagnostics. */
+export async function describeWorkspaceRoot(directory: string, timeout: number): Promise<string[]> {
+  const [rawTop = ''] = gitPaths(await gitOutput(directory, GIT_ARGUMENTS, timeout))
+  const [top = '', source = 'directory'] = guardedGitTop(directory, rawTop)
+  return [realWorkspacePath(top || directory) ?? '', source]
+}
+
+/** Synchronous counterpart of `describeWorkspaceRoot`. */
+export function describeWorkspaceRootSync(directory: string, timeout: number): string[] {
+  const [rawTop = ''] = gitPaths(gitOutputSync(directory, GIT_ARGUMENTS, timeout))
+  const [top = '', source = 'directory'] = guardedGitTop(directory, rawTop)
+  return [realWorkspacePath(top || directory) ?? '', source]
 }
 
 /**
  * Return `[sharedRoot, hostPath]` pairs for `directory` and, in a linked worktree, its main checkout.
  *
- * `sharedRoot` is always the Git top level inside a work tree, or `directory` outside Git. `hostPath` preserves the
- * host's legacy rule from the same Git invocation, and is omitted when the main-checkout counterpart is unavailable or
- * links back to `directory`.
+ * `sharedRoot` is always the Git top level inside a work tree (unless guarded by home/filesystem-root rules), or
+ * `directory` outside Git. `hostPath` preserves the host's legacy rule from the same Git invocation, and is omitted
+ * when the main-checkout counterpart is unavailable or links back to `directory`.
  */
 export async function workspaceLocations(directory: string, gitRoot: boolean, timeout: number): Promise<string[][]> {
   const deadline = Date.now() + timeout
-  const [top = '', gitDir = '', common = ''] = gitPaths(await gitOutput(['-C', directory, ...GIT_ARGUMENTS], timeout))
+  const [rawTop = '', gitDir = '', common = ''] = gitPaths(await gitOutput(directory, GIT_ARGUMENTS, timeout))
+  const [top = ''] = guardedGitTop(directory, rawTop)
   const sharedOwn = top || directory
-  const hostOwn = gitRoot ? sharedOwn : directory
+  const hostOwn = gitRoot ? (rawTop || directory) : directory
+  if (!top) return [[sharedOwn, hostOwn]]
   const mainRoot = mainWorktreeRoot(top, gitDir, common)
   if (mainRoot === undefined) return [[sharedOwn, hostOwn]]
   // An unknown answer leaves the second path out, as for a bare repository.
-  const bare = await gitOutput(['-C', directory, '--git-dir', common, ...BARE_ARGUMENTS], deadline - Date.now())
+  const bare = await gitOutput(directory, ['--git-dir', common, ...BARE_ARGUMENTS], deadline - Date.now())
   if (bare.trim() !== 'false') return [[sharedOwn, hostOwn]]
   const hostMain = gitRoot ? mainRoot : mainWorktreeSubdir(directory, top, mainRoot)
   return hostMain === undefined ? [[sharedOwn, hostOwn], [mainRoot]] : [[sharedOwn, hostOwn], [mainRoot, hostMain]]
@@ -120,12 +153,14 @@ export async function workspaceLocations(directory: string, gitRoot: boolean, ti
 /** Return what `workspaceLocations` returns, for hosts whose hooks compute their keys synchronously. */
 export function workspaceLocationsSync(directory: string, gitRoot: boolean, timeout: number): string[][] {
   const deadline = Date.now() + timeout
-  const [top = '', gitDir = '', common = ''] = gitPaths(gitOutputSync(['-C', directory, ...GIT_ARGUMENTS], timeout))
+  const [rawTop = '', gitDir = '', common = ''] = gitPaths(gitOutputSync(directory, GIT_ARGUMENTS, timeout))
+  const [top = ''] = guardedGitTop(directory, rawTop)
   const sharedOwn = top || directory
-  const hostOwn = gitRoot ? sharedOwn : directory
+  const hostOwn = gitRoot ? (rawTop || directory) : directory
+  if (!top) return [[sharedOwn, hostOwn]]
   const mainRoot = mainWorktreeRoot(top, gitDir, common)
   if (mainRoot === undefined) return [[sharedOwn, hostOwn]]
-  const bare = gitOutputSync(['-C', directory, '--git-dir', common, ...BARE_ARGUMENTS], deadline - Date.now())
+  const bare = gitOutputSync(directory, ['--git-dir', common, ...BARE_ARGUMENTS], deadline - Date.now())
   if (bare.trim() !== 'false') return [[sharedOwn, hostOwn]]
   const hostMain = gitRoot ? mainRoot : mainWorktreeSubdir(directory, top, mainRoot)
   return hostMain === undefined ? [[sharedOwn, hostOwn], [mainRoot]] : [[sharedOwn, hostOwn], [mainRoot, hostMain]]
@@ -148,20 +183,29 @@ export function workspacePathsSync(directory: string, gitRoot: boolean, timeout:
   return result
 }
 
-// Return what Git prints, or an empty string when it fails or time is up.
-async function gitOutput(args: string[], timeout: number): Promise<string> {
-  if (timeout <= 0) return ''
+function existingDirectory(directory: string): boolean {
+  if (!directory) return false
   try {
-    return (await runGit('git', args, { encoding: 'utf8', timeout, windowsHide: true })).stdout
+    return statSync(directory, { throwIfNoEntry: false })?.isDirectory() === true
+  } catch {
+    return false
+  }
+}
+
+// Return what Git prints, or an empty string when it fails or time is up.
+async function gitOutput(directory: string, args: string[], timeout: number): Promise<string> {
+  if (timeout <= 0 || !existingDirectory(directory)) return ''
+  try {
+    return (await runGit('git', ['-C', directory, ...args], { encoding: 'utf8', timeout, windowsHide: true })).stdout
   } catch {
     return ''
   }
 }
 
-function gitOutputSync(args: string[], timeout: number): string {
-  if (timeout <= 0) return ''
+function gitOutputSync(directory: string, args: string[], timeout: number): string {
+  if (timeout <= 0 || !existingDirectory(directory)) return ''
   try {
-    return execFileSync('git', args, {
+    return execFileSync('git', ['-C', directory, ...args], {
       encoding: 'utf8', timeout, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
     })
   } catch {
