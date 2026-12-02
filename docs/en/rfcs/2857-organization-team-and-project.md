@@ -96,7 +96,8 @@ Both paths -> Activate membership -> Allocate personal Scope -> Consume code -> 
 ```
 
 The account, credential digest, organization record if one is created, consumed code, membership, personal Scope,
-and Access binding are committed together. A retry with the same code and digest reuses the same signup result.
+and Access binding are committed together. A retry with the same code and digest reuses the signup result while the
+credential digest is current.
 The client generates and saves a random Bearer token and submits its SHA-256 digest with the code. Subsequent
 requests use the token through existing Server Bearer authentication. An existing account accepts its own pending
 invitation through the organization API to establish or activate membership and receive a personal Scope.
@@ -108,6 +109,15 @@ in their first organization session. The deployment default Scope, existing bind
 
 When signing in again, the client calls `GET /v1/my/org-session` with the saved Bearer token to resolve the default
 organization and personal Scope from the current active membership. Subsequent requests use the same token.
+
+An account can call `PUT /v1/my/account-token` with its current token and the SHA-256 digest of a fresh random
+token. The client saves the candidate separately before sending the request, then switches credentials after
+confirming the outcome. In one shared database transaction, the Server verifies the current digest still belongs to
+the caller and replaces it. At most one concurrent replacement succeeds. After commit, subsequent authentication
+on every replica requires the new token. The account ID, membership, and Scope grants remain intact. If the
+response is lost, the client can call `GET /v1/access/me` with the new token to verify its account identity.
+Static deployment tokens and external credentials are managed through their respective configuration or provider.
+Recovering an account after credential loss requires a separate flow.
 
 Subsequent Scope selection follows the order in [RFC 1345](1345_scope_organization_and_agent_integration.md) of
 explicit selection, persisted binding, and configured default Scope. Resolving the default organization or selecting a
@@ -243,13 +253,14 @@ response body. A `?` marks an optional request field.
 | `POST /org-registration` | `{invitation_code, token_digest, name?}` | `200 OrganizationSession` | Create an account. Use the code's association to join an existing organization or create a default one, and activate membership. |
 | `GET /orgs/{slug}` | `—` | `Organization` | Active members read organization details. |
 | `POST /orgs/{slug}/edit` | `{name?, slug?}` | `204` | Administrators update the supplied fields. |
-| `GET /orgs/{slug}/members` | `—` | `Member[]` | Active members list the roster and member states. |
+| `GET /orgs/{slug}/members` | `—` | `Member[]` | Active organization administrators list the full roster and invitation states. |
 | `GET /orgs/{slug}/member-kinds` | `—` | `MemberKind[]` | Returns the fixed role options. |
 | `POST /orgs/{slug}/members/invite` | `{email, org_member_kind}` | `200 InviteOrganizationMemberResponse` | Administrators invite an existing account or unregistered email. |
 | `POST /orgs/{slug}/members/{member_id}/edit` | `{member_kind}` | `204` | Administrators change another member's role. |
 | `DELETE /orgs/{slug}/members/{member_id}` | `—` | `204` | Administrators remove another member or cancel an invitation. |
 | `GET /my/orgs` | `—` | `Member[]` | Returns up to one current member record for the caller. |
 | `GET /my/org-session` | `—` | `OrganizationSession` | Resolves the caller's default organization and personal Scope from active membership. |
+| `PUT /my/account-token` | `{token_digest}` | `204` | Authenticates with the current account token and replaces its stored digest. |
 | `GET /my/org-membership-requests` | `—` | `MembershipRequest[]` | Lists pending invitations addressed to the caller. |
 | `POST /my/org-membership-requests/{slug}/accept` | `—` | `204` | Accepts the caller's own pending invitation. |
 | `POST /my/org-membership-requests/{slug}/reject` | `—` | `204` | Rejects the caller's own pending invitation. |
@@ -270,7 +281,8 @@ A `null` value for `account_id` indicates an invitee whose account has yet to be
 Invalid parameters return `400`, missing authentication returns `401`, and insufficient permissions return `403`.
 A missing target organization, member, or pending invitation addressed to the caller returns `404`. An invalid,
 expired, or revoked registration code returns `403`. Inviting an active member again or registering an account
-that already exists returns `409`. Errors use the existing PowerContext HTTP error format.
+that already exists returns `409`. Rotation also returns `409` if the replacement matches the current token,
+another account's token, or a known deployment credential. Errors use the existing PowerContext HTTP error format.
 Issuing or first redeeming a code with no organization association returns `409` if the database already has an
 organization. The first version needs no organization switch endpoint. Memory operations use the existing Scope API.
 

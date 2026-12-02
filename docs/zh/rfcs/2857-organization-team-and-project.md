@@ -84,7 +84,7 @@ Both paths -> Activate membership -> Allocate personal Scope -> Consume code -> 
 ```
 
 新账号、凭据摘要、必要的组织记录、邀请码消费、成员关系、个人 Scope 和 Access 绑定在同一事务提交。
-使用相同邀请码和摘要重试时复用同一次开户结果。客户端生成并保存随机 Bearer Token，将它的 SHA-256 摘要和
+凭据摘要未轮替时，使用相同邀请码和摘要重试会复用同一次开户结果。客户端生成并保存随机 Bearer Token，将它的 SHA-256 摘要和
 邀请码一起提交。后续请求通过 Server 现有 Bearer 认证使用该 Token。已有账号通过组织 API 接受自己的待处理邀请，
 建立或激活该组织的成员关系并获得个人 Scope。
 系统将本次加入或创建的组织作为账号的默认组织。首版每库只有一个组织，默认值从活跃成员记录推导，无需为
@@ -92,6 +92,12 @@ Both paths -> Activate membership -> Allocate personal Scope -> Consume code -> 
 
 再次登录时，客户端用已保存的 Bearer Token 调用 `GET /v1/my/org-session`，从当前活跃的成员关系读取默认组织
 和个人 Scope。后续请求继续使用该 Token。
+
+账号可以用当前 Token 调用 `PUT /v1/my/account-token`，提交新随机 Token 的 SHA-256 摘要。客户端先将新
+Token 另行保存，确认结果后再替换正在使用的凭据。Server 在共享数据库的同一事务中验证当前摘要仍属于调用
+账号，并替换摘要。并发提交至多成功一次。提交后，所有 Server 的后续认证都要求使用新 Token。账号 ID、成员
+关系和 Scope 授权保持原样。若响应丢失，客户端可用新 Token 调用 `GET /v1/access/me` 验证账号身份。
+部署静态 Token 和外部身份提供方的凭据各自通过其配置或提供方管理。账号凭据丢失后的恢复需要独立流程。
 
 之后的 Scope 选择沿用 [RFC 1345](1345_scope_organization_and_agent_integration.md) 的顺序，即显式
 选择、持久化绑定、配置的默认 Scope。默认组织和 Scope 选择本身不授予读写权限。
@@ -203,13 +209,14 @@ JSON 使用小写下划线字段名。带对象或数组的成功响应为 `200`
 | `POST /org-registration` | `{invitation_code, token_digest, name?}` | `200 OrganizationSession` | 创建账号。按邀请码关联加入已有组织或开立默认组织，并激活成员关系。 |
 | `GET /orgs/{slug}` | `—` | `Organization` | 活跃成员读取组织详情。 |
 | `POST /orgs/{slug}/edit` | `{name?, slug?}` | `204` | 管理员更新提供的字段。 |
-| `GET /orgs/{slug}/members` | `—` | `Member[]` | 活跃成员列出名册与状态。 |
+| `GET /orgs/{slug}/members` | `—` | `Member[]` | 活跃组织管理员列出完整名册和邀请状态。 |
 | `GET /orgs/{slug}/member-kinds` | `—` | `MemberKind[]` | 返回固定角色选项。 |
 | `POST /orgs/{slug}/members/invite` | `{email, org_member_kind}` | `200 InviteOrganizationMemberResponse` | 管理员邀请已有账号或未注册邮箱。 |
 | `POST /orgs/{slug}/members/{member_id}/edit` | `{member_kind}` | `204` | 管理员更改目标成员的角色，不可编辑自己。 |
 | `DELETE /orgs/{slug}/members/{member_id}` | `—` | `204` | 管理员移除成员或取消邀请，不可移除自己。 |
 | `GET /my/orgs` | `—` | `Member[]` | 返回调用者当前的成员记录，最多一条。 |
 | `GET /my/org-session` | `—` | `OrganizationSession` | 从调用者的活跃成员关系解析默认组织和个人 Scope。 |
+| `PUT /my/account-token` | `{token_digest}` | `204` | 使用当前账号 Token 认证并替换共享库中的凭据摘要。 |
 | `GET /my/org-membership-requests` | `—` | `MembershipRequest[]` | 列出发给调用者的待接受邀请。 |
 | `POST /my/org-membership-requests/{slug}/accept` | `—` | `204` | 接受调用者自己的待处理邀请。 |
 | `POST /my/org-membership-requests/{slug}/reject` | `—` | `204` | 拒绝调用者自己的待处理邀请。 |
@@ -229,7 +236,8 @@ JSON 使用小写下划线字段名。带对象或数组的成功响应为 `200`
 
 参数无效返回 `400`，未认证返回 `401`，权限不足返回 `403`，目标组织、成员或调用者的待处理邀请
 不存在时返回 `404`。无效、过期或已撤销的注册邀请码返回 `403`。重复邀请活跃成员或注册已有账号返回
-`409`。错误使用现有 PowerContext HTTP 错误结构。
+`409`。轮替时，新摘要与当前账号 Token、其他账号 Token 或部署已知凭据冲突也返回 `409`。
+错误使用现有 PowerContext HTTP 错误结构。
 库中已有组织时，签发或首次兑换未关联码返回 `409`。首版无需组织切换入口。记忆操作沿用现有 Scope API。
 
 ### 团队与项目管理接口
