@@ -1,11 +1,11 @@
 ---
-title: "RFC 0000: Shared workspace Scope bindings"
+title: "RFC 2988: Shared workspace Scope bindings"
 description: "One canonical checkout identity and a shared binding namespace so binding a local workspace once applies across every PowerContext host integration while keeping existing per-host bindings compatible."
 ---
 
 - Proposal Name: `shared_workspace_scope_bindings`
 - Start Date: 2026-12-02
-- RFC PR: [oceanbase/powercontext#0000](https://github.com/oceanbase/powercontext/pull/0000)
+- RFC PR: [oceanbase/powercontext#2988](https://github.com/oceanbase/powercontext/pull/2988)
 - Tracking Issue: [oceanbase/powercontext#2879](https://github.com/oceanbase/powercontext/issues/2879)
 
 # Summary

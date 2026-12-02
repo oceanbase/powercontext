@@ -1,11 +1,11 @@
 ---
-title: "RFC 0000：跨宿主共享工作区 Scope 绑定"
+title: "RFC 2988：跨宿主共享工作区 Scope 绑定"
 description: "定义统一的本地工作区身份规则与共享绑定命名空间，使同一本地检出目录只需绑定一次即可在所有 PowerContext 宿主集成间生效，同时兼容既有按宿主隔离的旧绑定。"
 ---
 
 - Proposal Name: `shared_workspace_scope_bindings`
 - Start Date: 2026-12-02
-- RFC PR: [oceanbase/powercontext#0000](https://github.com/oceanbase/powercontext/pull/0000)
+- RFC PR: [oceanbase/powercontext#2988](https://github.com/oceanbase/powercontext/pull/2988)
 - Tracking Issue: [oceanbase/powercontext#2879](https://github.com/oceanbase/powercontext/issues/2879)
 
 # Summary
