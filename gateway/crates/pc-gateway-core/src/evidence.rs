@@ -60,10 +60,6 @@ impl<'a> CallRecorder<'a> {
         }
     }
 
-    pub(crate) fn set_target(&mut self, endpoint: &str) {
-        self.call.target_fingerprint = fingerprint(endpoint);
-    }
-
     pub(crate) fn begin_attempt(&mut self) -> (u32, &mut TransportObservation) {
         self.call.attempts += 1;
         self.call.sending = Sending::PossiblySent;

@@ -251,8 +251,59 @@ gateway 在启动时发现 Core 的模式，修改模式后请重启 gateway。
   系统提示词和第一条用户消息相同的会话共用同一个 ID。
   gateway 仍会采集每个完成的回合。没有会话头时，采集没有在 gateway 重启后保持不变的会话标识，也无法使用前缀提取。
   压缩会重建 Hermes 的系统提示词并改写历史，因此压缩之后，gateway 可能推导出一个新会话，并重新准备。
-- Hermes 发往同一 provider 的辅助请求（例如标题或压缩摘要）带有各自的提示词，
-  因此 gateway 为每个这类请求推导一个单独的会话并准备上下文；设置 `PC_GATEWAY_SEDIMENT=on` 后，还会把它的完成响应作为一轮采集。
+- Hermes 发往同一 provider 的辅助请求（例如标题或压缩摘要）带有各自的提示词。
+  除非这些请求带有标记，gateway 会为每个这类请求推导一个单独的会话并准备上下文；
+  设置 `PC_GATEWAY_SEDIMENT=on` 后，还会把它的完成响应作为一轮采集。
+  Hermes 0.22.7 或更高版本可以标记标题和压缩请求，见下一步。更早的 Hermes 发送这些请求时不带标记。
+- 使用 Hermes 0.22.7 或更高版本时，请用 `X-PowerContext-Turn: internal` 标记标题和压缩请求。
+  这样 gateway 不把它们算作回合：不为它们准备或注入上下文，不加入成本指引，也不采集它们。
+  Core 仍会检查这些请求。
+  请为 gateway 再加一个带标记的条目，并让这两个辅助任务经由它发送：
+
+  ```yaml
+  providers:
+    powercontext-gateway:
+      api: http://127.0.0.1:8787/gateway/v1
+      key_env: PC_GATEWAY_KEY
+      transport: codex_responses
+      extra_headers:
+        X-PowerContext-Scope-ID: <scope-id>
+    powercontext-gateway-internal:
+      api: http://127.0.0.1:8787/gateway/v1
+      key_env: PC_GATEWAY_KEY
+      transport: codex_responses
+      extra_headers:
+        X-PowerContext-Scope-ID: <scope-id>
+        X-PowerContext-Turn: internal
+
+  auxiliary:
+    title_generation:
+      provider: powercontext-gateway-internal
+    compression:
+      provider: powercontext-gateway-internal
+  ```
+
+  Hermes 为任务指定的命名 provider 构建客户端时，使用该条目的 `extra_headers`。
+  agent 的模型客户端则使用其 URL 下第一个声明了 `extra_headers` 的条目的请求头。
+  请把 `powercontext-gateway` 放在前面，并像示例那样给它自己的 `extra_headers`；
+  否则每个模型请求都会带上标记，gateway 既不准备也不采集任何内容。
+  不要把标记放进 `model.extra_headers`，因为 Hermes 会把它加到自己构建的每个客户端上。
+  Hermes 中其他使用主模型的辅助任务仍不带标记。
+- 使用 Hermes 0.22.7 或更高版本时，后台复盘（`auxiliary.background_review`，默认开启）
+  会在需要进行记忆或技能复盘时于回合结束后运行（默认每 10 个用户回合复盘记忆，或每 10 次工具迭代复盘技能）。
+  它通过 agent 自己的客户端，带着复盘提示词重放整个会话，因此带有主条目的请求头。
+  所以 gateway 会把它当作该会话的一个回合：为它准备并注入上下文；
+  设置 `PC_GATEWAY_SEDIMENT=on` 后，还会采集它。
+  把 `auxiliary.background_review.provider` 指向内部条目，并不能为它加上标记。
+  若要让复盘不进入 gateway 的准备和采集，请在 `auxiliary` 部分关闭它：
+
+  ```yaml
+  auxiliary:
+    background_review:
+      enabled: false
+  ```
+
+  这也会关闭 Hermes 自动进行的记忆和技能复盘。`/refine` 仍可按需运行复盘，gateway 对它的处理方式相同。
 - 独立部署的 gateway（`PC_GATEWAY_CORE_BASE`）只有在 `PC_GATEWAY_INJECTION=on` 时才注入。
   不要在 `extra_headers` 中放固定的 `X-PowerContext-Conversation-ID`，否则 gateway 会把所有会话当作同一个会话。
 
