@@ -16,13 +16,23 @@ says so. Platform behavior that was not exercised is labeled unverified rather t
 - M2 adds GitHub writes through a per-repository GitHub App installation token, only after a
   configured maintainer approves the exact stored text at the current case version.
 - PC content writes, private Memory, group-message Source capture, knowledge ingestion and
-  automatic code changes remain out of scope.
+  publishing to GitHub remain out of scope.
+- The implementation stage runs the agent with write access inside a per-case Git worktree
+  (`stateDir/work/<case>`), never in the shared checkout. The controller commits the result on a
+  local branch; pushing, opening a pull request and merging stay with a person.
 
 ## Enforced by code
 
 | Requirement | Where it is enforced | Test |
 | --- | --- | --- |
 | Triage never mutates the repository | `Workflow::process` runs `AgentRun { read_only: true }`; `claude` gets only `Read,Grep,Glob`, `codex` runs under `--sandbox read-only`, and `finish_run` compares `git status --porcelain` before and after, failing the run if the checkout changed | `a_read_only_run_gets_no_write_tool_and_no_skip_permissions`, `a_read_only_run_is_confined_by_the_sandbox_flag`, `a_read_only_run_must_leave_the_checkout_unchanged` |
+| The implementation agent writes only inside its own worktree | `Workflow::implement_in_worktree` creates `stateDir/work/<case>` with `git worktree add -b` and runs the agent with that directory as `cwd`; the shared checkout is never a write target | `an_accepted_task_is_implemented_inside_its_own_worktree`, `two_cases_get_distinct_worktrees_and_the_shared_checkout_stays_clean` |
+| The controller, not the agent, records the change | `worktree::commit_all` stages and commits with a fixed identity, saves `stateDir/cases/<case>/worktree.patch`, and stores branch, base and head in `stateDir/cases/<case>/worktree.json` | `the_controller_commits_the_agent_work_and_saves_the_patch` |
+| Two cases never share a branch | the branch name combines the configured prefix, a slug of the title and a hash of the case id, and an existing branch without a worktree record is refused | `a_branch_name_is_readable_and_case_specific`, `two_cases_get_distinct_worktrees_and_the_shared_checkout_stays_clean` |
+| Cleanup cannot remove anything else | `worktree::remove` refuses a recorded path that is not under this installation's `stateDir/work`, and refuses the shared checkout; uncommitted work is saved as a patch first | `cleanup_refuses_a_recorded_path_outside_the_installation_work_directory`, `cleanup_saves_uncommitted_work_before_removing_the_worktree` |
+| No agent writes the shared checkout, not even by hand | `pc-mate run --write` goes through `App::run_agent_in_worktree`; the only remaining write path in the binary is the worktree one | `an_unattended_implementation_refuses_a_runner_that_cannot_confine_its_writes`; no live CLI test |
+| The pipeline stops at the proposal when the executor is off | `executor.enabled: false` skips `implement_in_worktree`, so the ticket ends in `Proposed` and no worktree exists | `a_disabled_executor_stops_after_the_read_only_proposal` |
+| An implementation reply names the branch and claims no publication | `implementation_reply` prints the branch, the commit and the changed files, and states that nothing was pushed | `an_implementation_reply_names_the_branch_and_claims_no_publication` |
 | A flattened group event still requires an explicit address | `parse_event` accepts a group message only when a structured mention matches the bot id/app id, or when `feishu.botName` is set and the rendered text contains `@<botName>`; an unaddressed group message is still rejected, so RFC 2919 L92 full group ingestion stays excluded | `flattened_group_event_with_display_name_only_is_accepted`, `a_group_mention_without_a_bot_identity_is_ignored` |
 | A typed command is read from the message, not the assembled context | `Trigger::message` keeps the latest GitHub comment or the Feishu message; `Trigger::command_text` strips a leading bot mention; `App::handle_command` parses only that | `a_command_is_read_from_the_message_not_the_assembled_context`, `a_mention_is_stripped_before_a_strict_command_match` |
 | `observe` refuses commands as well as triage | `App::handle_command` logs and returns before `confirm`/`approve`, so a resolution or an approval changes nothing | `observe_mode_declines_a_typed_approval` |
@@ -68,6 +78,7 @@ says so. Platform behavior that was not exercised is labeled unverified rather t
 | Approval channel | a human approval bound to content and version | typed `确认写入 <id> <token>` in a private Feishu chat; GitHub command responses are withheld | M2 does not post to GitHub without approval, including command acknowledgements |
 | Label/channel sender | any side effect that needs approval | `GithubIssue`, `GithubComment`, `GithubLabels` use the same pending-action path; `ChannelMessage` is stored but not implemented | three GitHub senders are better than one; the unimplemented target fails explicitly |
 | OpenCode runner | an advertised `agent.kind` that can run read-only | writable manual runs only; every read-only run is refused with an error that names the alternative | the CLI exposes no per-run way to remove `edit`, `write` and `bash`, and an empty config only drops user configuration, not built-in tools |
+| Implementation boundary | Discussion #2922 separates triage from code execution and gives every implementation task its own Git worktree | exactly that: one worktree and branch per case under `stateDir/work`, the agent runs there with write access, the controller commits the result locally | a shared checkout cannot hold two half-finished implementations, and keeping the branch local keeps the publication decision with a person |
 
 ## Gaps
 
@@ -94,15 +105,20 @@ These are not implemented. None is papered over by a local substitute.
 6. **Real-platform acceptance missing.** No test runs against Feishu, GitHub or a real model.
    GitHub App token validation is tested against a synthetic payload; the real installation
    response shape is unverified. Local tests do not establish that GitHub grants exactly the
-   permissions the validator expects.
-7. **GitHub command acknowledgements are not public.** On GitHub, `App::reply` withholds command
+   permissions the validator expects. The implementation stage has not run against a real model
+   either: the worktree lifecycle is covered by tests, but no real diff has been produced yet.
+7. **The agent's test report is not verified.** The controller commits the worktree and saves the
+   patch, but it does not re-run the tests the agent claims to have run. A reported test result is
+   the agent's claim, and the reply labels it as such.
+8. **GitHub command acknowledgements are not public.** On GitHub, `App::reply` withholds command
    responses instead of creating an approval for them. A maintainer who approves from GitHub sees
    the result only in the local log or in the Feishu approval chat.
 
 ## Out of scope by the discussion
 
-Automatic code changes, merging, arbitrary shell, full group-history import, multi-tenancy, multi-agent
-orchestration, PC content writes, private Memory in group chats, and automatic PR creation.
+Publishing to GitHub (push, pull request, merge), arbitrary shell, full group-history import,
+multi-tenancy, multi-agent orchestration, PC content writes, and private Memory in group chats. The
+implementation stage changes code in a local worktree only, and it publishes nothing.
 
 ## Verification
 

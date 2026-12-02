@@ -434,8 +434,11 @@ pub struct TriageRecord {
 pub enum TicketState {
     Triaged,
     /// A read-only analysis produced an implementation plan and handed it to a person. This is the
-    /// terminal state of the pipeline: the bot does not edit code (RFC 2919 excludes it).
+    /// terminal state of a task that stops after triage and analysis.
     Proposed,
+    /// The agent implemented the task inside the case's own Git worktree. The branch is local:
+    /// pushing, opening a pull request and merging remain a person's work.
+    Implemented,
     Failed,
     Ended,
 }

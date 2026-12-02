@@ -38,6 +38,7 @@ impl StateStore {
         for dir in [
             "triage",
             "tickets",
+            "cases",
             "meta",
             "logs",
             "keynotes",

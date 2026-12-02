@@ -72,21 +72,25 @@ enum Command {
         #[command(subcommand)]
         command: KeynotesCommand,
     },
+    /// Inspect or remove the per-case Git worktrees of the implementation stage.
+    Worktree {
+        #[command(subcommand)]
+        command: WorktreeCommand,
+    },
     /// Show the main log or one ticket log.
     Logs {
         ticket: Option<String>,
         #[arg(long, default_value_t = 80)]
         tail: usize,
     },
-    /// Run the configured agent directly in the checkout.
+    /// Run the configured agent by hand.
     ///
-    /// A manual debugging command, and the only way to run the agent with write access. No pipeline
-    /// path calls it: RFC 2919 L102 excludes automatic code changes, and a person typing this is not
-    /// automatic.
+    /// A read-only run stays in the checkout. A run with `--write` gets its own worktree, like the
+    /// implementation stage does, so no agent writes to the shared checkout.
     Run {
         #[arg(short = 'p', long)]
         prompt: String,
-        /// Allow the agent to write. Off by default, and never enabled by the service itself.
+        /// Allow the agent to write. Off by default; the write happens in a worktree.
         #[arg(long)]
         write: bool,
     },
@@ -123,6 +127,23 @@ impl From<ManualMode> for TriageMode {
             ManualMode::Auto => TriageMode::Auto,
         }
     }
+}
+
+#[derive(Subcommand, Debug)]
+enum WorktreeCommand {
+    /// List the case worktrees and where they live.
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Remove a case worktree after saving whatever only it holds.
+    Remove {
+        /// The case id, for example CASE-1a2b3c4d5e6f.
+        case_id: String,
+        /// Also delete the local branch. Its commits are lost with it.
+        #[arg(long)]
+        delete_branch: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -186,11 +207,23 @@ async fn dispatch(cli: Cli) -> Result<()> {
             Ok(())
         }
         Command::Keynotes { command } => keynotes(&cli.settings, command),
+        Command::Worktree { command } => worktree(&cli.settings, command).await,
         Command::Logs { ticket, tail } => logs(&cli.settings, ticket.as_deref(), tail),
         Command::Run { prompt, write } => {
             let app = load_app(&cli.settings)?;
-            let output = app.run_agent(&prompt, !write).await?;
-            println!("{output}");
+            if write {
+                let (output, record) = app.run_agent_in_worktree(&prompt).await?;
+                println!("{output}");
+                eprintln!("worktree: {}", record.directory.display());
+                eprintln!("branch: {}", record.branch);
+                eprintln!(
+                    "remove it with `pc-mate worktree remove {}`",
+                    record.case_id
+                );
+            } else {
+                let output = app.run_agent(&prompt).await?;
+                println!("{output}");
+            }
             Ok(())
         }
     }
@@ -242,6 +275,31 @@ async fn doctor(settings_path: &Path, json: bool) -> Result<()> {
         name: "checkout".into(),
         ok: settings.checkout.is_dir(),
         detail: settings.checkout.display().to_string(),
+    });
+    // The implementation stage needs a Git work tree. Without one the failure would surface as a
+    // failed run per task instead of a setup error the operator can see.
+    let git_output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&settings.checkout)
+        .args(["rev-parse", "--is-inside-work-tree"])
+        .output();
+    let git_ok = git_output
+        .as_ref()
+        .map(|output| output.status.success())
+        .unwrap_or(false);
+    checks.push(Check {
+        name: "git-worktree".into(),
+        ok: git_ok || !settings.executor.enabled,
+        detail: if !settings.executor.enabled {
+            "disabled".to_string()
+        } else if git_ok {
+            "the checkout can host case worktrees".to_string()
+        } else {
+            format!(
+                "{} is not inside a git work tree",
+                settings.checkout.display()
+            )
+        },
     });
     let state_ok =
         std::fs::create_dir_all(settings.state_path()).is_ok() && settings.state_path().is_dir();
@@ -532,6 +590,50 @@ fn keynotes(settings_path: &Path, command: KeynotesCommand) -> Result<()> {
         KeynotesCommand::Prune { dry_run } => {
             let report = manager.prune(dry_run, Utc::now())?;
             println!("{}", serde_json::to_string_pretty(&report)?);
+        }
+    }
+    Ok(())
+}
+
+async fn worktree(settings_path: &Path, command: WorktreeCommand) -> Result<()> {
+    let settings = Settings::load(settings_path)?;
+    match command {
+        WorktreeCommand::List { json } => {
+            let records = crate::worktree::list(&settings.state_path())?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&records)?);
+            } else if records.is_empty() {
+                println!("no worktrees");
+            } else {
+                for record in &records {
+                    println!(
+                        "{} branch={} dir={} present={}",
+                        record.case_id,
+                        record.branch,
+                        record.directory.display(),
+                        record.directory.is_dir()
+                    );
+                }
+            }
+        }
+        WorktreeCommand::Remove {
+            case_id,
+            delete_branch,
+        } => {
+            let outcome = crate::worktree::remove(
+                &settings.checkout,
+                &settings.state_path(),
+                &case_id,
+                delete_branch,
+            )
+            .await?;
+            println!("removed the worktree of {case_id}");
+            if let Some(patch) = outcome.saved_uncommitted_patch {
+                println!("saved uncommitted work: {}", patch.display());
+            }
+            if outcome.deleted_branch {
+                println!("deleted the local branch");
+            }
         }
     }
     Ok(())

@@ -358,6 +358,30 @@ impl Default for GitConfig {
     }
 }
 
+/// The code-execution stage: the agent that implements an accepted task.
+///
+/// The agent runs with write access, so it needs a directory of its own. The controller gives every
+/// case a Git worktree under `stateDir/work` and a branch off the configured base, and the shared
+/// checkout stays read-only for the whole pipeline. The controller commits the result and keeps it
+/// local: pushing, opening a pull request and merging stay with a person.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct ExecutorConfig {
+    /// When false an accepted task stops after the read-only proposal, as before.
+    pub enabled: bool,
+    /// Prefix of the branch the worktree is created on, for example `pc-mate/`.
+    pub branch_prefix: String,
+}
+
+impl Default for ExecutorConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            branch_prefix: "pc-mate/".into(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct Settings {
@@ -369,6 +393,7 @@ pub struct Settings {
     pub feishu: FeishuConfig,
     pub triage: TriageConfig,
     pub proposal: ProposalConfig,
+    pub executor: ExecutorConfig,
     pub keynotes: KeynotesConfig,
     pub git: GitConfig,
 }
@@ -384,6 +409,7 @@ impl Default for Settings {
             feishu: FeishuConfig::default(),
             triage: TriageConfig::default(),
             proposal: ProposalConfig::default(),
+            executor: ExecutorConfig::default(),
             keynotes: KeynotesConfig::default(),
             git: GitConfig::default(),
         }
@@ -441,6 +467,14 @@ impl Settings {
             && self.agent.kind == AgentKind::Opencode
         {
             bail!("automatic triage requires a read-only runner; select claude or codex");
+        }
+        if self.executor.enabled
+            && self.triage.mode == TriageMode::Auto
+            && self.agent.kind == AgentKind::Opencode
+        {
+            // The implementation stage gives the agent write access. OpenCode cannot remove its
+            // shell tool, so an unattended run would be able to write outside the worktree.
+            bail!("the implementation stage requires a runner that confines its writes; select claude or codex");
         }
         if self.github.enabled {
             let repository = self.github.repository.trim();
@@ -503,6 +537,19 @@ impl Settings {
         }
         if self.triage.max_reply_chars < 200 {
             bail!("triage.maxReplyChars must be at least 200");
+        }
+        // The prefix becomes a real branch name, so it has to satisfy the rules git applies to one.
+        if self.executor.branch_prefix.trim().is_empty() {
+            bail!("executor.branchPrefix must not be empty");
+        }
+        if self.executor.branch_prefix.contains("..")
+            || self.executor.branch_prefix.starts_with('-')
+            || self.executor.branch_prefix.ends_with(".lock")
+            || self.executor.branch_prefix.chars().any(|ch| {
+                ch.is_whitespace() || matches!(ch, '~' | '^' | ':' | '?' | '*' | '[' | '\\' | '@')
+            })
+        {
+            bail!("executor.branchPrefix is not usable as a git branch prefix");
         }
         if self.powercontext.enabled {
             if self.powercontext.scope_id.trim().is_empty() {
@@ -681,6 +728,13 @@ triage:
 proposal:
   enabled: true
 
+executor:
+  # An accepted bug/feature runs the agent with write access inside its own Git worktree under
+  # `stateDir/work/<case>`, never in the shared checkout. The controller commits the result and
+  # keeps it local: push, pull request and merge stay manual. Only `triage.mode: auto` reaches it.
+  enabled: true
+  branchPrefix: pc-mate/
+
 keynotes:
   enabled: true
   file: keynotes.md
@@ -749,6 +803,51 @@ mod tests {
         assert_eq!(parsed.agent.binary, None);
     }
 
+    #[test]
+    fn a_branch_prefix_that_git_would_refuse_is_rejected_at_load_time() {
+        // The prefix becomes a branch name. A setting that only fails when a task runs is a
+        // setting the operator cannot see.
+        let dir = tempfile::tempdir().unwrap();
+        let checkout = dir.path().join("checkout");
+        std::fs::create_dir_all(&checkout).unwrap();
+        let mut settings = Settings {
+            checkout: checkout.clone(),
+            state_dir: dir.path().join("state"),
+            ..Settings::default()
+        };
+        settings.executor.branch_prefix = "pc mate/".into();
+        let error = settings
+            .validate()
+            .expect_err("a space is not a branch character");
+        assert!(format!("{error:#}").contains("branchPrefix"), "{error:#}");
+
+        settings.executor.branch_prefix = "pc-mate/".into();
+        settings.validate().expect("a normal prefix is accepted");
+    }
+
+    #[test]
+    fn an_unattended_implementation_refuses_a_runner_that_cannot_confine_its_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let checkout = dir.path().join("checkout");
+        std::fs::create_dir_all(&checkout).unwrap();
+        let mut settings = Settings {
+            checkout,
+            state_dir: dir.path().join("state"),
+            ..Settings::default()
+        };
+        settings.triage.mode = TriageMode::Auto;
+        settings.agent.kind = AgentKind::Opencode;
+        let error = settings
+            .validate()
+            .expect_err("an unattended implementation must not run opencode");
+        assert!(
+            format!("{error:#}").contains("confines its writes"),
+            "{error:#}"
+        );
+
+        settings.agent.kind = AgentKind::Codex;
+        settings.validate().expect("codex confines its writes");
+    }
     #[test]
     fn the_environment_is_an_allowlist_not_a_denylist() {
         let agent = AgentConfig::default();

@@ -1,0 +1,652 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Per-case Git worktrees for the implementation stage.
+//!
+//! Triage and the read-only proposal run in the shared checkout. Once a task is accepted for
+//! implementation, the controller gives it a worktree under `stateDir/work/<case>` and a branch off
+//! the configured base. The agent runs with that directory as its cwd; it never receives the shared
+//! checkout as a write target. The controller commits the resulting tree, saves a binary patch and
+//! records the branch, base and head in `stateDir/cases/<case>/worktree.json`.
+//!
+//! This module owns only the local lifecycle. It never pushes, opens a pull request or merges. A
+//! worktree is removed only on an explicit `pc-mate worktree remove`, and only when its recorded
+//! path is inside the installation's own `stateDir/work` directory.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use anyhow::{bail, Context, Result};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+use crate::model::short_hash;
+use crate::state::{atomic_write, read_json};
+use crate::util::{run_command, slug, truncate_chars};
+
+const GIT_TIMEOUT: Duration = Duration::from_secs(120);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeRecord {
+    pub case_id: String,
+    pub branch: String,
+    pub directory: PathBuf,
+    /// The commit the branch was cut from.
+    pub base: String,
+    /// The latest commit the controller observed after an implementation run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CommitOutcome {
+    pub committed: bool,
+    pub head: String,
+    pub changed_files: Vec<String>,
+    pub diffstat: String,
+    pub patch: PathBuf,
+}
+
+#[derive(Debug, Clone)]
+pub struct RemoveOutcome {
+    pub saved_uncommitted_patch: Option<PathBuf>,
+    pub deleted_branch: bool,
+}
+
+/// A short, git-safe branch name for a case.
+///
+/// The slug keeps the branch readable; the hash keeps two cases with the same title apart.
+pub fn branch_name(prefix: &str, title: &str, case_id: &str) -> String {
+    let slug = slug(title, 40);
+    let slug = if slug.is_empty() {
+        "task"
+    } else {
+        slug.as_str()
+    };
+    format!("{prefix}{slug}-{}", short_hash(case_id))
+}
+
+pub fn record_path(state_dir: &Path, case_id: &str) -> PathBuf {
+    state_dir.join("cases").join(case_id).join("worktree.json")
+}
+
+fn patch_path(state_dir: &Path, case_id: &str) -> PathBuf {
+    state_dir.join("cases").join(case_id).join("worktree.patch")
+}
+
+fn uncommitted_patch_path(state_dir: &Path, case_id: &str) -> PathBuf {
+    state_dir
+        .join("cases")
+        .join(case_id)
+        .join("worktree-uncommitted.patch")
+}
+
+fn work_root(state_dir: &Path) -> PathBuf {
+    state_dir.join("work")
+}
+
+pub fn load(state_dir: &Path, case_id: &str) -> Result<Option<WorktreeRecord>> {
+    let path = record_path(state_dir, case_id);
+    if !path.is_file() {
+        return Ok(None);
+    }
+    Ok(Some(read_json(&path)?))
+}
+
+pub fn list(state_dir: &Path) -> Result<Vec<WorktreeRecord>> {
+    let dir = state_dir.join("cases");
+    let mut records = Vec::new();
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(records),
+        Err(error) => {
+            return Err(error).with_context(|| format!("read {}", dir.display()));
+        }
+    };
+    for entry in entries.flatten() {
+        let path = entry.path().join("worktree.json");
+        if !path.is_file() {
+            continue;
+        }
+        if let Ok(record) = read_json::<WorktreeRecord>(&path) {
+            records.push(record);
+        }
+    }
+    records.sort_by_key(|record| std::cmp::Reverse(record.updated_at));
+    Ok(records)
+}
+
+/// Create or reuse the case's worktree.
+///
+/// A record whose directory still exists is reused, so a redelivery continues on the same branch
+/// instead of creating a second worktree. Any other existing path is refused rather than deleted:
+/// it may hold someone else's work.
+pub async fn prepare(
+    checkout: &Path,
+    state_dir: &Path,
+    case_id: &str,
+    title: &str,
+    branch_prefix: &str,
+    base_branch: Option<&str>,
+) -> Result<WorktreeRecord> {
+    validate_case_id(case_id)?;
+    if branch_prefix.trim().is_empty() {
+        bail!("executor.branchPrefix must not be empty");
+    }
+
+    if let Some(record) = load(state_dir, case_id)? {
+        if record.directory.is_dir() {
+            return Ok(record);
+        }
+        bail!(
+            "worktree record for {case_id} points at {}, which does not exist; \
+             run `pc-mate worktree remove {case_id}` to clear the record",
+            record.directory.display()
+        );
+    }
+
+    let directory = work_root(state_dir).join(case_id);
+    if directory.exists() {
+        bail!(
+            "worktree directory {} already exists without a pc-mate record; refusing to reuse it",
+            directory.display()
+        );
+    }
+
+    let base = resolve_base(checkout, base_branch).await?;
+    let branch = branch_name(branch_prefix, title, case_id);
+    if branch_exists(checkout, &branch).await? {
+        bail!(
+            "branch {branch} already exists but has no pc-mate worktree record; refusing to reuse it"
+        );
+    }
+
+    if let Some(parent) = directory.parent() {
+        std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
+    }
+    git_checked(
+        checkout,
+        &[
+            "worktree".to_string(),
+            "add".to_string(),
+            "-b".to_string(),
+            branch.clone(),
+            directory.to_string_lossy().into_owned(),
+            base.clone(),
+        ],
+    )
+    .await
+    .inspect_err(|_| {
+        // A failed `worktree add` can leave a registration behind; prune it so a retry starts clean.
+        let _ = std::process::Command::new("git")
+            .arg("-C")
+            .arg(checkout)
+            .args(["worktree", "prune"])
+            .output();
+    })?;
+
+    let now = Utc::now();
+    let record = WorktreeRecord {
+        case_id: case_id.to_string(),
+        branch,
+        directory,
+        base,
+        head: None,
+        created_at: now,
+        updated_at: now,
+    };
+    write_record(state_dir, &record)?;
+    Ok(record)
+}
+
+/// Commit everything the agent left in the worktree and save the resulting patch.
+///
+/// The controller commits, not the agent: the same input produces the same commit boundary, and a
+/// run that exits unsuccessfully still leaves an inspectable commit instead of a dirty directory.
+pub async fn commit_all(
+    record: &mut WorktreeRecord,
+    state_dir: &Path,
+    message: &str,
+) -> Result<CommitOutcome> {
+    let status = git_checked(
+        &record.directory,
+        &[
+            "status".to_string(),
+            "--porcelain=v1".to_string(),
+            "--untracked-files=all".to_string(),
+        ],
+    )
+    .await?;
+    let mut committed = false;
+    if !status.trim().is_empty() {
+        git_checked(&record.directory, &["add".to_string(), "-A".to_string()]).await?;
+        git_checked(
+            &record.directory,
+            &[
+                "-c".to_string(),
+                "user.name=pc-mate".to_string(),
+                "-c".to_string(),
+                "user.email=pc-mate@localhost".to_string(),
+                "commit".to_string(),
+                "-m".to_string(),
+                single_line(message),
+            ],
+        )
+        .await?;
+        committed = true;
+    }
+
+    let head = git_checked(
+        &record.directory,
+        &["rev-parse".to_string(), "HEAD".to_string()],
+    )
+    .await?
+    .trim()
+    .to_string();
+    let range = format!("{}..{}", record.base, head);
+    let changed = git_checked(
+        &record.directory,
+        &[
+            "diff".to_string(),
+            "--name-status".to_string(),
+            range.clone(),
+        ],
+    )
+    .await?;
+    let diffstat = git_checked(
+        &record.directory,
+        &["diff".to_string(), "--stat".to_string(), range.clone()],
+    )
+    .await?;
+    let patch = git_checked(
+        &record.directory,
+        &["diff".to_string(), "--binary".to_string(), range.clone()],
+    )
+    .await?;
+
+    let patch_file = patch_path(state_dir, &record.case_id);
+    atomic_write(&patch_file, patch.as_bytes())
+        .with_context(|| format!("write {}", patch_file.display()))?;
+
+    let mut changed_files = Vec::new();
+    for line in changed.lines() {
+        let line = line.trim();
+        if !line.is_empty() {
+            changed_files.push(line.to_string());
+        }
+    }
+
+    record.head = Some(head.clone());
+    record.updated_at = Utc::now();
+    write_record(state_dir, record)?;
+
+    Ok(CommitOutcome {
+        committed,
+        head,
+        changed_files,
+        diffstat: diffstat.trim().to_string(),
+        patch: patch_file,
+    })
+}
+
+/// Remove a worktree after preserving anything that exists only in it.
+///
+/// Uncommitted files become `worktree-uncommitted.patch`; the branch is kept unless the operator
+/// explicitly asks to delete it. The recorded path must stay inside this installation's
+/// `stateDir/work`; the shared checkout is never a cleanup target.
+pub async fn remove(
+    checkout: &Path,
+    state_dir: &Path,
+    case_id: &str,
+    delete_branch: bool,
+) -> Result<RemoveOutcome> {
+    let record =
+        load(state_dir, case_id)?.with_context(|| format!("no worktree record for {case_id}"))?;
+    let directory = std::fs::canonicalize(&record.directory)
+        .with_context(|| format!("resolve worktree {}", record.directory.display()))?;
+    let checkout_canonical = std::fs::canonicalize(checkout)
+        .with_context(|| format!("resolve checkout {}", checkout.display()))?;
+    let root = std::fs::canonicalize(work_root(state_dir))
+        .with_context(|| format!("resolve {}", work_root(state_dir).display()))?;
+    if directory == checkout_canonical || !directory.starts_with(&root) {
+        bail!(
+            "refusing to remove {}: it is not under {}",
+            record.directory.display(),
+            work_root(state_dir).display()
+        );
+    }
+
+    let saved_uncommitted_patch = save_uncommitted(&record, state_dir).await?;
+    git_checked(
+        checkout,
+        &[
+            "worktree".to_string(),
+            "remove".to_string(),
+            "--force".to_string(),
+            record.directory.to_string_lossy().into_owned(),
+        ],
+    )
+    .await?;
+    git_checked(checkout, &["worktree".to_string(), "prune".to_string()]).await?;
+
+    let mut deleted_branch = false;
+    if delete_branch {
+        git_checked(
+            checkout,
+            &[
+                "branch".to_string(),
+                "-D".to_string(),
+                record.branch.clone(),
+            ],
+        )
+        .await?;
+        deleted_branch = true;
+    }
+
+    let record_file = record_path(state_dir, case_id);
+    if record_file.is_file() {
+        std::fs::remove_file(&record_file)
+            .with_context(|| format!("remove {}", record_file.display()))?;
+    }
+    Ok(RemoveOutcome {
+        saved_uncommitted_patch,
+        deleted_branch,
+    })
+}
+
+async fn save_uncommitted(record: &WorktreeRecord, state_dir: &Path) -> Result<Option<PathBuf>> {
+    let status = git_checked(
+        &record.directory,
+        &[
+            "status".to_string(),
+            "--porcelain=v1".to_string(),
+            "--untracked-files=all".to_string(),
+        ],
+    )
+    .await?;
+    if status.trim().is_empty() {
+        return Ok(None);
+    }
+    git_checked(&record.directory, &["add".to_string(), "-A".to_string()]).await?;
+    let patch = git_checked(
+        &record.directory,
+        &[
+            "diff".to_string(),
+            "--cached".to_string(),
+            "--binary".to_string(),
+        ],
+    )
+    .await?;
+    // Put the index back the way the agent left it; cleanup must not stage a change it did not make.
+    let _ = git_checked(&record.directory, &["reset".to_string(), "-q".to_string()]).await;
+    let path = uncommitted_patch_path(state_dir, &record.case_id);
+    atomic_write(&path, patch.as_bytes()).with_context(|| format!("write {}", path.display()))?;
+    Ok(Some(path))
+}
+
+async fn resolve_base(checkout: &Path, base_branch: Option<&str>) -> Result<String> {
+    let reference = match base_branch.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(branch) => format!("{branch}^{{commit}}"),
+        None => "HEAD^{commit}".to_string(),
+    };
+    let output = git_checked(
+        checkout,
+        &["rev-parse".to_string(), "--verify".to_string(), reference],
+    )
+    .await?;
+    Ok(output.trim().to_string())
+}
+
+async fn branch_exists(checkout: &Path, branch: &str) -> Result<bool> {
+    let output = run_command(
+        "git",
+        &[
+            "rev-parse".to_string(),
+            "--verify".to_string(),
+            "--quiet".to_string(),
+            format!("refs/heads/{branch}"),
+        ],
+        checkout,
+        None,
+        None,
+        GIT_TIMEOUT,
+    )
+    .await
+    .context("check local branch")?;
+    Ok(output.success())
+}
+
+async fn git_checked(cwd: &Path, args: &[String]) -> Result<String> {
+    let output = run_command("git", args, cwd, None, None, GIT_TIMEOUT)
+        .await
+        .with_context(|| format!("run git {} in {}", args.join(" "), cwd.display()))?;
+    if !output.success() {
+        bail!(
+            "git {} failed: {}",
+            args.join(" "),
+            truncate_chars(output.combined().trim(), 1000)
+        );
+    }
+    Ok(output.stdout)
+}
+
+fn write_record(state_dir: &Path, record: &WorktreeRecord) -> Result<()> {
+    let path = record_path(state_dir, &record.case_id);
+    let bytes = serde_json::to_vec_pretty(record)?;
+    atomic_write(&path, &bytes)
+}
+
+fn single_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn validate_case_id(case_id: &str) -> Result<()> {
+    if case_id.is_empty()
+        || !case_id
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+    {
+        bail!("case id {case_id:?} is not a safe worktree directory name");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    fn git_available() -> bool {
+        Command::new("git")
+            .arg("--version")
+            .output()
+            .map(|output| output.status.success())
+            .unwrap_or(false)
+    }
+
+    fn run_git(cwd: &Path, args: &[&str]) {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(cwd)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    /// A repository and a state directory that are siblings.
+    ///
+    /// The state directory holds the worktrees, so it must stay outside the repository: a
+    /// worktree inside the checkout would make the checkout dirty and hide exactly the property
+    /// these tests assert.
+    fn seed_repository() -> (tempfile::TempDir, PathBuf) {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        run_git(&repo, &["init", "--quiet"]);
+        std::fs::write(repo.join("README.md"), "seed\n").unwrap();
+        run_git(&repo, &["add", "-A"]);
+        run_git(
+            &repo,
+            &[
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "-m",
+                "seed",
+            ],
+        );
+        (temp, repo)
+    }
+
+    #[test]
+    fn a_branch_name_is_readable_and_case_specific() {
+        let first = branch_name("pc-mate/", "Fix: startup crash / upgrade", "CASE-aaa");
+        let second = branch_name("pc-mate/", "Fix: startup crash / upgrade", "CASE-bbb");
+        assert!(first.starts_with("pc-mate/fix-startup-crash-upgrade-"));
+        assert_ne!(first, second);
+        // A non-Latin title still gets a usable branch name.
+        let chinese = branch_name("pc-mate/", "中文标题", "CASE-ccc");
+        assert!(chinese.starts_with("pc-mate/task-"));
+    }
+
+    #[tokio::test]
+    async fn two_cases_get_distinct_worktrees_and_the_shared_checkout_stays_clean() {
+        if !git_available() {
+            return;
+        }
+        let (temp, repo) = seed_repository();
+        let state = temp.path().join("state");
+        let first = prepare(&repo, &state, "CASE-aaa", "Fix startup", "pc-mate/", None)
+            .await
+            .unwrap();
+        let second = prepare(&repo, &state, "CASE-bbb", "Fix startup", "pc-mate/", None)
+            .await
+            .unwrap();
+
+        assert_ne!(first.directory, second.directory);
+        assert_ne!(first.branch, second.branch);
+        assert!(first.directory.is_dir());
+        assert!(second.directory.is_dir());
+        assert_eq!(first.base, second.base);
+        // The worktree registration lives in the shared repository, but the working tree does not.
+        assert_eq!(
+            stripped_status(&repo),
+            "",
+            "the shared checkout must stay unchanged"
+        );
+
+        remove(&repo, &state, "CASE-aaa", true).await.unwrap();
+        remove(&repo, &state, "CASE-bbb", true).await.unwrap();
+        assert!(!first.directory.exists());
+        assert!(!second.directory.exists());
+    }
+
+    #[tokio::test]
+    async fn the_controller_commits_the_agent_work_and_saves_the_patch() {
+        if !git_available() {
+            return;
+        }
+        let (temp, repo) = seed_repository();
+        let state = temp.path().join("state");
+        let mut record = prepare(&repo, &state, "CASE-aaa", "Fix startup", "pc-mate/", None)
+            .await
+            .unwrap();
+
+        std::fs::write(record.directory.join("src.txt"), "fixed\n").unwrap();
+        let outcome = commit_all(&mut record, &state, "pc-mate: fix startup")
+            .await
+            .unwrap();
+
+        assert!(outcome.committed);
+        assert_ne!(outcome.head, record.base);
+        assert!(outcome
+            .changed_files
+            .iter()
+            .any(|line| line.contains("src.txt")));
+        assert!(outcome.patch.is_file());
+        assert!(std::fs::read_to_string(&outcome.patch)
+            .unwrap()
+            .contains("src.txt"));
+        // The checkout never received the agent's file.
+        assert!(!repo.join("src.txt").exists());
+        assert_eq!(stripped_status(&repo), "");
+    }
+
+    #[tokio::test]
+    async fn cleanup_saves_uncommitted_work_before_removing_the_worktree() {
+        if !git_available() {
+            return;
+        }
+        let (temp, repo) = seed_repository();
+        let state = temp.path().join("state");
+        let record = prepare(&repo, &state, "CASE-aaa", "Fix startup", "pc-mate/", None)
+            .await
+            .unwrap();
+
+        std::fs::write(record.directory.join("draft.txt"), "not committed\n").unwrap();
+        let outcome = remove(&repo, &state, "CASE-aaa", false).await.unwrap();
+        let patch = outcome
+            .saved_uncommitted_patch
+            .expect("a dirty worktree has a saved patch");
+        assert!(std::fs::read_to_string(&patch)
+            .unwrap()
+            .contains("draft.txt"));
+        assert!(!record.directory.exists());
+        assert!(!outcome.deleted_branch, "the branch is kept by default");
+    }
+
+    #[tokio::test]
+    async fn cleanup_refuses_a_recorded_path_outside_the_installation_work_directory() {
+        if !git_available() {
+            return;
+        }
+        let (temp, repo) = seed_repository();
+        let state = temp.path().join("state");
+        let record = prepare(&repo, &state, "CASE-aaa", "Fix startup", "pc-mate/", None)
+            .await
+            .unwrap();
+        let mut forged = record.clone();
+        forged.directory = repo.clone();
+        write_record(&state, &forged).unwrap();
+
+        let error = remove(&repo, &state, "CASE-aaa", false)
+            .await
+            .expect_err("the checkout is not cleanup's to remove");
+        assert!(
+            format!("{error:#}").contains("refusing to remove"),
+            "{error:#}"
+        );
+    }
+
+    fn stripped_status(repo: &Path) -> String {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(["status", "--porcelain=v1", "--untracked-files=all"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+}

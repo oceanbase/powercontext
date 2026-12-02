@@ -347,7 +347,10 @@ impl App {
         result
     }
 
-    pub async fn run_agent(&self, prompt: &str, read_only: bool) -> Result<String> {
+    /// Run the agent read-only in the shared checkout.
+    ///
+    /// The write path is [`App::run_agent_in_worktree`]: no agent writes to the shared checkout.
+    pub async fn run_agent(&self, prompt: &str) -> Result<String> {
         let runner = runner::from_settings(&self.settings);
         let result = runner
             .run(
@@ -356,12 +359,8 @@ impl App {
                     cwd: self.settings.checkout.clone(),
                     env: self.settings.agent.environment(),
                     model: self.settings.agent.model.clone(),
-                    read_only,
-                    timeout: if read_only {
-                        self.settings.agent_timeout_read_only()
-                    } else {
-                        self.settings.agent_timeout_implement()
-                    },
+                    read_only: true,
+                    timeout: self.settings.agent_timeout_read_only(),
                 },
                 &self.settings.agent,
             )
@@ -375,6 +374,59 @@ impl App {
             );
         }
         Ok(result.text().to_string())
+    }
+
+    /// Run the agent with write access inside a one-off worktree.
+    ///
+    /// The pipeline's implementation stage and this manual command share one rule: no agent writes
+    /// to the shared checkout. The worktree and its branch stay on disk so a person can inspect
+    /// what the run produced; `pc-mate worktree remove` removes it afterwards.
+    pub async fn run_agent_in_worktree(
+        &self,
+        prompt: &str,
+    ) -> Result<(String, crate::worktree::WorktreeRecord)> {
+        let case_id = format!("manual-{}", crate::model::short_hash(prompt));
+        let mut record = crate::worktree::prepare(
+            &self.settings.checkout,
+            &self.settings.state_path(),
+            &case_id,
+            "manual run",
+            &self.settings.executor.branch_prefix,
+            self.settings.git.base_branch.as_deref(),
+        )
+        .await?;
+        let runner = runner::from_settings(&self.settings);
+        let result = runner
+            .run(
+                AgentRun {
+                    prompt: prompt.to_string(),
+                    cwd: record.directory.clone(),
+                    env: self.settings.agent.environment(),
+                    model: self.settings.agent.model.clone(),
+                    read_only: false,
+                    timeout: self.settings.agent_timeout_implement(),
+                },
+                &self.settings.agent,
+            )
+            .await?;
+        // Commit before reporting the failure: a run that failed halfway still owns work worth
+        // keeping, and the commit is what makes it reviewable.
+        crate::worktree::commit_all(
+            &mut record,
+            &self.settings.state_path(),
+            "pc-mate: manual run",
+        )
+        .await?;
+        if !result.ok {
+            anyhow::bail!(
+                "agent exited {:?} (timed_out={}): {}\nworktree: {}",
+                result.exit_code,
+                result.timed_out,
+                result.stderr.trim(),
+                record.directory.display()
+            );
+        }
+        Ok((result.text().to_string(), record))
     }
 
     pub async fn execute_triage(&mut self, trigger: Trigger) -> Result<ProcessOutcome> {

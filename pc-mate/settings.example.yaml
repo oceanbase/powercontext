@@ -120,10 +120,18 @@ triage:
   websiteMaxChars: 20000
   keynotesSummaryEntries: 20
 
-# A proposal is where the pipeline ends: the bot never edits code, commits, pushes or opens a pull
-# request (RFC 2919 excludes those). Set enabled: false to stop after triage instead.
+# The read-only proposal stage: the agent analyses the accepted report and names the files to
+# touch. Set enabled: false to stop after triage instead.
 proposal:
   enabled: true
+
+# The code-execution stage. An accepted bug/feature runs the agent with write access inside its own
+# Git worktree under `stateDir/work/<case>`; the shared checkout stays read-only. The controller
+# commits the result and keeps the branch local — pushing, opening a pull request and merging stay
+# manual. Only `triage.mode: auto` reaches this stage.
+executor:
+  enabled: true
+  branchPrefix: pc-mate/
 
 keynotes:
   enabled: true
@@ -138,4 +146,6 @@ keynotes:
 
 git:
   remote: origin
+  # The commit a case worktree branches from. `null` uses the checkout's current HEAD; a named
+  # branch uses that local ref as it is now, without fetching.
   baseBranch: null

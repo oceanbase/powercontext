@@ -28,3 +28,4 @@ pub mod store;
 pub mod triage;
 pub mod util;
 pub mod workflow;
+pub mod worktree;

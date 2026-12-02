@@ -101,3 +101,56 @@ fn init_refuses_to_overwrite_without_force() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("--force"));
     assert!(Path::new(&temp.path().join("settings.yaml")).is_file());
 }
+
+#[test]
+fn the_worktree_command_reports_an_installation_without_worktrees() {
+    let temp = tempfile::tempdir().unwrap();
+    assert!(binary()
+        .arg("init")
+        .arg(temp.path())
+        .output()
+        .unwrap()
+        .status
+        .success());
+    let settings = temp.path().join("settings.yaml");
+    let output = binary()
+        .args([
+            "worktree",
+            "list",
+            "--settings",
+            settings.to_string_lossy().as_ref(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "worktree list failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("no worktrees"));
+}
+
+#[test]
+fn removing_an_unknown_worktree_fails_instead_of_pretending() {
+    let temp = tempfile::tempdir().unwrap();
+    assert!(binary()
+        .arg("init")
+        .arg(temp.path())
+        .output()
+        .unwrap()
+        .status
+        .success());
+    let settings = temp.path().join("settings.yaml");
+    let output = binary()
+        .args([
+            "worktree",
+            "remove",
+            "CASE-does-not-exist",
+            "--settings",
+            settings.to_string_lossy().as_ref(),
+        ])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("no worktree record"));
+}
