@@ -5,6 +5,9 @@
 # Default owners.
 * @Teingi @PsiACE @AlexStocks @frostming
 
+# Repository-root maintainer bot.
+/pc-mate/ @AlexStocks @Teingi
+
 # Integrations.
 /integrations/ @Teingi @PsiACE @yihong0618
 

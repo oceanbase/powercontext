@@ -262,12 +262,20 @@ export POWERCONTEXT_SERVER_AUTH_TOKEN="$POWERCONTEXT_LOCAL_TOKEN"
 powercontext server run
 ```
 
-使用完整匹配 header 启动 Pi：
+运行 setup 时提供匹配的 token：
+把完整请求头写入 `POWERCONTEXT_PI_AUTHORIZATION`，或把 token 写入 `POWERCONTEXT_CLIENT_API_TOKEN`。
 
 ```bash
 export POWERCONTEXT_PI_AUTHORIZATION="Bearer $POWERCONTEXT_LOCAL_TOKEN"
-pi
+powercontext setup pi
 ```
+
+setup 会把凭据与它配置的 Server URL 绑定，
+保存到 `$PI_CODING_AGENT_DIR/powercontext/credentials.json`（默认为 `~/.pi/agent/powercontext/credentials.json`）。
+package 把它发送给该 Server，因此启动 Pi 时无需导出鉴权变量。package 的 Server URL 与保存时不同、文件格式错误，
+或 POSIX 权限允许组用户或其他用户访问时，package 会忽略已保存的凭据，不发送 Authorization 请求头。
+启动 Pi 的环境中如有完整的 `POWERCONTEXT_PI_AUTHORIZATION` 请求头，它会覆盖已保存的凭据，但不会修改它。
+不带 token 重新运行 setup 会保留已保存的凭据；提供新 token 则替换它。
 
 不要把凭据放进 `POWERCONTEXT_PI_BASE_URL`。环回地址默认允许明文 HTTP；非环回 Server 使用 HTTPS，或显式设置
 `POWERCONTEXT_PI_ALLOW_INSECURE_HTTP=true`，HTTPS 证书校验仍然启用。
@@ -300,7 +308,7 @@ powercontext setup pi --remove
 | `POWERCONTEXT_PI_BASE_URL` | `http://127.0.0.1:8000` | Server base URL |
 | `POWERCONTEXT_PI_ALLOW_INSECURE_HTTP` | `false` | 显式允许非环回明文 HTTP |
 | `POWERCONTEXT_PI_SCOPE_ID` | 未设置 | 在 workspace binding 和 Server 默认值之前显式选择已有 Scope |
-| `POWERCONTEXT_PI_AUTHORIZATION` | 未设置 | package HTTP 请求使用的完整 `Bearer <token>` header |
+| `POWERCONTEXT_PI_AUTHORIZATION` | 未设置 | package HTTP 请求使用的完整 `Bearer <token>` header；覆盖 setup 保存的凭据 |
 | `POWERCONTEXT_PI_CAPTURE_PROMPTS` | `true` | 把符合条件的用户提示词采集为 Source 证据 |
 | `POWERCONTEXT_PI_PROMPT_RECALL` | `true` | 为每条提示词准备并添加上下文，并提供 `pc_prepare_context`；`false` 时把提示词时上下文交给 gateway，并发送 gateway 会话请求头和轮次请求头 |
 | `POWERCONTEXT_PI_REQUEST_TIMEOUT_MS` | `3000` | 单请求超时，单位毫秒 |
