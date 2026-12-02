@@ -1,0 +1,2764 @@
+gateway/crates/pc-gateway-auth/src/oauth.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-74
+integrations/pi/plugins/powercontext/tests/config.spec.ts
+  s_42423b8243f642::t_302a2184a8c18a 17-18,20,30,41,52-59,102-190
+  s_42423b8243f642::t_c59c4e4d9bc68c 191
+src/powercontext/builtin/artifacts/skill/distribution.py
+  s_42423b8243f642::t_302a2184a8c18a 621-625
+gateway/crates/pc-gateway-types/src/prepare.rs
+  s_42423b8243f642::t_302a2184a8c18a 148-150,152,154-159
+docs/en/development/desktop-interface.md
+  s_42423b8243f642::t_302a2184a8c18a 1-201
+integrations/dsh/plugins/powercontext/tests/prompt-privacy.spec.ts
+  s_42423b8243f642::t_302a2184a8c18a 36,45
+desktop/ui/tests/preview-mode.test.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-57
+gateway/crates/pc-gateway-types/src/check.rs
+  s_42423b8243f642::t_302a2184a8c18a 57-63,111-112,163-168
+src/powercontext/cli/hosts.py
+  s_42423b8243f642::t_302a2184a8c18a 183-193
+.claude/skills/blog-figures/scripts/figure.py
+  s_42423b8243f642::t_302a2184a8c18a 1-303
+scripts/ci_legacy_upgrade_rejection.py
+  s_42423b8243f642::t_302a2184a8c18a 27,177-179,181
+.github/workflows/release-verify.yml
+  s_42423b8243f642::t_302a2184a8c18a 36
+docs/zh/docs/integrations/workbuddy.md
+  s_42423b8243f642::t_302a2184a8c18a 72,226-229,280-290
+integrations/langgraph/src/powercontext_langgraph/recall.py
+  s_42423b8243f642::t_302a2184a8c18a 31,124-129
+integrations/deepagents/src/powercontext_deepagents/adapter.py
+  s_42423b8243f642::t_302a2184a8c18a 1-212
+src/powercontext/builtin/persistence/migrations/server_resources/schemas/sqlite-v1_5_0_006.json
+  s_42423b8243f642::t_302a2184a8c18a 1-8
+integrations/codex/plugins/powercontext/codex_host.py
+  s_42423b8243f642::t_302a2184a8c18a 26
+scripts/ci_managed_resource_matrix.py
+  s_42423b8243f642::t_302a2184a8c18a 1-65
+scripts/ci_python_mirror.py
+  s_42423b8243f642::t_302a2184a8c18a 1-314
+desktop/ui/src/components/ui/tooltip.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-62
+src/powercontext/builtin/persistence/topic_memory_recovery.py
+  s_42423b8243f642::t_302a2184a8c18a 26,51-100
+  s_42423b8243f642::t_912de4bc289ada 101-102
+src/powercontext/builtin/runtime/receipt_builder.py
+  s_42423b8243f642::t_302a2184a8c18a 15,23,145-152,162-189,192-202,215-229,245-247,249-257
+src/powercontext/builtin/runtime/relational.py
+  s_42423b8243f642::t_302a2184a8c18a 257,521-522,540-541,589-590,625,714-715,727,758,812,952,954-966,968-987,990,994
+desktop/ui/src/app/style.css
+  s_42423b8243f642::t_302a2184a8c18a 17-55,73-74,76,78-103,106-113,115-144,149-178,187-189,191-195,197-203,208-231,240-241,243-246,251,261,263,271-278,280,284,288-360,364,366-367,372-373,378,380,385-386,388,393,401,405-406,411-415,418-419,426,429-431,435,438,442,444,446-448,450-455,457,462-466,468-503,512,517,519-524,526-527,529-531,533-537,539-541,543-547,550,552-555,557-558,560-561,563-564,566-568,570-571,573-578,580,582-583,585-586,588,590-593,595-597,599,602-603,605,607-608,610-618,620-625,627-628,630-633,635,637,640-642,644-647,649-650,652-653,655-656,658,660-667,669,673,675,677-678,680-683,685-690,692-693,695-696,698,700-703,705-707,709-711,713-719,721,723,725,727-732,734-745,747,749-765,767-768,771-803,806,808-816,819-821,823,825-830,832,834-836,838-843,845-851,853-859,861,863-868,870-872,874-878,880-890,892-896,898,901-903,905-911,913-917,919,921,923,925-954,956-957,959-962,964-965,967-972,974,977-982,984-988,990-991,993-994,996,998-1001,1003,1006-1023,1025-1030,1033-1036,1038-1040,1042-1046,1048,1050,1052-1055,1057-1058,1061-1089,1091-1092,1094-1097,1099-1102,1104-1119,1121-1122,1124-1129,1131-1142,1144-1149,1151-1154,1156,1158,1160-1167,1169,1171-1181,1183,1185-1190,1192-1195,1197-1198,1200-1202,1204-1208,1210,1212-1213,1216-1218,1220,1222-1224,1226-1227,1229-1231,1233-1234,1236-1237,1239-1242,1244-1248,1250-1254,1256-1257,1259-1264,1266-1268,1270-1271,1273-1276,1278-1279,1281-1291,1293-1297,1299-1303,1305-2006,2008-2009,2012-2032,2034-2051,2053,2055-2061,2063-2067,2069-2074,2076,2079-2080,2082,2085-2090,2092-2093,2095-2096,2098-2099,2101-2102,2104,2106-2110,2112,2114,2116,2118-2120,2122-2124,2126-2128,2130-2131,2133-2135,2137-2142,2144-2145,2147-2150,2152-2153,2155-2156,2158-2164,2166-2169,2171-2216,2219-2220,2222-2225,2227-2228,2230,2232,2234,2236,2238-2239,2241-2243,2245-2247,2249-2252,2254-2256,2258-2259,2261-2262,2264-2267,2269-2272,2274-2278,2280-2282,2284-2287,2289-2293,2295-2302,2304-2306,2308-2312,2314-2316,2318-2320,2322-2326,2328-2330,2332-2334,2336-2341,2343-2350,2370,2373,2388,2401,2406,2409,2412-2416,2418-2419,2421,2428-2433,2435-2441
+  s_42423b8243f642::t_37d45310fb8084 1-16
+.github/workflows/seekdb-lock-probe.yml
+  s_42423b8243f642::t_302a2184a8c18a 30,43,57
+docs/zh/development/desktop-session-observations.md
+  s_42423b8243f642::t_302a2184a8c18a 11,36
+frontend/knowledge-base/.npmrc
+  s_42423b8243f642::t_302a2184a8c18a 1-3
+gateway/crates/pc-gateway-core/src/turn_message.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-141
+desktop/ui/src/components/ui/persistent-guide.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-118
+integrations/dsh/plugins/powercontext/src/scope.ts
+  s_42423b8243f642::t_302a2184a8c18a 20,23-25,32,40-44,70
+integrations/opencode/plugins/powercontext/src/git-worktree.ts
+  s_42423b8243f642::t_302a2184a8c18a 1-128
+gateway/crates/pc-gateway-protocol/tests/fixtures/subscriptions/magpie-grok.json
+  s_42423b8243f642::t_302a2184a8c18a 1-492
+integrations/pi/plugins/powercontext/tests/commands.spec.ts
+  s_42423b8243f642::t_302a2184a8c18a 35
+.github/ci-examples/python.yml
+  s_42423b8243f642::t_302a2184a8c18a 1-32
+integrations/dsh/plugins/powercontext/src/prompt-privacy.ts
+  s_42423b8243f642::t_302a2184a8c18a 24-38
+pc-mate/src/util.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-369
+pc-mate/src/runner/claude.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-213
+gateway/SUBSCRIPTIONS.md
+  s_42423b8243f642::t_302a2184a8c18a 1-103
+.github/workflows/skill-guidance.yml
+  s_42423b8243f642::t_302a2184a8c18a 30,39,45,51-56
+frontend/knowledge-base/src/services.ts
+  s_42423b8243f642::t_302a2184a8c18a 1-137
+integrations/codex/plugins/powercontext/powercontext_lifecycle/prompt_privacy.py
+  s_42423b8243f642::t_302a2184a8c18a 24-59,70-73
+integrations/lifecycle/transport.ts
+  s_42423b8243f642::t_302a2184a8c18a 17,144-183
+  s_42423b8243f642::t_dac40d0de979bc 184-185
+pc-mate/src/sources/github.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-1024
+desktop/ui/src/app/disable-page-zoom.ts
+  s_42423b8243f642::t_302a2184a8c18a 1-38
+gateway/crates/pc-gateway-transport/tests/claude_cli.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-186
+docs/zh/development/desktop-statistics.md
+  s_42423b8243f642::t_302a2184a8c18a 45
+docs/zh/development/remote-access-implementation.md
+  s_42423b8243f642::t_302a2184a8c18a 221-226
+integrations/dsh/plugins/powercontext/lib/index.d.ts
+  s_42423b8243f642::t_302a2184a8c18a 29-30
+pc-mate/src/lib.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-30
+integrations/claude-code/plugins/powercontext/hooks/user_prompt_submit.py
+  s_42423b8243f642::t_302a2184a8c18a 25,32-35,39,52-65
+.github/workflows/capture-release-schema.yml
+  s_42423b8243f642::t_302a2184a8c18a 31,65
+desktop/ui/tests/modal.test.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-104
+gateway/crates/pc-gateway-auth/src/lib.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-199
+src/powercontext/builtin/review/service.py
+  s_42423b8243f642::t_302a2184a8c18a 669
+integrations/dsh/plugins/powercontext/tests/pack-release.test.mjs
+  s_42423b8243f642::t_302a2184a8c18a 36-40
+desktop/DESIGN.md
+  s_42423b8243f642::t_302a2184a8c18a 1-996
+docs/en/docs/operate/gateway-evidence.md
+  s_42423b8243f642::t_302a2184a8c18a 111-139,143-145
+integrations/opencode/plugins/powercontext/tests/tui.spec.tsx
+  s_42423b8243f642::t_302a2184a8c18a 429-430
+docs/assets/scenarios/card-domain-en-dark.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+docs/en/rfcs/1489_prepared_context_text_assembly.md
+  s_42423b8243f642::t_302a2184a8c18a 353,367-369
+.github/ci-runners.toml
+  s_42423b8243f642::t_302a2184a8c18a 1-26
+src/powercontext/server/dashboard/artifact_processing.py
+  s_42423b8243f642::t_302a2184a8c18a 1-55
+src/powercontext/cli/pi.py
+  s_42423b8243f642::t_302a2184a8c18a 25,30,93-114,128-134,150-173
+  s_42423b8243f642::t_9cb24d590a8af8 174
+integrations/zcode/plugins/powercontext/tests/transport.test.mjs
+  s_42423b8243f642::t_302a2184a8c18a 1-63
+.github/actions/cache-npm/action.yml
+  s_42423b8243f642::t_302a2184a8c18a 1-43
+integrations/claude-code/plugins/powercontext/powercontext_lifecycle/git_worktree.py
+  s_42423b8243f642::t_302a2184a8c18a 1-120
+docs/en/docs/develop/http-api.md
+  s_42423b8243f642::t_302a2184a8c18a 108-110,127-135,218
+e2e/bub/tests/test_harbor_job_config.py
+  s_42423b8243f642::t_302a2184a8c18a 26,30,37,50,85-93,219-262,391-424,517-526,567-942
+docs/assets/scenarios/card-domain-ja-light.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+plugins/knowledge-base/ui/app.js
+  s_42423b8243f642::t_302a2184a8c18a 1-733
+.github/workflows/e2e-harness.yml
+  s_42423b8243f642::t_302a2184a8c18a 53,58-59,61-66,70,100,102,105-118,126-139,155,177,185,359,372,377-378,383,400,406,414,429,438,442,446,454,458-459,463,470-471,475,510,528,553,561,610,628,644-647,664,670,679-680,682-687,691,695,699-702,711,798-799,804-809,814,836,846,857
+src/powercontext/builtin/artifacts/atomic_memory/extraction.py
+  s_42423b8243f642::t_302a2184a8c18a 19,25,27,30-33,38,56-57,147-148,173-178,181-184,186-192,194-243
+src/powercontext/builtin/artifacts/atomic_memory/prefixed_extraction.py
+  s_42423b8243f642::t_302a2184a8c18a 1-414
+frontend/knowledge-base/src/pages/Settings.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-90
+docs/zh/rfcs/1715_multi_artifact_dreaming.md
+  s_42423b8243f642::t_302a2184a8c18a 301
+docs/assets/scenarios/card-assistant-en-light.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+docs/zh/docs/develop/http-api.md
+  s_42423b8243f642::t_302a2184a8c18a 117-123,196
+gateway/crates/pc-gateway-auth/src/kimi.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-115
+desktop/src-tauri/capabilities/main.json
+  s_42423b8243f642::t_302a2184a8c18a 10-27,29-30,45
+docs/benchmarks/token-savings/cost-estimate.json
+  s_42423b8243f642::t_302a2184a8c18a 1-260
+src/powercontext/builtin/persistence/context_prepare_diagnostics.py
+  s_42423b8243f642::t_302a2184a8c18a 1-139
+src/powercontext/builtin/runtime/prepared_code.py
+  s_42423b8243f642::t_302a2184a8c18a 162-163,187,194
+desktop/ui/src/app/memory-submissions.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-170
+integrations/dsh/plugins/powercontext/cordis.patch.yml
+  s_42423b8243f642::t_302a2184a8c18a 22
+evaluation/skills/skill-up/evals/cases/empty-search.yaml
+  s_42423b8243f642::t_302a2184a8c18a 160,162,164,166,168,170
+integrations/langchain/src/powercontext_langchain/_prompt_privacy.py
+  s_42423b8243f642::t_302a2184a8c18a 1-73
+evaluation/knowledge_base/fixtures.py
+  s_42423b8243f642::t_302a2184a8c18a 1-341
+docs/zh/docs/develop/interfaces.md
+  s_42423b8243f642::t_302a2184a8c18a 27,132,168-172,301-310
+pc-mate/src/store.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-1256
+docs/en/docs/workflows/repository-code.md
+  s_42423b8243f642::t_302a2184a8c18a 58-60
+integrations/opencode/plugins/powercontext/src/invoke.ts
+  s_42423b8243f642::t_302a2184a8c18a 39
+.gitattributes
+  s_42423b8243f642::t_302a2184a8c18a 6
+integrations/dsh/plugins/powercontext/src/index.ts
+  s_42423b8243f642::t_302a2184a8c18a 29,97,116-120,124-160,207-235,258-264,266-267
+integrations/pi/plugins/powercontext/README.md
+  s_42423b8243f642::t_302a2184a8c18a 20-21,46-52
+docs/zh/design/atomic_memory_one_pass_design.md
+  s_42423b8243f642::t_302a2184a8c18a 1-329
+src/powercontext/builtin/runtime/models.py
+  s_42423b8243f642::t_302a2184a8c18a 145-159,166,219
+docs/en/docs/integrations/workbuddy.md
+  s_42423b8243f642::t_302a2184a8c18a 78,255-258,320-330
+integrations/cindy/plugins/powercontext-hooks/node/worker.cjs
+  s_42423b8243f642::t_302a2184a8c18a 280-290,432-442,696-816,1049-1059,2211-2229,2235-2238,2463,2468
+integrations/opencode/plugins/powercontext/src/index.ts
+  s_42423b8243f642::t_302a2184a8c18a 33,323-351,468-482,484,597-604
+  s_42423b8243f642::t_1d4b1edfea3e0e 605
+src/powercontext/builtin/scope/application.py
+  s_42423b8243f642::t_302a2184a8c18a 143,150-152
+docs/assets/scenarios/card-shared-en-dark.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+src/powercontext/builtin/inference/responses_stream.py
+  s_42423b8243f642::t_302a2184a8c18a 1-410
+gateway/crates/pc-gateway-auth/src/tests.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-713
+integrations/pi/plugins/powercontext/src/scope.ts
+  s_42423b8243f642::t_302a2184a8c18a 20,24-25,34-38,46
+docs/assets/scenarios/card-shared-zh-dark.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+docs/zh/docs/get-started/quickstart.md
+  s_42423b8243f642::t_302a2184a8c18a 10
+scripts/upgrade_release_gate.py
+  s_42423b8243f642::t_302a2184a8c18a 42-44,423-425,427,470,519-521
+scripts/ci_buildx.py
+  s_42423b8243f642::t_302a2184a8c18a 1-118
+gateway/crates/pc-gateway-protocol/src/responses.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-114
+desktop/src-tauri/tests/deployment_identity.rs
+  s_42423b8243f642::t_302a2184a8c18a 90,92,175-179,240,261,366,387,393,413,415,432,692-736
+  s_42423b8243f642::t_4ae722233e1e0b 737
+gateway/crates/pc-gateway-app/tests/fixtures/subscriptions/magpie-gateway.json
+  s_42423b8243f642::t_302a2184a8c18a 1-429
+integrations/dsh/plugins/powercontext/src/config.ts
+  s_42423b8243f642::t_302a2184a8c18a 17,28-29,49,70,144,149
+desktop/tests/installed_ui.py
+  s_42423b8243f642::t_302a2184a8c18a 15,28,40-57,63-64,71,74,79-86,92-96,98,101,105-109,115,139,147,150,152,170-171,173-178,183,186
+.github/workflows/kimi-code-acceptance.yml
+  s_42423b8243f642::t_302a2184a8c18a 36,60-67,71-75,87-93,169
+docs/zh/development/capture-coverage.md
+  s_42423b8243f642::t_302a2184a8c18a 39,64-65,89-105
+integrations/openclaw/README.md
+  s_42423b8243f642::t_302a2184a8c18a 36-49
+.github/workflows/nightly-report.yml
+  s_42423b8243f642::t_302a2184a8c18a 16,24-27
+  s_42423b8243f642::t_68e956d8e6b3b6 28
+pc-mate/src/keynotes.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-1222
+docs/zh/blog/posts/three-days-four-thousand-evaluations.md
+  s_42423b8243f642::t_302a2184a8c18a 8,13,35-65,79-114,122-156,168-189,203-231
+integrations/dsh/plugins/dsh-pet/tests/runtime.test.mjs
+  s_42423b8243f642::t_302a2184a8c18a 137-209,256,360-363,389-392,511-527
+gateway/crates/pc-gateway-protocol/src/gemini.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-347
+docs/assets/scenarios/card-users-en-light.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+.github/actions/cache-pip/action.yml
+  s_42423b8243f642::t_302a2184a8c18a 1-56
+desktop/ui/src/app/useConfirmation.tsx
+  s_42423b8243f642::t_302a2184a8c18a 19-37,41,47-59,74-75,78,80-81,83-113
+docs/benchmarks/token-savings/README.md
+  s_42423b8243f642::t_302a2184a8c18a 1-120
+docs/en/docs/integrations/hermes.md
+  s_42423b8243f642::t_302a2184a8c18a 66-69,86,106-107,109,113-118,141-325,339-344
+src/powercontext/builtin/persistence/migrations/server_resources/versions/v1_5_0_006_source_collection.py
+  s_42423b8243f642::t_302a2184a8c18a 1-29
+src/powercontext/server/dashboard/labels.json
+  s_42423b8243f642::t_302a2184a8c18a 50,452-487,495-502,698-1149
+docs/zh/blog/posts/magpie-gateway-powercontext-memory.md
+  s_42423b8243f642::t_302a2184a8c18a 57-74,106-124,146-175,187-213,260-276,334-344
+REVIEW.md
+  s_42423b8243f642::t_302a2184a8c18a 14-17,47
+desktop/ui/src/app/App.tsx
+  s_42423b8243f642::t_302a2184a8c18a 17-30,32-33,37-43,45-50,52-63,65-85,89-103,105,107-149,151-199,206-213,219,224-252,255,259-260,262,267,269-324,330,338-342,347,352-381,384,408-421,425-435,437-440,446-481,489-491,497,500-551,557-574,577-579,583,585,590,593-595,599-623,630-631,643-645,654-657,659,663-673,677,679-681,683,688-691,693-694,697,699-700,702,707-708,711-716,718-773,777-782,786-800,802-863,865-926,931-1067
+  s_42423b8243f642::t_90961f92a16202 1068
+src/powercontext/builtin/persistence/migrations/server_sources/1.4.0/manifest.json
+  s_42423b8243f642::t_302a2184a8c18a 54-61,103-108,174,227-229,345-366,415-424,447-449
+integrations/opencode/plugins/powercontext/README.md
+  s_42423b8243f642::t_302a2184a8c18a 47-53,56
+.github/workflows/ci-changes.yml
+  s_42423b8243f642::t_302a2184a8c18a 27
+scripts/integration_manifest.py
+  s_42423b8243f642::t_302a2184a8c18a 109,679-693,978-988
+src/powercontext/builtin/processing_status.py
+  s_42423b8243f642::t_302a2184a8c18a 20,24,28-29,37,46,76-81,96,130,136-185,187-242,252,287-299,306-308,314,389,424-426,428-449,451-492,507,511-516,526-538,546-554,561
+docs/en/rfcs/2570-knowledge-base.md
+  s_42423b8243f642::t_302a2184a8c18a 1-499
+.github/actions/upload-ci-diagnostics/artifact-state.test.cjs
+  s_42423b8243f642::t_302a2184a8c18a 1-90
+gateway/crates/pc-gateway-auth/src/qwen.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-102
+docs/zh/development/ci-scope.md
+  s_42423b8243f642::t_302a2184a8c18a 3,8-35,41-42,61-100,105-110,115-116,166,191-228,233,239,241-243,249,254,273,282-283,289-295
+  s_42423b8243f642::t_87e9f6bfe995d2 296
+integrations/codex/plugins/powercontext/hooks/recall.py
+  s_42423b8243f642::t_302a2184a8c18a 27,33-36,52,56-60,62-66,69-72,74,85,102,111-115
+gateway/crates/pc-gateway-core/src/uds_gate_client.rs
+  s_42423b8243f642::t_302a2184a8c18a 26,445,451
+integrations/zcode/plugins/powercontext/tests/scope.test.mjs
+  s_42423b8243f642::t_302a2184a8c18a 18-19,21,26,131-178
+  s_42423b8243f642::t_1a941783f3f227 179-183
+.github/ci-paths.toml
+  s_42423b8243f642::t_7cf68ed90412d2 118,261-263
+  s_42423b8243f642::t_302a2184a8c18a 25-31,45,69-72,80-81,85-86,148,225-226,229,272,278,305-306,311-315
+  s_42423b8243f642::t_c8794771323cb9 264
+docs/en/docs/integrations/langgraph.md
+  s_42423b8243f642::t_302a2184a8c18a 132-134,155-240
+  s_42423b8243f642::t_0ea4df8b7022fb 241
+docs/zh/development/meta.json
+  s_42423b8243f642::t_302a2184a8c18a 6,20
+docs/en/docs/integrations/openclaw.md
+  s_42423b8243f642::t_302a2184a8c18a 28-34,41-47,56,140-144,186-284,295-300
+gateway/crates/pc-gateway-core/src/replay_epoch/store.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-682
+gateway/crates/pc-gateway-auth/src/copilot.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-104
+integrations/hermes/plugins/powercontext/provider.py
+  s_42423b8243f642::t_302a2184a8c18a 40,102,125-128,138,141-150,153,159-169,211-215,404-409,679-684,688,692,699,876-881,885-886,896-907,914-915,919-920,935,937-939,973-979,1117-1120,1433-1436,1443-1445
+docs/assets/render_scenarios.py
+  s_42423b8243f642::t_302a2184a8c18a 1-648
+docs/zh/development/observability.md
+  s_42423b8243f642::t_302a2184a8c18a 18-20,179-183
+gateway/crates/pc-gateway-transport/tests/subscription_response.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-138
+docs/zh/docs/workflows/manage-prompts.md
+  s_42423b8243f642::t_302a2184a8c18a 28,65-72
+integrations/claude-code/plugins/powercontext/powercontext_lifecycle/prompt_privacy.py
+  s_42423b8243f642::t_302a2184a8c18a 24-59,70-73
+frontend/knowledge-base/src/actions/RemoveChunks.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-80
+gateway/crates/pc-gateway-core/src/turn.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-94
+website/README.md
+  s_42423b8243f642::t_21ac0dded3d7aa 15-27,40-52
+  s_42423b8243f642::t_d532a14711c45b 53
+.github/scripts/ci_resource_sampler.py
+  s_42423b8243f642::t_302a2184a8c18a 1-143
+desktop/ui/src/components/ui/badge.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-58
+gateway/crates/pc-gateway-evidence/tests/output.rs
+  s_42423b8243f642::t_302a2184a8c18a 32-39
+integrations/dsh/plugins/powercontext/package.json
+  s_42423b8243f642::t_302a2184a8c18a 73
+src/powercontext/builtin/inference/grok.py
+  s_42423b8243f642::t_302a2184a8c18a 1-183
+integrations/hermes/README.md
+  s_42423b8243f642::t_302a2184a8c18a 45,65,90
+pc-mate/src/app.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-1888
+e2e/bub/tests/test_access_audit.py
+  s_42423b8243f642::t_302a2184a8c18a 267-268,273-286,307
+desktop/src-tauri/src/native_menu.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-183
+gateway/crates/pc-gateway-core/src/http_gate_client.rs
+  s_42423b8243f642::t_302a2184a8c18a 17,43-44,157,161
+docs/zh/development/desktop-delivery-plan.md
+  s_42423b8243f642::t_302a2184a8c18a 159
+LICENSES/oauth.md
+  s_42423b8243f642::t_302a2184a8c18a 1-40
+docs/assets/readme-prompt-rules-ja-light.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+desktop/ui/index.html
+  s_42423b8243f642::t_302a2184a8c18a 17
+docs/zh/development/pydantic-ai-inference.md
+  s_42423b8243f642::t_302a2184a8c18a 86,88-99,103,109,115,119,126-166,168,170-188,192-220,222
+gateway/crates/pc-gateway-core/src/transcript.rs
+  s_42423b8243f642::t_302a2184a8c18a 15,17-23,25-27,29-51,53-60,65-88,99,101,104,107,112,116,118,120,122-124,126-129,131,135-136,139,141,146,148-219,221-252,255-266,272-278,280,284-331,333,340-342,368-369,379,381,388-390,402,408,412-427,432,434-444,448-463,465-478,480-492,500,503,505-506,508,513-515,517-524,528-564,571,580,591-597,609-610,612,615-630,636-641,680-687,689,691-696,700-723,727-750,754-763,766-769,772-785,787-788,791-805,807-843,845-846,848,851,853-868,870-873,877-893,895-900,905,907-913,916-917,919,922,924-926,928,932-935,937-946,948-950,965-971,978-987,995-1014,1017-1026
+src/powercontext/builtin/runtime/_model_usage.py
+  s_42423b8243f642::t_302a2184a8c18a 143,274,407-412
+docs/zh/docs/integrations/minimax.md
+  s_42423b8243f642::t_302a2184a8c18a 101-104
+integrations/pi/plugins/powercontext/tests/scope.spec.ts
+  s_42423b8243f642::t_302a2184a8c18a 17-21,25-43,64-88
+  s_42423b8243f642::t_7aae3ac7e53263 89
+.github/ci-examples/README.md
+  s_42423b8243f642::t_302a2184a8c18a 1-14
+evaluation/knowledge_base/README.md
+  s_42423b8243f642::t_302a2184a8c18a 1-251
+src/powercontext/cli/git_source.py
+  s_42423b8243f642::t_302a2184a8c18a 21,108-154
+  s_42423b8243f642::t_acbbd67171a344 155-156
+docs/en/docs/integrations/zcode.md
+  s_42423b8243f642::t_302a2184a8c18a 87-88,393-395,469,471-478
+gateway/crates/pc-gateway-protocol/src/render.rs
+  s_42423b8243f642::t_302a2184a8c18a 46-55,229-231,265
+e2e/bub/src/powercontext_e2e/runner.py
+  s_42423b8243f642::t_302a2184a8c18a 23,49,452-465
+desktop/src-tauri/src/connections/compatibility.json
+  s_42423b8243f642::t_302a2184a8c18a 18,37,55,73,91,109,127,145,163,181,199,217,235,253,271,289,308,326,345,363,382,401,419,437,455,474,493,511,529,547,566,585,604,624-631,651,671,690,709,728,747,767-773,793,812,831,850,870,890,910,930,950,971,990,1009,1028,1047,1067,1088,1108,1129,1148,1169,1190,1210,1230,1251,1272,1293,1314,1335,1355,1376,1397,1418,1439,1460,1480,1500,1520,1541,1562,1583,1604,1625,1646-2003
+docs/zh/development/memory-layer.md
+  s_42423b8243f642::t_302a2184a8c18a 85-93
+integrations/pi/plugins/powercontext/extensions/powercontext.ts
+  s_42423b8243f642::t_302a2184a8c18a 28-34,82-86,88,103-127,133
+docs/zh/blog/posts/power-system-agent-memory.md
+  s_42423b8243f642::t_302a2184a8c18a 65-104,206-226,267-291,336-361,414-436,443-480
+docs/en/docs/integrations/kimi-code.md
+  s_42423b8243f642::t_302a2184a8c18a 75,109,158-164
+  s_42423b8243f642::t_1552a32e7f0869 165
+gateway/crates/pc-gateway-core/src/prefix_store.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-191
+scripts/ci_cache.py
+  s_42423b8243f642::t_302a2184a8c18a 1-331
+src/powercontext/builtin/artifacts/atomic_memory/service.py
+  s_42423b8243f642::t_302a2184a8c18a 101-102,335,340-342,473-479
+  s_42423b8243f642::t_2e5eedf91c6b6c 480
+src/powercontext/server/dashboard/review_reading.py
+  s_42423b8243f642::t_302a2184a8c18a 14,63
+integrations/claude-code/plugins/powercontext/scripts/statusline.py
+  s_42423b8243f642::t_302a2184a8c18a 35,37,279,282
+integrations/dsh/plugins/powercontext/tests/status-bridge.spec.ts
+  s_42423b8243f642::t_302a2184a8c18a 39
+gateway/crates/pc-gateway-auth/src/codex.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-45
+scripts/desktop_candidate.py
+  s_42423b8243f642::t_302a2184a8c18a 186,332
+integrations/opencode/plugins/powercontext/lib/tui.js
+  s_42423b8243f642::t_302a2184a8c18a 18,20,22-23,250-260,402-412,666-786,1019-1029,1932-1961,2261-2264,2283,2568,2579-2674,2677,2692-2695,2701
+README_CN.md
+  s_42423b8243f642::t_302a2184a8c18a 1-6,8-12,14-29,31,33,35-40,42,44,46,48,50,52-54,56,58,60,62,64-67,69,71,73,75-78,80,82,84,86-87,89-92,94,96-99,101,103-110,112,114,116-119,121,125,127,130,133-134,136,138,141,149-151,161-163,166,170,172,174-175,177,179,181,183,185,187-188,190,192-216,219,221,223,225,227-231,233,235,237-239,241,243-244,246-248,250,252
+src/powercontext/builtin/persistence/atomic_memory_index.py
+  s_42423b8243f642::t_302a2184a8c18a 56,60,250-259,295-300,375-383,396,404-407,411-413,438-458,460-463,823-865,959-969,1129-1130,1132-1133,1159-1166,1182
+docs/en/docs/workflows/atomic-memory.md
+  s_42423b8243f642::t_302a2184a8c18a 187-189,205
+frontend/knowledge-base/src/pages/Retrieval.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-129
+docs/en/development/remote-access-implementation.md
+  s_42423b8243f642::t_302a2184a8c18a 233-239
+docs/zh/docs/integrations/zcode.md
+  s_42423b8243f642::t_302a2184a8c18a 81,341-343,414,416-423
+src/powercontext/builtin/portability/bundle.py
+  s_42423b8243f642::t_302a2184a8c18a 113,116,128,183-184,339-352,547,550,568-573,632-634,658,902,1092-1102,1242-1243,1603-1618,1804,1922-1923,1938-1943,1971-1975,2005,2087,2096,2101-2103,2128,2222-2224
+.env.example
+  s_42423b8243f642::t_302a2184a8c18a 88-91,175-180,229-232
+frontend/knowledge-base/src/actions/Create.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-90
+.github/actions/setup-openapi-generator/action.yml
+  s_42423b8243f642::t_302a2184a8c18a 15,28
+e2e/bub/compose.yaml
+  s_42423b8243f642::t_302a2184a8c18a 24,62-63,75-79,82-84,86
+integrations/workbuddy/plugins/powercontext/hooks/prompt_privacy.py
+  s_42423b8243f642::t_302a2184a8c18a 24-59,70-73
+src/powercontext/builtin/persistence/migrations/server_resources/mysql/versions/v1_6_0.py
+  s_42423b8243f642::t_302a2184a8c18a 1-24
+desktop/ui/src/generated/design-tokens.css
+  s_42423b8243f642::t_302a2184a8c18a 1-221
+src/powercontext/builtin/plugins/writer.py
+  s_42423b8243f642::t_302a2184a8c18a 62,66,236-241,673,721-722,735-736,742,805-810,823
+src/powercontext/builtin/plugins/collector.py
+  s_42423b8243f642::t_302a2184a8c18a 1-238
+.github/actions/setup-bundle-builder/action.yml
+  s_42423b8243f642::t_302a2184a8c18a 1-101
+docs/zh/blog/publishing.md
+  s_42423b8243f642::t_302a2184a8c18a 66-68,84
+integrations/dsh/plugins/powercontext/src/recall.ts
+  s_42423b8243f642::t_302a2184a8c18a 169-172,174-181,183-229,257-259
+src/powercontext/cli/kimi_code.py
+  s_42423b8243f642::t_302a2184a8c18a 36,57,339-361
+  s_42423b8243f642::t_b45768b6bc6968 362
+src/powercontext/cli/dsh.py
+  s_42423b8243f642::t_302a2184a8c18a 27,34,153-241,402-458
+  s_42423b8243f642::t_2e44be53e00767 459
+.github/ci-examples/rust.yml
+  s_42423b8243f642::t_302a2184a8c18a 1-14
+src/powercontext/client/client.py
+  s_42423b8243f642::t_302a2184a8c18a 61-62,206,220,223,239,267,291,444-448,608-612,677-681
+  s_42423b8243f642::t_f155c48eb00e9d 682
+src/powercontext/builtin/plugins/host.py
+  s_42423b8243f642::t_302a2184a8c18a 42,48,52-53,62,70,112-124,131-147,154-156,162-165,179-181,197-198,207-211,220,223,226-227,230,233-234,261-270,278-322,367-368,433-453,455,459,466-467,472-473,475,618,623,629-630,642-645,672-673,684-686,693-699,705,709,746
+docs/en/docs/get-started/meta.json
+  s_42423b8243f642::t_302a2184a8c18a 5
+integrations/dsh/plugins/powercontext/tests/explicit-write-privacy.spec.ts
+  s_42423b8243f642::t_302a2184a8c18a 58
+src/powercontext/builtin/dream/service.py
+  s_42423b8243f642::t_302a2184a8c18a 22,89-93,335-343,350,353,359-360
+tests/test_ci_changes.py
+  s_42423b8243f642::t_2e4ed0de075cc5 42-45,50,59-61,105-109,115,280-281,318,322-325,543-545,574-645
+docs/zh/docs/integrations/pydantic-ai.md
+  s_42423b8243f642::t_302a2184a8c18a 46-48,110-111,121-202
+  s_42423b8243f642::t_610fc9e0407f12 203
+docs/en/docs/operate/inference-protection.md
+  s_42423b8243f642::t_302a2184a8c18a 103
+.github/scripts/pytest_ci_diagnostics.py
+  s_42423b8243f642::t_302a2184a8c18a 1-132
+integrations/opencode/plugins/powercontext/tests/config.spec.ts
+  s_42423b8243f642::t_302a2184a8c18a 17-20,75-163
+  s_42423b8243f642::t_b63b34577b6df6 164
+src/powercontext/cli/transport.py
+  s_42423b8243f642::t_302a2184a8c18a 23,319-353
+desktop/ui/tests/connect-agent-dialog.test.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-110
+plugins/knowledge-base/pc_knowledge_base/sources.py
+  s_42423b8243f642::t_302a2184a8c18a 1-67
+src/powercontext/builtin/inference/gemini_cli.py
+  s_42423b8243f642::t_302a2184a8c18a 1-145
+docs/zh/docs/get-started/configure-models.md
+  s_42423b8243f642::t_302a2184a8c18a 22,43-88
+  s_42423b8243f642::t_3fe1c1f564300d 89
+docs/en/rfcs/2579-plugin-reload-and-apis.md
+  s_42423b8243f642::t_302a2184a8c18a 252-253,256-257,260-262,283,302-304,311-317,351,368-380,383-385,514-515,635
+.github/workflows/pc-mate.yml
+  s_42423b8243f642::t_302a2184a8c18a 1-77
+integrations/claude-code/plugins/powercontext/scripts/workspace_scope.py
+  s_42423b8243f642::t_302a2184a8c18a 16,23,30,32,42-44,46,49-50
+docs/benchmarks/token-savings/cases.md
+  s_42423b8243f642::t_302a2184a8c18a 1-36
+desktop/ui/src/generated/operations.ts
+  s_42423b8243f642::t_302a2184a8c18a 18
+src/powercontext/builtin/artifacts/atomic_memory/search.py
+  s_42423b8243f642::t_302a2184a8c18a 36,75
+src/powercontext/builtin/catalog_changes/models.py
+  s_42423b8243f642::t_302a2184a8c18a 27,49,54,58,63
+docs/zh/docs/workflows/manage-artifact-tags.md
+  s_42423b8243f642::t_302a2184a8c18a 111-113,120
+docs/assets/scenarios/card-handoff-ja-light.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+docs/en/docs/integrations/pydantic-ai.md
+  s_42423b8243f642::t_302a2184a8c18a 47-50,115-117,128-216
+  s_42423b8243f642::t_75f0d04971dcf7 217
+integrations/deepagents/pyproject.toml
+  s_42423b8243f642::t_302a2184a8c18a 1-33
+docs/en/docs/integrations/meta.json
+  s_42423b8243f642::t_302a2184a8c18a 26
+e2e/bub/tests/test_debian_build_mirror.py
+  s_42423b8243f642::t_302a2184a8c18a 1-71
+integrations/dsh/plugins/powercontext/tests/status.spec.ts
+  s_42423b8243f642::t_302a2184a8c18a 58,117-124
+  s_42423b8243f642::t_264b8f91da4898 125-126
+pc-mate/src/triage.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-371
+desktop/ui/src/components/ui/switch.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-47
+docs/assets/scenarios/card-users-ja-dark.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+integrations/workbuddy/plugins/powercontext/scripts/workspace_scope.py
+  s_42423b8243f642::t_302a2184a8c18a 41,205,217-222,226,230-231
+  s_42423b8243f642::t_fe4055389d6b51 232-233
+integrations/openclaw/plugins/memory-powercontext/src/transport.ts
+  s_42423b8243f642::t_302a2184a8c18a 20,147-186
+  s_42423b8243f642::t_298c629742b19d 187-188
+integrations/pydantic-ai/src/powercontext_pydantic_ai/capability.py
+  s_42423b8243f642::t_302a2184a8c18a 44,130-134,235,360-362
+  s_42423b8243f642::t_ca1dedd4d631f4 363
+gateway/crates/pc-gateway-protocol/src/codex.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-41
+src/powercontext/builtin/inference/carrier_checks.py
+  s_42423b8243f642::t_302a2184a8c18a 25,31,72-73,78,92-97,172-248
+  s_42423b8243f642::t_681d342112a2a3 249
+integrations/hermes/plugins/powercontext/git_worktree.py
+  s_42423b8243f642::t_302a2184a8c18a 1-120
+desktop/ui/tests/disable-page-zoom.test.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-46
+docs/en/docs/operate/troubleshoot.md
+  s_42423b8243f642::t_302a2184a8c18a 272
+docs/assets/scenarios/card-knowledge-ja-light.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+evaluation/memory/locomo_plus/metrics.py
+  s_42423b8243f642::t_302a2184a8c18a 30-46,160-162,181,211-222,348-349,351-352,406-408,473-515
+  s_42423b8243f642::t_41ffffbe8dd34d 516-517
+desktop/scripts/prepare-openapi-generator.mjs
+  s_42423b8243f642::t_302a2184a8c18a 50-52,68,75-106
+frontend/knowledge-base/src/pages/Reader.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-314
+docs/zh/docs/integrations/dsh.md
+  s_42423b8243f642::t_302a2184a8c18a 375-376,389-390,411-413,415,504-654,681-704,713,747
+integrations/dsh/plugins/powercontext/src/companion-memory.ts
+  s_42423b8243f642::t_302a2184a8c18a 23
+integrations/dify/plugin/tools/pc_review_get.yaml
+  s_42423b8243f642::t_302a2184a8c18a 1235,1242,1472
+evaluation/skills/skill-up/evals/cases/ordinary-coding.yaml
+  s_42423b8243f642::t_302a2184a8c18a 91,93,95
+gateway/crates/pc-gateway-core/tests/executor_semantics.rs
+  s_42423b8243f642::t_302a2184a8c18a 20,28,30,35,83,91-92,109-114,183,185-195,236,297,300,360,390,400,1650,1712,2634,2690,2705,2711,2715,2719,2729,2755-2756,2759-2765,2776,2779-3047,3068,3082,3086,3158,3179-3182,3189,3353-3358,3360-3366,3369-3392,3395-3397,3403-3407,3510-3597,3600-3601,3648-3649,3690,4322-4326,4661-5001
+docs/zh/development/releasing.md
+  s_42423b8243f642::t_302a2184a8c18a 187,235,311-336
+gateway/crates/pc-gateway-auth/src/managed.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-95
+plugins/knowledge-base/pc_knowledge_base/service.py
+  s_42423b8243f642::t_302a2184a8c18a 1-798
+release/upgrade-support.json
+  s_42423b8243f642::t_302a2184a8c18a 3,6-7
+README.md
+  s_42423b8243f642::t_302a2184a8c18a 1-6,8-12,14-29,31,33,35-40,42,44,46,48,50,52-54,56,58,60,62,64-67,69,71,73,75-78,80,82,84,86-87,89-92,94,96-99,101,103-110,112,114,116-119,121,125,127,130,133-134,136,138,141,149-151,161-163,166,170,172,174-175,177,179,181,183,185,187-188,190,192-216,219,221,223,225,227-231,233,235,237-239,241,243-244,246-248,250,252
+docs/assets/scenarios/card-office-en-dark.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+.github/actions/upload-ci-diagnostics/artifact-state.cjs
+  s_42423b8243f642::t_302a2184a8c18a 1-64
+e2e/bub/src/powercontext_e2e/harbor_agent.py
+  s_42423b8243f642::t_302a2184a8c18a 24,27,58-60,112-125,129-132,134-135,140,143-146,170-213,227-244
+  s_42423b8243f642::t_d81e7073d5acce 245-246
+gateway/crates/pc-gateway-core/tests/executor_network_lifecycle.rs
+  s_42423b8243f642::t_302a2184a8c18a 91,94,115
+frontend/knowledge-base/tsconfig.json
+  s_42423b8243f642::t_302a2184a8c18a 1-19
+integrations/pi/plugins/powercontext/src/recall.ts
+  s_42423b8243f642::t_302a2184a8c18a 65-66,73,93-94,96-113
+docs/assets/scenarios/card-assistant-en-dark.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+integrations/pi/plugins/powercontext/tests/prompt-privacy.spec.ts
+  s_42423b8243f642::t_302a2184a8c18a 32
+docs/en/docs/get-started/install-and-run.md
+  s_42423b8243f642::t_302a2184a8c18a 39-46,93,96,101,134-135,162,165-166,179,182,240,350,354,370
+docs/zh/docs/operate/inference-protection.md
+  s_42423b8243f642::t_302a2184a8c18a 92
+docs/assets/readme-capabilities-zh.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+docs/en/blog/posts/deepseek-harness-powercontext-plugin.md
+  s_42423b8243f642::t_302a2184a8c18a 4-6,9-11,25-26,55-67,81,83-85,88-102,123,130-131,134-135,185,188,193-216,224-226,239,242,245,248,317
+src/powercontext/server/dashboard/session.py
+  s_42423b8243f642::t_302a2184a8c18a 27,74,78,80
+tests/test_ci_pipeline.py
+  s_42423b8243f642::t_2e4ed0de075cc5 37-51,182,202-287,299-356,377,400-422,425,431,436-440,458-459,467-471,478,481-507,510-544,561-566,570-663,813-823
+integrations/dsh/plugins/dsh-pet/lib/index.js
+  s_42423b8243f642::t_302a2184a8c18a 17,281-291,433-443,697-817,1050-1060,1873-1875,1897-1926,2232-2235,2530
+integrations/claude-code/plugins/powercontext/powercontext_lifecycle/scope_binding.py
+  s_42423b8243f642::t_302a2184a8c18a 1-284
+src/powercontext/http/_generated/schema.py
+  s_42423b8243f642::t_302a2184a8c18a 10,520-550,570-575,1036-1091,1244-1268,2102-2108,2112,2138,2148,2151-2165,2172,2176-2179,2188-2211,2213-2248,2250-2281,2283,2286-2292,2296-2298,2302,2304,2316-2325,2328,2331-2337,2339-2344,2347,2349,2358-2392,2394,2396-2426,2433,2437-2439,2442-2445,2447-2448,2456-2484,2486-2492,2494-2514,2516-2517,2519-2520,2522-2542,2551,2554,2560,2565-2566,2574-2620,2622,2624-2630,2632-2640,2642-2692,2694,2704-2709,2714,2719-2720,2725,2731-2749,2751-2763,2766-2767,2771,2776,2778-2823,2825-2826,2828,2832,2834,2840,2846-2883,2885-2897,2900,2902,2913,2915-2963,2965-2966,2968,2972,2974,2979-2980,2986,2988-3054,3057-3059,3063,3065,3070-3071,3075-3107,3112-3120,3123-3125,3129,3131,3136,3143,3145-3163,3165-3169,3174,3177,3187,3193,3195-3203,3205-3209,3214,3217,3222,3234,3236-3262,3265-3267,3273,3275-3279,3283-3284,3289-3293,3296,3298-3313,3316,3322,3325,3341,3343-3355,3357,3362,3365,3375-3378,3382,3385-3396,3398,3403,3406,3415-3419,3422,3425-3434,3439,3452-3457,3460,3463-3470,3472,3477,3480,3483,3490,3495,3498,3500-3505,3507-3509,3514,3516,3518,3525-3527,3529-3542,3544-3545,3548,3550-3552,3554,3561-3565,3568,3570-3581,3583,3587-3588,3590-3592,3594,3601-3602,3606,3608-3616,3619,3625,3628,3631,3639-3640,3643,3645-3651,3653-3655,3660,3663,3667,3674-3675,3678,3680-3688,3690-3692,3696-3701,3703-3705,3707,3714-3718,3721-3756,3759-3763,3765-3767,3770,3773,3780,3782-3793,3795-3800,3802,3804,3808-3809,3813-3817,3819-3824,3827,3829-3913,3917,3919-3932,3935,3940-3941,3943,3952,3956,3958-3973,3976,3982-3983,3985,3988,3995,3999,4001-4013,4015,4020-4021,4023,4033,4037,4040-4051,4053,4058-4059,4073,4076-4088,4090,4094-4096,4098,4108,4112,4115-4349,5439,6578-6611,6614-6618,6622,6624,6632,6636-6654,6657-6663,6665,6672-6673,6676-6680,6683-6684,6690-6691,6694,6696-6698,6700,6705,6707,6715,6718,6720-6722,6725,6731,6733,6741,6744,6746-6748,6751,6757-6758,6765,6768,6770-6772,6775,6781-6782,6789,6792,6794-6796,6798-6799,6804-6806,6814,6817,6819-6821,6823-6824,6830-6831,6839,6842,6844-6846,6848-6850,6855-6866,6868,6877,6880,6882-6884,6887,6889,6893-6894,6901,7127,7368,7392,8497-8813,8818-8822,8825,8827-8829,8833-8834,8836,8838-8848,8852-8864,8866-8877,8879-8882,8884,8888,8897,8910-8967,8981-8986,9811-10037,10040,10042-10048,10052,10054,10056-10088,10090-10100,10105-10148,10850,10875-10886,10915-10992,11001,11163-11193,11213-11275,12017-12030,12074-12097,12190-12192,12248-12306,15276-15297,15384,15392-15394,15401,15410-15422,15429,15463,15491,15527,15919-15957,15983-16043,16776,16781,16795
+docs/benchmarks/token-savings/request-counts.md
+  s_42423b8243f642::t_302a2184a8c18a 1-38
+src/powercontext/server/dashboard/context_diagnostics.py
+  s_42423b8243f642::t_302a2184a8c18a 1-350
+evaluation/knowledge_base/legacy-baseline.json
+  s_42423b8243f642::t_302a2184a8c18a 1-34
+frontend/knowledge-base/package.json
+  s_42423b8243f642::t_302a2184a8c18a 1-27
+desktop/ui/src/components/ui/button.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-116
+integrations/dsh/plugins/powercontext/tests/mcp.spec.ts
+  s_42423b8243f642::t_302a2184a8c18a 128-129,156-157,181-182
+.github/actions/setup-buildx/action.yml
+  s_42423b8243f642::t_302a2184a8c18a 1-28
+gateway/crates/pc-gateway-core/tests/core_rpc_recovery.rs
+  s_42423b8243f642::t_302a2184a8c18a 20-21,64,66-70
+pc-mate/src/outbox.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-668
+docs/assets/scenarios/card-plugins-zh-light.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+evaluation/skills/skill-up/evals/fixtures/mcp/powercontext-default.json
+  s_42423b8243f642::t_302a2184a8c18a 255,258,261,264,267
+docs/assets/scenarios/card-shared-ja-dark.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+integrations/deepagents/README.md
+  s_42423b8243f642::t_302a2184a8c18a 1-42
+integrations/langchain/src/powercontext_langchain/middleware.py
+  s_42423b8243f642::t_302a2184a8c18a 34,135,180-185,236-237
+  s_42423b8243f642::t_432930e6f7fdf1 238-239
+integrations/openclaw/plugins/memory-powercontext/src/prompt-privacy.ts
+  s_42423b8243f642::t_302a2184a8c18a 1-51
+evaluation/memory/locomo_plus/README.md
+  s_42423b8243f642::t_302a2184a8c18a 303-326
+desktop/scripts/prepare-openapi-generator.test.mjs
+  s_42423b8243f642::t_302a2184a8c18a 108-141
+docs/zh/docs/integrations/hermes.md
+  s_42423b8243f642::t_302a2184a8c18a 64-66,82,101-102,104,108-111,130-311,324-329
+integrations/codex/plugins/powercontext/settings.py
+  s_42423b8243f642::t_302a2184a8c18a 28-29,49,52,223-244
+  s_42423b8243f642::t_ec9be2978f620a 245
+docs/zh/docs/integrations/langgraph.md
+  s_42423b8243f642::t_302a2184a8c18a 123-125,142-220
+  s_42423b8243f642::t_2655865c2aeb15 221
+pc-mate/src/runner/opencode.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-175
+.github/actions/upload-ci-diagnostics/README.md
+  s_42423b8243f642::t_302a2184a8c18a 1-11
+docs/benchmarks/token-savings/results.json
+  s_42423b8243f642::t_302a2184a8c18a 1-3854
+e2e/bub/Dockerfile
+  s_42423b8243f642::t_302a2184a8c18a 27-31,48,53-54
+integrations/codex/plugins/powercontext/powercontext_lifecycle/user_prompt_submit.py
+  s_42423b8243f642::t_302a2184a8c18a 1-667
+gateway/crates/pc-gateway-core/tests/live_context_check.rs
+  s_42423b8243f642::t_302a2184a8c18a 91
+src/powercontext/server/dashboard/page.py
+  s_42423b8243f642::t_302a2184a8c18a 295-305,332-333
+docs/en/development/capture-coverage.md
+  s_42423b8243f642::t_302a2184a8c18a 41,68-69,94-116
+gateway/crates/pc-gateway-app/tests/gateway_behaviors.rs
+  s_42423b8243f642::t_302a2184a8c18a 27-31,65-68,93-98,100-105,107-113,128-159,192-224,234-235,241,245,248,297,370-380,589-806,930-1114,1195-1387,1402-1491,1568-2084
+plugins/knowledge-base/pc_knowledge_base/__init__.py
+  s_42423b8243f642::t_302a2184a8c18a 1-15
+src/powercontext/builtin/inference/kimi.py
+  s_42423b8243f642::t_302a2184a8c18a 1-142
+gateway/crates/pc-gateway-app/src/main.rs
+  s_42423b8243f642::t_302a2184a8c18a 28,44,51,60,72,74-75,86-128,143-164,184-198,254-293,299,303-308,314-316,337,339,363,368-404,415,456,458,462-463
+gateway/crates/pc-gateway-transport/src/reqwest_transport.rs
+  s_42423b8243f642::t_302a2184a8c18a 34-36,54-56,64-78,90-96,131,135-138,173-260,264-265
+docker/Dockerfile
+  s_42423b8243f642::t_302a2184a8c18a 22,25,27-28
+.github/workflows/build-artifacts.yml
+  s_42423b8243f642::t_302a2184a8c18a 58-59,80,103-104,117,127,129-161,182-186
+docs/assets/scenarios/card-users-zh-dark.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+docs/en/docs/workflows/source-plugins.md
+  s_42423b8243f642::t_302a2184a8c18a 3,8-9,11-15,17-18,20,22-52,55,57-60,63-81,84,87-89,92-94,96,98-99,101-103,106-138,141-142,145,148-151,154-184,186-226
+integrations/dsh/plugins/powercontext/tests/e2e/unscoped-session.spec.ts
+  s_42423b8243f642::t_302a2184a8c18a 77
+docs/en/blog/posts/building-durable-project-context.md
+  s_42423b8243f642::t_302a2184a8c18a 32-48,68-92,114-131,148-156,176-189,226-248,274-287
+pc-mate/src/sources/feishu.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-776
+docs/en/docs/workflows/topic-memory.md
+  s_42423b8243f642::t_302a2184a8c18a 257-259
+pc-mate/src/site.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-293
+docs/zh/development/desktop-release-publication.md
+  s_42423b8243f642::t_302a2184a8c18a 51
+desktop/src-tauri/build.rs
+  s_42423b8243f642::t_302a2184a8c18a 18-22,42,66
+docs/en/docs/integrations/index.md
+  s_42423b8243f642::t_302a2184a8c18a 71-89,91-126,156
+docs/assets/scenarios/card-office-zh-light.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+src/powercontext/cli/system.py
+  s_42423b8243f642::t_302a2184a8c18a 25,102,104,106,210-255,293-298,311-313,447-467,1271-1302,1486-1497,1604-1659,1859-1911
+  s_42423b8243f642::t_8ac54efb7a8d74 1912
+scripts/publish_desktop_release.py
+  s_42423b8243f642::t_302a2184a8c18a 402
+docs/zh/blog/posts/deepseek-harness-powercontext-plugin.md
+  s_42423b8243f642::t_302a2184a8c18a 4-6,9-11,24-25,53-65,77-96,115,122-123,126-127,173,176,181-204,211-213,226,229,232,235,302
+integrations/codex/plugins/powercontext/hooks/token_savings.py
+  s_42423b8243f642::t_302a2184a8c18a 35,42-48,51,290,293
+docs/zh/docs/operate/meta.json
+  s_42423b8243f642::t_302a2184a8c18a 6
+integrations/hermes/plugins/powercontext/prompt_privacy.py
+  s_42423b8243f642::t_302a2184a8c18a 1-73
+.github/actions/setup-python-env/README.md
+  s_42423b8243f642::t_302a2184a8c18a 1-31
+src/powercontext/builtin/plugins/manifest.py
+  s_42423b8243f642::t_302a2184a8c18a 31,33,37,42-43,56,61-63,69-114,120-121,128,133,146-147,149-152,155-161,163,167,177-182,185-190,196,204,224-244,249
+desktop/scripts/windows-smoke.ps1
+  s_42423b8243f642::t_302a2184a8c18a 24-25,30,34-35,38,41-47,49-51,54
+docs/zh/rfcs/2570-knowledge-base.md
+  s_42423b8243f642::t_302a2184a8c18a 1-423
+desktop/ui/tests/settings.test.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-156
+src/powercontext/builtin/persistence/migrations/revision_names.py
+  s_42423b8243f642::t_302a2184a8c18a 39,42-43,48-50,56
+gateway/crates/pc-gateway-app/Cargo.toml
+  s_42423b8243f642::t_302a2184a8c18a 28
+docs/en/docs/develop/interfaces.md
+  s_42423b8243f642::t_302a2184a8c18a 27,149,186-190,330-334,338-346
+.github/workflows/native-service.yml
+  s_42423b8243f642::t_302a2184a8c18a 84,140,222
+docs/zh/docs/operate/install-gateway.md
+  s_42423b8243f642::t_302a2184a8c18a 1-120
+frontend/knowledge-base/src/components/SearchHit.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-57
+docs/assets/scenarios/card-plugins-zh-dark.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+integrations/openclaw/plugins/memory-powercontext/src/lifecycle.test.ts
+  s_42423b8243f642::t_302a2184a8c18a 25,175-179,181-189,191-201,212-213,279-346,652-672,786-843
+  s_42423b8243f642::t_fab8f0b8bbf29d 844-846
+examples/source_plugins/tickets/plugin.py
+  s_42423b8243f642::t_302a2184a8c18a 1-173
+docs/en/docs/integrations/minimax.md
+  s_42423b8243f642::t_302a2184a8c18a 101-104
+integrations/kimi-code/plugins/powercontext/shared/git-worktree.mjs
+  s_42423b8243f642::t_302a2184a8c18a 1-128
+gateway/crates/pc-gateway-app/src/ingress.rs
+  s_42423b8243f642::t_302a2184a8c18a 18,26-28,34-36,149-450,517-527,529-533,537,586,596-604,606-613,635-643,658-693,695-710,713-739,741,744-745,747-749,754,756,758-760,778-784,1055-1076,1087-1088,1110-1161,1164-1204,1207,1209,1215-1299,1308-1446,1697-1700,1709-1711,1773-1779,1789,1802-1804,1807-1808,1811-1816,1821-1823,1865-1869,1878,1885-1886,1901-1968,2241-2594,2899-3031,3061-3085,3087,3090,3094,3096,3115,3121,3125,3127,3131,3147,3150,3154,3165-3166,3186,3190,3198,3209
+integrations/codex/plugins/powercontext/powercontext_lifecycle/scope_binding.py
+  s_42423b8243f642::t_302a2184a8c18a 1-284
+docs/assets/scenarios/card-office-zh-dark.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+docs/en/docs/integrations/dify.md
+  s_42423b8243f642::t_302a2184a8c18a 27-45
+pc-mate/src/main.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-20
+src/powercontext/builtin/inference/privacy.py
+  s_42423b8243f642::t_302a2184a8c18a 69-76,82-84,89-94,146-147,229-230,367-368,395-398,407-413,417,425-427,446-455,461,475-482
+docs/en/blog/posts/power-system-agent-memory.md
+  s_42423b8243f642::t_302a2184a8c18a 59-98,200-220,261-285,331-356,409-431,437-474
+desktop/ui/src/generated/ipc.ts
+  s_42423b8243f642::t_302a2184a8c18a 85,87,89,214-222
+e2e/bub/src/powercontext_e2e/models.py
+  s_42423b8243f642::t_302a2184a8c18a 93
+.github/actions/setup-upgrade-oceanbase/action.yml
+  s_42423b8243f642::t_302a2184a8c18a 11,20
+desktop/ui/tests/ui-field.test.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-74
+scripts/build_intel_managed_wheel.py
+  s_42423b8243f642::t_302a2184a8c18a 354
+.github/actions/cache-restore/action.yml
+  s_42423b8243f642::t_302a2184a8c18a 1-58
+docs/zh/docs/workflows/knowledge-base.md
+  s_42423b8243f642::t_302a2184a8c18a 1-214
+Makefile
+  s_42423b8243f642::t_302a2184a8c18a 1-3,25,41-44,47,61,74,78-87,91,97,109,129,131,134,210,227,232,244,255,263,269,281,299,324,358-367
+src/powercontext/builtin/inference/models.py
+  s_42423b8243f642::t_302a2184a8c18a 19,107-136
+src/powercontext/builtin/persistence/records.py
+  s_42423b8243f642::t_302a2184a8c18a 100-107,109,148,168,649-650,918-919,925
+integrations/dify/plugin/tools/pc_skill_generate.yaml
+  s_42423b8243f642::t_302a2184a8c18a 1363,1370,1602
+docs/assets/readme-prompt-rules-ja-dark.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+src/powercontext/cli/openclaw.py
+  s_42423b8243f642::t_302a2184a8c18a 89-154,270-275,278-280,293-299,330,333,338,358-360,369-370,375
+integrations/dsh/plugins/powercontext/tests/e2e/call-through.spec.ts
+  s_42423b8243f642::t_302a2184a8c18a 140
+frontend/knowledge-base/src/components/ProcessingWatcher.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-64
+docs/zh/docs/integrations/dify.md
+  s_42423b8243f642::t_302a2184a8c18a 27-42
+scripts/ci_package_cache.py
+  s_42423b8243f642::t_302a2184a8c18a 1-530
+docs/assets/scenarios/card-office-en-light.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+integrations/workbuddy/plugins/powercontext/hooks/workbuddy_powercontext_hook.py
+  s_42423b8243f642::t_302a2184a8c18a 16-17
+docs/zh/docs/integrations/claude-code.md
+  s_42423b8243f642::t_302a2184a8c18a 117-119,140-143,224-226,229-234,250,253,256-260
+integrations/zcode/plugins/powercontext/shared/scope.mjs
+  s_42423b8243f642::t_302a2184a8c18a 20,41-42,44-51,54-58,68-72
+gateway/crates/pc-gateway-protocol/src/json.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-75
+src/powercontext/ops/__init__.py
+  s_42423b8243f642::t_302a2184a8c18a 17-20,23-37
+src/powercontext/builtin/inference/model_payload.py
+  s_42423b8243f642::t_302a2184a8c18a 31-39,212-217,338-341
+docs/en/development/processing-failures.md
+  s_42423b8243f642::t_302a2184a8c18a 68-69,75,82,86,110-111,116,121,137-155
+  s_42423b8243f642::t_d7b62a6f41a560 156
+docs/en/rfcs/1435_explainable_prepared_context_receipts.md
+  s_42423b8243f642::t_302a2184a8c18a 340-356,446-448,451,490
+src/powercontext/builtin/plugins/observations.py
+  s_42423b8243f642::t_302a2184a8c18a 1-78
+.github/workflows/gateway.yml
+  s_42423b8243f642::t_302a2184a8c18a 32-34,40-43,45-46,49,51-56,65,71-72,76-106,111-116,119,124-134
+desktop/ui/src/app/preview-mode.ts
+  s_42423b8243f642::t_302a2184a8c18a 1-33
+desktop/ui/src/app/SettingsPage.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-273
+docs/assets/scenarios/card-domain-zh-dark.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+docs/zh/docs/integrations/meta.json
+  s_42423b8243f642::t_302a2184a8c18a 26
+src/powercontext/server/dashboard/presenters.py
+  s_42423b8243f642::t_302a2184a8c18a 53-59
+gateway/crates/pc-gateway-auth/src/http.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-121
+src/powercontext/builtin/tags.py
+  s_42423b8243f642::t_302a2184a8c18a 31-35,78-84,120,125,143
+docs/en/development/released-schema-capture.md
+  s_42423b8243f642::t_302a2184a8c18a 15-21
+docs/en/development/issue-pr-policy.md
+  s_42423b8243f642::t_302a2184a8c18a 1-266
+integrations/claude-code/plugins/powercontext/powercontext_lifecycle/user_prompt_submit.py
+  s_42423b8243f642::t_302a2184a8c18a 1-667
+docs/assets/scenarios/card-plugins-ja-dark.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+desktop/ui/src/app/ErrorFeedback.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-68
+src/powercontext/builtin/persistence/tables.py
+  s_42423b8243f642::t_302a2184a8c18a 860-868,870-910,1169-1170,1395-1425,1536
+docs/en/docs/integrations/langchain.md
+  s_42423b8243f642::t_302a2184a8c18a 68-70,95-97,125-198
+  s_42423b8243f642::t_907376e8fa7a21 199
+desktop/ui/tests/ui-tooltip.test.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-49
+pc-mate/src/cli.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-560
+docs/assets/scenarios/card-knowledge-en-dark.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+pc-mate/settings.example.yaml
+  s_42423b8243f642::t_302a2184a8c18a 1-140
+desktop/src-tauri/tauri.macos.conf.json
+  s_42423b8243f642::t_302a2184a8c18a 3-25
+docs/zh/blog/posts/harbor-context-evaluation-harness.md
+  s_42423b8243f642::t_302a2184a8c18a 29-54,64-92,106-139,153-187
+docs/assets/scenarios/card-users-zh-light.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+desktop/ui/src/app/ConnectionRequiredGuide.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-69
+desktop/ui/src/app/TopBar.tsx
+  s_42423b8243f642::t_302a2184a8c18a 17-35,38-39,41-42,49,51-57,59,65,67-70,73,75-94,96-117,119-125,128,133,139,142-146,148-154,156-157,159-172,174-219,221-236,240-244,248-432
+docs/en/docs/integrations/evaluation.md
+  s_42423b8243f642::t_302a2184a8c18a 16-22
+.github/actions/check-license/action.yml
+  s_42423b8243f642::t_302a2184a8c18a 1-48
+docs/en/blog/posts/harbor-context-evaluation-harness.md
+  s_42423b8243f642::t_302a2184a8c18a 29-54,64-92,106-139,153-187
+src/powercontext/server/dashboard/content.py
+  s_42423b8243f642::t_302a2184a8c18a 260-267,276,279-336
+integrations/dsh/plugins/powercontext/tests/automatic-path.spec.ts
+  s_42423b8243f642::t_302a2184a8c18a 20,23,63-64,66-68,75-78,88,91,93-94,121-132,136-138,142,169,511-597
+  s_42423b8243f642::t_45036ce606e9a0 598
+scripts/dashboard_processing_browser.cjs
+  s_42423b8243f642::t_302a2184a8c18a 1-308
+integrations/opencode/plugins/powercontext/src/transport.ts
+  s_42423b8243f642::t_302a2184a8c18a 20,147-186
+  s_42423b8243f642::t_8582cdf089a15c 187-188
+desktop/ui/src/app/LocalServiceDeploymentDialog.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-181
+src/powercontext/builtin/inference/oauth.py
+  s_42423b8243f642::t_302a2184a8c18a 1-220
+gateway/crates/pc-gateway-app/src/connection.rs
+  s_42423b8243f642::t_302a2184a8c18a 45-50,209,495-556,576-580,629,1268-1322
+  s_42423b8243f642::t_fdb4f9b7f731a4 1323-1328
+docs/assets/scenarios/card-users-ja-light.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+docs/en/docs/workflows/manage-artifact-tags.md
+  s_42423b8243f642::t_302a2184a8c18a 116-118,126-128
+plugins/knowledge-base/pc_knowledge_base/content.py
+  s_42423b8243f642::t_302a2184a8c18a 1-471
+evaluation/knowledge_base/legacy.py
+  s_42423b8243f642::t_302a2184a8c18a 1-61
+scripts/check_workflow_actions.py
+  s_42423b8243f642::t_302a2184a8c18a 131-134
+evaluation/knowledge_base/dependencies.json
+  s_42423b8243f642::t_302a2184a8c18a 1-142
+frontend/knowledge-base/src/hooks.ts
+  s_42423b8243f642::t_302a2184a8c18a 1-289
+docs/zh/docs/get-started/manual-start.md
+  s_42423b8243f642::t_302a2184a8c18a 52,182,217
+.github/actions/cache/action.yml
+  s_42423b8243f642::t_302a2184a8c18a 1-63
+docs/zh/development/managed-resource-production.md
+  s_42423b8243f642::t_302a2184a8c18a 41-46
+desktop/ui/src/app/preview-data.ts
+  s_42423b8243f642::t_302a2184a8c18a 1-182
+frontend/knowledge-base/src/components/Markdown.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-72
+desktop/ui/src/app/service-agent-model.ts
+  s_42423b8243f642::t_302a2184a8c18a 1-81
+integrations/bub/src/powercontext_bub/plugin.py
+  s_42423b8243f642::t_302a2184a8c18a 37,45-51,59-60,97-99,161,166,228-237,246,256-265,267,323-338,382-383
+integrations/cindy/src/worker.ts
+  s_42423b8243f642::t_302a2184a8c18a 20,196,199
+docs/assets/readme-architecture-en-dark.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+gateway/crates/pc-gateway-app/tests/binary_cli.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-41
+src/powercontext/cli/archive.py
+  s_42423b8243f642::t_302a2184a8c18a 56,166-168,172-174,179-181,184-186,191-195,209,227-230
+.gitignore
+  s_42423b8243f642::t_302a2184a8c18a 3-5,289-291
+docs/en/development/observability.md
+  s_42423b8243f642::t_302a2184a8c18a 17-20,186-191
+scripts/ci_node_mirror.mjs
+  s_42423b8243f642::t_302a2184a8c18a 1-144
+.github/actions/cache-save/action.yml
+  s_42423b8243f642::t_302a2184a8c18a 1-48
+gateway/crates/pc-gateway-protocol/tests/subscription_protocol.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-244
+scripts/ci_ubuntu_packages.py
+  s_42423b8243f642::t_302a2184a8c18a 1-110
+docs/zh/docs/workflows/review-dream-revisions.md
+  s_42423b8243f642::t_302a2184a8c18a 12,90
+  s_42423b8243f642::t_cbccb2f0af4a2b 91
+docs/en/docs/integrations/codex.md
+  s_42423b8243f642::t_302a2184a8c18a 70-73,173-176,323-326,328-332,404-405,407-408,422-423,425,434-436,563-573
+  s_42423b8243f642::t_169f50e46653df 574
+integrations/dify/plugin/powercontext_dify/contract.json
+  s_42423b8243f642::t_302a2184a8c18a 2,1704-1705,1776,1785,1814,3008,5182,5187
+desktop/scripts/icons.mjs
+  s_42423b8243f642::t_302a2184a8c18a 18,24-33,36-39,42,46-75,81
+docs/assets/scenarios/card-plugins-ja-light.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+e2e/bub/README.md
+  s_42423b8243f642::t_302a2184a8c18a 514-515,570-591,603-607,612-615
+  s_42423b8243f642::t_af343bec6c40b0 616
+integrations/bub/src/powercontext_bub/_prompt_privacy.py
+  s_42423b8243f642::t_302a2184a8c18a 1-73
+integrations/openclaw/plugins/memory-powercontext/src/recall-query.spec.ts
+  s_42423b8243f642::t_302a2184a8c18a 1-39
+src/powercontext/server/dashboard/prompts_editor.py
+  s_42423b8243f642::t_302a2184a8c18a 1-192
+docs/zh/docs/operate/database-migrations.md
+  s_42423b8243f642::t_302a2184a8c18a 17-18,81-82,124-126,128-129,146-147,149,152-153,164,167,170-171,180-247,667-672
+integrations/dsh/plugins/powercontext/src/git-worktree.ts
+  s_42423b8243f642::t_302a2184a8c18a 1-128
+integrations/kimi-code/plugins/powercontext/tests/plugin.test.mjs
+  s_42423b8243f642::t_302a2184a8c18a 18,20,29-31,57-58,124-125,278-279,281,305,326,583-623,635
+examples/source_plugins/images/plugin.py
+  s_42423b8243f642::t_302a2184a8c18a 1-87
+MAINTAINERS.md
+  s_42423b8243f642::t_302a2184a8c18a 1-93
+docs/zh/rfcs/1435_explainable_prepared_context_receipts.md
+  s_42423b8243f642::t_302a2184a8c18a 307-321,403-404,406-407,442
+integrations/opencode/plugins/powercontext/tests/guidance.spec.ts
+  s_42423b8243f642::t_302a2184a8c18a 40-45
+plugins/knowledge-base/README.md
+  s_42423b8243f642::t_302a2184a8c18a 1-19
+src/powercontext/builtin/runtime/prepare_diagnostics.py
+  s_42423b8243f642::t_302a2184a8c18a 1-160
+scripts/release_version.py
+  s_42423b8243f642::t_302a2184a8c18a 63-64
+integrations/hermes/plugins/powercontext/helpers.py
+  s_42423b8243f642::t_302a2184a8c18a 24,43,165-167,182
+frontend/knowledge-base/README.md
+  s_42423b8243f642::t_302a2184a8c18a 1-25
+integrations/zcode/plugins/powercontext/shared/git-worktree.mjs
+  s_42423b8243f642::t_302a2184a8c18a 1-128
+docs/en/blog/publishing.md
+  s_42423b8243f642::t_302a2184a8c18a 66,68,86
+gateway/crates/pc-gateway-transport/Cargo.toml
+  s_42423b8243f642::t_302a2184a8c18a 24,31-33
+e2e/bub/tests/test_bub_prompt_privacy.py
+  s_42423b8243f642::t_302a2184a8c18a 1-162
+.github/actions/upload-ci-diagnostics/action.yml
+  s_42423b8243f642::t_302a2184a8c18a 1-136
+docs/en/docs/workflows/review-dream-revisions.md
+  s_42423b8243f642::t_302a2184a8c18a 90-91
+integrations/pi/plugins/powercontext/src/transport.ts
+  s_42423b8243f642::t_302a2184a8c18a 20,147-186
+  s_42423b8243f642::t_0f61468217b92d 187-188
+docs/en/development/managed-resource-production.md
+  s_42423b8243f642::t_302a2184a8c18a 50-58
+.github/workflows/zcode-acceptance.yml
+  s_42423b8243f642::t_302a2184a8c18a 171
+desktop/.gitignore
+  s_42423b8243f642::t_302a2184a8c18a 2,6
+docs/assets/readme-architecture-ja-dark.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+gateway/crates/pc-gateway-app/src/default_steering.txt
+  s_42423b8243f642::t_302a2184a8c18a 1
+integrations/openclaw/plugins/memory-powercontext/src/lifecycle.ts
+  s_42423b8243f642::t_302a2184a8c18a 23,35,43-44,49,62-111,172-182,188-201,206-217,220-223,233,272-273,290,491,515,571-572,579,592
+pc-mate/src/case.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-1029
+src/powercontext/http/_generated/operations.py
+  s_42423b8243f642::t_302a2184a8c18a 30,55-56,97,147,222,226-236,251,715-738,1024-1052,1642,1663,1672-1930,2454-2483
+  s_42423b8243f642::t_8880e8bbbbcc6a 2484
+integrations/cindy/README.md
+  s_42423b8243f642::t_302a2184a8c18a 34
+CONTRIBUTING.md
+  s_42423b8243f642::t_302a2184a8c18a 8-11,104-109,122-126,142-152
+  s_42423b8243f642::t_1efc2d33c54115 153
+docs/assets/scenarios/card-knowledge-zh-dark.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+docs/zh/docs/integrations/codex.md
+  s_42423b8243f642::t_302a2184a8c18a 59-61,144,275-277,279-281,348-349,351-353,364-365,373-374,493-503
+  s_42423b8243f642::t_cac75e509cb906 504
+evaluation/skills/skill-up/evals/cases/failed-save.yaml
+  s_42423b8243f642::t_302a2184a8c18a 113,115,117
+desktop/ui/src/components/ui/accordion.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-108
+gateway/crates/pc-gateway-core/tests/real_core_rpc_recovery.rs
+  s_42423b8243f642::t_302a2184a8c18a 20,43,48-53,106-108,150,226,230,232-236,238,250-254,274,276,278-286,292-293,295,332-521
+  s_42423b8243f642::t_366eb6179e8392 522
+desktop/ui/src/main.tsx
+  s_42423b8243f642::t_302a2184a8c18a 20-22,24-35
+release/notes/powercontext-v1.6.1.md
+  s_42423b8243f642::t_302a2184a8c18a 1-37
+integrations/deepagents/examples/quickstart.py
+  s_42423b8243f642::t_302a2184a8c18a 1-81
+scripts/capture_release_schema.py
+  s_42423b8243f642::t_302a2184a8c18a 154-165,168,173
+.github/pull_request_template.md
+  s_42423b8243f642::t_302a2184a8c18a 34
+integrations/dsh/plugins/powercontext/README.md
+  s_42423b8243f642::t_302a2184a8c18a 49-50,80-82,132-134
+docs/assets/readme-architecture-ja-light.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+frontend/knowledge-base/src/actions/index.ts
+  s_42423b8243f642::t_302a2184a8c18a 1-24
+desktop/src-tauri/src/transport/operations.json
+  s_42423b8243f642::t_302a2184a8c18a 2
+docs/assets/render_architecture.py
+  s_42423b8243f642::t_302a2184a8c18a 1-259
+evaluation/skills/skill-up/evals/cases/explicit-save.yaml
+  s_42423b8243f642::t_302a2184a8c18a 97,99,101
+integrations/capabilities.toml
+  s_42423b8243f642::t_302a2184a8c18a 107,119,122,340,352,355,738-740,905-917,1011,1036,1093-1103,1113,1124,1135,1146,1217,1229,1232
+src/powercontext/server/dashboard/api.py
+  s_42423b8243f642::t_302a2184a8c18a 175-193
+docs/zh/docs/get-started/install-and-run.md
+  s_42423b8243f642::t_302a2184a8c18a 39-46,93,96,101,134-135,162,165-166,179,182,240,343,347,363
+desktop/ui/src/app/context.ts
+  s_42423b8243f642::t_302a2184a8c18a 19-26,66-74,79-93,95-106
+integrations/pi/plugins/powercontext/src/prompt-privacy.ts
+  s_42423b8243f642::t_302a2184a8c18a 24-38
+gateway/crates/pc-gateway-auth/src/gemini.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-108
+integrations/lifecycle/prompt-privacy.ts
+  s_42423b8243f642::t_302a2184a8c18a 21-35
+.github/actions/setup-python-env/action.yml
+  s_42423b8243f642::t_302a2184a8c18a 13-24,34-45,54-59,61,66-68,70-108,111-116,118-132
+docs/assets/scenarios/card-shared-zh-light.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+desktop/ui/src/components/ui/textarea.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-37
+frontend/knowledge-base/src/styles.scss
+  s_42423b8243f642::t_302a2184a8c18a 1-186
+.github/actions/setup-mise/action.yml
+  s_42423b8243f642::t_302a2184a8c18a 1-78
+src/powercontext/cli/installation.py
+  s_42423b8243f642::t_302a2184a8c18a 208-236
+gateway/crates/pc-gateway-core/src/lib.rs
+  s_42423b8243f642::t_302a2184a8c18a 33,35,37-38,45-47
+docs/en/docs/operate/meta.json
+  s_42423b8243f642::t_302a2184a8c18a 6
+src/powercontext/builtin/runtime/atomic_memory.py
+  s_42423b8243f642::t_302a2184a8c18a 109,118,371-372,380-381,408-410,418-426,645,747,857,903,1164,1180,1182-1185,1201-1204,1213-1216,1228-1229,1237,1243-1244,1249-1259,1372,1382-1384
+.github/actions/setup-rust-toolchain/action.yml
+  s_42423b8243f642::t_302a2184a8c18a 1-51
+docs/assets/scenarios/card-handoff-zh-dark.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+src/powercontext/builtin/persistence/tags.py
+  s_42423b8243f642::t_302a2184a8c18a 41,54,57,126-127,136-137,182-186,195,225
+.github/actions/setup-rust-cache/action.yml
+  s_42423b8243f642::t_302a2184a8c18a 1-82
+gateway/crates/pc-gateway-auth/src/store.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-132
+e2e/bub/container-entrypoint.sh
+  s_42423b8243f642::t_302a2184a8c18a 37-63
+docs/en/docs/integrations/pi.md
+  s_42423b8243f642::t_302a2184a8c18a 39-40,51-53,100-253,260,288-289,293,296-303,318-328,336,338
+src/powercontext/builtin/persistence/migrations/server_resources/mysql/versions/v1_5_0_006.py
+  s_42423b8243f642::t_302a2184a8c18a 1-24
+docs/assets/scenarios/card-handoff-ja-dark.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+docs/assets/scenarios/card-shared-ja-light.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+integrations/cindy/tests/hooks.test.cjs
+  s_42423b8243f642::t_302a2184a8c18a 239-273
+docs/en/blog/posts/three-days-four-thousand-evaluations.md
+  s_42423b8243f642::t_302a2184a8c18a 8,13,35-65,79-114,122-156,168-189,203-231
+evaluation/skills/skill-up/evals/fixtures/mcp/powercontext-failed-save.json
+  s_42423b8243f642::t_302a2184a8c18a 245,248,251,254,257
+docs/en/docs/workflows/manage-prompts.md
+  s_42423b8243f642::t_302a2184a8c18a 36-47
+docs/zh/docs/workflows/source-plugins.md
+  s_42423b8243f642::t_302a2184a8c18a 3,8-9,11-14,16-17,19,21-46,49,51-54,57,59,61,63-74,77,80-82,85-86,88,90,92-94,97-119,122-123,126,129-132,135-160,162-196
+docs/assets/scenarios/card-domain-zh-light.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+gateway/crates/pc-gateway-evidence/src/lib.rs
+  s_42423b8243f642::t_302a2184a8c18a 123-131
+integrations/claude-code/plugins/powercontext/powercontext_lifecycle/host_profile.py
+  s_42423b8243f642::t_302a2184a8c18a 33-34,41
+desktop/src-tauri/src/credentials.rs
+  s_42423b8243f642::t_302a2184a8c18a 24
+desktop/src-tauri/src/transport/wire.rs
+  s_42423b8243f642::t_302a2184a8c18a 1054-1067,1087-1088,2883,2895
+docs/zh/docs/integrations/evaluation.md
+  s_42423b8243f642::t_302a2184a8c18a 16-22
+integrations/kimi-code/plugins/powercontext/shared/prompt-privacy.mjs
+  s_42423b8243f642::t_302a2184a8c18a 17-21,24-38
+desktop/ui/tests/create-space.test.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-46
+src/powercontext/builtin/runtime/composition.py
+  s_42423b8243f642::t_302a2184a8c18a 248,264,515,840-848,852,1338-1339,1424-1425,1562-1606,1638,1669,1698-1700,1844-1846,1853-1862,1916-1917,1999,2039-2040,2085-2101,2157-2163,2165-2190,2248-2255,2336,2347,2349-2364
+docs/en/development/releasing.md
+  s_42423b8243f642::t_302a2184a8c18a 203,263,343-370
+integrations/dsh/plugins/powercontext/src/secrets.ts
+  s_42423b8243f642::t_302a2184a8c18a 24-25
+frontend/knowledge-base/src/pages/Documents.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-249
+integrations/langgraph/src/powercontext_langgraph/_prompt_privacy.py
+  s_42423b8243f642::t_302a2184a8c18a 1-73
+src/powercontext/builtin/persistence/migrations/server_resources/schemas/mysql-v1_5_0_006.json
+  s_42423b8243f642::t_302a2184a8c18a 1-696
+src/powercontext/plugins.py
+  s_42423b8243f642::t_302a2184a8c18a 82-102,238-239,243-264,441,444-445,783-977,1003-1007,1022,1026,1030,1040-1045
+gateway/crates/pc-gateway-transport/src/subscription.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-49
+deploy/observability/compose.split.yaml
+  s_42423b8243f642::t_302a2184a8c18a 20-21,65-66,142-143
+src/powercontext/builtin/catalog_changes/service.py
+  s_42423b8243f642::t_302a2184a8c18a 51,67,78,162-168,180,258,314
+evaluation/knowledge_base/raster_assets.json
+  s_42423b8243f642::t_302a2184a8c18a 1-19
+.github/actions/setup-cargo-mirror/action.yml
+  s_42423b8243f642::t_302a2184a8c18a 1-69
+docs/assets/readme-architecture-zh-light.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+frontend/knowledge-base/src/actions/BatchDocuments.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-130
+docs/zh/docs/operate/context-protection.md
+  s_42423b8243f642::t_302a2184a8c18a 108-109,126-129
+docs/en/docs/integrations/cindy.md
+  s_42423b8243f642::t_302a2184a8c18a 90-92
+docs/en/development/desktop-candidate-assembly.md
+  s_42423b8243f642::t_302a2184a8c18a 25,29
+docs/en/rfcs/1715_multi_artifact_dreaming.md
+  s_42423b8243f642::t_302a2184a8c18a 127
+integrations/pi/plugins/powercontext/tests/tools.spec.ts
+  s_42423b8243f642::t_302a2184a8c18a 44,127-141
+  s_42423b8243f642::t_f9b1420a888d94 142-143
+integrations/codex/plugins/powercontext/hooks/session_binding.py
+  s_42423b8243f642::t_302a2184a8c18a 31,54,57,80,83
+docs/zh/blog/posts/building-durable-project-context.md
+  s_42423b8243f642::t_302a2184a8c18a 32-48,68-92,114-131,148-156,176-189,226-248,274-287
+.github/workflows/installation.yml
+  s_42423b8243f642::t_302a2184a8c18a 34-35,44-56,63,68-70,78-79,81-82,86-88,95
+src/powercontext/builtin/runtime/config.py
+  s_42423b8243f642::t_302a2184a8c18a 55-61,178-185,281-282,355-359,411-417,455-463
+  s_42423b8243f642::t_5010e8a04fdea5 464-465
+src/powercontext/cli/workbuddy.py
+  s_42423b8243f642::t_302a2184a8c18a 40,60,244-276,445-484
+  s_42423b8243f642::t_51d5fd51e3c3f6 485
+docs/assets/scenarios/card-assistant-ja-light.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+scripts/run_upgrade_release_gate.py
+  s_42423b8243f642::t_302a2184a8c18a 20,23,61-63,66,100-103
+src/powercontext/builtin/runtime/diagnostic_text.py
+  s_42423b8243f642::t_302a2184a8c18a 1-54
+docs/zh/docs/operate/deploy-server.md
+  s_42423b8243f642::t_302a2184a8c18a 8,27,29,39,49,59,79,81,88,90,94,103,105,109-111,148,150,152,154-156,160-184,186-192,196,198,207-211,213-215,219-221,223,227-298,323,347,349,351,353,357,360,368-373,389
+docs/zh/docs/get-started/agent-install.md
+  s_42423b8243f642::t_302a2184a8c18a 1-510
+src/powercontext/builtin/plugins/host_protocol.py
+  s_42423b8243f642::t_302a2184a8c18a 26-27,35,68-81,94-95,133-138
+  s_42423b8243f642::t_16ef7d52f03ffe 139-140
+integrations/claude-code/plugins/powercontext/claude_code_host.py
+  s_42423b8243f642::t_302a2184a8c18a 25
+gateway/crates/pc-gateway-app/src/grok_tests.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-307
+docs/benchmarks/token-savings/request-counts_JP.md
+  s_42423b8243f642::t_302a2184a8c18a 1-38
+integrations/dsh/plugins/powercontext/src/status.ts
+  s_42423b8243f642::t_302a2184a8c18a 72
+src/powercontext/builtin/inference/coding_oauth.py
+  s_42423b8243f642::t_302a2184a8c18a 1-39
+src/powercontext/builtin/persistence/migrations/server_resources/schemas/mysql-v1_6_0.json
+  s_42423b8243f642::t_302a2184a8c18a 1-1203
+docs/en/rfcs/1467_artifact_tags.md
+  s_42423b8243f642::t_302a2184a8c18a 242
+gateway/crates/pc-gateway-core/src/replay_epoch/carrier.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-152
+scripts/generate_api.py
+  s_42423b8243f642::t_302a2184a8c18a 166,204-226
+  s_42423b8243f642::t_4cbeffe767bf57 227-228
+desktop/ui/src/app/AgentConnectionMenu.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-285
+integrations/claude-code/plugins/powercontext/claude_code_settings.py
+  s_42423b8243f642::t_302a2184a8c18a 28-29,45,48,182-203
+  s_42423b8243f642::t_491330db06b49a 204
+docs/zh/docs/develop/plugins.md
+  s_42423b8243f642::t_302a2184a8c18a 16,25,35,125-126,309-311,363-365,373-381,456-500,509
+integrations/pydantic-ai/src/powercontext_pydantic_ai/toolset.py
+  s_42423b8243f642::t_302a2184a8c18a 47,51-57,104-108,116,122,125-126,135-139,154
+docs/benchmarks/token-savings/steering.txt
+  s_42423b8243f642::t_302a2184a8c18a 1
+gateway/crates/pc-gateway-auth/src/grok.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-138
+docs/en/docs/operate/deploy-server.md
+  s_42423b8243f642::t_302a2184a8c18a 8,12,25,27,37,45,47,57,77,79,86,88,92,101,103,107-109,146,148,150,152-154,158-182,184-190,194,196,205-209,211-213,217-219,221,225-320,345,369,371,373,375,379,382-383,390-395,411,426
+docs/en/development/meta.json
+  s_42423b8243f642::t_302a2184a8c18a 6,20
+integrations/pi/plugins/powercontext/src/config.ts
+  s_42423b8243f642::t_302a2184a8c18a 19,28-29,46,114,116
+AGENTS.md
+  s_42423b8243f642::t_302a2184a8c18a 19-32,82,94,99-126,134,167-168
+  s_42423b8243f642::t_6d9f08d8eaac73 169
+desktop/src-tauri/tauri.conf.json
+  s_42423b8243f642::t_302a2184a8c18a 3,5,13,18,23-25
+openapi/powercontext.yaml
+  s_42423b8243f642::t_302a2184a8c18a 19,608-635,648-650,1111-1152,1290-1296,2012-2014,2019,2036,2044-2321,3018-3019,3021-3026,3029,3039-3045,3048,3052-3055,3059-3061,3074-3130,4787,5856,5858-5860,5862-5869,5875,5877-5878,5882-5891,5893-5895,5897-5905,5911,5913-5914,5918-5957,5959-5965,6196,6432,6486,8065,8068-8248,8252-8253,8258,8268-8283,8798-8999,9001-9008,9011-9023,9025-9031,9034,9037-9039,9042-9044,9047,9050,9052-9065,9068-9077,9079,9081-9106,9109-9116,9118-9125,9127-9191,9193,9195-9250,9852,9855-9856,9864-9921,9943,10126-10130,10152-10163,10790-10800,10844-10847,10898,10923-10934,13870-13873,13918,13923,13932,13937,13947,13978,13994,14018,14405-14412,14443-14461,14603-14622,14625,14627-14630,14633,14635-14648,14650-14651,14654-14660,14662-14668,14671,14673-14677,14682,14685-14686,14688-14689,14692,14694-14702,14705-14706,14709-14714,14716-14720,14723-14750,14753,14755-14757,14760,14762-14764,14767-14768,14770-14772,14775-14776,14778-14780,14783,14785-14789,14791,14793-14804,14807,14809-14814,14817,14823,14826,14828-14830,14832-14833,14835-14836,14839,14841-14848,14851,14853-14860,14863,14865,14867,14869-14891,14895-14900,14904-14910,14912-14918,14921-14929,14932,14934-14942,14945-14959,14961-14983,14986,14988-15004,15007,15009-15015,15018,15020-15029,15032,15034-15037,15040,15042-15046,15049,15051-15056,15059,15061-15065,15068,15070-15091,15094,15096-15098,15102-15120,15122-15132,15134-15156,15159,15161-15167,15171-15173,15175-15177,15180-15182,15185-15193,15195-15202,15204-15205,15208-15213,15215-15218,15221-15223,15225-15226,15231-15234,15236-15242,15245-15246,15248-15252
+scripts/schema_release.py
+  s_42423b8243f642::t_302a2184a8c18a 1-409
+docs/zh/index.md
+  s_42423b8243f642::t_302a2184a8c18a 7-8
+src/powercontext/builtin/inference/claude_cli.py
+  s_42423b8243f642::t_302a2184a8c18a 1-229
+plugins/knowledge-base/pc_knowledge_base/embedding.py
+  s_42423b8243f642::t_302a2184a8c18a 1-98
+docs/zh/docs/integrations/openclaw.md
+  s_42423b8243f642::t_302a2184a8c18a 28-32,39-44,53,126-129,169-261,271-275
+scripts/ci_installation_roles.py
+  s_42423b8243f642::t_302a2184a8c18a 72-73,76,83
+pc-mate/src/runner/mod.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-246
+src/powercontext/builtin/persistence/migrations/server_resources/schemas/sqlite-v1_6_0.json
+  s_42423b8243f642::t_302a2184a8c18a 1-7
+pc-mate/src/powercontext.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-202
+docs/en/docs/integrations/deepagents.md
+  s_42423b8243f642::t_302a2184a8c18a 1-242
+plugins/knowledge-base/plugin.py
+  s_42423b8243f642::t_302a2184a8c18a 1-84
+scripts/prepare_managed_resources.py
+  s_42423b8243f642::t_302a2184a8c18a 38,46,109-139,147,154,170-172,194-203,263-266,271-275,315-323,329,352-354,356-359,361-366,512,577
+deploy/observability/compose.container.yaml
+  s_42423b8243f642::t_302a2184a8c18a 20-21
+src/powercontext/builtin/records.py
+  s_42423b8243f642::t_302a2184a8c18a 48
+src/powercontext/builtin/runtime/atomic_memory_processing.py
+  s_42423b8243f642::t_302a2184a8c18a 24,26,38-39,44-59,64,86-87,92,115,140-141,146,168,215-224,410-413,512,523-528,583-590,602-604,607-609,635-638,655-658,665-867,931-980,983-985,987,998-999,1003,1014,1018,1020-1021,1086-1093,1105-1106,1108,1254-1256,1364-1399,1418-1427,1473-1500
+desktop/ui/src/components/ui/action-notification.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-155
+src/powercontext/server/dashboard/plugin_pages.py
+  s_42423b8243f642::t_302a2184a8c18a 115
+.github/workflows/seekdb-lock-observation.yml
+  s_42423b8243f642::t_302a2184a8c18a 26
+src/powercontext/cli/app.py
+  s_42423b8243f642::t_302a2184a8c18a 150,152-153
+docs/assets/render_hero.py
+  s_42423b8243f642::t_302a2184a8c18a 1-353
+pc-mate/src/workflow.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-1488
+desktop/ui/src/app/MemoryWorkspaceContent.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-1648
+docs/zh/rfcs/1467_artifact_tags.md
+  s_42423b8243f642::t_302a2184a8c18a 232
+docs/en/docs/workflows/knowledge-base.md
+  s_42423b8243f642::t_302a2184a8c18a 1-244
+src/powercontext/builtin/artifacts/prompt/service.py
+  s_42423b8243f642::t_302a2184a8c18a 47-49,117,120-138,168
+desktop/ui/tests/progressive-setup-guide.test.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-212
+frontend/knowledge-base/index.html
+  s_42423b8243f642::t_302a2184a8c18a 1-30
+desktop/src-tauri/src/connections/discovery.rs
+  s_42423b8243f642::t_302a2184a8c18a 17,94
+frontend/knowledge-base/src/actions/Document.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-189
+src/powercontext/builtin/persistence/recurrence.py
+  s_42423b8243f642::t_302a2184a8c18a 228-254
+desktop/ui/src/components/ui/skeleton.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-35
+integrations/kimi-code/plugins/powercontext/profiles.json
+  s_42423b8243f642::t_302a2184a8c18a 30,32,34,77,79,81
+src/powercontext/builtin/persistence/migrations/server_resources/source_collection_readiness.py
+  s_42423b8243f642::t_302a2184a8c18a 1-56
+src/powercontext/builtin/runtime/artifact_processing.py
+  s_42423b8243f642::t_302a2184a8c18a 68,685-687,689,1834-1841
+integrations/opencode/plugins/powercontext/src/config.ts
+  s_42423b8243f642::t_302a2184a8c18a 17,109-110
+src/powercontext/builtin/artifacts/atomic_memory/one_pass.py
+  s_42423b8243f642::t_302a2184a8c18a 1-447
+src/powercontext/http/_generated/models.py
+  s_42423b8243f642::t_302a2184a8c18a 686,699-955,963,972-987,1330-1407,1620-1621,1633-1662,1677,1787-1792,1802-1816,2082-2096,2151-2156,2202-2204,2255-2268,3677,3747,3755,3762,3784,3800,3827,4053-4074,4774-4775,4784,4893,5030,5052,5390-5483,5569-5576,6231-6236,6363-6370
+  s_42423b8243f642::t_3d995034f3fd3d 6371-6372
+docs/zh/development/desktop-interface.md
+  s_42423b8243f642::t_302a2184a8c18a 1-196
+gateway/crates/pc-gateway-transport/src/sender.rs
+  s_42423b8243f642::t_302a2184a8c18a 38-39
+integrations/lifecycle/git-worktree.ts
+  s_42423b8243f642::t_302a2184a8c18a 1-125
+.github/workflows/deploy-docs.yml
+  s_42423b8243f642::t_302a2184a8c18a 22,36-46,49
+desktop/ui/src/app/ProgressiveSetupGuide.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-164
+desktop/vite.config.ts
+  s_42423b8243f642::t_302a2184a8c18a 17,20,24-29,33-37
+src/powercontext/client/cli.py
+  s_42423b8243f642::t_302a2184a8c18a 161,356-367,370-373,508-510
+gateway/crates/pc-gateway-core/Cargo.toml
+  s_42423b8243f642::t_302a2184a8c18a 35-36
+docs/assets/scenarios/card-users-en-dark.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+docs/zh/docs/integrations/kimi-code.md
+  s_42423b8243f642::t_302a2184a8c18a 75,109,158-164
+  s_42423b8243f642::t_85a0a3d6a534cf 165
+.github/workflows/AGENTS.md
+  s_42423b8243f642::t_302a2184a8c18a 1-22
+docs/zh/development/issue-pr-policy.md
+  s_42423b8243f642::t_302a2184a8c18a 1-247
+desktop/ui/src/components/ui/alert.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-99
+gateway/crates/pc-gateway-protocol/src/lib.rs
+  s_42423b8243f642::t_302a2184a8c18a 22-23,25-28,30,32-33,37-38,40,42-43
+integrations/bub/src/powercontext_bub/_git_worktree.py
+  s_42423b8243f642::t_302a2184a8c18a 1-120
+integrations/dsh/plugins/powercontext/tests/scope.spec.ts
+  s_42423b8243f642::t_302a2184a8c18a 17-21,25-43,82-125
+src/powercontext/builtin/processing_diagnostics.py
+  s_42423b8243f642::t_302a2184a8c18a 238,241-242,403-422,435-436,607,630,687
+src/powercontext/builtin/runtime/prepared_context.py
+  s_42423b8243f642::t_302a2184a8c18a 291-293,300,354,366,482,545,547,599,604
+.github/workflows/gateway-distribution.yml
+  s_42423b8243f642::t_302a2184a8c18a 1-198
+src/powercontext/server/dashboard/static/artifact-processing.js
+  s_42423b8243f642::t_302a2184a8c18a 1-188
+docs/en/index.md
+  s_42423b8243f642::t_302a2184a8c18a 7-8
+gateway/crates/pc-gateway-app/src/link.rs
+  s_42423b8243f642::t_302a2184a8c18a 19,70
+desktop/SECURITY.md
+  s_42423b8243f642::t_302a2184a8c18a 5,11,44,48,50
+docs/en/development/pydantic-ai-inference.md
+  s_42423b8243f642::t_302a2184a8c18a 86,88-99,103,109,115,119,126-166,168,170-188,192-220,222
+integrations/pi/plugins/powercontext/src/tools.ts
+  s_42423b8243f642::t_302a2184a8c18a 506-525
+src/powercontext/builtin/scope/repository.py
+  s_42423b8243f642::t_302a2184a8c18a 23,48-61,132-136,194
+  s_42423b8243f642::t_250df7ca4caf9e 195
+pc-mate/src/sources/mod.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-19
+plugins/knowledge-base/pc_knowledge_base/store.py
+  s_42423b8243f642::t_302a2184a8c18a 1-326
+gateway/crates/pc-gateway-core/tests/core_proxy.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-138
+integrations/langgraph/examples/_local_server.py
+  s_42423b8243f642::t_302a2184a8c18a 26,31,62-68,70-75,77-105
+scripts/generate_integration_lifecycle.py
+  s_42423b8243f642::t_302a2184a8c18a 18-19,26,42-44,46,54,61-65,73-80,88-92,95,106-117,119,131-132,142-384,387,390-393,422,428-430,468,473
+src/powercontext/server/dashboard/labels.en.json
+  s_42423b8243f642::t_302a2184a8c18a 50,452-487,495-502,698-1149
+desktop/README.zh.md
+  s_42423b8243f642::t_302a2184a8c18a 5,9,11,17,19,23,25,52,54,73,98,100,102,104,106,108,113,115,118,120,122,124,126,132,138,142
+desktop/src-tauri/src/commands.rs
+  s_42423b8243f642::t_302a2184a8c18a 110-117
+  s_42423b8243f642::t_410404fed3e3d1 109
+integrations/bub/src/powercontext_bub/scope.py
+  s_42423b8243f642::t_302a2184a8c18a 25-26,33-48
+src/powercontext/builtin/inference/tokens.py
+  s_42423b8243f642::t_302a2184a8c18a 61-64
+pyproject.toml
+  s_42423b8243f642::t_302a2184a8c18a 54-55,64,72-74,125-135,165,180,199,201,210,214,224,231,251,266-269,330-335,388-390
+  s_42423b8243f642::t_7cf68ed90412d2 202
+src/powercontext/builtin/persistence/oceanbase/atomic_memory_index.py
+  s_42423b8243f642::t_302a2184a8c18a 24,46,48,52,54,63,175,302-303,403-407,414-415,417-426,428-436,440-444,446-452,489-491,514
+docs/assets/scenarios/card-handoff-en-light.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+src/powercontext/builtin/inference/pydantic_ai.py
+  s_42423b8243f642::t_302a2184a8c18a 21-24,26,46-47,64,118,120,138-166,176-184,188-195,197-209,211-214,227-288,297-299,301-305,307,369-376,387-390,449-456,458,516,559-560,567-693,882-898,1025-1047
+src/powercontext/builtin/runtime/artifact_merge.py
+  s_42423b8243f642::t_302a2184a8c18a 161-165,345,373-374
+.github/actions/cache-pnpm/action.yml
+  s_42423b8243f642::t_302a2184a8c18a 11-25,30-38,43-45,50-79,81-84,87-88
+pc-mate/rust-toolchain.toml
+  s_42423b8243f642::t_302a2184a8c18a 1-18
+desktop/ui/src/app/MemoryWorkspace.tsx
+  s_42423b8243f642::t_302a2184a8c18a 17-26,30-31,33,36,39-43,47-50,52-54,56-64,66-67,69,71-79,81-92
+integrations/codex/plugins/powercontext/scripts/scope_binding.py
+  s_42423b8243f642::t_302a2184a8c18a 16,23,30-31,42-44,46,49-50
+frontend/knowledge-base/src/types.ts
+  s_42423b8243f642::t_302a2184a8c18a 1-75
+docs/zh/docs/operate/troubleshoot.md
+  s_42423b8243f642::t_302a2184a8c18a 263
+integrations/codex/plugins/powercontext/hooks/bind_tools.py
+  s_42423b8243f642::t_302a2184a8c18a 45-46,72,89,163,170,178,186,189
+src/powercontext/server/app.py
+  s_42423b8243f642::t_302a2184a8c18a 25,34,37,47,238-239,425,502,522-523,613,690,694-704,816,832,847,865,874,900-905,925,951,955,960-965,991,994,1020-1021,1132,1242-1243,1497,1503-1504,1522,1539-1540,1603,1607,1627,1633,1636,1699,1717-1726,1899-1904,1933,1982,2030,2063,2101,2122-2130,2647-2649,2651-2652,2662,2967,3232,3236-3237,3520,3567-3588,3614,3780,3876-3896,3898-3918,3921,3973,4086-4111,4114,4118,4123-4134,4137,4140,4166,4168-4185,4193,4195-4213,4217-4639,4670-4673,4709-4713,5094-5097,5249-5269,5695-5708,6159-6178,6527,7117-7118,7120-7125,7165,7419-7425,7456-7457,7460-7461,7809,7821-7826
+deploy/ci-package-cache/Dockerfile
+  s_42423b8243f642::t_302a2184a8c18a 1-22
+src/powercontext/builtin/artifacts/atomic_memory/reconciliation.py
+  s_42423b8243f642::t_302a2184a8c18a 21,36,119-122,177-186,200-205,226-235,238-239,426-439
+website/src/components/home/home.css
+  s_42423b8243f642::t_51cdc1e4359484 27-33,35-44,48-49,55-57,68-70,72,74-75,82,118,167,171-203,321,1112
+  s_42423b8243f642::t_cd9b58772a890d 2071,2073
+  s_42423b8243f642::t_6da7e5976821b3 2066-2068
+desktop/ui/src/components/ui/field.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-86
+gateway/crates/pc-gateway-protocol/src/grok.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-356
+desktop/DEV_PREVIEW.md
+  s_42423b8243f642::t_302a2184a8c18a 1-31
+gateway/crates/pc-gateway-auth/src/claude.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-23
+docs/en/docs/operate/context-protection.md
+  s_42423b8243f642::t_302a2184a8c18a 118-119,137-140
+tests/e2e/test_homepage_browser.py
+  s_42423b8243f642::t_3d63ad10dfaabc 193,195,199-204
+  s_42423b8243f642::t_57acde32735d35 18,20,26,35-39,49-52,73,75-81,191-192,194,196-198,205-211
+  s_42423b8243f642::t_38611447a4f467 154-158,160-176,189-190
+  s_42423b8243f642::t_6da7e5976821b3 159,177-188
+  s_42423b8243f642::t_5a3b5e5b59018d 212-213
+examples/source_plugins/README.zh.md
+  s_42423b8243f642::t_302a2184a8c18a 3-5,7,9-11,13,16-17,20,23-24,28-29
+src/powercontext/builtin/persistence/oceanbase/topic_memory_index.py
+  s_42423b8243f642::t_302a2184a8c18a 60,153-154
+src/powercontext/builtin/persistence/sqlite/atomic_memory_index.py
+  s_42423b8243f642::t_302a2184a8c18a 45,47,51,53,65-71,352-356,363-364,366-374,376-388,391-394,396,423,427,500
+desktop/ui/src/components/ui/toast.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-57
+gateway/crates/pc-gateway-core/src/replay_cache.rs
+  s_42423b8243f642::t_302a2184a8c18a 17,20,22,58
+src/powercontext/builtin/artifacts/merge.py
+  s_42423b8243f642::t_302a2184a8c18a 598,602-628,871-884
+.github/ci-examples/node.yml
+  s_42423b8243f642::t_302a2184a8c18a 1-35
+gateway/crates/pc-gateway-app/tests/capacity_process.rs
+  s_42423b8243f642::t_302a2184a8c18a 186-203,255-258,286,380-409,494,501-507,525,549-581,616-622,642-646,709-713
+  s_42423b8243f642::t_8d5c0ac9705ebd 185
+docs/zh/development/released-schema-capture.md
+  s_42423b8243f642::t_302a2184a8c18a 13-17
+docs/en/docs/workflows/sources.md
+  s_42423b8243f642::t_302a2184a8c18a 20-25,30-47
+  s_42423b8243f642::t_2d393b76c6a241 48
+docs/en/development/desktop-session-observations.md
+  s_42423b8243f642::t_302a2184a8c18a 12,39
+deploy/observability/Dockerfile
+  s_42423b8243f642::t_302a2184a8c18a 25,27-29
+src/powercontext/builtin/plugins/families.py
+  s_42423b8243f642::t_302a2184a8c18a 61-69,76-92
+  s_42423b8243f642::t_3a7bafaf5d5ee7 93-94
+docs/zh/docs/workflows/atomic-memory.md
+  s_42423b8243f642::t_302a2184a8c18a 175-176,191
+scripts/ci_native_user_manager.py
+  s_42423b8243f642::t_302a2184a8c18a 1-229
+docs/benchmarks/token-savings/README_CN.md
+  s_42423b8243f642::t_302a2184a8c18a 1-121
+gateway/crates/pc-gateway-app/tests/claude_enforcement.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-71
+frontend/knowledge-base/build.mjs
+  s_42423b8243f642::t_302a2184a8c18a 1-61
+src/powercontext/builtin/persistence/atomic_memory_evidence.py
+  s_42423b8243f642::t_302a2184a8c18a 27,46-48,79,83,102-195,218-224,226-234,243-273
+integrations/opencode/plugins/powercontext/src/scope.ts
+  s_42423b8243f642::t_302a2184a8c18a 20,24-25,38-42,52
+scripts/ci_changes.py
+  s_42423b8243f642::t_302a2184a8c18a 62-64,66-70,94-164,239-243,253-254
+gateway/crates/pc-gateway-types/src/turn.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-63
+integrations/deepagents/LICENSE
+  s_42423b8243f642::t_302a2184a8c18a 1-202
+gateway/crates/pc-gateway-transport/tests/codeassist.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-132
+src/powercontext/builtin/artifacts/merge_restoration.py
+  s_42423b8243f642::t_302a2184a8c18a 60-73,88-89,110,120-121
+.github/actions/setup-uv/action.yml
+  s_42423b8243f642::t_302a2184a8c18a 1-107
+docs/assets/workbuddy.svg
+  s_42423b8243f642::t_302a2184a8c18a 1-29
+pc-mate/.gitignore
+  s_42423b8243f642::t_302a2184a8c18a 1-4
+src/powercontext/server/dashboard/processing.py
+  s_42423b8243f642::t_302a2184a8c18a 14,119-139,145-154,167,177-178
+gateway/crates/pc-gateway-protocol/src/turn.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-387
+integrations/deepagents/examples/full_flow.py
+  s_42423b8243f642::t_302a2184a8c18a 1-113
+scripts/gateway_distribution.py
+  s_42423b8243f642::t_302a2184a8c18a 1-198
+gateway/crates/pc-gateway-protocol/Cargo.toml
+  s_42423b8243f642::t_302a2184a8c18a 28
+docs/zh/development/dashboard.md
+  s_42423b8243f642::t_302a2184a8c18a 50-114,147-200,255-286,327-359
+integrations/claude-code/plugins/powercontext/hooks/session_start.py
+  s_42423b8243f642::t_302a2184a8c18a 31,75,78
+docs/assets/readme-architecture-en-light.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+pc-mate/src/state.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-399
+docs/assets/readme-capabilities-en.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+.github/workflows/upgrade-release.yml
+  s_42423b8243f642::t_302a2184a8c18a 28,38,97-106,115,138-144,216-220,271-273,306-309,344
+frontend/knowledge-base/src/main.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-43
+GOVERNANCE.md
+  s_42423b8243f642::t_302a2184a8c18a 32-34,38-67,79,98-100,120-138,205,210-215,222-226
+.github/actions/cache-backend/action.yml
+  s_42423b8243f642::t_302a2184a8c18a 1-13
+docs/zh/docs/integrations/cindy.md
+  s_42423b8243f642::t_302a2184a8c18a 84
+integrations/workbuddy/plugins/powercontext/hooks/git_worktree.py
+  s_42423b8243f642::t_302a2184a8c18a 1-120
+desktop/ui/src/app/desktop-preferences.ts
+  s_42423b8243f642::t_302a2184a8c18a 1-114
+docs/assets/scenarios/card-plugins-en-dark.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+docs/zh/rfcs/1489_prepared_context_text_assembly.md
+  s_42423b8243f642::t_302a2184a8c18a 309,321
+integrations/deepagents/src/powercontext_deepagents/__init__.py
+  s_42423b8243f642::t_302a2184a8c18a 1-23
+desktop/ui/tests/processing-status-contract.ts
+  s_42423b8243f642::t_302a2184a8c18a 1-33
+desktop/ui/src/components/ui/select.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-125
+src/powercontext/builtin/persistence/source_definitions.py
+  s_42423b8243f642::t_302a2184a8c18a 20,24,158-179
+  s_42423b8243f642::t_e2d440aad8474c 180
+src/powercontext/builtin/runtime/scope_reads.py
+  s_42423b8243f642::t_302a2184a8c18a 21,29,66-68,72-73,80-136,207-229,420-462
+docs/en/docs/get-started/manual-start.md
+  s_42423b8243f642::t_302a2184a8c18a 52,182,217
+integrations/pydantic-ai/src/powercontext_pydantic_ai/_prompt_privacy.py
+  s_42423b8243f642::t_302a2184a8c18a 1-73
+docs/assets/readme-prompt-rules-zh-light.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+integrations/dify/plugin/tools/pc_experience_generate.yaml
+  s_42423b8243f642::t_302a2184a8c18a 1338,1345,1577
+integrations/hermes/plugins/powercontext/config_schema.py
+  s_42423b8243f642::t_302a2184a8c18a 93-101
+  s_42423b8243f642::t_8e0aa05191fc72 92
+desktop/ui/tests/ui-feedback.test.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-130
+docs/zh/rfcs/2579-plugin-reload-and-apis.md
+  s_42423b8243f642::t_302a2184a8c18a 218-219,221,223-224,242,256-257,262-266,294,308-319,321-322,433-434,532
+src/powercontext/server/dashboard/routes.py
+  s_42423b8243f642::t_302a2184a8c18a 45-55,61-67,82-83,91,218-222,345,373-374,379,397-401,452-462,857-978,1001-1011
+gateway/crates/pc-gateway-core/src/gate_client.rs
+  s_42423b8243f642::t_302a2184a8c18a 16,42,46
+integrations/dsh/plugins/dsh-pet/tests/desktop-host.mjs
+  s_42423b8243f642::t_302a2184a8c18a 93-94,102
+docs/assets/scenarios/card-office-ja-dark.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+docs/en/docs/integrations/capabilities.md
+  s_42423b8243f642::t_302a2184a8c18a 41,45
+src/powercontext/builtin/authz/profiles.py
+  s_42423b8243f642::t_302a2184a8c18a 143-152,157
+docs/assets/scenarios/card-plugins-en-light.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+gateway/crates/pc-gateway-core/examples/replay_epoch_host.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-105
+pc-mate/src/config.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-766
+docs/en/development/memory-layer.md
+  s_42423b8243f642::t_302a2184a8c18a 98-109
+.github/workflows/master.yml
+  s_42423b8243f642::t_7cf68ed90412d2 1727,1741-1765,1980-1981
+  s_42423b8243f642::t_302a2184a8c18a 37-38,41-43,55,59-61,67,85,105,125,174,184-185,195-196,211-213,217-219,226,228-229,231-238,240-252,254-256,258-259,264-272,277,282-287,289-290,300-304,308-309,313,325,338-340,345,348-349,351-359,361-363,368-391,397,414,420,434,453,466-468,478,493,503,531,541,557,603-604,606-607,612,623,632,634,666-670,673,676-678,719,724,733,741,749,757-758,764,767-771,774-776,788,792-793,799,802-803,808,827,829,840-842,859-861,864-866,873,884,891,899,921,930,943,960-974,979-981,989,993,1000,1004-1013,1042,1047-1051,1063,1072-1073,1088-1146,1151,1160-1161,1164,1175-1182,1186-1192,1197,1218,1227-1228,1231,1263,1272-1273,1276,1287-1302,1306,1309-1316,1322,1331-1332,1334,1343-1344,1351-1364,1366-1379,1391,1405,1414-1431,1435,1438-1447,1460,1474-1475,1484-1485,1487,1516,1530,1554,1567-1569,1578-1579,1581,1585,1588,1591-1601,1603-1617,1621,1627-1633,1642,1660,1688,1705-1707,1716-1726,1730,1794-1803,1922-1979,1982-1996,2000,2012,2017,2031,2044,2074-2076,2082-2083,2086-2089
+gateway/crates/pc-gateway-app/src/steering.rs
+  s_42423b8243f642::t_302a2184a8c18a 15,18,20,30,33-38,78-113,148-150
+docs/benchmarks/token-savings/request-counts_CN.md
+  s_42423b8243f642::t_302a2184a8c18a 1-38
+.github/actions/install-ubuntu-packages/action.yml
+  s_42423b8243f642::t_302a2184a8c18a 1-16
+desktop/scripts/design-tokens.mjs
+  s_42423b8243f642::t_302a2184a8c18a 1-81
+gateway/crates/pc-gateway-core/tests/replay_epoch_contract.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-1039
+.github/ci-examples/cross-platform.yml
+  s_42423b8243f642::t_302a2184a8c18a 1-45
+docs/en/development/ci-scope.md
+  s_42423b8243f642::t_302a2184a8c18a 3,8-35,41-42,61-98,103-108,113-114,164,189-226,231,237-239,241,247,252,271,280-281,287-293
+  s_42423b8243f642::t_b3a7d0d394279b 294
+evaluation/knowledge_base/__main__.py
+  s_42423b8243f642::t_302a2184a8c18a 1-358
+integrations/dsh/plugins/dsh-pet/src/index.ts
+  s_42423b8243f642::t_302a2184a8c18a 20,150
+.github/workflows/candidate-schema-replay.yml
+  s_42423b8243f642::t_302a2184a8c18a 31,47-48,85
+frontend/knowledge-base/src/actions/Import.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-186
+desktop/ui/src/components/ui/dialog.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-202
+desktop/ui/src/app/messages.ts
+  s_42423b8243f642::t_302a2184a8c18a 28,30-40,78,89-90,92,97,119,145,192,198,232,234-246,286,297-298,300,307,331,406,412
+desktop/ui/tests/memory.test.tsx
+  s_42423b8243f642::t_302a2184a8c18a 20,26-31,33-35,40,42-44,48-50,54-61,66-69,72,76-80,85-89,93-114,117-120,122,124,126,128,130,132-133,135-136,139-151,153-159,161-162,164-171,174-177,179-180,182-185,187-189,192-213,215-227,229,231-254,256-259,262,264-267,269-270,272-284,286-299,301-309,311-327,329-364,366-368,371,373-377,379-388,390-394,397-398,401-409,411-425,428-435,438-441,444-448,452,454-463,465-467,469,471-474
+docs/en/docs/operate/observability.md
+  s_42423b8243f642::t_302a2184a8c18a 152-173,186-190
+  s_42423b8243f642::t_ffe8c688fa8ab8 191
+desktop/components.json
+  s_42423b8243f642::t_302a2184a8c18a 1-21
+docs/en/docs/integrations/claude-code.md
+  s_42423b8243f642::t_302a2184a8c18a 128-131,153-157,247-248,251-256,274,277,280-285
+desktop/tsconfig.json
+  s_42423b8243f642::t_302a2184a8c18a 11-16
+docs/assets/readme-architecture-zh-dark.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+docs/en/docs/operate/configuration.md
+  s_42423b8243f642::t_302a2184a8c18a 42-43,67-71,113-121,137-138,142,177-178,242-244,559
+integrations/opencode/plugins/powercontext/tests/prompt-privacy.spec.ts
+  s_42423b8243f642::t_302a2184a8c18a 32
+.github/actions/setup-go/action.yml
+  s_42423b8243f642::t_302a2184a8c18a 1-63
+src/powercontext/http/__init__.py
+  s_42423b8243f642::t_302a2184a8c18a 68-74,131,134-136,248,344,346-347,351,488,499-509,511-517,616-622,679,682-683,686,796,892,894-895,899,1036,1047-1057,1059-1065
+desktop/src-tauri/tauri.preview.conf.json
+  s_42423b8243f642::t_302a2184a8c18a 1-5
+gateway/README.md
+  s_42423b8243f642::t_302a2184a8c18a 3,5,7,9,11,13,15,17,19,21,23,25-49,51-71,74-84,90-97,99-101,104,107,109,111-114,116,118,120,124-132,136,138-142,146-152
+integrations/dsh/plugins/powercontext/src/guidance.ts
+  s_42423b8243f642::t_302a2184a8c18a 23-29
+gateway/crates/pc-gateway-types/src/lib.rs
+  s_42423b8243f642::t_302a2184a8c18a 24,30
+integrations/zcode/plugins/powercontext/tests/plugin.test.mjs
+  s_42423b8243f642::t_302a2184a8c18a 61-62,158-161,164
+plugins/knowledge-base/pc_knowledge_base/models.py
+  s_42423b8243f642::t_302a2184a8c18a 1-123
+.github/workflows/desktop-candidate.yml
+  s_42423b8243f642::t_302a2184a8c18a 30,36,39,86,115,153,165,183
+gateway/crates/pc-gateway-transport/src/claude.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-240
+pc-mate/docs/rfc-conformance.md
+  s_42423b8243f642::t_302a2184a8c18a 1-117
+src/powercontext/builtin/scope/models.py
+  s_42423b8243f642::t_302a2184a8c18a 199-202,208-209
+evaluation/skills/skill-up/evals/fixtures/repos/powercontext-tool-contract/CLAUDE.md
+  s_42423b8243f642::t_302a2184a8c18a 205-206,208,210-211,213,215,218,220-221,223,226,228,230-231
+docs/assets/readme-prompt-rules-en-light.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+docs/en/docs/operate/database-migrations.md
+  s_42423b8243f642::t_302a2184a8c18a 18,20-21,98-99,152-155,157-159,176-177,179,182-183,194,197,200-202,213-299,904-910
+docs/zh/blog/.authors.yml
+  s_42423b8243f642::t_302a2184a8c18a 58-63
+.github/workflows/managed-resource-candidates.yml
+  s_42423b8243f642::t_302a2184a8c18a 45,47-49,51-53,57,62,69-70,73,76,80,85-86,90-101,103,105-113,130-156,171-179,184-189,192-209,219,221-226,247,257-283
+docs/assets/readme-prompt-rules-zh-dark.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+.github/workflows/desktop-release.yml
+  s_42423b8243f642::t_302a2184a8c18a 57,104
+gateway/crates/pc-gateway-auth/Cargo.toml
+  s_42423b8243f642::t_302a2184a8c18a 1-35
+docs/en/blog/.authors.yml
+  s_42423b8243f642::t_302a2184a8c18a 58-63
+src/powercontext/builtin/persistence/migrations/server_resources/versions/v1_6_0.py
+  s_42423b8243f642::t_302a2184a8c18a 1-29
+gateway/crates/pc-gateway-transport/src/lib.rs
+  s_42423b8243f642::t_302a2184a8c18a 23,26,30
+examples/source_plugins/ticket-chat/plugin.py
+  s_42423b8243f642::t_302a2184a8c18a 1-144
+docs/zh/docs/workflows/repository-code.md
+  s_42423b8243f642::t_302a2184a8c18a 51-53
+docs/assets/scenarios/card-assistant-zh-dark.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+integrations/opencode/plugins/powercontext/src/prompt-privacy.ts
+  s_42423b8243f642::t_302a2184a8c18a 24-38
+plugins/knowledge-base/pc_knowledge_base/parser_contract.py
+  s_42423b8243f642::t_302a2184a8c18a 1-410
+integrations/openclaw/plugins/memory-powercontext/src/content.ts
+  s_42423b8243f642::t_302a2184a8c18a 151-173
+desktop/src-tauri/src/lib.rs
+  s_42423b8243f642::t_302a2184a8c18a 22,29-36,38-41,50-51,54,78,91-93,105
+gateway/crates/pc-gateway-core/src/evidence.rs
+  s_42423b8243f642::t_302a2184a8c18a 39,46,142-151
+frontend/knowledge-base/src/App.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-230
+gateway/crates/pc-gateway-core/src/replay_epoch/mod.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-48
+integrations/opencode/plugins/powercontext/tests/plugin.spec.ts
+  s_42423b8243f642::t_302a2184a8c18a 18,34,161-216,340-383
+  s_42423b8243f642::t_b9e083e2f2e13a 384
+docs/zh/docs/workflows/sources.md
+  s_42423b8243f642::t_302a2184a8c18a 20-24,28-42
+  s_42423b8243f642::t_03accfc60de451 43
+integrations/bub/README.md
+  s_42423b8243f642::t_302a2184a8c18a 9,11-12,42,57-58,61-69,83-201
+docs/zh/development/desktop-candidate-assembly.md
+  s_42423b8243f642::t_302a2184a8c18a 25,29
+integrations/zcode/plugins/powercontext/shared/transport.mjs
+  s_42423b8243f642::t_302a2184a8c18a 28-32
+docs/zh/docs/operate/gateway-evidence.md
+  s_42423b8243f642::t_302a2184a8c18a 100-123,126-127
+gateway/crates/pc-gateway-core/src/executor.rs
+  s_42423b8243f642::t_302a2184a8c18a 33,36-37,45-48,50-52,81,83-84,86-87,157-169,179-180,182-183,229-230,232-233,303-316,324-328,335-348,360,365-372,393,402-406,408-413,415-416,424-425,427,497,500,544-545,662-666,676-684,686-780,782,785-847,852-857,860-872,874-929,931-955,957-962,964,967-972,977-978,980,983,985,987-995,1000,1004,1014,1034,1060,1190-1193,1222-1242,1260-1266,1327,1339,1343
+docs/en/docs/integrations/opencode.md
+  s_42423b8243f642::t_302a2184a8c18a 46-49,71-76,78-93,96-97,102-103,111-145,170-183
+  s_42423b8243f642::t_809937a6dcc6b1 184
+desktop/src-tauri/src/connections/session.rs
+  s_42423b8243f642::t_302a2184a8c18a 29,104,107,219,228,267,280,305,385-437,574,951,956,961-981,987-988,992-994
+docs/assets/scenarios/card-domain-en-light.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+integrations/dsh/plugins/powercontext/tests/companion-memory.spec.ts
+  s_42423b8243f642::t_302a2184a8c18a 148-151
+.github/workflows/desktop.yml
+  s_42423b8243f642::t_302a2184a8c18a 19,24,32,42,53,86,99,113,117-118,124,128-134,140-142,147,162,183,202,222,227,238-244,248-251,258-259,264-268,270,274-275,285-288,302-307,312
+plugins/knowledge-base/ui/index.html
+  s_42423b8243f642::t_302a2184a8c18a 1-30
+gateway/crates/pc-gateway-protocol/src/claude.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-46
+integrations/workbuddy/README.md
+  s_42423b8243f642::t_302a2184a8c18a 78,93
+docs/en/docs/develop/plugins.md
+  s_42423b8243f642::t_302a2184a8c18a 16,26,37,130-131,332-335,393-396,405-415,501-558,567
+integrations/codex/plugins/powercontext/powercontext_lifecycle/git_worktree.py
+  s_42423b8243f642::t_302a2184a8c18a 1-120
+docs/zh/docs/integrations/index.md
+  s_42423b8243f642::t_302a2184a8c18a 66-111,133
+desktop/ui/tests/overview-state.test.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-230
+docs/zh/development/processing-failures.md
+  s_42423b8243f642::t_302a2184a8c18a 62-63,69,76,80,104-105,110,114,126-138
+  s_42423b8243f642::t_dccd114d7058e1 139
+docs/en/docs/operate/install-gateway.md
+  s_42423b8243f642::t_302a2184a8c18a 1-124
+src/powercontext/builtin/persistence/experience_index.py
+  s_42423b8243f642::t_302a2184a8c18a 378,396-402,414-420,446-449,482,493-494,519,545-547
+src/powercontext/builtin/persistence/oceanbase/experience_index.py
+  s_42423b8243f642::t_302a2184a8c18a 22,44,59
+desktop/ui/src/components/ui/input.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-61
+e2e/bub/tests/test_bub_scope_binding.py
+  s_42423b8243f642::t_302a2184a8c18a 18-20,25,29,74-76,79,99-143
+  s_42423b8243f642::t_3168d720a3af20 144-145
+src/powercontext/builtin/inference/codeassist_payload.py
+  s_42423b8243f642::t_302a2184a8c18a 1-157
+pc-mate/README.md
+  s_42423b8243f642::t_302a2184a8c18a 1-175
+e2e/bub/src/powercontext_e2e/harbor_codex.py
+  s_42423b8243f642::t_302a2184a8c18a 20,29,36-37,79-89,107,111-122,128,130
+desktop/ui/src/generated/api.d.ts
+  s_42423b8243f642::t_302a2184a8c18a 281-300,310,484-503,592,930,958-1113,1514-1533,2719,2729-2730,2732,2739,2749-2750,2752,2759-2764,2766-2767,2769-2773,2775-2778,3470,3475-3634,3639,3647-3659,3955-4089,4317,4324-4346,4422-4423,4433-4438,4727-4731,4764-4765,4800,4817-4820,5971,6001,6007,6181-6184,6201-6206,7287-7310,7665-7695,8373,8398,8413,8415,8424,8430,8439,8443,8446,8448,8454,8462,8466,8469-8473,8475,8481-8490,8495,8500,8505,8511,8515,8521,8532,8537,8541,8543-8544,8548,8557,8562,8568,8572,8578,8588,8592-8593,8595,8597,8599,8605,8613,8617-8619,8624,8628,8634-8643,8648,8653,8657-8659,8661,8663,8665-8666,8670,8678,8682-8685,8690,8694,8700,8705,8710,8714-8717,8722,8726,8732,8738,8743,8745-8748,8750-8751,8753,8755,8757,8763,8768,8772,8776-8779,8784,8788,8794,8799,8805,8809-8812,8814,8816,8818,8824,8829,8834,8838-8842,8847,8851,8857,8863,8868,8872-8876,8881,8885,8891,8897,8902,8906-8909,8914,8918,8924,8935,8944,8948,8955,8965,8974,8978,8985,8996,9005,9009,9016,9022,9028,9030,9032,9035-9039,9041,9048,9058,9062,9067,9071,9078,9089,9093,9096-9100,9102,9109,9119,9128,9132-9133,9139,9150,9159,9163,9170,9181,9190,9194,9201,9212,9221,9225-9226,9232,9237,9243,9252,9256,9263,9268,9274,9283,9287,9294,9300,9306,9315,9319,9326,9331-9332,9338,9347,9351,9358,9369,9371-9373,9375-9376,9378,9380,9382,9385-9387,9391,9394,9403,9405-9410,9412-9413,9415,9417,9419,9422,9426,9432,9434,9439,9443-9445,9450,9454-9455,9457,9461-9471,9476,9479-9489,9494,9498-9500,9502,9504,9506-9507,9509,9513,9521,9526,9535,9539-9540,9542,9546,9551,9557,9566,9570-9571,9573,9577,9588,9597,9601,9604,9608,9611-9613,9616,9619,9628,9632-9633,9635,9639,9650,9659,9663,9666,9670,9681,9690,9694,9697,9701,9712,9721,9725,9728,9732,9742,9751,9755,9758,9762,9766-9767,9771,9774,9783,9787,9793,9797,9801,9804,9813,9817,9823,9827,9831,9834,9843,9847-9848,9853,9858,9864,9873,9877-9878,9883,9888-9889,9895,9904,9908,9914,9924,9933,9937-9938,9943,9954,9963,9967,9973,9976,9981,9990,9994,10000,10006,10012,10021,10025,10031,10043,10052,10056,10062,10074,10083,10087,10093,10105,10114,10118,10124,10133,10142,10146,10152,10156-10157,10162,10171,10175,10181,10186,10191,10193,10195,10198-10202,10204,10211,10221,10225,10230,10234-10235,10241,10251,10255,10258-10262,10264,10271,10282,10286,10291,10295-10296,10302,10307,10314,10316,10318,10321-10325,10327,10334,10340,10345,10349,10352-10356,10358,10361,10365,10372,10377,10381,10386,10390,10393,10397,10405,10410,10413-10414,10417-10421,10423,10430,10436,10438,10443,10446-10447,10452,10456,10463,10469,10471,10476,10479-10480,10483-10487,10489,10495,10501,10503,10508,10511-10512,10517,10521,10524-10526,10530,10540,10543-10544,10547-10551,10553,10556-10564,10568-10569,10575,10581,10583-10585,10587,10593,10595,10598,10602,10609,10615,10626,10630-10631,10633-10634,10638,10643,10649,10655-10656,10662,10669,10680,10682,10689-10693,10695-10696,10698-10700,10704,10709,10715,10718-10719,10732,10735,10739,10751,10757-10758,10764,10770,10781,10787-10788,10794,10798,10804,10810,10816,10819-10826,10831,10834-10835,10839,10842-10843,10845-10846,10849,10853-10855,10859,10862-10869,10874,10878,10881-10882,10886,10891-10892,10894-10895,10899,10902-10908,10910,10912,10914,10917-10918,10922,10925-10926,10928,10931,10933,10936,10938,10942,10945-10952,10957,10961,10964-10965,10969,10972,10975-10976,10978-10979,10983,10986-10992,10994,10996,10998-10999,11001-11002,11006-11013,11015,11017,11020,11022,11026,11029-11036,11041,11045,11048-11049,11053,11056,11059-11060,11062-11063,11067,11071-11073,11078,11082,11088,11091,11094,11096,11100,11104-11108,11110,11112,11114,11117,11121,11126,11128,11132,11134-11136,11138-11141,11143,11145,11147,11153,11161,11165,11167-11170,11172-11175,11177,11179,11181,11187,11194,11196,11200,11204-11206,11208,11210,11212,11215-11216,11220,11227,11231,11235-11238,11243,11247,11253,11260,11264,11271,11273,11279,11287,11294,11296,11302,11310,11319,11323,11329,11338,11347,11351,11357,11366,11375,11379,11385,11394,11403,11407,11413,11422,11431,11435-11436,11441,11451,11460,11464,11470,11480,11489,11493,11499,11509,11513,11518,11522,11528
+.licenserc.yaml
+  s_42423b8243f642::t_302a2184a8c18a 43,76-79
+src/powercontext/builtin/plugins/executor.py
+  s_42423b8243f642::t_302a2184a8c18a 45-46,61-64,102-104,186-187,192-193
+desktop/src-tauri/tests/common/mod.rs
+  s_42423b8243f642::t_302a2184a8c18a 48-53
+.claude/skills/blog-figures/SKILL.md
+  s_42423b8243f642::t_302a2184a8c18a 1-169
+docs/en/docs/get-started/quickstart.md
+  s_42423b8243f642::t_302a2184a8c18a 10
+integrations/opencode/plugins/powercontext/lib/index.js
+  s_42423b8243f642::t_302a2184a8c18a 19,21-23,250-260,402-412,666-786,1019-1029,1932-1961,2223,2318-2321,2340,2493-2588,2591,2606-2609,2615,2635,2891-2942,3081,3090,3183-3192
+  s_42423b8243f642::t_0e4198f5e97589 3193-3194
+examples/source_plugins/ticket-chat/chats.json
+  s_42423b8243f642::t_302a2184a8c18a 1-28
+docs/assets/scenarios/card-knowledge-ja-dark.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+gateway/Cargo.toml
+  s_42423b8243f642::t_302a2184a8c18a 19,36,49-50,60-64
+src/powercontext/builtin/runtime/application.py
+  s_42423b8243f642::t_302a2184a8c18a 218-224,258,274,629-636,638-639,1156,1170-1176,1178-1183,1189-1196,1198-1208,1277-1283,1345-1346,1366-1383,1387-1392,1402,1418-1420,1422,1442-1443,1535-1584,1698-1713,1715-1729,1733-1734,1783-1785,1795-1812,1825-1834,2242-2243,2274-2281,2309-2311,2345-2346,2367-2374,2384-2391,2407-2408,2435-2442,2457-2470,3459-3462,4281-4285,4439,4520,4673-4674
+src/powercontext/builtin/runtime/recurrence.py
+  s_42423b8243f642::t_302a2184a8c18a 26,119-120,122-131,134,176,188-189,322-329,337,343-347,365-366,376,387-388,391,393,396
+integrations/dsh/plugins/powercontext/tests/recall-fail-open.spec.ts
+  s_42423b8243f642::t_302a2184a8c18a 32
+src/powercontext/cli/opencode.py
+  s_42423b8243f642::t_302a2184a8c18a 27,30,39,49,269-270,286,306,309-312,318-379,428-451,467,511,541,669-715,734,737-739
+integrations/dsh/plugins/powercontext/src/transport.ts
+  s_42423b8243f642::t_302a2184a8c18a 20,147-186
+  s_42423b8243f642::t_95adf815227fab 187-188
+docs/zh/docs/operate/configuration.md
+  s_42423b8243f642::t_302a2184a8c18a 37-38,57-62,102-109,123-124,128,163-164,228-230,510
+pc-mate/src/runner/codex.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-244
+integrations/kimi-code/plugins/powercontext/hooks/user_prompt_submit.mjs
+  s_42423b8243f642::t_302a2184a8c18a 34-35
+src/powercontext/builtin/inference/qwen.py
+  s_42423b8243f642::t_302a2184a8c18a 1-132
+desktop/ui/src/components/ui/page-action-button.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-41
+docs/benchmarks/token-savings/verify.py
+  s_42423b8243f642::t_302a2184a8c18a 1-285
+desktop/PRODUCT.md
+  s_42423b8243f642::t_302a2184a8c18a 1-33
+integrations/codex/plugins/powercontext/powercontext_lifecycle/host_profile.py
+  s_42423b8243f642::t_302a2184a8c18a 33-34,41
+evaluation/knowledge_base/manifest.json
+  s_42423b8243f642::t_302a2184a8c18a 1-525
+pc-mate/src/model.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-666
+e2e/bub/scripts/configure_debian_mirror.py
+  s_42423b8243f642::t_302a2184a8c18a 1-60
+pc-mate/Cargo.toml
+  s_42423b8243f642::t_302a2184a8c18a 1-58
+src/powercontext/builtin/persistence/migrations/server_readiness.py
+  s_42423b8243f642::t_302a2184a8c18a 17,157-160,167-227
+  s_42423b8243f642::t_e38042f59c85c5 228-229
+desktop/ui/src/app/ServiceAgentWorkspace.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-2707
+frontend/knowledge-base/src/components/Feedback.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-21
+docs/assets/scenarios/card-knowledge-en-light.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+src/powercontext/builtin/runtime/topic_memory_processing.py
+  s_42423b8243f642::t_302a2184a8c18a 116,379-382,2084-2085
+docs/zh/docs/integrations/capabilities.md
+  s_42423b8243f642::t_302a2184a8c18a 41,45
+docs/zh/docs/workflows/topic-memory.md
+  s_42423b8243f642::t_302a2184a8c18a 226-227
+frontend/knowledge-base/src/actions/RetryProcessing.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-83
+docs/zh/docs/get-started/meta.json
+  s_42423b8243f642::t_302a2184a8c18a 5
+docs/en/docs/get-started/agent-install.md
+  s_42423b8243f642::t_302a2184a8c18a 1-510
+docs/zh/docs/integrations/deepagents.md
+  s_42423b8243f642::t_302a2184a8c18a 1-223
+deploy/ci-package-cache/README.md
+  s_42423b8243f642::t_302a2184a8c18a 1-81
+src/powercontext/server/dashboard/revisions.py
+  s_42423b8243f642::t_302a2184a8c18a 30,181-187,220,274
+src/powercontext/builtin/runtime/context_check.py
+  s_42423b8243f642::t_302a2184a8c18a 51,101-105,121,174-198,201-204,256-258,382-394,408-409,421-428
+integrations/dsh/plugins/powercontext/lib/index.js
+  s_42423b8243f642::t_302a2184a8c18a 18,21,23-24,350-360,502-512,766-886,1119-1129,2032-2061,3062-3065,3089-3090,3397-3492,3496,3508-3511,3528,3550,3820,3881,3886,3938,3940,3942,4423-4424,4426-4429,4431-4478,4513-4514,4547-4553,5814-5818,5821-5842,5892-5910,5935-5938,5940
+integrations/openclaw/plugins/memory-powercontext/src/prompt-privacy.test.ts
+  s_42423b8243f642::t_302a2184a8c18a 23,36
+gateway/crates/pc-gateway-core/src/capture_coverage.rs
+  s_42423b8243f642::t_302a2184a8c18a 23,28
+docs/assets/scenarios/card-domain-ja-dark.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+docs/benchmarks/token-savings/request-counts-24.json
+  s_42423b8243f642::t_302a2184a8c18a 1-515
+docs/assets/scenarios/card-assistant-ja-dark.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+docs/zh/docs/integrations/langchain.md
+  s_42423b8243f642::t_302a2184a8c18a 66-68,89-91,117-186
+  s_42423b8243f642::t_9a610c065cdf4e 187
+e2e/bub/tests/test_bub_prompt_recall.py
+  s_42423b8243f642::t_302a2184a8c18a 1-189
+src/powercontext/builtin/persistence/source_collection.py
+  s_42423b8243f642::t_302a2184a8c18a 1-681
+plugins/knowledge-base/ui/app.css
+  s_42423b8243f642::t_302a2184a8c18a 1-16
+docs/en/docs/get-started/configure-models.md
+  s_42423b8243f642::t_302a2184a8c18a 23-24,47-96
+  s_42423b8243f642::t_3598bec9db2ed5 97
+.github/scripts/collect_pytest_diagnostics.py
+  s_42423b8243f642::t_302a2184a8c18a 1-50
+src/powercontext/builtin/persistence/oceanbase/fulltext_index.py
+  s_42423b8243f642::t_302a2184a8c18a 1-58
+desktop/ui/src/lib/utils.ts
+  s_42423b8243f642::t_302a2184a8c18a 1-17
+docs/assets/scenarios/card-office-ja-light.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+gateway/crates/pc-gateway-protocol/src/subscription.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-103
+.github/workflows/release.yml
+  s_42423b8243f642::t_302a2184a8c18a 26,101-103,111-117,120,134,237,253,255,259-264,278-300,314-321,340,354
+src/powercontext/cli/authorization.py
+  s_42423b8243f642::t_302a2184a8c18a 154-165,239-240,242-251,255-259,297,305
+.github/workflows/build-docker.yml
+  s_42423b8243f642::t_302a2184a8c18a 19,27,31,40-41,73,76-82,87-91,98-101
+docs/assets/scenarios/card-shared-en-light.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+integrations/pi/plugins/powercontext/tests/extension.spec.ts
+  s_42423b8243f642::t_302a2184a8c18a 695-793
+src/powercontext/builtin/inference/protected_transport.py
+  s_42423b8243f642::t_302a2184a8c18a 35,173-180
+.github/actions/setup-playwright/action.yml
+  s_42423b8243f642::t_7cf68ed90412d2 1-39
+src/powercontext/builtin/persistence/sources.py
+  s_42423b8243f642::t_302a2184a8c18a 421-424,432,457,459-496,504,507,519-525,530-532,546,551,558,575,579,593-595,598,714,717-718,748,769-770
+desktop/ui/src/components/ui/dropdown-menu.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-110
+docs/assets/scenarios/card-handoff-en-dark.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+docs/assets/scenarios/card-handoff-zh-light.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+src/powercontext/builtin/persistence/migrations/server_resources/manifest.json
+  s_42423b8243f642::t_302a2184a8c18a 55-62,104-109,175,228-230,341-362,411-420,443-445
+integrations/dify/plugin/tools/pc_review_list.yaml
+  s_42423b8243f642::t_302a2184a8c18a 1348,1355,1587
+desktop/ui/tests/preview-data.test.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-196
+scripts/prepare_bundle_dependencies.py
+  s_42423b8243f642::t_302a2184a8c18a 1-228
+desktop/README.md
+  s_42423b8243f642::t_302a2184a8c18a 3,5,7,9,15,17,21,23,33,64,66,68,70,91,96,99,105,133,135,137,139,141,143,145,147,156,168-169
+docs/en/blog/posts/magpie-gateway-powercontext-memory.md
+  s_42423b8243f642::t_302a2184a8c18a 57-74,106-124,146-175,187-213,260-276,334-344
+docs/en/docs/integrations/dsh.md
+  s_42423b8243f642::t_302a2184a8c18a 448-450,467-468,493-496,498-499,597-761,788-810,819,848-849
+integrations/opencode/plugins/powercontext/lib/index.d.ts
+  s_42423b8243f642::t_302a2184a8c18a 19
+integrations/openclaw/plugins/memory-powercontext/index.ts
+  s_42423b8243f642::t_302a2184a8c18a 26,164
+desktop/ui/tests/setup.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-318
+integrations/pydantic-ai/README.md
+  s_42423b8243f642::t_302a2184a8c18a 45-48
+pc-mate/tests/cli_smoke.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-103
+docs/en/development/desktop-release-publication.md
+  s_42423b8243f642::t_302a2184a8c18a 59
+desktop/ui/src/components/ui/feedback.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-184
+docs/en/development/dashboard.md
+  s_42423b8243f642::t_302a2184a8c18a 50-120,153-215,270-301,342-374
+src/powercontext/builtin/persistence/database.py
+  s_42423b8243f642::t_302a2184a8c18a 384-386
+desktop/ui/src/components/ui/checkbox.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-43
+docs/zh/docs/integrations/opencode.md
+  s_42423b8243f642::t_302a2184a8c18a 43-44,65-82,84,88,93,101-130,153-165
+  s_42423b8243f642::t_666383dad8a4f4 166
+src/powercontext/builtin/persistence/topic_memory_management.py
+  s_42423b8243f642::t_302a2184a8c18a 165-166,171
+desktop/package.json
+  s_42423b8243f642::t_302a2184a8c18a 11-13,15-16,19,33-37,39-40,44-45,57
+desktop/ui/src/app/connection-messages.ts
+  s_42423b8243f642::t_302a2184a8c18a 62,217
+.github/actions/prepare-bundle-wheels/action.yml
+  s_42423b8243f642::t_302a2184a8c18a 1-21
+desktop/ui/tests/service-agent-workspace.test.tsx
+  s_42423b8243f642::t_302a2184a8c18a 1-847
+integrations/kimi-code/plugins/powercontext/shared/runtime.mjs
+  s_42423b8243f642::t_302a2184a8c18a 22,26,131-136,138
+integrations/pi/plugins/powercontext/src/git-worktree.ts
+  s_42423b8243f642::t_302a2184a8c18a 1-128
+docs/assets/scenarios/card-knowledge-zh-light.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+release/notes/powercontext-v1.6.0.md
+  s_42423b8243f642::t_302a2184a8c18a 1-69
+src/powercontext/client/session_import.py
+  s_42423b8243f642::t_302a2184a8c18a 37,454,569-578
+docs/assets/readme-prompt-rules-en-dark.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+desktop/ui/src/shared/ipc.ts
+  s_42423b8243f642::t_302a2184a8c18a 33,42-43,81-82,90-91
+gateway/crates/pc-gateway-protocol/src/copilot.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-38
+README_JP.md
+  s_42423b8243f642::t_302a2184a8c18a 1-6,8-12,14-29,31,33,35-40,42,44,46,48,50,52-54,56,58,60,62,64-67,69,71,73,75-78,80,82,84,86-87,89-92,94,96-99,101,103-110,112,114,116-119,121,125,127,130,133-134,136,138,141,149-151,161-163,166,170,172,174-175,177,179,181,183,185,187-188,190,192-216,219,221,223,225,227-231,233,235,237-239,241,243-244,246-248,250,252
+src/powercontext/builtin/persistence/sqlite/profile.py
+  s_42423b8243f642::t_302a2184a8c18a 22,281-296
+desktop/ui/src/app/Overview.tsx
+  s_42423b8243f642::t_302a2184a8c18a 17-36,38-66,68-79,83,85,87-105,107-767,770-1194,1197-1199,1201-1284,1286-1321,1323-1396,1399-1401,1403-1405,1408-1410,1412-1422,1424-1592,1594-1610
+docs/zh/docs/integrations/pi.md
+  s_42423b8243f642::t_302a2184a8c18a 39-40,50-52,95-232,239,265-266,270,273-279,294-303,311,313
+evaluation/skills/skill-up/evals/cases/inspect-candidates.yaml
+  s_42423b8243f642::t_302a2184a8c18a 100,102,104
+desktop/src-tauri/Cargo.toml
+  s_42423b8243f642::t_302a2184a8c18a 34,48,51,56
+src/powercontext/server/context_diagnostics.py
+  s_42423b8243f642::t_302a2184a8c18a 1-42
+desktop/ui/tests/app.test.tsx
+  s_42423b8243f642::t_302a2184a8c18a 18-25,28-35,37,39,47-57,60-674,678-691,693-695,697,699-712,715-735,739-743,745-771,773-778,780,782,784-785,787-803
+src/powercontext/cli/zcode.py
+  s_42423b8243f642::t_302a2184a8c18a 34,118-126,317-336
+  s_42423b8243f642::t_2927d0cbd4ed3a 337
+integrations/opencode/plugins/powercontext/tests/scope.spec.ts
+  s_42423b8243f642::t_302a2184a8c18a 17-21,25-43,127-151
+  s_42423b8243f642::t_10283b0c0e45f4 152
+.github/CODEOWNERS
+  s_42423b8243f642::t_302a2184a8c18a 6,9,12,15-17,19-20,22,25,28,31,33,38,44,49-67
+integrations/zcode/plugins/powercontext/shared/prompt-privacy.mjs
+  s_42423b8243f642::t_302a2184a8c18a 17-21,24-38
+docs/assets/scenarios/card-assistant-zh-light.svg
+  s_42423b8243f642::t_302a2184a8c18a 1
+docs/zh/docs/operate/observability.md
+  s_42423b8243f642::t_302a2184a8c18a 144-159,172-175
+  s_42423b8243f642::t_cbc282e38c3978 176
+gateway/crates/pc-gateway-app/src/codex_task_outcome_guidance.rs
+  s_42423b8243f642::t_302a2184a8c18a 1-16
+scripts/check_ci_runners.py
+  s_42423b8243f642::t_302a2184a8c18a 1-487
+src/powercontext/limits.py
+  s_42423b8243f642::t_302a2184a8c18a 17-18,31-35,48-61
+desktop/pnpm-lock.yaml
+  s_42423b8243f642::t_983d5a326c45e1 14-28,35-37,42-44,65,81-83,89,92,148-162,328-333,521-522,524-525,527-538,540-551,553-564,566-577,579-590,592-603,605-616,618-629,631-642,644-651,653-664,666-673,675-686,688-695,697-708,710-721,723-730,732-743,745-756,758-769,771-778,780-791,793-804,806-817,819-830,832-843,845-856,858-869,871-882,884-895,897-898,900-903,910-911,913-921,923-934,936-947,949-960,962-973,975-986,988-999,1001-1012,1014-1021,1023-1034,1036-1037,1039-1047,1049-1060,1062-1073,1075-1076,1078-1081,1083,1085,1087-1098,1101-1102,1104-1107,1109,1111,1114-1121,1123-1130,1132-1139,1141-1148,1150-1157,1159-1166,1168-1175,1177-1184,1186-1193,1195-1206,1208-1209,1211-1212,1214-1215,1217-1219,1221-1225,1227-1231,1233-1237,1239-1243,1245-1249,1251-1255,1257-1262,1264-1269,1271-1276,1278-1283,1285-1290,1292-1297,1299-1303,1305-1309,1311-1315,1317-1318,1320-1321,1323-1327,1329-1333,1335-1339,1341-1345,1347-1351,1353-1358,1360-1365,1367-1372,1374-1379,1381-1396,1398-1402,1404-1405,1408-1409,1411,1413-1414,1416-1420,1422-1426,1428-1432,1434-1439,1441-1446,1448-1453,1455-1460,1462-1467,1469-1473,1475-1479,1481-1485,1487-1490,1492-1493,1495-1497,1499-1512,1514-1518,1520-1522,1524-1525,1527-1528,1530-1531,1533-1534,1536-1537,1539-1540,1542-1543,1545-1546,1548-1549,1551,1553-1554,1556-1557,1559-1561,1563-1566,1568-1572,1575-1584,1586-1587,1589-1591,1593-1595,1597-1599,1601-1603,1605-1607,1609-1611,1613-1615,1617-1619,1621-1623,1625-1626,1629-1631,1633-1635,1637-1638,1640-1642,1644-1645,1647-1649,1651-1653,1655-1656,1658-1659,1661-1662,1664-1666,1668-1684,1687-1689,1691-1693,1695-1696,1698-1702,1705-1707,1709-1711,1713-1723,1726-1728,1730-1731,1733-1734,1736-1738,1740-1742,1744-1745,1747-1750,1752-1753,1755-1757,1759-1761,1763-1764,1766-1768,1770-1772,1774-1781,1783-1784,1786-1787,1789-1793,1795-1797,1799-1801,1803-1805,1807-1808,1810-1814,1817-1818,1820-1821,1823-1824,1826-1828,1830-1832,1834-1836,1838-1840,1842-1843,1845-1847,1849-1851,1853-1855,1857-1859,1861-1863,1866-1868,1871-1873,1875-1876,1878-1880,1882-1884,1886-1887,1889-1890,1892-1899,1901-1903,1905-1907,1909-1911,1913,1915,1918-1920,1922-1924,1926-1929,1931-1932,1934-1936,1938-1940,1942-1944,1946-1948,1950-1952,1954-1956,1958-1960,1962-1964,1966-1967,1969-1971,1973-1975,1977-1978,1981-1983,1985-1987,1989-1991,1993-1994,1997-1999,2001-2003,2005-2007,2009-2011,2013-2014,2016-2017,2020-2022,2024-2025,2028-2029,2031-2033,2035-2037,2039-2041,2043-2044,2046-2048,2050-2051,2053-2057,2059-2060,2062-2063,2065-2069,2071-2075,2077-2081,2083-2087,2089-2093,2095-2100,2102-2107,2109-2114,2116-2121,2123-2164,2167-2168,2170-2172,2174-2176,2178-2180,2182-2184,2186-2188,2190-2203,2205-2212,2214,2216,2219-2227,2230-2238,2240,2242,2244-2299,2301-2325,2327,2329-2345,2347-2587,2590-2972,2974-2984,2986-2995,2997-3003,3005-3033,3035,3037-3038,3040-3041,3043-3044,3046-3047,3049-3050,3052-3053,3055-3056,3058-3059,3061-3062,3064-3065,3067-3068,3070-3071,3073-3074,3076-3077,3079-3080,3082-3083,3085-3086,3088-3089,3091-3092,3094,3096,3098,3100-3105,3107,3109-3122,3124,3126-3135,3137,3139-3141,3143-3144,3146-3150,3152-3153,3155-3167,3169-3182,3184-3198,3200-3211,3213-3217,3219-3230,3232-3236,3238-3259,3261-3265,3267-3278,3280-3290,3292-3293,3295-3297,3299,3301-3307,3309-3310,3312-3321,3323-3324,3326-3339,3341-3342,3344-3347,3349,3351-3355,3357-3358,3360-3381,3383-3384,3386,3388-3402,3404-3425,3427-3445,3447-3461,3463,3465-3485,3487,3489-3503,3505-3513,3515-3522,3524-3531,3533,3535-3541,3543-3558,3560,3562-3577,3579,3581-3595,3597,3599-3624,3626,3628-3633,3635,3637-3651,3653-3658,3660-3672,3674-3688,3690-3708,3710-3723,3725-3734,3736-3749,3751-3771,3773-3778,3780-3787,3789-3794,3796-3801,3803-3807,3809-3813,3815-3819,3821-3826,3828-3833,3835-3842,3844,3916-3983,4033-4036,4104,4107,4109,4116,4156-4159,4212-4215,4229-4232,4304-4305,4322-4326,4429-4430,4525-4526,4627-4632,4784-4846,4854-4880,5023-5026,5062-5063,5084-5099,5109,5112,5115,5126
+desktop/src-tauri/Cargo.lock
+  s_42423b8243f642::t_5c62b5a0d86ff7 1984-2002,2761-2771,3061,3071,4242-4279
+e2e/bub/uv.lock
+  s_42423b8243f642::t_94f6d53f1d1381 1669-1673,1679-1683,1690,1693,1722,1730-1731,1765-1769,1787,1794,1798-1802,1828,1835,1840,1849,1854,1861,1871,1889
+evaluation/uv.lock
+  s_42423b8243f642::t_b2b7959c961cb2 585-593,738-776,1778,1780,1800,1825-1829,1835-1839,1846,1849,1878,1886-1887,1921-1925,1943,1950,1954-1958,1984,1991,1996,2005,2010,2017,2027,2045,2162-2182,2248-2250,3099-3107
+gateway/Cargo.lock
+  s_42423b8243f642::t_dc703990e0a558 14-22,40-45,119-127,172-202,214-233,255-260,276-285,346-355,379,488-511,651-656,731-759,800,817-833,839,841,850,880-881,890,892,896-897,899,909,933-941,965,980,987,1022-1032,1041-1060,1075,1165-1177,1297-1307,1409-1430,1437-1448,1652-1657,1680,1698-1708,1715-1720,1833-1889,1896-1913,2025-2044
+integrations/dsh/plugins/powercontext/src/mcp-operations.generated.ts
+  s_42423b8243f642::t_2f05a4c07d7738 137,143-145,148-150
+integrations/dsh/plugins/powercontext/src/operations.generated.ts
+  s_42423b8243f642::t_ae4f4b136c8722 36,49,73-83,104
+integrations/opencode/plugins/powercontext/src/operations.generated.ts
+  s_42423b8243f642::t_7e6ff0e65abf16 36,49,73-83,104
+integrations/pi/plugins/powercontext/src/operations.generated.ts
+  s_42423b8243f642::t_34388cc7cd6b69 36,49,73-83,104
+pc-mate/Cargo.lock
+  s_42423b8243f642::t_0c01e85354e129 1-2073
+src/powercontext/server/dashboard/static/layout.css
+  s_42423b8243f642::t_3630158a36b913 288-292
+src/powercontext/server/dashboard/templates/base.html
+  s_42423b8243f642::t_a855e19b113443 35
+src/powercontext/server/dashboard/templates/components/artifact-processing-result.html
+  s_42423b8243f642::t_179cc35c9fe3b6 1-70
+src/powercontext/server/dashboard/templates/components/artifact-processing.html
+  s_42423b8243f642::t_f347b378c73a1b 1-27
+src/powercontext/server/dashboard/templates/components/automatic-status.html
+  s_42423b8243f642::t_9c19ab81700c2b 1-2,4-6,8,10-130
+src/powercontext/server/dashboard/templates/components/context-diagnostic-history.html
+  s_42423b8243f642::t_d1bdb145ee668a 1-36
+src/powercontext/server/dashboard/templates/components/context-stage-texts.html
+  s_42423b8243f642::t_ac1bfe731557c0 1-36
+src/powercontext/server/dashboard/templates/components/navigation.html
+  s_42423b8243f642::t_b43b228b145761 34,40
+src/powercontext/server/dashboard/templates/components/processing-sources-table.html
+  s_42423b8243f642::t_8eb952e03ca5f3 17,19
+src/powercontext/server/dashboard/templates/components/revision-history.html
+  s_42423b8243f642::t_eb3194a14d9c5a 17,19-32,40,55,62,93,114,117,130
+src/powercontext/server/dashboard/templates/components/scope-options.html
+  s_42423b8243f642::t_0e507b35395c1c 40,46,75-76,112-136
+src/powercontext/server/dashboard/templates/components/source-consumption.html
+  s_42423b8243f642::t_e037e98081795e 1-65
+src/powercontext/server/dashboard/templates/components/topic-processing.html
+  s_42423b8243f642::t_b7a9fdbda930c0 1-96
+src/powercontext/server/dashboard/templates/context-diagnostic-detail.html
+  s_42423b8243f642::t_ac54b03c477cc2 1-121
+src/powercontext/server/dashboard/templates/context-diagnostics.html
+  s_42423b8243f642::t_11127d4e98e934 1-18
+src/powercontext/server/dashboard/templates/experience.html
+  s_42423b8243f642::t_b496265cb14981 23,32
+src/powercontext/server/dashboard/templates/handoff.html
+  s_42423b8243f642::t_084dcb6f7c5e97 20
+src/powercontext/server/dashboard/templates/macros.html
+  s_42423b8243f642::t_81626ccfe9e4a3 19
+src/powercontext/server/dashboard/templates/methods.html
+  s_42423b8243f642::t_e13de4964bd7a7 23,25
+src/powercontext/server/dashboard/templates/notes.html
+  s_42423b8243f642::t_2f8c637cd432ae 34-35
+src/powercontext/server/dashboard/templates/processing.html
+  s_42423b8243f642::t_3ea1804ce13ca2 92
+src/powercontext/server/dashboard/templates/profile.html
+  s_42423b8243f642::t_0f4f24050b636c 24-26,29,32,34-35,40-41
+src/powercontext/server/dashboard/templates/prompts.html
+  s_42423b8243f642::t_f8b516df591de8 18-272,274-275,277-427
+src/powercontext/server/dashboard/templates/topics.html
+  s_42423b8243f642::t_b10af035d51a3b 23-24
+src/powercontext/server/dashboard/templates/workspace.html
+  s_42423b8243f642::t_4dd5f708f6087f 36,53
+src/powercontext/server/factory.py
+  s_42423b8243f642::t_d4ef959aa85c84 25,27,89-94,108,222,370,374-377,385-391,463-472,487,489,535-545,858-863
+src/powercontext/server/http_limits.py
+  s_42423b8243f642::t_96134fbfe34937 25,27-28,31,95-100,106,109-114,120-127,132
+src/powercontext/server/logging.py
+  s_42423b8243f642::t_5094357b14e7bf 154-160,178-179,181-184
+src/powercontext/server/mapping.py
+  s_42423b8243f642::t_75a8bc83662690 21,196-198,395-411,569-578
+src/powercontext/server/mcp.py
+  s_42423b8243f642::t_1e3211be7fa7e9 19,32,40,164,168-169,229,556-567,584-588,600-700
+src/powercontext/server/middleware.py
+  s_42423b8243f642::t_f66eaf6d6a00ad 20,23,28-33,44-49,59-66,70,73-95,154-165
+src/powercontext/server/plugin_hosts.py
+  s_42423b8243f642::t_006fb747a264c5 32,43,47-48,56-62,106-108,123,125,131-136,138-139,147-171,260-269,300-301,327-329,362,370-371,405-440,452-456
+src/powercontext/server/plugin_versions.py
+  s_42423b8243f642::t_2bf6d015bf3eb9 15-21,26,28,30,32,34-38,41-42,45-46,48,51-90,92-108,111-141
+src/powercontext/server/plugins.py
+  s_42423b8243f642::t_0f705b501bc1ba 15,17-19,28,30-32,36,51,58-59,61,78,80-86,91-116,122-123,126,130-140,146-149,151-154,156,159,162-164,167,170-173,175-185,189-251,264,268-269,271,275-276,281,293-296,298,303-311,314-355,358-359,364-365,367-419,421-425,427-464,466-494,496-520,522-535,537-568,570-572,574-604,606-705,707-726,742-744,748-752,759-760,767,770-795,821,841-931,976-981,998,1024,1026,1031,1057-1064,1068,1071-1218
+src/powercontext/server/processing_status.py
+  s_42423b8243f642::t_31eb1faae3b505 1-201
+src/powercontext/server/routing.py
+  s_42423b8243f642::t_24bd0dd504df67 1-48
+src/powercontext/server/settings.py
+  s_42423b8243f642::t_6d4489a44bb05f 42,254-255,264-265,285-288,321-329
+src/powercontext/service/launcher.py
+  s_42423b8243f642::t_9158be173c74f2 25,33-35,72-74
+src/powercontext/source_agent.py
+  s_42423b8243f642::t_3ea9da349f60bc 15-26,34,37-38,40,42,45-56,58-120,122-290,292-329,331-336,338-348,350-351,353-482,484-487,489-495,497-501
+src/powercontext/sources/collection.py
+  s_42423b8243f642::t_322fad00f98047 15,20-21,23,25-26,29-30,33-47,50-51,53-60,62-69
+src/powercontext/transport.py
+  s_42423b8243f642::t_b9a97ca6ac15d7 41-43,54,57
+src/powercontext_integration_lifecycle/git_worktree.py
+  s_42423b8243f642::t_afc3a19bae304c 15-18,24-61,63-77,79-117
+src/powercontext_integration_lifecycle/host_profile.py
+  s_42423b8243f642::t_b488bbbea7b205 30-31,38
+src/powercontext_integration_lifecycle/prompt_privacy.py
+  s_42423b8243f642::t_87d71bd44cc8e1 21-56,67-70
+src/powercontext_integration_lifecycle/scope_binding.py
+  s_42423b8243f642::t_49984dcab067e9 1-281
+src/powercontext_integration_lifecycle/user_prompt_submit.py
+  s_42423b8243f642::t_6b207b40105da5 1-664
+tests/builtin/artifacts/atomic_memory/test_prefixed_extraction.py
+  s_42423b8243f642::t_26e6a8e23042fa 1-730
+tests/builtin/artifacts/profile/test_scheduler.py
+  s_42423b8243f642::t_d24de700ec14c1 37-39,99
+tests/builtin/artifacts/prompt/test_prompt_service.py
+  s_42423b8243f642::t_f1640d57742f05 32,71-72,74-75,79,104-106,108-115,121-126,134-135,183
+tests/builtin/artifacts/test_artifact_merge.py
+  s_42423b8243f642::t_637d54b5473429 78-79,478-573
+tests/builtin/inference/conftest.py
+  s_42423b8243f642::t_34bc4c80e7c361 1-48
+tests/builtin/inference/test_coding_oauth.py
+  s_42423b8243f642::t_5fba40e6d8423b 1-320
+tests/builtin/inference/test_grok_subscription.py
+  s_42423b8243f642::t_b60962fcb133da 1-307
+tests/builtin/inference/test_oauth_contract.py
+  s_42423b8243f642::t_53fea4d50945ae 1-175
+tests/builtin/inference/test_privacy.py
+  s_42423b8243f642::t_cfe389fbe5e18d 30,1249-1275
+tests/builtin/inference/test_protected_responses_stream.py
+  s_42423b8243f642::t_c89528f9103d3c 1-955
+tests/builtin/inference/test_pydantic_ai.py
+  s_42423b8243f642::t_621ed089b5a772 28,56,59-60,62-64,67,244,246-262,267,293,296-298,311-368,374-391,394-396,405-424,426-430,434-440,442,446,456-457,950-951,977,989-995,1171-1241,1245,1248,1257,1273-1416,1523-1526,1528,1608-1656
+tests/builtin/inference/test_subscription_models.py
+  s_42423b8243f642::t_ad78f6a48816cd 1-347
+tests/builtin/inference/test_upstream_subscription_vectors.py
+  s_42423b8243f642::t_661068409db9b7 1-316
+tests/builtin/persistence/test_atomic_description_vector_layout.py
+  s_42423b8243f642::t_1e271327924fae 46,159,168-169,176,179
+tests/builtin/persistence/test_atomic_evidence_upgrade_history.py
+  s_42423b8243f642::t_ecd4e92b240a3f 171-172,179,203-204,258-259
+tests/builtin/persistence/test_diagnostic_query_migration.py
+  s_42423b8243f642::t_4059dd692bca6b 1-60
+tests/builtin/persistence/test_experience_index.py
+  s_42423b8243f642::t_5e9e591f8bd585 251-259
+tests/builtin/persistence/test_full_server_migrations.py
+  s_42423b8243f642::t_f5826ac0d14179 76,89-90
+tests/builtin/persistence/test_mysql_initialization_preflight.py
+  s_42423b8243f642::t_a87908b27df394 256-265
+tests/builtin/persistence/test_mysql_migration_runner.py
+  s_42423b8243f642::t_88d29424847a2d 479,772,903,913,980,1048,1212,1234,1314
+tests/builtin/persistence/test_oceanbase_fulltext_index.py
+  s_42423b8243f642::t_487b3cc44b7305 1-169
+tests/builtin/persistence/test_owner_recovery_migration.py
+  s_42423b8243f642::t_0ab1d547ae7914 73-75
+tests/builtin/persistence/test_plugin_storage_migration.py
+  s_42423b8243f642::t_46f9d8a298f54e 15,162-164,174-194
+tests/builtin/persistence/test_portable_storage_migration.py
+  s_42423b8243f642::t_72fd50b5414f5c 73,135-136,138,182,197-207,218-219,222-223,226-230,235-236
+tests/builtin/persistence/test_processing_configuration_startup.py
+  s_42423b8243f642::t_8ab43a13858a7f 1-128
+tests/builtin/persistence/test_records.py
+  s_42423b8243f642::t_9f06f24da6e52e 436
+tests/builtin/persistence/test_recurrence_repository.py
+  s_42423b8243f642::t_c7eae14371847a 84-88,91,157-161,168,174-180,186,189-190,199,202,208,475-523
+tests/builtin/persistence/test_release140_server_migrations.py
+  s_42423b8243f642::t_ef1faa8aa6e80f 161-162,376
+tests/builtin/persistence/test_source_collection.py
+  s_42423b8243f642::t_e12c219c85de45 15,23-26,28-29,32-33,36-52,57-58,61-111,116,118-152,157-158,160-161,164-227
+tests/builtin/persistence/test_sources.py
+  s_42423b8243f642::t_f100e543cc0538 43,204-206,208-213,229-237
+tests/builtin/persistence/test_sqlite_profile.py
+  s_42423b8243f642::t_5f892a3cd1d62c 362-415,703-810
+tests/builtin/plugins/test_plugin_writer.py
+  s_42423b8243f642::t_4c16739583390f 433-478
+tests/builtin/portability/test_bundle.py
+  s_42423b8243f642::t_ebe4fc40a048c0 619-685
+tests/builtin/runtime/test_artifact_processing.py
+  s_42423b8243f642::t_0a7bbbb48c6ab6 46-48,198,238,241-242,296,301,417,467,493,551,575,626
+tests/builtin/runtime/test_codeassist_text_privacy.py
+  s_42423b8243f642::t_8e0989c5d0f197 15,17,20-153
+tests/builtin/runtime/test_context_check.py
+  s_42423b8243f642::t_b1a1d9171a13d4 25-26,34,288-339,444-861
+tests/builtin/runtime/test_context_diagnostic_text.py
+  s_42423b8243f642::t_da78e07761cef6 1-162
+tests/builtin/runtime/test_experience_input_encoding.py
+  s_42423b8243f642::t_2ddbd29bb96df8 220-221
+tests/builtin/runtime/test_extraction_diagnostics.py
+  s_42423b8243f642::t_393b0297e3b9d3 37-39,60-61,89
+tests/builtin/runtime/test_family_processing.py
+  s_42423b8243f642::t_83df67fe37f731 67-69,129-130,135-136,307-311,313,447
+tests/builtin/runtime/test_model_usage_recorder.py
+  s_42423b8243f642::t_af9114761344b5 36,104-107,165-167,204-207,319-320,322-325,473-511,563-585,738-740,1094-1095,1097-1103,1186,1190-1217,1220-1225,1234-1236,1251-1253,1291,1441,1443-1447
+tests/builtin/runtime/test_prepared_context.py
+  s_42423b8243f642::t_4d3dd0993b408e 1554-1577
+tests/builtin/runtime/test_processing_scheduler.py
+  s_42423b8243f642::t_45364b58fed827 80-148,276,281-284,296-297,299,311-312,322,327-331,333,335,337-339,342-348,692-693,700,711-713,715,717,721-724,726-727,732-736,794-796,800-801,816-817,819,821,823-826,833-838
+tests/builtin/runtime/test_recurrence_ledger.py
+  s_42423b8243f642::t_d5bf8098b9e497 27,646-694
+tests/builtin/runtime/test_topic_memory_processing.py
+  s_42423b8243f642::t_169b45c2873de5 25,29,32,36,82,161-166,764-765,791-799,816-819,824-834,837,840,842-850,912,2224-2341,2884,2945,3117
+tests/builtin/runtime/test_topic_memory_terminal_frontier.py
+  s_42423b8243f642::t_8543f1e9fa890d 48-50,292
+tests/builtin/runtime/test_worker_prompt_usage.py
+  s_42423b8243f642::t_6788edd9083689 59-60,63-65,163,174,189-191,242-243,245,248,274-283,319-322
+tests/builtin/test_processing_status.py
+  s_42423b8243f642::t_b38a8e0111b6e4 73-82,113,174-189,229-233,237,247-326,654-683
+tests/claude_code_plugin/conftest.py
+  s_42423b8243f642::t_521884c2ed5e41 36,40,44,88-92,122-126
+tests/claude_code_plugin/test_bootstrap.py
+  s_42423b8243f642::t_5e7c9b72880110 89,153,157-158,569
+tests/claude_code_plugin/test_contract.py
+  s_42423b8243f642::t_d9bcb4d5ede3f2 17,30-31,159,165,169-170,172-173,179-180,198-238
+tests/claude_code_plugin/test_hook.py
+  s_42423b8243f642::t_690cce5139f52a 190,198,200,202,204,206,225,227,236,238,241,243,247,249,266,272,279,284,291,300,306,315,322-323,325,327,345,351,353,356,358,361,363,381-384,389,393,398,400,404,406,424,428,433,435,439,441,454,460,464,469,471,474,490,501,505,507,509-510,524-526,544,827,832,837,842,844,863,867,871,873,875,878,880,900-903,908,917,924-930,935,939-940,966,972,974,979-980,983,1002,1008,1011,1018-1019,1022,1042,1047-1048,1050,1053,1068,1081,1084-1086,1088,1091,1122,1127,1132-1133,1136,1147,1178,1181-1182,1189,1204-1205,1208-1209,1221,1247-1248,1251-1252,1260,1281-1285,1288-1289
+tests/claude_code_plugin/test_statusline.py
+  s_42423b8243f642::t_bf95d8f568d273 474-479,483-484,524-525
+tests/codex_plugin/conftest.py
+  s_42423b8243f642::t_208ebaf0631dc6 42-46,52-56
+tests/codex_plugin/test_bootstrap.py
+  s_42423b8243f642::t_ee7954ad5cc52f 93,121,183,187-188,589
+tests/codex_plugin/test_contract.py
+  s_42423b8243f642::t_8c2d9504f22acb 35,41,45-46,48-49,52,74,94,98
+tests/codex_plugin/test_recall.py
+  s_42423b8243f642::t_d604f2b2615b87 177,185,187,189,191,193,215,217,226,228,231,233,237,239,259,266,273,278,285,294,300,309,316-317,319,321,342,348,350,353,355,358,360,378-381,386,390,392,395,397,399,428-465,468,471-472,474,476,498,511,515,517,519-520,537-539,856,860,862,868-869,872,888,896,901,903,905,936,944,950,955,957,959,979,986,990-991,1007,1013,1018,1024,1026,1029,1031,1053,1057,1064-1065,1068,1086,1091,1095-1096,1099,1109,1113,1118-1120,1125,1129,1131,1137-1138,1141,1155,1161,1164,1171-1172,1175,1195,1200-1201,1203,1206,1228,1241,1244-1246,1248,1251,1287,1296,1303-1309,1311-1313,1317,1320-1322,1326,1349,1359,1366,1368-1369,1372,1384,1394,1397-1398,1401,1410,1440,1443-1444,1451,1467-1468,1471-1472,1484,1511-1512,1515-1516,1527,1551,1554-1555,1564,1567,1569-1570,1573-1574,1607,1632-1633,1636,1647-1679
+tests/codex_plugin/test_scope_binding.py
+  s_42423b8243f642::t_c7cffd7f6471d3 18,38,61,86,90,103,221,297,364,404,410,456,468,522-523,534,579,617-619,623-625,629,635,639-640,642-645,654-694,697,701,704-705,707-710,715,721,725-731,733-734,745,758,770,774
+tests/codex_plugin/test_token_savings.py
+  s_42423b8243f642::t_d25909c53436d4 676,698,700-702,778
+tests/conftest.py
+  s_42423b8243f642::t_2752502cd9abe5 17-18,82-89,91-93,167-182,218-227
+tests/deepagents_adapter/test_adapter.py
+  s_42423b8243f642::t_41af5151e6824d 1-705
+tests/e2e/artifact_supervisor_real.py
+  s_42423b8243f642::t_245f966e1dc595 408-414,498,500,503-505,516-522,546-550,595-600
+tests/e2e/gateway_distribution_smoke.py
+  s_42423b8243f642::t_61bf52c1643586 15,19,23,25,27-28,30,33-90,94,96-99,101-164
+tests/e2e/gateway_tck.py
+  s_42423b8243f642::t_cac33e44e5b9d5 214-216,221-224
+tests/e2e/host_models/responses.py
+  s_42423b8243f642::t_1e257b18c960eb 15,32,83-86,90-98,133
+tests/e2e/oauth_subscription_acceptance.py
+  s_42423b8243f642::t_674c1ce105b2ec 1-587
+tests/e2e/plugin_server.py
+  s_42423b8243f642::t_4b3b7189547c4f 20,25,35-42,50,52-58,76-80,91,93,105,107-114,134-161
+tests/e2e/plugin_server_process.py
+  s_42423b8243f642::t_498599f6f850f3 1-60
+tests/e2e/provider_worker_fixture.py
+  s_42423b8243f642::t_51b19d8c17ccb5 1-34
+tests/e2e/real_experience_skill/harness.py
+  s_42423b8243f642::t_9b3a45f90706db 99,2055-2059
+tests/e2e/server_startup.py
+  s_42423b8243f642::t_2f1ac24b3248e8 15,17-18,20,22-32
+tests/e2e/test_access_control_http.py
+  s_42423b8243f642::t_fcc009c606e15d 536
+tests/e2e/test_access_ownership_migration.py
+  s_42423b8243f642::t_45931b3acff1e3 43,60,1100-1187
+tests/e2e/test_artifact_supervisor_real.py
+  s_42423b8243f642::t_736b0f5cfaf39a 15-17,20,22-23,25,27-28,30,32-132,134-136,139-140,142-160,162-165,168-169,171-176
+tests/e2e/test_atomic_memory_description_upgrade.py
+  s_42423b8243f642::t_2398018fbd4c3a 88,90
+tests/e2e/test_atomic_memory_flush_concurrency.py
+  s_42423b8243f642::t_683d11a7c94cd7 51-53,108-126,144-145,282
+tests/e2e/test_atomic_memory_fts_coverage.py
+  s_42423b8243f642::t_5ac5737f1f0f90 209-210,218-222
+tests/e2e/test_atomic_memory_generation_merge.py
+  s_42423b8243f642::t_97e4bb8febfd3c 23,39-45,47,169-294,702-703,705-709,732-735,759-760,765,767-775
+tests/e2e/test_atomic_memory_one_pass.py
+  s_42423b8243f642::t_8f299cf81ea242 1-609
+tests/e2e/test_atomic_memory_reconciliation_retry.py
+  s_42423b8243f642::t_5fd3a65ead4629 151,156-163,165-311,557-691
+tests/e2e/test_atomic_memory_source_evidence.py
+  s_42423b8243f642::t_d680837a0cd919 53,90-142
+tests/e2e/test_atomic_memory_supervisor_generation.py
+  s_42423b8243f642::t_513c9aefa53b31 25,100-102,131-136,140-166
+tests/e2e/test_atomic_memory_temporal_retention.py
+  s_42423b8243f642::t_eae8e8862298ef 314-315
+tests/e2e/test_atomic_memory_undo_merge_target.py
+  s_42423b8243f642::t_a847d0d74c03e9 15,20-21,23-25,27-30,33-35,37-48,51-80,82-103,105-106,108
+tests/e2e/test_background_metrics.py
+  s_42423b8243f642::t_a5ff5e4b6b096e 27,107
+tests/e2e/test_base_access_api.py
+  s_42423b8243f642::t_a17bf6e58ed2fc 97
+tests/e2e/test_blog_site.py
+  s_42423b8243f642::t_4b07cb7c6925d2 28,57,79-114,123-124,129,136-137,173-185,188-189,192-196
+tests/e2e/test_bootstrap_host_service_chain.py
+  s_42423b8243f642::t_3bec18d3de466e 40,90,110-112
+tests/e2e/test_bub_service_chain.py
+  s_42423b8243f642::t_0ffe988aab508d 213,220,226-238,242,298-317
+tests/e2e/test_cindy_mcp_chain.py
+  s_42423b8243f642::t_eb3147c04ac27b 42,97
+tests/e2e/test_claude_code_host_service_chain.py
+  s_42423b8243f642::t_c74d871eb136a1 32,48,272-274,321-324,341,371-373,450-492
+tests/e2e/test_claude_code_service_chain.py
+  s_42423b8243f642::t_2c1f1ffc7ca3d9 40,92,111-113,171
+tests/e2e/test_codex_host_service_chain.py
+  s_42423b8243f642::t_5881ffd834b18f 30-32,36,38-39,42,55,277,307-344,352-368,373-415,417-452,522,541-542,550-580,605-629
+tests/e2e/test_codex_service_chain.py
+  s_42423b8243f642::t_f02668b12a3723 50-51,102,179,275,297-299,399-401,425,522-528,530-536,540,543,549,554,557,562-563,565,567-568,570-571,573-574,576,578-579,599
+tests/e2e/test_context_protection_transports.py
+  s_42423b8243f642::t_7056e354c27e75 58,236
+tests/e2e/test_dashboard_business_diagnostics.py
+  s_42423b8243f642::t_e503567dd6cf5a 1-148
+tests/e2e/test_dashboard_source_consumption.py
+  s_42423b8243f642::t_9b6e4819f9b34b 1-703
+tests/e2e/test_dashboard_topic_processing.py
+  s_42423b8243f642::t_0814ee51f31c49 1-583
+tests/e2e/test_database_bootstrap.py
+  s_42423b8243f642::t_c107a786d92b6d 426-428
+tests/e2e/test_dream_skill_prompt.py
+  s_42423b8243f642::t_c15e1a49334570 24,41-42,99-102,190-216
+tests/e2e/test_extraction_diagnostics.py
+  s_42423b8243f642::t_4056a9ded3a521 47-49,131
+tests/e2e/test_gateway_http1_lifecycle.py
+  s_42423b8243f642::t_9c9ee9eb2f3043 408,410-418,484,486
+tests/e2e/test_gateway_target_binding.py
+  s_42423b8243f642::t_4e21a9dde7db1d 17-18,223-293
+tests/e2e/test_http_resource_admission.py
+  s_42423b8243f642::t_e79b9e790f42b7 32,51
+tests/e2e/test_kimi_code_host.py
+  s_42423b8243f642::t_c0e00bd4b5f717 250-252,254,286-287
+tests/e2e/test_knowledge_base.py
+  s_42423b8243f642::t_424cfcfe8607a3 1-322
+tests/e2e/test_knowledge_base_changes.py
+  s_42423b8243f642::t_f6d68a775c0079 1-236
+tests/e2e/test_knowledge_base_context.py
+  s_42423b8243f642::t_8b45406992b0ff 1-160
+tests/e2e/test_knowledge_base_dashboard.py
+  s_42423b8243f642::t_3c1bd5fbbdd2c5 1-522
+tests/e2e/test_knowledge_base_dashboard_batch.py
+  s_42423b8243f642::t_97fa0a5a678803 1-156
+tests/e2e/test_knowledge_base_dashboard_lifecycle.py
+  s_42423b8243f642::t_96dac2dc1d0042 1-464
+tests/e2e/test_knowledge_base_dashboard_navigation.py
+  s_42423b8243f642::t_c00d495ce86782 1-235
+tests/e2e/test_knowledge_base_ocr.py
+  s_42423b8243f642::t_ae8e2d9d275280 1-95
+tests/e2e/test_knowledge_base_retries.py
+  s_42423b8243f642::t_5b33d69375b246 1-510
+tests/e2e/test_knowledge_base_spaces.py
+  s_42423b8243f642::t_4ad67df6b2b077 15,20-81,83-132
+tests/e2e/test_langgraph_chain.py
+  s_42423b8243f642::t_db3541ba38dbb9 51,121
+tests/e2e/test_mcp_transport.py
+  s_42423b8243f642::t_1c712e29e178b6 220,222-223
+tests/e2e/test_memory_search_concurrency.py
+  s_42423b8243f642::t_5ff4be6c67f4fe 291-292
+tests/e2e/test_minimax_diagnostics_http.py
+  s_42423b8243f642::t_f102dadb7e7c6c 33-34,163
+tests/e2e/test_minimax_host.py
+  s_42423b8243f642::t_0c03b1683b00ff 159-161,163,175
+tests/e2e/test_observability.py
+  s_42423b8243f642::t_4577b48f4bdd6f 85-87,284-289,1185-1189,1229-1231,1257,1273-1275
+tests/e2e/test_openclaw_service_chain.py
+  s_42423b8243f642::t_d800a002c555a9 117-121,514-515,517,520-521,529,531-532,538-540,542-574
+tests/e2e/test_opencode_service_chain.py
+  s_42423b8243f642::t_0efc62141da83f 37,51,56-57,400-422,459-514,539-584
+tests/e2e/test_pi_gateway_chain.py
+  s_42423b8243f642::t_58f59d33c473dd 15-20,27,29-32,34,38-109,111-114,116-129,132-135,138-226,228-233,235,237,239-256,259-271,273-276,278-314,316-320
+tests/e2e/test_pi_service_chain.py
+  s_42423b8243f642::t_0394d468308e1e 17-20,26,34,50,108-109,113-128,323-351
+tests/e2e/test_plugin_access.py
+  s_42423b8243f642::t_517166a0b57e04 318-328
+tests/e2e/test_plugin_reload.py
+  s_42423b8243f642::t_8853e8b3b6d770 15,21-23,25-27,29,31,34-89,91-93,96-99,101-127,129-180,182-199,202-211,213-312,316-323,325-326,328-330,332-345,347-350,352-361,363-372,376-422,424-473
+tests/e2e/test_plugins.py
+  s_42423b8243f642::t_304ff6957d450a 19-20,472-560
+tests/e2e/test_provider_observability.py
+  s_42423b8243f642::t_6b32d97c1cedca 38-40,174-175,182-185,211,213,219-239,251-252,255-259
+tests/e2e/test_real_experience_skill_harness.py
+  s_42423b8243f642::t_306abed0d6e048 200
+tests/e2e/test_recall_sufficiency_gate.py
+  s_42423b8243f642::t_4205ed95f71fee 1531-1532,1699-1701
+tests/e2e/test_remote_skill_distribution.py
+  s_42423b8243f642::t_8cf8412c506689 18-19,50-51,109-116,118,360-368,370-371,373-377,385-386,391-395,433-436,438-450
+tests/e2e/test_rfc2086_worker_acceptance.py
+  s_42423b8243f642::t_0a52e074a60a16 49,113,116,157,175-182,184-188,205,226,229-236
+tests/e2e/test_server_metrics_process.py
+  s_42423b8243f642::t_1815467ad29a22 30-31,76
+tests/e2e/test_server_uds.py
+  s_42423b8243f642::t_a2daf4d61cde59 30,43-52,84,99,106,113-119
+tests/e2e/test_source_citation_locators.py
+  s_42423b8243f642::t_def025ad89be23 72-75,77-80,89
+tests/e2e/test_source_plugins.py
+  s_42423b8243f642::t_67ab0e3f31fc25 15,19-20,23,26-46,49-58,61-83,86-87,90-99,103-104,107-113,116-126,129-140,142-228,230-241,243,246,249-250,252,254-260,263-287,290-327,329-332,334-337,339-349,351-354,356-517,520-553,555-573,575-595
+tests/e2e/test_statistics_flow.py
+  s_42423b8243f642::t_6515b9dcd619f8 31,77-79
+tests/e2e/test_topic_memory_generic_api.py
+  s_42423b8243f642::t_370a5cea011225 344-363,521-522,527-540,562,564-572,575-578,581-583,597-599,629-631,703,715-722,750-757
+tests/e2e/test_topic_memory_head_conflict.py
+  s_42423b8243f642::t_fcb0462bf6eabd 25,43-48,116,119-125,167-177
+tests/e2e/test_topic_memory_processing.py
+  s_42423b8243f642::t_2ef011ac263e0c 43,375-385
+tests/e2e/test_topic_memory_product_chain.py
+  s_42423b8243f642::t_f7c41958d0b77d 540-542
+tests/e2e/test_workbuddy_service_chain.py
+  s_42423b8243f642::t_811f669767f5df 41,80
+tests/e2e/test_worker_logging.py
+  s_42423b8243f642::t_b62c294b51ac36 20-21,26,33-34,44,87-88,102-114,116-125,130,160,176-217,223,225,235-239,244-245,251-256,259,266,268-280,282-290,298-299,302-303,309-310,312-320,322-323,328,355,374-377,402,414,429,567-568,573-574,651,692-723,756-759,762,807,875-878,923-926,952-955,966,969-970,973-988,998,1017-1019,1024-1028,1036,1066-1068
+tests/e2e/test_worker_model_usage.py
+  s_42423b8243f642::t_78240f2d3d5a31 26,37,46,52,77,95,98-100,147,149-151,183-191,230-290
+tests/e2e/test_worker_otlp.py
+  s_42423b8243f642::t_76e07a0eda4541 39-42,219,303,426,454,503
+tests/e2e/test_zcode_service_chain.py
+  s_42423b8243f642::t_4b1f4d61431312 44,240,301-302,305-320,362-364,367,370,376-381,390-393,401-408,410-416,427,441,448-450,452,455,481,484-486,656
+tests/e2e/worker_timeout_diagnostics.py
+  s_42423b8243f642::t_81afe2aad93f36 1-156
+tests/e2e/zcode_acceptance/runner.py
+  s_42423b8243f642::t_fd50631cc3ecc5 47,90,104,500-501
+tests/fixtures/automatic_prompt_privacy.json
+  s_42423b8243f642::t_4a58b2e471620a 24-63,159-333
+tests/fixtures/hook_characterization/claude-code.json
+  s_42423b8243f642::t_537cebeb124486 450-457,571-578,692-699,800-807,1003-1010,1081-1088,1169-1176,1284-1291,1394-1401,1496-1503,1577-1584,1689-1696,1786-1789,1894-1897,2002-2005,2110-2113,2218-2221,2326-2329,2435-2442,2574-2581,2676-2683,2778-2785,2894-2901,3061-3064,3169-3172,3277-3280,3388-3391,3903-3906,4003-4010,4276-4283,4773-4780
+tests/fixtures/hook_characterization/codex.json
+  s_42423b8243f642::t_1b122a03704501 478-485,576-583,697-704,819-826,897-904,1012-1019,1118-1121,1227-1234,1366-1373,1447-1454,1535-1542,1623-1630,1761-1768,1930-1933,2038-2041,2146-2149,2257-2260,2822-2829,2841-2848,3272-3279,3663-3670
+tests/fixtures/oauth/README.md
+  s_42423b8243f642::t_beff871fd5eb49 1-36
+tests/fixtures/oauth/contract.json
+  s_42423b8243f642::t_10da07a5c5d5be 1-1326
+tests/fixtures/oauth/upstream/README.md
+  s_42423b8243f642::t_ff68ed6652f226 1-25
+tests/fixtures/oauth/upstream/provider-vectors.json
+  s_42423b8243f642::t_4684804906040b 1-368
+tests/fixtures/oauth/upstream/republic-grok.json
+  s_42423b8243f642::t_03e92bc09db224 1-431
+tests/fixtures/recorded_host_payloads/claude-code.json
+  s_42423b8243f642::t_65ab4af24c8592 2-3,42-50
+tests/fixtures/recorded_host_payloads/codex.json
+  s_42423b8243f642::t_67db11e946be9d 2-3,31-40
+tests/fixtures/seekdb_legacy_choice.py
+  s_42423b8243f642::t_fce4c1e817892f 38-41,149
+tests/fixtures/transport_loopback_vectors.json
+  s_42423b8243f642::t_547c2b595244b1 14-15
+tests/git_worktree_support.py
+  s_42423b8243f642::t_f6cc46e79dd208 1-167
+tests/inprocess_adapter_turns.py
+  s_42423b8243f642::t_2874a7e935d776 51-52,156-159,172,183,194,207-209,215,231-233,239,252-254,270,298,303,313-315
+tests/integration_conformance/capture_coverage_cases.json
+  s_42423b8243f642::t_eb3490768d29b4 156-167,347-360
+tests/integration_conformance/hermes/README.md
+  s_42423b8243f642::t_06b5e36dff6bbd 15-16,90
+tests/integration_conformance/hermes/support.py
+  s_42423b8243f642::t_c63e4e6f1fcf19 205,208-210,250-254,260-261
+tests/integrations/test_hermes_provider.py
+  s_42423b8243f642::t_e4c2b7d8c513ce 18,23,28,35-36,67-69,280-281,294-295,301-358,533,535,537-538,540,542,544-546,549-560,562-587,589-595,597-603,643-644,985-1048,1707-1746,1814-1819,1821-1822,1825,1827-1828,1830,1832,1841,1843,1848
+tests/knowledge_base/test_content_store.py
+  s_42423b8243f642::t_a419e97a336a2f 1-215
+tests/knowledge_base/test_context_locators.py
+  s_42423b8243f642::t_d07d2e982c7953 1-140
+tests/knowledge_base/test_evaluation.py
+  s_42423b8243f642::t_b6e0f8ea204a1e 1-34
+tests/knowledge_base/test_identity_storage.py
+  s_42423b8243f642::t_c40c52d04f4384 1-113
+tests/knowledge_base/test_ocr.py
+  s_42423b8243f642::t_e5c7488448ae6d 1-39
+tests/knowledge_base/test_parser_contract.py
+  s_42423b8243f642::t_a8c1bbc087d930 1-232
+tests/knowledge_base/test_request_status.py
+  s_42423b8243f642::t_4d10200e09e81a 1-172
+tests/knowledge_base/test_sql_backends.py
+  s_42423b8243f642::t_7bb13b18a30f2e 1-104
+tests/native/test_install_sources.py
+  s_42423b8243f642::t_50b89834ccd0f6 24,29,33,119,146-148,178-179,367-454,460-461,479,488-503,530,532,534,539-578
+tests/native/test_installation.py
+  s_42423b8243f642::t_2ee02e444735e7 34,42-43,48-55,66,263,338-339,341-342,347-349,353-359,386-392,394,414-420,424,426-432,434-440
+tests/native/test_oceanbase_engine_recovery.py
+  s_42423b8243f642::t_f1c9403fbb801d 178
+tests/native/test_personal_service_lifecycle.py
+  s_42423b8243f642::t_90140f7d3904a6 405-413
+tests/plugin_support.py
+  s_42423b8243f642::t_ee30c951bd4a2d 59-63,72,94,106
+tests/pydantic_ai_adapter/test_toolset.py
+  s_42423b8243f642::t_344c657c9c8d8d 145-179
+tests/release_upgrades/README.md
+  s_42423b8243f642::t_85ffcd4e03a445 9,11
+tests/release_upgrades/test_full_server.py
+  s_42423b8243f642::t_caa988dcf03d5b 629-636
+tests/test_api_contract.py
+  s_42423b8243f642::t_c0ef8a8fcf5fdb 385-386
+tests/test_archive_cli.py
+  s_42423b8243f642::t_e56d2e9b58c8c5 30,32,420-468
+tests/test_automatic_prompt_privacy.py
+  s_42423b8243f642::t_554113ca27214a 15,20,31-32,35-36,144-146,152-214
+tests/test_bub_docker_mirror.py
+  s_42423b8243f642::t_e56434c22c5211 15,17,19,27-28,31-54,56-70,72-90,92-93,96,99-130,132-138
+tests/test_bundle_dependencies.py
+  s_42423b8243f642::t_5b6b6006652f50 1-240
+tests/test_capture_content_sources.py
+  s_42423b8243f642::t_1776f582a85edc 1-127
+tests/test_ci_action_resolution.py
+  s_42423b8243f642::t_8f6ee51c4b0e22 1-286
+tests/test_ci_buildx.py
+  s_42423b8243f642::t_56ed537f4a55fc 17,22,24-73,75,78-172,174-189
+tests/test_ci_cache.py
+  s_42423b8243f642::t_c1f79b9a9c05c0 1-841
+tests/test_ci_node_mirror.py
+  s_42423b8243f642::t_a5bbd1d89ada74 1-256
+tests/test_ci_package_cache.py
+  s_42423b8243f642::t_bcd607ae1360cf 1-598
+tests/test_ci_pytest_diagnostics.py
+  s_42423b8243f642::t_fcbc548706ec2e 1-225
+tests/test_ci_python_mirror.py
+  s_42423b8243f642::t_4835fdb65c0ee5 1-359
+tests/test_ci_release_verification.py
+  s_42423b8243f642::t_a60ad40e671230 46,52-75,78,89,93-107,110-111,156-158,163-208
+tests/test_ci_runners.py
+  s_42423b8243f642::t_9cf2a33179976e 1-442
+tests/test_ci_shard_collection.py
+  s_42423b8243f642::t_ffc4b773af2926 1-76
+tests/test_ci_tool_setup.py
+  s_42423b8243f642::t_95ee5aea98d303 1-218
+tests/test_ci_ubuntu_packages.py
+  s_42423b8243f642::t_8565ccea204304 1-194
+tests/test_cli_scope.py
+  s_42423b8243f642::t_8d915fe6fb096a 41,423-449
+tests/test_cli_workbuddy.py
+  s_42423b8243f642::t_222993b0a7b50d 43,287-310
+tests/test_cli_zcode.py
+  s_42423b8243f642::t_3743f0f3686815 55-63
+tests/test_client.py
+  s_42423b8243f642::t_55b1c2aab7ae72 100-137
+tests/test_cron_schedule.py
+  s_42423b8243f642::t_17450d6a8de0a0 1-55
+tests/test_dashboard.py
+  s_42423b8243f642::t_4271e78e10096c 109-134
+tests/test_dashboard_artifact_processing.py
+  s_42423b8243f642::t_ace61cdf911e94 1-824
+tests/test_dashboard_context_capture.py
+  s_42423b8243f642::t_e7035ba669806f 1-588
+tests/test_dashboard_context_diagnostics.py
+  s_42423b8243f642::t_0566a8264a38e3 12-40,42-44,46-50,52-63,65-76,78-89,91-142,144-201,203-204,206-209,212-292,294-330
+tests/test_dashboard_processing_status.py
+  s_42423b8243f642::t_452e66e71972cd 1-211
+tests/test_dashboard_profile_handoff.py
+  s_42423b8243f642::t_de6ed712148312 296-297,306,316,318,330-333,336,343,352-456
+tests/test_dashboard_profile_prompts.py
+  s_42423b8243f642::t_f7d64ef984ab10 1-1947
+tests/test_dashboard_scope_browser.py
+  s_42423b8243f642::t_e9d614050bae8a 15,17-19,21-22,24-25,27-28,31-35,37-46,48-55,57-72,74-81,84-88,90-97,99-102,104-126
+tests/test_desktop_candidate.py
+  s_42423b8243f642::t_de05ba54afd72a 194,225,228
+tests/test_extraction_capabilities.py
+  s_42423b8243f642::t_f79aa5e90a73a8 94-108
+tests/test_gateway_distribution.py
+  s_42423b8243f642::t_e831ed647e0647 1-123
+tests/test_git_worktree.py
+  s_42423b8243f642::t_63bd1e62d7e463 15,21,23,26-69,72-76,79-81,84-86,89-152
+tests/test_hook_characterization.py
+  s_42423b8243f642::t_7edb26be1261b6 95-133,235-237,239
+tests/test_installation.py
+  s_42423b8243f642::t_4d12b3d44609a1 47
+tests/test_integration_lifecycle.py
+  s_42423b8243f642::t_2992ea64f30174 22-23,35-37,76,86-214
+tests/test_integration_manifest.py
+  s_42423b8243f642::t_60a070825214d2 303-308,319-324
+tests/test_langgraph_example_lifecycle.py
+  s_42423b8243f642::t_b286c691f8c5c7 18-21,23-86,89-100,102-109
+tests/test_locomo_plus_metrics.py
+  s_42423b8243f642::t_889b31734a3517 22,26,443-818
+tests/test_managed_atomic_maintenance.py
+  s_42423b8243f642::t_526f60ab2a10fb 79,106
+tests/test_managed_processing_maintenance.py
+  s_42423b8243f642::t_e5014208fe33ac 78
+tests/test_managed_resource_producer.py
+  s_42423b8243f642::t_81ef1e1a0d87ff 28,30,36,41,182-248,306-453,506,549-550,554-555,557,564,568-569,574-615
+tests/test_mcp.py
+  s_42423b8243f642::t_c07ce9552a80f9 74-86,97-98,101,103-104
+tests/test_migration_revision_names.py
+  s_42423b8243f642::t_641fa16a3afd29 72-73,76,91,108-109
+tests/test_observability_cli.py
+  s_42423b8243f642::t_85505519c4ea12 25,320-322,324-334,336,338,340,342,344,348-351,353-359,362,365-373
+tests/test_oceanbase_ci.py
+  s_42423b8243f642::t_e27e8561c88714 188,199-200,204-205,209,228,230,240-241,243,256-259,261,269-272,275,374-393
+tests/test_openclaw_cli.py
+  s_42423b8243f642::t_34e086cf1535b0 19,104-111,113-188,190-221,223-235,237-265,267,271,275-508,713
+tests/test_opencode_cli.py
+  s_42423b8243f642::t_9d257a729624cb 586-667
+tests/test_operational_metrics.py
+  s_42423b8243f642::t_66fd5bee2bd0ac 192,274-279,295-296,328-330,343-345
+tests/test_ops.py
+  s_42423b8243f642::t_5aaa044fc97ec3 44-78
+tests/test_plugin_api_version.py
+  s_42423b8243f642::t_c7714b0856cfc5 1-65
+tests/test_plugin_openapi.py
+  s_42423b8243f642::t_f16477d711feaf 1-202
+tests/test_plugin_scan.py
+  s_42423b8243f642::t_dd1e31cabc336e 1-295
+tests/test_plugin_server.py
+  s_42423b8243f642::t_e603a41542f752 1-81
+tests/test_registered_source_maintenance_cli.py
+  s_42423b8243f642::t_f8376e7f4a165e 69
+tests/test_release_schema_capture.py
+  s_42423b8243f642::t_111df5789164f2 1-175
+tests/test_release_version.py
+  s_42423b8243f642::t_95134546f3aa02 45,63,125,208-226
+tests/test_schema_draft.py
+  s_42423b8243f642::t_fb6c96df5bfc1e 1-36
+tests/test_schema_release.py
+  s_42423b8243f642::t_ef7726f5484110 1-543
+tests/test_server.py
+  s_42423b8243f642::t_783962900445b5 283,1030-1034,1066-1071
+tests/test_server_generation.py
+  s_42423b8243f642::t_26ddf927af5333 20-21,53-153
+tests/test_server_http_limits.py
+  s_42423b8243f642::t_e26d2965dfcd1f 22,34,40,68,99,195-329
+tests/test_service.py
+  s_42423b8243f642::t_0aad172b233c47 1898,1925,1947,1973,1992,2031
+tests/test_session_import.py
+  s_42423b8243f642::t_a24db63facdfa0 17,19,40,300-353
+tests/test_session_start_shells.py
+  s_42423b8243f642::t_6b406704185d85 17-18,43,71
+tests/test_setup_remove.py
+  s_42423b8243f642::t_74b9cf2b2505c3 1-1347
+tests/test_source_agent.py
+  s_42423b8243f642::t_6df9469418930b 1-293
+tests/test_source_content_limit.py
+  s_42423b8243f642::t_1a0beaa2b596e0 1-225
+tests/test_source_metadata_readback.py
+  s_42423b8243f642::t_202e8e0f4a15d7 1-224
+tests/test_tag_limits.py
+  s_42423b8243f642::t_375e90363bf1f8 15,20-46,48-191,194-233,235-238,240-245,247-279,282-291,293-312,315-319,322-328,332-346,348-349,351-356,358-364,367-371,373-427
+tests/test_transport.py
+  s_42423b8243f642::t_16575017442f15 22,369-393
+tests/test_upgrade_release_gate.py
+  s_42423b8243f642::t_73519f800cd2dd 17,578-627
+tests/test_user_prompt_submit_shells.py
+  s_42423b8243f642::t_6ab99480ee5b5b 15-22,26-27,31,33,35-40,43-45,48-55,57-63,65-66
+tests/test_workflow_actions.py
+  s_42423b8243f642::t_ab095bd21d605a 73-93
+tests/workbuddy_plugin/conftest.py
+  s_42423b8243f642::t_266a736fe69187 30
+tests/workbuddy_plugin/test_scope_binding.py
+  s_42423b8243f642::t_a0ddc2f84fbda7 17,19,33-34,229-231,244-278
+uv.lock
+  s_42423b8243f642::t_ad788a9dbd6b41 2,7-8,599-610,824-841,946-967,1049-1065,1092-1093,1106-1107,1111-1112,1128-1166,1274-1297,1379-1398,1413,1990,1997,1999-2013,2018,2021,2033,2035-2050,2070,2075,2077,2102,2112,2114,2119,2125,2127,2145,2154,2156,2161,2166,2179,2181,2202-2214,2368-2516,2700-2701,2750-2799,2829-2848,2880-2881,3282,3289-3296,3322,3324,3335,3348,3350,3365,3391-3401,3405,3407,3427,3442,3444,3455,3469,3471,3491,3515,3518,3532-3534,3551,3579-3581,3595-3599,3605-3609,3616,3619,3648,3656-3657,3691-3695,3713,3720,3724-3728,3754,3761,3766,3775,3780,3787,3797,3815,3825,3832-3833,3842-3856,4026-4098,4112-4148,4202-4204,4421-4450,4770-4791,5184-5258,5315,5321-5358,5580-5613,5740-5751,6388-6396
+website/package.json
+  s_42423b8243f642::t_6b01c11177ea56 18,27,31
+website/pnpm-lock.yaml
+  s_42423b8243f642::t_263d39530c9417 15-17,42-44,54-56,110-132,1329-1332,1394-1404,1585-1587,1591-1593,1603-1605,1963-1965,1969-1971,1975-1985,2094-2096,2205-2207,2351-2353,2456-2458,2517-2535,2569,3457-3458,3563-3571,3719-3729,3734-3749,3805-3814,4419-4422,4427-4428,4431-4438,4553-4556,4670-4675,4902-4903,5005-5009
+website/pnpm-workspace.yaml
+  s_42423b8243f642::t_62a71850b4f6ad 21-23
+website/public/install.sh
+  s_42423b8243f642::t_effd6f70bdf2f9 28-29,33,50,61-63,82-83,104,121-126,138-140,335-410,441-442,501-505,524-526,531-533
+website/python/pyproject.toml
+  s_42423b8243f642::t_9f623fdeb83629 1-29
+website/python/uv.lock
+  s_42423b8243f642::t_1b116919c088a0 1-76
+website/scripts/generate-content.ts
+  s_42423b8243f642::t_b953d3b53174cb 23,89-96,217
+website/scripts/generate-python-api.ts
+  s_42423b8243f642::t_09818d0dd56c2d 1-48
+website/scripts/redirect-docs.ts
+  s_42423b8243f642::t_afb73df676ada1 19,41-64
+website/src/app/(default)/api/layout.tsx
+  s_42423b8243f642::t_47358c84ca543e 18,23,25
+website/src/app/(default)/layout.tsx
+  s_42423b8243f642::t_7727fc81c91529 23,54
+website/src/app/(localized)/[lang]/(documentation)/development/[[...slug]]/page.tsx
+  s_42423b8243f642::t_284bec46ae65fa 24,42
+website/src/app/(localized)/[lang]/(documentation)/docs/[[...slug]]/page.tsx
+  s_42423b8243f642::t_7b59e645d7bf13 24,44
+website/src/app/(localized)/[lang]/(documentation)/docs/changelog/page.tsx
+  s_42423b8243f642::t_cb945cdf44897c 17-18,20-22,24,26,29-31,36,38,43-67,71-73,76-109,111-114,118-121,126-127
+website/src/app/(localized)/[lang]/(documentation)/layout.tsx
+  s_42423b8243f642::t_b6fdb192932bba 20,44,48-51,80,82
+website/src/app/(localized)/[lang]/(documentation)/rfcs/[[...slug]]/page.tsx
+  s_42423b8243f642::t_bc3958412d28af 24,43
+website/src/app/(localized)/[lang]/benchmarks/page.tsx
+  s_42423b8243f642::t_8e834106b6ad2f 17,22-26,28-30,33,41-49,51,53-57,61-69,71,73-77,97-111,113-124,128-131,133-156,166,168-170,173-203,206-229,232-302,304-305,307-325,327-336,338-343,345-352,354-370,373-389,391-400
+website/src/app/(localized)/[lang]/blog/[[...slug]]/page.tsx
+  s_42423b8243f642::t_7496951a16446b 22-28,30,79-112,116,123-125,143,147-180,187-190,193-219,221-223,225-226
+website/src/app/(localized)/[lang]/layout.tsx
+  s_42423b8243f642::t_e6b8d599580b62 22,42
+website/src/app/(localized)/[lang]/modules/layout.tsx
+  s_42423b8243f642::t_06b5ce096dc0b2 19,35,37
+website/src/app/chrome.css
+  s_42423b8243f642::t_11d65f14eb1f20 17-121,123-421,423-534,536-538,540-544,546
+website/src/app/fonts.ts
+  s_42423b8243f642::t_d65d90192df7d0 1-42
+website/src/app/global.css
+  s_42423b8243f642::t_e25bb763a1572f 18,22-23,57,75,90-92,106,121,144,149
+website/src/app/sitemap.ts
+  s_42423b8243f642::t_4088ed9ea42742 40
+website/src/app/sunbeam.css
+  s_42423b8243f642::t_78469d372813ef 1-87
+website/src/components/benchmark-charts.tsx
+  s_42423b8243f642::t_13105cd73536c6 17,19-20,99,101,124,148,152,154,157,173-176,178-179,181-197,199-215,217-220,224-233
+website/src/components/benchmark-leaderboards.tsx
+  s_42423b8243f642::t_2caf1c2169205e 19,61,63-64,88,97,106,128,131,137,156,161,178,192,195,198,253,258,281-283
+website/src/components/benchmark-motion.tsx
+  s_42423b8243f642::t_5191e0170eae39 17,19-50,53-64,66-69,71-82,84-86
+website/src/components/benchmark-section-nav.tsx
+  s_42423b8243f642::t_5e446b2bef672f 1-66
+website/src/components/benchmarks.module.css
+  s_42423b8243f642::t_5510617ce93fe3 1-221
+website/src/components/blog.tsx
+  s_42423b8243f642::t_fb3e5f026f36ff 19,24-37,39-41,44-48,50,52,54-69,73,75-80,83-116,118-130,135,137-145,147
+website/src/components/content-page-actions.tsx
+  s_42423b8243f642::t_de8c2e99ae5df3 17,20,24-27,34,41-57
+website/src/components/copy-page-button.tsx
+  s_42423b8243f642::t_bff53ea732c20f 1-77
+website/src/components/docs-search-dialog.tsx
+  s_42423b8243f642::t_40ab83b6a030f7 34,37-38,41,44,46-47,49,52,55,57-58,60,72-79,82-84,87,99-114,138-139,144,146-154,167,169,179-180
+website/src/components/docs-shell.tsx
+  s_42423b8243f642::t_8827148ac88320 17-19,22,25-40,43-54
+website/src/components/editorial.module.css
+  s_42423b8243f642::t_cd43866d990760 17-531,533-812,814-853
+website/src/components/editorial.tsx
+  s_42423b8243f642::t_13fb54a371236d 1-108
+website/src/components/figure-defs.tsx
+  s_42423b8243f642::t_09dcdd9d2af021 1-49
+website/src/components/figures.module.css
+  s_42423b8243f642::t_03caf61f7faaac 17-496
+website/src/components/github-star-button.tsx
+  s_42423b8243f642::t_f186072eab7b63 23,49,54
+website/src/components/github-stars.tsx
+  s_42423b8243f642::t_26c3b434d2a9ec 19,23,46
+website/src/components/home-page.tsx
+  s_42423b8243f642::t_4e2e8bd0773e96 57
+website/src/components/home/home-hero.tsx
+  s_42423b8243f642::t_476a3f4977e28a 19-20,26,42-74,88,95
+website/src/components/home/home-sections.tsx
+  s_42423b8243f642::t_89ba12443cf502 19,255,309,332
+website/src/components/mdx.tsx
+  s_42423b8243f642::t_f86bf68406b28a 55,59-64
+website/src/components/segmented-nav.tsx
+  s_42423b8243f642::t_90a54dd074d53d 17-18,20-29,31,33-45,47-48,50
+website/src/components/site-footer.tsx
+  s_42423b8243f642::t_6266958101fd53 17,20,49-53,57-91
+website/src/lib/blog-html.ts
+  s_42423b8243f642::t_bf4a5dcd10ef2b 1-66
+website/src/lib/blog-source.ts
+  s_42423b8243f642::t_4ae64e61f4bb95 17,19,23-30
+website/src/lib/releases.ts
+  s_42423b8243f642::t_73b3838c0e9ebb 29-31,34-103
+website/src/lib/site.tsx
+  s_42423b8243f642::t_a7e574893a06d6 51-53
+website/tests/blog-html.test.ts
+  s_42423b8243f642::t_f209cd6f6b84bf 1-44
+website/tests/python-api.test.ts
+  s_42423b8243f642::t_1e8c559f6c2502 1-54
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "dc94ad7480d9571a939e24f913c2d99d06db5339",
+  "prompts": {},
+  "sessions": {
+    "s_42423b8243f642": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2356e-499e-77d1-9cf6-f19c2367d281",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "frf12 <rongfeng.frf@antgroup.com>"
+    }
+  }
+}
