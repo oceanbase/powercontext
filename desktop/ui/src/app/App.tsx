@@ -283,7 +283,7 @@ export function App() {
     setPendingConnections((current) => current + (pending ? 1 : -1));
   }
   const receiveState = useCallback(
-    (next: DesktopState, fromQuickConnect = false) => {
+    (next: DesktopState, readError?: unknown, fromQuickConnect = false) => {
       const previous = currentState.current;
       // An earlier renderer request can return a provisional native snapshot.
       if (
@@ -293,6 +293,15 @@ export function App() {
         return false;
       currentState.current = next;
       setDesktop(next);
+      if (next.active && previous?.retryGeneration !== undefined) {
+        setNativeError(null);
+      } else if (
+        readError != null &&
+        !next.active &&
+        next.retryGeneration === undefined
+      ) {
+        setNativeError(readError);
+      }
       if (!previewMode && next.active?.scope) {
         globalThis.localStorage?.setItem(
           "active-connection-id",
@@ -678,6 +687,7 @@ export function App() {
           contextPending={contextSwitchPending}
           preview={previewMode}
           hideContent={page === "connections" || page === "settings"}
+          onState={receiveState}
           onManageConnections={(profileId) =>
             navigate("connections", { profileId })
           }
@@ -954,7 +964,7 @@ export function App() {
           state={displayedDesktop}
           initialProfile={quickConnect.retryProfile}
           language={language}
-          onState={(next) => receiveState(next, true)}
+          onState={(next) => receiveState(next, undefined, true)}
           preview={previewMode}
           submitDisabled={contextPending}
           busy={quickConnectPending}

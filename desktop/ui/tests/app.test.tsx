@@ -1136,7 +1136,12 @@ async function selectOtherSpace(
   );
 }
 
-test.each(["statistics read", "Retry read", "space switch"] as const)(
+test.each([
+  "statistics read",
+  "Retry read",
+  "space switch",
+  "space list",
+] as const)(
   "clears the replaced Server's context after a failed %s",
   async (action) => {
     globalThis.localStorage.setItem("desktop-language", "en");
@@ -1181,9 +1186,15 @@ test.each(["statistics read", "Retry read", "space switch"] as const)(
         if (!nativeState.active) throw stale;
         return homeStatistics(active.scope!.scope_id);
       });
-      vi.mocked(desktopApi.selectScope).mockImplementationOnce(
-        rejectReplacedConnection,
-      );
+      if (action === "space list") {
+        vi.mocked(desktopApi.scopes).mockImplementationOnce(
+          rejectReplacedConnection,
+        );
+      } else {
+        vi.mocked(desktopApi.selectScope).mockImplementationOnce(
+          rejectReplacedConnection,
+        );
+      }
     }
 
     const user = userEvent.setup();
@@ -1195,11 +1206,25 @@ test.each(["statistics read", "Retry read", "space switch"] as const)(
     } else if (action === "space switch") {
       expect(await screen.findByText("12")).toBeTruthy();
       await selectOtherSpace(user, connected);
+    } else if (action === "space list") {
+      expect(await screen.findByText("12")).toBeTruthy();
+      await user.click(
+        screen.getByRole("button", {
+          name: "Current memory space: Original space",
+        }),
+      );
     }
 
     await screen.findByRole("heading", {
       name: "Do you already have a service?",
     });
+    if (action === "Retry read") {
+      expect(
+        screen.getByText(
+          "The connection or scope changed. Try the operation again.",
+        ),
+      ).toBeTruthy();
+    }
     expect(
       screen.queryByRole("button", {
         name: "Current memory space: Original space",
@@ -1334,6 +1359,9 @@ test.each([
 
     expect(await screen.findByText("12")).toBeTruthy();
     expect(screen.getByText("Original space")).toBeTruthy();
+    expect(
+      screen.queryByText("The Server cannot complete this request right now."),
+    ).toBeNull();
     expect(screen.queryByRole("button", { name: "Retry read" })).toBeNull();
     expect(desktopApi.retryConnection).toHaveBeenLastCalledWith(
       active.generation,
@@ -1345,6 +1373,68 @@ test.each([
     expect(desktopApi.check).not.toHaveBeenCalled();
   },
 );
+
+test("lets the user pick another space after retry restores only the verified service", async () => {
+  globalThis.localStorage.setItem("desktop-language", "en");
+  const connected = connectedMemoryState();
+  const active = connected.active!;
+  active.report.supportedOperations.push("get_stats", "list_scopes");
+  const other = {
+    ...active.scope!,
+    scope_id: "other-space",
+    title: "Other space",
+  };
+  const restored = {
+    ...connected,
+    generation: 3,
+    active: { ...active, generation: 3, scope: null },
+  };
+  vi.mocked(desktopApi.state).mockResolvedValue({
+    ...connected,
+    generation: 2,
+    active: null,
+    reports: [],
+    retryGeneration: active.generation,
+  });
+  vi.mocked(desktopApi.retryConnection).mockResolvedValue(restored);
+  vi.mocked(desktopApi.scopes).mockResolvedValue({ items: [other] });
+  vi.mocked(desktopApi.selectScope).mockResolvedValue({
+    ...connected,
+    generation: 4,
+    active: { ...active, generation: 4, scope: other },
+  });
+  vi.mocked(desktopApi.stats).mockResolvedValue(homeStatistics(other.scope_id));
+
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(await screen.findByRole("button", { name: "Retry read" }));
+
+  expect(
+    await screen.findByRole("heading", { name: "Choose a memory space" }),
+  ).toBeTruthy();
+  expect(
+    screen.getByRole("button", { name: /^Current service: Memory service/ }),
+  ).toBeTruthy();
+  expect(
+    screen.queryByRole("button", {
+      name: "Current memory space: Original space",
+    }),
+  ).toBeNull();
+  await user.click(
+    screen.getByRole("button", { name: "Select a memory space" }),
+  );
+  await user.click(
+    await screen.findByRole("menuitemradio", { name: /Other space/ }),
+  );
+
+  expect(
+    await screen.findByRole("button", {
+      name: "Current memory space: Other space",
+    }),
+  ).toBeTruthy();
+  expect(desktopApi.selectScope).toHaveBeenCalledWith(3, other.scope_id);
+  expect(desktopApi.check).not.toHaveBeenCalled();
+});
 
 test("uses the native retry handle when Home starts during an outage", async () => {
   globalThis.localStorage.setItem("desktop-language", "en");

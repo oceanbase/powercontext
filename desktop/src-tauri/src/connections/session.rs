@@ -389,7 +389,7 @@ impl ConnectionManager {
     pub async fn check(&self, id: &str, activate: bool) -> Result<DesktopState, ApiFailure> {
         self.check_expected(id, activate, None, None).await
     }
-    /// Resume a temporarily interrupted selection after verifying its original identity and Scope.
+    /// Resume the verified service, retaining the original Scope if it is still available.
     pub async fn retry_connection(&self, generation: u32) -> Result<DesktopState, ApiFailure> {
         let _permit = self.probes.try_acquire().map_err(|_| SafeError::Busy)?;
         let (mut interrupted, expected, mut cancelled) = {
@@ -415,7 +415,13 @@ impl ConnectionManager {
         let identity = NativeIdentity::from_report(report)?;
         let result = Self::cancellable(&mut cancelled, async {
             Self::verify_identity(&interrupted.api, &identity, report.server_id()).await?;
-            let scope = interrupted.api.scope(scope_id).await?;
+            let scope = match interrupted.api.scope(scope_id).await {
+                Ok(scope) => Some(scope),
+                Err(error) if matches!(error.code, SafeError::Forbidden | SafeError::NotFound) => {
+                    None
+                }
+                Err(error) => return Err(error),
+            };
             Self::verify_identity(&interrupted.api, &identity, report.server_id()).await?;
             Ok(scope)
         })
@@ -425,7 +431,7 @@ impl ConnectionManager {
             return Err(SafeError::StaleContext.into());
         }
         match result {
-            Ok(scope) => interrupted.view.scope = Some(scope),
+            Ok(scope) => interrupted.view.scope = scope,
             Err(error) => {
                 if !Self::retryable_interruption(error.code) {
                     // Publish a new generation when the retry handle is retired.

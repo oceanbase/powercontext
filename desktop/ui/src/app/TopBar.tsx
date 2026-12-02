@@ -37,6 +37,7 @@ import {
   activeCheckReport,
   connectionCheckReport,
   connectionVerified,
+  refreshConnectionState,
 } from "./context";
 import { messages, type Language } from "./messages";
 import { previewScopes } from "./preview-data";
@@ -48,6 +49,7 @@ type Props = {
   contextPending?: boolean;
   preview?: boolean;
   onManageConnections: (profileId?: string) => void;
+  onState?: (state: DesktopState) => void;
   onSelectConnection?: (profileId: string) => void;
   onSelectScope?: (scope: ScopeDescriptor) => void;
   onCreateScope?: (trigger: HTMLElement) => void;
@@ -64,6 +66,7 @@ export function TopBar({
   contextPending = false,
   preview = false,
   onManageConnections,
+  onState,
   onSelectConnection,
   onSelectScope,
   onCreateScope,
@@ -116,8 +119,8 @@ export function TopBar({
         }[serviceStatus];
 
   useEffect(() => {
-    if (hideContent) setOpen(null);
-  }, [hideContent]);
+    if (hideContent || !hasService) setOpen(null);
+  }, [hasService, hideContent]);
 
   useEffect(() => {
     const element = wrap.current;
@@ -225,6 +228,7 @@ export function TopBar({
                     list={canListSpaces && open === "scope"}
                     preview={preview}
                     language={language}
+                    onState={onState}
                     onSelect={(scope) => onSelectScope?.(scope)}
                     onCreate={() => {
                       const trigger = scopeTrigger.current;
@@ -327,6 +331,7 @@ function ScopeMenu({
   list,
   preview,
   language,
+  onState,
   onSelect,
   onCreate,
 }: {
@@ -335,6 +340,7 @@ function ScopeMenu({
   list: boolean;
   preview: boolean;
   language: Language;
+  onState?: (state: DesktopState) => void;
   onSelect: (scope: ScopeDescriptor) => void;
   onCreate: () => void;
 }) {
@@ -356,12 +362,13 @@ function ScopeMenu({
       },
       (reason: unknown) => {
         if (current) setError(reason);
+        if (onState) void refreshConnectionState(onState);
       },
     );
     return () => {
       current = false;
     };
-  }, [cursor, generation, list, preview]);
+  }, [cursor, generation, list, onState, preview]);
 
   const scopes = preview ? previewScopes(language) : (page?.items ?? []);
   const choices =
