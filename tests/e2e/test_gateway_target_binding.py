@@ -168,6 +168,89 @@ async def test_target_is_only_returned_to_privileged_service_on_allowed_before_s
 
 
 @pytest.mark.anyio
+async def test_invocation_revocation_blocks_before_release_for_bound_gateway(tmp_path):
+    settings = _settings(tmp_path)
+    prepare_server_database(settings)
+    async with open_builtin_access_control(
+        settings.database,
+        bootstrap_administrators=(_ADMIN,),
+        deployment_id="context-transports",
+    ):
+        pass
+    app = _app(tmp_path)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://localhost",
+            headers={"Authorization": "Bearer transport-admin"},
+        ) as client,
+    ):
+        scope = await _create_scope(client, "gateway-release-revocation")
+        for role in ("scope.viewer", "gateway.user"):
+            granted = await client.post(
+                "/v1/access/bindings/create",
+                json={
+                    "subject": {"type": _ADMIN.type, "id": _ADMIN.id},
+                    "resource": {"type": "scope", "scope_id": scope},
+                    "role": role,
+                    "idempotency_key": f"gateway-release-revocation-{role}",
+                },
+            )
+            assert granted.status_code == 201, granted.text
+            if role == "gateway.user":
+                gateway_grant = granted.json()
+
+        server_info = await client.get("/v1/server-info")
+        assert server_info.status_code == 200, server_info.text
+        identity = {
+            "server_id": server_info.json()["server_id"],
+            "principal": {"type": _ADMIN.type, "id": _ADMIN.id},
+        }
+        send = {
+            "scope_id": scope,
+            "phase": "before_send",
+            "target_profile": "model",
+            "expected_gateway_identity": identity,
+            "payload": {
+                "schema": "powercontext.model-json-payload.v1",
+                "headers": {"content-type": "application/json"},
+                "body": '{"model":"test","max_tokens":64,"messages":[{"role":"user","content":"hello"}]}',
+            },
+            "prepared_contexts": [],
+        }
+        admitted = await client.post("/v1/context/check", json=send)
+        assert admitted.status_code == 200, admitted.text
+        assert admitted.json()["decision"] == "allow"
+
+        revoked = await client.post(
+            "/v1/access/bindings/revoke",
+            json={
+                "binding_id": gateway_grant["binding_id"],
+                "expected_version": gateway_grant["version"],
+                "idempotency_key": "revoke-gateway-before-release",
+            },
+        )
+        assert revoked.status_code == 200, revoked.text
+
+        release = {
+            "scope_id": scope,
+            "phase": "before_release",
+            "target_profile": "model",
+            "expected_gateway_identity": identity,
+            "request_binding": admitted.json()["binding"],
+            "completion": "complete",
+            "payload": {
+                "schema": "powercontext.model-json-payload.v1",
+                "headers": {"content-type": "application/json"},
+                "body": '{"model":"test","choices":[{"message":{"role":"assistant","content":"answer"},"finish_reason":"stop"}]}',
+            },
+        }
+        released = await client.post("/v1/context/check", json=release)
+        assert released.status_code == 403, released.text
+
+
+@pytest.mark.anyio
 async def test_rerank_target_resolution_is_consumable_via_http_and_sdk(tmp_path):
     settings = _settings(tmp_path)
     settings.inference.protection.targets["model"] = UpstreamProfile(

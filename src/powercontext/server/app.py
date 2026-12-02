@@ -4803,9 +4803,11 @@ async def check_context(
     access = access_control_for_mode(http_request.app.state.access_control, mode=http_request.app.state.access_mode)
 
     # An endpoint is privileged deployment metadata, not a scope.read response. UDS is not authentication.
-    if x_powercontext_resolve_target or (value.expected_gateway_identity is not None and value.phase == "before_send"):
+    if x_powercontext_resolve_target and value.phase != "before_send":
+        raise AccessDeniedError
+    if x_powercontext_resolve_target or value.expected_gateway_identity is not None:
         principal = _require_principal()
-        if principal.type != "service" or access is None or value.phase != "before_send":
+        if principal.type != "service" or access is None:
             raise AccessDeniedError
         await access.require(
             principal,
