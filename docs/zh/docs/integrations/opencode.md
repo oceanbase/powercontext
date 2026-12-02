@@ -10,14 +10,25 @@ status: community
 
 ## 安装或刷新插件
 
-插件要求 OpenCode 1.18.21 或更新的 1.x 版本。插件应与 PowerContext Server、CLI 使用同一 Git ref：
+插件要求 OpenCode 1.18.21 或更新的 1.x 版本，或 OpenCode 2.4.1 或更新的 2.x 版本。
+插件应与 PowerContext Server、CLI 使用同一 Git ref：
 
 ```bash
 powercontext setup opencode
 ```
 
 该命令会全局注册原生插件，并把属于 PowerContext 的 `powercontext-project-context` Skill 安装到 OpenCode 配置目录。
-如果同名 Skill 不是 PowerContext 安装的，命令会停止并保留原文件。本地 checkout 同样可以使用：
+如果同名 Skill 不是 PowerContext 安装的，命令会停止并保留原文件。
+
+setup 按已安装的 OpenCode 写入它加载的布局。OpenCode 1 下，
+它把服务端插件写入 `plugins/powercontext-opencode.js`，并把 TUI 插件加入 `tui.json`。
+OpenCode 2 下，它把两部分复制到 `plugins/powercontext-opencode/`，并删除 OpenCode 1 的布局。
+它还会移除 OpenCode 2 首次启动时从 `tui.json` 复制到 `cli.json` 的 PowerContext 条目。
+把 OpenCode 从 1.x 升级到 2.x 后，请重新运行 setup。
+OpenCode 2 在后台服务中加载插件，因此 setup 后请运行 `opencode service stop`；
+OpenCode 会用新插件重新启动服务。
+
+本地 checkout 同样可以使用：
 
 ```bash
 powercontext setup opencode --source .
@@ -42,12 +53,19 @@ OpenCode 会要求确认；Candidate 的批准和拒绝仍由用户通过 CLI �
 
 插件每轮都会向 OpenCode 提供指引，在任务实际完成或明确中断时调用 `pc_task_outcome`。中间回合、`Stop` 和会话结束本身都不足以触发记录。记录操作使用当前 Scope 和 `record_task_outcome` 权限模式。
 
-这项确认对应 OpenCode 的 `powercontext` 权限，插件将它设为 `ask`。你配置的匹配规则优先，例如 `permission` 或某个
-agent 的 `permission` 中的 `"*": "allow"`。每次请求以操作名作为模式，因此
+这项确认对应 OpenCode 的 `powercontext` 权限，插件将它设为 `ask`。在 OpenCode 1 中，你配置的匹配规则优先，
+例如 `permission` 或某个 agent 的 `permission` 中的 `"*": "allow"`。每次请求以操作名作为模式，因此
 `"permission": {"powercontext": {"remember_memory": "allow"}}` 会让保存 Memory 时不再询问，其他写入仍会询问。
 选择 “Allow always” 只批准当前这一次调用。
 
-在 `opencode run` 中，OpenCode 会拒绝每个权限请求并结束当前回合，因此非交互运行会停在第一次 PowerContext 写入。
+OpenCode 2 把权限读作有序的 `permissions` 列表，最后一条匹配的规则生效。
+插件在每个 agent 的基础规则之后加入 `{"action": "powercontext", "resource": "*", "effect": "ask"}`，
+因此你配置的规则仍决定它匹配的操作。每次请求以操作名作为 resource，因此
+`"permissions": [{"action": "powercontext", "resource": "remember_memory", "effect": "allow"}]`
+会让保存 Memory 时不再询问，其他写入仍会询问。
+
+在 OpenCode 1 的 `opencode run` 中，OpenCode 会拒绝每个权限请求并结束当前回合，
+因此非交互运行会停在第一次 PowerContext 写入。
 请为这类运行允许它需要的操作，例如 `"permission": {"powercontext": "allow"}`，而不是批准这次运行的所有权限。
 
 ## 配置连接
@@ -58,6 +76,16 @@ agent 的 `permission` 中的 `"*": "allow"`。每次请求以操作名作为模
 export POWERCONTEXT_OPENCODE_BASE_URL=http://127.0.0.1:8000
 export POWERCONTEXT_OPENCODE_CAPTURE_PROMPTS=true
 opencode
+```
+
+OpenCode 2 在后台服务中运行插件的服务端部分，在终端客户端中运行 TUI 部分。
+TUI 部分从启动 `opencode` 的 shell 读取这些变量。服务端部分从后台服务读取，
+而后台服务保留它启动时的环境。请同时为服务保存每个变量，然后停止服务，
+让 OpenCode 用保存的变量重新启动它：
+
+```bash
+opencode service set env POWERCONTEXT_OPENCODE_CAPTURE_PROMPTS true
+opencode service stop
 ```
 
 每个 OpenCode session 按显式的 `POWERCONTEXT_OPENCODE_SCOPE_ID`、持久 Session binding、workspace binding、
@@ -88,6 +116,9 @@ HTTPS 证书校验仍然启用。安装与持久化同意见[连接远程 Server
 关闭召回后，插件也不提供 `pc_prepare_context` 工具；显式检索仍可使用 `pc_search`。
 
 ## 把提示词时上下文交给 gateway
+
+本节只在 OpenCode 1 上验证过。OpenCode 2 的 provider 配置方式不同，
+它的模型请求尚未与 gateway 一起检查。
 
 OpenCode 的模型请求经过 PowerContext gateway 时，gateway 为每一轮准备并注入上下文；设置 `PC_GATEWAY_SEDIMENT=on`
 后，gateway 也会采集这一轮。启动 OpenCode 前，关闭插件的提示词时召回和提示词采集，并指定 gateway provider：
@@ -170,7 +201,8 @@ powercontext doctor
 powercontext doctor opencode
 ```
 
-集成专用 doctor 会检查 OpenCode 版本、解析后的插件配置和 PowerContext 所有的 Skill。Server 状态由默认
+集成专用 doctor 会检查 OpenCode 版本、已安装的插件和 PowerContext 所有的 Skill。
+OpenCode 1 下它读取解析后的插件配置；OpenCode 2 下它检查插件目录。Server 状态由默认
 doctor 单独检查；Server 不可用不会阻止 OpenCode 正常工作。
 
 ## 移除插件
@@ -179,9 +211,10 @@ doctor 单独检查；Server 不可用不会阻止 OpenCode 正常工作。
 powercontext setup opencode --remove
 ```
 
-该命令删除 setup 安装在 OpenCode 配置目录中的插件和 Skill、`tui.json` 或 `tui.jsonc` 中的 PowerContext 条目、
-setup 克隆的源码 checkout，以及已保存的凭据和 OpenCode 连接。该文件中的其他条目和注释会保留。
-其他链接仍指向的 checkout 会保留：该文件中的其他条目、DSH profile 中的 package，
+该命令删除 setup 安装在 OpenCode 配置目录中的插件和 Skill、
+`tui.json` 或 `tui.jsonc` 以及 OpenCode 2 的 `cli.json` 中的 PowerContext 条目、
+setup 克隆的源码 checkout，以及已保存的凭据和 OpenCode 连接。这些文件中的其他条目和注释会保留。
+其他链接仍指向的 checkout 会保留：这些文件中的其他条目、DSH profile 中的 package，
 或用 `--source` 指向它的 Codex、Claude Code marketplace。
 无法读取其他 Agent 的配置时，checkout 也会保留，结果会说明保留的原因。
 如果 `PATH` 中没有 OpenCode CLI，移除就找不到配置目录；

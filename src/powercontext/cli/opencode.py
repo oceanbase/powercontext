@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -30,7 +31,7 @@ from shutil import which
 from typing import Any, cast
 from urllib.error import URLError
 from urllib.parse import urlparse
-from urllib.request import url2pathname, urlopen
+from urllib.request import Request, url2pathname, urlopen
 from uuid import uuid4
 
 from powercontext.cli.guidance import HOST_GUIDANCE, SKILL_FILE, refresh_skill, write_if_changed
@@ -47,11 +48,16 @@ OPENCODE_SKILL = SKILL_FILE
 SKILL_MANIFEST = ".powercontext.json"
 PLUGIN_MANIFEST = ".powercontext-opencode.json"
 OPENCODE_TUI_USER = "OpenCode's TUI config"
-MINIMUM_VERSION = (1, 18, 21)
-_VERSION = re.compile(r"^(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)")
+# The oldest supported release of each OpenCode major line. OpenCode 1 loads the plugin file and the tui.json entry;
+# OpenCode 2 loads a plugin directory that holds both parts, through the same bundles' V2 entrypoints.
+MINIMUM_VERSIONS = {1: (1, 18, 21), 2: (2, 4, 1)}
+_SUPPORTED = "v1.18.21 or newer in the 1.x line, or v2.4.1 or newer in the 2.x line"
+# OpenCode 1 prints the bare version; OpenCode 2 prints `opencode v2.4.1`.
+_VERSION = re.compile(r"^(?:opencode\s+)?v?(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)")
 _ACTIVATION_PROBE_PATH = "POWERCONTEXT_OPENCODE_ACTIVATION_PROBE_PATH"
 _ACTIVATION_PROBE_NONCE = "POWERCONTEXT_OPENCODE_ACTIVATION_PROBE_NONCE"
 _ACTIVATION_PROBE_TIMEOUT = 15
+_OPENCODE_PASSWORD = "OPENCODE_PASSWORD"  # noqa: S105 - the name of OpenCode 2's server password variable.
 
 
 def opencode_executable() -> str:
@@ -64,16 +70,37 @@ def opencode_executable() -> str:
 
 
 def _version() -> str:
-    value = _run_opencode("--version").strip()
-    match = _VERSION.match(value)
+    """Return the installed OpenCode version as ``major.minor.patch``, rejecting an unsupported release."""
+
+    output = _run_opencode("--version").strip()
+    match = _VERSION.match(output)
     if match is None:
         raise SetupError(f"`{' '.join([opencode_executable(), '--version'])}` returned an invalid version")  # noqa: TRY003
     current = tuple(int(match.group(name)) for name in ("major", "minor", "patch"))
-    if current[0] != 1 or current < MINIMUM_VERSION:
-        raise SetupError(  # noqa: TRY003
-            f"OpenCode v{value} is unsupported; PowerContext requires OpenCode v1.18.21 or newer in the 1.x line."
-        )
+    value = ".".join(str(part) for part in current)
+    minimum = MINIMUM_VERSIONS.get(current[0])
+    if minimum is None or current < minimum:
+        raise SetupError(f"OpenCode v{value} is unsupported; PowerContext requires OpenCode {_SUPPORTED}.")  # noqa: TRY003
     return value
+
+
+def _major(version: str) -> int:
+    return int(version.split(".", 1)[0])
+
+
+def _plugin_file(root: Path) -> Path:
+    """The OpenCode 1 server plugin, which OpenCode 1 discovers as one file."""
+
+    return root / "plugins" / f"{OPENCODE_PLUGIN_NAME}.js"
+
+
+def _plugin_directory(root: Path) -> Path:
+    """The OpenCode 2 plugin directory, whose ``index.js`` and ``tui.js`` OpenCode 2 loads as one plugin.
+
+    OpenCode 2 also loads a plugin file it finds beside it, and OpenCode 1 ignores directories, so each layout is
+    installed only for its own major version.
+    """
+    return root / "plugins" / OPENCODE_PLUGIN_NAME
 
 
 def require_complete_plugin(path: Path) -> None:
@@ -150,6 +177,15 @@ def _tui_config_path(config_dir: Path) -> Path:
     return config_dir / "tui.json"
 
 
+def _tui_configs(config_dir: Path) -> list[tuple[Path, str]]:
+    """Each terminal config that lists TUI plugins, with the member that lists them.
+
+    OpenCode 1 reads ``tui.json``'s ``plugin``. OpenCode 2 reads ``cli.json``'s ``plugins``, and its first start copies
+    the ``tui.json`` entries there.
+    """
+    return [(_tui_config_path(config_dir), "plugin"), (config_dir / "cli.json", "plugins")]
+
+
 def _tui_entry_path(entry: object) -> Path | None:
     spec = entry[0] if isinstance(entry, list) and entry else entry
     if not isinstance(spec, str):
@@ -192,7 +228,7 @@ def _is_opencode_checkout_entry(path: Path) -> bool:
     return True
 
 
-def _read_tui_config(config_path: Path) -> tuple[dict[str, object], list[object]]:
+def _read_tui_config(config_path: Path, key: str = "plugin") -> tuple[dict[str, object], list[object]]:
     if config_path.exists():
         payload = json.loads(_strip_jsonc(config_path.read_text(encoding="utf-8")))
     else:
@@ -200,7 +236,7 @@ def _read_tui_config(config_path: Path) -> tuple[dict[str, object], list[object]
     if not isinstance(payload, dict):
         raise TypeError
     typed_payload = cast(dict[str, object], payload)
-    plugins_value = typed_payload.setdefault("plugin", [])
+    plugins_value = typed_payload.setdefault(key, [])
     if not isinstance(plugins_value, list):
         raise TypeError
     plugins = cast(list[object], plugins_value)
@@ -266,9 +302,10 @@ def _matching_bracket(text: str, start: int) -> int | None:
     return None
 
 
-def _plugin_array_span(text: str) -> tuple[int, int, int] | None:
-    """Locate the top-level ``"plugin"`` member in the original JSONC text: its key's start and its array's span."""
+def _plugin_array_span(text: str, key: str = "plugin") -> tuple[int, int, int] | None:
+    """Locate the top-level ``key`` member in the original JSONC text: its key's start and its array's span."""
 
+    quoted = json.dumps(key)
     index = 0
     depth = 0
     length = len(text)
@@ -276,7 +313,7 @@ def _plugin_array_span(text: str) -> tuple[int, int, int] | None:
         character = text[index]
         if character == '"':
             end = _copy_string(text, index)
-            if depth == 1 and text[index:end] == '"plugin"':
+            if depth == 1 and text[index:end] == quoted:
                 cursor = _skip_jsonc_space(text, end)
                 if cursor < length and text[cursor] == ":":
                     cursor = _skip_jsonc_space(text, cursor + 1)
@@ -297,17 +334,17 @@ def _plugin_array_span(text: str) -> tuple[int, int, int] | None:
     return None
 
 
-def _rewrite_jsonc_plugin_array(text: str, plugins: list[object]) -> str | None:
+def _rewrite_jsonc_plugin_array(text: str, plugins: list[object], key: str = "plugin") -> str | None:
     """Replace only the plugin array so surrounding JSONC comments survive."""
 
-    span = _plugin_array_span(text)
+    span = _plugin_array_span(text, key)
     if span is None:
         return None
-    key, start, end = span
+    member, start, end = span
     serialized = json.dumps(plugins, indent=2)
     indent = ""
-    line_start = text.rfind("\n", 0, key) + 1
-    candidate = text[line_start:key]
+    line_start = text.rfind("\n", 0, member) + 1
+    candidate = text[line_start:member]
     if candidate and not candidate.strip():
         indent = candidate
     if indent:
@@ -315,24 +352,24 @@ def _rewrite_jsonc_plugin_array(text: str, plugins: list[object]) -> str | None:
     return f"{text[:start]}{serialized}{text[end:]}"
 
 
-def _drop_jsonc_plugin_member(text: str) -> str | None:
-    """Delete the top-level ``"plugin"`` member so surrounding JSONC comments survive, or None when unsure how."""
+def _drop_jsonc_plugin_member(text: str, key: str = "plugin") -> str | None:
+    """Delete the top-level ``key`` member so surrounding JSONC comments survive, or None when unsure how."""
 
-    span = _plugin_array_span(text)
+    span = _plugin_array_span(text, key)
     if span is None:
         return None
-    key, start, end = span
+    member, start, end = span
     after = _skip_jsonc_space(text, end)
     if after < len(text) and text[after] == ",":
         following = after + 1
         while following < len(text) and text[following].isspace():
             following += 1
         if following < len(text) and text[following] != "}":
-            return text[:key] + text[following:]  # The next member takes over this one's indentation.
+            return text[:member] + text[following:]  # The next member takes over this one's indentation.
         start = after + 1  # A trailing comma: drop it with the member, as for the last member.
     else:
         start = end
-    before = key
+    before = member
     while before > 0 and text[before - 1].isspace():
         before -= 1
     if before > 0 and text[before - 1] == ",":
@@ -353,18 +390,18 @@ def _checked_jsonc(text: str | None, payload: dict[str, object]) -> str | None:
         return None
 
 
-def _without_tui_entries(config_path: Path, payload: dict[str, object], kept: list[object]) -> str:
+def _without_tui_entries(config_path: Path, payload: dict[str, object], kept: list[object], key: str = "plugin") -> str:
     """Return the TUI config with only the ``kept`` plugin entries, edited in place so its comments survive.
 
     Each edit must parse back to exactly the intended config. Removal drops the plugin array once it is empty, as setup
     creates it when it is missing; failing that, the array stays empty; failing that, plain JSON is rewritten.
     """
     original = config_path.read_text(encoding="utf-8")
-    payload["plugin"] = kept
-    text = _checked_jsonc(_rewrite_jsonc_plugin_array(original, kept), payload)
+    payload[key] = kept
+    text = _checked_jsonc(_rewrite_jsonc_plugin_array(original, kept, key), payload)
     if not kept:
-        del payload["plugin"]
-        text = _checked_jsonc(_drop_jsonc_plugin_member(original), payload) or text
+        del payload[key]
+        text = _checked_jsonc(_drop_jsonc_plugin_member(original, key), payload) or text
     if text is not None:
         return text
     try:
@@ -372,7 +409,7 @@ def _without_tui_entries(config_path: Path, payload: dict[str, object], kept: li
     except ValueError:  # Rewriting this JSONC file as plain JSON would drop its comments.
         raise SetupError(  # noqa: TRY003
             f"Cannot remove PowerContext's entries from {config_path} without losing its comments; "
-            "remove them from its plugin array by hand, then run the removal again."
+            f"remove them from its {key} array by hand, then run the removal again."
         ) from None
     return json.dumps(payload, indent=2) + "\n"
 
@@ -439,14 +476,21 @@ def checkout_links() -> tuple[list[tuple[str, Path]], list[str]]:
             if not load_client_settings("opencode"):
                 return [], []
     try:
-        config_path = _tui_config_path(opencode_config_dir())
+        configs = _tui_configs(opencode_config_dir())
     except SetupError as error:
         return [], [f"OpenCode's TUI config could not be located ({str(error).rstrip('.')})"]
-    try:
-        _, plugins = _read_tui_config(config_path)
-    except (OSError, TypeError, ValueError):
-        return [], [f"the OpenCode TUI config {config_path} could not be read"]
-    return [(OPENCODE_TUI_USER, path) for entry in plugins if (path := _tui_entry_path(entry)) is not None], []
+    links: list[tuple[str, Path]] = []
+    unreadable: list[str] = []
+    for config_path, key in configs:
+        if key != "plugin" and not config_path.exists():
+            continue
+        try:
+            _, plugins = _read_tui_config(config_path, key)
+        except (OSError, TypeError, ValueError):
+            unreadable.append(f"the OpenCode TUI config {config_path} could not be read")
+            continue
+        links += [(OPENCODE_TUI_USER, path) for entry in plugins if (path := _tui_entry_path(entry)) is not None]
+    return links, unreadable
 
 
 def _prepare_tui_config(config_dir: Path, plugin_path: Path) -> tuple[Path, str | None]:
@@ -468,6 +512,24 @@ def _prepare_tui_config(config_dir: Path, plugin_path: Path) -> tuple[Path, str 
         if rewritten is not None:
             return config_path, rewritten
     return config_path, json.dumps(payload, indent=2) + "\n"
+
+
+def _owned_tui_entries(config_dir: Path, target: Path) -> list[tuple[Path, str, list[object]]]:
+    """Each terminal config that lists PowerContext's TUI entries, the rewritten config, and the entries it drops."""
+
+    rewritten = []
+    for config_path, key in _tui_configs(config_dir):
+        if not config_path.exists():
+            continue
+        try:
+            payload, plugins = _read_tui_config(config_path, key)
+        except (OSError, TypeError, ValueError) as error:
+            raise SetupError(f"Cannot read OpenCode TUI config at {config_path}: {error}") from error  # noqa: TRY003
+        owned = [entry for entry in plugins if _owns_tui_entry(entry, target=target)]
+        if owned:
+            kept = [entry for entry in plugins if entry not in owned]
+            rewritten.append((config_path, _without_tui_entries(config_path, payload, kept, key), owned))
+    return rewritten
 
 
 def _configured_plugin(output: str) -> bool:
@@ -524,12 +586,14 @@ def _probe_plugin_activation() -> bool:
         try:
             # `debug config` only resolves configuration and does not load plugins.
             # Start a short-lived headless server so OpenCode initializes the plugin
-            # lifecycle without creating a session or invoking a model.
+            # lifecycle without creating a session or invoking a model. OpenCode 2
+            # requires this password for its API and ignores it otherwise.
             _run_opencode_probe(
                 command,
                 {
                     _ACTIVATION_PROBE_PATH: str(path),
                     _ACTIVATION_PROBE_NONCE: token,
+                    _OPENCODE_PASSWORD: uuid4().hex,
                 },
             )
         except (OSError, subprocess.SubprocessError) as error:
@@ -555,6 +619,7 @@ def _run_opencode_probe(command: list[str], env: dict[str, str]) -> None:
         deadline = time.monotonic() + _ACTIVATION_PROBE_TIMEOUT
         probe_path = Path(env[_ACTIVATION_PROBE_PATH])
         nonce = env[_ACTIVATION_PROBE_NONCE]
+        requests = _probe_requests(port, env.get(_OPENCODE_PASSWORD))
         while time.monotonic() < deadline:
             if probe_path.exists():
                 try:
@@ -564,11 +629,7 @@ def _run_opencode_probe(command: list[str], env: dict[str, str]) -> None:
                     pass
             if process.poll() is not None:
                 return
-            try:
-                with urlopen(f"http://127.0.0.1:{port}/session", timeout=1) as response:
-                    response.read(1)
-            except (OSError, URLError):
-                pass
+            _poke(requests)
             time.sleep(0.05)
         raise subprocess.TimeoutExpired(command, _ACTIVATION_PROBE_TIMEOUT)
     except (OSError, subprocess.SubprocessError) as error:
@@ -581,6 +642,34 @@ def _run_opencode_probe(command: list[str], env: dict[str, str]) -> None:
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait(timeout=5)
+
+
+def _probe_requests(port: int, password: str | None) -> list[Request]:
+    """Requests that make each OpenCode major version load its plugins without starting a session.
+
+    OpenCode 1 loads them for the server's directory on its first ``/session`` request. OpenCode 2 answers
+    ``/session`` with its web app and loads them when ``/api/plugin`` lists them for the server's directory; listing
+    sessions does not load them.
+    """
+    requests = [Request(f"http://127.0.0.1:{port}/session")]
+    if password:
+        credentials = base64.b64encode(f"opencode:{password}".encode()).decode()
+        requests.append(
+            Request(
+                f"http://127.0.0.1:{port}/api/plugin",
+                headers={"Authorization": f"Basic {credentials}"},
+            )
+        )
+    return requests
+
+
+def _poke(requests: list[Request]) -> None:
+    for request in requests:
+        try:
+            with urlopen(request, timeout=1) as response:  # noqa: S310 - a loopback URL built by this module.
+                response.read(1)
+        except (OSError, URLError):
+            pass
 
 
 def _available_local_port() -> int:
@@ -617,24 +706,29 @@ __all__ = ["OPENCODE_PLUGIN_NAME", "opencode_config_dir", "opencode_executable",
 
 class OpenCodeInstaller:
     def install(self, source):
+        from powercontext.cli.git_source import retained_checkouts
         from powercontext.cli.memory_protocol import read_plugin_memory_protocol
 
         opencode_executable()
-        _version()
+        major = _major(_version())
         root = opencode_config_dir()
-        with source.package("opencode", linked=True) as package:
+        # OpenCode 1's tui.json entry loads the TUI bundle from the source checkout, so that checkout stays. OpenCode 2
+        # loads copies from the plugin directory and needs no checkout after setup.
+        with source.package("opencode", linked=major == 1) as package:
             require_complete_plugin(package)
-            plugin = root / "plugins" / f"{OPENCODE_PLUGIN_NAME}.js"
+            plugin = _plugin_file(root)
+            directory = _plugin_directory(root)
             legacy = plugin.with_name(f"{OPENCODE_PLUGIN_NAME}-tui.js")
             skill = root / "skills" / "powercontext-project-context"
-            require_replaceable_plugin(plugin)
-            require_replaceable_plugin(legacy)
+            for path in (plugin, directory, legacy):
+                require_replaceable_plugin(path)
             require_replaceable_skill(skill)
             root.mkdir(parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(prefix=".powercontext-", dir=root) as temporary:
                 candidate = Path(temporary) / "skill"
                 _stage_skill(package / OPENCODE_SKILL.parent, skill, candidate)
-                writes = {
+                replacements = [(candidate, skill)]
+                writes: dict[Path, bytes | None] = {
                     _plugin_manifest_path(plugin): (
                         json.dumps(
                             {
@@ -647,22 +741,42 @@ class OpenCodeInstaller:
                         )
                         + "\n"
                     ).encode(),
-                    plugin: (package / OPENCODE_BUNDLE).read_bytes(),
                     legacy: None,
                 }
-                tui_path, text = _prepare_tui_config(root, package / OPENCODE_TUI_BUNDLE)
-                if text is not None:
-                    writes[tui_path] = text.encode()
-                publish([(candidate, skill)], writes)
+                tui_target = (package / OPENCODE_TUI_BUNDLE).resolve()
+                if major == 1:
+                    writes[plugin] = (package / OPENCODE_BUNDLE).read_bytes()
+                    writes[directory] = None
+                    tui_path, text = _prepare_tui_config(root, tui_target)
+                    if text is not None:
+                        writes[tui_path] = text.encode()
+                else:
+                    # OpenCode 2 loads the TUI part from the plugin directory. An entry that its first start copied
+                    # from tui.json into cli.json would load a second copy from the source checkout, so setup drops it.
+                    staged = Path(temporary) / "plugin"
+                    staged.mkdir()
+                    shutil.copyfile(package / OPENCODE_BUNDLE, staged / "index.js")
+                    shutil.copyfile(package / OPENCODE_TUI_BUNDLE, staged / "tui.js")
+                    replacements.append((staged, directory))
+                    writes[plugin] = None
+                    dropped: list[tuple[str, Path]] = []
+                    for config_path, rewritten, owned in _owned_tui_entries(root, tui_target):
+                        writes[config_path] = rewritten.encode()
+                        dropped += [(OPENCODE_TUI_USER, path) for entry in owned if (path := _tui_entry_path(entry))]
+                    # Nothing would remove an OpenCode 1 checkout that no entry loads any more.
+                    unused, _ = retained_checkouts(dropped)
+                    writes.update(dict.fromkeys(unused))
+                publish(replacements, writes)
             return {
                 "plugin": OPENCODE_PLUGIN_NAME,
-                "plugin_path": str(package),
+                "plugin_path": str(package if major == 1 else directory),
                 "skill_path": str(skill),
                 "data_dir": str(powercontext_data_dir()),
             }
 
     def configure(self, connection):
-        if not (opencode_config_dir() / "plugins" / f"{OPENCODE_PLUGIN_NAME}.js").is_file():
+        root = opencode_config_dir()
+        if not (_plugin_file(root).is_file() or (_plugin_directory(root) / "index.js").is_file()):
             raise SetupError("PowerContext is not installed in opencode; run powercontext setup opencode")  # noqa: TRY003
         return {"authorization_state": configure_connection(connection)}
 
@@ -684,33 +798,35 @@ class OpenCodeInstaller:
                     "Until then, removing another agent can't see these TUI entries and may delete a checkout they load."
                 ],
             }
-        plugin = root / "plugins" / f"{OPENCODE_PLUGIN_NAME}.js"
+        plugin = _plugin_file(root)
         skill = root / "skills" / "powercontext-project-context"
         writes: dict[Path, bytes | None] = {}
         notes: list[str] = []
         if _owned_plugin(plugin):
-            for path in (plugin, plugin.with_name(f"{OPENCODE_PLUGIN_NAME}-tui.js"), _plugin_manifest_path(plugin)):
-                if path.is_file() or path.is_symlink():
+            for path in (
+                plugin,
+                _plugin_directory(root),
+                plugin.with_name(f"{OPENCODE_PLUGIN_NAME}-tui.js"),
+                _plugin_manifest_path(plugin),
+            ):
+                if path.exists() or path.is_symlink():
                     writes[path] = None
         if _owned_skill(skill) and not skill.is_symlink():
             writes[skill] = None
-        config_path = _tui_config_path(root)
-        if config_path.exists():
-            try:
-                payload, plugins = _read_tui_config(config_path)
-            except (OSError, TypeError, ValueError) as error:
-                raise SetupError(f"Cannot read OpenCode TUI config at {config_path}: {error}") from error  # noqa: TRY003
-            owned = [entry for entry in plugins if _owns_tui_entry(entry, target=plugin)]
-            if owned:
-                kept = [entry for entry in plugins if entry not in owned]
-                writes[config_path] = _without_tui_entries(config_path, payload, kept).encode()
-                # The OpenCode reader runs before the config is rewritten, so the entries that stay keep their checkout.
-                unused, notes = retained_checkouts(
-                    (OPENCODE_TUI_USER, path) for entry in owned if (path := _tui_entry_path(entry)) is not None
-                )
-                writes.update(dict.fromkeys(unused))
+        configs: set[Path] = set()
+        dropped: list[object] = []
+        for config_path, rewritten, owned in _owned_tui_entries(root, plugin):
+            writes[config_path] = rewritten.encode()
+            configs.add(config_path)
+            dropped += owned
+        if dropped:
+            # The OpenCode reader runs before the configs are rewritten, so the entries that stay keep their checkout.
+            unused, notes = retained_checkouts(
+                (OPENCODE_TUI_USER, path) for entry in dropped if (path := _tui_entry_path(entry)) is not None
+            )
+            writes.update(dict.fromkeys(unused))
         publish(writes=writes)
-        removed = [f"{config_path} plugin" if path == config_path else str(path) for path in writes]
+        removed = [f"{path} plugin" if path in configs else str(path) for path in writes]
         return {"removed": removed + remove_connection("opencode"), "notes": notes}
 
     def verify(self) -> dict[str, Diagnostic]:
@@ -731,9 +847,17 @@ class OpenCodeInstaller:
             }
         try:
             config_dir = opencode_config_dir()
-            configured = _configured_plugin(_run_opencode("debug", "config")) or _owned_plugin(
-                config_dir / "plugins" / f"{OPENCODE_PLUGIN_NAME}.js"
-            )
+            if _major(actual) == 1:
+                # The manifest stays beside an OpenCode 2 plugin directory, so the plugin file must exist too.
+                plugin = _plugin_file(config_dir)
+                configured = _configured_plugin(_run_opencode("debug", "config")) or (
+                    _owned_plugin(plugin) and plugin.is_file()
+                )
+            else:
+                # OpenCode 2's `debug config` lists configuration sources and starts its background service; the
+                # plugin directory is what OpenCode 2 loads.
+                directory = _plugin_directory(config_dir)
+                configured = _owned_plugin(directory) and (directory / "index.js").is_file()
             # Without a configured plugin nothing can write the activation file, so the probe
             # would only wait for its timeout.
             activated = configured and _probe_plugin_activation()
@@ -748,9 +872,7 @@ class OpenCodeInstaller:
         from powercontext.cli.memory_protocol import installed_memory_protocol
 
         try:
-            manifest = json.loads(
-                _plugin_manifest_path(config_dir / "plugins" / f"{OPENCODE_PLUGIN_NAME}.js").read_text()
-            )
+            manifest = json.loads(_plugin_manifest_path(_plugin_file(config_dir)).read_text())
             protocol = manifest.get("memory_protocol") if isinstance(manifest, dict) else None
         except (OSError, ValueError):
             protocol = None

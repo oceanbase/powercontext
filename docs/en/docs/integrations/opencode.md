@@ -10,16 +10,24 @@ status: community
 
 ## Install or refresh the plugin
 
-OpenCode 1.18.21 or newer in the 1.x line is required. Install the plugin from the same PowerContext Git ref as the
-Server and CLI:
+OpenCode 1.18.21 or newer in the 1.x line, or OpenCode 2.4.1 or newer in the 2.x line, is required. Install the
+plugin from the same PowerContext Git ref as the Server and CLI:
 
 ```bash
 powercontext setup opencode
 ```
 
 The setup command registers the native plugin globally and installs its owned `powercontext-project-context` Skill under the
-OpenCode config directory. It refuses to replace an existing same-name Skill that is not owned by PowerContext. A
-local checkout is also supported:
+OpenCode config directory. It refuses to replace an existing same-name Skill that is not owned by PowerContext.
+
+Setup installs the layout that the installed OpenCode loads. For OpenCode 1, it writes the server plugin to
+`plugins/powercontext-opencode.js` and adds the TUI plugin to `tui.json`. For OpenCode 2, it copies both parts into
+`plugins/powercontext-opencode/` and removes the OpenCode 1 layout. It also drops the PowerContext entries that
+OpenCode 2's first start copies from `tui.json` into `cli.json`. Run setup again after upgrading OpenCode from 1.x
+to 2.x. OpenCode 2 loads plugins in its background service, so run `opencode service stop` after setup; OpenCode starts
+the service again with the new plugin.
+
+A local checkout is also supported:
 
 ```bash
 powercontext setup opencode --source .
@@ -47,13 +55,19 @@ The plugin gives OpenCode per-turn guidance to call `pc_task_outcome` when the t
 explicitly interrupted. Intermediate turns, `Stop`, and session end leave the task outcome open on their own.
 Recording uses the current Scope and the `record_task_outcome` permission pattern.
 
-The confirmation is OpenCode's `powercontext` permission, which the plugin sets to `ask`. A rule you configure that
-matches it, such as `"*": "allow"` in `permission` or in an agent's `permission`, takes precedence. Each request uses
-the operation as its pattern, so `"permission": {"powercontext": {"remember_memory": "allow"}}` saves memories
-without asking while other writes still ask. Answering "Allow always" approves only that call.
+The confirmation is OpenCode's `powercontext` permission, which the plugin sets to `ask`. In OpenCode 1, a rule you
+configure that matches it, such as `"*": "allow"` in `permission` or in an agent's `permission`, takes precedence.
+Each request uses the operation as its pattern, so `"permission": {"powercontext": {"remember_memory": "allow"}}`
+saves memories without asking while other writes still ask. Answering "Allow always" approves only that call.
 
-In `opencode run`, OpenCode rejects each permission request and ends the turn, so a non-interactive run stops at its
-first PowerContext write. Allow the operations such a run needs, for example with
+OpenCode 2 reads permissions as an ordered `permissions` list, and the last matching rule applies. The plugin adds
+`{"action": "powercontext", "resource": "*", "effect": "ask"}` after each agent's base rule, so a rule you configure
+still decides the operations it matches. Each request names the operation as its resource, so
+`"permissions": [{"action": "powercontext", "resource": "remember_memory", "effect": "allow"}]` saves memories
+without asking while other writes still ask.
+
+In OpenCode 1's `opencode run`, OpenCode rejects each permission request and ends the turn, so a non-interactive run
+stops at its first PowerContext write. Allow the operations such a run needs, for example with
 `"permission": {"powercontext": "allow"}`, rather than approving every permission for the run.
 
 ## Configure the connection
@@ -64,6 +78,16 @@ Set variables before starting OpenCode:
 export POWERCONTEXT_OPENCODE_BASE_URL=http://127.0.0.1:8000
 export POWERCONTEXT_OPENCODE_CAPTURE_PROMPTS=true
 opencode
+```
+
+OpenCode 2 runs the server part of the plugin in its background service and the TUI part in the terminal client. The
+TUI part reads these variables from the shell that starts `opencode`. The server part reads them from the service,
+which keeps the environment it started with. Save each variable for the service as well, then stop the service so
+that OpenCode starts it again with the saved variables:
+
+```bash
+opencode service set env POWERCONTEXT_OPENCODE_CAPTURE_PROMPTS true
+opencode service stop
 ```
 
 Each OpenCode session resolves an explicit `POWERCONTEXT_OPENCODE_SCOPE_ID`, its durable Session binding, its
@@ -97,6 +121,9 @@ for each prompt. With recall off, the plugin also does not offer the `pc_prepare
 available for explicit retrieval.
 
 ## Leave prompt-time context to the gateway
+
+This section has been verified with OpenCode 1 only. OpenCode 2 configures providers differently, and its model
+requests have not been checked against the gateway.
 
 When OpenCode sends its model requests through the PowerContext gateway, the gateway prepares and injects context for
 each turn and, with `PC_GATEWAY_SEDIMENT=on`, captures the turn. Turn the plugin's prompt-time recall and prompt
@@ -185,7 +212,8 @@ powercontext doctor
 powercontext doctor opencode
 ```
 
-The integration-specific doctor checks the OpenCode version, resolved plugin configuration, and the owned Skill.
+The integration-specific doctor checks the OpenCode version, the installed plugin, and the owned Skill. For OpenCode 1
+it reads the resolved plugin configuration; for OpenCode 2 it checks the plugin directory.
 An unavailable Server does not block OpenCode and is checked separately by the default doctor command.
 
 ## Remove the plugin
@@ -195,10 +223,11 @@ powercontext setup opencode --remove
 ```
 
 This deletes the plugin and Skill that setup installed in the OpenCode configuration directory, the PowerContext entries
-in `tui.json` or `tui.jsonc`, any source checkout that setup cloned, the stored credential, and the saved OpenCode
-connection. Other entries and comments in that file stay. A checkout that anything else still links to stays: another
-entry in that file, a package in a DSH profile, or a Codex or Claude Code marketplace set up with `--source` pointing
-into it. So does any checkout while another agent's configuration can't be read, and the result names what kept it.
+in `tui.json` or `tui.jsonc` and in OpenCode 2's `cli.json`, any source checkout that setup cloned, the stored
+credential, and the saved OpenCode connection. Other entries and comments in those files stay. A checkout that anything
+else still links to stays: another entry in those files, a package in a DSH profile, or a Codex or Claude Code
+marketplace set up with `--source` pointing into it. So does any checkout while another agent's configuration can't be
+read, and the result names what kept it.
 Without the OpenCode CLI on `PATH`, removal cannot find the configuration directory; it still deletes the stored
 credential and the saved connection, and the result says what is left. See [CLI](../develop/interfaces.md#cli) for
 what removal keeps.
