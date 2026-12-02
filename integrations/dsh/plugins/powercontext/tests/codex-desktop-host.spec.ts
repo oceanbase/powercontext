@@ -179,14 +179,15 @@ it('reads persisted receipts without probing inference readiness while retaining
   const live = await resolvers.sourceConnection(context, source)
   const binding: VerifiedPreflight = {
     preflightId: 'preflight-1',
+    revision: 1,
     targetId: 'claude-code-cli',
     targetVersion: '2.1.323',
+    adapterVersion: '1',
     effectiveCwd: source.cwd,
     serverIdentity: live.serverIdentity,
     scopeId: live.scopeId,
     connectionRef: live.connectionRef,
     connectionGeneration: live.connectionGeneration,
-    configurationGeneration: 'cfg-1',
     source,
   }
 

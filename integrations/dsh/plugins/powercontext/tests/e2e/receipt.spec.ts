@@ -19,9 +19,12 @@ import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { expect, it } from 'vitest'
 import { PowerContextClient } from '../../src/client.ts'
+import { resolveConfig } from '../../src/config.ts'
 import { LocalDeliveryService } from '../../src/handoff/delivery.ts'
+import { createHostConnectionResolvers } from '../../src/handoff/host.ts'
 import { LocalReceiptReader } from '../../src/handoff/receipt.ts'
 import { buildReceiverPrompt } from '../../src/handoff/receiver-prompt.ts'
+import { resolveScopeId } from '../../src/scope.ts'
 import { startPowerContextServer } from '../../scripts/e2e-server.mjs'
 
 const RECEIVE = String.raw`
@@ -58,19 +61,31 @@ async def run():
 asyncio.run(run())
 `
 
-it('receives an edited short draft through the real Claude hook and verifies the exact MCP acknowledgement', async () => {
+it('receives an edited draft through the Claude hook and reads the persisted MCP ACK during degraded readiness', async () => {
   const server = await startPowerContextServer({ env: { POWERCONTEXT_SERVER_ACCESS_MODE: 'disabled' } })
   const parent = realpathSync(mkdtempSync(join(tmpdir(), 'dsh-receipt-http-')))
   let delivery: LocalDeliveryService | undefined
   let now = Date.now()
   try {
-    const client = new PowerContextClient({ baseUrl: server.baseUrl, requestTimeoutMs: 5000 })
-    const [scope, identity] = await Promise.all([client.request('get_default_scope'), client.request('get_connection_identity')])
-    if (scope.kind !== 'json' || identity.kind !== 'json') throw new Error('missing scope or Server identity')
-    const scopeId = (scope.value as { scope_id: string }).scope_id
-    const serverIdentity = (identity.value as { server_id: string }).server_id
+    const config = resolveConfig({ baseUrl: server.baseUrl, requestTimeoutMs: 5000 }, { HOME: server.home })
+    let inferenceUnavailable = false
+    const client = new PowerContextClient({
+      ...config,
+      fetch: (url, init) => inferenceUnavailable && new URL(url).pathname === '/health/ready'
+        ? Promise.resolve(Response.json({
+          status: 'degraded', checks: { database: 'ready', 'inference.generation': 'unavailable' },
+        }))
+        : fetch(url, init),
+    })
     const context = { ownerId: 'owner', signal: new AbortController().signal }
     const source = { sessionId: 's', messageId: 'm', throughSeq: 1, cwd: parent, workspaceObservedAt: new Date().toISOString() }
+    const { sourceConnection, resolveReceiptConnection } = createHostConnectionResolvers(
+      { get: () => undefined },
+      { client, config, resolveScope: (cwd, signal) => resolveScopeId(client, cwd, config.scopeId, signal), log() {} },
+      Buffer.alloc(32),
+      () => {},
+    )
+    const connection = await sourceConnection(context, source)
     const root = join(parent, '.powercontext-dsh-handoff')
     mkdirSync(root, { mode: 0o700 })
     const profile = join(root, 'a'.repeat(64))
@@ -78,7 +93,7 @@ it('receives an edited short draft through the real Claude hook and verifies the
     delivery = new LocalDeliveryService({ directory: join(profile, 'deliveries'), now: () => now,
       preflightGate: { validateForPrepare: async (_ctx, input) => ({ source: input.source, preflightId: input.preflightId,
         revision: input.expectedRevision, targetId: 'claude-code-cli', targetVersion: '1', adapterVersion: '1', effectiveCwd: parent,
-        scopeId, serverIdentity, connectionRef: 'isolated', connectionGeneration: 1 }) },
+        ...connection }) },
       resolveConnection: async () => ({ client }) })
     const ready = await delivery.prepare(context, { source, preflightId: 'p', expectedRevision: 1, requestId: 'r', workInput: {
       schema: 'powercontext.current-work-handoff.v1', trust: 'untrusted_input', objective: 'Inspect the failure',
@@ -86,7 +101,7 @@ it('receives an edited short draft through the real Claude hook and verifies the
       next_action: null, omissions: [] } })
     const bundle = await delivery.getForLaunch(context, ready.deliveryId)
     const reader = new LocalReceiptReader({ directory: join(parent, 'receipts'), now: () => now,
-      resolveConnection: async () => ({ client, accessMode: 'disabled' }) })
+      resolveConnection: resolveReceiptConnection })
     expect(await reader.read(context, bundle)).toMatchObject({ state: 'awaiting', readState: 'not_found' })
     now += 10 * 86_400_000
     await delivery.prune(context, candidate => reader.confirmedAt(context, candidate))
@@ -97,7 +112,7 @@ it('receives an edited short draft through the real Claude hook and verifies the
     // Simulate rewriting the instruction and retaining the package link in the receiver composer.
     const edited = '请先检查失败日志，不修改代码。\n' + JSON.stringify('~/' + relative(parent, bundle.packagePath))
     await new Promise<void>((resolve, reject) => {
-      const process = spawn('uv', ['run', '--no-sync', 'python', '-c', RECEIVE, server.root, server.baseUrl, parent, parent, scopeId],
+      const process = spawn('uv', ['run', '--no-sync', 'python', '-c', RECEIVE, server.root, server.baseUrl, parent, parent, connection.scopeId],
         { cwd: server.root, signal: AbortSignal.timeout(16000), stdio: ['pipe', 'ignore', 'pipe'] })
       let stderr = ''
       process.stderr.on('data', bytes => { stderr += String(bytes) })
@@ -105,6 +120,9 @@ it('receives an edited short draft through the real Claude hook and verifies the
       process.on('close', code => code === 0 ? resolve() : reject(new Error(stderr || 'Receiving fixture failed')))
       process.stdin.end(edited)
     })
+    // Simulate inference failure at the readiness endpoint after the real MCP ACK is persisted.
+    inferenceUnavailable = true
+    await expect(sourceConnection(context, source)).rejects.toMatchObject({ code: 'integration_unavailable' })
     expect(await reader.read(context, bundle)).toMatchObject({ state: 'accepted', readState: 'verified', attribution: { kind: 'self_reported', receiver: 'claude-code-cli' } })
     now += 8 * 86_400_000
     await delivery.prune(context, candidate => reader.confirmedAt(context, candidate))
