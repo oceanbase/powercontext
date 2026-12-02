@@ -522,6 +522,8 @@ $env:POWERCONTEXT_ZCODE_CAPTURE_PROMPTS = 'false'
 用 Scope 脚本解析 Scope。采集开启时，Hook 仍会采集提示词；两项都关闭时，它不再为提示词发送任何请求。
 MCP 工具、Scope 绑定、诊断和可选的 Stop 处理沿用各自的设置。setup 不保存
 `POWERCONTEXT_ZCODE_PROMPT_RECALL`；它接受与采集开关相同的 false 取值。
+Hook 的运行观察会记录这两项设置，因此运行状态脚本和 `powercontext doctor zcode --runtime-data-dir` 时，
+请使用相同的两个变量。否则状态脚本报告 `configuration_mismatch`，doctor 的 `runtime` 检查也会失败。
 
 修改后请重启 ZCode。已有会话可以在 gateway 后继续：ZCode 不会在之后的轮次中再次发送某一轮的 Hook 上下文，
 因此恢复的会话不带有不是 gateway 准备的块。

@@ -581,7 +581,9 @@ compaction. Without the binding metadata, the Skill resolves the Scope with the 
 operations as described in [Scope for explicit operations and workflows](#scope-for-explicit-operations-and-workflows).
 The Hook still captures prompts while capture is on; with both off, it sends no request for a prompt. MCP tools, Scope
 bindings, diagnostics, and the optional Stop processing keep their own settings. Setup does not save
-`POWERCONTEXT_ZCODE_PROMPT_RECALL`; it accepts the same false values as capture.
+`POWERCONTEXT_ZCODE_PROMPT_RECALL`; it accepts the same false values as capture. The Hook's runtime observations record
+both settings, so run the status script and `powercontext doctor zcode --runtime-data-dir` with the same two variables.
+Otherwise the status script reports `configuration_mismatch`, and the doctor's `runtime` check fails.
 
 Restart ZCode after the change. An existing session can continue behind the gateway: ZCode does not send a turn's Hook
 context again with later turns, so a resumed session carries no block that the gateway did not prepare.
