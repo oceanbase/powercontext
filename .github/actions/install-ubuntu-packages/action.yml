@@ -1,0 +1,16 @@
+name: Install Ubuntu packages through shared downloads
+description: Preserve Ubuntu signing and package identities while using the cache or mirror with original-source fallback
+inputs:
+  packages:
+    description: Ubuntu package names or name=version specifications, separated by whitespace
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Install Ubuntu dependencies
+      shell: bash
+      env:
+        CI_APT_PACKAGES: ${{ inputs.packages }}
+      run: >-
+        sudo --preserve-env=PC_CI_PACKAGE_CACHE_ENDPOINT,CI_APT_PACKAGES
+        python3 "$GITHUB_ACTION_PATH/../../../scripts/ci_ubuntu_packages.py"
