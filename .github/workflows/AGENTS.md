@@ -19,7 +19,7 @@ Start with the [CI guide](../../docs/en/development/ci-scope.md)
   builds, tests or dependency snapshots. Preserve the supplied network/trust
   configuration and check the documented limits for custom containers/builders.
 - If the source, URL pattern, protocol or client is outside the support table,
-  mention `@frf12` in the PR or an issue for infrastructure support. Include the
+  mention @frf12 in the PR or an issue for infrastructure support. Include the
   public URL, pinned version/hash, command, runner pool, execution context
   (runner, Docker or BuildKit), and relevant job/log link. Do not publish tokens
   or signed URLs. Do not add a per-job proxy or prewarm step, disable TLS checks,
