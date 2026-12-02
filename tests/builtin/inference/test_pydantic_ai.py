@@ -25,6 +25,7 @@ from typing import cast
 
 import httpx2
 import pytest
+from openai import AsyncOpenAI
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -52,13 +53,18 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 from pydantic_ai.models import Model, ModelRequestParameters, ModelResponseState, StreamedResponse
-from pydantic_ai.models.anthropic import AnthropicModel
+from pydantic_ai.models.anthropic import AnthropicModel, AnthropicModelSettings
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.models.instrumented import InstrumentationSettings, InstrumentedModel
-from pydantic_ai.models.openai import OpenAIChatModel, OpenAIChatModelSettings
+from pydantic_ai.models.openai import OpenAIChatModel, OpenAIChatModelSettings, OpenAIResponsesModelSettings
+from pydantic_ai.models.openai_codex import OpenAICodexModel
 from pydantic_ai.models.test import TestModel
+from pydantic_ai.profiles import ModelProfile
+from pydantic_ai.profiles.openai import OpenAIModelProfile
+from pydantic_ai.profiles.openai_codex import openai_codex_model_profile
 from pydantic_ai.providers.anthropic import AnthropicProvider
 from pydantic_ai.providers.openai import OpenAIProvider
+from pydantic_ai.providers.openai_codex import OpenAICodexProvider
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.usage import RequestUsage
 
@@ -235,21 +241,30 @@ def test_structured_generator_passes_explicit_model_settings() -> None:
 
 
 @pytest.mark.parametrize(
-    ("model_name", "overrides"),
+    ("model_name", "overrides", "profile"),
     [
-        ("o3", {}),
-        ("gpt-4o", {}),
-        ("gpt-5.1", {}),
-        ("gpt-5.1", {"openai_reasoning_effort": "low"}),
-        ("gpt-5.1", {"openai_reasoning_effort": "none"}),
-        ("gpt-5.1", {"thinking": "medium"}),
-        ("gpt-5.1", {"thinking": False}),
-        ("gpt-5.1", {"openai_reasoning_effort": "none", "thinking": "medium"}),
+        ("o3", {"max_tokens": 512}, None),
+        ("gpt-4o", {"max_tokens": 512}, None),
+        # Non-Anthropic adapters must not inherit Anthropic's default max_tokens.
+        ("gpt-4o", {}, None),
+        ("gpt-5.1", {}, None),
+        ("gpt-5.1", {"openai_reasoning_effort": "low"}, None),
+        ("gpt-5.1", {"openai_reasoning_effort": "none"}, None),
+        ("gpt-5.1", {"thinking": "medium"}, None),
+        ("gpt-5.1", {"thinking": False}, None),
+        ("gpt-5.1", {"openai_reasoning_effort": "none", "thinking": "medium"}, None),
+        # Reasons by default but can turn reasoning off.
+        ("gpt-5.5", {}, None),
+        ("gpt-5.5", {"thinking": False}, None),
+        # Pinned accepted efforts decide whether reasoning can be turned off.
+        ("gpt-5.1", {}, OpenAIModelProfile(openai_reasoning_efforts=frozenset({"low", "medium", "high"}))),
+        # The profile's unsupported settings are dropped from the request.
+        ("gpt-4o", {"max_tokens": 512}, openai_codex_model_profile("gpt-4o")),
     ],
 )
 @pytest.mark.filterwarnings("ignore:Sampling parameters.*:UserWarning")
 def test_structured_generator_receipt_uses_reasoning_provider_settings(
-    model_name: str, overrides: OpenAIChatModelSettings
+    model_name: str, overrides: OpenAIChatModelSettings, profile: ModelProfile | None
 ) -> None:
     requests: list[dict[str, object]] = []
 
@@ -275,10 +290,12 @@ def test_structured_generator_receipt_uses_reasoning_provider_settings(
 
     async def scenario() -> None:
         async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as client:
-            settings: OpenAIChatModelSettings = {"temperature": 0.0, "top_p": 0.2, "max_tokens": 512}
+            settings: OpenAIChatModelSettings = {"temperature": 0.0, "top_p": 0.2}
             settings.update(overrides)
             generator = PydanticAIStructuredGenerator(
-                model=OpenAIChatModel(model_name, provider=OpenAIProvider(api_key="test", http_client=client)),
+                model=OpenAIChatModel(
+                    model_name, provider=OpenAIProvider(api_key="test", http_client=client), profile=profile
+                ),
                 instructions="Return a value.",
                 input_type=Question,
                 output_type=Answer,
@@ -291,17 +308,92 @@ def test_structured_generator_receipt_uses_reasoning_provider_settings(
             for key in ("temperature", "top_p"):
                 assert (key in effective) == (key in sent)
                 assert effective.get(key) == sent.get(key)
-            assert effective["max_tokens"] == sent["max_completion_tokens"] == 512
+            assert ("max_tokens" in effective) == ("max_completion_tokens" in sent)
+            assert effective.get("max_tokens") == sent.get("max_completion_tokens")
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("model_name", ["gpt-4o", "gpt-5.1"])
+# Reasoning that keeps sampling must not keep settings the backend rejects.
+@pytest.mark.parametrize("overrides", [{}, {"openai_reasoning_effort": "none"}])
+@pytest.mark.filterwarnings("ignore:Sampling parameters.*:UserWarning")
+def test_structured_generator_receipt_omits_settings_the_codex_backend_rejects(
+    model_name: str, overrides: OpenAIResponsesModelSettings
+) -> None:
+    requests: list[dict[str, object]] = []
+    defaults = {"item_id": "msg", "output_index": 0, "content_index": 0, "sequence_number": 0}
+    events = [
+        {**defaults, "type": "response.output_text.delta", "delta": '{"value":"stable"}'},
+        {
+            **defaults,
+            "type": "response.completed",
+            "response": {
+                "id": "resp",
+                "model": model_name,
+                "status": "completed",
+                "output": [],
+                "usage": {"input_tokens": 1, "output_tokens": 1},
+            },
+        },
+    ]
+    stream = "".join(f"data: {json.dumps(event)}\n\n" for event in events) + "data: [DONE]\n\n"
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        requests.append(json.loads(request.content))
+        return httpx2.Response(200, content=stream, headers={"content-type": "text/event-stream"})
+
+    async def scenario() -> None:
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as client:
+            settings: OpenAIResponsesModelSettings = {"temperature": 0.0, "top_p": 0.2, "max_tokens": 512}
+            settings.update(overrides)
+            provider = OpenAICodexProvider(openai_client=AsyncOpenAI(api_key="test", http_client=client))
+            generator = PydanticAIStructuredGenerator(
+                model=OpenAICodexModel(model_name, provider=provider),
+                instructions="Return a value.",
+                input_type=Question,
+                output_type=Answer,
+                model_settings=settings,
+            )
+            result = await generator.generate(Question("settings evidence"))
+            assert result.output == Answer("stable")
+            effective = cast(dict[str, object], generator.receipt_configuration()["effective_settings"])
+            sent = requests[0]
+            for key, wire_key in (
+                ("temperature", "temperature"),
+                ("top_p", "top_p"),
+                ("max_tokens", "max_output_tokens"),
+            ):
+                assert key not in effective
+                assert wire_key not in sent
 
     asyncio.run(scenario())
 
 
 @pytest.mark.parametrize(
-    ("model_name", "sends_sampling"),
-    [("claude-sonnet-5-5", False), ("claude-sonnet-4-5", True)],
+    ("model_name", "overrides", "sends_sampling", "wrapped"),
+    [
+        ("claude-sonnet-5-5", {"max_tokens": 512}, False, False),
+        ("claude-sonnet-4-5", {"max_tokens": 512}, True, False),
+        # Without max_tokens the adapter sends its own default, raised to leave room for a thinking budget.
+        ("claude-opus-4-1", {}, True, False),
+        ("claude-opus-4-1", {"thinking": "high"}, True, False),
+        ("claude-opus-4-1", {"anthropic_thinking": {"type": "enabled", "budget_tokens": 12000}}, True, False),
+        ("claude-opus-4-1", {"extra_body": {"thinking": {"type": "enabled", "budget_tokens": 8000}}}, True, False),
+        # Current models default to their output limit, which the adapter must stream.
+        ("claude-haiku-4-5", {}, True, False),
+        # Models without a documented output limit fall back to the adapter's default (16384).
+        ("claude-custom-future", {}, True, False),
+        # Adaptive thinking has no budget to make room for.
+        ("claude-sonnet-4-6", {"thinking": "high"}, True, False),
+        # Composition wraps the adapter for streaming and instrumentation.
+        ("claude-sonnet-4-6", {}, True, True),
+    ],
 )
 @pytest.mark.filterwarnings("ignore:Sampling parameters.*:UserWarning")
-def test_structured_generator_receipt_uses_anthropic_adapter_settings(model_name: str, sends_sampling: bool) -> None:
+def test_structured_generator_receipt_uses_anthropic_adapter_settings(
+    model_name: str, overrides: AnthropicModelSettings, sends_sampling: bool, wrapped: bool
+) -> None:
     # Use whichever HTTP library the installed Anthropic SDK builds its clients on
     # (``httpx`` for 0.117, ``httpx2`` for newer releases); importability alone is
     # not enough because other packages can pull in ``httpx2`` too.
@@ -310,30 +402,48 @@ def test_structured_generator_receipt_uses_anthropic_adapter_settings(model_name
     _http = vars(_anthropic_client).get("httpx") or vars(_anthropic_client)["httpx2"]
     requests: list[dict[str, object]] = []
 
+    message = {
+        "id": "msg_receipt",
+        "type": "message",
+        "role": "assistant",
+        "model": model_name,
+        "content": [{"type": "text", "text": '{"value":"stable"}'}],
+        "stop_reason": "end_turn",
+        "stop_sequence": None,
+        "usage": {"input_tokens": 1, "output_tokens": 1},
+    }
+    events = [
+        {"type": "message_start", "message": {**message, "content": [], "stop_reason": None}},
+        {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": '{"value":"stable"}'}},
+        {"type": "content_block_stop", "index": 0},
+        {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 1}},
+        {"type": "message_stop"},
+    ]
+    stream = "".join(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n" for event in events)
+
     def respond(request: _http.Request) -> _http.Response:
-        requests.append(json.loads(request.content))
-        return _http.Response(
-            200,
-            json={
-                "id": "msg_receipt",
-                "type": "message",
-                "role": "assistant",
-                "model": model_name,
-                "content": [{"type": "text", "text": '{"value":"stable"}'}],
-                "stop_reason": "end_turn",
-                "stop_sequence": None,
-                "usage": {"input_tokens": 1, "output_tokens": 1},
-            },
-        )
+        body = json.loads(request.content)
+        requests.append(body)
+        if body.get("stream"):
+            return _http.Response(200, content=stream, headers={"content-type": "text/event-stream"})
+        return _http.Response(200, json=message)
 
     async def scenario() -> None:
         async with _http.AsyncClient(transport=_http.MockTransport(respond)) as client:
+            settings: AnthropicModelSettings = {"temperature": 0.0, "top_p": 0.2}
+            settings.update(overrides)
+            model: Model = AnthropicModel(model_name, provider=AnthropicProvider(api_key="test", http_client=client))
+            if wrapped:
+                model = InstrumentedModel(
+                    StreamingAggregateModel(model), InstrumentationSettings(tracer_provider=TracerProvider())
+                )
             generator = PydanticAIStructuredGenerator(
-                model=AnthropicModel(model_name, provider=AnthropicProvider(api_key="test", http_client=client)),
+                model=model,
                 instructions="Return a value.",
                 input_type=Question,
                 output_type=Answer,
-                model_settings={"temperature": 0.0, "top_p": 0.2, "max_tokens": 512},
+                model_settings=settings,
             )
             result = await generator.generate(Question("settings evidence"))
             assert result.output == Answer("stable")
@@ -343,7 +453,8 @@ def test_structured_generator_receipt_uses_anthropic_adapter_settings(model_name
                 assert (key in sent) == sends_sampling
                 assert (key in effective) == (key in sent)
                 assert effective.get(key) == sent.get(key)
-            assert effective["max_tokens"] == sent["max_tokens"] == 512
+            assert effective.get("max_tokens") == sent["max_tokens"]
+            assert sent["max_tokens"] == overrides.get("max_tokens", sent["max_tokens"])
 
     asyncio.run(scenario())
 
@@ -836,7 +947,8 @@ def test_invalid_structured_output_maps_to_stable_error() -> None:
     asyncio.run(scenario())
 
 
-def test_instrumented_generation_spans_exclude_schema_retry_content() -> None:
+@pytest.mark.parametrize("allow_continuations", [True, False])
+def test_instrumented_generation_spans_exclude_schema_retry_content(allow_continuations: bool) -> None:
     exporter = InMemorySpanExporter()
     provider = TracerProvider(shutdown_on_exit=False)
     provider.add_span_processor(SimpleSpanProcessor(exporter))
@@ -862,6 +974,7 @@ def test_instrumented_generation_spans_exclude_schema_retry_content() -> None:
             instructions="Propose candidates.",
             input_type=Question,
             output_type=Proposal,
+            limits=InferenceLimits(allow_continuations=allow_continuations),
         )
 
         result = await generator.generate(Question("bounded evidence"))
@@ -873,7 +986,13 @@ def test_instrumented_generation_spans_exclude_schema_retry_content() -> None:
     spans = exporter.get_finished_spans()
     # Both responses consumed and two chat spans recorded prove the retry path ran.
     assert not pending
-    assert len([span for span in spans if span.name.startswith("chat ")]) == 2
+    inference = [span for span in spans if span.name.startswith("invoke_agent ")]
+    assert len(inference) == 1
+    requests = [span for span in spans if span.name.startswith("chat ")]
+    assert len(requests) == 2
+    for span in requests:
+        assert span.parent is not None
+        assert span.parent.span_id == inference[0].context.span_id
     for span in spans:
         assert "traveler prefers aisle seats" not in str(span.attributes)
 
@@ -1049,14 +1168,84 @@ def test_embedding_adapter_classifies_a_provider_context_limit_without_leaking_t
     asyncio.run(scenario())
 
 
-def test_structured_generator_classifies_a_length_finish_reason_as_truncated_output() -> None:
+@pytest.mark.parametrize(
+    ("provider", "failure"),
+    [
+        ("anthropic", "context"),
+        ("anthropic", "prefixed-context"),
+        ("openai", "context"),
+        ("openai", "prefixed-context"),
+        ("openai", "compatible-context"),
+        ("openai", "prefixed-compatible-context"),
+        ("anthropic", "output-setting"),
+        ("openai", "output-setting"),
+    ],
+)
+def test_native_provider_context_errors_keep_their_classification(provider: str, failure: str) -> None:
+    import anthropic._base_client as _anthropic_client
+
+    _http = (
+        (vars(_anthropic_client).get("httpx") or vars(_anthropic_client)["httpx2"])
+        if provider == "anthropic"
+        else httpx2
+    )
+    message = (
+        "prompt is too long: 210000 tokens > 200000 maximum"
+        if provider == "anthropic" or "compatible" in failure
+        else "This model's maximum context length is 8192 tokens. You requested 9000 tokens."
+    )
+    if failure.startswith("prefixed-"):
+        message = f"400: {message}"
+    elif failure == "output-setting":
+        message = "The requested output token limit is unsupported"
+    message += " private-provider-detail"
+
+    def respond(request: _http.Request) -> _http.Response:
+        return _http.Response(
+            400, json={"type": "error", "error": {"type": "invalid_request_error", "message": message}}
+        )
+
+    async def scenario() -> None:
+        async with _http.AsyncClient(transport=_http.MockTransport(respond)) as client:
+            model = (
+                AnthropicModel("claude-sonnet-5-5", provider=AnthropicProvider(api_key="fixture", http_client=client))
+                if provider == "anthropic"
+                else OpenAIChatModel("gpt-4o", provider=OpenAIProvider(api_key="fixture", http_client=client))
+            )
+            generator = PydanticAIStructuredGenerator(
+                model=model,
+                instructions="Return a value.",
+                input_type=Question,
+                output_type=Answer,
+                limits=InferenceLimits(max_requests=1),
+            )
+            with pytest.raises(PydanticAIConfigurationError) as caught:
+                await generator.generate(Question("bounded evidence"))
+            diagnostics = classify_processing_error(caught.value)
+            assert diagnostics is not None
+            assert diagnostics.stage is ProcessingStage.GENERATION
+            assert diagnostics.reason is (
+                ProcessingFailureReason.CONFIGURATION
+                if failure == "output-setting"
+                else ProcessingFailureReason.CONTEXT_OVERFLOW
+            )
+            assert "private-provider-detail" not in repr(diagnostics) + str(caught.value)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("allow_continuations", [True, False])
+@pytest.mark.parametrize("state", ["complete", "incomplete", "interrupted"])
+def test_structured_generator_classifies_a_length_finish_reason_as_truncated_output(
+    allow_continuations: bool, state: ModelResponseState
+) -> None:
     async def truncated(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         del messages, info
         return ModelResponse(
-            parts=[TextPart("partial")],
+            parts=[TextPart("partial" if allow_continuations else '{"value":"partial"}')],
             provider_response_id="req-truncated",
             finish_reason="length",
-            state="incomplete",
+            state=state,
         )
 
     async def scenario() -> None:
@@ -1065,7 +1254,7 @@ def test_structured_generator_classifies_a_length_finish_reason_as_truncated_out
             instructions="Return a value.",
             input_type=Question,
             output_type=Answer,
-            limits=InferenceLimits(allow_continuations=False),
+            limits=InferenceLimits(allow_continuations=allow_continuations),
         )
 
         with pytest.raises(InvalidInferenceOutputError) as error:
@@ -1077,6 +1266,150 @@ def test_structured_generator_classifies_a_length_finish_reason_as_truncated_out
         assert diagnostics.reason is ProcessingFailureReason.OUTPUT_TRUNCATED
         assert diagnostics.finish_reason == "length"
         assert diagnostics.provider_request_id == "req-truncated"
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("final_response", ["schema", "timeout", "success"])
+def test_generation_does_not_reuse_truncation_evidence_across_retries(final_response: str) -> None:
+    calls = 0
+
+    async def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return ModelResponse(
+                parts=[TextPart('{"value":')],
+                provider_response_id="first-length",
+                finish_reason="length",
+            )
+        if final_response == "timeout":
+            raise TimeoutError
+        return ModelResponse(
+            parts=[TextPart('{"value":"final"}' if final_response == "success" else "private-invalid-json")],
+            provider_response_id="second-stop",
+            finish_reason="stop",
+        )
+
+    async def scenario() -> None:
+        generator = PydanticAIStructuredGenerator(
+            model=FunctionModel(respond),
+            instructions="Return a value.",
+            input_type=Question,
+            output_type=Answer,
+            limits=InferenceLimits(max_requests=2),
+        )
+        if final_response == "success":
+            assert (await generator.generate(Question("bounded evidence"))).output == Answer("final")
+        else:
+            expected_error = InferenceTimeoutError if final_response == "timeout" else InvalidInferenceOutputError
+            with pytest.raises(expected_error) as caught:
+                await generator.generate(Question("bounded evidence"))
+            diagnostics = classify_processing_error(caught.value)
+            assert diagnostics is not None
+            if final_response == "timeout":
+                assert diagnostics.reason is ProcessingFailureReason.TIMEOUT
+                assert diagnostics.provider_request_id is None
+            else:
+                assert diagnostics.reason is ProcessingFailureReason.SCHEMA_INVALID
+                assert diagnostics.provider_request_id == "second-stop"
+                assert diagnostics.finish_reason == "stop"
+                assert "private-invalid-json" not in repr(diagnostics)
+        assert calls == 2
+
+    asyncio.run(scenario())
+
+
+def test_concurrent_generation_keeps_response_evidence_separate() -> None:
+    async def scenario() -> None:
+        ready = asyncio.Event()
+        arrivals = 0
+
+        async def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            nonlocal arrivals
+            prompt = next(part.content for part in messages[-1].parts if isinstance(part, UserPromptPart))
+            arrivals += 1
+            if arrivals == 2:
+                ready.set()
+            await ready.wait()
+            return ModelResponse(
+                parts=[TextPart("invalid-json")],
+                provider_response_id="req-length" if prompt == "length" else "req-stop",
+                finish_reason="length" if prompt == "length" else "stop",
+            )
+
+        generator = PydanticAIStructuredGenerator(
+            model=FunctionModel(respond),
+            instructions="Return a value.",
+            input_type=Question,
+            output_type=Answer,
+            input_renderer=lambda value: value.value,
+            limits=InferenceLimits(max_requests=1),
+        )
+
+        async def generate(finish: str) -> None:
+            with pytest.raises(InvalidInferenceOutputError) as caught:
+                await generator.generate(Question(finish))
+            diagnostics = classify_processing_error(caught.value)
+            assert diagnostics is not None
+            assert diagnostics.provider_request_id == f"req-{finish}"
+            assert diagnostics.finish_reason == finish
+            assert diagnostics.reason is (
+                ProcessingFailureReason.OUTPUT_TRUNCATED
+                if finish == "length"
+                else ProcessingFailureReason.SCHEMA_INVALID
+            )
+
+        await asyncio.wait_for(asyncio.gather(generate("length"), generate("stop")), timeout=5)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("final_response", ["length", "stop", "success"])
+def test_generation_continuation_uses_terminal_response_evidence(final_response: str) -> None:
+    calls = 0
+
+    async def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return ModelResponse(
+                parts=[],
+                provider_details={"finish_reason": "pause_turn"},
+                state="suspended",
+                provider_response_id="earlier-paused",
+                provider_name="function",
+            )
+        return ModelResponse(
+            parts=[TextPart('{"value":"final"}' if final_response == "success" else "invalid-json")],
+            finish_reason="length" if final_response == "length" else "stop",
+            provider_response_id="terminal-response",
+            provider_name="function",
+        )
+
+    async def scenario() -> None:
+        generator = PydanticAIStructuredGenerator(
+            model=FunctionModel(respond),
+            instructions="Return a value.",
+            input_type=Question,
+            output_type=Answer,
+            limits=InferenceLimits(max_requests=1),
+        )
+        if final_response == "success":
+            assert (await generator.generate(Question("bounded evidence"))).output == Answer("final")
+        else:
+            with pytest.raises(InvalidInferenceOutputError) as caught:
+                await generator.generate(Question("bounded evidence"))
+            diagnostics = classify_processing_error(caught.value)
+            assert diagnostics is not None
+            assert diagnostics.provider_request_id == "terminal-response"
+            assert diagnostics.finish_reason == final_response
+            assert diagnostics.reason is (
+                ProcessingFailureReason.OUTPUT_TRUNCATED
+                if final_response == "length"
+                else ProcessingFailureReason.SCHEMA_INVALID
+            )
+        assert calls == 2
 
     asyncio.run(scenario())
 
@@ -1187,9 +1520,12 @@ def test_usage_limit_public_generate_path_reports_generation_stage() -> None:
     asyncio.run(scenario())
 
 
-def test_a_413_without_context_evidence_is_not_context_overflow() -> None:
+@pytest.mark.parametrize(
+    ("status", "message"), [(413, "upload too large"), (400, "The requested output token limit is unsupported")]
+)
+def test_http_rejection_without_input_context_evidence_is_not_context_overflow(status: int, message: str) -> None:
     mapped = _map_error(
-        ModelHTTPError(413, "test-model", {"error": "upload too large"}),
+        ModelHTTPError(status, "test-model", {"error": {"message": message}}),
         operation="generate",
         timeout_seconds=1.0,
     )
@@ -1267,5 +1603,54 @@ def test_embedding_public_path_reports_usage_limit_in_embedding_stage() -> None:
         assert diagnostics.stage is ProcessingStage.EMBEDDING
         assert diagnostics.reason is ProcessingFailureReason.USAGE_LIMIT
         assert diagnostics.cause_exception_type == "UsageLimitExceeded"
+
+    asyncio.run(scenario())
+
+
+def test_conversation_turns_share_one_request_prefix_and_correct_a_rejected_reply() -> None:
+    from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart
+    from pydantic_ai.models.function import FunctionModel
+
+    from powercontext.builtin.inference import InvalidInferenceOutputError
+    from powercontext.builtin.inference.models import ConversationTurn
+    from powercontext.builtin.inference.pydantic_ai import InferenceLimits, PydanticAIConversationGenerator
+
+    requests = []
+
+    async def respond(messages, _info):
+        requests.append(messages)
+        return ModelResponse(parts=[TextPart(f"reply {len(requests)}")])
+
+    def sent(messages):
+        return [
+            (type(message).__name__, [getattr(part, "content", None) for part in message.parts]) for message in messages
+        ]
+
+    def check(reply: str) -> str:
+        if reply == "reply 2":
+            raise InvalidInferenceOutputError("fixture", "use only the labels shown")
+        return reply.upper()
+
+    async def scenario() -> None:
+        generator = PydanticAIConversationGenerator(model=FunctionModel(respond), limits=InferenceLimits())
+        first = await generator.generate(ConversationTurn(instructions="Rules.", message="evidence", check=check))
+        second = await generator.generate(
+            ConversationTurn(instructions="Rules.", message="memories", check=check, history=first.output.history)
+        )
+        assert (first.output.output, second.output.output) == ("REPLY 1", "REPLY 3")
+        assert first.usage.requests == 1 and second.usage.requests == 2
+        # The second turn resends the first exchange unchanged, under the same instructions.
+        assert sent(requests[1])[:2] == [*sent(requests[0]), ("ModelResponse", ["reply 1"])]
+        assert sent(requests[1])[2] == ("ModelRequest", ["memories"])
+        assert {message.instructions for call in requests for message in call if isinstance(message, ModelRequest)} == {
+            "Rules."
+        }
+        # The rejected reply and the broken rule stay in the conversation for the correction.
+        assert "use only the labels shown" in str(sent(requests[2])[-1])
+        # The transcript is the text of the conversation a next turn would resend, corrections included.
+        assert first.output.transcript == ("evidence", "reply 1")
+        assert second.output.transcript[:4] == ("evidence", "reply 1", "memories", "reply 2")
+        assert "use only the labels shown" in second.output.transcript[4]
+        assert second.output.transcript[5:] == ("reply 3",)
 
     asyncio.run(scenario())

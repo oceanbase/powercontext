@@ -15,13 +15,15 @@
 """Browser regressions for the built homepage.
 
 Run after ``make docs-test`` with Playwright's Chromium installed:
-``uv run --group notebooks pytest tests/e2e/test_homepage_browser.py -q``.
+``uv run --group website-tests pytest tests/e2e/test_homepage_browser.py -q``.
 Set POWERCONTEXT_WEBSITE_URL to exercise an already running preview instead.
+The website CI job requires these tests with POWERCONTEXT_TEST_HOMEPAGE_BROWSER=1.
 """
 
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Iterator
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -30,7 +32,11 @@ from threading import Thread
 
 import pytest
 
-playwright = pytest.importorskip("playwright.sync_api")
+REQUIRED = os.environ.get("POWERCONTEXT_TEST_HOMEPAGE_BROWSER") == "1"
+if REQUIRED:
+    from playwright import sync_api as playwright
+else:
+    playwright = pytest.importorskip("playwright.sync_api")
 
 
 @pytest.fixture(scope="module")
@@ -40,7 +46,10 @@ def homepage_url() -> Iterator[str]:
         return
     output = Path(__file__).resolve().parents[2] / "website/out"
     if not (output / "zh/index.html").is_file():
-        pytest.skip("Homepage browser tests require a successful make docs-test build.")
+        message = "Homepage browser tests require a successful make docs-test build."
+        if REQUIRED:
+            pytest.fail(message)
+        pytest.skip(message)
     server = ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(output)))
     thread = Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -61,9 +70,15 @@ def browser():
 
 
 @pytest.fixture
-def page(browser):
+def page(browser, tmp_path: Path):
     with browser.new_context(viewport={"width": 1440, "height": 1000}, reduced_motion="no-preference") as context:
-        yield context.new_page()
+        context.tracing.start(screenshots=True, snapshots=True, sources=True)
+        page = context.new_page()
+        try:
+            yield page
+        finally:
+            page.screenshot(path=tmp_path / "homepage.png", full_page=True)
+            context.tracing.stop(path=tmp_path / "trace.zip")
 
 
 def return_from_docs(page, homepage_url: str) -> None:
@@ -134,6 +149,66 @@ def test_footer_focus_is_visible_after_tabbing_from_installation(
     page.keyboard.press("Shift+Tab")
     playwright.expect(copy).to_be_focused()
     expect_focus_visible(page)
+
+
+@pytest.mark.parametrize("viewport", [{"width": 320, "height": 320}, {"width": 390, "height": 400}])
+def test_tall_footer_keeps_every_link_visible_in_both_tab_directions(
+    page, homepage_url: str, viewport: dict[str, int]
+) -> None:
+    page.set_viewport_size(viewport)
+    page.goto(f"{homepage_url}/zh/?footer-focus")
+    footer = page.locator("main.pc-home > footer")
+    assert footer.evaluate("footer => footer.scrollHeight") > viewport["height"]
+    copy = page.locator(".pc-copy").last
+    copy.scroll_into_view_if_needed()
+    copy.focus()
+    links = footer.locator("a")
+    for index in range(links.count()):
+        page.keyboard.press("Tab")
+        playwright.expect(links.nth(index)).to_be_focused()
+        expect_focus_visible(page)
+    for index in range(links.count() - 2, -1, -1):
+        page.keyboard.press("Shift+Tab")
+        playwright.expect(links.nth(index)).to_be_focused()
+        expect_focus_visible(page)
+    page.keyboard.press("Shift+Tab")
+    playwright.expect(copy).to_be_focused()
+    expect_focus_visible(page)
+    page.keyboard.press("Tab")
+    links.first.click()
+    playwright.expect(page).to_have_url(f"{homepage_url}/zh/")
+    links.last.focus()
+    expect_focus_visible(page)
+    page.context.route("https://oceanbase.com/**", lambda route: route.fulfill(body="OceanBase"))
+    with page.expect_popup(timeout=3000) as opened:
+        links.last.click()
+    popup = opened.value
+    popup.wait_for_load_state()
+    assert popup.url == "https://oceanbase.com/"
+    popup.close()
+
+
+@pytest.mark.parametrize("language", ["en", "zh"])
+@pytest.mark.parametrize("width", [390, 1440])
+@pytest.mark.parametrize("initial_focus", ["none", "keyboard"])
+def test_first_pointer_click_on_partially_revealed_footer_navigates(
+    page, homepage_url: str, language: str, width: int, initial_focus: str
+) -> None:
+    page.set_viewport_size({"width": width, "height": 1000})
+    page.goto(f"{homepage_url}/{language}/")
+    if initial_focus == "keyboard":
+        copy = page.locator(".pc-copy").last
+        copy.scroll_into_view_if_needed()
+        copy.focus()
+        page.keyboard.press("Tab")
+        playwright.expect(page.locator("main.pc-home > footer a").first).to_be_focused()
+    page.evaluate("window.scrollTo(0, document.documentElement.scrollHeight - innerHeight - 60)")
+    link = page.locator(f'main.pc-home > footer a[href^="/{language}/docs/changelog"]')
+    box = link.bounding_box()
+    assert box and 0 < box["y"] + box["height"] / 2 < 1000
+    # Use the first physical click; focusing or retrying the link would conceal a jump on mousedown.
+    page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2, delay=50)
+    playwright.expect(page).to_have_url(re.compile(rf"/{language}/docs/changelog/?$"), timeout=3000)
 
 
 @pytest.mark.parametrize("width", [390, 1440])

@@ -430,3 +430,49 @@ def test_revert_returns_the_target_snapshot_and_lifecycle_changes(runtime):
             assert await writer.get("a") == result.artifact
 
     asyncio.run(scenario())
+
+
+def test_plugin_listing_applies_the_configured_query_limit(runtime) -> None:
+    from powercontext.builtin.records import InvalidBaseAccessRequestError
+
+    async def scenario():
+        async with open_builtin_contexts(runtime) as contexts:
+            scope = await _scope(contexts)
+            database = contexts.database
+            async with _writer(database, scope, tag_query_limit=40).transaction() as tx:
+                page = await tx.list(tags=[f"label-{index}" for index in range(40)])
+                assert page.items == ()
+            with pytest.raises(InvalidBaseAccessRequestError, match="40-label query limit"):
+                async with _writer(database, scope, tag_query_limit=40).transaction() as tx:
+                    await tx.list(tags=[f"label-{index}" for index in range(41)])
+            with pytest.raises(InvalidBaseAccessRequestError, match="16-label query limit"):
+                async with _writer(database, scope).transaction() as tx:
+                    await tx.list(tags=[f"label-{index}" for index in range(17)])
+
+    asyncio.run(scenario())
+
+
+def test_plugin_listing_keeps_the_requested_page_size(runtime) -> None:
+    async def scenario():
+        async with open_builtin_contexts(runtime) as contexts:
+            scope = await _scope(contexts)
+            database = contexts.database
+            writer = _writer(database, scope)
+            async with writer.transaction() as tx:
+                for index in range(20):
+                    artifact_id = f"tagged-{index:02d}"
+                    await tx.put(artifact_id, content={"text": f"tagged {index}"})
+                    await tx.set_tags(artifact_id, ["selected"])
+
+            first = await writer.list(tags=["selected"], limit=1)
+            assert len(first.items) == 1
+            assert first.next_cursor is not None
+            second = await writer.list(tags=["selected"], limit=1, cursor=first.next_cursor)
+            assert len(second.items) == 1
+            assert second.items[0].ref.artifact_id != first.items[0].ref.artifact_id
+
+            page = await writer.list(tags=["selected"], limit=20)
+            assert len(page.items) == 20
+            assert page.next_cursor is None
+
+    asyncio.run(scenario())

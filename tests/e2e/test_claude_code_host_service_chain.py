@@ -29,7 +29,7 @@ import subprocess
 import sys
 from collections.abc import Iterator
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -45,6 +45,7 @@ from tests.e2e.host_models.messages import MessagesModelFixture
 from tests.e2e.host_models.script import FINAL_ANSWER
 from tests.e2e.zcode_acceptance.protocol import HostModelFixture, ObserveServer, WireEvidence
 from tests.e2e.zcode_acceptance.runner import serve
+from tests.git_worktree_support import make_git_layout
 
 REPOSITORY = Path(__file__).resolve().parents[2]
 TOKEN = "claude-code-host-service-chain-token"  # noqa: S105 - non-secret test credential.
@@ -268,8 +269,9 @@ def _text(output: str | bytes | None) -> str:
 
 
 def _isolated_environment(home: Path, tmp_path: Path, model_url: str) -> dict[str, str]:
-    # Inherited Claude Code variables would reattach to the session running these tests, and proxies would route the
-    # loopback Server and model traffic away from this host.
+    # Inherited Claude Code variables would reattach to the session running these tests, an inherited
+    # `POWERCONTEXT_CLAUDE_AUTHORIZATION` would let the hooks skip the credential setup saves and MCP fall back to its
+    # static header, and proxies would route the loopback Server and model traffic away from this host.
     prefixes = ("POWERCONTEXT_", "CLAUDE", "ANTHROPIC_", "OTEL_", "VIRTUAL_ENV", "UV_PROJECT_ENVIRONMENT")
     environment = {
         name: value
@@ -298,8 +300,6 @@ def _isolated_environment(home: Path, tmp_path: Path, model_url: str) -> dict[st
         ANTHROPIC_DEFAULT_HAIKU_MODEL="fixture-small",
         CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
         DISABLE_AUTOUPDATER="1",
-        # The documented client credential: the hooks read it, and the plugin's MCP configuration expands it.
-        POWERCONTEXT_CLAUDE_AUTHORIZATION=f"Bearer {TOKEN}",
         # A loaded runner must not turn a slow Server reply into a silently skipped preparation or capture. The budget
         # leaves the hook time to start within its 10 s timeout, so a slow Server still ends in the plugin's own
         # fail-open path rather than a killed hook.
@@ -318,6 +318,10 @@ def _install_plugin(executable: str, environment: dict[str, str], base_url: str,
     setup_environment = dict(environment)
     setup_environment["PATH"] = os.pathsep.join((str(bin_directory), environment.get("PATH", "")))
     setup_environment["PYTHONPATH"] = str(REPOSITORY / "src")
+    # Only setup receives the client credential, and it saves the credential for this Server under
+    # `$CLAUDE_CONFIG_DIR/powercontext/credentials.json`. `claude` runs without the variable: the hooks read the saved
+    # credential, and MCP gets it from the plugin's `headersHelper`.
+    setup_environment["POWERCONTEXT_CLAUDE_AUTHORIZATION"] = f"Bearer {TOKEN}"
     script = (
         "import json, sys; from powercontext.cli.installation import setup; "
         "print(json.dumps(setup('claude-code', source=sys.argv[1], server_url=sys.argv[2])))"
@@ -334,6 +338,7 @@ def _install_plugin(executable: str, environment: dict[str, str], base_url: str,
     log.write_text(f"$ powercontext setup claude-code\n{completed.stdout}\n{completed.stderr}\n", encoding="utf-8")
     assert completed.returncode == 0, f"powercontext_setup_claude_code_failed; see {log}"
     report = json.loads(completed.stdout.strip().splitlines()[-1])
+    assert report["authorization_state"] == "configured", f"powercontext_setup_saved_no_credential; see {log}"
     return Path(report["cache_dir"])
 
 
@@ -363,6 +368,9 @@ def test_claude_code_prompt_is_recalled_in_a_later_session(claude_stack: ClaudeS
     # The new session's first model request carries the prepared context unchanged, after the user's prompt.
     sent = claude_stack.model.texts(claude_stack.model.requests[start])
     assert 0 <= sent.find(QUESTION) < sent.find(prepared["content"])
+    assert 0 <= sent.find("PowerContext task outcome guidance") < sent.find(prepared["content"])
+    assert "actually complete or explicitly interrupted" in sent
+    assert "intermediate turns" in sent
 
     queries = [record["request"]["query"] for record in claude_stack.records("/v1/context/prepare")]
     assert queries == [FACT, "Deploy the synthetic heron project with [REDACTED] today.", QUESTION]
@@ -439,3 +447,46 @@ def test_claude_code_memory_tools_write_to_the_workspace_scope_after_approval(cl
     assert decision in claude_stack.memories(scope_id)
     found = claude_stack.wire.result("search_memory")
     assert decision in json.dumps(found)
+
+
+def test_claude_code_linked_worktree_falls_back_to_its_checkout_binding(
+    claude_stack: ClaudeStack, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    layout = make_git_layout(tmp_path / "git", monkeypatch)
+    worktree = replace(claude_stack, workspace=layout.worktree)
+    checkout_scope = claude_stack.create_scope("Claude Code checkout")
+    replace(claude_stack, workspace=layout.checkout).bind_workspace(checkout_scope)
+    worktree_scope = claude_stack.create_scope("Claude Code worktree")
+
+    def sources(scope_id: str) -> list[str]:
+        return [item["content"] for item in claude_stack.sources(scope_id)]
+
+    def scope_script(*arguments: str) -> str:
+        """Run the plugin's workspace Scope script in the worktree, as the guide's binding command does."""
+        script = claude_stack.plugin_root / "scripts" / "workspace_scope.py"
+        completed = subprocess.run(
+            ["python3", str(script), "--cwd", str(layout.worktree), *arguments],  # noqa: S607 - the hooks' Python.
+            env=claude_stack.environment,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=True,
+        )
+        return completed.stdout.strip()
+
+    # Until the worktree has a binding of its own, its prompts are captured in its checkout's Scope.
+    unbound = "Synthetic heron prompt from the unbound worktree."
+    worktree.run(unbound)
+    assert sources(checkout_scope) == [unbound]
+
+    # Binding in the worktree binds the worktree itself, and its own binding wins over the checkout's.
+    assert scope_script("--bind-scope", worktree_scope) == worktree_scope
+    bound = "Synthetic heron prompt from the bound worktree."
+    worktree.run(bound)
+    assert sources(worktree_scope) == [bound]
+
+    # Clearing the worktree's binding leaves the checkout's in place, so the worktree falls back to it again.
+    assert scope_script("--clear-scope") == checkout_scope
+    cleared = "Synthetic heron prompt from the cleared worktree."
+    worktree.run(cleared)
+    assert sources(checkout_scope) == [unbound, cleared]

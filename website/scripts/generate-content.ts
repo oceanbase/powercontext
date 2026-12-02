@@ -15,12 +15,12 @@
  */
 
 import { copyFile, cp, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
-import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fetchRepositoryInfo } from 'fumadocs-ui/components/github-info';
 import { githubRepository } from '../src/lib/github-stars';
 import { repositoryUrl } from '../src/lib/urls';
+import { generatePythonApi } from './generate-python-api';
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const websiteDir = path.resolve(scriptDir, '..');
@@ -86,12 +86,14 @@ async function prepareDevelopmentContent(locale: string) {
       .filter((entry) => entry.isFile() && entry.name.endsWith('.md'))
       .map(async (entry) => {
         const filePath = path.join(developmentDir, entry.name);
-        const content = await readFile(filePath, 'utf8');
-        if (/^---\r?\n/.test(content)) return;
-
-        const title = content.match(/^#\s+(.+)$/m)?.[1];
-        if (!title) throw new Error(`Development document ${filePath} has no title`);
-        await writeFile(filePath, `---\ntitle: ${JSON.stringify(title)}\n---\n\n${content}`);
+        const original = await readFile(filePath, 'utf8');
+        let content = original.replace(/(!\[[^\]]*\]\()\.\.\/\.\.\/assets\//g, '$1/docs-assets/');
+        if (!/^---\r?\n/.test(content)) {
+          const title = content.match(/^#\s+(.+)$/m)?.[1];
+          if (!title) throw new Error(`Development document ${filePath} has no title`);
+          content = `---\ntitle: ${JSON.stringify(title)}\n---\n\n${content}`;
+        }
+        if (content !== original) await writeFile(filePath, content);
       }),
   );
 }
@@ -202,7 +204,6 @@ await Promise.all([
   ...['en', 'zh'].map(prepareDevelopmentContent),
 ]);
 
-const pythonPackage = path.join(websiteDir, 'node_modules', 'fumadocs-python');
 const pythonModules = [
   'powercontext.context',
   'powercontext.sources',
@@ -213,27 +214,7 @@ const pythonModules = [
   'powercontext.client',
 ];
 
-for (const moduleName of pythonModules) {
-  const result = spawnSync(
-    'uv',
-    [
-      'run',
-      '--project',
-      repositoryDir,
-      '--with',
-      pythonPackage,
-      'fumapy-generate',
-      moduleName,
-      '--dir',
-      pythonDir,
-    ],
-    { cwd: repositoryDir, stdio: 'inherit' },
-  );
-
-  if (result.status !== 0) {
-    throw new Error(`Python API generation for ${moduleName} failed with status ${result.status ?? 'unknown'}`);
-  }
-}
+generatePythonApi(path.join(repositoryDir, 'src'), pythonDir, pythonModules);
 
 await Promise.all([
   copyFile(

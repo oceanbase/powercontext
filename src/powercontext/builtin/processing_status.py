@@ -17,14 +17,16 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import TYPE_CHECKING, Literal
 
-from sqlalchemy import Text, and_, cast, func, or_, select
+from sqlalchemy import Text, and_, cast, func, or_, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from powercontext.artifacts.search import ArtifactSearchExecutionContext
+from powercontext.builtin.artifacts.profile.models import ProfilePolicy
 from powercontext.builtin.artifacts.topic_memory import TOPIC_MEMORY_SOURCE_WINDOW_BINDING
 from powercontext.builtin.dream.bindings import DREAM_OPERATIONS, FAMILY_DREAM_BINDINGS
 from powercontext.builtin.dream.models import DreamCandidateRef, DreamOperation, DreamRecord, DreamRun, DreamStatus
@@ -32,6 +34,7 @@ from powercontext.builtin.persistence.codec import load_model, stored_bytes
 from powercontext.builtin.persistence.cursors import SourceCursorRepository
 from powercontext.builtin.persistence.errors import InvalidStoredColumnError, InvalidStoredPayloadError
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
+from powercontext.builtin.persistence.profile import ProfilePolicyRepository
 from powercontext.builtin.persistence.supervision import ArtifactProcessingLeaseRepository, database_utc_now
 from powercontext.builtin.persistence.tables import (
     DREAM_RUNS_TABLE,
@@ -40,7 +43,7 @@ from powercontext.builtin.persistence.tables import (
     TOPIC_MEMORY_WORK_BLOCKS_TABLE,
 )
 from powercontext.builtin.persistence.topic_memory_budget import exhausted_reason, load_topic_memory_work_budget
-from powercontext.builtin.processing_diagnostics import ProcessingDiagnostics, classify_block_code
+from powercontext.builtin.processing_diagnostics import ProcessingDiagnostics, classify_block_code, classify_dream_code
 from powercontext.builtin.runtime.family_processing import FAMILY_BINDINGS
 from powercontext.builtin.runtime.processing_observation import project_processing_observation
 from powercontext.builtin.scope.errors import ScopeNotFoundError
@@ -70,6 +73,12 @@ class ProcessingStatusProgress:
     def pending_inputs(self) -> bool:
         return self.source_head > self.source_cursor
 
+    @property
+    def input_state(self) -> Literal["pending", "caught_up", "unavailable"]:
+        if self.source_cursor > self.source_head:
+            return "unavailable"
+        return "pending" if self.pending_inputs else "caught_up"
+
 
 @dataclass(frozen=True, slots=True)
 class ProcessingStatusBlock:
@@ -84,6 +93,7 @@ class ProcessingStatusBlock:
     source_through: int | None = None
     budget_source_through: int | None = None
     diagnostics: ProcessingDiagnostics | None = None
+    last_error_code: str | None = None
 
     @property
     def persisted(self) -> bool:
@@ -117,12 +127,119 @@ class ArtifactProcessingStatus:
     dream_pending: bool | None = None
     unavailable_reason: Literal["family_not_supported", "dream_query_failed"] | None = None
     evidence_origin: Literal["durable"] = "durable"
+    binding: str | None = None
 
 
 _SOURCE_FAMILIES = frozenset({"memory", "experience", "profile", "topic-memory"})
 
 
+@dataclass(frozen=True, slots=True)
+class SourceConsumptionStatus:
+    """Source progress and invocation evidence, independent of publication and Dream."""
+
+    scope_id: str
+    family: str
+    binding: str
+    observed_at: datetime
+    progress: ProcessingStatusProgress
+    invocation: ProcessingObservation | None
+    configured: bool | None
+    profile_policy: ProfilePolicy | None = None
+    executor: ProcessingObservation | None = None
+
+    @property
+    def processing_family(self) -> str:
+        return "memory" if self.family == "atomic-memory" else self.family
+
+    @property
+    def input_state(self) -> Literal["pending", "caught_up", "unavailable"]:
+        return self.progress.input_state
+
+
+def _dream_dispatch_source(dialect: str):
+    if dialect == "sqlite":
+        # SQLAlchemy's SQLite compiler omits table hints.
+        return (
+            text("SELECT * FROM pc_dream_runs INDEXED BY ix_pc_dream_dispatch").columns(*DREAM_RUNS_TABLE.c).subquery()
+        )
+    return DREAM_RUNS_TABLE
+
+
+def _with_dream_dispatch_hint(statement, dialect: str):
+    if dialect == "mysql":
+        return statement.with_hint(DREAM_RUNS_TABLE, "FORCE INDEX (ix_pc_dream_dispatch)", dialect_name="mysql")
+    return statement
+
+
+def _local_observations(
+    supervisors: ArtifactProcessingSupervisors | None, scope_id: str
+) -> tuple[ProcessingObservation, ...]:
+    if supervisors is None:
+        return ()
+    try:
+        return supervisors.observe_scope(scope_id)
+    except Exception:
+        # Local sampling cannot invalidate evidence from the database snapshot.
+        return ()
+
+
 class ProcessingStatusInspector:
+    async def source_consumption(
+        self,
+        connection: AsyncConnection,
+        scope_id: str,
+        family: str,
+        /,
+        *,
+        configured: bool | None = None,
+        supervisors: ArtifactProcessingSupervisors | None = None,
+    ) -> SourceConsumptionStatus:
+        """Read one binding in the caller's authorized, consistent snapshot.
+
+        Topic pending/flush and recovery records do not govern these three paths.
+        Missing cursors use the processors' initial position; absent intents stay absent.
+        Unlike the composite status(), this projection reads Profile policy and
+        requires a fresh, exact executor sample without letting sampling failure
+        invalidate durable evidence. Both projections reuse the cursor reader and
+        retained-intent interpretation.
+        """
+        scope_id = validate_scope_id(scope_id)
+        processing_family = "memory" if family == "atomic-memory" else family
+        if processing_family not in {"memory", "profile", "experience"}:
+            raise ValueError("Source consumption requires Memory, Profile or Experience")  # noqa: TRY003
+        if await ScopeRepository().get(connection, scope_id) is None:
+            raise ScopeNotFoundError(scope_id)
+        binding = FAMILY_BINDINGS[processing_family]
+        observed_at = datetime.now(UTC)
+        progress = await self._source_progress(connection, scope_id, binding)
+        intent = await ArtifactProcessingIntentRepository().load(connection, scope_id, binding)
+        policy = await ProfilePolicyRepository().get(connection, scope_id) if processing_family == "profile" else None
+        sampled_at = datetime.now(UTC)
+        executor = next(
+            (
+                row
+                for row in _local_observations(supervisors, scope_id)
+                if row.binding == binding
+                and row.family == processing_family
+                and row.scheduler_observed
+                and sampled_at - timedelta(seconds=5) <= row.observed_at <= datetime.now(UTC)
+            ),
+            None,
+        )
+        return SourceConsumptionStatus(
+            scope_id=scope_id,
+            family="atomic-memory" if processing_family == "memory" else processing_family,
+            binding=binding,
+            observed_at=observed_at,
+            progress=progress,
+            invocation=None
+            if intent is None
+            else project_processing_observation(intent.model_dump(), processing_family, observed_at),
+            configured=configured,
+            profile_policy=policy,
+            executor=executor,
+        )
+
     async def status(
         self,
         connection: AsyncConnection,
@@ -132,6 +249,7 @@ class ProcessingStatusInspector:
         *,
         supervisors: ArtifactProcessingSupervisors | None = None,
         lease_time_floor: datetime | None = None,
+        include_dream: bool = True,
     ) -> ArtifactProcessingStatus:
         scope_id = validate_scope_id(scope_id)
         now = datetime.now(UTC)
@@ -166,25 +284,34 @@ class ProcessingStatusInspector:
         runs: tuple[DreamOperationStatus, ...] = ()
         pending: bool | None = None
         unavailable = None
-        try:
-            runs, pending = await self._dream_status(connection, scope_id, processing_family)
-        except (SQLAlchemyError, InvalidStoredColumnError, InvalidStoredPayloadError):
-            unavailable = "dream_query_failed"
-        executor = None
-        if supervisors is not None:
-            executor = next((row for row in supervisors.observe_scope(scope_id) if row.binding == binding), None)
+        if include_dream:
+            try:
+                runs, pending = await self._dream_status(connection, scope_id, processing_family)
+            except (SQLAlchemyError, InvalidStoredColumnError, InvalidStoredPayloadError):
+                unavailable = "dream_query_failed"
+        executor = next(
+            (
+                row
+                for row in _local_observations(supervisors, scope_id)
+                if row.binding == binding and row.family == processing_family
+            ),
+            None,
+        )
         has_work = (
             (progress is not None and (progress.pending_inputs or progress.target_source_through is not None))
             or (invocation is not None and invocation.state in {"pending", "dirty"})
             or pending is True
         )
         state = ProcessingStatusState.PENDING if has_work else ProcessingStatusState.IDLE
-        if unavailable is not None and not has_work:
+        if not has_work and (
+            unavailable is not None or (progress is not None and progress.input_state == "unavailable")
+        ):
             state = ProcessingStatusState.UNKNOWN
         if block is not None and pending is not True:
             state = ProcessingStatusState.BLOCKED
         return ArtifactProcessingStatus(
             family=family,
+            binding=binding,
             scope_id=scope_id,
             state=state,
             observed_at=now,
@@ -259,6 +386,7 @@ class ProcessingStatusInspector:
                 source_through=row["source_through"],
                 budget_source_through=row["budget_source_through"],
                 diagnostics=classify_block_code("topic_memory", row["error_code"]),
+                last_error_code=row["last_error_code"],
             )
         if budget["started_at"] is not None and budget["finished_at"] is None:
             group = budget["supervisor_group"]
@@ -293,21 +421,75 @@ class ProcessingStatusInspector:
     ) -> tuple[tuple[DreamOperationStatus, ...], bool]:
         dream_family = "atomic-memory" if family == "memory" else family
         binding = FAMILY_DREAM_BINDINGS[dream_family]
-        operations = tuple(spec.operation for spec in DREAM_OPERATIONS if spec.binding == binding)
+        operations = [
+            spec.operation for spec in DREAM_OPERATIONS if spec.binding == binding or spec.operation == "revise_tags"
+        ]
         table = DREAM_RUNS_TABLE
-        target = func.json_extract(cast(table.c.payload, Text), "$.request.tag_target.target.family")
-        if connection.dialect.name == "mysql":
-            target = func.json_unquote(target)
-        condition = and_(
-            table.c.scope_id == scope_id,
-            or_(table.c.operation.in_(operations), and_(table.c.operation == "revise_tags", target == dream_family)),
+        dialect = connection.dialect.name
+        mysql = dialect == "mysql"
+        dispatch_source = _dream_dispatch_source(dialect)
+
+        def matches(rows):
+            target = func.json_extract(cast(rows.c.payload, Text), "$.request.tag_target.target.family")
+            if mysql:
+                target = func.json_unquote(target)
+            return and_(
+                rows.c.scope_id == scope_id,
+                rows.c.operation.in_(operations),
+                or_(rows.c.operation != "revise_tags", target == dream_family),
+            )
+
+        # Dense histories can be answered from a short chronological prefix. Cap the prefix
+        # so unrelated tag revisions do not trigger repeated scans of the entire Scope.
+        window = 32
+        candidates = _with_dream_dispatch_hint(
+            select(dispatch_source.c.operation).where(
+                dispatch_source.c.scope_id == scope_id, dispatch_source.c.operation.in_(operations)
+            ),
+            dialect,
         )
-        payloads = await connection.scalars(
-            select(table.c.payload)
-            .where(condition)
-            .order_by(table.c.accepted_at.desc(), table.c.run_id.desc())
-            .limit(10)
-        )
+        while True:
+            recent = (
+                select(table)
+                .where(table.c.scope_id == scope_id)
+                .order_by(table.c.accepted_at.desc(), table.c.run_id.desc())
+                .limit(window)
+                .subquery()
+            )
+            payloads = (
+                await connection.scalars(
+                    select(recent.c.payload)
+                    .where(matches(recent))
+                    .order_by(recent.c.accepted_at.desc(), recent.c.run_id.desc())
+                    .limit(10)
+                )
+            ).all()
+            if len(payloads) == 10:
+                break
+            remaining = select(table.c.run_id).where(table.c.scope_id == scope_id).offset(window).limit(1)
+            if await connection.scalar(remaining) is None:
+                break
+            if window < 256 and await connection.scalar(candidates.offset(window).limit(1)) is not None:
+                window *= 2
+                continue
+            # For sparse families rank keys from matching operations before fetching full records.
+            latest = _with_dream_dispatch_hint(
+                select(dispatch_source.c.run_id, dispatch_source.c.accepted_at)
+                .where(matches(dispatch_source))
+                .order_by(dispatch_source.c.accepted_at.desc(), dispatch_source.c.run_id.desc())
+                .limit(10),
+                dialect,
+            ).subquery()
+            payloads = (
+                await connection.scalars(
+                    select(table.c.payload)
+                    .select_from(
+                        latest.join(table, and_(table.c.scope_id == scope_id, table.c.run_id == latest.c.run_id))
+                    )
+                    .order_by(latest.c.accepted_at.desc(), latest.c.run_id.desc())
+                )
+            ).all()
+            break
         runs: list[DreamOperationStatus] = []
         for payload in payloads:
             run: DreamRun = load_model(
@@ -322,11 +504,16 @@ class ProcessingStatusInspector:
                     accepted_at=run.accepted_at,
                     completed_at=run.completed_at,
                     candidate=run.candidate,
-                    diagnostics=classify_block_code("dream", run.error),
+                    diagnostics=classify_dream_code(run.error),
                 )
             )
         pending = await connection.scalar(
-            select(table.c.run_id).where(condition, table.c.status.in_(("queued", "running"))).limit(1)
+            _with_dream_dispatch_hint(
+                select(dispatch_source.c.run_id)
+                .where(matches(dispatch_source), dispatch_source.c.status.in_(("queued", "running")))
+                .limit(1),
+                dialect,
+            )
         )
         return tuple(runs), pending is not None
 
@@ -336,7 +523,19 @@ class ScopedProcessingStatusApplication:
         self._runtime = runtime
         self.scope_id = validate_scope_id(scope_id)
 
-    async def status(self, family: str, /) -> ArtifactProcessingStatus:
+    async def status(
+        self,
+        family: str,
+        /,
+        *,
+        include_dream: bool = True,
+        context: ArtifactSearchExecutionContext | None = None,
+    ) -> ArtifactProcessingStatus:
+        """Inspect existing records; a supplied request context is authorized in the read snapshot.
+
+        Source-only consumers exclude Dream work and history. Embedded callers
+        without a request context retain responsibility for their own authorization.
+        """
         async with self._runtime._operation():
             lease_time_floor = None
             if family == "topic-memory":
@@ -344,12 +543,22 @@ class ScopedProcessingStatusApplication:
                 async with self._runtime.primary_database.transaction() as connection:
                     lease_time_floor = await database_utc_now(connection)
             async with self._runtime.primary_database.transaction(consistent_snapshot=True) as connection:
+                if context is not None:
+                    if context.access is not None:
+                        await context.access.require_scope_read(
+                            context.principal, self.scope_id, connection=connection, context=context.audit
+                        )
+                    elif not context.trusted_local:
+                        from powercontext.builtin.authz import AccessDeniedError
+
+                        raise AccessDeniedError
                 return await ProcessingStatusInspector().status(
                     connection,
                     self.scope_id,
                     family,
                     supervisors=self._runtime.artifact_processing_supervisor,
                     lease_time_floor=lease_time_floor,
+                    include_dream=include_dream,
                 )
 
 

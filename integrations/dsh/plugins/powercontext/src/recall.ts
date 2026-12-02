@@ -166,52 +166,67 @@ export async function runRecallPreStep(input: RecallInput): Promise<PreStepDecis
     skipAll('downstream_rejected')
     return downstream
   }
-  const signal = combineSignals([
-    ...(input.signal ? [input.signal] : []),
-    AbortSignal.timeout(input.config.timeoutMs),
-  ])
-  const automaticInput = { ...input, signal }
-  if (signal.aborted) {
-    skipAll(cancellationReason(signal))
-    return downstream
-  }
-  const messages = downstream.messages ?? []
-  if (messages.length === 0) {
-    skipAll('no_messages')
-    return downstream
-  }
-  const query = messagesToQuery(messages)
-  if (!query) {
-    skipAll('empty_input')
-    return downstream
-  }
-  const userPrompt = messagesToUserPrompt(messages)
-  const recalled = await recallThenCapture(automaticInput, query, userPrompt, observation)
-  if (recalled.content) observation?.record('injection', { state: 'running' })
-  // The automatic deadline only bounds waiting; host cancellation still withdraws results that settled in time.
-  const cancelled = input.signal?.aborted === true
-  if ((!recalled.scopeId && !recalled.content) || cancelled) {
-    observation?.skip('injection', cancelled ? cancellationReason(input.signal)
-      : signal.aborted ? cancellationReason(signal) : 'no_prepared_content')
-    return downstream
-  }
+  // Own the deadline through the operation; composed timeout signals can lose it during GC.
+  const deadline = new AbortController()
+  const timer = setTimeout(() => deadline.abort(new DOMException('Automatic operation timed out', 'TimeoutError')),
+    input.config.timeoutMs)
   try {
-    if (input.signal?.aborted) throw new TransportError('', input.signal.reason)
-    const additions = []
-    if (recalled.scopeId && input.wrapScope) additions.push(input.wrapScope(formatScopeRouting(recalled.scopeId, input.cwd)))
-    if (recalled.content) additions.push(input.wrapContent(formatUntrustedContext(recalled.content)))
-    const decision = {
-      ...downstream,
-      messages: [...downstream.messages ?? [], ...additions],
+    const signal = combineSignals([
+      ...(input.signal ? [input.signal] : []),
+      deadline.signal,
+    ])
+    const automaticInput = { ...input, signal }
+    if (signal.aborted) {
+      skipAll(cancellationReason(signal))
+      return downstream
     }
-    if (recalled.content) observation?.record('injection', { state: 'appended' })
-    else observation?.skip('injection', 'no_prepared_content')
-    return decision
-  } catch (error) {
-    observation?.record('injection', { state: 'unavailable', code: 'message_wrap_failed',
-      message: 'The host message wrapper failed; no PowerContext message was appended.' })
-    reportFailure(input.log, 'context_inject', error)
-    return downstream
+    const messages = downstream.messages ?? []
+    if (messages.length === 0) {
+      skipAll('no_messages')
+      return downstream
+    }
+    const query = messagesToQuery(messages)
+    if (!query) {
+      skipAll('empty_input')
+      return downstream
+    }
+    const userPrompt = messagesToUserPrompt(messages)
+    const recalled = await recallThenCapture(automaticInput, query, userPrompt, observation)
+    // Behind a gateway the latest user message that is not a standalone host reminder is the turn: any appended
+    // message would replace the prompt as the gateway's recall query, injection target and captured user text. The
+    // Scope routing goes to the session's runtime context instead, which DSH sends as such a reminder.
+    if (!input.config.promptRecall) {
+      observation?.skip('injection', 'recall_disabled')
+      return downstream
+    }
+    if (recalled.content) observation?.record('injection', { state: 'running' })
+    // The automatic deadline only bounds waiting; host cancellation still withdraws results that settled in time.
+    const cancelled = input.signal?.aborted === true
+    if ((!recalled.scopeId && !recalled.content) || cancelled) {
+      observation?.skip('injection', cancelled ? cancellationReason(input.signal)
+        : signal.aborted ? cancellationReason(signal) : 'no_prepared_content')
+      return downstream
+    }
+    try {
+      if (input.signal?.aborted) throw new TransportError('', input.signal.reason)
+      const additions = []
+      if (recalled.scopeId && input.wrapScope) additions.push(input.wrapScope(formatScopeRouting(recalled.scopeId, input.cwd)))
+      if (recalled.content) additions.push(input.wrapContent(formatUntrustedContext(recalled.content)))
+      const decision = {
+        ...downstream,
+        messages: [...downstream.messages ?? [], ...additions],
+      }
+      if (recalled.content) observation?.record('injection', { state: 'appended' })
+      else observation?.skip('injection', 'no_prepared_content')
+      return decision
+    } catch (error) {
+      observation?.record('injection', { state: 'unavailable', code: 'message_wrap_failed',
+        message: 'The host message wrapper failed; no PowerContext message was appended.' })
+      reportFailure(input.log, 'context_inject', error)
+      return downstream
+    }
+  } finally {
+    clearTimeout(timer)
   }
 }
 
@@ -239,8 +254,9 @@ async function recallThenCapture(
     return {}
   }
   observation?.scope(scopeId)
-  const content = await recallContent(input, query, scopeId, observation)
-  // Results are final once preparation settles before the deadline; capture and flush cannot withdraw them.
+  if (!input.config.promptRecall) observation?.skip('prepare', 'recall_disabled')
+  const content = input.config.promptRecall ? await recallContent(input, query, scopeId, observation) : undefined
+  // Preparation results are final once they settle before the deadline; later capture/flush cannot withdraw them.
   const settled = input.signal?.aborted ? {} : { scopeId, content: content ?? undefined }
   observation?.skip('capture', input.signal?.aborted ? cancellationReason(input.signal) : 'no_user_text')
   observation?.skip('flush', 'capture_skipped')
