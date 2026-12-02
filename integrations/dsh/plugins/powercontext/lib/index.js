@@ -2031,6 +2031,36 @@ function resolveTransport(host, env, nativeUrl, nativeConsent, defaultUrl) {
 		source: environmentUrl ? "environment" : pluginUrl ? "plugin" : saved.server_url ? "saved" : "default"
 	};
 }
+const CREDENTIAL_DIRECTORIES = {
+	dsh: ["DSH_HOME", ".dsh"],
+	opencode: ["OPENCODE_CONFIG_DIR", ".config/opencode"],
+	pi: ["PI_CODING_AGENT_DIR", ".pi/agent"]
+};
+/**
+* Return the Authorization header that `powercontext setup` saved for this host and Server, or undefined.
+*
+* As in powercontext.cli.authorization.read_stored_authorization, the record counts only when it is a regular file
+* that no other user can access, has version 1, holds a complete Bearer header, and names the same Server as
+* `baseUrl`, so the credential never reaches another endpoint. Any other record is ignored, not reported.
+*/
+function storedAuthorization(host, env, baseUrl) {
+	const [variable, fallback] = CREDENTIAL_DIRECTORIES[host];
+	const home = optionalText$1(env.HOME) ?? homedir();
+	const configured = env[variable];
+	const path = join(!configured?.trim() ? join(home, fallback) : configured === "~" ? home : configured.startsWith("~/") ? join(home, configured.slice(2)) : configured, "powercontext", "credentials.json");
+	try {
+		const file = lstatSync(path);
+		if (!file.isFile() || process.platform !== "win32" && (file.mode & 63) !== 0) return void 0;
+		const record$3 = JSON.parse(readFileSync(path, "utf8"));
+		if (!record$3 || typeof record$3 !== "object" || Array.isArray(record$3)) return void 0;
+		const { version, server_url: serverUrl, authorization } = record$3;
+		if (version !== 1 || typeof serverUrl !== "string" || typeof authorization !== "string") return void 0;
+		if (normalizeServerUrl(serverUrl, true) !== normalizeServerUrl(baseUrl, true)) return void 0;
+		return /^Bearer [\x21-\x7e]+$/.test(authorization) ? authorization : void 0;
+	} catch {
+		return;
+	}
+}
 
 //#endregion
 //#region src/trace-context.ts
@@ -3839,22 +3869,6 @@ function ownerLocal(env, configured) {
 	if (value !== void 0 && typeof value !== "boolean") throw new Error("ownerLocal must be a boolean");
 	return value;
 }
-function storedAuthorization(env, baseUrl) {
-	const configuredHome = env.DSH_HOME;
-	const path = join(configuredHome?.trim() ? configuredHome : join(homedir(), ".dsh"), "powercontext", "credentials.json");
-	try {
-		if (process.platform !== "win32" && (statSync(path).mode & 63) !== 0) return void 0;
-		const parsed = JSON.parse(readFileSync(path, "utf8"));
-		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return void 0;
-		const payload = parsed;
-		if (payload.version !== 1 || typeof payload.server_url !== "string" || normalizeServerUrl(payload.server_url, true) !== baseUrl) return void 0;
-		if (typeof payload.authorization !== "string") return void 0;
-		const authorization = payload.authorization;
-		return /^Bearer [^\s]+$/.test(authorization) ? authorization : void 0;
-	} catch {
-		return;
-	}
-}
 function resolveConfig(config = {}, env = process.env) {
 	const transport = resolveTransport("dsh", env, config.baseUrl, config.allowInsecureHttp, DEFAULTS.baseUrl);
 	if (config.updateChannel !== void 0 && config.updateChannel !== "stable" && config.updateChannel !== "preview") throw new Error("updateChannel must be stable or preview");
@@ -3870,7 +3884,7 @@ function resolveConfig(config = {}, env = process.env) {
 		},
 		baseUrl: transport.baseUrl,
 		allowInsecureHttp: transport.allowInsecureHttp,
-		authorization: envString(env, "POWERCONTEXT_DSH_AUTHORIZATION") ?? optionalText(config.authorization) ?? storedAuthorization(env, transport.baseUrl),
+		authorization: envString(env, "POWERCONTEXT_DSH_AUTHORIZATION") ?? optionalText(config.authorization) ?? storedAuthorization("dsh", env, transport.baseUrl),
 		scopeId: envString(env, "POWERCONTEXT_DSH_SCOPE_ID") ?? optionalText(config.scopeId),
 		timeoutMs: config.timeoutMs ?? DEFAULTS.timeoutMs,
 		requestTimeoutMs: config.requestTimeoutMs ?? DEFAULTS.requestTimeoutMs,

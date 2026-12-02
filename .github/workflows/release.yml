@@ -23,7 +23,7 @@ concurrency:
 
 jobs:
   resolve-release:
-    runs-on: ubuntu-24.04
+    runs-on: powercontext-ci-light
     timeout-minutes: 5
     outputs:
       tag: ${{ steps.release.outputs.tag }}
@@ -108,7 +108,6 @@ jobs:
       source_ref: ${{ needs.resolve-release.outputs.source_sha }}
       release_tag: ${{ needs.resolve-release.outputs.tag }}
       skip_upgrade_acceptance: ${{ github.event_name == 'workflow_dispatch' && inputs.skip_upgrade_acceptance }}
-      internal_runner: false
 
   gateway-release-build:
     needs: resolve-release
@@ -118,7 +117,7 @@ jobs:
       release_tag: ${{ needs.resolve-release.outputs.tag }}
 
   dsh-release-build:
-    runs-on: ubuntu-24.04
+    runs-on: powercontext-ci-light
     timeout-minutes: 15
     needs: resolve-release
     outputs:
@@ -235,7 +234,7 @@ jobs:
             "dist/dsh/powercontext-dsh-$PACKAGE_VERSION.tgz" "$PACKAGE_VERSION" --required
 
   pypi-publish:
-    runs-on: ubuntu-latest
+    runs-on: powercontext-ci-light
     timeout-minutes: 15
     needs: [release-build, dsh-release-build]
     permissions:
@@ -251,7 +250,7 @@ jobs:
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
 
   release-assets:
-    runs-on: ubuntu-latest
+    runs-on: powercontext-ci-light
     timeout-minutes: 15
     needs: [resolve-release, release-build, dsh-release-build, gateway-release-build]
     permissions:
@@ -338,7 +337,7 @@ jobs:
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
-    runs-on: ubuntu-latest
+    runs-on: powercontext-ci-standard
     timeout-minutes: 20
     steps:
       - name: Check out

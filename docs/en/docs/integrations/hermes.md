@@ -264,8 +264,58 @@ discovers the mode at startup. See [Context reuse and final admission](../operat
   not available. A compression rebuilds Hermes' system prompt and rewrites the history, so afterwards the gateway can
   infer a new conversation and prepare again.
 - Auxiliary requests that Hermes sends to the same provider, such as a title or a compression summary, carry their own
-  prompt, so the gateway infers a separate conversation for each and prepares it. With `PC_GATEWAY_SEDIMENT=on` it also
-  captures the completed response as a turn.
+  prompt. Unless they are marked, the gateway infers a separate conversation for each and prepares it, and with
+  `PC_GATEWAY_SEDIMENT=on` it also captures the completed response as a turn. Hermes 0.22.7 or newer can mark its title
+  and compression requests, as the next step shows. Older Hermes sends them unmarked.
+- With Hermes 0.22.7 or newer, mark the title and compression requests with `X-PowerContext-Turn: internal`. The
+  gateway then does not count them as turns: it does not prepare or inject context for them, add its cost guidance, or
+  capture them. Core still checks them. Add a second entry for the gateway that carries the marker, and route the two
+  auxiliary tasks through it:
+
+  ```yaml
+  providers:
+    powercontext-gateway:
+      api: http://127.0.0.1:8787/gateway/v1
+      key_env: PC_GATEWAY_KEY
+      transport: codex_responses
+      extra_headers:
+        X-PowerContext-Scope-ID: <scope-id>
+    powercontext-gateway-internal:
+      api: http://127.0.0.1:8787/gateway/v1
+      key_env: PC_GATEWAY_KEY
+      transport: codex_responses
+      extra_headers:
+        X-PowerContext-Scope-ID: <scope-id>
+        X-PowerContext-Turn: internal
+
+  auxiliary:
+    title_generation:
+      provider: powercontext-gateway-internal
+    compression:
+      provider: powercontext-gateway-internal
+  ```
+
+  Hermes builds the client for a task's named provider with that entry's `extra_headers`. The agent's model client
+  takes the `extra_headers` of the first entry for its URL that declares any. Keep `powercontext-gateway` first and give
+  it its own `extra_headers`, as shown; otherwise every model request carries the marker, and the gateway prepares and
+  captures nothing. Do not put the marker in `model.extra_headers`, which Hermes adds to every client it builds.
+  Hermes' other auxiliary tasks that use the main model stay unmarked.
+- With Hermes 0.22.7 or newer, the background review (`auxiliary.background_review`, on by default) runs after a turn
+  when a memory or skill review is due (by default every 10 user turns for memory, or 10 tool iterations for skills).
+  It replays the conversation with a review prompt through the agent's own client, so it carries the main entry's
+  headers. The gateway therefore treats it as a turn of that conversation: it prepares and injects context for it and,
+  with `PC_GATEWAY_SEDIMENT=on`, captures it. Pointing `auxiliary.background_review.provider` at the internal entry
+  does not mark it. To keep reviews out of the gateway's preparation and capture, turn them off in the `auxiliary`
+  section:
+
+  ```yaml
+  auxiliary:
+    background_review:
+      enabled: false
+  ```
+
+  This also turns off Hermes' automatic memory and skill reviews. `/refine` still runs a review on demand, and the
+  gateway handles it the same way.
 - A standalone gateway (`PC_GATEWAY_CORE_BASE`) injects only with `PC_GATEWAY_INJECTION=on`. Do not put a fixed
   `X-PowerContext-Conversation-ID` in `extra_headers`, because the gateway would then treat every session as one
   conversation.
