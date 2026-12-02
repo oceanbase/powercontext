@@ -97,6 +97,12 @@ git checkout -b name-of-your-bugfix-or-feature
 
 Now you can make your changes locally.
 
+For CI changes, start with the [job examples](.github/ci-examples/) and the
+[CI guide](docs/en/development/ci-scope.md) ([中文](docs/zh/development/ci-scope.md)).
+They show the internal Linux pools, native macOS/Windows matrix entries, and the
+shared dependency setup, caches and mirrors. Runner configuration provides the
+infrastructure settings, including for fork PRs targeting this repository.
+
 5. Run the checks that match the change:
 
 ```bash
@@ -108,6 +114,11 @@ Use `make e2e-test` for cross-component behavior, `make contract-test` for OpenA
 `make docs-test` for documentation changes. `make test` runs the complete pytest suite. These pytest targets
 spread tests across one worker per CPU with pytest-xdist; pass `PYTEST_WORKERS=0` to run them in a single process,
 for example when debugging with `pdb`.
+
+For workflow changes, run `make ci-runners-check` for focused runner validation;
+`make check` includes it. Check the actual matrix and called workflow as well as
+the caller. The validator reports the job and runner to correct and links the
+guide and examples.
 
 Before raising a pull request you should also run tox when a change may affect supported Python versions.
 This requires you to have the relevant Python versions installed. The same version matrix runs in CI.
@@ -128,6 +139,7 @@ git push origin name-of-your-bugfix-or-feature
 
 Read the [CI guide](docs/en/development/ci-scope.md) ([中文](docs/zh/development/ci-scope.md))
 before adding jobs or changing runner selection, dependency installation, caching, or test concurrency.
+Use the [checked examples](.github/ci-examples/) as the starting point for a new job.
 Linux jobs for this repository use the internal runner pools, including CI for pull requests opened from forks;
 native macOS and Windows checks continue on GitHub-hosted runners. The guide explains the pool choices,
 documented exceptions, shared cache and mirror helpers, and failure diagnosis.
