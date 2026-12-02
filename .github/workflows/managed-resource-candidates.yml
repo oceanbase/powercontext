@@ -87,6 +87,10 @@ jobs:
         with:
           version: '0.13.5'
           enable-cache: true
+      - name: Prepare the native analyzer toolchain
+        if: matrix.target != 'linux-x86_64'
+        run: rustup toolchain install 1.97.1 --profile minimal
+
       - name: Set up the Linux build-host cache and mirror
         if: matrix.target == 'linux-x86_64'
         id: linux-uv
@@ -191,7 +195,7 @@ jobs:
         if: matrix.target == 'linux-x86_64'
         uses: ./.github/actions/setup-rust-toolchain
         with:
-          toolchain: '1.95.0'
+          toolchain: '1.97.1'
       - name: Restore Linux native Ops Rust dependencies and compilation
         if: matrix.target == 'linux-x86_64'
         id: cargo-cache
@@ -206,7 +210,7 @@ jobs:
         uses: ./.github/actions/setup-cargo-mirror
         with:
           manifest-path: desktop/src-tauri/Cargo.toml
-          toolchain: '1.95.0'
+          toolchain: '1.97.1'
       - name: Verify the real Linux Ops bundle through the native trust boundary
         if: matrix.target == 'linux-x86_64'
         run: |
@@ -216,7 +220,7 @@ jobs:
           {
             echo "bundle=$POWERCONTEXT_OPS_TEST_BUNDLE"
             echo "bundle_manifest_sha256=$POWERCONTEXT_OPS_TEST_BUNDLE_SHA256"
-            rustup run 1.95.0 cargo test --locked --manifest-path desktop/src-tauri/Cargo.toml --lib actual_independent_bundle_runs_through_native_trust_and_read_only_bridge -- --ignored
+            CARGO_BUILD_JOBS=2 rustup run 1.97.1 cargo test --locked --manifest-path desktop/src-tauri/Cargo.toml --lib actual_independent_bundle_runs_through_native_trust_and_read_only_bridge -- --ignored
           } 2>&1 | tee build/resource-evidence/native-ops-bridge.txt
       - name: Save Linux native Ops Rust dependencies and compilation
         if: (success() || failure()) && matrix.target == 'linux-x86_64' && steps.cargo-cache.outputs.cache-backend == 's3' && steps.cargo-cache.outputs.cache-hit != 'true'

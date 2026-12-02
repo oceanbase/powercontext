@@ -441,6 +441,11 @@ def test_automatic_host_workflows_share_one_scope_and_admission_gate():
         assert {"quality", "tests"} <= set(job["needs"])
         assert "needs.quality.result == 'success'" in job["if"]
         assert "needs.tests.result" in job["if"]
+        if "changes" not in child["jobs"]:
+            # Release callers pass explicit suites, so a call-only workflow has no
+            # independent change classification to gate.
+            assert set(child["on"]) == {"workflow_call"}
+            continue
         scope_gate = "inputs.suites == ''"
         if child_name == "desktop.yml":
             # An explicit Desktop dispatch runs platform validation for the selected ref.

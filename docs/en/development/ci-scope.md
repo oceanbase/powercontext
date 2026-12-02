@@ -92,6 +92,7 @@ A new commit or dependency version must start successfully on a cache miss witho
 | --- | --- |
 | `release.yml` / `npm-publish` | [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/) supports specified hosted runners and does not support self-hosted runners. This exception applies to npm publication, not the build or other release jobs. |
 | `gateway-distribution.yml` / `native` / `aarch64-unknown-linux-gnu` | The job executes the ARM64 distribution and its glibc baseline natively. The internal pools currently provide x86-64 workers; cross-compilation does not establish ARM64 execution acceptance. |
+| `native-wheels.yml` / `wheels` / `aarch64` | The aarch64 wheel must be built and repaired on native ARM64. The internal pools currently provide x86-64 workers; QEMU emulation does not establish native ARM64 wheel acceptance. |
 | `native-service.yml` / `linux-systemd-user` | [Native lifecycle acceptance](https://github.com/oceanbase/powercontext/blob/master/tests/native/test_personal_service_lifecycle.py) exercises logind, `loginctl` linger and the system bus. Runner Pods lack a systemd PID 1 and system bus. The candidate helper supplies a user bus for bundle acceptance, not this host-session lifecycle. |
 
 An exception does not extend to other jobs or targets in the same file. When the required capability becomes available internally, validate the actual acceptance there and remove the corresponding exception. Ordinary publishing work does not require a hosted runner merely because it is part of a release workflow.

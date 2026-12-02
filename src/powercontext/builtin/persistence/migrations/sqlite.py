@@ -404,7 +404,7 @@ class SQLiteMigrationRunner:
             sqlite_inventory(connection, exclude=_CONTROL_NAMES | frozenset(self.bundle.retained_objects))
         )
         if initialized:
-            self._verify_schema(connection, revision)
+            self._verify_schema(connection, revision, allow_registered_repair=True)
             if self.bundle.pending(revision) and self._evidence() is None:
                 raise MigrationError(
                     "recovery_required",
@@ -434,7 +434,7 @@ class SQLiteMigrationRunner:
             self._verify_retained(inventory, revision)
             self._verify_integrity(connection)
             if not self._compatibility_steps:
-                self.bundle.domains.validate(connection, revision, backend="sqlite", configuration=self.configuration)
+                self.bundle.domains.admit(connection, revision, backend="sqlite", configuration=self.configuration)
         else:
             revision = None
         if not self._compatibility_steps:
@@ -665,7 +665,7 @@ class SQLiteMigrationRunner:
         connection.commit()
         for revision in self.bundle.pending(current):
             self._begin(connection)
-            self._verify_schema(connection, current)
+            self._verify_schema(connection, current, allow_registered_repair=True)
             if self.bundle.readiness_scope == "server":
                 from .sqlite_compatibility import adopt_existing_tables
 
@@ -681,7 +681,10 @@ class SQLiteMigrationRunner:
             connection.commit()
             current = revision
 
-    def _verify_schema(self, connection: Connection, revision: str | None) -> None:
+    def _verify_schema(
+        self, connection: Connection, revision: str | None, *, allow_registered_repair: bool = False
+    ) -> None:
+        """Verify one revision; a pending projection step may repair its own readiness."""
         if self.bundle.vector_profile is not None:
             self.bundle.vector_profile.verify_declaration(connection, required=False)
         excluded = _CONTROL_NAMES | frozenset(self.bundle.retained_objects)
@@ -696,7 +699,8 @@ class SQLiteMigrationRunner:
 
             verify(connection, self.bundle, revision)
         self._verify_integrity(connection)
-        self.bundle.domains.validate(connection, revision, backend="sqlite", configuration=self.configuration)
+        admit = self.bundle.domains.admit if allow_registered_repair else self.bundle.domains.validate
+        admit(connection, revision, backend="sqlite", configuration=self.configuration)
 
     def _verify_retained(self, inventory: list[list[Any]], revision: str | None) -> None:
         verify_retained_objects(inventory, revision, bundle=self.bundle, evidence=self._evidence())

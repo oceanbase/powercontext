@@ -700,7 +700,7 @@ class MySQLMigrationRunner:
         if connection is not None and current is not None and not compatibility_steps:
             self.schema.validate_data(connection, current)
             if evidence is None or evidence.pending_revision is None:
-                self.bundle.domains.validate(
+                self.bundle.domains.admit(
                     connection, current, backend=identity.product, configuration=self.configuration
                 )
         domain_steps = self.bundle.domains.pending(current, identity.product)

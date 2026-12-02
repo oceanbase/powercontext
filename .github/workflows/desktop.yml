@@ -54,7 +54,7 @@ jobs:
         with:
           working_directory: desktop
       - name: Install pinned Windows Rust toolchain
-        run: rustup toolchain install 1.95.0-x86_64-pc-windows-msvc --profile minimal --component rustfmt --component clippy
+        run: rustup toolchain install 1.97.1-x86_64-pc-windows-msvc --profile minimal --component rustfmt --component clippy
       - name: Cache desktop dependencies
         uses: ./.github/actions/cache-pnpm
         with:
@@ -93,6 +93,12 @@ jobs:
           cache-dependency-glob: |
             pyproject.toml
             uv.lock
+            scripts/build_lexical.py
+            src/powercontext/builtin/artifacts/lexical/Cargo.toml
+            src/powercontext/builtin/artifacts/lexical/Cargo.lock
+            src/powercontext/builtin/artifacts/lexical/build.rs
+            src/powercontext/builtin/artifacts/lexical/pyproject.toml
+            src/powercontext/builtin/artifacts/lexical/src/*.rs
             integrations/langchain/pyproject.toml
             integrations/langgraph/pyproject.toml
             integrations/opendal/pyproject.toml
@@ -162,7 +168,7 @@ jobs:
       - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
         with:
           working_directory: desktop
-      - run: rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
+      - run: rustup toolchain install 1.97.1 --profile minimal --component rustfmt --component clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: desktop/src-tauri -> target
@@ -247,7 +253,7 @@ jobs:
       - name: Install pinned Linux Rust toolchain
         uses: ./.github/actions/setup-rust-toolchain
         with:
-          toolchain: '1.95.0'
+          toolchain: '1.97.1'
           components: rustfmt clippy
       - name: Cache desktop dependencies
         uses: ./.github/actions/cache-pnpm
@@ -265,7 +271,7 @@ jobs:
         uses: ./.github/actions/setup-cargo-mirror
         with:
           manifest-path: desktop/src-tauri/Cargo.toml
-          toolchain: '1.95.0'
+          toolchain: '1.97.1'
       - name: Install locked dependencies
         run: node "$PC_CI_NODE_INSTALLER" pnpm install --frozen-lockfile
       - name: Prepare cached OpenAPI Generator

@@ -12,7 +12,18 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# The acceptance harness mounts the current unreleased checkout into the trial
-# container. Force that source distribution without weakening the integration's
-# published minimum PowerContext version.
-powercontext[client] @ file:///opt/powercontext/source
+"""Register the analyzer reprojection revision; it changes no schema object."""
+
+import json
+from pathlib import Path
+
+from alembic import op
+
+revision = "000"
+down_revision = "v1_6_0"
+
+
+def upgrade():
+    resource = Path(__file__).parents[1] / "schemas/sqlite-000.json"
+    for statement in json.loads(resource.read_text(encoding="utf-8"))["statements"]:
+        op.get_bind().exec_driver_sql(statement)

@@ -246,10 +246,10 @@ class MySQLSchema:
         for revision in self.bundle.revisions:
             entry = registered["revisions"][revision]
             statements, changes = entry["statements"], entry["changes"]
-            if (
-                not statements
-                or len(statements) != len(changes)
-                or any(not isinstance(sql, str) or not sql.strip() for sql in statements)
+            # A revision that changes no MySQL object registers no operation, so an
+            # empty pair is exact rather than missing.
+            if len(statements) != len(changes) or any(
+                not isinstance(sql, str) or not sql.strip() for sql in statements
             ):
                 raise MigrationError("invalid_bundle", "Each MySQL operation requires its exact schema transition.")
             prefixes = [copy.deepcopy(inventory)]
