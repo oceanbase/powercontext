@@ -289,7 +289,7 @@ def post(client, path, body):
 
 
 @contextmanager
-def server(python, environment, work, log):
+def server(python, environment, work, log, *, readiness_timeout=180):
     with socket.socket() as reservation:
         reservation.bind(("127.0.0.1", 0))
         port = reservation.getsockname()[1]
@@ -310,7 +310,7 @@ def server(python, environment, work, log):
                 trust_env=False,
                 timeout=30,
             ) as client:
-                deadline = time.monotonic() + 180
+                deadline = time.monotonic() + readiness_timeout
                 while True:
                     assert process.poll() is None, f"Server exited before readiness; see {log}"
                     try:
@@ -626,7 +626,14 @@ def historical(case):
     if case["backend"] == "oceanbase":
         assert not snapshot(case, "source", "empty")["tables"], "Refusing to write into a nonempty test database"
         assert not snapshot(case, "target", "fresh-empty", fresh=True)["tables"]
-    with server(case["source"], environment_for(case), case["work"], case["report"] / "source-server.log") as client:
+    # Historical native releases create the full schema during their first startup.
+    with server(
+        case["source"],
+        environment_for(case),
+        case["work"],
+        case["report"] / "source-server.log",
+        readiness_timeout=360 if case["backend"] in {"seekdb", "oceanbase"} else 180,
+    ) as client:
         value = seed(client, candidate_prefix=SOURCE_ADAPTERS[case["source_version"]]["candidate_prefix"])
         if case["vector_dimension"]:
             value["topic_content"] = {
@@ -1241,7 +1248,11 @@ def test_fresh_upgrade_equivalence(
             case["report"] / "fresh-apply.log",
         )
     with server(
-        case["target"], environment_for(case, fresh=True), case["work"], case["report"] / "fresh-server.log"
+        case["target"],
+        environment_for(case, fresh=True),
+        case["work"],
+        case["report"] / "fresh-server.log",
+        readiness_timeout=360 if case["backend"] in {"seekdb", "oceanbase"} else 180,
     ) as client:
         fresh = seed(client, candidate_prefix="/v1/candidates")
         hits = post(

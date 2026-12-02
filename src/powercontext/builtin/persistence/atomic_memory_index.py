@@ -40,6 +40,7 @@ from powercontext.builtin.artifacts.search import (
     RecallChannelWeights,
     analyze_text,
     fts_query_requirements,
+    fts_required_matches,
     lexical_search_score,
 )
 from powercontext.builtin.inference import EmbeddingModel
@@ -52,13 +53,16 @@ from powercontext.builtin.persistence.atomic_memory_index_schema import (
     ATOMIC_MEMORY_EVIDENCE_PROJECTION_TABLE,
     ATOMIC_MEMORY_PROJECTION_FORMAT,
 )
+from powercontext.builtin.persistence.database import SELECTION_BATCH_SIZE
 from powercontext.builtin.persistence.sources import SourceRepository
 from powercontext.builtin.persistence.tables import ARTIFACT_TAGS_TABLE
 from powercontext.builtin.tags import TagFilter
+from powercontext.sources import SourceRef
 from powercontext.sources.evidence import SourceEvidence
 
 AtomicMemorySearchMode = Literal["fts", "vector", "hybrid"]
 ATOMIC_MEMORY_RRF_CONSTANT = 60
+DEFAULT_ATOMIC_MEMORY_RELATED_PAGE_SIZE = 250
 # Columns of unreleased development layouts; their tables are derived and rebuilt rather than migrated.
 _OBSOLETE_PROJECTION_COLUMNS = frozenset({"read_grants", "owner_type", "owner_id"})
 
@@ -160,6 +164,39 @@ class AtomicMemorySearchChannels:
 
 
 @dataclass(frozen=True)
+class AtomicMemoryRelatedRank:
+    """One lightweight channel rank; bodies are fetched only for the current page."""
+
+    artifact_ref: ArtifactRef
+    state_version: int
+    kind: str
+    score: float
+    distance: float | None = None
+    channel_scores: dict[str, ChannelScore] | None = None
+
+
+@dataclass(frozen=True)
+class AtomicMemoryRelatedCursor:
+    """Complete lightweight rank snapshot taken when the enumeration started.
+
+    Later pages slice ``ranks`` by ``offset``. Rankings depend on corpus statistics,
+    so re-ranking a later page could reorder or skip candidates after another Scope
+    changes. No body is retained here: each page still reads and authorizes only
+    its own identities.
+    """
+
+    ranks: tuple[AtomicMemoryRelatedRank, ...]
+    offset: int = 0
+
+
+@dataclass(frozen=True)
+class AtomicMemoryRelatedPage:
+    hits: tuple[AtomicMemoryIndexHit, ...]
+    heads: dict[str, dict[str, object]]
+    cursor: AtomicMemoryRelatedCursor | None
+
+
+@dataclass(frozen=True)
 class AtomicMemorySearchRequest:
     query: str
     filters: AtomicMemoryIndexFilter
@@ -172,7 +209,7 @@ class AtomicMemorySearchRequest:
 
 @dataclass(frozen=True)
 class AtomicMemoryRelatedRequest:
-    """Complete channel enumeration; there is deliberately no candidate limit."""
+    """Complete enumeration in page-sized batches; page size never bounds the total."""
 
     query: str
     filters: AtomicMemoryIndexFilter
@@ -181,6 +218,7 @@ class AtomicMemoryRelatedRequest:
     embedding_profile: EmbeddingProfile | None = None
     max_distance: float | None = None
     admission: AdmissionFloor | None = None
+    page_size: int = DEFAULT_ATOMIC_MEMORY_RELATED_PAGE_SIZE
 
 
 class AtomicMemoryIndex(Protocol):
@@ -209,6 +247,16 @@ class AtomicMemoryIndex(Protocol):
         /,
     ) -> AtomicMemoryEvidenceAnnotation: ...
 
+    async def capture_evidence_many(
+        self,
+        connection: AsyncConnection,
+        scope_id: str,
+        revisions: Sequence[tuple[ArtifactRef, Sequence[SourceRef]]],
+        /,
+        *,
+        sources: SourceRepository,
+    ) -> None: ...
+
     async def read_evidence(
         self, connection: AsyncConnection, scope_id: str, artifact_ref: ArtifactRef, /
     ) -> AtomicMemoryEvidenceAnnotation | None: ...
@@ -228,6 +276,27 @@ class AtomicMemoryIndex(Protocol):
     async def probe_recoverable(
         self, connection: AsyncConnection, scope_id: str, request: AtomicMemorySearchRequest, floor: AdmissionFloor, /
     ) -> bool: ...
+
+    async def related_page(
+        self,
+        connection: AsyncConnection,
+        scope_id: str,
+        request: AtomicMemoryRelatedRequest,
+        cursor: AtomicMemoryRelatedCursor | None = None,
+        /,
+    ) -> AtomicMemoryRelatedPage | None:
+        """Return one page of a complete enumeration.
+
+        The first call ranks the complete eligible set; later calls only read the
+        cursor's lightweight slice. Bodies and authorization stay per page.
+        """
+        ...
+
+    async def related_ranks(
+        self, connection: AsyncConnection, scope_id: str, request: AtomicMemoryRelatedRequest, /
+    ) -> tuple[AtomicMemoryRelatedRank, ...]:
+        """Observe complete ranks in one statement; later body admission uses their exact versions."""
+        ...
 
     async def enumerate_related_with_heads(
         self, connection: AsyncConnection, scope_id: str, request: AtomicMemoryRelatedRequest, /
@@ -303,17 +372,15 @@ class AtomicMemoryProjectionPublisher:
             embedding_input_hash=None if vector is None else atomic_memory_embedding_input_hash(kind, body),
         )
 
-    async def capture_evidence(self, connection: AsyncConnection, scope_id: str, record: Any) -> None:
-        """Accept history only for a committed body write, never state-only republishing."""
-
-        artifact = record.artifact
-        if (
-            self._sources is not None
-            and await self.index.read_evidence(connection, scope_id, artifact.as_ref()) is None
-        ):
-            evidence = await self._sources.evidence(connection, scope_id, artifact.lineage.sources)
-            annotation = await self.index.save_evidence(connection, scope_id, artifact.as_ref(), evidence)
-            await self.index.project_evidence(connection, annotation)
+    async def capture_evidence_many(self, connection: AsyncConnection, scope_id: str, records: Sequence[Any]) -> None:
+        if self._sources is None or not records:
+            return
+        await self.index.capture_evidence_many(
+            connection,
+            scope_id,
+            tuple((record.artifact.as_ref(), record.artifact.lineage.sources) for record in records),
+            sources=self._sources,
+        )
 
     async def publish(
         self,
@@ -326,8 +393,7 @@ class AtomicMemoryProjectionPublisher:
         if record.state.state != "active":
             await self.remove(connection, scope_id, artifact.artifact_id)
             return
-        tags = await load_atomic_memory_tags(connection, scope_id, artifact.artifact_id)
-        await self.index.replace_many(connection, scope_id, (self._projection(record, prepared, tags),))
+        await self.publish_many(connection, scope_id, ((record, prepared),))
 
     async def publish_many(
         self,
@@ -335,11 +401,16 @@ class AtomicMemoryProjectionPublisher:
         scope_id: str,
         records: Sequence[tuple[Any, PreparedAtomicMemoryProjection]],
     ) -> None:
-        """Publish independent, newly created and untagged revisions in one transaction."""
+        """Publish active revisions with their current tags in the caller's transaction."""
+        tags = await load_atomic_memory_tags_many(
+            connection, scope_id, tuple(record.artifact.artifact_id for record, _ in records)
+        )
         await self.index.replace_many(
             connection,
             scope_id,
-            tuple(self._projection(record, prepared, ()) for record, prepared in records),
+            tuple(
+                self._projection(record, prepared, tags[record.artifact.artifact_id]) for record, prepared in records
+            ),
         )
 
     def _projection(
@@ -364,21 +435,32 @@ class AtomicMemoryProjectionPublisher:
 
 
 async def load_atomic_memory_tags(connection: AsyncConnection, scope_id: str, artifact_id: str) -> tuple[str, ...]:
-    rows = (
-        await connection.execute(
-            select(ARTIFACT_TAGS_TABLE.c.tag_key)
-            .where(
-                ARTIFACT_TAGS_TABLE.c.scope_id == scope_id,
-                ARTIFACT_TAGS_TABLE.c.family == "atomic-memory",
-                ARTIFACT_TAGS_TABLE.c.artifact_id == artifact_id,
-                ARTIFACT_TAGS_TABLE.c.target_type == "artifact",
-                ARTIFACT_TAGS_TABLE.c.target_id == artifact_id,
+    return (await load_atomic_memory_tags_many(connection, scope_id, (artifact_id,)))[artifact_id]
+
+
+async def load_atomic_memory_tags_many(
+    connection: AsyncConnection, scope_id: str, artifact_ids: Sequence[str]
+) -> dict[str, tuple[str, ...]]:
+    tags: dict[str, list[str]] = {identity: [] for identity in artifact_ids}
+    identities = tuple(tags)
+    for offset in range(0, len(identities), SELECTION_BATCH_SIZE):
+        rows = (
+            await connection.execute(
+                select(ARTIFACT_TAGS_TABLE.c.artifact_id, ARTIFACT_TAGS_TABLE.c.tag_key)
+                .where(
+                    ARTIFACT_TAGS_TABLE.c.scope_id == scope_id,
+                    ARTIFACT_TAGS_TABLE.c.family == "atomic-memory",
+                    ARTIFACT_TAGS_TABLE.c.artifact_id.in_(identities[offset : offset + SELECTION_BATCH_SIZE]),
+                    ARTIFACT_TAGS_TABLE.c.target_type == "artifact",
+                    ARTIFACT_TAGS_TABLE.c.target_id == ARTIFACT_TAGS_TABLE.c.artifact_id,
+                )
+                .order_by(ARTIFACT_TAGS_TABLE.c.artifact_id, ARTIFACT_TAGS_TABLE.c.tag_key)
+                .with_for_update()
             )
-            .order_by(ARTIFACT_TAGS_TABLE.c.tag_key)
-            .with_for_update()
-        )
-    ).scalars()
-    return tuple(str(row) for row in rows)
+        ).mappings()
+        for row in rows:
+            tags[row["artifact_id"]].append(str(row["tag_key"]))
+    return {identity: tuple(values) for identity, values in tags.items()}
 
 
 def atomic_memory_embedding_input(kind: str, body: str, /) -> str:
@@ -424,6 +506,56 @@ def oceanbase_fts_coverage_sql(terms: tuple[str, ...], /) -> tuple[str, dict[str
     return coverage[0] if coverage else "0", parameters
 
 
+def _memory_words_requirement(word_count: int, floor: AdmissionFloor | None) -> int:
+    floor = DEFAULT_ADMISSION_FLOOR if floor is None else floor
+    return max(floor.lexical_min_matched_terms, math.ceil(word_count * floor.lexical_coverage))
+
+
+def atomic_memory_related_requirement(
+    term_count: int, word_count: int, /, *, floor: AdmissionFloor | None = None
+) -> int:
+    """Return how many distinct candidate terms a stored memory must contain to be related.
+
+    The shared terms must meet the lexical admission threshold for the candidate's ``term_count`` distinct terms, or
+    number at least the minimum match count and cover the coverage fraction of the memory's own ``word_count`` indexed
+    words. The requirement never grows beyond what a short memory can supply, so a long candidate still finds a short
+    memory of the same fact. Prepare-time search keeps the query-only threshold.
+    """
+
+    return min(fts_required_matches(term_count, floor=floor), _memory_words_requirement(word_count, floor))
+
+
+def atomic_memory_related_requirement_sql(
+    term_count: int, dialect: Literal["sqlite", "mysql"], /, *, floor: AdmissionFloor | None = None
+) -> tuple[str, dict[str, object], int]:
+    """Render ``atomic_memory_related_requirement`` over each row's indexed words.
+
+    Returns the SQL expression, its parameters, and the lowest requirement any row can have. A shared-term count is an
+    integer, so comparing it with ``words * coverage`` equals comparing it with that product's ceiling. Both backends
+    multiply in double precision, as Python does, so SQL and Python admit the same rows.
+    """
+
+    floor = DEFAULT_ADMISSION_FLOOR if floor is None else floor
+    required = fts_required_matches(term_count, floor=floor)
+    parameters: dict[str, object] = {"fts_related_required": required}
+    lowest = min(required, floor.lexical_min_matched_terms)
+    if lowest == required:
+        return ":fts_related_required", parameters, lowest
+    length, least, greatest = ("length", "MIN", "MAX") if dialect == "sqlite" else ("CHAR_LENGTH", "LEAST", "GREATEST")
+    # Analyzed text joins encoded words with single spaces; encoded words never contain one.
+    words = (
+        f"(CASE WHEN searchable_text = '' THEN 0 ELSE {length}(searchable_text) - "
+        f"{length}(REPLACE(searchable_text, ' ', '')) + 1 END)"
+    )
+    parameters.update(
+        fts_related_min_matched=floor.lexical_min_matched_terms, fts_related_coverage=float(floor.lexical_coverage)
+    )
+    expression = (
+        f"{least}(:fts_related_required, {greatest}(:fts_related_min_matched, {words} * :fts_related_coverage))"
+    )
+    return expression, parameters, lowest
+
+
 def atomic_memory_filter_sql(
     filters: AtomicMemoryIndexFilter, dialect: Literal["sqlite", "mysql"], /
 ) -> tuple[str, dict[str, object]]:
@@ -447,6 +579,93 @@ def atomic_memory_filter_sql(
         conditions.append("kind = :kind_filter" if dialect == "sqlite" else "BINARY kind = BINARY :kind_filter")
         parameters["kind_filter"] = filters.kind
     return " AND ".join(conditions) or "1 = 1", parameters
+
+
+ATOMIC_MEMORY_AUTHORITY_COLUMNS = (
+    "scope_id",
+    "family",
+    "artifact_id",
+    "revision",
+    "lifecycle_state",
+    "replacement_artifact_id",
+    "merged_into_id",
+    "governance_generation",
+)
+
+
+def atomic_memory_body_select() -> str:
+    """Select projection text and authoritative bodies for one page of artifact identities."""
+
+    authority = ", ".join(f"head.{name} AS authority_{name}" for name in ATOMIC_MEMORY_AUTHORITY_COLUMNS)
+    return (
+        "SELECT current.artifact_id AS artifact_id, current.text AS projected_text, "  # noqa: S608
+        f"{authority}, body.content AS authority_content "
+        "FROM pc_atomic_memory_current AS current "
+        "LEFT JOIN pc_artifact_heads AS head ON head.scope_id = current.scope_id "
+        "AND head.family = 'atomic-memory' AND head.artifact_id = current.artifact_id "
+        "LEFT JOIN pc_artifacts AS body ON body.scope_id = head.scope_id "
+        "AND body.family = head.family AND body.artifact_id = head.artifact_id "
+        "AND body.revision = head.revision "
+        "WHERE current.scope_id = :scope_id AND current.artifact_id IN :body_ids"
+    )
+
+
+def atomic_memory_bodies_from_rows(rows: Any, /) -> tuple[dict[str, str], dict[str, dict[str, object]]]:
+    """Decode page bodies and authoritative heads, skipping rows without a joined head."""
+
+    texts: dict[str, str] = {}
+    heads: dict[str, dict[str, object]] = {}
+    for row in rows:
+        artifact_id = str(row["artifact_id"])
+        texts[artifact_id] = str(row["projected_text"])
+        if row["authority_artifact_id"] is not None:
+            heads[artifact_id] = {
+                name: row[f"authority_{name}"] for name in (*ATOMIC_MEMORY_AUTHORITY_COLUMNS, "content")
+            }
+    return texts, heads
+
+
+def atomic_memory_page_slice(
+    ranks: Sequence[AtomicMemoryRelatedRank], cursor: AtomicMemoryRelatedCursor | None, page_size: int, /
+) -> tuple[tuple[AtomicMemoryRelatedRank, ...], AtomicMemoryRelatedCursor | None] | None:
+    """Slice the stable rank snapshot and carry it forward while pages remain."""
+
+    offset = 0 if cursor is None else cursor.offset
+    page = tuple(ranks[offset : offset + page_size])
+    if not page:
+        return None
+    following = offset + len(page)
+    return page, (AtomicMemoryRelatedCursor(ranks=tuple(ranks), offset=following) if following < len(ranks) else None)
+
+
+def atomic_memory_page_from_ranks(
+    ranks: Sequence[AtomicMemoryRelatedRank],
+    texts: dict[str, str],
+    heads: dict[str, dict[str, object]],
+    cursor: AtomicMemoryRelatedCursor | None,
+) -> AtomicMemoryRelatedPage:
+    """Attach page bodies to lightweight ranks while preserving rank order."""
+
+    missing = next((rank for rank in ranks if rank.artifact_ref.artifact_id not in texts), None)
+    if missing is not None:
+        raise AtomicMemoryIndexError(
+            "stale-recall", f"Related memory {missing.artifact_ref.artifact_id} left the index after ranking"
+        )
+    hits = tuple(
+        AtomicMemoryIndexHit(
+            artifact_ref=rank.artifact_ref,
+            state_version=rank.state_version,
+            kind=rank.kind,
+            text=texts[rank.artifact_ref.artifact_id],
+            score=rank.score,
+            distance=rank.distance,
+            channel_scores=rank.channel_scores,
+        )
+        for rank in ranks
+    )
+    identities = {rank.artifact_ref.artifact_id for rank in ranks}
+    page_heads = {identity: heads[identity] for identity in identities if identity in heads}
+    return AtomicMemoryRelatedPage(hits=hits, heads=page_heads, cursor=cursor)
 
 
 def atomic_memory_vector_sql(
@@ -601,6 +820,114 @@ def combine_atomic_memory_channels(  # noqa: C901
     )
 
 
+def atomic_memory_related_vector_sql(eligibility: str, distance: str, invalid: str, /) -> str:
+    """Validate the whole eligible set and rank its admitted vectors in one read."""
+    return (
+        "WITH ranked AS (SELECT artifact_id, revision, state_version, kind, "  # noqa: S608
+        f"CASE WHEN {invalid} THEN NULL ELSE {distance} END AS distance, "
+        f"MAX(CASE WHEN {invalid} THEN 1 ELSE 0 END) OVER () AS invalid_vectors, "
+        "ROW_NUMBER() OVER () AS position FROM pc_atomic_memory_current "
+        f"WHERE scope_id = :scope_id AND ({eligibility})) "
+        "SELECT artifact_id, revision, state_version, kind, distance, invalid_vectors FROM ranked "
+        "WHERE (invalid_vectors = 0 AND distance <= :max_distance) "
+        "OR (invalid_vectors = 1 AND position = 1) ORDER BY distance, artifact_id"
+    )
+
+
+def atomic_memory_checked_vector_ranks(rows: Any, /) -> tuple[AtomicMemoryRelatedRank, ...]:
+    """Reject an incomplete eligible set, including rows outside the query distance."""
+    rows = tuple(rows)
+    if rows and rows[0]["invalid_vectors"]:
+        raise AtomicMemoryIndexError(
+            "incomplete-vector", "Eligible Atomic Memory vectors are incomplete or use another profile"
+        )
+    return atomic_memory_channel_ranks(rows, vector=True)
+
+
+def atomic_memory_related_hybrid_sql(fts: str, vector: str, /) -> str:
+    """Observe both channels and vector completeness at the same statement snapshot."""
+    return (
+        f"WITH text_ranks AS ({fts}), vector_ranks AS ({vector}) "  # noqa: S608
+        "SELECT 'text' AS channel, artifact_id, revision, state_version, kind, "
+        "score, raw_score, score_metric, NULL AS distance, 0 AS invalid_vectors FROM text_ranks "
+        "UNION ALL SELECT 'vector' AS channel, artifact_id, revision, state_version, kind, "
+        "NULL AS score, NULL AS raw_score, NULL AS score_metric, distance, invalid_vectors FROM vector_ranks "
+        "ORDER BY channel, score DESC, distance, artifact_id"
+    )
+
+
+def atomic_memory_hybrid_ranks(rows: Any, /) -> tuple[AtomicMemoryRelatedRank, ...]:
+    rows = tuple(rows)
+    vectors = atomic_memory_checked_vector_ranks(row for row in rows if row["channel"] == "vector")
+    lexical = atomic_memory_channel_ranks(row for row in rows if row["channel"] == "text")
+    return combine_atomic_memory_related_ranks(lexical, vectors)
+
+
+def atomic_memory_channel_ranks(rows: Any, /, *, vector: bool = False) -> tuple[AtomicMemoryRelatedRank, ...]:
+    """Decode lightweight channel ranks without reading projection or authority bodies."""
+
+    ranks = []
+    for row in rows:
+        distance = float(row["distance"]) if vector else None
+        channel_scores = None
+        if distance is not None:
+            if not math.isfinite(distance) or distance < 0:
+                raise InvalidSearchScore("Atomic vector distance must be finite and nonnegative")  # noqa: TRY003
+            channel_scores = {"vector": ChannelScore(distance, "l2_distance", False)}
+            score = -distance
+        else:
+            _, observation = lexical_search_score(row["raw_score"], row.get("score_metric"))
+            channel_scores = {"text": observation}
+            score = float(row["score"])
+        ranks.append(
+            AtomicMemoryRelatedRank(
+                artifact_ref=ArtifactRef(
+                    family="atomic-memory", artifact_id=str(row["artifact_id"]), revision=int(row["revision"])
+                ),
+                state_version=int(row["state_version"]),
+                kind=str(row["kind"]),
+                score=score,
+                distance=distance,
+                channel_scores=channel_scores,
+            )
+        )
+    return tuple(ranks)
+
+
+def combine_atomic_memory_related_ranks(
+    fts: tuple[AtomicMemoryRelatedRank, ...],
+    vector: tuple[AtomicMemoryRelatedRank, ...],
+) -> tuple[AtomicMemoryRelatedRank, ...]:
+    """Fuse complete lightweight channel ranks with the RRF ordering used by related recall."""
+
+    versions: dict[str, tuple[int, int]] = {}
+    merged: dict[str, AtomicMemoryRelatedRank] = {}
+    scores: dict[str, float] = {}
+    for channel in (fts, vector):
+        for rank in channel:
+            artifact_id = rank.artifact_ref.artifact_id
+            version = (rank.artifact_ref.revision, rank.state_version)
+            if artifact_id in versions and versions[artifact_id] != version:
+                raise AtomicMemoryIndexError("stale-recall", "Atomic Memory changed between retrieval channels")
+            versions[artifact_id] = version
+    for channel in (fts, vector):
+        for position, rank in enumerate(channel, start=1):
+            artifact_id = rank.artifact_ref.artifact_id
+            previous = merged.setdefault(artifact_id, rank)
+            observations = dict(previous.channel_scores or {})
+            observations.update(rank.channel_scores or {})
+            if observations:
+                merged[artifact_id] = replace(previous, channel_scores=observations)
+                previous = merged[artifact_id]
+            if previous.distance is None and rank.distance is not None:
+                merged[artifact_id] = replace(previous, distance=rank.distance)
+            scores[artifact_id] = scores.get(artifact_id, 0.0) + 1.0 / (ATOMIC_MEMORY_RRF_CONSTANT + position)
+    return tuple(
+        replace(merged[artifact_id], score=scores[artifact_id])
+        for artifact_id in sorted(merged, key=lambda identity: (-scores[identity], identity))
+    )
+
+
 class RelationalAtomicMemoryIndex:
     """Shared same-row publication and eligibility completeness checks."""
 
@@ -628,6 +955,17 @@ class RelationalAtomicMemoryIndex:
         /,
     ) -> AtomicMemoryEvidenceAnnotation:
         return await self._evidence.save(connection, scope_id, artifact_ref, sources)
+
+    async def capture_evidence_many(
+        self,
+        connection: AsyncConnection,
+        scope_id: str,
+        revisions: Sequence[tuple[ArtifactRef, Sequence[SourceRef]]],
+        /,
+        *,
+        sources: SourceRepository,
+    ) -> None:
+        await self._evidence.capture_many(connection, scope_id, revisions, sources=sources)
 
     async def read_evidence(
         self, connection: AsyncConnection, scope_id: str, artifact_ref: ArtifactRef, /
@@ -788,11 +1126,11 @@ class RelationalAtomicMemoryIndex:
         if request.mode in {"fts", "hybrid"}:
             terms, required = fts_query_requirements(request.query, floor=request.admission)
             _, lower_required = fts_query_requirements(request.query, floor=floor)
+            if request.mode == "fts" and (lower_required >= required or lower_required > len(terms)):
+                return False
             if terms:
-                if dialect == "sqlite":
-                    lexical, coverage_parameters = sqlite_fts_coverage_sql(terms)
-                else:
-                    lexical, coverage_parameters = oceanbase_fts_coverage_sql(terms)
+                coverage_sql = sqlite_fts_coverage_sql if dialect == "sqlite" else oceanbase_fts_coverage_sql
+                lexical, coverage_parameters = coverage_sql(terms)
                 parameters.update(coverage_parameters)
                 parameters.update(probe_required=required, probe_lower_required=lower_required)
                 current.append(f"(({lexical}) >= :probe_required)")
@@ -818,10 +1156,14 @@ class RelationalAtomicMemoryIndex:
         if not recoverable:
             return False
         new_channels = [f"({lower} AND NOT {admitted})" for admitted, lower in zip(current, recoverable, strict=True)]
-        probe = (
-            "SELECT 1 FROM pc_atomic_memory_current WHERE scope_id = :scope_id "  # noqa: S608
-            f"AND ({eligibility}) AND ({' OR '.join(new_channels)}) LIMIT 1"
-        )
+        # Keep channel predicates in separate query blocks. Expanding their OR
+        # inside one WHERE can make OceanBase duplicate long lexical expressions
+        # while planning, before it has inspected any eligible rows.
+        probes = [
+            "EXISTS (SELECT 1 FROM pc_atomic_memory_current WHERE scope_id = :scope_id "  # noqa: S608
+            f"AND ({eligibility}) AND {channel} LIMIT 1)"
+            for channel in new_channels
+        ]
         invalid = "0 = 1"
         profile = self.profile
         if request.mode in {"vector", "hybrid"} and profile is not None:
@@ -837,7 +1179,7 @@ class RelationalAtomicMemoryIndex:
                 "OR profile_fingerprint IS NULL OR profile_fingerprint <> :profile "
                 f"OR projection_format <> :projection_format{length}) LIMIT 1)"
             )
-        statement = text(f"SELECT CASE WHEN {invalid} THEN -1 ELSE EXISTS ({probe}) END")
+        statement = text(f"SELECT CASE WHEN {invalid} THEN -1 ELSE ({' OR '.join(probes)}) END")
         if request.mode in {"vector", "hybrid"} and dialect == "mysql":
             statement = statement.bindparams(bindparam("probe_vector", type_=self.table.c.embedding.type))
         result = await connection.scalar(statement, parameters)
@@ -880,10 +1222,16 @@ class RelationalAtomicMemoryIndex:
             raise AtomicMemoryIndexError(
                 "threshold", "Complete vector enumeration requires a finite nonnegative L2 threshold"
             )
+        if isinstance(request, AtomicMemoryRelatedRequest):
+            page_size = request.page_size
+            if isinstance(page_size, bool) or not isinstance(page_size, int) or not 1 <= page_size <= 1000:
+                raise AtomicMemoryIndexError("limit", "Related page size must be a positive integer up to 1000")
 
 
 __all__ = [
+    "ATOMIC_MEMORY_AUTHORITY_COLUMNS",
     "ATOMIC_MEMORY_RRF_CONSTANT",
+    "DEFAULT_ATOMIC_MEMORY_RELATED_PAGE_SIZE",
     "AtomicMemoryIndex",
     "AtomicMemoryIndexCapabilities",
     "AtomicMemoryIndexError",
@@ -891,17 +1239,28 @@ __all__ = [
     "AtomicMemoryIndexHit",
     "AtomicMemoryProjection",
     "AtomicMemoryProjectionPublisher",
+    "AtomicMemoryRelatedCursor",
+    "AtomicMemoryRelatedPage",
+    "AtomicMemoryRelatedRank",
     "AtomicMemoryRelatedRequest",
     "AtomicMemorySearchChannels",
     "AtomicMemorySearchRequest",
     "PreparedAtomicMemoryProjection",
     "RelationalAtomicMemoryIndex",
+    "atomic_memory_bodies_from_rows",
+    "atomic_memory_body_select",
     "atomic_memory_channel_hits",
+    "atomic_memory_channel_ranks",
     "atomic_memory_embedding_input",
     "atomic_memory_embedding_input_hash",
     "atomic_memory_filter_sql",
+    "atomic_memory_page_from_ranks",
+    "atomic_memory_page_slice",
     "atomic_memory_profile_fingerprint",
+    "atomic_memory_related_requirement",
+    "atomic_memory_related_requirement_sql",
     "combine_atomic_memory_channels",
+    "combine_atomic_memory_related_ranks",
     "load_atomic_memory_tags",
     "oceanbase_fts_coverage_sql",
     "sqlite_fts_coverage_sql",

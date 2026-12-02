@@ -21,8 +21,8 @@ import faulthandler
 import json
 import sys
 from collections.abc import Callable
-from contextlib import suppress
 from pathlib import Path
+from threading import Event, Thread
 from types import ModuleType
 from unittest.mock import patch
 
@@ -34,6 +34,10 @@ from powercontext.builtin.persistence.seekdb import SeekDBConfig, SeekDBProfile
 from powercontext.builtin.persistence.seekdb import profile as seekdb_profile
 from powercontext.server.factory import create_server_app
 from powercontext.server.settings import ServerSettings
+
+SERVER_SCENARIO_TIMEOUT_SECONDS = 600
+# Leave the child time to finish native cancellation cleanup and interpreter exit.
+SERVER_SCENARIO_PROCESS_TIMEOUT_SECONDS = SERVER_SCENARIO_TIMEOUT_SECONDS + 60
 
 
 def database_snapshot(options: dict[str, object]) -> None:
@@ -75,24 +79,32 @@ def database_snapshot(options: dict[str, object]) -> None:
             print(f"diagnostic unavailable: {type(error).__name__}", file=sys.stderr, flush=True)
 
 
-async def diagnose(options: dict[str, object], current_phase: Callable[[], str]) -> None:
-    while True:
-        await asyncio.sleep(30)
+def dump_tasks() -> None:
+    for task in asyncio.all_tasks():
+        waiting = task.get_coro()
+        while waiting is not None:
+            frame = getattr(waiting, "cr_frame", None) or getattr(waiting, "gi_frame", None)
+            if frame is not None:
+                print(
+                    f"await {frame.f_code.co_filename}:{frame.f_lineno} {frame.f_code.co_name}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+            waiting = getattr(waiting, "cr_await", None) or getattr(waiting, "gi_yieldfrom", None)
+
+
+def diagnose(
+    stopped: Event,
+    options: dict[str, object],
+    current_phase: Callable[[], str],
+    loop: asyncio.AbstractEventLoop,
+) -> None:
+    while not stopped.wait(30):
         print(f"pending phase: {current_phase()}", file=sys.stderr, flush=True)
-        for task in asyncio.all_tasks():
-            if task is asyncio.current_task():
-                continue
-            waiting = task.get_coro()
-            while waiting is not None:
-                frame = getattr(waiting, "cr_frame", None) or getattr(waiting, "gi_frame", None)
-                if frame is not None:
-                    print(
-                        f"await {frame.f_code.co_filename}:{frame.f_lineno} {frame.f_code.co_name}",
-                        file=sys.stderr,
-                        flush=True,
-                    )
-                waiting = getattr(waiting, "cr_await", None) or getattr(waiting, "gi_yieldfrom", None)
-        await asyncio.to_thread(database_snapshot, options.copy())
+        # Sample with the GIL held even when the event loop cannot schedule tasks.
+        faulthandler.dump_traceback(file=2)
+        loop.call_soon_threadsafe(dump_tasks)
+        database_snapshot(options.copy())
 
 
 async def scenario(directory: Path) -> None:
@@ -123,11 +135,18 @@ async def scenario(directory: Path) -> None:
 
     observer = patch.object(seekdb_profile, "_open_instance", observed_open)
     observer.start()
-    watchdog = asyncio.create_task(diagnose(options, lambda: phase), name="seekdb-bootstrap-diagnostics")
+    stopped = Event()
+    watchdog = Thread(
+        target=diagnose,
+        args=(stopped, options, lambda: phase, asyncio.get_running_loop()),
+        name="seekdb-bootstrap-diagnostics",
+        daemon=True,
+    )
+    watchdog.start()
     try:
         # Two fresh Server databases execute the complete registered migration
         # chain; the other startups verify admission and preserved readback.
-        async with asyncio.timeout(300):
+        async with asyncio.timeout(SERVER_SCENARIO_TIMEOUT_SECONDS):
             stage("seed: opening test")
             # Use the Server's registered schema and public write path so the
             # retained deployment remains valid through full startup admission.
@@ -197,14 +216,9 @@ async def scenario(directory: Path) -> None:
             stage("complete")
     finally:
         observer.stop()
-        watchdog.cancel()
-        with suppress(asyncio.CancelledError):
-            await watchdog
+        stopped.set()
+        watchdog.join()
 
 
 if __name__ == "__main__":
-    faulthandler.dump_traceback_later(45, repeat=True)
-    try:
-        asyncio.run(scenario(Path(sys.argv[1])))
-    finally:
-        faulthandler.cancel_dump_traceback_later()
+    asyncio.run(scenario(Path(sys.argv[1])))

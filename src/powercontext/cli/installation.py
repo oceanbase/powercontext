@@ -151,6 +151,8 @@ def setup(
     server_url: str | None = None,
     allow_insecure_http: bool | None = None,
     json_output: bool = False,
+    dsh_pet_bindings: dict[str, str] | None = None,
+    dsh_pet_interactive: bool = False,
     **options: Any,
 ) -> dict[str, Any]:
     from powercontext.cli.authorization import validate_setup_authorization
@@ -189,9 +191,46 @@ def setup(
         except Exception as error:
             error.add_note("Plugin installation and connection configuration completed; native activation failed.")
             raise
+        if host == "dsh" and (dsh_pet_bindings is not None or (dsh_pet_interactive and not json_output)):
+            from powercontext.cli.dsh_pet import enable_pet_memory
+            from powercontext.cli.dsh_runtime import DshProfile, DshTarget
+
+            target = options.get("dsh_target") or DshTarget(DshProfile.WEB)
+            report["dsh_pet_memory"] = enable_pet_memory(
+                target, Path(report["plugin_path"]), connection, dsh_pet_bindings
+            )
         return report  # noqa: TRY300
     except (OSError, ValueError) as error:
         failure = SetupError(f"Could not set up {host}: {error}")
         for note in getattr(error, "__notes__", ()):
             failure.add_note(note)
         raise failure from error
+
+
+def remove(host: str, **options: Any) -> dict[str, Any]:
+    """Undo what setup wrote for one agent; keep the package, Server, data, and Scope bindings."""
+    installer_type = installers()[host]
+    if not hasattr(installer_type, "remove"):
+        # Hermes and OpenClaw activate PowerContext through their own CLIs, and MiniMax keeps enablement in its own
+        # state; setup records nothing that tells those settings apart from the user's.
+        message = (
+            f"Automatic removal is not available for {host}; remove the plugin with {host}'s own plugin management"
+        )
+        raise SetupError(message)
+    try:
+        result = installer_type(**options).remove()
+    except (OSError, ValueError) as error:
+        failure = SetupError(f"Could not remove {host}: {error}")
+        for note in getattr(error, "__notes__", ()):
+            failure.add_note(note)
+        raise failure from error
+    # An installer reports "not_checked" when the host CLI that owns the registration is unavailable; PowerContext's
+    # own state is removed regardless, so the row still succeeds and the notes say what to check by hand.
+    registration = result.pop("host_registration", "checked")
+    result.setdefault("notes", [])
+    return {
+        "status": "ok",
+        "removal": "removed" if result["removed"] else "not_set_up",
+        "host_registration": registration,
+        "result": result,
+    }

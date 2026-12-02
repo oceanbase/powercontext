@@ -26,15 +26,22 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 CLAUDE_CODE_ROOT = REPOSITORY_ROOT / "integrations" / "claude-code"
 PLUGIN_ROOT = CLAUDE_CODE_ROOT / "plugins" / "powercontext"
 _PLUGIN_MODULE_NAMES = (
-    "bootstrap_state",
+    "claude_code_host",
     "claude_code_settings",
-    "hooks",
-    "hooks.bootstrap_context",
-    "hooks.prepared_context",
-    "hooks.prompt_privacy",
-    "scripts",
-    "scripts.workspace_scope",
-    "workspace_scope",
+    "powercontext_lifecycle",
+    "powercontext_lifecycle.bootstrap_context",
+    "powercontext_lifecycle.bootstrap_state",
+    "powercontext_lifecycle.client_config",
+    "powercontext_lifecycle.diagnostics",
+    "powercontext_lifecycle.git_worktree",
+    "powercontext_lifecycle.host_profile",
+    "powercontext_lifecycle.prepared_context",
+    "powercontext_lifecycle.prompt_privacy",
+    "powercontext_lifecycle.scope_binding",
+    "powercontext_lifecycle.scope_binding_errors",
+    "powercontext_lifecycle.session_start",
+    "powercontext_lifecycle.transport",
+    "powercontext_lifecycle.user_prompt_submit",
     "powercontext_claude_code_statusline",
 )
 
@@ -78,10 +85,17 @@ def hook_module(plugin_imports: None) -> ModuleType:
     )
 
 
+@pytest.fixture
+def prompt_flow(hook_module: ModuleType) -> ModuleType:
+    return sys.modules[hook_module.run_user_prompt_submit.__module__]
+
+
 @pytest.fixture(autouse=True)
 def isolated_diagnostic_state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("POWERCONTEXT_DIAGNOSTIC_STATE_FILE", str(tmp_path / "claude-code-diagnostics.json"))
     monkeypatch.setenv("POWERCONTEXT_CLAUDE_BOOTSTRAP_STATE_DIR", str(tmp_path / "plugin-data"))
+    # The host's plugin data directory is set as well, so the tests notice if it takes precedence over the override.
+    monkeypatch.setenv("CLAUDE_PLUGIN_DATA", str(tmp_path / "host-plugin-data"))
 
 
 @pytest.fixture
@@ -93,11 +107,21 @@ def session_start_module(plugin_imports: None) -> ModuleType:
 
 
 @pytest.fixture
+def session_start_flow(session_start_module: ModuleType) -> ModuleType:
+    return sys.modules[session_start_module.run_session_start.__module__]
+
+
+@pytest.fixture
 def scope_module(plugin_imports: None) -> ModuleType:
     return _load_module(
         "powercontext_claude_code_scope",
         PLUGIN_ROOT / "scripts" / "workspace_scope.py",
     )
+
+
+@pytest.fixture
+def scope_binding_client(scope_module: ModuleType) -> ModuleType:
+    return sys.modules[scope_module.resolve_scope_id.__module__]
 
 
 @pytest.fixture

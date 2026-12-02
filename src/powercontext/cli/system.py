@@ -22,6 +22,7 @@ import re
 import shlex
 import subprocess
 import sys
+import tomllib
 from contextlib import suppress
 from dataclasses import dataclass
 from enum import StrEnum
@@ -34,10 +35,11 @@ from time import monotonic
 from typing import Annotated, Any, cast
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 import typer
 from pydantic import ValidationError
+from typing_extensions import override
 
 from powercontext.cli.dsh_runtime import DshProfile, resolve_dsh_target
 from powercontext.cli.hosts import stdin_is_tty
@@ -97,11 +99,11 @@ _CODEX_FULL_MCP_TOOLS = frozenset({
     "list_scopes",
     "merge_atomic_memories",
     "pc_source_add",
-    "pc_source_capabilities",
-    "pc_source_instance_set_enabled",
-    "pc_source_instances",
+    "pc_source_runners",
     "pc_source_status",
+    "pc_source_target_delete",
     "pc_source_target_set_enabled",
+    "pc_source_target_transfer",
     "preview_atomic_memory_restoration",
     "propose_experience",
     "propose_skill",
@@ -186,6 +188,71 @@ CaptureOption = Annotated[
 AgentsArgument = Annotated[list[str] | None, typer.Argument(help="Agent names; select interactively when omitted.")]
 
 
+def _dsh_pet_setup_bindings(
+    selected: tuple[str, ...], mode: str | None, raw_bindings: list[str] | None, discard: bool
+) -> dict[str, str] | None:
+    pet_bindings = None
+    if mode is not None or raw_bindings or discard:
+        if "dsh" not in selected or mode not in {"on", "off"}:
+            raise typer.BadParameter("Pet memory options require dsh and --dsh-pet-memory on or off.")  # noqa: TRY003
+        if (raw_bindings and mode != "on") or (discard and mode != "off"):
+            raise typer.BadParameter("Use --dsh-pet-bind with on and --discard-dsh-pet-pending with off.")  # noqa: TRY003
+        if mode == "on":
+            from powercontext.cli.dsh_pet import parse_pet_bindings
+
+            try:
+                pet_bindings = parse_pet_bindings(raw_bindings or [])
+            except ValueError as error:
+                raise typer.BadParameter(str(error), param_hint="--dsh-pet-bind") from error
+    return pet_bindings
+
+
+# Options that removal reads; every other setup option configures an installation and is rejected with --remove.
+_REMOVE_PARAMETERS = frozenset({"agents", "json_output", "profile", "dsh_command", "remove"})
+
+
+def _remove_agents(
+    context: typer.Context,
+    agents: list[str] | None,
+    *,
+    profile: str | None,
+    dsh_command: Path | None,
+    json_output: bool,
+) -> None:
+    from powercontext.cli.dsh_runtime import DshTarget
+    from powercontext.cli.hosts import report_agents, select_hosts
+    from powercontext.cli.installation import remove
+    from powercontext.client.transport_policy import load_client_settings
+
+    for parameter in context.command.params:
+        if parameter.name in _REMOVE_PARAMETERS or parameter.name is None:
+            continue
+        source = context.get_parameter_source(parameter.name)
+        if source is not None and source.name != "DEFAULT":  # Typer may carry its own Click enum.
+            # A paired boolean flag stores False when its "--no-" form was typed.
+            secondary = getattr(parameter, "secondary_opts", None)
+            typed = secondary if secondary and context.params.get(parameter.name) is False else parameter.opts
+            option = typed[0] if typed else parameter.name
+            raise typer.BadParameter(f"{option} cannot be combined with --remove")  # noqa: TRY003
+    selected = select_hosts(agents, json_output=json_output)
+    if (profile is not None or dsh_command is not None) and "dsh" not in selected:
+        raise typer.BadParameter("--profile and --dsh-command with --remove select a DSH profile; select dsh")  # noqa: TRY003
+    try:
+        dsh_profile = DshProfile(profile) if profile is not None else None
+    except ValueError as error:
+        choices = ", ".join(item.value for item in DshProfile)
+        raise typer.BadParameter(f"dsh profile must be one of: {choices}", param_hint="--profile") from error  # noqa: TRY003
+
+    def complete(host: str) -> dict[str, Any]:
+        if host != "dsh":
+            return remove(host)
+        saved = load_client_settings("dsh").get("profile", DshProfile.WEB)
+        target = DshTarget(dsh_profile or DshProfile(saved), str(dsh_command) if dsh_command is not None else None)
+        return remove(host, dsh_target=target)
+
+    report_agents(selected, complete, json_output=json_output)
+
+
 @setup_app.callback()
 def setup_agents(
     context: typer.Context,
@@ -209,11 +276,26 @@ def setup_agents(
         typer.Option(help="DSH profile or Kimi MCP profile: minimal, recommended, full; omission preserves it."),
     ] = None,
     dsh_command: Annotated[Path | None, typer.Option(help="DSH launcher path.")] = None,
+    dsh_pet_memory: Annotated[
+        str | None, typer.Option(help="DSH pet memory: on or off; interactive setup can offer first-time opt-in.")
+    ] = None,
+    dsh_pet_bind: Annotated[
+        list[str] | None, typer.Option(help="Pet memory binding PET_ID=SCOPE_ID; repeat for multiple pets.")
+    ] = None,
+    discard_dsh_pet_pending: Annotated[
+        bool, typer.Option(help="Discard unsent pet dialogue; requires --dsh-pet-memory off.")
+    ] = False,
     minimax_data_dir: Annotated[
         Path | None, typer.Option(help="MiniMax data root; plugins/powercontext is added.")
     ] = None,
     minimax_command: Annotated[Path | None, typer.Option(help="MiniMax mcode launcher path.")] = None,
     env_file: Annotated[Path | None, typer.Option(help="Setup environment file; defaults to .env.")] = None,
+    remove: Annotated[
+        bool,
+        typer.Option(
+            "--remove", help="Undo setup for the selected agents; keeps the package, Server, data, and Scope bindings."
+        ),
+    ] = False,
 ) -> None:
     """Install, configure, activate and diagnose the selected agent integrations."""
     from powercontext.cli.hosts import (
@@ -226,6 +308,9 @@ def setup_agents(
     )
     from powercontext.cli.transport import setup_environment_file
 
+    if remove:
+        _remove_agents(context, agents, profile=profile, dsh_command=dsh_command, json_output=json_output)
+        return
     token = setup_environment_file.set(env_file)
     context.call_on_close(lambda: setup_environment_file.reset(token))
     selected = select_hosts(agents, json_output=json_output)
@@ -240,12 +325,24 @@ def setup_agents(
     }
     validate_native_options(selected, **options, dsh_command=dsh_command)
 
+    pet_bindings = _dsh_pet_setup_bindings(selected, dsh_pet_memory, dsh_pet_bind, discard_dsh_pet_pending)
+
     def complete(host):
         native = native_options(host, **options)
+        pet_setup: dict[str, Any] = {}
         if host == "dsh":
             native["dsh_target"] = resolve_dsh_target(DshProfile(profile) if profile is not None else None, dsh_command)
+            if dsh_pet_memory == "off":
+                from powercontext.cli.dsh_pet import disable_pet_memory
+
+                result = disable_pet_memory(native["dsh_target"], discard=discard_dsh_pet_pending)
+                return {"status": "ok", "result": {"dsh_pet_memory": result}}
             if native["dsh_target"].profile == DshProfile.DESKTOP:
                 typer.echo("Fully quit DSH Desktop before replacing its plugin.", err=True)
+            if pet_bindings is not None:
+                pet_setup["dsh_pet_bindings"] = pet_bindings
+            elif not json_output and stdin_is_tty():
+                pet_setup["dsh_pet_interactive"] = True
         if host == "kimi-code" and not scope_id and not workspace_scope and not json_output and stdin_is_tty():
             from powercontext.cli.kimi_code import kimi_home
 
@@ -258,6 +355,7 @@ def setup_agents(
             server_url=server_url,
             allow_insecure_http=allow_insecure_http,
             json_output=json_output,
+            **pet_setup,
             **native,
         )
         checks = doctor_checks(host, **native)
@@ -341,15 +439,103 @@ def doctor(
     )
 
 
+def _codex_plugin_root(marketplace: str, plugin_version: str) -> Path:
+    """Return the directory where Codex installed this plugin version."""
+
+    if any(part in {"", ".", ".."} or "/" in part or "\\" in part for part in (marketplace, plugin_version)):
+        raise SetupError("Invalid Codex plugin cache location")  # noqa: TRY003
+    return _codex_home() / "plugins" / "cache" / marketplace / PLUGIN_NAME / plugin_version
+
+
+def _codex_home() -> Path:
+    return Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))).expanduser()
+
+
+def codex_checkout_links() -> tuple[list[tuple[str, Path]], list[str]]:
+    """Name Codex's local marketplace roots; ``codex plugin list`` fails once a configured root is gone."""
+    path = _codex_home() / "config.toml"
+    if not path.exists():
+        return [], []
+    try:
+        marketplaces = tomllib.loads(path.read_text(encoding="utf-8")).get("marketplaces")
+    except (OSError, UnicodeError, tomllib.TOMLDecodeError):
+        return [], [f"the Codex config {path} could not be read"]
+    return [
+        (f"Codex marketplace {name}", Path(entry["source"]).expanduser())
+        for name, entry in (marketplaces.items() if isinstance(marketplaces, dict) else ())
+        if isinstance(entry, dict) and entry.get("source_type") == "local" and isinstance(entry.get("source"), str)
+    ], []
+
+
+def _sync_codex_plugin_runtime(plugin_root: Path, *options: str, timeout: float) -> subprocess.CompletedProcess[str]:
+    """Run `uv sync` on the plugin's own `.venv`, the environment the MCP header helper uses."""
+
+    # Never sync into another project's environment named by the caller's shell.
+    environment = {
+        name: value for name, value in os.environ.items() if name not in {"UV_PROJECT_ENVIRONMENT", "VIRTUAL_ENV"}
+    }
+    return subprocess.run(  # noqa: S603 - the hooks and the MCP helper run the same uv from PATH.
+        ["uv", "sync", "--frozen", "--quiet", *options, "--project", str(plugin_root)],  # noqa: S607
+        check=False,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=environment,
+        timeout=timeout,
+    )
+
+
+def _prepare_codex_plugin_runtime(plugin_root: Path) -> None:
+    """Build the installed plugin's Python environment before Codex first starts it.
+
+    Codex starts the MCP header helper with a filtered environment and the hooks with the session's environment, both
+    through `uv run` at session start. Left to that moment, both build the environment: uv replaces it when the two
+    request different interpreters, failing the helper mid-import, and a cold build delays the optional MCP server
+    past the point where Codex lists the first turn's tools.
+    """
+
+    retry = "the plugin is installed; rerun setup once uv can install its dependencies"
+    try:
+        completed = _sync_codex_plugin_runtime(plugin_root, timeout=300)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise SetupError(f"Cannot prepare the Codex plugin runtime with uv ({retry}): {error}") from error  # noqa: TRY003
+    if completed.returncode != 0:
+        detail = completed.stderr.strip() or completed.stdout.strip() or f"exit code {completed.returncode}"
+        raise SetupError(f"Preparing the Codex plugin runtime with uv failed ({retry}): {detail}")  # noqa: TRY003
+
+
+def _codex_plugin_runtime_diagnostic(plugin: dict[str, Any]) -> Diagnostic:
+    """Report whether the installed plugin's environment is ready without building it."""
+
+    rerun = "rerun `powercontext setup codex`"
+    if which("uv") is None:
+        return Diagnostic(
+            status=DiagnosticStatus.FAILED,
+            detail=f"uv is not on PATH; the plugin's hooks and MCP credential helper need it; install uv and {rerun}",
+        )
+    try:
+        root = _codex_plugin_root(_required_string(plugin, "marketplaceName"), _required_string(plugin, "version"))
+        completed = _sync_codex_plugin_runtime(root, "--check", timeout=60)
+    except (SetupError, OSError, subprocess.SubprocessError) as error:
+        return Diagnostic(status=DiagnosticStatus.FAILED, detail=f"cannot check the plugin environment: {error}")
+    if completed.returncode == 0:
+        return Diagnostic(status=DiagnosticStatus.OK, detail="plugin environment is ready")
+    return Diagnostic(
+        status=DiagnosticStatus.DEGRADED,
+        detail=(
+            "plugin environment is not built; the next Codex session builds it while starting and may begin "
+            f"without PowerContext MCP tools; {rerun}"
+        ),
+    )
+
+
 def _codex_endpoint_updates(marketplace: str, plugin_version: str, server_url: str) -> dict[Path, bytes]:
     """Keep the installed native MCP and Hook endpoint and saved credential source identical."""
 
     from powercontext.cli.authorization import credential_path
 
-    if any(part in {"", ".", ".."} or "/" in part or "\\" in part for part in (marketplace, plugin_version)):
-        raise SetupError("Invalid Codex plugin cache location")  # noqa: TRY003
-    codex_home = Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))).expanduser()
-    path = codex_home / "plugins" / "cache" / marketplace / PLUGIN_NAME / plugin_version / ".mcp.json"
+    path = _codex_plugin_root(marketplace, plugin_version) / ".mcp.json"
     try:
         config = json.loads(path.read_text(encoding="utf-8"))
         entry = config["mcpServers"][PLUGIN_NAME]
@@ -390,9 +576,15 @@ def run_diagnostics(*, server_url: str | None = None, allow_insecure_http: bool 
 
 
 def server_diagnostics(
-    *, server_url: str | None, allow_insecure_http: bool | None, readiness: Diagnostic | None = None
+    *,
+    server_url: str | None,
+    allow_insecure_http: bool | None,
+    readiness: Diagnostic | None = None,
+    authorization: str | None = None,
 ) -> dict[str, Diagnostic]:
     """Check the selected Server and its optional local service registration."""
+    from powercontext.cli.memory_protocol import server_memory_protocol
+
     service: dict[str, Diagnostic] = {}
     try:
         server_url, allowed = resolve_client_transport(
@@ -409,7 +601,11 @@ def server_diagnostics(
                 detail="Insecure HTTP explicitly enabled; credentials and content are unencrypted in transit",
             )
         if readiness is not None:
-            return {**service, "server": readiness}
+            return {
+                **service,
+                "server": readiness,
+                "server_memory_protocol": server_memory_protocol(server_url, authorization=authorization),
+            }
         liveness = _server_liveness_diagnostic(server_url)
     readiness = (
         _server_readiness_diagnostic(server_url)
@@ -423,6 +619,9 @@ def server_diagnostics(
         **service,
         "server_liveness": liveness,
         "server_readiness": readiness,
+        "server_memory_protocol": server_memory_protocol(server_url, authorization=authorization)
+        if liveness.ok and server_url is not None
+        else Diagnostic(DiagnosticStatus.SKIPPED, "not checked because Server liveness failed"),
     }
 
 
@@ -974,13 +1173,24 @@ def _server_readiness_diagnostic(server_url: str) -> Diagnostic:
     )
 
 
-def _request_json(server_url: str, path: str) -> tuple[int, object]:
+class _NoDiagnosticRedirects(HTTPRedirectHandler):
+    @override
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        # An authenticated probe is bound to the selected Server endpoint.
+        return None
+
+
+def _request_json(server_url: str, path: str, *, authorization: str | None = None) -> tuple[int, object]:
     request = Request(  # noqa: S310 - a user-selected diagnostics endpoint is expected.
         f"{server_url.rstrip('/')}{path}",
         headers={"Accept": "application/json", "User-Agent": "powercontext-doctor"},
     )
+    open_request = urlopen
+    if authorization is not None:
+        request.add_header("Authorization", authorization)
+        open_request = build_opener(_NoDiagnosticRedirects()).open
     try:
-        with urlopen(request, timeout=3) as response:  # noqa: S310
+        with open_request(request, timeout=3) as response:
             return response.getcode(), _load_json(response)
     except HTTPError as error:
         try:
@@ -1001,7 +1211,11 @@ def _diagnostics_ok(diagnostics: dict[str, Diagnostic]) -> bool:
 
 
 def _diagnostics_status(diagnostics: dict[str, Diagnostic]) -> DiagnosticStatus:
-    statuses = {diagnostic.status for diagnostic in diagnostics.values()}
+    statuses = {
+        diagnostic.status
+        for name, diagnostic in diagnostics.items()
+        if name != "server_memory_protocol" or diagnostic.status is not DiagnosticStatus.SKIPPED
+    }
     for status in (DiagnosticStatus.FAILED, DiagnosticStatus.DEGRADED, DiagnosticStatus.SKIPPED):
         if status in statuses:
             return status
@@ -1052,6 +1266,38 @@ def _normalize_claude_marketplace_source(source: str, *, ref: str) -> str:
 def _claude_config_dir() -> Path:
     configured = os.environ.get("CLAUDE_CONFIG_DIR")
     return Path(configured).expanduser() if configured else Path.home() / ".claude"
+
+
+def _drop_plugin_options(settings: dict[str, Any], plugin_id: str, *, uninstalled: bool) -> list[str]:
+    """Drop the plugin's options, and the ``pluginConfigs`` mapping that setup creates once removal leaves it empty.
+
+    ``uninstalled`` says this removal uninstalled the plugin, which drops its options itself.
+    """
+    configs = settings.get("pluginConfigs")
+    if not isinstance(configs, dict):
+        return []
+    changed = [f"pluginConfigs.{plugin_id}"] if configs.pop(plugin_id, None) is not None else []
+    if not configs and (changed or uninstalled):
+        del settings["pluginConfigs"]
+        return changed or ["pluginConfigs"]
+    return changed
+
+
+def claude_checkout_links() -> tuple[list[tuple[str, Path]], list[str]]:
+    """Name Claude Code's directory marketplaces; Claude Code reports a load error once one is gone."""
+    path = _claude_config_dir() / "plugins" / "known_marketplaces.json"
+    if not path.exists():
+        return [], []
+    try:
+        marketplaces = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return [], [f"the Claude Code marketplace list {path} could not be read"]
+    links = []
+    for name, entry in marketplaces.items() if isinstance(marketplaces, dict) else ():
+        source = entry.get("source") if isinstance(entry, dict) else None
+        if isinstance(source, dict) and source.get("source") == "directory" and isinstance(source.get("path"), str):
+            links.append((f"Claude Code marketplace {name}", Path(source["path"]).expanduser()))
+    return links, []
 
 
 def _claude_marketplace(value: object, name: str) -> dict[str, Any] | None:
@@ -1237,6 +1483,18 @@ def _run_codex_json(*arguments: str) -> dict[str, Any]:
     return result
 
 
+def _codex_marketplace_offers_only_powercontext(marketplace: dict[str, Any]) -> bool:
+    """Recognize a marketplace that exists only to distribute PowerContext, as setup's own does."""
+    try:
+        manifest = json.loads(
+            (Path(marketplace["root"]) / ".agents" / "plugins" / "marketplace.json").read_text(encoding="utf-8")
+        )
+        names = {item["name"] for item in manifest["plugins"]}
+    except (OSError, KeyError, TypeError, ValueError):
+        return False
+    return names == {PLUGIN_NAME}
+
+
 def _installed_codex_plugin() -> dict[str, Any] | None:
     plugins = [
         item
@@ -1294,6 +1552,10 @@ class CodexInstaller:
     def install(self, source):
         if _codex_path_executable() is None:
             raise SetupError("Codex CLI is not installed or is not on PATH.")  # noqa: TRY003
+        if which("uv") is None:
+            raise SetupError(  # noqa: TRY003
+                "uv is not installed or is not on PATH; the Codex plugin's hooks and MCP helper need it."
+            )
         marketplace_source, local = _normalize_marketplace_source(source.location)
         arguments = ["plugin", "marketplace", "add", marketplace_source]
         if not local:
@@ -1309,10 +1571,12 @@ class CodexInstaller:
         )
         if plugin is None or plugin.get("enabled") is not False:
             plugin = _run_codex_json("plugin", "add", f"{PLUGIN_NAME}@{marketplace}")
+        plugin_version = _required_string(plugin, "version")
+        _prepare_codex_plugin_runtime(_codex_plugin_root(marketplace, plugin_version))
         return {
             "marketplace": marketplace,
             "plugin": _required_string(plugin, "name"),
-            "plugin_version": _required_string(plugin, "version"),
+            "plugin_version": plugin_version,
             "data_dir": str(powercontext_data_dir()),
         }
 
@@ -1336,6 +1600,62 @@ class CodexInstaller:
         if value is not None:
             configure_codex_desktop_authorization(value)
         return {"authorization_state": state}
+
+    def remove(self) -> dict[str, Any]:
+        """Uninstall the plugin, drop a PowerContext-only marketplace, and forget the connection."""
+        from powercontext.cli.transport import remove_connection
+
+        if _codex_path_executable() is None:
+            # Codex may already be uninstalled; PowerContext's own state must still be removable.
+            removed, notes = self._clear_desktop_authorization()
+            return {
+                "removed": removed + remove_connection("codex"),
+                "host_registration": "not_checked",
+                "notes": [
+                    "Codex CLI is not on PATH, so the Codex plugin registration was not checked; if Codex is still "
+                    f"installed, find the plugin with `codex plugin list` and run `codex plugin remove {PLUGIN_NAME}@<marketplace>`.",
+                    *notes,
+                ],
+            }
+        removed: list[str] = []
+        names = {PLUGIN_NAME}
+        for item in _run_codex_json("plugin", "list")["installed"]:
+            if item["name"] == PLUGIN_NAME and item["installed"]:
+                names.add(item["marketplaceName"])
+                _run_codex_json("plugin", "remove", f"{PLUGIN_NAME}@{item['marketplaceName']}")
+                removed.append(f"Codex plugin {PLUGIN_NAME}@{item['marketplaceName']}")
+        used = {item.get("marketplaceName") for item in _run_codex_json("plugin", "list")["installed"]}
+        for marketplace in _run_codex_json("plugin", "marketplace", "list")["marketplaces"]:
+            name = marketplace.get("name")
+            if name in names and name not in used and _codex_marketplace_offers_only_powercontext(marketplace):
+                _run_codex_json("plugin", "marketplace", "remove", name)
+                removed.append(f"Codex marketplace {name}")
+        cleared, notes = self._clear_desktop_authorization()
+        return {"removed": removed + cleared + remove_connection("codex"), "notes": notes}
+
+    @staticmethod
+    def _clear_desktop_authorization() -> tuple[list[str], list[str]]:
+        """Delete the Windows user environment value that setup wrote, before the credential that identifies it goes.
+
+        The credential records its own Server URL, so this works after the Client settings are gone. A value that
+        doesn't match it may be the user's own, so it stays with a note.
+        """
+        from powercontext.cli.authorization import (
+            clear_codex_desktop_authorization,
+            credential_path,
+            read_codex_desktop_authorization,
+            stored_authorization,
+        )
+
+        if read_codex_desktop_authorization() is None:
+            return [], []
+        stored = stored_authorization(credential_path("codex"))
+        if stored is not None and clear_codex_desktop_authorization(stored):
+            return ["Windows user environment POWERCONTEXT_CODEX_AUTHORIZATION"], []
+        return [], [
+            "The Windows user environment value POWERCONTEXT_CODEX_AUTHORIZATION can't be matched to PowerContext's "
+            "saved Codex credential, so it stays; if setup wrote it, delete it from your user environment variables."
+        ]
 
     def verify(self) -> dict[str, Diagnostic]:
         """Collect plugin and native MCP diagnostics for the optional Codex integration."""
@@ -1394,6 +1714,8 @@ class CodexInstaller:
                 detail="not checked because the PowerContext plugin is unavailable",
             )
             return diagnostics
+        # Before the MCP probe below, whose helper run would build the environment itself.
+        diagnostics["plugin_runtime"] = _codex_plugin_runtime_diagnostic(plugin)
 
         try:
             servers = _run_codex_mcp_list()
@@ -1533,6 +1855,60 @@ class ClaudeInstaller:
             allow_insecure_http=connection.allow_insecure_http,
         )
         return {"authorization_state": configure_connection(connection, writes=updates)}
+
+    def remove(self) -> dict[str, Any]:
+        """Uninstall the user-scope plugin, its unused Marketplace and status line, and forget the connection."""
+        from powercontext.cli.installation import write_bytes
+        from powercontext.cli.transport import remove_connection
+
+        plugin_id = f"{PLUGIN_NAME}@{CLAUDE_MARKETPLACE_NAME}"
+        removed: list[str] = []
+        cli_available = which("claude") is not None
+        plugins: object = None
+        uninstalled = False
+        if cli_available:
+            if _claude_plugin(_run_claude_json("plugin", "list"), scope="user") is not None:
+                _run_claude("plugin", "uninstall", plugin_id, "--scope", "user")
+                removed.append(f"Claude Code plugin {plugin_id}")
+                uninstalled = True
+            plugins = _run_claude_json("plugin", "list")
+            marketplace_used = isinstance(plugins, list) and any(
+                isinstance(item, dict) and str(item.get("id", "")).endswith(f"@{CLAUDE_MARKETPLACE_NAME}")
+                for item in plugins
+            )
+            marketplaces = _run_claude_json("plugin", "marketplace", "list")
+            if not marketplace_used and _claude_marketplace(marketplaces, CLAUDE_MARKETPLACE_NAME) is not None:
+                _run_claude("plugin", "marketplace", "remove", CLAUDE_MARKETPLACE_NAME)
+                removed.append(f"Claude Code marketplace {CLAUDE_MARKETPLACE_NAME}")
+        settings_file = _claude_config_dir() / "settings.json"
+        try:
+            settings = json.loads(settings_file.read_text(encoding="utf-8")) if settings_file.exists() else {}
+        except (OSError, UnicodeError, json.JSONDecodeError) as error:
+            raise SetupError(f"Cannot read Claude Code settings at {settings_file}: {error}") from error  # noqa: TRY003
+        if not isinstance(settings, dict):
+            raise SetupError(f"Claude Code settings at {settings_file} must contain a JSON object.")  # noqa: TRY003
+        changed = []
+        if _is_powercontext_statusline(settings.get("statusLine")):
+            del settings["statusLine"]
+            changed.append("statusLine")
+        # Claude Code drops these options on uninstall; an earlier manual uninstall may have left them. Without the
+        # CLI an installed plugin cannot be ruled out, so its options stay.
+        if cli_available and _claude_plugin(plugins) is None:
+            changed += _drop_plugin_options(settings, plugin_id, uninstalled=uninstalled)
+        if changed:
+            write_bytes(settings_file, (json.dumps(settings, indent=2) + "\n").encode())
+            removed.extend(f"{settings_file} {name}" for name in changed)
+        removed += remove_connection("claude-code")
+        if cli_available:
+            return {"removed": removed}
+        return {
+            "removed": removed,
+            "host_registration": "not_checked",
+            "notes": [
+                "Claude Code CLI is not on PATH, so the Claude Code plugin registration was not checked; if Claude Code "
+                f"is still installed, run `claude plugin uninstall {plugin_id} --scope user`."
+            ],
+        }
 
     def verify(self) -> dict[str, Diagnostic]:
         """Collect diagnostics for the optional Claude Code integration."""

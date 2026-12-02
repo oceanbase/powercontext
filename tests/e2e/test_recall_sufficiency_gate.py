@@ -175,9 +175,7 @@ async def _runtime(
         database=SQLiteConfig() if in_memory else SQLiteConfig(url=f"sqlite+aiosqlite:///{database}"),
         runtime=runtime if runtime is not None else RuntimeConfig(),
     )
-    async with open_builtin_runtime(
-        config, scheduler_path=database.with_suffix(".scheduler.db"), embedding_model=embedding_model
-    ) as opened:
+    async with open_builtin_runtime(config, embedding_model=embedding_model) as opened:
         yield opened
 
 
@@ -1417,7 +1415,6 @@ def test_prepare_delivers_final_recall_effort_to_the_optional_sink(tmp_path) -> 
         )
         async with open_builtin_runtime(
             config,
-            scheduler_path=database.with_suffix(".scheduler.db"),
             recall_effort_sink=sink,
         ) as runtime:
             scope_id = await _create_scope(runtime, "sink")
@@ -1480,7 +1477,6 @@ def test_recall_effort_sink_failure_does_not_fail_prepare(tmp_path, caplog) -> N
         )
         async with open_builtin_runtime(
             config,
-            scheduler_path=database.with_suffix(".scheduler.db"),
             recall_effort_sink=sink,
         ) as runtime:
             scope_id = await _create_scope(runtime, "sink-failure")
@@ -1510,7 +1506,6 @@ def test_disabled_gate_does_not_call_recall_effort_sink(tmp_path) -> None:
         )
         async with open_builtin_runtime(
             config,
-            scheduler_path=database.with_suffix(".scheduler.db"),
             recall_effort_sink=sink,
         ) as runtime:
             scope_id = await _create_scope(runtime, "sink-disabled")
@@ -1533,6 +1528,8 @@ def test_default_recorder_persists_real_expansions_and_isolates_caller_scopes(tm
             recall_gate_min_top_score=0.0,
             recall_gate_min_top_gap=0.0,
             recall_gate_min_lexical_overlap=0.0,
+            # Exact effort totals need write time; the contention test covers bounded accounting loss.
+            model_usage_write_timeout_seconds=5.0,
         )
         async with _runtime(tmp_path / "effort.db", config, in_memory=in_memory) as runtime:
             # The caller's local date is October 10, but the statistics bucket
@@ -1699,7 +1696,9 @@ def test_cancelled_preparation_preserves_memory_and_finishes_accounting_once(
                 await connection.exec_driver_sql("DROP TRIGGER IF EXISTS pause_effort_insert")
 
         async with _runtime(
-            tmp_path / "cancel-effort.db", RuntimeConfig(recall_gate_enabled=True), in_memory=True
+            tmp_path / "cancel-effort.db",
+            RuntimeConfig(recall_gate_enabled=True, model_usage_write_timeout_seconds=5.0),
+            in_memory=True,
         ) as runtime:
             scope_id = await _create_scope(runtime, "cancel-effort")
             await _seed(runtime, scope_id, ["alpha beta gamma preserved evidence"])

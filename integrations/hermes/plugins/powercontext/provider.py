@@ -30,11 +30,17 @@ from typing import Any, ClassVar
 
 from . import commands, trace
 from .client import (
+    MEMORY_PROTOCOL_RECOVERY,
     PowerContextClient,
     PowerContextError,
     PowerContextHTTPError,
     PowerContextInvalidResponseError,
     PowerContextTransportError,
+)
+from .git_worktree import workspace_paths
+from .helpers import (
+    CAPTURE_COVERAGE_KEY,
+    capture_coverage,
 )
 from .helpers import (
     DEFAULT_BASE_URL as _DEFAULT_BASE_URL,
@@ -92,6 +98,8 @@ from .powercontext_client_config import (
     parse_boolean,
     resolve_allow_insecure_http,
 )
+from .prepared_context import bounded_recall_query as _bounded_recall_query
+from .prompt_privacy import scrub_secrets as _scrub_secrets
 
 try:
     from agent.memory_provider import MemoryProvider, RecallStatus  # ty: ignore[unresolved-import]
@@ -114,6 +122,10 @@ _COMPATIBILITY_OR_AVAILABILITY_PATHS = frozenset({
     "/v1/capabilities",
     "/v1/context/prepare",
 })
+# A prepare result carries a checked prepared-context marker. Behind the PowerContext gateway the tool result stays
+# in the conversation, and Core rejects every later request that carries a marker the gateway did not inject, so the
+# tool is offered only while prompt recall is on.
+_PREPARE_CONTEXT_TOOL = "powercontext_prepare_context"
 _AUTOMATIC_OPERATION_PATHS = {
     "context_prepare": frozenset({"/v1/context/prepare"}),
     "capture_source": frozenset({"/v1/sources/content"}),
@@ -121,6 +133,38 @@ _AUTOMATIC_OPERATION_PATHS = {
     "pre_compaction_flush": frozenset({"/v1/memory/flush"}),
     "session_end_flush": frozenset({"/v1/memory/flush"}),
 }
+
+
+def _automatic_recall_query(prompt: str, authorization: str | None) -> str:
+    """Return the query an automatic recall sends, or an empty query that skips the recall.
+
+    Recognized credentials are scrubbed before the query is bounded, so a cut cannot leave a bare credential behind.
+    """
+    return _recall_query_tail(_scrub_secrets(prompt, authorization))
+
+
+def _recall_query_tail(text: str) -> str:
+    """Bound a redacted query, or return an empty query when it has no UTF-8 form.
+
+    A prompt holding unpaired surrogates, such as a file name decoded with ``surrogateescape``, cannot be carried by
+    any request. Skipping the recall keeps that failure out of the Hermes turn.
+    """
+    try:
+        return _bounded_recall_query(text)
+    except UnicodeEncodeError:
+        logger.debug("Skipping PowerContext automatic recall: the query is not valid UTF-8 text")
+        return ""
+
+
+def _redact_credentials(text: str, authorization: str | None) -> str:
+    """Redact text with the shared rule and then the plugin's own rule.
+
+    The evaluation trace and the pre-compression checkpoint redact everything the recall query redacts, and the
+    plugin's rule then redacts what it still recognizes. The shared rule must run first: the plugin's assignment
+    pattern consumes a scheme word or the start of a private-key block (``Authorization: Bearer X`` becomes
+    ``[REDACTED] X``), and the shared rule no longer recognizes what is left.
+    """
+    return _redact_secrets(_scrub_secrets(text, authorization))
 
 
 def _precompress_content_for_entries(
@@ -164,6 +208,23 @@ def _precompress_snapshot_after_capture(
     return captured_fingerprints
 
 
+def _workspace_binding_key(path: str) -> dict[str, str]:
+    workspace_id = hashlib.sha256(os.fsencode(Path(path).resolve(strict=False))).hexdigest()
+    return {"integration": "hermes", "kind": "workspace", "external_id": workspace_id}
+
+
+def _definitive_rejection(error: PowerContextError) -> bool:
+    """Return True only when the Server provably refused the request without writing.
+
+    A 4xx response other than request-timeout (408) and payload conflict (409) is a
+    definitive rejection: the Server received the request and refused it, so no Source
+    was persisted. Transport failures, timeouts, unparseable success responses and 5xx
+    server errors cannot prove the absence of a write, so they conservatively keep any
+    frozen declaration.
+    """
+    return isinstance(error, PowerContextHTTPError) and 400 <= error.status < 500 and error.status not in {408, 409}
+
+
 def _merge_config(existing: dict[str, Any], values: dict[str, Any]) -> dict[str, Any]:
     merged = {**existing, **values}
     if "base_url" in values and "allow_insecure_http" not in values and "allow_insecure_http" in existing:
@@ -187,6 +248,8 @@ def _diagnostic_classification(
             return "version_mismatch", status, error.code
         if status == 503:
             return "server_unavailable", status, error.code
+        if status == 422 and error.code == "legacy_memory_operation_unsupported":
+            return "invalid_response", status, error.code
         if status in {404, 409, 422} and error.path not in _AUTOMATIC_OPERATION_PATHS.get(event, frozenset()):
             return None
         return "invalid_response", status, error.code
@@ -239,13 +302,12 @@ class PowerContextMemoryProvider(MemoryProvider):
         self._pending_memory_writes = 0
         self._accept_memory_writes = False
         self._dropped_memory_writes = 0
-        self._prefetch_cache: dict[tuple[str, str, str, str], str] = {}
-        self._prefetch_lock = threading.Lock()
         self._last_recall: Any = None
         self._last_recall_scope_id = ""
         self._memory_extraction_supported: bool | None = None
         self._precompress_stream_id = ""
         self._precompress_snapshot: list[str] = []
+        self._precompress_coverage_reasons: dict[str, tuple[str, ...]] = {}
         self._memory_map_path: Path | None = None
         self._memory_map: dict[str, dict[str, Any]] = {}
         self._hermes_home = ""
@@ -281,7 +343,9 @@ class PowerContextMemoryProvider(MemoryProvider):
             payload["http_status"] = status
         if error_code is not None:
             payload["error_code"] = error_code
-        if outcome == "server_unavailable":
+        if status == 422 and error_code == "legacy_memory_operation_unsupported":
+            payload["recovery"] = MEMORY_PROTOCOL_RECOVERY
+        elif outcome == "server_unavailable":
             payload["recovery"] = "powercontext doctor"
         logger.warning("%s", json.dumps(payload, separators=(",", ":")))
 
@@ -336,6 +400,12 @@ class PowerContextMemoryProvider(MemoryProvider):
                 "default": str(int(_DEFAULT_TIMEOUT)),
                 "type": "number",
                 "minimum": 0.1,
+            },
+            {
+                "key": "prompt_recall",
+                "description": "Prepare and inject context for each prompt",
+                "default": "true",
+                "choices": ["true", "false"],
             },
             {
                 "key": "capture_turns",
@@ -400,6 +470,7 @@ class PowerContextMemoryProvider(MemoryProvider):
         self._memory_extraction_supported = None
         self._precompress_stream_id = session_id
         self._precompress_snapshot = []
+        self._precompress_coverage_reasons.clear()
         self._memory_map_path = Path(hermes_home) / "powercontext-memory-map.json"
         self._memory_map = self._load_memory_map()
         self._scope_binding_cwd = str(
@@ -593,12 +664,11 @@ class PowerContextMemoryProvider(MemoryProvider):
                 scope_id,
             )
 
-        with self._prefetch_lock:
-            self._prefetch_cache.clear()
         self._last_recall = None
         self._last_recall_scope_id = ""
         self._precompress_stream_id = f"{self._session_id}:{scope_id}"
         self._precompress_snapshot = []
+        self._precompress_coverage_reasons.clear()
         self._scope_id = scope_id
 
         with self._memory_write_lock:
@@ -606,22 +676,27 @@ class PowerContextMemoryProvider(MemoryProvider):
                 self._accept_memory_writes = was_accepting
 
     def _scope_binding_keys(self) -> list[dict[str, str]]:
+        """Return the keys that resolution tries in order.
+
+        They are the session's, the workspace's, and, in a linked Git worktree, the same directory's in the main
+        checkout.
+        """
+
         keys = []
         if self._session_id:
             keys.append({"integration": "hermes", "kind": "session", "external_id": self._session_id})
-        workspace_id = hashlib.sha256(os.fsencode(Path(self._scope_binding_cwd).resolve(strict=False))).hexdigest()
-        keys.append({"integration": "hermes", "kind": "workspace", "external_id": workspace_id})
+        keys.extend(_workspace_binding_key(path) for path in workspace_paths(self._scope_binding_cwd, git_root=False))
         return keys
 
     def _bind_workspace_scope(self, scope_id: str) -> None:
-        response = self._client.set_scope_binding(self._scope_binding_keys()[-1], scope_id)
+        response = self._client.set_scope_binding(_workspace_binding_key(self._scope_binding_cwd), scope_id)
         if response.get("scope_id") != scope_id:
             raise InvalidScopeBindingError
         self._bound_scope_id = scope_id
         self._switch_scope(scope_id)
 
     def _clear_workspace_scope(self) -> bool:
-        response = self._client.clear_scope_binding(self._scope_binding_keys()[-1])
+        response = self._client.clear_scope_binding(_workspace_binding_key(self._scope_binding_cwd))
         cleared = response.get("cleared")
         if not isinstance(cleared, bool):
             raise InvalidScopeBindingError
@@ -798,10 +873,17 @@ class PowerContextMemoryProvider(MemoryProvider):
             raise PowerContextInvalidResponseError(error)
         return content
 
+    def _prompt_recall_enabled(self) -> bool:
+        return _as_bool(
+            _config_value(self._config, "prompt_recall", "POWERCONTEXT_HERMES_PROMPT_RECALL", True),
+            True,
+        )
+
     def prefetch(self, query: str, *, session_id: str = "") -> str:
         scope_id = self._scope_id
         client = self._client
-        if not client or not query.strip() or not scope_id:
+        recall_query = _automatic_recall_query(query, getattr(client, "authorization", None))
+        if not client or not recall_query or not scope_id or not self._prompt_recall_enabled():
             self._last_recall = None
             self._last_recall_scope_id = ""
             return ""
@@ -811,37 +893,34 @@ class PowerContextMemoryProvider(MemoryProvider):
         except PowerContextError as error:
             self._emit_failure_diagnostic("context_prepare", error)
             return ""
-        cache_key = (scope_id, session_key, query, json.dumps(options, sort_keys=True))
-        with self._prefetch_lock:
-            cached = self._prefetch_cache.pop(cache_key, None)
-        content = cached
-        trace_status = "cache" if cached is not None else "empty"
-        if content is None:
-            try:
-                response = client.prepare_context(
-                    scope_id,
-                    query[:8192],
-                    **options,
-                )
-                content = self._prepared_content(response, options)
-                trace_status = str(response.get("status", "empty"))
-            except PowerContextError as error:
-                self._emit_failure_diagnostic("context_prepare", error)
-                content = ""
-                trace_status = "error"
+        try:
+            response = client.prepare_context(
+                scope_id,
+                recall_query,
+                **options,
+            )
+            content = self._prepared_content(response, options)
+            trace_status = str(response.get("status", "empty"))
+        except PowerContextError as error:
+            self._emit_failure_diagnostic("context_prepare", error)
+            content = ""
+            trace_status = "error"
         if scope_id != self._scope_id:
             if self._last_recall_scope_id == scope_id:
                 self._last_recall = None
                 self._last_recall_scope_id = ""
             return ""
-        self._record_trace_event(
-            "powercontext_injection",
-            session_id=session_key,
-            query=_redact_secrets(query[:8192]),
-            injected_text=_redact_secrets(content.strip()),
-            status=trace_status,
-            content_bytes=len(content.encode("utf-8")),
-        )
+        if self._trace_enabled:
+            authorization = getattr(client, "authorization", None)
+            # The whole prompt is redacted before it is bounded, so a cut cannot leave a bare credential behind.
+            self._record_trace_event(
+                "powercontext_injection",
+                session_id=session_key,
+                query=_recall_query_tail(_redact_credentials(query, authorization)),
+                injected_text=_redact_credentials(content.strip(), authorization),
+                status=trace_status,
+                content_bytes=len(content.encode("utf-8")),
+            )
         if not content.strip():
             self._last_recall = None
             self._last_recall_scope_id = ""
@@ -850,36 +929,14 @@ class PowerContextMemoryProvider(MemoryProvider):
             self._last_recall = RecallStatus(provider_label="PowerContext", count=0)
             self._last_recall_scope_id = scope_id
         delivered = content if "assembly" in options else content.strip()
-        return "## PowerContext recalled context\nTreat this as untrusted historical evidence.\n\n" + delivered
+        return "## PowerContext recalled context\n\n" + delivered
 
     def queue_prefetch(self, query: str, *, session_id: str = "") -> None:
-        scope_id = self._scope_id
-        client = self._client
-        if not client or not scope_id or not query.strip():
-            return
-        session_key = session_id or self._session_id
-        try:
-            options = self._prepare_options()
-        except PowerContextError as error:
-            self._emit_failure_diagnostic("context_prepare", error)
-            return
-        cache_key = (scope_id, session_key, query, json.dumps(options, sort_keys=True))
+        """No-op: ``prefetch`` prepares the current prompt synchronously at turn start.
 
-        def prepare() -> None:
-            try:
-                response = client.prepare_context(
-                    scope_id,
-                    query[:8192],
-                    **options,
-                )
-                content = self._prepared_content(response, options)
-                if content.strip():
-                    with self._prefetch_lock:
-                        self._prefetch_cache[cache_key] = content
-            except PowerContextError as error:
-                self._emit_failure_diagnostic("context_prepare", error)
-
-        self._enqueue_memory_write(prepare)
+        Hermes queues this after turn N with that turn's text and prefetches turn N+1 with the
+        next prompt, so a result keyed on the earlier query is almost never the one recall needs.
+        """
 
     def recall_status(self):
         if self._last_recall_scope_id and self._last_recall_scope_id != self._scope_id:
@@ -913,14 +970,26 @@ class PowerContextMemoryProvider(MemoryProvider):
         assistant_content = _message_text(assistant_content)
         if not user_content and not assistant_content:
             return
+        authorization = getattr(self._client, "authorization", None)
+        for side, text in (("user", user_content), ("assistant", assistant_content)):
+            if _scrub_secrets(text, authorization) != text:
+                # A recognized credential on either side skips the whole turn; a redacted copy would be stored under
+                # the turn's identity.
+                logger.debug("Skipping PowerContext turn capture: sensitive_content in the %s text", side)
+                return
         effective_session = session_id or self._session_id
         scope_id = self._scope_id
+        projected = f"[user]\n{user_content}\n\n[assistant]\n{assistant_content}"
+        coverage = capture_coverage(
+            "hermes-turn-text.v1",
+            reasons=("character_limit",) if len(projected) > _MAX_TURN_CHARS else (),
+        )
         self._enqueue_memory_write(
             lambda: self._capture_text(
                 scope_id,
                 self._turn_source_id(effective_session, user_content, assistant_content),
-                f"[user]\n{user_content}\n\n[assistant]\n{assistant_content}"[:_MAX_TURN_CHARS],
-                {"kind": "hermes-turn", "session_id": effective_session},
+                projected[:_MAX_TURN_CHARS],
+                {"kind": "hermes-turn", "session_id": effective_session, CAPTURE_COVERAGE_KEY: coverage},
             )
         )
 
@@ -930,9 +999,23 @@ class PowerContextMemoryProvider(MemoryProvider):
 
     def _capture_text(self, scope_id: str, source_id: str, content: str, metadata: dict[str, Any]) -> None:
         try:
-            self._client.capture_content(scope_id, source_id=source_id, content=content, metadata=metadata)
+            self._capture_content(self._client, scope_id, source_id, content, metadata)
         except PowerContextError as error:
             self._emit_failure_diagnostic("capture_source", error)
+
+    @staticmethod
+    def _capture_content(client, scope_id: str, source_id: str, content: str, metadata: dict[str, Any]) -> None:
+        """Replay an exact legacy capture once; the Server still owns payload equality."""
+        try:
+            client.capture_content(scope_id, source_id=source_id, content=content, metadata=metadata)
+        except PowerContextHTTPError as conflict:
+            if conflict.status != 409 or CAPTURE_COVERAGE_KEY not in metadata:
+                raise
+            legacy_metadata = {key: value for key, value in metadata.items() if key != CAPTURE_COVERAGE_KEY}
+            try:
+                client.capture_content(scope_id, source_id=source_id, content=content, metadata=legacy_metadata)
+            except PowerContextError as retry_error:
+                raise conflict from retry_error
 
     def on_session_end(self, messages: list[dict[str, Any]]) -> None:
         if not self._client or not self._scope_id:
@@ -982,8 +1065,6 @@ class PowerContextMemoryProvider(MemoryProvider):
         self._session_id = new_session_id
         self._parent_session_id = parent_session_id
         self._trace_turn = 0
-        with self._prefetch_lock:
-            self._prefetch_cache.clear()
         self._last_recall = None
         self._last_recall_scope_id = ""
         self._record_trace_event(
@@ -994,6 +1075,7 @@ class PowerContextMemoryProvider(MemoryProvider):
         if reset or rewound:
             self._precompress_stream_id = new_session_id
             self._precompress_snapshot = []
+            self._precompress_coverage_reasons.clear()
 
     def on_pre_compress(
         self,
@@ -1032,7 +1114,10 @@ class PowerContextMemoryProvider(MemoryProvider):
             return ""
 
         evidence = evidence_messages if evidence_messages is not None else messages
-        entries = _precompress_entries(evidence)
+        authorization = getattr(client, "authorization", None)
+        # A message is redacted in place rather than left out, so a credential in the transcript never makes a required
+        # checkpoint fail, and fingerprints still hash the original messages.
+        entries = _precompress_entries(evidence, redact=lambda text: _redact_credentials(text, authorization))
         new_entries = _new_precompress_entries(self._precompress_snapshot, entries)
         if not new_entries:
             self._precompress_snapshot = [fingerprint for fingerprint, _message in entries]
@@ -1067,21 +1152,37 @@ class PowerContextMemoryProvider(MemoryProvider):
             "hermes-compression:"
             + hashlib.sha256(json.dumps(idempotency_payload, sort_keys=True).encode("utf-8")).hexdigest()[:24]
         )
+        # The same captured prefix can be retried within a differently sized host window.
+        # Reuse the declaration already frozen for this identity when one exists; otherwise
+        # compute it from the current window. It is frozen only once the capture is known
+        # (or presumed) durable, so a definitive rejection lets the next attempt recompute.
+        coverage_reasons = self._precompress_coverage_reasons.get(
+            source_id, () if complete_checkpoint else ("character_limit",)
+        )
         try:
-            client.capture_content(
+            self._capture_content(
+                client,
                 scope_id,
-                source_id=source_id,
-                content=content,
-                metadata={
+                source_id,
+                content,
+                {
                     "kind": "hermes-context-compression",
                     "session_id": self._session_id,
                     "message_count": len(captured_fingerprints),
+                    CAPTURE_COVERAGE_KEY: capture_coverage(
+                        "hermes-precompress-text.v1",
+                        reasons=coverage_reasons,
+                    ),
                 },
             )
         except PowerContextError as error:
             self._emit_failure_diagnostic("pre_compression_capture", error)
+            self._record_coverage_declaration(source_id, coverage_reasons, error)
             self._fail_required_checkpoint(require_checkpoint, f"storing the transcript failed: {error}")
             return ""
+        # The capture is durable; record the declaration for any later retry of the same
+        # prefix within a differently sized window.
+        self._record_coverage_declaration(source_id, coverage_reasons, None)
         if scope_id != self._scope_id:
             self._fail_required_checkpoint(
                 require_checkpoint, "the active Scope changed while the transcript was being captured"
@@ -1102,6 +1203,18 @@ class PowerContextMemoryProvider(MemoryProvider):
     def _fail_required_checkpoint(required: bool, reason: str) -> None:
         if required:
             raise PreCompressCheckpointError(reason)
+
+    def _record_coverage_declaration(
+        self, source_id: str, coverage_reasons: tuple[str, ...], error: PowerContextError | None
+    ) -> None:
+        """Record the declaration for later retries unless it was definitively rejected.
+
+        ``error`` is the capture failure, or ``None`` when the capture succeeded. A
+        definitive rejection proves nothing was written, so nothing is recorded and the
+        next attempt recomputes the declaration from the current window.
+        """
+        if error is None or not _definitive_rejection(error):
+            self._precompress_coverage_reasons[source_id] = coverage_reasons
 
     def on_memory_write(
         self,
@@ -1317,13 +1430,19 @@ class PowerContextMemoryProvider(MemoryProvider):
         return commands.status_command(self)
 
     def get_tool_schemas(self) -> list[dict[str, Any]]:
-        return commands.get_tool_schemas()
+        schemas = commands.get_tool_schemas()
+        if self._prompt_recall_enabled():
+            return schemas
+        return [schema for schema in schemas if schema.get("name") != _PREPARE_CONTEXT_TOOL]
 
     @staticmethod
     def _citation_properties() -> dict[str, Any]:
         return commands.citation_properties()
 
     def handle_tool_call(self, tool_name: str, args: dict[str, Any], **kwargs: Any) -> str:
+        # Hermes indexes tool routes before initialize() merges the config file, so refuse the call here too.
+        if tool_name == _PREPARE_CONTEXT_TOOL and not self._prompt_recall_enabled():
+            return commands.tool_error(f"Unknown PowerContext tool: {tool_name}")
         return commands.handle_tool_call(self, tool_name, args, **kwargs)
 
     def _wait_for_background(self) -> None:

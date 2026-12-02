@@ -20,9 +20,10 @@ import asyncio
 import json
 import re
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from hashlib import sha256
 from typing import Any
+from uuid import uuid4
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
@@ -37,6 +38,11 @@ def strings(value: Any) -> list[str]:
     if isinstance(value, list):
         return [text for item in value for text in strings(item)]
     return []
+
+
+def _call_identity(value: Any) -> str:
+    """A tool call ID as hosts may replay it: without separators."""
+    return re.sub(r"[^A-Za-z0-9]", "", value) if isinstance(value, str) else ""
 
 
 def decode_response(raw: bytes) -> dict[str, Any]:
@@ -206,15 +212,24 @@ class HostModelFixture:
     def __init__(self) -> None:
         self.actions: list[ToolAction] = []
         self.step = 0
+        self.call_prefix = uuid4().hex
+        self.pending: dict[str, Any] | None = None
+        self.failure_code: str | None = None
         self.requests: list[dict[str, Any]] = []
         self.generation_requests: list[dict[str, Any]] = []
         self.answer_from_context = False
+        # Prompt usage to report in streamed replies, which otherwise carry none; a host that compacts on reported usage
+        # compacts once this crosses its threshold.
+        self.streamed_prompt_tokens: int | None = None
         self.app = FastAPI()
         self.app.post("/v1/chat/completions")(self.complete)
 
     def plan(self, actions: list[ToolAction] | None = None, *, recall: bool = False) -> None:
         self.actions = actions or []
         self.step = 0
+        self.call_prefix = uuid4().hex
+        self.pending = None
+        self.failure_code = None
         self.answer_from_context = recall
 
     async def complete(self, request: Request) -> Response:
@@ -222,7 +237,20 @@ class HostModelFixture:
         if body["model"] == "memory-fixture":
             return self.generate_memory(body)
         self.requests.append(body)
-        if self.step < len(self.actions):
+        if self.failure_code:
+            return JSONResponse({"error": {"message": self.failure_code}}, status_code=400)
+        # OpenClaw strips the separators from a tool call ID before it replays the call.
+        acknowledged = self.pending is not None and any(
+            message.get("role") == "tool"
+            and _call_identity(message.get("tool_call_id")) == _call_identity(self.pending["tool_calls"][0]["id"])
+            for message in body.get("messages", [])
+        )
+        # Replayed requests must not execute argument factories for the next action
+        # before the host delivers the previous result. Tool-free title requests
+        # are independent of the controlled conversation.
+        if body.get("tools") and self.pending is not None and not acknowledged:
+            delta = self.pending
+        elif body.get("tools") and self.step < len(self.actions):
             operation, arguments = self.actions[self.step]
             tool = next(
                 (
@@ -232,15 +260,22 @@ class HostModelFixture:
                 ),
                 None,
             )
-            assert tool is not None, f"host catalog lacks PowerContext {operation}"
-            encoded_arguments = json.dumps(arguments if isinstance(arguments, dict) else arguments())
+            try:
+                assert tool is not None, "fixture_tool_unavailable"
+                encoded_arguments = json.dumps(arguments if isinstance(arguments, dict) else arguments())
+            except Exception as error:
+                # A failed prerequisite is terminal, not a retryable provider outage.
+                # Preserve fixed assertion codes without leaking native tool output.
+                code = str(error) if isinstance(error, AssertionError) else ""
+                self.failure_code = code if re.fullmatch(r"[a-z][a-z0-9_]{0,95}", code) else "fixture_action_failed"
+                return JSONResponse({"error": {"message": self.failure_code}}, status_code=400)
             self.step += 1
             delta = {
                 "role": "assistant",
                 "tool_calls": [
                     {
                         "index": 0,
-                        "id": f"call-{self.step}",
+                        "id": f"call-{self.call_prefix}-{self.step}",
                         "type": "function",
                         "function": {
                             "name": tool,
@@ -249,7 +284,7 @@ class HostModelFixture:
                     }
                 ],
             }
-            finish = "tool_calls"
+            self.pending = delta
         else:
             answer = "Synthetic operation complete."
             if self.answer_from_context:
@@ -261,7 +296,7 @@ class HostModelFixture:
                 match = re.search(r"verification color is (\w+-\d+)", "\n".join(contexts))
                 answer = match[1] if match else "No prepared evidence received."
             delta = {"role": "assistant", "content": answer}
-            finish = "stop"
+        finish = "tool_calls" if "tool_calls" in delta else "stop"
 
         if not body.get("stream"):
             return JSONResponse({
@@ -273,22 +308,32 @@ class HostModelFixture:
                 "usage": {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120},
             })
 
-        def chunks():
-            for value, reason in ((delta, None), ({}, finish)):
-                yield (
-                    "data: "
-                    + json.dumps({
-                        "id": "synthetic-completion",
-                        "object": "chat.completion.chunk",
-                        "created": 1,
-                        "model": "zcode-protocol-fixture",
-                        "choices": [{"index": 0, "delta": value, "finish_reason": reason}],
-                    })
-                    + "\n\n"
-                )
-            yield "data: [DONE]\n\n"
+        return StreamingResponse(self._chunks(delta, finish), media_type="text/event-stream")
 
-        return StreamingResponse(chunks(), media_type="text/event-stream")
+    def _chunks(self, delta: dict[str, Any], finish: str) -> Iterator[str]:
+        payloads: list[dict[str, Any]] = [
+            {"choices": [{"index": 0, "delta": value, "finish_reason": reason}]}
+            for value, reason in ((delta, None), ({}, finish))
+        ]
+        if self.streamed_prompt_tokens is not None:
+            tokens = self.streamed_prompt_tokens
+            payloads.append({
+                "choices": [],
+                "usage": {"prompt_tokens": tokens, "completion_tokens": 20, "total_tokens": tokens + 20},
+            })
+        for payload in payloads:
+            yield (
+                "data: "
+                + json.dumps({
+                    "id": "synthetic-completion",
+                    "object": "chat.completion.chunk",
+                    "created": 1,
+                    "model": "zcode-protocol-fixture",
+                    **payload,
+                })
+                + "\n\n"
+            )
+        yield "data: [DONE]\n\n"
 
     def generate_memory(self, body: dict[str, Any]) -> JSONResponse:
         """Public inference protocol for real scheduler worker processes, not an injected Runtime pipeline."""

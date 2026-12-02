@@ -27,8 +27,6 @@ INSTALL_PAGES = (
     "README.md",
     "README_CN.md",
     "README_JP.md",
-    "docs/en/docs/get-started/quickstart.md",
-    "docs/zh/docs/get-started/quickstart.md",
     "docs/en/docs/get-started/manual-start.md",
     "docs/zh/docs/get-started/manual-start.md",
     "docs/en/docs/get-started/install-and-run.md",
@@ -36,11 +34,19 @@ INSTALL_PAGES = (
     "integrations/dsh/plugins/powercontext/README.md",
 )
 HISTORICAL_AND_INDEPENDENT_FILES = (
+    "docs/en/docs/get-started/quickstart.md",
+    "docs/zh/docs/get-started/quickstart.md",
     "docs/en/docs/operate/artifact-processing-migration.md",
     "docs/zh/docs/operate/artifact-processing-migration.md",
     "website/src/lib/releases.ts",
     "integrations/agent-plugin/powercontext/plugin.json",
     "integrations/openclaw/plugins/memory-powercontext/openclaw.plugin.json",
+)
+RELEASING_PAGES = ("docs/en/development/releasing.md", "docs/zh/development/releasing.md")
+MIGRATION_PAGES = (
+    "docs/en/docs/operate/database-migrations.md",
+    "docs/zh/docs/operate/database-migrations.md",
+    "tests/release_upgrades/README.md",
 )
 
 
@@ -53,6 +59,8 @@ def release_repo(tmp_path: Path) -> Path:
         "openapi/powercontext.yaml",
         *INSTALL_PAGES,
         *HISTORICAL_AND_INDEPENDENT_FILES,
+        *MIGRATION_PAGES,
+        *RELEASING_PAGES,
     ):
         destination = tmp_path / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -103,12 +111,22 @@ def test_release_updates_installation_references_and_preserves_history(release_r
         assert f"To install {version} in a separate environment" in english
         assert f"Python 包版本为 `{version}`" in chinese
         assert f"安装 {version} 到独立环境" in chinese
-        assert "Upgrades from 1.3.0 and 1.4.0 require passing full Server acceptance" in english
-        assert "1.3.0 和 1.4.0 升级必须通过 SQLite、seekDB 和 OceanBase 的完整 Server 验收" in chinese
+        assert "Database upgrade support is limited to source-version, target-artifact, backend" in english
+        assert "数据库升级支持以通过完整 Server 验收的来源版本、目标产物、后端和配置组合为准。" in chinese
         dsh = (release_repo / "integrations/dsh/plugins/powercontext/README.md").read_text(encoding="utf-8")
         assert "Release 1.1.0 includes direct-operation Scope failure handling" in dsh
+        for relative in MIGRATION_PAGES:
+            content = (release_repo / relative).read_text(encoding="utf-8")
+            assert f"**PowerContext {version}**" in content or f"**{version}**" in content, relative
+            if relative.startswith("docs/"):
+                assert "v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005" in content, relative
+                assert '"software_version":"1.5.0"' in content, relative
+            else:
+                assert "`v1_5_0_001`–`v1_5_0_006`" in content, relative  # noqa: RUF001 -- Documented range
         for relative, original in preserved.items():
             assert (release_repo / relative).read_bytes() == original, relative
+            if relative.endswith("development/releasing.md"):
+                assert "v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004" in original.decode("utf-8"), relative
 
         before = snapshot(release_repo)
         for arguments in (
@@ -187,3 +205,22 @@ def test_missing_release_reference_prevents_partial_update(release_repo: Path) -
     assert result.returncode != 0
     assert "integrations/dsh/plugins/powercontext/README.md" in result.stderr
     assert snapshot(release_repo) == before
+
+
+@pytest.mark.parametrize("relative", RELEASING_PAGES)
+def test_release_repairs_publication_tag_without_changing_examples(release_repo: Path, relative: str) -> None:
+    result = run_release(release_repo, "--write", "--version", "9.8.7")
+    assert result.returncode == 0, result.stderr
+    page = release_repo / relative
+    original = page.read_text(encoding="utf-8")
+    stale = original.replace("powercontext-v9.8.7", "powercontext-v0.0.1")
+    page.write_text(stale, encoding="utf-8")
+    result = run_release(release_repo, "--check", "--version", "9.8.7")
+    assert result.returncode != 0
+    assert relative in result.stdout + result.stderr
+    result = run_release(release_repo, "--write", "--version", "9.8.7")
+    assert result.returncode == 0, result.stderr
+    assert page.read_text(encoding="utf-8") == original
+    result = run_release(release_repo, "--write", "--version", "1.7.0")
+    assert result.returncode == 0, result.stderr
+    assert page.read_text(encoding="utf-8") == original.replace("powercontext-v9.8.7", "powercontext-v1.7.0")

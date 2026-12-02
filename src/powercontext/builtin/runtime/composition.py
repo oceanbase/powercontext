@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import warnings
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, nullcontext, suppress
 from datetime import timedelta
@@ -121,7 +122,6 @@ from powercontext.builtin.persistence.atomic_memory_readiness import (
     ensure_supported_atomic_memory_schema,
 )
 from powercontext.builtin.persistence.bootstrap_receipts import BootstrapReceiptRepository
-from powercontext.builtin.persistence.custom_artifacts import ensure_artifact_plugin_schema
 from powercontext.builtin.persistence.experience_index import ensure_artifact_head_searchable_text
 from powercontext.builtin.persistence.lexical_projection import refresh_lexical_projections
 from powercontext.builtin.persistence.oceanbase.atomic_memory_index import OceanBaseAtomicMemoryIndex
@@ -160,8 +160,6 @@ from powercontext.builtin.runtime._scope_cache import ScopeCacheObserver
 from powercontext.builtin.runtime.application import (
     BuiltinRuntime,
     RecallEffortSink,
-    ScheduledExperienceRunner,
-    ScheduledSourceRunner,
 )
 from powercontext.builtin.runtime.artifact_merge import (
     ArtifactMergeAccess,
@@ -240,11 +238,14 @@ from powercontext.errors import InvalidSourceProjectionError, SourceProjectionNo
 from powercontext.sources import AdapterSourceDefinition, Source, SourceDefinitionRegistry, SourceProjectionKey
 
 if TYPE_CHECKING:
+    import httpx2
+    from anthropic import AsyncAnthropic
     from pydantic_ai.models import Model
     from pydantic_ai.models.instrumented import InstrumentationSettings
     from pydantic_ai.providers import Provider
     from pydantic_ai.settings import ModelSettings
 
+    from powercontext.builtin.inference.models import ConversationReply, ConversationTurn
     from powercontext.builtin.inference.pydantic_ai import InferenceLimits
 
 ValueT = TypeVar("ValueT")
@@ -260,6 +261,7 @@ class BuiltinConfigurationError(RuntimeError):
             "inference-endpoint-provider": (
                 "custom inference endpoints require an OpenAI- or Anthropic-compatible model identifier"
             ),
+            "claude-cli-settings": "Claude CLI accepts only a positive max_tokens model setting",
             "inference-profile": "validated inference profile is incomplete",
             "inference-protection-injected-provider": (
                 "enforcing inference protection requires owned provider transports; custom inference injection is unsupported"
@@ -510,7 +512,7 @@ def _artifact_merge_application(contexts: RelationalContexts, config: RuntimeCon
         artifacts=contexts.repositories.artifacts,
         adapter=ExperienceMergeAdapter(contexts.experience_index),
         security=ArtifactMergeAccess("experience"),
-        merge_tags=partial(merge_artifact_tags, family="experience"),
+        merge_tags=partial(merge_artifact_tags, family="experience", maximum=config.tag_max_per_artifact),
         preview_signer=signer,
     )
     return ArtifactMergeApplication(
@@ -528,10 +530,10 @@ def _validate_protected_inference(protection: InferenceProtectionConfig, *depend
 
 
 @asynccontextmanager
-async def open_builtin_runtime(
+async def open_builtin_runtime(  # noqa: C901
     config: BuiltinConfig,
     *,
-    scheduler_path: str | Path = "powercontext.scheduler.db",
+    scheduler_path: str | Path | None = None,
     candidate_pipeline: CandidatePipeline | AtomicMemoryGenerationPipeline | None = None,
     experience_pipeline: ExperienceCandidatePipeline | None = None,
     experience_generator: ExperienceGenerator | None = None,
@@ -563,8 +565,6 @@ async def open_builtin_runtime(
     processing_observer: Callable[[str, str, float], None] | None = None,
     worker_initializer: Callable[[], None] | WorkerInitializerPreparation | None = None,
     worker_entrypoint_wrapper: Callable[[WorkerEntrypoint], WorkerEntrypoint] | None = None,
-    scheduled_source_runner: ScheduledSourceRunner | None = None,
-    scheduled_experience_runner: ScheduledExperienceRunner | None = None,
     scheduled_profile_runner: Any = None,
     source_registry: SourceDefinitionRegistry | None = None,
     cursor_secret: bytes | None = None,
@@ -588,7 +588,17 @@ async def open_builtin_runtime(
     a context manager yielding the picklable child bootstrap. Its resources remain
     open until spawn or cancellation cleanup finishes. Custom bindings own their
     launchers and initialization. The default does not configure process logging.
+
+    ``scheduler_path`` is deprecated and ignored.
     """
+
+    if scheduler_path is not None:
+        warnings.warn(
+            "scheduler_path is ignored and will be removed; automatic processing is scheduled by the "
+            "artifact processing supervisor",
+            DeprecationWarning,
+            stacklevel=3,
+        )
 
     async with AsyncExitStack() as resources:
         _validate_protected_inference(
@@ -827,9 +837,19 @@ async def open_builtin_runtime(
                 provider=contexts,
                 primary_database=contexts.database,
                 owner_write_transactions=True,
+                source_processing_families=tuple(
+                    sorted(
+                        set(processing_capabilities(config))
+                        | {binding.artifact_family for binding in processing_bindings}
+                        | ({"memory"} if contexts.memory_extraction else set())
+                        | ({"experience"} if contexts.experience_incubation else set())
+                        | ({"profile"} if contexts.profiles.generator is not None else set())
+                    )
+                ),
                 handoff_committer=contexts.commit_handoff,
                 capabilities=RuntimeCapabilities(
                     memory_extraction=contexts.memory_extraction,
+                    atomic_memory_input_tokens_limit=config.runtime.atomic_memory_input_tokens_limit,
                     experience_generation=contexts.experience_generation,
                     managed_skill_generation=contexts.managed_skill_generation,
                     artifact_dreaming=bool(configured_operations),
@@ -867,8 +887,6 @@ async def open_builtin_runtime(
                 scope_cache_size=config.runtime.scope_cache_size,
                 scope_evictor=contexts.evict,
                 scope_cache_observer=scope_cache_observer,
-                scope_ids=contexts.scope_ids,
-                source_scope_ids=contexts.unconsumed_source_scope_ids,
                 review_service=contexts.review,
                 catalog_change_service=contexts.catalog_changes,
                 profiles=contexts.profiles,
@@ -926,8 +944,6 @@ async def open_builtin_runtime(
                     disabled_dependencies=(name for name, probe in inference_readiness if probe is None),
                 ),
                 tracing=tracing,
-                scheduled_source_runner=scheduled_source_runner,
-                scheduled_experience_runner=scheduled_experience_runner,
                 remote_ingestion=contexts,
                 archive_service=contexts.portability,
             )
@@ -1181,12 +1197,8 @@ async def _open_artifact_processing_supervisor(
 
 def compose_artifact_search(contexts, embedding_model=None, *, observer=None):
     """Use the same Family-owned Searchers in Server, SDK and generation Workers."""
-    from powercontext.builtin.runtime.custom_artifact_search import CustomArtifactSearcher
-
-    artifact_search = ArtifactSearchService(
-        known_families=contexts.repositories.artifacts.families,
-        fallback=lambda family: CustomArtifactSearcher(contexts.database, family, embedding_model),
-    )
+    # Plugin families are searched by their plugins through the Server, not here.
+    artifact_search = ArtifactSearchService(known_families=contexts.repositories.artifacts.families)
     artifact_search.register(
         ExperienceArtifactSearcher(contexts.database, contexts.repositories.artifacts, contexts.experience_index)
     )
@@ -1273,7 +1285,6 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
                         validate_only=True,
                     )
                 else:
-                    await ensure_artifact_plugin_schema(connection)
                     await bootstrap_processing_schema(connection, canonical_processing_manifest(config))
                     await assert_processing_schema_ready(connection, canonical_processing_manifest(config))
                     await ensure_skill_distribution_schema(connection)
@@ -1324,6 +1335,8 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
                 memory_write_gate=memory_write_gate,
                 decision_observation_retention_days=config.runtime.decision_observation_retention_days,
                 memory_rerank_candidate_limit=config.runtime.memory_rerank_candidate_limit,
+                tag_max_per_artifact=config.runtime.tag_max_per_artifact,
+                tag_max_query_labels=config.runtime.tag_max_query_labels,
                 recall_channel_weights=config.runtime.recall_channel_weights,
                 prompt_registry=prompt_registry,
                 prompt_demonstrators=prompt_demonstrators,
@@ -1364,7 +1377,6 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
                     connection, topic_index, worker=_topic_memory_worker, recovery=_archive_recovery, validate_only=True
                 )
             else:
-                await ensure_artifact_plugin_schema(connection)
                 await bootstrap_processing_schema(connection, canonical_processing_manifest(config))
                 await assert_processing_schema_ready(connection, canonical_processing_manifest(config))
                 await ensure_skill_distribution_schema(connection)
@@ -1409,6 +1421,8 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
             memory_reranker=memory_reranker,
             decision_model=decision_model,
             memory_rerank_candidate_limit=config.runtime.memory_rerank_candidate_limit,
+            tag_max_per_artifact=config.runtime.tag_max_per_artifact,
+            tag_max_query_labels=config.runtime.tag_max_query_labels,
             recall_channel_weights=config.runtime.recall_channel_weights,
             prompt_registry=prompt_registry,
             prompt_demonstrators=prompt_demonstrators,
@@ -1545,6 +1559,51 @@ async def _dream_generator(
     )
 
 
+def _prefixed_generators(
+    settings: InferenceConfig,
+    runtime: RuntimeConfig,
+    resources: AsyncExitStack,
+    estimator: TokenEstimator,
+    limits: InferenceLimits,
+) -> tuple[
+    UsageReportingStructuredGenerator[AtomicMemoryExtractionInput, AtomicMemoryExtractionOutput] | None,
+    UsageReportingStructuredGenerator[ConversationTurn[Any], ConversationReply[Any]] | None,
+]:
+    """The extraction and one-pass conversation generators that read the agent's prefix through one gateway client."""
+
+    if settings.prefix_extraction_gateway_url is None:
+        return None, None
+    import httpx
+
+    from powercontext.builtin.artifacts.atomic_memory.prefixed_extraction import (
+        GatewayPrefixedConversation,
+        GatewayPrefixedExtractor,
+    )
+
+    client = httpx.AsyncClient(
+        base_url=str(settings.prefix_extraction_gateway_url),
+        headers={name: value.get_secret_value() for name, value in settings.prefix_extraction_gateway_headers.items()},
+        timeout=settings.generation_timeout_seconds,
+        follow_redirects=False,
+    )
+    resources.push_async_callback(client.aclose)
+    return UsageReportingStructuredGenerator(
+        GatewayPrefixedExtractor(
+            client=client,
+            instructions=atomic_memory_extraction_instructions(runtime.memory_extraction_profile),
+            estimator=estimator,
+            cached_input_ratio=settings.prefix_extraction_cached_input_ratio,
+        )
+    ), UsageReportingStructuredGenerator(
+        GatewayPrefixedConversation(
+            client=client,
+            estimator=estimator,
+            cached_input_ratio=settings.prefix_extraction_cached_input_ratio,
+            max_requests=limits.max_requests,
+        )
+    )
+
+
 async def _generation_pipelines(
     settings: InferenceConfig,
     runtime: RuntimeConfig,
@@ -1576,7 +1635,7 @@ async def _generation_pipelines(
     ):
         return (None, None, None, None, None, None, None, None, None, None, None)
 
-    from pydantic_ai.settings import ModelSettings, merge_model_settings
+    from pydantic_ai.settings import ModelSettings
 
     from powercontext.builtin.artifacts.experience import (
         EXPERIENCE_GENERATION_INSTRUCTIONS,
@@ -1607,6 +1666,7 @@ async def _generation_pipelines(
     )
     from powercontext.builtin.inference.pydantic_ai import (
         InferenceLimits,
+        PydanticAIConversationGenerator,
         PydanticAIStructuredGenerator,
         probe_pydantic_ai_model,
     )
@@ -1635,7 +1695,9 @@ async def _generation_pipelines(
             stream_idle_timeout_seconds=settings.generation_stream_idle_timeout_seconds,
             protection=settings.protection,
         )
-        generation_request_settings = cast(ModelSettings, dict(settings.generation_model_settings)) or None
+        generation_request_settings = _composed_model_settings(
+            generation_provider_model, cast(ModelSettings, dict(settings.generation_model_settings))
+        )
         generation_limits = InferenceLimits(
             timeout_seconds=settings.generation_timeout_seconds,
             max_requests=settings.generation_max_requests,
@@ -1779,12 +1841,25 @@ async def _generation_pipelines(
             name="handoff_generation",
             prompt_key="handoff.generate",
         )
+        prefixed, prefixed_conversation = _prefixed_generators(
+            settings, runtime, resources, memory_estimator, generation_limits
+        )
         generated_memory = AtomicMemoryGenerationPipeline(
             extractor=UsageReportingStructuredGenerator(memory_generator),
             reconciler=UsageReportingStructuredGenerator(memory_reconciler),
             estimator=memory_estimator,
             extraction_instructions=atomic_memory_extraction_instructions(runtime.memory_extraction_profile),
             input_renderer=memory_input_renderer,
+            prefixed=prefixed,
+            prefixed_conversation=prefixed_conversation,
+            conversation=UsageReportingStructuredGenerator(
+                PydanticAIConversationGenerator(
+                    model=generation_model,
+                    limits=generation_limits,
+                    model_settings=generation_request_settings,
+                    name="atomic_memory_one_pass",
+                )
+            ),
         )
         generated_incubation = LLMExperienceCandidatePipeline(UsageReportingStructuredGenerator(experience_generator))
         generated_experience = LLMExperienceGenerator(UsageReportingStructuredGenerator(explicit_experience_generator))
@@ -1838,10 +1913,8 @@ async def _generation_pipelines(
                 if inherits_generation
                 else settings.rerank_model_settings
             )
-            rerank_request_settings = cast(ModelSettings, dict(rerank_values))
-            rerank_request_settings = merge_model_settings(
-                rerank_request_settings,
-                ModelSettings(temperature=0.0),
+            rerank_request_settings = _composed_model_settings(
+                rerank_provider_model, cast(ModelSettings, dict(rerank_values)), deterministic=True
             )
             rerank_generator = PydanticAIStructuredGenerator(
                 model=rerank_model,
@@ -1923,7 +1996,7 @@ async def _generation_decision(
     if not runtime.decision_assistance_enabled and not runtime.memory_write_gate_enabled:
         return None, None
 
-    from pydantic_ai.settings import ModelSettings, merge_model_settings
+    from pydantic_ai.settings import ModelSettings
 
     from powercontext.builtin.inference.pydantic_ai import (
         InferenceLimits,
@@ -1963,10 +2036,8 @@ async def _generation_decision(
         if inherits_generation
         else settings.decision_model_settings
     )
-    decision_request_settings = cast(ModelSettings, dict(decision_values))
-    decision_request_settings = merge_model_settings(
-        decision_request_settings,
-        ModelSettings(temperature=0.0),
+    decision_request_settings = _composed_model_settings(
+        decision_provider_model, cast(ModelSettings, dict(decision_values)), deterministic=True
     )
     decision_generator = PydanticAIStructuredGenerator(
         model=decision_model,
@@ -2009,6 +2080,23 @@ async def _generation_decision(
             )
         )
     return generated_decision, decision_readiness
+
+
+def _composed_model_settings(
+    model: Model, settings: ModelSettings, *, deterministic: bool = False
+) -> ModelSettings | None:
+    from pydantic_ai.exceptions import UserError
+
+    from powercontext.builtin.inference.claude_cli import ClaudeCliModel
+
+    if isinstance(model, ClaudeCliModel):
+        try:
+            model.validate_settings(settings)
+        except UserError as error:
+            raise BuiltinConfigurationError("claude-cli-settings") from error
+    elif deterministic:
+        settings["temperature"] = 0.0
+    return settings or None
 
 
 async def preflight_builtin_runtime(
@@ -2066,25 +2154,40 @@ async def _open_pydantic_ai_model(
 
     if (base_url is not None or headers) and ":" not in model_name:
         raise BuiltinConfigurationError("inference-endpoint-provider")
-    inferred_model = (
-        infer_model(model_name)
-        if base_url is None
-        and not headers
-        and not disable_provider_retries
-        and (protection is None or protection.mode == "disabled")
-        and current_provider_observer() is None
-        else infer_model(
-            model_name,
-            provider_factory=_provider_factory(
-                base_url,
-                headers,
-                workload="generation",
-                resources=resources,
-                disable_retries=disable_provider_retries,
-                protection=protection,
-            ),
-        )
+    create_provider = _provider_factory(
+        base_url,
+        headers,
+        workload="generation",
+        resources=resources,
+        disable_retries=disable_provider_retries,
+        protection=protection,
     )
+    if model_name.startswith("claude-cli:"):
+        from powercontext.builtin.inference.claude_cli import ClaudeCliModel
+
+        if (
+            disable_provider_retries
+            or base_url is not None
+            or headers
+            or (protection is not None and protection.mode != "disabled")
+        ):
+            raise BuiltinConfigurationError("inference-endpoint-provider")
+        inferred_model = ClaudeCliModel(model_name.split(":", 1)[1])
+    elif model_name.split(":", 1)[0] in {"qwen", "kimi"}:
+        from pydantic_ai.models.openai import OpenAIChatModel
+
+        prefix, identifier = model_name.split(":", 1)
+        inferred_model = OpenAIChatModel(identifier, provider=create_provider(prefix))
+    elif model_name.startswith("gemini-cli:"):
+        from pydantic_ai.models.google import GoogleModel
+
+        inferred_model = GoogleModel(model_name.split(":", 1)[1], provider=create_provider("gemini-cli"))
+    elif model_name.startswith("grok:"):
+        from pydantic_ai.models.openai import OpenAIResponsesModel
+
+        inferred_model = OpenAIResponsesModel(model_name.split(":", 1)[1], provider=create_provider("grok"))
+    else:
+        inferred_model = infer_model(model_name, provider_factory=create_provider)
     provider_model = await resources.enter_async_context(inferred_model)
     model = provider_model
     if streaming == "auto" and model_name.split(":", 1)[0] in _STREAMING_AGGREGATED_PROVIDERS:
@@ -2138,14 +2241,21 @@ def _provider_factory(
         provider = create_provider(name)
         observer = current_provider_observer()
         if observer is not None:
-            import httpx
+            import httpx2
 
             client = getattr(provider, "_own_http_client", None)
             # Explicit SDK clients above are newly owned by this Runtime as well.
-            if client is None and name in {"openai", "openai-chat", "openai-responses", "anthropic"}:
+            if client is None and name in {
+                "openai",
+                "openai-chat",
+                "openai-responses",
+                "anthropic",
+                "openai-codex",
+                "grok",
+            }:
                 client = getattr(provider.client, "_client", None)
             supported = False
-            if isinstance(client, httpx.AsyncClient):
+            if isinstance(client, httpx2.AsyncClient):
                 with suppress(Exception):
                     observe_http_client(client)
                     supported = True
@@ -2183,14 +2293,14 @@ def _protected_provider_factory(
 ) -> Callable[[str], Provider[Any]]:
     """Own the final transport, including SDK defaults and auxiliary models."""
 
-    import httpx
+    import httpx2
 
     from powercontext.builtin.inference.protected_transport import ProtectedAsyncTransport
 
     def create(provider_name: str) -> Provider[Any]:
         # Explicit client injection avoids SDK cached clients, redirect behavior,
         # hidden transport retries and provider-side request inspection bypasses.
-        client = httpx.AsyncClient(
+        client = httpx2.AsyncClient(
             transport=ProtectedAsyncTransport(protection),
             follow_redirects=False,
             headers={"Accept-Encoding": "identity"},
@@ -2211,18 +2321,9 @@ def _protected_provider_factory(
             resources.push_async_callback(sdk.close)
             return OpenAIProvider(openai_client=sdk)
         if provider_name == "anthropic" and workload == "generation":
-            from anthropic import AsyncAnthropic
             from pydantic_ai.providers.anthropic import AnthropicProvider
 
-            resolved = _resolve_headers(headers)
-            api_key = _pop_header(resolved, "x-api-key") or os.getenv("ANTHROPIC_API_KEY")
-            has_authorization = any(name.casefold() == "authorization" for name in resolved)
-            sdk = AsyncAnthropic(
-                base_url=None if base_url is None else str(base_url),
-                api_key=api_key or (None if has_authorization else "api-key-not-set"),
-                default_headers=resolved,
-                http_client=client,
-            )
+            sdk = _anthropic_client(base_url, headers, http_client=client)
             if disable_retries:
                 sdk.max_retries = 0
             resources.push_async_callback(sdk.close)
@@ -2232,26 +2333,46 @@ def _protected_provider_factory(
     return create
 
 
-def _unbounded_provider_factory(
+def _unbounded_provider_factory(  # noqa: C901 - provider-specific SDK and authentication contracts
     base_url: AnyHttpUrl | None,
     headers: Mapping[str, SecretStr],
     *,
     workload: Literal["generation", "embedding"],
     resources: AsyncExitStack,
 ) -> Callable[[str], Provider[Any]]:
+    import httpx2
     from pydantic_ai.providers import infer_provider
-
-    if base_url is None and not headers:
-        return infer_provider
-
     from pydantic_ai.providers.openai import OpenAIProvider
 
-    def create_provider(provider_name: str) -> Provider[Any]:
+    def create_provider(provider_name: str) -> Provider[Any]:  # noqa: C901 - provider-specific construction
+        if base_url is None and not headers:
+            if provider_name == "qwen" and workload == "generation":
+                from powercontext.builtin.inference.qwen import qwen_provider
+
+                return qwen_provider(resources)
+            if provider_name == "kimi" and workload == "generation":
+                from powercontext.builtin.inference.kimi import kimi_provider
+
+                return kimi_provider(resources)
+            if provider_name == "gemini-cli" and workload == "generation":
+                from powercontext.builtin.inference.gemini_cli import gemini_cli_provider
+
+                return gemini_cli_provider(resources)
+            if provider_name == "grok" and workload == "generation":
+                from powercontext.builtin.inference.grok import grok_cli_provider
+
+                return grok_cli_provider(resources)
+            if provider_name == "openai-codex" and workload == "generation":
+                from powercontext.builtin.inference.codex import codex_cli_provider
+
+                return codex_cli_provider(resources)
+            if provider_name != "anthropic" or not os.getenv("ANTHROPIC_BASE_URL"):
+                return infer_provider(provider_name)
         if provider_name in {"openai", "openai-chat", "openai-responses"}:
             if headers:
                 from openai import AsyncOpenAI
 
-                http_client = _endpoint_http_client(follow_redirects=False) if base_url is not None else None
+                http_client = httpx2.AsyncClient(follow_redirects=False) if base_url is not None else None
                 client = AsyncOpenAI(
                     base_url=None if base_url is None else str(base_url),
                     api_key=os.getenv("OPENAI_API_KEY") or "api-key-not-set",
@@ -2261,48 +2382,58 @@ def _unbounded_provider_factory(
                 resources.push_async_callback(client.close)
                 return OpenAIProvider(openai_client=client)
             if base_url is not None and _is_loopback_endpoint(base_url):
-                from openai import AsyncOpenAI
-
-                client = AsyncOpenAI(
-                    base_url=str(base_url),
-                    api_key=os.getenv("OPENAI_API_KEY") or "api-key-not-set",
-                    http_client=_endpoint_http_client(follow_redirects=False),
-                )
-                resources.push_async_callback(client.close)
-                return OpenAIProvider(openai_client=client)
+                http_client = httpx2.AsyncClient(follow_redirects=False)
+                resources.push_async_callback(http_client.aclose)
+                return OpenAIProvider(base_url=str(base_url), http_client=http_client)
             return OpenAIProvider(base_url=str(base_url))
         if provider_name == "anthropic" and workload == "generation":
-            from anthropic import AsyncAnthropic
             from pydantic_ai.providers.anthropic import AnthropicProvider
 
-            if headers:
-                default_headers = _resolve_headers(headers)
-                api_key = _pop_header(default_headers, "x-api-key") or os.getenv("ANTHROPIC_API_KEY")
-                has_authorization = any(name.casefold() == "authorization" for name in default_headers)
-                client = AsyncAnthropic(
-                    base_url=None if base_url is None else str(base_url),
-                    # A configured Authorization header is the credential; gateways may reject any X-Api-Key.
-                    api_key=api_key or (None if has_authorization else "api-key-not-set"),
-                    default_headers=default_headers,
-                    http_client=_endpoint_http_client(follow_redirects=False) if base_url is not None else None,
-                )
-                resources.push_async_callback(client.close)
-                return AnthropicProvider(anthropic_client=client)
-            return AnthropicProvider(
-                base_url=str(base_url),
-                api_key=os.getenv("ANTHROPIC_API_KEY") or "api-key-not-set",
-            )
+            client = _anthropic_client(base_url, headers)
+            resources.push_async_callback(client.close)
+            return AnthropicProvider(anthropic_client=client)
         raise BuiltinConfigurationError("inference-endpoint-provider")
 
     return create_provider
 
 
-def _endpoint_http_client(*, follow_redirects: bool):
-    """Create the SDK transport with an explicit redirect policy for custom endpoints."""
+def _anthropic_client(
+    base_url: AnyHttpUrl | None,
+    headers: Mapping[str, SecretStr],
+    *,
+    http_client: httpx2.AsyncClient | None = None,
+) -> AsyncAnthropic:
+    import httpx2
+    from anthropic import AsyncAnthropic
 
-    import httpx
+    endpoint = str(base_url) if base_url is not None else os.getenv("ANTHROPIC_BASE_URL")
+    custom_endpoint = endpoint is not None and urlsplit(endpoint).hostname != "api.anthropic.com"
+    resolved = _resolve_headers(headers)
+    header_api_key = _pop_header(resolved, "x-api-key")
+    api_key = header_api_key or os.getenv("ANTHROPIC_API_KEY")
+    has_authorization = any(name.casefold() == "authorization" for name in resolved)
+    if api_key and has_authorization:
+        resolved["X-Api-Key"] = api_key
+    if http_client is None and endpoint is not None:
+        http_client = httpx2.AsyncClient(follow_redirects=False)
+    if api_key and not has_authorization and (base_url is not None or custom_endpoint or header_api_key is not None):
+        http_client = http_client or httpx2.AsyncClient()
+        http_client.auth = partial(_anthropic_api_key_header, api_key=api_key)
+    return AsyncAnthropic(
+        base_url=endpoint,
+        api_key=api_key or (None if has_authorization else "api-key-not-set"),
+        default_headers=resolved,
+        http_client=http_client,
+    )
 
-    return httpx.AsyncClient(follow_redirects=follow_redirects)
+
+def _anthropic_api_key_header(request: httpx2.Request, *, api_key: str) -> httpx2.Request:
+    """Keep custom endpoints compatible with the pre-v2 Anthropic authentication header."""
+
+    if request.headers.get("Authorization") == f"Bearer {api_key}":
+        del request.headers["Authorization"]
+        request.headers["X-Api-Key"] = api_key
+    return request
 
 
 def _is_loopback_endpoint(endpoint: AnyHttpUrl | str | None) -> bool:
@@ -2540,8 +2671,8 @@ __all__ = ["BuiltinConfigurationError", "open_builtin_contexts", "open_builtin_r
 
 async def _initialize_atomic_memory_authority(connection) -> None:
     """Create formal authority storage without importing legacy business data."""
+    from powercontext.builtin.authz.repository import ACCESS_POLICY_HEADS_TABLE, ACCESS_TABLES
     from powercontext.builtin.persistence.schema import create_tables
-    from powercontext.server.authz.repository import ACCESS_POLICY_HEADS_TABLE, ACCESS_TABLES
 
     await create_tables(connection, ACCESS_TABLES)
     if connection.dialect.name == "sqlite":

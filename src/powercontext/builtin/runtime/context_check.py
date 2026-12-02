@@ -48,6 +48,7 @@ _SEND_PURPOSE = "context-check.before_send"
 _RELEASE_PURPOSE = "context-check.before_release"
 _MARKERS = ("BEGIN_POWERCONTEXT_PREPARED_CONTEXT_V1", "BEGIN_POWERCONTEXT_PREPARED_TEXT_V1")
 _ALLOWED_HEADERS = frozenset({"content-type", "anthropic-version", "anthropic-beta"})
+_GOOGLE_LOCATION = re.compile(r"^/request/contents/(0|[1-9][0-9]*)/parts/(0|[1-9][0-9]*)/text$")
 _MESSAGE_LOCATION = re.compile(r"^/(messages|input)/(0|[1-9][0-9]*)/content(?:/(0|[1-9][0-9]*)/text)?$")
 
 
@@ -97,6 +98,11 @@ class PreparedContextLocation(_CheckModel):
     location: ModelJsonTextLocation
 
 
+class UpstreamResponsePayload(_CheckModel):
+    content_type: str = Field(min_length=1, max_length=1024, pattern=r"^[^\r\n]+$", strict=True)
+    body: str = Field(min_length=2, max_length=MAX_CHECK_BODY_BYTES, strict=True)
+
+
 class CheckContextBeforeSend(_CheckModel):
     phase: Literal["before_send"]
     target_profile: str = Field(min_length=1, max_length=128, strict=True)
@@ -112,6 +118,7 @@ class CheckContextBeforeRelease(_CheckModel):
     payload: ModelJsonPayload
     request_binding: str = Field(min_length=1, max_length=65536, strict=True)
     completion: Literal["complete"]
+    upstream_payload: UpstreamResponsePayload | None = None
 
 
 CheckContextRequest: TypeAlias = Annotated[
@@ -132,6 +139,8 @@ class ContextCheckResult(_CheckModel):
     valid_until: datetime
     correlate_until: datetime | None = None
     binding: str | None = None
+    target_endpoint: str | None = None
+    target_protocol: str | None = None
 
 
 def _fingerprint(config: InferenceProtectionConfig) -> str:
@@ -162,9 +171,37 @@ def _withheld(
     )
 
 
-def _message_text(
+def _codeassist_message_text(
+    body: dict[str, object], location: ModelJsonTextLocation
+) -> tuple[str, tuple[int, int, int]]:
+    match = _GOOGLE_LOCATION.fullmatch(location.pointer)
+    if match is None:
+        raise InvalidRuntimeRequestError("context-location-unsupported")
+    request = body.get("request")
+    contents = request.get("contents") if isinstance(request, dict) else None
+    index, part_index = map(int, match.groups())
+    if not isinstance(contents, list) or index >= len(contents):
+        raise InvalidRuntimeRequestError("context-location-invalid")
+    content = contents[index]
+    if not isinstance(content, dict) or content.get("role") != "user":
+        raise InvalidRuntimeRequestError("context-location-trust")
+    parts = content.get("parts")
+    if not isinstance(parts, list) or part_index >= len(parts):
+        raise InvalidRuntimeRequestError("context-location-invalid")
+    part = parts[part_index]
+    text = part.get("text") if isinstance(part, dict) and set(part) == {"text"} else None
+    if not isinstance(text, str):
+        raise InvalidRuntimeRequestError("context-location-trust")
+    return text, (index, part_index, location.start_byte)
+
+
+def _message_text(  # noqa: C901 - protocol-specific text locations retain role and part trust checks
     body: dict[str, object], location: ModelJsonTextLocation, protocol: str
 ) -> tuple[str, tuple[int, int, int]]:
+    if protocol in {"google-codeassist", "google-codeassist-chat"}:
+        return _codeassist_message_text(body, location)
+    if protocol == "claude-cli-prompt":
+        protocol = "openai-chat"
     match = _MESSAGE_LOCATION.fullmatch(location.pointer)
     if match is None:
         raise InvalidRuntimeRequestError("context-location-unsupported")
@@ -216,7 +253,9 @@ def _require_unsplit_markers(parts: Iterable[object]) -> None:
     tail = ""
     for part in parts:
         text = part if isinstance(part, str) else None
-        if isinstance(part, dict) and part.get("type") in ("text", "input_text", "output_text"):
+        if isinstance(part, dict) and (
+            part.get("type") in ("text", "input_text", "output_text") or set(part) <= {"text", "thought"}
+        ):
             text = part.get("text")
         if not isinstance(text, str):
             tail = ""
@@ -283,7 +322,10 @@ async def _validate_prepared(
     profile = config.targets[request.target_profile]
     if profile.require_prepared_contexts and not request.prepared_contexts:
         raise InvalidRuntimeRequestError("context-binding-required")
-    body = parse_model_json(request.payload.body.encode("utf-8"), max_depth=config.max_json_depth)
+    try:
+        body = parse_model_json(request.payload.body.encode("utf-8"), max_depth=config.max_json_depth)
+    except (ValueError, RecursionError):
+        raise InvalidRuntimeRequestError("context-payload-invalid") from None
     previous: tuple[int, int, int] | None = None
     locations: dict[str, list[tuple[int, int]]] = {}
     expiry: datetime | None = None
@@ -337,6 +379,19 @@ async def _correlate(
         await validate_reuse(binding)
 
 
+def _bounded_payload_bodies(request: CheckContextRequest, config: InferenceProtectionConfig) -> tuple[bytes, bytes]:
+    upstream = request.upstream_payload if isinstance(request, CheckContextBeforeRelease) else None
+    try:
+        body = request.payload.body.encode("utf-8")
+        upstream_body = upstream.body.encode("utf-8") if upstream is not None else b""
+    except UnicodeEncodeError:
+        raise InvalidRuntimeRequestError("context-payload-encoding") from None
+    limit = config.max_payload_bytes if request.phase == "before_send" else config.max_response_bytes
+    if len(body) + len(upstream_body) > min(limit, MAX_CHECK_BODY_BYTES):
+        raise ContextCheckTooLargeError
+    return body, upstream_body
+
+
 async def check_context(
     request: CheckContextRequest,
     *,
@@ -346,23 +401,32 @@ async def check_context(
     binding_identity: str,
     now: datetime,
     validate_reuse: Callable[[str], Awaitable[ValidatedContextReuse]],
+    resolve_target: bool = False,
 ) -> ContextCheckResult:
     """Check complete final bytes under current authorization supplied by the owner."""
     now = now.astimezone(UTC)
-    try:
-        body = request.payload.body.encode("utf-8")
-    except UnicodeEncodeError:
-        raise InvalidRuntimeRequestError("context-payload-encoding") from None
-    limit = config.max_payload_bytes if request.phase == "before_send" else config.max_response_bytes
-    if len(body) > min(limit, MAX_CHECK_BODY_BYTES):
-        raise ContextCheckTooLargeError
-    if config.mode != "enforcing":
-        return _withheld(request, config, now, "enforcement-not-configured")
+    body, upstream_body = _bounded_payload_bodies(request, config)
+    upstream = request.upstream_payload if isinstance(request, CheckContextBeforeRelease) else None
+    if request.target_profile not in config.targets:
+        return _withheld(request, config, now, "target_unsupported")
     policy = PrivacyPolicy(config)
-    assessed = policy.inspect_json(
-        body, phase=request.phase, target_profile=request.target_profile, headers=request.payload.headers
+    # Match the existing transport: observation modes do not inspect responses.
+    assessed = (
+        policy.inspect_json(
+            body, phase=request.phase, target_profile=request.target_profile, headers=request.payload.headers
+        )
+        if policy.enforcing or request.phase == "before_send"
+        else policy.decision(request.phase, "allow")
     )
-    if assessed.decision != "allow" or not assessed.coverage.complete:
+    if policy.enforcing and upstream is not None:
+        from powercontext.builtin.inference.carrier_checks import inspect_upstream_response
+
+        original = inspect_upstream_response(
+            policy, upstream_body, {"content-type": upstream.content_type}, request.target_profile
+        )
+        if original.decision != "allow" or not original.coverage.complete:
+            assessed = original
+    if policy.enforcing and (assessed.decision != "allow" or not assessed.coverage.complete):
         return ContextCheckResult(
             phase=request.phase,
             decision=assessed.decision if assessed.decision != "allow" else "withhold",
@@ -402,8 +466,11 @@ async def check_context(
         "valid_until": deadline.isoformat(),
     }
     if isinstance(request, CheckContextBeforeSend):
+        target = config.targets[request.target_profile]
         granted["prepared_bindings"] = [item.binding for item in request.prepared_contexts]
+        granted["endpoint"] = target.endpoint
     else:
+        target = None
         granted["request_digest"] = sha256(request.request_binding.encode()).hexdigest()
     try:
         binding = codec.seal(
@@ -416,9 +483,12 @@ async def check_context(
     return ContextCheckResult(
         phase=request.phase,
         decision="allow",
-        coverage=assessed.coverage,
+        reason_codes=assessed.reason_codes,
+        coverage=assessed.coverage if policy.enforcing else PrivacyCoverage(complete=False),
         policy_version=config.policy_version,
         valid_until=deadline,
         correlate_until=correlate_until,
         binding=binding,
+        target_endpoint=target.endpoint if resolve_target and target is not None else None,
+        target_protocol=target.protocol if resolve_target and target is not None else None,
     )

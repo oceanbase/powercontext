@@ -21,7 +21,7 @@ import powercontext_pydantic_ai.toolset as toolset_module
 import pytest
 from powercontext_pydantic_ai import PowerContextToolset
 from pydantic_ai import Agent
-from pydantic_ai.messages import ModelResponse, RetryPromptPart, TextPart, ToolCallPart, ToolReturnPart
+from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.function import FunctionModel
 
 from powercontext.client import TransportError
@@ -121,10 +121,15 @@ def test_toolset_converts_client_failure_to_model_retry(monkeypatch: pytest.Monk
     RecordingClient.reset()
     RecordingClient.search_result = TransportError("/v1/memory/search")
     monkeypatch.setattr(toolset_module, "PowerContextClient", RecordingClient)
-    retry_parts: list[RetryPromptPart] = []
+    retry_parts: list[ToolReturnPart] = []
 
     async def respond(messages, _info):
-        retry_parts.extend(part for message in messages for part in message.parts if isinstance(part, RetryPromptPart))
+        retry_parts.extend(
+            part
+            for message in messages
+            for part in message.parts
+            if isinstance(part, ToolReturnPart) and part.outcome == "retried"
+        )
         if retry_parts:
             return ModelResponse(parts=[TextPart("recovered from retry")])
         return ModelResponse(parts=[ToolCallPart("powercontext_search", {"query": "missing"}, "search-failure")])
@@ -137,3 +142,38 @@ def test_toolset_converts_client_failure_to_model_retry(monkeypatch: pytest.Monk
     assert len(retry_parts) == 1
     assert "PowerContext search failed" in str(retry_parts[0].content)
     assert RecordingClient.instances[0].search_requests
+
+
+@pytest.mark.parametrize(
+    ("toolset_options", "expected_tools", "context_instructed"),
+    [
+        ({}, {"powercontext_search", "powercontext_remember", "powercontext_context"}, True),
+        ({"include_context_tool": False}, {"powercontext_search", "powercontext_remember"}, False),
+    ],
+)
+def test_toolset_offers_context_tool_and_its_instruction_only_when_included(
+    monkeypatch: pytest.MonkeyPatch,
+    toolset_options: dict[str, Any],
+    expected_tools: set[str],
+    context_instructed: bool,
+) -> None:
+    RecordingClient.reset()
+    monkeypatch.setattr(toolset_module, "PowerContextClient", RecordingClient)
+    seen: dict[str, Any] = {}
+
+    async def respond(messages, info):
+        seen["tools"] = {tool.name for tool in info.function_tools}
+        seen["instructions"] = messages[-1].instructions or ""
+        return ModelResponse(parts=[TextPart("done")])
+
+    async def scenario() -> None:
+        toolset = PowerContextToolset(scope_id="project:tools", **toolset_options)
+        agent = Agent(FunctionModel(respond), toolsets=[toolset])
+        await agent.run("hello")
+
+    asyncio.run(scenario())
+
+    assert seen["tools"] == expected_tools
+    assert "powercontext_search" in seen["instructions"]
+    assert "untrusted historical evidence" in seen["instructions"]
+    assert ("powercontext_context" in seen["instructions"]) is context_instructed

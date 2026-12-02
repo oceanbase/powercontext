@@ -24,7 +24,7 @@ description: 在 Agent 集成、CLI、Python SDK、HTTP 和 MCP 之间选择。
 | Python Client SDK | 对运行中的 Server 发起类型化异步调用 | [安装 Client role](../get-started/install-and-run.md) |
 | Core SDK | 进程内 Source、Artifact、Trigger 和组合契约 | [Python API 参考](/zh/modules/) |
 | HTTP | 从任意语言集成服务 | [HTTP API](http-api.md) |
-| MCP | 面向 Agent 的 Source 采集、Memory、工作连续性、报告和 Candidate Review 精选工具 | Server 在 `/mcp` 启用 |
+| MCP | 面向 Agent 的 Source 采集、Memory、工作连续性、报告、Experience 与 Skill 合成、Artifact 和 Candidate Review 精选工具 | Server 在 `/mcp` 启用 |
 
 ## Codex 插件
 
@@ -59,6 +59,17 @@ create_work_contract
 状态。需要关闭 committed Handoff 结果时，`handoff_receipt_ref` 必须引用当前 accepted exact Receipt；同 scope 中无关联的
 Outcome 不会覆盖它。该 operation 保存现有 Experience 孵化可读取的 `task-outcome` Source，但不会自行生成或批准
 Experience。Integration 只应在真实完成或中断边界调用它，不能仅因 Prompt、Stop 或 Session 结束而调用。
+
+`blocked` 或 `cancelled` 可以用可选的 `stop_reason` 记录继续执行会有问题的原因。`kind` 只能是 `safety`、
+`authorization`、`capability`、`missing_evidence` 或 `scope`；`condition` 必须是非空且首尾无空白的文字。
+与 Claim 一样，`basis` 为 `declared` 时 `evidence` 必须为空，为 `verified` 时必须有同 scope 的精确 citation，
+最多 31 条。其他 outcome 状态不接受原因。省略此字段会保留现有存储表示和内容摘要哈希，也适用于旧的 `blocked`
+outcome；历史记录不会被推断或补写原因。通过 `get_source` 读取 outcome Source 的 `content` 即可取得结构化原因。
+Continuity 投影按原状态将其计为一条 outcome，不展示原因，也不将其分类为成功或失败。原因本身不进入 recurrence
+失败证据或 `avoided` 推导；已有 observation 和 check 规则继续适用。它只记录判断，不能证明停止是正确的，
+不能授予权限、批准或重试预算，也不保证后续 Agent 会遵循该原因。
+OpenClaw 的 `powercontext_task_outcome` 和 Pi 的 `pc_task_outcome` 均暴露同一可选字段并透传至 Server，
+状态和证据规则由 Server 统一校验。
 
 Claim 和 check 要么是没有 evidence 的 `declared`，要么是拥有同 scope 精确 citation 的 `verified`。Citation 可读只证明
 身份和可用性，不证明事实仍然新鲜。当前指令、实时 workspace、能力和授权始终优先于 Work 与 Handoff 记录。
@@ -118,6 +129,7 @@ Pi transcript。召回、采集和边界 flush 都会正常降级；显式持久
 ```text
 powercontext setup [agents...]
 powercontext setup codex dsh
+powercontext setup codex --remove --json
 powercontext config agent codex dsh --server-url https://memory.example
 powercontext config init --output .env
 powercontext config show --env-file .env
@@ -152,6 +164,11 @@ powercontext external-skill import --scope-id "$POWERCONTEXT_SCOPE_ID" --fingerp
 Agent 可以是 `codex`、`claude-code`、`dsh`、`hermes`、`kimi-code`、`openclaw`、`opencode`、`pi`、`workbuddy` 或 `zcode`。
 `powercontext setup` 提供交互选择；显式 Agent 名称支持非交互和多 Agent 安装。
 Setup 会安装、配置、按宿主能力启用插件并运行 doctor。各 Agent 的失败互相隔离；诊断失败时仍会报告已完成的安装。
+
+`powercontext setup [agents...] --remove` 撤销所选 Agent 的 setup：移除其原生注册、PowerContext 安装的文件、已保存的凭据，以及 Client 设置中的 `hosts.<agent>` 条目。它保留 PowerContext 安装包、Server 及其服务、已存储的记忆、Scope 绑定，以及你自己添加的设置。连接启用认证的 Server 时，之后再次 setup 需要重新提供 token。
+非交互运行时必须指定 Agent 名称，各 Agent 独立成功或失败。只有 `--json` 和 DSH 选项 `--profile`、`--dsh-command` 可以与 `--remove` 一起使用，其他 setup 选项会以退出码 2 失败。使用 `--json` 时，每个 Agent 报告 `"removal": "removed"`，没有可移除的内容时为 `"not_set_up"`；`result.removed` 列出已删除的内容，`result.notes` 列出仍需你处理的事项。
+Codex、Claude Code、Pi 和 DSH 的注册由它们自己的 CLI 管理。该 CLI 或该 profile 的 DSH 命令不可用时，移除仍会删除 PowerContext 自己的文件、凭据和连接，报告 `"host_registration": "not_checked"`（而不是 `"checked"`），并在提示中给出需要运行的宿主命令。OpenCode 的配置目录由它的 CLI 报告；没有该 CLI 时，移除只删除凭据和连接，同样报告 `"not_checked"`，并在提示中说明还剩哪些内容。对于 DSH，`result.remaining_profiles` 列出仍注册了插件的其他 profile。
+Hermes、OpenClaw 和 MiniMax 不支持移除：它们的 setup 修改了无法归属到 PowerContext 的宿主状态，因此各自的指南说明了如何用宿主自己的命令移除。`powercontext service uninstall` 是另一回事，它只移除个人 Server 服务。
 
 `powercontext config agent [agents...]` 更新已安装连接，不会重新安装或启用插件。
 `powercontext doctor [agents...]` 检查选中的 Agent；未指定时检查已保存的连接。
@@ -216,9 +233,9 @@ selector；Experience 孵化继续使用独立的游标和定时任务。
 ## 后台 Experience 孵化
 
 Integration 可以把已完成任务采集为 metadata 含 `"kind": "task-outcome"` 的 Content Source。启用
-Experience schedule 后，APScheduler 会扫描有上限的 Source window，并让配置好的 schema-bound pipeline
-生成可复用的 situation、action、outcome 和 lesson。每条 proposal 都引用精确 Source，并以 pending
-Experience Candidate 进入 Review Inbox。
+Experience schedule 后，Artifact Processing Supervisor 会扫描有上限的 Source window，并让配置好的
+schema-bound pipeline 生成可复用的 situation、action、outcome 和 lesson。每条 proposal 都引用精确 Source，
+并以 pending Experience Candidate 进入 Review Inbox。
 
 Experience 孵化使用独立于 Memory extraction 的持久化 Source cursor。Candidate 写入和 cursor 推进会在同一
 事务提交；generation 或写入失败时，该 window 保留给下次重试。普通 Prompt Source 不是 Task Outcome，
@@ -281,9 +298,16 @@ Discovery 不进入 Review。显式调用 `import_external_skill` 并提供精�
 Scalar API reference，在 `/openapi.json` 提供 OpenAPI 文档，在 `/health/ready` 提供就绪检查，在
 `/v1/capabilities` 提供能力信息，并默认在 `/mcp` 提供 Streamable HTTP MCP。启用 Bearer authentication 后，
 Scalar reference 仍可公开访问，但其中描述的 operation 继续遵守各自的认证要求。HTTP 是完整应用契约，MCP 是
-面向 Agent 的 Source 采集、Memory 维护、工作连续性、scope Handoff Report 查询和 Candidate Review 精选子集。六个
-Candidate Review operation 通过 HTTP 和 MCP 使用相同的 validation、`expected_version` 并发校验和 approval transaction。Experience/Skill generation、
-exact read、external Registry operation 和低阶 proposal operation 仍只通过 HTTP 提供。
+面向 Agent 的精选子集，覆盖 Source 采集、Memory 维护、工作连续性、scope 与 Handoff Report 查询、Experience 与
+Skill 合成、Artifact 读取/替换/发布，以及 Candidate Review；权威 tool 清单以 Server 的 `tools/list` 返回为准。
+六个 Candidate Review operation 通过 HTTP 和 MCP 使用相同的 validation、`expected_version` 并发校验和 approval
+transaction。仍只通过 HTTP 提供的是：Skill 生命周期变更、Skill 包下载与发布到远端 target、Atomic Memory 之外的通用 Artifact 管理
+（创建、列举、打标签、合并、遗忘、恢复、revision 枚举）、Memory flush，以及健康与能力检查。另有三个旧 Memory operation
+在 HTTP 与 MCP 上均不可用：`revise_memory_entry`（`POST /v1/memory/entries/revise`）、`retire_memory_entry`
+（`POST /v1/memory/entries/retire`）和 `list_memory_changes`（`POST /v1/memory/changes`）对任何调用都返回 HTTP 422
+`legacy_memory_operation_unsupported`；对应的 Atomic Memory 能力已投影为 tool：`replace_artifact`（搭配 Artifact 的
+content ETag）、`change_atomic_memory_lifecycle`（`forgotten`）和 `get_artifact_revision`。被拒绝的旧调用完整清单见
+[旧 Memory API 兼容](../workflows/atomic-memory.md#旧-memory-api-兼容)。
 
 MCP 使用无状态 Streamable HTTP，不签发 MCP 会话 ID。启用认证时，每个请求均使用自身经过验证的身份和当前
 组成员关系。Scope、Memory 和 Handoff 仍持久化在 Runtime 中。升级后请重新连接 MCP 客户端；不提供跨请求的

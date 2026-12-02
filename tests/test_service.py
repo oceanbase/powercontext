@@ -1311,6 +1311,49 @@ def test_launchd_loaded_registration_requires_matching_path_arguments_and_metada
     assert adapter.loaded_registration().state is ManagerOwnershipState.FOREIGN
 
 
+@pytest.mark.parametrize("padding", [1, 2], ids=["single-padding", "double-padding"])
+def test_launchd_loaded_registration_reads_metadata_with_consumed_equals(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    padding: int,
+) -> None:
+    """`launchctl` echoes `=`-terminated values as `NAME=value =>` and drops the padding."""
+    adapter = LaunchdUserAdapter(home=tmp_path, uid=501)
+    base = _definition(tmp_path)
+    definition: ServiceDefinition | None = None
+    metadata = ""
+    for suffix in range(3):
+        candidate = replace(base, data_dir=f"{base.data_dir}{'x' * suffix}")
+        encoded = encode_metadata(candidate)
+        if encoded.endswith("=" * padding) and not encoded.endswith("=" * (padding + 1)):
+            definition, metadata = candidate, encoded
+            break
+    assert definition is not None
+
+    arguments = plistlib.loads(adapter.render(definition))["ProgramArguments"]
+    rendered_arguments = "\n".join(f"    {value}" for value in arguments)
+    echoed_metadata = metadata.rstrip("=")
+    output = (
+        f"path = {adapter.artifact_path}\n"
+        f"program = {arguments[0]}\n"
+        "arguments = {\n"
+        f"{rendered_arguments}\n"
+        "}\n"
+        "environment = {\n"
+        "    POWERCONTEXT_SERVICE_OWNED => true\n"
+        f"    POWERCONTEXT_SERVICE_METADATA={echoed_metadata} =>\n"
+        "}\n"
+        "state = running\n"
+    )
+    monkeypatch.setattr(
+        adapter,
+        "_run",
+        Mock(return_value=subprocess.CompletedProcess(["launchctl"], 0, output, "")),
+    )
+
+    assert adapter.loaded_registration().state is ManagerOwnershipState.OWNED
+
+
 def test_launchd_loaded_registration_recognizes_an_intact_legacy_definition(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1852,7 +1895,7 @@ def test_service_launcher_hands_control_to_the_foreground_server_runner(
 ) -> None:
     run_server = Mock()
     monkeypatch.setattr(
-        service_launcher,
+        service_probe,
         "probe_server",
         lambda _endpoint: ProbeResult(ProbeState.UNREACHABLE, "not listening"),
     )
@@ -1879,7 +1922,7 @@ def test_service_launcher_rejects_uds_before_probing_or_starting(
     definition = _definition(tmp_path, env_file=load_protected_environment_file(environment).identity)
     probe = Mock()
     run_server = Mock()
-    monkeypatch.setattr(service_launcher, "probe_server", probe)
+    monkeypatch.setattr(service_probe, "probe_server", probe)
     monkeypatch.setattr("powercontext.server.cli._run_configured_server", run_server)
 
     exit_code = service_launcher.main(definition.launcher_arguments()[3:])
@@ -1901,7 +1944,7 @@ def test_service_launcher_pins_the_recorded_data_directory(
     recorded_data = tmp_path / "recorded-data"
     observed_data: list[Path] = []
     monkeypatch.setattr(
-        service_launcher,
+        service_probe,
         "probe_server",
         lambda _endpoint: ProbeResult(ProbeState.UNREACHABLE, "not listening"),
     )
@@ -1927,7 +1970,7 @@ def test_service_launcher_does_not_start_over_an_existing_powercontext_server(
 ) -> None:
     run_server = Mock()
     monkeypatch.setattr(
-        service_launcher,
+        service_probe,
         "probe_server",
         lambda endpoint: ProbeResult(ProbeState.LIVE, f"{endpoint} status=ok"),
     )
@@ -1946,7 +1989,7 @@ def test_service_launcher_can_redirect_server_output_to_owned_log_files(
     stdout_path = tmp_path / "logs" / "server.stdout.log"
     stderr_path = tmp_path / "logs" / "server.stderr.log"
     monkeypatch.setattr(
-        service_launcher,
+        service_probe,
         "probe_server",
         lambda _endpoint: ProbeResult(ProbeState.UNREACHABLE, "not listening"),
     )
@@ -1985,7 +2028,7 @@ def test_service_launcher_uses_bounded_file_logging_for_redirected_output(tmp_pa
         tmp_path, data_dir=str(tmp_path), env_file=load_protected_environment_file(environment).identity
     )
     monkeypatch.setattr(
-        service_launcher, "probe_server", lambda _endpoint: ProbeResult(ProbeState.UNREACHABLE, "not listening")
+        service_probe, "probe_server", lambda _endpoint: ProbeResult(ProbeState.UNREACHABLE, "not listening")
     )
     monkeypatch.setattr(
         "powercontext.server.cli._run_configured_server", lambda settings: observed.append(settings.logging)

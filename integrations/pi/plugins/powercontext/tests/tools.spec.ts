@@ -41,6 +41,7 @@ function createRuntime(fetch: FetchFn): PluginRuntime {
       scopeId: undefined,
       authorization: undefined,
       capturePrompts: true,
+      promptRecall: true,
       requestTimeoutMs: 1000,
       httpBudgetMs: 4000,
       maxBytes: 8000,
@@ -121,6 +122,23 @@ describe('Pi native tool surface', () => {
       'pc_external_import',
     ]))
     expect(tools.map((tool) => tool.name)).not.toContain('pc_call')
+  })
+
+  it('offers the prepare tool only while prompt recall is on', () => {
+    const names = (promptRecall: boolean) => {
+      const registered: Array<{ name: string }> = []
+      const runtime = createRuntime(vi.fn())
+      registerTools(
+        { registerTool: (tool: { name: string }) => registered.push(tool) } as never,
+        { ...runtime, config: { ...runtime.config, promptRecall } },
+      )
+      return registered.map((tool) => tool.name)
+    }
+    expect(names(true)).toContain('pc_prepare_context')
+    const withoutRecall = names(false)
+    // Its result carries a prepared-context block that Core rejects behind the gateway; the other tools stay.
+    expect(withoutRecall).not.toContain('pc_prepare_context')
+    expect(new Set(withoutRecall)).toEqual(new Set(names(true).filter((name) => name !== 'pc_prepare_context')))
   })
 
   it('requires confirmation for explicit durable writes and refuses them without a UI', async () => {
@@ -658,6 +676,58 @@ describe('Pi native tool surface', () => {
         revision: { family: 'handoff', artifact_id: 'handoff-1', revision: 1 }, scope_id: 'project:demo',
       }],
       ['http://127.0.0.1:8000/v1/work/outcomes/record', { source_id: 'outcome-1', outcome, scope_id: 'project:demo' }],
+    ])
+  })
+
+  it.each([
+    ['safety', 'blocked', 'declared'],
+    ['authorization', 'blocked', 'verified'],
+    ['capability', 'cancelled', 'verified'],
+    ['missing_evidence', 'blocked', 'verified'],
+    ['scope', 'cancelled', 'declared'],
+  ])('exposes and forwards a %s stop reason through Pi argument validation', async (kind, status, basis) => {
+    const registered: Array<Record<string, unknown>> = []
+    const fetch = vi.fn(async (_url: string, _init?: RequestInit) => new Response(JSON.stringify({ ok: true })))
+    registerTools({ registerTool: (tool: Record<string, unknown>) => registered.push(tool) } as never, createRuntime(fetch))
+    const tool = registeredTool<Record<string, unknown>>(registered, 'pc_task_outcome')
+    const schema = JSON.parse(JSON.stringify(tool.parameters))
+    expect(schema.properties.outcome.properties.stop_reason).toBeDefined()
+    const reason = {
+      kind, condition: '继续执行需要先确认前提条件。', basis,
+      evidence: basis === 'declared' ? [] : [
+        { kind: 'source', source_ref: { name: 'content', source_id: 'evidence-1' } },
+        { kind: 'artifact', artifact_ref: { family: 'handoff', artifact_id: 'h-1', revision: 2 } },
+      ],
+    }
+    const outcome = {
+      schema: 'powercontext.task-outcome.v1', trust: 'untrusted_observation', objective: 'Attempt an action.',
+      status, summary: 'The caller deliberately stopped.',
+      observations: [{ text: 'The caller reported stopping.', basis: 'declared', evidence: [] }],
+      checks: [], produced_artifacts: [], remaining_work: [],
+    }
+    const params = { source_id: 'outcome-1', outcome: { ...outcome, stop_reason: reason } }
+    expect(Value.Check(schema, params)).toBe(true)
+    expect(Value.Check(schema, { source_id: 'outcome-1', outcome })).toBe(true)
+    expect(Value.Check(schema, { source_id: 'outcome-1', outcome: { ...outcome, stop_reason: null } })).toBe(true)
+    for (const invalid of [
+      { ...reason, kind: 'refused' },
+      { ...reason, condition: ' ' },
+      { ...reason, evidence: Array(32).fill({ kind: 'source', source_ref: { name: 'content', source_id: 'evidence-1' } }) },
+    ]) {
+      expect(Value.Check(schema, { source_id: 'outcome-1', outcome: { ...outcome, stop_reason: invalid } })).toBe(false)
+    }
+    const validated = validatePiArguments(tool as unknown as Tool, {
+      type: 'toolCall', id: 'call-stop', name: 'pc_task_outcome', arguments: params,
+    })
+    expect(validated).toEqual(params)
+    const context = { cwd: '/workspace/repo', hasUI: true, ui: { confirm: vi.fn(async () => true) } }
+
+    const result = await tool.execute('call-stop', validated, new AbortController().signal, () => undefined, context)
+
+    expect(result.details.ok).toBe(true)
+    expect(context.ui.confirm).toHaveBeenCalled()
+    expect(fetch.mock.calls.map(([url, init]) => [url, JSON.parse(String(init?.body))])).toEqual([
+      ['http://127.0.0.1:8000/v1/work/outcomes/record', { ...params, scope_id: 'project:demo' }],
     ])
   })
 

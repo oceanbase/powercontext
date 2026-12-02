@@ -13,6 +13,25 @@ description: 为日志、指标和 Trace 添加运行事件，保持字段一致
 Desktop 宿主的进程内测量与原生安全导出遵循独立的 [Desktop 会话观察契约](desktop-session-observations.md)，
 不会配置 Server 日志或 tracing。
 
+## 只读处理状态检查
+
+`ProcessingStatusApplication` 是后端检查层，不提供公开 HTTP 端点。Dashboard 的自动处理状态区通过当前请求上下文读取，
+在一致快照内验证 Scope 权限并完成审计；使用 `include_dream=False` 排除 Dream 待办和历史。
+不传请求上下文的嵌入式调用方仍必须执行既有的当前 Scope 读取授权。它在 Runtime 生命周期保护下开启一致读快照，不进入会 flush usage
+的 scoped operation，不派发工作、不调用 readiness 或模型，也不物化 legacy 诊断记录。
+
+| 路径 | 权威证据 | 含义 |
+|---|---|---|
+| Memory / Atomic Memory、Experience、Profile Source 窗口 | `SourceCursorRepository`、journal head | 只表示输入消费；position 与 intent generation 不是同一单位。 |
+| invocation 进度 | 通过 `project_processing_observation` 投影的 processing intents | requested/handled、dirty/clean 计数；确认调用不证明产物发布。 |
+| Topic Memory | 当前 cursor/head/target、budget、匹配的持久化 block 与 lease | 只读 frontier 投影；legacy 耗尽不伪造 block ID 或失败时间。 |
+| Dream 路径（含 tag revision） | 按 Family 过滤的持久化 run 和独立 pending 查询 | 历史结果及结果引用；失败不等于当前持久阻塞，running 记录不证明 executor 存活。 |
+| executor 可见性 | 针对准确 Scope 与 binding 的 `observe_scope` | 独立、带时间戳的进程内观测；重启后或外部 worker 的缺失观测保持 unavailable。 |
+
+最新十条 Dream 记录是有界历史窗口，不是待处理工作数量。查询先按 operation 或 tag target Family 过滤再限制条数。
+独立查询 pending 工作，避免新成功记录掩盖旧 queued run。显式操作 Family 的 Source 消费不适用；缺失观测不变成零
+或 healthy。不计算产物完成百分比。HTTP 契约以及 Dashboard 状态分节/详情展示是独立交付，不由此检查层提供。
+
 ## 新增 operational event
 
 使用 module logger 和 `powercontext._logging.log_safely`。Message 使用固定文本，批准的诊断值放入 structured fields。
@@ -157,3 +176,8 @@ Listener 启动预算不包含首次建表与索引创建。CI 在分片 artifac
 `background-metrics/background.log` 中保留日志；该组只有一个 node，因此日志位于
 shard `0`。启动失败时输出 child return code 和有界 log tail。此步骤通过后，才能认定
 backend 验收通过。未设置 backend 变量时，默认测试会跳过此用例。
+
+## 上下文历史
+
+内置 Server 尝试将每次被观察的 prepare 执行保存到[上下文诊断](dashboard.md#上下文诊断)说明的独立存储，
+可以保留原始 prepare query、准确的最终上下文正文及各阶段实际候选文本。它不允许在日志、指标或 Trace 中记录正文和 query，也不改变公开 Receipt 格式或宿主响应。

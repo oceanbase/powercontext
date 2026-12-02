@@ -20,13 +20,14 @@ import asyncio
 import json
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
-from contextlib import AbstractContextManager, asynccontextmanager, nullcontext
+from contextlib import AbstractAsyncContextManager, AbstractContextManager, asynccontextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from hashlib import sha256
-from pathlib import Path
 from time import perf_counter
+from types import MethodType
 from typing import TYPE_CHECKING, Any, Protocol, TypeVar
 from uuid import uuid4
 
@@ -166,6 +167,7 @@ from powercontext.builtin.persistence.bootstrap_receipts import (
 )
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.skill_publications import SkillPublication
+from powercontext.builtin.processing_diagnostics import observe_processing_failure
 from powercontext.builtin.publication import ArtifactPublicationApplication
 from powercontext.builtin.records import (
     ArtifactCreated,
@@ -174,6 +176,7 @@ from powercontext.builtin.records import (
     ArtifactRevisionPage,
     ArtifactWrite,
     BaseValueConflictError,
+    InvalidBaseAccessRequestError,
     LogicalArtifactRecord,
     RecordService,
     ScopeSummaryPage,
@@ -190,6 +193,7 @@ from powercontext.builtin.runtime._scope_cache import (
     ScopeCacheObserver,
     ScopeEvictor,
 )
+from powercontext.builtin.runtime._source_capture import SourceCaptureCoalescer
 from powercontext.builtin.runtime.artifact_merge import ArtifactMergeApplication
 from powercontext.builtin.runtime.artifact_search import ArtifactSearchService
 from powercontext.builtin.runtime.atomic_memory import (
@@ -211,9 +215,17 @@ from powercontext.builtin.runtime.context_reuse import (
     validate_reuse,
 )
 from powercontext.builtin.runtime.decision_model import DecisionModel
+from powercontext.builtin.runtime.diagnostic_text import (
+    code_text,
+    experience_text,
+    memory_text,
+    profile_text,
+    topic_text,
+)
 from powercontext.builtin.runtime.errors import InvalidRuntimeRequestError, TopicMemoryProcessingUnavailableError
 from powercontext.builtin.runtime.extraction_diagnostics import ExtractionDiagnostics
 from powercontext.builtin.runtime.models import (
+    BUILTIN_CONTEXT_FAMILIES,
     ApproveCandidateRequest,
     BootstrapContext,
     BootstrapContextItem,
@@ -243,6 +255,7 @@ from powercontext.builtin.runtime.models import (
     PrepareContextRequest,
     PrepareContextResult,
     PreparedContext,
+    PreparedContextWithReuse,
     ProposeExperienceRequest,
     ProposeSkillRequest,
     RecordBootstrapDeliveryRequest,
@@ -258,6 +271,7 @@ from powercontext.builtin.runtime.models import (
     SubmitSourceObservation,
     TopicMemoryFlushResult,
 )
+from powercontext.builtin.runtime.prepare_diagnostics import PrepareDiagnosticCapture
 from powercontext.builtin.runtime.prepared_code import PreparedCodeCandidate, code_candidates
 from powercontext.builtin.runtime.prepared_context import (
     PreparedContextBuild,
@@ -360,8 +374,6 @@ from powercontext.errors import SourceConflictError
 from powercontext.sources import ConnectorBinding, SourceDefinitionManifest, SourceRef
 
 if TYPE_CHECKING:
-    from apscheduler.schedulers.asyncio import AsyncIOScheduler
-
     from powercontext.builtin.handoff_report.application import HandoffReportApplication
     from powercontext.builtin.portability import PortableBundleService
     from powercontext.builtin.runtime.artifact_processing import ArtifactProcessingSupervisors
@@ -403,7 +415,6 @@ _MEMORY_SEARCH_LIMIT = "powercontext.memory.search.limit"
 _MEMORY_SEARCH_MODE = "powercontext.memory.search.mode"
 _MEMORY_SEARCH_RESULT_COUNT = "powercontext.memory.search.result_count"
 
-ScopeIds = Callable[[], Awaitable[tuple[str, ...]]]
 ReviewServiceFactory = Callable[[str], ReviewService]
 GenerationServiceFactory = Callable[[str], ReviewedGenerationService]
 ExternalSkillRegistryFactory = Callable[[str], ExternalSkillRegistryService]
@@ -537,8 +548,6 @@ StatisticsServiceFactory = Callable[[str], RelationalScopedStatistics]
 RecallTokenEstimator = Callable[[str, PreparedContextBuild], Awaitable[RecallTokenMeasurement | None]]
 RecallEffortSink = Callable[[RecallEffort], Awaitable[None]]
 Clock = Callable[[], datetime]
-ScheduledSourceRunner = Callable[[str, "BuiltinRuntime"], Awaitable[MemoryFlushResult]]
-ScheduledExperienceRunner = Callable[[str, "BuiltinRuntime"], Awaitable[ExperienceIncubationResult]]
 _MEMORY_SEARCH_ATTEMPTS = 3
 
 
@@ -559,7 +568,6 @@ class _RuntimeStateError(RuntimeError):
             "review": "Candidate Review services are not configured",
             "records": "Base Source and Artifact access is not configured",
             "remote-skill-distribution": "Remote Skill distribution services are not configured",
-            "scheduler": "Built-in Runtime scheduler is already started",
             "scope": "Scope services are not configured",
             "skill-publication": "Managed Skill publication services are not configured",
             "skill-provenance": "Managed Skill provenance services are not configured",
@@ -582,7 +590,34 @@ class ScopedSourceApplication:
     async def capture(self, value: CaptureSource, /) -> SourceReceipt:
         if value.metadata.get("kind") == WORKING_NOTE_SOURCE_KIND:
             raise InvalidRuntimeRequestError("working-note-dedicated-api")
-        return await self._capture(value)
+        if self._runtime._record_service is None:
+            return await self._capture(value)
+        try:
+            async with self._runtime._scope_operation(self.scope_id):
+                try:
+                    capture = ContentCapture.model_validate(
+                        {"source_id": value.source_id, "content": value.content, "metadata": dict(value.metadata)},
+                        strict=True,
+                    )
+                except ValidationError as error:
+                    raise InvalidBaseAccessRequestError("content", "does not match the Source adapter") from error
+                record = await self._runtime._source_captures.capture(
+                    self.scope_id, capture, self._runtime._records(), self._capturing()
+                )
+        except BaseValueConflictError as error:
+            raise SourceConflictError("identity", error.identity) from None
+        return SourceReceipt(
+            source_ref=SourceRef(source_type=record.source_type, source_id=record.source_id), sequence=record.position
+        )
+
+    @asynccontextmanager
+    async def _capturing(self) -> AsyncIterator[None]:
+        # Queue before acquiring the lock, but trace capture only after its wait.
+        async with self._runtime._locked(self.scope_id):
+            with self._runtime._stage(_MEMORY_CAPTURE_STAGE, attributes={}) as span:
+                yield
+                if span is not None:
+                    span.set_attributes({_MEMORY_CAPTURE_SOURCE_COUNT: 1})
 
     async def capture_many(self, values: Sequence[CaptureSource], /) -> tuple[SourceReceipt, ...]:
         """Capture one ordered integration batch with stable Source identities."""
@@ -591,14 +626,17 @@ class ScopedSourceApplication:
             return ()
         if any(value.metadata.get("kind") == WORKING_NOTE_SOURCE_KIND for value in values):
             raise InvalidRuntimeRequestError("working-note-dedicated-api")
-        captures = tuple(
-            ContentCapture(
-                source_id=value.source_id,
-                content=value.content,
-                metadata=value.model_dump(mode="json")["metadata"],
+        try:
+            captures = tuple(
+                ContentCapture(
+                    source_id=value.source_id,
+                    content=value.content,
+                    metadata=value.model_dump(mode="json")["metadata"],
+                )
+                for value in values
             )
-            for value in values
-        )
+        except ValidationError as error:
+            raise InvalidBaseAccessRequestError("content", "does not match the Source adapter") from error
         if self._runtime._record_service is None:
             raise InvalidRuntimeRequestError("batch-capture-unavailable")
         try:
@@ -769,6 +807,13 @@ class ScopedRecordApplication:
                 embedding_purpose=ModelUsagePurpose.MEMORY_INDEXING if family == "atomic-memory" else None,
             ),
             self._runtime._locked(self.scope_id),
+            (
+                observe_processing_failure(
+                    family, f"{family}.create", self.scope_id, storage_location=f"{family}-create-storage"
+                )
+                if family in {"experience", "profile", "prompt", "skill"}
+                else nullcontext()
+            ),
         ):
             return await self._runtime._records().create_artifact(
                 self.scope_id,
@@ -881,6 +926,13 @@ class ScopedRecordApplication:
                 embedding_purpose=ModelUsagePurpose.MEMORY_INDEXING if family == "atomic-memory" else None,
             ),
             self._runtime._locked(self.scope_id),
+            (
+                observe_processing_failure(
+                    family, f"{family}.replace", self.scope_id, storage_location=f"{family}-replace-storage"
+                )
+                if family in {"experience", "profile", "prompt", "skill"}
+                else nullcontext()
+            ),
         ):
             return await self._runtime._records().replace_artifact(
                 self.scope_id,
@@ -928,7 +980,10 @@ class ScopedPromptApplication:
     async def generate_demonstrations(
         self, key: str, request: GeneratePromptDemonstrations, /
     ) -> PromptDemonstrationResult:
-        async with self._runtime._scope_operation(self.scope_id):
+        async with (
+            self._runtime._scope_operation(self.scope_id),
+            observe_processing_failure("prompt", "prompt.generate_demonstrations", self.scope_id),
+        ):
             service = self._runtime._prompt_service
             if service is None:
                 raise PromptError("prompt_customization_unavailable")
@@ -1098,6 +1153,7 @@ class ScopedContextApplication:
         authorize_scopes: Callable[[tuple[str, ...]], Awaitable[None]] | None = None,
         atomic_context: ArtifactSearchExecutionContext | None = None,
         binding_identity: str = "local",
+        diagnostic_sink: Callable[[dict[str, object]], Awaitable[None]] | None = None,
     ) -> PrepareContextResult:
         if (
             request.assembly is not None
@@ -1111,19 +1167,45 @@ class ScopedContextApplication:
                 and not request.include_code
                 and not request.include_reuse
             ):
-                empty = PreparedContextBuilder().empty()
-                return (
-                    self._attach_receipt(request, PreparedContextBuild(context=empty, origins=()), ReceiptEvidence())
-                    if request.include_receipt
-                    else empty
+                # Empty assembly deliberately reads no referenced Scope. Preserve
+                # that short circuit with and without diagnostic capture.
+                capture = PrepareDiagnosticCapture(request, self.scope_id, diagnostic_sink, (self.scope_id,))
+                evidence = (
+                    ReceiptEvidence(diagnostics=diagnostic_sink is not None)
+                    if (request.include_receipt or diagnostic_sink is not None)
+                    else None
                 )
+                empty = self._attach_receipt(
+                    request, PreparedContextBuild(context=PreparedContextBuilder().empty(), origins=()), evidence
+                )
+                await capture.finish(empty, evidence, status="empty")
+                return empty
+
             if authorize_scopes is not None:
                 await authorize_scopes((self.scope_id, *scope.context_references))
             if request.include_reuse:
                 self._require_reuse_scope(scope)
             token = _PREPARE_ATOMIC_CONTEXT.set(atomic_context)
+            capture = PrepareDiagnosticCapture(
+                request, self.scope_id, diagnostic_sink, (self.scope_id, *scope.context_references)
+            )
+            evidence = (
+                ReceiptEvidence(diagnostics=diagnostic_sink is not None)
+                if (request.include_receipt or diagnostic_sink is not None)
+                else None
+            )
             try:
-                return await self._prepare(request, scope, binding_identity=binding_identity)
+                result = await self._prepare(request, scope, binding_identity=binding_identity, evidence=evidence)
+            except asyncio.CancelledError:
+                await capture.finish(None, evidence, status="cancelled")
+                raise
+            except Exception as error:
+                await capture.finish(None, evidence, status="failed", error=error)
+                raise
+            else:
+                prepared = result.context if isinstance(result, PreparedContextWithReuse) else result
+                await capture.finish(prepared, evidence, status=prepared.status)
+                return result
             finally:
                 _PREPARE_ATOMIC_CONTEXT.reset(token)
 
@@ -1165,6 +1247,7 @@ class ScopedContextApplication:
         binding_identity: str = "local",
         atomic_context: ArtifactSearchExecutionContext | None = None,
         authorize_scopes: Callable[[tuple[str, ...]], Awaitable[None]] | None = None,
+        resolve_target: bool = False,
     ) -> ContextCheckResult:
         """Admit final bytes without retrieving or changing the current context."""
         async with self._runtime._scope_operation(self.scope_id):
@@ -1187,12 +1270,18 @@ class ScopedContextApplication:
                 binding_identity=binding_identity,
                 now=self._runtime._clock(),
                 validate_reuse=validate,
+                resolve_target=resolve_target,
             )
 
     async def _prepare(
-        self, request: PrepareContextRequest, scope: ScopeDescriptor, /, *, binding_identity: str = "local"
+        self,
+        request: PrepareContextRequest,
+        scope: ScopeDescriptor,
+        /,
+        *,
+        binding_identity: str = "local",
+        evidence: ReceiptEvidence | None,
     ) -> PrepareContextResult:
-        evidence = ReceiptEvidence() if request.include_receipt else None
         token = bind_receipt_evidence(evidence)
         try:
             build, effort = await self._prepare_build(request, scope)
@@ -1253,6 +1342,8 @@ class ScopedContextApplication:
         """Expose only explicitly requested diagnostics and current reuse proof."""
         context = self._attach_receipt(request, build, evidence)
         if request.include_reuse:
+            if evidence is not None:
+                evidence.active_stage = "context.reuse"
             atomic = self._runtime.atomic_memory
             return await prepare_reuse(
                 None if atomic is None else atomic.for_scope(self.scope_id),
@@ -1272,9 +1363,33 @@ class ScopedContextApplication:
     ) -> PreparedContext:
         if evidence is None:
             return build.context
+        if evidence.diagnostics:
+            evidence.selected_count = len(build.origins) + len(build.code_origins)
+            sections = request.assembly.sections if request.assembly is not None else ()
+            counts = dict.fromkeys(
+                (
+                    "atomic-memory",
+                    "topic-memory",
+                    "experience",
+                    "profile",
+                    "code",
+                    *(section.family for section in sections if section.family not in BUILTIN_CONTEXT_FAMILIES),
+                ),
+                0,
+            )
+            for fragment in build.fragments:
+                if fragment.kind in counts:
+                    counts[fragment.kind] += 1
+            evidence.selected_by_family = counts
         try:
             receipt = evidence.build(request, build.context, build, self.scope_id)
         except Exception as error:
+            evidence.receipt_error = (
+                "receipt-byte-limit"
+                if isinstance(error, ValueError) and str(error) == "receipt-byte-limit"
+                else "receipt-assembly-failed"
+            )
+
             log_safely(
                 logger,
                 logging.WARNING,
@@ -1284,9 +1399,7 @@ class ScopedContextApplication:
                     "operation": "prepare_context",
                     "outcome": "failure",
                     "unit": "context",
-                    "error_code": "receipt-byte-limit"
-                    if isinstance(error, ValueError) and str(error) == "receipt-byte-limit"
-                    else "receipt-assembly-failed",
+                    "error_code": evidence.receipt_error,
                 },
             )
             return build.context
@@ -1302,9 +1415,11 @@ class ScopedContextApplication:
                 "receipt_id": receipt.receipt_id,
             },
         )
-        return build.context.model_copy(update={"receipt": receipt})
+        if evidence.diagnostics:
+            evidence.prepared_receipt = receipt
+        return build.context.model_copy(update={"receipt": receipt}) if request.include_receipt else build.context
 
-    async def _prepare_build(
+    async def _prepare_build(  # noqa: C901 -- Keep same-execution recall, budget and evidence at the owning boundary.
         self,
         request: PrepareContextRequest,
         scope: ScopeDescriptor,
@@ -1324,7 +1439,8 @@ class ScopedContextApplication:
         policy is not configured, so the default-off path allocates nothing.
         """
 
-        builder = PreparedContextBuilder()
+        evidence = current_receipt_evidence()
+        builder = PreparedContextBuilder(diagnostics=evidence is not None and evidence.diagnostics)
         if request.include_code:
             builder.entry_limit = self._runtime.context_assembly_max_entries
         scope_ids = [self.scope_id, *scope.context_references]
@@ -1361,7 +1477,6 @@ class ScopedContextApplication:
             embedding_budget=embedding_budget,
             excluded_memory=injected_memory_keys,
         )
-        evidence = current_receipt_evidence()
         if evidence is not None:
             evidence.rounds.append(RecallRound(round=0, outcome="completed", retained=True))
         memory_candidates = list(round_zero.memory)
@@ -1406,7 +1521,67 @@ class ScopedContextApplication:
             experience_candidates,
             profile_candidates,
             code,
+            plugins={
+                section.family: bool(section.hits)
+                for section in (request.assembly.sections if request.assembly is not None else ())
+                if section.family not in BUILTIN_CONTEXT_FAMILIES
+            },
+            failed_plugins=[
+                section.family
+                for section in (request.assembly.sections if request.assembly is not None else ())
+                if section.search_failed
+            ],
         )
+        if evidence is not None:
+            evidence.active_stage = "context.build"
+            if evidence.diagnostics:
+                evidence.final_candidates = {
+                    "atomic-memory": sum(len(group.hits) for group in memory_candidates),
+                    "topic-memory": len(topic_memory_hits),
+                    "experience": sum(len(group.hits) for group in experience_candidates),
+                    "profile": len(profile_candidates),
+                    "code": len(code),
+                    **{
+                        section.family: len(section.hits)
+                        for section in (request.assembly.sections if request.assembly is not None else ())
+                        if section.family not in BUILTIN_CONTEXT_FAMILIES
+                    },
+                }
+            for group in memory_candidates:
+                evidence.text_snapshot(
+                    "assembly",
+                    "atomic-memory",
+                    group.scope_id,
+                    lambda group=group: (memory_text(hit) for hit in group.hits),
+                )
+            for group in experience_candidates:
+                evidence.text_snapshot(
+                    "assembly",
+                    "experience",
+                    group.scope_id,
+                    lambda group=group: (experience_text(hit) for hit in group.hits),
+                )
+            for profile in profile_candidates:
+                evidence.text_snapshot(
+                    "assembly", "profile", profile.scope_id, lambda profile=profile: (profile_text(profile.profile),)
+                )
+            if TOPIC_MEMORY_FAMILY in families:
+                evidence.text_snapshot(
+                    "assembly", "topic-memory", self.scope_id, lambda: (topic_text(hit) for hit in topic_memory_hits)
+                )
+            if request.include_code:
+                evidence.text_snapshot("assembly", "code", self.scope_id, lambda: (code_text(item) for item in code))
+            for section in request.assembly.sections if request.assembly is not None else ():
+                if section.family in BUILTIN_CONTEXT_FAMILIES or not section.hits:
+                    continue
+                evidence.text_snapshot(
+                    "assembly",
+                    section.family,
+                    self.scope_id,
+                    lambda section=section: (
+                        {"artifact": hit.artifact.model_dump(mode="json"), "text": hit.text} for hit in section.hits
+                    ),
+                )
         started_build = perf_counter() if evidence is not None else None
         with self._runtime._stage(
             "context.build",
@@ -1520,14 +1695,43 @@ class ScopedContextApplication:
         if "profile" in families and profiles is not None:
             async with profiles.database.transaction() as connection:
                 for scope_id in scope_ids:
-                    profile = await profiles.latest(connection, scope_id)
+                    started = perf_counter()
                     if evidence is not None:
-                        evidence.search("profile", "snapshot", "completed")
+                        evidence.active_stage = "profile.read"
+                    try:
+                        profile = await profiles.latest(connection, scope_id)
+                    except Exception:
+                        if evidence is not None:
+                            evidence.search(
+                                "profile",
+                                "snapshot",
+                                "failed",
+                                scope_id=scope_id,
+                                configured=True,
+                                duration_ms=(perf_counter() - started) * 1000,
+                            )
+                        raise
+                    if evidence is not None:
+                        evidence.search(
+                            "profile",
+                            "snapshot",
+                            "completed",
+                            scope_id=scope_id,
+                            result_count=int(profile is not None),
+                            configured=True,
+                            duration_ms=(perf_counter() - started) * 1000,
+                        )
+                        evidence.text_snapshot(
+                            "search",
+                            "profile",
+                            scope_id,
+                            lambda profile=profile: () if profile is None else (profile_text(profile),),
+                        )
                     if profile is not None:
                         candidates.append(PreparedProfileCandidate(scope_id=scope_id, profile=profile))
         elif "profile" in families and evidence is not None:
-            for _scope_id in scope_ids:
-                evidence.search("profile", None, "not_run")
+            for scope_id in scope_ids:
+                evidence.search("profile", None, "not_run", scope_id=scope_id, configured=False)
         return candidates
 
     @staticmethod
@@ -1540,10 +1744,16 @@ class ScopedContextApplication:
         experience: Sequence[PreparedExperienceCandidates],
         profiles: Sequence[PreparedProfileCandidate],
         code: Sequence[PreparedCodeCandidate],
+        *,
+        plugins: Mapping[str, bool],
+        failed_plugins: Sequence[str] = (),
     ) -> None:
         if evidence is None:
             return
+        for family in failed_plugins:
+            evidence.search(family, "none", "failed")
         retrieved = {
+            **plugins,
             MEMORY_FAMILY: any(group.hits for group in memory),
             TOPIC_MEMORY_FAMILY: bool(topic),
             EXPERIENCE_FAMILY: any(group.hits for group in experience),
@@ -1570,6 +1780,9 @@ class ScopedContextApplication:
 
     async def _code_candidates(self, request: PrepareContextRequest) -> tuple[PreparedCodeCandidate, ...]:
         evidence = current_receipt_evidence()
+        started = perf_counter()
+        if evidence is not None:
+            evidence.active_stage = "code.search"
         try:
             result = await self._runtime.code.for_scope(self.scope_id).query(
                 CodeQueryRequest.model_validate({
@@ -1579,7 +1792,24 @@ class ScopedContextApplication:
             )
         except CodeError as error:
             if evidence is not None:
-                evidence.search("code", "code", "failed")
+                evidence.search(
+                    "code",
+                    "code",
+                    "failed",
+                    scope_id=self.scope_id,
+                    configured=error.code not in {"code_disabled", "code_repository_unconfigured"},
+                    error_code=error.code
+                    if error.code
+                    in {
+                        "code_disabled",
+                        "code_repository_unconfigured",
+                        "code_storage_unavailable",
+                        "index_integrity_failed",
+                        "code_cache_busy",
+                    }
+                    else "code-retrieval-failed",
+                    duration_ms=(perf_counter() - started) * 1000,
+                )
             log_safely(
                 logger,
                 logging.INFO,
@@ -1592,7 +1822,16 @@ class ScopedContextApplication:
             return ()
         candidates = code_candidates(result) if isinstance(result, CodeQueryResult) else ()
         if evidence is not None:
-            evidence.search("code", "code", "completed")
+            evidence.search(
+                "code",
+                "code",
+                "completed",
+                scope_id=self.scope_id,
+                result_count=len(candidates),
+                configured=True,
+                duration_ms=(perf_counter() - started) * 1000,
+            )
+            evidence.text_snapshot("search", "code", self.scope_id, lambda: (code_text(item) for item in candidates))
         log_safely(
             logger,
             logging.INFO,
@@ -1972,15 +2211,6 @@ class ScopedContextApplication:
         )
         if TOPIC_MEMORY_FAMILY in families:
             topic_reuse[self.scope_id] = topic_outcome.query_embedding
-            evidence = current_receipt_evidence()
-            if evidence is not None:
-                evidence.search(
-                    "topic-memory",
-                    topic_outcome.mode,
-                    "completed" if self._runtime._topic_memory_search is not None else "not_run",
-                    topic_outcome.embedding_fallback or "none",
-                    scope_id=self.scope_id,
-                )
         return _RecallRoundOutcome(
             memory=tuple(memory_candidates),
             experience=tuple(experience_candidates),
@@ -2009,6 +2239,8 @@ class ScopedContextApplication:
         evidence = current_receipt_evidence()
         async with self._runtime._scoped_operation(scope_id, embedding_purpose=ModelUsagePurpose.MEMORY_RECALL):
             started_memory = perf_counter() if evidence is not None else None
+            if evidence is not None and memory_requested:
+                evidence.active_stage = "atomic-memory.search"
             with self._runtime._stage(
                 _MEMORY_SEARCH_STAGE,
                 attributes={_MEMORY_SEARCH_REQUESTED_MODE: "auto", _MEMORY_SEARCH_LIMIT: memory_limit},
@@ -2039,7 +2271,14 @@ class ScopedContextApplication:
                     except Exception:
                         if evidence is not None and started_memory is not None and memory_requested:
                             evidence.stage(_MEMORY_SEARCH_STAGE, (perf_counter() - started_memory) * 1000)
-                            evidence.search("atomic-memory", None, "failed")
+                            evidence.search(
+                                "atomic-memory",
+                                None,
+                                "failed",
+                                scope_id=scope_id,
+                                configured=True,
+                                duration_ms=(perf_counter() - started_memory) * 1000,
+                            )
                         raise
                     embedding_budget.spend(result.embedding_wait_seconds)
                     memory_hits = result.hits
@@ -2067,6 +2306,9 @@ class ScopedContextApplication:
                     "completed" if memory_limit > 0 and atomic is not None else "not_run",
                     memory_embedding_fallback or "none",
                     scope_id=scope_id,
+                    result_count=len(memory_hits),
+                    configured=atomic is not None,
+                    duration_ms=(perf_counter() - started_memory) * 1000,
                 )
 
             experience_outcome = await self._recall_experience(
@@ -2100,6 +2342,8 @@ class ScopedContextApplication:
         evidence: ReceiptEvidence | None,
         requested: bool,
     ) -> ExperienceSearchOutcome:
+        if evidence is not None and requested:
+            evidence.active_stage = "experience.search"
         reader = self._runtime._experience_recall
         started = perf_counter() if evidence is not None else None
         with self._runtime._stage(
@@ -2120,7 +2364,14 @@ class ScopedContextApplication:
                 except Exception:
                     if evidence is not None and started is not None and requested:
                         evidence.stage("experience.search", (perf_counter() - started) * 1000)
-                        evidence.search("experience", None, "failed")
+                        evidence.search(
+                            "experience",
+                            None,
+                            "failed",
+                            scope_id=scope_id,
+                            configured=True,
+                            duration_ms=(perf_counter() - started) * 1000,
+                        )
                     raise
             if span is not None:
                 span.set_attributes({"powercontext.experience.search.result_count": len(outcome.hits)})
@@ -2130,6 +2381,14 @@ class ScopedContextApplication:
                 "experience",
                 outcome.mode if reader is not None and limit > 0 else None,
                 "completed" if reader is not None and limit > 0 else "not_run",
+                scope_id=scope_id,
+                result_count=len(outcome.hits),
+                configured=reader is not None,
+                duration_ms=(perf_counter() - started) * 1000,
+            )
+        if evidence is not None and reader is not None and limit > 0 and requested:
+            evidence.text_snapshot(
+                "search", "experience", scope_id, lambda: (experience_text(hit) for hit in outcome.hits)
             )
         return outcome
 
@@ -2145,6 +2404,8 @@ class ScopedContextApplication:
     ) -> TopicMemoryRecallOutcome:
         evidence = current_receipt_evidence()
         started = perf_counter() if evidence is not None else None
+        if evidence is not None:
+            evidence.active_stage = "topic-memory.search"
         configured = self._runtime._topic_memory_search is not None
         bounded_query = bounded_topic_memory_query(query)
         with self._runtime._stage(
@@ -2171,7 +2432,14 @@ class ScopedContextApplication:
             except Exception:
                 if evidence is not None and started is not None:
                     evidence.stage("topic_memory.search", (perf_counter() - started) * 1000)
-                    evidence.search("topic-memory", None, "failed")
+                    evidence.search(
+                        "topic-memory",
+                        None,
+                        "failed",
+                        scope_id=self.scope_id,
+                        configured=configured,
+                        duration_ms=(perf_counter() - started) * 1000,
+                    )
                 raise
             embedding_budget.spend(result.embedding_wait_seconds)
             if span is not None:
@@ -2186,6 +2454,20 @@ class ScopedContextApplication:
             )
         if evidence is not None and started is not None:
             evidence.stage("topic_memory.search", (perf_counter() - started) * 1000)
+            evidence.search(
+                "topic-memory",
+                outcome.mode,
+                "completed" if configured else "not_run",
+                outcome.embedding_fallback or "none",
+                scope_id=self.scope_id,
+                result_count=len(outcome.hits),
+                configured=configured,
+                duration_ms=(perf_counter() - started) * 1000,
+            )
+        if evidence is not None and configured:
+            evidence.text_snapshot(
+                "search", "topic-memory", self.scope_id, lambda: (topic_text(hit) for hit in outcome.hits)
+            )
         return outcome
 
 
@@ -2883,18 +3165,26 @@ class ScopedExperienceApplication:
     ) -> ExperienceIncubationResult:
         """Process one independent Task Outcome Source window into Review."""
 
+        from powercontext.builtin.runtime.relational import RelationalContexts
+
         incubator = self._runtime._experience_incubator
         if incubator is None:
             raise _RuntimeStateError("experience-incubation")
         window_limit = EXPERIENCE_INCUBATION_WINDOW_LIMIT if limit is None else limit
         if window_limit < 1:
             raise _RuntimeConfigurationError("limit")
+        scope_lock: AbstractAsyncContextManager[None] = self._runtime._locked(self.scope_id)
+        # The relational incubator can acquire the Scope lock at commit.
+        # Other callbacks rely on the Runtime to serialize the whole invocation.
+        if isinstance(incubator, MethodType) and incubator.__func__ is RelationalContexts.incubate_experience:
+            incubator = partial(incubator, commit_lock=scope_lock)
+            scope_lock = nullcontext()
         async with (
             self._runtime._scoped_operation(
                 self.scope_id,
                 generation_purpose=ModelUsagePurpose.EXPERIENCE_GENERATION,
             ),
-            self._runtime._locked(self.scope_id),
+            scope_lock,
         ):
             with self._runtime._stage("experience.incubation", attributes={}) as span:
                 result = await incubator(
@@ -3165,6 +3455,10 @@ class RemoteSkillApplication:
         if service is None:
             raise _RuntimeStateError("remote-skill-distribution")
         return service
+
+    async def authenticate_target(self, credential: str, /) -> None:
+        async with self._runtime._operation():
+            await self._service().authenticate_target(credential)
 
     async def list_targets(
         self,
@@ -3926,6 +4220,17 @@ class ScopedArtifactMergeApplication:
                 inputs, content, artifact_id=artifact_id, lineage=lineage, context=self._context(context)
             )
 
+    async def forget(
+        self, artifact_id: str, *, expected_revision: int, expected_state_version: int, context: Any = None
+    ) -> ArtifactMergeMutationResult:
+        async with self._runtime._scoped_operation(self.scope_id, embedding_purpose=ModelUsagePurpose.MEMORY_INDEXING):
+            return await self._scoped.forget(
+                artifact_id,
+                expected_revision=expected_revision,
+                expected_state_version=expected_state_version,
+                context=self._context(context),
+            )
+
     async def preview_restoration(
         self,
         artifact_id: str,
@@ -3967,6 +4272,21 @@ class ArtifactMergeRuntimeApplication:
 
     def for_scope(self, scope_id: str, family: str, /) -> ScopedArtifactMergeApplication:
         return ScopedArtifactMergeApplication(self._runtime, self._application, scope_id, family)
+
+    def register(self, service: Any) -> None:
+        """Add a Family discovered after composition, such as a plugin family loaded at startup."""
+
+        self._application.register(service)
+
+    def unregister(self, family: str) -> None:
+        """Forget a plugin family that was removed or replaced."""
+
+        self._application.unregister(family)
+
+    def content_type(self, family: str) -> type[BaseModel]:
+        """The content model a registered Family's merge results validate against."""
+
+        return self._application.content_type(family)
 
 
 class ScopedTopicMemoryApplication:
@@ -4108,162 +4428,6 @@ class TopicMemoryApplication:
         return ScopedTopicMemoryApplication(self._runtime, scope_id)
 
 
-class ScheduledSourceProcessor:
-    """Map APScheduler activations to scoped Source-window policies."""
-
-    def __init__(self, runtime: BuiltinRuntime, scope_ids: ScopeIds) -> None:
-        self._runtime = runtime
-        self._scope_ids = scope_ids
-
-    async def run(self) -> None:
-        async with self._runtime._processor_lock:
-            if self._runtime._closing or self._runtime._closed:
-                return
-            for scope_id in await self._scope_ids():
-                if self._runtime._closing or self._runtime._closed:
-                    return
-                started_at = perf_counter()
-                with self._runtime._background(
-                    "scheduled.process_source_window",
-                    operation="process_source_window",
-                ) as span:
-                    try:
-                        runner = self._runtime._scheduled_source_runner
-                        result = (
-                            await self._runtime._flush_sources(scope_id)
-                            if runner is None
-                            else await runner(scope_id, self._runtime)
-                        )
-                    except asyncio.CancelledError:
-                        _log_scheduled_processing(
-                            "cancelled",
-                            operation="process_source_window",
-                            started_at=started_at,
-                        )
-                        raise
-                    except Exception as error:
-                        _log_scheduled_processing(
-                            "failure",
-                            operation="process_source_window",
-                            started_at=started_at,
-                            error=error,
-                        )
-                        if span is not None:
-                            span.set_outcome("failure")
-                    else:
-                        outcome = "hold" if result.held_count else "success" if result.processed else "noop"
-                        _log_scheduled_processing(
-                            outcome,
-                            operation="process_source_window",
-                            started_at=started_at,
-                            source_count=result.source_count,
-                            held_count=result.held_count,
-                            hold_codes=result.hold_codes,
-                        )
-                        if span is not None:
-                            span.set_outcome(outcome)
-                            span.set_attributes({
-                                "powercontext.background.source_count": result.source_count,
-                                "powercontext.background.memory_held_count": result.held_count,
-                                "powercontext.background.memory_hold_codes": ",".join(result.hold_codes),
-                            })
-
-
-class ScheduledExperienceProcessor:
-    """Map APScheduler activations to scoped Experience incubation windows."""
-
-    def __init__(self, runtime: BuiltinRuntime, scope_ids: ScopeIds) -> None:
-        self._runtime = runtime
-        self._scope_ids = scope_ids
-
-    async def run(self) -> None:
-        async with self._runtime._processor_lock:
-            if self._runtime._closing or self._runtime._closed:
-                return
-            for scope_id in await self._scope_ids():
-                if self._runtime._closing or self._runtime._closed:
-                    return
-                started_at = perf_counter()
-                with self._runtime._background(
-                    "scheduled.incubate_experience_candidates",
-                    operation="incubate_experience_candidates",
-                ) as span:
-                    try:
-                        runner = self._runtime._scheduled_experience_runner
-                        result = (
-                            await self._runtime.experience.for_scope(scope_id).incubate()
-                            if runner is None
-                            else await runner(scope_id, self._runtime)
-                        )
-                    except asyncio.CancelledError:
-                        _log_scheduled_processing(
-                            "cancelled",
-                            operation="incubate_experience_candidates",
-                            started_at=started_at,
-                        )
-                        raise
-                    except Exception as error:
-                        _log_scheduled_processing(
-                            "failure",
-                            operation="incubate_experience_candidates",
-                            started_at=started_at,
-                            error=error,
-                        )
-                        if span is not None:
-                            span.set_outcome("failure")
-                    else:
-                        outcome = "success" if result.processed else "noop"
-                        _log_scheduled_processing(
-                            outcome,
-                            operation="incubate_experience_candidates",
-                            started_at=started_at,
-                            source_count=result.source_count,
-                            candidate_count=result.candidate_count,
-                        )
-                        if span is not None:
-                            span.set_outcome(outcome)
-                            span.set_attributes({
-                                "powercontext.background.source_count": result.source_count,
-                                "powercontext.background.candidate_count": result.candidate_count,
-                            })
-
-
-def _log_scheduled_processing(
-    outcome: str,
-    *,
-    operation: str,
-    started_at: float,
-    error: Exception | None = None,
-    source_count: int | None = None,
-    candidate_count: int | None = None,
-    held_count: int | None = None,
-    hold_codes: tuple[str, ...] = (),
-) -> None:
-    extra = {
-        "event": "background.operation.completed",
-        "operation": operation,
-        "outcome": outcome,
-        "unit": "background",
-        "duration_ms": max(perf_counter() - started_at, 0) * 1_000,
-    }
-    if source_count is not None:
-        extra["source_count"] = source_count
-    if candidate_count is not None:
-        extra["candidate_count"] = candidate_count
-    if held_count is not None:
-        extra["held_count"] = held_count
-    if hold_codes:
-        extra["hold_codes"] = hold_codes
-    level = logging.ERROR if error is not None else logging.INFO
-    log_safely(
-        logger,
-        level,
-        "Scheduled background processing completed" if error is None else "Scheduled background processing failed",
-        exc_info=error,
-        extra=extra,
-    )
-
-
 class BuiltinRuntime:
     """Add business-specific operations over composed built-in contexts."""
 
@@ -4272,6 +4436,7 @@ class BuiltinRuntime:
         *,
         provider: PowerContextProvider[BuiltinSources, BuiltinArtifacts, BuiltinTriggers],
         capabilities: RuntimeCapabilities,
+        source_processing_families: tuple[str, ...] | None = None,
         primary_database: AsyncDatabase | None = None,
         owner_write_transactions: bool = False,
         handoff_committer: Callable[..., Awaitable[Handoff]] | None = None,
@@ -4284,8 +4449,6 @@ class BuiltinRuntime:
         scope_cache_size: int = DEFAULT_SCOPE_CACHE_SIZE,
         scope_evictor: ScopeEvictor | None = None,
         scope_cache_observer: ScopeCacheObserver | None = None,
-        scope_ids: ScopeIds | None = None,
-        source_scope_ids: ScopeIds | None = None,
         review_service: ReviewServiceFactory | None = None,
         catalog_change_service: Callable[[str], CatalogChangeService] | None = None,
         profiles: RelationalProfileService | None = None,
@@ -4330,8 +4493,6 @@ class BuiltinRuntime:
         readiness: RuntimeReadinessChecks | None = None,
         clock: Clock | None = None,
         tracing: RuntimeTracing | None = None,
-        scheduled_source_runner: ScheduledSourceRunner | None = None,
-        scheduled_experience_runner: ScheduledExperienceRunner | None = None,
         remote_ingestion: RemoteIngestion | None = None,
         dream_service: DreamService | None = None,
         generation_concurrency: int = 4,
@@ -4356,6 +4517,7 @@ class BuiltinRuntime:
         self._owner_write_transactions = owner_write_transactions
         self._handoff_committer = handoff_committer
         self._capabilities = capabilities
+        self._source_processing_families = source_processing_families
         self._extraction_diagnostics = extraction_diagnostics
         self._review_service = review_service
         self._catalog_change_service = catalog_change_service
@@ -4403,6 +4565,7 @@ class BuiltinRuntime:
         self._remote_skill_distribution = remote_skill_distribution
         self._statistics_service = statistics_service
         self._record_service = record_service
+        self._source_captures = SourceCaptureCoalescer()
         self._bootstrap_receipts = bootstrap_receipts
         self.atomic_memory = (
             None
@@ -4426,8 +4589,6 @@ class BuiltinRuntime:
         self._readiness = RuntimeReadinessChecks() if readiness is None else readiness
         self._clock = _utc_now if clock is None else clock
         self._tracing = tracing
-        self._scheduled_source_runner = scheduled_source_runner
-        self._scheduled_experience_runner = scheduled_experience_runner
         self.source_window_limit = source_window_limit
         self.context_assembly_max_entries = context_assembly_max_entries
         self.recall_sufficiency_policy = recall_sufficiency_policy
@@ -4437,15 +4598,12 @@ class BuiltinRuntime:
             evictor=scope_evictor,
             observer=scope_cache_observer,
         )
-        self._processor_lock = asyncio.Lock()
         self._close_lock = asyncio.Lock()
         self._lifecycle = asyncio.Condition()
         self._active_operations = 0
         self._operation_depths: dict[asyncio.Task[Any], int] = {}
         self._closing = False
         self._closed = False
-        self._scheduler: AsyncIOScheduler | None = None
-        self._scheduler_runtime_key: str | None = None
         self.sources = SourceApplication(self)
         self.ingestion = RemoteIngestionApplication(self, remote_ingestion)
         self.code = CodeApplication(self, code_service or CodeService(CodeConfig()))
@@ -4470,11 +4628,6 @@ class BuiltinRuntime:
         self.archive = archive_service
         self.handoff_report: HandoffReportApplication | None = None
         self.artifact_processing_supervisor: ArtifactProcessingSupervisors | None = None
-        source_ids = scope_ids if source_scope_ids is None else source_scope_ids
-        self.processor = None if source_ids is None else ScheduledSourceProcessor(self, source_ids)
-        self.experience_processor = (
-            None if scope_ids is None or experience_incubator is None else ScheduledExperienceProcessor(self, scope_ids)
-        )
 
     async def __aenter__(self) -> BuiltinRuntime:
         return self
@@ -4517,6 +4670,8 @@ class BuiltinRuntime:
                         statistics,
                         self._clock(),
                         self._records(),
+                        source_processing_families=self._source_processing_families,
+                        supervisors=self.artifact_processing_supervisor,
                     )
 
     async def __aexit__(self, exc_type: object, exc_value: object, traceback: object) -> None:
@@ -4578,83 +4733,6 @@ class BuiltinRuntime:
             },
         )
 
-    def start_scheduler(  # noqa: C901
-        self,
-        scheduler_path: str | Path,
-        schedule_seconds: float | None,
-        *,
-        experience_schedule_seconds: float | None = None,
-        profile_cron: str | None = None,
-        profile_timezone: str = "Asia/Shanghai",
-        profile_max_concurrency: int = 4,
-    ) -> None:
-        """Start the APScheduler time adapter for this Runtime."""
-
-        if schedule_seconds is None and experience_schedule_seconds is None and profile_cron is None:
-            raise _RuntimeConfigurationError("schedule_seconds")
-        if schedule_seconds is not None and schedule_seconds <= 0:
-            raise _RuntimeConfigurationError("schedule_seconds")
-        if experience_schedule_seconds is not None and experience_schedule_seconds <= 0:
-            raise _RuntimeConfigurationError("experience_schedule_seconds")
-        if schedule_seconds is not None and self.processor is None:
-            raise _RuntimeConfigurationError("scope_ids")
-        if experience_schedule_seconds is not None and self.experience_processor is None:
-            raise _RuntimeStateError("experience-incubation")
-        if self._scheduler is not None or self.artifact_processing_supervisor is not None:
-            raise _RuntimeStateError("scheduler")
-        from powercontext.builtin.runtime.scheduler import (
-            configure_experience_incubation_job,
-            configure_profile_job,
-            configure_source_window_job,
-            create_scheduler,
-            register_processors,
-            scheduler_runtime_key,
-            unregister_processor,
-        )
-
-        runtime_key = scheduler_runtime_key(scheduler_path)
-        scheduler: AsyncIOScheduler | None = None
-
-        async def process_profiles():
-            async with self._operation():
-                if self.profiles is not None:
-                    await self.profiles.scan(max_concurrency=profile_max_concurrency)
-
-        register_processors(
-            runtime_key,
-            profile=process_profiles if profile_cron is not None else None,
-            source_window=None if schedule_seconds is None or self.processor is None else self.processor.run,
-            experience_incubation=(
-                None
-                if experience_schedule_seconds is None or self.experience_processor is None
-                else self.experience_processor.run
-            ),
-        )
-        self._scheduler_runtime_key = runtime_key
-        try:
-            scheduler = create_scheduler(scheduler_path)
-            self._scheduler = scheduler
-            scheduler.start(paused=True)
-            configure_source_window_job(
-                scheduler,
-                runtime_key=runtime_key,
-                schedule_seconds=schedule_seconds,
-            )
-            configure_experience_incubation_job(
-                scheduler,
-                runtime_key=runtime_key,
-                schedule_seconds=experience_schedule_seconds,
-            )
-            configure_profile_job(scheduler, runtime_key=runtime_key, cron=profile_cron, timezone=profile_timezone)
-            scheduler.resume()
-        except BaseException:
-            if scheduler is not None and scheduler.running:
-                scheduler.shutdown(wait=False)
-            unregister_processor(runtime_key)
-            self._scheduler_runtime_key = None
-            self._scheduler = None
-            raise
-
     def configure_evidence_authorization(
         self,
         *,
@@ -4686,26 +4764,11 @@ class BuiltinRuntime:
         async with self._close_lock:
             if self._closed:
                 return
-            if self._scheduler is not None and self._scheduler.running:
-                self._scheduler.pause()
             async with self._lifecycle:
                 self._closing = True
                 await self._lifecycle.wait_for(lambda: self._active_operations == 0)
             if self.artifact_processing_supervisor is not None:
                 await self.artifact_processing_supervisor.close()
-            async with self._processor_lock:
-                pass
-            try:
-                if self._scheduler is not None and self._scheduler.running:
-                    self._scheduler.shutdown(wait=False)
-                    await asyncio.sleep(0)
-            finally:
-                if self._scheduler_runtime_key is not None:
-                    from powercontext.builtin.runtime.scheduler import unregister_processor
-
-                    unregister_processor(self._scheduler_runtime_key)
-                    self._scheduler_runtime_key = None
-                self._scheduler = None
             self._scope_cache.clear()
             self._closed = True
 
@@ -4751,10 +4814,6 @@ class BuiltinRuntime:
                     yield registered
                 finally:
                     del self._scope_operations[key]
-                    # The outer scoped operation drains usage once, including nested work.
-                    # The recorder owns its budget without widening model deadlines.
-                    if self._statistics_service is not None:
-                        await self._statistics(scope).flush_model_usage()
 
     @asynccontextmanager
     async def _scoped_operation(
@@ -4857,16 +4916,6 @@ class BuiltinRuntime:
             return nullcontext(None)
         return self._tracing.stage(name, attributes=attributes)
 
-    def _background(
-        self,
-        name: str,
-        *,
-        operation: str,
-    ) -> AbstractContextManager[RuntimeSpan | None]:
-        if self._tracing is None:
-            return nullcontext(None)
-        return self._tracing.background(name, operation=operation, attributes={})
-
     def _review(self, scope_id: str) -> ReviewService:
         if self._review_service is None:
             raise _RuntimeStateError("review")
@@ -4936,6 +4985,8 @@ def _contract_evidence(contract: WorkContract) -> tuple[HandoffCitation, ...]:
 
 def _outcome_evidence(outcome: TaskOutcome) -> tuple[HandoffCitation, ...]:
     citations = [*_claims_evidence(outcome.observations)]
+    if outcome.stop_reason is not None:
+        citations.extend(outcome.stop_reason.evidence)
     citations.extend(citation for check in outcome.checks for citation in check.evidence)
     citations.extend(HandoffArtifactCitation(artifact_ref=reference) for reference in outcome.produced_artifacts)
     return _unique_citations(citations)

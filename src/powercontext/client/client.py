@@ -58,6 +58,8 @@ from powercontext.http import (
     Capabilities,
     CaptureContentSourceRequest,
     CaptureContentSourceResponse,
+    CaptureContentSourcesRequest,
+    CaptureContentSourcesResponse,
     CaptureWorkingNoteRequest,
     CheckContextRequest,
     ClearScopeBindingRequest,
@@ -201,6 +203,7 @@ from powercontext.http import (
     SkillPackageDownload,
     SkillPackageManifest,
     SourceDefinitionManifest,
+    SourceLimits,
     SourceObservationReceipt,
     SourcePage,
     SourceRecord,
@@ -214,8 +217,10 @@ from powercontext.http import (
 from powercontext.http._generated import models as atomic_models
 from powercontext.http._generated import operations as atomic_operations
 from powercontext.http._generated.models import (
+    ArtifactProcessingStatusResponse,
     ArtifactTagPage,
     ArtifactTagSet,
+    GetArtifactProcessingStatusRequest,
     GetTopicMemoryProcessingBlockRequest,
     QueryArtifactTagsRequest,
     ReplaceArtifactTagsRequest,
@@ -231,6 +236,7 @@ from powercontext.http._generated.operations import (
     APPROVE_CANDIDATE,
     BIND_ARTIFACT_HANDLE,
     CAPTURE_CONTENT_SOURCE,
+    CAPTURE_CONTENT_SOURCES,
     CAPTURE_WORKING_NOTE,
     CHECK_ACCESS,
     CHECK_CONTEXT,
@@ -258,6 +264,7 @@ from powercontext.http._generated.operations import (
     GENERATE_SKILL,
     GET_ACCESS_PRINCIPAL,
     GET_ARTIFACT,
+    GET_ARTIFACT_PROCESSING_STATUS,
     GET_ARTIFACT_REVISION,
     GET_ARTIFACT_TAGS,
     GET_CANDIDATE,
@@ -281,6 +288,7 @@ from powercontext.http._generated.operations import (
     GET_SKILL,
     GET_SKILL_PACKAGE_MANIFEST,
     GET_SOURCE,
+    GET_SOURCE_LIMITS,
     GET_STATS,
     GET_TOPIC_MEMORY,
     GET_TOPIC_MEMORY_PROCESSING_BLOCK,
@@ -432,6 +440,11 @@ class PowerContextClient:
         """Read behavior enabled by the assembled runtime."""
 
         return await self._request(GET_CAPABILITIES)
+
+    async def get_source_limits(self) -> SourceLimits:
+        """Read the deployment's effective Content Source capture limit."""
+
+        return await self._request(GET_SOURCE_LIMITS)
 
     async def get_server_info(self) -> ServerInfo:
         """Read stable deployment identity and protocol compatibility metadata."""
@@ -592,6 +605,11 @@ class PowerContextClient:
 
         return await self._request(CAPTURE_CONTENT_SOURCE, request)
 
+    async def capture_content_sources(self, request: CaptureContentSourcesRequest) -> CaptureContentSourcesResponse:
+        """Capture several content Sources in one transaction."""
+
+        return await self._request(CAPTURE_CONTENT_SOURCES, request)
+
     async def capture_working_note(self, request: CaptureWorkingNoteRequest) -> CaptureContentSourceResponse:
         """Capture explicit session-local work state as Source evidence."""
 
@@ -655,6 +673,12 @@ class PowerContextClient:
         """Read one durable Dream without triggering generation."""
 
         return await self._request(GET_DREAM_RUN, path_parameters={"scope_id": scope_id, "run_id": run_id})
+
+    async def get_artifact_processing_status(
+        self, scope_id: str, request: GetArtifactProcessingStatusRequest
+    ) -> ArtifactProcessingStatusResponse:
+        """Read passive Scope evidence without activating processing or recovery."""
+        return await self._request(GET_ARTIFACT_PROCESSING_STATUS, request, path_parameters={"scope_id": scope_id})
 
     async def list_dream_runs(self, scope_id: str, request: ListDreamRunsRequest | None = None) -> DreamRunPage:
         """List a bounded page of Dream history in reverse acceptance order."""
@@ -801,7 +825,8 @@ class PowerContextClient:
 
     async def query_artifact_tags(self, scope_id: str, request: QueryArtifactTagsRequest) -> ArtifactTagPage:
         """Find visible targets by exact tags within a Scope."""
-        if "memory" in (request.families or ()) or "memory_entry" in (request.target_types or ()):
+        families = {family.root for family in request.families or ()}
+        if "memory" in families or "memory_entry" in (request.target_types or ()):
             raise ValueError("legacy Memory tag queries are unsupported; use atomic-memory Artifact tags")  # noqa: TRY003
         return await self._request(QUERY_ARTIFACT_TAGS, request, path_parameters={"scope_id": scope_id})
 
@@ -1082,11 +1107,23 @@ class PowerContextClient:
             raise InvalidResponseError(PREPARE_CONTEXT.path, request_id=None)
         return result.root
 
-    async def check_context(self, request: CheckContextRequest) -> ContextCheckResult:
-        """Check final bytes; only a complete allow permits the requested phase."""
-        result = await self._request(CHECK_CONTEXT, request)
-        if result.phase != request.root.phase or (
-            result.decision == "allow" and (not result.coverage.complete or not result.binding)
+    async def check_context(self, request: CheckContextRequest, *, resolve_target: bool = False) -> ContextCheckResult:
+        """Check final bytes; privileged target resolution is opt-in on before_send only."""
+        if resolve_target and request.root.phase != "before_send":
+            raise ValueError("target resolution requires before_send")  # noqa: TRY003
+        result = await self._request(
+            CHECK_CONTEXT,
+            request,
+            extra_headers={"X-PowerContext-Resolve-Target": "true"} if resolve_target else None,
+        )
+        if (
+            result.phase != request.root.phase
+            or (result.decision == "allow" and (not result.coverage.complete or not result.binding))
+            or (
+                resolve_target
+                and result.decision == "allow"
+                and (not result.target_endpoint or not result.target_protocol)
+            )
         ):
             raise InvalidResponseError(CHECK_CONTEXT.path, request_id=None)
         return result
@@ -1434,25 +1471,8 @@ def _prepare_request(
         if not isinstance(payload, dict):
             message = "Request must serialize to an object."
             raise TypeError(message)
-        if (
-            operation is PREPARE_CONTEXT
-            and isinstance(request, PrepareContextRequest)
-            and "assembly" not in request.model_fields_set
-        ):
-            payload.pop("assembly", None)
-        if (
-            operation is PREPARE_CONTEXT
-            and isinstance(request, PrepareContextRequest)
-            and not payload.get("include_receipt", False)
-        ):
-            # ``PREPARE_CONTEXT`` serializes its defaults because an older Server needs the fields
-            # it already knows about. ``include_receipt`` is not one of them: an older Server
-            # rejects the key with ``422 invalid_request``, so a client upgraded ahead of its
-            # Server must not volunteer a flag whose default means "say nothing extra". ``false``
-            # and absence are the same request.
-            payload.pop("include_receipt", None)
-        if operation is PREPARE_CONTEXT and not payload.get("include_reuse", False):
-            payload.pop("include_reuse", None)
+        if operation is PREPARE_CONTEXT:
+            _trim_prepare_context_payload(request, payload)
         if operation.request_location == "query":
             request_query.update({key: value for key, value in payload.items() if value is not None})
         else:
@@ -1461,6 +1481,27 @@ def _prepare_request(
         request_query.update({key: value for key, value in query_parameters.items() if value is not None})
     path = _bind_operation_path(operation, path_parameters)
     return path, json_payload, request_query or None
+
+
+def _trim_prepare_context_payload(request: object, payload: dict[str, Any]) -> None:
+    """Send only the Prepared Context fields an older Server already accepts, unless they are used."""
+
+    if isinstance(request, PrepareContextRequest) and "assembly" not in request.model_fields_set:
+        payload.pop("assembly", None)
+    if isinstance(payload.get("assembly"), dict):
+        # Plugin search fields are new; omit them when unused so an older Server accepts the request.
+        for section in payload["assembly"].get("sections", []):
+            if section.get("search") is None:
+                section.pop("search", None)
+    if isinstance(request, PrepareContextRequest) and not payload.get("include_receipt", False):
+        # ``PREPARE_CONTEXT`` serializes its defaults because an older Server needs the fields
+        # it already knows about. ``include_receipt`` is not one of them: an older Server
+        # rejects the key with ``422 invalid_request``, so a client upgraded ahead of its
+        # Server must not volunteer a flag whose default means "say nothing extra". ``false``
+        # and absence are the same request.
+        payload.pop("include_receipt", None)
+    if not payload.get("include_reuse", False):
+        payload.pop("include_reuse", None)
 
 
 def _bind_operation_path(

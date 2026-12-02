@@ -78,7 +78,7 @@ powercontext server run --env-file powercontext.env
 ```
 
 已有持久化数据库首次启用 Generation 处理能力时，直接用新配置启动可能报
-`Processing configuration differs from the completed maintenance manifest`。这时先用新配置执行只读
+`incompatible_processing_configuration: Processing ownership differs from the migrated declaration`。这时先用新配置执行只读
 `powercontext server processing-migrate --action plan --env-file powercontext.env`；备份数据库并停止旧 Server、
 Worker 和写入后，按[后台处理状态迁移](../operate/artifact-processing-migration.md)使用新的 migration ID 执行
 `apply`、`verify`。仅在验证返回 `ready: true` 后启动新配置。不要通过删除原数据库来绕过迁移。
@@ -179,6 +179,10 @@ Scope、调用 `POST /v1/context/prepare`、采集提示词到 `POST /v1/sources
 Hook 为同一 Scope、session、turn 和提示词计算稳定 Source ID。若宿主没有提供 `turnId`，同一会话内
 重复的相同文本会保守地复用 Source ID，无法区分独立提交和重试。默认采集提示词；疑似包含密钥的
 文本不会自动采集。准备上下文与采集相互独立：前者失败后仍可能采集，后者失败也不会丢弃已准备的上下文。
+
+`UserPromptSubmit` 和 `SessionStart` 的各次请求共用 4 秒内部网络预算，单次 HTTP 请求上限为 3 秒，
+宿主进程超时为 5 秒；总预算和单次请求期限中，先到达者生效。prepare 超时后，若仍有预算便继续尝试提示词采集；
+预算耗尽后不再发出新请求。Stop 仍采用下文所述的独立短预算。
 
 ## 会话生命周期与可选边界处理
 
@@ -334,6 +338,9 @@ TLS 握手失败，因此远端端口的直接 HTTPS 接入尚未验收。
 
 Hook 按 `POWERCONTEXT_ZCODE_SCOPE_ID`、当前 session binding、workspace binding、Server 默认 Scope
 解析 Scope。workspace 使用 Git 根目录或工作目录的规范化路径哈希作为 binding key；路径本身不是 Scope ID。
+没有自己 workspace binding 的 linked Git worktree 会使用其主 checkout 的绑定，
+所以 checkout 的绑定也覆盖它的 linked worktree。要让 worktree 使用单独的 Scope，在 worktree 内执行绑定；
+在那里执行 `bind` 和 `unbind`，只会改动该 worktree 自己的绑定。
 远程工作区需要在启动宿主前设置 `POWERCONTEXT_ZCODE_REMOTE_WORKSPACE=true`，并给出已有的
 `POWERCONTEXT_ZCODE_SCOPE_ID`，Hook 才会跳过本地路径推断。MCP 工具执行时仍需选择正确的 Scope。
 
@@ -404,11 +411,16 @@ Server URL、非环回明文 HTTP 同意和默认采集设置由 `setup zcode` �
 修改这些安装参数后重新运行 setup 并重启 ZCode。`POWERCONTEXT_ZCODE_SERVER_URL` 只在插件没有保存
 Server URL 时作为 Hook 的回退值，不能用于修改正常安装的 MCP 端点。
 
-## 卸载
+## 移除插件
 
-从 `~/.zcode/cli/config.json` 的 `plugins.dirs` 中只移除 PowerContext 路径；确认
-`~/.zcode/cli/plugins/powercontext` 中存在 `.powercontext-owned` 后，再删除该受管理目录。
-最后完全退出并重启 ZCode。卸载插件不会删除 Server 数据或 ZCode 模型配置。
+```bash
+powercontext setup zcode --remove
+```
+
+该命令从 `~/.zcode/cli/config.json` 的 `plugins.dirs` 中移除 PowerContext 路径，
+删除 setup 安装的插件目录（其中也保存了你选择的采集和边界处理设置），并删除已保存的 ZCode 连接。
+Server 数据和 ZCode 模型配置会保留。完成后请完全退出并重新打开 ZCode。
+移除会保留哪些内容见 [CLI](../develop/interfaces.md#cli)。
 
 ## 自动输入隐私
 

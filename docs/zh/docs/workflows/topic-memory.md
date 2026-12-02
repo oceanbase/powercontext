@@ -147,6 +147,12 @@ retry 需要 `scope.admin` 权限，查询还需要该角色未包含的 `scope.
 恢复后仍可读取原阻塞记录和重试时间。普通 flush、重启的额度语义不变；每次明确接受的 retry 使用相同的三次尝试
 和 provider 上限。
 
+Worker 生成期间，手动 replace 或 Dream 可能移动它所基于的 Topic head。此时 Worker 的发布无法通过 head 检查，
+不写入任何内容；Worker 将 `head_conflict` 记为该次尝试的最后错误，下一次尝试重新读取 head 后重新计算。这类尝试
+不计入三次尝试上限，但其 provider 预留仍然计入。因此 head 持续变化时会以 `window_provider_budget_exceeded`
+结束。由于额度通常在某次尝试中途耗尽，阻塞记录的 `last_error_code` 一般也是该原因；`attempts` 很小说明预算主要
+消耗在 head 冲突后的重新计算上，而不是失败的尝试。
+
 Python Client SDK 对应方法为 `get_topic_memory_processing_status`、`get_topic_memory_processing_block` 和
 `retry_topic_memory_processing`。HTTP 路径分别为 `POST /v1/topic-memory/processing/status`、
 `POST /v1/topic-memory/processing/blocks/get` 和 `POST /v1/topic-memory/processing/retry`。这些管理操作不作为 MCP 工具提供。
@@ -217,7 +223,8 @@ Content-Type: application/json
 创建需要目标 Scope 的 `scope.contribute` 权限，请求体提交完整的 `title`、`summary` 和 `detail`。内容不经过语义
 生成，主题内容、当前 head、分块和当前部署启用的检索索引会在同一次提交内完成，因此通用读取和专用检索看到的是同一个
 主题版本。整体替换需要当前 Scope 的 `scope.admin` 权限，生成下一条不可变 Revision，并且必须携带当前 head 的
-`If-Match`。
+`If-Match`。新 Revision 的 `sources` 包含记录本次替换输入的系统 Source，`artifacts` 只包含上一条精确 Revision；
+更早的修订以及 Worker 使用过的 Prompt 都沿这条链可达。已存储的修订保留写入时的 lineage。
 
 标签按[使用标签整理内容](manage-artifact-tags.md)管理；Topic Memory 的整体标签使用 `scope.read` 读取、
 `scope.admin` 修改。

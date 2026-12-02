@@ -58,8 +58,8 @@ test('automatic prompt privacy preserves preparation and original accepted event
       assert.equal(prepares.length, 1, result.stderr)
       assert.equal(captures.length, sample.sensitive || !capture ? 0 : 1)
       if (sample.sensitive) {
-        assert.doesNotMatch(JSON.stringify(requests), /synthetic[-_]value[-_]2084/)
-        assert.doesNotMatch(JSON.stringify(result), /synthetic[-_]value[-_]2084/)
+        assert.doesNotMatch(JSON.stringify(requests), /synthetic[-_]?value[-_]?2084/i)
+        assert.doesNotMatch(JSON.stringify(result), /synthetic[-_]?value[-_]?2084/i)
       } else {
         assert.equal(captures[0].body.content, sample.prompt)
         assert.equal(prepares[0].body.query, sample.prompt)
@@ -155,10 +155,13 @@ test('plugin declares a ZCode prompt hook and Server MCP endpoint', async () => 
   assert.equal(mcp.mcpServers.powercontext.url, 'http://127.0.0.1:8000/mcp')
 })
 
-test('hook resolves Scope, injects prepared context and captures one Source', async () => {
+test('hook resolves Scope, injects prepared context and captures one Source', async t => {
+  // Outside any Git repository, so the workspace keys do not depend on where the suite is checked out.
+  const cwd = await mkdtemp(join(tmpdir(), 'pc-zcode-hook-'))
+  t.after(() => rm(cwd, { recursive: true, force: true }))
   const payload = {
     hookEventName: 'UserPromptSubmit', sessionId: 'session-1', turnId: 'turn-2',
-    cwd: pluginRoot, prompt: 'What color is the deployment?',
+    cwd, prompt: 'What color is the deployment?',
   }
   const result = await invoke(payload)
   assert.equal(result.code, 0)
@@ -286,14 +289,46 @@ test('large multibyte prompts are captured without changing their content', asyn
   assert.equal(requests.find(request => request.path === '/v1/sources/content')?.body.source_id, firstId)
 })
 
+for (const event of ['UserPromptSubmit', 'SessionStart']) {
+  test(`${event} accepts context preparation taking longer than one second`, { timeout: 10_000 }, async () => {
+    const content = 'Remember the blue deployment.'
+    override['/v1/context/prepare'] = {
+      status: 200, delayMs: 1500,
+      body: { schema: 'powercontext.prepared-context.v1', status: 'ready',
+        content, content_bytes: Buffer.byteLength(content) },
+    }
+    const result = await invoke({ hookEventName: event, source: 'resume', sessionId: `slow-${event}`,
+      cwd: pluginRoot, prompt: 'Recall the deployment.' }, {},
+    join(pluginRoot, 'hooks', event === 'SessionStart' ? 'session_start.mjs' : 'user_prompt_submit.mjs'))
+    assert.equal(result.code, 0)
+    assert.equal(result.stderr, '')
+    assert.match(JSON.parse(result.stdout).hookSpecificOutput.additionalContext, /blue deployment/)
+    assert.equal(requests.filter(request => request.path === '/v1/sources/content').length,
+      event === 'UserPromptSubmit' ? 1 : 0)
+  })
+}
+
 test('slow prepare times out without losing independent Source capture', async () => {
-  override['/v1/context/prepare'] = { status: 200, body: {}, delayMs: 1400 }
+  override['/v1/context/prepare'] = { status: 200, body: {}, delayMs: 3500 }
   const result = await invoke({ hookEventName: 'UserPromptSubmit', sessionId: 'session-7', turnId: 'turn-8',
     cwd: pluginRoot, prompt: 'Keep working after slow recall.' })
   assert.equal(result.code, 0)
   assert.match(JSON.parse(result.stdout).hookSpecificOutput.additionalContext, /current-request binding/)
   assert.match(result.stderr, /"stage":"prepare","code":"timeout"/)
   assert.ok(requests.some(request => request.path === '/v1/sources/content'))
+})
+
+test('sequential requests share the four-second Hook budget', { timeout: 10_000 }, async () => {
+  override['/v1/scope-bindings/resolve'] = { status: 200, body: { scope_id: 'scope-test' }, delayMs: 2000 }
+  override['/v1/context/prepare'] = { status: 200, body: {}, delayMs: 2500 }
+  const started = performance.now()
+  const result = await invoke({ hookEventName: 'UserPromptSubmit', sessionId: 'shared-budget',
+    cwd: pluginRoot, prompt: 'Keep working after the Hook budget expires.' })
+  assert.ok(performance.now() - started < 5000, 'Hook must finish within the host timeout')
+  assert.equal(result.code, 0)
+  assert.match(result.stderr, /"stage":"prepare","code":"timeout"/)
+  assert.match(JSON.parse(result.stdout).hookSpecificOutput.additionalContext, /current-request binding/)
+  assert.ok(!requests.some(request => request.path === '/v1/sources/content'), 'Expired budget must not send a write')
 })
 
 test('installed Server URL keeps Hook aligned with MCP despite a stale environment override', async () => {

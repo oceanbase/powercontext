@@ -80,9 +80,9 @@ and OceanBase uses HNSW for `vector` and `hybrid` searches.
 
 Inference configuration is documented in [Configure Pydantic AI inference](pydantic-ai-inference.md).
 
-Set `POWERCONTEXT_SERVER_RUNTIME_SCHEDULE_SECONDS` to process pending Source windows on a persisted interval. Scheduled
-jobs use the SQLite sidecar at `POWERCONTEXT_HOME/scheduler.db`. Scheduling works with either application database and
-requires a configured generation pipeline.
+Set `POWERCONTEXT_SERVER_RUNTIME_MEMORY_SCHEDULE_SECONDS` to admit pending Source windows on an interval. The Artifact
+Processing Supervisor keeps its processing state in the application database and creates no separate scheduler
+database. Scheduling works with either application database and requires a configured generation pipeline.
 
 ## HTTP surface
 
@@ -230,9 +230,13 @@ To change the mount path:
 export POWERCONTEXT_SERVER_MCP_PATH="/agent"
 ```
 
-The MCP projection includes the agent-facing Memory operations for search, listing, reading, remembering, revising,
-and retiring entries, plus Candidate Review operations for listing, reading, approving, rejecting, and revising
-Candidates. Health, capability, Source capture, Experience, flush, and change-history endpoints remain HTTP-only.
+The MCP projection includes the agent-facing Memory operations for recall, search, listing, reading, remembering, and
+Atomic Memory state changes or restoration; Source capture; Experience and Skill synthesis and reads; external Skill
+discovery; Artifact read, replace, and publication; and Candidate Review. Health and capability inspection and Memory
+flush remain HTTP-only, and the legacy `revise_memory_entry`, `retire_memory_entry`, and `list_memory_changes`
+operations are rejected on both transports with HTTP 422 `legacy_memory_operation_unsupported`; use
+`replace_artifact`, `change_atomic_memory_lifecycle`, and `get_artifact_revision` over MCP instead. The Server's
+`tools/list` response is the authoritative tool set.
 
 HTTP and MCP share the same Server application and Runtime binding. A request made through either transport therefore
 uses the same scope isolation, validation, concurrency checks, and persistence behavior.

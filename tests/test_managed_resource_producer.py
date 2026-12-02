@@ -25,16 +25,20 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import zipfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
 import httpx
 import pytest
+from build_intel_managed_wheel import PINS as INTEL_BUILD_PINS
 from build_intel_managed_wheel import _check_linkage, native_build_environment, verify_backend
-from ci_managed_resource_smoke import MAX_DIAGNOSTIC_BYTES, preserve_failure
+from ci_managed_resource_smoke import MAX_DIAGNOSTIC_BYTES, preserve_failure, smoke_phase
 from prepare_managed_resources import (
     _locked_dependencies,
+    _wheel_closure,
     acquire,
     extract_runtime,
     inventory,
@@ -175,6 +179,92 @@ def test_internal_file_alias_is_materialized_and_consumed_with_pinned_catalog(
         catalog.select_current()
 
 
+def test_runtime_aliases_do_not_reread_compressed_payload_for_each_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "python.tar.gz"
+    contents = {
+        "bin/python3": b"executable interpreter fixture",
+        "lib/stdlib.dat": hashlib.shake_256(b"runtime fixture").digest(256 * 1024),
+        "share/data": b"ordinary runtime data",
+    }
+    aliases = {"bin/early": "bin/python3"}
+    with tarfile.open(source, "w:gz") as archive:
+        early = tarfile.TarInfo("python/bin/early")
+        early.type = tarfile.SYMTYPE
+        early.linkname = "alias-00"
+        archive.addfile(early)
+        for name, content in contents.items():
+            member = tarfile.TarInfo("python/" + name)
+            member.size = len(content)
+            member.mode = 0o755 if name == "bin/python3" else 0o644
+            archive.addfile(member, io.BytesIO(content))
+        for index in range(16):
+            for target in ("bin/python3", "share/data"):
+                name = f"{target.rsplit('/', 1)[0]}/alias-{index:02}"
+                member = tarfile.TarInfo("python/" + name)
+                member.type = tarfile.LNKTYPE if index % 2 else tarfile.SYMTYPE
+                member.linkname = "python/" + target if member.islnk() else target.rsplit("/", 1)[1]
+                archive.addfile(member)
+                aliases[name] = target
+        member = tarfile.TarInfo("python/share/data.exe")
+        member.type = tarfile.SYMTYPE
+        member.linkname = "data"
+        archive.addfile(member)
+        aliases["share/data.exe"] = "share/data"
+
+    class MeasuredArchive(io.BytesIO):
+        bytes_read = 0
+
+        def read(self, size: int | None = -1) -> bytes:
+            data = super().read(size)
+            self.bytes_read += len(data)
+            return data
+
+    compressed = MeasuredArchive(source.read_bytes())
+    open_archive = tarfile.open
+
+    def measured_open(name, mode="r", **kwargs):
+        if name == source:
+            return open_archive(fileobj=compressed, mode=mode, **kwargs)
+        return open_archive(name, mode, **kwargs)
+
+    monkeypatch.setattr(tarfile, "open", measured_open)
+    tree = tmp_path / "runtime"
+    actual_aliases = extract_runtime(source, tree)
+    assert actual_aliases == [{"path": name, "source": target} for name, target in sorted(aliases.items())]
+    expected = {**contents, **{name: contents[target] for name, target in aliases.items()}}
+    files = inventory(tree)  # Also requires independent regular files, never links.
+    assert {file["path"] for file in files} == set(expected)
+    for name, content in expected.items():
+        assert (tree / name).read_bytes() == content
+        if os.name != "nt":
+            executable = name == "bin/python3" or aliases.get(name) == "bin/python3" or name.endswith(".exe")
+            assert (tree / name).stat().st_mode & 0o777 == (0o755 if executable else 0o644)
+    # Metadata validation plus extraction must remain a bounded number of
+    # archive reads; valid aliases must not multiply full gzip decompression.
+    assert compressed.bytes_read <= 4 * source.stat().st_size
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="case-distinct materialization requires a Linux filesystem")
+def test_linux_interpreter_keeps_case_distinct_runtime_paths(tmp_path: Path) -> None:
+    source = tmp_path / "python.tar.gz"
+    with tarfile.open(source, "w:gz") as archive:
+        for name in ("python/bin/python3", "python/lib/TermInfo", "python/lib/terminfo"):
+            content = name.encode()
+            member = tarfile.TarInfo(name)
+            member.size = len(content)
+            member.mode = 0o755 if name.endswith("python3") else 0o644
+            archive.addfile(member, io.BytesIO(content))
+
+    with pytest.raises(ValueError, match="duplicate"):
+        extract_runtime(source, tmp_path / "windows-runtime")
+    extract_runtime(source, tmp_path / "linux-runtime", case_sensitive=True)
+    assert (tmp_path / "linux-runtime/lib/TermInfo").read_bytes() != (
+        tmp_path / "linux-runtime/lib/terminfo"
+    ).read_bytes()
+
+
 @pytest.mark.parametrize(
     "alias,directory", [("../outside", False), ("/absolute/python.exe", False), ("lib", True), ("pythonw.exe", False)]
 )
@@ -213,9 +303,158 @@ def test_corrupt_cached_interpreter_is_rejected_without_network(tmp_path: Path) 
     assert artifact.read_bytes() == b"bad existing input"
 
 
+@pytest.fixture
+def candidate_download_origin():
+    responses: dict[str, tuple[int, bytes]] = {}
+    requests: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            requests.append(self.path)
+            status, content = responses.get(self.path, (404, b"missing"))
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(content)))
+            self.end_headers()
+            self.wfile.write(content)
+
+        def log_message(self, format, *args):  # noqa: A002 - HTTP server signature
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}", responses, requests
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+@pytest.mark.parametrize(
+    ("url", "route"),
+    [
+        ("https://files.pythonhosted.org/packages/ab/locked.whl", "/pypi/packages/ab/locked.whl"),
+        (
+            "https://github.com/astral-sh/python-build-standalone/releases/download/20261026/python.tar.gz",
+            "/python-build-standalone/20261026/python.tar.gz",
+        ),
+    ],
+)
+def test_internal_candidate_acquires_verified_cache_bytes_without_changing_provenance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, candidate_download_origin, url: str, route: str
+) -> None:
+    endpoint, responses, requests = candidate_download_origin
+    content = b"locked candidate distribution"
+    item = {"url": url, "sha256": hashlib.sha256(content).hexdigest(), "size": len(content)}
+    original = dict(item)
+    responses[route] = 200, content
+    monkeypatch.setenv("RUNNER_OS", "Linux")
+    monkeypatch.setenv("RUNNER_ENVIRONMENT", "self-hosted")
+    monkeypatch.setenv("PC_CI_PACKAGE_CACHE_ENDPOINT", endpoint)
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:1")
+    monkeypatch.setenv("no_proxy", "")
+    monkeypatch.setenv("NO_PROXY", "")
+    real_run = subprocess.run
+
+    def local_download(command: list[str], **options: Any):
+        assert command[-1].startswith(endpoint + "/"), "A cached candidate escaped to an upstream origin"
+        return real_run(command, **options)
+
+    monkeypatch.setattr(subprocess, "run", local_download)
+    for name in ("first", "next"):
+        destination = tmp_path / name / "artifact"
+        acquire(item, destination, tmp_path / "downloads")
+        assert destination.read_bytes() == content
+    assert requests == [route]
+    assert item == original
+
+
+@pytest.mark.parametrize("mirror_failure", ["transport", "timeout", "digest"])
+@pytest.mark.parametrize(
+    ("url", "cache_route", "mirror_url"),
+    [
+        (
+            "https://files.pythonhosted.org/packages/ab/locked.whl",
+            "/pypi/packages/ab/locked.whl",
+            "https://mirror.invalid/pypi/packages/ab/locked.whl",
+        ),
+        (
+            "https://github.com/astral-sh/python-build-standalone/releases/download/20261026/python%2Bbuild.tar.gz",
+            "/python-build-standalone/20261026/python%2Bbuild.tar.gz",
+            "https://registry.npmmirror.com/-/binary/python-build-standalone/20261026/python%2Bbuild.tar.gz",
+        ),
+    ],
+)
+def test_internal_candidate_falls_back_with_original_hash_and_clean_partial(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    candidate_download_origin,
+    mirror_failure: str,
+    url: str,
+    cache_route: str,
+    mirror_url: str,
+) -> None:
+    endpoint, _responses, requests = candidate_download_origin
+    content = b"locked candidate bytes"
+    item = {"url": url, "sha256": hashlib.sha256(content).hexdigest(), "size": len(content)}
+    monkeypatch.setenv("RUNNER_OS", "Linux")
+    monkeypatch.setenv("RUNNER_ENVIRONMENT", "self-hosted")
+    monkeypatch.setenv("PC_CI_PACKAGE_CACHE_ENDPOINT", endpoint)
+    monkeypatch.setenv("PC_CI_PYTHON_MIRROR", "https://mirror.invalid/pypi/simple/")
+    real_run = subprocess.run
+    upstream_requests = []
+
+    def download(command: list[str], **options: Any):
+        source = command[-1]
+        if source.startswith(endpoint + "/"):
+            return real_run(command, **options)
+        upstream_requests.append(source)
+        partial = Path(command[command.index("--output") + 1])
+        assert not partial.exists()
+        partial.write_bytes(b"x" * len(content) if source == mirror_url else content)
+        if source == mirror_url and mirror_failure == "transport":
+            raise subprocess.CalledProcessError(22, command)
+        if source == mirror_url and mirror_failure == "timeout":
+            raise subprocess.TimeoutExpired(command, 1900)
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(subprocess, "run", download)
+    destination = tmp_path / "artifact"
+    acquire(item, destination, tmp_path / "downloads")
+    assert destination.read_bytes() == content
+    assert requests == [cache_route]
+    assert upstream_requests == [mirror_url, url]
+    assert item["url"] == url
+    assert not list((tmp_path / "downloads").glob("*.partial"))
+
+
+@pytest.mark.parametrize("runner_os", ["macOS", "Windows", "Linux"])
+def test_hosted_candidate_keeps_original_downloads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runner_os: str
+) -> None:
+    content = b"locked hosted candidate"
+    url = "https://files.pythonhosted.org/packages/ab/locked.whl"
+    monkeypatch.setenv("RUNNER_OS", runner_os)
+    monkeypatch.setenv("RUNNER_ENVIRONMENT", "github-hosted")
+    monkeypatch.setenv("PC_CI_PACKAGE_CACHE_ENDPOINT", "http://unused.invalid")
+    item = {"url": url, "sha256": hashlib.sha256(content).hexdigest()}
+
+    def download(command: list[str], **_options: Any):
+        assert command[-1] == url
+        Path(command[command.index("--output") + 1]).write_bytes(content)
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(subprocess, "run", download)
+    destination = tmp_path / "artifact"
+    acquire(item, destination)
+    assert destination.read_bytes() == content
+
+
 @pytest.mark.parametrize("retry_succeeds", [True, False])
-def test_acquire_retries_windows_curl_crash_with_fresh_partial(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, retry_succeeds: bool
+@pytest.mark.parametrize("returncode", [35, 0xC0000005])
+def test_acquire_retries_transport_failure_or_windows_curl_crash_with_fresh_partial(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, retry_succeeds: bool, returncode: int
 ) -> None:
     content = b"locked candidate bytes"
     item = {
@@ -231,7 +470,7 @@ def test_acquire_retries_windows_curl_crash_with_fresh_partial(
         with partial.open("xb") as stream:
             stream.write(content if succeeded else b"incomplete")
         if not succeeded:
-            raise subprocess.CalledProcessError(0xC0000005, command)
+            raise subprocess.CalledProcessError(returncode, command)
 
     monkeypatch.setattr(subprocess, "run", download)
     artifact = tmp_path / "wheel.whl"
@@ -241,9 +480,30 @@ def test_acquire_retries_windows_curl_crash_with_fresh_partial(
     else:
         with pytest.raises(subprocess.CalledProcessError) as error:
             acquire(item, artifact, tmp_path / "cache")
-        assert error.value.returncode == 0xC0000005
+        assert error.value.returncode == returncode
         assert not artifact.exists()
     assert next(results, None) is None
+
+
+def test_acquire_rejects_corrupt_bytes_after_tls_retry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    item = {"url": "https://candidate.invalid/wheel.whl", "sha256": hashlib.sha256(b"approved").hexdigest()}
+    attempts = 0
+
+    def download(command: list[str], **_options: Any) -> None:
+        nonlocal attempts
+        attempts += 1
+        partial = Path(command[command.index("--output") + 1])
+        partial.write_bytes(b"incomplete" if attempts == 1 else b"unexpected")
+        if attempts == 1:
+            raise subprocess.CalledProcessError(35, command)
+
+    monkeypatch.setattr(subprocess, "run", download)
+    artifact = tmp_path / "wheel.whl"
+    with pytest.raises(ValueError, match="locked digest"):
+        acquire(item, artifact)
+    assert attempts == 2
+    assert not artifact.exists()
+    assert (tmp_path / "wheel.whl.partial").read_bytes() == b"unexpected"
 
 
 def test_windows_layout_requires_console_and_windowless_interpreters(tmp_path: Path) -> None:
@@ -276,9 +536,9 @@ def test_windows_path_budget_covers_real_default_staging_and_utf16() -> None:
 
 
 def test_foreign_target_is_not_a_cross_compilation_request() -> None:
-    for target in ("macos-arm64", "macos-x86_64", "windows-x86_64"):
+    for target in ("linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86_64"):
         target_spec(target, native=False)
-    matching = {"darwin": "macos", "win32": "windows"}.get(sys.platform)
+    matching = {"darwin": "macos", "linux": "linux", "win32": "windows"}.get(sys.platform)
     foreign = "windows-x86_64" if matching != "windows" else "macos-arm64"
     with pytest.raises(ValueError, match="matching native"):
         target_spec(foreign)
@@ -286,29 +546,73 @@ def test_foreign_target_is_not_a_cross_compilation_request() -> None:
 
 def test_intel_crypto_source_exception_is_version_and_target_specific() -> None:
     digest = "a" * 64
+    pins = json.loads(INTEL_BUILD_PINS.read_bytes())
+    name, version = pins["package"], pins["version"]
     lock = {
         "package": [
             {
-                "name": "cryptography",
-                "version": "50.0.0",
+                "name": name,
+                "version": version,
                 "sdist": {
-                    "url": "https://candidate.invalid/cryptography-50.0.0.tar.gz",
+                    "url": f"https://candidate.invalid/{name}-{version}.tar.gz",
                     "hash": "sha256:" + digest,
                     "size": 10,
                 },
             }
         ]
     }
-    export = "cryptography==50.0.0 --hash=sha256:" + digest
+    export = f"{name}=={version} --hash=sha256:" + digest
     selected = _locked_dependencies(export, lock, {}, ["cp312-cp312-macosx_10_13_x86_64"], "macos-x86_64")
     assert selected[0]["kind"] == "intel-cryptography-sdist"
     assert selected[0]["sha256"] == digest
-    with pytest.raises(ValueError, match="source builds are not implicitly allowed"):
-        _locked_dependencies(export, lock, {}, ["cp312-cp312-win_amd64"], "windows-x86_64")
+    windows = _locked_dependencies(export, lock, {}, ["cp312-cp312-win_amd64"], "windows-x86_64")
+    assert windows[0]["kind"] == "sdist"
     with pytest.raises(ValueError, match="exported requirement hashes"):
         _locked_dependencies(
             export.replace(digest, "b" * 64), lock, {}, ["cp312-cp312-macosx_10_13_x86_64"], "macos-x86_64"
         )
+    changed = version + ".1"
+    lock["package"][0]["version"] = changed
+    lock["package"][0]["sdist"]["url"] = f"https://candidate.invalid/{name}-{changed}.tar.gz"
+    with pytest.raises(ValueError, match="native build recipe"):
+        _locked_dependencies(f"{name}=={changed} --hash=sha256:{digest}", lock, {}, ["py3-none-any"], pins["target"])
+
+
+@pytest.mark.parametrize(("name", "version"), [("jieba", "0.43.0"), ("source-only", "1.0")])
+def test_locked_dependency_selection_accepts_changed_and_new_sources(name: str, version: str) -> None:
+    digest = "a" * 64
+    filename = f"{name.replace('-', '_')}-{version}.tar.gz"
+    artifact = {"url": f"https://candidate.invalid/{filename}", "hash": "sha256:" + digest, "size": 10}
+    lock = {"package": [{"name": name, "version": version, "sdist": artifact}]}
+    selected = _locked_dependencies(f"{name}=={version} --hash=sha256:{digest}", lock, {}, ["py3-none-any"])
+    assert [(item["name"], item["version"], item["filename"], item["sha256"]) for item in selected] == [
+        (name, version, filename, digest)
+    ]
+
+
+@pytest.mark.parametrize("target", ["windows-x86_64", "macos-arm64", "macos-x86_64"])
+def test_locked_dependency_selection_prefers_compatible_wheels(target: str) -> None:
+    digest = "a" * 64
+    wheel = {
+        "url": "https://candidate.invalid/cryptography-50.0.0-py3-none-any.whl",
+        "hash": "sha256:" + digest,
+        "size": 10,
+    }
+    lock = {"package": [{"name": "cryptography", "version": "50.0.0", "wheels": [wheel]}]}
+    selected = _locked_dependencies(f"cryptography==50.0.0 --hash=sha256:{digest}", lock, {}, ["py3-none-any"], target)
+    assert selected[0]["kind"] == "wheel"
+    assert selected[0]["filename"] == "cryptography-50.0.0-py3-none-any.whl"
+
+
+@pytest.mark.parametrize(("name", "version"), [("other-package", "0.42.1"), ("jieba", "0.43.0")])
+def test_prepared_wheel_closure_rejects_changed_dependency_identity(tmp_path: Path, name: str, version: str) -> None:
+    for package, release in [("powercontext", "1.2.0"), (name, version)]:
+        normalized = package.replace("-", "_")
+        path = tmp_path / f"{normalized}-{release}-py3-none-any.whl"
+        with zipfile.ZipFile(path, "w") as wheel:
+            wheel.writestr(f"{normalized}-{release}.dist-info/METADATA", f"Name: {package}\nVersion: {release}\n")
+    with pytest.raises(ValueError, match="closure"):
+        _wheel_closure(tmp_path, [{"name": "jieba", "version": "0.42.1"}], "1.2.0")
 
 
 def test_native_build_cannot_be_retargeted_by_ambient_library_or_backend_options(tmp_path: Path) -> None:
@@ -394,6 +698,22 @@ def test_smoke_failure_keeps_bounded_logs_after_temporary_cleanup(tmp_path: Path
     assert (saved / "stderr.log").read_bytes().endswith(b"useful tail")
     assert json.loads((saved / "failure.json").read_bytes())["exception_class"] == "ValueError"
     assert "raw error content" not in str(failed.value)
+
+
+def test_smoke_progress_survives_failure_without_recording_exception_content(tmp_path: Path) -> None:
+    with smoke_phase(tmp_path, "prepare_resource"):
+        pass
+    with pytest.raises(ValueError), smoke_phase(tmp_path, "server_probe"):
+        message = "private failure detail"
+        raise ValueError(message)
+    progress = [json.loads(line) for line in (tmp_path / "progress.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [(entry["phase"], entry["status"]) for entry in progress] == [
+        ("prepare_resource", "started"),
+        ("prepare_resource", "completed"),
+        ("server_probe", "started"),
+        ("server_probe", "failed"),
+    ]
+    assert "private failure detail" not in (tmp_path / "progress.jsonl").read_text(encoding="utf-8")
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="requires real Mach-O compiler and load-command inspection")
@@ -541,8 +861,8 @@ def test_native_candidate_is_consumed_and_runs_independent_ops(native_candidates
         ],
         cwd=_ROOT,
         check=True,
-        # Leave room for the launcher and Ops phase deadlines, archive I/O,
-        # and writing failure evidence before the outer process is stopped.
+        # Leave room for the bounded probe, launcher and Ops phases, archive I/O,
+        # cleanup, and writing failure evidence before stopping the outer process.
         timeout=1200,
     )
 

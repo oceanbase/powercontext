@@ -21,7 +21,7 @@ import json
 import logging
 import secrets
 from collections.abc import Awaitable, Callable, Mapping
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import AbstractAsyncContextManager, AbstractContextManager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Literal, cast
@@ -168,12 +168,18 @@ from powercontext.builtin.persistence.supervision import (
     ArtifactProcessingBindingStateRepository,
     ArtifactProcessingLeaseRepository,
 )
-from powercontext.builtin.persistence.tables import ARTIFACT_HEADS_TABLE, SOURCE_JOURNAL_HEADS_TABLE
+from powercontext.builtin.persistence.tables import ARTIFACT_HEADS_TABLE
 from powercontext.builtin.persistence.tags import RelationalTagService
 from powercontext.builtin.persistence.topic_memory import TopicMemoryRepository
 from powercontext.builtin.persistence.topic_memory_index import NoTopicMemoryIndex, TopicMemoryIndex
 from powercontext.builtin.persistence.topic_memory_management import TopicMemoryManagementWriter
 from powercontext.builtin.portability import PortableBundleService
+from powercontext.builtin.processing_diagnostics import (
+    ProcessingDiagnostics,
+    ProcessingFailureReason,
+    ProcessingStage,
+    attach_diagnostics,
+)
 from powercontext.builtin.publication import ArtifactPublicationApplication
 from powercontext.builtin.review.generation import (
     GeneratedCandidateResult,
@@ -248,6 +254,7 @@ from powercontext.errors import (
     SourceDefinitionNotFoundError,
     SourceNotFoundError,
 )
+from powercontext.limits import MAX_QUERY_TAG_LABELS, MAX_TARGET_TAGS
 from powercontext.sources import (
     TEXT_EVIDENCE_PROJECTION_KEY,
     ConnectorBinding,
@@ -511,6 +518,8 @@ class RelationalContexts:
         memory_write_gate: MemoryWriteGate | None = None,
         decision_observation_retention_days: int | None = None,
         memory_rerank_candidate_limit: int = 30,
+        tag_max_per_artifact: int = MAX_TARGET_TAGS,
+        tag_max_query_labels: int = MAX_QUERY_TAG_LABELS,
         recall_channel_weights: RecallChannelWeights = DEFAULT_RECALL_CHANNEL_WEIGHTS,
         id_factory: IdFactory | None = None,
         handoff_artifact_id: str = "handoff",
@@ -528,6 +537,8 @@ class RelationalContexts:
         model_usage_flush_timeout_seconds: float = 0.5,
     ) -> None:
         self.database = database
+        self._tag_max_per_artifact = tag_max_per_artifact
+        self._tag_max_query_labels = tag_max_query_labels
         self.scopes = ScopeApplication(database, cursor_secret=cursor_secret)
         self.source_registry = source_registry or BUILTIN_SOURCE_REGISTRY
         self.topic_memory_index = NoTopicMemoryIndex() if topic_memory_index is None else topic_memory_index
@@ -575,6 +586,8 @@ class RelationalContexts:
             id_factory=id_factory,
             preview_signer=preview_signer,
             restore_retry_budget=atomic_memory_restore_retry_budget,
+            tag_limit=tag_max_per_artifact,
+            tag_query_limit=tag_max_query_labels,
         )
         topic_memory_repository = TopicMemoryRepository(
             artifacts=artifact_repository,
@@ -609,6 +622,7 @@ class RelationalContexts:
             artifact_content_decoder=artifact_repository.decode_content,
             candidate_decoder=self.repositories.candidates.decode_candidate,
             source_decoder=source_repository.decode_source,
+            tag_limit=self._tag_max_per_artifact,
         )
         self.list_skills = SkillArtifactSearcher(database, self.repositories.artifacts, self.experience_index)
         self._model_usage = _ModelUsageRecorder(
@@ -697,6 +711,8 @@ class RelationalContexts:
             cursor_secret=cursor_secret,
             projection_hook=atomic_memory_index.refresh_tags,
             atomic_write_authorizer=self._authorize_atomic_tag_write,
+            tag_limit=self._tag_max_per_artifact,
+            tag_query_limit=self._tag_max_query_labels,
         )
         self.records = RelationalRecordService(
             database,
@@ -708,6 +724,7 @@ class RelationalContexts:
             processing_pending=self.repositories.processing_pending,
             source_processing_bindings=(TOPIC_MEMORY_SOURCE_WINDOW_BINDING,),
             tags=self.tags,
+            tag_query_limit=self._tag_max_query_labels,
             topic_memory_list_reader=TopicMemoryArtifactListReader(
                 database=database,
                 artifacts=artifact_repository,
@@ -738,6 +755,7 @@ class RelationalContexts:
         self._memory_reranker = memory_reranker
         self._decision_model = decision_model
         self._memory_rerank_candidate_limit = memory_rerank_candidate_limit
+        self._tag_max_per_artifact = tag_max_per_artifact
         self._handoff_artifact_id = handoff_artifact_id
         self._tracing = tracing
         self._scope_states: dict[str, _ScopeState] = {}
@@ -791,6 +809,7 @@ class RelationalContexts:
             id_factory=services.id_factory,
             tags=self.tags,
             connection=connection,
+            tag_limit=self._tag_max_per_artifact,
         )
 
     def dream(
@@ -930,16 +949,49 @@ class RelationalContexts:
         request: CommitConnectorCheckpoint,
         /,
     ) -> ConnectorCheckpointState:
-        """Commit one worker checkpoint only when its starting value still matches."""
+        """Commit one worker checkpoint only when its starting value still matches.
 
+        A binding that is a collection target is committed only by the target's runner, for the
+        configuration version it collected under. That check, the checkpoint, and the reported
+        status share this transaction, so a target that was changed, transferred, disabled, or
+        deleted meanwhile keeps its checkpoint, and a deleted target's checkpoint is not recreated.
+        """
+
+        from powercontext.builtin.persistence.source_collection import (
+            TARGET_CHECKPOINT_VERSION,
+            SourceCollectionRepository,
+        )
+
+        binding = request.binding
+        targets = SourceCollectionRepository()
         async with self.database.transaction() as connection:
+            target = None
+            commit = request.collection
+            # A commit also counts as a target's when it claims to be one, so that a deleted target's
+            # checkpoint is refused instead of being stored as an ordinary Connector checkpoint.
+            claimed = binding.connector_version == TARGET_CHECKPOINT_VERSION or (
+                commit is not None and commit.config_version is not None
+            )
+            if claimed or await targets.is_target(connection, binding.scope_id, binding.binding_id):
+                target = await targets.committable_by(connection, binding, commit)
+            if target is not None and commit is not None and commit.succeeded is not None:
+                # Written before the checkpoint: a first checkpoint is inserted under a savepoint, and on
+                # SQLite releasing a savepoint that opened the transaction would commit the insert alone.
+                await targets.record_status(
+                    connection,
+                    target.scope_id,
+                    target.target_id,
+                    target.runner,
+                    error_code=None if commit.succeeded else commit.error_code or "collection_failed",
+                    error_message=None if commit.succeeded else commit.error_message,
+                )
             await self.repositories.connector_checkpoints.save(
                 connection,
-                request.binding,
+                binding,
                 request.checkpoint,
                 expected=request.expected,
             )
-        return ConnectorCheckpointState(binding=request.binding, checkpoint=request.checkpoint)
+        return ConnectorCheckpointState(binding=binding, checkpoint=request.checkpoint)
 
     async def estimate_recall_tokens(
         self,
@@ -1072,7 +1124,7 @@ class RelationalContexts:
         scope = validate_scope_id(scope_id)
         access = None if execution_context is None else execution_context.access
         if execution_context is not None and access is None and not execution_context.trusted_local:
-            from powercontext.server.authz import AccessDeniedError
+            from powercontext.builtin.authz import AccessDeniedError
 
             raise AccessDeniedError
         audit = nullcontext() if access is None else access.defer_decision_audit()
@@ -1388,23 +1440,6 @@ class RelationalContexts:
             on_commit=on_commit,
         )
 
-    async def scope_ids(self) -> tuple[str, ...]:
-        """Return scopes with a Source journal, in deterministic order."""
-
-        async with self.database.transaction() as connection:
-            values = (
-                await connection.execute(
-                    select(SOURCE_JOURNAL_HEADS_TABLE.c.scope_id).order_by(SOURCE_JOURNAL_HEADS_TABLE.c.scope_id)
-                )
-            ).scalars()
-            return tuple(str(value) for value in values)
-
-    async def unconsumed_source_scope_ids(self) -> tuple[str, ...]:
-        """Return built-in Source windows that still have journal input."""
-
-        async with self.database.transaction() as connection:
-            return await self.repositories.cursors.unconsumed_scope_ids(connection, SOURCE_WINDOW_TRIGGER_NAME)
-
     async def handoff_scope_ids(self) -> tuple[str, ...]:
         """Return scopes with a committed Handoff head, in deterministic order."""
 
@@ -1555,6 +1590,7 @@ class RelationalContexts:
         *,
         processing: ScopeInvocation | None = None,
         on_commit: ExperienceCommitHook | None = None,
+        commit_lock: AbstractAsyncContextManager[None] | None = None,
     ) -> ExperienceIncubationResult:
         """Process one independent Task Outcome Source window for Review."""
 
@@ -1564,7 +1600,7 @@ class RelationalContexts:
         return await _RelationalExperienceIncubator(
             services=services,
             lock=self._state_for(services.scope_id).scope_locks.setdefault("experience", asyncio.Lock()),
-        ).flush(limit=limit, processing=processing, on_commit=on_commit)
+        ).flush(limit=limit, processing=processing, on_commit=on_commit, commit_lock=commit_lock)
 
     async def get(
         self,
@@ -1844,7 +1880,9 @@ class _RelationalExperienceIncubator:
         limit: int,
         processing: ScopeInvocation | None = None,
         on_commit: ExperienceCommitHook | None = None,
+        commit_lock: AbstractAsyncContextManager[None] | None = None,
     ) -> ExperienceIncubationResult:
+        commit_lock = nullcontext() if commit_lock is None else commit_lock
         async with self._lock:
             async with self._services.database.transaction() as connection:
                 if processing is not None:
@@ -1881,7 +1919,7 @@ class _RelationalExperienceIncubator:
             action = transition.actions[0]
             eligible_rows = tuple(row for row in rows if is_generation_eligible(row.value))
             if not eligible_rows:
-                async with self._services.database.transaction() as connection:
+                async with commit_lock, self._services.database.transaction() as connection:
                     if processing is not None:
                         await processing.guard(connection)
                     await self._services.repositories.cursors.save(
@@ -1906,7 +1944,7 @@ class _RelationalExperienceIncubator:
             _validate_experience_plans(plans, eligible_rows)
             candidate_ids: list[str] = []
             candidates: list[Candidate[ExperienceContent]] = []
-            async with self._services.database.transaction() as connection:
+            async with commit_lock, self._services.database.transaction() as connection:
                 if processing is not None:
                     await processing.guard(connection)
                 review = self._services.review(connection)
@@ -1967,9 +2005,17 @@ def _validate_experience_plans(
 ) -> None:
     available = {(row.ref.source_type, row.ref.source_id) for row in rows}
     if any((source.source_type, source.source_id) not in available for plan in plans for source in plan.sources):
-        raise InvalidInferenceOutputError(
-            "experience-incubate",
-            "pipeline cited a Source outside the current incubation window",
+        raise attach_diagnostics(
+            InvalidInferenceOutputError(
+                "experience-incubate",
+                "pipeline cited a Source outside the current incubation window",
+            ),
+            ProcessingDiagnostics(
+                stage=ProcessingStage.BUSINESS_VALIDATION,
+                reason=ProcessingFailureReason.INVALID_OUTPUT,
+                input_item_count=len(rows),
+                failure_location="experience-incubate-evidence",
+            ),
         )
 
 

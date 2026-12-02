@@ -2,6 +2,28 @@
 
 This plugin is a thin DeepSeek Harness integration for a running PowerContext Server. It does not embed storage or start the Server.
 
+The package has two independent Host faces and one optional browser face:
+
+- `lib/index.js` (the package root) contains the native MCP registration, lifecycle hooks, commands, and Host bridge.
+- `lib/client.js` is the `./client` browser entry declared through `dsh.client`; DSH serves it as a module-loader
+  factory and shows the sidebar connection status. It is optional for headless hosts: without it the root entry
+  continues to provide tools, recall, capture, and diagnostics.
+- `lib/assets/powercontext.svg` is the packaged client mark exported through `./assets/*`.
+
+The sidebar control reuses the plugin's in-memory `RuntimeStatus` for recall/capture/flush/injection observations
+and the existing liveness, readiness, and capability operations for connectivity. It does not call a model or poll
+`/pc doctor`. For a local Web host, set `ownerLocal: true` in the plugin patch (or
+`POWERCONTEXT_DSH_OWNER_LOCAL=true`) to affirm that the loopback host is your own. Desktop is identified by the
+managed `desktop` profile context; an Electron executable running a Web profile is not Desktop authority.
+SSH-forwarded, remote, shared, and unconfigured Web hosts are rejected rather than labeled local.
+
+With the Server Dashboard explicitly enabled, click the sidebar PowerContext control and **Open Dashboard** to
+use the existing Dashboard in DSH's right Browser panel. The selected conversation supplies the Scope; without
+one, the panel offers an external browser entry and creates no conversation. The Host-only authenticated
+`GET /powercontext/dashboard` check reports disabled, authentication, and loading states independently of API
+health. DSH Web uses its Browser iframe; the 0.2.2-rc.1 Desktop release uses an isolated Browser webview. Token
+authentication uses the Dashboard's own sign-in page, with no token in the browser URL or plugin script.
+
 ## Install from npm
 
 Once the desired version is published on npm, open **Plugins → Add plugin** in DeepSeek Harness Web or Desktop,
@@ -24,8 +46,8 @@ and [npm release instructions](https://github.com/oceanbase/powercontext/blob/ma
 Install the released Server and plugin together:
 
 ```bash
-uv tool install --force "powercontext[cli,server]==1.5.0"
-powercontext setup dsh --source oceanbase/powercontext --ref powercontext-v1.5.0
+uv tool install --force "powercontext[cli,server]==1.6.1"
+powercontext setup dsh --source oceanbase/powercontext --ref powercontext-v1.6.1
 ```
 
 `setup dsh` calls `dsh plugin --profile web add`. The model-facing PowerContext surface is registered through DSH's native `@deepseek-ai/dsh-mcp-client`.
@@ -55,15 +77,17 @@ The model-facing operation surface is native MCP at `${POWERCONTEXT_DSH_BASE_URL
 as `mcp__powercontext__<operation>`, including Memory, Work Contract, Handoff, Experience, Skill, candidate review,
 external Skill, Scope organization, persistent Scope binding, and artifact publication. The MCP Server annotations and
 the DSH pre-execute policy preserve the host approval boundary, including candidate review mutations. Scope-dependent
-calls must use the exact host-resolved `scope_id` and workspace binding key exposed in the current-turn routing
-metadata; the plugin refuses calls for another Scope instead of rewriting MCP arguments. If the host Scope cannot
+calls must use the exact host-resolved `scope_id` and workspace binding key exposed in the routing metadata, which
+the plugin adds to the current turn's messages or, while prompt recall is off, to DSH's runtime context; the plugin
+refuses calls for another Scope instead of rewriting MCP arguments. If the host Scope cannot
 be resolved, Scope-dependent MCP calls are denied before dispatch; a failed refresh invalidates the session's cached Scope.
 
 The native client connects through a process-local streaming boundary that forwards MCP frames only to the configured
 endpoint and rejects every redirect. It preserves native discovery, session headers, streaming and connection cleanup;
 it does not register HTTP operation tools or change the host's global fetch. HTTP failures expose controlled status/code
 information, not upstream response bodies or diagnostic headers. Content writes, including nested Handoff state, Drafts
-and prepared carriers, are rejected with `secret_rejected` before approval or dispatch when they contain likely secrets.
+and prepared carriers, are rejected with `secret_rejected` before approval or dispatch when they contain a credential
+recognized by the shared automatic prompt privacy rule, including the configured Server token.
 The plugin's MCP catalog and approval classification are generated from the Server's public `tools/list` results,
 separately from the lifecycle HTTP operations table.
 
@@ -94,7 +118,7 @@ host's overrides. A healthy Server with extraction disabled may return valid emp
 default cold inference probe budget (30 seconds), subsequent access checks (up to 5 seconds), and transport
 headroom. Doctor reports both `request_timeout_ms` and `readiness_request_timeout_ms`. For custom Server
 probe budgets above these defaults, increase `requestTimeoutMs` accordingly. Other requests retain their
-configured deadline (1000 ms by default), and caller cancellation still stops readiness immediately.
+configured deadline (3000 ms by default), and caller cancellation still stops readiness immediately.
 
 The operations table used by the lifecycle client in `src/operations.generated.ts` is generated from the repository
 `openapi/powercontext.yaml`. From the PowerContext root:
@@ -105,9 +129,11 @@ make js-api-generate-check
 ```
 
 The plugin resolves an explicit Scope, a durable workspace binding, or the Server default. Environment overrides use
-the `POWERCONTEXT_DSH_` prefix for `BASE_URL`, `AUTHORIZATION`, `SCOPE_ID`, `CAPTURE_PROMPTS`, and `FLUSH_ON_CAPTURE`.
-`timeoutMs`, `requestTimeoutMs`, `maxBytes`, and `flushMaxCalls` are plugin patch settings. Context returned by recall
-is labelled as untrusted history. An unavailable Server never blocks normal Harness work.
+the `POWERCONTEXT_DSH_` prefix for `BASE_URL`, `AUTHORIZATION`, `SCOPE_ID`, `PROMPT_RECALL`, `CAPTURE_PROMPTS`, and
+`FLUSH_ON_CAPTURE`. Set `POWERCONTEXT_DSH_PROMPT_RECALL=false` when DeepSeek Harness reaches its model through the
+PowerContext gateway, which then prepares context for each turn.
+`timeoutMs`, `requestTimeoutMs`, `maxBytes`, `flushMaxCalls`, and `ownerLocal` are plugin patch settings. Context
+returned by recall is labelled as untrusted history. An unavailable Server never blocks normal Harness work.
 
 Remote HTTP is rejected by default. For an explicitly trusted plaintext connection, set
 `POWERCONTEXT_DSH_ALLOW_INSECURE_HTTP=true` or the plugin setting `allowInsecureHttp: true`.

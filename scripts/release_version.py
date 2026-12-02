@@ -38,8 +38,6 @@ REFERENCE_PREFIXES = {
     "README.md": (*INSTALL_REFERENCES, r"PowerContext "),
     "README_CN.md": (*INSTALL_REFERENCES, r"PowerContext "),
     "README_JP.md": (*INSTALL_REFERENCES, r"PowerContext "),
-    "docs/en/docs/get-started/quickstart.md": (*INSTALL_REFERENCES, r"PowerContext "),
-    "docs/zh/docs/get-started/quickstart.md": (*INSTALL_REFERENCES, r"PowerContext "),
     "docs/en/docs/get-started/manual-start.md": INSTALL_REFERENCES,
     "docs/zh/docs/get-started/manual-start.md": INSTALL_REFERENCES,
     "docs/en/docs/get-started/install-and-run.md": (
@@ -57,6 +55,14 @@ REFERENCE_PREFIXES = {
         r"^安装 ",
     ),
     "integrations/dsh/plugins/powercontext/README.md": INSTALL_REFERENCES,
+    "docs/en/docs/operate/database-migrations.md": (
+        r"(?<=for the PowerContext\n)",
+        r"^The target release is \*\*PowerContext ",
+    ),
+    "docs/zh/docs/operate/database-migrations.md": (r"^目标发布版本为 \*\*PowerContext ",),
+    "docs/en/development/releasing.md": (r"(?<=and enter\n`)powercontext-v",),
+    "docs/zh/development/releasing.md": (r"(?<=在 `release_tag` 中填写 `)powercontext-v",),
+    "tests/release_upgrades/README.md": (r"^The declared target release is \*\*",),
 }
 
 

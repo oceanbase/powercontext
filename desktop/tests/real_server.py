@@ -66,12 +66,12 @@ def probe_measurement(
 
 
 def fixture_provider(config, admin):
+    from powercontext.builtin.authz import PrincipalRef
     from powercontext.server.authentication import (
         AuthenticationRejectedError,
         AuthenticationResult,
         ProviderReadiness,
     )
-    from powercontext.server.authz import PrincipalRef
 
     class FixtureProvider:
         async def authenticate(self, request):
@@ -122,28 +122,6 @@ async def forward_with_response_loss(app, scope, receive, send, control_path):
     await send(start)
     await send({"type": "http.response.body", "body": b"{", "more_body": True})
     raise ConnectionResetError
-
-
-async def forward_with_response_gate(app, scope, receive, send, gate):
-    """Delay only the response to a committed write, controlled by the UI harness."""
-    messages = []
-
-    async def capture(message):
-        messages.append(message)
-
-    await app(scope, receive, capture)
-
-    def wait_for_release():
-        Path(gate + ".ready").touch()
-        deadline = time.monotonic() + 12
-        while Path(gate).exists() and time.monotonic() < deadline:
-            time.sleep(0.05)
-        if Path(gate).exists():
-            raise HarnessFailure("installed_response_gate_timeout")
-
-    await asyncio.to_thread(wait_for_release)
-    for message in messages:
-        await send(message)
 
 
 async def forward_with_statistics_usage(app, scope, receive, send, control_path):
@@ -255,10 +233,6 @@ def serve(config_path: Path) -> None:
             scope["path"] = scope["path"][len(prefix) :]
             scope["raw_path"] = scope["path"].encode()
             scope["root_path"] = prefix
-        gate = config.get("response_gate_path")
-        if gate and scope["type"] == "http" and scope["path"] == "/v1/memory/remember":
-            await forward_with_response_gate(app, scope, receive, send, gate)
-            return
         if config.get("statistics_usage_path") and scope["type"] == "http" and scope["path"] == "/v1/stats":
             await forward_with_statistics_usage(app, scope, receive, send, config["statistics_usage_path"])
             return
@@ -287,9 +261,9 @@ def serve(config_path: Path) -> None:
         if not config.get("provider"):
             await server.serve()
             return
+        from powercontext.builtin.authz import PrincipalRef
+        from powercontext.builtin.authz.composition import open_builtin_access_control
         from powercontext.builtin.persistence.migrations.server_readiness import prepare_server_storage
-        from powercontext.server.authz import PrincipalRef
-        from powercontext.server.authz.composition import open_builtin_access_control
         from powercontext.server.settings import AccessControlConfig
 
         admin = PrincipalRef(type="service", id="desktop-fixture-admin")
@@ -434,7 +408,6 @@ def rebuilt_profile(desktop: Path, profile_id: str, wheel: Path):
         "id": "rebuilt-" + original["id"],
         "artifactSha256": hashlib.sha256(wheel.read_bytes()).hexdigest(),
         "contractSha256": contract["contractSha256"],
-        "evidence": "Explicit rebuilt-source fixture; not exact product-artifact qualification",
     }
 
 

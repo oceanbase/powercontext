@@ -40,6 +40,7 @@ def select_suites(paths: list[str], rules: dict[str, Any]) -> dict[str, bool]:
             suite
             for suite, patterns in rules["suites"].items()
             if any(fnmatchcase(path, pattern) for pattern in patterns)
+            and path not in rules.get("exclusions", {}).get(suite, [])
         }
         for group in rules["shared"].values():
             if any(fnmatchcase(path, pattern) for pattern in group["patterns"]):
@@ -58,12 +59,15 @@ def test_matrix(event: str, paths: list[str], rules: dict[str, Any], *, full: bo
     dependencies = any(path in {"pyproject.toml", "uv.lock"} for path in paths)
     unknown = any(all(select_suites([path], rules).values()) for path in paths)
     if event != "pull_request" or full or shared or dependencies or unknown:
-        return {"python-version": ["3.11", "3.12", "3.13", "3.14"], "suite": ["unit", "e2e"]}
+        unit_versions = e2e_versions = ["3.11", "3.12", "3.13", "3.14"]
+    else:
+        unit_versions, e2e_versions = ["3.11", "3.14"], ["3.12"]
     return {
-        "include": [
-            {"python-version": "3.11", "suite": "unit"},
-            {"python-version": "3.14", "suite": "unit"},
-            {"python-version": "3.12", "suite": "e2e"},
+        "include": [{"python-version": version, "suite": "unit"} for version in unit_versions]
+        + [
+            {"python-version": version, "suite": "e2e", "shard-index": index, "shard-count": 2}
+            for version in e2e_versions
+            for index in range(2)
         ]
     }
 
@@ -85,6 +89,77 @@ def changed_paths(base: str, head: str, *, pull_request: bool = True) -> list[st
         cwd=ROOT,
     )
     return [os.fsdecode(path) for path in result.stdout.split(b"\0") if path]
+
+
+def dependency_snapshot(commit: str, config: dict[str, Any]) -> dict[str, Any]:
+    """Compare selected dependency declarations and their locked transitive closure."""
+
+    def read(path: str) -> dict[str, Any]:
+        result = subprocess.run(  # noqa: S603 -- validated commit SHA, fixed paths
+            ["git", "show", f"{commit}:{path}"],  # noqa: S607
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if result.returncode:
+            # A promisor remote can fail to supply an existing historical blob.
+            # Only a path absent from the tree is an empty dependency snapshot.
+            entry = subprocess.run(  # noqa: S603 -- validated commit SHA, fixed paths
+                ["git", "ls-tree", "--name-only", commit, "--", path],  # noqa: S607
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            if not entry.stdout:
+                return {}
+            result.check_returncode()
+        return tomllib.loads(result.stdout)
+
+    project, lock = read("pyproject.toml"), read("uv.lock")
+    extras, groups = config["extras"], config["groups"]
+    declarations: dict[str, Any] = {
+        "extras": {name: project.get("project", {}).get("optional-dependencies", {}).get(name, []) for name in extras},
+        "groups": {name: project.get("dependency-groups", {}).get(name, []) for name in groups},
+    }
+    packages = lock.get("package", [])
+    roots = [package for package in packages if package.get("name") == project.get("project", {}).get("name")]
+    pending = {
+        dependency["name"]
+        for root in roots
+        for key, names in (("optional-dependencies", extras), ("dev-dependencies", groups))
+        for name in names
+        for dependency in root.get(key, {}).get(name, [])
+    }
+    visited = set()
+    while pending:
+        name = pending.pop()
+        if name in visited:
+            continue
+        visited.add(name)
+        for package in packages:
+            if package["name"] == name:
+                pending.update(dependency["name"] for dependency in package.get("dependencies", []))
+    declarations["locked"] = sorted(
+        (package for package in packages if package["name"] in visited),
+        key=lambda package: json.dumps(package, sort_keys=True),
+    )
+    return declarations
+
+
+def select_dependency_suites(base: str, head: str, rules: dict[str, Any], *, pull_request: bool) -> set[str]:
+    if pull_request:
+        base = subprocess.check_output(  # noqa: S603 -- validated SHAs, no shell
+            ["git", "merge-base", base, head],  # noqa: S607
+            cwd=ROOT,
+            text=True,
+        ).strip()
+    return {
+        suite
+        for suite, config in rules.get("dependency_suites", {}).items()
+        if dependency_snapshot(base, config) != dependency_snapshot(head, config)
+    }
 
 
 def successful_baseline(workflow: str, repository: str, branch: str, head: str) -> str:
@@ -119,6 +194,23 @@ def successful_baseline(workflow: str, repository: str, branch: str, head: str) 
     raise ValueError("No successful workflow ancestor found")  # noqa: TRY003
 
 
+def execution_plan(event: str, suites: dict[str, bool], rules: dict[str, Any]) -> tuple[dict[str, bool], list[str]]:
+    """Apply the database schedule to both selected work and its mandatory results."""
+    selected = suites.copy()
+    native_databases = event in {"schedule", "workflow_dispatch"}
+    if not native_databases:
+        for suite in rules["nightly_suites"]:
+            selected[suite] = False
+    if rules["checks"].keys() != selected.keys():
+        raise ValueError("Every CI scope must declare its required result jobs")  # noqa: TRY003
+    required = {"quality", "upgrade-release-gate"} | {
+        job for suite, jobs in rules["checks"].items() if selected[suite] for job in jobs
+    }
+    if native_databases:
+        required.update(job for suite, jobs in rules["nightly_checks"].items() if selected[suite] for job in jobs)
+    return selected, sorted(required)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--event-name", default=os.environ.get("GITHUB_EVENT_NAME", ""))
@@ -144,26 +236,25 @@ def main() -> None:
                 )
             paths = changed_paths(base, arguments.head, pull_request=arguments.event_name == "pull_request")
             selected = select_suites(paths, rules)
+            if {"pyproject.toml", "uv.lock"}.intersection(paths):
+                for suite in select_dependency_suites(
+                    base, arguments.head, rules, pull_request=arguments.event_name == "pull_request"
+                ):
+                    selected[suite] = True
             reason = f"Compared {base} to {arguments.head} ({len(paths)} changed paths)."
         except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
-            reason = "A trustworthy change baseline is unavailable; running every CI suite."
+            reason = "A trustworthy change baseline is unavailable; running every CI suite allowed by this event."
             print(f"::warning::{reason}")
             selected = dict.fromkeys(rules["suites"], True)
             full = True
     else:
         selected = dict.fromkeys(rules["suites"], True)
-        if arguments.event_name == "schedule":
-            # Archive generation and lock experiments have explicit manual entries.
-            for suite in ("release_schema", "seekdb_lock"):
-                selected[suite] = False
 
+    if full:
+        selected = dict.fromkeys(rules["suites"], True)
     matrix = test_matrix(arguments.event_name, paths, rules, full=full)
-    if rules["checks"].keys() != selected.keys():
-        raise ValueError("Every CI scope must declare its required result jobs")  # noqa: TRY003
-    required = sorted(
-        {"quality", "upgrade-release-gate"}
-        | {job for suite, jobs in rules["checks"].items() if selected[suite] for job in jobs}
-    )
+    selected, required = execution_plan(arguments.event_name, selected, rules)
+    reason += " On PRs and pushes, seekDB and OceanBase acceptance is deferred to the nightly or manual run."
     print(json.dumps(selected, indent=2))
     if output_path := os.environ.get("GITHUB_OUTPUT"):
         with Path(output_path).open("a", encoding="utf-8") as output:

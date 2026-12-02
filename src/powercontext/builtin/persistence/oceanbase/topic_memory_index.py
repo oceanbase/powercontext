@@ -20,7 +20,7 @@ import asyncio
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from pyobvector import VECTOR, VectorIndex
+from pyobvector import VectorIndex
 from sqlalchemy import (
     BigInteger,
     Column,
@@ -57,6 +57,8 @@ from powercontext.builtin.artifacts.topic_memory import (
     TopicMemorySearchRequest,
     TopicMemoryStorageInvariantError,
 )
+from powercontext.builtin.persistence.oceanbase.fulltext_index import ensure_fulltext_index
+from powercontext.builtin.persistence.oceanbase.vector import OceanBaseVector
 from powercontext.builtin.persistence.tables import (
     TOPIC_MEMORY_ACTIVE_CHUNKS_TABLE,
     TOPIC_MEMORY_ACTIVE_TOPICS_TABLE,
@@ -75,12 +77,6 @@ _TOPIC_VECTOR_TABLE = "pc_topic_memory_vector_topics"
 _CHUNK_VECTOR_TABLE = "pc_topic_memory_vector_chunks"
 _TOPIC_VECTOR_INDEX = "ix_pc_topic_memory_vector_topics_embedding"
 
-_INDEX_EXISTS_SQL = text(
-    """
-    SELECT COUNT(*) FROM information_schema.statistics
-    WHERE table_schema = DATABASE() AND table_name = :table_name AND index_name = :index_name
-    """
-)
 _VECTOR_TYPE_SQL = text(
     """
     SELECT data_type FROM information_schema.columns
@@ -154,8 +150,8 @@ class OceanBaseTopicMemoryFTSIndex:
     async def initialize(self, connection: AsyncConnection, /) -> None:
         if connection.dialect.name != "mysql":
             raise TopicMemoryCapabilityError("oceanbase-fts")
-        await self._ensure_index(connection, TOPIC_MEMORY_ACTIVE_TOPICS_TABLE.name, _TOPIC_FTS_INDEX)
-        await self._ensure_index(connection, TOPIC_MEMORY_ACTIVE_CHUNKS_TABLE.name, _CHUNK_FTS_INDEX)
+        await ensure_fulltext_index(connection, TOPIC_MEMORY_ACTIVE_TOPICS_TABLE.name, _TOPIC_FTS_INDEX)
+        await ensure_fulltext_index(connection, TOPIC_MEMORY_ACTIVE_CHUNKS_TABLE.name, _CHUNK_FTS_INDEX)
         await connection.execute(
             select(TOPIC_MEMORY_ACTIVE_TOPICS_TABLE.c.artifact_id)
             .where(match(TOPIC_MEMORY_ACTIVE_TOPICS_TABLE.c.searchable_text, against="powercontext"))
@@ -328,35 +324,6 @@ class OceanBaseTopicMemoryFTSIndex:
             detail_fts_eligible=len(chunk_hits),
         )
 
-    @staticmethod
-    async def _ensure_index(connection: AsyncConnection, table_name: str, index_name: str) -> None:
-        for attempt in range(len(_INDEX_DDL_RETRY_DELAYS) + 1):
-            count = await connection.scalar(
-                _INDEX_EXISTS_SQL,
-                {"table_name": table_name, "index_name": index_name},
-            )
-            if int(count or 0):
-                return
-            try:
-                await connection.exec_driver_sql(
-                    f"CREATE FULLTEXT INDEX {index_name} ON {table_name} (searchable_text) WITH PARSER SPACE"
-                )
-            except OperationalError as error:
-                # OceanBase maps a NOWAIT DDL lock conflict to MySQL 1205.
-                # Retry only this idempotent DDL, checking for an index another
-                # initializer may have created. Never replay startup writes or
-                # roll back/commit the caller's transaction here.
-                if (
-                    error.orig is None
-                    or not error.orig.args
-                    or error.orig.args[0] != 1205
-                    or attempt == len(_INDEX_DDL_RETRY_DELAYS)
-                ):
-                    raise
-                await asyncio.sleep(_INDEX_DDL_RETRY_DELAYS[attempt])
-            else:
-                return
-
 
 class OceanBaseTopicMemoryVectorIndex:
     """Use title HNSW and exact per-Topic detail ranking over current vectors."""
@@ -379,7 +346,7 @@ class OceanBaseTopicMemoryVectorIndex:
             Column("artifact_id", identity_string(MAX_ARTIFACT_ID_LENGTH), nullable=False),
             Column("revision", BigInteger, nullable=False),
             Column("profile_fingerprint", String(64), nullable=False),
-            Column("embedding", VECTOR(profile.dimension), nullable=False),
+            Column("embedding", OceanBaseVector(profile.dimension), nullable=False),
             UniqueConstraint("scope_id", "artifact_id", name="uq_pc_topic_memory_vector_topics_active"),
         )
         self.chunk_table = Table(
@@ -391,7 +358,7 @@ class OceanBaseTopicMemoryVectorIndex:
             Column("revision", BigInteger, nullable=False),
             Column("chunk_ordinal", BigInteger, nullable=False),
             Column("profile_fingerprint", String(64), nullable=False),
-            Column("embedding", VECTOR(profile.dimension), nullable=False),
+            Column("embedding", OceanBaseVector(profile.dimension), nullable=False),
             UniqueConstraint(
                 "scope_id",
                 "artifact_id",
@@ -405,7 +372,7 @@ class OceanBaseTopicMemoryVectorIndex:
             self.topic_table.c.embedding,
             params="distance=l2,type=hnsw",
         )
-        vector_type = VECTOR(profile.dimension)
+        vector_type = OceanBaseVector(profile.dimension)
         self._topic_search = text(_TOPIC_VECTOR_SEARCH).bindparams(bindparam("query_vector", type_=vector_type))
         self._chunk_search = text(_CHUNK_VECTOR_SEARCH).bindparams(bindparam("query_vector", type_=vector_type))
 

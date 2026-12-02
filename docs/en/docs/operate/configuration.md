@@ -39,7 +39,8 @@ use the same secret and key ID:
 | `POWERCONTEXT_SERVER_RUNTIME_ATOMIC_MEMORY_RELATED_MAX_DISTANCE` | `1.0` | Maximum exact L2 distance for complete related-vector enumeration and for earlier candidates of the same window, nonnegative; does not apply to ordinary searches with a limit |
 | `POWERCONTEXT_SERVER_RUNTIME_ATOMIC_MEMORY_RELATED_FTS_FALLBACK` | `false` | Explicitly permit full-text enumeration when the related query vector is unavailable, profiles mismatch or vector projections are incomplete; ordinary search error handling is unchanged |
 | `POWERCONTEXT_SERVER_RUNTIME_ATOMIC_MEMORY_COMPARISON_BATCH_SIZE` | `20` | Maximum related objects per comparison call, positive integer; it is not a total candidate limit |
-| `POWERCONTEXT_SERVER_RUNTIME_ATOMIC_MEMORY_INPUT_TOKENS_LIMIT` | `24000` | Estimated tokens per extraction/comparison input, including instructions and complete input, positive integer |
+| `POWERCONTEXT_SERVER_RUNTIME_ATOMIC_MEMORY_INPUT_TOKENS_LIMIT` | `64000` | Estimated tokens per extraction/comparison input, including instructions and complete input, positive integer |
+| `POWERCONTEXT_SERVER_RUNTIME_ATOMIC_MEMORY_PROCESSING_MODE` | `per_candidate` | How Atomic Memory processes a Source window. `per_candidate` extracts candidates and compares each with its related memories; `one_pass` lists the memories to write and then returns every operation in one model conversation, which costs fewer model tokens. A window whose conversation input exceeds the token limit is still processed as `per_candidate` |
 
 An unset secret never generates a random process key. Changing the secret or key ID invalidates old tokens; preview
 again. A restoration with a token returns `preview_stale` on changes instead of reinterpreting the intent. The retry
@@ -47,7 +48,11 @@ budget does not replay a write whose commit outcome is unknown after a connectio
 
 Source processing generates candidates, then enumerates related active memories satisfying permission, tag and
 retrieval eligibility. Fts enumerates all qualifying matches; vector enumerates all results within its threshold;
-hybrid combines both. Neither comparison batch size nor token budget truncates the total candidates. Oversized
+hybrid combines both. Lexical relatedness counts both sides: a memory qualifies when the distinct candidate terms it
+contains meet the lexical admission threshold for the candidate's distinct terms, or number at least the minimum match
+count and cover the coverage fraction of the memory's own indexed words, including its kind. A long candidate therefore
+still finds a short memory of the same fact. Ordinary search and `prepare_context` keep the query-only threshold.
+Neither comparison batch size nor token budget truncates the total candidates. Oversized
 comparison input reduces the batch until every candidate is processed. A single object or complete extraction input
 that exceeds the budget fails the window without partial publication or cursor advancement. Fallback changes recall
 evidence and requires an explicit choice; by default errors retain the window for diagnosis and retry.
@@ -59,8 +64,11 @@ changes authoritative history. For a hosted decision backend, set `MEMORY_WRITE_
 and explicitly select `MEMORY_WRITE_GATE_SANITIZER=known_secrets`. The sanitizer covers known sensitive environment/Codex
 values and a bounded set of provider-key prefixes; it is not a general PII or password detector. The sanitizer selection
 defaults to `none`, and hosted-redacted composition fails with a named configuration error until one is selected.
-The existing limit of 32 tags per Artifact still applies. If merged input tags exceed it, the whole merge fails;
-Source processing also retains the window without partial publication or cursor advancement.
+The deployment's Artifact tag limit applies to a merge result. It is 32 tags by default and can be raised to 256 with
+`POWERCONTEXT_SERVER_RUNTIME_TAG_MAX_PER_ARTIFACT`; the query-label limit is 16 by default and can be raised to 64 with
+`POWERCONTEXT_SERVER_RUNTIME_TAG_MAX_QUERY_LABELS`. Both settings take effect on restart. Clients built from this contract
+are required to read or write more than 32 labels; a client built from an earlier contract rejects them. When a merge's inputs carry more normalized labels than the effective
+limit, the result keeps a deterministic selection of that size, and the merge and its Source window commit normally. See [Organize with tags](../workflows/manage-artifact-tags.md#label-rules-and-storage) for the selection order.
 
 ## User data
 
@@ -102,6 +110,15 @@ fits the current 5 MiB Skill archive limit, whose base64 representation takes at
 JSON envelope. Lower caps can reject otherwise valid operations. Both HTTP limits must be positive integers.
 Size them for available memory: 64 requests retaining 16 MiB each already represent 1 GiB of body data, before
 parsing and application overhead; replay briefly copies each accepted body once before releasing its input buffer.
+
+Public routes that do not use a request body, such as health probes and enabled Dashboard assets, still check a
+declared `Content-Length` and skip buffering. Dashboard login uses the smaller of the configured limit and 32 KiB.
+Remote Skill enrollment accepts only `POST`. Before reading the JSON body, the Server requires HTTPS or a loopback
+peer unless `POWERCONTEXT_SERVER_ALLOW_INSECURE_HTTP` is enabled. The enrollment body limit is the smaller of
+8 KiB and the configured request body limit.
+Remote Skill reconciliation, Receipts, and package downloads require a valid Receiver credential before the Server
+reads the body.
+
 Reverse proxies own request-rate quotas, upload timeouts, connection limits,
 and aggregate limits across Server processes.
 
@@ -117,6 +134,12 @@ still occupies an HTTP slot until it finishes; reserve other slots for concurren
 | `POWERCONTEXT_SERVER_HTTP_UDS` | unset | HTTP Unix socket path for `server run` on Linux/macOS; selects UDS only, with no TCP listener; absolute path, at most 103 filesystem-encoded bytes, without `..` or NUL |
 | `POWERCONTEXT_SERVER_HTTP_UDS_EXTERNAL_SCHEME` | unset | Operator-declared external `http` or `https` scheme for a trusted proxy on the private UDS; requires `HTTP_UDS`. Set `https` only with trusted TLS termination. Forwarded scheme and client-IP headers remain ignored |
 | `POWERCONTEXT_SERVER_HTTP_MAX_REQUEST_BODY_BYTES` | `16777216` | Maximum external HTTP body bytes before parsing, including chunked uploads |
+| `POWERCONTEXT_SERVER_PLUGINS_DIR` | unset | Plugin directory; each subdirectory is a plugin. See [Write a plugin](../develop/plugins.md) |
+| `POWERCONTEXT_SERVER_PLUGINS_RESCAN_SECONDS` | `60` | Seconds between each Server process's scans of the plugin directory; added, changed, and removed plugins take effect within two intervals. `0` turns scanning off, so plugins load only at startup |
+| `POWERCONTEXT_SERVER_PLUGIN_API_MAX_BODY_BYTES` | `33554432` | Request and response body limit of plugin routes (`/v1/plugins/{name}/api/...` and their Dashboard page forwarding), in place of the previous setting; a plugin route may declare a lower limit, never a higher one |
+| `POWERCONTEXT_SERVER_PLUGIN_HOST_PROCESSES` | `{}` | JSON object overriding plugins' declared `host_processes` by plugin name, such as `{"knowledge-base": 4}`; each value is the most host processes of that plugin in each Server process |
+| `POWERCONTEXT_SERVER_PLUGIN_TOTAL_HOST_PROCESSES` | unset | The most host processes of all plugins in each Server process; at the limit, no process is added for load and requests queue on existing ones. Each plugin's first, always-running process is exempt |
+| `POWERCONTEXT_SERVER_SOURCE_CONTENT_MAX_CHARS` | `200000` | Effective maximum characters accepted in one Content Source write, including capture, batch, Working Note and content Source creation; `1` to `1000000`. Lowering it keeps existing Sources readable and only rejects new captures over the new limit. Built-in integrations and the Gateway still size captures for 200,000 characters and do not read this endpoint yet, so lowering the limit can reject their writes between the new value and 200,000. `GET /v1/source-limits` reports the effective value as `source_content_max_chars` |
 | `POWERCONTEXT_SERVER_HTTP_MAX_CONCURRENT_REQUESTS` | `64` | Per-process external HTTP requests in flight, including full streaming responses |
 | `POWERCONTEXT_SERVER_WORKSPACE` | Server startup directory | Resolution root for local project Agent Skill folders |
 | `POWERCONTEXT_SERVER_MCP_ENABLED` | `true` | Enable Streamable HTTP MCP |
@@ -151,6 +174,8 @@ still occupies an HTTP slot until it finishes; reserve other slots for concurren
 | `POWERCONTEXT_SERVER_DATABASE_BUSY_TIMEOUT_MS` | `5000` | Milliseconds a business connection waits for SQLite's single write lock before raising; it does not govern usage accounting, which has its own bounded budget |
 | `POWERCONTEXT_SERVER_RUNTIME_SCOPE_CACHE_SIZE` | `128` | Inactive scope compositions retained by the Runtime; in-flight scopes are never evicted |
 | `POWERCONTEXT_SERVER_RUNTIME_SOURCE_WINDOW_LIMIT` | `100` | Maximum Source journal positions per activation; Memory reduces its window after generation timeouts |
+| `POWERCONTEXT_SERVER_RUNTIME_TAG_MAX_PER_ARTIFACT` | `32` | Effective maximum labels on one Artifact tag set; `1` to `256`. Applies to tag replacement, Dream/catalog approval and merge selection |
+| `POWERCONTEXT_SERVER_RUNTIME_TAG_MAX_QUERY_LABELS` | `16` | Effective maximum labels in one tag query or filter; `1` to `64`. Applies to tag queries and Artifact or Memory tag filters |
 | `POWERCONTEXT_SERVER_RUNTIME_CONTEXT_ASSEMBLY_MAX_ENTRIES` | `8` | Maximum sum of explicit `assembly.sections[].limit`; positive integer. Per-family limits still apply. |
 | `POWERCONTEXT_SERVER_RUNTIME_MEMORY_EXTRACTION_PROFILE` | `coding` | Memory selection policy: `coding` or `conversation` |
 | `POWERCONTEXT_SERVER_RUNTIME_MEMORY_RERANK_ENABLED` | `false` | Apply listwise reranking after coarse Memory retrieval |
@@ -178,7 +203,7 @@ still occupies an HTTP slot until it finishes; reserve other slots for concurren
 | `POWERCONTEXT_SERVER_RUNTIME_RECALL_GATE_ALLOW_WITH_RERANK` | `false` | Whether expansion may still run when `MEMORY_RERANK_ENABLED` is set; by default reranking ends the expansion |
 | `POWERCONTEXT_SERVER_RUNTIME_RECALL_FTS_WEIGHT` | `1.0` | Relative FTS contribution in hybrid Atomic Memory and Topic Memory RRF; `0` excludes FTS-only matches from hybrid results |
 | `POWERCONTEXT_SERVER_RUNTIME_RECALL_VECTOR_WEIGHT` | `1.0` | Relative vector contribution in hybrid Atomic Memory and Topic Memory RRF; `0` excludes vector-only matches from hybrid results |
-| `POWERCONTEXT_SERVER_RUNTIME_RECALL_EMBEDDING_TIMEOUT_SECONDS` | `0.5` | Seconds one context preparation waits for query embeddings in total, at most `60`. The Atomic Memory searches of the Scope and each of its context references and the Topic Memory search share this budget, and only the time spent waiting for an embedding is charged to it: each search waits only for what the earlier ones left, so the preparation's wait stays within it however many Scopes are searched, while database reads and reranking between the searches do not use it up. The search whose embedding wait spends the budget logs `memory.search.embedding_fallback` or `topic_memory.search.embedding_fallback` once. A later search in the same preparation sends no new embedding request and logs no fallback event: it still uses a query vector an earlier search obtained, and otherwise continues with lexical matching only. The default covers a typical remote embedding round trip; keep it below the prepare request timeout of the hosts in use, the shortest default being 1 second on Kimi Code, ZCode, and DSH |
+| `POWERCONTEXT_SERVER_RUNTIME_RECALL_EMBEDDING_TIMEOUT_SECONDS` | `0.5` | Seconds one context preparation waits for query embeddings in total, at most `60`. The Atomic Memory searches of the Scope and each of its context references and the Topic Memory search share this budget, and only the time spent waiting for an embedding is charged to it: each search waits only for what the earlier ones left, so the preparation's wait stays within it however many Scopes are searched, while database reads and reranking between the searches do not use it up. The search whose embedding wait spends the budget logs `memory.search.embedding_fallback` or `topic_memory.search.embedding_fallback` once. A later search in the same preparation sends no new embedding request and logs no fallback event: it still uses a query vector an earlier search obtained, and otherwise continues with lexical matching only. The default covers a typical remote embedding round trip; keep it below the prepare request timeout of the hosts in use. The shortest default is Cindy's prompt hook, which gives preparation at most 1.3 seconds of its 1.8-second hook budget; OpenClaw allows 2.5 seconds per request, and Kimi Code, ZCode, and DSH allow 3 seconds per request within a 4-second total budget |
 | `POWERCONTEXT_SERVER_RUNTIME_MEMORY_SCHEDULE_SECONDS` | unset | Memory automatic admission interval; `SCHEDULE_SECONDS` remains a compatibility alias |
 | `POWERCONTEXT_SERVER_RUNTIME_TOPIC_MEMORY_SCHEDULE_SECONDS` | unset | Topic Memory automatic admission interval; unset disables new automatic admission |
 | `POWERCONTEXT_SERVER_RUNTIME_TOPIC_MEMORY_SOURCE_WINDOW_LIMIT` | `10` | Maximum Sources per Topic Memory Window, capped at 100; one Scope invocation can finish several Windows |
@@ -202,9 +227,9 @@ still occupies an HTTP slot until it finishes; reserve other slots for concurren
 | `POWERCONTEXT_SERVER_RUNTIME_MEMORY_WORKER_TIMEOUT_SECONDS` | `600` | Total Memory Scope timeout |
 | `POWERCONTEXT_SERVER_RUNTIME_EXPERIENCE_WORKER_TIMEOUT_SECONDS` | `600` | Total Experience Scope timeout |
 | `POWERCONTEXT_SERVER_RUNTIME_PROFILE_WORKER_TIMEOUT_SECONDS` | `600` | Total Profile Scope timeout |
-| `POWERCONTEXT_SERVER_RUNTIME_MODEL_USAGE_QUEUE_CAPACITY` | `256` | Accepted model-usage records a Runtime holds in memory; further records are dropped with a diagnostic |
-| `POWERCONTEXT_SERVER_RUNTIME_MODEL_USAGE_WRITE_TIMEOUT_SECONDS` | `1` | Budget for one usage record's own statistics transaction, spent in slices so a busy writer gets several attempts |
-| `POWERCONTEXT_SERVER_RUNTIME_MODEL_USAGE_FLUSH_TIMEOUT_SECONDS` | `0.5` | Bounded wait for already-accepted usage at an operation-completion or statistics-read boundary |
+| `POWERCONTEXT_SERVER_RUNTIME_MODEL_USAGE_QUEUE_CAPACITY` | `256` | Queued model-usage records per Runtime, excluding its in-flight batch; further records are dropped with a diagnostic |
+| `POWERCONTEXT_SERVER_RUNTIME_MODEL_USAGE_WRITE_TIMEOUT_SECONDS` | `1` | Total write budget per usage batch; only provably unapplied attempts may retry within it |
+| `POWERCONTEXT_SERVER_RUNTIME_MODEL_USAGE_FLUSH_TIMEOUT_SECONDS` | `0.5` | Bounded wait for already-accepted local usage at statistics reads and explicit flush boundaries; ordinary requests do not wait |
 | `POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL` | unset | Pydantic AI model used by configured extraction, generation, Handoff, and reranking operations |
 | `POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL` | provider default | Custom generation provider base URL |
 | `POWERCONTEXT_SERVER_INFERENCE_GENERATION_HEADERS` | `{}` | JSON object of static generation client headers; values are secrets |
@@ -214,6 +239,9 @@ still occupies an HTTP slot until it finishes; reserve other slots for concurren
 | `POWERCONTEXT_SERVER_INFERENCE_GENERATION_STREAMING` | `disabled` | When `auto`, only generation models whose provider prefix is `anthropic`, `openai`, `openai-chat`, or `openai-responses` use a streamed request aggregated locally into one complete response. Other prefixes stay on non-streaming requests. `disabled` keeps every model on non-streaming requests |
 | `POWERCONTEXT_SERVER_INFERENCE_GENERATION_STREAM_IDLE_TIMEOUT_SECONDS` | `60` | Maximum idle seconds while aggregating a streamed request: while the stream opens and waits for its first model event, and between model events (text, thinking, or tool-call parts). Provider heartbeat frames do not reset this timer; a longer gap fails as a timeout |
 | `POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL_CONTEXT_WINDOW_TOKENS` | `125000` | Total generation-model context window used to budget Topic processing |
+| `POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_URL` | unset | Base URL of a gateway on the same host; extracts Atomic Memory for a single gateway turn over its cached prefix and falls back to normal extraction. Requires `GENERATION_MODEL`. See [Memory extraction over the cached prefix](deploy-server.md#memory-extraction-over-the-cached-prefix) |
+| `POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_CACHED_INPUT_RATIO` | `0.1` | Price of a cached input token relative to an uncached one for the agent's target, greater than 0 and at most 1; the prefix is reused only when it is estimated to cost less than normal extraction |
+| `POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_HEADERS` | `{}` | JSON object of static headers for the gateway, such as its `Authorization` key; values are secrets |
 | `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_MODEL` | unset | Pydantic AI embedding model; requires profile ID and dimension |
 | `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_BASE_URL` | provider default | Custom OpenAI-compatible embeddings base URL |
 | `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_HEADERS` | `{}` | JSON object of static embedding client headers; values are secrets |
@@ -278,20 +306,33 @@ transaction's native cleanup before propagating, preserving a shared in-memory S
 databases gain the missing relation through the normal additive table-creation path.
 
 Model usage accounting is best-effort and never gates a model call. Each Runtime owns one bounded recorder that accepts a
-record without any I/O and writes it in an independent short transaction, so a statistics outage, a full queue, or a lock
-that outlives the record's own budget drops that record with a diagnostic instead of failing the operation that produced it.
-Already-accepted usage is drained within a bounded wait when an operation completes or statistics are read, and again at
-shutdown. Contended business writes fail by design once they have waited this long: SQLite admits one writer at a time, so a
-concurrent writer holding the lock for longer than the configured value makes the waiting business write report
-`database is locked`. That is why multi-scope deployments raise `POWERCONTEXT_SERVER_DATABASE_BUSY_TIMEOUT_MS`; the same
-lock pressure no longer reaches usage accounting, and usage records are dropped rather than failing the operation that
-produced them.
+record without I/O. Its consumer takes up to 32 already-queued records into one independent transaction, without delaying
+an idle queue to fill a batch. Matching Scope/date/purpose/operation records are coalesced while preserving known token
+subtotals and incomplete-usage flags. A statistics outage, a full queue, or an expired batch budget produces a safe diagnostic
+instead of failing the business operation. Failed or indeterminate batches are counted by their original record count;
+transactions whose commit outcome is unknown are not retried.
+OceanBase gives the initial transaction the full write budget because a deadline can lose the commit acknowledgement.
+SQLite starts with a shorter attempt and may retry a proven rollback within the remaining budget.
+
+Ordinary Scope operations, including HTTP queries and Source captures, return without waiting for usage persistence.
+Statistics reads drain the already-accepted local prefix within the flush budget before opening their read snapshot;
+explicit worker flushes and shutdown retain bounded draining. A timed-out flush can return incomplete statistics, and a
+read on one Server does not flush another Server's queue. Shutdown stops producers first and allows one write budget plus
+one flush budget to drain, then drops queued records and waits up to one more write budget for native cleanup. Queue
+gauges exclude the in-flight batch; drop and write-failure counters describe original records, not coalesced groups.
+
+Business writes still share database resources with the consumer. SQLite admits one writer at a time; a competing writer
+holding its lock past the business busy timeout can make that business write report `database is locked`. Configure
+`POWERCONTEXT_SERVER_DATABASE_BUSY_TIMEOUT_MS` for the deployment's contention budget independently of usage flushing.
 
 Topic Workers enforce a durable allowance per unadvanced Scope Cursor: 3 attempts, 512 reserved provider requests,
 and 64,000,000 estimated token-capacity units across all retries. A Window admits at most 4,194,304 canonical evidence
 characters including metadata; nested input is also bounded. Exhaustion preserves Sources, Cursor, Pending, and the
 same-Scope tail, and stops further provider calls. Flush and restart do not reset it; inspect
-`pc_topic_memory_work_budgets` and structured errors for operator remediation.
+`pc_topic_memory_work_budgets` and structured errors for operator remediation. A head conflict, where a concurrent
+replace or Dream moves a Topic head after the Worker read it, does not spend an attempt: the Worker records
+`head_conflict` as that attempt's last error, rereads the head and recomputes. Its reserved requests and token capacity
+stay charged, so a head that keeps moving stops at `window_provider_budget_exceeded` instead of retrying indefinitely.
 
 Topic generation accepts `max_tokens`, `temperature`, `top_p`, `top_k`, `seed`, `presence_penalty`, `frequency_penalty`,
 `timeout`, `openai_reasoning_effort`, `openai_text_verbosity`, `service_tier`, `openai_service_tier`,
@@ -515,11 +556,7 @@ export POWERCONTEXT_SERVER_RUNTIME_MEMORY_RERANK_ENABLED=true
 export POWERCONTEXT_SERVER_RUNTIME_MEMORY_RERANK_CANDIDATE_LIMIT=30
 ```
 
-Reranking is disabled by default. When enabled, the Runtime retrieves and fuses the configured candidate pool, then
-uses the generation model at temperature zero to select no more than the search request's final `limit`. It does not
-change stored Memory or indexes. Provider and structured-output failures remain visible as inference errors; disable
-reranking when search must remain independent of model availability. See
-[RFC 0080](/en/rfcs/0080_memory_search_reranking/) for the algorithm, concurrency, and API boundaries.
+Reranking is disabled by default. When enabled, the Runtime retrieves and fuses the configured candidate pool, then uses the generation model at temperature zero to select up to the search request's final `limit`. Claude CLI uses its own sampling settings. Reranking leaves stored Memory and indexes intact. Provider and structured output failures surface as inference errors. Disable reranking when search must work independently of model availability. See [RFC 0080](/en/rfcs/0080_memory_search_reranking/) for the algorithm, concurrency, and API boundaries.
 
 The built-in reranker is an LLM listwise reranker, not a dedicated cross-encoder protocol. By default it reuses the
 generation model and its provider settings. Set `POWERCONTEXT_SERVER_INFERENCE_RERANK_MODEL` to give that LLM operation
@@ -633,6 +670,10 @@ Atomic Memory uses native `minimum_should_match` filtering when the connected Oc
 Older engines retain the whole-word `LOCATE` coverage check. Capability detection does not treat query timeouts,
 permission failures, or connection errors as an unsupported feature. Both paths keep the same analyzed, deduplicated
 query terms and admission threshold, including recovery probes and complete related-memory enumeration.
+For related-memory enumeration, the native path also matches memories that share at least the minimum match count of
+terms and are short enough to qualify below the candidate's threshold, then applies whole-word coverage to them. For a
+long candidate almost every memory is that short, so the whole-word check runs on nearly every memory sharing that
+many terms.
 Queries with more than 256 distinct terms use native filtering only on identified OceanBase 4.6 or newer engines.
 Earlier OceanBase versions, seekDB, and unrecognized version strings retain whole-word coverage for these queries:
 OceanBase CE 4.4.2.1 accepts the native syntax but can ignore the threshold above that term count.

@@ -151,16 +151,26 @@ def capture(args):
         )
         python = work / "source" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
         extras = "server,cli,code" + (",seekdb" if args.backend == "seekdb" else "")
+        installer = environment.get("PC_CI_PYTHON_INSTALLER")
+        if (
+            environment.get("RUNNER_OS") == "Linux"
+            and environment.get("RUNNER_ENVIRONMENT") == "self-hosted"
+            and installer
+            and environment.get("PC_CI_PYTHON_MIRROR")
+        ):
+            installer_command = [sys.executable, installer, "uv-pip"]
+            index_options = []
+        else:
+            installer_command = ["uv", "pip"]
+            index_options = ["--default-index", "https://pypi.org/simple"]
         command(
             [
-                "uv",
-                "pip",
+                *installer_command,
                 "install",
                 "--python",
                 str(python),
                 "--no-config",
-                "--default-index",
-                "https://pypi.org/simple",
+                *index_options,
                 f"{wheel}[{extras}]",
             ],
             environment,
@@ -216,7 +226,15 @@ def capture(args):
             save(output / "manifest.json", manifest)
             if args.backend == "oceanbase" and snapshot(case, "source", "empty")["tables"]:
                 raise RuntimeError("Refusing to initialize a nonempty OceanBase database")  # noqa: TRY003
-            with server(python, env, work, output / "source-server.log") as client:
+            # Released OceanBase initializes the complete native schema on first
+            # startup. Keep this within the capture process's existing 30m bound.
+            with server(
+                python,
+                env,
+                work,
+                output / "source-server.log",
+                readiness_timeout=360 if args.backend == "oceanbase" else 180,
+            ) as client:
                 readiness = client.get("/health/ready")
                 readiness.raise_for_status()
                 save(output / "source-readiness.json", readiness.json())

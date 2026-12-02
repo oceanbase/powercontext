@@ -64,7 +64,7 @@ application operation，也不是 worker 的 inference generation。
 | 同上，已观察上游状态码 >= 400 | `failure` |
 | 同上，上游状态码缺失 | null |
 | 调用 `blocked`、`withheld`、`admission_expired` | `blocked` |
-| 调用 `send_indeterminate`、`not_sent`、`gate_paused` | `failure` |
+| 调用 `send_indeterminate`、`not_sent`、`gate_paused` 或已确认原因的 `stopped` | `failure` |
 | 调用 `abandoned`，不论销毁时的取消意图/期限事实 | null |
 | 尝试 `delivered` | `success` |
 | future 销毁时的尝试 `possibly_sent` | null |
@@ -97,21 +97,47 @@ null 表示分类不可得，不是 `success` 或 `noop`。销毁时存在取消
 不确定尝试不重发。演示接口 `record_not_sent(0, ...)` 的 prepare/capture/降级诊断不导出，
 也不被当作模型未发送事实。
 
+## 回合类型
+
+每条 `call` 记录包含 `turn_kind`，表示入口请求尾部的类型：`user_turn`（用户消息）、
+`tool_continuation`（工具结果或工具调用条目）、`assistant_only`（不带工具调用的助手消息或其他助手侧条目）、
+`empty`（没有消息、system/developer 消息，或只有这类条目）。嵌入式宿主未判定该调用时为 `null`。
+
+Chat 请求以最后一条用户消息为锚点，由其后的尾部判定。Responses 请求把非用户 item 逐字放在 `tool` 承载里，
+因此类型取自 item 自身的 `role` 与 `type`：客户端工具调用、其工具结果以及 MCP 审批往返为工具续写，助手消息、
+reasoning 一类条目以及服务商已在响应内执行完毕的工具为 assistant_only，没有用户消息且只有 system/developer
+条目时为 empty。客户端与网关固定指令会在用户提问之后追加 system/developer 提示，这类尾部不隐藏该用户回合。
+判定本身不读取消息正文，不新增 provider 或 Core 请求；只有用户回合会向 Core 查询上下文，其他类型在存在重放
+结果时复用本回合已准备的块，否则跳过准备与重放。
+
+`turn_kind` 描述请求本身的形状，`internal` 记录宿主对该请求的标记；当宿主发送的是用户形状但并非回合的请求时，
+两者可以同时出现（例如 `user_turn` 且 `internal`）。
+
+执行器还为每次判定输出一条 debug 级结构化事件，字段为 `turn_kind`；需要记录时提高 core crate 的 `RUST_LOG`。
+各类型累计次数与跳过准备次数是进程内累计计数器（`Executor::turn_counters()`），不是指标标签或逐记录字段；它们
+在进程重启后归零。四类分项计数覆盖每次判定，包括不具备上下文注入资格的请求；跳过准备次数只统计具备注入资格、
+尾部不是用户回合且没有可复用结果的请求。这样的调用把 `call` 记录的 `prepare_skipped` 设为 `true`；发起准备或
+复用重放结果的调用保持 `false`。服务停止时，生产宿主以 INFO 级输出一条
+`gateway turn classification totals` 事件，携带同样的五个计数（`user_turn`、`tool_continuation`、`assistant_only`、
+`empty`、`skipped_prepare`）；该事件不含请求身份，`RUST_LOG` 过滤仍然生效。
+
 ## 终态与发送事实
 
-`call` 记录包含 `terminal`、`sending`、`attempts`、`upstream_status`、归一化 `usage`、
-可选 `interruption` 和计时字段。终态取值为 `release_authorized`、`blocked`、`withheld`、
+`call` 记录包含 `terminal`、`sending`、`attempts`、`upstream_status`、归一化 `usage`、`internal`、
+可选 `interruption` 和计时字段。`internal` 为 true 表示宿主用 `X-PowerContext-Turn: internal` 标记了该请求；网关仍会执行检查并转发，但不准备、不注入、不重放，也不把它捕获为回合。终态取值为 `release_authorized`、`blocked`、`withheld`、
 `send_indeterminate`、`not_sent`、`gate_paused`、`degraded`、`admission_expired`、`abandoned`。
+已知生命周期停止编码为 `{"stopped":"deadline_exceeded"}`、`{"stopped":"gateway_shutdown"}`
+或 `{"stopped":"request_cancelled"}`。
 生命周期快照与证据共享 `pc-gateway-types` 的 `ExecutionTerminal`、`ModelSendState`；
 `ManagedOutcome` 只保留一处终态映射。core 与 evidence 现有 Rust 导入名称继续通过重导出提供。
 `sending` 独立表示 `no_send`、`definitely_not_sent`、`possibly_sent`、`response_received`。
 取得响应后发生释放拒绝或期限过期，仍保留 `response_received` 与已上报的 usage。
 
-pending 执行 future 销毁时输出 `abandoned` 并保留发送事实。
-共享取消信号已设置时，`interruption` 为 `cancellation_requested`；否则宿主期限已过时为
-`deadline_elapsed`，其余情况为 `future_dropped`。这些是销毁时的观测，**不证明销毁原因**。
-沿用 G3-0 的共享生命周期语义：发出取消信号或超过期限本身不会中断执行，所有者必须停止/丢弃 future。
-证据层不新增取消权或定时器。传输中取消保持 `possibly_sent` 和未知 usage，不能记成 `not_sent`。
+执行所有者记录已确认的期限、停机或取消停止。pending 执行 future 销毁时，证据保留所有者的终态和发送事实；
+没有已知停止原因的销毁仍记为 `abandoned`。共享取消信号已设置时，销毁观测字段 `interruption` 为
+`cancellation_requested`；否则宿主期限已过时为 `deadline_elapsed`，其余情况为 `future_dropped`。
+该字段描述销毁时的观测，共享执行终态标识已确认的停止原因。证据层不新增取消权或定时器。
+传输中取消保持 `possibly_sent` 和未知 usage，不能记成 `not_sent`。
 
 每个 `attempt` 包含 `attempt`、`outcome`、`started_ms`、`duration_ms`、`upstream_status`、归一化
 `usage`、`response_first_byte_ms`、`response_complete_ms`。

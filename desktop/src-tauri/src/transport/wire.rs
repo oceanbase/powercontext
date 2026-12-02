@@ -38,6 +38,8 @@ pub enum AccessAction {
     ScopeDelegate,
     #[serde(rename = "scope.admin")]
     ScopeAdmin,
+    #[serde(rename = "gateway.invoke")]
+    GatewayInvoke,
     #[serde(rename = "artifact.read")]
     ArtifactRead,
     #[serde(rename = "artifact.write")]
@@ -62,6 +64,7 @@ impl std::fmt::Display for AccessAction {
             Self::ScopeReview => write!(f, "scope.review"),
             Self::ScopeDelegate => write!(f, "scope.delegate"),
             Self::ScopeAdmin => write!(f, "scope.admin"),
+            Self::GatewayInvoke => write!(f, "gateway.invoke"),
             Self::ArtifactRead => write!(f, "artifact.read"),
             Self::ArtifactWrite => write!(f, "artifact.write"),
             Self::ArtifactShare => write!(f, "artifact.share"),
@@ -251,6 +254,8 @@ pub enum AccessRole {
     ScopeDelegator,
     #[serde(rename = "scope.admin")]
     ScopeAdmin,
+    #[serde(rename = "gateway.user")]
+    GatewayUser,
     #[serde(rename = "server.observer")]
     ServerObserver,
     #[serde(rename = "server.admin")]
@@ -270,6 +275,7 @@ impl std::fmt::Display for AccessRole {
             Self::ScopeReviewer => write!(f, "scope.reviewer"),
             Self::ScopeDelegator => write!(f, "scope.delegator"),
             Self::ScopeAdmin => write!(f, "scope.admin"),
+            Self::GatewayUser => write!(f, "gateway.user"),
             Self::ServerObserver => write!(f, "server.observer"),
             Self::ServerAdmin => write!(f, "server.admin"),
         }
@@ -438,16 +444,6 @@ pub struct ArtifactRevision {
     pub family: String,
     #[serde(rename = "artifact_id")]
     pub artifact_id: String,
-    /// Persisted schema version for a custom Artifact family.
-    #[ts(optional)]
-    #[ts(type = "string | null")]
-    #[serde(
-        rename = "schema_version",
-        default,
-        with = "::serde_with::rust::double_option",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub schema_version: Option<Option<String>>,
     #[serde(rename = "revision")]
     pub revision: i64,
     #[ts(type = "Record<string, unknown>")]
@@ -517,7 +513,6 @@ impl ArtifactRevision {
             scope_id,
             family,
             artifact_id,
-            schema_version: None,
             revision,
             content,
             sources,
@@ -867,12 +862,6 @@ impl CandidateInventoryStatistics {
 #[serde(deny_unknown_fields)]
 pub struct Capabilities {
     #[ts(optional)]
-    #[serde(
-        rename = "custom_artifact_schemas",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub custom_artifact_schemas: Option<Vec<CustomArtifactFamilySchema>>,
-    #[ts(optional)]
     #[serde(rename = "prompts", skip_serializing_if = "Option::is_none")]
     pub prompts: Option<std::collections::HashMap<String, PromptCapability>>,
     /// Whether asynchronous Artifact Dream execution is configured.
@@ -940,7 +929,6 @@ impl Capabilities {
         context_versions: Vec<PreparedContextSchema>,
     ) -> Capabilities {
         Capabilities {
-            custom_artifact_schemas: None,
             prompts: None,
             artifact_dreaming: None,
             artifact_dreaming_operations: None,
@@ -1063,6 +1051,20 @@ pub struct ContextProtectionCapabilitiesLimits {
     pub send_seconds: i64,
     #[serde(rename = "correlate_seconds")]
     pub correlate_seconds: i64,
+    /// The effective estimated-token limit of one Atomic Memory model input, including a deployment override. A gateway sizes each captured Source against it. Absent when the runtime does not report the limit.
+    #[ts(optional)]
+    #[serde(
+        rename = "atomic_memory_input_tokens",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub atomic_memory_input_tokens: Option<i64>,
+    /// The most Sources one batch ContentSource capture request accepts. Absent when the Server does not offer the batch capture operation.
+    #[ts(optional)]
+    #[serde(
+        rename = "capture_batch_sources",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub capture_batch_sources: Option<i64>,
 }
 
 impl ContextProtectionCapabilitiesLimits {
@@ -1082,6 +1084,8 @@ impl ContextProtectionCapabilitiesLimits {
             dependencies,
             send_seconds,
             correlate_seconds,
+            atomic_memory_input_tokens: None,
+            capture_batch_sources: None,
         }
     }
 }
@@ -1100,44 +1104,6 @@ impl ContractVersion {
     #[allow(clippy::too_many_arguments)]
     pub fn new(major: i64, minor: i64) -> ContractVersion {
         ContractVersion { major, minor }
-    }
-}
-
-#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[serde(deny_unknown_fields)]
-pub struct CustomArtifactFamilySchema {
-    #[serde(rename = "family")]
-    pub family: String,
-    #[serde(rename = "schema_version")]
-    pub schema_version: String,
-    #[ts(type = "Record<string, unknown>")]
-    #[serde(rename = "content_schema")]
-    pub content_schema: std::collections::HashMap<String, serde_json::Value>,
-    /// Legacy persisted text fields; new plugins use search.
-    #[serde(rename = "search_fields")]
-    pub search_fields: Vec<String>,
-    /// Persistent declarative indexes and supported search modes.
-    #[ts(type = "Record<string, unknown>")]
-    #[ts(optional)]
-    #[serde(rename = "search", skip_serializing_if = "Option::is_none")]
-    pub search: Option<std::collections::HashMap<String, serde_json::Value>>,
-}
-
-impl CustomArtifactFamilySchema {
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        family: String,
-        schema_version: String,
-        content_schema: std::collections::HashMap<String, serde_json::Value>,
-        search_fields: Vec<String>,
-    ) -> CustomArtifactFamilySchema {
-        CustomArtifactFamilySchema {
-            family,
-            schema_version,
-            content_schema,
-            search_fields,
-            search: None,
-        }
     }
 }
 
@@ -2914,6 +2880,7 @@ pub enum SubtreeScopeSelectionMode {
     Subtree,
 }
 
+/// TagFilter : Exact label filter. The deployment's configured query-label limit, 16 by default, applies.
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 pub struct TagFilter {
@@ -2925,6 +2892,7 @@ pub struct TagFilter {
 }
 
 impl TagFilter {
+    /// Exact label filter. The deployment's configured query-label limit, 16 by default, applies.
     #[allow(clippy::too_many_arguments)]
     pub fn new(tags: Vec<String>) -> TagFilter {
         TagFilter {
@@ -3040,7 +3008,6 @@ pub fn declarations(config: &ts_rs::Config) -> Vec<String> {
         <ContextProtectionCapabilities as ts_rs::TS>::decl(config),
         <ContextProtectionCapabilitiesLimits as ts_rs::TS>::decl(config),
         <ContractVersion as ts_rs::TS>::decl(config),
-        <CustomArtifactFamilySchema as ts_rs::TS>::decl(config),
         <DreamOperation as ts_rs::TS>::decl(config),
         <Effect as ts_rs::TS>::decl(config),
         <ExactScopeSelection as ts_rs::TS>::decl(config),

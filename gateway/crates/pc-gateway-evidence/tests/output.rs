@@ -29,6 +29,14 @@ impl Write for Output {
         Ok(())
     }
 }
+#[test]
+fn call_evidence_without_internal_decodes_as_false() {
+    let mut value = serde_json::to_value(CallEvidence::default()).unwrap();
+    value.as_object_mut().unwrap().remove("internal");
+    let decoded: CallEvidence = serde_json::from_value(value).unwrap();
+    assert!(!decoded.internal);
+}
+
 fn record() -> CallEvidence {
     CallEvidence {
         call_id: new_call_id(),
@@ -215,6 +223,12 @@ fn operational_fields_preserve_domain_facts_and_do_not_infer_interruption_causes
         (Terminal::SendIndeterminate, None, None, json!("failure")),
         (Terminal::NotSent, None, None, json!("failure")),
         (Terminal::GatePaused, None, None, json!("failure")),
+        (
+            Terminal::Stopped(pc_gateway_types::LifecycleStopReason::RequestCancelled),
+            None,
+            Some(Interruption::CancellationRequested),
+            json!("failure"),
+        ),
         (
             Terminal::Abandoned,
             None,

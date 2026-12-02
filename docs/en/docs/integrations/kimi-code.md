@@ -51,7 +51,7 @@ Ordinary text prompts attempt context preparation and Source capture. Mixed prom
 powercontext setup kimi-code --source /path/to/powercontext --no-capture-prompts
 ```
 
-The Hook has a 4-second total budget and returns context through Kimi's message field. The message holds this request's binding metadata, followed by the Server's prepared context unchanged when one is ready; that context starts with the Server's trust policy, and the plugin adds no notice of its own. Failures continue ordinary work and emit redacted stderr diagnostics. A capture response lost after sending is unknown and is not retried automatically. Separate submissions, including identical text, get separate Source IDs.
+The Hook has a 4-second total budget within Kimi's 5-second hook timeout. Its requests share the first 3.7 seconds, each limited to 3 seconds, and context prepared in time is returned through Kimi's message field even when capture uses the rest of that budget. The message holds this request's binding metadata, followed by the Server's prepared context unchanged when one is ready; that context starts with the Server's trust policy, and the plugin adds no notice of its own. Failures continue ordinary work and emit redacted stderr diagnostics. A capture response lost after sending is unknown and is not retried automatically. Separate submissions, including identical text, get separate Source IDs.
 
 Explicit Memory operations need no Generation API. Automatic Memory requires the Server's Generation configuration and scheduled processing; Source acceptance alone does not prove Memory creation, and the plugin does not flush. Kimi credentials do not supply Server Generation credentials.
 
@@ -72,7 +72,7 @@ Open a new Kimi session after changing the installation mode. An explicit `--sco
 
 The Hook, Scope script and doctor use the same Server resolution: explicit Scope, then the workspace binding, then the Server default. A missing or broken binding target fails resolution without client fallback or Scope creation. Explicit Scope resolution does not require a workspace key: `scope.mjs resolve` may omit `--cwd` in that mode. Workspace-mode resolution and all bind/unbind operations require an absolute working directory.
 
-The binding key uses integration `kimi-code`, kind `workspace`, and SHA-256 of the absolute working directory after native real-path resolution; it contains no raw path. Existing directories share a binding across symlink/junction aliases and case variants recognized by the filesystem. On POSIX, symlinks are followed before interpreting subsequent `..` components; Windows uses its native path semantics. Use the Kimi session's working directory; subdirectories retain separate identities, without Git-root discovery. If real-path resolution fails, the key uses the lexically normalized absolute path. Bind existing, accessible directories and bind again if their resolved identity changes. Session bindings are outside this integration's scope.
+The binding key uses integration `kimi-code`, kind `workspace`, and SHA-256 of the absolute working directory after native real-path resolution; it contains no raw path. Existing directories share a binding across symlink/junction aliases and case variants recognized by the filesystem. On POSIX, symlinks are followed before interpreting subsequent `..` components; Windows uses its native path semantics. Use the Kimi session's working directory; subdirectories retain separate identities, without Git-root discovery. In a linked Git worktree, resolution tries the key of the same directory in the main checkout after the worktree's own key, so a checkout's binding also covers its linked worktrees until a worktree is bound itself; bind and unbind still write only the worktree's own key. If real-path resolution fails, the key uses the lexically normalized absolute path. Bind existing, accessible directories and bind again if their resolved identity changes. Session bindings are outside this integration's scope.
 
 Bind/unbind changes only that workspace's Server-owned binding. The JSON result keeps `binding` separate from subsequent resolution: a saved binding may be masked by an explicit Scope (`bound_scope_is_current: false`), or remain saved when resolution fails. An unconfirmed write stays `unknown` and is not retried automatically. Resolve again before claiming the active Scope changed.
 
@@ -106,13 +106,11 @@ In full mode, propose or generate an Experience/Skill only on request, inspect i
 
 Use the current Scope for all operations and the actual native tool names in Kimi's catalog; Kimi may shorten long qualified names. Missing, denied or failed MCP operations remain incomplete. Guidance never authorizes HTTP/shell domain writes as a substitute. Setup and profile selection do not bypass host approvals.
 
-## Diagnose and remove
+## Diagnose
 
 doctor is readonly: it checks registration/enablement, Node, MCP/Hook declarations, Server readiness and Scope access. It does not prove that a real MCP call or model injection succeeded. Missing/wrong tokens surface as authentication_failed; a disabled plugin/MCP stays disabled after setup. Incorrect endpoints or inaccessible Scopes require explicit correction and a new session.
 
 `--mcp` additionally initializes a bounded MCP transport session, discovers Server tools (including pagination), compares the selected profile, and closes the session. `mcp` reports installed declarations; `mcp_discovery` reports current Server discovery. Neither proves that the current Kimi window loaded those tools or that a domain operation succeeded. Discovery executes no domain tools and does not capture or flush.
-
-Use Kimi's /plugins remove powercontext to remove registration. Kimi keeps the managed copy on disk. Delete only the PowerContext-owned managed directory after verifying its .powercontext-owned marker and removal of its registration. No global Hook or project configuration is added.
 
 ## Inspect Hook observations
 
@@ -156,6 +154,14 @@ uv run pytest tests/test_cli_kimi_code.py
 Set KIMI_CLI_BIN to the installed real binary or built main.mjs, then run uv run pytest tests/e2e/test_kimi_code_host.py tests/e2e/test_kimi_code_workflows.py. This opt-in test uses disposable Kimi homes, workspaces, Server database and local inference; it needs no live model key and does not modify the user's Kimi profile. An unset variable skips host acceptance and is not a passing qualification.
 
 The [Kimi Code acceptance workflow](https://github.com/oceanbase/powercontext/actions/workflows/kimi-code-acceptance.yml) pins Kimi 2.1.1 and Node 24.21.0 and runs Hook tests plus real-host acceptance on Linux and Windows for pull requests and master updates. Both inference services are controlled; no live provider key is required. A skipped host test fails CI. Artifacts contain CLI provenance, JUnit results and acceptance summaries, excluding Kimi profiles and databases.
+
+## Remove the plugin
+
+```bash
+powercontext setup kimi-code --remove
+```
+
+This removes the `powercontext` record from `plugins/installed.json`, deletes the managed `plugins/managed/powercontext` directory, and deletes the saved Kimi Code connection. The managed directory holds your Scope, capture, and profile choices, so the next setup needs `--scope-id` or `--workspace-scope` again. Kimi Code stores no PowerContext credential and the integration adds no global Hook or project configuration; unset `POWERCONTEXT_KIMI_TOKEN` yourself if you no longer need it. See [CLI](../develop/interfaces.md#cli) for what removal keeps.
 
 ## Automatic input privacy
 

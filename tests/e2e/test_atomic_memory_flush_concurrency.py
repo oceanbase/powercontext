@@ -48,6 +48,9 @@ from powercontext.builtin.scope import ScopeDraft
 from powercontext.sources import SourceSequenceLocator
 from tests.e2e.dream_support import atomic_memory_pipeline, memory_source_text
 
+# Event gates establish independence; this budget only bounds write observation.
+_CONCURRENT_WRITE_TIMEOUT_SECONDS = 15
+
 
 class _PausedExtractor:
     def __init__(self) -> None:
@@ -102,6 +105,25 @@ def _config(path: Path) -> BuiltinConfig:
     )
 
 
+def test_in_memory_flush_preserves_the_callers_pending_source_write() -> None:
+    async def scenario() -> None:
+        extractor = _PausedExtractor()
+        extractor.release.set()
+        config = BuiltinConfig(database=SQLiteConfig(), runtime=RuntimeConfig(atomic_memory_related_mode="fts"))
+        async with open_builtin_contexts(config, candidate_pipeline=atomic_memory_pipeline(extractor)) as contexts:
+            await contexts.get("project")
+            await contexts.get("other")
+            await contexts.records.capture_source("project", "content", "first", "First fact.", {})
+            async with contexts.database.transaction():
+                await contexts.records.capture_source("other", "content", "pending", "Keep this write.", {})
+                result = await contexts.process_memory("project", 1)
+                assert result.source_count == 1
+            pending = await contexts.records.get_source("other", "content", "pending")
+            assert pending.content == "Keep this write."
+
+    asyncio.run(scenario())
+
+
 def test_capture_during_extraction_stays_outside_the_selected_window(tmp_path: Path) -> None:
     async def scenario() -> None:
         extractor = _PausedExtractor()
@@ -119,7 +141,8 @@ def test_capture_during_extraction_stays_outside_the_selected_window(tmp_path: P
             try:
                 await asyncio.wait_for(extractor.entered.wait(), timeout=3)
                 later = await asyncio.wait_for(
-                    sources.capture(CaptureSource(source_id="later", content="Later fact.", metadata={})), timeout=1
+                    sources.capture(CaptureSource(source_id="later", content="Later fact.", metadata={})),
+                    timeout=_CONCURRENT_WRITE_TIMEOUT_SECONDS,
                 )
                 assert later.sequence == original.sequence + 1
                 assert (await memory.cursor()).sequence == 0
@@ -256,7 +279,7 @@ def test_revision_during_reconciliation_retries_with_current_authority(tmp_path:
                         '"revision:1"',
                         ArtifactWrite(content={"kind": "fact", "text": "Database rollout budget is 3 units."}),
                     ),
-                    timeout=1,
+                    timeout=_CONCURRENT_WRITE_TIMEOUT_SECONDS,
                 )
             finally:
                 reconciler.release.set()

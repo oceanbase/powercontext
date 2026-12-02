@@ -26,10 +26,13 @@ import type { PluginRuntime } from './invoke.ts'
 import { registerMcp, registerMcpPolicy, type McpScopeResolutionRequest } from './mcp.ts'
 import { loadPeer } from './peers.ts'
 import { runRecallPreStep, type PromptMessage } from './recall.ts'
-import { resolveScopeId } from './scope.ts'
+import { formatScopeRouting, resolveScopeId } from './scope.ts'
 import { registerGuidance } from './guidance.ts'
 import { requireService } from './dsh-service.ts'
 import { RuntimeStatus } from './status.ts'
+import { registerCompanionMemory } from './companion-memory.ts'
+import { registerStatusBridge } from './status-bridge.ts'
+import { registerUpdateBridge } from './update-bridge.ts'
 
 export const name = PLUGIN_NAME
 
@@ -76,7 +79,7 @@ function createRuntime(ctx: Context, config: PluginConfig): PluginRuntime {
     status: new RuntimeStatus(),
     client,
     config: resolved,
-    resolveScope: (cwd, signal) => resolveScopeId(client, cwd, resolved.scopeId, signal),
+    resolveScope: (cwd, signal, allowDefault) => resolveScopeId(client, cwd, resolved.scopeId, signal, allowDefault),
     log: (event) => {
       const line = JSON.stringify({ component: 'powercontext.dsh', ...event })
       const quiet = event.outcome === 'ready' || event.outcome === 'ok' || event.outcome === 'empty'
@@ -91,6 +94,7 @@ type SessionScopeResolver = (request: McpScopeResolutionRequest) => Promise<stri
 function createSessionScopeResolver(runtime: PluginRuntime): {
   forPreStep: SessionScopeResolver
   forTool: SessionScopeResolver
+  current: (sessionId: string, cwd: string | undefined) => string | undefined
 } {
   const cache = new Map<string, { cwd?: string; scopeId: string }>()
   const keyFor = (sessionId: string | undefined, cwd: string | undefined) => (
@@ -109,7 +113,49 @@ function createSessionScopeResolver(runtime: PluginRuntime): {
   return {
     forPreStep: request => resolve(request, true),
     forTool: request => resolve(request, false),
+    // Reads what the session's latest resolution left, without contacting the Server.
+    current: (sessionId, cwd) => {
+      const cached = cache.get(keyFor(sessionId, cwd))
+      return cached && cached.cwd === cwd ? cached.scopeId : undefined
+    },
   }
+}
+
+/** Runtime-context name of the Scope routing that the plugin contributes while prompt recall is off. */
+const SCOPE_ROUTING_CONTEXT = 'powercontext:scope-routing'
+// After DSH's operational contexts, which run from the working directory (100) to subagent delegation (120).
+const SCOPE_ROUTING_ORDER = 130
+
+/**
+ * Behind a gateway, the latest user message that is not a standalone host reminder is the turn, so the Scope
+ * routing cannot be a step message. DSH sends its runtime context as a reminder after the step's messages, and again
+ * only when the context changes, so later prompts remain the last user message while it is unchanged. DSH refreshes
+ * the context after the pre-step, which reads the Scope the pre-step has just resolved.
+ */
+function registerScopeRoutingContext(
+  ctx: Context,
+  currentScope: (sessionId: string, cwd: string | undefined) => string | undefined,
+): void {
+  const systemPrompt = requireService<{
+    context: (context: {
+      name: string; order: number; required: boolean; interpolate: boolean
+      text: (context: { agent?: { session: { header: { id: string; cwd?: string } } } }) => string
+    }) => unknown
+  }>(ctx, 'systemPrompt')
+  systemPrompt.context({
+    name: SCOPE_ROUTING_CONTEXT,
+    order: SCOPE_ROUTING_ORDER,
+    // MCP Scope enforcement relies on the routing, so it stays when optional runtime context is off.
+    required: true,
+    // The routing contains JSON string literals, not prompt variables.
+    interpolate: false,
+    text: (context) => {
+      const header = context.agent?.session.header
+      // An assembly without an agent, an unresolved Scope and a failed refresh all leave no routing.
+      const scopeId = header ? currentScope(header.id, header.cwd) : undefined
+      return scopeId ? formatScopeRouting(scopeId, header?.cwd) : ''
+    },
+  })
 }
 
 function registerRecall(
@@ -158,6 +204,35 @@ function registerRecall(
   }) as never)
 }
 
+/** The gateway prepares once per user message and captures turns per conversation named by this header. */
+const CONVERSATION_HEADER = 'X-PowerContext-Conversation-ID'
+// The gateway accepts 1-256 visible ASCII characters and ignores anything else.
+const CONVERSATION_ID = /^[\x21-\x7e]{1,256}$/
+/** With the value `internal`, the gateway neither prepares, injects nor captures the request as a turn. */
+const TURN_HEADER = 'X-PowerContext-Turn'
+
+/**
+ * Name the gateway conversation on each model request of a session's agent loop. DSH marks its other model
+ * requests, such as compaction, session titles and auto review, with a `purpose`; they are not turns of the
+ * conversation, so they are marked internal instead. The hook is synchronous and must not throw.
+ */
+function registerGatewayHeaders(ctx: Context): void {
+  ctx.on('llm-pi-ai/request-headers', ((
+    request: { sessionId?: unknown; purpose?: unknown },
+    _headers: Headers,
+    next: () => Headers,
+  ) => {
+    const result = next()
+    const conversation = request.sessionId
+    if (request.purpose !== undefined) {
+      result.set(TURN_HEADER, 'internal')
+    } else if (typeof conversation === 'string' && CONVERSATION_ID.test(conversation)) {
+      result.set(CONVERSATION_HEADER, conversation)
+    }
+    return result
+  }) as never)
+}
+
 function registerSkill(ctx: Context): void {
   const skills = requireService<{ register(skill: Record<string, unknown>): unknown }>(ctx, 'skills')
   const skillRoot = new URL('../skills/powercontext-project-context/', import.meta.url)
@@ -176,10 +251,24 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   const llmMod = await loadPeer<{ createUserMessage: CreateUserMessage }>('@deepseek-ai/dsh-llm')
   const runtime = createRuntime(ctx, config)
   const sessionScope = createSessionScopeResolver(runtime)
-  registerMcpPolicy(ctx, sessionScope.forTool)
+  registerMcpPolicy(ctx, sessionScope.forTool, runtime.config.authorization)
   registerSkill(ctx)
   registerGuidance(ctx)
   registerRecall(ctx, runtime, llmMod.createUserMessage, sessionScope.forPreStep)
+  // Prompt recall is off when the gateway injects context. Only then are the gateway headers sent, so a
+  // provider that DSH calls directly while recall is on does not receive them, and only then does the Scope
+  // routing move from the step's messages to the runtime context.
+  if (!runtime.config.promptRecall) {
+    registerGatewayHeaders(ctx)
+    registerScopeRoutingContext(ctx, sessionScope.current)
+  }
   registerCommands(ctx, runtime)
+  // Its content carries a prepared-context block, which a gateway rejects unless the gateway injected it.
+  if (runtime.config.promptRecall) registerCompanionMemory(ctx, runtime)
+  registerStatusBridge(ctx, runtime)
+  registerUpdateBridge(ctx, runtime)
   await registerMcp(ctx, runtime.config)
 }
+
+export { COMPANION_MEMORY_SERVICE, COMPANION_MEMORY_PROTOCOL } from './companion-memory.ts'
+export type { CompanionMemoryRequest, CompanionMemoryResult, CompanionMemoryService } from './companion-memory.ts'

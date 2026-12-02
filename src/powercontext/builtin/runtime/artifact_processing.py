@@ -65,6 +65,7 @@ from powercontext.builtin.persistence.supervision import (
 from powercontext.builtin.persistence.tables import ARTIFACT_PROCESSING_LEASES_TABLE
 from powercontext.builtin.processing_diagnostics import (
     ProcessingDiagnostics,
+    allow_processing_failure_log,
     classify_block_code,
     safe_classify_processing_error,
     safe_log_fields,
@@ -681,16 +682,16 @@ class ArtifactProcessingSupervisor:
             retry = state.retries.get(scope_id)
             queued = scope_id in state.queued
             status = "idle"
-            reason = "waiting_schedule" if state.next_schedule_at is not None else "idle"
-            next_check = state.next_schedule_at
+            reason = "idle"
+            # The periodic scan belongs to the binding. Only a scoped retry has a deadline here.
+            next_check = None
             if running is not None:
-                status, reason, next_check = "running", "executing", None
+                status, reason = "running", "executing"
             elif queued:
                 status, reason = (
                     "queued",
                     "waiting_capacity" if len(state.running) >= state.binding.max_workers else "waiting_dispatch",
                 )
-                next_check = None
             elif retry is not None:
                 status, reason = (
                     ("blocked", "policy_block") if retry.block is not None else ("retry_wait", "retry_backoff")
@@ -1580,6 +1581,7 @@ class ArtifactProcessingSupervisor:
                     ArtifactProcessingWorkerOutcome.HEAD_CONFLICT,
                 }:
                     observed_outcome = "conflict"
+                    diagnostic_code = completion.outcome.value
                     previous = state.retries.get(scope)
                     self._defer(
                         state,
@@ -1829,6 +1831,14 @@ class ArtifactProcessingSupervisor:
             if isinstance(error, _WorkerExecutionError) and error.failure.diagnostics is not None
             else safe_classify_processing_error(error)
         )
+        with suppress(Exception):
+            if not cancelled and not allow_processing_failure_log(
+                "",
+                "artifact_processing.failed",
+                _worker_error_code(error),
+                None if diagnostics is None else diagnostics.reason,
+            ):
+                return
         log_safely(
             logger,
             logging.INFO if cancelled else logging.ERROR,

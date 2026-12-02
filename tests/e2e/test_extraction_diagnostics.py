@@ -44,6 +44,9 @@ from powercontext.builtin.runtime.family_processing import process_family_invoca
 from powercontext.builtin.scope import ScopeDraft
 from powercontext.builtin.triggers import SOURCE_WINDOW_TRIGGER_NAME
 
+# Observe cold child imports, execution, and natural exit separately from fault deadlines.
+_WORKER_LIFECYCLE_TIMEOUT_SECONDS = 60
+
 
 class _SourceExtractor:
     async def generate(self, request: AtomicMemoryExtractionInput, /) -> GenerationResult[AtomicMemoryExtractionOutput]:
@@ -103,9 +106,7 @@ def test_custom_memory_worker_reports_configuration_and_persisted_success(tmp_pa
             "memory",
             SpawnArtifactProcessingWorkerLauncher(partial(_memory_worker, config)),
         )
-        async with open_builtin_runtime(
-            config, scheduler_path=tmp_path / "scheduler.db", artifact_processing_bindings=(binding,)
-        ) as runtime:
+        async with open_builtin_runtime(config, artifact_processing_bindings=(binding,)) as runtime:
             initial = runtime.extraction_status()
             assert initial is not None
             assert initial.background.location == "local"
@@ -127,7 +128,7 @@ def test_custom_memory_worker_reports_configuration_and_persisted_success(tmp_pa
                 await ArtifactProcessingIntentRepository().request(connection, scope.scope_id, binding.binding_name)
             assert runtime.artifact_processing_supervisor is not None
             runtime.artifact_processing_supervisor.wake(binding.binding_name)
-            async with asyncio.timeout(20):
+            async with asyncio.timeout(_WORKER_LIFECYCLE_TIMEOUT_SECONDS):
                 while True:
                     observed = runtime.extraction_status()
                     assert observed is not None
@@ -161,9 +162,7 @@ def test_other_family_worker_does_not_configure_memory_extraction(tmp_path, fami
         binding = ArtifactProcessingBinding(
             f"custom-{family}", family, SpawnArtifactProcessingWorkerLauncher(partial(_memory_worker, config))
         )
-        async with open_builtin_runtime(
-            config, scheduler_path=tmp_path / "scheduler.db", artifact_processing_bindings=(binding,)
-        ) as runtime:
+        async with open_builtin_runtime(config, artifact_processing_bindings=(binding,)) as runtime:
             snapshot = runtime.extraction_status()
             assert snapshot is not None
             assert snapshot.configuration == "unconfigured"

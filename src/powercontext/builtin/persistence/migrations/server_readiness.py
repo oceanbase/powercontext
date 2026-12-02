@@ -14,6 +14,7 @@
 
 """Full Server bootstrap and read-only admission for versioned storage."""
 
+import json
 from pathlib import Path
 
 from sqlalchemy import inspect
@@ -24,7 +25,7 @@ from .models import MigrationError, digest
 
 
 def check_server_schema(connection, *, _archive_recovery=False, _startup=False):
-    bundle = check_server_layout(connection, allow_declared_spaces=_startup)
+    bundle = check_server_layout(connection)
     if _startup and connection.dialect.name == "sqlite":
         _check_sqlite_startup_history(connection, bundle)
     pending_restore = connection.exec_driver_sql(
@@ -47,7 +48,7 @@ def check_server_schema(connection, *, _archive_recovery=False, _startup=False):
     bundle.domains.validate(connection, bundle.head, backend=backend, configuration=configuration)
 
 
-def check_server_layout(connection, *, allow_declared_spaces=False):
+def check_server_layout(connection):
     """Validate the exact managed layout before a registered domain repair."""
     from .deployment import server_bundle
     from .mysql_schema import MySQLSchema, mysql_inventory
@@ -85,7 +86,7 @@ def check_server_layout(connection, *, allow_declared_spaces=False):
         embedded_code = connection.engine.url.drivername == "mysql+aseekdb" and any(
             name.startswith("pc_code_") for name in inventory["tables"]
         )
-        schema = MySQLSchema(bundle, embedded_code=embedded_code, allow_declared_spaces=allow_declared_spaces)
+        schema = MySQLSchema(bundle, embedded_code=embedded_code)
         schema.verify(inventory, bundle.head)
     return bundle
 
@@ -144,22 +145,86 @@ def prepare_server_storage(settings, *, injected_embedding=False, embedding_prof
                 raise MigrationError(
                     "migration_required", "Initialize the remote database with an explicit db-migrate job."
                 )
-            bundle = check_server_layout(connection, allow_declared_spaces=True)
+            bundle = check_server_layout(connection)
             stored = bundle.vector_profile.profile if bundle.vector_profile is not None else None
             if stored != profile:
                 raise MigrationError("embedding_profile_mismatch", "Server configuration differs from managed storage.")
-            check_server_schema(connection, _startup=True)
+            check_server_schema(connection)
 
         MaintenanceConnections(database).run(verify)
         return
     runner = deployment_runner(settings, embedding_profile=profile)
-    from .mysql import MySQLMigrationRunner
-
-    plan = runner.plan(_startup=True) if isinstance(runner, MySQLMigrationRunner) else runner.plan()
+    try:
+        plan = runner.plan()
+    except MigrationError as error:
+        raise _processing_configuration_guidance(error, runner, database) from error
     if plan.state == "uninitialized" and database.kind in {"sqlite", "seekdb"}:
         runner.apply(plan_id=plan.plan_id, accepted=True, maintenance_confirmed=True)
     elif plan.state != "ready":
         raise MigrationError(plan.state, "Stop writers and run powercontext server db-migrate apply before startup.")
+
+
+def _processing_configuration_guidance(error, runner, database):
+    """Name the supported offline switch when the refusal is a pure capability widening."""
+    if error.code != "incompatible_processing_configuration":
+        return error
+    configured = runner.configuration.get("processing_manifest")
+    persisted = _persisted_processing_manifest(database)
+    if (
+        configured is None
+        or persisted is None
+        or persisted.get("mode") != configured.get("mode")
+        or persisted.get("bindings") != configured.get("bindings")
+        or not set(persisted.get("capabilities", ())) <= set(configured.get("capabilities", ()))
+    ):
+        return error
+    return MigrationError(
+        error.code,
+        "Processing ownership differs from the migrated declaration: the configured capabilities widen the "
+        "persisted declaration without changing bindings or mode. Adopt them with the offline Processing "
+        "configuration switch, with all writers stopped. Run every step with the new configuration loaded "
+        "(--env-file or a discovered .env) and with one new --migration-id: 'powercontext server "
+        "processing-migrate --action plan --migration-id <new-id> --backup auto' prints a plan_id, then "
+        "'--action apply --migration-id <new-id> --plan-id <plan_id> --backup auto --maintenance-confirmed "
+        "--yes', then '--action verify --migration-id <new-id>'. See "
+        "https://powercontext.oceanbase.io/en/docs/operate/artifact-processing-migration/ for the full "
+        "procedure. Committed work survives.",
+    )
+
+
+def _persisted_processing_manifest(database):
+    """Read the persisted Processing declaration read-only; the guidance stays best effort.
+
+    Vector storage has no registered Processing configuration switch, so it also returns None there: there is no
+    supported operation to name.
+    """
+    if database.kind != "sqlite":
+        return None
+    from urllib.parse import quote
+
+    from sqlalchemy import create_engine
+
+    from .vector_profile import read_embedding_profile
+
+    try:
+        url = make_url(database.url)
+        if url.query or not url.database or not Path(url.database).is_file():
+            return None
+        path = quote(str(Path(url.database).absolute()), safe="/")
+        engine = create_engine(f"sqlite:///file:{path}?mode=ro&uri=true")
+        try:
+            with engine.connect() as connection:
+                if read_embedding_profile(connection) is not None:
+                    return None
+                row = connection.exec_driver_sql(
+                    "SELECT config_manifest FROM pc_artifact_processing_schema WHERE singleton=1"
+                ).first()
+        finally:
+            engine.dispose()
+        return json.loads(row[0]) if row is not None else None
+    except Exception:
+        # Guidance only ever adds text; an unreadable database keeps the original refusal.
+        return None
 
 
 def _check_unmanaged_optional_profile(database):

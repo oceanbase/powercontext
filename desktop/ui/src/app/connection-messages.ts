@@ -59,7 +59,7 @@ export const connectionMessages = {
     profileMissing:
       "此 Desktop 未包含该兼容配置的验证记录。请选择可用配置，保存后重新检查连接。",
     compatibilityHint:
-      "配置表示已测试的 Server 构建，不证明远端二进制身份。请先核对部署版本。",
+      "配置表示已测试的 Server 构建，不证明远端二进制身份。请先核对安装版本。",
     discovery: "Server 发现",
     discovery_supported: "发现协议受支持；操作仍需要已验证的兼容配置。",
     discovery_missing:
@@ -214,7 +214,7 @@ export const connectionMessages = {
     profileMissing:
       "This Desktop does not include a qualification record for this profile. Select an available profile, save, and check the connection again.",
     compatibilityHint:
-      "A profile identifies a tested Server build, not the identity of the remote binary. Check your deployment version.",
+      "A profile identifies a tested Server build, not the identity of the remote binary. Check the installed version.",
     discovery: "Server discovery",
     discovery_supported:
       "The discovery contract is supported; operations still require a verified compatibility profile.",

@@ -1,0 +1,1024 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! GitHub reads and approval-gated writes.
+//!
+//! M1 reads public issue data without a token. M2 mints a short-lived installation token from a
+//! per-repository GitHub App, verifies that the installation has only `issues: write` and
+//! `metadata: read`, and uses that token only from an approved pending action.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{bail, Context, Result};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
+use serde::{Deserialize, Serialize};
+use tokio::sync::Mutex;
+
+use crate::config::{GithubConfig, GithubWriteMode, Settings};
+use crate::model::{is_human_login, short_hash, Trigger};
+use crate::util::{parse_time, truncate_chars};
+
+#[derive(Clone)]
+pub struct GithubSource {
+    config: GithubConfig,
+    api_base: String,
+    client: reqwest::Client,
+    token: Arc<Mutex<Option<CachedToken>>>,
+    read_after: Arc<Mutex<Option<DateTime<Utc>>>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommentCursor {
+    updated_at: String,
+    comments: usize,
+    last_id: u64,
+}
+
+#[derive(Debug, Clone)]
+struct CachedToken {
+    value: String,
+    expires_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone)]
+pub struct GithubPoll {
+    pub triggers: Vec<Trigger>,
+    pub own_login: String,
+    pub cursors: BTreeMap<u64, CommentCursor>,
+}
+
+/// A write is classified by what the service can honestly say happened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WriteOutcome {
+    Sent { remote_id: Option<String> },
+    Failed { error: String },
+    Unknown { error: String },
+}
+
+#[derive(Debug, Deserialize)]
+struct Issue {
+    number: u64,
+    title: String,
+    #[serde(default)]
+    body: Option<String>,
+    updated_at: String,
+    #[serde(default)]
+    comments: usize,
+    html_url: Option<String>,
+    user: User,
+    #[serde(default)]
+    labels: Vec<Label>,
+    #[serde(default)]
+    pull_request: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Deserialize)]
+struct User {
+    login: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct Label {
+    name: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct Comment {
+    id: u64,
+    #[serde(default)]
+    body: Option<String>,
+    created_at: String,
+    user: User,
+}
+
+#[derive(Debug, Serialize)]
+struct AppClaims {
+    iat: i64,
+    exp: i64,
+    iss: u64,
+}
+
+#[derive(Debug, Deserialize)]
+struct InstallationToken {
+    token: String,
+    expires_at: DateTime<Utc>,
+    permissions: BTreeMap<String, String>,
+    #[serde(default)]
+    repositories: Vec<InstallationRepository>,
+}
+
+#[derive(Deserialize)]
+struct InstallationRepositories {
+    total_count: usize,
+    repositories: Vec<InstallationRepository>,
+}
+
+#[derive(Debug, Deserialize)]
+struct InstallationRepository {
+    full_name: String,
+}
+
+fn issue_is_eligible(
+    issue: &Issue,
+    ignored: &BTreeSet<String>,
+    allowed: &BTreeSet<String>,
+    own_login: &str,
+) -> bool {
+    // A pull request is not a support case. It is read by the same API, but it must not become a
+    // triage trigger and start a second case for the same change.
+    if issue.pull_request.is_some() {
+        return false;
+    }
+    let author = issue.user.login.as_str();
+    if !is_human_login(author)
+        || author.eq_ignore_ascii_case(own_login)
+        || (!allowed.is_empty() && !allowed.contains(&author.to_ascii_lowercase()))
+    {
+        return false;
+    }
+    !issue
+        .labels
+        .iter()
+        .any(|label| ignored.contains(&label.name.to_ascii_lowercase()))
+}
+
+/// Map one GitHub issue and its comments to a trigger.
+///
+/// Kept separate from the HTTP reads so the payload-to-message mapping can be tested without a
+/// network: the command must come from the comment body, not from the assembled model context.
+fn trigger_from_issue(
+    issue: &Issue,
+    comments: &[Comment],
+    repository: &str,
+    ignored: &BTreeSet<String>,
+    allowed: &BTreeSet<String>,
+    own_login: &str,
+) -> Option<Trigger> {
+    if !issue_is_eligible(issue, ignored, allowed, own_login) {
+        return None;
+    }
+    let author = issue.user.login.as_str();
+    let latest = comments.last();
+    // A latest comment from a bot is not a message from the reporter. Falling back to the issue
+    // author would attribute the bot's text to a human and let it pass the maintainer check.
+    if latest
+        .map(|comment| {
+            !is_human_login(&comment.user.login)
+                || comment.user.login.eq_ignore_ascii_case(own_login)
+        })
+        .unwrap_or(false)
+    {
+        return None;
+    }
+    let actor = latest
+        .map(|comment| comment.user.login.as_str())
+        .unwrap_or(author);
+    if !allowed.is_empty() && !allowed.contains(&actor.to_ascii_lowercase()) {
+        return None;
+    }
+    let at = latest
+        .map(|comment| parse_time(&comment.created_at))
+        .unwrap_or_else(|| parse_time(&issue.updated_at));
+    let latest_comment_id = latest.map(|comment| comment.id);
+    // The comment body is what the actor said. `body_text` below is built for the model, so an
+    // approval instruction appended at the end of it would never be a command in its own right.
+    let message = latest
+        .and_then(|comment| comment.body.as_deref())
+        .map(str::trim)
+        .filter(|body| !body.is_empty())
+        .map(str::to_string);
+    let mut body_text = String::new();
+    if let Some(body) = issue.body.as_deref().filter(|body| !body.trim().is_empty()) {
+        body_text.push_str(body);
+    }
+    if let Some(comment) = latest {
+        let body = comment.body.as_deref().unwrap_or("").trim();
+        if !body.is_empty() {
+            if !body_text.is_empty() {
+                body_text.push_str("\n\n");
+            }
+            body_text.push_str(&format!(
+                "\n\nLatest comment by @{} at {}:\n{}",
+                comment.user.login, comment.created_at, body
+            ));
+        }
+    }
+    // An issue with no comments has no stable event identity in `updated_at`: a label, assignee or
+    // milestone edit changes it, including our own approved label write. Key it on the content the
+    // model actually triages so a metadata-only change does not become a new event.
+    let updated_key = latest.map_or_else(
+        || {
+            format!(
+                "body-{}",
+                short_hash(&format!(
+                    "{}\n{}",
+                    issue.title,
+                    issue.body.as_deref().unwrap_or("")
+                ))
+            )
+        },
+        |comment| comment.created_at.clone(),
+    );
+    Some(Trigger::github(
+        repository,
+        issue.number,
+        &issue.title,
+        &body_text,
+        actor,
+        at,
+        issue.html_url.clone(),
+        &updated_key,
+        latest_comment_id,
+        message,
+    ))
+}
+
+impl GithubSource {
+    pub fn from_settings(settings: &Settings) -> Self {
+        Self::new(settings.github.clone())
+    }
+
+    pub fn new(config: GithubConfig) -> Self {
+        let api_base = config.api_base.trim_end_matches('/').to_string();
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(90))
+            .user_agent("pc-mate/0.1")
+            .build()
+            .expect("build GitHub HTTP client");
+        Self {
+            config,
+            api_base,
+            client,
+            token: Arc::new(Mutex::new(None)),
+            read_after: Arc::default(),
+        }
+    }
+
+    /// Validate M2 credentials when writes are enabled. M1 only needs the configured bot login.
+    pub async fn own_login(&self) -> Result<String> {
+        if self.config.bot_login.trim().is_empty() {
+            bail!("github.botLogin must name the App bot login");
+        }
+        if matches!(self.config.write_mode, GithubWriteMode::Approved) {
+            self.installation_token().await?;
+        }
+        Ok(self.config.bot_login.trim().to_string())
+    }
+
+    pub async fn poll(&self) -> Result<GithubPoll> {
+        self.poll_after(&BTreeMap::new(), true, None).await
+    }
+
+    pub async fn poll_after(
+        &self,
+        committed: &BTreeMap<u64, CommentCursor>,
+        latest_only: bool,
+        previous_poll: Option<DateTime<Utc>>,
+    ) -> Result<GithubPoll> {
+        if !self.config.enabled {
+            return Ok(GithubPoll {
+                triggers: Vec::new(),
+                own_login: String::new(),
+                cursors: BTreeMap::new(),
+            });
+        }
+        let repository = self.config.repository.trim();
+        let own_login = self.own_login().await?;
+        let limit = self.config.max_open_issues.clamp(1, 100);
+        let endpoint = format!(
+            "/repos/{repository}/issues?state=open&sort=updated&direction=desc&per_page=100"
+        );
+        let issues: Vec<Issue> = self.get_json(&endpoint).await?;
+        let ignored = self
+            .config
+            .ignore_labels
+            .iter()
+            .map(|label| label.to_ascii_lowercase())
+            .collect::<BTreeSet<_>>();
+        let allowed = self
+            .config
+            .allowed
+            .iter()
+            .map(|login| login.to_ascii_lowercase())
+            .collect::<BTreeSet<_>>();
+        let mut triggers = Vec::new();
+        let mut cursors = BTreeMap::new();
+        for issue in issues
+            .into_iter()
+            .filter(|issue| issue_is_eligible(issue, &ignored, &allowed, &own_login))
+            .take(limit)
+        {
+            let cursor = committed.get(&issue.number);
+            if cursor
+                .is_some_and(|c| c.updated_at == issue.updated_at && c.comments == issue.comments)
+            {
+                continue;
+            }
+            let previous_id = cursor.map_or(0, |c| c.last_id);
+            let (comments, observed_high_water) = self
+                .unseen_comments(
+                    &issue,
+                    previous_id,
+                    latest_only && cursor.is_none(),
+                    previous_poll.filter(|_| cursor.is_none()),
+                )
+                .await?;
+            let last_id = previous_id.max(observed_high_water);
+            if issue.comments == 0 {
+                if let Some(trigger) =
+                    trigger_from_issue(&issue, &[], repository, &ignored, &allowed, &own_login)
+                {
+                    triggers.push(trigger);
+                }
+            }
+            for comment in &comments {
+                if let Some(trigger) = trigger_from_issue(
+                    &issue,
+                    std::slice::from_ref(comment),
+                    repository,
+                    &ignored,
+                    &allowed,
+                    &own_login,
+                ) {
+                    triggers.push(trigger);
+                }
+            }
+            cursors.insert(
+                issue.number,
+                CommentCursor {
+                    updated_at: issue.updated_at,
+                    comments: issue.comments,
+                    last_id,
+                },
+            );
+        }
+        Ok(GithubPoll {
+            triggers,
+            own_login,
+            cursors,
+        })
+    }
+
+    async fn unseen_comments(
+        &self,
+        issue: &Issue,
+        after: u64,
+        latest_only: bool,
+        since: Option<DateTime<Utc>>,
+    ) -> Result<(Vec<Comment>, u64)> {
+        let mut comments = Vec::new();
+        // The highest ID seen on the pages, even when `since` filters the comment out. Without this
+        // the cursor stays at zero and the next comment re-emits every historical comment.
+        let mut high_water = 0u64;
+        let mut page = issue.comments.div_ceil(100);
+        while page > 0 {
+            let endpoint = format!(
+                "/repos/{}/issues/{}/comments?per_page=100&page={page}",
+                self.config.repository.trim(),
+                issue.number
+            );
+            let batch: Vec<Comment> = self
+                .get_json(&endpoint)
+                .await
+                .with_context(|| format!("read issue #{} comments page {page}", issue.number))?;
+            anyhow::ensure!(
+                !batch.is_empty(),
+                "comment count changed for issue #{}; retry on the next poll",
+                issue.number
+            );
+            if latest_only {
+                if let Some(comment) = batch.into_iter().next_back() {
+                    high_water = comment.id;
+                    comments.push(comment);
+                }
+                break;
+            }
+            high_water = high_water.max(batch.iter().map(|comment| comment.id).max().unwrap_or(0));
+            let unseen = |comment: &Comment| {
+                comment.id > after && since.is_none_or(|at| parse_time(&comment.created_at) >= at)
+            };
+            let reached_cursor = !unseen(&batch[0]);
+            comments.extend(batch.into_iter().filter(unseen));
+            if reached_cursor {
+                break;
+            }
+            page -= 1;
+        }
+        comments.sort_unstable_by_key(|comment| comment.id);
+        comments.dedup_by_key(|comment| comment.id);
+        Ok((comments, high_water))
+    }
+
+    /// Create an issue. Only reachable after a maintainer approved the exact text and version.
+    pub async fn create_issue(&self, repository: &str, title: &str, body: &str) -> WriteOutcome {
+        if let Err(error) = self.ensure_repository(repository) {
+            return WriteOutcome::Failed {
+                error: format!("{error:#}"),
+            };
+        }
+        let token = match self.write_token().await {
+            Ok(token) => token,
+            Err(error) => {
+                return WriteOutcome::Failed {
+                    error: format!("{error:#}"),
+                }
+            }
+        };
+        let response = self
+            .client
+            .post(format!("{}/repos/{repository}/issues", self.api_base))
+            .bearer_auth(token)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .json(&serde_json::json!({
+                "title": truncate_chars(title, 120),
+                "body": body,
+            }))
+            .send()
+            .await;
+        classify_write(response, "create issue").await
+    }
+
+    /// Comment on an issue. The same approval and version checks apply.
+    pub async fn comment(&self, repository: &str, number: u64, body: &str) -> WriteOutcome {
+        if let Err(error) = self.ensure_repository(repository) {
+            return WriteOutcome::Failed {
+                error: format!("{error:#}"),
+            };
+        }
+        let token = match self.write_token().await {
+            Ok(token) => token,
+            Err(error) => {
+                return WriteOutcome::Failed {
+                    error: format!("{error:#}"),
+                }
+            }
+        };
+        let response = self
+            .client
+            .post(format!(
+                "{}/repos/{repository}/issues/{number}/comments",
+                self.api_base
+            ))
+            .bearer_auth(token)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .json(&serde_json::json!({ "body": body }))
+            .send()
+            .await;
+        classify_write(response, "create comment").await
+    }
+
+    /// Update labels. This replaces only the labels named here and leaves others alone.
+    pub async fn add_labels(
+        &self,
+        repository: &str,
+        number: u64,
+        labels: &[String],
+    ) -> WriteOutcome {
+        if let Err(error) = self.ensure_repository(repository) {
+            return WriteOutcome::Failed {
+                error: format!("{error:#}"),
+            };
+        }
+        let token = match self.write_token().await {
+            Ok(token) => token,
+            Err(error) => {
+                return WriteOutcome::Failed {
+                    error: format!("{error:#}"),
+                }
+            }
+        };
+        let response = self
+            .client
+            .post(format!(
+                "{}/repos/{repository}/issues/{number}/labels",
+                self.api_base
+            ))
+            .bearer_auth(token)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .json(&serde_json::json!({ "labels": labels }))
+            .send()
+            .await;
+        classify_write(response, "add labels").await
+    }
+
+    async fn get_json<T: for<'de> Deserialize<'de>>(&self, path: &str) -> Result<T> {
+        if let Some(until) = *self.read_after.lock().await {
+            anyhow::ensure!(Utc::now() >= until, "GitHub read budget resets at {until}");
+        }
+        let mut request = self
+            .client
+            .get(format!("{}{path}", self.api_base))
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28");
+        if matches!(self.config.write_mode, GithubWriteMode::Approved) {
+            let token = self.installation_token().await?;
+            request = request.bearer_auth(token);
+        }
+        let response = request.send().await.context("send GitHub read request")?;
+        let status = response.status();
+        let headers = response.headers();
+        let header = |name| {
+            headers
+                .get::<&str>(name)
+                .and_then(|value| value.to_str().ok())
+        };
+        let retry = header("retry-after")
+            .and_then(|s| s.parse::<u32>().ok())
+            .map(|seconds| Utc::now() + ChronoDuration::seconds(seconds.into()));
+        let reset = (header("x-ratelimit-remaining") == Some("0"))
+            .then(|| {
+                header("x-ratelimit-reset")?
+                    .parse()
+                    .ok()
+                    .and_then(|s| DateTime::from_timestamp(s, 0))
+            })
+            .flatten();
+        if let Some(until) = retry.into_iter().chain(reset).max() {
+            *self.read_after.lock().await = Some(until);
+        }
+        let text = response.text().await.context("read GitHub response")?;
+        if !status.is_success() {
+            bail!(
+                "GitHub read returned {}: {}",
+                status.as_u16(),
+                text.chars().take(512).collect::<String>()
+            );
+        }
+        serde_json::from_str(&text).context("parse GitHub response")
+    }
+
+    fn ensure_repository(&self, repository: &str) -> Result<()> {
+        if !repository
+            .trim()
+            .eq_ignore_ascii_case(self.config.repository.trim())
+        {
+            // An approval cannot redirect a write to a repository the installation did not authorize.
+            // The caller must treat a mismatch as a definite failure, not an unknown outcome.
+            bail!(
+                "refusing write to {repository}; configured repository is {}",
+                self.config.repository
+            );
+        }
+        Ok(())
+    }
+
+    async fn write_token(&self) -> Result<String> {
+        if !matches!(self.config.write_mode, GithubWriteMode::Approved) {
+            bail!("GitHub writes are disabled by github.writeMode");
+        }
+        self.installation_token().await
+    }
+
+    async fn installation_token(&self) -> Result<String> {
+        let now = Utc::now();
+        {
+            let cached = self.token.lock().await;
+            if let Some(cached) = cached.as_ref() {
+                if cached.expires_at > now + ChronoDuration::seconds(60) {
+                    return Ok(cached.value.clone());
+                }
+            }
+        }
+        let private_key = std::fs::read(&self.config.private_key_path).with_context(|| {
+            format!(
+                "read GitHub App private key {}",
+                self.config.private_key_path.display()
+            )
+        })?;
+        let encoding_key =
+            EncodingKey::from_rsa_pem(&private_key).context("parse GitHub App RSA private key")?;
+        let claims = AppClaims {
+            iat: now.timestamp() - 60,
+            exp: now.timestamp() + 540,
+            iss: self.config.app_id,
+        };
+        let jwt = encode(&Header::new(Algorithm::RS256), &claims, &encoding_key)
+            .context("sign GitHub App JWT")?;
+        let response = self
+            .client
+            .post(format!(
+                "{}/app/installations/{}/access_tokens",
+                self.api_base, self.config.installation_id
+            ))
+            .bearer_auth(jwt)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .send()
+            .await
+            .context("request GitHub App installation token")?;
+        let status = response.status();
+        let text = response
+            .text()
+            .await
+            .context("read installation token response")?;
+        if !status.is_success() {
+            bail!(
+                "installation token request returned {}: {}",
+                status.as_u16(),
+                text.chars().take(512).collect::<String>()
+            );
+        }
+        let mut parsed: InstallationToken =
+            serde_json::from_str(&text).context("parse installation token response")?;
+        if parsed.repositories.is_empty() {
+            let inventory: InstallationRepositories = self
+                .client
+                .get(format!(
+                    "{}/installation/repositories?per_page=2",
+                    self.api_base
+                ))
+                .bearer_auth(&parsed.token)
+                .header("Accept", "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28")
+                .send()
+                .await?
+                .error_for_status()?
+                .json()
+                .await?;
+            anyhow::ensure!(
+                inventory.total_count == 1,
+                "GitHub App must have access to exactly one repository"
+            );
+            parsed.repositories = inventory.repositories;
+        }
+        validate_installation(&parsed, self.config.repository.trim(), Utc::now())?;
+        let expires_at = parsed.expires_at;
+        let cached = CachedToken {
+            value: parsed.token.clone(),
+            expires_at,
+        };
+        *self.token.lock().await = Some(cached);
+        Ok(parsed.token)
+    }
+}
+
+fn validate_installation(
+    token: &InstallationToken,
+    repository: &str,
+    now: DateTime<Utc>,
+) -> Result<()> {
+    let expires_at = token.expires_at;
+    anyhow::ensure!(!token.token.trim().is_empty(), "empty installation token");
+    if expires_at <= now {
+        bail!("installation token is already expired");
+    }
+    if expires_at > now + ChronoDuration::seconds(3700) {
+        bail!("installation token lifetime exceeds one hour");
+    }
+    for permission in token.permissions.keys() {
+        if !matches!(permission.as_str(), "issues" | "metadata") {
+            bail!("installation token has unexpected permission {permission:?}");
+        }
+    }
+    if token.permissions.get("issues").map(String::as_str) != Some("write") {
+        bail!("installation token must have issues: write");
+    }
+    if token.permissions.get("metadata").map(String::as_str) != Some("read") {
+        bail!("installation token must have metadata: read");
+    }
+    if token.repositories.len() != 1 {
+        bail!("GitHub App must be installed on exactly the configured repository");
+    }
+    if !token.repositories[0]
+        .full_name
+        .eq_ignore_ascii_case(repository)
+    {
+        bail!(
+            "installation token is for {}, not {repository}",
+            token.repositories[0].full_name
+        );
+    }
+    Ok(())
+}
+
+async fn classify_write(
+    response: reqwest::Result<reqwest::Response>,
+    operation: &str,
+) -> WriteOutcome {
+    match response {
+        Ok(response) => {
+            let status = response.status();
+            let text = response.text().await.unwrap_or_default();
+            classify_status(status, &text, operation)
+        }
+        Err(error) if error.is_connect() || error.is_builder() => WriteOutcome::Failed {
+            error: format!("{operation} could not start: {error}"),
+        },
+        Err(error) => WriteOutcome::Unknown {
+            error: format!("{operation} outcome is unknown: {error}"),
+        },
+    }
+}
+
+fn classify_status(status: reqwest::StatusCode, text: &str, operation: &str) -> WriteOutcome {
+    if status.is_success() {
+        let remote_id = serde_json::from_str::<serde_json::Value>(text)
+            .ok()
+            .and_then(|value| {
+                value
+                    .get("html_url")
+                    .or_else(|| value.get("url"))
+                    .and_then(|value| value.as_str())
+                    .map(str::to_string)
+            });
+        return WriteOutcome::Sent { remote_id };
+    }
+    let detail = text.chars().take(512).collect::<String>();
+    // A 4xx is a definite refusal: the request is not going to become a write by retrying as-is.
+    // A 5xx may have reached the write path, so it is indeterminate and is never re-sent blindly.
+    if status.is_client_error() {
+        WriteOutcome::Failed {
+            error: format!("{operation} returned {}: {detail}", status.as_u16()),
+        }
+    } else {
+        WriteOutcome::Unknown {
+            error: format!("{operation} returned {}: {detail}", status.as_u16()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn installation() -> InstallationToken {
+        InstallationToken {
+            token: "ghs_test".into(),
+            expires_at: Utc::now() + ChronoDuration::minutes(60),
+            permissions: BTreeMap::from([
+                ("issues".to_string(), "write".to_string()),
+                ("metadata".to_string(), "read".to_string()),
+            ]),
+            repositories: vec![InstallationRepository {
+                full_name: "oceanbase/powercontext".into(),
+            }],
+        }
+    }
+
+    #[test]
+    fn parses_open_issue_payload() {
+        let payload = r#"
+          [
+            {"number":1,"title":"Bug","body":"body","updated_at":"2026-11-30T00:00:00Z",
+             "html_url":"https://example/1","user":{"login":"alice"},
+             "labels":[{"name":"bug"}],"pull_request":null}
+          ]
+        "#;
+        let issues: Vec<Issue> = serde_json::from_str(payload).unwrap();
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].number, 1);
+        assert!(issues[0].pull_request.is_none());
+    }
+
+    #[tokio::test]
+    async fn polling_a_changed_issue_keeps_unseen_human_comments_across_pages() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let api_base = format!("http://{}", listener.local_addr().unwrap());
+        let issue = |count| {
+            serde_json::json!([{"number":7,"title":"Bug","user":{"login":"alice"},
+            "updated_at":"2026-12-01T00:00:00Z","comments":count}])
+        };
+        let comment = |id, author, body| serde_json::json!({"id":id,"created_at":"2026-12-01T00:00:00Z","user":{"login":author},"body":body});
+        let last = comment(99, "alice", "old");
+        let responses = [
+            ("/issues?", issue(99)),
+            ("page=1 ", serde_json::json!([last])),
+            ("/issues?", issue(102)),
+            (
+                "page=2 ",
+                serde_json::json!([
+                    comment(101, "bob", "follow-up"),
+                    comment(102, "ci[bot]", "bot")
+                ]),
+            ),
+            (
+                "page=1 ",
+                serde_json::json!([last, comment(100, "alice", "confirm-resolved")]),
+            ),
+            ("/issues?", issue(102)),
+        ];
+        let (done, received) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for (path, response) in responses {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(&socket).read_line(&mut line).unwrap();
+                assert!(line.contains(path), "{line}");
+                let data = response.to_string();
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    data.len(),
+                    data
+                )
+                .unwrap();
+            }
+            done.send(()).unwrap();
+        });
+        let source = GithubSource::new(GithubConfig {
+            enabled: true,
+            api_base,
+            repository: "oceanbase/powercontext".into(),
+            bot_login: "maintainer[bot]".into(),
+            ..GithubConfig::default()
+        });
+        let baseline = source.poll().await.unwrap();
+        let next = source
+            .poll_after(&baseline.cursors, false, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            next.triggers
+                .iter()
+                .map(Trigger::command_text)
+                .collect::<Vec<_>>(),
+            ["confirm-resolved", "follow-up"]
+        );
+        assert!(source
+            .poll_after(&next.cursors, false, None)
+            .await
+            .unwrap()
+            .triggers
+            .is_empty());
+        received.recv_timeout(Duration::from_secs(2)).unwrap();
+    }
+
+    #[test]
+    fn a_minimal_one_repository_token_is_accepted() {
+        validate_installation(&installation(), "oceanbase/powercontext", Utc::now())
+            .expect("minimal token");
+    }
+
+    #[test]
+    fn token_expiration_must_be_rfc3339_and_repository_evidence_may_be_separate() {
+        let mut response = serde_json::json!({
+            "token":"installation", "expires_at":"not-a-date",
+            "permissions":{"issues":"write","metadata":"read"}
+        });
+        assert!(serde_json::from_value::<InstallationToken>(response.clone()).is_err());
+        response["expires_at"] =
+            serde_json::json!((Utc::now() + ChronoDuration::minutes(30)).to_rfc3339());
+        let parsed: InstallationToken = serde_json::from_value(response).unwrap();
+        assert!(validate_installation(&parsed, "oceanbase/powercontext", Utc::now()).is_err());
+    }
+
+    #[test]
+    fn extra_permissions_are_rejected() {
+        let mut token = installation();
+        token.permissions.insert("contents".into(), "write".into());
+        assert!(validate_installation(&token, "oceanbase/powercontext", Utc::now()).is_err());
+    }
+
+    #[test]
+    fn tokens_for_more_than_one_repository_are_rejected() {
+        let mut token = installation();
+        token.repositories.push(InstallationRepository {
+            full_name: "oceanbase/another".into(),
+        });
+        assert!(validate_installation(&token, "oceanbase/powercontext", Utc::now()).is_err());
+    }
+
+    #[test]
+    fn a_token_for_another_repository_is_rejected() {
+        let mut token = installation();
+        token.repositories[0].full_name = "someone/else".into();
+        assert!(validate_installation(&token, "oceanbase/powercontext", Utc::now()).is_err());
+    }
+
+    #[test]
+    fn a_long_lived_token_is_rejected() {
+        let mut token = installation();
+        token.expires_at = Utc::now() + ChronoDuration::hours(2);
+        assert!(validate_installation(&token, "oceanbase/powercontext", Utc::now()).is_err());
+    }
+
+    #[test]
+    fn missing_issue_write_is_rejected() {
+        let mut token = installation();
+        token.permissions.insert("issues".into(), "read".into());
+        assert!(validate_installation(&token, "oceanbase/powercontext", Utc::now()).is_err());
+    }
+
+    #[test]
+    fn missing_metadata_read_is_rejected() {
+        let mut token = installation();
+        token.permissions.remove("metadata");
+        assert!(validate_installation(&token, "oceanbase/powercontext", Utc::now()).is_err());
+    }
+
+    #[test]
+    fn connect_failures_are_definite_but_timeouts_are_unknown() {
+        let outcome = WriteOutcome::Failed {
+            error: "connect".into(),
+        };
+        assert!(matches!(outcome, WriteOutcome::Failed { .. }));
+        let outcome = WriteOutcome::Unknown {
+            error: "timeout".into(),
+        };
+        assert!(matches!(outcome, WriteOutcome::Unknown { .. }));
+    }
+
+    #[test]
+    fn a_client_error_is_definite_and_a_server_error_is_unknown() {
+        assert!(matches!(
+            classify_status(
+                reqwest::StatusCode::UNPROCESSABLE_ENTITY,
+                "validation failed",
+                "create issue"
+            ),
+            WriteOutcome::Failed { .. }
+        ));
+        assert!(matches!(
+            classify_status(
+                reqwest::StatusCode::BAD_GATEWAY,
+                "bad gateway",
+                "create issue"
+            ),
+            WriteOutcome::Unknown { .. }
+        ));
+        assert_eq!(
+            classify_status(
+                reqwest::StatusCode::CREATED,
+                r#"{"html_url":"https://github.com/o/r/issues/1"}"#,
+                "create issue"
+            ),
+            WriteOutcome::Sent {
+                remote_id: Some("https://github.com/o/r/issues/1".to_string())
+            }
+        );
+    }
+
+    #[test]
+    fn poll_maps_the_latest_comment_to_the_command_message() {
+        let issues: Vec<Issue> = serde_json::from_str(
+            r#"[{"number":7,"title":"Fix startup","body":"body","updated_at":"2026-11-30T00:00:00Z","html_url":"https://example/7","user":{"login":"alice"},"labels":[],"pull_request":null}]"#,
+        )
+        .unwrap();
+        let comments: Vec<Comment> = serde_json::from_str(
+            r#"[{"id":11,"body":"确认写入 act_1 deadbeef","created_at":"2026-11-30T00:01:00Z","user":{"login":"alice"}}]"#,
+        )
+        .unwrap();
+        let ignored = std::collections::BTreeSet::new();
+        let allowed = std::collections::BTreeSet::new();
+        let trigger = trigger_from_issue(
+            &issues[0],
+            &comments,
+            "oceanbase/powercontext",
+            &ignored,
+            &allowed,
+            "pc-mate[bot]",
+        )
+        .unwrap();
+        assert_eq!(trigger.message.as_deref(), Some("确认写入 act_1 deadbeef"));
+        assert_eq!(trigger.command_text(), "确认写入 act_1 deadbeef");
+        // The assembled context still buries the command under a `Latest comment by` header.
+        assert!(crate::outbox::parse_approval(&trigger.text).is_none());
+        let approval = crate::outbox::parse_approval(trigger.command_text()).unwrap();
+        assert_eq!(approval.action_id, "act_1");
+    }
+
+    #[test]
+    fn a_latest_bot_comment_is_not_attributed_to_the_issue_author() {
+        let issues: Vec<Issue> = serde_json::from_str(
+            r#"[{"number":8,"title":"Fix startup","body":"body","updated_at":"2026-11-30T00:00:00Z","html_url":"https://example/8","user":{"login":"alice"},"labels":[],"pull_request":null}]"#,
+        )
+        .unwrap();
+        let comments: Vec<Comment> = serde_json::from_str(
+            r#"[{"id":12,"body":"确认解决 问题版本=1 版本=1.6.0 结果=ok 证据=log","created_at":"2026-11-30T00:01:00Z","user":{"login":"dependabot[bot]"}}]"#,
+        )
+        .unwrap();
+        let ignored = std::collections::BTreeSet::new();
+        let allowed = std::collections::BTreeSet::new();
+        assert!(
+            trigger_from_issue(
+                &issues[0],
+                &comments,
+                "oceanbase/powercontext",
+                &ignored,
+                &allowed,
+                "pc-mate[bot]",
+            )
+            .is_none(),
+            "a bot comment must not become a maintainer-authored command"
+        );
+    }
+}

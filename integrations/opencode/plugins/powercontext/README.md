@@ -14,7 +14,9 @@ opencode
 For each normal user turn, the plugin recalls bounded project context and independently captures the prompt as Source
 evidence. Recalled content is inserted transiently before model dispatch and is labelled as untrusted history. It is
 not persisted into the OpenCode transcript. Curated `pc_*` tools expose Memory, Handoff, Experience, Skill, and
-read-only Candidate operations. OpenCode asks before a named durable mutation.
+read-only Candidate operations. OpenCode asks before a named durable mutation: the plugin sets OpenCode's
+`powercontext` permission to `ask`, and a `permission` rule you configure that matches it, including `*`, takes
+precedence.
 
 The package also installs a TUI plugin. Run `/pc` in interactive OpenCode to open the PowerContext command prompt,
 then use the same subcommands as the DSH plugin: `doctor`, `search`, `remember`, `flush`, `review`, `stats`,
@@ -42,8 +44,15 @@ Setup-saved URLs and endpoint-specific consent are read from `~/.config/powercon
 `POWERCONTEXT_CLIENT_SERVER_URL`, override the saved URL and loopback default. Changing the endpoint does not
 reuse saved HTTP consent.
 
+For a Server with bearer authentication, run setup with the token in `POWERCONTEXT_OPENCODE_AUTHORIZATION` (complete
+header) or `POWERCONTEXT_CLIENT_API_TOKEN`. Setup saves it for the configured Server URL in
+`$OPENCODE_CONFIG_DIR/powercontext/credentials.json` (default `~/.config/opencode/powercontext/credentials.json`), and
+the plugin sends it only to that Server. The plugin ignores a credential saved for another URL, a malformed file, or a
+file that group or other users can access. A `POWERCONTEXT_OPENCODE_AUTHORIZATION` header in the host's environment
+overrides the saved credential.
+
 Prompt-time recall is enabled by default. Set `POWERCONTEXT_OPENCODE_PROMPT_RECALL=false` when OpenCode's model
 traffic goes through the PowerContext gateway, which prepares and injects context for each turn; the plugin then sends
-no preparation request and adds no context.
+no preparation request, adds no context, and does not offer the `pc_prepare_context` tool.
 
 OpenCode 1.18.21 or newer in the 1.x line is required. Server failures are fail-open and never block normal work.

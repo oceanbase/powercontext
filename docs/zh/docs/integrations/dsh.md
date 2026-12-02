@@ -21,8 +21,14 @@ status: community
 
 上面的动图使用 Desktop 界面演示，Web 版的入口名称相同。npm 安装只负责安装插件，不会启动或配置 PowerContext Server。
 
+同一个包还导出独立的浏览器入口 `./client`。重启后，DSH Web 和 Desktop 会在账号区域上方显示 PowerContext
+状态控件。没有显示时说明宿主没有加载浏览器入口；已有工具和生命周期行为仍可用，因此这不是 Server 故障。
+点击控件可查看连接诊断、检查版本更新，并选择“打开 Dashboard”；选中会话时，现有 Dashboard 会在 DSH 右侧栏打开。
+
 npm 版本跟随 PowerContext Release：`1.6.0rc1` 对应 `1.6.0-rc.1`，alpha、beta 同样转换。
 正式版本使用 `latest` 标签，预发布版本使用 `next`；安装前先确认目标 npm 版本已经发布。
+P1/P2 在官方 `0.2.2-rc.1`（2026-11-04 发布的预发布版）的 Web 和 Desktop 自带 runtime 上验收；
+不能据此推断其他 DSH 版本兼容。
 
 ## 启动 PowerContext Server
 
@@ -112,9 +118,152 @@ Desktop 必须使用桌面版自带的 dsh 命令，npm/pnpm 版 dsh 无权管�
 Web 和 Desktop 共用已保存的 `hosts.dsh` 连接设置及 `$DSH_HOME/powercontext/credentials.json`。
 `DSH_HOME` 默认是 `~/.dsh`。使用 `powercontext setup dsh --json` 时，可从 `hosts.dsh.result.plugin_path`
 取得插件路径并记录插件 commit；`hosts.dsh.setup: "complete"` 只表示注册完成，不代表运行中的 Server 已就绪。
+插件检查还会分别报告 `browser_client`、`client_declaration`、`asset_export` 和 `host_bundle`。缺少浏览器入口时
+属于无界面安装：工具继续可用，侧栏状态不可用，不会因此误报 Server 故障。
 
 已有界面和模型 patch 可以保留。setup 会检查合成后的 PowerContext 连接设置；冲突处理和动态配置限制见
 [远程连接配置](../operate/connect-remote-server.md)。原生 include 文件必须存在，循环引用、不支持的文件类型或无法验证的动态结构会在保存前报错。
+
+## 可选：为 dsh-pet 开启长期记忆
+
+DSH Web 和 Desktop 的桌宠聊天可以从独立的 PowerContext Scope 查找旧偏好，原有的人设、近期窗口和本地聊天记录照常使用。
+适配器与普通 DSH Agent 插件分开，默认关闭。首个组合是 DSH `0.2.2-rc.1`、dsh-pet `0.4.8`，
+以及来自同一个 PowerContext checkout 或发行版本的适配器与 Server。Desktop 验收覆盖 macOS arm64 应用。
+独立桌宠模式不使用此适配器。
+
+先在 Server 上为每只宠物创建一个[独立 Scope](../workflows/scopes-and-access.md)。使用确切的宠物实例 ID
+（内置默认宠物是 `main`）和 Scope ID。选定的 profile 必须已经包含一条启用的 dsh-pet 条目。
+在 Server 配置生成模型和 [Memory 处理](../get-started/configure-models.md)，文字问答才有机会变成可查找的记忆。
+
+第一次配置时，在终端运行 `powercontext setup dsh`。如果所选 profile 已启用兼容的 dsh-pet，setup 会询问是否开启长期记忆。
+确认后，填写宠物实例 ID（回车使用 `main`），再按编号选择专用 Scope，或输入准确的 Scope ID。
+跳过时长期记忆保持关闭，普通 DSH 安装照常完成。已经配置过的桌宠记忆，重新运行 setup 时省略桌宠选项会保留原配置。
+
+在脚本、管道或 `--json` 模式中开启时，必须同时显式传入以下两个选项：
+
+```bash
+powercontext setup dsh --profile web --server-url http://127.0.0.1:8000 \
+  --dsh-pet-memory on --dsh-pet-bind main=<PET_SCOPE_ID>
+```
+
+Desktop 请改用 `--profile desktop`。先打开已安装的 DSH Desktop 初始化 profile，再完全退出，然后用
+Desktop 自带的命令运行 setup。Web 和 Desktop 分别保存桌宠绑定与待上传队列；
+需要使用哪个 profile，就对哪个 profile 配置。
+
+把 `<PET_SCOPE_ID>` 换成真实 ID，不保留尖括号。多只宠物可重复传入 `--dsh-pet-bind`，每只使用不同的 Scope。
+每次 `on` 指定的是这个 profile 的完整绑定列表。远程 Server 必须使用 HTTPS 和鉴权，沿用绑定到地址的 DSH 凭据配置。
+关闭鉴权的环回 Server 必须允许无凭据访问；宠物记忆不会向该 Server 发送已保存的 DSH 凭据。
+启用访问控制时，凭据需要有目标 Scope 的读取和贡献权限。setup 使用所选 profile 已启用的 dsh-pet，只安装 PowerContext 记忆适配器。
+桌宠缺失、禁用、配置有歧义或版本不兼容时，不影响普通 DSH 安装。查看单独的 `dsh_pet_memory` 结果可确认适配器是否已开启。
+
+重启所选宿主后，运行 `powercontext doctor dsh --profile web` 或 `powercontext doctor dsh --profile desktop`。provider 注册、召回、待上传和 Source 接收各自有状态。
+Server 接收了 Source，不代表已经提取 Memory。召回只查已绑定的 Scope；空结果、断网或超时都保留原始聊天输入。
+若记忆单槽已有其它 provider，适配器不抢占。
+
+开启后，新完成的文字问题和回复会发送到配置的 Server。Server 可能使用配置的模型服务处理这些文本；
+召回的旧事会传给桌宠聊天模型。附件和旧本地历史不会上传。私有队列每个绑定最多保留 128 条，
+超过七天的记录不会发送。重试已入队记录时沿用原 Source 身份和载荷。更换 Server 身份或 Scope 时，
+旧队列不会发往新目标。
+
+```bash
+powercontext setup dsh --profile web --dsh-pet-memory off
+powercontext setup dsh --profile web --dsh-pet-memory off --discard-dsh-pet-pending
+```
+
+第一条命令停止召回、采集和上传，第二条还会丢弃该 profile 的未发送记录。要操作 Desktop 的配置，请把命令中的 profile 改为 `desktop`。两条命令都不能撤回已被 Server 接收的请求。
+清空桌宠聊天不会清空这个队列，也不会删除远端 Source 或 Memory。重启后或用完全相同的绑定重新启用时，
+未过期的待上传记录可能继续重试。同一个 profile 请只运行一个 DSH Host。
+
+## 侧栏状态与诊断
+
+侧栏控件位于账号区域上方，颜色始终配有无障碍标签：
+
+| 状态 | 含义 |
+| --- | --- |
+| 灰色 | 未配置、已禁用，或不是已验证的本机所有者宿主 |
+| 黄色 | 正在连接、重试，或过期观测正在重新核对 |
+| 绿色 | 已通过 liveness、readiness 和所需 PreparedContext 能力 |
+| 红色 | 连接、DSH 认证或必要能力失败 |
+
+点击后打开诊断面板，默认使用简体中文。右上角语言图标可切换 English；明确选择会保存在当前浏览器的
+本地存储中，无法读取偏好时回退到中文。默认视图保留连接状态、Server 地址、工作目录和 Scope；会话 ID、
+部署方式、认证配置来源（不显示认证值）、就绪依赖、context schema 和自动处理观测放在可展开的“技术详情”中。
+页脚显示正在运行的 DSH 插件版本。“技术详情”从 `GET /v1/server-info` 读取连接的 Server 包版本。旧 Server 不支持该接口、
+读取失败或连接观测过期时显示“未知”，不会替换为插件版本或 API 合约版本。版本读取有界且不影响就绪判断。
+面板复用 `/pc` 使用的内存 `RuntimeStatus`，不从日志重建历史，也不调用模型、发送诊断 prompt 或轮询 `/pc doctor`。
+
+桥接接口是插件自有、经 DSH 认证的 `GET /powercontext/status`。DSH 原有 `requestRejection` 始终先执行，不会被削弱；
+此外还必须到达已验证的本机所有者界面：
+
+- DSH Desktop 通过 Desktop Host 提供的受管 `desktop` profile 上下文识别；用同一个 Electron 可执行程序运行
+  Web profile 不会被当作 Desktop 权限。
+- DSH Web 只有在 loopback 请求且所有者明确设置 `ownerLocal: true`（或 `POWERCONTEXT_DSH_OWNER_LOCAL=true`）时接受。
+  只应在自己的本机 Web 宿主上设置。
+- 非 loopback、SSH 启动或未配置的 Web 宿主会被拒绝。非 loopback 显示为可处理失败；SSH 启动或未配置 Web
+  显示为灰色未配置；都不会被静默标为 local。
+
+本机 Web 可在 profile 或 home 的 `cordis.patch.yml` 中加入：
+
+```yaml
+- id: powercontext-dsh
+  config:
+    ownerLocal: true
+```
+
+或在启动 `dsh web` 前设置：
+
+```bash
+POWERCONTEXT_DSH_OWNER_LOCAL=true dsh web
+```
+
+不要在远程、共享、容器或 SSH 转发的宿主上设置。桥接不增加 launch、install 或 target 路由。
+
+页面可见时每十秒刷新；隐藏时暂停，恢复可见后立即重新核对；失败后从 2 秒退避到 30 秒；成功观测超过 30 秒
+会标为过期而不是继续显示绿色。DSH 的 401/403、Server 离线、readiness 依赖失败或缺少 context schema 分别显示
+不同诊断。面板只展示允许字段，不打印启动 token、Authorization 值或 Bearer header。切换会话会更新观测会话并
+丢弃上一会话的迟到响应；没有会话时如实显示，不创建会话。
+
+更新并重启插件会保留已有 profile 和连接设置。卸载会移除浏览器入口、`/powercontext/status`、
+`/powercontext/dashboard` 和 `/powercontext/updates` 路由、订阅和定时器；无界面宿主或没有浏览器入口的包继续保留工具和生命周期 hook。
+
+### 检查 PowerContext 更新
+
+本机 DSH Host 启动后会检查一次 PowerContext 的正式发布版本，之后每小时检查一次。面板关闭或 Server 离线时也会检查。
+要立即检查，可点击页脚的刷新图标。页脚提供发布说明链接，按钮的提示文字会说明检查或安装状态。
+检查不会自动安装。默认仅检查稳定版本；可在插件补丁中设置 `updateChannel: preview` 以包含预览版本，
+或设置 `updateHold: true` 以锁定当前插件版本。
+
+如果正在运行的 Server 已与目标版本匹配，且 DSH 能在符合条件的 npm 源中确认该版本可用且兼容，图标会变为 **更新**。
+点击后，DSH 会在当前 profile 后台安装。请先等待正在运行的会话结束。安装期间可关闭面板，再打开查看进度。
+如 DSH 提示重新加载或重启，只有加载新插件后才会显示新的运行版本。如果 registry 尚未提供该版本，请稍后重试。
+本地源码链接、Git、压缩包和自定义 registry 安装沿用各自的更新流程。测试用模拟的插件管理器覆盖了
+DSH `0.2.2-rc.2` 报告的 npm 更新能力，尚未验证从公共 npm registry 安装，也未在真实 rc.2 宿主上验证完整流程。
+
+“技术详情”提供 [Server 升级指引](../get-started/install-and-run.md#更新或替换安装)。请按当前部署方式更新和重启
+Server，并在需要时按现有流程迁移数据库。
+
+## 在 DSH 中打开 Dashboard
+
+先明确开启 [PowerContext Server Dashboard](../operate/configuration.md)。在选中的 DSH 会话里，点击账号区域上方的
+**PowerContext**，再点击**打开 Dashboard**。现有 Dashboard 会进入右侧栏：DSH Web 使用自带 Browser iframe，
+0.2.2-rc.1 Desktop 发行版使用隔离的 Browser webview。同一 PowerContext 控件仍可打开连接诊断；Dashboard
+原有的权限和写操作确认继续生效。
+
+当前会话的工作区绑定决定 Scope。切换会话后再次打开 Dashboard，会选择新会话的 Scope。没有选中会话时，面板提供
+**在浏览器中打开**，进入 Server 的默认 Dashboard；插件不会创建空会话。Host 通过经 DSH 认证的
+`GET /powercontext/dashboard` 检查可用性，返回 URL 只包含 Dashboard 路径和所选 Scope，不包含 token。Server
+启用 token 认证时，用户直接在 Dashboard 浏览器容器内登录；DSH 的 Server 凭据不会注入页面。登录后返回
+所选 Scope；登录失败可在原登录页更正。
+
+在本地使用 DSH Web 时，DSH 与 Server Dashboard 应使用相同的协议和回环主机名，端口可以不同。例如，两者都用
+`http://127.0.0.1`。若一边用 `localhost`、另一边用 `127.0.0.1`，内嵌页面无法保持 Dashboard 登录。
+面板会提示地址不匹配，并提供**在浏览器中打开**，保留所选 Scope。
+
+Dashboard 未开启时，面板提示在 Server 配置中开启。Host 凭据被拒绝或 Server 不可用会分别提示；Dashboard
+可用性不会改变 API 连接状态。DSH Browser 容器不可用时，面板保留诊断入口、提示无法打开侧栏，并提供
+**在浏览器中打开**。Browser 导航失败由 DSH Browser 标签页显示，恢复 Server 后可刷新。PowerContext Server 不支持 Dashboard 与自定义认证
+Provider 同时启动；应将该 Server 启动错误与 Browser 加载失败分开排查。插件不会自行开启 Dashboard 或降低认证要求。
+此浏览器入口已在官方 DSH 0.2.2-rc.1 Web 和 Desktop 发行版中实测；其他宿主版本需要分别验收容器。
 
 ## 诊断运行中的配置
 
@@ -142,6 +291,7 @@ Readiness 保留已识别的依赖状态，包括 HTTP 503 的检查结果，不
 | `not_ready` / `degraded` | 检查报告指出的依赖，例如 `database` 或 `inference.generation`，按该项恢复提示处理。 |
 | `required_route_missing` | 指定操作返回无业务码的 404；检查代理路由、base path 和版本匹配，404 本身不能确定是版本问题。 |
 | `required_route_undeclared` | Server 的 OpenAPI 文档缺少列出的操作声明。 |
+| `memory_protocol_mismatch` / `legacy_memory_operation_unsupported` | 对齐 Server/CLI/插件协议，为实际 profile 重新 setup、重启，再搜索取得 Atomic 引用；不得移除集合 CAS。 |
 | `contract_unavailable` | 无法核对路由声明；通过同一 base path 提供 `/openapi.json`，或单独核对部署的契约。 |
 | `scope_not_found` / `unscoped` | 检查显式 Scope 覆盖、workspace binding 和 Server 默认 Scope；Doctor 不修改它们。 |
 | `invalid_response` | 响应未通过协议校验，即使 HTTP status 是 200。 |
@@ -151,10 +301,10 @@ Readiness 保留已识别的依赖状态，包括 HTTP 503 的检查结果，不
 Doctor 不执行 capture、remember、flush、binding 修改或注入。契约不可读时标为未检查；
 Scope 不可用时跳过 prepare 并说明原因。实际写入与处理由下方显式验收负责。
 
-独立 CLI 的 `powercontext doctor dsh` 仅检查 Web profile 注册，并明确报告没有观察到运行中宿主的配置，
-没有执行 Server 检查。退出成功只表示注册检查通过。
-`powercontext doctor` 使用自己的 `--server-url` / `POWERCONTEXT_CLIENT_SERVER_URL`；
-对齐 URL 后可复用它的 service/health 诊断，但不能认为它观察到了 DSH 的覆盖配置。
+独立 CLI 的 `powercontext doctor dsh` 检查所选 profile 的注册状态和已安装插件 Memory 协议声明，并检查 CLI
+解析到的端点上的 Server。这些检查不能观察已运行 DSH 进程的环境覆盖或工具缓存；请重启受影响的 profile，
+再在会话里运行 `/pc doctor`。已安装包未声明协议或 Server 契约不可读时，整体结果不会显示成功；注册通过本身
+不足以证明兼容。不指定 Host 的 `powercontext doctor` 使用其选定的客户端端点。
 
 ## 查看最近一次自动执行
 
@@ -222,15 +372,22 @@ flush 或修改绑定。Doctor 探测和手动操作也不会覆盖自动执行�
 
 插件通过三条有明确边界的路径访问同一个 Server：
 
-- 每轮模型开口前，先请求 Runtime 准备一个最终、有界的上下文值，再把用户输入采集为 Source 证据；
+- 每轮模型开口前，先请求 Runtime 准备一个最终、有界的上下文值（[关闭提示词召回](#把提示词时上下文交给-gateway)时除外），
+  再把用户输入采集为 Source 证据；
 - DSH 原生 MCP client 连接 `/mcp/`，并将 Server 工具以 `mcp__powercontext__<operation>` 暴露给模型；
 - `/pc` 命令和自动生命周期阶段使用有界 HTTP client 执行宿主控制与诊断。
+
+自动路径遵循[自动 prompt 隐私策略](index.md#自动-prompt-隐私策略)。上下文准备前，召回查询中识别出的凭据会替换为 `[REDACTED]`，
+包括 `api_key=…`、`password: …` 等凭据赋值，`Authorization` 和 `Cookie` 头，bearer 与服务商 token，私钥，
+以及插件配置的 Server token。含有其中任一项的提示词不会被采集。只是包含标记字样的普通词语，例如 `task-runner`
+或 `token budgets`，会原样采集。该规则识别常见形态，不能覆盖所有 secret。
 
 MCP 面覆盖完整 PowerContext profile：Memory 读写、Source 采集、Work Contract、Handoff 与确认、任务结果、
 Experience、托管和外部 Skill、候选审查、Scope 管理、持久 Scope binding 以及 Artifact 发布；同时还暴露
 profile 契约之外的 Server MCP 工具。插件不会注册 Pi/Hermes 风格的直接 HTTP 操作工具。
 
-依赖 Scope 的 MCP 操作（包括路径参数中的 `scope_id`）必须使用本轮路由元数据中暴露的宿主解析结果。
+依赖 Scope 的 MCP 操作（包括路径参数中的 `scope_id`）必须使用路由元数据中暴露的宿主解析结果；
+路由元数据位于本轮消息中，关闭提示词召回时则位于会话的运行时上下文中。
 不要通过 `mcp__powercontext__resolve_scope_binding` 和 `allow_default: true` 另选 Server 默认 Scope。
 插件会拒绝其他 Scope，而不会重写 MCP 参数；自动生命周期 hook 与模型操作使用相同的项目上下文。
 
@@ -239,7 +396,9 @@ profile 契约之外的 Server MCP 工具。插件不会注册 Pi/Hermes 风格�
 
 原生 MCP 消息经过本进程内的流式转发边界，只能发往配置的固定端点；初始化和工具调用中的所有重定向都会被拒绝。
 工具发现和 session 仍由原生 client 管理。HTTP 失败仅返回受控的状态码和错误码，不转发上游响应正文或诊断头。
-包含疑似秘密的内容写入（包括嵌套的 Handoff 状态、Draft 和准备载体）会在审批和发送前以 `secret_rejected` 拒绝。
+显式写入（包括嵌套的 Handoff 状态、Draft 和准备载体）的内容含有[自动 prompt 隐私策略](index.md#自动-prompt-隐私策略)
+识别的凭据（包括配置的 Server token）时，会在审批和发送前以 `secret_rejected` 拒绝。显式写入是拒绝而不是脱敏，
+所以 `password: rotate it monthly` 这样的正文也会被拒绝；`task-runner`、`risk-based` 这类普通词语可以写入。
 插件的 MCP 目录和写操作审批分类由 Server 公开的 `tools/list` 生成，不使用 HTTP 工具表冒充 MCP 目录。
 
 `mcp__powercontext__handoff_current_work` 自行采集边界并返回 `{boundary, handoff}`，不需要预先采集 Source。
@@ -249,9 +408,11 @@ finalization 结果，不额外包装或只提取其中的内容。
 
 插件按 `POWERCONTEXT_DSH_SCOPE_ID`、session workspace 持久 binding、Server 默认 Scope 的顺序解析一个由
 Server 管理的 Scope。workspace 路径只会哈希为外部 binding key。缺少 workspace 时使用 Server 默认 Scope，
-不会把 Harness 进程目录作为 Scope。
+不会把 Harness 进程目录作为 Scope。在没有自己 workspace binding 的 linked Git worktree 中，
+解析会使用主 checkout 中同一目录的绑定，所以 checkout 的绑定也覆盖它的 linked worktree。这个回退来自 Git 报告的真实路径，
+因此只有 checkout 的绑定建立时所用路径不含符号链接，才能匹配。
 
-插件在模型分析提示词前只调用一次 `POST /v1/context/prepare`。显式 `remember_memory` 不需要模型。
+插件在模型分析提示词前只调用一次 `POST /v1/context/prepare`，关闭提示词召回时不调用。显式 `remember_memory` 不需要模型。
 
 ## 排查 MCP 和命令的直接调用失败
 
@@ -340,6 +501,157 @@ export POWERCONTEXT_DSH_FLUSH_ON_CAPTURE=true
 
 这会给每个提示词增加推理延迟，不是日常交互设置。`timeoutMs`、`requestTimeoutMs`、`maxBytes` 和 `flushMaxCalls` 是插件 patch 配置，不是环境变量。
 
+## 把提示词时上下文交给 gateway
+
+DeepSeek Harness 的模型请求经过 PowerContext gateway 时，gateway 为每一轮准备并注入上下文；
+设置 `PC_GATEWAY_SEDIMENT=on` 后，gateway 也会采集这一轮。Core 检查 gateway 转发的每个请求，
+拒绝不是 gateway 注入的 prepared-context 块，即使 Core 处于非 enforcing 模式也是如此。
+插件的召回会把这样的块作为快照消息加入会话，DSH 之后的每个请求都会带上会话历史。
+因此 Core 以 HTTP 422 拒绝这个请求，gateway 返回 HTTP 503 `gate_paused`，这一轮在模型收到请求前失败。
+
+DSH 直接调用模型时，gateway 不承载这些流量，请保留插件的默认值。要让 DSH 经过 gateway，
+按下面的步骤配置 Core、DSH、插件和 gateway。这些步骤适用于 DSH `0.2.2-rc.1` 及之后的 0.2.2 预发布版本，
+它们通过自定义 `llm-pi-ai` provider 访问 gateway。DSH 0.2.1 及更早的版本不允许插件发送下文所述的 gateway 请求头。
+
+### 选择 Core 目标
+
+Core 需要为 `PC_GATEWAY_UPSTREAM_PROFILE` 指定的 profile（未设置时为 `default`）配置目标，
+包括 `disabled` 在内的每种隐私模式都需要。没有目标时，Core 以 `target_unsupported` 扣留每个请求，
+gateway 对每一轮都返回 HTTP 400。见[配置受支持的目标](../operate/inference-protection.md#配置受支持的目标)。
+
+DSH 发送输出上限（`max_output_tokens`，取自模型的 `maxTokens`）、`store: false`，
+并且除非 provider 设置了 `cacheRetention: "none"`，还会把会话 ID 作为 `prompt_cache_key` 发送。
+因此目标满足以下条件时，enforcing 模式的 Core 会放行它的请求：
+
+- 声明 `context_window_tokens`、不小于 DSH 模型 `maxTokens` 的 `max_output_tokens`，以及 `validated_utf8_token_bound`；
+- 在 `allowed_cache_retention` 中列出 `provider-default`；provider 设置 `cacheRetention: "long"` 时还要列出 `24h`。
+  否则 Core 以 `cache_retention_unapproved` 扣留每个请求；
+- provider 返回的模型名与 `model` 不同时，在 `response_models` 中列出这些名称。
+  否则 Core 以 `response_model_mismatch` 扣留每个响应。
+
+窗口检查把请求的每个 UTF-8 字节计为一个 token。DSH 的工具定义和 system prompt 让会话的第一个请求就已经很大，
+因此 `context_window_tokens` 过小时，每一轮都会以 `context_window_exceeded` 被扣留。例如：
+
+```bash
+export POWERCONTEXT_SERVER_INFERENCE_PROTECTION='{
+  "mode": "enforcing",
+  "targets": {
+    "default": {
+      "endpoint": "https://models.example/v1/responses",
+      "model": "approved-model",
+      "protocol": "openai-responses",
+      "context_window_tokens": 400000,
+      "max_output_tokens": 32000,
+      "validated_utf8_token_bound": true,
+      "allowed_cache_retention": ["provider-default"]
+    }
+  }
+}'
+```
+
+其中的 endpoint、模型和上限只是示例。请先为你的模型核实这个上界，再设置 `validated_utf8_token_bound`；
+gateway 在启动时发现 Core 的模式，因此修改模式后请重启 gateway。
+选择模式前请阅读[上下文复用与最终准入](../operate/context-protection.md)和[推理隐私保护](../operate/inference-protection.md)。
+
+### 让 DSH 指向 gateway
+
+在 profile 的 `cordis.patch.yml`（例如 `$DSH_HOME/profiles/web/cordis.patch.yml`）中，
+为 `llm-pi-ai` 添加指向 gateway `/gateway/v1` 的 provider，设置 `api: openai-responses`，
+并通过 `agent-default-model` 选择它的模型。`apiKeyEnv` 是保存 gateway 密钥的环境变量名；
+DSH 会把密钥作为 bearer token 发送：
+
+```yaml
+- id: llm-pi-ai
+  config:
+    providers:
+      powercontext-gateway:
+        displayName: PowerContext gateway
+        api: openai-responses
+        baseURL: http://127.0.0.1:8787/gateway/v1
+        apiKeyEnv: PC_GATEWAY_KEY
+        models:
+          - id: approved-model
+            contextWindow: 400000
+            maxTokens: 32000
+- id: agent-default-model
+  config:
+    provider: powercontext-gateway
+    model: approved-model
+```
+
+如果 profile 已经配置了 `llm-pi-ai` 的 provider，请把 `powercontext-gateway` 加到已有的 `providers` 中，
+不要再添加一个条目。在启动 DSH 的环境中，把 gateway 的 `PC_GATEWAY_API_KEY` 的值导出为 `PC_GATEWAY_KEY`。
+
+请使用 Responses API。DSH 总是流式请求。在 Responses 路由上，gateway 以非流式方式调用模型，
+再把检查通过的响应以流的形式重放给 DSH，因此这一轮能够完成并被采集。
+在 Chat Completions 路由（`api: openai-completions`）上，gateway 转发 DSH 的流式请求。
+enforcing 模式的 Core 会扣留流式响应，gateway 返回 HTTP 400。
+非 enforcing 模式的 Core（包括默认的 `disabled` 模式）下，gateway 会原样放行流式响应。
+设置 `PC_GATEWAY_SEDIMENT=on` 后，gateway 还会拼接终止流式响应中的助手文本，并采集已完成的回合。
+
+### 关闭插件的提示词召回和采集
+
+启动 DSH 前，关闭插件的提示词时召回和提示词采集：
+
+```bash
+export POWERCONTEXT_DSH_PROMPT_RECALL=false
+export POWERCONTEXT_DSH_CAPTURE_PROMPTS=false
+dsh web
+```
+
+插件 patch 配置 `promptRecall` 和 `capturePrompts` 的作用相同。关闭召回后，插件不发送准备请求，
+也不向这一步添加任何消息。gateway 把最近一条不是独立宿主提醒的用户消息当作这一轮的消息，
+因此加在提示词之后的其他消息，都会取代提示词成为 gateway 的召回查询和采集的用户文本。
+所以插件把 Scope 路由加到 DSH 的运行时上下文中，DSH 会把它作为 `<system-reminder>` 用户消息，
+放在这一步的消息之后发送。DSH 在会话的第一个请求上发送运行时上下文，
+之后只在其中任何部分变化时再次发送，例如 Scope、审批策略改变，或压缩替换了它，
+因此运行时上下文不变时，之后的提示词仍是最后一条用户消息。插件也不再提供[只读桌宠记忆服务](#只读桌宠记忆服务)，
+因为这个服务返回 prepared-context 块。
+
+插件仍会为每个提示词解析 Scope；`POWERCONTEXT_DSH_CAPTURE_PROMPTS` 为 `true` 时仍会采集提示词；
+两项都关闭时，它只为提示词解析 Scope。MCP 工具、`/pc` 命令、侧栏状态和 `/pc doctor` 照常工作，
+MCP 操作仍须使用宿主 Scope，模型从运行时上下文中的路由读取这个 Scope。
+Scope 尚未解析时，运行时上下文中没有路由。在 `/pc` 中，`injection` 阶段报告 `skipped`，原因为 `recall_disabled`；
+Scope 解析成功后，`prepare` 阶段也是如此。
+
+关闭召回后，插件还会在会话 agent 循环的每个模型请求上，把 DSH 会话 ID 作为 `X-PowerContext-Conversation-ID` 发送。
+组合部署（`PC_GATEWAY_CORE_UDS`）在一个会话中每条用户消息准备一次，并把结果重放给这条消息的工具循环步骤。
+没有这个请求头时，它根据请求的开头推导会话，DSH 发送完整历史的请求也能推导。
+请求头仍能区分开头相同的会话，并为采集和前缀提取提供在 gateway 重启后保持不变的会话标识；
+推导出的 ID 仅在当前 gateway 进程内用于重放准备结果。独立运行的 gateway（`PC_GATEWAY_CORE_BASE`）
+只有设置 `PC_GATEWAY_INJECTION=on` 才会注入。见[网关上下文注入](../operate/deploy-server.md#网关上下文注入)。
+
+DSH 的压缩、会话标题和 auto review 请求不是该会话的轮次。
+插件不给它们发送会话请求头，而是用 `X-PowerContext-Turn: internal` 标记它们。
+gateway 仍会让 Core 检查这类请求，但不为它准备或注入上下文，不加入成本指导指令，也不把它采集为一轮。
+
+DSH 会把这些请求头发给处理该请求的任何 provider，包括它直接调用的 provider；gateway 不会把它们转发给上游。
+除非 provider 设置了 `cacheRetention: "none"`，DSH 的 Responses 请求本来就以 `prompt_cache_key` 携带会话 ID。
+
+修改这些设置后请重启 DSH，然后新建会话。插件召回过上下文的会话会在历史中保留这些上下文，
+DSH 之后的请求会再次发送它们，因此 Core 会拒绝这些请求。gateway 只从工具结果中移除插件块，
+在 Responses 路由上还会从 developer 消息中移除；插件的快照是用户消息。
+
+### 配置 gateway
+
+以组合部署（`PC_GATEWAY_CORE_UDS`）运行 gateway，它默认注入带有会话标识的请求。设置：
+
+- `PC_GATEWAY_UPSTREAM_URL_RESPONSES` 设为目标的 `endpoint`，`PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` 设为供应商密钥。
+  未设置 URL 时，Responses 路由返回 HTTP 501 `responses_route_disabled`。
+- `PC_GATEWAY_API_KEY` 设为 DSH 通过 `apiKeyEnv` 发送的密钥。监听非回环地址时必须设置。
+- Core 启用鉴权时，把 `PC_GATEWAY_CORE_TOKEN` 设为经过认证的服务身份。
+  请在 `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID`（默认 `powercontext`）对应的 Server 资源上授予它 `server.observer`，
+  并在 `PC_GATEWAY_DEFAULT_SCOPE` 以及每个通过 `X-PowerContext-Scope-ID` 选择的 Scope 上授予 `scope.contributor`（包含 `scope.read`）。
+  gateway 会采集各轮，因此请使用 `scope.contributor` 而不是 `scope.viewer`。
+  见[网关认证边界](../operate/deploy-server.md#网关认证边界)。
+- `PC_GATEWAY_SEDIMENT=on`，让 gateway 把每个完成的轮次采集为 Source。
+- `PC_GATEWAY_DEFAULT_SCOPE` 设为插件为该 workspace 解析的 Scope，`/pc` 会打印这个 Scope。
+
+插件不发送 `X-PowerContext-Scope-ID`，
+因此 gateway 把所有会话都放在 `PC_GATEWAY_DEFAULT_SCOPE` 指定的同一个 Scope 中准备和采集，
+而不是插件为每个 workspace 解析的 Scope。gateway 的鉴权设置和请求大小上限，
+见[部署 Server](../operate/deploy-server.md#网关认证边界)。
+
 ## 连接启用鉴权的本地 Server
 
 ```bash
@@ -366,6 +678,30 @@ powercontext doctor dsh
 
 `doctor` 检查已安装的包和 Server。`doctor dsh` 检查 DeepSeek Harness CLI，以及 dump-config 是否包含插件 id `powercontext-dsh`。
 
+## 移除插件
+
+```bash
+powercontext setup dsh --remove
+powercontext setup dsh --remove --profile desktop
+```
+
+移除作用于已保存的 profile，或 `--profile` 指定的 profile。
+它用 `dsh plugin --profile <profile> remove` 注销 `powercontext-dsh`；如果注册了 `powercontext-dsh-pet`，也会一并注销。
+随后删除 package 链接，以及 setup 克隆的源码 checkout。
+其他链接仍指向的 checkout 会保留：任一 DSH profile（包括当前 profile）中的其他 package、OpenCode TUI 配置中的条目，
+或用 `--source` 指向它的 Codex、Claude Code marketplace。
+无法读取其他 Agent 的配置时，checkout 也会保留，结果会说明保留的原因。
+该 profile 的 `cordis.patch.yml` 和 dsh-pet 记忆状态会保留。
+从 Desktop profile 移除插件前，请完全退出 DSH Desktop。
+
+只要还有其他 profile 注册了插件，共享的 Skill、已保存的凭据和连接就会保留，结果会列出这些 profile 和移除它们的命令。
+其他 profile 的 manifest 无法读取时，这些内容也会保留；
+结果会列出该 manifest，修复或删除该 profile 后再次移除即可。
+该 profile 的 DSH 命令不可用时，移除仍会删除 PowerContext 的文件和共享状态，并给出之后要运行的 `dsh plugin` 命令。
+对于 Desktop profile，请用 Desktop 安装的 dsh 运行这些命令，
+或带上 `--dsh-command /path/to/Desktop/resources/runtime/cli/bin/dsh`（Windows 上为 `dsh.cmd`）再次移除。
+移除会保留哪些内容见 [CLI](../develop/interfaces.md#cli)。
+
 ## 环境变量
 
 | 变量 | 默认值 | 含义 |
@@ -374,17 +710,60 @@ powercontext doctor dsh
 | `POWERCONTEXT_DSH_ALLOW_INSECURE_HTTP` | `false` | 显式允许非环回明文 HTTP |
 | `POWERCONTEXT_DSH_SCOPE_ID` | 未设置 | 在 workspace binding 和 Server 默认值之前显式选择已有 Scope |
 | `POWERCONTEXT_DSH_AUTHORIZATION` | 未设置 | MCP 与生命周期 HTTP 请求使用的完整 `Bearer <token>` header |
+| `POWERCONTEXT_DSH_PROMPT_RECALL` | `true` | 每次模型调用前准备并添加上下文，并提供桌宠记忆服务；`false` 把提示词时上下文交给 gateway，并发送 gateway 会话请求头和 internal 轮次请求头 |
 | `POWERCONTEXT_DSH_CAPTURE_PROMPTS` | `true` | 把用户提示词采集为 Source 证据 |
 | `POWERCONTEXT_DSH_FLUSH_ON_CAPTURE` | `false` | 采集后等待 Source 处理 |
 
 `timeoutMs`、`requestTimeoutMs`、`maxBytes` 和 `flushMaxCalls` 是插件 patch 配置。Server 不可用时，召回和采集会降级；修改这些变量后需要重启 `dsh web`。
 
+每次模型调用前，自动 Scope 解析、上下文准备和采集共用 `timeoutMs`（默认 4000 毫秒），单个请求受
+`requestTimeoutMs`（默认 3000 毫秒）限制。模型调用会等待这段预算，所以 Server 响应慢时，每次调用最多延迟
+`timeoutMs`。上下文准备超时后，剩余预算仍可用于采集；预算内已准备好的上下文，即使采集或 flush 用完剩余预算，
+也照常注入。只有宿主取消会撤回已准备的上下文。
+
 `get_readiness`（包括 `/pc doctor` 中的检查）使用 `max(requestTimeoutMs, 40000)` 毫秒的请求预算，
 以容纳冷缓存下默认 30 秒的推理探测、后续最多 5 秒的访问控制检查，并留出网络传输余量。
 Doctor 在 `configuration.readiness_request_timeout_ms` 中报告该预算，同时保留普通请求的
-`request_timeout_ms`（默认 1000 毫秒）。如果 Server 配置了更长的探测预算，需要相应增加
+`request_timeout_ms`（默认 3000 毫秒）。如果 Server 配置了更长的探测预算，需要相应增加
 `requestTimeoutMs`。其他请求沿用配置的期限，调用方取消仍会立即终止 readiness 请求。
 
 环回地址默认允许明文 HTTP；远程 HTTP 需要显式设置 `POWERCONTEXT_DSH_ALLOW_INSECURE_HTTP=true`，
 HTTPS 证书校验仍然启用。主机地址变量依次读取 `BASE_URL`、`SERVER_URL`、`ENDPOINT`，然后才读取
 `POWERCONTEXT_CLIENT_SERVER_URL`。安装与持久化同意见[连接远程 Server](../operate/connect-remote-server.md)。
+
+
+### Memory 协议升级检查
+
+独立的 `powercontext doctor dsh` 会检查所选 Web/Desktop profile 的注册状态与已安装插件协议声明。缺少声明的旧包
+显示为未验证/degraded，并提示更新；不能仅凭包版本号或健康检查判定兼容。会话内的 `/pc doctor` 还会核对 Server 的
+Memory 协议声明、Atomic 路由及过期的原生 MCP 修改工具。恢复时保留 `legacy_memory_operation_unsupported`，不移除
+CAS、不自动重放写入。具体步骤见 [协议升级](../operate/atomic-memory-migration.md#客户端与-agent-host-的协议兼容)。
+
+
+## 只读桌宠记忆服务
+
+宿主插件提供可选 Cordis 服务 `powercontextCompanionMemory`，协议为
+`powercontext.companion-memory.v1`。同一宿主内受信任的插件可以通过 `ctx.get()` 软查询，
+不增加 Server HTTP 路由，也不暴露凭据或原始客户端。[关闭提示词召回](#把提示词时上下文交给-gateway)时，插件不提供这个服务。
+
+`prepare({ sessionId, query?, maxBytes?, signal?, traceContext? })` 从真实宿主会话读取工作目录，复用运行中插件的
+客户端、认证、传输策略和 Scope 覆盖设置。必须有持久的 DSH 工作区绑定或显式 Scope，
+解析时使用 `allow_default: false`。省略 query 时返回 `connected`；给定 query 时仅准备 Memory
+类型，返回 `ready` 或 `empty`。成功结果包含 `bindingId`、`scopeId`、`workspace` 以及可选的
+`content`。消费方应以 `bindingId` 隔离本地历史；连接凭据、工作区或 Scope 变化时，绑定身份也会变化。
+不同连接上相同的 Scope ID 不代表同一份记忆。
+
+服务拒绝缺失会话、请求期间工作目录变化、无法解析 Scope、格式错误的召回结果、取消和超时。
+脱敏失败原因为 `session-required`、`workspace-unavailable`、`scope-unavailable` 和
+`connection-unavailable`。插件卸载时取消请求并注销服务。调用方应校验协议、自设等待上限，
+在服务不存在或失败时继续正常工作。
+
+该接口只读取项目 Memory，不采集桌宠对话、不启动另一个 Server、不将桌宠私有记忆合并进代码项目，
+也不隐式跨父级或用户 Scope 召回。它服务于同一 DSH 进程内受信任的插件，不是浏览器凭据代理，
+也不是互不信任插件之间新增的授权边界。
+
+可选追踪字段 `traceContext: { traceparent }` 接受有效的 W3C version-00 父级，trace ID 和 span ID
+不能全为零。客户端只在本次 `prepare_context` HTTP 请求上转发它；无效元数据会被忽略，并发调用
+各自保留父级。本扩展不关联工作区绑定请求、不配置全局 tracer／exporter、不转发任意请求头或
+baggage、不改变授权，也不将追踪元数据放入查询。Server 需要单独启用并配置 OTLP 导出器，才能
+看到下游阶段。旧调用方可以省略该字段，旧服务实现也可忽略它，不影响召回。

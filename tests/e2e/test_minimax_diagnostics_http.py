@@ -27,7 +27,11 @@ from pathlib import Path
 
 import pytest
 
+from powercontext.http._generated.schema import OPENAPI_SCHEMA
+
 ROOT = Path(__file__).parents[2]
+# Observe the complete CLI process, including imports and normal interpreter exit.
+CLI_PROCESS_TIMEOUT_SECONDS = 60
 
 
 @pytest.fixture
@@ -53,6 +57,11 @@ def diagnostic_http_server():
                     "api_contract_version": {"major": 1, "minor": 0},
                     "feature_contracts": {},
                 }
+            elif self.path == "/openapi.json":
+                if not authorized:
+                    self.send_error(401)
+                    return
+                payload = OPENAPI_SCHEMA
             elif self.path == "/health/live":
                 payload = {"status": "ok"}
             elif self.path == "/health/ready":
@@ -151,13 +160,19 @@ def test_doctor_enforces_consent_before_any_http_request(tmp_path, diagnostic_ht
         env=environment,
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=CLI_PROCESS_TIMEOUT_SECONDS,
         check=False,
     )
     checks = json.loads(result.stdout)["hosts"]["minimax"]["checks"]
     if override == "saved":
         assert checks["server_access"]["status"] == "ok", result.stdout
-        assert requests == [("/health/live", False), ("/health/ready", False), ("/v1/server-info", True)]
+        assert checks["server_memory_protocol"]["status"] == "ok", result.stdout
+        assert requests == [
+            ("/health/live", False),
+            ("/health/ready", False),
+            ("/openapi.json", True),
+            ("/v1/server-info", True),
+        ]
     else:
         assert result.returncode != 0, result.stdout
         assert requests == []

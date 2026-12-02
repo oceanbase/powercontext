@@ -14,6 +14,7 @@
 
 """Release-blocking regressions, not evidence that any database upgrade works."""
 
+import inspect
 import json
 import os
 import re
@@ -91,21 +92,35 @@ def release(tmp_path, monkeypatch):
     return tmp_path, wheel, policy
 
 
-def test_required_mode_executes_three_cases_but_cannot_publish_as_supported(release):
-    root, wheel, policy = release
-    with pytest.raises(gate.GateError, match="support declaration"):
-        gate.gate(root, wheel, root / "evidence", release=True, release_notes=gate.support_text(policy, "en"))
+def test_required_mode_allows_publication_after_every_case_passes(release):
+    root, wheel, _ = release
+    gate.gate(root, wheel, root / "evidence", release=True)
     result = json.loads((root / "evidence/result.json").read_text())
-    assert result["status"] == "failed"
+    assert result["status"] == "passed"
+    assert result["mode"] == "upgrade-required"
     assert len(result["cases"]) == 3
     assert all(case["status"] == "passed" for case in result["cases"])
     assert result["target_wheel_sha256"] == gate.sha256(wheel)
 
 
-def test_release_notes_cannot_omit_the_support_limit(release):
+@pytest.mark.parametrize("notes", [None, "", "Release highlights without a database support declaration."])
+def test_release_acceptance_does_not_require_support_prose(release, notes):
     root, wheel, _ = release
-    with pytest.raises(gate.GateError, match="notes"):
-        gate.gate(root, wheel, root / "evidence", release=True, release_notes="Upgrade your deployment now.")
+    gate.gate(root, wheel, root / "evidence", release=True, release_notes=notes)
+    assert json.loads((root / "evidence/result.json").read_text())["status"] == "passed"
+
+
+def test_prepared_release_notes_do_not_need_an_upgrade_declaration(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    policy = gate.load_policy(root)
+    version = policy["target_version"]
+    notes = (root / f"release/notes/powercontext-v{version}.md").read_text(encoding="utf-8")
+    # Metadata alone verifies target validation, not installed-wheel or database acceptance.
+    wheel = tmp_path / f"powercontext-{version}-py3-none-any.whl"
+    with zipfile.ZipFile(wheel, "w") as archive:
+        archive.writestr(f"powercontext-{version}.dist-info/METADATA", f"Name: powercontext\nVersion: {version}\n")
+    assert gate.validate_target(root, wheel, release=True, release_notes=notes) == policy
+    assert "| Source | Target | Backend | Configuration |" not in notes
 
 
 def test_release_rejects_wrong_artifact_version(release):
@@ -136,7 +151,7 @@ def test_supported_mode_cannot_succeed_with_an_empty_matrix(release):
     "relative",
     [
         "src/powercontext/server/identity.py",
-        "src/powercontext/server/authz/repository.py",
+        "src/powercontext/builtin/authz/repository.py",
         "src/powercontext/builtin/code/seekdb.py",
         "src/powercontext/limits.py",
     ],
@@ -429,9 +444,15 @@ def test_publishing_jobs_require_upgrade_acceptance_unless_manually_bypassed():
     assert events["workflow_dispatch"]["inputs"]["skip_upgrade_acceptance"]["default"] is False
     assert not build.get("continue-on-error")
     shared = yaml.safe_load((root / ".github/workflows/upgrade-release.yml").read_text())["jobs"]
+    for job in shared.values():
+        checkouts = [step for step in job["steps"] if step.get("uses", "").startswith("actions/checkout@")]
+        assert checkouts[0]["with"]["ref"] == "${{ inputs.source_ref }}"
+        tooling = checkouts[1]
+        assert tooling["if"] == "inputs.release && !inputs.skip_upgrade_acceptance"
+        assert tooling["with"]["ref"] == "${{ github.sha }}"
     prepare = shared["prepare"]["steps"]
     freeze = next(step for step in prepare if "parallel_upgrade_release_gate.py prepare" in step.get("run", ""))
-    assert "--release --release-event" in freeze["run"]
+    assert "args+=(--release)" in freeze["run"]
     steps = shared["collect"]["steps"]
     index = next(i for i, step in enumerate(steps) if "parallel_upgrade_release_gate.py collect" in step.get("run", ""))
     assert "if" not in steps[index] and not steps[index].get("continue-on-error")
@@ -554,6 +575,56 @@ def test_upgrade_cases_require_isolated_backends_and_always_clean_up():
     assert cleanup["if"] == "always() && matrix.backend == 'oceanbase'"
 
 
+def test_upgrade_job_leaves_time_for_configuration_setup_and_evidence():
+    root = Path(__file__).parents[1]
+    job = yaml.safe_load((root / ".github/workflows/upgrade-release.yml").read_text())["jobs"]["cases"]
+    minutes = job["timeout-minutes"]
+    # Every backend needs setup/cleanup space beyond the complete acceptance
+    # process. One command guard also exceeds the declared cold OB startup path.
+    command_timeout = inspect.signature(gate.run_owned).parameters["timeout"].default
+    assert isinstance(minutes, int)
+    assert minutes * 60 > gate.CONFIGURATION_ACCEPTANCE_TIMEOUT_SECONDS + command_timeout
+
+
+def test_configuration_acceptance_has_its_own_budget_without_extending_installation(tmp_path, monkeypatch):
+    # Observe the process-owner boundary without installing wheels or claiming native acceptance.
+    signature = inspect.signature(gate.run_owned)
+    observed = {}
+
+    def execute(command, **options):
+        bound = signature.bind(command, **options)
+        bound.apply_defaults()
+        observed[options["log"].name] = bound.arguments["timeout"]
+
+    monkeypatch.setattr(gate.sys, "platform", "linux")
+    monkeypatch.setattr(gate, "run_owned", execute)
+    monkeypatch.setattr(
+        gate,
+        "installed",
+        lambda python, *_: {"powercontext": "1.3.0" if python.parent.parent.name == "source" else "2.0.0"},
+    )
+    monkeypatch.setattr(gate, "wheel_version", lambda _: "2.0.0")
+    monkeypatch.setattr(gate, "validate_case_output", lambda *_: {"backend": "sqlite"})
+    case = {
+        "backend": "sqlite",
+        "configuration": "full-server-no-vector",
+        "source_version": "1.3.0",
+        "source_artifact": {"url": "https://example.invalid/source.whl", "sha256": "a" * 64},
+        "suite": "tests/release_upgrades/test_example.py",
+    }
+
+    result = gate.run_case(tmp_path, tmp_path / "target.whl", case, tmp_path / "evidence")
+
+    assert result["status"] == "passed"
+    command_timeout = signature.parameters["timeout"].default
+    assert command_timeout == 1800
+    assert observed["acceptance.log"] > command_timeout
+    assert observed["acceptance.log"] == gate.CONFIGURATION_ACCEPTANCE_TIMEOUT_SECONDS
+    installation = [timeout for name, timeout in observed.items() if name.endswith("-install.log")]
+    assert installation and all(timeout == command_timeout for timeout in installation)
+    assert all(timeout == command_timeout for name, timeout in observed.items() if name != "acceptance.log")
+
+
 def test_oceanbase_sources_and_profiles_use_separate_provisioned_databases(tmp_path, monkeypatch):
     urls = {
         "PC_UPGRADE_OCEANBASE_URL": "mysql+aoceanbase://root%40test:fixture@127.0.0.1:2881/pc_upgrade_test?charset=utf8mb4",
@@ -564,7 +635,7 @@ def test_oceanbase_sources_and_profiles_use_separate_provisioned_databases(tmp_p
     action = yaml.safe_load(
         (Path(__file__).parents[1] / ".github/actions/setup-upgrade-oceanbase/action.yml").read_text()
     )
-    setup = action["runs"]["steps"][0]["run"]
+    setup = next(step["run"] for step in action["runs"]["steps"] if step["name"] == "Start and verify OceanBase")
     provisioned = set(re.findall(r"CREATE DATABASE (pc_upgrade[a-z0-9_]*)", setup))
     provisioned.update(re.findall(r"--env OB_DATABASE=(pc_upgrade[a-z0-9_]*)", setup))
     selected = set()
@@ -772,7 +843,7 @@ def test_seekdb_diagnostics_share_one_budget_with_maintenance_evidence(tmp_path)
         "src/powercontext/builtin/persistence/tables.py",
         "src/powercontext/builtin/persistence/revision.sql",
         "src/powercontext/builtin/code/layout.json",
-        "src/powercontext/server/authz/repository.py",
+        "src/powercontext/builtin/authz/repository.py",
         "src/powercontext/server/identity.py",
         "src/powercontext/limits.py",
     ],
@@ -969,6 +1040,37 @@ def _process_identity(pid: int) -> str | None:
 
 def _process_exists(pid: int, identity: str) -> bool:
     return _process_identity(pid) == identity
+
+
+def test_vanished_descendant_is_absent_but_other_proc_read_errors_survive(monkeypatch):
+    read_text = Path.read_text
+
+    def exit_during_read(self, *args, **kwargs):
+        if self.as_posix().startswith("/proc/"):
+            raise ProcessLookupError(3, "No such process")
+        return read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", exit_during_read)
+    assert _process_identity(os.getpid()) is None
+    assert _process_exists(os.getpid(), "start-time") is False
+
+    def denied(self, *args, **kwargs):
+        if self.as_posix().startswith("/proc/"):
+            raise PermissionError(13, "Permission denied")
+        return read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", denied)
+    with pytest.raises(PermissionError):
+        _process_identity(os.getpid())
+
+    def exhausted(self, *args, **kwargs):
+        if self.as_posix().startswith("/proc/"):
+            raise OSError(24, "Too many open files")
+        return read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", exhausted)
+    with pytest.raises(OSError, match="Too many open files"):
+        _process_identity(os.getpid())
 
 
 @pytest.fixture
@@ -1174,21 +1276,39 @@ def test_parallel_workers_reject_changed_preparation_inputs(parallel_reports, mo
     assert not (root / "another-case").exists()
 
 
-def test_parallel_passes_do_not_override_unreviewed_release_support(parallel_reports):
-    root, prepared, reports, policy = parallel_reports
+@pytest.mark.parametrize("broken", [None, "missing-case", "failed-case", "mixed-plan"])
+def test_parallel_publication_requires_actual_acceptance_without_support_prose(parallel_reports, broken):
+    root, prepared, reports, _ = parallel_reports
     # Model the release preparation metadata; distribution validation itself is
     # exercised with real sdist rebuilds in test_upgrade_publication.py.
     plan = json.loads((prepared / "plan.json").read_text())
     plan["release"] = True
-    plan["release_notes"] = gate.support_text(policy, "en")
+    plan["release_notes"] = None
     parallel.write_json(prepared / "plan.json", plan)
     for path in reports.glob("*/result.json"):
         result = json.loads(path.read_text())
         result["plan_sha256"] = gate.sha256(prepared / "plan.json")
         parallel.write_json(path, result)
-    with pytest.raises(gate.GateError, match="support declaration"):
-        parallel.collect(root, prepared, reports, root / "accepted")
-    assert not (root / "accepted/validated-dist").exists()
+    path = next(reports.glob("*/result.json"))
+    result = json.loads(path.read_text())
+    if broken == "missing-case":
+        path.unlink()
+    elif broken == "failed-case":
+        result["status"] = "failed"
+        parallel.write_json(path, result)
+    elif broken == "mixed-plan":
+        result["plan_sha256"] = "another-plan"
+        parallel.write_json(path, result)
+    if broken:
+        with pytest.raises(gate.GateError):
+            parallel.collect(root, prepared, reports, root / "accepted")
+        assert not (root / "accepted/validated-dist").exists()
+    else:
+        accepted = parallel.collect(root, prepared, reports, root / "accepted")
+        assert {path.name: gate.sha256(path) for path in accepted} == plan["artifacts"]
+        verdict = json.loads((root / "accepted/result.json").read_text())
+        assert verdict["complete"] and verdict["status"] == "passed"
+        assert verdict["mode"] == "upgrade-required"
 
 
 def test_parallel_worker_rejects_artifact_changed_during_execution(release, monkeypatch):
@@ -1209,13 +1329,13 @@ def test_parallel_worker_rejects_artifact_changed_during_execution(release, monk
     assert json.loads((root / "reports/case-0/result.json").read_text())["status"] == "failed"
 
 
-@pytest.mark.parametrize("parallel_reports", ["automatic", "seekdb-code", "full"], indirect=True)
+@pytest.mark.parametrize("parallel_reports", ["automatic", "sqlite", "seekdb-code", "full"], indirect=True)
 def test_upgrade_selection_requires_all_cases_for_publication(parallel_reports):
     root, prepared, reports, policy = parallel_reports
     plan = json.loads((prepared / "plan.json").read_text())
     selection = plan["selection"]
-    complete = selection != "seekdb-code"
-    expected = 12 if complete else 2
+    complete = selection in {"full", "automatic"}
+    expected = 12 if complete else (4 if selection == "sqlite" else 2)
     if complete:
         # Model release metadata; real sdist validation is covered separately.
         plan["release"] = True
@@ -1237,11 +1357,14 @@ def test_upgrade_selection_requires_all_cases_for_publication(parallel_reports):
         assert publication["complete"] is True
         assert publication["deferred_cases"] == []
     else:
-        assert {result["case"]["configuration"] for result in verdict["cases"]} == {
-            "full-server-code",
-            "full-server-vector-code",
-        }
-        assert all(result["case"]["backend"] == "seekdb" for result in verdict["cases"])
+        configurations = {"full-server-code", "full-server-vector-code"}
+        if selection == "sqlite":
+            configurations |= {"full-server-no-vector", "full-server-vector"}
+        assert {result["case"]["configuration"] for result in verdict["cases"]} == configurations
+        assert all(
+            result["case"]["backend"] == ("sqlite" if selection == "sqlite" else "seekdb")
+            for result in verdict["cases"]
+        )
         assert not (root / "accepted/publication.json").exists()
         plan["release"] = True
         plan["release_notes"] = gate.support_text(policy, "en")
@@ -1378,3 +1501,33 @@ def test_parallel_collection_rejects_unproven_configuration(parallel_reports, co
     with pytest.raises(gate.GateError, match="Configuration evidence"):
         parallel.collect(root, prepared, reports, root / "accepted")
     assert not (root / "accepted/validated-dist").exists()
+
+
+@pytest.mark.parametrize("parallel_reports", ["sqlite"], indirect=True)
+@pytest.mark.parametrize("broken", ["missing", "failed", "skipped"])
+def test_sqlite_pr_upgrade_requires_every_selected_result(parallel_reports, broken):
+    root, prepared, reports, _ = parallel_reports
+    path = next(reports.glob("*/result.json"))
+    if broken == "missing":
+        path.unlink()
+    elif broken == "failed":
+        result = json.loads(path.read_text())
+        result["status"] = "failed"
+        parallel.write_json(path, result)
+    else:
+        junit = path.parent / "acceptance/junit.xml"
+        tree = ElementTree.parse(junit)  # noqa: S314 -- locally generated test fixture
+        ElementTree.SubElement(next(tree.iter("testcase")), "skipped")
+        tree.write(junit)
+    with pytest.raises(gate.GateError):
+        parallel.collect(root, prepared, reports, root / "accepted")
+    assert not (root / "accepted/publication.json").exists()
+
+
+@pytest.mark.parametrize("selection", ["sqlite", "seekdb-code"])
+def test_partial_upgrade_cannot_prepare_a_release(release, selection):
+    root, _wheel, _policy = release
+    output = root / "prepared"
+    with pytest.raises(gate.GateError, match="cannot authorize publication"):
+        parallel.prepare(root, root / "dist", output, release=True, release_notes=None, selection=selection)
+    assert not output.exists()

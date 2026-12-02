@@ -22,14 +22,15 @@ import logging
 from collections.abc import Sequence
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
 from hashlib import sha256
 from time import perf_counter
-from typing import Any, cast
+from typing import Any, Literal, cast
 from uuid import uuid4
 
 import rfc8785
 from pydantic import BaseModel
-from sqlalchemy import LargeBinary, Text, and_, func, literal, or_, select
+from sqlalchemy import LargeBinary, Text, and_, bindparam, func, literal, or_, select
 from sqlalchemy import cast as sql_cast
 from sqlalchemy.ext.asyncio import AsyncConnection
 from typing_extensions import override
@@ -105,6 +106,7 @@ from powercontext.builtin.persistence.tables import ARTIFACT_HEADS_TABLE, ARTIFA
 from powercontext.builtin.persistence.tags import tag_predicate
 from powercontext.builtin.records import BaseOperationNotSupportedError, InvalidBaseAccessRequestError
 from powercontext.builtin.runtime.artifact_merge import ArtifactMergeAccess, merge_artifact_tags
+from powercontext.builtin.runtime.diagnostic_text import memory_text
 from powercontext.builtin.runtime.errors import InvalidRuntimeRequestError
 from powercontext.builtin.runtime.receipt_capture import current_receipt_evidence
 from powercontext.builtin.source_eligibility import (
@@ -113,19 +115,72 @@ from powercontext.builtin.source_eligibility import (
     require_source_eligible,
 )
 from powercontext.builtin.tags import TagFilter
+from powercontext.limits import MAX_QUERY_TAG_LABELS, MAX_TARGET_TAGS
 
 logger = logging.getLogger(__name__)
 
 MAX_ATOMIC_MEMORY_DEPENDENCIES = 64
 MAX_ATOMIC_MEMORY_DEPENDENCY_DEPTH = 8
 AtomicMemoryDependencySnapshot = list[dict[str, Any]]
+AtomicMemoryRootChange = Literal["revised", "forgotten", "merged", "retired"]
+
+# An active root fails only when its head moved; a lifecycle change outranks the revision it may also have written.
+_ROOT_CHANGES: dict[AtomicMemoryStateValue, AtomicMemoryRootChange] = {
+    AtomicMemoryStateValue.ACTIVE: "revised",
+    AtomicMemoryStateValue.FORGOTTEN: "forgotten",
+    AtomicMemoryStateValue.MERGED: "merged",
+    AtomicMemoryStateValue.RETIRED: "retired",
+}
+
+
+_SEARCH_HIT_COLUMNS = (
+    "artifact_id",
+    "revision",
+    "state_version",
+    "kind",
+    "text",
+    "content_hash",
+    "searchable_text",
+    "embedding_input_hash",
+    "profile_fingerprint",
+    "projection_format",
+)
+
+
+@lru_cache(maxsize=16)
+def _search_hit_query(table):
+    """Bind fresh candidates to the authority query for this backend's table."""
+    heads = ARTIFACT_HEADS_TABLE
+    return with_artifact_content(
+        select(heads, *(table.c[name].label(f"projection_{name}") for name in _SEARCH_HIT_COLUMNS)).select_from(
+            table.outerjoin(
+                heads,
+                and_(
+                    heads.c.scope_id == table.c.scope_id,
+                    heads.c.family == "atomic-memory",
+                    heads.c.artifact_id == table.c.artifact_id,
+                ),
+            )
+        )
+    ).where(
+        table.c.scope_id == bindparam("scope_id"),
+        table.c.artifact_id.in_(bindparam("artifact_ids", expanding=True)),
+    )
 
 
 class AtomicMemoryDependencyError(InvalidRuntimeRequestError):
-    """Exact current roots or their bounded historical evidence cannot be validated."""
+    """Exact current roots or their bounded historical evidence cannot be validated.
 
-    def __init__(self, reason: str) -> None:
+    ``root`` and ``root_change`` are set only when the authorized read found that a requested root is no longer
+    the active head it was bound at; every other failure leaves them unset.
+    """
+
+    def __init__(
+        self, reason: str, *, root: ArtifactRef | None = None, root_change: AtomicMemoryRootChange | None = None
+    ) -> None:
         self.reason = reason
+        self.root = root
+        self.root_change = root_change
         super().__init__(f"atomic-memory-{reason}")
 
 
@@ -210,7 +265,7 @@ class AtomicMemoryAccess(ArtifactMergeAccess):
             and context.access is not None
             and context.access._deferred_decisions.get() is not None
         ):
-            from powercontext.server.authz import AccessAction, ResourceRef
+            from powercontext.builtin.authz import AccessAction, ResourceRef
 
             access = context.access.for_read(connection)
             await access.require(
@@ -313,6 +368,8 @@ class AtomicMemoryApplication:
         rerank_candidate_limit: int = 30,
         recall_channel_weights: RecallChannelWeights = DEFAULT_RECALL_CHANNEL_WEIGHTS,
         prompt_context_factory=None,
+        tag_limit: int = MAX_TARGET_TAGS,
+        tag_query_limit: int = MAX_QUERY_TAG_LABELS,
     ) -> None:
         if reranker is not None and not getattr(reranker, "supports_atomic_memory", False):
             raise BaseOperationNotSupportedError("artifact_family", "atomic-memory", "Atomic text candidate contract")
@@ -320,6 +377,8 @@ class AtomicMemoryApplication:
         self.rerank_candidate_limit = rerank_candidate_limit
         self.recall_channel_weights = recall_channel_weights
         self.prompt_context_factory = prompt_context_factory
+        self.tag_limit = tag_limit
+        self.tag_query_limit = tag_query_limit
         self.database = database
         self.artifacts = artifacts
         self.index = index
@@ -346,13 +405,24 @@ class AtomicMemoryApplication:
         return ScopedAtomicMemory(self, scope_id)
 
     async def merge_tags(self, connection, scope_id: str, result_id: str, input_ids: tuple[str, ...]) -> None:
-        await merge_artifact_tags(connection, scope_id, result_id, input_ids, family=self.security.family)
+        await merge_artifact_tags(
+            connection, scope_id, result_id, input_ids, family=self.security.family, maximum=self.tag_limit
+        )
 
 
 class ScopedAtomicMemory:
     def __init__(self, application: AtomicMemoryApplication, scope_id: str) -> None:
         self.application = application
         self.scope_id = scope_id
+
+    def _require_tag_query_limit(self, tag_filter: TagFilter | None) -> None:
+        if tag_filter is None:
+            return
+        limit = self.application.tag_query_limit
+        if len(tag_filter.tags) > limit:
+            raise InvalidBaseAccessRequestError(
+                "tags", f"must contain at most the deployment's {limit}-label query limit"
+            )
 
     @asynccontextmanager
     async def _read(self, context, *, pin: bool = True):
@@ -407,7 +477,7 @@ class ScopedAtomicMemory:
         async with self._read(context) as connection:
             identities = tuple(dict.fromkeys(artifact_ids))
             if context is not None and context.access is not None:
-                from powercontext.server.authz import ResourceRef
+                from powercontext.builtin.authz import ResourceRef
 
                 access = context.access.for_read(connection)
                 policy = access.prefetch_point_decisions(
@@ -498,7 +568,9 @@ class ScopedAtomicMemory:
                         connection, self.scope_id, ref.artifact_id, context
                     )
                     if current.ref != ref or current.state is not AtomicMemoryStateValue.ACTIVE:
-                        raise AtomicMemoryDependencyError("source-changed")
+                        raise AtomicMemoryDependencyError(
+                            "source-changed", root=ref, root_change=_ROOT_CHANGES.get(current.state)
+                        )
                     expected = selected_by_ref.get((ref.artifact_id, ref.revision))
                     if selected is not None and (
                         expected is None
@@ -570,6 +642,7 @@ class ScopedAtomicMemory:
         context=None,
     ) -> RecallManifestPage:
         """Read only current metadata; never assemble content or infer summaries."""
+        self._require_tag_query_limit(tag_filter)
         _validate_limit(limit)
         if kind is not None:
             AtomicMemoryContent(kind=kind, text="validation", description="validation")
@@ -671,6 +744,7 @@ class ScopedAtomicMemory:
     ):
         """Build the canonical browse window; the caller owns its read transaction and PEP."""
         _validate_limit(limit)
+        self._require_tag_query_limit(tag_filter)
         if not states or len(set(states)) != len(states):
             raise InvalidBaseAccessRequestError("states", "must contain distinct lifecycle values")
         states = tuple(AtomicMemoryStateValue(state).value for state in states)
@@ -780,6 +854,7 @@ class ScopedAtomicMemory:
         cursor: str | None = None,
         context=None,
     ) -> AtomicMemoryPage:
+        self._require_tag_query_limit(tag_filter)
         async with self._read(context) as connection:
             statement, bound, after = self.list_query(
                 connection,
@@ -825,6 +900,7 @@ class ScopedAtomicMemory:
             query, mode, limit = artifact_request.query, plan.mode, artifact_request.limit
             kind, tag_filter = artifact_request.filters.kind, artifact_request.filters.as_tag_filter()
             admission = artifact_request.admission.as_floor()
+        self._require_tag_query_limit(tag_filter)
         _validate_limit(limit)
         normalize_query(query)
         if mode not in {"auto", "text", "vector", "hybrid"}:
@@ -950,36 +1026,13 @@ class ScopedAtomicMemory:
             return ()
         ids = tuple(hit.artifact_ref.artifact_id for hit in hits)
         application = self.application
-        table = application.index.table
-        columns = (
-            "artifact_id",
-            "revision",
-            "state_version",
-            "kind",
-            "text",
-            "content_hash",
-            "searchable_text",
-            "embedding_input_hash",
-            "profile_fingerprint",
-            "projection_format",
-        )
-        heads = ARTIFACT_HEADS_TABLE
+        columns = _SEARCH_HIT_COLUMNS
         rows = {
             row["projection_artifact_id"]: row
             for row in (
                 await connection.execute(
-                    with_artifact_content(
-                        select(heads, *(table.c[name].label(f"projection_{name}") for name in columns)).select_from(
-                            table.outerjoin(
-                                heads,
-                                and_(
-                                    heads.c.scope_id == table.c.scope_id,
-                                    heads.c.family == "atomic-memory",
-                                    heads.c.artifact_id == table.c.artifact_id,
-                                ),
-                            )
-                        )
-                    ).where(table.c.scope_id == self.scope_id, table.c.artifact_id.in_(ids))
+                    _search_hit_query(application.index.table),
+                    {"scope_id": self.scope_id, "artifact_ids": ids},
                 )
             ).mappings()
         }
@@ -1004,6 +1057,7 @@ class ScopedAtomicMemory:
         artifacts = await application.artifacts.decode_many(
             connection, self.scope_id, tuple(rows[hit.artifact_ref.artifact_id] for hit in hits)
         )
+        profile_fingerprint = application.publisher.profile_fingerprint if verify_vectors else None
         for hit, artifact in zip(hits, artifacts, strict=True):
             if not isinstance(artifact, AtomicMemory):
                 raise ArtifactSearchContractError("atomic-memory", "Selected result has another Artifact Family")
@@ -1011,9 +1065,7 @@ class ScopedAtomicMemory:
             content = artifact.content
             payload_hash = sha256(canonical_json(content.model_dump(mode="json", by_alias=True))).hexdigest()
             input_hash = (
-                None
-                if application.publisher.profile_fingerprint is None
-                else atomic_memory_embedding_input_hash(content.kind, content.text)
+                None if profile_fingerprint is None else atomic_memory_embedding_input_hash(content.kind, content.text)
             )
             if (
                 hit.kind != content.kind
@@ -1024,7 +1076,7 @@ class ScopedAtomicMemory:
                 or projection["searchable_text"]
                 != analyze_text(atomic_memory_embedding_input(content.kind, content.text))
                 or (verify_vectors and projection["embedding_input_hash"] != input_hash)
-                or (verify_vectors and projection["profile_fingerprint"] != application.publisher.profile_fingerprint)
+                or (verify_vectors and projection["profile_fingerprint"] != profile_fingerprint)
                 or projection["projection_format"] != ATOMIC_MEMORY_PROJECTION_FORMAT
             ):
                 raise AtomicMemoryIndexError("stale-projection", "Atomic Memory projection content is inconsistent")
@@ -1109,7 +1161,7 @@ class ScopedAtomicMemory:
                     available.append(candidate)
         return tuple(available)
 
-    async def _rerank(
+    async def _rerank(  # noqa: C901 -- Keep authorization, one rank call and its observed result together.
         self,
         query,
         mode,
@@ -1125,7 +1177,12 @@ class ScopedAtomicMemory:
     ):
         application = self.application
         reranker = application.reranker
+        evidence = current_receipt_evidence()
         if reranker is None or not candidates:
+            if evidence is not None:
+                evidence.text_snapshot(
+                    "search", "atomic-memory", self.scope_id, lambda: (memory_text(hit) for hit in candidates)
+                )
             return AtomicMemorySearchPage(
                 mode,
                 candidates[:limit],
@@ -1141,6 +1198,10 @@ class ScopedAtomicMemory:
             if artifact_request is None:
                 raise
             raise ArtifactSearchContractError("atomic-memory", "Selected exact revision is unavailable") from exc
+        if evidence is not None:
+            evidence.text_snapshot(
+                "search", "atomic-memory", self.scope_id, lambda: (memory_text(hit) for hit in candidates)
+            )
         if not candidates:
             return AtomicMemorySearchPage(
                 mode,
@@ -1148,6 +1209,10 @@ class ScopedAtomicMemory:
                 query_embedding,
                 embedding_calls,
                 embedding_fallback=embedding_fallback,
+            )
+        if evidence is not None:
+            evidence.text_snapshot(
+                "rerank-input", "atomic-memory", self.scope_id, lambda: (memory_text(hit) for hit in candidates)
             )
         complete_artifacts = []
         if artifact_request is not None:
@@ -1160,7 +1225,8 @@ class ScopedAtomicMemory:
         )
         binding = nullcontext() if prompt is None else prompt.service.bind(self.scope_id, "memory.rerank")
         started = perf_counter()
-        evidence = current_receipt_evidence()
+        if evidence is not None:
+            evidence.active_stage = "atomic-memory.rerank"
         async with binding as selected_prompt:
             try:
                 decision = await reranker.rerank(query, candidates, min(limit, len(candidates)))
@@ -1168,16 +1234,29 @@ class ScopedAtomicMemory:
                 _validate_rerank_ranks(ranks, limit, len(candidates))
             except Exception as error:
                 if evidence is not None:
+                    evidence.text_snapshot("rerank-output", "atomic-memory", self.scope_id, None, outcome="failed")
                     evidence.rerank(
                         configuration=_rerank_receipt_configuration(reranker, evidence),
                         prompt=selected_prompt,
                         outcome="failed",
                         fallback=_rerank_receipt_failure(error),
+                        input_count=len(candidates),
+                        scope_id=self.scope_id,
                     )
                 raise
             else:
                 if evidence is not None:
-                    _record_rerank_decision(evidence, reranker, selected_prompt, decision, len(candidates))
+                    _record_rerank_decision(
+                        evidence, reranker, selected_prompt, decision, len(candidates), self.scope_id
+                    )
+        if evidence is not None:
+            evidence.text_snapshot(
+                "rerank-output",
+                "atomic-memory",
+                self.scope_id,
+                lambda: (memory_text(candidates[rank - 1]) for rank in ranks),
+            )
+            evidence.active_stage = "atomic-memory.search"
         trace = AtomicMemoryRerankTrace(
             reranker.policy_id,
             candidates,
@@ -1290,7 +1369,7 @@ def _rerank_receipt_configuration(reranker, evidence):
         return None
 
 
-def _record_rerank_decision(evidence, reranker, prompt, decision, candidate_count: int) -> None:
+def _record_rerank_decision(evidence, reranker, prompt, decision, candidate_count: int, scope_id: str) -> None:
     if decision.used_fallback and decision.fallback_reason is None:
         evidence.incomplete = "rerank-fallback-reason-missing"
         return
@@ -1300,6 +1379,9 @@ def _record_rerank_decision(evidence, reranker, prompt, decision, candidate_coun
         outcome="fallback" if decision.used_fallback else "selected",
         fallback=(decision.fallback_reason or "none") if decision.used_fallback else "none",
         omitted_count=candidate_count - len(decision.selected_ranks),
+        input_count=candidate_count,
+        output_count=len(decision.selected_ranks),
+        scope_id=scope_id,
     )
 
 

@@ -34,6 +34,9 @@ from powercontext.builtin.runtime.composition import open_builtin_contexts
 from powercontext.builtin.runtime.family_processing import process_family_invocation
 from powercontext.builtin.scope import ScopeDraft
 
+# Observe cold child imports, execution, and natural exit separately from fault deadlines.
+_WORKER_LIFECYCLE_TIMEOUT_SECONDS = 60
+
 
 def test_profile_cron_defaults_and_validation():
     config = RuntimeConfig()
@@ -93,7 +96,7 @@ def test_startup_scan_catches_up_profile_evidence(tmp_path):
             from powercontext.builtin.runtime.relational import RelationalContexts
 
             assert isinstance(runtime._provider, RelationalContexts)
-            async with asyncio.timeout(30):
+            async with asyncio.timeout(_WORKER_LIFECYCLE_TIMEOUT_SECONDS):
                 while True:
                     async with runtime._provider.database.transaction() as connection:
                         intent = await ArtifactProcessingIntentRepository().load(
@@ -104,22 +107,18 @@ def test_startup_scan_catches_up_profile_evidence(tmp_path):
                     await asyncio.sleep(0.02)
             saved = await runtime.records.for_scope(sid).get_artifact("profile", "profile")
             assert saved.revision == 1
-        assert not (tmp_path / "jobs.db").exists()
 
     asyncio.run(run())
 
 
-def test_manual_profile_generation_does_not_create_scheduler_when_disabled(tmp_path):
+def test_manual_profile_flush_works_without_automatic_processing(tmp_path):
     class Generator:
         async def generate(self, value):
             return "# Manual flush"
 
     async def run():
         config = BuiltinConfig(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'manual.db'}"))
-        scheduler_path = tmp_path / "jobs.db"
-        async with open_builtin_runtime(
-            config, profile_generator=Generator(), scheduler_path=scheduler_path
-        ) as runtime:
+        async with open_builtin_runtime(config, profile_generator=Generator()) as runtime:
             assert runtime.scopes is not None and runtime.profiles is not None
             sid = (
                 await runtime.scopes.create(ScopeDraft(title="User", summary="User", idempotency_key="User"))
@@ -128,6 +127,5 @@ def test_manual_profile_generation_does_not_create_scheduler_when_disabled(tmp_p
             await runtime.records.for_scope(sid).create_source("content", "Chinese")
             result = await runtime.profiles.flush(sid)
             assert result.status == "updated"
-        assert not scheduler_path.exists()
 
     asyncio.run(run())

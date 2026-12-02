@@ -16,11 +16,19 @@
 
 from __future__ import annotations
 
+import re
+
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from powercontext.http import ErrorDetail, ErrorResponse
+from powercontext.http._generated.operations import ENROLL_REMOTE_SKILL_TARGET
 from powercontext.server.context import is_internal_bridge
+from powercontext.server.dashboard.session import DASHBOARD_SESSION_MAX_BODY_BYTES
+from powercontext.server.middleware import is_bodyless_public_request
+
+_PLUGIN_API = re.compile(r"^/(?:v1|dashboard)/plugins/[^/]+/api/")
+_REMOTE_ENROLLMENT_MAX_BODY_BYTES = 8 * 1024
 
 
 class HttpAdmissionMiddleware:
@@ -83,23 +91,45 @@ class _RequestBodyDisconnected(Exception):
 class HttpRequestBodyLimitMiddleware:
     """Bound external request bodies before downstream parsing."""
 
-    def __init__(self, app: ASGIApp, *, max_request_body_bytes: int) -> None:
+    def __init__(
+        self,
+        app: ASGIApp,
+        *,
+        max_request_body_bytes: int,
+        plugin_api_max_body_bytes: int | None = None,
+        dashboard_enabled: bool = False,
+    ) -> None:
         self.app = app
         self._max_body = max_request_body_bytes
+        # Plugin routes declare their own limits under a separate deployment ceiling.
+        self._plugin_max_body = plugin_api_max_body_bytes or max_request_body_bytes
+        self._dashboard_enabled = dashboard_enabled
+
+    def _limit(self, scope: Scope) -> int:
+        path = scope["path"]
+        if path == ENROLL_REMOTE_SKILL_TARGET.path:
+            return min(self._max_body, _REMOTE_ENROLLMENT_MAX_BODY_BYTES)
+        if self._dashboard_enabled and scope["method"] == "POST" and path == "/dashboard/session":
+            return min(self._max_body, DASHBOARD_SESSION_MAX_BODY_BYTES)
+        return self._plugin_max_body if _PLUGIN_API.match(path) else self._max_body
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http" or is_internal_bridge():
             await self.app(scope, receive, send)
             return
-        body = await self._receive_body(scope, receive, send)
+        limit = self._limit(scope)
+        if self._declared_too_large(scope, limit):
+            await _reject_body(scope, receive, send)
+            return
+        if is_bodyless_public_request(scope, dashboard_enabled=self._dashboard_enabled):
+            await self.app(scope, receive, send)
+            return
+        body = await self._receive_body(scope, receive, send, limit)
         if body is None:
             return
         await self.app(scope, _replay_body(body, receive), send)
 
-    async def _receive_body(self, scope: Scope, receive: Receive, send: Send) -> bytearray | None:
-        if self._declared_too_large(scope):
-            await _reject_body(scope, receive, send)
-            return None
+    async def _receive_body(self, scope: Scope, receive: Receive, send: Send, limit: int) -> bytearray | None:
         body = bytearray()
         while True:
             message = await receive()
@@ -108,18 +138,19 @@ class HttpRequestBodyLimitMiddleware:
                 # is sent, so admission catches this outside them and ends the request.
                 raise _RequestBodyDisconnected
             chunk = message.get("body", b"")
-            if len(chunk) > self._max_body - len(body):
+            if len(chunk) > limit - len(body):
                 await _reject_body(scope, receive, send)
                 return None
             body.extend(chunk)
             if not message.get("more_body", False):
                 return body
 
-    def _declared_too_large(self, scope: Scope) -> bool:
+    @staticmethod
+    def _declared_too_large(scope: Scope, limit: int) -> bool:
         for name, value in scope.get("headers", []):
             if name == b"content-length":
                 try:
-                    if int(value) > self._max_body:
+                    if int(value) > limit:
                         return True
                 except ValueError:
                     continue

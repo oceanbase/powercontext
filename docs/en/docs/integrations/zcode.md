@@ -84,7 +84,8 @@ powercontext server run --env-file powercontext.env
 ```
 
 When first enabling Generation processing on an existing persistent database, startup may report
-`Processing configuration differs from the completed maintenance manifest`. First inspect the read-only plan with
+`incompatible_processing_configuration: Processing ownership differs from the migrated declaration`. First inspect the
+read-only plan with
 `powercontext server processing-migrate --action plan --env-file powercontext.env`. Back up the database and stop the
 old Server, Workers, and writes before running `apply` and `verify` with a new migration ID as described in
 [Artifact processing migration](../operate/artifact-processing-migration.md). Start the new configuration only after
@@ -197,6 +198,11 @@ The Hook derives a stable Source ID from Scope, session, turn, and prompt. If ZC
 text in one session conservatively reuses a Source ID and cannot distinguish a new submission from a retry. Prompt
 capture is enabled by default, while text resembling a secret is not captured automatically. Preparation and capture
 are independent: one can succeed when the other fails.
+
+`UserPromptSubmit` and `SessionStart` share a 4-second internal network budget across their requests, with a
+3-second limit per HTTP request and a 5-second host process timeout. Requests are limited by whichever deadline
+comes first. A timed-out prepare still permits prompt capture if budget remains; an exhausted budget starts no
+new request. Stop retains its separate, shorter budget described below.
 
 ## Session lifecycle and optional boundary processing
 
@@ -384,7 +390,9 @@ The plugin reaches the same PowerContext Server through two paths:
 
 The Hook selects a Scope through `POWERCONTEXT_ZCODE_SCOPE_ID`, then current session binding, workspace binding, and
 finally the Server default. A canonical Git-root or workspace path is hashed into an external binding key; the path
-itself is not a Scope ID. For a remote workspace, set `POWERCONTEXT_ZCODE_REMOTE_WORKSPACE=true` and an existing
+itself is not a Scope ID. A linked Git worktree that has no workspace binding of its own uses its main checkout's
+binding, so a checkout's binding also covers its linked worktrees. Bind inside the worktree to give it a separate
+Scope; `bind` and `unbind` there change only the worktree's own binding. For a remote workspace, set `POWERCONTEXT_ZCODE_REMOTE_WORKSPACE=true` and an existing
 `POWERCONTEXT_ZCODE_SCOPE_ID` before launching ZCode, so the Hook skips local path inference. MCP tools still need
 the correct Scope when called.
 
@@ -458,11 +466,16 @@ Setup saves the Server URL, non-loopback plaintext HTTP consent, and default cap
 Rerun setup and restart ZCode after changing them. `POWERCONTEXT_ZCODE_SERVER_URL` is only a Hook fallback when no
 Server URL was saved; it cannot change the MCP endpoint in a normal installation.
 
-## Uninstall
+## Remove the plugin
 
-Remove only the PowerContext path from `plugins.dirs` in `~/.zcode/cli/config.json`. Delete
-`~/.zcode/cli/plugins/powercontext` only after confirming it contains `.powercontext-owned`. Fully quit and reopen
-ZCode. Uninstalling the plugin does not remove Server data or ZCode model configuration.
+```bash
+powercontext setup zcode --remove
+```
+
+This removes the PowerContext path from `plugins.dirs` in `~/.zcode/cli/config.json`, deletes the plugin directory that
+setup installed, which also holds your capture and boundary choices, and deletes the saved ZCode connection. Server data
+and ZCode model configuration stay. Fully quit and reopen ZCode afterwards. See [CLI](../develop/interfaces.md#cli) for
+what removal keeps.
 
 ## Automatic input privacy
 

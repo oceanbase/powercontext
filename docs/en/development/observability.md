@@ -12,6 +12,30 @@ and correlation semantics. [RFC 0046](../rfcs/0046_observability_foundations.md)
 For the Desktop host's process-local measurements and native safe export, use the separate
 [Desktop session observation contract](desktop-session-observations.md). It does not configure Server logging or tracing.
 
+## Read-only processing inspection
+
+`ProcessingStatusApplication` is a backend inspection layer without a public HTTP endpoint. The Dashboard automatic
+processing section supplies the current request context for snapshot-bound Scope authorization and completed audit,
+and uses `include_dream=False` to exclude Dream work and history. Embedded callers without a request context must
+still enforce the existing selected-Scope read authorization. It opens a consistent
+read snapshot under the Runtime lifecycle guard, without entering the usage-flushing scoped
+operation, dispatching work, invoking readiness or models, or materializing legacy diagnostics.
+
+| Path | Authoritative evidence | Interpretation |
+|---|---|---|
+| Memory / Atomic Memory, Experience, Profile Source windows | `SourceCursorRepository`, journal head | Input consumption only; positions and intent generations are different units. |
+| Invocation progress | Processing intents projected by `project_processing_observation` | Requested/handled and dirty/clean counters; acknowledgement does not prove publication. |
+| Topic Memory | Current cursor/head/target, budget, matching retained block and lease | Read-only frontier projection; legacy exhaustion has no invented block ID or failure timestamp. |
+| Dream paths, including tag revision | Family-filtered persisted runs and an independent pending query | Historical outcome and result reference; failure is not a current persistent block, and a running record does not prove a live executor. |
+| Executor visibility | `observe_scope` for the exact Scope and binding | Separate, timestamped process-local observation; absent after restart or with an external worker remains unavailable. |
+
+The latest ten Dream records are a bounded history window, not a count of pending work. Queries
+filter by operation or tag target Family before applying the limit. Pending work is queried
+independently so older queued runs cannot be hidden by recent successful runs. Source progress is
+not applicable for explicit-only Families; missing observations remain absent, not zero or healthy.
+No artifact-completion percentage is derived. The HTTP contract and Dashboard section/details
+presentation are separate deliverables and are not supplied by this inspection layer.
+
 ## Add an operational event
 
 Use a module logger and `powercontext._logging.log_safely`. Keep the message fixed and put approved diagnostic values
@@ -159,3 +183,9 @@ budget excludes first-run schema and index creation. CI retains
 so the log is in shard `0`. Startup failures include the child return code and a
 bounded log tail. Backend acceptance requires this step to pass. Without the backend
 setting, default test runs skip that lifecycle test.
+
+## Prepared-context history
+
+The built-in Server attempts to save each observed prepare execution in the separate diagnostic store described in
+[Context diagnostics](dashboard.md#context-diagnostics). It can retain the original prepare query, exact final prepared text and actual stage candidate text. It does not
+permit bodies or queries in logs, metrics or traces, and it does not change the public Receipt schema or host response.
