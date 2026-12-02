@@ -67,7 +67,7 @@ Confirm the connection, then use the space menu in the top bar to select an auth
 
 ## Save, search, and read a memory
 
-In **Memories**, choose **Record memory** and review the service and space before saving. Enter a keyword to search the selected space. The service returns at most ten matches. Open a result to read the exact version it names. If a save has an unknown outcome, search the original space to check whether it was recorded before trying again.
+In **Memories**, choose **Record memory** and review the service and space before saving. Enter a keyword to search the selected space. The service returns at most ten matches. Open a result to read the exact version it names. Use **Copy content** to copy its text and **Memory sources** to see any attached references. Expand **Revision details** and choose **Copy citation** to copy the artifact family, ID, and revision as JSON. If a save has an unknown outcome, search the original space to check whether it was recorded before trying again.
 
 ## Explicit readiness and connection identity
 

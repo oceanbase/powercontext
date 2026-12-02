@@ -15,7 +15,14 @@
  */
 
 import { Field, FieldError, FieldLabel } from "@/components/ui/field";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   ArrowDown,
   ArrowUp,
@@ -63,6 +70,7 @@ import { desktopApi } from "../shared/ipc";
 import type {
   ActiveView,
   ArtifactReference,
+  AtomicMemoryDetail,
   DesktopState,
 } from "../generated/ipc";
 
@@ -127,6 +135,18 @@ const copy = {
     memoryContent: "记忆内容",
     basicInfo: "基础信息",
     original: "记忆来源",
+    noSources: "没有关联来源",
+    sourceSequence: (sequence: number) => `序号 ${sequence}`,
+    sourceLines: (start: number, end: number) => `第 ${start}–${end} 行`,
+    revisionDetails: "版本详情",
+    artifactFamily: "类型",
+    artifactId: "记忆标识",
+    revision: "版本",
+    copyContent: "复制内容",
+    copyCitation: "复制引用",
+    contentCopied: "已复制内容",
+    citationCopied: "已复制引用",
+    copyFailed: "复制失败。请选择文本并手动复制。",
     createdAt: "产生时间",
     previous: "上一条记忆",
     next: "下一条记忆",
@@ -186,6 +206,18 @@ const copy = {
     memoryContent: "Memory content",
     basicInfo: "Basic information",
     original: "Memory sources",
+    noSources: "No sources attached",
+    sourceSequence: (sequence: number) => `Sequence ${sequence}`,
+    sourceLines: (start: number, end: number) => `Lines ${start}–${end}`,
+    revisionDetails: "Revision details",
+    artifactFamily: "Artifact family",
+    artifactId: "Artifact ID",
+    revision: "Revision",
+    copyContent: "Copy content",
+    copyCitation: "Copy citation",
+    contentCopied: "Content copied",
+    citationCopied: "Citation copied",
+    copyFailed: "Could not copy. Select and copy the text manually.",
     createdAt: "Created",
     previous: "Previous memory",
     next: "Next memory",
@@ -245,6 +277,153 @@ function Highlight({ text, query }: { text: string; query: string }) {
       {text.slice(0, index)}
       <mark>{text.slice(index, index + normalized.length)}</mark>
       {text.slice(index + normalized.length)}
+    </>
+  );
+}
+
+function MemoryCopyAction({
+  text,
+  label,
+  success,
+  failure,
+}: {
+  text: string;
+  label: string;
+  success: string;
+  failure: string;
+}) {
+  const [status, setStatus] = useState<"copying" | "copied" | "failed">();
+
+  async function copyText() {
+    if (status === "copying") return;
+    setStatus("copying");
+    try {
+      await navigator.clipboard.writeText(text);
+      setStatus("copied");
+    } catch {
+      setStatus("failed");
+    }
+  }
+
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <Button
+        type="button"
+        variant="secondary"
+        size="sm"
+        aria-disabled={status === "copying"}
+        className="aria-disabled:opacity-60"
+        onClick={() => void copyText()}
+      >
+        {label}
+      </Button>
+      <span
+        role="status"
+        className={
+          status === "failed" ? "text-destructive" : "text-muted-foreground"
+        }
+      >
+        {status === "copied" && success}
+        {status === "failed" && failure}
+      </span>
+    </div>
+  );
+}
+
+function NativeMemoryDetail({
+  entry,
+  language,
+}: {
+  entry: AtomicMemoryDetail;
+  language: Language;
+}) {
+  const t = copy[language];
+  const [revisionOpen, setRevisionOpen] = useState(false);
+  const revisionId = useId();
+  const { artifact, source_refs, text } = entry;
+
+  return (
+    <>
+      <section className="memory-detail-section">
+        <h4>{t.memoryContent}</h4>
+        <p className="memory-detail-text">{text}</p>
+        <MemoryCopyAction
+          text={text}
+          label={t.copyContent}
+          success={t.contentCopied}
+          failure={t.copyFailed}
+        />
+      </section>
+      <section className="memory-detail-section">
+        <h4>{t.original}</h4>
+        {source_refs.length ? (
+          <ul className="list-disc space-y-1 ps-5 text-muted-foreground">
+            {source_refs.map(({ source_type, source_id, locator }, index) => (
+              <li
+                key={index}
+                className="whitespace-pre-wrap [overflow-wrap:anywhere]"
+              >
+                {source_type} · {source_id}
+                {locator?.kind === "sequence" &&
+                  ` · ${t.sourceSequence(locator.sequence)}`}
+                {locator?.kind === "line_range" &&
+                  ` · ${t.sourceLines(locator.start_line, locator.end_line)}`}
+                {locator?.kind === "line_range" &&
+                  locator.heading_path &&
+                  ` · ${locator.heading_path}`}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="text-muted-foreground">{t.noSources}</p>
+        )}
+      </section>
+      <div className="memory-detail-section justify-items-start">
+        <Button
+          type="button"
+          variant="text"
+          size="sm"
+          aria-expanded={revisionOpen}
+          aria-controls={revisionId}
+          onClick={() => setRevisionOpen((open) => !open)}
+        >
+          <ChevronRight
+            aria-hidden="true"
+            className={revisionOpen ? "rotate-90" : undefined}
+          />
+          {t.revisionDetails}
+        </Button>
+        <div
+          id={revisionId}
+          hidden={!revisionOpen}
+          className="min-w-0 max-w-full"
+        >
+          {revisionOpen && (
+            <>
+              <dl className="mb-2 space-y-1 [overflow-wrap:anywhere]">
+                <div>
+                  <dt className="text-muted-foreground">{t.artifactFamily}</dt>
+                  <dd>{artifact.family}</dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">{t.artifactId}</dt>
+                  <dd>{artifact.artifact_id}</dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">{t.revision}</dt>
+                  <dd>{artifact.revision}</dd>
+                </div>
+              </dl>
+              <MemoryCopyAction
+                text={JSON.stringify(artifact)}
+                label={t.copyCitation}
+                success={t.citationCopied}
+                failure={t.copyFailed}
+              />
+            </>
+          )}
+        </div>
+      </div>
     </>
   );
 }
@@ -596,11 +775,10 @@ export function MemoryWorkspaceContent({
     items: NativeMemoryItem[];
     error?: unknown;
   }>();
-  const [detail, setDetail] = useState<{
-    id: string;
-    text?: string;
-    error?: unknown;
-  }>();
+  const [detail, setDetail] = useState<
+    | { item: NativeMemoryItem; entry: AtomicMemoryDetail }
+    | { item: NativeMemoryItem; error: unknown }
+  >();
   const [savedItems, setSavedItems] = useState<NativeMemoryItem[]>([]);
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
@@ -794,9 +972,11 @@ export function MemoryWorkspaceContent({
   const previewSelection =
     selected && !("reference" in selected) ? selected : undefined;
   const selectedIndex = visible.findIndex((item) => item.id === selectedId);
-  const currentDetail = detail?.id === selectedId ? detail : undefined;
+  const currentDetail =
+    canRead && detail?.item === selected ? detail : undefined;
 
   useEffect(() => {
+    setDetail(undefined);
     if (
       generation === undefined ||
       !canRead ||
@@ -806,15 +986,14 @@ export function MemoryWorkspaceContent({
       return;
     let current = true;
     const access = readAccessVersion.current;
-    setDetail(undefined);
     void desktopApi.atomicEntry(generation, selected.reference).then(
       (entry) => {
         if (current && access === readAccessVersion.current)
-          setDetail({ id: selected.id, text: entry.text });
+          setDetail({ item: selected, entry });
       },
       (error: unknown) => {
         if (current && access === readAccessVersion.current)
-          setDetail({ id: selected.id, error });
+          setDetail({ item: selected, error });
         refreshAfterReadFailure(error, current, access);
       },
     );
@@ -1244,21 +1423,26 @@ export function MemoryWorkspaceContent({
               data-preview-details={!!previewSelection}
             >
               <div className="memory-detail-main memory-detail-scroll-region">
-                <section className="memory-detail-section">
-                  <h4>{t.memoryContent}</h4>
-                  {native && currentDetail?.error ? (
-                    <ErrorFeedback
-                      error={currentDetail.error}
-                      language={language}
-                    />
-                  ) : native && !currentDetail ? (
-                    <PageFeedback compact kind="loading" title={t.reading} />
-                  ) : (
-                    <p className="memory-detail-text">
-                      {native ? currentDetail?.text : selected.text}
-                    </p>
-                  )}
-                </section>
+                {currentDetail && "entry" in currentDetail ? (
+                  <NativeMemoryDetail
+                    entry={currentDetail.entry}
+                    language={language}
+                  />
+                ) : (
+                  <section className="memory-detail-section">
+                    <h4>{t.memoryContent}</h4>
+                    {currentDetail && "error" in currentDetail ? (
+                      <ErrorFeedback
+                        error={currentDetail.error}
+                        language={language}
+                      />
+                    ) : native ? (
+                      <PageFeedback compact kind="loading" title={t.reading} />
+                    ) : (
+                      <p className="memory-detail-text">{selected.text}</p>
+                    )}
+                  </section>
+                )}
                 {previewSelection && (
                   <section className="memory-excerpts">
                     <h4>{t.original}</h4>
