@@ -1,0 +1,19 @@
+desktop/src-tauri/src/connections/compatibility.json
+  s_42423b8243f642::t_5a27cf486de264 2004-2024
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "d102ecda0969e55566db57e4cb5bc515024dbb92",
+  "prompts": {},
+  "sessions": {
+    "s_42423b8243f642": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2356e-499e-77d1-9cf6-f19c2367d281",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "frf12 <rongfeng.frf@antgroup.com>"
+    }
+  }
+}
