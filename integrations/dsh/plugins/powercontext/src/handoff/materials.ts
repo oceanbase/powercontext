@@ -30,12 +30,93 @@ type Citation = Wire<'HandoffCitation'>
 
 // Command evidence can carry credentials as CLI arguments, separately from the prose privacy rules.
 const CREDENTIAL_OPTION = /(?:^|[\s;&|()<>])--(?:api[-_]key|access[-_](?:key|token)|client[-_]secret|secret(?:[-_]key)?|private[-_]key|password|passwd|passphrase|token|authorization)(?=[=\s;&|()<>]|$)/iu
+const SHELL_OPERATOR = /[\s;&|()<>]/u
+const SHELL_VAR_START = /[A-Za-z_@*#?0-9!-]/u
+
+function normalizeCommandForCredentialScreening(command: string): string | null {
+  // Command/parameter substitution and ANSI-C quotes can synthesize option names or expand secret values.
+  if (command.includes('`') || command.includes('$(') || command.includes('${') || command.includes("$'")) return null
+  let normalized = ''
+  let quote: "'" | '"' | null = null
+  let word = ''
+  let wordHasUnquotedGlobBeforeEquals = false
+  let wordHasUnquotedBrace = false
+  let wordSeenEquals = false
+
+  const flushWord = (): boolean => {
+    if (!word) return true
+    if (wordHasUnquotedBrace && (word.startsWith('-') || /[{,]-/u.test(word))) return false
+    if (wordHasUnquotedGlobBeforeEquals && word.startsWith('-')) return false
+    word = ''
+    wordHasUnquotedGlobBeforeEquals = false
+    wordHasUnquotedBrace = false
+    wordSeenEquals = false
+    return true
+  }
+
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i]!
+    if (quote === "'") {
+      if (ch === "'") { quote = null; continue }
+      normalized += ch
+      word += ch
+      if (ch === '=') wordSeenEquals = true
+      continue
+    }
+    if (quote === '"') {
+      if (ch === '"') { quote = null; continue }
+      if (ch === '\\' && i + 1 < command.length) {
+        const next = command[i + 1]!
+        if (next === '\n') { i += 1; continue }
+        if (next === '\r' && command[i + 2] === '\n') { i += 2; continue }
+        if (next === '"' || next === '\\' || next === '$' || next === '`') {
+          i += 1
+          normalized += next
+          word += next
+          continue
+        }
+      }
+      if (ch === '$' && i + 1 < command.length && SHELL_VAR_START.test(command[i + 1]!)) return null
+      normalized += ch
+      word += ch
+      if (ch === '=') wordSeenEquals = true
+      continue
+    }
+    if (ch === "'" || ch === '"') { quote = ch; continue }
+    if (ch === '\\') {
+      if (i + 1 < command.length) {
+        const next = command[i + 1]!
+        if (next === '\n') { i += 1; continue }
+        if (next === '\r' && command[i + 2] === '\n') { i += 2; continue }
+        i += 1
+        normalized += next
+        word += next
+        if (next === '=') wordSeenEquals = true
+        continue
+      }
+      normalized += ch
+      word += ch
+      continue
+    }
+    if (ch === '$' && i + 1 < command.length && SHELL_VAR_START.test(command[i + 1]!)) return null
+    if (SHELL_OPERATOR.test(ch)) {
+      if (!flushWord()) return null
+      normalized += ch
+      continue
+    }
+    if (ch === '{' || ch === '}') wordHasUnquotedBrace = true
+    if (!wordSeenEquals && (ch === '*' || ch === '?' || ch === '[')) wordHasUnquotedGlobBeforeEquals = true
+    if (ch === '=') wordSeenEquals = true
+    normalized += ch
+    word += ch
+  }
+  return flushWord() ? normalized : null
+}
 
 export function unsafeCommandEvidence(command: string): boolean {
-  // Escapes and shell expansions can change argument names. Omit those commands without evaluating them.
-  if (/[\\$`*?\[{}~!]/u.test(command)) return true
-  const unquoted = command.replace(/['"]/gu, '')
-  return CREDENTIAL_OPTION.test(unquoted) || secret(command) || (unquoted !== command && secret(unquoted))
+  const normalized = normalizeCommandForCredentialScreening(command)
+  if (normalized === null) return true
+  return CREDENTIAL_OPTION.test(normalized) || secret(command) || (normalized !== command && secret(normalized))
 }
 
 export type WorkEvent = {

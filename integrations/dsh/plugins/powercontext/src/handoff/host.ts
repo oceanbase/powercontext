@@ -27,7 +27,7 @@ import { isLoopbackAddress, localDeploymentFacts, resolveDeployment } from '../s
 import { createHandoffServices } from './assembly.ts'
 import { createDefaultTargetAdapters } from './adapters/defaults.ts'
 import { createBoundaryReader } from './boundary-reader.ts'
-import type { CallContext, SourceBoundary } from './contracts.ts'
+import type { CallContext, SourceBoundary, VerifiedPreflight } from './contracts.ts'
 import { HandoffError } from './errors.ts'
 import { keyFor, privateDirectory } from './records.ts'
 import { createHandoffHandler } from './routes.ts'
@@ -185,10 +185,11 @@ function identifier(value: unknown): string {
   return value
 }
 
-function sourceConnection(host: Host, runtime: PluginRuntime, key: Buffer) {
+function sourceConnection(host: Pick<Context, 'get'>, runtime: PluginRuntime, key: Buffer) {
   const config = runtime.config
   const connectionRef = keyFor(config.baseUrl)
-  return async (context: CallContext, source: SourceBoundary) => {
+  return async (context: CallContext, source: SourceBoundary, options: { requireReadiness?: boolean } = {}) => {
+    const requireReadiness = options.requireReadiness ?? true
     const sessions = host.get('sessions') as { get(id: string): Session | undefined } | undefined
     const session = sessions?.get(source.sessionId)
     // The existing DSH PowerContext hooks resolve Scope from the session header.
@@ -197,7 +198,9 @@ function sourceConnection(host: Host, runtime: PluginRuntime, key: Buffer) {
       ? runtime.resolveScope(session.header.cwd, context.signal) : undefined
     const [identity, readiness, capabilities, scope, originalScope] = await Promise.all([
       runtime.client.request('get_connection_identity', {}, context.signal),
-      runtime.client.request('get_readiness', {}, context.signal, { readinessResponse: true }),
+      requireReadiness
+        ? runtime.client.request('get_readiness', {}, context.signal, { readinessResponse: true })
+        : Promise.resolve(undefined),
       runtime.client.request('get_capabilities', {}, context.signal),
       runtime.resolveScope(source.cwd, context.signal),
       headerScope,
@@ -214,7 +217,7 @@ function sourceConnection(host: Host, runtime: PluginRuntime, key: Buffer) {
       || (auth === 'authenticated' && (!principal || !['user', 'service'].includes(String(principal.type))
         || typeof principal.id !== 'string' || !principal.id))
       || (access === 'enforced' && auth !== 'authenticated')
-      || object(readiness.value).status !== 'ready') throw new HandoffError('integration_unavailable')
+      || (requireReadiness && object(readiness?.value).status !== 'ready')) throw new HandoffError('integration_unavailable')
     const sourceTypes = object(capabilities.value).source_types
     if (!Array.isArray(sourceTypes) || !sourceTypes.includes('content')) throw new HandoffError('integration_unavailable')
     // Keep only a keyed, non-secret generation; even a same-principal token rotation changes it.
@@ -224,6 +227,29 @@ function sourceConnection(host: Host, runtime: PluginRuntime, key: Buffer) {
     ])).digest('hex')
     return { serverIdentity, scopeId: identifier(scope), connectionRef, accessMode: access as 'disabled' | 'enforced',
       connectionGeneration: Number.parseInt(generation.slice(0, 13), 16) }
+  }
+}
+
+export function createHostConnectionResolvers(
+  host: Pick<Context, 'get'>,
+  runtime: PluginRuntime,
+  key: Buffer,
+  requireLocal: () => void,
+) {
+  const connection = sourceConnection(host, runtime, key)
+  return {
+    sourceConnection: (context: CallContext, source: SourceBoundary) => connection(context, source),
+    resolveReceiptConnection: async (context: CallContext, binding: VerifiedPreflight) => {
+      requireLocal()
+      // Receipt reads retain identity, authentication, capability, and Scope verification
+      // without probing inference readiness so a model outage cannot hide a persisted ACK.
+      const live = await connection(context, binding.source, { requireReadiness: false })
+      if (live.serverIdentity !== binding.serverIdentity || live.scopeId !== binding.scopeId
+        || live.connectionRef !== binding.connectionRef || live.connectionGeneration !== binding.connectionGeneration) {
+        throw new HandoffError('binding_mismatch')
+      }
+      return { client: runtime.client, accessMode: live.accessMode }
+    },
   }
 }
 
@@ -264,21 +290,15 @@ export function registerHandoffBridge(ctx: Context, runtime: PluginRuntime, adap
         const root = join(ownerRoot, keyFor(profile.home, profile.name))
         privateDirectory(root)
         const generationKey = connectionKey(root)
-        const connection = sourceConnection(ui, runtime, generationKey)
+        const { sourceConnection: resolveSourceConnection, resolveReceiptConnection } = createHostConnectionResolvers(
+          ui, runtime, generationKey, requireLocal,
+        )
         services = createHandoffServices({
           root, catalog: getCatalog(), signal: lifetime.signal, client: runtime.client,
           authorization: runtime.config.authorization,
           readBoundary: createBoundaryReader(ui),
-          resolveReceiptConnection: async (context, binding) => {
-            requireLocal()
-            const live = await connection(context, binding.source)
-            if (live.serverIdentity !== binding.serverIdentity || live.scopeId !== binding.scopeId
-              || live.connectionRef !== binding.connectionRef || live.connectionGeneration !== binding.connectionGeneration) {
-              throw new HandoffError('binding_mismatch')
-            }
-            return { client: runtime.client, accessMode: live.accessMode }
-          },
-          authority: { requireLocal, sourceConnection: connection,
+          resolveReceiptConnection,
+          authority: { requireLocal, sourceConnection: resolveSourceConnection,
             verifySource: async (context, source, latest) => verifyHostSource(ui, context, source, latest) },
         })
         storage = { deliveryRoot: join(root, 'deliveries'), generationKey }

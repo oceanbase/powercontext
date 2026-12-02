@@ -5958,10 +5958,109 @@ const MAX_MATERIAL_BYTES = 256 * 1024;
 const MAX_WORKSPACE_BYTES = 32 * 1024;
 const MAX_WORK_INPUT_BYTES = 32 * 1024;
 const CREDENTIAL_OPTION = /(?:^|[\s;&|()<>])--(?:api[-_]key|access[-_](?:key|token)|client[-_]secret|secret(?:[-_]key)?|private[-_]key|password|passwd|passphrase|token|authorization)(?=[=\s;&|()<>]|$)/iu;
+const SHELL_OPERATOR = /[\s;&|()<>]/u;
+const SHELL_VAR_START = /[A-Za-z_@*#?0-9!-]/u;
+function normalizeCommandForCredentialScreening(command$2) {
+	if (command$2.includes("`") || command$2.includes("$(") || command$2.includes("${") || command$2.includes("$'")) return null;
+	let normalized = "";
+	let quote = null;
+	let word = "";
+	let wordHasUnquotedGlobBeforeEquals = false;
+	let wordHasUnquotedBrace = false;
+	let wordSeenEquals = false;
+	const flushWord = () => {
+		if (!word) return true;
+		if (wordHasUnquotedBrace && (word.startsWith("-") || /[{,]-/u.test(word))) return false;
+		if (wordHasUnquotedGlobBeforeEquals && word.startsWith("-")) return false;
+		word = "";
+		wordHasUnquotedGlobBeforeEquals = false;
+		wordHasUnquotedBrace = false;
+		wordSeenEquals = false;
+		return true;
+	};
+	for (let i = 0; i < command$2.length; i += 1) {
+		const ch = command$2[i];
+		if (quote === "'") {
+			if (ch === "'") {
+				quote = null;
+				continue;
+			}
+			normalized += ch;
+			word += ch;
+			if (ch === "=") wordSeenEquals = true;
+			continue;
+		}
+		if (quote === "\"") {
+			if (ch === "\"") {
+				quote = null;
+				continue;
+			}
+			if (ch === "\\" && i + 1 < command$2.length) {
+				const next = command$2[i + 1];
+				if (next === "\n") {
+					i += 1;
+					continue;
+				}
+				if (next === "\r" && command$2[i + 2] === "\n") {
+					i += 2;
+					continue;
+				}
+				if (next === "\"" || next === "\\" || next === "$" || next === "`") {
+					i += 1;
+					normalized += next;
+					word += next;
+					continue;
+				}
+			}
+			if (ch === "$" && i + 1 < command$2.length && SHELL_VAR_START.test(command$2[i + 1])) return null;
+			normalized += ch;
+			word += ch;
+			if (ch === "=") wordSeenEquals = true;
+			continue;
+		}
+		if (ch === "'" || ch === "\"") {
+			quote = ch;
+			continue;
+		}
+		if (ch === "\\") {
+			if (i + 1 < command$2.length) {
+				const next = command$2[i + 1];
+				if (next === "\n") {
+					i += 1;
+					continue;
+				}
+				if (next === "\r" && command$2[i + 2] === "\n") {
+					i += 2;
+					continue;
+				}
+				i += 1;
+				normalized += next;
+				word += next;
+				if (next === "=") wordSeenEquals = true;
+				continue;
+			}
+			normalized += ch;
+			word += ch;
+			continue;
+		}
+		if (ch === "$" && i + 1 < command$2.length && SHELL_VAR_START.test(command$2[i + 1])) return null;
+		if (SHELL_OPERATOR.test(ch)) {
+			if (!flushWord()) return null;
+			normalized += ch;
+			continue;
+		}
+		if (ch === "{" || ch === "}") wordHasUnquotedBrace = true;
+		if (!wordSeenEquals && (ch === "*" || ch === "?" || ch === "[")) wordHasUnquotedGlobBeforeEquals = true;
+		if (ch === "=") wordSeenEquals = true;
+		normalized += ch;
+		word += ch;
+	}
+	return flushWord() ? normalized : null;
+}
 function unsafeCommandEvidence(command$2) {
-	if (/[\\$`*?\[{}~!]/u.test(command$2)) return true;
-	const unquoted = command$2.replace(/['"]/gu, "");
-	return CREDENTIAL_OPTION.test(unquoted) || secret(command$2) || unquoted !== command$2 && secret(unquoted);
+	const normalized = normalizeCommandForCredentialScreening(command$2);
+	if (normalized === null) return true;
+	return CREDENTIAL_OPTION.test(normalized) || secret(command$2) || normalized !== command$2 && secret(normalized);
 }
 function boundary(value) {
 	if (!value || !trimmed(value.sessionId, 256) || !trimmed(value.messageId, 256) || !Number.isSafeInteger(value.throughSeq) || value.throughSeq < 0 || !trimmed(value.cwd, 4096) || value.cwd.includes("\0") || !trimmed(value.workspaceObservedAt, 64) || !Number.isFinite(Date.parse(value.workspaceObservedAt))) invalid();
@@ -10963,12 +11062,13 @@ function identifier(value) {
 function sourceConnection(host, runtime, key$2) {
 	const config = runtime.config;
 	const connectionRef = keyFor(config.baseUrl);
-	return async (context, source$1) => {
+	return async (context, source$1, options = {}) => {
+		const requireReadiness = options.requireReadiness ?? true;
 		const session = host.get("sessions")?.get(source$1.sessionId);
 		const headerScope = session && session.header.cwd !== source$1.cwd ? runtime.resolveScope(session.header.cwd, context.signal) : void 0;
 		const [identity, readiness$1, capabilities$1, scope, originalScope] = await Promise.all([
 			runtime.client.request("get_connection_identity", {}, context.signal),
-			runtime.client.request("get_readiness", {}, context.signal, { readinessResponse: true }),
+			requireReadiness ? runtime.client.request("get_readiness", {}, context.signal, { readinessResponse: true }) : Promise.resolve(void 0),
 			runtime.client.request("get_capabilities", {}, context.signal),
 			runtime.resolveScope(source$1.cwd, context.signal),
 			headerScope
@@ -10980,7 +11080,7 @@ function sourceConnection(host, runtime, key$2) {
 		const auth = connection.authentication;
 		const access$1 = connection.access_mode;
 		const principal = connection.principal === null ? null : object$1(connection.principal);
-		if (auth !== "disabled" && auth !== "authenticated" || access$1 !== "disabled" && access$1 !== "enforced" || auth === "disabled" && principal !== null || auth === "authenticated" && (!principal || !["user", "service"].includes(String(principal.type)) || typeof principal.id !== "string" || !principal.id) || access$1 === "enforced" && auth !== "authenticated" || object$1(readiness$1.value).status !== "ready") throw new HandoffError("integration_unavailable");
+		if (auth !== "disabled" && auth !== "authenticated" || access$1 !== "disabled" && access$1 !== "enforced" || auth === "disabled" && principal !== null || auth === "authenticated" && (!principal || !["user", "service"].includes(String(principal.type)) || typeof principal.id !== "string" || !principal.id) || access$1 === "enforced" && auth !== "authenticated" || requireReadiness && object$1(readiness$1?.value).status !== "ready") throw new HandoffError("integration_unavailable");
 		const sourceTypes = object$1(capabilities$1.value).source_types;
 		if (!Array.isArray(sourceTypes) || !sourceTypes.includes("content")) throw new HandoffError("integration_unavailable");
 		const generation = createHmac("sha256", key$2).update(JSON.stringify([
@@ -11001,6 +11101,21 @@ function sourceConnection(host, runtime, key$2) {
 			accessMode: access$1,
 			connectionGeneration: Number.parseInt(generation.slice(0, 13), 16)
 		};
+	};
+}
+function createHostConnectionResolvers(host, runtime, key$2, requireLocal) {
+	const connection = sourceConnection(host, runtime, key$2);
+	return {
+		sourceConnection: (context, source$1) => connection(context, source$1),
+		resolveReceiptConnection: async (context, binding) => {
+			requireLocal();
+			const live = await connection(context, binding.source, { requireReadiness: false });
+			if (live.serverIdentity !== binding.serverIdentity || live.scopeId !== binding.scopeId || live.connectionRef !== binding.connectionRef || live.connectionGeneration !== binding.connectionGeneration) throw new HandoffError("binding_mismatch");
+			return {
+				client: runtime.client,
+				accessMode: live.accessMode
+			};
+		}
 	};
 }
 /** Optional DSH Host composition; headless and status-only plugin paths stay independent. */
@@ -11038,7 +11153,7 @@ function registerHandoffBridge(ctx, runtime, adapters) {
 				const root = join(ownerRoot, keyFor(profile.home, profile.name));
 				privateDirectory(root);
 				const generationKey = connectionKey(root);
-				const connection = sourceConnection(ui, runtime, generationKey);
+				const { sourceConnection: resolveSourceConnection, resolveReceiptConnection } = createHostConnectionResolvers(ui, runtime, generationKey, requireLocal);
 				services = createHandoffServices({
 					root,
 					catalog: getCatalog(),
@@ -11046,18 +11161,10 @@ function registerHandoffBridge(ctx, runtime, adapters) {
 					client: runtime.client,
 					authorization: runtime.config.authorization,
 					readBoundary: createBoundaryReader(ui),
-					resolveReceiptConnection: async (context, binding) => {
-						requireLocal();
-						const live = await connection(context, binding.source);
-						if (live.serverIdentity !== binding.serverIdentity || live.scopeId !== binding.scopeId || live.connectionRef !== binding.connectionRef || live.connectionGeneration !== binding.connectionGeneration) throw new HandoffError("binding_mismatch");
-						return {
-							client: runtime.client,
-							accessMode: live.accessMode
-						};
-					},
+					resolveReceiptConnection,
 					authority: {
 						requireLocal,
-						sourceConnection: connection,
+						sourceConnection: resolveSourceConnection,
 						verifySource: async (context, source$1, latest) => verifyHostSource(ui, context, source$1, latest)
 					}
 				});

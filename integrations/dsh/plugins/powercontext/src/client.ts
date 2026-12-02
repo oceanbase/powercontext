@@ -223,6 +223,8 @@ export class PowerContextClient {
   }
 
   requestTimeoutMsFor(id: string): number {
+    // Only readiness probes and model-backed handoff generation use extended deadlines;
+    // all other hook and read/write RPCs intentionally stay on the shared requestTimeoutMs budget.
     if (id === 'get_readiness') return Math.max(this.requestTimeoutMs, MIN_READINESS_TIMEOUT_MS)
     if (id === 'prepare_handoff') return HANDOFF_GENERATION_TIMEOUT_MS
     return this.requestTimeoutMs

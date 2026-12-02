@@ -16,7 +16,7 @@
 
 import { describe, expect, it, vi } from 'vitest'
 import { createBoundaryReader } from '../src/handoff/boundary-reader.ts'
-import { collectMaterials, deterministicWork } from '../src/handoff/materials.ts'
+import { collectMaterials, deterministicWork, unsafeCommandEvidence } from '../src/handoff/materials.ts'
 
 const source = { sessionId: 'session', messageId: 'answer', throughSeq: 5, cwd: '/work',
   workspaceObservedAt: new Date(6).toISOString() }
@@ -125,6 +125,14 @@ it.each([
 it.each([
   ['python3 publish.py --api_key', 'observation'],
   ["python3 publish.py '--api_key'", 'observation'],
+  ['python3 publish.py --api\\_key', 'observation'],
+  ['python3 publish.py \\-\\-api_key', 'observation'],
+  ['python3 publish.py --{api,other}_key', 'observation'],
+  ['python3 publish.py --api?key', 'observation'],
+  ['python3 publish.py $OPT', 'observation'],
+  ['python3 publish.py "$(echo --api_key)"', 'observation'],
+  ['python3 publish.py `--api_key`', 'observation'],
+  ["python3 publish.py $'\\x2d\\x2dapi_key'", 'observation'],
   ['pytest --api_key', 'check'],
   ['pytest "--api_key"', 'check'],
   ["pytest --'api_key'=", 'check'],
@@ -168,4 +176,40 @@ it('retains a selected reply longer than 8 KiB when it fits the generation budge
   const changed = rows.map(row => row.seq === 3 ? { ...row, data: { turn: 1, message: { id: 'answer', content: [{ type: 'text', text: longReply }] } } } : row)
   const result = await collectMaterials(context, source, fixture(changed).read, 32768)
   expect(JSON.parse(result!.serialized).selectedReply.text).toBe(longReply)
+})
+
+it.each([
+  'pytest C:\\repo\\tests\\test_a.py',
+  '.\\scripts\\check.ps1',
+  'pytest tests/test_[ab].py',
+  'cargo test --features {a,b}',
+  'cargo test --features {foo-a,foo-b}',
+  'git commit -m "fix: done!"',
+  'ls ~/src',
+  'pnpm test',
+  'cargo test --locked -p pc-gateway-core',
+  "awk '{print $1}' report.txt",
+  'pytest --filter=test_[ab].py',
+])('retains ordinary non-secret commands containing Windows paths, globs, braces, or punctuation (%s)', command => {
+  expect(unsafeCommandEvidence(command)).toBe(false)
+})
+
+it.each([
+  "python3 publish.py '--api_key' fixture-value",
+  'python3 publish.py "--api-key=fixture-value"',
+  "pytest --'api_key'=fixture-value",
+  'python3 publish.py --api\\_key fixture-value',
+  'python3 publish.py \\-\\-token fixture-value',
+  'python3 publish.py --{api,alt}_key fixture-value',
+  'python3 publish.py {--api_key,x} fixture-value',
+  'python3 publish.py --api[ _-]key fixture-value',
+  'python3 publish.py --api* fixture-value',
+  'python3 publish.py --token $SECRET',
+  'python3 publish.py --token "$SECRET"',
+  'python3 publish.py $(printf -- --api_key) fixture-value',
+  'python3 publish.py ${OPT} fixture-value',
+  'python3 publish.py `printf -- --api_key` fixture-value',
+  "python3 publish.py $'\\x2d\\x2dapi_key' fixture-value",
+])('rejects credential options disguised with quotes, escapes, or shell expansions (%s)', command => {
+  expect(unsafeCommandEvidence(command)).toBe(true)
 })
