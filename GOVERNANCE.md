@@ -45,7 +45,7 @@ administration, branch-protection changes or release permissions. Existing Revie
 valid; a Maintainer may also serve as an Active Committer.
 
 Each staffed module has a project owner and a community owner. The project owner coordinates internal and community
-work and provides OB fallback coverage; an OB backup covers that owner's absence. Both owners discuss requirement
+work and provides OceanBase community fallback coverage; an OceanBase community backup covers that owner's absence. Both owners discuss requirement
 issues on GitHub within 72 elapsed hours, personally or through recorded delegates. The team remains responsible for
 response coverage. See the [module register](MAINTAINERS.md) and
 [issue and PR policy](docs/en/development/issue-pr-policy.md) ([中文](docs/zh/development/issue-pr-policy.md)) for boundaries,

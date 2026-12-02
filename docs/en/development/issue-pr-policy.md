@@ -10,10 +10,66 @@ PowerContext organizes maintenance around Knowledge base, Gateway, Core, Desktop
 boundaries. Roles and authority follow [governance](https://github.com/oceanbase/powercontext/blob/master/GOVERNANCE.md).
 This policy applies after approval through that governance process. Personnel appointments are separate decisions.
 
+## Workflow diagrams
+
+### Issue lifecycle
+
+```mermaid
+flowchart TD
+    A[Create issue] --> B[Within 24 hours: one primary module label and one follow-up contact]
+    B --> C[Notify both owners; discuss problem, scope and acceptance criteria on GitHub]
+    C --> D{Cross-module discussion or RFC needed?}
+    D -->|Yes| E[Involve affected owners and record the decision through the applicable process]
+    D -->|No| F{Accept the issue?}
+    E --> F
+    F -->|Yes| G[Accepted / available: name implementer and next action]
+    F -->|More information or deferred| H[Record reason, resumption conditions and next check date]
+    H --> C
+    F -->|No| I[Explain the decision and close]
+    G --> J[In progress: link PRs and update at least weekly]
+    J --> K[Awaiting acceptance: check deliverables, tests and documentation]
+    K --> L{Acceptance criteria met?}
+    L -->|Yes| M[Link deliverables and acceptance evidence; close issue]
+    L -->|No| J
+```
+
+The first substantive response target is 72 hours from issue creation; requirement issues need responses from
+both owners or their respective delegates. Remind missing responders at 48 hours; at 72 hours, mark the target
+missed and have the project owner or OceanBase community backup take over that day. Escalate capacity gaps to the
+review committee. Module changes do not reset the clock, and fallback does not erase a missed target.
+See below for reminders and closure when awaiting author information; security issues use private reporting.
+
+### PR lifecycle
+
+```mermaid
+flowchart TD
+    A[Create PR: link issue / RFC or explain a standalone small change] --> B[Within 24 hours: primary module label, follow-up contact and owner notification]
+    B --> C{Ready?}
+    C -->|No| D[Draft: develop the change; design feedback may be requested]
+    D --> C
+    C -->|Yes| E[Request review: owner reviews substantively within 72 hours or names reviewer and review date]
+    E --> F[Owner consolidates feedback and coordinates affected modules]
+    F --> G{Blockers or disputes?}
+    G -->|Changes needed| H[Author updates and requests review again]
+    H --> E
+    G -->|Unresolved dispute| I[Review committee coordinates; escalate to PMC when needed]
+    I --> F
+    G -->|No blockers| J{Authorized independent approval, required CI and integration checks satisfied?}
+    J -->|No| K[Obtain approval or validation; substantive changes require re-review]
+    K --> E
+    J -->|Yes| L[Maintainer or Committer with merge permission merges]
+    L --> M[Return to issue acceptance; prepare release information and help with regressions]
+```
+
+Drafts do not start the formal review clock. Ready events and review requests after changes start the clock,
+with the same 48-hour reminder and 72-hour fallback rules. Delegation includes a public review date that cannot
+be repeatedly reset through postponement. Owners cannot approve their own PRs or waive valid defects, required
+checks or branch protection. Merging a PR does not establish that every linked issue acceptance criterion is met.
+
 ## Ownership and participation
 
 Each staffed module has a project owner and a community owner, both Active Committers. The project owner coordinates
-internal and community issues, involves affected modules and provides OB fallback coverage. An OB backup takes over
+internal and community issues, involves affected modules and provides OceanBase community fallback coverage. An OceanBase community backup takes over
 when the project owner is unavailable. The community owner helps contributors clarify needs, develop changes and obtain
 reviews. Both owners remain responsible for follow-through when delegating tasks.
 
@@ -65,7 +121,7 @@ GitHub Actions or pc-mate may later read the module register and send these noti
 and review re-requests, and summarize overdue work by module. Handle repeated events without duplicate reminders and
 honor recorded delegates. Keep Feishu user/channel IDs in operational configuration and credentials in secret storage,
 not in the public roster. A successful notification is not a substantive owner response. The triage contact checks for
-responses and follows up manually if notification fails or automation is unavailable. The project owner or OB backup
+responses and follows up manually if notification fails or automation is unavailable. The project owner or OceanBase community backup
 handles overdue work under the escalation rules below. This policy does not itself create labels or enable automation.
 
 ## Issue triage and response
@@ -85,8 +141,8 @@ an investigation step, responsible person and next update time. An automated ack
 
 | Trigger | Action |
 | --- | --- |
-| 48 hours without the required response | Triage contact reminds the missing owner and OB fallback. |
-| 72 hours without the required response | Mark the target missed; the project owner or OB backup takes over follow-up that day and posts the next action. Fallback does not erase the missed response. |
+| 48 hours without the required response | Triage contact reminds the missing owner and OceanBase community fallback. |
+| 72 hours without the required response | Mark the target missed; the project owner or OceanBase community backup takes over follow-up that day and posts the next action. Fallback does not erase the missed response. |
 | Capacity is still unavailable | Refer to the review committee and publish the constraint and next update time. |
 | Accepted work is actively progressing | Post an update at least weekly, including blockers or a changed plan. |
 
