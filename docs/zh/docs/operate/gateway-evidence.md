@@ -125,7 +125,8 @@ reasoning 一类条目以及服务商已在响应内执行完毕的工具为 ass
 
 `call` 记录包含 `terminal`、`sending`、`attempts`、`upstream_status`、归一化 `usage`、`internal`、
 `core_status`、`core_error_code`、`core_reason`、可选 `interruption` 和计时字段。`core_status`、`core_error_code` 和
-`core_reason` 仅在 Core 以 HTTP 400 或 422 拒绝上下文检查时出现，分别携带 HTTP 状态、Core 错误码和有界的原因码，不含请求内容。`internal` 为 true 表示宿主用 `X-PowerContext-Turn: internal` 标记了该请求；网关仍会执行检查并转发，但不准备、不注入、不重放，也不把它捕获为回合。终态取值为 `release_authorized`、`blocked`、`withheld`、
+`core_reason` 始终存在；除非 Core 以 HTTP 400 或 422 拒绝上下文检查，它们的值为 `null`。出现时分别携带 HTTP 状态、
+Core 错误码和有界的原因码，不含请求内容。`internal` 为 true 表示宿主用 `X-PowerContext-Turn: internal` 标记了该请求；网关仍会执行检查并转发，但不准备、不注入、不重放，也不把它捕获为回合。终态取值为 `release_authorized`、`blocked`、`withheld`、
 `send_indeterminate`、`not_sent`、`gate_paused`、`gate_rejected`、`degraded`、`admission_expired`、`abandoned`。
 `gate_rejected` 表示 Core 不可重试的 400/422 请求级拒绝，归为 `blocked`，不是可重试暂停。
 已知生命周期停止编码为 `{"stopped":"deadline_exceeded"}`、`{"stopped":"gateway_shutdown"}`
@@ -222,7 +223,7 @@ item-added 事件若确实包含函数名或输出文本，也可以建立内容
 新增顶层 `outcome`、`duration_ms` 字段，嵌套领域记录保持原有含义。消费方必须接受 null 分类，
 包括 abandoned 执行与 delivery 观测。
 新增 `delivery.boundary=first_model_content` 值，穷举匹配枚举的消费方需要接受该值，
-不能假定每次调用的记录数量固定。
+不能假定每次调用的记录数量固定。调用 `terminal` 同样新增 `gate_rejected`，穷举匹配终态的消费方也需要接受。
 原来从 stdout 采集人类可读 tracing 的部署，需要改为采集 stderr，并单独解析 stdout 证据。
 无需数据库迁移、新 HTTP 端点、Python operational 字段或 OpenAPI 重新生成。
 该 JSON schema 独立于 Server 的 Python 日志白名单与现有 exporter。
@@ -230,8 +231,8 @@ Gateway 客户端可见的 HTTP 503 `gate_paused` 响应中，Core 不可用错�
 `gate_unavailable`，Core 响应畸形错误的 `detail` 归一化为 `malformed_gate_response`，不再暴露原始诊断文本。
 客户端不应依赖原来的自由文本 detail，应使用状态码和 `decision` 处理结果。
 Core 以 400/422 拒绝检查时，网关改为返回不可重试的 HTTP 400，响应体含 `decision=gate_rejected`、可用的
-Core `code` 和 `reason_codes`；Core 未给可用 code 时回退为 `core_http_<status>`。401/403、408、409、413 和 429
-仍走可重试的 `gate_paused`。
+Core `code` 和 `reason_codes`；Core 未给可用 code 时回退为 `core_http_<status>`。拒绝响应体超过 2 秒或 8 KiB 时只剩状态、没有 Core envelope，
+同样回退为可重试的 `gate_paused`；401/403、408、409、413 和 429 也走该路径。
 自定义嵌入 sink 的同步回调必须有界、不阻塞且不执行 I/O；将阻塞 writer 接入 `JsonEvidenceSink`，
 每个宿主保留一个 sink。自定义 writer 应返回 I/O 错误，不应 panic。
 Rust 集成改为读取 `CallEvidence.usage` 中逐字段的数量与完整性，不再读取演示记录原来的扁平 token/completeness 字段。

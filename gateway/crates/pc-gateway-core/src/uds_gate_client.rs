@@ -277,7 +277,8 @@ async fn read_response(rd: &mut ReadHalf<UnixStream>) -> Result<(u16, Vec<u8>, b
     } else {
         // A stalled error body must not delay the decision past the short diagnostic deadline.
         // The request-wide timer and this one both guard the same read; a timeout keeps the
-        // status-only rejection instead of becoming a retryable transport failure.
+        // status-only rejection. Without Core's error envelope the executor then answers 503
+        // gate_paused, because a retry can get the full body.
         match tokio::time::timeout(
             ERROR_BODY_TIMEOUT,
             read_body(
@@ -297,8 +298,8 @@ async fn read_response(rd: &mut ReadHalf<UnixStream>) -> Result<(u16, Vec<u8>, b
     };
     match body_result {
         Ok((body, reusable)) if success => Ok((status, body, reusable)),
-        // A rejection already carries the decision; a truncated error body must not turn it
-        // into a retryable transport failure.
+        // A truncated error body keeps the status-only rejection; without the envelope the
+        // executor answers 503 gate_paused rather than attributing the status to Core.
         Ok((body, _)) => Ok((status, body, false)),
         Err(_) if !success => Ok((status, Vec::new(), false)),
         Err(error) => Err(error),
@@ -318,7 +319,7 @@ async fn read_body(
     let body = if chunked {
         // chunked：读完 0-chunk 后必须消费 trailer（至少终止空行），
         // 否则残留字节会污染复用连接上的下一个响应。
-        let (decoded, trailer_clean) = read_chunked(rd, rest).await?;
+        let (decoded, trailer_clean) = read_chunked(rd, rest, limit).await?;
         if !trailer_clean {
             keep_alive = false; // trailer 未完整消费，连接不可复用
         }
@@ -366,6 +367,7 @@ async fn read_more(
 async fn read_chunked(
     rd: &mut ReadHalf<UnixStream>,
     buf: &mut Vec<u8>,
+    limit: usize,
 ) -> Result<(Vec<u8>, bool), GateError> {
     let mut out = Vec::new();
     loop {
@@ -384,9 +386,9 @@ async fn read_chunked(
         let size = usize::from_str_radix(size_str.trim().split(';').next().unwrap_or("0"), 16)
             .map_err(|_| GateError::Malformed(format!("bad chunk size: {size_str}")))?;
         // P2 review：对端可控的 size 必须在算术前验预算（防溢出 panic）。
-        if size > MAX_BODY_BYTES {
+        if size > limit {
             return Err(GateError::Malformed(format!(
-                "chunk size {size:#x} exceeds body budget {MAX_BODY_BYTES}"
+                "chunk size {size:#x} exceeds body budget {limit}"
             )));
         }
         if size == 0 {
@@ -406,7 +408,7 @@ async fn read_chunked(
             }
         }
         // 累计预算：在读取 chunk 数据之前检查（不在读完 64 MiB 后才拒绝）。
-        if out.len() + size > MAX_BODY_BYTES {
+        if out.len() + size > limit {
             return Err(GateError::Malformed("uds body too large".into()));
         }
         let needed = size + 2; // 数据 + CRLF

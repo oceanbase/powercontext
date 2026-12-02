@@ -258,26 +258,41 @@ def pi_gateway(tmp_path: Path, short_tmp_path: Path) -> Iterator[PiGatewayStack]
 
 def test_gateway_rejects_unbound_prepared_context_with_a_reason(pi_gateway: PiGatewayStack) -> None:
     marker = "BEGIN_POWERCONTEXT_PREPARED_CONTEXT_V1\n{}\nEND_POWERCONTEXT_PREPARED_CONTEXT_V1"
+
+    def payload(text: str) -> dict[str, Any]:
+        return {
+            "model": MODEL,
+            "max_output_tokens": 64,
+            "store": False,
+            "input": [
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": text}],
+                }
+            ],
+        }
+
     with httpx.Client(
         base_url=pi_gateway.environment["POWERCONTEXT_PI_BASE_URL"],
         headers={"Authorization": f"Bearer {GATEWAY_KEY}"},
         trust_env=False,
     ) as client:
-        response = client.post(
-            "/gateway/v1/chat/completions",
-            json={
-                "model": MODEL,
-                "max_tokens": 64,
-                "messages": [{"role": "user", "content": marker}],
-            },
-        )
-    assert response.status_code == 400, response.text
-    payload = response.json()
-    # A real Core may answer an unbound block in an injected turn with a withhold
-    # decision instead of the deterministic 422 path; either way the Gateway must
-    # name a bounded reason instead of returning an unexplained 400.
-    assert payload["decision"] in {"gate_rejected", "withhold"}
-    assert payload["reason_codes"]
+        rejected = client.post("/gateway/v1/responses", json=payload(marker))
+        assert rejected.status_code == 400, rejected.text
+        body = rejected.json()
+        assert body["decision"] == "gate_rejected"
+        assert body["code"] == "invalid_request"
+        assert body["reason_codes"] == ["context-binding-required"]
+
+        allowed = client.post("/gateway/v1/responses", json=payload("Say hello."))
+        assert allowed.status_code == 200, allowed.text
+
+    calls = pi_gateway.calls(2)
+    rejected_call = next(call for call in calls if call["terminal"] == "gate_rejected")
+    assert rejected_call["core_status"] == 422
+    assert rejected_call["core_error_code"] == "invalid_request"
+    assert rejected_call["core_reason"] == "context-binding-required"
 
 
 def test_pi_turns_take_context_and_capture_only_from_the_gateway(pi_gateway: PiGatewayStack) -> None:
