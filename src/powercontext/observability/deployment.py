@@ -277,6 +277,7 @@ def _write_model_gateway_profile(directory: Path, target: str | None, profile: d
     if target:
         gateway_profile = {
             "PC_GATEWAY_OTLP": "on",
+            "PC_GATEWAY_OTLP_LOGS": "on",
             "OTEL_EXPORTER_OTLP_ENDPOINT": profile["OTEL_EXPORTER_OTLP_ENDPOINT"],
             "OTEL_EXPORTER_OTLP_HEADERS": profile["OTEL_EXPORTER_OTLP_HEADERS"],
         }

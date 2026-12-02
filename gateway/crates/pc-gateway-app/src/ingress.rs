@@ -1773,26 +1773,27 @@ pub(crate) mod tests {
     async fn lifecycle_router_with_evidence(
         evidence: Arc<dyn pc_gateway_evidence::EvidenceSink>,
     ) -> (axum::Router, tokio::task::JoinHandle<()>, Arc<Receivers>) {
-        lifecycle_router_with_options(evidence, None, None).await
+        lifecycle_router_with_options(evidence, None, None, None).await
     }
 
     async fn lifecycle_router_with_telemetry(
         evidence: Arc<dyn pc_gateway_evidence::EvidenceSink>,
         exporter: Option<crate::otlp::Exporter>,
     ) -> (axum::Router, tokio::task::JoinHandle<()>, Arc<Receivers>) {
-        lifecycle_router_with_options(evidence, exporter, None).await
+        lifecycle_router_with_options(evidence, exporter, None, None).await
     }
 
     async fn lifecycle_router_with_steering(
         evidence: Arc<dyn pc_gateway_evidence::EvidenceSink>,
         steering: Option<String>,
     ) -> (axum::Router, tokio::task::JoinHandle<()>, Arc<Receivers>) {
-        lifecycle_router_with_options(evidence, None, steering).await
+        lifecycle_router_with_options(evidence, None, None, steering).await
     }
 
     async fn lifecycle_router_with_options(
         evidence: Arc<dyn pc_gateway_evidence::EvidenceSink>,
         exporter: Option<crate::otlp::Exporter>,
+        logs: Option<crate::otlp::LogExporter>,
         steering: Option<String>,
     ) -> (axum::Router, tokio::task::JoinHandle<()>, Arc<Receivers>) {
         use axum::routing::post;
@@ -1905,7 +1906,9 @@ pub(crate) mod tests {
                 ),
                 std::num::NonZeroU32::new(2).unwrap(),
             )),
-            telemetry: Arc::new(crate::telemetry::Telemetry::new(evidence.clone(), exporter)),
+            telemetry: Arc::new(
+                crate::telemetry::Telemetry::new(evidence.clone(), exporter).with_logs(logs),
+            ),
             evidence,
             chat_profile_name: "test".into(),
             responses_profile_name: Some("test-responses".into()),
@@ -3404,33 +3407,56 @@ pub(crate) mod tests {
     async fn gateway_exports_a_parented_trace_with_delivery_and_no_model_content() {
         use tower::ServiceExt;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let endpoint = format!("http://{}/v1/traces", listener.local_addr().unwrap());
+        let base = format!("http://{}", listener.local_addr().unwrap());
         let (capture, mut exports) = tokio::sync::mpsc::channel(1);
+        let (capture_logs, mut log_exports) = tokio::sync::mpsc::unbounded_channel();
         let receiver = tokio::spawn(async move {
-            let app = axum::Router::new().route(
-                "/v1/traces",
-                axum::routing::post(
-                    move |headers: HeaderMap, Json(payload): Json<serde_json::Value>| {
-                        let capture = capture.clone();
-                        async move {
-                            assert_eq!(headers[header::AUTHORIZATION], "Basic dGVzdA==");
-                            capture.send(payload).await.unwrap();
-                            StatusCode::SERVICE_UNAVAILABLE
-                        }
-                    },
-                ),
-            );
+            let app = axum::Router::new()
+                .route(
+                    "/v1/traces",
+                    axum::routing::post(
+                        move |headers: HeaderMap, Json(payload): Json<serde_json::Value>| {
+                            let capture = capture.clone();
+                            async move {
+                                assert_eq!(headers[header::AUTHORIZATION], "Basic dGVzdA==");
+                                capture.send(payload).await.unwrap();
+                                StatusCode::SERVICE_UNAVAILABLE
+                            }
+                        },
+                    ),
+                )
+                .route(
+                    "/v1/logs",
+                    axum::routing::post(
+                        move |headers: HeaderMap, Json(payload): Json<serde_json::Value>| {
+                            let capture = capture_logs.clone();
+                            async move {
+                                assert_eq!(headers[header::AUTHORIZATION], "Basic dGVzdA==");
+                                capture.send(payload).unwrap();
+                                StatusCode::SERVICE_UNAVAILABLE
+                            }
+                        },
+                    ),
+                );
             axum::serve(listener, app).await.unwrap();
         });
         let exporter = crate::otlp::Exporter::new(
-            &endpoint,
+            &format!("{base}/v1/traces"),
             [("Authorization".into(), "Basic%20dGVzdA%3D%3D".into())].into(),
         )
         .await
         .unwrap();
-        let (router, server, _) = lifecycle_router_with_telemetry(
+        let logs = crate::otlp::LogExporter::new(
+            &format!("{base}/v1/logs"),
+            [("Authorization".into(), "Basic%20dGVzdA%3D%3D".into())].into(),
+        )
+        .await
+        .unwrap();
+        let (router, server, _) = lifecycle_router_with_options(
             Arc::new(pc_gateway_evidence::NoopEvidenceSink),
             Some(exporter.clone()),
+            Some(logs.clone()),
+            None,
         )
         .await;
         let trace_id = "4bf92f3577b34da6a3ce929d0e0e4736";
@@ -3449,7 +3475,38 @@ pub(crate) mod tests {
         axum::body::to_bytes(response.into_body(), 1024 * 1024)
             .await
             .unwrap();
-        exporter.shutdown().await;
+        tokio::join!(exporter.shutdown(), logs.shutdown());
+        let mut evidence = Vec::<serde_json::Value>::new();
+        while let Ok(payload) = log_exports.try_recv() {
+            let resource = &payload["resourceLogs"][0];
+            assert!(resource["resource"]["attributes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|attribute| {
+                    attribute["key"] == "service.name"
+                        && attribute["value"]["stringValue"] == "powercontext-gateway"
+                }));
+            let scope = &resource["scopeLogs"][0];
+            assert_eq!(scope["scope"]["name"], "pc-gateway-evidence");
+            for record in scope["logRecords"].as_array().unwrap() {
+                let body = record["body"]["stringValue"].as_str().unwrap();
+                assert!(!body.contains("private-"));
+                assert!(!body.contains("gateway-key"));
+                assert!(!body.contains("SYNTHETIC_SENSITIVE"));
+                let body: serde_json::Value = serde_json::from_str(body).unwrap();
+                assert_eq!(body["trace_id"], trace_id);
+                assert_eq!(body["schema"], "powercontext.gateway-evidence.v1");
+                assert!(body["loss"].is_object());
+                evidence.push(body);
+            }
+        }
+        for unit in ["call", "attempt", "delivery"] {
+            assert!(evidence.iter().any(|body| body["unit"] == unit));
+        }
+        assert!(evidence
+            .iter()
+            .all(|body| body["evidence"]["call_id"] == evidence[0]["evidence"]["call_id"]));
         let payload = tokio::time::timeout(std::time::Duration::from_secs(3), exports.recv())
             .await
             .unwrap()
@@ -3482,6 +3539,14 @@ pub(crate) mod tests {
                 "delivery"
             ]
         );
+        assert!(spans[0]["attributes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|attribute| {
+                attribute["key"] == "call_id"
+                    && attribute["value"]["stringValue"] == evidence[0]["evidence"]["call_id"]
+            }));
         assert_eq!(spans[0]["parentSpanId"], parent_id);
         assert!(spans.iter().all(|span| span["traceId"] == trace_id));
         assert!(spans[1..]

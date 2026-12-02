@@ -104,45 +104,17 @@ impl JsonEvidenceSink {
                 let mut writer = writer;
                 let mut recover_line = false;
                 for event in receiver {
-                    #[derive(Serialize)]
-                    struct Envelope<'a> {
-                        schema: &'static str,
-                        operation: &'static str,
-                        unit: &'static str,
-                        outcome: Option<OperationalOutcome>,
-                        duration_ms: Option<u64>,
-                        #[serde(flatten)]
-                        event: &'a EvidenceEvent,
-                        loss: EvidenceStats,
-                    }
-                    let envelope = Envelope {
-                        schema: "powercontext.gateway-evidence.v1",
-                        operation: "gateway.model_call",
-                        unit: match event {
-                            EvidenceEvent::Call(_) => "call",
-                            EvidenceEvent::Attempt(_) => "attempt",
-                            EvidenceEvent::Delivery(_) => "delivery",
-                        },
-                        outcome: operational_outcome(&event),
-                        duration_ms: match &event {
-                            EvidenceEvent::Call(call) => Some(call.duration_ms),
-                            EvidenceEvent::Attempt(attempt) => Some(attempt.duration_ms),
-                            EvidenceEvent::Delivery(_) => None,
-                        },
-                        event: &event,
-                        loss: worker_counters.snapshot(),
-                    };
-                    // Never stringify writer errors. Custom writers must not panic.
-                    // After a partial failure, restore a line boundary before the next record.
-                    let result = serde_json::to_vec(&envelope)
-                        .ok()
-                        .filter(|line| line.len() < 4096)
+                    // Restore the line boundary after a partial write.
+                    let result = encode_evidence(&event, worker_counters.snapshot(), None)
                         .and_then(|mut line| {
-                            line.push(b'\n');
+                            line.push('\n');
                             if recover_line && writer.write_all(b"\n").is_err() {
                                 return None;
                             }
-                            writer.write_all(&line).and_then(|_| writer.flush()).ok()
+                            writer
+                                .write_all(line.as_bytes())
+                                .and_then(|_| writer.flush())
+                                .ok()
                         });
                     recover_line = result.is_none();
                     if result.is_some() {
@@ -162,22 +134,73 @@ impl JsonEvidenceSink {
     fn submit(&self, event: EvidenceEvent) {
         // The producer supplies only bounded typed records. Reject oversized caller strings
         // before queueing; neither raw fields nor legacy diagnostics are exported.
-        let valid_id =
-            |id: &str| id.len() <= 64 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-');
-        let valid = match &event {
-            EvidenceEvent::Call(e) => {
-                valid_id(&e.call_id)
-                    && valid_id(&e.target_fingerprint)
-                    && e.request_id_fingerprint.as_deref().is_none_or(valid_id)
-            }
-            EvidenceEvent::Attempt(e) => valid_id(&e.call_id),
-            EvidenceEvent::Delivery(e) => valid_id(&e.call_id),
-        };
-        if !valid || self.sender.try_send(event).is_err() {
+        if !valid_identifiers(&event) || self.sender.try_send(event).is_err() {
             self.counters.dropped.fetch_add(1, Ordering::Relaxed);
         }
     }
 }
+fn valid_identifiers(event: &EvidenceEvent) -> bool {
+    let valid_id =
+        |id: &str| id.len() <= 64 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-');
+    match event {
+        EvidenceEvent::Call(e) => {
+            valid_id(&e.call_id)
+                && valid_id(&e.target_fingerprint)
+                && e.request_id_fingerprint.as_deref().is_none_or(valid_id)
+        }
+        EvidenceEvent::Attempt(e) => valid_id(&e.call_id),
+        EvidenceEvent::Delivery(e) => valid_id(&e.call_id),
+    }
+}
+
+/// Encode one bounded evidence record. The trace identity is optional and comes from the Gateway span.
+pub fn encode_evidence(
+    event: &EvidenceEvent,
+    loss: EvidenceStats,
+    trace_id: Option<&str>,
+) -> Option<String> {
+    if !valid_identifiers(event)
+        || trace_id
+            .is_some_and(|id| id.len() != 32 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    {
+        return None;
+    }
+    #[derive(Serialize)]
+    struct Envelope<'a> {
+        schema: &'static str,
+        operation: &'static str,
+        unit: &'static str,
+        outcome: Option<OperationalOutcome>,
+        duration_ms: Option<u64>,
+        #[serde(flatten)]
+        event: &'a EvidenceEvent,
+        loss: EvidenceStats,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        trace_id: Option<&'a str>,
+    }
+    let envelope = Envelope {
+        schema: "powercontext.gateway-evidence.v1",
+        operation: "gateway.model_call",
+        unit: match event {
+            EvidenceEvent::Call(_) => "call",
+            EvidenceEvent::Attempt(_) => "attempt",
+            EvidenceEvent::Delivery(_) => "delivery",
+        },
+        outcome: operational_outcome(event),
+        duration_ms: match event {
+            EvidenceEvent::Call(call) => Some(call.duration_ms),
+            EvidenceEvent::Attempt(attempt) => Some(attempt.duration_ms),
+            EvidenceEvent::Delivery(_) => None,
+        },
+        event,
+        loss,
+        trace_id,
+    };
+    serde_json::to_string(&envelope)
+        .ok()
+        .filter(|line| line.len() < 4096)
+}
+
 impl EvidenceSink for JsonEvidenceSink {
     fn evidence_stats(&self) -> Option<EvidenceStats> {
         Some(self.stats())

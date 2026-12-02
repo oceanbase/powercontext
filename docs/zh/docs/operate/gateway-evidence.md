@@ -76,10 +76,17 @@ null 表示分类不可得，不是 `success` 或 `noop`。销毁时存在取消
 这里的 `success` 不证明客户端收到、任务采用或任务成功。
 顶层 `duration_ms` 复制调用/尝试耗时；delivery 为 null，因为其 `elapsed_ms` 使用不同的起点。
 
-现有托管 Collector 接收 Server OTLP 日志，并通过 Server 字段白名单精简；默认**不采集** Gateway stdout，
-该 transform 也会丢弃嵌套的 `schema/evidence/loss`。完整 JSONL 应交给具有有界保留策略的采集器；
-通过 Server formatter 或当前 OTLP pipeline 转发不能保全此证据流。公共字段用于词汇兼容的查询，
-本实现不新增 Prometheus 指标、OTLP exporter 或重复监控栈；未验证该流在外部 Collector/Loki 中的存储与读回。
+设置 `PC_GATEWAY_OTLP_LOGS=on` 可同时通过 OTLP/HTTP JSON 发送证据。使用
+`OTEL_EXPORTER_OTLP_ENDPOINT` 设置接收端基础地址，或用 `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` 设置完整日志地址。
+使用 `OTEL_EXPORTER_OTLP_HEADERS` 或 `OTEL_EXPORTER_OTLP_LOGS_HEADERS` 配置认证。参考 Collector 将完整的
+Gateway JSON 正文保存在 Loki 的 `service_name="powercontext-gateway"` 日志流中，并继续按字段白名单精简 Server
+日志。Gateway stdout 仍可用于本地审计。为采集 stdout 的工具配置轮转和保留期，避免将同一路证据重复采集到同一个 Loki。
+
+OTLP 使用独立的有界尽力导出队列。Collector 故障不改变 Gateway 请求结果或 stdout 输出。`loss` 对象记录 stdout
+sink 的计数。Loki 保留期和导出故障可能造成远端副本缺失。`PC_GATEWAY_EVIDENCE=off` 同时关闭两种证据输出。
+已采样调用的 OTLP JSON 正文包含 trace ID。使用 `trace_id` 在 Grafana 的 trace 和日志之间跳转。
+对于没有采样 trace 的调用，查询 `{service_name="powercontext-gateway"} | json | evidence_call_id="<call-id>"`。
+这些 ID 保留在日志正文。
 
 当前 Gateway 模型入口必须先从 Core 获取获准目标，不能降级直通。证据枚举中的 `degraded` 为历史/其他调用方保留，当前执行器不产生该终态。
 

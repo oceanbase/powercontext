@@ -15,7 +15,7 @@
 //! Bounded, body-free execution evidence. This is best-effort telemetry, not a ledger.
 
 mod output;
-pub use output::{EvidenceStats, JsonEvidenceSink};
+pub use output::{encode_evidence, EvidenceStats, JsonEvidenceSink};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

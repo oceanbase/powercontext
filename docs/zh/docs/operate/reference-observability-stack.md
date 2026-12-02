@@ -228,6 +228,12 @@ powercontext observability check --exercise
 阻止、暂扣或其他少见结果；相应计数可以为零。演练只主动发送一个只读的 Server 请求。网关模型流量
 需要单独发送。在 Grafana 中打开 **PowerContext · Model Gateway**
 （`pc-gateway`）。选择调用耗时面板上的 exemplar，即可在 Tempo 中打开该采样调用。
+生成的配置会启用 Gateway OTLP 证据日志。打开 `up` 或 `status` 打印的 Gateway 日志 URL，
+或在 Grafana Explore 中选择 Loki，查询 `{service_name="powercontext-gateway"} | json`。
+Gateway 根 span 的 **Logs for this span** 链接打开相应的证据日志。
+带有采样 trace ID 的 Loki 日志可跳回 Tempo。宿主机和容器中的 Gateway 均可使用这条链路，需要能访问带认证的
+OTLP 接收端。日志保留完整的证据 JSON。详见[证据契约](gateway-evidence.md)。
+
 同一个 Collector 也可以将网关 trace 发送至 Phoenix。单位、标签定义和采样见
 [网关遥测](observability.md#gateway-telemetry)。要为已有托管部署添加网关监控并保留其配置，
 请设置独立的 `POWERCONTEXT_OBSERVABILITY_HOME`，并选择空闲的监控端口。

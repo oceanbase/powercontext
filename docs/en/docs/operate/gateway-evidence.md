@@ -85,12 +85,19 @@ interruption and attempt outcome fields: the common outcome does not replace the
 client receipt, task adoption or task success.
 Top-level `duration_ms` copies call/attempt duration; it is null for delivery, whose `elapsed_ms` has a different origin.
 
-The existing managed Collector receives Server OTLP logs and reduces them through the Server field allowlist.
-It does **not** ingest Gateway stdout by default, and that transform would discard nested `schema/evidence/loss`.
-Keep the complete JSONL in a collector with bounded retention; feeding it through the Server formatter or current
-OTLP pipeline is not a supported evidence-preserving path. The common fields enable vocabulary-compatible queries;
-this implementation adds no Prometheus metrics, OTLP exporter or duplicate monitoring stack. External Collector/Loki
-storage and readback have not been verified for this stream.
+Set `PC_GATEWAY_OTLP_LOGS=on` to also send evidence through OTLP/HTTP JSON. Use
+`OTEL_EXPORTER_OTLP_ENDPOINT` for the receiver base URL or `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` for the full logs URL.
+Use `OTEL_EXPORTER_OTLP_HEADERS` or `OTEL_EXPORTER_OTLP_LOGS_HEADERS` for authentication. The reference Collector preserves
+the complete Gateway JSON body in Loki under `service_name="powercontext-gateway"`. It continues to reduce Server
+logs through the Server field allowlist. Gateway stdout can still serve local audit needs. Enable rotation and retention
+in the tool that captures stdout, and avoid collecting that stream again into the same Loki deployment.
+
+The OTLP path has its own bounded best-effort queue. Collector failures do not change Gateway request outcomes or stdout.
+The `loss` object reports stdout sink counters. Loki retention and export failures can cause gaps in the remote copy.
+`PC_GATEWAY_EVIDENCE=off` disables both evidence outputs. Sampled calls include the trace ID in the OTLP JSON body.
+Use `trace_id` for Grafana trace and log navigation. For a call without a sampled trace, query
+`{service_name="powercontext-gateway"} | json | evidence_call_id="<call-id>"`.
+These identifiers remain in the log body.
 
 ## Correlation and coverage
 

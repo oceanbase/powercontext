@@ -173,18 +173,21 @@ def up(
         if target := state.get("model_gateway_target"):
             _row("Model Gateway metrics", target, "OTLP settings in:")
             _detail(directory / "model-gateway.env")
+            _row("Model Gateway logs", "Explore", "URL with Gateway evidence selected:")
+            _detail(explore_logs_url(state, gateway=True))
     except (ObservabilityError, OSError, ValueError, subprocess.TimeoutExpired, httpx.HTTPError, ImportError) as error:
         _failure(error)
 
 
-def explore_logs_url(state: dict[str, Any]) -> str:
+def explore_logs_url(state: dict[str, Any], *, gateway: bool = False) -> str:
     """Explore deep link; Grafana provisioning cannot set Explore default queries or fields."""
+    identity_field = "service_name" if gateway else "powercontext_service_role"
     pane = {
         "datasource": "loki",
         "queries": [
             {
                 "refId": "A",
-                "expr": '{service_name=~".+"}',
+                "expr": '{service_name="powercontext-gateway"}' if gateway else '{service_name=~".+"}',
                 "queryType": "range",
                 "datasource": {"type": "loki", "uid": "loki"},
                 "editorMode": "code",
@@ -195,7 +198,7 @@ def explore_logs_url(state: dict[str, Any]) -> str:
         "panelsState": {
             "logs": {
                 "visualisationType": "logs",
-                "displayedFields": ["powercontext_service_role", "trace_id", "___LOG_LINE_BODY___"],
+                "displayedFields": [identity_field, "trace_id", "___LOG_LINE_BODY___"],
             }
         },
         "compact": False,
@@ -338,6 +341,8 @@ def status(backend: Backend = None) -> None:
         _status_row("Backend", state["backend"])
         _status_row("Grafana", f"http://127.0.0.1:{state['grafana_port']}")
         _status_row("Loki logs", explore_logs_url(state))
+        if state.get("model_gateway_target"):
+            _status_row("Gateway logs", explore_logs_url(state, gateway=True))
         _status_row("Tempo traces", explore_traces_url(state))
         _status_row("Phoenix", f"http://127.0.0.1:{phoenix_port(state)}")
     except (ObservabilityError, OSError) as error:

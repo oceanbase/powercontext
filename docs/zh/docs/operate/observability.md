@@ -438,6 +438,9 @@ Rust 网关在 `/gateway/metrics` 导出进程级 OpenMetrics，独立运行时�
 导出，也可能已被丢弃。指标与 span 不包含请求或响应体、凭据、模型名称、原始 URL 或会话标识。调用标识仅
 出现在 span 中，trace ID 可出现在 exemplar 中。这些观测无法证明计费准确性、token 节省或任务成功。
 
+设置 `PC_GATEWAY_OTLP_LOGS=on` 可将 Gateway 证据日志发送到同一个 Collector。参考栈将这些记录保存在 Loki，
+服务标签为 `powercontext-gateway`。记录格式、trace 跳转和导出限制见[网关证据](gateway-evidence.md)。
+
 ## Tracing
 
 安装 `tracing-otlp` extra，启用 `POWERCONTEXT_SERVER_TRACING_ENABLED=true`，并配置 OTLP HTTP 接收端。

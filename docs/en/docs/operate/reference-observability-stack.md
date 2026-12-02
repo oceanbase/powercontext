@@ -223,6 +223,12 @@ It requires observed model traffic but does not require blocks, withholds, or ot
 can remain at zero. The exercise generates one read-only Server request. Supply Gateway model traffic separately.
 Open **PowerContext · Model Gateway**
 (`pc-gateway`) in Grafana. Select an exemplar on the call duration panel to open the sampled call in Tempo.
+The generated profile enables Gateway OTLP evidence logs. Open the Gateway logs URL printed by `up` or `status`,
+or select Loki in Grafana Explore and query `{service_name="powercontext-gateway"} | json`.
+The Gateway root span links to its evidence via **Logs for this span**.
+Loki entries carrying a sampled trace ID link back to Tempo. This works for host and container Gateways that can reach
+the authenticated OTLP receiver. The logs retain the complete evidence JSON. See the [evidence contract](gateway-evidence.md).
+
 The same Collector can deliver Gateway traces to Phoenix. See [Gateway telemetry](observability.md#gateway-telemetry)
 for units, label definitions, and sampling. To add the monitored Gateway to an existing managed deployment without
 overwriting its saved configuration, set a separate `POWERCONTEXT_OBSERVABILITY_HOME` and use unused monitoring ports.

@@ -20,7 +20,7 @@ use axum::{
 };
 use pc_gateway_evidence::{
     AttemptEvidence, AttemptOutcome, CallEvidence, CallStage, DeliveryBoundary, DeliveryEvidence,
-    EvidenceSink, PrepareResult, Sending, Terminal, UsageCompleteness,
+    EvidenceEvent, EvidenceSink, PrepareResult, Sending, Terminal, UsageCompleteness,
 };
 use pc_gateway_types::TurnKind;
 use std::{
@@ -34,6 +34,7 @@ use std::{
 pub(crate) struct Telemetry {
     metrics: Metrics,
     exporter: Option<otlp::Exporter>,
+    logs: Option<otlp::LogExporter>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -45,7 +46,13 @@ impl Telemetry {
         Self {
             metrics: Metrics::new(evidence),
             exporter,
+            logs: None,
         }
+    }
+
+    pub(crate) fn with_logs(mut self, logs: Option<otlp::LogExporter>) -> Self {
+        self.logs = logs;
+        self
     }
 
     pub(crate) fn call(
@@ -104,6 +111,16 @@ pub(crate) struct ModelCall {
 }
 
 impl ModelCall {
+    fn export_log(&self, event: impl FnOnce() -> EvidenceEvent) {
+        if let Some(logs) = &self.telemetry.logs {
+            logs.record(
+                event(),
+                self.evidence.evidence_stats().unwrap_or_default(),
+                self.trace.as_ref(),
+            );
+        }
+    }
+
     fn phase(
         &self,
         name: &'static str,
@@ -160,6 +177,7 @@ impl EvidenceSink for ModelCall {
 
     fn record_call(&self, call: &CallEvidence) {
         self.evidence.record_call(call);
+        self.export_log(|| EvidenceEvent::Call(call.clone()));
         let terminal = match call.terminal {
             Terminal::ReleaseAuthorized => "release_authorized",
             Terminal::Blocked => "blocked",
@@ -267,6 +285,7 @@ impl EvidenceSink for ModelCall {
 
     fn record_attempt_evidence(&self, attempt: &AttemptEvidence) {
         self.evidence.record_attempt_evidence(attempt);
+        self.export_log(|| EvidenceEvent::Attempt(attempt.clone()));
         let outcome = match attempt.outcome {
             AttemptOutcome::PossiblySent => "possibly_sent",
             AttemptOutcome::Delivered => "delivered",
@@ -290,6 +309,7 @@ impl EvidenceSink for ModelCall {
 
     fn record_delivery(&self, delivery: &DeliveryEvidence) {
         self.evidence.record_delivery(delivery);
+        self.export_log(|| EvidenceEvent::Delivery(delivery.clone()));
         match delivery.boundary {
             DeliveryBoundary::FrameworkHandoff => {
                 let _ = self.delivery.set(Instant::now());

@@ -496,6 +496,10 @@ may have been dropped. Metrics and spans exclude bodies, credentials, model name
 Call identity appears in spans, and trace IDs appear in exemplars. These observations do not establish billing,
 token savings, or task success.
 
+Set `PC_GATEWAY_OTLP_LOGS=on` to send Gateway evidence logs to the same Collector. The reference stack stores
+these records in Loki with the service label `powercontext-gateway`. See [Gateway evidence](gateway-evidence.md)
+for the record format, trace navigation and delivery limits.
+
 ## Tracing
 
 Install the `tracing-otlp` extra, enable `POWERCONTEXT_SERVER_TRACING_ENABLED=true`, and configure an OTLP HTTP

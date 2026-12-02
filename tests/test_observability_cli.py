@@ -24,6 +24,7 @@ import subprocess
 import sys
 import time
 from dataclasses import replace
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import yaml
@@ -86,7 +87,16 @@ def test_model_gateway_check_requires_scrape_and_traffic(deployment, monkeypatch
     assert jobs["powercontext-gateway"]["metrics_path"] == "/gateway/metrics"
     assert jobs["powercontext-gateway"]["static_configs"] == [{"targets": [target]}]
     assert "authorization" not in jobs["powercontext-gateway"]
-    assert (deployment / "model-gateway.env").is_file()
+    profile = (deployment / "model-gateway.env").read_text()
+    assert "PC_GATEWAY_OTLP=on\n" in profile
+    assert "PC_GATEWAY_OTLP_LOGS=on\n" in profile
+    monkeypatch.setattr("powercontext.observability.cli.compose", lambda *args, **kwargs: "")
+    status = CliRunner().invoke(app, ["status"])
+    assert status.exit_code == 0, status.output
+    output = re.sub(r"\x1b\[[0-9;]*m", "", status.output)
+    logs_url = next(line.split()[-1] for line in output.splitlines() if line.lstrip().startswith("Gateway logs"))
+    panes = json.loads(parse_qs(urlsplit(logs_url).query)["panes"][0])
+    assert panes["l0g"]["queries"][0]["expr"] == '{service_name="powercontext-gateway"}'
 
     dashboard = json.loads((deployment / "grafana/dashboards/main/pc-gateway.json").read_text())
     expressions = [target["expr"] for panel in dashboard["panels"] for target in panel["targets"]]

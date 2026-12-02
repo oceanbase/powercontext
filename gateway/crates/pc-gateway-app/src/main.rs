@@ -303,6 +303,15 @@ async fn main() {
     );
 
     let exporter = otlp::Exporter::from_env().await;
+    let logs = if std::env::var("PC_GATEWAY_EVIDENCE").as_deref() == Ok("off") {
+        None
+    } else {
+        let logs = otlp::LogExporter::from_env().await;
+        if logs.is_none() && std::env::var("PC_GATEWAY_OTLP_LOGS").as_deref() == Ok("on") {
+            tracing::warn!("gateway OTLP evidence exporter unavailable");
+        }
+        logs
+    };
     let state = Arc::new(AppState {
         executor: Arc::new(
             Executor::new(
@@ -319,10 +328,9 @@ async fn main() {
             .with_capture_batch_limit(capture_batch)
             .with_core_enforcement(capabilities.as_ref().is_none_or(|caps| caps.enforcing)),
         ),
-        telemetry: Arc::new(telemetry::Telemetry::new(
-            evidence.clone(),
-            exporter.clone(),
-        )),
+        telemetry: Arc::new(
+            telemetry::Telemetry::new(evidence.clone(), exporter.clone()).with_logs(logs.clone()),
+        ),
         evidence,
         chat_profile_name: std::env::var("PC_GATEWAY_UPSTREAM_PROFILE")
             .unwrap_or_else(|_| "default".into()),
@@ -382,9 +390,18 @@ async fn main() {
         deadlines
     })
     .await;
-    if let Some(exporter) = exporter {
-        exporter.shutdown().await;
-    }
+    tokio::join!(
+        async {
+            if let Some(exporter) = exporter {
+                exporter.shutdown().await;
+            }
+        },
+        async {
+            if let Some(logs) = logs {
+                logs.shutdown().await;
+            }
+        },
+    );
     let totals = executor.turn_counters();
     tracing::info!(
         user_turn = totals.user_turn,

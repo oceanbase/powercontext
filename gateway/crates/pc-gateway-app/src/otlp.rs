@@ -15,6 +15,7 @@
 use axum::http::{HeaderMap, Request, Response};
 use bytes::Bytes;
 use opentelemetry::{
+    logs::{LogRecord as _, Logger as _, LoggerProvider as _},
     propagation::{Extractor, TextMapPropagator},
     trace::{Span as _, TraceContextExt, TraceId, Tracer as _, TracerProvider as _},
     Context, KeyValue,
@@ -23,6 +24,7 @@ use opentelemetry_http::{HttpClient, HttpError};
 use opentelemetry_otlp::{Protocol, WithExportConfig, WithHttpConfig};
 use opentelemetry_sdk::{
     error::OTelSdkResult,
+    logs::{BatchConfigBuilder as LogBatchConfig, BatchLogProcessor, SdkLogger, SdkLoggerProvider},
     propagation::TraceContextPropagator,
     trace::{
         BatchConfigBuilder, BatchSpanProcessor, Sampler, SdkTracer, SdkTracerProvider, SpanData,
@@ -30,6 +32,7 @@ use opentelemetry_sdk::{
     },
     Resource,
 };
+use pc_gateway_evidence::{encode_evidence, EvidenceEvent, EvidenceStats};
 use std::{
     collections::HashMap,
     time::{Duration, Instant, SystemTime},
@@ -41,6 +44,7 @@ use tracing_subscriber::prelude::*;
 const EXPORT_TIMEOUT: Duration = Duration::from_secs(2);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 const CALL_SPAN: &str = "gateway.model_call";
+const SERVICE_NAME: &str = "powercontext-gateway";
 
 #[derive(Clone)]
 pub(crate) struct Exporter {
@@ -70,17 +74,12 @@ impl Exporter {
         }
 
         tokio::task::spawn_blocking(move || {
-            let client = reqwest::blocking::Client::builder()
-                .timeout(EXPORT_TIMEOUT)
-                .redirect(reqwest::redirect::Policy::none())
-                .build()
-                .ok()?;
             let exporter = opentelemetry_otlp::SpanExporter::builder()
                 .with_http()
                 .with_protocol(Protocol::HttpJson)
                 .with_endpoint(endpoint.as_str())
                 .with_timeout(EXPORT_TIMEOUT)
-                .with_http_client(PrivateHttpClient(client))
+                .with_http_client(private_http_client()?)
                 .with_headers(headers)
                 .build()
                 .ok()?;
@@ -95,11 +94,7 @@ impl Exporter {
                 .build();
             let provider = SdkTracerProvider::builder()
                 .with_sampler(Sampler::ParentBased(Box::new(Sampler::AlwaysOn)))
-                .with_resource(
-                    Resource::builder_empty()
-                        .with_service_name("powercontext-gateway")
-                        .build(),
-                )
+                .with_resource(gateway_resource())
                 .with_span_processor(CompletedCalls(batch))
                 .build();
             let tracer = provider.tracer("pc-gateway");
@@ -199,18 +194,126 @@ impl Exporter {
     }
 }
 
+fn gateway_resource() -> Resource {
+    Resource::builder_empty()
+        .with_service_name(SERVICE_NAME)
+        .build()
+}
+
+#[derive(Clone)]
+pub(crate) struct LogExporter {
+    provider: SdkLoggerProvider,
+    logger: SdkLogger,
+}
+
+impl LogExporter {
+    pub(crate) async fn from_env() -> Option<Self> {
+        if std::env::var("PC_GATEWAY_OTLP_LOGS").as_deref() != Ok("on") {
+            return None;
+        }
+        let endpoint = std::env::var("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT")
+            .or_else(|_| {
+                std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT")
+                    .map(|base| format!("{}/v1/logs", base.trim_end_matches('/')))
+            })
+            .ok()?;
+        Self::new(&endpoint, HashMap::new()).await
+    }
+
+    pub(crate) async fn new(endpoint: &str, headers: HashMap<String, String>) -> Option<Self> {
+        let endpoint = reqwest::Url::parse(endpoint).ok()?;
+        if !matches!(endpoint.scheme(), "http" | "https") {
+            return None;
+        }
+        tokio::task::spawn_blocking(move || {
+            let exporter = opentelemetry_otlp::LogExporter::builder()
+                .with_http()
+                .with_protocol(Protocol::HttpJson)
+                .with_endpoint(endpoint.as_str())
+                .with_timeout(EXPORT_TIMEOUT)
+                .with_http_client(private_http_client()?)
+                .with_headers(headers)
+                .build()
+                .ok()?;
+            let processor = BatchLogProcessor::builder(exporter)
+                .with_batch_config(
+                    LogBatchConfig::default()
+                        .with_max_queue_size(128)
+                        .with_max_export_batch_size(128)
+                        .with_scheduled_delay(Duration::from_millis(200))
+                        .build(),
+                )
+                .build();
+            let provider = SdkLoggerProvider::builder()
+                .with_resource(gateway_resource())
+                .with_log_processor(processor)
+                .build();
+            let logger = provider.logger("pc-gateway-evidence");
+            Some(Self { provider, logger })
+        })
+        .await
+        .ok()?
+    }
+
+    pub(crate) fn record(&self, event: EvidenceEvent, loss: EvidenceStats, trace: Option<&Trace>) {
+        let trace_id = trace.map(|trace| trace.id().to_string());
+        if let Some(body) = encode_evidence(&event, loss, trace_id.as_deref()) {
+            let mut record = self.logger.create_log_record();
+            record.set_timestamp(SystemTime::now());
+            record.set_body(body.into());
+            self.logger.emit(record);
+        }
+    }
+
+    pub(crate) async fn shutdown(&self) {
+        let provider = self.provider.clone();
+        let _ =
+            tokio::task::spawn_blocking(move || provider.shutdown_with_timeout(SHUTDOWN_TIMEOUT))
+                .await;
+    }
+}
+
+fn private_http_client() -> Option<PrivateHttpClient> {
+    reqwest::blocking::Client::builder()
+        .timeout(EXPORT_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .ok()
+        .map(PrivateHttpClient)
+}
+
 #[derive(Debug)]
 struct PrivateHttpClient(reqwest::blocking::Client);
 
-#[async_trait::async_trait]
-impl HttpClient for PrivateHttpClient {
-    async fn send_bytes(&self, mut request: Request<Bytes>) -> Result<Response<Bytes>, HttpError> {
+impl PrivateHttpClient {
+    fn send(&self, mut request: Request<Bytes>) -> Result<Response<Bytes>, HttpError> {
         // The SDK resolves configured OTLP headers. Keep their values out of any
         // HTTP client diagnostics while preserving them on the wire.
         for value in request.headers_mut().values_mut() {
             value.set_sensitive(true);
         }
-        self.0.send_bytes(request).await
+        let request = request
+            .try_into()
+            .map_err(|_| std::io::Error::other("invalid OTLP HTTP request"))?;
+        let status = self
+            .0
+            .execute(request)
+            .map_err(|_| std::io::Error::other("OTLP HTTP request failed"))?
+            .status();
+        if !status.is_success() {
+            return Err(
+                std::io::Error::other(format!("OTLP endpoint returned HTTP {status}")).into(),
+            );
+        }
+        // The SDK uses the status alone. Do not buffer or expose the receiver's response.
+        Ok(Response::builder().status(status).body(Bytes::new())?)
+    }
+}
+
+#[async_trait::async_trait]
+impl HttpClient for PrivateHttpClient {
+    async fn send_bytes(&self, request: Request<Bytes>) -> Result<Response<Bytes>, HttpError> {
+        self.send(request)
     }
 }
 
@@ -283,5 +386,41 @@ pub(crate) struct Trace {
 impl Trace {
     pub(crate) fn id(&self) -> TraceId {
         self.context.span().span_context().trace_id()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn otlp_http_rejects_redirects_without_exposing_the_endpoint_or_body() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let receiver = tokio::spawn(async move {
+            let router = axum::Router::new().route(
+                "/private-endpoint",
+                axum::routing::post(|| async {
+                    (
+                        axum::http::StatusCode::FOUND,
+                        [("location", "/private-location")],
+                        "private-backend-response",
+                    )
+                }),
+            );
+            axum::serve(listener, router).await.unwrap();
+        });
+        let error = tokio::task::spawn_blocking(move || {
+            let client = private_http_client().unwrap();
+            let request = Request::post(format!("http://{addr}/private-endpoint"))
+                .body(Bytes::new())
+                .unwrap();
+            client.send(request).unwrap_err()
+        })
+        .await
+        .unwrap();
+        assert!(error.to_string().contains("302"));
+        assert!(!format!("{error:?}").contains("private-"));
+        receiver.abort();
     }
 }
