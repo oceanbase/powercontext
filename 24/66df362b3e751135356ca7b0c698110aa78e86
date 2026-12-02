@@ -1,0 +1,38 @@
+tests/e2e/worker_timeout_diagnostics.py
+  s_25e13d587f1093::t_8cb497d92d8e2e 22,62,113,118
+.github/workflows/master.yml
+  s_25e13d587f1093::t_ef4be8c308507e 861-863
+src/powercontext/builtin/runtime/artifact_processing.py
+  s_25e13d587f1093::t_0ca6b9dab75968 412
+  s_25e13d587f1093::t_daa30c00a1f390 378-379
+  s_25e13d587f1093::t_42957ca349a49a 39,276-280,298-299,358-371,373-377,423,440,442-443,449-454,469,472,474-488
+  s_25e13d587f1093::t_ef4be8c308507e 372,2133-2135
+  s_25e13d587f1093::t_2f6f4442fdd35c 380-391,393-397,399,406-407,415-416,419-420
+  s_25e13d587f1093::t_121b48e82e4641 401-404,409-411,413-414,417-418,421
+  s_25e13d587f1093::t_8cb497d92d8e2e 444-446
+tests/builtin/runtime/test_worker_result_lifecycle.py
+  s_25e13d587f1093::t_1b4570fbd28aa0 1-19,22,24-39,41-48,53-111,175-176,183,185,200,205,207,209
+  s_25e13d587f1093::t_e9d390c629dd01 20-21,23,40,112-174,189,194
+  s_25e13d587f1093::t_7dbbfd02583ad4 49-52
+  s_25e13d587f1093::t_8568f226dd879a 177-182,184,186-188,190-193,195-199,201-204,206,208
+tests/builtin/runtime/test_artifact_processing.py
+  s_25e13d587f1093::t_8cb497d92d8e2e 86-92,303
+tests/test_ci_pytest_diagnostics.py
+  s_25e13d587f1093::t_8cb497d92d8e2e 153
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "2466df362b3e751135356ca7b0c698110aa78e86",
+  "prompts": {},
+  "sessions": {
+    "s_25e13d587f1093": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23603-74e8-7713-85aa-c94d42459a5c",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": null
+    }
+  }
+}
