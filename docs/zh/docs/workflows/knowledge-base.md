@@ -16,6 +16,8 @@ Dashboard 文档操作使用框架 `client.artifacts` 桥接。
 
 从仓库检出目录执行。以下命令创建独立本地实例、安装可选模型／OCR 依赖，并仅监听本机。
 首次向量调用下载固定版本的公开模型；离线部署前应准备模型缓存。Server 与 Worker 必须使用相同的 Python 环境、插件代码和本地数据目录。
+插件从 `plugins/knowledge-base/runtime/` 分步安装：不要把 `POWERCONTEXT_SERVER_PLUGINS_DIR` 直接指向 checkout 的
+`plugins/`，否则前端源码和 `node_modules` 会进入插件指纹。
 
 ```bash
 uv sync --locked --extra knowledge-base --extra server --extra cli
