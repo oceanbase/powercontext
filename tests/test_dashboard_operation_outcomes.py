@@ -227,6 +227,7 @@ def test_empty_artifact_pages_explain_operation_evidence(dashboard, page, params
     scope = create_scope(dashboard, "Evidence coverage")["scope_id"]
     response = dashboard.get(f"/dashboard/{page}", params={"scope": scope, "lang": language, **params})
     section = outcome_section(response)
+    assert "data-artifact-processing" in response.text
     assert CATALOGS[language]["outcomes_heading"] in response.text
     assert CATALOGS[language]["outcomes_sync_not_applicable"] in section
     assert CATALOGS[language]["outcomes_local_unavailable"] in section
