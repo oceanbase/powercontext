@@ -46,3 +46,24 @@
 # Governance and ownership.
 /.github/CODEOWNERS @zhanghuidinah @PsiACE
 /GOVERNANCE*.md @zhanghuidinah @PsiACE
+
+# Module ownership. Specific module rules override the shared defaults above.
+# Knowledge base.
+/plugins/knowledge-base/ @Zxf-xufeng @Alanxtl
+/frontend/knowledge-base/ @Zxf-xufeng @Alanxtl
+/tests/knowledge_base/ @Zxf-xufeng @Alanxtl
+
+# Gateway.
+/gateway/ @frf12 @happy-v587 @NeverENG
+
+# Core services and shared runtime frameworks.
+/src/powercontext/ @hidb4ai @frf12 @Fengzdadi @beatenevo
+/src/powercontext_service_bootstrap/ @hidb4ai @frf12 @Fengzdadi @beatenevo
+/src/powercontext_integration_lifecycle/ @hidb4ai @frf12 @Fengzdadi @beatenevo
+/openapi/ @hidb4ai @frf12 @Fengzdadi @beatenevo
+
+# Desktop.
+/desktop/ @PsiACE @knqiufan
+
+# pc-mate: @hidb4ai @AlexStocks.
+# Add its path rule with the first implementation PR, as recorded in MAINTAINERS.md.
