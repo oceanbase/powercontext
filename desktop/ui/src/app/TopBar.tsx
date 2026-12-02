@@ -260,7 +260,7 @@ export function TopBar({
                     onSelect={(scopeId) => {
                       if (scopeId === active.scope?.scope_id) return;
                       void onSelectScope?.(active.generation, scopeId).catch(
-                        onScopeError,
+                        (error) => onScopeError?.(error),
                       );
                     }}
                     onSelectById={

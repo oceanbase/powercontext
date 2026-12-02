@@ -285,19 +285,31 @@ export function classifyStartupCheck(
   ) {
     return "unverifiable";
   }
-  const errorCodes = [
+  const primaryCodes = [
     report.liveness.error?.code,
     report.discovery?.error?.code,
+  ].filter((code): code is NonNullable<typeof code> => Boolean(code));
+  if (primaryCodes.some((code) => NON_RETRYABLE_STARTUP_ERRORS.has(code))) {
+    return "unverifiable";
+  }
+  const discoveryUnavailable =
+    discoveryStatus === "unavailable" ||
+    primaryCodes.some((code) => RETRYABLE_STARTUP_ERRORS.has(code));
+  // Native records compatibility_unverified on connectionIdentity whenever discovery could not run.
+  const identityCodes = [
     report.connectionIdentity?.error?.code,
     report.identity.error?.code,
-  ].filter((code): code is NonNullable<typeof code> => Boolean(code));
-
-  if (errorCodes.some((code) => NON_RETRYABLE_STARTUP_ERRORS.has(code))) {
+  ].filter(
+    (code): code is NonNullable<typeof code> =>
+      Boolean(code) &&
+      !(discoveryUnavailable && code === "compatibility_unverified"),
+  );
+  if (identityCodes.some((code) => NON_RETRYABLE_STARTUP_ERRORS.has(code))) {
     return "unverifiable";
   }
   if (
-    errorCodes.some((code) => RETRYABLE_STARTUP_ERRORS.has(code)) ||
-    discoveryStatus === "unavailable"
+    discoveryUnavailable ||
+    identityCodes.some((code) => RETRYABLE_STARTUP_ERRORS.has(code))
   ) {
     return "unreachable";
   }

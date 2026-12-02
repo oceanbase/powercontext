@@ -1406,19 +1406,40 @@ test("offers retry when the previous service is temporarily unreachable and rest
   const original = verifiedStartupState();
   const profile = original.profiles[0];
   const active = original.active!;
+  const networkFailure = {
+    code: "network" as const,
+    status: null,
+    requestId: null,
+    dispatched: false,
+  };
   const unreachableReport = {
     ...active.report,
     liveness: {
       value: null,
+      error: networkFailure,
+    },
+    discovery: {
+      status: "unavailable" as const,
+      server: null,
+      error: networkFailure,
+      reason: "discovery_unavailable" as const,
+      operations: {},
+    },
+    connectionIdentity: {
+      value: null,
       error: {
-        code: "network" as const,
+        code: "compatibility_unverified" as const,
         status: null,
         requestId: null,
         dispatched: false,
       },
     },
-    connectionIdentity: { value: null, error: null },
+    identity: {
+      value: null,
+      error: networkFailure,
+    },
     compatibilityVerified: false,
+    supportedOperations: [],
   };
   const disconnected = {
     ...original,
@@ -1520,7 +1541,9 @@ test.each(["forbidden", "not_found"] as const)(
     await screen.findByRole("heading", { name: "Space overview" });
     unmount();
 
-    vi.mocked(desktopApi.state).mockResolvedValueOnce(disconnected);
+    vi.mocked(desktopApi.state)
+      .mockResolvedValueOnce(disconnected)
+      .mockResolvedValueOnce(activated);
     vi.mocked(desktopApi.check)
       .mockResolvedValueOnce(probed)
       .mockResolvedValueOnce(activated);
@@ -1571,6 +1594,276 @@ test.each(["forbidden", "not_found"] as const)(
     expect(desktopApi.check).toHaveBeenNthCalledWith(2, profile.id, true);
   },
 );
+
+test("requires confirmation instead of showing a space picker when selectScope 403 clears native active state", async () => {
+  globalThis.localStorage.setItem("desktop-language", "en");
+  const original = verifiedStartupState();
+  const active = original.active!;
+  const disconnected = {
+    ...original,
+    generation: 0,
+    active: null,
+    reports: [],
+  };
+  const probed = { ...disconnected, reports: [active.report] };
+  const activated = {
+    ...original,
+    generation: 1,
+    active: { ...active, generation: 1, scope: null },
+  };
+  const clearedAfterIdentityDenial = {
+    ...disconnected,
+    generation: 2,
+    active: null,
+  };
+
+  vi.mocked(desktopApi.state).mockResolvedValueOnce(original);
+  const { unmount } = render(<App />);
+  await screen.findByRole("heading", { name: "Space overview" });
+  unmount();
+
+  vi.mocked(desktopApi.state)
+    .mockResolvedValueOnce(disconnected)
+    .mockResolvedValueOnce(clearedAfterIdentityDenial);
+  vi.mocked(desktopApi.check)
+    .mockResolvedValueOnce(probed)
+    .mockResolvedValueOnce(activated);
+  vi.mocked(desktopApi.selectScope).mockRejectedValueOnce({
+    code: "forbidden",
+  });
+
+  render(<App />);
+  await screen.findByRole("heading", { name: "Confirm service connection" });
+  expect(
+    screen.queryByRole("heading", { name: "Choose a memory space" }),
+  ).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: "Select a memory space" }),
+  ).toBeNull();
+});
+
+test("clears startup loading when saving a connection edit supersedes an in-flight retry", async () => {
+  globalThis.localStorage.setItem("desktop-language", "en");
+  const original = verifiedStartupState();
+  const profile = original.profiles[0];
+  const active = original.active!;
+  const networkFailure = {
+    code: "network" as const,
+    status: null,
+    requestId: null,
+    dispatched: false,
+  };
+  const unreachableReport = {
+    ...active.report,
+    liveness: { value: null, error: networkFailure },
+    discovery: {
+      status: "unavailable" as const,
+      server: null,
+      error: networkFailure,
+      reason: "discovery_unavailable" as const,
+      operations: {},
+    },
+    connectionIdentity: {
+      value: null,
+      error: {
+        code: "compatibility_unverified" as const,
+        status: null,
+        requestId: null,
+        dispatched: false,
+      },
+    },
+    compatibilityVerified: false,
+    supportedOperations: [],
+  };
+  const disconnected = {
+    ...original,
+    generation: 0,
+    active: null,
+    reports: [],
+  };
+  const probedUnreachable = { ...disconnected, reports: [unreachableReport] };
+  const renamedProfile = {
+    ...profile,
+    name: "Memory service renamed",
+    revision: 2,
+  };
+  const savedAfterEdit = {
+    ...disconnected,
+    generation: 1,
+    profiles: [renamedProfile],
+  };
+
+  vi.mocked(desktopApi.state).mockResolvedValueOnce(original);
+  const { unmount } = render(<App />);
+  await screen.findByRole("heading", { name: "Space overview" });
+  unmount();
+
+  let resolveRetryProbe!: (state: DesktopState) => void;
+  const retryProbe = new Promise<DesktopState>((resolve) => {
+    resolveRetryProbe = resolve;
+  });
+  vi.mocked(desktopApi.state)
+    .mockResolvedValueOnce(disconnected)
+    .mockResolvedValueOnce(disconnected);
+  vi.mocked(desktopApi.check)
+    .mockResolvedValueOnce(probedUnreachable)
+    .mockReturnValueOnce(retryProbe);
+  vi.mocked(desktopApi.save).mockResolvedValueOnce(savedAfterEdit);
+
+  const user = userEvent.setup();
+  render(<App />);
+  await screen.findByRole("heading", {
+    name: "Service temporarily unreachable",
+  });
+  await user.click(screen.getByRole("button", { name: "Retry" }));
+  await user.click(screen.getByRole("button", { name: "Services & Agents" }));
+  await user.click(await screen.findByRole("button", { name: "More actions" }));
+  await user.click(screen.getByRole("menuitem", { name: "Edit connection" }));
+  const dialog = screen.getByRole("dialog", { name: "Edit connection" });
+  const nameInput = within(dialog).getByLabelText("Connection name");
+  await user.clear(nameInput);
+  await user.type(nameInput, "Memory service renamed");
+  await user.click(within(dialog).getByRole("button", { name: "Save" }));
+  await screen.findByText("Memory service renamed");
+
+  await act(async () => resolveRetryProbe(probedUnreachable));
+  await user.click(screen.getByRole("button", { name: "Home" }));
+  expect(screen.queryByText(/Restoring previous connection/i)).toBeNull();
+  expect(
+    await screen.findByRole("button", { name: "Use this connection" }),
+  ).toBeTruthy();
+});
+
+test("does not disconnect a newly activated service when obsolete startup cleanup resolves late", async () => {
+  globalThis.localStorage.setItem("desktop-language", "en");
+  const original = verifiedStartupState();
+  const profileA = original.profiles[0];
+  const profileB = {
+    ...profileA,
+    id: "service-b",
+    name: "Service B",
+    endpoint: "https://service-b.example.com",
+  };
+  const activeA = original.active!;
+  const reportB = {
+    ...activeA.report,
+    connectionId: profileB.id,
+    connectionIdentity: {
+      value: {
+        ...activeA.report.connectionIdentity!.value!,
+        server_id: "deployment-b",
+      },
+      error: null,
+    },
+  };
+  const twoProfilesBase = {
+    ...original,
+    profiles: [profileA, profileB],
+  };
+  const disconnected = {
+    ...twoProfilesBase,
+    generation: 0,
+    active: null,
+    reports: [],
+  };
+  const probedA = { ...disconnected, reports: [activeA.report] };
+  const activatedA = {
+    ...twoProfilesBase,
+    generation: 1,
+    active: { ...activeA, generation: 1, scope: null },
+  };
+  const activatedB = {
+    ...twoProfilesBase,
+    generation: 2,
+    active: {
+      connectionId: profileB.id,
+      generation: 2,
+      report: reportB,
+      scope: null,
+    },
+  };
+
+  const networkFailure = {
+    code: "network" as const,
+    status: null,
+    requestId: null,
+    dispatched: false,
+  };
+  const unreachableReportA = {
+    ...activeA.report,
+    liveness: { value: null, error: networkFailure },
+    discovery: {
+      status: "unavailable" as const,
+      server: null,
+      error: networkFailure,
+      reason: "discovery_unavailable" as const,
+      operations: {},
+    },
+    connectionIdentity: {
+      value: null,
+      error: {
+        code: "compatibility_unverified" as const,
+        status: null,
+        requestId: null,
+        dispatched: false,
+      },
+    },
+    compatibilityVerified: false,
+    supportedOperations: [],
+  };
+  const probedUnreachableA = { ...disconnected, reports: [unreachableReportA] };
+
+  vi.mocked(desktopApi.state).mockResolvedValueOnce(twoProfilesBase);
+  const { unmount } = render(<App />);
+  await screen.findByRole("heading", { name: "Space overview" });
+  unmount();
+
+  let resolveCleanupState!: (state: DesktopState) => void;
+  const pendingCleanupState = new Promise<DesktopState>((resolve) => {
+    resolveCleanupState = resolve;
+  });
+  vi.mocked(desktopApi.state)
+    .mockResolvedValueOnce(disconnected)
+    .mockResolvedValueOnce(disconnected)
+    .mockReturnValueOnce(pendingCleanupState);
+  vi.mocked(desktopApi.check)
+    .mockResolvedValueOnce(probedUnreachableA)
+    .mockResolvedValueOnce(probedA)
+    .mockResolvedValueOnce(activatedA)
+    .mockResolvedValueOnce(activatedB);
+  vi.mocked(desktopApi.selectScope).mockRejectedValueOnce({
+    code: "invalid_response",
+  });
+
+  const user = userEvent.setup();
+  render(<App />);
+  await screen.findByRole("heading", {
+    name: "Service temporarily unreachable",
+  });
+  await user.click(screen.getByRole("button", { name: "Retry" }));
+  await vi.waitFor(() => {
+    expect(desktopApi.selectScope).toHaveBeenCalledTimes(1);
+    expect(desktopApi.state).toHaveBeenCalledTimes(4);
+  });
+
+  await user.click(screen.getByRole("button", { name: "Services & Agents" }));
+  await screen.findByText("Service B");
+  const actionButtons = screen.getAllByRole("button", { name: "More actions" });
+  await user.click(actionButtons[actionButtons.length - 1]);
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Use this connection" }),
+  );
+  await vi.waitFor(() => {
+    expect(desktopApi.check).toHaveBeenCalledWith(profileB.id, true);
+  });
+
+  await act(async () => resolveCleanupState(activatedB));
+  expect(desktopApi.disconnect).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "Home" }));
+  expect(
+    await screen.findByRole("button", { name: /Current service: Service B/ }),
+  ).toBeTruthy();
+});
 
 test.each(["endpoint", "deployment", "principal"] as const)(
   "does not restore a space after a change of %s across startup",

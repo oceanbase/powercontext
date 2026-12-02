@@ -67,7 +67,6 @@ export const messages = {
       "上次使用的记忆空间已不可访问。当前服务已通过验证，请在顶部选择其他记忆空间。",
     spacePickerUnavailableTitle: "无法选择记忆空间",
     spacePickerUnavailableHint: "此连接未提供空间选择功能。",
-    installLocalServiceAction: "在本机安装服务",
     selectScopeById: "按 ID 选择空间",
     scopeIdLabel: "空间 ID",
     scopeIdHelp: "请输入此服务上你有权访问的空间的完整 ID。",
@@ -307,7 +306,6 @@ export const messages = {
     spacePickerUnavailableTitle: "Space selection is unavailable",
     spacePickerUnavailableHint:
       "This connection does not offer a space picker.",
-    installLocalServiceAction: "Install on this computer",
     selectScopeById: "Select space by ID",
     scopeIdLabel: "Space ID",
     scopeIdHelp: "Enter the full ID of a space you can access on this service.",

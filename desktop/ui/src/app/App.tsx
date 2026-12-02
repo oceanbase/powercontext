@@ -287,6 +287,12 @@ export function App() {
               previous?.active?.connectionId === stored.connectionId
             ) {
               clearSavedStartupContext(stored.connectionId);
+              setStartupNotice((current) =>
+                current?.kind === "unreachable" &&
+                current.profileId === stored.connectionId
+                  ? null
+                  : current,
+              );
             }
           }
           if (previous?.active) {
@@ -313,12 +319,18 @@ export function App() {
     },
     [previewMode],
   );
+  const supersedeStartupLoad = useCallback(() => {
+    stateRequest.current++;
+    setStateLoading(false);
+    setStartupRestoring(false);
+    setStateError(null);
+  }, []);
   const receiveUserState = useCallback(
     (next: DesktopState) => {
-      stateRequest.current++;
+      supersedeStartupLoad();
       return receiveState(next);
     },
-    [receiveState],
+    [receiveState, supersedeStartupLoad],
   );
   const memorySubmissions = useMemorySubmissions();
   const { confirm, confirmation } = useConfirmation(language);
@@ -460,7 +472,7 @@ export function App() {
         saved,
         probedProfile,
         report,
-        probeError != null ? connectionErrorCode(probeError) : null,
+        connectionErrorCode(probeError),
       );
       if (outcome !== "matched") {
         if (outcome === "unreachable") {
@@ -510,7 +522,54 @@ export function App() {
         }
         return;
       }
-      if (request !== stateRequest.current) return;
+      if (request !== stateRequest.current) {
+        if (activated.active?.connectionId === profile.id) {
+          const current = await desktopApi.state().catch(() => null);
+          if (
+            current?.active?.connectionId === profile.id &&
+            current.active.generation === activated.active.generation
+          ) {
+            try {
+              const cleared = await desktopApi.disconnect();
+              if (cleared) receiveState(cleared);
+            } catch (disconnectError) {
+              setNativeError(disconnectError);
+              await refreshConnectionState(receiveState);
+            }
+          }
+        }
+        return;
+      }
+
+      const ownedProfileId = profile.id;
+      async function disconnectOwnedActivation(
+        refreshed: DesktopState | null,
+      ): Promise<DesktopState | null> {
+        const ownsActive =
+          refreshed != null
+            ? refreshed.active?.connectionId === ownedProfileId &&
+              refreshed.active.generation === activated.active?.generation
+            : activated.active?.connectionId === ownedProfileId;
+        if (!ownsActive) {
+          return refreshed ?? { ...activated, active: null };
+        }
+        try {
+          const disconnected = await desktopApi.disconnect();
+          if (request !== stateRequest.current) return null;
+          return (
+            disconnected ??
+            (refreshed && !refreshed.active
+              ? refreshed
+              : { ...activated, active: null })
+          );
+        } catch (disconnectError) {
+          if (request !== stateRequest.current) return null;
+          setNativeError(disconnectError);
+          const authoritative = await desktopApi.state().catch(() => null);
+          if (request !== stateRequest.current) return null;
+          return authoritative ?? refreshed ?? activated;
+        }
+      }
 
       const activatedProfile =
         activated.profiles.find((candidate) => candidate.id === profile.id) ??
@@ -529,11 +588,10 @@ export function App() {
           activatedProfile,
           activatedReport,
         );
-        const cleared = activated.active
-          ? await desktopApi.disconnect().catch(() => null)
-          : null;
-        if (request !== stateRequest.current) return;
-        const safeState = cleared ?? { ...activated, active: null };
+        const safeState = activated.active
+          ? await disconnectOwnedActivation(null)
+          : activated;
+        if (!safeState || request !== stateRequest.current) return;
         if (postOutcome === "unreachable") {
           receiveState(safeState, { preserveStartupContext: true });
           setStartupNotice({ kind: "unreachable", profileId: profile.id });
@@ -570,16 +628,28 @@ export function App() {
       } catch (scopeError) {
         if (request !== stateRequest.current) return;
         const code = connectionErrorCode(scopeError);
+        const refreshed = await desktopApi.state().catch(() => null);
+        if (request !== stateRequest.current) return;
+        const ownsActive =
+          refreshed?.active?.connectionId === profile.id &&
+          refreshed.active.generation === activated.active.generation;
         if (code === "forbidden" || code === "not_found") {
           clearSavedStartupContext(profile.id);
-          receiveState(activated);
-          setStartupNotice({ kind: "space_changed" });
+          if (ownsActive && refreshed) {
+            receiveState(refreshed);
+            setStartupNotice({ kind: "space_changed" });
+          } else {
+            receiveState(refreshed ?? { ...activated, active: null });
+            setStartupNotice({
+              kind: "confirm",
+              reason: "unverifiable",
+              preferredProfileId: profile.id,
+            });
+          }
         } else if (isRetryableStartupError(code)) {
-          const disconnected = await desktopApi.disconnect().catch(() => null);
-          if (request !== stateRequest.current) return;
-          receiveState(disconnected ?? { ...activated, active: null }, {
-            preserveStartupContext: true,
-          });
+          const safeState = await disconnectOwnedActivation(refreshed);
+          if (!safeState || request !== stateRequest.current) return;
+          receiveState(safeState, { preserveStartupContext: true });
           setStartupNotice({
             kind: "unreachable",
             profileId: profile.id,
@@ -587,17 +657,9 @@ export function App() {
           });
         } else {
           clearSavedStartupContext(profile.id);
-          const refreshed = await desktopApi.state().catch(() => null);
-          const disconnected = refreshed?.active
-            ? await desktopApi.disconnect().catch(() => null)
-            : null;
-          if (request !== stateRequest.current) return;
-          receiveState(
-            disconnected ??
-              (refreshed && !refreshed.active
-                ? refreshed
-                : { ...activated, active: null }),
-          );
+          const safeState = await disconnectOwnedActivation(refreshed);
+          if (!safeState || request !== stateRequest.current) return;
+          receiveState(safeState);
           setStartupNotice({
             kind: "confirm",
             reason:
@@ -702,7 +764,7 @@ export function App() {
       setPreviewScopeId(previewEmptyScopeId);
       return true;
     }
-    stateRequest.current++;
+    supersedeStartupLoad();
     connectionPending(true);
     setNativeError(null);
     setQuickConnectError(null);
@@ -737,7 +799,7 @@ export function App() {
     if (currentState.current?.active?.generation !== generation)
       throw { code: "stale_context" };
     if (contextPending || quickConnectPending) throw { code: "busy" };
-    stateRequest.current++;
+    supersedeStartupLoad();
     connectionPending(true);
     setNativeError(null);
     try {
