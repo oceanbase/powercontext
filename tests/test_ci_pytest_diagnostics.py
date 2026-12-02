@@ -73,30 +73,46 @@ def test_worker_timeout_retains_live_wait_before_cleanup(pytester, monkeypatch):
         import multiprocessing
         import os
 
-        from powercontext.builtin.runtime.artifact_processing import _SpawnedWorkerHandle
+        from powercontext.builtin.runtime.artifact_processing import (
+            ArtifactProcessingWorkerCompletion,
+            _SpawnedWorkerHandle,
+        )
         from tests.e2e.worker_timeout_diagnostics import record_worker_timeout
+
+        def complete_when_released(release, result):
+            with release, result:
+                release.recv()
+                result.send(ArtifactProcessingWorkerCompletion())
 
         def test_timeout(request, tmp_path):
             original = []
 
             async def scenario():
                 context = multiprocessing.get_context("spawn")
-                receiver, sender = context.Pipe(duplex=False)
-                process = context.Process(target=receiver.recv, name="diagnostic-worker")
+                release_reader, release_writer = context.Pipe(duplex=False)
+                result_reader, result_writer = context.Pipe(duplex=False)
+                process = context.Process(
+                    target=complete_when_released,
+                    args=(release_reader, result_writer),
+                    name="diagnostic-worker",
+                )
                 process.start()
-                handle = _SpawnedWorkerHandle(process, receiver)
+                release_reader.close()
+                result_writer.close()
+                handle = _SpawnedWorkerHandle(process, result_reader)
+                waiting = asyncio.Event()
 
                 async def middle_wait():
                     secret = os.environ["DIAGNOSTIC_TEST_SECRET"]
-                    await handle._join()
+                    waiting.set()
+                    assert await handle.wait() == ArtifactProcessingWorkerCompletion()
                     assert secret
 
                 async def outer_wait():
                     await middle_wait()
 
                 waiter = asyncio.create_task(outer_wait())
-                await asyncio.sleep(0)
-                await asyncio.sleep(0)
+                await waiting.wait()
                 try:
                     async with asyncio.timeout(0):
                         await asyncio.sleep(0)
@@ -105,10 +121,12 @@ def test_worker_timeout_retains_live_wait_before_cleanup(pytester, monkeypatch):
                     record_worker_timeout(request, tmp_path)
                     raise
                 finally:
-                    sender.send(None)
-                    await waiter
-                    await handle._close()
-                    sender.close()
+                    with release_writer:
+                        release_writer.send(None)
+                    try:
+                        await waiter
+                    finally:
+                        await handle.terminate()
                     (tmp_path / "cleanup-finished").touch()
 
             try:
@@ -128,15 +146,17 @@ def test_worker_timeout_retains_live_wait_before_cleanup(pytester, monkeypatch):
     snapshot = next(text for title, text in report["sections"] if "worker timeout" in title)
     assert "outer_wait" in snapshot
     assert "middle_wait" in snapshot
-    assert "_join" in snapshot
+    assert re.search(r"artifact_processing\.py:\d+ in wait\b", snapshot)
     assert "threads" in snapshot
     assert re.search(r"parent_pid=\d+", snapshot)
     assert "name=diagnostic-worker" in snapshot
-    assert re.search(r"executor threads=\d+ queued=\d+", snapshot)
+    assert re.search(r"executor threads=(?:\d+|unknown) queued=(?:\d+|unknown)", snapshot)
+    assert "worker_executor_threads=2" in snapshot
     assert "closed=False" in snapshot
     assert "close_lock_locked=False" in snapshot
     assert "cached_returncode=unknown" in snapshot
-    assert "join_task=" in snapshot
+    assert re.search(r"join_future=\d+ done=False cancelled=False", snapshot)
+    assert re.search(r"result_future=\d+ done=False cancelled=False", snapshot)
     if sys.platform == "linux":
         assert re.search(r"proc state=\w ppid=\d+ utime_ticks=\d+ stime_ticks=\d+", snapshot)
     else:
