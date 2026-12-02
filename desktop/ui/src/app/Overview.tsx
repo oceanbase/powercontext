@@ -810,6 +810,7 @@ export function QuickConnectDialog({
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [caPem, setCaPem] = useState("");
   const [submitted, setSubmitted] = useState(false);
+  const caInputRef = useRef<HTMLTextAreaElement>(null);
   const zh = language === "zh";
   const t = connectionMessages[language];
   const dialogTitle = title ?? (zh ? "连接服务" : "Connect service");
@@ -838,6 +839,12 @@ export function QuickConnectDialog({
     credential: submitted && requiresCredential && !credential.trim(),
     compatibility: submitted && !preview && !qualified,
   };
+
+  useEffect(() => {
+    if (!open || busy || !certificateError) return;
+    caInputRef.current?.focus({ preventScroll: true });
+    caInputRef.current?.scrollIntoView({ block: "center" });
+  }, [open, busy, certificateError]);
 
   async function connect() {
     if (busy || submitDisabled) return;
@@ -892,10 +899,13 @@ export function QuickConnectDialog({
       if (active?.connectionId !== profile.id)
         throw { code: "compatibility_unverified" };
       if (!active.report.compatibilityVerified) {
-        const failure = active.report.liveness.error;
-        throw failure?.code === "tls"
-          ? failure
-          : { code: "compatibility_unverified" };
+        const { discovery, connectionIdentity, liveness } = active.report;
+        const tlsError = [
+          discovery?.error,
+          connectionIdentity?.error,
+          liveness.error,
+        ].find((error) => error?.code === "tls");
+        throw tlsError ?? { code: "compatibility_unverified" };
       }
       const defaultScope = await desktopApi.defaultScope(active.generation);
       const selected = await desktopApi.selectScope(
@@ -1156,6 +1166,7 @@ export function QuickConnectDialog({
                           : "CA certificate (PEM, optional)"}
                       </FieldLabel>
                       <Textarea
+                        ref={caInputRef}
                         id="quick-connection-ca-pem"
                         value={caPem}
                         spellCheck={false}

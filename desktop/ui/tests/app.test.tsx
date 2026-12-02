@@ -21,6 +21,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -506,9 +507,42 @@ test.each(["success", "failure"] as const)(
   },
 );
 
-test.each(["https", "http"] as const)(
-  "keeps rejected CA input for correction and submits the right trust settings on %s retry",
-  async (retryScheme) => {
+const tlsFailure = { code: "tls", requestId: null, dispatched: true } as const;
+
+test.each([
+  {
+    scenario: "HTTPS retry with a liveness TLS failure",
+    tlsReport: { liveness: { value: null, error: tlsFailure } },
+  },
+  {
+    scenario: "HTTPS retry with a discovery TLS failure",
+    tlsReport: {
+      discovery: {
+        status: "unavailable",
+        server: null,
+        error: tlsFailure,
+        reason: "discovery_unavailable",
+        operations: {},
+      },
+    },
+  },
+  {
+    scenario: "HTTPS retry with a connection identity TLS failure",
+    tlsReport: {
+      discovery: {
+        status: "denied",
+        server: null,
+        error: { ...tlsFailure, code: "forbidden" },
+        reason: "discovery_denied",
+        operations: {},
+      },
+      connectionIdentity: { value: null, error: tlsFailure },
+    },
+  },
+  { scenario: "HTTP retry", tlsReport: null },
+] as const)(
+  "keeps rejected CA input for correction and submits the right trust settings on $scenario",
+  async ({ tlsReport }) => {
     globalThis.localStorage.setItem("desktop-language", "en");
     const connected = connectedMemoryState();
     connected.compatibilityProfiles = [
@@ -528,30 +562,25 @@ test.each(["https", "http"] as const)(
       active: null,
     };
     const httpsEndpoint = "https://memory.example.com";
-    const retryEndpoint =
-      retryScheme === "https" ? httpsEndpoint : "http://127.0.0.1:8000";
+    const retryEndpoint = tlsReport ? httpsEndpoint : "http://127.0.0.1:8000";
     const certificate =
       "-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----";
     vi.mocked(desktopApi.state).mockResolvedValue(disconnected);
     vi.mocked(desktopApi.save)
       .mockRejectedValueOnce({ code: "invalid_certificate" })
       .mockResolvedValue({ ...connected, active: null });
-    if (retryScheme === "https") {
+    if (tlsReport) {
       const active = connected.active!;
+      const report = {
+        ...active.report,
+        compatibilityVerified: false,
+        supportedOperations: [],
+        ...tlsReport,
+      };
       vi.mocked(desktopApi.check).mockResolvedValueOnce({
         ...connected,
-        active: {
-          ...active,
-          scope: null,
-          report: {
-            ...active.report,
-            compatibilityVerified: false,
-            liveness: {
-              value: null,
-              error: { code: "tls", requestId: null, dispatched: false },
-            },
-          },
-        },
+        reports: [report],
+        active: { ...active, scope: null, report },
       });
     }
     vi.mocked(desktopApi.check).mockResolvedValueOnce(connected);
@@ -606,9 +635,10 @@ test.each(["https", "http"] as const)(
     expect(advanced.getAttribute("aria-expanded")).toBe("true");
     expect(caField.getAttribute("aria-invalid")).toBe("true");
     expect(caField.value).toBe("invalid certificate");
+    await waitFor(() => expect(document.activeElement).toBe(caField));
 
     fireEvent.change(caField, { target: { value: certificate } });
-    if (retryScheme === "http") {
+    if (!tlsReport) {
       fireEvent.change(address, { target: { value: retryEndpoint } });
       expect(
         dialog.queryByRole("button", { name: "Advanced settings" }),
@@ -620,11 +650,11 @@ test.each(["https", "http"] as const)(
       2,
       expect.objectContaining({
         endpoint: retryEndpoint,
-        caPem: retryScheme === "https" ? certificate : null,
+        caPem: tlsReport ? certificate : null,
       }),
     );
     expect(desktopApi.check).toHaveBeenCalledWith("memory-service", true);
-    if (retryScheme === "https") {
+    if (tlsReport) {
       expect(
         await dialog.findByText("Certificate or hostname verification failed."),
       ).toBeTruthy();
