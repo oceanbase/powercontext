@@ -1263,6 +1263,8 @@ function UsageDashboard({ state, language, contextPending, onState }: Props) {
       });
     return () => {
       request.current++;
+      // The canceled read no longer owns the busy flag.
+      setBusy(false);
       void desktopApi.cancelStats(generation).catch(() => {});
     };
   }, [enabled, generation, handleReadFailure, period, preview, reload]);

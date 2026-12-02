@@ -715,7 +715,11 @@ test("keeps the current space and its statistics when the target space denies ac
   );
 });
 
-test.each(["statistics read", "space switch"] as const)(
+test.each([
+  "statistics read",
+  "space switch",
+  "space switch with statistics pending",
+] as const)(
   "Retry read restores the original space after a transient %s failure",
   async (action) => {
     globalThis.localStorage.setItem("desktop-language", "en");
@@ -760,10 +764,18 @@ test.each(["statistics read", "space switch"] as const)(
       );
     }
 
+    if (action === "space switch with statistics pending") {
+      vi.mocked(desktopApi.stats).mockImplementationOnce(
+        () => new Promise<ExactScopeStatistics>(() => {}),
+      );
+    }
+
     const user = userEvent.setup();
     render(<App />);
-    if (action === "space switch") {
-      expect(await screen.findByText("12")).toBeTruthy();
+    if (action !== "statistics read") {
+      await screen.findByText(
+        action === "space switch" ? "12" : "Loading statistics for this Scope…",
+      );
       await selectOtherSpace(user, connected);
     }
     await screen.findByText(
