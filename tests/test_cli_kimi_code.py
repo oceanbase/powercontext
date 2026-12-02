@@ -473,7 +473,7 @@ def test_incompatible_batch_profile_is_rejected_before_any_agent_writes(kimi_hom
         create_cli(), [*command, "kimi-code", "dsh", "--scope-id", "scope-test", "--profile", "full"]
     )
     assert result.exit_code == 2, result.output
-    assert "dsh profile must be one of" in unstyle(result.output)
+    assert "set them up separately" in unstyle(result.output)
     assert not (kimi_home / "plugins/installed.json").exists()
 
 
@@ -492,7 +492,7 @@ def test_mixed_doctor_scopes_profile_to_dsh_and_preserves_saved_kimi_profile(
     monkeypatch.setattr(
         dsh.DshInstaller,
         "verify",
-        lambda self: {"profile": Diagnostic(DiagnosticStatus.OK, self.dsh_target.profile.value)},
+        lambda self: {"profile": Diagnostic(DiagnosticStatus.OK, self.dsh_target.profile)},
     )
     monkeypatch.setattr(
         native_transport, "resolve_host_transport", lambda host, **options: ("https://memory.example.test", False)

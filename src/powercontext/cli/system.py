@@ -219,8 +219,8 @@ def _remove_agents(
     dsh_command: Path | None,
     json_output: bool,
 ) -> None:
-    from powercontext.cli.dsh_runtime import DshTarget
-    from powercontext.cli.hosts import report_agents, select_hosts
+    from powercontext.cli.dsh_runtime import DshTarget, dsh_profile_name, saved_dsh_target
+    from powercontext.cli.hosts import report_agents, select_hosts, validate_native_options
     from powercontext.cli.installation import remove
     from powercontext.client.transport_policy import load_client_settings
 
@@ -237,17 +237,13 @@ def _remove_agents(
     selected = select_hosts(agents, json_output=json_output)
     if (profile is not None or dsh_command is not None) and "dsh" not in selected:
         raise typer.BadParameter("--profile and --dsh-command with --remove select a DSH profile; select dsh")  # noqa: TRY003
-    try:
-        dsh_profile = DshProfile(profile) if profile is not None else None
-    except ValueError as error:
-        choices = ", ".join(item.value for item in DshProfile)
-        raise typer.BadParameter(f"dsh profile must be one of: {choices}", param_hint="--profile") from error  # noqa: TRY003
+    validate_native_options(("dsh",) if profile is not None else (), profile=profile)
 
     def complete(host: str) -> dict[str, Any]:
         if host != "dsh":
             return remove(host)
-        saved = load_client_settings("dsh").get("profile", DshProfile.WEB)
-        target = DshTarget(dsh_profile or DshProfile(saved), str(dsh_command) if dsh_command is not None else None)
+        saved = saved_dsh_target(load_client_settings("dsh")).get("profile", DshProfile.WEB)
+        target = DshTarget(dsh_profile_name(profile or saved), str(dsh_command) if dsh_command is not None else None)
         return remove(host, dsh_target=target)
 
     report_agents(selected, complete, json_output=json_output)
@@ -331,7 +327,7 @@ def setup_agents(
         native = native_options(host, **options)
         pet_setup: dict[str, Any] = {}
         if host == "dsh":
-            native["dsh_target"] = resolve_dsh_target(DshProfile(profile) if profile is not None else None, dsh_command)
+            native["dsh_target"] = resolve_dsh_target(profile, dsh_command)
             if dsh_pet_memory == "off":
                 from powercontext.cli.dsh_pet import disable_pet_memory
 
@@ -371,7 +367,7 @@ def doctor(
     allow_insecure_http: HttpOption = None,
     json_output: JsonOption = False,
     profile: Annotated[
-        DshProfile | None, typer.Option(help="DSH profile; defaults to the saved profile or web.")
+        str | None, typer.Option(help="DSH profile; defaults to the profile saved for this DSH home, or web.")
     ] = None,
     dsh_command: Annotated[Path | None, typer.Option(help="DSH launcher path.")] = None,
     minimax_data_dir: Annotated[
@@ -406,7 +402,15 @@ def doctor(
             configured = saved.get("hosts") if isinstance(saved, dict) else None
             if not isinstance(saved, dict) or saved.get("version") != 1 or not isinstance(configured, dict):
                 raise ValueError  # noqa: TRY301 - invalid saved connections.
-            agents = [name for name in configured if name in installers()]
+            from powercontext.cli.dsh_runtime import dsh_home_recorded
+
+            # Another DSH home's record is that home's connection; check it by running doctor with its DSH_HOME.
+            agents = [
+                name
+                for name in configured
+                if name in installers()
+                and (name != "dsh" or not isinstance(configured[name], dict) or dsh_home_recorded(configured[name]))
+            ]
         except (OSError, ValueError) as error:
             raise typer.BadParameter("Cannot read saved agent connections") from error  # noqa: TRY003 - CLI input validation.
     options = {
@@ -424,6 +428,7 @@ def doctor(
     validate_native_options(selected, **options)
     if profile is not None and "dsh" not in selected:
         raise typer.BadParameter("Doctor --profile requires selecting dsh")  # noqa: TRY003
+    validate_native_options(("dsh",) if profile is not None else (), profile=profile)
     if not selected:
         checks = run_diagnostics(server_url=server_url, allow_insecure_http=allow_insecure_http)
         _write_diagnostics(checks, json_output=json_output)

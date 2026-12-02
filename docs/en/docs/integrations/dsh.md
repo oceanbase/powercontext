@@ -64,8 +64,8 @@ the Server from the same ref as well, and restart DSH after reinstalling the plu
 `hosts.dsh.result.plugin_path` and run `git -C <plugin_path> rev-parse HEAD` to record the plugin commit;
 record the Server checkout commit separately.
 
-`powercontext setup dsh` asks for `web` or `desktop` in an interactive terminal. Without a terminal, or with
-`--json`, an omitted profile defaults to `web`. Explicit selection never prompts:
+Without `--profile`, setup, doctor, and removal use the profile saved for the selected DSH home, or `web` when that
+home has none. Select a profile explicitly with `--profile`:
 
 ```bash
 powercontext setup dsh --profile web
@@ -73,10 +73,14 @@ powercontext setup dsh --profile desktop
 powercontext doctor dsh --profile desktop
 ```
 
-Web installs under `$DSH_HOME/profiles/web`; Desktop installs under `$DSH_HOME/profiles/desktop`
-(`DSH_HOME` defaults to `~/.dsh`). Setup calls `dsh plugin --profile <profile> add`, which installs the package
-and enables its bundle in that profile's `package.json`. The bundle supplies its own patch. Setup preserves
-both profiles' user `cordis.patch.yml` files and does not enable the plugin in the other profile.
+Each profile installs under `$DSH_HOME/profiles/<profile>` (`DSH_HOME` defaults to `~/.dsh`). Setup calls
+`dsh plugin --profile <profile> add`, which installs the package and enables its bundle in that profile's
+`package.json`. The bundle supplies its own patch. Setup preserves every profile's user `cordis.patch.yml` and does
+not enable the plugin in other profiles.
+
+Profiles other than `desktop`, such as `tui` or a profile that another application creates, are set up the way Web
+is: through the npm/pnpm `dsh` on PATH, or the command that `--dsh-command` names. A profile name starts with a
+letter or digit and contains only letters, digits, `.`, `_`, and `-`.
 
 Desktop requires its **Desktop-installed command**, not npm/pnpm dsh. Open Desktop once to initialize its
 profile, use **Manage dsh Command…** to install the command, open a new terminal, then fully quit Desktop
@@ -93,9 +97,10 @@ unpackaged development launchers are not. Desktop inspection uses the applicatio
 configuration APIs without booting plugins. Registration success does not establish running-host readiness:
 reopen Desktop and run `/pc doctor`. Setup does not start the Server or quit Desktop for you.
 
-Saved `hosts.dsh` connection settings and `$DSH_HOME/powercontext/credentials.json` are shared between Web
-and Desktop. Use the same Server for both; changing the shared URL affects either profile that has no native
-override. Credentials remain bound to their saved Server URL. Install into each profile separately if you use both.
+The profiles of one DSH home share the saved `hosts.dsh` connection settings and
+`$DSH_HOME/powercontext/credentials.json`. Use the same Server for all of them; changing the shared URL affects every
+profile that has no native override. Credentials remain bound to their saved Server URL. Install into each profile
+separately if you use more than one.
 
 Existing UI and model patches can remain in place. Setup checks the composed PowerContext connection settings;
 see [remote connection configuration](../operate/connect-remote-server.md) for conflicts and dynamic configuration limits.
@@ -108,7 +113,8 @@ Enabled include files must already exist. Cycles, unsupported file types or URLs
 and unverifiable group children fail before connection settings or credentials are saved.
 
 An unset, empty, or whitespace-only `DSH_HOME` selects `~/.dsh`. A nonblank path keeps its leading and trailing
-spaces. These rules apply to configuration inspection, stored credentials, and plugin dependency lookup.
+spaces. These rules apply to configuration inspection, stored credentials, plugin dependency lookup, and the saved
+record that setup, doctor, and removal use.
 
 Setup does not start the Server. Restart DSH after installation.
 The model-facing PowerContext surface is registered through DSH's native `@deepseek-ai/dsh-mcp-client`.
@@ -126,6 +132,45 @@ than treating it as a Server error. The same report includes Server diagnostics,
 `hosts.dsh.checks`, start or correct the selected Server, and rerun `powercontext doctor dsh --json`. This command
 includes separate Server probes; registration itself does not prove running-session connectivity. Restart DSH and
 use `/pc doctor` to verify the active session.
+
+### Other DSH homes
+
+An application can run DSH with its own `DSH_HOME`. Run setup, doctor, and removal with the same `DSH_HOME` to
+connect, check, or disconnect that home:
+
+```bash
+DSH_HOME="$HOME/Library/Application Support/Example/dsh" powercontext setup dsh --profile example-acp
+DSH_HOME="$HOME/Library/Application Support/Example/dsh" powercontext doctor dsh
+DSH_HOME="$HOME/Library/Application Support/Example/dsh" powercontext setup dsh --remove
+```
+
+Each home keeps its own Skill, credential, and saved profile and DSH command, so connecting one home does not
+replace another home's connection. The Server URL and HTTP consent in `hosts.dsh` stay shared by every home,
+because the plugin reads them without knowing its home. Run each command with the DSH command that manages that
+home on PATH, or pass `--dsh-command`. `powercontext doctor` without agent names checks DSH only when the selected
+home has a record, so another home's connection does not show up as a failed check of `~/.dsh`.
+
+The Client settings record the default home `~/.dsh` in the top-level `profile` and `dsh_command` fields of
+`hosts.dsh`, which earlier releases also read. Every other home has a record under `hosts.dsh.homes`, keyed by
+its resolved absolute path:
+
+```json
+{
+  "server_url": "http://127.0.0.1:8000",
+  "allow_insecure_http": false,
+  "profile": "web",
+  "dsh_command": null,
+  "homes": {
+    "/Users/me/Library/Application Support/Example/dsh": {"profile": "example-acp", "dsh_command": null}
+  }
+}
+```
+
+The top-level fields always belong to the default home, including a record from an earlier release that has no
+`homes`, or only the Server URL. A record that an earlier release saved while `DSH_HOME` named another directory is
+therefore read as the default home's. To record that home, rerun `powercontext setup dsh` with that `DSH_HOME` and
+the same `--profile`, plus `--dsh-command` if the original setup used one; without `--profile`, setup records `web`
+for a home that has no record.
 
 ## Start the Server and the host
 
@@ -792,21 +837,23 @@ powercontext setup dsh --remove
 powercontext setup dsh --remove --profile desktop
 ```
 
-Removal applies to the saved profile, or to the profile that `--profile` selects. It unregisters `powercontext-dsh`, and
-`powercontext-dsh-pet` when registered, with `dsh plugin --profile <profile> remove`, then deletes the package link and
-any source checkout that setup cloned. A checkout that anything else still links to stays: another package in any DSH
-profile, including this one, an entry in OpenCode's TUI config, or a Codex or Claude Code marketplace set up with
-`--source` pointing into it. So does any checkout while another agent's configuration can't be read, and the result
-names what kept it. The profile's `cordis.patch.yml` and the dsh-pet memory state stay. Fully quit DSH Desktop before
-removing the plugin from its profile.
+Removal applies to the selected DSH home: to the profile saved for that home, or to the profile that `--profile`
+selects. It unregisters `powercontext-dsh`, and `powercontext-dsh-pet` when registered, with
+`dsh plugin --profile <profile> remove`, then deletes the package link and any source checkout that setup cloned.
+A checkout that anything else still links to stays: another package in any DSH profile of this home or another
+saved home, including this profile, an entry in OpenCode's TUI config, or a Codex or Claude Code marketplace set up
+with `--source` pointing into it. So does any checkout while another agent's configuration can't be read, and the
+result names what kept it. The profile's `cordis.patch.yml` and the dsh-pet memory state stay. Fully quit DSH
+Desktop before removing the plugin from its profile.
 
-While another profile still registers the plugin, the shared Skill, the stored credential, and the saved connection
-stay; the result names each such profile and the command that removes it. They also stay while another profile's
-manifest can't be read; the result names the manifest, so fix or delete that profile and run removal again. If the
-profile's DSH command is unavailable, removal still deletes PowerContext's files and shared state and prints the
-`dsh plugin` commands to run later. For the Desktop profile, run them with the Desktop-installed dsh, or rerun removal
-with `--dsh-command /path/to/Desktop/resources/runtime/cli/bin/dsh` (`dsh.cmd` on Windows). See
-[CLI](../develop/interfaces.md#cli) for what removal keeps.
+While another profile of the same home still registers the plugin, the home's Skill, stored credential, and saved
+record stay; the result names each such profile and the command that removes it. They also stay while another
+profile's manifest can't be read; the result names the manifest, so fix or delete that profile and run removal
+again. Removing the last profile of a home drops that home's record; the shared Server URL and HTTP consent go only
+with the last home's record. If the profile's DSH command is unavailable, removal still deletes PowerContext's files
+and shared state and prints the `dsh plugin` commands to run later. For the Desktop profile, run them with the
+Desktop-installed dsh, or rerun removal with `--dsh-command /path/to/Desktop/resources/runtime/cli/bin/dsh`
+(`dsh.cmd` on Windows). See [CLI](../develop/interfaces.md#cli) for what removal keeps.
 
 ## Environment variables
 

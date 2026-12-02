@@ -101,9 +101,22 @@ def load_client_settings(host: str) -> dict[str, Any]:
 
 def _host_target_settings(host: str, saved: dict[str, Any]) -> dict[str, Any]:
     """Keep saved target identity separate from connection and credential settings."""
-    if host == "dsh" and "profile" in saved:
-        return {"profile": saved["profile"], "dsh_command": saved.get("dsh_command")}
-    result = {}
+    result: dict[str, Any] = {}
+    if host == "dsh":
+        # The top-level record belongs to the default DSH home; ``homes`` holds one record per other home.
+        homes = saved.get("homes", {})
+        if not isinstance(homes, dict) or not all(
+            isinstance(record, dict) and isinstance(record.get("profile"), str) for record in homes.values()
+        ):
+            raise ValueError("Saved DSH homes must map each home to an object with a profile")  # noqa: TRY003
+        if "profile" in saved:
+            result.update(profile=saved["profile"], dsh_command=saved.get("dsh_command"))
+        if homes:
+            result["homes"] = {
+                key: {"profile": record["profile"], "dsh_command": record.get("dsh_command")}
+                for key, record in homes.items()
+            }
+        return result
     if host == "minimax":
         for name in ("minimax_data_dir", "minimax_command"):
             value = saved.get(name)

@@ -18,6 +18,7 @@ import json
 import os
 import shutil
 from pathlib import Path
+from typing import Any
 from unittest.mock import Mock
 
 import httpx
@@ -358,3 +359,140 @@ def test_macos_launcher_resolves_its_signed_runtime(tmp_path):
     assert runtime is not None
     assert runtime.electron == electron
     assert str(runtime.anchor).endswith(str(Path("app.asar/dsh/node_modules/@deepseek-ai/dsh/package.json")))
+
+
+@pytest.fixture
+def dsh_homes(tmp_path, monkeypatch, setup_boundary, server_checks):
+    """The user's default ``~/.dsh`` and a Lody-style provider home, served by one fake DSH CLI.
+
+    The fake CLI keeps registrations in the profile manifest of whichever home ``DSH_HOME`` selects, as DSH does.
+    """
+    from powercontext.cli import dsh_pet
+    from powercontext.cli.dsh_runtime import dsh_home
+
+    plugin, run, inspect = setup_boundary
+    inspect.return_value = {"memoryProtocol": "atomic-artifact-v1"}
+    monkeypatch.setattr(dsh_pet, "read_dsh_settings", inspect)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("DSH_HOME")
+
+    def manifest(profile: str) -> Path:
+        return dsh_home() / "profiles" / profile / "package.json"
+
+    def native(*arguments: str, executable: str | None = None) -> str:
+        match arguments:
+            case ("plugin", "--profile", profile, "add", package):
+                path = manifest(profile)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+                data.setdefault("dependencies", {})["powercontext-dsh"] = f"link:{package}"
+                path.write_text(json.dumps(data), encoding="utf-8")
+            case ("plugin", "--profile", profile, "remove", name):
+                data = json.loads(manifest(profile).read_text(encoding="utf-8"))
+                del data["dependencies"][name]
+                manifest(profile).write_text(json.dumps(data), encoding="utf-8")
+            case ("--profile", profile, "--dump-config"):
+                return "plugins:\n  - id: powercontext-dsh\n" if registered(profile) else "plugins: []\n"
+            case _:
+                raise AssertionError(arguments)
+        return ""
+
+    def registered(profile: str) -> bool:
+        path = manifest(profile)
+        return path.exists() and "powercontext-dsh" in json.loads(path.read_text(encoding="utf-8"))["dependencies"]
+
+    run.side_effect = native
+    provider = tmp_path / "Lody" / "dsh" / "providers" / "powercontext"
+    return plugin, provider, registered
+
+
+def _dsh(*arguments: str) -> dict[str, Any]:
+    result = CliRunner().invoke(create_cli(), list(arguments))
+    assert result.exit_code == 0, result.output
+    return json.loads(result.stdout)["hosts"]["dsh"]
+
+
+def _saved_dsh() -> dict[str, Any]:
+    return json.loads(Path(os.environ["POWERCONTEXT_CLIENT_CONFIG_FILE"]).read_text(encoding="utf-8"))["hosts"]["dsh"]
+
+
+def test_custom_profile_in_another_dsh_home_sets_up_checks_and_removes(dsh_homes, tmp_path, monkeypatch):
+    plugin, provider, registered = dsh_homes
+    monkeypatch.setenv("DSH_HOME", str(provider))
+
+    row = _dsh("setup", "dsh", "--profile", "lody-acp", "--source", str(plugin), "--json")
+
+    assert row["result"]["profile"] == "lody-acp"
+    assert row["result"]["profile_dir"] == str(provider / "profiles" / "lody-acp")
+    assert row["checks"]["plugin"]["checks"]["registration"] == "present"
+    assert registered("lody-acp")
+    assert not (tmp_path / ".dsh").exists()
+    saved = _saved_dsh()
+    assert "profile" not in saved
+    assert saved["homes"] == {str(provider.resolve()): {"profile": "lody-acp", "dsh_command": None}}
+
+    plugin_check = _dsh("doctor", "--json")["checks"]["plugin"]
+    assert plugin_check["checks"]["registration"] == "present"
+    assert "registered in DSH profile lody-acp" in plugin_check["detail"]
+    monkeypatch.delenv("DSH_HOME")
+    # The user's own ~/.dsh has no connection, so their saved-connection doctor leaves DSH out.
+    assert "hosts" not in json.loads(CliRunner().invoke(create_cli(), ["doctor", "--json"]).stdout)
+    monkeypatch.setenv("DSH_HOME", str(provider))
+
+    row = _dsh("setup", "dsh", "--remove", "--json")
+
+    assert row["removal"] == "removed"
+    assert not registered("lody-acp")
+    assert not (provider / "skills" / "powercontext-project-context").exists()
+    assert "dsh" not in json.loads(Path(os.environ["POWERCONTEXT_CLIENT_CONFIG_FILE"]).read_text())["hosts"]
+
+
+def test_default_and_provider_homes_keep_separate_connections(dsh_homes, monkeypatch):
+    plugin, provider, registered = dsh_homes
+    _dsh("setup", "dsh", "--profile", "web", "--source", str(plugin), "--json")
+    write_stored_authorization(credential_path("dsh"), server_url="http://127.0.0.1:8000", value="user-token")
+    user = _saved_dsh()
+    monkeypatch.setenv("DSH_HOME", str(provider))
+    _dsh("setup", "dsh", "--profile", "lody-acp", "--source", str(plugin), "--json")
+    write_stored_authorization(credential_path("dsh"), server_url="http://127.0.0.1:8000", value="provider-token")
+
+    assert _saved_dsh() == {**user, "homes": {str(provider.resolve()): {"profile": "lody-acp", "dsh_command": None}}}
+    assert "DSH profile lody-acp" in _dsh("doctor", "dsh", "--json")["checks"]["plugin"]["detail"]
+    monkeypatch.delenv("DSH_HOME")
+    assert "the Web profile" in _dsh("doctor", "dsh", "--json")["checks"]["plugin"]["detail"]
+
+    monkeypatch.setenv("DSH_HOME", str(provider))
+    row = _dsh("setup", "dsh", "--remove", "--json")
+
+    assert row["removal"] == "removed"
+    assert not registered("lody-acp")
+    assert not credential_path("dsh").exists()
+    assert _saved_dsh() == user
+    monkeypatch.delenv("DSH_HOME")
+    assert registered("web")
+    assert credential_path("dsh").is_file()
+    assert _dsh("doctor", "dsh", "--json")["checks"]["plugin"]["checks"]["registration"] == "present"
+
+
+@pytest.mark.parametrize(
+    "record",
+    [{"profile": "desktop", "dsh_command": "/Applications/dsh"}, {}],
+    ids=["profile-without-home", "endpoint-only"],
+)
+def test_a_record_without_a_home_stays_the_default_home_connection(dsh_homes, monkeypatch, record):
+    plugin, provider, _ = dsh_homes
+    path = Path(os.environ["POWERCONTEXT_CLIENT_CONFIG_FILE"])
+    legacy = {"server_url": "http://127.0.0.1:8000", "allow_insecure_http": False, **record}
+    path.write_text(json.dumps({"version": 1, "hosts": {"dsh": legacy}}), encoding="utf-8")
+    monkeypatch.setenv("DSH_HOME", str(provider))
+
+    # The provider home has no record of its own, so removal there neither reads nor drops the default home's.
+    assert _dsh("setup", "dsh", "--remove", "--json")["removal"] == "not_set_up"
+    assert _saved_dsh() == legacy
+
+    _dsh("setup", "dsh", "--profile", "lody-acp", "--source", str(plugin), "--json")
+    default = {**legacy, "profile": legacy.get("profile", "web")}
+    assert _saved_dsh() == {**default, "homes": {str(provider.resolve()): {"profile": "lody-acp", "dsh_command": None}}}
+
+    assert _dsh("setup", "dsh", "--remove", "--json")["removal"] == "removed"
+    assert _saved_dsh() == default
