@@ -1483,7 +1483,7 @@ jobs:
         with:
           shared-cache: 'true'
 
-      - uses: jdx/mise-action@8418fedb1110381a0d3ba51a7a415d7c1b884550 # v5.2.2
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
       - name: Install the pinned Claude Code host
         # The main package's install script only links this platform binary over a stub; install the binary package
         # directly, without running scripts.
@@ -1684,7 +1684,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up website tools
-        uses: jdx/mise-action@d5574b52816a478f9d4e6529a3f6ff17a8a36785 # v5.2.8
+        uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
 
       - name: Cache website dependencies
         uses: ./.github/actions/cache-pnpm
@@ -1882,6 +1882,21 @@ jobs:
     with:
       suites: ${{ needs.quality.outputs.suites }}
 
+  knowledge-base-evaluation:
+    needs: [quality, tests]
+    if: ${{ !cancelled() && needs.quality.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.tests.result) && (fromJSON(needs.quality.outputs.suites || '{}').knowledge_base) }}
+    runs-on: powercontext-ci-light
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-python-env
+        with:
+          python-version: '3.12.14'
+          sync-args: --no-default-groups --extra knowledge-base --extra knowledge-base-formats
+      - name: Verify the knowledge-base evaluation baseline
+        run: uv run --no-sync python -m evaluation.knowledge_base dry-run
+
   knowledge-base:
     needs: [quality, tests]
     if: ${{ !cancelled() && needs.quality.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.tests.result) && (fromJSON(needs.quality.outputs.suites || '{}').knowledge_base) }}
@@ -1975,6 +1990,7 @@ jobs:
   ci-result:
     name: CI result
     needs:
+      - knowledge-base-evaluation
       - seekdb-managed-startup
       - upgrade-acceptance
       - upgrade-release-gate

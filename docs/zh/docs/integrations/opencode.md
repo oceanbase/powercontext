@@ -105,21 +105,15 @@ OpenCode 的每一轮准备并注入上下文；独立运行的 gateway 需要�
 OpenCode 总是发送流式请求。指向 gateway `/gateway/v1` 的 OpenCode provider 请使用 `@ai-sdk/openai`，它使用
 Responses 路由。gateway 以非流式方式向上游模型请求 Responses 结果，再把放行的结果以流式重放，因此在 Core 的任何
 [隐私模式](../operate/inference-protection.md#配置受支持的目标)下，流式都不会阻止这一轮完成或被采集。enforcing 模式的
-Core 仍会执行它的其他请求和响应规则。`@ai-sdk/openai-compatible` 使用 Chat Completions 路由，需要单独配置包含
-`openai-chat` 协议的 Core target profile。
+Core 仍会执行它的其他请求和响应规则。`@ai-sdk/openai-compatible` 使用 Chat Completions 路由。
 enforcing 模式的 Core 会扣留流式 Chat Completions 响应，gateway 返回 HTTP 400。非 enforcing 模式的 Core
 （包括默认的 `disabled` 模式）下，gateway 会原样放行流式响应。设置 `PC_GATEWAY_SEDIMENT=on` 后，
 gateway 还会拼接终止流式响应中的助手文本，并采集已完成的回合。
 
-`@ai-sdk/openai-compatible` 使用 Chat 路由，需要将 `PC_GATEWAY_UPSTREAM_PROFILE` 设为 Core 中 endpoint、
-`openai-chat` 协议和模型均匹配的目标 profile。`@ai-sdk/openai` 使用 Responses 路由，需要将
-`PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` 设为对应的 `openai-responses` 目标；Chat 设置不会启用 Responses。未设置
-Responses profile 时，请求返回 HTTP 501 `responses_route_disabled`。不要设置 `PC_GATEWAY_UPSTREAM_URL*`，这些旧变量会导致
-启动失败。Core 访问控制必须为 `enforced`，`PC_GATEWAY_CORE_TOKEN` 必须代表已认证的服务主体；即使监听回环地址也必须
-配置非空 `PC_GATEWAY_API_KEY`。在客户端通过 `X-PowerContext-Scope-ID` 选择的每个 Scope 上授予 `gateway.user`，
-而不只是 `PC_GATEWAY_DEFAULT_SCOPE`；并在 `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID` 对应的 Server resource 上
-授予 `server.observer`（默认 ID 为 `powercontext`）。本指南开启了采集，因此还需授予
-`scope.contributor` 替代 `scope.viewer`。详见[网关认证与目标要求](../operate/deploy-server.md#网关模型目标)。
+在任何隐私模式下（包括 `disabled`），Core 都需要为 `PC_GATEWAY_UPSTREAM_PROFILE` 指定的 profile（未设置时为
+`default`）配置目标。没有目标时，Core 以 `target_unsupported` 扣留每个请求，gateway 对两条路由上的每一轮都返回
+HTTP 400，而不只是流式的 Chat Completions 轮次。gateway 响应体的 `reason_codes` 字段写明原因，可据此区分这两种情况。
+见[配置受支持的目标](../operate/inference-protection.md#配置受支持的目标)。
 
 ## 验证安装
 
@@ -141,6 +135,20 @@ powercontext doctor opencode
 
 集成专用 doctor 会检查 OpenCode 版本、解析后的插件配置和 PowerContext 所有的 Skill。Server 状态由默认
 doctor 单独检查；Server 不可用不会阻止 OpenCode 正常工作。
+
+## 移除插件
+
+```bash
+powercontext setup opencode --remove
+```
+
+该命令删除 setup 安装在 OpenCode 配置目录中的插件和 Skill、`tui.json` 或 `tui.jsonc` 中的 PowerContext 条目、
+setup 克隆的源码 checkout，以及已保存的凭据和 OpenCode 连接。该文件中的其他条目和注释会保留。
+其他链接仍指向的 checkout 会保留：该文件中的其他条目、DSH profile 中的 package，
+或用 `--source` 指向它的 Codex、Claude Code marketplace。
+无法读取其他 Agent 的配置时，checkout 也会保留，结果会说明保留的原因。
+如果 `PATH` 中没有 OpenCode CLI，移除就找不到配置目录；
+它仍会删除已保存的凭据和连接，结果会说明还剩哪些内容。移除会保留哪些内容见 [CLI](../develop/interfaces.md#cli)。
 
 ## 自动输入隐私
 

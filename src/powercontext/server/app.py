@@ -22,6 +22,7 @@ import binascii
 import ipaddress
 import json
 import logging
+import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
 from copy import deepcopy
@@ -30,7 +31,7 @@ from functools import partial, wraps
 from hashlib import sha256
 from time import perf_counter
 from typing import TYPE_CHECKING, Annotated, Any, Literal, Protocol, TypeVar, cast
-from urllib.parse import quote, unquote
+from urllib.parse import quote
 from uuid import uuid4
 
 import rfc8785
@@ -38,14 +39,12 @@ from fastapi import Depends, FastAPI, Header, Path, Query, Request, Response, st
 from fastapi import Path as PathParameter
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from fastapi.routing import APIRoute
 from opentelemetry.trace import SpanKind
 from pydantic import JsonValue
 from pydantic import ValidationError as PydanticValidationError
 from scalar_fastapi import AgentScalarConfig, get_scalar_api_reference
 from starlette.middleware import Middleware
-from starlette.routing import Match
-from starlette.types import ASGIApp, Lifespan, Scope
+from starlette.types import ASGIApp, Lifespan
 from typing_extensions import override
 
 from powercontext._logging import error_category, log_context, log_safely
@@ -237,6 +236,7 @@ from powercontext.builtin.persistence.errors import (
 )
 from powercontext.builtin.persistence.skill_publications import SkillPublication
 from powercontext.builtin.persistence.source_collection import SourceCollectionError
+from powercontext.builtin.processing_status import ProcessingStatusApplication
 from powercontext.builtin.publication import (
     ArtifactPublicationApplication,
     ArtifactPublicationConflictError,
@@ -499,6 +499,7 @@ from powercontext.http import (
     ArtifactGovernanceResponse,
     ArtifactHandleBinding,
     ArtifactPage,
+    ArtifactProcessingStatusResponse,
     ArtifactReadFamily,
     ArtifactReference,
     ArtifactRendering,
@@ -843,6 +844,7 @@ from powercontext.http._generated.operations import (
     GET_ACCESS_PRINCIPAL,
     GET_ARTIFACT,
     GET_ARTIFACT_GOVERNANCE,
+    GET_ARTIFACT_PROCESSING_STATUS,
     GET_ARTIFACT_RENDERING,
     GET_ARTIFACT_REVISION,
     GET_ARTIFACT_TAGS,
@@ -955,7 +957,12 @@ from powercontext.http._generated.operations import (
     Operation,
 )
 from powercontext.http._generated.schema import OPENAPI_SCHEMA
-from powercontext.limits import MAX_SOURCE_CONTENT_CHARS, MAX_SOURCE_CONTENT_CHARS_CEILING
+from powercontext.limits import (
+    MAX_QUERY_TAG_LABELS_CEILING,
+    MAX_SOURCE_CONTENT_CHARS,
+    MAX_SOURCE_CONTENT_CHARS_CEILING,
+    TagLimits,
+)
 from powercontext.server import mapping
 from powercontext.server.artifact_read_observation import observe_artifact_read
 from powercontext.server.atomic_memory import add_atomic_memory_routes
@@ -981,8 +988,10 @@ from powercontext.server.ownership import (
     plan_ownership_migration,
 )
 from powercontext.server.plugins import PluginManager
+from powercontext.server.processing_status import ProcessingStatusCacheControl, processing_status_response
 from powercontext.server.request_id import REQUEST_ID_HEADER, HttpRequestIdMiddleware
 from powercontext.server.retrieval_observation import observe_retrieval
+from powercontext.server.routing import EncodedPathAPIRoute
 from powercontext.server.tracing import request_id_from_span
 from powercontext.sources import ConnectorBinding as RuntimeConnectorBinding
 from powercontext.sources import SourceDefinitionManifest as RuntimeSourceDefinitionManifest
@@ -1485,13 +1494,14 @@ class _ServerApp(FastAPI):
         for middleware in self.user_middleware:
             if middleware.cls is HttpMetricsMiddleware:
                 # ServerErrorMiddleware sends unhandled-error responses outside user middleware.
-                return HttpResponseMetricsMiddleware(
+                stack = HttpResponseMetricsMiddleware(
                     stack,
                     metrics=middleware.kwargs["metrics"],
                     operations=http_operations(self.routes),
                     skip_paths=middleware.kwargs.get("skip_paths", ()),
                 )
-        return stack
+                break
+        return ProcessingStatusCacheControl(stack)
 
 
 def create_app(
@@ -1509,6 +1519,7 @@ def create_app(
     access_mode: Literal["disabled", "enforced"] | None = None,
     authentication_provider: AuthenticationProvider | None = None,
     allow_insecure_remote_http: bool = False,
+    tag_limits: TagLimits | None = None,
 ) -> FastAPI:
     """Build the HTTP adapter around an optional Runtime application binding."""
 
@@ -1526,6 +1537,7 @@ def create_app(
     app.state.plugin_manager = None
     app.state.plugin_api_max_body_bytes = 32 * 1024 * 1024
     app.state.source_content_max_chars = MAX_SOURCE_CONTENT_CHARS
+    app.state.tag_limits = tag_limits or TagLimits()
     app.state.application = application
     app.state.capability_provider = capability_provider
     app.state.readiness_probe = readiness_probe
@@ -1612,6 +1624,7 @@ def create_app(
 
     _add_route(app, CREATE_DREAM_RUN, create_dream_run)
     _add_route(app, GET_DREAM_RUN, get_dream_run)
+    _add_route(app, GET_ARTIFACT_PROCESSING_STATUS, get_artifact_processing_status)
     _add_route(app, LIST_DREAM_RUNS, list_dream_runs)
     _add_route(app, GET_LIVENESS, get_liveness)
     _add_route(app, GET_READINESS, get_readiness)
@@ -1917,8 +1930,7 @@ def _merge_scope(http_request: Request, scope_id: str, family: str) -> Any:
     return _merge_registry(http_request, family).for_scope(scope_id, family)
 
 
-def _merge_execution_context(http_request: Request, operation: str) -> ArtifactSearchExecutionContext | None:
-    # The shared merge service authorizes every input and result itself.
+def _artifact_execution_context(http_request: Request, operation: str) -> ArtifactSearchExecutionContext | None:
     access = access_control_for_mode(http_request.app.state.access_control, mode=http_request.app.state.access_mode)
     if access is None:
         return None
@@ -1967,7 +1979,7 @@ async def get_artifact_governance(
     http_request: Request,
 ) -> ArtifactGovernanceRecord:
     record = await _merge_scope(http_request, scope_id, family).get(
-        artifact_id, context=_merge_execution_context(http_request, "get_artifact_governance")
+        artifact_id, context=_artifact_execution_context(http_request, "get_artifact_governance")
     )
     return _governance_record(record)
 
@@ -2015,7 +2027,7 @@ async def merge_artifacts(
         artifacts=tuple({(ref.family, ref.artifact_id, ref.revision): ref for ref in references}.values()),
     )
     result = await scoped.merge(
-        inputs, content, lineage=lineage, context=_merge_execution_context(http_request, "merge_artifacts")
+        inputs, content, lineage=lineage, context=_artifact_execution_context(http_request, "merge_artifacts")
     )
     return _governance_response(result)
 
@@ -2048,7 +2060,7 @@ async def forget_artifact(
         artifact_id,
         expected_revision=request.revision,
         expected_state_version=request.state_version,
-        context=_merge_execution_context(http_request, "forget_artifact"),
+        context=_artifact_execution_context(http_request, "forget_artifact"),
     )
     return _governance_response(result)
 
@@ -2086,7 +2098,7 @@ async def restore_artifact(
         artifact_id,
         operation=(request.operation or ArtifactRestorationOperation.RESTORE).value,
         revision=request.revision,
-        context=_merge_execution_context(http_request, "restore_artifact"),
+        context=_artifact_execution_context(http_request, "restore_artifact"),
     )
     return ArtifactRestorationResult(
         changed=result.changed,
@@ -3217,10 +3229,12 @@ def _list_artifacts_query(
     http_request: Request,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     cursor: Annotated[str | None, Query(min_length=1, max_length=4096)] = None,
-    tag: Annotated[list[str] | None, Query(min_length=1, max_length=16)] = None,
+    tag: Annotated[list[str] | None, Query(min_length=1, max_length=MAX_QUERY_TAG_LABELS_CEILING)] = None,
     tag_match: Annotated[TagMatch | None, Query()] = None,
 ) -> ListArtifactsRequest:
     _require_strict_query(http_request, {"limit", "cursor", "tag", "tag_match"}, repeatable={"tag"})
+    if tag is not None:
+        _require_tag_admission(http_request, len(tag), write=False, location=("query", "tag"))
     if tag is None and tag_match is not None:
         raise InvalidBaseAccessRequestError("tag_match", "requires at least one tag")
     return ListArtifactsRequest.model_validate({"limit": limit, "cursor": cursor, "tag": tag, "tag_match": tag_match})
@@ -3503,6 +3517,7 @@ async def replace_artifact_tags(
     application: Annotated[ServerApplication, Depends(_require_application)],
     if_match: Annotated[str | None, Header(alias="If-Match")] = None,
 ) -> ArtifactTagSet:
+    _require_tag_admission(http_request, len(request.tags), write=True, location=("body", "tags"))
     target = ArtifactTagTarget(family=_tag_family(family), artifact_id=artifact_id)
     if target.family == "atomic-memory":
         await _authorize_atomic_tag_write(http_request, scope_id, artifact_id, "replace_artifact_tags")
@@ -3549,6 +3564,28 @@ async def replace_memory_entry_tags(
     raise BaseOperationNotSupportedError("artifact_family", "memory", "entry tags")
 
 
+def _require_tag_admission(
+    request: Request,
+    count: int,
+    *,
+    write: bool,
+    location: tuple[str | int, ...],
+) -> None:
+    """Reject tag arrays beyond the deployment's effective policy, inside the contract ceiling."""
+
+    limits = request.app.state.tag_limits
+    limit = limits.max_per_artifact if write else limits.max_query_labels
+    if count > limit:
+        kind = "Artifact" if write else "query"
+        raise RequestValidationError([
+            {
+                "type": "too_long",
+                "loc": location,
+                "msg": f"tags must not exceed the deployment's {limit}-label {kind} limit.",
+            }
+        ])
+
+
 def _if_none_match_matches(if_none_match: str | None, etag: str) -> bool:
     if if_none_match is None:
         return False
@@ -3574,6 +3611,7 @@ async def query_artifact_tags(
     http_request: Request,
     application: Annotated[ServerApplication, Depends(_require_application)],
 ) -> ArtifactTagPage:
+    _require_tag_admission(http_request, len(request.tags), write=False, location=("body", "tags"))
     principal = current_principal()
     caller = (
         f"{principal.type}:{principal.id}"
@@ -3739,7 +3777,7 @@ async def _plugin_governance(
 
     committed = {item["ref"]["artifact_id"]: item for item in result["records"]}
     scoped = _merge_scope(http_request, scope_id, family)
-    context = _merge_execution_context(http_request, "get_artifact_governance")
+    context = _artifact_execution_context(http_request, "get_artifact_governance")
     records = []
     for artifact_id in ids:
         item = committed.get(artifact_id)
@@ -4630,6 +4668,10 @@ async def search_memory(
     application: Annotated[ServerApplication, Depends(_require_application)],
     http_request: Request,
 ) -> SearchMemoryResponse:
+    if request.tag_filter is not None:
+        _require_tag_admission(
+            http_request, len(request.tag_filter.tags), write=False, location=("body", "tag_filter", "tags")
+        )
     result = await _scoped_atomic_memory(application, request.scope_id).search(
         request.query,
         mode="text" if request.mode.value == "fts" else request.mode.value,
@@ -5050,6 +5092,10 @@ async def list_memory_entries(
     application: Annotated[ServerApplication, Depends(_require_application)],
     http_request: Request,
 ) -> ListMemoryEntriesResponse:
+    if request.tag_filter is not None:
+        _require_tag_admission(
+            http_request, len(request.tag_filter.tags), write=False, location=("body", "tag_filter", "tags")
+        )
     result = await _scoped_atomic_memory(application, request.scope_id).list(
         states=("active", "forgotten", "merged", "retired") if request.include_inactive else ("active",),
         limit=request.limit,
@@ -5199,6 +5245,27 @@ def _list_dreams_query(
         "cursor": cursor,
         "limit": limit,
     })
+
+
+async def get_artifact_processing_status(
+    scope_id: _ScopePathId,
+    family: Annotated[str, Query(min_length=1, max_length=128)],
+    application: Annotated[ServerApplication, Depends(_require_application)],
+    http_request: Request,
+) -> ArtifactProcessingStatusResponse | JSONResponse:
+    from powercontext.builtin.runtime.atomic_memory import deferred_decision_audit
+
+    _require_strict_query(http_request, {"family"})
+    if not isinstance(application, BuiltinRuntime):
+        return _error_response(
+            503,
+            code="processing_status_unavailable",
+            message="This application does not provide passive processing inspection.",
+        )
+    context = _artifact_execution_context(http_request, GET_ARTIFACT_PROCESSING_STATUS.operation_id)
+    async with deferred_decision_audit(context):
+        result = await ProcessingStatusApplication(application).for_scope(scope_id).status(family, context=context)
+    return processing_status_response(result)
 
 
 async def list_dream_runs(
@@ -6458,7 +6525,7 @@ def _add_route(
         summary=operation.summary,
         tags=list(operation.tags),
         dependencies=[] if operation.access is None else [Depends(_authorization_dependency(operation))],
-        route_class_override=_EncodedPathAPIRoute if operation.path.startswith("/v1/scopes/") else None,
+        route_class_override=EncodedPathAPIRoute if operation.path.startswith("/v1/scopes/") else None,
         response_model_exclude_unset=response_model_exclude_unset,
     )
 
@@ -7046,32 +7113,6 @@ def _mapping_revision(value: Mapping[str, Any]) -> int:
     if not isinstance(revision, int) or isinstance(revision, bool) or revision < 1:
         raise AccessInvalidRequestError("artifact-reference")
     return revision
-
-
-class _EncodedPathAPIRoute(APIRoute):
-    """Match scoped resources against raw paths and decode each identity exactly once."""
-
-    @override
-    def matches(self, scope: Scope) -> tuple[Match, Scope]:
-        raw_path = scope.get("raw_path")
-        if scope["type"] != "http" or not isinstance(raw_path, bytes):
-            return super().matches(scope)
-        try:
-            encoded_path = raw_path.decode("ascii")
-        except UnicodeDecodeError:
-            return super().matches(scope)
-        encoded_scope = dict(scope)
-        encoded_scope["path"] = encoded_path
-        root_path = scope.get("root_path", "")
-        if root_path:
-            encoded_scope["root_path"] = quote(str(root_path), safe="/")
-        match, child_scope = super().matches(cast(Scope, encoded_scope))
-        if match is not Match.NONE:
-            child_scope["path_params"] = {
-                key: unquote(value) if isinstance(value, str) else value
-                for key, value in child_scope.get("path_params", {}).items()
-            }
-        return match, child_scope
 
 
 def _operation_error_status(error: Exception) -> tuple[int, str]:
@@ -7766,6 +7807,7 @@ def _map_scope_error(error: Exception) -> tuple[int, str, str, dict[str, Any] | 
 
 
 _CANDIDATE_ERROR_REASONS = {
+    ("after_tags", "the candidate exceeds the deployment's"): ("after_tags", "tag_limit_exceeded"),
     ("artifacts", "must include the exact target"): ("artifact_refs", "target_not_in_artifact_refs"),
     ("artifacts", "new managed Skill lineage"): ("artifact_refs", "skill_lineage_not_permitted"),
     ("artifacts", "managed Skill lineage"): ("artifact_refs", "target_not_in_artifact_refs"),
@@ -7777,7 +7819,12 @@ _CANDIDATE_ERROR_REASONS = {
 def _candidate_error_details(error: InvalidCandidateError) -> dict[str, Any] | None:
     for (field, prefix), (public_field, reason) in _CANDIDATE_ERROR_REASONS.items():
         if error.field == field and error.detail.startswith(prefix):
-            return {"field": public_field, "reason": reason}
+            details: dict[str, Any] = {"field": public_field, "reason": reason}
+            if field == "after_tags":
+                limit = re.search(r"deployment's (\d+)-tag", error.detail)
+                if limit is not None:
+                    details["limit"] = int(limit.group(1))
+            return details
     # Internal-only fields (audit, basis, family) and reasons shared by several
     # public fields (evidence) have no stable name a caller can act on.
     return None
