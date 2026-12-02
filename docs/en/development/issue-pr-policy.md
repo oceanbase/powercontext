@@ -8,7 +8,8 @@ description: Module ownership, response targets, review decisions, handoffs and 
 PowerContext organizes maintenance around Knowledge base, Gateway, Core, Desktop and pc-mate. The
 [module register](https://github.com/oceanbase/powercontext/blob/master/MAINTAINERS.md) records owners, backups and
 boundaries. Roles and authority follow [governance](https://github.com/oceanbase/powercontext/blob/master/GOVERNANCE.md).
-This policy applies after approval through that governance process. Personnel appointments are separate decisions.
+Merging [PR #2942](https://github.com/oceanbase/powercontext/pull/2942) into `master` approves this policy and the
+module roster together. Subsequent personnel changes follow the governance process.
 
 ## Workflow diagrams
 
@@ -242,7 +243,7 @@ triage regressions after release. Release permissions remain separate from modul
 
 ## Repository records and operation
 
-`GOVERNANCE.md` owns roles and authority; `MAINTAINERS.md` owns the module roster and availability; this policy owns daily
+`GOVERNANCE.md` owns roles and authority; `MAINTAINERS.md` owns the module roster and handoff arrangements; this policy owns daily
 handling. Maintain corresponding code review paths in `.github/CODEOWNERS`. Appointment proposals record consent,
 contribution and collaboration evidence, scope and permissions; PR count alone does not qualify a candidate.
 Templates should collect module, scenario, acceptance criteria and validation. Automation may remind and summarize;
@@ -252,4 +253,4 @@ A Maintainer coordinates a weekly review of unassigned issues, missed responses,
 Use team-level response times, backlog age, fallback load and contributor feedback to adjust capacity, not to rank
 volunteers. Start a 30-day trial only when a public tracking issue records the approved policy, staffed modules or acting
 contacts, start/end dates and retrospective organizer. At the retrospective, publish findings and propose any rule changes
-through the normal governance process. Personnel and permission changes always require their own appointment records.
+through the normal governance process. Subsequent personnel and permission changes are recorded through the governance process.

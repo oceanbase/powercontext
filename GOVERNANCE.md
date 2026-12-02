@@ -206,8 +206,12 @@ their use of AI as required by the
 
 ### Maintaining the roster and this document
 
+Merging [PR #2942](https://github.com/oceanbase/powercontext/pull/2942) into `master` constitutes approval of these
+governance rules and the module appointments in `MAINTAINERS.md`. That roster requires no separate appointment decision.
+Subsequent appointments and changes follow the processes in this document.
+
 When a Reviewer, Committer or Active Committer appointment is approved, a Maintainer updates the roster to record the
-member's GitHub account, role, scope of responsibility, and active status.
+member's GitHub account, role, scope of responsibility, and handoff arrangements.
 
 Role appointments follow the processes described above. The PMC confirms the scope of authority for each role.
 Maintainers keep the roster and access permissions up to date following approved appointments or role changes.
@@ -215,7 +219,7 @@ Maintainers keep the roster and access permissions up to date following approved
 Changes to this document are proposed through pull requests that explain their rationale and impact. The PMC reviews
 and approves each change before it is merged. Discussions and decisions are recorded on GitHub.
 
-Module owner appointments, availability, backup contacts and their decision links are recorded in
+Module owner appointments, handoff arrangements, backup contacts and their decision links are recorded in
 [MAINTAINERS.md](MAINTAINERS.md). This document remains authoritative for roles and permissions; the
 [English](docs/en/development/issue-pr-policy.md) and [Chinese](docs/zh/development/issue-pr-policy.md) operational policy
 must stay aligned. Changes to that policy's governance obligations also require PMC approval.

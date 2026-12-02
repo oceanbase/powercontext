@@ -12,23 +12,22 @@ This is the authoritative register for module ownership. Appointments and permis
 ## Ownership register / 维护名单
 
 Each module has project-side and community-side owners, all serving as Active Committers. Project-side owners
-coordinate internal and community work and provide OceanBase community fallback coverage. The roster below records the proposed
-appointments for [PR #2942](https://github.com/oceanbase/powercontext/pull/2942); it does not assert individual consent,
-completed approval or granted repository permissions. OceanBase community fallback coverage for all five modules is assigned to @frf12 and @hidb4ai; review committee appointments remain unassigned.
-Until appointments take effect, existing Maintainers handle triage and name an acting discussion contact in each issue comment or description.
+coordinate internal and community work and provide OceanBase community fallback coverage. Merging
+[PR #2942](https://github.com/oceanbase/powercontext/pull/2942) into `master` constitutes approval of the governance
+rules and the appointments in this roster; no separate appointment decision is required for this roster.
+OceanBase community fallback contacts for all five modules are @frf12 and @hidb4ai.
 
 每个模块设置项目侧和社区侧 owner，均定位为 Active Committer。项目侧 owner 协调内部与社区工作并承担 OceanBase 社区兜底。
-下表记录 [PR #2942](https://github.com/oceanbase/powercontext/pull/2942) 中的任命人选，
-不表示已经取得每位候选人的同意、完成批准或授予仓库权限。五个模块的 OceanBase 社区兜底负责人统一为 @frf12 和 @hidb4ai；review 委员会人员仍待指定。
-任命生效前，由现有 Maintainer 分流，并在每个 issue 中明确临时跟进人。
+[PR #2942](https://github.com/oceanbase/powercontext/pull/2942) 合并到 `master` 即通过治理规则及本名单的任命决议，
+本名单无须再另行批准。五个模块的 OceanBase 社区兜底负责人统一为 @frf12 和 @hidb4ai。
 
-| Module / 模块 | Label / 标签 | Project owner / 项目侧 owner | Community owner / 社区侧 owner | OceanBase community backup / OceanBase 社区替补 | Appointment / 任命记录 | Status / 状态 |
-| --- | --- | --- | --- | --- | --- | --- |
-| Knowledge base / 知识库 | `module:knowledge-base` | [@Zxf-xufeng](https://github.com/Zxf-xufeng) | [@Alanxtl](https://github.com/Alanxtl) | [@frf12](https://github.com/frf12), [@hidb4ai](https://github.com/hidb4ai) | [#2942](https://github.com/oceanbase/powercontext/pull/2942) | Proposed / 待批准 |
-| Gateway / 网关 | `module:gateway` | [@frf12](https://github.com/frf12) | [@happy-v587](https://github.com/happy-v587), [@NeverENG](https://github.com/NeverENG) | [@frf12](https://github.com/frf12), [@hidb4ai](https://github.com/hidb4ai) | [#2942](https://github.com/oceanbase/powercontext/pull/2942) | Proposed / 待批准 |
-| Core / 核心服务 | `module:core` | [@hidb4ai](https://github.com/hidb4ai), [@frf12](https://github.com/frf12) | [@Fengzdadi](https://github.com/Fengzdadi), [@beatenevo](https://github.com/beatenevo) | [@frf12](https://github.com/frf12), [@hidb4ai](https://github.com/hidb4ai) | [#2942](https://github.com/oceanbase/powercontext/pull/2942) | Proposed / 待批准 |
-| Desktop / 桌面端 | `module:desktop` | [@PsiACE](https://github.com/PsiACE) | [@knqiufan](https://github.com/knqiufan) | [@frf12](https://github.com/frf12), [@hidb4ai](https://github.com/hidb4ai) | [#2942](https://github.com/oceanbase/powercontext/pull/2942) | Proposed / 待批准 |
-| pc-mate / 社区机器人 | `module:pc-mate` | [@hidb4ai](https://github.com/hidb4ai) | [@AlexStocks](https://github.com/AlexStocks) | [@frf12](https://github.com/frf12), [@hidb4ai](https://github.com/hidb4ai) | [#2942](https://github.com/oceanbase/powercontext/pull/2942) | Proposed / 待批准 |
+| Module / 模块 | Label / 标签 | Project owner / 项目侧 owner | Community owner / 社区侧 owner | OceanBase community backup / OceanBase 社区替补 |
+| --- | --- | --- | --- | --- |
+| Knowledge base / 知识库 | `module:knowledge-base` | [@Zxf-xufeng](https://github.com/Zxf-xufeng) | [@Alanxtl](https://github.com/Alanxtl) | [@frf12](https://github.com/frf12), [@hidb4ai](https://github.com/hidb4ai) |
+| Gateway / 网关 | `module:gateway` | [@frf12](https://github.com/frf12) | [@happy-v587](https://github.com/happy-v587), [@NeverENG](https://github.com/NeverENG) | [@frf12](https://github.com/frf12), [@hidb4ai](https://github.com/hidb4ai) |
+| Core / 核心服务 | `module:core` | [@hidb4ai](https://github.com/hidb4ai), [@frf12](https://github.com/frf12) | [@Fengzdadi](https://github.com/Fengzdadi), [@beatenevo](https://github.com/beatenevo) | [@frf12](https://github.com/frf12), [@hidb4ai](https://github.com/hidb4ai) |
+| Desktop / 桌面端 | `module:desktop` | [@PsiACE](https://github.com/PsiACE) | [@knqiufan](https://github.com/knqiufan) | [@frf12](https://github.com/frf12), [@hidb4ai](https://github.com/hidb4ai) |
+| pc-mate / 社区机器人 | `module:pc-mate` | [@hidb4ai](https://github.com/hidb4ai) | [@AlexStocks](https://github.com/AlexStocks) | [@frf12](https://github.com/frf12), [@hidb4ai](https://github.com/hidb4ai) |
 
 When a side has multiple owners, name one responding owner from each side on the issue or PR; the others support
 review and coverage. Both sides must provide the required response within the existing deadline. Naming responders
@@ -66,28 +65,23 @@ where those files live. A module label identifies the primary coordinator, not e
 公共 CI、发布、部署、网站和社区事务由现有 Maintainer 协调，没有更具体归属时以 Core 作为 issue 的管理归属。
 各功能模块负责自身测试、文档和发布验证，不因文件所在目录改变责任。模块标签确定牵头方，不赋予排他评审权。
 
-## Availability and permissions / 可用状态与权限
+## Handoffs and permissions / 交接与权限
 
-Record accepted appointments with GitHub handles, scope, approval links and active status. Record leave with dates
-and a consenting delegate; personal reasons are not required. Status values are Unassigned, Proposed, Active, On leave and
-Recruiting. Maintain permission scope in the appointment record, including review, merge and release permissions
-separately. Only Maintainers may merge; only affected module owners may submit or cancel blocking reviews.
-Update this register and `.github/CODEOWNERS` together when approved ownership changes affect code review.
-CODEOWNERS follows the last matching path rule and does not itself grant permissions or assign issues. Preserve existing
-owners until replacements have accepted. Record returns and departures by PR as well.
+Maintain GitHub handles, responsibilities and handoffs through PRs. For leave, record dates and a consenting delegate
+in a linked issue or PR; personal reasons are not required. Record review, merge and release permissions separately.
+Only Maintainers may merge; only affected module owners may submit or cancel blocking reviews.
+Update this register and `.github/CODEOWNERS` together when ownership changes affect code review.
+CODEOWNERS follows the last matching path rule and does not itself grant permissions or assign issues.
+Repository administrators apply the permissions approved by the decision. Record returns and departures by PR as well.
 
-任命获批后登记 GitHub 账号、职责、批准链接和任职状态。请假登记日期及已接受代理的人员，无须说明私人原因。
-状态包括待任命、待批准、在任、请假和招募中。任命记录分别说明 review、合并和发布权限。
+通过 PR 维护 GitHub 账号、职责和交接安排。请假时在关联 issue 或 PR 中登记日期及已接受代理的人员，
+无须说明私人原因。分别记录 review、合并和发布权限。
 只有 Maintainer 可以合并；只有受影响模块的 owner 可以发起或取消阻塞性 review。
-获批的责任变更涉及代码评审时，同步更新本文件与 `.github/CODEOWNERS`。
-CODEOWNERS 采用最后匹配路径规则，本身不授予权限，也不分配 issue；替代人员接受前保留现有责任人。
+责任变更涉及代码评审时，同步更新本文件与 `.github/CODEOWNERS`。
+CODEOWNERS 采用最后匹配路径规则，本身不授予权限，也不分配 issue；仓库管理员按决议落实权限配置。
 恢复任职和退出也通过 PR 登记。
 
 ## Review coordination / 评审协调
-
-| Responsibility / 职责 | Members or contact / 成员或联系人 | Appointment / 任命记录 |
-| --- | --- | --- |
-| Review committee / Review 委员会 | | |
 
 Until designated by the PMC, existing Maintainers coordinate reviews and escalate unresolved disputes to the PMC.
 在 PMC 指定委员会前，由现有 Maintainer 协调评审，未解决争议提交 PMC。

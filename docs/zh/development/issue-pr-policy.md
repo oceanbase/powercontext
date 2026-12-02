@@ -8,7 +8,8 @@ description: 模块归属、响应目标、评审裁决、交接与发布责任�
 PowerContext 围绕知识库、网关、Core、桌面端和 pc-mate 组织维护。
 [模块维护名单](https://github.com/oceanbase/powercontext/blob/master/MAINTAINERS.md)登记 owner、替补和职责边界。
 角色和权限遵循[治理规则](https://github.com/oceanbase/powercontext/blob/master/GOVERNANCE.md)。
-本规则通过相应治理流程批准后适用，人员任命另行决定。
+[PR #2942](https://github.com/oceanbase/powercontext/pull/2942) 合并到 `master` 即通过本规则与模块名单的决议。
+后续人员调整遵循治理流程。
 
 ## 流程图
 
@@ -226,7 +227,7 @@ Owner 是作者时，必须由另一位具备能力和授权的 reviewer 审批�
 
 ## 仓库记录与执行
 
-`GOVERNANCE.md` 定义角色与权限，`MAINTAINERS.md` 登记模块名单和可用状态，本文定义日常处理流程。
+`GOVERNANCE.md` 定义角色与权限，`MAINTAINERS.md` 登记模块名单和交接安排，本文定义日常处理流程。
 相应代码评审路径维护在 `.github/CODEOWNERS` 中。
 任命提案记录本人同意、贡献与协作证据、职责及权限，PR 数量本身不能证明资格。
 模板应收集模块、场景、验收标准和验证信息。自动化可以提醒和汇总，不能代替 owner 回应或技术判断。
@@ -236,4 +237,4 @@ pc-mate 可在具备能力后协助，这套流程也可以人工运行。
 使用团队响应时间、积压时长、兜底负担和贡献者反馈调整容量，不对志愿者排名。
 公开 tracking issue 登记获批规则、已配齐人员的模块或临时联系人、起止日期及复盘组织者后，
 启动 30 天试行。复盘公开结论，规则调整遵循正常治理流程。
-人员和权限变更始终需要独立的任命记录。
+后续人员和权限变更通过治理流程留痕。
