@@ -17,7 +17,12 @@
 import { createHash } from 'node:crypto'
 import { resolve } from 'node:path'
 import type { PowerContextClient } from './client.ts'
-import { workspacePaths } from './git-worktree.ts'
+import {
+  SHARED_WORKSPACE_INTEGRATION,
+  workspaceIdentity,
+  workspaceLocations,
+  workspaceLocationsSync,
+} from './git-worktree.ts'
 
 type ScopeBindingKey = { integration: string; kind: string; external_id: string }
 
@@ -27,7 +32,16 @@ export function sessionBindingKey(sessionID: string): ScopeBindingKey {
   return { integration: 'opencode', kind: 'session', external_id: sessionID }
 }
 
-export function workspaceBindingKey(cwd: string): ScopeBindingKey {
+export function sharedWorkspaceBindingKey(cwd: string): ScopeBindingKey {
+  const [sharedRoot = cwd] = workspaceLocationsSync(cwd, false, GIT_TIMEOUT_MS)[0] ?? [cwd]
+  return {
+    integration: SHARED_WORKSPACE_INTEGRATION,
+    kind: 'workspace',
+    external_id: workspaceIdentity(sharedRoot),
+  }
+}
+
+export function legacyWorkspaceBindingKey(cwd: string): ScopeBindingKey {
   return {
     integration: 'opencode',
     kind: 'workspace',
@@ -35,9 +49,22 @@ export function workspaceBindingKey(cwd: string): ScopeBindingKey {
   }
 }
 
-/** Return the workspace keys that resolution tries in order, with a linked worktree's main checkout after its own. */
+export function workspaceBindingKey(cwd: string): ScopeBindingKey {
+  return sharedWorkspaceBindingKey(cwd)
+}
+
+/** Return the workspace keys that resolution tries in order, shared before legacy at both checkout levels. */
 export async function workspaceBindingKeys(cwd: string): Promise<ScopeBindingKey[]> {
-  return (await workspacePaths(cwd, false, GIT_TIMEOUT_MS)).map(workspaceBindingKey)
+  const keys: ScopeBindingKey[] = []
+  for (const [sharedRoot = cwd, hostPath] of await workspaceLocations(cwd, false, GIT_TIMEOUT_MS)) {
+    keys.push({
+      integration: SHARED_WORKSPACE_INTEGRATION,
+      kind: 'workspace',
+      external_id: workspaceIdentity(sharedRoot),
+    })
+    if (hostPath !== undefined) keys.push(legacyWorkspaceBindingKey(hostPath))
+  }
+  return keys
 }
 
 export async function resolveScopeId(

@@ -20,7 +20,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
 import { createServer, request } from "node:http";
 import { request as request$1 } from "node:https";
@@ -2617,6 +2617,246 @@ function boundedRecallQuery(prompt) {
 }
 
 //#endregion
+//#region src/git-worktree.ts
+const SHARED_WORKSPACE_INTEGRATION = "shared";
+const GIT_ARGUMENTS = [
+	"rev-parse",
+	"--show-toplevel",
+	"--path-format=absolute",
+	"--git-dir",
+	"--git-common-dir"
+];
+const UNKNOWN_FORMAT = "\n--path-format=absolute";
+const BARE_ARGUMENTS = ["rev-parse", "--is-bare-repository"];
+const runGit = promisify(execFile);
+/**
+* Return the paths whose workspace bindings apply to `directory`, the worktree's own first.
+*
+* The first path is the one the host has always keyed: with `gitRoot`, the Git top level as Git prints it, or
+* `directory` outside a work tree; otherwise `directory` itself. In a linked worktree of a non-bare repository, a
+* second path follows from the main worktree: its root with `gitRoot`, otherwise the path at `directory`'s position in
+* it. Each host keys both paths the way it keys the first, so the second matches a binding made in the main checkout,
+* and resolves them in this order, so the worktree's own binding wins. Binding and clearing use only the first.
+*
+* A linked worktree's Git directory differs from the common directory, and its main worktree is the parent of the
+* common directory when that directory is named `.git` and Git confirms that the repository is not bare. A main
+* checkout, including one whose Git directory is separate, gets no second path, and neither do bare repositories,
+* including one in a directory named `.git`, and submodules. A linked worktree of a checkout with a separate Git
+* directory falls back to the parent of that directory, since Git records no other main worktree. A second path that
+* is the same directory as `directory` is left out. Both Git calls together stay within `timeout`.
+*/
+/** Normalize Windows extended-length prefixes and drive-letter casing so Python and Node.js hash identical paths. */
+function normalizeWindowsRealPath(value, win32) {
+	if (!(win32 === void 0 ? process.platform === "win32" : win32)) return value;
+	let resolved = value;
+	if (resolved.slice(0, 8).toUpperCase() === "\\\\?\\UNC\\") resolved = "\\\\" + resolved.slice(8);
+	else if (resolved.slice(0, 4) === "\\\\?\\" && /^[A-Za-z]:/u.test(resolved.slice(4, 6))) resolved = resolved.slice(4);
+	if (/^[a-z]:/u.test(resolved)) resolved = resolved.slice(0, 1).toUpperCase() + resolved.slice(1);
+	return resolved;
+}
+/** Return the canonical real path of `directory` with symbolic links resolved on existing ancestors. */
+function realWorkspacePath(directory) {
+	const input = isAbsolute(directory) ? directory : process.cwd() + sep + directory;
+	try {
+		return normalizeWindowsRealPath(realpathSync.native(input));
+	} catch {}
+	const target = resolve(directory);
+	let current = target;
+	const suffix = [];
+	while (true) {
+		const parent = dirname(current);
+		if (parent === current) return normalizeWindowsRealPath(target);
+		suffix.unshift(basename(current));
+		current = parent;
+		try {
+			return normalizeWindowsRealPath(join(realpathSync.native(current), ...suffix));
+		} catch {}
+	}
+}
+/** Return the lowercase hex SHA-256 of the canonical real path of `directory`. */
+function workspaceIdentity(directory) {
+	return createHash("sha256").update(realWorkspacePath(directory), "utf8").digest("hex");
+}
+/**
+* Return `[sharedRoot, hostPath]` pairs for `directory` and, in a linked worktree, its main checkout.
+*
+* `sharedRoot` is always the Git top level inside a work tree, or `directory` outside Git. `hostPath` preserves the
+* host's legacy rule from the same Git invocation, and is omitted when the main-checkout counterpart is unavailable or
+* links back to `directory`.
+*/
+async function workspaceLocations(directory, gitRoot, timeout) {
+	const deadline = Date.now() + timeout;
+	const [top = "", gitDir = "", common = ""] = gitPaths(await gitOutput([
+		"-C",
+		directory,
+		...GIT_ARGUMENTS
+	], timeout));
+	const sharedOwn = top || directory;
+	const hostOwn = gitRoot ? sharedOwn : directory;
+	const mainRoot = mainWorktreeRoot(top, gitDir, common);
+	if (mainRoot === void 0) return [[sharedOwn, hostOwn]];
+	if ((await gitOutput([
+		"-C",
+		directory,
+		"--git-dir",
+		common,
+		...BARE_ARGUMENTS
+	], deadline - Date.now())).trim() !== "false") return [[sharedOwn, hostOwn]];
+	const hostMain = gitRoot ? mainRoot : mainWorktreeSubdir(directory, top, mainRoot);
+	return hostMain === void 0 ? [[sharedOwn, hostOwn], [mainRoot]] : [[sharedOwn, hostOwn], [mainRoot, hostMain]];
+}
+/** Return what `workspaceLocations` returns, for hosts whose hooks compute their keys synchronously. */
+function workspaceLocationsSync(directory, gitRoot, timeout) {
+	const deadline = Date.now() + timeout;
+	const [top = "", gitDir = "", common = ""] = gitPaths(gitOutputSync([
+		"-C",
+		directory,
+		...GIT_ARGUMENTS
+	], timeout));
+	const sharedOwn = top || directory;
+	const hostOwn = gitRoot ? sharedOwn : directory;
+	const mainRoot = mainWorktreeRoot(top, gitDir, common);
+	if (mainRoot === void 0) return [[sharedOwn, hostOwn]];
+	if (gitOutputSync([
+		"-C",
+		directory,
+		"--git-dir",
+		common,
+		...BARE_ARGUMENTS
+	], deadline - Date.now()).trim() !== "false") return [[sharedOwn, hostOwn]];
+	const hostMain = gitRoot ? mainRoot : mainWorktreeSubdir(directory, top, mainRoot);
+	return hostMain === void 0 ? [[sharedOwn, hostOwn], [mainRoot]] : [[sharedOwn, hostOwn], [mainRoot, hostMain]];
+}
+async function gitOutput(args, timeout) {
+	if (timeout <= 0) return "";
+	try {
+		return (await runGit("git", args, {
+			encoding: "utf8",
+			timeout,
+			windowsHide: true
+		})).stdout;
+	} catch {
+		return "";
+	}
+}
+function gitOutputSync(args, timeout) {
+	if (timeout <= 0) return "";
+	try {
+		return execFileSync("git", args, {
+			encoding: "utf8",
+			timeout,
+			windowsHide: true,
+			stdio: [
+				"ignore",
+				"pipe",
+				"ignore"
+			]
+		});
+	} catch {
+		return "";
+	}
+}
+function gitPaths(output) {
+	const lines = output.replace(/\r\n/gu, "\n").replace(/\n+$/u, "");
+	const commonSplit = lines.lastIndexOf("\n");
+	const rest = commonSplit < 0 ? "" : lines.slice(0, commonSplit);
+	const gitDirSplit = rest.lastIndexOf("\n");
+	const head = gitDirSplit < 0 ? "" : rest.slice(0, gitDirSplit);
+	if (head.endsWith(UNKNOWN_FORMAT)) return [
+		head.slice(0, -23).trim(),
+		"",
+		""
+	];
+	return [
+		head.trim(),
+		rest.slice(gitDirSplit + 1),
+		lines.slice(commonSplit + 1)
+	];
+}
+function mainWorktreeRoot(top, gitDir, common) {
+	if (!top || !gitDir || !common || !isAbsolute(gitDir) || !isAbsolute(common)) return void 0;
+	const commonDirectory = realPath(common);
+	if (realPath(gitDir) === commonDirectory || basename(commonDirectory) !== ".git") return void 0;
+	const mainRoot = dirname(commonDirectory);
+	return mainRoot === realPath(top) ? void 0 : mainRoot;
+}
+function mainWorktreeSubdir(directory, top, mainRoot) {
+	if (!top) return void 0;
+	const position = relative(realPath(top), realPath(directory));
+	if (position === ".." || position.startsWith(".." + sep) || isAbsolute(position)) return void 0;
+	const main = join(mainRoot, position);
+	return realPath(main) === realPath(directory) ? void 0 : main;
+}
+function realPath(path) {
+	try {
+		return realpathSync.native(path);
+	} catch {
+		return resolve(path);
+	}
+}
+
+//#endregion
+//#region src/scope.ts
+const UNSCOPED_MESSAGE = "PowerContext could not resolve the current Scope.";
+const GIT_TIMEOUT_MS = 500;
+function sessionCwd(cwd) {
+	const value = cwd?.trim();
+	return value ? value : void 0;
+}
+function sharedWorkspaceBindingKey(cwd) {
+	const [sharedRoot = cwd] = workspaceLocationsSync(cwd, false, GIT_TIMEOUT_MS)[0] ?? [cwd];
+	return {
+		integration: SHARED_WORKSPACE_INTEGRATION,
+		kind: "workspace",
+		external_id: workspaceIdentity(sharedRoot)
+	};
+}
+function legacyWorkspaceBindingKey(cwd) {
+	return {
+		integration: "dsh",
+		kind: "workspace",
+		external_id: createHash("sha256").update(resolve(cwd)).digest("hex")
+	};
+}
+function workspaceBindingKey(cwd) {
+	return sharedWorkspaceBindingKey(cwd);
+}
+/** Return the workspace keys that resolution tries in order, shared before legacy at both checkout levels. */
+async function workspaceBindingKeys(cwd) {
+	const keys = [];
+	for (const [sharedRoot = cwd, hostPath] of await workspaceLocations(cwd, false, GIT_TIMEOUT_MS)) {
+		keys.push({
+			integration: SHARED_WORKSPACE_INTEGRATION,
+			kind: "workspace",
+			external_id: workspaceIdentity(sharedRoot)
+		});
+		if (hostPath !== void 0) keys.push(legacyWorkspaceBindingKey(hostPath));
+	}
+	return keys;
+}
+function formatScopeRouting(scopeId, cwd) {
+	const workspace = sessionCwd(cwd);
+	const bindingKey = workspace ? workspaceBindingKey(workspace) : void 0;
+	return [
+		"PowerContext host Scope routing is authoritative for this DSH session.",
+		`Use exactly this scope_id for every mcp__powercontext__ operation that accepts one: ${JSON.stringify(scopeId)}.`,
+		bindingKey ? `The workspace binding key already used by the host is ${JSON.stringify(bindingKey)}.` : "No workspace binding key is available for this session.",
+		"Do not call mcp__powercontext__resolve_scope_binding with allow_default=true to select another Scope.",
+		"If this routing metadata is unavailable, report the Scope as unavailable instead of guessing an identifier."
+	].join("\n");
+}
+async function resolveScopeId(client, cwd, configuredScopeId, signal, allowDefault = true) {
+	const workspace = sessionCwd(cwd);
+	const value = (await client.request("resolve_scope_binding", {
+		explicit_scope_id: configuredScopeId,
+		...allowDefault ? {} : { allow_default: false },
+		binding_keys: workspace ? await workspaceBindingKeys(workspace) : []
+	}, signal)).value;
+	const scopeId = value && typeof value === "object" ? value.scope_id : void 0;
+	return typeof scopeId === "string" && scopeId.trim() ? scopeId : void 0;
+}
+
+//#endregion
 //#region src/doctor.ts
 const CORE_OPERATIONS = [
 	"get_liveness",
@@ -2949,7 +3189,28 @@ async function diagnoseServer(runtime, cwd, signal, toolCatalog, toolScope) {
 	let scopeId;
 	checks.scope = await probe("resolve_scope_binding", async () => {
 		scopeId = await runtime.resolveScope(cwd, signal);
-		return scopeId ? check("resolve_scope_binding", "scope_resolved", "The Server resolved the current session Scope.", void 0, "ok") : check("resolve_scope_binding", "unscoped", "Scope resolution returned no usable Scope.", "Check the explicit Scope override, workspace binding and Server default Scope. Doctor does not create bindings.");
+		if (!scopeId) return check("resolve_scope_binding", "unscoped", "Scope resolution returned no usable Scope.", "Check the explicit Scope override, workspace binding and Server default Scope. Doctor does not create bindings.");
+		const workspace = sessionCwd(cwd);
+		let matchedKey = runtime.config.scopeId ? "explicit" : "default";
+		if (!runtime.config.scopeId && workspace) for (const candidate of await workspaceBindingKeys(workspace)) try {
+			const single = await runtime.client.request("resolve_scope_binding", {
+				explicit_scope_id: void 0,
+				allow_default: false,
+				binding_keys: [candidate]
+			}, signal);
+			if (record$1(single.value) && typeof single.value.scope_id === "string" ? single.value.scope_id.trim() : "") {
+				matchedKey = `${candidate.integration}:${candidate.kind}`;
+				break;
+			}
+		} catch (error) {
+			if (error instanceof ServerResponseError && error.statusCode === 404 && error.code === "scope_not_found") continue;
+			matchedKey = void 0;
+			break;
+		}
+		return {
+			...check("resolve_scope_binding", "scope_resolved", "The Server resolved the current session Scope.", void 0, "ok"),
+			...matchedKey ? { matched_key: matchedKey } : {}
+		};
 	});
 	checks.prepare = scopeId ? await probe("prepare_context", async () => {
 		const response = await runtime.client.request("prepare_context", {
@@ -3392,143 +3653,6 @@ async function reportDirectFailure(runtime, event, error) {
 		if (diagnostic) await runtime.log(diagnostic);
 	} catch {}
 	return toToolResult(error);
-}
-
-//#endregion
-//#region src/git-worktree.ts
-const GIT_ARGUMENTS = [
-	"rev-parse",
-	"--show-toplevel",
-	"--path-format=absolute",
-	"--git-dir",
-	"--git-common-dir"
-];
-const UNKNOWN_FORMAT = "\n--path-format=absolute";
-const BARE_ARGUMENTS = ["rev-parse", "--is-bare-repository"];
-const runGit = promisify(execFile);
-/**
-* Return the paths whose workspace bindings apply to `directory`, the worktree's own first.
-*
-* The first path is the one the host has always keyed: with `gitRoot`, the Git top level as Git prints it, or
-* `directory` outside a work tree; otherwise `directory` itself. In a linked worktree of a non-bare repository, a
-* second path follows from the main worktree: its root with `gitRoot`, otherwise the path at `directory`'s position in
-* it. Each host keys both paths the way it keys the first, so the second matches a binding made in the main checkout,
-* and resolves them in this order, so the worktree's own binding wins. Binding and clearing use only the first.
-*
-* A linked worktree's Git directory differs from the common directory, and its main worktree is the parent of the
-* common directory when that directory is named `.git` and Git confirms that the repository is not bare. A main
-* checkout, including one whose Git directory is separate, gets no second path, and neither do bare repositories,
-* including one in a directory named `.git`, and submodules. A linked worktree of a checkout with a separate Git
-* directory falls back to the parent of that directory, since Git records no other main worktree. A second path that
-* is the same directory as `directory` is left out. Both Git calls together stay within `timeout`.
-*/
-async function workspacePaths(directory, gitRoot, timeout) {
-	const deadline = Date.now() + timeout;
-	const [top = "", gitDir = "", common = ""] = gitPaths(await gitOutput([
-		"-C",
-		directory,
-		...GIT_ARGUMENTS
-	], timeout));
-	const first = gitRoot && top ? top : directory;
-	const main = mainPath(directory, top, gitDir, common, gitRoot);
-	if (main === void 0) return [first];
-	return (await gitOutput([
-		"-C",
-		directory,
-		"--git-dir",
-		common,
-		...BARE_ARGUMENTS
-	], deadline - Date.now())).trim() === "false" ? [first, main] : [first];
-}
-async function gitOutput(args, timeout) {
-	if (timeout <= 0) return "";
-	try {
-		return (await runGit("git", args, {
-			encoding: "utf8",
-			timeout,
-			windowsHide: true
-		})).stdout;
-	} catch {
-		return "";
-	}
-}
-function gitPaths(output) {
-	const lines = output.replace(/\r\n/gu, "\n").replace(/\n+$/u, "");
-	const commonSplit = lines.lastIndexOf("\n");
-	const rest = commonSplit < 0 ? "" : lines.slice(0, commonSplit);
-	const gitDirSplit = rest.lastIndexOf("\n");
-	const head = gitDirSplit < 0 ? "" : rest.slice(0, gitDirSplit);
-	if (head.endsWith(UNKNOWN_FORMAT)) return [
-		head.slice(0, -23).trim(),
-		"",
-		""
-	];
-	return [
-		head.trim(),
-		rest.slice(gitDirSplit + 1),
-		lines.slice(commonSplit + 1)
-	];
-}
-function mainPath(directory, top, gitDir, common, gitRoot) {
-	if (!top || !gitDir || !common || !isAbsolute(gitDir) || !isAbsolute(common)) return void 0;
-	const commonDirectory = realPath(common);
-	if (realPath(gitDir) === commonDirectory || basename(commonDirectory) !== ".git") return void 0;
-	const mainRoot = dirname(commonDirectory);
-	const worktreeRoot = realPath(top);
-	if (mainRoot === worktreeRoot) return void 0;
-	if (gitRoot) return mainRoot;
-	const position = relative(worktreeRoot, realPath(directory));
-	if (position === ".." || position.startsWith(".." + sep) || isAbsolute(position)) return void 0;
-	const main = join(mainRoot, position);
-	return realPath(main) === realPath(directory) ? void 0 : main;
-}
-function realPath(path) {
-	try {
-		return realpathSync(path);
-	} catch {
-		return resolve(path);
-	}
-}
-
-//#endregion
-//#region src/scope.ts
-const UNSCOPED_MESSAGE = "PowerContext could not resolve the current Scope.";
-const GIT_TIMEOUT_MS = 500;
-function sessionCwd(cwd) {
-	const value = cwd?.trim();
-	return value ? value : void 0;
-}
-function workspaceBindingKey(cwd) {
-	return {
-		integration: "dsh",
-		kind: "workspace",
-		external_id: createHash("sha256").update(resolve(cwd)).digest("hex")
-	};
-}
-/** Return the workspace keys that resolution tries in order, with a linked worktree's main checkout after its own. */
-async function workspaceBindingKeys(cwd) {
-	return (await workspacePaths(cwd, false, GIT_TIMEOUT_MS)).map(workspaceBindingKey);
-}
-function formatScopeRouting(scopeId, cwd) {
-	const workspace = sessionCwd(cwd);
-	const bindingKey = workspace ? workspaceBindingKey(workspace) : void 0;
-	return [
-		"PowerContext host Scope routing is authoritative for this DSH session.",
-		`Use exactly this scope_id for every mcp__powercontext__ operation that accepts one: ${JSON.stringify(scopeId)}.`,
-		bindingKey ? `The workspace binding key already used by the host is ${JSON.stringify(bindingKey)}.` : "No workspace binding key is available for this session.",
-		"Do not call mcp__powercontext__resolve_scope_binding with allow_default=true to select another Scope.",
-		"If this routing metadata is unavailable, report the Scope as unavailable instead of guessing an identifier."
-	].join("\n");
-}
-async function resolveScopeId(client, cwd, configuredScopeId, signal, allowDefault = true) {
-	const workspace = sessionCwd(cwd);
-	const value = (await client.request("resolve_scope_binding", {
-		explicit_scope_id: configuredScopeId,
-		...allowDefault ? {} : { allow_default: false },
-		binding_keys: workspace ? await workspaceBindingKeys(workspace) : []
-	}, signal)).value;
-	const scopeId = value && typeof value === "object" ? value.scope_id : void 0;
-	return typeof scopeId === "string" && scopeId.trim() ? scopeId : void 0;
 }
 
 //#endregion

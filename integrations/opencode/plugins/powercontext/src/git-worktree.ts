@@ -18,9 +18,12 @@
 // Edit the source and run `make integration-lifecycle` instead.
 
 import { execFile, execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
+
+export const SHARED_WORKSPACE_INTEGRATION = 'shared'
 
 // Find the paths whose workspace bindings apply to a directory, so a linked Git worktree falls back to its checkout.
 // src/powercontext_integration_lifecycle/git_worktree.py applies the same rule for the Python hosts.
@@ -50,26 +53,102 @@ const runGit = promisify(execFile)
  * directory falls back to the parent of that directory, since Git records no other main worktree. A second path that
  * is the same directory as `directory` is left out. Both Git calls together stay within `timeout`.
  */
-export async function workspacePaths(directory: string, gitRoot: boolean, timeout: number): Promise<string[]> {
+/** Normalize Windows extended-length prefixes and drive-letter casing so Python and Node.js hash identical paths. */
+export function normalizeWindowsRealPath(value: string, win32?: boolean): string {
+  const active = win32 === undefined ? process.platform === 'win32' : win32
+  if (!active) return value
+  let resolved = value
+  if (resolved.slice(0, 8).toUpperCase() === '\\\\?\\UNC\\') {
+    resolved = '\\\\' + resolved.slice(8)
+  } else if (resolved.slice(0, 4) === '\\\\?\\' && /^[A-Za-z]:/u.test(resolved.slice(4, 6))) {
+    resolved = resolved.slice(4)
+  }
+  if (/^[a-z]:/u.test(resolved)) {
+    resolved = resolved.slice(0, 1).toUpperCase() + resolved.slice(1)
+  }
+  return resolved
+}
+
+/** Return the canonical real path of `directory` with symbolic links resolved on existing ancestors. */
+export function realWorkspacePath(directory: string): string {
+  const input = isAbsolute(directory) ? directory : process.cwd() + sep + directory
+  try {
+    return normalizeWindowsRealPath(realpathSync.native(input))
+  } catch {
+    // Resolve symbolic links on the deepest existing ancestor, matching Python's os.path.realpath.
+  }
+  const target = resolve(directory)
+  let current = target
+  const suffix = []
+  while (true) {
+    const parent = dirname(current)
+    if (parent === current) return normalizeWindowsRealPath(target)
+    suffix.unshift(basename(current))
+    current = parent
+    try {
+      const resolvedAncestor = realpathSync.native(current)
+      return normalizeWindowsRealPath(join(resolvedAncestor, ...suffix))
+    } catch {
+      // Keep walking up until an existing directory is found.
+    }
+  }
+}
+
+/** Return the lowercase hex SHA-256 of the canonical real path of `directory`. */
+export function workspaceIdentity(directory: string): string {
+  return createHash('sha256').update(realWorkspacePath(directory), 'utf8').digest('hex')
+}
+
+/**
+ * Return `[sharedRoot, hostPath]` pairs for `directory` and, in a linked worktree, its main checkout.
+ *
+ * `sharedRoot` is always the Git top level inside a work tree, or `directory` outside Git. `hostPath` preserves the
+ * host's legacy rule from the same Git invocation, and is omitted when the main-checkout counterpart is unavailable or
+ * links back to `directory`.
+ */
+export async function workspaceLocations(directory: string, gitRoot: boolean, timeout: number): Promise<string[][]> {
   const deadline = Date.now() + timeout
   const [top = '', gitDir = '', common = ''] = gitPaths(await gitOutput(['-C', directory, ...GIT_ARGUMENTS], timeout))
-  const first = gitRoot && top ? top : directory
-  const main = mainPath(directory, top, gitDir, common, gitRoot)
-  if (main === undefined) return [first]
+  const sharedOwn = top || directory
+  const hostOwn = gitRoot ? sharedOwn : directory
+  const mainRoot = mainWorktreeRoot(top, gitDir, common)
+  if (mainRoot === undefined) return [[sharedOwn, hostOwn]]
   // An unknown answer leaves the second path out, as for a bare repository.
   const bare = await gitOutput(['-C', directory, '--git-dir', common, ...BARE_ARGUMENTS], deadline - Date.now())
-  return bare.trim() === 'false' ? [first, main] : [first]
+  if (bare.trim() !== 'false') return [[sharedOwn, hostOwn]]
+  const hostMain = gitRoot ? mainRoot : mainWorktreeSubdir(directory, top, mainRoot)
+  return hostMain === undefined ? [[sharedOwn, hostOwn], [mainRoot]] : [[sharedOwn, hostOwn], [mainRoot, hostMain]]
+}
+
+/** Return what `workspaceLocations` returns, for hosts whose hooks compute their keys synchronously. */
+export function workspaceLocationsSync(directory: string, gitRoot: boolean, timeout: number): string[][] {
+  const deadline = Date.now() + timeout
+  const [top = '', gitDir = '', common = ''] = gitPaths(gitOutputSync(['-C', directory, ...GIT_ARGUMENTS], timeout))
+  const sharedOwn = top || directory
+  const hostOwn = gitRoot ? sharedOwn : directory
+  const mainRoot = mainWorktreeRoot(top, gitDir, common)
+  if (mainRoot === undefined) return [[sharedOwn, hostOwn]]
+  const bare = gitOutputSync(['-C', directory, '--git-dir', common, ...BARE_ARGUMENTS], deadline - Date.now())
+  if (bare.trim() !== 'false') return [[sharedOwn, hostOwn]]
+  const hostMain = gitRoot ? mainRoot : mainWorktreeSubdir(directory, top, mainRoot)
+  return hostMain === undefined ? [[sharedOwn, hostOwn], [mainRoot]] : [[sharedOwn, hostOwn], [mainRoot, hostMain]]
+}
+
+export async function workspacePaths(directory: string, gitRoot: boolean, timeout: number): Promise<string[]> {
+  const result = []
+  for (const [, hostPath] of await workspaceLocations(directory, gitRoot, timeout)) {
+    if (hostPath !== undefined) result.push(hostPath)
+  }
+  return result
 }
 
 /** Return what `workspacePaths` returns, for hosts whose hooks compute their keys synchronously. */
 export function workspacePathsSync(directory: string, gitRoot: boolean, timeout: number): string[] {
-  const deadline = Date.now() + timeout
-  const [top = '', gitDir = '', common = ''] = gitPaths(gitOutputSync(['-C', directory, ...GIT_ARGUMENTS], timeout))
-  const first = gitRoot && top ? top : directory
-  const main = mainPath(directory, top, gitDir, common, gitRoot)
-  if (main === undefined) return [first]
-  const bare = gitOutputSync(['-C', directory, '--git-dir', common, ...BARE_ARGUMENTS], deadline - Date.now())
-  return bare.trim() === 'false' ? [first, main] : [first]
+  const result = []
+  for (const [, hostPath] of workspaceLocationsSync(directory, gitRoot, timeout)) {
+    if (hostPath !== undefined) result.push(hostPath)
+  }
+  return result
 }
 
 // Return what Git prints, or an empty string when it fails or time is up.
@@ -104,14 +183,18 @@ function gitPaths(output: string): string[] {
   return [head.trim(), rest.slice(gitDirSplit + 1), lines.slice(commonSplit + 1)]
 }
 
-function mainPath(directory: string, top: string, gitDir: string, common: string, gitRoot: boolean): string | undefined {
+function mainWorktreeRoot(top: string, gitDir: string, common: string): string | undefined {
   if (!top || !gitDir || !common || !isAbsolute(gitDir) || !isAbsolute(common)) return undefined
   const commonDirectory = realPath(common)
   if (realPath(gitDir) === commonDirectory || basename(commonDirectory) !== '.git') return undefined
   const mainRoot = dirname(commonDirectory)
   const worktreeRoot = realPath(top)
-  if (mainRoot === worktreeRoot) return undefined
-  if (gitRoot) return mainRoot
+  return mainRoot === worktreeRoot ? undefined : mainRoot
+}
+
+function mainWorktreeSubdir(directory: string, top: string, mainRoot: string): string | undefined {
+  if (!top) return undefined
+  const worktreeRoot = realPath(top)
   const position = relative(worktreeRoot, realPath(directory))
   if (position === '..' || position.startsWith('..' + sep) || isAbsolute(position)) return undefined
   const main = join(mainRoot, position)
@@ -121,7 +204,7 @@ function mainPath(directory: string, top: string, gitDir: string, common: string
 
 function realPath(path: string): string {
   try {
-    return realpathSync(path)
+    return realpathSync.native(path)
   } catch {
     return resolve(path)
   }

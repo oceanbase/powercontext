@@ -25,7 +25,12 @@ from pathlib import Path
 
 import pytest
 
-from powercontext_integration_lifecycle.git_worktree import workspace_paths
+from powercontext_integration_lifecycle.git_worktree import (
+    normalize_windows_real_path,
+    workspace_identity,
+    workspace_locations,
+    workspace_paths,
+)
 from tests.git_worktree_support import GitLayout, fake_old_git, make_git_layout
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -150,3 +155,94 @@ def test_git_without_path_format_keeps_the_top_level_and_adds_nothing(
 
     assert helper(layout.worktree_sub, True) == [str(layout.worktree)]
     assert helper(layout.worktree_sub, False) == [str(layout.worktree_sub)]
+
+
+def _javascript_identity(directory: Path) -> str:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node.js is not installed")
+    script = (
+        "const [helper, directory] = process.argv.slice(1);"
+        "const { workspaceIdentity } = await import(helper);"
+        "console.log(workspaceIdentity(directory));"
+    )
+    completed = subprocess.run(
+        [node, "--input-type=module", "-e", script, JAVASCRIPT_HELPER.as_uri(), str(directory)],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    return completed.stdout.strip()
+
+
+def test_python_and_javascript_derive_the_same_workspace_identity(layout: GitLayout, tmp_path: Path) -> None:
+    targets = [
+        layout.checkout,
+        layout.checkout_sub,
+        layout.worktree,
+        layout.worktree_sub,
+        layout.outside,
+        layout.outside / "missing" / "nested",
+    ]
+    link = tmp_path / "checkout-link"
+    try:
+        link.symlink_to(layout.checkout, target_is_directory=True)
+        targets.extend([link, link / "sub", link / "missing"])
+    except OSError:
+        if os.name != "nt":
+            raise
+    for target in targets:
+        py_id = workspace_identity(str(target))
+        js_id = _javascript_identity(target)
+        assert py_id == js_id, f"mismatch for {target}: {py_id} != {js_id}"
+
+
+def test_python_and_javascript_normalize_windows_drive_and_extended_prefixes() -> None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node.js is not installed")
+    vectors = [
+        r"c:\Users\dev\repo",
+        r"C:\Users\dev\repo",
+        r"\\?\c:\Users\dev\repo",
+        r"\\?\C:\Users\dev\repo",
+        r"\\?\UNC\server\share\repo",
+        r"\\?\unc\server\share\repo",
+    ]
+    script = (
+        "const [helper, raw] = process.argv.slice(1);"
+        "const { normalizeWindowsRealPath } = await import(helper);"
+        "console.log(JSON.stringify(JSON.parse(raw).map(v => normalizeWindowsRealPath(v, true))));"
+    )
+    completed = subprocess.run(
+        [node, "--input-type=module", "-e", script, JAVASCRIPT_HELPER.as_uri(), json.dumps(vectors)],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    js_values = json.loads(completed.stdout)
+    py_values = [normalize_windows_real_path(v, windows=True) for v in vectors]
+    assert (
+        py_values
+        == js_values
+        == [
+            r"C:\Users\dev\repo",
+            r"C:\Users\dev\repo",
+            r"C:\Users\dev\repo",
+            r"C:\Users\dev\repo",
+            r"\\server\share\repo",
+            r"\\server\share\repo",
+        ]
+    )
+
+
+def test_workspace_locations_pair_shared_roots_with_legacy_host_paths(layout: GitLayout) -> None:
+    assert workspace_locations(str(layout.worktree_sub), git_root=False) == [
+        (str(layout.worktree), str(layout.worktree_sub)),
+        (str(layout.checkout), str(layout.checkout_sub)),
+    ]
+    assert workspace_locations(str(layout.checkout_sub), git_root=False) == [
+        (str(layout.checkout), str(layout.checkout_sub)),
+    ]

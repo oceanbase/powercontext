@@ -44,11 +44,11 @@ function run(script, args, env, input) {
 }
 
 test('installed Scope resolver agrees with Hook and keeps binding writes distinct from effective Scope', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'pc-zcode-scope-'))
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'pc-zcode-scope-')))
   const bindings = new Map()
   const seen = []
   let failResolve = false
-  const keyOf = key => `${key.kind}:${key.external_id}`
+  const keyOf = key => `${key.integration}:${key.kind}:${key.external_id}`
   const server = createServer(async (req, res) => {
     let raw = ''
     for await (const chunk of req) raw += chunk
@@ -58,7 +58,7 @@ test('installed Scope resolver agrees with Hook and keeps binding writes distinc
     if (req.url === '/v1/scope-bindings' && req.method === 'PUT') {
       bindings.set(keyOf(body.key), body.scope_id)
       // JSON property order is not part of the binding contract.
-      res.end(JSON.stringify({ scope_id: body.scope_id, key: { external_id: body.key.external_id, kind: body.key.kind, integration: 'zcode' } }))
+      res.end(JSON.stringify({ scope_id: body.scope_id, key: { external_id: body.key.external_id, kind: body.key.kind, integration: body.key.integration } }))
     } else if (req.url === '/v1/scope-bindings/clear' && req.method === 'POST') {
       res.end(JSON.stringify({ cleared: bindings.delete(keyOf(body.key)) }))
     } else if (req.url === '/v1/scope-bindings/resolve') {
@@ -83,10 +83,11 @@ test('installed Scope resolver agrees with Hook and keeps binding writes distinc
       assert.equal(result.stderr, '')
       return { ...result, body: JSON.parse(result.stdout) }
     }
-    bindings.set('session:session-one', 'session-scope')
+    bindings.set('zcode:session:session-one', 'session-scope')
     const bound = await scope('bind', {}, ['--scope-id', 'workspace-scope'])
     assert.equal(bound.code, 0)
     assert.equal(bound.body.binding.status, 'saved')
+    assert.equal(seen[0].body.key.integration, 'shared')
     assert.equal(bound.body.scope_id, 'session-scope')
     assert.equal(bound.body.bound_scope_is_current, false)
     const resolvedRequest = seen.at(-1).body
@@ -133,19 +134,20 @@ test('a linked Git worktree uses its checkout binding until it binds its own', a
   const root = await realpath(await mkdtemp(join(tmpdir(), 'pc-zcode-worktree-')))
   const bindings = new Map()
   const resolved = []
+  const keyOf = key => `${key.integration}:${key.external_id}`
   const server = createServer(async (req, res) => {
     let raw = ''
     for await (const chunk of req) raw += chunk
     const body = JSON.parse(raw)
     res.setHeader('Content-Type', 'application/json')
     if (req.url === '/v1/scope-bindings' && req.method === 'PUT') {
-      bindings.set(body.key.external_id, body.scope_id)
+      bindings.set(keyOf(body.key), body.scope_id)
       res.end(JSON.stringify(body))
     } else if (req.url === '/v1/scope-bindings/clear') {
-      res.end(JSON.stringify({ cleared: bindings.delete(body.key.external_id) }))
+      res.end(JSON.stringify({ cleared: bindings.delete(keyOf(body.key)) }))
     } else if (req.url === '/v1/scope-bindings/resolve') {
       resolved.push(body.binding_keys)
-      res.end(JSON.stringify({ scope_id: body.binding_keys.map(key => bindings.get(key.external_id)).find(Boolean) ?? 'default' }))
+      res.end(JSON.stringify({ scope_id: body.binding_keys.map(key => bindings.get(keyOf(key))).find(Boolean) ?? 'default' }))
     } else { res.statusCode = 404; res.end('{}') }
   })
   try {
@@ -166,16 +168,23 @@ test('a linked Git worktree uses its checkout binding until it binds its own', a
     }
     const hash = path => createHash('sha256').update(path).digest('hex')
 
+    bindings.set(`zcode:${hash(checkout)}`, 'legacy-checkout-scope')
+    assert.equal((await scope('resolve', join(worktree, 'sub'))).scope_id, 'legacy-checkout-scope')
     assert.equal((await scope('bind', checkout, ['--scope-id', 'checkout-scope'])).binding.status, 'saved')
     assert.equal((await scope('resolve', join(worktree, 'sub'))).scope_id, 'checkout-scope')
-    // ZCode still keys the real Git top level first, so bindings made before keep matching.
-    assert.deepEqual(resolved.at(-1).map(key => key.external_id), [hash(worktree), hash(checkout)])
+    assert.deepEqual(resolved.at(-1), [
+      { integration: 'shared', kind: 'workspace', external_id: hash(worktree) },
+      { integration: 'zcode', kind: 'workspace', external_id: hash(worktree) },
+      { integration: 'shared', kind: 'workspace', external_id: hash(checkout) },
+      { integration: 'zcode', kind: 'workspace', external_id: hash(checkout) },
+    ])
     assert.equal((await scope('bind', join(worktree, 'sub'), ['--scope-id', 'worktree-scope'])).binding.status, 'saved')
     assert.equal((await scope('resolve', worktree)).scope_id, 'worktree-scope')
     assert.equal((await scope('resolve', checkout)).scope_id, 'checkout-scope')
     assert.equal((await scope('unbind', worktree)).binding.status, 'cleared')
     assert.equal((await scope('resolve', worktree)).scope_id, 'checkout-scope')
-    assert.equal((await scope('resolve', checkout)).scope_id, 'checkout-scope')
+    assert.equal((await scope('unbind', checkout)).binding.status, 'cleared')
+    assert.equal((await scope('resolve', checkout)).scope_id, 'default')
   } finally {
     await new Promise(resolve => server.close(resolve))
     await rm(root, { recursive: true, force: true })

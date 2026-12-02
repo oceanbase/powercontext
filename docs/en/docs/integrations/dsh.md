@@ -488,12 +488,12 @@ the complete `handoff` member, then pass that exact value to `mcp__powercontext_
 `selection: "prepared"`. No preliminary Source capture is needed. In the separate low-level capture/activate/finalize
 flow, pass activation's top-level `draft` to finalization and transfer the complete native finalization result unchanged.
 
-The plugin resolves one Server-owned Scope in this order: `POWERCONTEXT_DSH_SCOPE_ID`, a durable binding for the
-session workspace, then the Server default. The workspace path is hashed only as an external binding key. A missing
-workspace therefore uses the Server default instead of the Harness process directory. In a linked Git worktree that
-has no workspace binding of its own, the binding of the same directory in the main checkout applies, so a checkout's
-binding also covers its linked worktrees. That fallback comes from the real path that Git reports, so it matches a
-checkout binding made from a path without symlinks.
+The plugin resolves one Server-owned Scope in this order: `POWERCONTEXT_DSH_SCOPE_ID`, the checkout's cross-host
+`shared` workspace binding (real Git root path) ahead of DSH's legacy directory binding, then the Server default. The
+workspace path is hashed only as an external binding key. A missing workspace therefore uses the Server default instead
+of the Harness process directory. Binding a checkout once through `powercontext scope binding set <SCOPE_ID> --cwd <DIR>`
+or another host's workspace helper applies in DSH across subdirectories and symlinks, and in a linked Git worktree that
+has no workspace binding of its own, the main checkout's binding applies.
 
 The plugin calls `POST /v1/context/prepare` once before the model analyzes the prompt, unless prompt recall is off.
 Explicit `remember_memory` calls do not require a model.
