@@ -29,6 +29,7 @@ import { TooltipProvider } from "../src/components/ui/tooltip";
 import type {
   DesktopState,
   ExactScopeStatistics,
+  ScopePage,
   WriteRecord,
 } from "../src/generated/ipc";
 import { desktopApi } from "../src/shared/ipc";
@@ -311,9 +312,11 @@ test("reactivates a saved connection from Services after losing the active conte
 });
 
 test.each([
-  ["connects a new service", "not_found"],
-  ["activates a saved service", "forbidden"],
-] as const)("%s without a default space", async (flow, code) => {
+  ["Quick Connect", "missing"],
+  ["saved activation", "missing"],
+  ["Quick Connect", "inaccessible"],
+  ["saved activation", "inaccessible"],
+] as const)("%s with a %s default space", async (flow, defaultSpace) => {
   globalThis.localStorage.setItem("desktop-language", "en");
   const connected = connectedMemoryState();
   const active = connected.active!;
@@ -346,13 +349,27 @@ test.each([
     generation: 2,
     active: { ...active, generation: 2, scope: null },
   };
-  const quickConnect = flow === "connects a new service";
+  const quickConnect = flow === "Quick Connect";
   vi.mocked(desktopApi.state)
     .mockResolvedValueOnce(quickConnect ? { ...saved, profiles: [] } : saved)
     .mockResolvedValue(checked);
   vi.mocked(desktopApi.save).mockResolvedValueOnce(saved);
   vi.mocked(desktopApi.check).mockResolvedValueOnce(checked);
-  vi.mocked(desktopApi.defaultScope).mockRejectedValueOnce({ code });
+  const privateDefault = {
+    ...scope,
+    scope_id: "private-default",
+    title: "Private default",
+  };
+  if (defaultSpace === "inaccessible") {
+    vi.mocked(desktopApi.defaultScope).mockResolvedValueOnce(privateDefault);
+    vi.mocked(desktopApi.selectScope).mockRejectedValueOnce({
+      code: "forbidden",
+    });
+  } else {
+    vi.mocked(desktopApi.defaultScope).mockRejectedValueOnce({
+      code: "not_found",
+    });
+  }
   vi.mocked(desktopApi.scopes).mockResolvedValueOnce({ items: [scope] });
   vi.mocked(desktopApi.selectScope).mockResolvedValueOnce({
     ...connected,
@@ -406,7 +423,9 @@ test.each([
       name: "Current service: Memory service, Connection available",
     }),
   ).toBeTruthy();
-  expect(desktopApi.selectScope).not.toHaveBeenCalled();
+  expect(vi.mocked(desktopApi.selectScope).mock.calls).toEqual(
+    defaultSpace === "inaccessible" ? [[2, privateDefault.scope_id]] : [],
+  );
 
   await user.click(screen.getByRole("button", { name: "Memories" }));
   expect(
@@ -420,7 +439,7 @@ test.each([
   await user.click(
     await screen.findByRole("menuitemradio", { name: /Original space/ }),
   );
-  expect(desktopApi.selectScope).toHaveBeenCalledWith(2, scope.scope_id);
+  expect(desktopApi.selectScope).toHaveBeenLastCalledWith(2, scope.scope_id);
   expect(
     await screen.findByRole("button", {
       name: "Current memory space: Original space",
@@ -428,38 +447,95 @@ test.each([
   ).toBeTruthy();
 });
 
-test("surfaces forbidden default lookup when the native connection was invalidated", async () => {
+test.each(["lookup", "selection"] as const)(
+  "surfaces forbidden default %s when native invalidated the connection",
+  async (step) => {
+    globalThis.localStorage.setItem("desktop-language", "en");
+    const connected = connectedMemoryState();
+    const active = connected.active!;
+    const saved = { ...connected, active: null };
+    vi.mocked(desktopApi.state)
+      .mockResolvedValueOnce(saved)
+      .mockResolvedValue({ ...saved, generation: 3 });
+    vi.mocked(desktopApi.check).mockResolvedValueOnce({
+      ...connected,
+      generation: 2,
+      active: { ...active, generation: 2, scope: null },
+    });
+    if (step === "selection") {
+      vi.mocked(desktopApi.defaultScope).mockResolvedValueOnce(active.scope!);
+      vi.mocked(desktopApi.selectScope).mockRejectedValueOnce({
+        code: "forbidden",
+      });
+    } else {
+      vi.mocked(desktopApi.defaultScope).mockRejectedValueOnce({
+        code: "forbidden",
+      });
+    }
+
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(screen.getByRole("button", { name: "Services & Agents" }));
+    await user.click(
+      await screen.findByRole("button", { name: "More actions" }),
+    );
+    await user.click(
+      screen.getByRole("menuitem", { name: "Use this connection" }),
+    );
+
+    expect(
+      await screen.findByText("This identity cannot perform this operation."),
+    ).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Home" }));
+    expect(
+      screen.getByRole("heading", { name: "Do you already have a service?" }),
+    ).toBeTruthy();
+  },
+);
+
+test("keeps a pending space page when Load More is clicked twice", async () => {
   globalThis.localStorage.setItem("desktop-language", "en");
   const connected = connectedMemoryState();
   const active = connected.active!;
-  const saved = { ...connected, active: null };
-  vi.mocked(desktopApi.state)
-    .mockResolvedValueOnce(saved)
-    .mockResolvedValue({ ...saved, generation: 3 });
-  vi.mocked(desktopApi.check).mockResolvedValueOnce({
-    ...connected,
-    generation: 2,
-    active: { ...active, generation: 2, scope: null },
+  const scope = active.scope!;
+  const first = { ...scope, scope_id: "first-page", title: "First-page space" };
+  const next = { ...scope, scope_id: "next-space", title: "Next space" };
+  active.report.supportedOperations.push("list_scopes");
+  let finishPage!: (page: ScopePage) => void;
+  const pendingPage = new Promise<ScopePage>((resolve) => {
+    finishPage = resolve;
   });
-  vi.mocked(desktopApi.defaultScope).mockRejectedValueOnce({
-    code: "forbidden",
-  });
+  vi.mocked(desktopApi.state).mockResolvedValueOnce(connected);
+  vi.mocked(desktopApi.scopes)
+    .mockResolvedValueOnce({ items: [first], next_cursor: "page-two" })
+    .mockReturnValueOnce(pendingPage)
+    .mockRejectedValueOnce({ code: "network" });
 
   const user = userEvent.setup();
   render(<App />);
-  await user.click(screen.getByRole("button", { name: "Services & Agents" }));
-  await user.click(await screen.findByRole("button", { name: "More actions" }));
   await user.click(
-    screen.getByRole("menuitem", { name: "Use this connection" }),
+    await screen.findByRole("button", {
+      name: "Current memory space: Original space",
+    }),
   );
+  const loadMore = await screen.findByRole("menuitem", {
+    name: "Load more spaces",
+  });
+  await user.dblClick(loadMore);
+  expect(loadMore).toHaveProperty("disabled", true);
+  expect(vi.mocked(desktopApi.scopes).mock.calls).toEqual([
+    [active.generation, "", null],
+    [active.generation, "", "page-two"],
+  ]);
 
+  await act(async () => finishPage({ items: [next] }));
   expect(
-    await screen.findByText("This identity cannot perform this operation."),
+    screen.getByRole("menuitemradio", { name: /Next space/ }),
   ).toBeTruthy();
-  await user.click(screen.getByRole("button", { name: "Home" }));
   expect(
-    screen.getByRole("heading", { name: "Do you already have a service?" }),
+    screen.getByRole("menuitemradio", { name: /First-page space/ }),
   ).toBeTruthy();
+  expect(screen.queryByText("Unable to reach the Server.")).toBeNull();
 });
 
 test("retries the failed next page of spaces without closing the picker", async () => {

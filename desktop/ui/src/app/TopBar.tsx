@@ -337,6 +337,7 @@ function ScopeMenu({
   onCreate: () => void;
 }) {
   const [request, setRequest] = useState<{ cursor: string }>();
+  const [loadingMore, setLoadingMore] = useState(false);
   const [page, setPage] = useState<ScopePage>();
   const [error, setError] = useState<unknown>(null);
   useEffect(() => {
@@ -346,15 +347,18 @@ function ScopeMenu({
     setError(null);
     void desktopApi.scopes(generation, "", cursor).then(
       (next) => {
-        if (current)
-          setPage((previous) =>
-            cursor && previous
-              ? { ...next, items: [...previous.items, ...next.items] }
-              : next,
-          );
+        if (!current) return;
+        setPage((previous) =>
+          cursor && previous
+            ? { ...next, items: [...previous.items, ...next.items] }
+            : next,
+        );
+        setLoadingMore(false);
       },
       (reason: unknown) => {
-        if (current) setError(reason);
+        if (!current) return;
+        setError(reason);
+        setLoadingMore(false);
       },
     );
     return () => {
@@ -407,8 +411,11 @@ function ScopeMenu({
       )}
       {nextCursor && (
         <DropdownMenuItem
+          disabled={loadingMore}
+          aria-busy={loadingMore}
           onSelect={(event) => {
             event.preventDefault();
+            setLoadingMore(true);
             setRequest({ cursor: nextCursor });
           }}
         >

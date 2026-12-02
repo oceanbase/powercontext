@@ -29,9 +29,9 @@ export async function selectDefaultScope(
   )
     throw { code: "compatibility_unverified" };
 
-  let scope;
   try {
-    scope = await desktopApi.defaultScope(active.generation);
+    const scope = await desktopApi.defaultScope(active.generation);
+    return await desktopApi.selectScope(active.generation, scope.scope_id);
   } catch (error) {
     const code = connectionErrorCode(error);
     if (code !== "not_found" && code !== "forbidden") throw error;
@@ -45,6 +45,4 @@ export async function selectDefaultScope(
       throw error;
     return current;
   }
-
-  return desktopApi.selectScope(active.generation, scope.scope_id);
 }
