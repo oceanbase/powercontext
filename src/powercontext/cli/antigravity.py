@@ -33,6 +33,7 @@ from urllib.request import Request, urlopen
 
 from powercontext.cli.authorization import (
     credential_path,
+    normalize_authorization,
     read_stored_authorization,
     setup_authorization_value,
 )
@@ -382,11 +383,17 @@ def _active_extraction_failure(extraction: object) -> tuple[str, str] | None:
 def _verify_hook_diagnostics() -> Diagnostic:
     plugin_data_root = antigravity_home().parent / "antigravity" / "plugin_data"
     plugin_data_dir = plugin_data_root / "powercontext"
+    default_state_root = (
+        Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
+        if os.name == "nt"
+        else Path(os.environ.get("XDG_STATE_HOME") or (Path.home() / ".local" / "state"))
+    )
     diag_override = os.environ.get("POWERCONTEXT_DIAGNOSTIC_STATE_FILE", "").strip()
     diag_candidates = (
         (Path(diag_override).expanduser(),)
         if diag_override
         else (
+            default_state_root.expanduser() / "powercontext" / "antigravity-diagnostics.json",
             Path.home() / ".config" / "powercontext" / "antigravity-diagnostics.json",
             plugin_data_dir / "antigravity-diagnostics.json",
         )
@@ -532,9 +539,11 @@ class AntigravityInstaller:
             servers["powercontext"] = entry
         entry["url"] = endpoint + "/mcp/"
 
+        raw_auth = setup_authorization_value("antigravity")
         auth_header = (
-            setup_authorization_value("antigravity")
-            or read_stored_authorization(credential_path("antigravity"), server_url=endpoint).authorization
+            normalize_authorization(raw_auth)
+            if raw_auth is not None and raw_auth.strip()
+            else read_stored_authorization(credential_path("antigravity"), server_url=endpoint).authorization
         )
         headers = entry.get("headers")
         if auth_header:

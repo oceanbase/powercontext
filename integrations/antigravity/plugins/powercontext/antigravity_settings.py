@@ -113,6 +113,12 @@ class AntigravityPluginSettings:
 
     def __post_init__(self) -> None:
         saved = load_client_settings("antigravity")
+        native = _native_plugin_settings()
+        if "allow_insecure_http" in native:
+            saved = {
+                "server_url": native.get("server_url"),
+                "allow_insecure_http": native["allow_insecure_http"],
+            }
         allow_insecure_http = resolve_allow_insecure_http(
             self.server_url,
             host="antigravity",
@@ -139,8 +145,6 @@ class AntigravityPluginSettings:
         native = _native_plugin_settings()
         raw_url = native.get("server_url")
         native_url = raw_url if isinstance(raw_url, str) else None
-        raw_insecure = native.get("allow_insecure_http")
-        native_allow_insecure = raw_insecure if isinstance(raw_insecure, bool) else None
         raw_recall = native.get("prompt_recall")
         native_prompt_recall = raw_recall if isinstance(raw_recall, bool) else True
         raw_capture = native.get("capture_prompts")
@@ -171,7 +175,6 @@ class AntigravityPluginSettings:
             request_timeout_seconds=_environment_float("POWERCONTEXT_ANTIGRAVITY_REQUEST_TIMEOUT_SECONDS", default=6.0),
             http_budget_seconds=_environment_float("POWERCONTEXT_ANTIGRAVITY_HTTP_BUDGET_SECONDS", default=9.0),
             flush_max_calls=_environment_int("POWERCONTEXT_ANTIGRAVITY_FLUSH_MAX_CALLS", default=4),
-            allow_insecure_http=native_allow_insecure,
         )
 
     def scope_binding_settings(self) -> ScopeBindingSettings:

@@ -43,8 +43,10 @@ from powercontext_lifecycle.session_start import (  # noqa: E402
 )
 from powercontext_lifecycle.user_prompt_submit import UserPromptEvent, run_user_prompt_submit  # noqa: E402
 
-_USER_REQUEST_RE = re.compile(r"^\s*<USER_REQUEST>\s*([\s\S]*?)\s*</USER_REQUEST>")
-_INJECTED_RE = re.compile(r"<(?:powercontext|openviking)-context\b[^>]*>[\s\S]*?</(?:powercontext|openviking)-context>")
+_USER_REQUEST_RE = re.compile(r"^\s*<USER_REQUEST>(?:\r?\n)?([\s\S]*?)(?:\r?\n)?</USER_REQUEST>")
+_INJECTED_RE = re.compile(
+    r"(?:^\s*)?<(?:powercontext|openviking)-context\b[^>]*>[\s\S]*?</(?:powercontext|openviking)-context>(?:\r?\n)*"
+)
 
 
 def _state_dir() -> Path:
@@ -54,18 +56,10 @@ def _state_dir() -> Path:
     return Path.home() / ".config" / "powercontext" / "state" / "antigravity"
 
 
-def _clean_text(text: object) -> str:
-    return _INJECTED_RE.sub("", str(text or "")).strip()
-
-
 def _unwrap_user_request(text: object) -> str:
-    raw = str(text or "")
-    matched = _USER_REQUEST_RE.match(raw)
-    return _clean_text(matched.group(1) if matched else raw)
-
-
-def _same_text(text: object) -> str:
-    return " ".join(_unwrap_user_request(text).split())
+    cleaned = _INJECTED_RE.sub("", str(text or ""))
+    matched = _USER_REQUEST_RE.match(cleaned)
+    return matched.group(1) if matched else cleaned.strip("\r\n")
 
 
 def _transcript_path(raw_path: object) -> Path | None:
@@ -144,15 +138,18 @@ def _resolve_turn_step(jsonl: str, initial_num_steps: int | None, last_user_inpu
             last_user_step = step["step_index"]
             truncated = step.get("truncated_fields")
             last_user_text = (
-                None if isinstance(truncated, list) and "content" in truncated else _same_text(step.get("content"))
+                None
+                if isinstance(truncated, list) and "content" in truncated
+                else _unwrap_user_request(step.get("content"))
             )
             model_ran = False
         elif last_user_step >= 0 and step.get("source") == "MODEL":
             model_ran = True
 
     if last_user_step < 0 or model_ran:
-        pending = _same_text(last_user_input)
-        return -1 if pending and last_user_text is not None and pending != last_user_text else None
+        return (
+            -1 if last_user_input.strip() and last_user_text is not None and last_user_input != last_user_text else None
+        )
     return last_user_step + 1
 
 
@@ -219,7 +216,7 @@ def _handle_pre_invocation(payload: dict[str, Any], settings: AntigravityPluginS
         return
 
     last_user_input = _unwrap_user_request(payload.get("lastUserInput"))
-    if not last_user_input:
+    if not last_user_input.strip():
         _emit_empty()
         return
 
@@ -236,7 +233,7 @@ def _handle_pre_invocation(payload: dict[str, Any], settings: AntigravityPluginS
         return
 
     state = _load_state(session_id)
-    prompt_hash = hashlib.sha256(_same_text(last_user_input).encode("utf-8")).hexdigest()[:16]
+    prompt_hash = hashlib.sha256(last_user_input.encode("utf-8")).hexdigest()[:16]
     if turn_step > 0:
         if state.get("last_recalled_step") == turn_step and state.get("last_recalled_hash") == prompt_hash:
             _emit_empty()

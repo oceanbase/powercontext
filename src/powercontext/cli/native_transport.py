@@ -252,7 +252,9 @@ def resolve_host_transport(host: str, *, dsh_target: DshTarget | None = None) ->
         environment_consent = any(
             name in os.environ for name in (prefix + "_ALLOW_INSECURE_HTTP", "POWERCONTEXT_CLIENT_ALLOW_INSECURE_HTTP")
         )
-        if not environment_consent and (host in {"claude-code", "hermes"} or not consent or native_url == endpoint):
+        if not environment_consent and (
+            host in {"antigravity", "claude-code", "hermes"} or not consent or native_url == endpoint
+        ):
             allowed = consent and native_url == endpoint
     return endpoint, allowed
 

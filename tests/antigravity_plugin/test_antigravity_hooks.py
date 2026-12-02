@@ -1080,3 +1080,226 @@ def test_plugin_version_inlined_and_codex_user_agent_unpolluted() -> None:
     assert not (_PLUGIN_ROOT / "plugin_version.py").exists()
     assert "plugin_version" not in sys.modules
     assert antigravity_host.ANTIGRAVITY.user_agent == "powercontext-antigravity-plugin/0.1.0"
+
+
+def test_settings_endpoint_bound_insecure_http_consent_and_env_refusal(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    approved_url = "http://198.51.100.10:8000"
+    other_url = "http://198.51.100.99:8000"
+    native_cfg = tmp_path / "powercontext.json"
+    native_cfg.write_text(
+        json.dumps({"server_url": approved_url, "allow_insecure_http": True}),
+        encoding="utf-8",
+    )
+    clients_cfg = tmp_path / "clients.json"
+    clients_cfg.write_text(
+        json.dumps({
+            "version": 1,
+            "hosts": {"antigravity": {"server_url": approved_url, "allow_insecure_http": True}},
+        }),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("antigravity_settings._PLUGIN_SETTINGS_PATH", native_cfg)
+    monkeypatch.setenv("POWERCONTEXT_CLIENT_CONFIG_FILE", str(clients_cfg))
+    for var in (
+        "POWERCONTEXT_ANTIGRAVITY_SERVER_URL",
+        "POWERCONTEXT_CLIENT_SERVER_URL",
+        "POWERCONTEXT_ANTIGRAVITY_ALLOW_INSECURE_HTTP",
+        "POWERCONTEXT_CLIENT_ALLOW_INSECURE_HTTP",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    accepted = AntigravityPluginSettings.from_environment()
+    assert accepted.server_url == approved_url
+    assert accepted.allow_insecure_http is True
+
+    # Explicit environment refusal must override saved native + shared consent.
+    monkeypatch.setenv("POWERCONTEXT_ANTIGRAVITY_ALLOW_INSECURE_HTTP", "false")
+    with pytest.raises(ValueError, match="loopback"):
+        AntigravityPluginSettings.from_environment()
+
+    monkeypatch.delenv("POWERCONTEXT_ANTIGRAVITY_ALLOW_INSECURE_HTTP")
+    monkeypatch.setenv("POWERCONTEXT_CLIENT_ALLOW_INSECURE_HTTP", "false")
+    with pytest.raises(ValueError, match="loopback"):
+        AntigravityPluginSettings.from_environment()
+    monkeypatch.delenv("POWERCONTEXT_CLIENT_ALLOW_INSECURE_HTTP")
+
+    # Changing endpoint must not inherit saved plaintext HTTP consent.
+    monkeypatch.setenv("POWERCONTEXT_ANTIGRAVITY_SERVER_URL", other_url)
+    with pytest.raises(ValueError, match="loopback"):
+        AntigravityPluginSettings.from_environment()
+
+    monkeypatch.setenv("POWERCONTEXT_ANTIGRAVITY_ALLOW_INSECURE_HTTP", "true")
+    explicitly_allowed = AntigravityPluginSettings.from_environment()
+    assert explicitly_allowed.server_url == other_url
+    assert explicitly_allowed.allow_insecure_http is True
+
+
+def test_setup_normalizes_bare_mcp_authorization_token(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from urllib.request import Request, urlopen
+
+    from powercontext.cli.antigravity import AntigravityInstaller
+    from powercontext.cli.installation import PluginSource
+    from powercontext.cli.system import DiagnosticStatus
+    from powercontext.cli.transport import SetupTransport
+
+    expected_header = "Bearer bare-mcp-secret"
+
+    class StrictMcpHandler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            if self.headers.get("Authorization") != expected_header:
+                self.send_error(401)
+                return
+            body = b'{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26"}}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *_args: object) -> None:  # noqa: A002
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), StrictMcpHandler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        server_url = f"http://127.0.0.1:{server.server_port}"
+        monkeypatch.setenv("ANTIGRAVITY_CONFIG_DIR", str(tmp_path / "agy-cfg"))
+        monkeypatch.setenv("POWERCONTEXT_HOME", str(tmp_path / "pc-home"))
+        monkeypatch.delenv("POWERCONTEXT_ANTIGRAVITY_AUTHORIZATION", raising=False)
+        monkeypatch.setenv("POWERCONTEXT_CLIENT_API_TOKEN", "bare-mcp-secret")
+
+        installer = AntigravityInstaller()
+        res = installer.install(PluginSource(str(Path(__file__).resolve().parents[2])))
+        dest = Path(res["plugin_path"])
+        installer.configure(SetupTransport(host="antigravity", server_url=server_url, allow_insecure_http=True))
+
+        mcp_entry = json.loads((dest / "mcp_config.json").read_text(encoding="utf-8"))["mcpServers"]["powercontext"]
+        assert mcp_entry["headers"]["Authorization"] == expected_header
+        assert installer.verify()["mcp_configuration"].status is DiagnosticStatus.OK
+
+        req = Request(  # noqa: S310 - local test server.
+            mcp_entry["url"],
+            data=b'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}',
+            headers={"Content-Type": "application/json", **mcp_entry["headers"]},
+            method="POST",
+        )
+        with urlopen(req, timeout=5) as resp:  # noqa: S310 - local test server.
+            assert resp.status == 200
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+
+
+def test_pre_invocation_preserves_significant_whitespace_in_prompt_dedup(tmp_path: Path) -> None:
+    plugin_copy = tmp_path / "plugin"
+    shutil.copytree(_PLUGIN_ROOT, plugin_copy, ignore=shutil.ignore_patterns(".venv", "__pycache__", "tests"))
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    transcript = tmp_path / "transcript.jsonl"
+    transcript.write_text(
+        json.dumps({
+            "step_index": 3,
+            "type": "USER_INPUT",
+            "source": "USER_EXPLICIT",
+            "content": '<USER_REQUEST>\nprint("a b")\n</USER_REQUEST>',
+        })
+        + "\n",
+        encoding="utf-8",
+    )
+
+    requests: list[tuple[str, dict[str, object]]] = []
+    server, thread = _start_scripted_server(requests)
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(("POWERCONTEXT_", "PYTHONPATH", "VIRTUAL_ENV"))
+    }
+    env.update({
+        "HOME": str(tmp_path),
+        "PLUGIN_DATA": str(tmp_path / "plugin-data"),
+        "POWERCONTEXT_ANTIGRAVITY_SERVER_URL": f"http://127.0.0.1:{server.server_port}",
+        "POWERCONTEXT_ANTIGRAVITY_CAPTURE_PROMPTS": "true",
+    })
+    try:
+        base_payload = {
+            "conversationId": "c-ws",
+            "invocationNum": 0,
+            "initialNumSteps": 4,
+            "workspacePaths": [workspace.as_uri()],
+            "transcriptPath": str(transcript),
+        }
+        first = subprocess.run(
+            [sys.executable, "-S", str(plugin_copy / "hooks/hook.py"), "pre-invocation"],
+            input=json.dumps({**base_payload, "lastUserInput": '<USER_REQUEST>\nprint("a b")\n</USER_REQUEST>'}),
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd=plugin_copy,
+            check=True,
+            timeout=15,
+        )
+        assert "Retained server trust policy" in first.stdout
+
+        # In-place edit at the same step_index changing only internal whitespace must recall and capture again.
+        transcript.write_text(
+            json.dumps({
+                "step_index": 3,
+                "type": "USER_INPUT",
+                "source": "USER_EXPLICIT",
+                "content": '<USER_REQUEST>\nprint("a  b")\n</USER_REQUEST>',
+            })
+            + "\n",
+            encoding="utf-8",
+        )
+        second = subprocess.run(
+            [sys.executable, "-S", str(plugin_copy / "hooks/hook.py"), "pre-invocation"],
+            input=json.dumps({**base_payload, "lastUserInput": '<USER_REQUEST>\nprint("a  b")\n</USER_REQUEST>'}),
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd=plugin_copy,
+            check=True,
+            timeout=15,
+        )
+        assert "Retained server trust policy" in second.stdout
+
+        captured_contents = [body["content"] for path, body in requests if path == "/v1/sources/content"]
+        assert captured_contents == ['print("a b")', 'print("a  b")']
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+
+
+def test_verify_hook_diagnostics_reads_default_user_state_directory(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from powercontext.cli import antigravity as agy_cli
+    from powercontext.cli.system import DiagnosticStatus
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("POWERCONTEXT_DIAGNOSTIC_STATE_FILE", raising=False)
+    monkeypatch.delenv("XDG_STATE_HOME", raising=False)
+    monkeypatch.setattr(agy_cli, "antigravity_home", lambda: tmp_path / ".gemini" / "config")
+
+    state_root = (
+        Path(os.environ.get("LOCALAPPDATA") or (tmp_path / "AppData" / "Local"))
+        if os.name == "nt"
+        else (tmp_path / ".local" / "state")
+    )
+    state_file = state_root / "powercontext" / "antigravity-diagnostics.json"
+    state_file.parent.mkdir(parents=True, exist_ok=True)
+    state_file.write_text(
+        json.dumps({"invalid_response": 1700000000.0, "server_unavailable": 1700000001.0}),
+        encoding="utf-8",
+    )
+
+    diag = agy_cli._verify_hook_diagnostics()
+    assert diag.status is DiagnosticStatus.OK
+    assert diag.checks is not None
+    assert diag.checks["diagnostic_entries"] == "2"
+    assert diag.checks["recorded_codes"] == "invalid_response,server_unavailable"
