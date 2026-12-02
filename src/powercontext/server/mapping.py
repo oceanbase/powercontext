@@ -24,7 +24,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from powercontext._logging import log_safely
-from powercontext.artifacts import ArtifactRef
+from powercontext.artifacts import ArtifactAddress, ArtifactRef
 from powercontext.artifacts.search import ArtifactSearchOutcome
 from powercontext.builtin.artifacts.atomic_memory.models import (
     AtomicMemoryContent as RuntimeAtomicMemoryContent,
@@ -276,6 +276,7 @@ from powercontext.http import (
     TopicMemoryDreamProposal,
     TopicMemoryFlushStatus,
     TopicMemoryMatchedBy,
+    TopicMemoryPublicationSource,
     TopicMemoryUsedSearchMode,
     WorkClaim,
     WorkSourceKind,
@@ -932,15 +933,24 @@ def topic_memory_search_response(value: TopicMemorySearchResult) -> SearchTopicM
     )
 
 
+def topic_memory_publication_source(address: ArtifactAddress) -> TopicMemoryPublicationSource:
+    return TopicMemoryPublicationSource(
+        scope_id=address.scope_id, artifact_id=address.artifact.artifact_id, revision=address.artifact.revision
+    )
+
+
 def topic_memory_response(value: PublishedTopicMemory) -> TopicMemoryArtifact:
     topic = value.topic
-    return TopicMemoryArtifact(
+    result = TopicMemoryArtifact(
         artifact=artifact_reference(topic.as_ref()),
         title=topic.content.title,
         summary=topic.content.summary,
         detail=topic.content.detail,
         source_refs=[source_reference(reference) for reference in topic.lineage.sources],
     )
+    if topic.lineage.publication_parent is not None:
+        result.published_from = topic_memory_publication_source(topic.lineage.publication_parent)
+    return result
 
 
 def prepared_context_response(value: PreparedContext) -> TransportPreparedContext:

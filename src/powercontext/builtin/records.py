@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
-from powercontext.artifacts import ArtifactRef, StableHandle
+from powercontext.artifacts import ArtifactAddress, ArtifactRef, StableHandle
 from powercontext.builtin.sources import ContentCapture
 from powercontext.sources import SourceRef
 
@@ -96,6 +96,7 @@ class ArtifactRecord(_RecordModel):
     sources: tuple[SourceRef, ...]
     artifacts: tuple[ArtifactRef, ...]
     content_digest: str
+    published_from: ArtifactAddress | None = None
     created_at: datetime | None = None
     created_by: ArtifactRevisionActor | None = None
     restored_from_revision: int | None = None

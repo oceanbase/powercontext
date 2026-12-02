@@ -134,6 +134,7 @@ class ArtifactLineage(BaseModel):
     artifacts: tuple[ArtifactRef, ...] = ()
     publication_source: ArtifactAddress | None = None
     publication_digest: str | None = None
+    publication_parent: ArtifactAddress | None = Field(default=None, exclude=True)
 
     @model_validator(mode="after")
     def require_complete_publication_provenance(self):

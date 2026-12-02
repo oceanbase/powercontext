@@ -72,6 +72,7 @@ Rules decide only what to keep and how to organize it. The output schema, tools 
 
 ### Traceable and governed
 
+- **Shared Topic Memory.** Publish exact revisions across Scopes and refresh shared copies with traceable source revisions.
 - **Evidence behind every memory:** each memory traces back to its source evidence and exact revision, and can point to the precise location in the source.
 - **Task outcomes:** Claude Code, Codex, and OpenCode get per-turn guidance to record evidence at actual task completion or explicit interruption.
 - **Reviewed changes:** generated experiences and skills are recalled only after review; Dream revisions take effect after your approval; outdated memories can be retired while their history is kept.

@@ -776,9 +776,11 @@ paths:
         Profile artifacts cannot be copied or published across Scopes, whether or not the target already has a Profile.
         Requests for these families return HTTP 422 with code artifact_publication_unsupported and details.family.
         Rejection creates no target Artifact or publication record; other supported families retain their existing behavior.
-        Topic Memory publication requires scope.admin in both Scopes and atomically copies the exact revision
-        with its retrieval indexes into a new target identity. Tags and direct Sources are not copied.
-        Completed idempotent retries do not require embedding inference.
+        Topic Memory publication requires scope.contribute in both Scopes. The first publication copies the exact
+        revision and its retrieval indexes into a new target identity. Reuse the key with a newer revision of the
+        same source Topic to refresh that identity when the content changes. Already published, older and
+        identical-content revisions are skipped. Tags and direct Sources are not copied.
+        Skipped requests do not require embedding inference.
         Deliver a user-selected exact Artifact revision to an explicitly selected target Scope.
         Never infer latest, publish unrelated history, or treat a handoff preview as publication authority. The returned
         target artifact is independent; publication does not move Sources or authorize its execution.
@@ -793,6 +795,12 @@ paths:
       responses:
         "201":
           description: Independent target Artifact and its exact source provenance.
+          headers:
+            X-Publication-Outcome:
+              description: Whether the request created, reused, or refreshed a publication.
+              schema:
+                type: string
+                enum: [created, skipped, replaced]
           content:
             application/json:
               schema:
@@ -7140,6 +7148,8 @@ components:
         content_digest:
           type: string
           pattern: '^sha256:[0-9a-f]{64}$'
+        published_from:
+          $ref: "#/components/schemas/TopicMemoryPublicationSource"
         created_at:
           type: string
           format: date-time
@@ -13710,6 +13720,27 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/SourceReference"
+        published_from:
+          $ref: "#/components/schemas/TopicMemoryPublicationSource"
+    TopicMemoryPublicationSource:
+      description: Exact source selected when this Topic Memory revision was published across Scopes.
+      type: object
+      additionalProperties: false
+      required: [scope_id, artifact_id, revision]
+      properties:
+        scope_id:
+          type: string
+          minLength: 1
+          maxLength: 256
+          pattern: '.*\S.*'
+        artifact_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+          pattern: '^[\x21-\x7E]+$'
+        revision:
+          type: integer
+          minimum: 1
     CreateArtifactRequest:
       description: >-
         A built-in family's creation request, or the complete content of an Artifact in a loaded plugin's family.

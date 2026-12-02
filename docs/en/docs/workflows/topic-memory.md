@@ -261,9 +261,19 @@ through that chain. Revisions already stored keep the lineage they were written 
 Manage tags as described in [Organize with tags](manage-artifact-tags.md); whole-Artifact Topic Memory tags are
 read with `scope.read` and modified with `scope.admin`.
 
-Publish one exact Revision into another Scope with `POST /v1/artifact-publications`, which requires `scope.admin` in
-both the source and target Scopes. Publication creates an independent identity in the target Scope and carries its
-retrieval indexes; tags and direct Sources are not copied.
+Publish one exact Revision into an explicitly selected Scope with `POST /v1/artifact-publications`. You need
+`scope.contribute` in both Scopes. The first publication creates an independent target Artifact and builds its
+retrieval indexes. The target gets its own tags and has no direct Sources copied from the source.
+
+Reuse the same `idempotency_key` in the target Scope to refresh the copy from a newer Revision of the same Topic.
+A refresh with changed content appends a target Revision and updates its search indexes while keeping its Artifact ID.
+The `X-Publication-Outcome` response header is `created` for a new copy, `replaced` for a refresh, or `skipped` for
+an older, already published, or identical-content Revision. A skipped request returns the most recent publication.
+A different source Topic using the same key returns HTTP 409.
+
+The current and exact detail responses for a published Revision include `published_from` with the source
+`scope_id`, `artifact_id`, and `revision` selected for that publication. This field is omitted for ordinary
+topic Revisions. Seeing provenance does not grant access to the source Scope.
 
 ## Assemble into PreparedContext
 

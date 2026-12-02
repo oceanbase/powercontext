@@ -3584,6 +3584,15 @@ class ImportExternalSkillRequest(BaseModel):
     reason: Annotated[StrictStr | None, Field(max_length=2000, min_length=1)] = None
 
 
+class TopicMemoryPublicationSource(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    scope_id: Annotated[StrictStr, Field(max_length=256, min_length=1, pattern=".*\\S.*")]
+    artifact_id: Annotated[StrictStr, Field(max_length=128, min_length=1, pattern="^[\\x21-\\x7E]+$")]
+    revision: Annotated[StrictInt, Field(ge=1)]
+
+
 class TopicMemoryWriteContent(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -5219,6 +5228,7 @@ class ArtifactRevision(BaseModel):
     sources: list[SourceTypeReference]
     artifacts: list[ArtifactReference]
     content_digest: Annotated[StrictStr, Field(pattern="^sha256:[0-9a-f]{64}$")]
+    published_from: TopicMemoryPublicationSource | None = None
     created_at: Annotated[
         AwareDatetime | None,
         Field(description="When this revision was committed. Absent for revisions stored before this field existed."),
@@ -6154,6 +6164,7 @@ class TopicMemoryArtifact(BaseModel):
     summary: Annotated[StrictStr, Field(max_length=8000, min_length=1)]
     detail: Annotated[StrictStr, Field(max_length=125000, min_length=1)]
     source_refs: list[SourceReference]
+    published_from: TopicMemoryPublicationSource | None = None
 
 
 class CreateExperienceArtifactRequest(BaseModel):

@@ -185,11 +185,12 @@ retargets their valid grants to the corresponding Atomic Memory. Unknown Familie
 and mismatched selectors or roles never create a Binding. `/v1/access/me` reports the current mode, Provider
 capabilities, and each Artifact Family's enabled state.
 
-Cross-Scope Artifact publication uses `POST /v1/artifact-publications`. The request selects an exact source Revision,
-but authorization checks `artifact.share` on its logical `{family, artifact_id}` identity and `scope.admin` on the
-target Scope. Consequently, one logical sharing grant covers earlier and later source Revisions while every
-publication still records the exact copied Revision and its provenance. Host-local projection remains an
-operational surface protected by the corresponding Scope and Artifact checks.
+Cross-Scope Artifact publication uses `POST /v1/artifact-publications` and selects an exact source Revision.
+Topic Memory requires `scope.contribute` in both Scopes and supports refreshing the target with the same key.
+Other supported families require `artifact.share` on the logical `{family, artifact_id}` and `scope.admin` on the
+target Scope. A logical sharing grant covers earlier and later source Revisions, and each publication records the
+exact Revision copied. Host-local projection uses the corresponding Scope and Artifact checks.
+See [Topic Memory](../workflows/topic-memory.md) for refresh outcomes and provenance.
 
 Atomic Memory does not support cross-Scope publication. Prompt publication returns `422 / artifact_publication_unsupported` without creating a target Artifact. To configure
 a Prompt in another Scope, use `POST /v1/scopes/{scope_id}/artifacts` with `family=prompt` and a registered `prompt_key`,
