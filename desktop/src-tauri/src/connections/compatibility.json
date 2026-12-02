@@ -1984,7 +1984,7 @@
   {
     "id": "sqlite-processing-status-27951488-v1",
     "serverCommit": "27951488b58fef36097389809a8252aa2cf81325",
-    "contractSha256": "32a8aebe3ac5b5eb388e03e0b0e25fc95ea232b10b94caf16323bd369cd7bf69",
+    "contractSha256": "494e80eea7abe2e032898f1d9802c60fb5f4d3b805ce975bbf4d1237381fc8b7",
     "artifactSha256": "c2423f30b7616a96c9bf7d9e6554cd5c0f73a89f765e0245203702415f5c1341",
     "operations": [
       "get_access_principal",

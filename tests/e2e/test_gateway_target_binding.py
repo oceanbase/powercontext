@@ -187,6 +187,7 @@ async def test_invocation_revocation_blocks_before_release_for_bound_gateway(tmp
         ) as client,
     ):
         scope = await _create_scope(client, "gateway-release-revocation")
+        gateway_grant = None
         for role in ("scope.viewer", "gateway.user"):
             granted = await client.post(
                 "/v1/access/bindings/create",
@@ -200,6 +201,7 @@ async def test_invocation_revocation_blocks_before_release_for_bound_gateway(tmp
             assert granted.status_code == 201, granted.text
             if role == "gateway.user":
                 gateway_grant = granted.json()
+        assert gateway_grant is not None
 
         server_info = await client.get("/v1/server-info")
         assert server_info.status_code == 200, server_info.text
