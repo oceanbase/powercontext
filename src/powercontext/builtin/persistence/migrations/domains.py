@@ -194,6 +194,23 @@ class DomainRegistry:
                 "unsupported_upgrade_path", "A required domain step has no registered backend support."
             )
 
+    def admit(
+        self, connection: Connection, revision: str | None, *, backend: Backend, configuration: Mapping[str, Any]
+    ) -> None:
+        """Validate a source revision that may still have a registered repair ahead of it.
+
+        A pending projection step recomputes derived data for the installed build,
+        so the readiness rejection it repairs must not make plan or apply
+        unreachable. Every other rejection, and every rejection without such a
+        pending step, still refuses admission.
+        """
+        try:
+            self.validate(connection, revision, backend=backend, configuration=configuration)
+        except MigrationError as error:
+            repairs = [step for step in self.pending(revision, backend) if step.kind == "projection"]
+            if error.code != "projection_migration_required" or not repairs:
+                raise
+
     def _invoke(
         self, step: DomainStep, operation: str, connection: Connection, configuration: Mapping[str, Any]
     ) -> None:
