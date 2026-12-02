@@ -34,7 +34,7 @@ impl Source {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Channel {
     pub source: Source,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -79,12 +79,16 @@ impl Channel {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Trigger {
     pub id: String,
     pub source: Source,
     pub actor: String,
     pub at: DateTime<Utc>,
+    /// The threads this event belongs to. The first is the primary thread that hosts its
+    /// evaluation; the others are threads the same event was seen on.
+    #[serde(default)]
+    pub threads: Vec<crate::core::model::ThreadRef>,
     /// Everything the model is shown: the issue title and body plus the latest comment, or the
     /// Feishu message. Assembled context, not a verbatim sentence anyone typed.
     pub text: String,
@@ -114,6 +118,35 @@ impl Trigger {
         crate::util::strip_leading_mention(self.message.as_deref().unwrap_or(&self.text))
     }
 
+    /// The thread this trigger belongs to.
+    pub fn thread(&self) -> Option<&crate::core::model::ThreadRef> {
+        self.threads.first()
+    }
+
+    /// Whether the trigger addressed the agent, and how.
+    pub fn addressed_kind(&self) -> Option<crate::core::model::Addressed> {
+        if !self.addressed {
+            return None;
+        }
+        match self.source {
+            Source::Feishu => {
+                let direct = self
+                    .meta
+                    .get("direct")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
+                Some(if direct {
+                    crate::core::model::Addressed::Direct
+                } else {
+                    crate::core::model::Addressed::Mention
+                })
+            }
+            // A GitHub notification is the platform's own delivery of the comment, so it is
+            // treated as a mention.
+            Source::Github => Some(crate::core::model::Addressed::Mention),
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn github(
         repository: &str,
@@ -138,6 +171,9 @@ impl Trigger {
             source: Source::Github,
             actor: actor.to_string(),
             at,
+            threads: vec![crate::core::model::ThreadRef::for_channel(
+                &Channel::github(repository, number),
+            )],
             text,
             message,
             url,
@@ -173,6 +209,7 @@ impl Trigger {
             source: Source::Feishu,
             actor: actor.to_string(),
             at,
+            threads: vec![crate::core::model::ThreadRef::for_channel(&channel)],
             text: text.to_string(),
             // The source removes the bot's structured mention before it expands display names, so
             // this stays a command a parser can read even when that name contains a space.
@@ -336,7 +373,7 @@ impl ConfidenceGate {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TriageVerdict {
     pub category: TriageCategory,
     pub decision: TriageDecision,
@@ -443,7 +480,7 @@ pub enum TicketState {
     Ended,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ReplyRecord {
     pub source: Source,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -496,7 +533,7 @@ pub enum ReportState {
     Failed,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Lesson {
     pub rule: String,
     pub why: String,
@@ -506,7 +543,7 @@ pub struct Lesson {
     pub section: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentReport {
     #[serde(default)]
     pub summary: String,

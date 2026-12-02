@@ -16,6 +16,7 @@ pub mod app;
 pub mod case;
 pub mod cli;
 pub mod config;
+pub mod core;
 pub mod keynotes;
 pub mod model;
 pub mod outbox;
