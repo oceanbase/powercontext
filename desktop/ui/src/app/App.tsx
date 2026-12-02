@@ -64,7 +64,11 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { activeCheckReport, refreshConnectionState } from "./context";
+import {
+  activeCheckReport,
+  canonicalEndpoint,
+  refreshConnectionState,
+} from "./context";
 import { useConfirmation } from "./useConfirmation";
 import {
   previewDesktopState,
@@ -336,6 +340,33 @@ export function App() {
     } finally {
       connectionPending(false);
     }
+  }
+  function prepareLocalRestartRecovery(endpoint: string) {
+    const current = currentState.current;
+    const active = current?.active;
+    const profile = current?.profiles.find(
+      (item) => item.id === active?.connectionId,
+    );
+    const target = canonicalEndpoint(endpoint);
+    if (
+      !active?.scope ||
+      !profile ||
+      profile.authentication !== "unauthenticated_loopback" ||
+      profile.caPem !== null ||
+      !target ||
+      canonicalEndpoint(profile.endpoint) !== target
+    )
+      return;
+
+    const generation = active.generation;
+    return async () => {
+      try {
+        receiveState(await desktopApi.retryConnection(generation));
+      } catch (error) {
+        await refreshConnectionState(receiveState);
+        throw error;
+      }
+    };
   }
   const memorySubmissions = useMemorySubmissions();
   const { confirm, confirmation } = useConfirmation(language);
@@ -859,6 +890,7 @@ export function App() {
             (stateLoading || contextPending || quickConnectPending)
           }
           getGeneration={() => currentState.current?.generation}
+          captureRestartRecovery={prepareLocalRestartRecovery}
           connect={connectManagedLocalService}
           onVerified={finishLocalSetup}
           returnFocus={() =>

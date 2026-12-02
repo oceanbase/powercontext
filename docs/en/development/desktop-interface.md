@@ -119,7 +119,7 @@ The local service region has four layers:
 3. **Start automatically**: a local-service capability. It does not appear for a remote service.
 4. **Model configuration**: separate status for the generation model and the embedding model.
 
-Saved connections offer edit, check and remove actions. A confirmed Desktop-managed registration also offers the applicable start, stop and restart actions. On Windows, the managed service can enable or disable login startup. Desktop shows the current native plan before each change. **Remove service registration** stops and unregisters the service and preserves its installed runtime, configuration and memory data. Its confirmation states this scope.
+Saved connections offer edit, check and remove actions. A confirmed Desktop-managed registration also offers the applicable start, stop and restart actions. On Windows, the managed service can enable or disable login startup. Desktop shows the current native plan before each change. **Remove service registration** stops and unregisters the service and preserves its installed runtime, configuration and memory data. Its confirmation states this scope. After the selected managed service restarts, Desktop checks the original identity and reopens the same Space if it remains accessible.
 
 ![Local service with service information, associated Agents, automatic startup, and model configuration](../../assets/desktop-interface/local-service.png)
 

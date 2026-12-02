@@ -46,11 +46,14 @@ export type LocalServiceAction =
   | { kind: "setup" }
   | { kind: "operation"; operation: OpsOperation; options?: OpsOptions };
 
+type RestoreScope = () => Promise<void>;
+
 type Recovery = {
   reference: Required<
     Pick<OpsOperationReference, "operation" | "options" | "operationId">
   >;
   reply: OpsOperationReply;
+  restoreScope?: RestoreScope;
 };
 
 type Phase =
@@ -59,11 +62,12 @@ type Phase =
   | { kind: "review"; plan: OpsPlanApproval; resume: boolean }
   | { kind: "running"; stage?: OpsServicePhase }
   | { kind: "connecting" }
+  | { kind: "restoring" }
   | { kind: "connect" }
   | { kind: "connect_error"; error: unknown }
   | { kind: "operation_error"; code: string }
   | { kind: "recover"; recovery: Recovery }
-  | { kind: "complete" };
+  | { kind: "complete"; restoreFailed?: boolean };
 
 const copy = {
   zh: {
@@ -81,6 +85,8 @@ const copy = {
     readyToConnect: "服务正在运行。验证后打开默认记忆空间。",
     cancel: "取消",
     success: "服务操作已完成",
+    restoring: "正在重新打开原记忆空间…",
+    restoreFailed: "原记忆空间暂未恢复。",
     failure: "无法完成本机服务操作",
     verifyFailure: "无法打开默认记忆空间",
     recovery: "请先查看上次操作的结果，再决定是否继续。",
@@ -146,6 +152,8 @@ const copy = {
       "The service is running. Verify it to open the default memory space.",
     cancel: "Cancel",
     success: "Service operation complete",
+    restoring: "Reopening the previous memory space…",
+    restoreFailed: "Could not reopen the previous memory space.",
     failure: "Could not complete the local service operation",
     verifyFailure: "Could not open the default memory space",
     recovery: "Check the result of the previous operation before continuing.",
@@ -229,6 +237,7 @@ export function LocalServiceDeploymentDialog({
   preview,
   connectionPending,
   getGeneration,
+  captureRestartRecovery,
   connect,
   onVerified,
   returnFocus,
@@ -242,6 +251,7 @@ export function LocalServiceDeploymentDialog({
   preview: boolean;
   connectionPending: boolean;
   getGeneration: () => number | undefined;
+  captureRestartRecovery?: (endpoint: string) => RestoreScope | undefined;
   connect: (generation: number) => Promise<void>;
   onVerified: () => void;
   returnFocus?: () => HTMLElement | null;
@@ -258,17 +268,23 @@ export function LocalServiceDeploymentDialog({
   const statusRef = useRef<HTMLParagraphElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const wasBusy = useRef(false);
-  const busy = ["checking", "running", "connecting"].includes(phase.kind);
+  const canContinueInBackground =
+    phase.kind === "running" ||
+    phase.kind === "connecting" ||
+    phase.kind === "restoring";
+  const busy = phase.kind === "checking" || canContinueInBackground;
   const progress =
     phase.kind === "checking"
       ? t.checking
       : phase.kind === "connecting"
         ? t.connecting
-        : phase.kind === "running"
-          ? phase.stage
-            ? t.stage[phase.stage]
-            : t.running
-          : null;
+        : phase.kind === "restoring"
+          ? t.restoring
+          : phase.kind === "running"
+            ? phase.stage
+              ? t.stage[phase.stage]
+              : t.running
+            : null;
 
   useEffect(() => {
     mounted.current = true;
@@ -318,14 +334,17 @@ export function LocalServiceDeploymentDialog({
     }
   }
 
-  async function checkPrevious(reference: Recovery["reference"]) {
+  async function checkPrevious(
+    reference: Recovery["reference"],
+    restoreScope?: RestoreScope,
+  ) {
     const reply = await opsApi.operationStatus({
       operationId: reference.operationId,
     });
     if (!mounted.current) return "closed";
     if (reply.outcome === "succeeded") return "succeeded";
     if (reply.error === "operation_missing") return "missing";
-    setPhase({ kind: "recover", recovery: { reference, reply } });
+    setPhase({ kind: "recover", recovery: { reference, reply, restoreScope } });
     return "unresolved";
   }
 
@@ -425,20 +444,39 @@ export function LocalServiceDeploymentDialog({
           },
         });
       } else {
-        const result = await checkPrevious(reference);
+        const result = await checkPrevious(reference, recovery.restoreScope);
         if (!mounted.current || result === "unresolved") return;
         onServiceChanged();
-        setPhase({
-          kind: result === "missing" ? "intro" : setup ? "connect" : "complete",
-        });
+        if (result === "succeeded" && !setup) {
+          await completeOperation(recovery.restoreScope);
+        } else {
+          setPhase({ kind: result === "missing" ? "intro" : "connect" });
+        }
       }
     } catch (error) {
       if (mounted.current) fail(errorCode(error));
     }
   }
 
+  async function completeOperation(restoreScope?: RestoreScope) {
+    let restoreFailed = false;
+    if (restoreScope) {
+      setPhase({ kind: "restoring" });
+      try {
+        await restoreScope();
+      } catch {
+        restoreFailed = true;
+      }
+    }
+    if (mounted.current) setPhase({ kind: "complete", restoreFailed });
+  }
+
   async function apply(plan: OpsPlanApproval, resume: boolean) {
     const generation = getGeneration();
+    const restoreScope =
+      plan.operation === "restart" && plan.target.endpoint
+        ? captureRestartRecovery?.(plan.target.endpoint)
+        : undefined;
     setPhase({ kind: "running" });
     let unlisten: (() => void) | undefined;
     try {
@@ -457,7 +495,7 @@ export function LocalServiceDeploymentDialog({
       if (!mounted.current) return;
       onServiceChanged();
       if (reply.outcome === "succeeded") {
-        if (!setup) setPhase({ kind: "complete" });
+        if (!setup) await completeOperation(restoreScope);
         else if (visible.current) await verify(generation);
         else setPhase({ kind: "connect" });
       } else if (reply.outcome === "rejected") {
@@ -472,6 +510,7 @@ export function LocalServiceDeploymentDialog({
               options: plan.options,
             },
             reply,
+            restoreScope,
           },
         });
       }
@@ -506,7 +545,7 @@ export function LocalServiceDeploymentDialog({
   const disabledByConnection = setup && connectionPending;
   function close() {
     visible.current = false;
-    onClose(phase.kind === "running" || phase.kind === "connecting");
+    onClose(canContinueInBackground);
   }
 
   return (
@@ -581,7 +620,14 @@ export function LocalServiceDeploymentDialog({
             </p>
           )}
           {phase.kind === "connect" && <p>{t.readyToConnect}</p>}
-          {phase.kind === "complete" && <p role="status">{t.success}</p>}
+          {phase.kind === "complete" && (
+            <>
+              <p role="status">{t.success}</p>
+              {phase.restoreFailed && (
+                <PageFeedback compact kind="warning" title={t.restoreFailed} />
+              )}
+            </>
+          )}
           {phase.kind === "connect_error" && (
             <ErrorFeedback
               error={phase.error}
@@ -607,7 +653,7 @@ export function LocalServiceDeploymentDialog({
         </DialogBody>
         <DialogFooter>
           <Button ref={closeRef} variant="outline" onClick={close}>
-            {phase.kind === "running" || phase.kind === "connecting"
+            {canContinueInBackground
               ? t.background
               : phase.kind === "intro" || phase.kind === "checking" || plan
                 ? t.cancel
