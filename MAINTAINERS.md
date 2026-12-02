@@ -15,7 +15,7 @@ Each module has project-side and community-side owners, all serving as Active Co
 coordinate internal and community work and provide OceanBase community fallback coverage. The roster below records the proposed
 appointments for [PR #2942](https://github.com/oceanbase/powercontext/pull/2942); it does not assert individual consent,
 completed approval or granted repository permissions. OceanBase community fallback coverage for all five modules is assigned to @frf12 and @hidb4ai; review committee appointments remain unassigned.
-Until appointments take effect, existing Maintainers handle triage and explicitly assign an acting contact on each issue.
+Until appointments take effect, existing Maintainers handle triage and name an acting discussion contact in each issue comment or description.
 
 每个模块设置项目侧和社区侧 owner，均定位为 Active Committer。项目侧 owner 协调内部与社区工作并承担 OceanBase 社区兜底。
 下表记录 [PR #2942](https://github.com/oceanbase/powercontext/pull/2942) 中的任命人选，
@@ -37,11 +37,13 @@ neither creates another primary module nor resets the clock.
 同一侧有多位 owner 时，在 issue 或 PR 上分别明确项目侧、社区侧的一位响应负责人，其余人员协助评审与补位。
 双方仍须在既定时限内完成规定回应；指定响应人不增加主责模块，也不重置计时。
 
-The five labels above identify the single primary module for each issue and PR. Assignees identify follow-up contacts;
-review requests identify reviewers. Collaborating modules are listed in the description. Label application alone does
+The five labels above identify the single primary module for each issue and PR. Name issue discussion contacts in
+comments or descriptions; set an issue Assignee only after sufficient discussion, acceptance and the implementer
+agrees. PR assignees identify follow-up contacts; review requests identify reviewers. Collaborating modules are listed in the description. Label application alone does
 not notify owners; triage follows the bilingual issue and PR policy for mentions, reminders and handoffs.
 
-以上五个标签用于确定每个 issue 和 PR 唯一的主责模块；assignee 指定跟进人，review request 指定评审人。
+以上五个标签用于确定每个 issue 和 PR 唯一的主责模块。Issue 在评论或描述中明确讨论跟进人，
+充分讨论并接受、执行人同意接手后才能设置 Assignee；PR 的 assignee 指定跟进人，review request 指定评审人。
 协作模块列在描述中。仅打标签不会通知 owner，分流时按中英文协作规则完成 `@`、提醒和交接。
 
 ## Module boundaries / 模块边界
@@ -69,12 +71,14 @@ where those files live. A module label identifies the primary coordinator, not e
 Record accepted appointments with GitHub handles, scope, approval links and active status. Record leave with dates
 and a consenting delegate; personal reasons are not required. Status values are Unassigned, Proposed, Active, On leave and
 Recruiting. Maintain permission scope in the appointment record, including review, merge and release permissions
-separately. Update this register and `.github/CODEOWNERS` together when approved ownership changes affect code review.
+separately. Only Maintainers may merge; only affected module owners may submit or cancel blocking reviews.
+Update this register and `.github/CODEOWNERS` together when approved ownership changes affect code review.
 CODEOWNERS follows the last matching path rule and does not itself grant permissions or assign issues. Preserve existing
 owners until replacements have accepted. Record returns and departures by PR as well.
 
 任命获批后登记 GitHub 账号、职责、批准链接和任职状态。请假登记日期及已接受代理的人员，无须说明私人原因。
 状态包括待任命、待批准、在任、请假和招募中。任命记录分别说明 review、合并和发布权限。
+只有 Maintainer 可以合并；只有受影响模块的 owner 可以发起或取消阻塞性 review。
 获批的责任变更涉及代码评审时，同步更新本文件与 `.github/CODEOWNERS`。
 CODEOWNERS 采用最后匹配路径规则，本身不授予权限，也不分配 issue；替代人员接受前保留现有责任人。
 恢复任职和退出也通过 PR 登记。

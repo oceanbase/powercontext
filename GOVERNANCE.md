@@ -29,16 +29,16 @@ development, reviews, and releases.
 | Role        | Responsibilities and permissions                                                                                                          |
 | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
 | Contributor | Contributes code, documentation, and tests; reports issues; and participates in discussions, reviews, and community support.              |
-| Reviewer    | Regularly reviews changes in their assigned area and may approve them. Authorized Maintainers or Committers merge approved changes.                                |
-| Committer | Reviews and, with explicit authorization, merges changes in an appointed scope. |
+| Reviewer    | Regularly reviews changes in their assigned area and may approve them. Only authorized Maintainers merge approved changes.                                |
+| Committer | Reviews changes in an appointed scope; this role does not grant merge authority. |
 | Active Committer | Serves as a module owner, coordinating issues, reviews, tests, documentation and release assistance. |
 | Maintainer  | Maintains the project or assigned modules, manages issues, merges pull requests, coordinates releases, and appoints or removes Reviewers. |
 | PMC         | Sets project direction, reviews governance policies, resolves major disputes, and appoints or removes Maintainers.                        |
 
 ### Committer and Active Committer
 
-A Committer is a contributor appointed to review and, when explicitly authorized, merge changes within a recorded
-scope. A module owner is an **Active Committer** who additionally accepts ongoing issue discussion, technical
+A Committer is a contributor appointed to review changes within a recorded scope. Only Maintainers may merge PRs;
+a Committer or Active Committer must also hold a Maintainer appointment to merge. A module owner is an **Active Committer** who additionally accepts ongoing issue discussion, technical
 coordination, review follow-through, tests, documentation and release assistance. Active is a maintenance responsibility,
 not a count of commits or a requirement to be continuously online. These roles do not automatically grant repository
 administration, branch-protection changes or release permissions. Existing Reviewer and Maintainer appointments remain
@@ -49,7 +49,9 @@ work and provides OceanBase community fallback coverage; an OceanBase community 
 issues on GitHub within 72 elapsed hours, personally or through recorded delegates. The team remains responsible for
 response coverage. See the [module register](MAINTAINERS.md) and
 [issue and PR policy](docs/en/development/issue-pr-policy.md) ([中文](docs/zh/development/issue-pr-policy.md)) for boundaries,
-response targets, escalation and delivery responsibilities. Empty roster entries confer no appointment or permissions.
+response targets, escalation and delivery responsibilities. Issues must be sufficiently discussed and accepted before
+setting an Assignee or assigning implementation work. Before that, name a discussion contact in a comment or description.
+Empty roster entries confer no appointment or permissions.
 
 ### Review committee
 
@@ -59,8 +61,9 @@ advises on appointments. It does not replace the PMC's governance authority or g
 such a committee is designated, Maintainers perform coordination and refer unresolved matters to the PMC. Members
 involved in a dispute recuse themselves from deciding the appeal.
 
-Anyone may participate in reviews. Approving and merging changes require the appropriate permissions, with their scope
-documented in the appointment record.
+Anyone may participate in reviews. Only an owner of an affected module may submit or cancel a blocking review,
+with reasons recorded publicly. Other reviewers provide comments or approvals and ask the owner to assess potential
+blockers. Only Maintainers may merge; approval and merge permissions are documented in the appointment record.
 
 ### PMC responsibilities
 
@@ -92,7 +95,7 @@ behavior across modules, or governance follow the project's standard processes.
 
 Bug fixes, documentation updates, and improvements with a clear scope use the pull request process. Before merging,
 changes must pass the required checks and receive approval from at least one authorized Reviewer, Committer or Maintainer
-responsible for the relevant area. Authors cannot approve their own changes. A Maintainer or Committer with explicit
+responsible for the relevant area. Authors cannot approve their own changes. Only a Maintainer with explicit
 merge permission for the scope merges the change.
 
 Maintainers may require review by contributors with expertise in each affected area for changes that span modules,

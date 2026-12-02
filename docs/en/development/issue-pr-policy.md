@@ -16,13 +16,13 @@ This policy applies after approval through that governance process. Personnel ap
 
 ```mermaid
 flowchart TD
-    A[Create issue] --> B[Within 24 hours: one primary module label and one follow-up contact]
+    A[Create issue] --> B[Within 24 hours: one primary module label; name discussion contact in a comment]
     B --> C[Notify both owners; discuss problem, scope and acceptance criteria on GitHub]
     C --> D{Cross-module discussion or RFC needed?}
     D -->|Yes| E[Involve affected owners and record the decision through the applicable process]
-    D -->|No| F{Accept the issue?}
+    D -->|No| F{Sufficiently discussed and accepted?}
     E --> F
-    F -->|Yes| G[Accepted / available: name implementer and next action]
+    F -->|Yes| G[Accepted / available: set Assignee after implementer agrees]
     F -->|More information or deferred| H[Record reason, resumption conditions and next check date]
     H --> C
     F -->|No| I[Explain the decision and close]
@@ -48,7 +48,7 @@ flowchart TD
     C -->|No| D[Draft: develop the change; design feedback may be requested]
     D --> C
     C -->|Yes| E[Request review: owner reviews substantively within 72 hours or names reviewer and review date]
-    E --> F[Owner consolidates feedback and coordinates affected modules]
+    E --> F[Owner consolidates feedback and decides on blocking reviews]
     F --> G{Blockers or disputes?}
     G -->|Changes needed| H[Author updates and requests review again]
     H --> E
@@ -57,7 +57,7 @@ flowchart TD
     G -->|No blockers| J{Authorized independent approval, required CI and integration checks satisfied?}
     J -->|No| K[Obtain approval or validation; substantive changes require re-review]
     K --> E
-    J -->|Yes| L[Maintainer or Committer with merge permission merges]
+    J -->|Yes| L[Only a Maintainer with merge permission merges]
     L --> M[Return to issue acceptance; prepare release information and help with regressions]
 ```
 
@@ -108,11 +108,13 @@ current follow-up contact remains responsible until the new contact explicitly a
 The three assignments serve different purposes:
 
 - **Module label:** identifies the primary module and its owners.
-- **Assignee:** identifies the person following up on the issue or PR; it need not be the implementation author.
+- **Assignee:** for an issue, identifies a consenting implementer after sufficient discussion and acceptance; for a PR, identifies the follow-up contact.
 - **Review request:** identifies the reviewer expected to assess a ready PR or a revised change.
 
 Applying a label alone does not notify module owners. When setting or changing a module, the triage contact mentions
-both owners on GitHub, names the follow-up assignee, and states the requested action and existing response deadline.
+both owners on GitHub, names the discussion contact in a comment or description, and states the requested action and
+existing response deadline. Do not set an issue Assignee or assign implementation work before sufficient discussion.
+A PR may have a follow-up assignee immediately.
 For ready PRs, request review from the appropriate authorized reviewer as well. If an owner position is vacant or its
 permissions are unavailable, use the acting contact or an authorized Maintainer and record the arrangement. Send a
 Feishu reminder to the configured module channel or recipients when available; GitHub remains the decision record.
@@ -156,7 +158,8 @@ Use these states: Needs triage → Discussing → Accepted/Available → In prog
 Waiting for author, Deferred and Blocked are additional conditions with a reason and a resumption condition or next
 check date. Labels or a Project may represent these states; keep the issue readable without that tooling.
 
-Before substantial implementation, the owner and author agree on GitHub:
+Before setting an Assignee or assigning implementation work on any issue, the owner and author must sufficiently
+discuss and agree on GitHub:
 
 - Problem and user scenario.
 - Included scope and observable acceptance criteria.
@@ -164,8 +167,13 @@ Before substantial implementation, the owner and author agree on GitHub:
 - Next action, responsible person and expected update time.
 - Open disagreements and whether an RFC is needed.
 
-Accepting a direction does not commit a release date. Scheduling requires an implementer and maintenance capacity.
-Small, clear fixes can record this information in the PR directly. Larger goals use a tracking issue and a working group
+The owner records the conclusion on the issue, confirms the points above and implementation-relevant disagreements
+are resolved and required cross-module discussions or RFCs are complete, then marks it Accepted/Available. Set an Assignee
+only after the implementer agrees to take it on. Keep insufficiently discussed issues or those with unresolved key
+disagreements in Discussing. Name a contact in a comment or description during triage and discussion, without assigning
+the issue. Accepting a direction does not commit a release date; scheduling requires an implementer and capacity.
+Small, clear fixes without a linked issue can record this information in the PR directly; existing issues still require
+discussion before assignment. Larger goals use a tracking issue and a working group
 convened by the primary owner. Participation is open and voluntary. Record tasks, dependencies and acceptance criteria;
 hand completed work and remaining issues to the module team.
 
@@ -193,20 +201,28 @@ The owner consolidates feedback and leads module-level decisions. Follow
 [REVIEW.md](https://github.com/oceanbase/powercontext/blob/master/REVIEW.md): distinguish demonstrated defects from
 non-blocking design suggestions. Authors should receive one coherent set of required outcomes.
 
+Only an owner of an affected module may submit or cancel a blocking review, including submitting `Request changes`,
+dismissing it or updating a review after a fix to lift the block. Other participants may comment, provide evidence or
+approve within their authorized scope, but may not submit or cancel blocking reviews. Ask the corresponding owner to
+assess potential blockers and record the reason publicly. Configure these permissions according to approved roles;
+this document does not establish that GitHub permission settings have been applied.
+
 | Review situation | Owner action |
 | --- | --- |
 | Personal preference or unnecessary refactoring | Explain why it is non-blocking or not adopted. |
 | Duplicate, addressed or no longer applicable feedback | Record the reason and resolve the thread. |
-| Unsupported or inapplicable blocking review | Explain the disposition publicly; an authorized maintainer may dismiss the formal review with a recorded reason. |
+| Unsupported or inapplicable blocking review | The corresponding module owner records the reason publicly and cancels the blocking review with the required permissions. |
 | Demonstrated correctness, security, data or compatibility defect | Fix it or change the contract through the applicable decision process; ownership alone cannot waive it. |
 
 Retain the original discussion and rationale. Owner authority does not mean deleting disagreeing comments. A primary
 owner cannot unilaterally waive another module's valid contract requirement. If the owner authored the PR, another
-qualified, authorized reviewer must approve; another owner or an uninvolved committee member handles disputed blockers.
+qualified, authorized reviewer must approve. Another uninvolved owner of a relevant module handles disputed blockers;
+the committee coordinates disputes, but the corresponding owner still submits or cancels the blocking review. An owner
+must not cancel a blocking review on their own PR.
 Required checks and branch protection still apply. Material updates require renewed review of the affected changes.
 
-At least one authorized, relevant Reviewer, Committer or Maintainer approves before merge, and a Maintainer or Committer
-with explicit merge permission performs the merge. Required CI must pass on the current change, blocking findings must
+At least one authorized, relevant Reviewer, Committer or Maintainer approves before merge. **Only a Maintainer with
+explicit merge permission may merge**; Committer and Active Committer roles do not themselves grant merge authority. Required CI must pass on the current change, blocking findings must
 be resolved, and integration with the current base must satisfy required checks. Missing or skipped required validation
 is not a pass. Review the tested merge result when integration risk or repository rules require it.
 
