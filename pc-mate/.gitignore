@@ -1,0 +1,4 @@
+/target/
+/.pc-mate/
+*.tmp
+poll.lock
