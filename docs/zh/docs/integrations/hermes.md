@@ -188,9 +188,9 @@ enforcing 模式的 Core 会扣留流式 Chat Completions 响应，gateway 返�
 
 ### 选择 Core 目标
 
-在任何隐私模式下（包括 `disabled`），Core 都需要为 `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` 指定的 profile
-配置目标。请将该变量设为包含 Hermes 获准 endpoint、模型和协议的 Responses profile。没有该 profile 时，Core
-以 `target_unsupported` 暂缓每个请求，gateway 对每一轮都返回 HTTP 400。
+在任何隐私模式下（包括 `disabled`），
+Core 都需要为 `PC_GATEWAY_UPSTREAM_PROFILE` 指定的 profile（未设置时为 `default`）配置目标。
+没有目标时，Core 以 `target_unsupported` 暂缓每个请求，gateway 对每一轮都返回 HTTP 400。
 见[配置受支持的目标](../operate/inference-protection.md#配置受支持的目标)。
 
 Hermes 0.20.4 向自定义端点发送的每个 Responses 请求都带有 `store: false` 和 `prompt_cache_key`，
@@ -210,15 +210,37 @@ gateway 在启动时发现 Core 的模式，修改模式后请重启 gateway。
 
 ### 配置 gateway
 
-- 把 `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` 设为 Hermes Responses 路由使用的 Core profile。不要设置
-  `PC_GATEWAY_UPSTREAM_URL*`；这些旧变量会阻止启动。把 `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` 设为供应商密钥，
-  把 `PC_GATEWAY_API_KEY` 设为 Hermes 发送的密钥，把 `PC_GATEWAY_CORE_TOKEN` 设为 Gateway 服务凭据，并设置
-  `PC_GATEWAY_SEDIMENT=on`。Core 的访问控制必须为 `enforced`；为服务身份授予 `gateway.user` 和 `server.observer`，
-  开启采集时再授予 `scope.contributor`。绑定命令见[网关模型目标](../operate/deploy-server.md#网关模型目标)。
-- gateway 在 `PC_GATEWAY_DEFAULT_SCOPE` 指定的同一个 Scope 中准备和采集所有会话，
+- 把 `PC_GATEWAY_UPSTREAM_URL_RESPONSES` 和 `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` 设为供应商的 Responses 端点和密钥，
+  把 `PC_GATEWAY_API_KEY` 设为 Hermes 发送的密钥，并设置 `PC_GATEWAY_SEDIMENT=on`。
+- Core 启用鉴权时，把 `PC_GATEWAY_CORE_TOKEN` 设为经过认证的服务身份。请在
+  `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID`（默认 `powercontext`）对应的 Server 资源上授予它 `server.observer`；
+  启用采集时，还要在 `PC_GATEWAY_DEFAULT_SCOPE` 以及每个通过 `X-PowerContext-Scope-ID` 选择的 Scope 上
+  授予 `scope.contributor`（包含 `scope.read`），否则 `scope.viewer` 足以完成 gateway 的只读调用。
+  见[网关认证边界](../operate/deploy-server.md#网关认证边界)。
+- gateway 在请求以 `X-PowerContext-Scope-ID` 选择的 Scope 中准备和采集，
+  未发送该请求头时使用 `PC_GATEWAY_DEFAULT_SCOPE`。
+  请使用 `hermes powercontext status` 输出的 `scope_id`，或把 provider 的 `scope_id` 设为一个已有的 Scope 并使用它。
+  请把 `PC_GATEWAY_DEFAULT_SCOPE` 设为这个 Scope；gateway 只服务 Hermes 时，这样就够了。
+- 要由 Hermes 发送 Scope，请在 `~/.hermes/config.yaml` 的 `model` 部分加入 `extra_headers`：
+
+  ```yaml
+  model:
+    extra_headers:
+      X-PowerContext-Scope-ID: <scope-id>
+  ```
+
+  Hermes 0.20.4 会把这些请求头加到 agent 的模型客户端，以及它为自定义端点构建的辅助客户端上，
+  因此标题或压缩摘要等辅助请求也带有这个 Scope。Hermes 也会把它们发给它调用的其他 OpenAI 兼容端点，
+  而不只是 gateway。
+- 也可以把同样的 `extra_headers` 加到 `providers` 下的 `powercontext-gateway` 条目中。
+  Hermes 只把条目的 `extra_headers` 加到该条目端点的客户端上。
+  Hermes 0.20.4 构建辅助请求（例如标题或压缩摘要）时不带这些请求头，
+  因此 gateway 在 `PC_GATEWAY_DEFAULT_SCOPE` 中准备这些请求；设置 `PC_GATEWAY_SEDIMENT=on` 后，
+  也在其中采集它们。在与其他客户端共用的 gateway 上，这可能是另一个客户端的 Scope。
+- 无论哪种方式，这些请求头对每个会话都相同，因此所有 Hermes 会话都在这一个 Scope 中工作，
   而不是 provider 为每个 workspace 解析的 Scope。
-  请把 `PC_GATEWAY_DEFAULT_SCOPE` 设为 `hermes powercontext status` 输出的 `scope_id`，
-  或把 provider 的 `scope_id` 和 `PC_GATEWAY_DEFAULT_SCOPE` 设为同一个已有的 Scope。
+  任何能调用 gateway 的客户端，都能选择 gateway 的 Core 凭据可访问的任何 Scope。
+  见[Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。
 - 请以组合部署（`PC_GATEWAY_CORE_UDS`）运行 gateway，它默认会向 Hermes 的请求注入上下文。
   Hermes 0.20.4 不向自定义 Responses 端点发送按会话区分的请求头，而 provider 的 `extra_headers` 对每个会话都相同，
   因此 gateway 改为从请求本身推导会话。
@@ -248,3 +270,9 @@ powercontext capabilities
 ```
 
 能力输出必须显示 Memory extraction 已启用。显式执行 `hermes powercontext remember` 不需要模型。
+
+## 移除插件
+
+`powercontext setup hermes --remove` 不支持 Hermes：
+setup 通过 Hermes 自身把 PowerContext 设为 memory provider 并启用命令插件，但没有记录哪些设置来自 setup、哪些来自你。
+请使用 Hermes 自己的插件和 memory 命令移除插件。
