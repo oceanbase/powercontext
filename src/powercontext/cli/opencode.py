@@ -723,6 +723,7 @@ class OpenCodeInstaller:
             for path in (plugin, directory, legacy):
                 require_replaceable_plugin(path)
             require_replaceable_skill(skill)
+            notes: list[str] = []
             root.mkdir(parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(prefix=".powercontext-", dir=root) as temporary:
                 candidate = Path(temporary) / "skill"
@@ -764,7 +765,7 @@ class OpenCodeInstaller:
                         writes[config_path] = rewritten.encode()
                         dropped += [(OPENCODE_TUI_USER, path) for entry in owned if (path := _tui_entry_path(entry))]
                     # Nothing would remove an OpenCode 1 checkout that no entry loads any more.
-                    unused, _ = retained_checkouts(dropped)
+                    unused, notes = retained_checkouts(dropped)
                     writes.update(dict.fromkeys(unused))
                 publish(replacements, writes)
             return {
@@ -772,6 +773,7 @@ class OpenCodeInstaller:
                 "plugin_path": str(package if major == 1 else directory),
                 "skill_path": str(skill),
                 "data_dir": str(powercontext_data_dir()),
+                "notes": notes,
             }
 
     def configure(self, connection):
@@ -813,11 +815,10 @@ class OpenCodeInstaller:
                     writes[path] = None
         if _owned_skill(skill) and not skill.is_symlink():
             writes[skill] = None
-        configs: set[Path] = set()
+        members = dict(_tui_configs(root))
         dropped: list[object] = []
         for config_path, rewritten, owned in _owned_tui_entries(root, plugin):
             writes[config_path] = rewritten.encode()
-            configs.add(config_path)
             dropped += owned
         if dropped:
             # The OpenCode reader runs before the configs are rewritten, so the entries that stay keep their checkout.
@@ -826,7 +827,7 @@ class OpenCodeInstaller:
             )
             writes.update(dict.fromkeys(unused))
         publish(writes=writes)
-        removed = [f"{path} plugin" if path in configs else str(path) for path in writes]
+        removed = [f"{path} {members[path]}" if path in members else str(path) for path in writes]
         return {"removed": removed + remove_connection("opencode"), "notes": notes}
 
     def verify(self) -> dict[str, Diagnostic]:

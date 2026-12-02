@@ -188,9 +188,8 @@ def report_agents(selected: Sequence[str], action: Callable[[str], dict[str, Any
             typer.echo(f"{name}: {row['status']}{suffix}")
             for item in row.get("result", {}).get("removed", ()):
                 typer.echo(f"  removed: {item}")
-            if "removal" in row:
-                for note in row["result"].get("notes", ()):
-                    typer.echo(f"  note: {note}")
+            for note in row.get("result", {}).get("notes", ()):
+                typer.echo(f"  note: {note}")
             for key in (
                 "plugin_path",
                 "package_path",

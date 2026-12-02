@@ -903,7 +903,8 @@ async function forgetDeletedSessions(context: V2.Context, runtime: Runtime, sign
       }
     }
   } catch {
-    // The subscription ends with the plugin; the caches stay bounded without it.
+    // The subscription ends with the plugin. Without it, `sessionContexts` keeps one small entry per session until the
+    // plugin unloads; `turns` stays capped at MAX_SESSION_CACHE.
   }
 }
 

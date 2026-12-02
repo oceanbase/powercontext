@@ -25,8 +25,7 @@ setup 按已安装的 OpenCode 写入它加载的布局。OpenCode 1 下，
 OpenCode 2 下，它把两部分复制到 `plugins/powercontext-opencode/`，并删除 OpenCode 1 的布局。
 它还会移除 OpenCode 2 首次启动时从 `tui.json` 复制到 `cli.json` 的 PowerContext 条目。
 把 OpenCode 从 1.x 升级到 2.x 后，请重新运行 setup。
-OpenCode 2 在后台服务中加载插件，因此 setup 后请运行 `opencode service stop`；
-OpenCode 会用新插件重新启动服务。
+已运行的 OpenCode 2 后台服务会在 setup 改动插件后自动加载、重新加载或卸载它，无需重启。
 
 本地 checkout 同样可以使用：
 
@@ -56,13 +55,14 @@ OpenCode 会要求确认；Candidate 的批准和拒绝仍由用户通过 CLI �
 这项确认对应 OpenCode 的 `powercontext` 权限，插件将它设为 `ask`。在 OpenCode 1 中，你配置的匹配规则优先，
 例如 `permission` 或某个 agent 的 `permission` 中的 `"*": "allow"`。每次请求以操作名作为模式，因此
 `"permission": {"powercontext": {"remember_memory": "allow"}}` 会让保存 Memory 时不再询问，其他写入仍会询问。
-选择 “Allow always” 只批准当前这一次调用。
 
 OpenCode 2 把权限读作有序的 `permissions` 列表，最后一条匹配的规则生效。
 插件在每个 agent 的基础规则之后加入 `{"action": "powercontext", "resource": "*", "effect": "ask"}`，
 因此你配置的规则仍决定它匹配的操作。每次请求以操作名作为 resource，因此
 `"permissions": [{"action": "powercontext", "resource": "remember_memory", "effect": "allow"}]`
 会让保存 Memory 时不再询问，其他写入仍会询问。
+
+在两个版本中，选择 “Allow always” 都只批准当前这一次调用。
 
 在 OpenCode 1 的 `opencode run` 中，OpenCode 会拒绝每个权限请求并结束当前回合，
 因此非交互运行会停在第一次 PowerContext 写入。
@@ -202,7 +202,12 @@ powercontext doctor opencode
 ```
 
 集成专用 doctor 会检查 OpenCode 版本、已安装的插件和 PowerContext 所有的 Skill。
-OpenCode 1 下它读取解析后的插件配置；OpenCode 2 下它检查插件目录。Server 状态由默认
+OpenCode 1 下它读取解析后的插件配置；OpenCode 2 下它检查插件目录。
+doctor 用自己的环境启动一个独立的 OpenCode server，因此在 OpenCode 2 下，
+它看不到用 `opencode service set env` 保存的变量。
+如果保存的值被插件拒绝，例如未设置 `POWERCONTEXT_OPENCODE_ALLOW_INSECURE_HTTP=true` 时使用非 loopback 的 `http://` URL，
+后台服务中的插件会不提示地保持未启用，而 doctor 仍报告它已启用。
+请用 `opencode service get env` 检查保存的值。Server 状态由默认
 doctor 单独检查；Server 不可用不会阻止 OpenCode 正常工作。
 
 ## 移除插件

@@ -24,8 +24,8 @@ Setup installs the layout that the installed OpenCode loads. For OpenCode 1, it 
 `plugins/powercontext-opencode.js` and adds the TUI plugin to `tui.json`. For OpenCode 2, it copies both parts into
 `plugins/powercontext-opencode/` and removes the OpenCode 1 layout. It also drops the PowerContext entries that
 OpenCode 2's first start copies from `tui.json` into `cli.json`. Run setup again after upgrading OpenCode from 1.x
-to 2.x. OpenCode 2 loads plugins in its background service, so run `opencode service stop` after setup; OpenCode starts
-the service again with the new plugin.
+to 2.x. A running OpenCode 2 service loads, reloads, or unloads the plugin when setup changes it, so it needs no
+restart.
 
 A local checkout is also supported:
 
@@ -58,13 +58,15 @@ Recording uses the current Scope and the `record_task_outcome` permission patter
 The confirmation is OpenCode's `powercontext` permission, which the plugin sets to `ask`. In OpenCode 1, a rule you
 configure that matches it, such as `"*": "allow"` in `permission` or in an agent's `permission`, takes precedence.
 Each request uses the operation as its pattern, so `"permission": {"powercontext": {"remember_memory": "allow"}}`
-saves memories without asking while other writes still ask. Answering "Allow always" approves only that call.
+saves memories without asking while other writes still ask.
 
 OpenCode 2 reads permissions as an ordered `permissions` list, and the last matching rule applies. The plugin adds
 `{"action": "powercontext", "resource": "*", "effect": "ask"}` after each agent's base rule, so a rule you configure
 still decides the operations it matches. Each request names the operation as its resource, so
 `"permissions": [{"action": "powercontext", "resource": "remember_memory", "effect": "allow"}]` saves memories
 without asking while other writes still ask.
+
+In either version, answering "Allow always" approves only that call.
 
 In OpenCode 1's `opencode run`, OpenCode rejects each permission request and ends the turn, so a non-interactive run
 stops at its first PowerContext write. Allow the operations such a run needs, for example with
@@ -214,6 +216,10 @@ powercontext doctor opencode
 
 The integration-specific doctor checks the OpenCode version, the installed plugin, and the owned Skill. For OpenCode 1
 it reads the resolved plugin configuration; for OpenCode 2 it checks the plugin directory.
+Doctor starts its own OpenCode server with Doctor's environment, so for OpenCode 2 it does not see variables saved with
+`opencode service set env`. A saved value that the plugin rejects, such as a non-loopback `http://` URL without
+`POWERCONTEXT_OPENCODE_ALLOW_INSECURE_HTTP=true`, leaves the plugin inactive in the service without a message, while
+Doctor still reports it active. Check the saved values with `opencode service get env`.
 An unavailable Server does not block OpenCode and is checked separately by the default doctor command.
 
 ## Remove the plugin
