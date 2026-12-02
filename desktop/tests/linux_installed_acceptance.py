@@ -27,7 +27,7 @@ import tempfile
 import time
 from contextlib import suppress
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import httpx
 
@@ -119,8 +119,11 @@ def read_seeded_profile(path: Path) -> dict[str, Any]:
     require(document.get("schema") == 1, "persisted profile schema changed")
     profiles = document.get("profiles")
     require(isinstance(profiles, list), "persisted profile document is malformed")
-    profile = next((item for item in profiles if item.get("id") == PERSISTED_PROFILE_ID), None)
+    profile = next(
+        (item for item in profiles if isinstance(item, dict) and item.get("id") == PERSISTED_PROFILE_ID), None
+    )
     require(isinstance(profile, dict), "persisted profile was not retained")
+    profile = cast(dict[str, Any], profile)
     require(profile.get("id") == PERSISTED_PROFILE_ID, "persisted profile identity changed")
     require(profile.get("name") == PERSISTED_PROFILE_NAME, "persisted profile name changed")
     require(profile.get("endpoint") == "http://127.0.0.1:9/", "persisted profile endpoint changed")
@@ -141,6 +144,12 @@ def install(package: Path) -> None:
 
 def remove() -> None:
     command(["sudo", "-n", "dpkg", "--remove", PACKAGE_NAME])
+
+
+def remove_after_install_attempt() -> None:
+    """Clean up a package even when apt failed after unpacking it."""
+    if package_status() not in ("", "deinstall ok config-files", "purge ok not-installed"):
+        remove()
 
 
 def terminate_process_group(process: subprocess.Popen[bytes]) -> None:
@@ -227,13 +236,13 @@ def qualify(
             previous_launch = None
             try:
                 if previous_package is not None:
-                    install(previous_package)
                     installed = True
+                    install(previous_package)
                     require(package_status() == "install ok installed", "previous package was not installed")
                     previous_launch = launch_installed(environment, root / "previous-desktop.log")
                     read_seeded_profile(profile_path)
-                install(package)
                 installed = True
+                install(package)
                 require(package_status() == "install ok installed", "target package was not installed")
                 files = command(["dpkg", "-L", PACKAGE_NAME]).stdout.splitlines()
                 require(not any(path.startswith("/etc/systemd/") for path in files), "package installed a system unit")
@@ -245,7 +254,7 @@ def qualify(
                 )
             finally:
                 if installed:
-                    remove()
+                    remove_after_install_attempt()
             require(package_status() != "install ok installed", "Desktop package remained installed after removal")
             read_seeded_profile(profile_path)
             require(
@@ -293,7 +302,12 @@ def main() -> None:
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     try:
-        evidence = qualify(args.package, args.session_type, args.version, args.previous_package)
+        evidence = qualify(
+            args.package,
+            args.session_type,
+            previous_package=args.previous_package,
+            expected_version=args.version,
+        )
     except (OSError, ValueError, subprocess.SubprocessError, httpx.HTTPError) as error:
         evidence = {"format_version": 1, "status": "installed_package_failed", "error": str(error)}
         args.output.parent.mkdir(parents=True, exist_ok=True)

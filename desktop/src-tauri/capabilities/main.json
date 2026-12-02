@@ -7,9 +7,27 @@
   ],
   "permissions": [
     "core:webview:allow-set-webview-zoom",
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [
+        {
+          "url": "https://github.com/oceanbase/powercontext/blob/master/desktop/README.md"
+        },
+        {
+          "url": "https://github.com/oceanbase/powercontext/blob/master/desktop/README.zh.md"
+        },
+        {
+          "url": "https://github.com/oceanbase/powercontext/issues"
+        }
+      ]
+    },
+    "core:window:allow-close",
+    "core:window:allow-minimize",
+    "core:window:allow-start-dragging",
+    "core:window:allow-toggle-maximize",
     "allow-foundation-info",
-    "allow-copy-text",
-    "allow-local-diagnostics",
+    "allow-set-menu-language",
+    "allow-connect-local-server",
     "allow-remember-memory",
     "allow-search-memory",
     "allow-atomic-memory-entry",
@@ -24,6 +42,7 @@
     "allow-save-profile",
     "allow-remove-profile",
     "allow-check-connection",
+    "allow-retry-connection",
     "allow-probe-readiness",
     "allow-disconnect",
     "allow-invalidate-profile",
@@ -34,7 +53,6 @@
     "allow-session-summary",
     "allow-reset-session-observations",
     "allow-preview-session-diagnostics",
-    "allow-connect-local-server",
     "allow-ops-references",
     "allow-ops-inspect",
     "allow-ops-config-validate",

@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Isolated no-model Server fixture for installed application acceptance."""
+"""Disposable no-model Server fixture shared by installed-package harnesses."""
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ import zipfile
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import cast
 from urllib.parse import quote
 
 import httpx
@@ -37,35 +37,36 @@ from fixture_qualification import fixture_profile
 from real_server import HarnessFailure, retained_fixture_server
 
 
-def fixture_compatibility_profile() -> str:
-    return fixture_profile()["id"]
-
-
-def search_reference(hit: dict[str, Any]) -> dict[str, Any]:
-    return hit["memory"]["artifact"]
-
-
-def saved_reference(saved: dict[str, Any]) -> dict[str, Any]:
-    if len(saved["records"]) != 1:
+def saved_reference(saved: dict[str, object]) -> dict[str, object]:
+    records = saved.get("records")
+    if not isinstance(records, list) or len(records) != 1 or not isinstance(records[0], dict):
         raise HarnessFailure("installed_saved_atomic_record_count")
-    return saved["records"][0]["artifact"]
+    artifact = records[0].get("artifact")
+    if not isinstance(artifact, dict):
+        raise HarnessFailure("installed_saved_atomic_record_missing")
+    return cast(dict[str, object], artifact)
 
 
-def exact_memory_text(server: httpx.Client, scope: str, reference: dict[str, Any]) -> str:
-    if reference["family"] != "atomic-memory":
+def exact_memory_text(server: httpx.Client, scope: str, reference: dict[str, object]) -> str:
+    if reference.get("family") != "atomic-memory":
         raise HarnessFailure("installed_unsupported_memory_reference")
     response = server.get(
         f"/v1/scopes/{quote(scope, safe='')}/artifacts/atomic-memory/"
-        f"{quote(reference['artifact_id'], safe='')}/revisions/{reference['revision']}"
+        f"{quote(str(reference['artifact_id']), safe='')}/revisions/{reference['revision']}"
     )
     response.raise_for_status()
     value = response.json()
-    if value["scope_id"] != scope or any(value[key] != reference[key] for key in ("family", "artifact_id", "revision")):
+    if value.get("scope_id") != scope or any(
+        value.get(key) != reference.get(key) for key in ("family", "artifact_id", "revision")
+    ):
         raise HarnessFailure("installed_independent_exact_read_mismatch")
-    content = value["content"]
-    if content["schema"] != "powercontext.atomic-memory.v1" or not isinstance(content["text"], str):
+    content = value.get("content")
+    if not isinstance(content, dict) or content.get("schema") != "powercontext.atomic-memory.v1":
         raise HarnessFailure("installed_exact_atomic_content_mismatch")
-    return content["text"]
+    text = content.get("text")
+    if not isinstance(text, str):
+        raise HarnessFailure("installed_exact_atomic_text_missing")
+    return text
 
 
 def wait_ready(client: httpx.Client, process: subprocess.Popen[bytes]) -> None:
@@ -82,12 +83,7 @@ def wait_ready(client: httpx.Client, process: subprocess.Popen[bytes]) -> None:
 
 
 @contextmanager
-def isolated_server(
-    response_loss_counter: Path | None = None,
-    response_gate: Path | None = None,
-    statistics_usage_control: Path | None = None,
-    readiness_requests: Path | None = None,
-) -> Iterator[tuple[httpx.Client, str, str]]:
+def isolated_server() -> Iterator[tuple[httpx.Client, str, str]]:
     desktop = Path(__file__).resolve().parents[1]
     wheels = list((desktop / ".artifacts/server-wheel").glob("*.whl"))
     if len(wheels) != 1:
@@ -114,33 +110,36 @@ def isolated_server(
             "port": port,
             "tls": False,
             "uvicorn_log_level": "warning",
-            "response_gate_path": str(response_gate) if response_gate else None,
-            "response_loss_path": str(response_loss_counter) if response_loss_counter else None,
-            "statistics_usage_path": str(statistics_usage_control) if statistics_usage_control else None,
-            "readiness_requests_path": str(readiness_requests) if readiness_requests else None,
+            "response_loss_path": None,
+            "statistics_usage_path": None,
+            "provider": False,
+            "identity_change_path": str(temp / "identity-changed"),
+            "reader_token": "unused",
+            "key": "",
+            "certificate": "",
         }
         config_path = temp / "server.json"
         config_path.write_text(json.dumps(config), encoding="utf-8")
         environment = {
-            k: v
-            for k, v in os.environ.items()
-            if k.upper()
+            key: value
+            for key, value in os.environ.items()
+            if key.upper()
             in {"PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "COMSPEC", "USERPROFILE", "APPDATA", "LOCALAPPDATA"}
         }
-        with (temp / "server.log").open("w", encoding="utf-8") as log:
-            process = subprocess.Popen(  # noqa: S603 - own interpreter and fixed fixture script
+        log_path = temp / "server.log"
+        with log_path.open("w", encoding="utf-8") as log:
+            process = subprocess.Popen(  # noqa: S603 - fixed local fixture executable
                 [sys.executable, "-I", str(desktop / "tests/real_server.py"), "--serve", str(config_path)],
                 stdin=subprocess.PIPE,
                 stdout=log,
                 stderr=log,
                 env=environment,
-                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
             )
             with (
                 retained_fixture_server(
                     process,
                     log,
-                    temp / "server.log",
+                    log_path,
                     desktop / ".artifacts",
                     label="installed-ui-server",
                     port=port,

@@ -99,6 +99,10 @@ def make_service(module, path, upstream, events=None):
         "pypi-packages": (upstream + "/primary/packages/", upstream + "/fallback/packages/"),
         "debian": (upstream + "/primary/debian/", upstream + "/fallback/debian/"),
         "debian-security": (upstream + "/primary/security/", upstream + "/fallback/security/"),
+        "ubuntu": (upstream + "/primary/ubuntu/", upstream + "/fallback/ubuntu/"),
+        "ubuntu-security": (upstream + "/primary/ubuntu-security/", upstream + "/fallback/ubuntu-security/"),
+        "python-build-standalone": (upstream + "/primary/python/", upstream + "/fallback/python/"),
+        "rustup-dist": (upstream + "/primary/rust/", upstream + "/fallback/rust/"),
     }
     cache = module.PackageCache(path, origins, timeout=3, log=(events.append if events is not None else None))
     return module.PackageCacheServer(("127.0.0.1", 0), cache)
@@ -147,7 +151,25 @@ def test_repository_paths_and_queries_keep_the_configured_origin(service_module,
     assert origin.counts == {expected: 1}
 
 
-def test_concurrent_cold_requests_and_restarted_service_reuse_one_object(service_module, tmp_path):
+@pytest.mark.parametrize(
+    ("route", "path"),
+    [
+        ("/pypi/packages/aa/pkg.whl", "/primary/packages/aa/pkg.whl"),
+        (
+            "/python-build-standalone/20261026/cpython-3.12.16%2B20261026-linux.tar.gz",
+            "/primary/python/20261026/cpython-3.12.16%2B20261026-linux.tar.gz",
+        ),
+        (
+            "/rustup/dist/2026-11-01/rustc-nightly-x86_64-unknown-linux-gnu.tar.xz",
+            "/primary/rust/2026-11-01/rustc-nightly-x86_64-unknown-linux-gnu.tar.xz",
+        ),
+        (
+            "/rustup/dist/rustc-1.95.0-x86_64-unknown-linux-gnu.tar.xz.sha256",
+            "/primary/rust/rustc-1.95.0-x86_64-unknown-linux-gnu.tar.xz.sha256",
+        ),
+    ],
+)
+def test_concurrent_cold_requests_and_restarted_service_reuse_one_object(service_module, tmp_path, route, path):
     origin = Origin()
     started, release = threading.Event(), threading.Event()
 
@@ -156,20 +178,20 @@ def test_concurrent_cold_requests_and_restarted_service_reuse_one_object(service
         assert release.wait(5)
         return 200, b"wheel bytes", {}
 
-    origin.responses["/primary/packages/aa/pkg.whl"] = delayed
+    origin.responses[path] = delayed
     events = []
     with serving(origin.server()) as upstream:
         with (
             serving(make_service(service_module, tmp_path, upstream, events)) as endpoint,
             ThreadPoolExecutor(max_workers=8) as pool,
         ):
-            futures = [pool.submit(get, endpoint + "/pypi/packages/aa/pkg.whl") for _ in range(8)]
+            futures = [pool.submit(get, endpoint + route) for _ in range(8)]
             assert started.wait(5)
             release.set()
             assert [(f.result()[0], f.result()[1]) for f in futures] == [(200, b"wheel bytes")] * 8
         with serving(make_service(service_module, tmp_path, upstream)) as restarted:
-            assert get(restarted + "/pypi/packages/aa/pkg.whl")[:2] == (200, b"wheel bytes")
-    assert origin.counts["/primary/packages/aa/pkg.whl"] == 1
+            assert get(restarted + route)[:2] == (200, b"wheel bytes")
+    assert origin.counts[path] == 1
     assert any(e["event"] == "origin_fetch" for e in events)
     assert any(e["event"] == "hit" for e in events)
 
@@ -241,35 +263,44 @@ def test_simple_index_refreshes_and_rewrites_links_without_losing_hashes_or_attr
     assert "text/html" in origin.headers["/primary/simple/pkg/"]["Accept"]
 
 
-def test_truncated_primary_falls_back_once_and_never_publishes_partial_bytes(service_module, tmp_path):
+@pytest.mark.parametrize(
+    ("route", "suffix"),
+    [
+        ("/pypi/packages/pkg.whl", "packages/pkg.whl"),
+        ("/python-build-standalone/20261026/python.tar.gz", "python/20261026/python.tar.gz"),
+    ],
+)
+def test_truncated_primary_falls_back_once_and_never_publishes_partial_bytes(service_module, tmp_path, route, suffix):
     origin = Origin()
-    origin.responses["/primary/packages/pkg.whl"] = 200, b"short", {"length": 100}
-    origin.responses["/fallback/packages/pkg.whl"] = 200, b"complete wheel", {}
+    origin.responses["/primary/" + suffix] = 200, b"short", {"length": 100}
+    origin.responses["/fallback/" + suffix] = 200, b"complete wheel", {}
     events = []
     with (
         serving(origin.server()) as upstream,
         serving(make_service(service_module, tmp_path, upstream, events)) as endpoint,
     ):
-        assert get(endpoint + "/pypi/packages/pkg.whl")[:2] == (200, b"complete wheel")
-        assert get(endpoint + "/pypi/packages/pkg.whl")[:2] == (200, b"complete wheel")
-    assert origin.counts == {"/primary/packages/pkg.whl": 1, "/fallback/packages/pkg.whl": 1}
+        assert get(endpoint + route)[:2] == (200, b"complete wheel")
+        assert get(endpoint + route)[:2] == (200, b"complete wheel")
+    assert origin.counts == {"/primary/" + suffix: 1, "/fallback/" + suffix: 1}
     assert any(e["event"] == "fallback" for e in events)
 
 
-def test_apt_signed_metadata_is_unchanged_and_refreshed_while_packages_are_reused(service_module, tmp_path):
+@pytest.mark.parametrize("repository", ["debian", "ubuntu", "ubuntu-security"])
+def test_apt_signed_metadata_is_unchanged_and_refreshed_while_packages_are_reused(service_module, tmp_path, repository):
     origin = Origin()
+    route, path = "/" + repository, "/primary/" + repository
     release = b"-----BEGIN PGP SIGNED MESSAGE-----\r\nHash: SHA256\r\n"
-    origin.responses["/primary/debian/dists/bookworm/InRelease"] = 200, release, {}
-    origin.responses["/primary/debian/pool/main/p/pkg_1_amd64.deb"] = 200, b"deb bytes", {}
-    origin.responses["/primary/debian/dists/bookworm/main/by-hash/SHA256/abc"] = 200, b"index bytes", {}
+    origin.responses[path + "/dists/stable/InRelease"] = 200, release, {}
+    origin.responses[path + "/pool/main/p/pkg_1_amd64.deb"] = 200, b"deb bytes", {}
+    origin.responses[path + "/dists/stable/main/by-hash/SHA256/abc"] = 200, b"index bytes", {}
     with serving(origin.server()) as upstream, serving(make_service(service_module, tmp_path, upstream)) as endpoint:
         for _ in range(2):
-            assert get(endpoint + "/debian/dists/bookworm/InRelease")[:2] == (200, release)
-            assert get(endpoint + "/debian/pool/main/p/pkg_1_amd64.deb")[:2] == (200, b"deb bytes")
-            assert get(endpoint + "/debian/dists/bookworm/main/by-hash/SHA256/abc")[:2] == (200, b"index bytes")
-    assert origin.counts["/primary/debian/dists/bookworm/InRelease"] == 2
-    assert origin.counts["/primary/debian/pool/main/p/pkg_1_amd64.deb"] == 1
-    assert origin.counts["/primary/debian/dists/bookworm/main/by-hash/SHA256/abc"] == 1
+            assert get(endpoint + route + "/dists/stable/InRelease")[:2] == (200, release)
+            assert get(endpoint + route + "/pool/main/p/pkg_1_amd64.deb")[:2] == (200, b"deb bytes")
+            assert get(endpoint + route + "/dists/stable/main/by-hash/SHA256/abc")[:2] == (200, b"index bytes")
+    assert origin.counts[path + "/dists/stable/InRelease"] == 2
+    assert origin.counts[path + "/pool/main/p/pkg_1_amd64.deb"] == 1
+    assert origin.counts[path + "/dists/stable/main/by-hash/SHA256/abc"] == 1
 
 
 def test_current_waiters_share_failed_fill_and_later_request_can_retry(service_module, tmp_path):
@@ -431,6 +462,45 @@ def test_index_revalidation_survives_restart_and_new_release_refreshes(
             assert transfers == [len(current[1]), 0]
             current[:] = changed, b"<html>newly published release</html>"
             assert get(endpoint + "/pypi/simple/pkg/")[:2] == (200, current[1])
+            assert transfers[-1] == len(current[1])
+
+
+@pytest.mark.parametrize(
+    ("route", "path"),
+    [
+        ("/ubuntu/dists/noble/InRelease", "/primary/ubuntu/dists/noble/InRelease"),
+        ("/ubuntu-security/dists/noble-security/InRelease", "/primary/ubuntu-security/dists/noble-security/InRelease"),
+        ("/rustup/dist/channel-rust-1.95.0.toml", "/primary/rust/channel-rust-1.95.0.toml"),
+        ("/rustup/dist/channel-rust-stable.toml.sha256", "/primary/rust/channel-rust-stable.toml.sha256"),
+        (
+            "/rustup/dist/rustc-nightly-x86_64-unknown-linux-gnu.tar.xz",
+            "/primary/rust/rustc-nightly-x86_64-unknown-linux-gnu.tar.xz",
+        ),
+    ],
+)
+def test_native_repository_metadata_revalidates_without_rewriting_bytes(service_module, tmp_path, route, path):
+    origin = Origin()
+    current = ['"one"', b"original repository bytes\r\n"]
+    transfers = []
+
+    def response():
+        if origin.headers[path].get("If-None-Match") == current[0]:
+            transfers.append(0)
+            return 304, b"", {"ETag": current[0]}
+        transfers.append(len(current[1]))
+        return 200, current[1], {"ETag": current[0]}
+
+    origin.responses[path] = response
+    with serving(origin.server()) as upstream:
+        with serving(make_service(service_module, tmp_path, upstream)) as endpoint:
+            assert get(endpoint + route)[:2] == (200, current[1])
+        with serving(make_service(service_module, tmp_path, upstream)) as endpoint:
+            status, body, headers = get(endpoint + route)
+            assert (status, body) == (200, current[1])
+            assert "no-cache" in headers["Cache-Control"]
+            assert transfers == [len(current[1]), 0]
+            current[:] = '"two"', b"new repository bytes\r\n"
+            assert get(endpoint + route)[:2] == (200, current[1])
             assert transfers[-1] == len(current[1])
 
 

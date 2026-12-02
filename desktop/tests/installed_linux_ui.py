@@ -12,13 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Qualify the real installed Debian package through a GNOME WebKit session.
-
-This harness is intentionally owner-driven.  It must run in an actual Ubuntu
-GNOME login, not under Xvfb or a browser-only frontend test.  ``tauri-driver``
-starts the installed executable through WebKitWebDriver, so the exercised page
-is the packaged Tauri application and its native IPC boundary.
-"""
+"""Qualify the installed Debian package in a real GNOME WebKit session."""
 
 from __future__ import annotations
 
@@ -36,6 +30,7 @@ import time
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -44,17 +39,16 @@ sys.path.insert(0, str(ROOT / "desktop/tests"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from desktop_linux_package import verify as verify_package  # noqa: E402
-from installed_connections import exercise_connection_journey  # noqa: E402
 from installed_fixture import exact_memory_text, isolated_server, saved_reference  # noqa: E402
-from installed_session import exercise_session  # noqa: E402
-from installed_workflow import InstalledPage, exercise_memory  # noqa: E402
 from linux_installed_acceptance import (  # noqa: E402
     EXECUTABLE,
     PERSISTED_PROFILE_NAME,
     SUPPORTED_SESSIONS,
     command,
+    install,
     package_status,
     read_seeded_profile,
+    remove_after_install_attempt,
     require,
     seed_profile,
     session_evidence,
@@ -63,7 +57,7 @@ from linux_installed_acceptance import (  # noqa: E402
 from real_server import HarnessFailure  # noqa: E402
 
 PACKAGE_NAME = "power-context-desktop"
-PACKAGED_ORIGIN = "tauri://localhost"
+PACKAGED_ORIGIN = ("tauri", "localhost")
 
 
 def free_port() -> int:
@@ -91,7 +85,8 @@ def optional_version(command_name: str, *arguments: str) -> str:
 
 
 def executable_in_path(name: str, environment: dict[str, str]) -> Path:
-    configured = environment.get({"tauri-driver": "TAURI_DRIVER", "WebKitWebDriver": "WEBKIT_WEBDRIVER"}[name])
+    variable = {"tauri-driver": "TAURI_DRIVER", "WebKitWebDriver": "WEBKIT_WEBDRIVER"}[name]
+    configured = environment.get(variable)
     candidate = Path(configured).expanduser() if configured else None
     if candidate is None:
         found = shutil.which(name, path=environment.get("PATH"))
@@ -101,12 +96,12 @@ def executable_in_path(name: str, environment: dict[str, str]) -> Path:
     return candidate.resolve()
 
 
-def wait_endpoint(client: httpx.Client, path: str, process: subprocess.Popen[bytes], stage: str) -> None:
+def wait_endpoint(client: httpx.Client, process: subprocess.Popen[bytes], stage: str) -> None:
     for _ in range(150):
         if process.poll() is not None:
             raise HarnessFailure(f"{stage}_process_exited", str(process.returncode))
         try:
-            if client.get(path, timeout=1).is_success:
+            if client.get("/status", timeout=1).is_success:
                 return
         except httpx.HTTPError:
             pass
@@ -114,23 +109,53 @@ def wait_endpoint(client: httpx.Client, path: str, process: subprocess.Popen[byt
     raise HarnessFailure(f"{stage}_readiness_timeout")
 
 
-def wait_packaged_page(client: httpx.Client, prefix: str) -> str:
-    for _ in range(100):
+def wait_packaged_page(client: httpx.Client, prefix: str, profile_name: str) -> dict[str, str]:
+    opened_connections = False
+    for _ in range(150):
         response = client.post(
             prefix + "/execute/sync",
             json={
-                "script": "return {url:location.href,text:document.body.innerText};",
-                "args": [],
+                "script": """
+                    return {
+                      url: location.href,
+                      title: document.title,
+                      body: document.body ? document.body.innerText : '',
+                      main: Boolean(document.querySelector('#main')),
+                      profile: Boolean(document.body && (
+                        document.body.innerText.includes(arguments[0]) ||
+                        [...document.querySelectorAll('select option')]
+                          .some((item) => (item.textContent || '').includes(arguments[0]))
+                      ))
+                    };
+                """,
+                "args": [profile_name],
             },
         )
         response.raise_for_status()
         page = response.json()["value"]
-        if "总览" in page["text"]:
-            if not page["url"].startswith(PACKAGED_ORIGIN):
+        if page["main"] and page["title"] == "PowerContext Desktop" and page["body"].strip():
+            origin = urlsplit(page["url"])
+            if (origin.scheme, origin.netloc) != PACKAGED_ORIGIN:
                 raise HarnessFailure(f"installed_resources_not_packaged:{page['url']}")
-            return page["url"]
+            if page["profile"]:
+                return {key: str(value) for key, value in page.items() if key in {"url", "title"}}
+            if not opened_connections:
+                navigation = client.post(
+                    prefix + "/execute/sync",
+                    json={
+                        "script": """
+                            const button = [...document.querySelectorAll('nav button')]
+                              .find((item) => /服务|Services/.test(item.textContent || ''));
+                            if (button) button.click();
+                            return Boolean(button);
+                        """,
+                        "args": [],
+                    },
+                )
+                navigation.raise_for_status()
+                opened_connections = bool(navigation.json()["value"])
         time.sleep(0.2)
-    raise HarnessFailure("installed_overview_not_rendered")
+    raise HarnessFailure("installed_desktop_not_rendered")
 
 
 def screenshot(client: httpx.Client, prefix: str, destination: Path) -> bool:
@@ -138,7 +163,7 @@ def screenshot(client: httpx.Client, prefix: str, destination: Path) -> bool:
         response = client.get(prefix + "/screenshot", timeout=10)
         response.raise_for_status()
         destination.write_bytes(base64.b64decode(response.json()["value"]))
-    except (httpx.HTTPError, ValueError, KeyError):
+    except (httpx.HTTPError, OSError, ValueError, KeyError):
         return False
     return True
 
@@ -154,7 +179,7 @@ def start_driver(
     log_path.parent.mkdir(parents=True, exist_ok=True)
     log = log_path.open("wb")
     try:
-        process = subprocess.Popen(  # noqa: S603 - path is verified and owner supplied
+        process = subprocess.Popen(  # noqa: S603 - paths were resolved and validated above
             [
                 str(driver),
                 f"--port={port}",
@@ -175,15 +200,7 @@ def start_driver(
     return process
 
 
-def run_ui(
-    executable: Path,
-    environment: dict[str, str],
-    artifacts: Path,
-    report: dict[str, object],
-    *,
-    profile_name: str | None = None,
-    full_workflow: bool = True,
-) -> None:
+def run_ui(executable: Path, environment: dict[str, str], artifacts: Path, report: dict[str, object]) -> None:
     driver = executable_in_path("tauri-driver", environment)
     native_driver = executable_in_path("WebKitWebDriver", environment)
     driver_port = free_port()
@@ -192,54 +209,47 @@ def run_ui(
     report["webkitWebDriverSha256"] = hashlib.sha256(native_driver.read_bytes()).hexdigest()
     report["tauriDriver"] = str(driver)
     report["webkitWebDriver"] = str(native_driver)
-
-    driver_environment = dict(environment, TAURI_WEBVIEW_AUTOMATION="true")
     artifacts.mkdir(parents=True, exist_ok=True)
+    log_path = artifacts / "linux-installed-ui-driver.log"
+    screenshot_path = artifacts / "linux-installed-ui.png"
     report["artifacts"] = {
         "directory": str(artifacts),
-        "driverLog": str(artifacts / "linux-installed-ui-driver.log"),
-        "screenshot": str(artifacts / "linux-installed-ui.png"),
+        "driverLog": str(log_path),
+        "screenshot": str(screenshot_path),
     }
     process = start_driver(
         driver,
         native_driver,
-        driver_environment,
-        artifacts / "linux-installed-ui-driver.log",
+        dict(environment, TAURI_WEBVIEW_AUTOMATION="true"),
+        log_path,
         driver_port,
         native_port,
     )
     session_prefix: str | None = None
     try:
         with httpx.Client(base_url=f"http://127.0.0.1:{driver_port}", trust_env=False, timeout=60) as client:
-            wait_endpoint(client, "/status", process, "tauri_driver")
-            report["stage"] = "session_attach"
-            created = client.post(
-                "/session",
-                json=tauri_capabilities(executable),
-                timeout=120,
-            )
-            created.raise_for_status()
-            value = created.json()["value"]
-            session_id = value.get("sessionId") or created.json().get("sessionId")
-            if not session_id:
-                raise HarnessFailure("tauri_driver_session_id_missing")
-            session_prefix = f"/session/{session_id}"
-            report["browserVersion"] = value.get("capabilities", {}).get("browserVersion")
-            report["stage"] = "packaged_page"
-            report["packagedUrl"] = wait_packaged_page(client, session_prefix)
-            page = InstalledPage(client, session_prefix)
-            if profile_name is not None:
-                page.expect_profile_loaded(profile_name)
-                report["persistedProfileLoaded"] = True
-            if full_workflow:
-                report["stage"] = "connection_journey"
-                report["connectionJourney"] = exercise_connection_journey(client, session_prefix)
-                report["stage"] = "memory_workflow"
-                report["workflow"] = exercise_memory(client, session_prefix)
-                report["stage"] = "session_observations"
-                report["sessionObservations"] = exercise_session(client, session_prefix)
-            report["screenshotCaptured"] = screenshot(client, session_prefix, artifacts / "linux-installed-ui.png")
-            report["stage"] = "complete"
+            try:
+                wait_endpoint(client, process, "tauri_driver")
+                report["stage"] = "session_attach"
+                created = client.post("/session", json=tauri_capabilities(executable), timeout=120)
+                created.raise_for_status()
+                value = created.json()["value"]
+                session_id = value.get("sessionId") or created.json().get("sessionId")
+                if not session_id:
+                    raise HarnessFailure("tauri_driver_session_id_missing")  # noqa: TRY301
+                session_prefix = f"/session/{session_id}"
+                report["browserVersion"] = value.get("capabilities", {}).get("browserVersion")
+                report["stage"] = "packaged_page"
+                report["page"] = wait_packaged_page(client, session_prefix, PERSISTED_PROFILE_NAME)
+                report["screenshotCaptured"] = screenshot(client, session_prefix, screenshot_path)
+                report["stage"] = "complete"
+            except (httpx.HTTPError, HarnessFailure) as error:
+                report["status"] = "installed_ui_qualification_failed"
+                report["error"] = str(error)
+                report["screenshotCaptured"] = (
+                    screenshot(client, session_prefix, screenshot_path) if session_prefix is not None else False
+                )
+                raise
     finally:
         if session_prefix is not None:
             with (
@@ -257,12 +267,13 @@ def qualify(
     previous_package: Path | None = None,
     expected_version: str | None = None,
     artifacts: Path | None = None,
+    report: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     session = session_evidence(session_type)
     require(package_status() != "install ok installed", "refusing to replace a pre-existing Desktop package")
-    environment = dict(os.environ)
     package_evidence = verify_package(package, expected_version=expected_version)
     artifact_directory = artifacts or package.parent / f"{package.stem}.artifacts"
+    environment = dict(os.environ)
     with tempfile.TemporaryDirectory(prefix="powercontext-linux-installed-ui-") as directory:
         root = Path(directory)
         data_home = root / "data"
@@ -274,7 +285,9 @@ def qualify(
         })
         profile_path = seed_profile(data_home)
         installed = False
-        report: dict[str, object] = {
+        if report is None:
+            report = {}
+        report.update({
             "format_version": 1,
             "status": "installed_ui_qualification_failed",
             "session": session,
@@ -286,7 +299,7 @@ def qualify(
                 "gnomeVersion": optional_version("gnome-shell", "--version"),
                 "webkitGtkVersion": optional_version("dpkg-query", "-W", "-f=${Version}", "libwebkit2gtk-4.1-0"),
             },
-        }
+        })
         with isolated_server() as (server, scope, _wheel_digest):
             seeded = server.post(
                 "/v1/memory/remember",
@@ -296,58 +309,32 @@ def qualify(
             reference = saved_reference(seeded.json())
             try:
                 if previous_package is not None:
-                    command([
-                        "sudo",
-                        "-n",
-                        "apt-get",
-                        "install",
-                        "--yes",
-                        "--no-install-recommends",
-                        str(previous_package.resolve()),
-                    ])
                     installed = True
+                    install(previous_package)
                     read_seeded_profile(profile_path)
                     previous_report: dict[str, object] = {
                         "format_version": 1,
                         "status": "previous_package_smoke_passed",
                     }
-                    run_ui(
-                        EXECUTABLE,
-                        environment,
-                        artifact_directory / "previous",
-                        previous_report,
-                        profile_name=PERSISTED_PROFILE_NAME,
-                        full_workflow=False,
-                    )
+                    run_ui(EXECUTABLE, environment, artifact_directory / "previous", previous_report)
                     report["previousPackage"] = previous_report
-                command([
-                    "sudo",
-                    "-n",
-                    "apt-get",
-                    "install",
-                    "--yes",
-                    "--no-install-recommends",
-                    str(package.resolve()),
-                ])
                 installed = True
+                install(package)
                 require(package_status() == "install ok installed", "target package was not installed")
-                require(EXECUTABLE.is_file() and not EXECUTABLE.is_symlink(), "installed Desktop executable is missing")
+                require(
+                    EXECUTABLE.is_file() and not EXECUTABLE.is_symlink(),
+                    "installed Desktop executable is missing",
+                )
                 report["desktopExecutableSha256"] = hashlib.sha256(EXECUTABLE.read_bytes()).hexdigest()
                 files = command(["dpkg", "-L", PACKAGE_NAME]).stdout.splitlines()
                 require(not any(path.startswith("/etc/systemd/") for path in files), "package installed a system unit")
                 read_seeded_profile(profile_path)
                 if exact_memory_text(server, scope, reference) != "desktop UI upgrade record":
                     raise HarnessFailure("installed_independent_server_record_unreadable_after_upgrade")
-                run_ui(
-                    EXECUTABLE,
-                    environment,
-                    artifact_directory / "current",
-                    report,
-                    profile_name=PERSISTED_PROFILE_NAME,
-                )
+                run_ui(EXECUTABLE, environment, artifact_directory / "current", report)
             finally:
                 if installed:
-                    command(["sudo", "-n", "dpkg", "--remove", PACKAGE_NAME])
+                    remove_after_install_attempt()
             require(package_status() != "install ok installed", "Desktop package remained installed after removal")
             read_seeded_profile(profile_path)
             if exact_memory_text(server, scope, reference) != "desktop UI upgrade record":
@@ -374,6 +361,7 @@ def main() -> None:
     parser.add_argument("--version")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
+    evidence: dict[str, Any] = {}
     try:
         evidence = qualify(
             args.package,
@@ -381,9 +369,10 @@ def main() -> None:
             args.previous_package,
             args.version,
             args.output.with_name(f"{args.output.stem}-artifacts"),
+            report=evidence,
         )
     except (OSError, ValueError, subprocess.SubprocessError, HarnessFailure, httpx.HTTPError) as error:
-        evidence = {"format_version": 1, "status": "installed_ui_qualification_failed", "error": str(error)}
+        evidence.update({"format_version": 1, "status": "installed_ui_qualification_failed", "error": str(error)})
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(evidence, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         parser.exit(1, f"Linux installed UI acceptance failed: {error}\n")

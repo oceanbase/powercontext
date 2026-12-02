@@ -175,7 +175,6 @@ def legs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "contractSha256": OPERATIONS["contractSha256"],
         "artifactSha256": wheel_sha,
         "operations": list(OPERATIONS["operations"]),
-        "evidence": "desktop/VALIDATION.md",
     }
     profiles = [
         matching,
@@ -204,9 +203,7 @@ def test_assemble_without_linux_and_never_promote_a_candidate(legs: Path) -> Non
     assert manifest["publishable"] is False
     assert set(manifest["targets"]) == {"windows-x86_64", "macos-arm64", "macos-x86_64"}
     target = manifest["targets"]["macos-arm64"]
-    assert target["qualification"]["matching_product_records"] == [
-        {"id": "matching", "evidence": "desktop/VALIDATION.md"}
-    ]
+    assert target["qualification"]["matching_product_records"] == [{"id": "matching"}]
     assert target["assets"]["desktop"]["name"] == "macos-arm64/powercontext-desktop-1.0.0-macos-arm64.dmg"
 
 
@@ -247,10 +244,10 @@ def test_assembly_rejects_incomplete_or_unbound_required_outputs(legs: Path, wro
     assert not (legs / MANIFEST).exists()
 
 
-def test_rejects_preview_bundle_before_staging(tmp_path: Path) -> None:
+def test_staging_rejects_package_for_wrong_version(tmp_path: Path) -> None:
     nsis = tmp_path / "nsis"
     nsis.mkdir()
-    (nsis / "PowerContext Desktop Preview_0.1.0_x64-setup.exe").write_bytes(b"internal")
+    (nsis / "PowerContext Desktop_0.1.0_x64-setup.exe").write_bytes(b"different version")
     with pytest.raises(ValueError, match="normal product bundle"):
         stage_target(tmp_path / "output", tmp_path, tmp_path, tmp_path, tmp_path, RELEASE, "windows-x86_64")
 

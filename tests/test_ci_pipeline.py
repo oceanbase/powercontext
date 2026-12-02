@@ -346,7 +346,8 @@ def test_automatic_host_workflows_share_one_scope_and_admission_gate():
     for job in main.values():
         if not job.get("uses", "").endswith(".yml") or "ci-changes" in job["uses"] or "upgrade-release" in job["uses"]:
             continue
-        child = workflow(Path(job["uses"]).name)
+        child_name = Path(job["uses"]).name
+        child = workflow(child_name)
         assert "pull_request" not in child["on"]
         assert "schedule" not in child["on"]
         assert "master" not in child["on"].get("push", {}).get("branches", [])
@@ -354,24 +355,83 @@ def test_automatic_host_workflows_share_one_scope_and_admission_gate():
         assert {"quality", "tests"} <= set(job["needs"])
         assert "needs.quality.result == 'success'" in job["if"]
         assert "needs.tests.result" in job["if"]
-        assert child["jobs"]["changes"]["if"] == "${{ inputs.suites == '' }}"
+        scope_gate = "inputs.suites == ''"
+        if child_name == "desktop.yml":
+            # An explicit Desktop dispatch runs platform validation for the selected ref.
+            scope_gate += " && github.event_name != 'workflow_dispatch'"
+        assert child["jobs"]["changes"]["if"] == "${{ " + scope_gate + " }}"
         for child_job in child["jobs"].values():
             if "needs.changes.result" in child_job.get("if", ""):
                 assert "(inputs.suites == '' && needs.changes.result != 'success')" in child_job["if"]
                 assert "fromJSON(inputs.suites || needs.changes.outputs.suites || '{}')" in child_job["if"]
 
 
-def test_upgrade_evidence_and_hosted_candidate_budgets():
+def test_upgrade_evidence_collects_all_cases():
     upgrade = workflow("upgrade-release.yml")["jobs"]["cases"]["strategy"]
     assert upgrade["fail-fast"] is False  # Complete upgrade evidence remains mandatory.
+
+
+@pytest.mark.parametrize(
+    ("targets", "expected_hosted_runners", "linux_selected"),
+    [
+        (["linux-x86_64"], {}, True),
+        (
+            ["windows-x86_64", "macos-arm64", "macos-x86_64"],
+            {
+                "windows-x86_64": "windows-2025",
+                "macos-arm64": "macos-15",
+                "macos-x86_64": "macos-15-intel",
+            },
+            False,
+        ),
+        (
+            None,
+            {
+                "windows-x86_64": "windows-2025",
+                "macos-arm64": "macos-15",
+                "macos-x86_64": "macos-15-intel",
+            },
+            True,
+        ),
+    ],
+)
+def test_managed_resource_target_selection_preserves_hosted_budget(targets, expected_hosted_runners, linux_selected):
     jobs = workflow("managed-resource-candidates.yml")["jobs"]
-    native = jobs["candidate"]["strategy"]
-    native_job = workflow("managed-resource-candidates.yml")["jobs"]["candidate"]
-    assert int(native["max-parallel"]) <= 2
-    assert native["matrix"] == "${{ fromJSON(needs.select-targets.outputs.matrix) }}"
     selector = jobs["select-targets"]
-    assert selector["outputs"]["matrix"] == "${{ steps.select.outputs.matrix }}"
-    assert native_job["continue-on-error"] == "${{ matrix.optional }}"
+    script = selector["steps"][0]["run"].split("\n", 1)[1].rsplit("\nPY", 1)[0]
+    selected = subprocess.run(
+        [sys.executable, "-c", script],
+        env={**os.environ, "TARGETS": json.dumps(targets) if targets is not None else ""},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert selected.returncode == 0, selected.stdout + selected.stderr
+    outputs = dict(line.split("=", 1) for line in selected.stdout.splitlines())
+    hosted = json.loads(outputs["hosted-matrix"])["include"]
+    assert {row["target"]: row["runner"] for row in hosted} == expected_hosted_runners
+    assert all(row["optional"] is False for row in hosted)
+    assert outputs["hosted-selected"] == str(bool(expected_hosted_runners)).lower()
+    assert outputs["linux-selected"] == str(linux_selected).lower()
+    for output in ("hosted-matrix", "hosted-selected", "linux-selected"):
+        assert selector["outputs"][output] == "${{ steps.select.outputs." + output + " }}"
+
+    candidate = jobs["candidate"]
+    assert candidate["strategy"] == {
+        "fail-fast": False,
+        "max-parallel": 2,
+        "matrix": "${{ fromJSON(needs.select-targets.outputs.hosted-matrix) }}",
+    }
+    linux = jobs["candidate-linux"]
+    assert linux["strategy"]["matrix"]["include"] == [
+        {"target": "linux-x86_64", "runner": "powercontext-ci-standard", "optional": True}
+    ]
+    assert "max-parallel" not in linux["strategy"]
+    assert linux["strategy"]["fail-fast"] is False
+    for job in (candidate, linux):
+        assert job["runs-on"] == "${{ matrix.runner }}"
+        assert job["continue-on-error"] == "${{ matrix.optional }}"
+        assert job["timeout-minutes"] == 90
 
 
 def test_managed_resource_linux_is_outside_required_main_result_gate():
@@ -388,10 +448,106 @@ def test_managed_resource_linux_is_outside_required_main_result_gate():
 
 def test_managed_resource_workflow_filters_called_targets():
     jobs = workflow("managed-resource-candidates.yml")["jobs"]
-    candidate = jobs["candidate"]
-    assert "matrix.target" not in candidate["if"]
+    for name, output in (("candidate", "hosted-selected"), ("candidate-linux", "linux-selected")):
+        candidate = jobs[name]
+        assert "matrix.target" not in candidate["if"]
+        assert f"needs.select-targets.outputs.{output} == 'true'" in candidate["if"]
     assert "inputs.targets" in jobs["select-targets"]["steps"][0]["env"]["TARGETS"]
     assert "inputs.concurrency_suffix" in workflow("managed-resource-candidates.yml")["concurrency"]["group"]
+
+
+@pytest.fixture
+def native_manager_cli(tmp_path):
+    if sys.platform == "win32":
+        pytest.skip("The native Linux manager helper requires POSIX executables")
+    work = tmp_path / "work"
+    temporary = work / "_temp"
+    temporary.mkdir(parents=True)
+    commands = tmp_path / "commands.jsonl"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    docker = bin_dir / "docker"
+    docker.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, sys\n"
+        "from pathlib import Path\n"
+        "with Path(os.environ['TEST_COMMANDS']).open('a') as output:\n"
+        "    output.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+        "if sys.argv[1] == 'create':\n"
+        "    print('owned-native-manager')\n"
+        "if sys.argv[1] == os.environ.get('TEST_DOCKER_FAILURE'):\n"
+        "    raise SystemExit(23)\n"
+    )
+    docker.chmod(0o755)
+    systemctl = bin_dir / "systemctl"
+    systemctl.write_text("#!/bin/sh\nexit 0\n")
+    systemctl.chmod(0o755)
+    environment_file = tmp_path / "github-env"
+    env = {
+        **os.environ,
+        "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"],
+        "GITHUB_ENV": str(environment_file),
+        "PC_CI_NATIVE_MANAGER_IMAGE": "example.invalid/runner@sha256:" + "a" * 64,
+        "TEST_COMMANDS": str(commands),
+    }
+    state = temporary / "manager.json"
+
+    def run(action, **extra_env):
+        args = [sys.executable, str(ROOT / "scripts/ci_native_user_manager.py"), action, "--state", str(state)]
+        if action == "start":
+            args += ["--work-dir", str(work)]
+        return subprocess.run(args, env={**env, **extra_env}, capture_output=True, text=True, check=False)
+
+    return SimpleNamespace(run=run, state=state, temporary=temporary, commands=commands, env_file=environment_file)
+
+
+def test_native_manager_lifecycle_exports_real_client_directory_and_cleans_only_its_resources(native_manager_cli):
+    fixture = native_manager_cli
+    unrelated = fixture.temporary / "other-job"
+    unrelated.mkdir()
+    result = fixture.run("start")
+    assert result.returncode == 0, result.stdout + result.stderr
+    client = Path(fixture.env_file.read_text().removeprefix("XDG_RUNTIME_DIR=").strip())
+    assert client.is_dir() and not client.is_symlink()
+    assert client.stat().st_uid == os.getuid()
+    assert client.stat().st_mode & 0o777 == 0o700
+    assert (client / "bus").is_symlink()
+    assert not (client / "systemd/private").exists()
+    assert fixture.state.is_file()
+    inaccessible = (client / "bus").readlink().parent / "systemd/inaccessible/dir"
+    inaccessible.mkdir(parents=True)
+    (inaccessible.parent / "other-job").symlink_to(unrelated, target_is_directory=True)
+    (inaccessible / "owned-file").touch()
+    inaccessible.chmod(0)
+    for _ in range(2):
+        result = fixture.run("stop")
+        assert result.returncode == 0, result.stdout + result.stderr
+    assert not fixture.state.exists()
+    assert not client.exists()
+    assert unrelated.is_dir()
+    removals = [json.loads(line) for line in fixture.commands.read_text().splitlines() if json.loads(line)[0] == "rm"]
+    assert removals == [["rm", "--force", "owned-native-manager"]]
+
+
+def test_native_manager_start_failure_removes_container_and_runtime(native_manager_cli):
+    fixture = native_manager_cli
+    result = fixture.run("start", TEST_DOCKER_FAILURE="exec")
+    assert result.returncode != 0
+    assert not fixture.env_file.exists()
+    assert not fixture.state.exists()
+    assert not list(fixture.temporary.iterdir())
+    commands = [json.loads(line) for line in fixture.commands.read_text().splitlines()]
+    assert ["rm", "--force", "owned-native-manager"] in commands
+
+
+@pytest.mark.parametrize("image", ["", "runner:latest"])
+def test_native_manager_requires_configured_pinned_image_before_creating_resources(native_manager_cli, image):
+    fixture = native_manager_cli
+    result = fixture.run("start", PC_CI_NATIVE_MANAGER_IMAGE=image)
+    assert result.returncode != 0
+    assert "PC_CI_NATIVE_MANAGER_IMAGE" in result.stderr
+    assert not fixture.commands.exists()
+    assert not list(fixture.temporary.iterdir())
 
 
 def test_ci_result_ignores_only_the_separate_optional_linux_call():

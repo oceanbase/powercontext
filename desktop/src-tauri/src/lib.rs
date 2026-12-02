@@ -17,22 +17,28 @@
 pub mod commands;
 pub mod connections;
 pub mod credentials;
-#[cfg(windows)]
-mod diagnostic_process;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-#[path = "diagnostic_process_macos.rs"]
-mod diagnostic_process;
-pub mod diagnostics;
 pub mod error;
 pub mod ipc;
+pub mod native_menu;
 pub mod ops_bridge;
 pub mod session_observations;
 pub mod transport;
 
 use tauri::Manager;
 
+#[cfg(target_os = "macos")]
+fn set_macos_display_name() {
+    use objc2_foundation::{NSProcessInfo, NSString};
+
+    let display_name = NSString::from_str("PowerContext Desktop");
+    NSProcessInfo::processInfo().setProcessName(&display_name);
+}
+
 pub fn run() {
-    tauri::Builder::default()
+    #[cfg(target_os = "macos")]
+    set_macos_display_name();
+
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             // A second launch only activates the existing editor; never replaces its context.
             if let Some(window) = app.get_webview_window("main") {
@@ -41,10 +47,11 @@ pub fn run() {
                 let _ = window.set_focus();
             }
         }))
+        .plugin(tauri_plugin_opener::init());
+    builder
         .invoke_handler(tauri::generate_handler![
             ipc::foundation_info,
-            commands::copy_text,
-            commands::local_diagnostics,
+            native_menu::set_menu_language,
             commands::connect_local_server,
             commands::ops_references,
             commands::ops_inspect,
@@ -68,6 +75,7 @@ pub fn run() {
             commands::save_profile,
             commands::remove_profile,
             commands::check_connection,
+            commands::retry_connection,
             commands::probe_readiness,
             commands::disconnect,
             commands::invalidate_profile,
@@ -80,6 +88,9 @@ pub fn run() {
             commands::preview_session_diagnostics
         ])
         .setup(|app| {
+            let menu = native_menu::build(app.handle(), "zh")
+                .map_err(|_| std::io::Error::other("failed to build the desktop menu"))?;
+            app.set_menu(menu)?;
             let manager = app
                 .path()
                 .app_data_dir()
@@ -91,7 +102,7 @@ pub fn run() {
                     )
                 })
                 .map(connections::session::ConnectionManager::new);
-            // Fail closed if another process owns this user's channel storage, including
+            // Fail closed if another process owns this user's profile storage, including
             // the interval before the single-instance plugin's activation window exists.
             if matches!(&manager, Err(error::SafeError::Busy)) {
                 return Err(
@@ -109,18 +120,12 @@ pub fn run() {
             );
             app.manage(observations.clone());
             app.manage(commands::HostState { manager });
-            #[cfg(target_os = "linux")]
-            app.manage(commands::ClipboardState::default());
-            app.manage(diagnostics::DiagnosticHost::new(
-                app.path().app_data_dir().ok(),
-            ));
             app.manage(
                 ops_bridge::OpsHost::new(app.path().resource_dir().ok(), local_data, home)
                     .with_observations(observations),
             );
             let config = &app.config().app.windows[0];
             tauri::WebviewWindowBuilder::from_config(app, config)?
-                .enable_clipboard_access()
                 .on_navigation(ipc::allowed_navigation)
                 .build()?;
             Ok(())
@@ -128,13 +133,6 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("desktop host failed")
         .run(|app, event| {
-            if matches!(event, tauri::RunEvent::Exit)
-                && let Some(host) = app.try_state::<diagnostics::DiagnosticHost>()
-            {
-                // Tauri exits directly after this callback; worker Drop alone
-                // cannot supervise child processes once the application exits.
-                host.shutdown();
-            }
             if matches!(event, tauri::RunEvent::Exit)
                 && let Some(host) = app.try_state::<ops_bridge::OpsHost>()
             {

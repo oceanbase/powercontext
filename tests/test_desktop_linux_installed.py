@@ -20,6 +20,7 @@ import importlib.util
 import os
 from pathlib import Path
 
+import httpx
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -36,6 +37,27 @@ UI_SPEC = importlib.util.spec_from_file_location("installed_linux_ui", ROOT / "d
 assert UI_SPEC is not None and UI_SPEC.loader is not None
 UI_MODULE = importlib.util.module_from_spec(UI_SPEC)
 UI_SPEC.loader.exec_module(UI_MODULE)
+
+
+@pytest.mark.parametrize(
+    ("status", "expected_removal"),
+    [
+        ("install ok installed", True),
+        ("install ok unpacked", True),
+        ("deinstall ok config-files", False),
+        ("", False),
+    ],
+)
+def test_install_attempt_cleanup_uses_actual_package_status(
+    monkeypatch: pytest.MonkeyPatch, status: str, expected_removal: bool
+) -> None:
+    removed: list[bool] = []
+    monkeypatch.setattr(MODULE, "package_status", lambda: status)
+    monkeypatch.setattr(MODULE, "remove", lambda: removed.append(True))
+
+    MODULE.remove_after_install_attempt()
+
+    assert bool(removed) is expected_removal
 
 
 def test_wayland_session_requires_gnome_and_wayland_display(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -82,7 +104,118 @@ def test_linux_ui_harness_uses_the_packaged_tauri_capability() -> None:
 
 
 def test_linux_ui_harness_accepts_the_linux_tauri_origin() -> None:
-    assert UI_MODULE.PACKAGED_ORIGIN == "tauri://localhost"
+    assert UI_MODULE.PACKAGED_ORIGIN == ("tauri", "localhost")
+
+
+def test_linux_ui_harness_accepts_the_actual_packaged_page() -> None:
+    class Client:
+        def post(self, _path: str, **kwargs):
+            assert kwargs["json"]["args"] == ["Desktop persisted profile"]
+            return httpx.Response(
+                200,
+                request=httpx.Request("POST", "http://127.0.0.1/session/test/execute/sync"),
+                json={
+                    "value": {
+                        "url": "tauri://localhost/",
+                        "title": "PowerContext Desktop",
+                        "body": "Desktop persisted profile",
+                        "main": True,
+                        "profile": True,
+                    }
+                },
+            )
+
+    assert UI_MODULE.wait_packaged_page(Client(), "/session/test", "Desktop persisted profile") == {
+        "url": "tauri://localhost/",
+        "title": "PowerContext Desktop",
+    }
+
+
+def test_linux_ui_harness_waits_for_previous_versions_profile_without_new_navigation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(UI_MODULE.time, "sleep", lambda _seconds: None)
+
+    class Client:
+        calls = 0
+
+        def post(self, _path: str, **kwargs):
+            self.calls += 1
+            if self.calls == 2:
+                assert "return Boolean(button)" in kwargs["json"]["script"]
+                value: object = False
+            else:
+                value = {
+                    "url": "tauri://localhost",
+                    "title": "PowerContext Desktop",
+                    "body": "Overview" if self.calls == 1 else "Desktop persisted profile",
+                    "main": True,
+                    "profile": self.calls == 3,
+                }
+            return httpx.Response(
+                200,
+                request=httpx.Request("POST", "http://127.0.0.1/session/test/execute/sync"),
+                json={"value": value},
+            )
+
+    client = Client()
+    assert UI_MODULE.wait_packaged_page(client, "/session/test", "Desktop persisted profile") == {
+        "url": "tauri://localhost",
+        "title": "PowerContext Desktop",
+    }
+    assert client.calls == 3
+
+
+def test_linux_ui_failure_captures_screenshot_before_webdriver_closes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    driver = tmp_path / "driver"
+    driver.write_bytes(b"driver")
+    monkeypatch.setattr(UI_MODULE, "executable_in_path", lambda *_args: driver)
+    monkeypatch.setattr(UI_MODULE, "free_port", lambda: 12345)
+    monkeypatch.setattr(UI_MODULE, "start_driver", lambda *_args: object())
+    monkeypatch.setattr(UI_MODULE, "wait_endpoint", lambda *_args: None)
+    monkeypatch.setattr(UI_MODULE, "terminate_process_group", lambda *_args: None)
+
+    def failed_page(*_args):
+        raise UI_MODULE.HarnessFailure("packaged_page_failed")
+
+    monkeypatch.setattr(UI_MODULE, "wait_packaged_page", failed_page)
+
+    class Client:
+        def __init__(self, **_kwargs):
+            self.closed = False
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            self.closed = True
+
+        def post(self, _path: str, **_kwargs):
+            return httpx.Response(
+                200,
+                request=httpx.Request("POST", "http://127.0.0.1/session"),
+                json={"value": {"sessionId": "test", "capabilities": {}}},
+            )
+
+        def get(self, _path: str, **_kwargs):
+            assert not self.closed
+            return httpx.Response(
+                200,
+                request=httpx.Request("GET", "http://127.0.0.1/session/test/screenshot"),
+                json={"value": "c2NyZWVuc2hvdA=="},
+            )
+
+        def delete(self, _path: str):
+            return httpx.Response(200)
+
+    monkeypatch.setattr(UI_MODULE.httpx, "Client", Client)
+    report: dict[str, object] = {}
+    with pytest.raises(UI_MODULE.HarnessFailure, match="packaged_page_failed"):
+        UI_MODULE.run_ui(driver, {}, tmp_path / "evidence", report)
+    assert report["screenshotCaptured"] is True
+    assert (tmp_path / "evidence/linux-installed-ui.png").read_bytes() == b"screenshot"
 
 
 def test_linux_ui_harness_accepts_explicit_driver_paths(tmp_path: Path) -> None:

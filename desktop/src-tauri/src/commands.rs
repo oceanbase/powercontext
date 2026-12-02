@@ -27,58 +27,8 @@ use crate::{
         wire::{ScopeDescriptor, ScopePage},
     },
 };
-#[cfg(target_os = "linux")]
-use std::sync::Mutex;
-
 pub struct HostState {
     pub manager: Result<ConnectionManager, SafeError>,
-}
-
-/// Keeps the Linux clipboard selection owner alive until the Tauri application exits.
-///
-/// X11 and Wayland do not necessarily copy clipboard contents into a global store.  The
-/// application that set the selection may have to answer later paste requests, so dropping
-/// `arboard::Clipboard` at the end of the command would make a successful copy disappear.
-#[cfg(target_os = "linux")]
-#[derive(Default)]
-pub struct ClipboardState(Mutex<Option<arboard::Clipboard>>);
-
-#[cfg(target_os = "linux")]
-impl ClipboardState {
-    fn set_text(&self, text: String) -> Result<(), SafeError> {
-        let mut owner = self.0.lock().map_err(|_| SafeError::ProcessFailure)?;
-        if owner.is_none() {
-            *owner = Some(arboard::Clipboard::new().map_err(|_| SafeError::ProcessFailure)?);
-        }
-        owner
-            .as_mut()
-            .ok_or(SafeError::ProcessFailure)?
-            .set_text(text)
-            .map_err(|_| SafeError::ProcessFailure)
-    }
-}
-
-const MAX_CLIPBOARD_BYTES: usize = 256 * 1024;
-
-#[tauri::command]
-pub fn copy_text<R: tauri::Runtime>(
-    window: tauri::WebviewWindow<R>,
-    text: String,
-    #[cfg(target_os = "linux")] state: tauri::State<'_, ClipboardState>,
-) -> Result<(), SafeError> {
-    authorize_window(window.label())?;
-    if text.len() > MAX_CLIPBOARD_BYTES {
-        return Err(SafeError::InvalidInput);
-    }
-    #[cfg(target_os = "linux")]
-    {
-        state.set_text(text)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = text;
-        Err(SafeError::ProcessFailure)
-    }
 }
 
 #[tauri::command]
@@ -157,6 +107,15 @@ pub async fn check_connection<R: tauri::Runtime>(
 }
 
 #[tauri::command]
+pub async fn retry_connection<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    state: tauri::State<'_, HostState>,
+    generation: u32,
+) -> Result<DesktopState, ApiFailure> {
+    manager(&window, &state)?.retry_connection(generation).await
+}
+
+#[tauri::command]
 pub async fn probe_readiness<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,
     state: tauri::State<'_, HostState>,
@@ -230,29 +189,6 @@ pub fn cancel_scope_reads<R: tauri::Runtime>(
     manager(&window, &state)?
         .cancel_scope_reads(generation)
         .map_err(Into::into)
-}
-
-#[tauri::command]
-pub async fn local_diagnostics<R: tauri::Runtime>(
-    window: tauri::WebviewWindow<R>,
-    state: tauri::State<'_, crate::diagnostics::DiagnosticHost>,
-    kind: crate::diagnostics::DiagnosticKind,
-) -> Result<crate::diagnostics::DiagnosticReport, SafeError> {
-    authorize_window(window.label())?;
-    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-    {
-        state
-            .local
-            .as_ref()
-            .ok_or(SafeError::NotFound)?
-            .run(kind)
-            .await
-    }
-    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-    {
-        let _ = (state, kind);
-        Err(SafeError::NotFound)
-    }
 }
 
 #[tauri::command]
