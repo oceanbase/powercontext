@@ -824,6 +824,157 @@ test.each([
   },
 );
 
+test.each([false, true])(
+  "binds the uncertain-write retry guard to deployment identity across replacement deployments and profile aliases (discarded=%s)",
+  async (discardBeforeCheck) => {
+    const endpoint = "http://127.0.0.1:8000";
+    function deploymentState(
+      connectionId: string,
+      generation: number,
+      serverId: string,
+    ): DesktopState {
+      const active = connectedState.active!;
+      return {
+        ...connectedState,
+        generation,
+        profiles: [
+          {
+            id: connectionId,
+            revision: 1,
+            name: connectionId,
+            endpoint,
+            authentication: "unauthenticated_loopback",
+            caPem: null,
+            compatibility: "v1",
+            credentialState: "not_required",
+          },
+        ],
+        active: {
+          ...active,
+          connectionId,
+          generation,
+          report: {
+            ...active.report,
+            connectionId,
+            connectionIdentity: {
+              value: {
+                server_id: serverId,
+                authentication: "disabled",
+                access_mode: "disabled",
+                principal: null,
+              },
+              error: null,
+            },
+          },
+        },
+      };
+    }
+
+    const originalTarget = {
+      connectionId: "connection-a",
+      endpoint,
+      serverId: "server-a",
+      principal: null,
+      generation: 1,
+      scopeId: "scope-a",
+    };
+    const remember = vi
+      .spyOn(desktopApi, "remember")
+      .mockResolvedValueOnce({
+        record: {
+          operationId: "write-a",
+          context: originalTarget,
+          status: "unknown",
+          references: [],
+          error: null,
+        },
+        result: null,
+      })
+      .mockResolvedValueOnce({
+        record: {
+          operationId: "write-b",
+          context: { ...originalTarget, serverId: "server-b", generation: 3 },
+          status: "succeeded",
+          references: [],
+          error: null,
+        },
+        result: { changed: false, records: [] },
+      });
+
+    function Workspace({ state }: { state: DesktopState }) {
+      const submissions = useMemorySubmissions();
+      return (
+        <TooltipProvider>
+          <MemoryWriteRecovery submissions={submissions} language="en" />
+          <MemoryWorkspace
+            state={state}
+            submissions={submissions}
+            language="en"
+          />
+        </TooltipProvider>
+      );
+    }
+
+    const user = userEvent.setup();
+    const { rerender } = render(
+      <Workspace state={deploymentState("connection-a", 1, "server-a")} />,
+    );
+    await user.click(screen.getByRole("button", { name: "Record memory" }));
+    await user.type(screen.getByLabelText("Memory content"), "Shared wording");
+    await user.click(
+      screen.getByRole("button", { name: "Save to current space" }),
+    );
+    await screen.findByText(/review the original submission/);
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+
+    if (discardBeforeCheck) {
+      const discardButton = screen.getByRole("button", {
+        name: "Discard recovery copy",
+      });
+      discardButton.focus();
+      await user.keyboard("{Enter}");
+      const recoveryRegion = screen.getByRole("region", {
+        name: "Recover a memory submission",
+      });
+      expect(document.activeElement).toBe(recoveryRegion);
+      expect(
+        screen.getByRole("button", {
+          name: "I checked. Allow another submission",
+        }),
+      ).toBeTruthy();
+    }
+
+    // Another saved profile pointing to the same deployment stays blocked.
+    rerender(
+      <Workspace state={deploymentState("connection-alias", 2, "server-a")} />,
+    );
+    await user.click(screen.getByRole("button", { name: "Record memory" }));
+    await user.type(screen.getByLabelText("Memory content"), "Shared wording");
+    expect(
+      (
+        screen.getByRole("button", {
+          name: "Save to current space",
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+    expect(remember).toHaveBeenCalledTimes(1);
+
+    // The original saved profile reconnected to a replacement deployment is unblocked.
+    rerender(
+      <Workspace state={deploymentState("connection-a", 3, "server-b")} />,
+    );
+    await user.click(screen.getByRole("button", { name: "Record memory" }));
+    await user.type(screen.getByLabelText("Memory content"), "Shared wording");
+    const saveOnReplacement = screen.getByRole("button", {
+      name: "Save to current space",
+    }) as HTMLButtonElement;
+    expect(saveOnReplacement.disabled).toBe(false);
+    await user.click(saveOnReplacement);
+    expect(remember).toHaveBeenCalledTimes(2);
+    expect(remember).toHaveBeenLastCalledWith(3, "Shared wording");
+  },
+);
+
 test("offers a keyboard-accessible return to the top after scrolling", async () => {
   const user = userEvent.setup();
   const main = document.createElement("main");

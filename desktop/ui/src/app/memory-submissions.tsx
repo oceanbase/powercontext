@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { PageFeedback } from "@/components/ui/feedback";
 import { Textarea } from "@/components/ui/textarea";
@@ -43,6 +43,38 @@ function fingerprint(text: string) {
     );
   }
   return hash;
+}
+
+export type RetryTarget = Pick<
+  MemoryContext,
+  "connectionId" | "endpoint" | "serverId" | "generation" | "scopeId"
+>;
+
+function normalizeEndpoint(endpoint: string) {
+  const trimmed = endpoint.trim().replace(/\/+$/, "");
+  return trimmed === "—" ? "" : trimmed;
+}
+
+function sameRetryTarget(recorded: MemoryContext, current: RetryTarget) {
+  if (recorded.scopeId !== current.scopeId) return false;
+  if (
+    recorded.connectionId === current.connectionId &&
+    recorded.generation === current.generation
+  ) {
+    return true;
+  }
+  const recordedServerId = recorded.serverId?.trim() || null;
+  const currentServerId = current.serverId?.trim() || null;
+  if (recordedServerId && currentServerId) {
+    return recordedServerId === currentServerId;
+  }
+  if (recorded.connectionId !== current.connectionId) return false;
+  const recordedEndpoint = normalizeEndpoint(recorded.endpoint);
+  const currentEndpoint = normalizeEndpoint(current.endpoint);
+  if (recordedEndpoint && currentEndpoint) {
+    return recordedEndpoint === currentEndpoint;
+  }
+  return true;
 }
 
 function requiresCheck(draft: Draft) {
@@ -98,7 +130,7 @@ export function useMemorySubmissions() {
   function acknowledge(id: number) {
     setDrafts((current) =>
       current.flatMap((draft) => {
-        if (draft.id !== id) return [draft];
+        if (draft.id !== id || !requiresCheck(draft)) return [draft];
         return draft.text === null ? [] : [{ ...draft, acknowledged: true }];
       }),
     );
@@ -107,7 +139,8 @@ export function useMemorySubmissions() {
   function discard(id: number) {
     setDrafts((current) =>
       current.flatMap((draft) => {
-        if (draft.id !== id || draft.text === null) return [draft];
+        if (draft.id !== id || draft.text === null || draft.phase === "pending")
+          return [draft];
         if (!requiresCheck(draft)) return [];
         const normalized = draft.text.trim();
         return [
@@ -124,15 +157,11 @@ export function useMemorySubmissions() {
     );
   }
 
-  function blocksRetry(connectionId: string, scopeId: string, text: string) {
+  function blocksRetry(target: RetryTarget, text: string) {
     const normalized = text.trim();
     let matchFingerprint: bigint | undefined;
     return drafts.some((draft) => {
-      if (
-        !requiresCheck(draft) ||
-        draft.target.connectionId !== connectionId ||
-        draft.target.scopeId !== scopeId
-      )
+      if (!requiresCheck(draft) || !sameRetryTarget(draft.target, target))
         return false;
       if (draft.text !== null) return draft.text.trim() === normalized;
       if (draft.discardedFingerprint.length !== normalized.length) return false;
@@ -220,10 +249,24 @@ function MemoryRecoveryNotice({
   const [clipboardStatus, setClipboardStatus] = useState<
     "copied" | "clipboardUnavailable"
   >();
+  const noticeRef = useRef<HTMLElement>(null);
+  const focusNoticeAfterDiscard = useRef(false);
   const t = recoveryCopy[language];
   const phase = draft.phase === "unconfirmed" ? "unknown" : draft.phase;
   const pending = draft.phase === "pending";
   const needsCheck = requiresCheck(draft);
+
+  useEffect(() => {
+    if (draft.text === null && focusNoticeAfterDiscard.current) {
+      focusNoticeAfterDiscard.current = false;
+      noticeRef.current?.focus();
+    }
+  }, [draft.text]);
+
+  function discardCopy() {
+    if (needsCheck) focusNoticeAfterDiscard.current = true;
+    onDiscard();
+  }
 
   async function copy() {
     if (draft.text === null) return;
@@ -236,7 +279,7 @@ function MemoryRecoveryNotice({
   }
 
   return (
-    <section aria-label={t.label}>
+    <section ref={noticeRef} tabIndex={-1} aria-label={t.label}>
       <PageFeedback
         compact
         kind={recoveryKind[phase]}
@@ -258,7 +301,7 @@ function MemoryRecoveryNotice({
                 type="button"
                 variant="outline"
                 size="sm"
-                onClick={onDiscard}
+                onClick={discardCopy}
               >
                 {t.discard}
               </Button>

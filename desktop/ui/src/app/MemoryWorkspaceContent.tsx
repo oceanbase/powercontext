@@ -778,6 +778,8 @@ export function MemoryWorkspaceContent({
   const canSave =
     !native || (!contextBlocked && operations?.includes("remember_memory"));
   const searchTerm = query.trim();
+  const searchTermRef = useRef(searchTerm);
+  searchTermRef.current = searchTerm;
   const [search, setSearch] = useState<{
     term: string;
     items: NativeMemoryItem[];
@@ -794,8 +796,21 @@ export function MemoryWorkspaceContent({
   const writePending = submissions?.drafts.some(
     (submission) => submission.phase === "pending",
   );
-  const retryBlocked = nativeContext
-    ? submissions?.blocksRetry(nativeContext.connectionId, scopeId, draft)
+  const activeTarget = nativeContext
+    ? {
+        connectionId: nativeContext.connectionId,
+        endpoint: serviceEndpoint,
+        serverId:
+          nativeContext.report.connectionIdentity?.value?.server_id ??
+          nativeContext.report.discovery?.server?.server_id ??
+          null,
+        principal: connectionPrincipal(nativeContext.report) ?? null,
+        generation: nativeContext.generation,
+        scopeId,
+      }
+    : null;
+  const retryBlocked = activeTarget
+    ? submissions?.blocksRetry(activeTarget, draft)
     : false;
   const workspaceRef = useRef<HTMLDivElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
@@ -1007,7 +1022,10 @@ export function MemoryWorkspaceContent({
       (error: unknown) => {
         if (access !== readAccessVersion.current) return;
         if (current) setDetail({ item: selected, error });
-        if (refreshAfterReadFailure(error, current) && current)
+        if (
+          refreshAfterReadFailure(error, current) &&
+          (current || !searchTermRef.current)
+        )
           setReadAccessError(error);
       },
     );
@@ -1095,24 +1113,14 @@ export function MemoryWorkspaceContent({
     setAddSubmitted(true);
     const text = draft.trim();
     if (!text || !canSave || saving || writePending || retryBlocked) return;
-    if (nativeContext) {
+    if (activeTarget) {
       if (new TextEncoder().encode(draft).length > 8192) {
         setSaveError({ code: "invalid_input" });
         return;
       }
       const finish = submissions?.begin(
         draft,
-        {
-          connectionId: nativeContext.connectionId,
-          endpoint: serviceEndpoint,
-          serverId:
-            nativeContext.report.connectionIdentity?.value?.server_id ??
-            nativeContext.report.discovery?.server?.server_id ??
-            null,
-          principal: connectionPrincipal(nativeContext.report) ?? null,
-          generation: nativeContext.generation,
-          scopeId,
-        },
+        activeTarget,
         serviceName,
         scopeTitle,
       );
@@ -1122,7 +1130,7 @@ export function MemoryWorkspaceContent({
       const access = readAccessVersion.current;
       try {
         const outcome = await desktopApi.remember(
-          nativeContext.generation,
+          activeTarget.generation,
           draft,
         );
         finish?.(outcome.record);
