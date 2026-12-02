@@ -77,6 +77,7 @@ from powercontext.builtin.artifacts.experience.recurrence import (
     verdict_key,
 )
 from powercontext.builtin.artifacts.skill.package import SkillPackageError, capture_skill_archive
+from powercontext.builtin.organization.storage import ORGANIZATION_SCOPE_REFERENCE, ORGANIZATIONS, SCOPE_OWNERS
 from powercontext.builtin.persistence.atomic_memory_evidence_schema import (
     ATOMIC_MEMORY_EVIDENCE_HISTORY_TABLE,
     SOURCE_EVIDENCE_BINDINGS_TABLE,
@@ -173,6 +174,7 @@ _EXCLUDED_RECORD_CLASSES = (
 
 RecordType = Literal[
     "scope",
+    "scope_organization_owner",
     "scope_context_reference",
     "scope_external_reference",
     "scope_creation_request",
@@ -308,6 +310,7 @@ class _RecordSpec:
 
 _SPECS: dict[RecordType, _RecordSpec] = {
     "scope": _RecordSpec(SCOPES_TABLE, ("scope_id",), ("title", "summary", "parent_scope_id", "version")),
+    "scope_organization_owner": _RecordSpec(SCOPE_OWNERS, ("scope_id",), ("org_id", "owner_kind", "owner_id")),
     "scope_context_reference": _RecordSpec(SCOPE_CONTEXT_REFERENCES_TABLE, ("scope_id", "referenced_scope_id"), ()),
     "scope_external_reference": _RecordSpec(
         SCOPE_EXTERNAL_REFERENCES_TABLE,
@@ -671,6 +674,7 @@ class PortableBundleService:
             )
             already_present, conflicts = await self._target_compatibility(
                 source,
+                scopes=inspection.scopes,
                 supported_source_types=configured,
                 total=inspection.record_count,
                 progress=progress,
@@ -739,6 +743,9 @@ class PortableBundleService:
         try:
             with _staged_records(source) as staged:
                 async with self._database.transaction() as connection:
+                    await _verify_scope_ownership(
+                        connection, validation.scopes, _staged_type_records(staged, "scope_organization_owner")
+                    )
                     inserted, existing = await self._write_records(
                         connection, staged, total=validation.record_count, progress=progress
                     )
@@ -828,6 +835,7 @@ class PortableBundleService:
         source: Path,
         /,
         *,
+        scopes: tuple[str, ...],
         supported_source_types: frozenset[str] | None,
         total: int,
         progress: ProgressObserver | None,
@@ -843,6 +851,7 @@ class PortableBundleService:
                     if sqlalchemy_inspect(sync_connection).has_table(spec.table.name)
                 }
             )
+            await _verify_scope_ownership(connection, scopes, _indexed_scope_owners(dependency_index))
             checked_types: set[RecordType] = set()
             pending: dict[RecordType, list[_TargetLookup]] = {}
             pending_parameters = pending_bytes = processed = 0
@@ -1003,6 +1012,8 @@ class PortableBundleService:
             else:
                 values.append(_row_values(record))
         if values:
+            if kind == "scope_organization_owner":
+                raise BundleCompatibilityError("target Scope organization ownership is missing")
             await connection.execute(insert(spec.table), values)
         return len(values), len(records) - len(values)
 
@@ -1070,6 +1081,10 @@ async def _export_rows(
     connection: AsyncConnection, kind: RecordType, scopes: tuple[str, ...]
 ) -> AsyncIterator[Mapping[str, Any]]:
     spec = _SPECS[kind]
+    if kind == "scope_organization_owner" and not await connection.run_sync(
+        lambda sync: sqlalchemy_inspect(sync).has_table(spec.table.name)
+    ):
+        return
     if spec.scope_field is not None:
         predicate = spec.table.c[spec.scope_field].in_(scopes)
         if kind in {"memory_entry_version", "memory_entry_head"}:
@@ -1581,6 +1596,10 @@ def _validate_record_values(record: _Record, /) -> None:  # noqa: C901 - one ver
     if kind == "scope":
         strings("title", "summary", "parent_scope_id", nullable=("parent_scope_id",))
         integers("version", positive=True)
+    elif kind == "scope_organization_owner":
+        strings("org_id", "owner_kind", "owner_id")
+        if payload["owner_kind"] not in {"team", "project", "personal"}:
+            raise BundleFormatError("managed Scope has an invalid owner kind")
     elif kind == "scope_context_reference":
         if identity["scope_id"] == identity["referenced_scope_id"]:
             raise BundleFormatError("scope cannot reference itself")
@@ -1915,6 +1934,48 @@ async def _validate_selected_scopes(connection: AsyncConnection, scopes: tuple[s
         raise BundleFormatError("selected scope set omits an Artifact publication source scope")
 
 
+def _indexed_scope_owners(index: sqlite3.Connection) -> Iterator[_Record]:
+    for (document,) in index.execute("SELECT document FROM identities WHERE record_type = 'scope_organization_owner'"):
+        yield _parse_record(json.loads(document))
+
+
+async def _verify_scope_ownership(
+    connection: AsyncConnection, scopes: tuple[str, ...], records: Iterable[_Record], /
+) -> None:
+    """Match portable ownership assertions against the target's authoritative catalog."""
+    expected = {str(record.identity["scope_id"]): record.payload for record in records}
+    has_catalog, has_references = await connection.run_sync(
+        lambda sync: (
+            sqlalchemy_inspect(sync).has_table(SCOPE_OWNERS.name),
+            sqlalchemy_inspect(sync).has_table(SCOPE_EXTERNAL_REFERENCES_TABLE.name),
+        )
+    )
+    actual = {}
+    if has_catalog:
+        owner = SCOPE_OWNERS.c
+        rows = (
+            await connection.execute(
+                select(SCOPE_OWNERS)
+                .join(ORGANIZATIONS, owner.org_id == ORGANIZATIONS.c.org_id)
+                .where(owner.scope_id.in_(scopes))
+            )
+        ).mappings()
+        actual = {str(row["scope_id"]): {key: row[key] for key in ("org_id", "owner_kind", "owner_id")} for row in rows}
+    if actual != expected:
+        raise BundleCompatibilityError("target Scope organization ownership must match the bundle")
+    if has_references:
+        reference = SCOPE_EXTERNAL_REFERENCES_TABLE.c
+        marked = (
+            await connection.scalars(
+                select(reference.scope_id).where(
+                    reference.scope_id.in_(scopes), reference.kind == ORGANIZATION_SCOPE_REFERENCE
+                )
+            )
+        ).all()
+        if any(scope_id not in actual for scope_id in marked):
+            raise BundleCompatibilityError("target managed Scope is missing its organization ownership")
+
+
 def _validate_record_safe(record: _Record, /) -> None:
     """Reject secret-shaped configuration and host paths without echoing content."""
 
@@ -2206,6 +2267,11 @@ def _validate_record_dependencies(  # noqa: C901 - logical record kinds have dis
     elif record.record_type == "scope_context_reference":
         if not contains("scope", {"scope_id": identity["referenced_scope_id"]}):
             raise BundleFormatError("scope context references missing scope")
+    elif record.record_type == "scope_external_reference":
+        if payload["kind"] == ORGANIZATION_SCOPE_REFERENCE and not contains(
+            "scope_organization_owner", {"scope_id": scope}
+        ):
+            raise BundleFormatError("managed Scope is missing its organization ownership")
     elif record.record_type == "source":
         if not contains("source_journal_head", {"scope_id": scope}):
             raise BundleFormatError("source has no journal head")
@@ -2612,7 +2678,7 @@ def _identity_index(source: Path, /) -> Iterator[sqlite3.Connection]:
                         record.record_type,
                         _identity_key(record.identity),
                         _canonical_json(_record_document(record))
-                        if record.record_type in {"candidate_version", "source_definition"}
+                        if record.record_type in {"candidate_version", "source_definition", "scope_organization_owner"}
                         else None,
                     ),
                 )

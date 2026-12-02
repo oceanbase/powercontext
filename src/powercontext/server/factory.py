@@ -56,6 +56,9 @@ from powercontext.builtin.authz.owner_recovery import (
 from powercontext.builtin.authz.repository import RelationalAccessRepository
 from powercontext.builtin.dream.generation import DreamGenerator
 from powercontext.builtin.inference import EmbeddingModel
+from powercontext.builtin.organization.application import OrganizationApplication, invitation_key_id
+from powercontext.builtin.organization.identity import OrganizationAccountDirectory, RelationalOrganizationAccounts
+from powercontext.builtin.organization.policy import OrganizationPolicy
 from powercontext.builtin.persistence.records import RelationalRecordService
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.builtin.runtime import (
@@ -95,6 +98,7 @@ from powercontext.server.app import (
 from powercontext.server.authentication import (
     AuthenticationProvider,
     MultiBearerAuthenticationProvider,
+    OrganizationBearerAuthenticationProvider,
     StaticBearerAuthenticationProvider,
 )
 from powercontext.server.context import current_principal, current_request_id
@@ -194,6 +198,16 @@ def create_server_app(  # noqa: C901
             access_control=access_control,
             authentication_provider=authentication_provider,
         )
+    )
+
+    def organization_accounts() -> RelationalOrganizationAccounts | None:
+        organization: OrganizationApplication | None = app.state.organization
+        return None if organization is None else organization.identities
+
+    request_authentication = (
+        None
+        if configured_authentication is None
+        else OrganizationBearerAuthenticationProvider(organization_accounts, configured_authentication)
     )
     config = BuiltinConfig(
         code=resolved.code,
@@ -335,6 +349,13 @@ def create_server_app(  # noqa: C901
                 app.state.owner_recovery = recovery
                 await resources.enter_async_context(recovery.monitor())
             server_id = await _initialize_server_identity(runtime, cursor_secret)
+            app.state.organization, app.state.organization_access_guard = await _organization_application(
+                runtime,
+                active_access_control,
+                authentication=configured_authentication,
+                cursor_secret=cursor_secret,
+                background_principal_id=resolved.access.background_principal_id,
+            )
             records = runtime._records()
             if not isinstance(records, RelationalRecordService):
                 raise TypeError("Plugins require relational record storage")  # noqa: TRY003
@@ -407,7 +428,6 @@ def create_server_app(  # noqa: C901
             app.state.application = runtime
             app.state.dashboard_runtime = runtime
             app.state.access_control = active_access_control
-            app.state.authentication_provider = configured_authentication
             readiness_probe.set_access_checks(_state_access_checks(app))
             capabilities = await _server_capabilities(runtime)
 
@@ -437,8 +457,9 @@ def create_server_app(  # noqa: C901
                 app.state.dashboard_runtime = None
                 app.state.capability_provider = None
                 app.state.access_control = configured_access_control
-                app.state.authentication_provider = configured_authentication
                 app.state.owner_recovery = None
+                app.state.organization = None
+                app.state.organization_access_guard = None
                 app.state.server_info = None
                 app.state.capabilities = Capabilities(
                     source_types=[],
@@ -467,7 +488,7 @@ def create_server_app(  # noqa: C901
         0,
         Middleware(
             AuthenticationMiddleware,
-            provider=configured_authentication,
+            provider=request_authentication,
             dashboard_enabled=resolved.dashboard.enabled,
             authenticate_remote_skill=_authenticate_remote_skill_request,
         ),
@@ -482,7 +503,7 @@ def create_server_app(  # noqa: C901
         handoff_report_enabled=resolved.handoff_report.enabled,
         access_control=configured_access_control,
         access_mode=resolved.access.mode,
-        authentication_provider=configured_authentication,
+        authentication_provider=request_authentication,
         allow_insecure_remote_http=resolved.allow_insecure_http,
         tag_limits=resolved.runtime.tag_limits,
     )
@@ -563,6 +584,53 @@ def _state_access_checks(app: FastAPI) -> Callable[[], Awaitable[Mapping[str, st
     return checks
 
 
+async def _organization_application(
+    runtime: BuiltinRuntime,
+    access: AccessControlService | None,
+    *,
+    authentication: AuthenticationProvider | None,
+    cursor_secret: bytes | None,
+    background_principal_id: str | None,
+) -> tuple[OrganizationApplication | None, OrganizationPolicy | None]:
+    if access is not None and access.organization_policy is not None:
+        access.organization_policy.background_principal_id = background_principal_id
+    policy = await OrganizationPolicy.open(runtime.primary_database)
+    deployment = None if policy is None else await policy.deployment()
+    compatible = (
+        access is not None
+        and access.organization_policy is not None
+        and access.supports_write_transaction(runtime.primary_database.engine)
+        and access.supports_read_snapshot(runtime.primary_database.engine)
+    )
+    if deployment is not None and (not compatible or access is None or deployment != access.deployment_id):
+        raise ValueError("Organization database and Server Access configuration disagree")  # noqa: TRY003
+    if not compatible or authentication is None:
+        return None, None if compatible else policy
+    if access is None or runtime.scopes is None or cursor_secret is None:
+        raise ValueError("Organization management requires persistent colocated Scope and Access storage")  # noqa: TRY003
+    if policy is not None:
+        stored_key = await policy.invitation_key_id()
+        if stored_key is not None and stored_key != invitation_key_id(cursor_secret):
+            raise ValueError("Organization replicas must share the invitation signing key")  # noqa: TRY003
+    application = OrganizationApplication(
+        runtime.primary_database,
+        runtime.scopes,
+        access,
+        authentication if isinstance(authentication, OrganizationAccountDirectory) else None,
+        invitation_secret=cursor_secret,
+        credential_in_use=(
+            authentication.uses_bearer_digest
+            if isinstance(authentication, (StaticBearerAuthenticationProvider, MultiBearerAuthenticationProvider))
+            else None
+        ),
+    )
+    if isinstance(authentication, StaticBearerAuthenticationProvider) and await application.identities.authenticate(
+        authentication.bearer_digest
+    ):
+        raise ValueError("The deployment Bearer token conflicts with an organization account")  # noqa: TRY003
+    return application, None
+
+
 def _resolve_security_providers(
     settings: ServerSettings,
     *,
@@ -615,6 +683,7 @@ def _scheduled_profile_runner(settings, access, *, enabled, legacy_static_princi
     if access is None:
         raise ValueError("Profile scheduling requires an Authorization Provider")  # noqa: TRY003
     principal = _scheduled_principal(settings, legacy_static_principal=legacy_static_principal)
+    access = access.for_background(principal)
 
     async def run(scope_id, high, profiles):
         context = AccessAuditContext(transport="background", operation="flush_profile")

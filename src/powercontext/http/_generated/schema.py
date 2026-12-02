@@ -10,6 +10,649 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
         "version": "1.6.1",
     },
     "paths": {
+        "/v1/org-bootstrap": {
+            "post": {
+                "tags": ["organizations"],
+                "summary": "Issue an invitation to open an organization",
+                "description": "Requires server.admin. Issues an "
+                "invitation with no organization "
+                "association in an empty logical "
+                "database. The organization is created "
+                "when the invitation is redeemed.\n",
+                "operationId": "bootstrap_organization",
+                "requestBody": {
+                    "content": {
+                        "application/json": {"schema": {"$ref": "#/components/schemas/OrganizationBootstrapRequest"}}
+                    },
+                    "required": True,
+                },
+                "responses": {
+                    "200": {
+                        "description": "Unassociated invitation for the first organization administrator.",
+                        "headers": {"Cache-Control": {"schema": {"type": "string", "enum": ["no-store"]}}},
+                        "content": {
+                            "application/json": {
+                                "schema": {"$ref": "#/components/schemas/OrganizationBootstrapResponse"}
+                            }
+                        },
+                    },
+                    "400": {"$ref": "#/components/responses/InvalidRequest"},
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                },
+                "security": [{"BearerAuth": []}],
+                "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
+            }
+        },
+        "/v1/org-registration": {
+            "post": {
+                "tags": ["organizations"],
+                "summary": "Redeem an invitation to create an organization account",
+                "description": "A code associated with an "
+                "organization admits the new account "
+                "to that organization. An unassociated "
+                "code opens the default organization "
+                "in an empty logical database and "
+                "makes the new account its first "
+                "administrator. Retrying a successful "
+                "redemption with the same code and "
+                "credential digest returns the "
+                "existing organization session.\n",
+                "operationId": "register_organization_account",
+                "requestBody": {
+                    "content": {
+                        "application/json": {"schema": {"$ref": "#/components/schemas/OrganizationRegistrationRequest"}}
+                    },
+                    "required": True,
+                },
+                "responses": {
+                    "200": {
+                        "description": "The account, membership, and personal Scope are ready.",
+                        "headers": {"Cache-Control": {"schema": {"type": "string", "enum": ["no-store"]}}},
+                        "content": {
+                            "application/json": {"schema": {"$ref": "#/components/schemas/OrganizationSession"}}
+                        },
+                    },
+                    "400": {"$ref": "#/components/responses/InvalidRequest"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                },
+                "security": [],
+            }
+        },
+        "/v1/orgs/{slug}": {
+            "get": {
+                "operationId": "get_organization",
+                "summary": "Read organization details",
+                "tags": ["organizations"],
+                "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
+                "security": [{"BearerAuth": []}],
+                "parameters": [
+                    {
+                        "name": "slug",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 128},
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Operation completed.",
+                        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Organization"}}},
+                    },
+                    "400": {"$ref": "#/components/responses/InvalidRequest"},
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "404": {"$ref": "#/components/responses/NotFound"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                },
+            }
+        },
+        "/v1/orgs/{slug}/edit": {
+            "post": {
+                "operationId": "edit_organization",
+                "summary": "Edit an organization",
+                "tags": ["organizations"],
+                "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
+                "security": [{"BearerAuth": []}],
+                "parameters": [
+                    {
+                        "name": "slug",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 128},
+                    }
+                ],
+                "requestBody": {
+                    "required": True,
+                    "content": {
+                        "application/json": {"schema": {"$ref": "#/components/schemas/EditOrganizationRequest"}}
+                    },
+                },
+                "responses": {
+                    "204": {"description": "Operation completed."},
+                    "400": {"$ref": "#/components/responses/InvalidRequest"},
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "404": {"$ref": "#/components/responses/NotFound"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                },
+            }
+        },
+        "/v1/orgs/{slug}/members": {
+            "get": {
+                "operationId": "list_organization_members",
+                "summary": "List organization members",
+                "description": "Active organization administrators can list the full roster and invitation states.",
+                "tags": ["organizations"],
+                "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
+                "security": [{"BearerAuth": []}],
+                "parameters": [
+                    {
+                        "name": "slug",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 128},
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Operation completed.",
+                        "content": {
+                            "application/json": {"schema": {"$ref": "#/components/schemas/OrganizationMembers"}}
+                        },
+                    },
+                    "400": {"$ref": "#/components/responses/InvalidRequest"},
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "404": {"$ref": "#/components/responses/NotFound"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                },
+            }
+        },
+        "/v1/orgs/{slug}/member-kinds": {
+            "get": {
+                "operationId": "list_organization_member_kinds",
+                "summary": "List organization roles",
+                "tags": ["organizations"],
+                "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
+                "security": [{"BearerAuth": []}],
+                "parameters": [
+                    {
+                        "name": "slug",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 128},
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Operation completed.",
+                        "content": {
+                            "application/json": {"schema": {"$ref": "#/components/schemas/OrganizationMemberKinds"}}
+                        },
+                    },
+                    "400": {"$ref": "#/components/responses/InvalidRequest"},
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "404": {"$ref": "#/components/responses/NotFound"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                },
+            }
+        },
+        "/v1/orgs/{slug}/members/invite": {
+            "post": {
+                "operationId": "invite_organization_member",
+                "summary": "Invite an organization member",
+                "tags": ["organizations"],
+                "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
+                "security": [{"BearerAuth": []}],
+                "parameters": [
+                    {
+                        "name": "slug",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 128},
+                    }
+                ],
+                "requestBody": {
+                    "required": True,
+                    "content": {
+                        "application/json": {"schema": {"$ref": "#/components/schemas/InviteOrganizationMemberRequest"}}
+                    },
+                },
+                "responses": {
+                    "200": {
+                        "description": "Pending "
+                        "membership "
+                        "created. "
+                        "For "
+                        "an "
+                        "unregistered "
+                        "email "
+                        "address, "
+                        "share "
+                        "the "
+                        "returned "
+                        "code "
+                        "with "
+                        "the "
+                        "invitee.",
+                        "headers": {"Cache-Control": {"schema": {"type": "string", "enum": ["no-store"]}}},
+                        "content": {
+                            "application/json": {
+                                "schema": {"$ref": "#/components/schemas/InviteOrganizationMemberResponse"}
+                            }
+                        },
+                    },
+                    "400": {"$ref": "#/components/responses/InvalidRequest"},
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "404": {"$ref": "#/components/responses/NotFound"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                },
+            }
+        },
+        "/v1/orgs/{slug}/members/{member_id}/edit": {
+            "post": {
+                "operationId": "edit_organization_member",
+                "summary": "Edit an organization member role",
+                "tags": ["organizations"],
+                "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
+                "security": [{"BearerAuth": []}],
+                "parameters": [
+                    {
+                        "name": "slug",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 128},
+                    },
+                    {
+                        "name": "member_id",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 64},
+                    },
+                ],
+                "requestBody": {
+                    "required": True,
+                    "content": {
+                        "application/json": {"schema": {"$ref": "#/components/schemas/EditOrganizationMemberRequest"}}
+                    },
+                },
+                "responses": {
+                    "204": {"description": "Operation completed."},
+                    "400": {"$ref": "#/components/responses/InvalidRequest"},
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "404": {"$ref": "#/components/responses/NotFound"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                },
+            }
+        },
+        "/v1/orgs/{slug}/members/{member_id}": {
+            "delete": {
+                "operationId": "remove_organization_member",
+                "summary": "Remove an organization member or cancel an invitation",
+                "tags": ["organizations"],
+                "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
+                "security": [{"BearerAuth": []}],
+                "parameters": [
+                    {
+                        "name": "slug",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 128},
+                    },
+                    {
+                        "name": "member_id",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 64},
+                    },
+                ],
+                "responses": {
+                    "204": {"description": "Operation completed."},
+                    "400": {"$ref": "#/components/responses/InvalidRequest"},
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "404": {"$ref": "#/components/responses/NotFound"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                },
+            }
+        },
+        "/v1/my/orgs": {
+            "get": {
+                "tags": ["organizations"],
+                "summary": "List the current account's organization membership",
+                "operationId": "list_my_organizations",
+                "responses": {
+                    "200": {
+                        "description": "Operation completed.",
+                        "content": {
+                            "application/json": {"schema": {"$ref": "#/components/schemas/OrganizationMembers"}}
+                        },
+                    },
+                    "400": {"$ref": "#/components/responses/InvalidRequest"},
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "404": {"$ref": "#/components/responses/NotFound"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                },
+                "security": [{"BearerAuth": []}],
+                "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
+            }
+        },
+        "/v1/my/org-session": {
+            "get": {
+                "tags": ["organizations"],
+                "summary": "Resolve the current account's organization and personal Scope",
+                "operationId": "get_my_organization_session",
+                "responses": {
+                    "200": {
+                        "description": "The active organization session.",
+                        "content": {
+                            "application/json": {"schema": {"$ref": "#/components/schemas/OrganizationSession"}}
+                        },
+                    },
+                    "400": {"$ref": "#/components/responses/InvalidRequest"},
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "404": {"$ref": "#/components/responses/NotFound"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                },
+                "security": [{"BearerAuth": []}],
+                "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
+            }
+        },
+        "/v1/my/account-token": {
+            "put": {
+                "tags": ["organizations"],
+                "summary": "Replace the current account's Bearer token",
+                "description": "Authenticate with the current "
+                "shared-database account token and "
+                "submit the digest of a fresh token. "
+                "The previous token stops "
+                "authenticating subsequent requests "
+                "after the replacement commits. Save "
+                "the new token before sending the "
+                "request so it can be used to confirm "
+                "an uncertain outcome.",
+                "operationId": "rotate_organization_account_token",
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {"$ref": "#/components/schemas/RotateOrganizationAccountTokenRequest"}
+                        }
+                    },
+                    "required": True,
+                },
+                "responses": {
+                    "204": {"description": "The credential was replaced."},
+                    "400": {"$ref": "#/components/responses/InvalidRequest"},
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                },
+                "security": [{"BearerAuth": []}],
+                "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
+            }
+        },
+        "/v1/my/org-membership-requests": {
+            "get": {
+                "tags": ["organizations"],
+                "summary": "List pending organization invitations",
+                "operationId": "list_my_organization_requests",
+                "responses": {
+                    "200": {
+                        "description": "Operation completed.",
+                        "content": {
+                            "application/json": {
+                                "schema": {"$ref": "#/components/schemas/OrganizationMembershipRequests"}
+                            }
+                        },
+                    },
+                    "400": {"$ref": "#/components/responses/InvalidRequest"},
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "404": {"$ref": "#/components/responses/NotFound"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                },
+                "security": [{"BearerAuth": []}],
+                "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
+            }
+        },
+        "/v1/my/org-membership-requests/{slug}/accept": {
+            "post": {
+                "operationId": "accept_organization_request",
+                "summary": "Accept an organization invitation",
+                "tags": ["organizations"],
+                "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
+                "security": [{"BearerAuth": []}],
+                "parameters": [
+                    {
+                        "name": "slug",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 128},
+                    }
+                ],
+                "responses": {
+                    "204": {"description": "Operation completed."},
+                    "400": {"$ref": "#/components/responses/InvalidRequest"},
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "404": {"$ref": "#/components/responses/NotFound"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                },
+            }
+        },
+        "/v1/my/org-membership-requests/{slug}/reject": {
+            "post": {
+                "operationId": "reject_organization_request",
+                "summary": "Reject an organization invitation",
+                "tags": ["organizations"],
+                "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
+                "security": [{"BearerAuth": []}],
+                "parameters": [
+                    {
+                        "name": "slug",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 128},
+                    }
+                ],
+                "responses": {
+                    "204": {"description": "Operation completed."},
+                    "400": {"$ref": "#/components/responses/InvalidRequest"},
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "404": {"$ref": "#/components/responses/NotFound"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                },
+            }
+        },
+        "/v1/orgs/{slug}/teams": {
+            "post": {
+                "operationId": "create_organization_team",
+                "summary": "Create a team and its Scope",
+                "tags": ["organizations"],
+                "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
+                "security": [{"BearerAuth": []}],
+                "parameters": [
+                    {
+                        "name": "slug",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 128},
+                    }
+                ],
+                "requestBody": {
+                    "required": True,
+                    "content": {
+                        "application/json": {"schema": {"$ref": "#/components/schemas/CreateOrganizationEntityRequest"}}
+                    },
+                },
+                "responses": {
+                    "201": {
+                        "description": "Operation completed.",
+                        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/OrganizationTeam"}}},
+                    },
+                    "400": {"$ref": "#/components/responses/InvalidRequest"},
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "404": {"$ref": "#/components/responses/NotFound"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                },
+            },
+            "get": {
+                "operationId": "list_organization_teams",
+                "summary": "List visible teams",
+                "tags": ["organizations"],
+                "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
+                "security": [{"BearerAuth": []}],
+                "parameters": [
+                    {
+                        "name": "slug",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 128},
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Operation completed.",
+                        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/OrganizationTeams"}}},
+                    },
+                    "400": {"$ref": "#/components/responses/InvalidRequest"},
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "404": {"$ref": "#/components/responses/NotFound"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                },
+            },
+        },
+        "/v1/orgs/{slug}/members/{member_id}/team": {
+            "put": {
+                "operationId": "assign_organization_team",
+                "summary": "Set or clear a member's team",
+                "tags": ["organizations"],
+                "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
+                "security": [{"BearerAuth": []}],
+                "parameters": [
+                    {
+                        "name": "slug",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 128},
+                    },
+                    {
+                        "name": "member_id",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 64},
+                    },
+                ],
+                "requestBody": {
+                    "required": True,
+                    "content": {
+                        "application/json": {"schema": {"$ref": "#/components/schemas/AssignOrganizationTeamRequest"}}
+                    },
+                },
+                "responses": {
+                    "204": {"description": "Operation completed."},
+                    "400": {"$ref": "#/components/responses/InvalidRequest"},
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "404": {"$ref": "#/components/responses/NotFound"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                },
+            }
+        },
+        "/v1/orgs/{slug}/projects": {
+            "post": {
+                "operationId": "create_organization_project",
+                "summary": "Create a project and its Scope",
+                "tags": ["organizations"],
+                "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
+                "security": [{"BearerAuth": []}],
+                "parameters": [
+                    {
+                        "name": "slug",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 128},
+                    }
+                ],
+                "requestBody": {
+                    "required": True,
+                    "content": {
+                        "application/json": {"schema": {"$ref": "#/components/schemas/CreateOrganizationEntityRequest"}}
+                    },
+                },
+                "responses": {
+                    "201": {
+                        "description": "Operation completed.",
+                        "content": {
+                            "application/json": {"schema": {"$ref": "#/components/schemas/OrganizationProject"}}
+                        },
+                    },
+                    "400": {"$ref": "#/components/responses/InvalidRequest"},
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "404": {"$ref": "#/components/responses/NotFound"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                },
+            },
+            "get": {
+                "operationId": "list_organization_projects",
+                "summary": "List visible projects",
+                "tags": ["organizations"],
+                "x-powercontext-access": {"action": "access.self", "resource": {"type": "server"}},
+                "security": [{"BearerAuth": []}],
+                "parameters": [
+                    {
+                        "name": "slug",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 128},
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Operation completed.",
+                        "content": {
+                            "application/json": {"schema": {"$ref": "#/components/schemas/OrganizationProjects"}}
+                        },
+                    },
+                    "400": {"$ref": "#/components/responses/InvalidRequest"},
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "404": {"$ref": "#/components/responses/NotFound"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                },
+            },
+        },
         "/v1/recall/manifest": {
             "post": {
                 "tags": ["atomic-memory"],
@@ -7001,6 +7644,212 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
     },
     "components": {
         "schemas": {
+            "Organization": {
+                "properties": {
+                    "name": {"type": "string"},
+                    "member_count": {"type": "integer"},
+                    "state": {"type": "string"},
+                    "created_at": {"type": "string"},
+                    "updated_at": {"type": "string"},
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["name", "member_count", "state", "created_at", "updated_at"],
+            },
+            "OrganizationMember": {
+                "properties": {
+                    "id": {"type": "string"},
+                    "account_id": {"type": "string", "nullable": True},
+                    "account_name": {"type": "string"},
+                    "account_email": {"type": "string"},
+                    "account_avatar_url": {"type": "string"},
+                    "org_slug": {"type": "string"},
+                    "org_name": {"type": "string"},
+                    "org_state": {"type": "string"},
+                    "member_kind": {"type": "string"},
+                    "state": {"type": "string"},
+                    "team_id": {"type": "string", "nullable": True},
+                    "created_at": {"type": "string"},
+                    "updated_at": {"type": "string"},
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": [
+                    "id",
+                    "account_id",
+                    "account_name",
+                    "account_email",
+                    "account_avatar_url",
+                    "org_slug",
+                    "org_name",
+                    "org_state",
+                    "member_kind",
+                    "state",
+                    "team_id",
+                    "created_at",
+                    "updated_at",
+                ],
+            },
+            "OrganizationMembershipRequest": {
+                "properties": {
+                    "org_name": {"type": "string"},
+                    "org_slug": {"type": "string"},
+                    "account_id": {"type": "string"},
+                    "state": {"type": "string"},
+                    "created_at": {"type": "string"},
+                    "updated_at": {"type": "string"},
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["org_name", "org_slug", "account_id", "state", "created_at", "updated_at"],
+            },
+            "OrganizationMemberKind": {
+                "properties": {"value": {"type": "string", "enum": ["admin", "collaborator"]}},
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["value"],
+            },
+            "OrganizationTeam": {
+                "properties": {
+                    "team_id": {"type": "string"},
+                    "name": {"type": "string"},
+                    "scope_id": {"type": "string"},
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["team_id", "name", "scope_id"],
+            },
+            "OrganizationProject": {
+                "properties": {
+                    "project_id": {"type": "string"},
+                    "name": {"type": "string"},
+                    "scope_id": {"type": "string"},
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["project_id", "name", "scope_id"],
+            },
+            "OrganizationSession": {
+                "properties": {"org_slug": {"type": "string"}, "personal_scope_id": {"type": "string"}},
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["org_slug", "personal_scope_id"],
+            },
+            "OrganizationBootstrapRequest": {
+                "properties": {
+                    "email": {"type": "string", "maxLength": 255, "minLength": 1},
+                    "name": {"type": "string", "maxLength": 255, "minLength": 1},
+                    "slug": {"type": "string", "maxLength": 128, "minLength": 1},
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["email", "name", "slug"],
+            },
+            "OrganizationBootstrapResponse": {
+                "properties": {"org_slug": {"type": "string"}, "invitation_code": {"type": "string"}},
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["org_slug", "invitation_code"],
+            },
+            "OrganizationRegistrationRequest": {
+                "properties": {
+                    "invitation_code": {"type": "string", "maxLength": 256, "minLength": 1},
+                    "token_digest": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{64}$",
+                        "description": "SHA-256 digest of the client-generated Bearer token.",
+                    },
+                    "name": {"type": "string", "maxLength": 255, "minLength": 1},
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["invitation_code", "token_digest"],
+            },
+            "RotateOrganizationAccountTokenRequest": {
+                "properties": {
+                    "token_digest": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{64}$",
+                        "description": "SHA-256 digest of the fresh client-generated Bearer token.",
+                    }
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["token_digest"],
+            },
+            "EditOrganizationRequest": {
+                "properties": {
+                    "name": {"type": "string", "maxLength": 255, "minLength": 1},
+                    "slug": {"type": "string", "maxLength": 128, "minLength": 1},
+                },
+                "additionalProperties": False,
+                "type": "object",
+            },
+            "InviteOrganizationMemberRequest": {
+                "properties": {
+                    "email": {"type": "string", "maxLength": 255, "minLength": 1},
+                    "org_member_kind": {"type": "string", "enum": ["admin", "collaborator"]},
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["email", "org_member_kind"],
+            },
+            "InviteOrganizationMemberResponse": {
+                "properties": {
+                    "invitation_code": {
+                        "type": "string",
+                        "description": "The "
+                        "signup "
+                        "invitation "
+                        "code, "
+                        "or "
+                        "null "
+                        "when "
+                        "the "
+                        "existing "
+                        "account "
+                        "can "
+                        "accept "
+                        "in "
+                        "the "
+                        "organization "
+                        "API.",
+                        "nullable": True,
+                    }
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["invitation_code"],
+            },
+            "EditOrganizationMemberRequest": {
+                "properties": {"member_kind": {"type": "string", "enum": ["admin", "collaborator"]}},
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["member_kind"],
+            },
+            "CreateOrganizationEntityRequest": {
+                "properties": {"name": {"type": "string", "maxLength": 255, "minLength": 1}},
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["name"],
+            },
+            "AssignOrganizationTeamRequest": {
+                "properties": {"team_id": {"type": "string", "maxLength": 64, "minLength": 1, "nullable": True}},
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["team_id"],
+            },
+            "OrganizationMembers": {"items": {"$ref": "#/components/schemas/OrganizationMember"}, "type": "array"},
+            "OrganizationMemberKinds": {
+                "items": {"$ref": "#/components/schemas/OrganizationMemberKind"},
+                "type": "array",
+            },
+            "OrganizationMembershipRequests": {
+                "items": {"$ref": "#/components/schemas/OrganizationMembershipRequest"},
+                "type": "array",
+            },
+            "OrganizationTeams": {"items": {"$ref": "#/components/schemas/OrganizationTeam"}, "type": "array"},
+            "OrganizationProjects": {"items": {"$ref": "#/components/schemas/OrganizationProject"}, "type": "array"},
             "GatewayLifecycleDecision": {
                 "type": "string",
                 "enum": ["deadline_exceeded", "gateway_shutdown", "request_cancelled"],

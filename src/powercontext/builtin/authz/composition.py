@@ -36,6 +36,7 @@ from powercontext.builtin.authz.service import (
     AccessProviderCapabilities,
     BuiltinAuthorizationProvider,
 )
+from powercontext.builtin.organization.policy import OrganizationPolicy
 from powercontext.builtin.persistence.oceanbase import OceanBaseConfig, OceanBaseProfile
 from powercontext.builtin.persistence.seekdb import SeekDBConfig, SeekDBProfile
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
@@ -66,7 +67,7 @@ async def open_builtin_access_control(
             repository,
             deployment_id=deployment_id,
         )
-        yield AccessControlService(
+        access = AccessControlService(
             provider,
             relationships=repository,
             audit=repository,
@@ -85,6 +86,10 @@ async def open_builtin_access_control(
                 else None
             ),
         )
+        access.organization_policy = await OrganizationPolicy.open(
+            repository._database, deployment_id=access.deployment_id
+        )
+        yield access
 
 
 @asynccontextmanager
@@ -102,7 +107,7 @@ async def open_casbin_access_control(
             repository,
             deployment_id=deployment_id,
         )
-        yield AccessControlService(
+        access = AccessControlService(
             provider,
             relationships=repository,
             audit=repository,
@@ -115,6 +120,10 @@ async def open_casbin_access_control(
             ),
             static_scope_principal=bootstrap_administrators[0] if len(bootstrap_administrators) == 1 else None,
         )
+        access.organization_policy = await OrganizationPolicy.open(
+            repository._database, deployment_id=access.deployment_id
+        )
+        yield access
 
 
 @asynccontextmanager

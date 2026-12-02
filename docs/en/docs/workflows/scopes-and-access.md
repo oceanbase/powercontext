@@ -58,6 +58,38 @@ Teams use the API, MCP, or host integrations with their own identities and permi
 personal and demonstration deployments, with optional static token authentication. It is not a team RBAC interface; leave
 `POWERCONTEXT_SERVER_DASHBOARD_ENABLED=false` in team deployments.
 
+## Onboard an organization
+
+Start the Server with enforced Access, a deployment administrator token, and persistent storage shared by Scope and Access.
+
+```dotenv
+POWERCONTEXT_SERVER_ACCESS_MODE=enforced
+POWERCONTEXT_SERVER_AUTH_TOKEN=<deployment-administrator-token>
+```
+
+Use the deployment administrator token to call `POST /v1/org-bootstrap` with the organization `name`, `slug`,
+and the first administrator's `email`. The code has no organization association. Share the returned
+`invitation_code` with that person. Redeeming it creates the organization and activates its first administrator.
+Organization administrators issue subsequent codes for that organization through
+`POST /v1/orgs/{slug}/members/invite`. Existing accounts accept pending invitations through
+`POST /v1/my/org-membership-requests/{slug}/accept`.
+
+The Python client's `register_organization_account` generates a random Bearer token and calls the supplied
+`save_token` callback before it sends `POST /v1/org-registration`. The request carries the invitation code
+and SHA-256 token digest. Pass the saved token back through the `token` argument when retrying. The client
+uses that token for subsequent Bearer requests. The Server stores the account and digest in the shared database.
+Use the returned `personal_scope_id` as the explicit Scope for the first session.
+
+Server replicas use the same Access deployment ID and cursor signing secret. Embedded deployments can pass
+an existing account directory to `create_server_app` for authenticated accounts provisioned outside PowerContext.
+
+To run background processing on a managed Scope, grant `scope.contributor` on that Scope to the service identity
+configured by `POWERCONTEXT_SERVER_ACCESS_BACKGROUND_PRINCIPAL_ID`. The worker checks the current Access grant and
+Scope ownership when it runs. Direct HTTP requests from the same service identity still follow the usual organization
+eligibility checks.
+
+For the membership, team, and project interfaces, see [RFC 2857](https://github.com/oceanbase/powercontext/pull/2857).
+
 ## Recover external ownership writes
 
 When `create_server_app` composes the built-in Runtime with relationship/audit stores outside its business transaction,

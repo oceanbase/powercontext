@@ -25,7 +25,7 @@ from sqlalchemy import delete
 from powercontext.builtin.authz import AccessAction, PrincipalRef
 from powercontext.builtin.authz.casbin import CasbinAuthorizationProvider
 from powercontext.builtin.persistence.tables import SCOPE_SETTINGS_TABLE
-from tests.test_dashboard import create_scope
+from tests.test_dashboard import authenticate_as, create_scope
 from tests.test_dashboard import dashboard as dashboard
 
 
@@ -121,11 +121,10 @@ def test_default_exact_share_is_independent_of_observer_and_scope_grants(
         "artifact.viewer",
     )
     _revoke(dashboard, scope_grant)
-    authentication = cast(FastAPI, dashboard.app).state.authentication_provider
     query = {"artifact": artifact, "revision": 1, "history": "1"}
     with monkeypatch.context() as patch:
         # Select a different authenticated subject; all grants and content use HTTP.
-        patch.setattr(authentication, "_principal", PrincipalRef(**reader))
+        authenticate_as(patch, dashboard.app, PrincipalRef(**reader))
         shared = dashboard.get("/dashboard/notes", params=query)
         assert shared.status_code == 200, shared.text
         assert "Only this exact note is shared." in shared.text
@@ -136,7 +135,7 @@ def test_default_exact_share_is_independent_of_observer_and_scope_grants(
             assert dashboard.get(f"/dashboard/{page}").status_code == 403
     _revoke(dashboard, exact_grant)
     with monkeypatch.context() as patch:
-        patch.setattr(authentication, "_principal", PrincipalRef(**reader))
+        authenticate_as(patch, dashboard.app, PrincipalRef(**reader))
         denied = dashboard.get("/dashboard/notes", params=query)
     assert denied.status_code == 403, denied.text
     assert "Only this exact note is shared." not in denied.text

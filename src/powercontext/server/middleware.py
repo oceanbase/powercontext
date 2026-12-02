@@ -30,12 +30,12 @@ from powercontext.http._generated.operations import (
     ENROLL_REMOTE_SKILL_TARGET,
     RECONCILE_REMOTE_SKILLS,
     RECORD_REMOTE_SKILL_RECEIPT,
+    REGISTER_ORGANIZATION_ACCOUNT,
 )
 from powercontext.server.authentication import (
     AuthenticationProvider,
     AuthenticationRejectedError,
     AuthenticationRequest,
-    AuthenticationUnavailableError,
     StaticBearerAuthenticationProvider,
 )
 from powercontext.server.context import bind_authentication, is_internal_bridge, reset_authentication
@@ -80,6 +80,18 @@ class AuthenticationMiddleware:
             )
             await response(scope, receive, send)
             return
+        guard = getattr(getattr(scope.get("app"), "state", None), "organization_access_guard", None)
+        public = is_bodyless_public_request(scope, dashboard_enabled=self._dashboard_enabled)
+        if guard is not None and not public and await guard.access_required():
+            await _error_response(
+                "organization_access_required",
+                "Organization storage requires enforced Server Access.",
+                503,
+                scope,
+                receive,
+                send,
+            )
+            return
         if scope["method"] == "POST" and path in _REMOTE_SKILL_TARGET_PATHS:
             if self._authenticate_remote_skill is not None:
                 rejection = await self._authenticate_remote_skill(Request(scope))
@@ -90,8 +102,9 @@ class AuthenticationMiddleware:
             return
         if (
             self._provider is None
+            or (scope["method"] == "POST" and path == REGISTER_ORGANIZATION_ACCOUNT.path)
             or (self._dashboard_enabled and scope["method"] == "POST" and path == "/dashboard/session")
-            or is_bodyless_public_request(scope, dashboard_enabled=self._dashboard_enabled)
+            or public
         ):
             await self.app(scope, receive, send)
             return
@@ -108,17 +121,6 @@ class AuthenticationMiddleware:
                 "unauthorized",
                 "A valid credential is required.",
                 401,
-                scope,
-                receive,
-                send,
-                dashboard_enabled=self._dashboard_enabled,
-            )
-            return
-        except AuthenticationUnavailableError:
-            await _error_response(
-                "authentication_unavailable",
-                "The authentication service is unavailable.",
-                503,
                 scope,
                 receive,
                 send,

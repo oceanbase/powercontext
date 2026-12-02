@@ -31,6 +31,7 @@ from powercontext.builtin.authz.keys import bounded_idempotency_key
 from powercontext.builtin.authz.models import AccessAction, CandidateOwnerAttestation, PrincipalRef, ResourceRef
 from powercontext.builtin.authz.repository import RelationalAccessRepository
 from powercontext.builtin.authz.service import AccessAuditContext, AccessControlService, BuiltinAuthorizationProvider
+from powercontext.builtin.organization.policy import OrganizationPolicy
 from powercontext.builtin.persistence.database import AsyncDatabase
 
 
@@ -44,18 +45,20 @@ class HostSecuritySpec(BaseModel):
     static_scope_principal: PrincipalRef | None = Field(default=None, repr=False)
 
 
-def build_host_access(security: dict[str, Any] | None, database: AsyncDatabase) -> AccessControlService | None:
+async def build_host_access(security: dict[str, Any] | None, database: AsyncDatabase) -> AccessControlService | None:
     if security is None:
         return None
     spec = HostSecuritySpec.model_validate(security)
     repository = RelationalAccessRepository(database)
-    return AccessControlService(
+    access = AccessControlService(
         BuiltinAuthorizationProvider(repository, deployment_id=spec.deployment_id),
         relationships=repository,
         audit=repository,
         deployment_id=spec.deployment_id,
         static_scope_principal=spec.static_scope_principal,
     )
+    access.organization_policy = await OrganizationPolicy.open(database, deployment_id=access.deployment_id)
+    return access
 
 
 class WorkerSecuritySpec(BaseModel):
@@ -174,4 +177,5 @@ async def open_worker_security(
         deployment_id=spec.deployment_id,
         static_scope_principal=spec.principal if spec.static_preset else None,
     )
-    yield WorkerSecurity(access, spec.principal)
+    access.organization_policy = await OrganizationPolicy.open(database, deployment_id=access.deployment_id)
+    yield WorkerSecurity(access.for_background(spec.principal), spec.principal)

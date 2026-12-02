@@ -229,7 +229,7 @@ class _Host:
         self.database = profile.database
         from powercontext.builtin.authz.worker import build_host_access, open_worker_security
 
-        self.access = build_host_access(spec.security, self.database)
+        self.access = await build_host_access(spec.security, self.database)
         # Upgrade writes act as the plugin itself, with the background identity the Server passes.
         self.security = await resources.enter_async_context(open_worker_security(spec.upgrade_security, self.database))
         if spec.security is not None:

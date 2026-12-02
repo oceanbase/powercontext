@@ -16,13 +16,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
 
 from powercontext.artifacts import ArtifactAddress
 from powercontext.builtin.handoff_report.canonical import finalize_digests
 from powercontext.builtin.handoff_report.protocols import HandoffReadAdapter, ScopeSelectionResolver
 from powercontext.builtin.handoff_report.report import HandoffReport, HandoffReportSummary, ScopeHandoffReport
-from powercontext.builtin.scope.models import ScopeSelection
+from powercontext.builtin.scope.models import ScopeDescriptor, ScopeSelection
 
 
 class HandoffReportApplication:
@@ -38,10 +39,13 @@ class HandoffReportApplication:
         /,
         *,
         generated_at: datetime | None = None,
+        filter_scopes: Callable[[Sequence[ScopeDescriptor]], Awaitable[Sequence[ScopeDescriptor]]] | None = None,
     ) -> HandoffReport:
         """Resolve one common selection and freeze each Scope at an exact Handoff revision."""
 
         scopes = await self._scopes.resolve_selection(selection)
+        if filter_scopes is not None:
+            scopes = tuple(await filter_scopes(scopes))
         latest = await self._handoffs.latest_many(tuple(scope.scope_id for scope in scopes))
         projected: list[ScopeHandoffReport] = []
         for scope in scopes:

@@ -43,7 +43,7 @@ from powercontext.server.dashboard.errors import ReadError
 from powercontext.server.dashboard.preferences import CATALOGS
 from powercontext.server.factory import create_server_app
 from powercontext.server.settings import DashboardConfig, McpConfig, ServerSettings
-from tests.test_dashboard import create_scope
+from tests.test_dashboard import authenticate_as, create_scope
 from tests.test_dashboard import dashboard as dashboard
 from tests.test_dashboard_scope_selection import _grant, _revoke
 
@@ -943,7 +943,6 @@ def test_enforced_permissions_require_current_scope_admin_even_for_prompt_owner(
 ) -> None:
     _set_prompt_registry(dashboard, supported=frozenset({"profile.generate"}))
     scope = create_scope(dashboard, "Enforced prompt admin")["scope_id"]
-    authentication = cast(FastAPI, dashboard.app).state.authentication_provider
 
     # Cross-origin POST is rejected with 403 and writes nothing.
     cross_origin = _post_profile_prompt(
@@ -969,7 +968,7 @@ def test_enforced_permissions_require_current_scope_admin_even_for_prompt_owner(
             role,
         )
         with monkeypatch.context() as patch:
-            patch.setattr(authentication, "_principal", principal)
+            authenticate_as(patch, dashboard.app, principal)
             read_page = dashboard.get(
                 "/dashboard/prompts", params={"scope": scope, "prompt_key": "profile.generate", "lang": "en"}
             )
@@ -1015,7 +1014,7 @@ def test_enforced_permissions_require_current_scope_admin_even_for_prompt_owner(
     assert viewer_binding_resp.status_code == 201, viewer_binding_resp.text
     viewer_binding = viewer_binding_resp.json()
     with monkeypatch.context() as patch:
-        patch.setattr(authentication, "_principal", former_admin)
+        authenticate_as(patch, dashboard.app, former_admin)
         created = dashboard.post(
             f"/v1/scopes/{scope}/artifacts",
             json={
@@ -1034,7 +1033,7 @@ def test_enforced_permissions_require_current_scope_admin_even_for_prompt_owner(
     # Revoke scope.admin while keeping scope.viewer; the creator stays the Prompt's creator.
     _revoke(dashboard, admin_binding)
     with monkeypatch.context() as patch:
-        patch.setattr(authentication, "_principal", former_admin)
+        authenticate_as(patch, dashboard.app, former_admin)
         read_after_revoke = dashboard.get(
             "/dashboard/prompts", params={"scope": scope, "prompt_key": "profile.generate", "lang": "en"}
         )
@@ -1059,7 +1058,7 @@ def test_enforced_permissions_require_current_scope_admin_even_for_prompt_owner(
     # Also verify revocation with no remaining scope role at all (artifact.owner only) still rejects with 403.
     _revoke(dashboard, viewer_binding)
     with monkeypatch.context() as patch:
-        patch.setattr(authentication, "_principal", former_admin)
+        authenticate_as(patch, dashboard.app, former_admin)
         denied_no_scope_role = _post_profile_prompt(
             dashboard,
             scope=scope,

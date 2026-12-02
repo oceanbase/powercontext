@@ -36,6 +36,430 @@ security:
   - BearerAuth: []
   - {}
 paths:
+  /v1/org-bootstrap:
+    post:
+      operationId: bootstrap_organization
+      summary: Issue an invitation to open an organization
+      description: >
+        Requires server.admin. Issues an invitation with no organization association in an empty logical database.
+        The organization is created when the invitation is redeemed.
+      tags: [organizations]
+      x-powercontext-access: {action: access.self, resource: {type: server}}
+      security: [{BearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/OrganizationBootstrapRequest'}}
+      responses:
+        '200':
+          description: Unassociated invitation for the first organization administrator.
+          headers:
+            Cache-Control: {schema: {type: string, enum: [no-store]}}
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/OrganizationBootstrapResponse'}}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/org-registration:
+    post:
+      operationId: register_organization_account
+      summary: Redeem an invitation to create an organization account
+      description: >
+        A code associated with an organization admits the new account to that organization.
+        An unassociated code opens the default organization in an empty logical database and makes the new account
+        its first administrator. Retrying a successful redemption with the same code and credential digest returns
+        the existing organization session.
+      tags: [organizations]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/OrganizationRegistrationRequest'}}
+      responses:
+        '200':
+          description: The account, membership, and personal Scope are ready.
+          headers:
+            Cache-Control: {schema: {type: string, enum: [no-store]}}
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/OrganizationSession'}}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/orgs/{slug}:
+    get:
+      operationId: get_organization
+      summary: Read organization details
+      tags: [organizations]
+      x-powercontext-access: {action: access.self, resource: {type: server}}
+      security: [{BearerAuth: []}]
+      parameters:
+        - {name: slug, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+      responses:
+        '200':
+          description: Operation completed.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/Organization'}}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/orgs/{slug}/edit:
+    post:
+      operationId: edit_organization
+      summary: Edit an organization
+      tags: [organizations]
+      x-powercontext-access: {action: access.self, resource: {type: server}}
+      security: [{BearerAuth: []}]
+      parameters:
+        - {name: slug, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/EditOrganizationRequest'}}
+      responses:
+        '204':
+          description: Operation completed.
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/orgs/{slug}/members:
+    get:
+      operationId: list_organization_members
+      summary: List organization members
+      description: Active organization administrators can list the full roster and invitation states.
+      tags: [organizations]
+      x-powercontext-access: {action: access.self, resource: {type: server}}
+      security: [{BearerAuth: []}]
+      parameters:
+        - {name: slug, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+      responses:
+        '200':
+          description: Operation completed.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/OrganizationMembers'}}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/orgs/{slug}/member-kinds:
+    get:
+      operationId: list_organization_member_kinds
+      summary: List organization roles
+      tags: [organizations]
+      x-powercontext-access: {action: access.self, resource: {type: server}}
+      security: [{BearerAuth: []}]
+      parameters:
+        - {name: slug, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+      responses:
+        '200':
+          description: Operation completed.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/OrganizationMemberKinds'}}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/orgs/{slug}/members/invite:
+    post:
+      operationId: invite_organization_member
+      summary: Invite an organization member
+      tags: [organizations]
+      x-powercontext-access: {action: access.self, resource: {type: server}}
+      security: [{BearerAuth: []}]
+      parameters:
+        - {name: slug, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/InviteOrganizationMemberRequest'}}
+      responses:
+        '200':
+          description: Pending membership created. For an unregistered email address, share the returned code with the invitee.
+          headers:
+            Cache-Control: {schema: {type: string, enum: [no-store]}}
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/InviteOrganizationMemberResponse'}}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/orgs/{slug}/members/{member_id}/edit:
+    post:
+      operationId: edit_organization_member
+      summary: Edit an organization member role
+      tags: [organizations]
+      x-powercontext-access: {action: access.self, resource: {type: server}}
+      security: [{BearerAuth: []}]
+      parameters:
+        - {name: slug, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+        - {name: member_id, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 64}}
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/EditOrganizationMemberRequest'}}
+      responses:
+        '204':
+          description: Operation completed.
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/orgs/{slug}/members/{member_id}:
+    delete:
+      operationId: remove_organization_member
+      summary: Remove an organization member or cancel an invitation
+      tags: [organizations]
+      x-powercontext-access: {action: access.self, resource: {type: server}}
+      security: [{BearerAuth: []}]
+      parameters:
+        - {name: slug, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+        - {name: member_id, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 64}}
+      responses:
+        '204':
+          description: Operation completed.
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/my/orgs:
+    get:
+      operationId: list_my_organizations
+      summary: List the current account's organization membership
+      tags: [organizations]
+      x-powercontext-access: {action: access.self, resource: {type: server}}
+      security: [{BearerAuth: []}]
+      responses:
+        '200':
+          description: Operation completed.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/OrganizationMembers'}}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/my/org-session:
+    get:
+      operationId: get_my_organization_session
+      summary: Resolve the current account's organization and personal Scope
+      tags: [organizations]
+      x-powercontext-access: {action: access.self, resource: {type: server}}
+      security: [{BearerAuth: []}]
+      responses:
+        '200':
+          description: The active organization session.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/OrganizationSession'}}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/my/account-token:
+    put:
+      operationId: rotate_organization_account_token
+      summary: Replace the current account's Bearer token
+      description: >-
+        Authenticate with the current shared-database account token and submit the digest of a fresh token.
+        The previous token stops authenticating subsequent requests after the replacement commits.
+        Save the new token before sending the request so it can be used to confirm an uncertain outcome.
+      tags: [organizations]
+      x-powercontext-access: {action: access.self, resource: {type: server}}
+      security: [{BearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/RotateOrganizationAccountTokenRequest'}}
+      responses:
+        '204':
+          description: The credential was replaced.
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/my/org-membership-requests:
+    get:
+      operationId: list_my_organization_requests
+      summary: List pending organization invitations
+      tags: [organizations]
+      x-powercontext-access: {action: access.self, resource: {type: server}}
+      security: [{BearerAuth: []}]
+      responses:
+        '200':
+          description: Operation completed.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/OrganizationMembershipRequests'}}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/my/org-membership-requests/{slug}/accept:
+    post:
+      operationId: accept_organization_request
+      summary: Accept an organization invitation
+      tags: [organizations]
+      x-powercontext-access: {action: access.self, resource: {type: server}}
+      security: [{BearerAuth: []}]
+      parameters:
+        - {name: slug, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+      responses:
+        '204':
+          description: Operation completed.
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/my/org-membership-requests/{slug}/reject:
+    post:
+      operationId: reject_organization_request
+      summary: Reject an organization invitation
+      tags: [organizations]
+      x-powercontext-access: {action: access.self, resource: {type: server}}
+      security: [{BearerAuth: []}]
+      parameters:
+        - {name: slug, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+      responses:
+        '204':
+          description: Operation completed.
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/orgs/{slug}/teams:
+    post:
+      operationId: create_organization_team
+      summary: Create a team and its Scope
+      tags: [organizations]
+      x-powercontext-access: {action: access.self, resource: {type: server}}
+      security: [{BearerAuth: []}]
+      parameters:
+        - {name: slug, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/CreateOrganizationEntityRequest'}}
+      responses:
+        '201':
+          description: Operation completed.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/OrganizationTeam'}}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+    get:
+      operationId: list_organization_teams
+      summary: List visible teams
+      tags: [organizations]
+      x-powercontext-access: {action: access.self, resource: {type: server}}
+      security: [{BearerAuth: []}]
+      parameters:
+        - {name: slug, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+      responses:
+        '200':
+          description: Operation completed.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/OrganizationTeams'}}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/orgs/{slug}/members/{member_id}/team:
+    put:
+      operationId: assign_organization_team
+      summary: Set or clear a member's team
+      tags: [organizations]
+      x-powercontext-access: {action: access.self, resource: {type: server}}
+      security: [{BearerAuth: []}]
+      parameters:
+        - {name: slug, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+        - {name: member_id, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 64}}
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/AssignOrganizationTeamRequest'}}
+      responses:
+        '204':
+          description: Operation completed.
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/orgs/{slug}/projects:
+    post:
+      operationId: create_organization_project
+      summary: Create a project and its Scope
+      tags: [organizations]
+      x-powercontext-access: {action: access.self, resource: {type: server}}
+      security: [{BearerAuth: []}]
+      parameters:
+        - {name: slug, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/CreateOrganizationEntityRequest'}}
+      responses:
+        '201':
+          description: Operation completed.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/OrganizationProject'}}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+    get:
+      operationId: list_organization_projects
+      summary: List visible projects
+      tags: [organizations]
+      x-powercontext-access: {action: access.self, resource: {type: server}}
+      security: [{BearerAuth: []}]
+      parameters:
+        - {name: slug, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+      responses:
+        '200':
+          description: Operation completed.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/OrganizationProjects'}}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '503': {$ref: '#/components/responses/Unavailable'}
   /v1/recall/manifest:
     post:
       tags:
@@ -6091,6 +6515,169 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
   schemas:
+    Organization:
+      type: object
+      additionalProperties: false
+      required: [name, member_count, state, created_at, updated_at]
+      properties:
+        name: {type: string}
+        member_count: {type: integer}
+        state: {type: string}
+        created_at: {type: string}
+        updated_at: {type: string}
+    OrganizationMember:
+      type: object
+      additionalProperties: false
+      required: [id, account_id, account_name, account_email, account_avatar_url, org_slug, org_name, org_state, member_kind, state, team_id, created_at, updated_at]
+      properties:
+        id: {type: string}
+        account_id: {type: string, nullable: true}
+        account_name: {type: string}
+        account_email: {type: string}
+        account_avatar_url: {type: string}
+        org_slug: {type: string}
+        org_name: {type: string}
+        org_state: {type: string}
+        member_kind: {type: string}
+        state: {type: string}
+        team_id: {type: string, nullable: true}
+        created_at: {type: string}
+        updated_at: {type: string}
+    OrganizationMembershipRequest:
+      type: object
+      additionalProperties: false
+      required: [org_name, org_slug, account_id, state, created_at, updated_at]
+      properties:
+        org_name: {type: string}
+        org_slug: {type: string}
+        account_id: {type: string}
+        state: {type: string}
+        created_at: {type: string}
+        updated_at: {type: string}
+    OrganizationMemberKind:
+      type: object
+      additionalProperties: false
+      required: [value]
+      properties:
+        value: {type: string, enum: [admin, collaborator]}
+    OrganizationTeam:
+      type: object
+      additionalProperties: false
+      required: [team_id, name, scope_id]
+      properties:
+        team_id: {type: string}
+        name: {type: string}
+        scope_id: {type: string}
+    OrganizationProject:
+      type: object
+      additionalProperties: false
+      required: [project_id, name, scope_id]
+      properties:
+        project_id: {type: string}
+        name: {type: string}
+        scope_id: {type: string}
+    OrganizationSession:
+      type: object
+      additionalProperties: false
+      required: [org_slug, personal_scope_id]
+      properties:
+        org_slug: {type: string}
+        personal_scope_id: {type: string}
+    OrganizationBootstrapRequest:
+      type: object
+      additionalProperties: false
+      required: [email, name, slug]
+      properties:
+        email: {type: string, minLength: 1, maxLength: 255}
+        name: {type: string, minLength: 1, maxLength: 255}
+        slug: {type: string, minLength: 1, maxLength: 128}
+    OrganizationBootstrapResponse:
+      type: object
+      additionalProperties: false
+      required: [org_slug, invitation_code]
+      properties:
+        org_slug: {type: string}
+        invitation_code: {type: string}
+    OrganizationRegistrationRequest:
+      type: object
+      additionalProperties: false
+      required: [invitation_code, token_digest]
+      properties:
+        invitation_code: {type: string, minLength: 1, maxLength: 256}
+        token_digest:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+          description: SHA-256 digest of the client-generated Bearer token.
+        name: {type: string, minLength: 1, maxLength: 255}
+    RotateOrganizationAccountTokenRequest:
+      type: object
+      additionalProperties: false
+      required: [token_digest]
+      properties:
+        token_digest:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+          description: SHA-256 digest of the fresh client-generated Bearer token.
+    EditOrganizationRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        name: {type: string, minLength: 1, maxLength: 255}
+        slug: {type: string, minLength: 1, maxLength: 128}
+    InviteOrganizationMemberRequest:
+      type: object
+      additionalProperties: false
+      required: [email, org_member_kind]
+      properties:
+        email: {type: string, minLength: 1, maxLength: 255}
+        org_member_kind: {type: string, enum: [admin, collaborator]}
+    InviteOrganizationMemberResponse:
+      type: object
+      additionalProperties: false
+      required: [invitation_code]
+      properties:
+        invitation_code:
+          type: string
+          nullable: true
+          description: The signup invitation code, or null when the existing account can accept in the organization API.
+    EditOrganizationMemberRequest:
+      type: object
+      additionalProperties: false
+      required: [member_kind]
+      properties:
+        member_kind: {type: string, enum: [admin, collaborator]}
+    CreateOrganizationEntityRequest:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name: {type: string, minLength: 1, maxLength: 255}
+    AssignOrganizationTeamRequest:
+      type: object
+      additionalProperties: false
+      required: [team_id]
+      properties:
+        team_id: {type: string, nullable: true, minLength: 1, maxLength: 64}
+    OrganizationMembers:
+      type: array
+      items:
+        $ref: '#/components/schemas/OrganizationMember'
+    OrganizationMemberKinds:
+      type: array
+      items:
+        $ref: '#/components/schemas/OrganizationMemberKind'
+    OrganizationMembershipRequests:
+      type: array
+      items:
+        $ref: '#/components/schemas/OrganizationMembershipRequest'
+    OrganizationTeams:
+      type: array
+      items:
+        $ref: '#/components/schemas/OrganizationTeam'
+    OrganizationProjects:
+      type: array
+      items:
+        $ref: '#/components/schemas/OrganizationProject'
     GatewayLifecycleDecision:
       type: string
       enum: [deadline_exceeded, gateway_shutdown, request_cancelled]

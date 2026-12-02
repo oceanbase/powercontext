@@ -134,6 +134,7 @@ Format version 1 carries the portable relational representation of these support
 | Preserved | Not portable |
 | --- | --- |
 | Scope identity, hierarchy, context/external references, and creation identity | Scope access bindings and host-local default selection |
+| Managed Scope ownership for target validation | Organization membership, team assignments, project participation, and invitations |
 | Source journal heads, Source records, and referenced remote Source Definition manifests | Search projections and indexes |
 | Accepted Memory evidence: per-Source declaration bindings, the Definition manifests they reference, and exact-revision evidence snapshots | Today's registry declarations, which never replace a saved snapshot |
 | Artifact Revisions, their timestamps/actors/rollback metadata, stable handles, lineage, cross-Scope publication provenance, and heads | Source cursors and scheduler state |
@@ -171,6 +172,12 @@ Restore is idempotent. Replaying the same archive recognizes identical records a
 payload for an existing immutable identity never overwrites it: restore exits with code `3` and leaves the write
 transaction rolled back. Resolve the conflicting target data or choose a clean destination, then run the same restore
 command again.
+
+For an organization-managed Scope, a `scope_organization_owner` record carries `scope_id`, `org_id`, `owner_kind`,
+and `owner_id`. A personal Scope records its original `member_id` as the owner ID. Dry-run and restore require the
+target database to already contain the same Scope ownership in the same organization. A missing or different
+ownership record fails before restore writes start. Membership and Access permissions remain under the target's
+control. Use a native database backup to recover the organization catalog itself.
 
 The restore command opens its maintenance Runtime without bootstrapping a new default scope. This lets an archive
 containing the canonical default scope restore its original identity and creation key into a fresh target. On the next

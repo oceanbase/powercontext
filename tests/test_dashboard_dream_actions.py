@@ -28,7 +28,7 @@ from powercontext.server.dashboard.routes import router
 from tests.builtin.runtime.test_topic_memory_terminal_frontier import _seed
 from tests.e2e.dream_support import atomic_memory_pipeline, open_dream_runtime, process_pending
 from tests.e2e.test_artifact_dreaming import Generator, MemoryPipeline, seed
-from tests.test_dashboard import create_scope
+from tests.test_dashboard import authenticate_as, create_scope
 from tests.test_dashboard import dashboard as dashboard
 from tests.test_dashboard_scope_selection import _grant
 
@@ -145,7 +145,7 @@ def test_dream_action_rejects_cross_origin_and_scope_viewer(dashboard, monkeypat
     )
     reader = {"type": "user", "id": "dream-reader"}
     _grant(dashboard, reader, {"type": "scope", "scope_id": scope}, "scope.viewer")
-    monkeypatch.setattr(dashboard.app.state.authentication_provider, "_principal", PrincipalRef(**reader))
+    authenticate_as(monkeypatch, dashboard.app, PrincipalRef(**reader))
     assert (
         dashboard.post("/dashboard/methods/dream", data=data, headers={"Origin": "http://testserver"}).status_code
         == 403

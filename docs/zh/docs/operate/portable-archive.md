@@ -113,6 +113,7 @@ powercontext archive restore ./backups/payments.pcb --yes
 | 会保留 | 不可移植 |
 | --- | --- |
 | Scope identity、层级、context/external reference 和创建 identity | Scope access binding 和 host-local default selection |
+| 用于校验目标的受管 Scope 归属 | 组织成员资格、团队归属、项目参与关系和邀请 |
 | Source journal head、Source record 和引用的远程 Source Definition manifest | 搜索 projection 和 index |
 | 已接受的 Memory evidence：逐 Source 的 declaration binding、其引用的 Definition manifest 和精确 revision 的 evidence snapshot | 当前 registry 的 declaration，它不会覆盖已保存的快照 |
 | Artifact Revision 及其时间戳、actor、回滚元数据；稳定句柄、lineage、跨 Scope 发布来源和 head | Source cursor 和 scheduler state |
@@ -148,6 +149,11 @@ Atomic Memory 迁移后，归档保留迁移后的 Atomic Memory identity、不�
 恢复是幂等的。重复回放同一归档时，内容相同的 record 会计入 `already_present`。已有不可变 identity 对应不同 payload
 时，恢复绝不会覆盖它：命令以退出码 `3` 结束，并回滚本次写 transaction。解决目标数据冲突，或选择一个干净的目标后，
 再次运行同一个恢复命令。
+
+受组织管理的 Scope 使用 `scope_organization_owner` 记录保存 `scope_id`、`org_id`、`owner_kind` 和
+`owner_id`。个人 Scope 使用原始 `member_id` 作为归属对象 ID。dry-run 和实际恢复都要求目标数据库已保存同一
+组织下的相同 Scope 归属。归属缺失或不一致会在恢复写入前被拒绝。成员资格和 Access 权限以目标库为准。
+恢复整个组织目录时，使用原生数据库备份。
 
 restore 命令会以维护模式打开 Runtime，不预先创建新的默认 scope。因此，包含规范默认 scope 的归档可以在干净的目标中恢复
 原始 identity 和创建幂等键；下次正常启动时，默认 scope 初始化会复用该创建 identity。默认选择绑定仍属于部署本地状态，

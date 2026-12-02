@@ -250,7 +250,7 @@ def test_contract_declares_server_and_remote_target_bearer_boundaries() -> None:
         "scheme": "bearer",
         "description": "Per-target credential issued once during remote Receiver enrollment.",
     }
-    public_paths = {"/health/live", "/health/ready", "/v1/skill/remote/target/enroll"}
+    public_paths = {"/health/live", "/health/ready", "/v1/org-registration", "/v1/skill/remote/target/enroll"}
     target_paths = {
         "/v1/skill/remote/reconcile",
         "/v1/skill/remote/package/download",

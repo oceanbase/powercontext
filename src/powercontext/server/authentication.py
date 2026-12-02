@@ -16,12 +16,18 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from hashlib import sha256
 from secrets import compare_digest
 from typing import Any, Protocol
 
 from powercontext.builtin.authz import GroupRef, PrincipalRef
+from powercontext.builtin.organization.identity import (
+    OrganizationAccount,
+    OrganizationDirectoryUnavailableError,
+    RelationalOrganizationAccounts,
+)
 
 _MAX_AUTHENTICATED_GROUPS = 100
 
@@ -100,6 +106,13 @@ class StaticBearerAuthenticationProvider:
         self._token = token.encode()
         self._principal = principal
 
+    @property
+    def bearer_digest(self) -> str:
+        return sha256(self._token).hexdigest()
+
+    def uses_bearer_digest(self, token_digest: str) -> bool:
+        return compare_digest(self.bearer_digest, token_digest)
+
     async def authenticate(self, request: AuthenticationRequest, /) -> AuthenticationResult:
         authorization = request.headers.get("authorization")
         if authorization is None:
@@ -170,18 +183,57 @@ class MultiBearerAuthenticationProvider:
     def principals(self) -> tuple[PrincipalRef, ...]:
         return tuple(PrincipalRef(**value["subject"]) for value in self._identities())
 
-    async def authenticate(self, request: AuthenticationRequest, /) -> AuthenticationResult:
-        from hashlib import sha256
+    def uses_bearer_digest(self, token_digest: str) -> bool:
+        try:
+            return any(compare_digest(value["token_digest"], token_digest) for value in self._identities())
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            raise OrganizationDirectoryUnavailableError from error
 
-        authorization = request.headers.get("authorization", "")
-        scheme, separator, credential = authorization.partition(" ")
-        if not separator or scheme.casefold() != "bearer" or not credential:
+    async def account(self, principal: PrincipalRef, /) -> OrganizationAccount | None:
+        if principal.type != "user":
+            return None
+        return self._accounts().get(principal.id)
+
+    async def find_account(self, email: str, /) -> OrganizationAccount | None:
+        return next((account for account in self._accounts().values() if account.verified_email == email), None)
+
+    async def account_snapshot(self, /) -> Mapping[str, OrganizationAccount]:
+        return self._accounts()
+
+    def _accounts(self) -> dict[str, OrganizationAccount]:
+        try:
+            identities = self._identities()
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            raise OrganizationDirectoryUnavailableError from error
+        accounts: dict[str, OrganizationAccount] = {}
+        email_owners: dict[str, str] = {}
+        for identity in identities:
+            principal = PrincipalRef(**identity["subject"])
+            if principal.type != "user":
+                continue
+            email = identity.get("verified_email", "")
+            if not isinstance(email, str):
+                raise OrganizationDirectoryUnavailableError
+            email = email.strip().casefold()
+            profile = OrganizationAccount(principal, email, name=principal.description or principal.id)
+            if not email:
+                accounts.setdefault(principal.id, profile)
+                continue
+            owner = email_owners.setdefault(email, principal.id)
+            previous = accounts.get(principal.id)
+            if owner != principal.id or (previous is not None and previous.verified_email not in {"", email}):
+                raise OrganizationDirectoryUnavailableError
+            accounts[principal.id] = profile
+        return accounts
+
+    async def authenticate(self, request: AuthenticationRequest, /) -> AuthenticationResult:
+        digest = bearer_token_digest(request.headers)
+        if digest is None:
             raise AuthenticationRejectedError
         try:
             identities = self._identities()
         except (OSError, ValueError, KeyError, TypeError) as error:
             raise AuthenticationUnavailableError from error
-        digest = sha256(credential.encode()).hexdigest()
         matched = None
         for value in identities:
             if compare_digest(digest, value["token_digest"]):
@@ -196,3 +248,37 @@ class MultiBearerAuthenticationProvider:
         except (OSError, ValueError, KeyError, TypeError):
             return ProviderReadiness(ready=False, reason="identity_configuration_unavailable")
         return ProviderReadiness(ready=True)
+
+
+def bearer_token_digest(headers: Mapping[str, str]) -> str | None:
+    """Return the digest of the Bearer credential carried by an HTTP request."""
+    scheme, separator, credential = headers.get("authorization", "").partition(" ")
+    if not separator or scheme.casefold() != "bearer" or not credential:
+        return None
+    return sha256(credential.encode()).hexdigest()
+
+
+class OrganizationBearerAuthenticationProvider:
+    """Authenticate shared-database accounts through the existing Bearer boundary."""
+
+    def __init__(
+        self, accounts: Callable[[], RelationalOrganizationAccounts | None], fallback: AuthenticationProvider
+    ) -> None:
+        self._accounts = accounts
+        self._fallback = fallback
+
+    async def authenticate(self, request: AuthenticationRequest, /) -> AuthenticationResult:
+        try:
+            return await self._fallback.authenticate(request)
+        except AuthenticationRejectedError:
+            accounts = self._accounts()
+            digest = bearer_token_digest(request.headers)
+            if accounts is None or digest is None:
+                raise
+            account_id = await accounts.authenticate(digest)
+            if account_id is None:
+                raise
+        return AuthenticationResult(PrincipalRef(type="user", id=account_id), credential_id=account_id)
+
+    async def readiness(self) -> ProviderReadiness:
+        return await self._fallback.readiness()
