@@ -34,7 +34,14 @@ def main() -> int:
     parser.add_argument("checkout", type=Path, help="Checkout whose legacy parse entry point will be exercised")
     parser.add_argument("--export", type=Path, help="Save the exported hashes instead of comparing with the baseline")
     args = parser.parse_args()
-    sys.path.insert(0, str(args.checkout.resolve() / "plugins" / "knowledge-base" / "runtime"))
+    plugin = args.checkout.resolve() / "plugins" / "knowledge-base"
+    runtime = plugin / "runtime"
+    # The pinned reference commit predates the separate runtime directory.
+    if not runtime.is_dir():
+        runtime = plugin
+    if not (runtime / "pc_knowledge_base" / "content.py").is_file():
+        parser.error(f"Cannot find the knowledge-base parser in {args.checkout}")
+    sys.path.insert(0, str(runtime))
     parse = import_module("pc_knowledge_base.content").parse
     files, _ = generate()
     cases = {"service.md": files["service.md"], "service.markdown": files["service.md"]}

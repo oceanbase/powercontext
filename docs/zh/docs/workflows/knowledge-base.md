@@ -16,12 +16,19 @@ Dashboard 文档操作使用框架 `client.artifacts` 桥接。
 
 从仓库检出目录执行。以下命令创建独立本地实例、安装可选模型／OCR 依赖，并仅监听本机。
 首次向量调用下载固定版本的公开模型；离线部署前应准备模型缓存。Server 与 Worker 必须使用相同的 Python 环境、插件代码和本地数据目录。
-插件从 `plugins/knowledge-base/runtime/` 分步安装：不要把 `POWERCONTEXT_SERVER_PLUGINS_DIR` 直接指向 checkout 的
-`plugins/`，否则前端源码和 `node_modules` 会进入插件指纹。
+
+仓库已经包含构建好的 Dashboard，安装时只需准备 Python 依赖。修改 Dashboard 源码后，在安装前使用 Node.js 22 从仓库根目录重建资源：
+
+```bash
+npm ci --prefix plugins/knowledge-base/frontend
+npm run build --prefix plugins/knowledge-base/frontend
+```
+
+如果 Server 当前直接加载仓库中的 `plugins/`，请按下例切换到独立的插件目录。
+将 `runtime/` 的内容复制到该目录的 `knowledge-base/` 子目录，即可保留插件名，并将前端开发文件留在安装目录之外。
 
 ```bash
 uv sync --locked --extra knowledge-base --extra server --extra cli
-mkdir -p "$PWD/.powercontext/kb-demo/plugins"
 mkdir -p "$PWD/.powercontext/kb-demo/plugins/knowledge-base"
 cp -R plugins/knowledge-base/runtime/. "$PWD/.powercontext/kb-demo/plugins/knowledge-base/"
 export POWERCONTEXT_KB_DATA_DIR="$PWD/.powercontext/kb-demo/data"
@@ -128,7 +135,7 @@ Source 登记中断时也从原先固定的输入和版本基准继续，不以�
 如果引用链接无法容纳在分块大小内，解析会失败，已发布文档保持不变。请增大 `max_chars` 后重试失败的处理请求。
 部署使用插件独立、固定版本的 `BAAI/bge-small-zh-v1.5` 512 维模型，不继承核心模型。
 本期不支持在线切换模型，配置指纹不一致时拒绝处理。后续解析器可实现内部解析协议并在
-`pc_knowledge_base/content.py` 注册扩展名，不需要新增 Artifact 插件。
+`plugins/knowledge-base/runtime/pc_knowledge_base/content.py` 注册扩展名，不需要新增 Artifact 插件。
 
 ## 读取、编辑与遗忘
 

@@ -18,12 +18,21 @@ Dashboard document operations use the framework `client.artifacts` bridge.
 Run from a repository checkout. These commands create a separate local instance, install optional model/OCR dependencies,
 and bind the Server to loopback. The first embedding call downloads the pinned public model; provision its cache before
 using an offline deployment. Server and Worker must use the same Python environment, plugin code and local data directory.
-The plugin is staged from `plugins/knowledge-base/runtime/`: do not point `POWERCONTEXT_SERVER_PLUGINS_DIR` directly at the
-checkout's `plugins/`, because the frontend sources and `node_modules` must not become part of the plugin fingerprint.
+
+The checkout includes the built Dashboard, so installation requires only the Python dependencies. If you change the
+Dashboard sources, rebuild the assets with Node.js 22 from the repository root before installing:
+
+```bash
+npm ci --prefix plugins/knowledge-base/frontend
+npm run build --prefix plugins/knowledge-base/frontend
+```
+
+If your Server currently loads the checkout's `plugins/` directly, switch it to a separate plugin directory as shown
+below. Copying the contents of `runtime/` into its `knowledge-base/` subdirectory preserves the plugin name and keeps
+frontend development files outside the installed plugin.
 
 ```bash
 uv sync --locked --extra knowledge-base --extra server --extra cli
-mkdir -p "$PWD/.powercontext/kb-demo/plugins"
 mkdir -p "$PWD/.powercontext/kb-demo/plugins/knowledge-base"
 cp -R plugins/knowledge-base/runtime/. "$PWD/.powercontext/kb-demo/plugins/knowledge-base/"
 export POWERCONTEXT_KB_DATA_DIR="$PWD/.powercontext/kb-demo/data"
@@ -145,7 +154,7 @@ Synchronous chunk edits also check the governance version at publication, so for
 If reference links cannot fit within the chunk size, parsing fails without replacing the published document. Increase `max_chars` and retry the failed processing request.
 The deployment owns an independent, pinned `BAAI/bge-small-zh-v1.5` 512-dimensional embedding profile. It does not inherit core models.
 This release does not switch models online; a mismatched profile fails closed. Additional parsers can implement the internal parser
-contract and register extensions in `pc_knowledge_base/content.py` without adding another Artifact plugin.
+contract and register extensions in `plugins/knowledge-base/runtime/pc_knowledge_base/content.py` without adding another Artifact plugin.
 
 ## Read, edit and forget
 

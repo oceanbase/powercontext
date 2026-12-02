@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import shutil
 from pathlib import Path
 from uuid import uuid4
@@ -33,6 +34,55 @@ P = "/v1/plugins/knowledge-base/api"
 PLUGIN = Path(__file__).resolve().parents[2] / "plugins" / "knowledge-base" / "runtime"
 
 
+def test_staged_knowledge_base_without_node(tmp_path):
+    pytest.importorskip("fastembed")
+    directory = tmp_path / "plugins"
+    installed = directory / "knowledge-base"
+    shutil.copytree(PLUGIN, installed)
+    assert (installed / "plugin.py").is_file()
+    assert not (installed / "runtime").exists()
+    assert not (installed / "frontend").exists()
+    assert not (installed / "node_modules").exists()
+
+    # The Server and its plugin hosts use the installed Python interpreter directly.
+    empty_bin = tmp_path / "bin"
+    empty_bin.mkdir()
+    environment = {
+        "PATH": str(empty_bin),
+        "NODE_PATH": None,
+        "POWERCONTEXT_KB_DATA_DIR": str(tmp_path / "data"),
+        "POWERCONTEXT_SERVER_DASHBOARD_ENABLED": "true",
+    }
+
+    async def scenario():
+        async with running_server(tmp_path, directory, extra_env=environment) as client:
+            plugins = await client.get("/v1/plugins")
+            assert plugins.status_code == 200, plugins.text
+            assert [(p["name"], p["status"]) for p in plugins.json()["items"]] == [("knowledge-base", "loaded")]
+            default = await client.get(P + "/me/default-space")
+            assert default.status_code == 200, default.text
+            assert default.json()["space_scope_id"]
+
+            page = "/dashboard/plugins/knowledge-base"
+            client.cookies.set("powercontext_dashboard_token", ADMIN_AUTHORIZATION_VALUE)
+            host = await client.get(page)
+            assert host.status_code == 200, host.text
+            entry_path = f"{page}/ui/index.html"
+            assert entry_path in host.text
+            entry = await client.get(entry_path)
+            assert entry.status_code == 200, entry.text
+            asset_types = set()
+            for reference in re.findall(r'(?:src|href)="([^"]+)"', entry.text):
+                url = entry.url.join(reference)
+                if url.netloc == entry.url.netloc and url.path.startswith(f"{page}/ui/"):
+                    asset = await client.get(url)
+                    assert asset.status_code == 200 and asset.content, reference
+                    asset_types.add(asset.headers["content-type"].split(";")[0])
+            assert {"text/javascript", "text/css"} <= asset_types
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("real_model", [False, True], ids=["fixture-embedding", "real-embedding"])
 def test_knowledge_base_import_edit_forget_and_space_selection(tmp_path, real_model):
     if real_model and not os.environ.get("POWERCONTEXT_TEST_KB_MODELS"):
@@ -41,11 +91,6 @@ def test_knowledge_base_import_edit_forget_and_space_selection(tmp_path, real_mo
         pytest.importorskip("fastembed")
     directory = tmp_path / "plugins"
     shutil.copytree(PLUGIN, directory / "knowledge-base")
-    installed = directory / "knowledge-base"
-    assert (installed / "plugin.py").is_file()
-    assert not (installed / "runtime").exists()
-    assert not (installed / "frontend").exists()
-    assert not (installed / "node_modules").exists()
     if not real_model:
         entry = directory / "knowledge-base" / "plugin.py"
         entry.write_text(entry.read_text() + FIXTURE_MODEL)

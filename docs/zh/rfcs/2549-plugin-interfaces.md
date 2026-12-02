@@ -145,6 +145,11 @@ flowchart LR
 
 ## 2. 插件的形态
 
+PowerContext 仓库中的每个第一方 Server 插件都以 `plugins/<插件名>/` 为源码根目录。纯 Python 插件可以直接在
+这个目录下放置 `plugin.py`。需要独立构建 Dashboard 的插件将前端源码和构建工具放在 `frontend/`，将
+`plugin.py`、Python 模块和构建好的静态资源放在 `runtime/`。安装这类插件时，将 `runtime/` 的内容复制到
+配置的插件目录下名为 `<插件名>` 的子目录。
+
 Server 从 `POWERCONTEXT_SERVER_PLUGINS_DIR` 加载插件。每个直接子目录是一个插件，目录名就是插件名；目录中必须有
 `plugin.py`，可以有其他模块：
 

@@ -275,7 +275,11 @@ def run_selector(repository: Path, event: str, base: str = "", head: str = "") -
             {"tests", "windows-unit-portability", "cindy-package", "zcode-acceptance"},
         ),
         ("deploy/helm/powercontext/values.yaml", {"helm"}),
-        ("plugins/knowledge-base/pc_knowledge_base/content.py", {"knowledge-base"}),
+        (
+            "plugins/knowledge-base/runtime/pc_knowledge_base/content.py",
+            {"knowledge-base", "knowledge-base-evaluation"},
+        ),
+        ("plugins/knowledge-base/frontend/src/App.tsx", {"knowledge-base", "knowledge-base-evaluation"}),
         ("tests/e2e/test_knowledge_base_ocr.py", {"tests", "knowledge-base"}),
         ("integrations/claude-code/plugins/powercontext/.mcp.json", {"tests", "claude-code-host"}),
         ("scripts/produce_managed_resources.py", {"managed-resource-candidates"}),

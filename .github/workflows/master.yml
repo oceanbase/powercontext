@@ -1948,6 +1948,7 @@ jobs:
       - name: Build and verify plugin Dashboard assets
         run: |
           npm run build --prefix plugins/knowledge-base/frontend
+          git add --intent-to-add -- plugins/knowledge-base/runtime/ui
           git diff --exit-code -- plugins/knowledge-base/runtime/ui
       - name: Check plugin types with its optional dependencies
         run: uv run --no-sync ty check --no-force-exclude plugins/knowledge-base/runtime

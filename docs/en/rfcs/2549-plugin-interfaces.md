@@ -170,6 +170,12 @@ data; a background call retries the same input next time, and a synchronous call
 
 ## 2. Plugin shape
 
+Each first-party Server plugin in the PowerContext repository keeps its source under `plugins/<plugin-name>/` at the
+repository root. A Python-only plugin may place `plugin.py` directly there. A plugin with a separately built Dashboard
+keeps its frontend sources and build tools in `frontend/` and its `plugin.py`, Python modules, and built static assets
+in `runtime/`. To install it, copy the contents of `runtime/` into the `<plugin-name>` subdirectory of the configured
+plugins directory.
+
 Server loads plugins from `POWERCONTEXT_SERVER_PLUGINS_DIR`. Each direct subdirectory is one plugin, and the directory name
 is the plugin name. The directory must contain `plugin.py` and may contain other modules:
 

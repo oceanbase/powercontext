@@ -36,18 +36,6 @@ powercontext server run
   `uv pip install pypdf`. A `requirements.txt` in the plugin directory only informs deployers; Server does not install it.
 - Adding, changing, or removing a plugin directory needs no Server restart; see "Update plugins".
 
-### First-party plugin source layout
-
-Keep a first-party plugin's implementation under one repository root. When its Dashboard is built separately, use
-`frontend/` for React/TypeScript sources, the lockfile and build tooling, and `runtime/` for the contents installed under
-the plugin name (`plugin.py`, the Python package and the built `ui/` assets). The frontend build writes checked-in assets
-to `runtime/ui/`.
-
-Only the **contents** of `runtime/` are copied into `<plugins-dir>/<plugin-name>/`; copying the directory itself would
-give the plugin the wrong identity. Build tooling and `node_modules` therefore never participate in plugin discovery,
-fingerprinting or the runtime snapshot. A Python-only first-party plugin may keep `plugin.py` directly in its named
-directory. See the [knowledge-base plugin](../workflows/knowledge-base.md) for a staged install example.
-
 Check what loaded with administrator credentials:
 
 ```bash
@@ -56,6 +44,18 @@ curl -H "Authorization: Bearer $ADMIN_TOKEN" http://127.0.0.1:8000/v1/plugins
 
 Each plugin's `status` is `loaded` or `failed`; for failures, `error` gives the reason, such as an invalid declaration
 field or a failed import.
+
+## First-party Server plugin source layout
+
+In the PowerContext repository, keep each first-party Server plugin's implementation under `plugins/<plugin-name>/`.
+A Python-only plugin can place `plugin.py` directly there if the directory is ready to install. For a plugin with a
+separately built Dashboard, keep frontend sources, the lockfile and build tools in `frontend/`, and place `plugin.py`,
+runtime modules and built assets in `runtime/`. Commit the Dashboard build output under `runtime/ui/`.
+
+Copy the contents of `runtime/` into `<plugins-dir>/<plugin-name>/` so that Server finds `plugin.py` directly under
+the plugin name. The fingerprint and snapshot then cover only the installed files. See the
+[knowledge-base installation example](../workflows/knowledge-base.md). Host integrations and the core Dashboard use
+their own layouts.
 
 ## A first plugin: turn text into notes
 
