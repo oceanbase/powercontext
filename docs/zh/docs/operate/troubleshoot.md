@@ -131,9 +131,18 @@ powercontext doctor --server-url http://127.0.0.1:9000
 powercontext --server-url http://127.0.0.1:9000 ready
 ```
 
-随附的 Codex 和 Claude Code 插件以及 Pi package 默认使用 8000 端口。liveness 失败表示进程无法响应健康请求，此时不会继续检查
-readiness。HTTP 503 的 `not_ready` 表示 Runtime 或数据库无法接受工作；HTTP 200 的 `degraded` 表示已配置的
-推理能力异常，但数据库操作仍然可用。Human 与 JSON 输出都会保留 Server 返回的各项检查状态。
+随附的 Codex 和 Claude Code 插件以及 Pi package 默认使用 8000 端口。liveness 探测失败时，诊断会跳过 readiness。
+请求到达 `/health/live` 处理函数时返回 HTTP 200 和 `status: ok`。达到 HTTP 并发上限时，API 可以在任一健康检查处理函数
+执行前直接返回 HTTP 503 和 `error.code: server_overloaded`。
+
+就绪检查返回 `503 / not_ready` 时，检查 `checks.runtime`、`checks.database`、`checks.authentication_provider`
+和 `checks.access_provider`，定位失败的必选检查。
+
+遇到 `200 / degraded` 时，检查已配置的 `inference.*` 和 `checks.artifact_processing_supervisor`。本地 Supervisor
+降级可能使新 Artifact 生成延迟，API 仍可提供已发布的 Artifact。通过 `checks["artifact_processing.<family>"]`
+可定位受影响的 family。这些条目用于诊断。实例失去领导权进入 standby 后，某个 family 可能保留 `degraded`，同时顶层状态为
+`ready`。监控脚本收到 200 或 503 时，若存在 `checks.artifact_processing_supervisor`，可根据其值判断 Supervisor 是否降级。
+HTTP 过载、Runtime 未绑定或 Runtime 探测异常时，响应可能缺少此项。此时将 Supervisor 记为未观测，并保留 API 的 503 告警。
 
 自动化部署不能只检查 `powercontext ready` 的进程退出码：Server 返回 HTTP 200 的 `degraded` 时，`ready` 命令仍可能以
 状态码 0 退出。请使用 JSON 输出检查顶层 `status` 是否为 `ready`：
@@ -304,7 +313,7 @@ collation，但不会包含数据库 URL 或凭据。
 实际请求时才能确认的凭据或 endpoint 问题，包括 base URL 遗漏 provider API 前缀。稳定状态包括 `ready`、
 `unavailable`、`timeout` 和 `misconfigured`；响应不会包含凭据、provider 响应正文或已配置 URL。
 
-推理检查失败时，overall readiness 为 HTTP 200 的 `degraded`，不会使整个 Server 退出流量。`ready` 和
+必选检查通过时，推理检查失败会返回 HTTP 200 和 `status: degraded`。`ready` 和
 `misconfigured` 会缓存 300 秒；临时的 `timeout` 和 `unavailable` 会在 30 秒后重试。并发健康请求共用同一次
 刷新。修改静态配置后如需立即检查，请重启 Server；否则等待缓存过期。
 

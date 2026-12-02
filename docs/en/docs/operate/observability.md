@@ -283,17 +283,26 @@ or an idle observation do not establish a zero error fraction. Overview's execut
 transport failures and is distinct from an HTTP 5xx fraction. An absent failure series is zero only when an observed,
 positive total execution rate supplies the denominator. Background-only processes have no REST traffic to classify.
 
-`powercontext_server_runtime_ready=1` means only that the Runtime can accept operations. It may still be `1` while the
-Server is `degraded`, so it does not prove that model capabilities are fully available. Combine it with the `status` from
-`/health/ready` and `powercontext capabilities`.
-
-`runtime_ready=1` may coexist with `degraded`: it means operations can be admitted, not that all models are available.
-Use `runtime_readiness_state` with dependency states and freshness, or request `powercontext ready` and
-`powercontext capabilities` to diagnose an unavailable database versus an optional model failure. A background-only
-process evaluates readiness at startup and every 30 seconds when metrics are enabled; `/metrics` itself never probes.
-Before a completed evaluation, or in an embedding application that does not evaluate readiness, `unobserved` is valid.
+`powercontext_server_runtime_ready=1` means the Runtime can accept operations. An authentication or access provider
+failure alone can leave this gauge at `1` while the Server returns HTTP 503. For the full Server status, use
+`powercontext_server_readiness_state`. For the Runtime's last dependency observations, use
+`powercontext_server_runtime_readiness_state` and the corresponding freshness metrics. The Runtime state is
+`unobserved` until the first evaluation.
 
 ### Processing metrics
+
+To alert on a degraded local Artifact Processing Supervisor, evaluate this expression for each `all` or `background` instance:
+
+```text
+powercontext_server_dependency_state{dependency="artifact_processing_supervisor",state="degraded"} == 1
+```
+
+This check covers family discovery failures, Supervisor loop failures, and workers whose exit cannot be confirmed.
+It retains the Supervisor observation when another dependency also fails. The per-family
+`powercontext_server_artifact_processing_degraded` gauge measures discovery failures. The overall Server status can
+also be `degraded` from an inference failure alone. With metrics enabled, a standalone `background` process evaluates
+readiness before opening its listener and every 30 seconds thereafter. Scrape that process's own `/metrics` endpoint
+(default port `8001`) to see its Supervisor. A scrape uses the latest evaluation.
 
 The following suffixes have the prefix `powercontext_server_artifact_processing_`. All per-Family series use `family`;
 additional labels are listed explicitly. Only registered, validated Family names are exported. No scope, worker,

@@ -256,15 +256,24 @@ HTTP 响应计数排除健康检查、`/metrics`、MCP 挂载路径和内部 bri
 与 HTTP 5xx 比例不同。只有有效且大于零的执行总速率存在时，缺少失败序列才可解释为失败为零。
 仅后台进程没有可分类的 REST 流量。
 
-`powercontext_server_runtime_ready=1` 只表示 Runtime 可以接收操作。即使 Server 处于 `degraded` 状态，该指标也可能为
-`1`，不能据此判断模型能力完整可用。请结合 `/health/ready` 返回的 `status` 和 `powercontext capabilities` 一起判断。
-
-`runtime_ready=1` 可以与 `degraded` 并存，只表示可以接收操作。结合 `runtime_readiness_state`、依赖状态及
-新鲜度判断，也可通过 `powercontext ready` 和 `powercontext capabilities` 区分数据库不可用与可选模型故障。
-后台进程在启用指标时于启动阶段及每 30 秒评估就绪状态；`/metrics` 本身不触发探测。
-首次评估完成前，或不执行就绪评估的嵌入式应用中，`unobserved` 是有效状态。
+`powercontext_server_runtime_ready=1` 表示 Runtime 可以接收操作。仅认证或访问控制提供方故障时，即使 Server 返回
+HTTP 503，这个指标也可以保持为 `1`。查看完整 Server 状态请使用 `powercontext_server_readiness_state`。
+查看 Runtime 最近观测到的依赖状态，请结合 `powercontext_server_runtime_readiness_state` 和对应的新鲜度指标。
+首次评估前，Runtime 状态为 `unobserved`。
 
 ### 后台处理指标
+
+要为本地 Artifact Processing Supervisor 降级设置告警，请在各 `all` 或 `background` 实例上使用以下表达式。
+
+```text
+powercontext_server_dependency_state{dependency="artifact_processing_supervisor",state="degraded"} == 1
+```
+
+这项检查覆盖 family 发现失败、Supervisor 主循环异常和无法确认 worker 已退出三种情况。其他依赖同时故障时，
+它仍能单独反映 Supervisor 的状态。按 family 上报的 `powercontext_server_artifact_processing_degraded` 衡量发现失败。
+仅推理服务故障也可能使 Server 整体状态变为 `degraded`。启用指标时，独立的 `background` 进程在开放监听端口前
+执行就绪评估，之后每 30 秒评估一次。抓取该进程自己的 `/metrics`（默认端口 `8001`）即可看到其 Supervisor
+最近一次评估的状态。
 
 下表后缀均以 `powercontext_server_artifact_processing_` 开头。逐 Family 指标使用 `family` 标签，额外标签
 在表中注明。只导出已注册且名称合法的 Family。Scope、Worker、请求、Trace、内容、Provider 错误文本或

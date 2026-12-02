@@ -17,7 +17,15 @@
 import asyncio
 
 import pytest
+from fastapi.testclient import TestClient
 
+from powercontext.builtin.persistence.database import AsyncDatabase
+from powercontext.builtin.persistence.sqlite import SQLiteConfig
+from powercontext.builtin.runtime import BuiltinConfig, RuntimeConfig, open_builtin_runtime
+from powercontext.builtin.runtime.artifact_processing import (
+    ArtifactProcessingSupervisors,
+    ArtifactProcessingSupervisorStatus,
+)
 from powercontext.builtin.runtime.observations import DurationObservations
 from powercontext.builtin.runtime.readiness import (
     CachedReadinessProbe,
@@ -25,6 +33,20 @@ from powercontext.builtin.runtime.readiness import (
     ReadinessProbeDefinition,
     RuntimeReadinessChecks,
 )
+from powercontext.server.factory import create_server_app
+from powercontext.server.settings import McpConfig, ServerSettings
+
+
+class _ReportedSupervisors(ArtifactProcessingSupervisors):
+    reported_status = ArtifactProcessingSupervisorStatus.DEGRADED
+
+    @property
+    def status(self) -> ArtifactProcessingSupervisorStatus:
+        return self.reported_status
+
+    @property
+    def family_status(self) -> dict[str, dict[str, int | float | str]]:
+        return {"topic-memory": {"status": self.reported_status.value}}
 
 
 def test_readiness_snapshot_distinguishes_disabled_unobserved_and_observed(monkeypatch) -> None:
@@ -183,17 +205,18 @@ def test_duration_failure_does_not_change_readiness_or_cancellation(monkeypatch)
 
 
 def test_builtin_runtime_snapshot_reuses_composed_readiness(tmp_path) -> None:
-    from powercontext.builtin.persistence.sqlite import SQLiteConfig
-    from powercontext.builtin.runtime import BuiltinConfig, open_builtin_runtime
-
     async def run():
         async with open_builtin_runtime(
             BuiltinConfig(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'runtime.db'}")),
         ) as runtime:
+            supervisor = _ReportedSupervisors(())
+            runtime.artifact_processing_supervisor = supervisor
             before = runtime.readiness_snapshot()
+            assert before.status == "unobserved"
             dependencies = {item.name: item for item in before.dependencies}
             assert dependencies["database"].status == "unobserved"
             assert dependencies["inference.generation"].status == "disabled"
+            supervisor.reported_status = ArtifactProcessingSupervisorStatus.LEADER
             await runtime.readiness()
             after = runtime.readiness_snapshot()
             assert after.status == "ready"
@@ -201,6 +224,47 @@ def test_builtin_runtime_snapshot_reuses_composed_readiness(tmp_path) -> None:
             database = next(item for item in after.dependencies if item.name == "database")
             assert database.status == "ready"
             assert database.durations[0].count == 1
+            supervisor.reported_status = ArtifactProcessingSupervisorStatus.DEGRADED
+            assert runtime.readiness_snapshot().status == "degraded"
         assert runtime.readiness_snapshot().status == "not_ready"
 
     asyncio.run(run())
+
+
+def test_api_readiness_with_a_degraded_local_supervisor(monkeypatch, tmp_path) -> None:
+    database_available = True
+    original_ping = AsyncDatabase.ping
+
+    async def ping(database):
+        if not database_available:
+            raise OSError
+        await original_ping(database)
+
+    monkeypatch.setattr(AsyncDatabase, "ping", ping)
+    app = create_server_app(
+        settings=ServerSettings(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'runtime.db'}"),
+            runtime=RuntimeConfig(artifact_processing_role="all"),
+            mcp=McpConfig(enabled=False),
+        )
+    )
+    supervisor = _ReportedSupervisors(())
+    with TestClient(app) as client:
+        app.state.application.artifact_processing_supervisor = supervisor
+        for database_available, supervisor_status, expected_http, expected_state in (
+            (True, ArtifactProcessingSupervisorStatus.DEGRADED, 200, "degraded"),
+            (False, ArtifactProcessingSupervisorStatus.DEGRADED, 503, "not_ready"),
+            (True, ArtifactProcessingSupervisorStatus.LEADER, 200, "ready"),
+        ):
+            supervisor.reported_status = supervisor_status
+            response = client.get("/health/ready")
+            assert response.status_code == expected_http
+            assert response.json()["status"] == expected_state
+            checks = response.json()["checks"]
+            assert checks["database"] == ("ready" if database_available else "unavailable")
+            assert checks["artifact_processing_supervisor"] == supervisor_status.value
+            assert checks["artifact_processing.topic-memory"] == supervisor_status.value
+            metrics = client.get("/metrics").text
+            assert f'powercontext_server_readiness_state{{state="{expected_state}"}} 1.0' in metrics
+            assert f'powercontext_server_runtime_readiness_state{{state="{expected_state}"}} 1.0' in metrics
+            assert f"powercontext_server_runtime_ready {float(database_available)}" in metrics

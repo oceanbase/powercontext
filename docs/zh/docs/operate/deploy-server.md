@@ -386,7 +386,13 @@ curl --fail http://127.0.0.1:8000/health/live
 curl --fail http://127.0.0.1:8000/health/ready
 ```
 
-必需的 Runtime 或数据库绑定不可用时，readiness 返回 HTTP 503。可选推理服务故障时可能返回 HTTP 200 和 `degraded`，数据库操作仍然可用。因此 `curl --fail` 只能判断 HTTP 状态，不能把 `degraded` 判定为失败。如果部署依赖推理能力，应进一步要求响应中的 `status` 为 `ready`：
+将 Kubernetes 就绪探针或负载均衡器指向各 `api` 或 `all` 实例的 `GET /health/ready`。
+HTTP 200 表示实例可以继续接收流量。必选检查通过时，可选推理检查失败或本地 Artifact Processing Supervisor
+降级均返回 `200 / degraded`。Runtime、数据库或已启用的认证或访问控制提供方不可用时，返回 HTTP 503
+（`not_ready`），负载均衡器可据此摘除此实例。
+
+在各 `all` 或 `background` 实例上使用 [Supervisor 指标](observability.md#后台处理指标)单独监控后台加工。
+如果部署检查要求所有已配置的能力都健康，可显式检查响应状态。
 
 ```bash
 curl --fail --silent --show-error http://127.0.0.1:8000/health/ready \

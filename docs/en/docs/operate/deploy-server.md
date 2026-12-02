@@ -408,7 +408,14 @@ Use readiness before sending application traffic:
 curl --fail http://127.0.0.1:8000/health/ready
 ```
 
-Readiness returns HTTP 503 when a required runtime or database binding is unavailable. An optional inference provider can make the response `degraded` with HTTP 200 while database-backed operations remain available. Therefore, `curl --fail` checks only the HTTP status and does not treat `degraded` as a failure. If the deployment depends on inference, also require the response `status` to be `ready`:
+Point the Kubernetes readiness probe or load balancer at `GET /health/ready` on each `api` or `all` instance.
+HTTP 200 keeps the instance in rotation. A failed optional inference check or a degraded local Artifact Processing
+Supervisor yields `200 / degraded` when the required checks pass. HTTP 503 (`not_ready`) takes the instance out of
+rotation when the Runtime, database, or an enabled authentication or access provider is unavailable.
+
+Monitor background processing separately on each `all` or `background` instance using the
+[Supervisor metric](observability.md#processing-metrics). For a deployment check that requires all configured
+capabilities to be healthy, test the response status explicitly:
 
 ```bash
 curl --fail --silent --show-error http://127.0.0.1:8000/health/ready \

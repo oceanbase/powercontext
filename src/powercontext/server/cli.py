@@ -61,7 +61,6 @@ from powercontext.builtin.runtime.config import BuiltinConfig
 from powercontext.builtin.runtime.processing_registry import canonical_processing_manifest
 from powercontext.env_file import environment_context
 from powercontext.server import database_migration
-from powercontext.server.app import access_readiness_checks
 from powercontext.server.background_metrics import serve_background_metrics
 from powercontext.server.configuration import (
     ServerConfigurationError,
@@ -1057,10 +1056,7 @@ async def _run_background_async(settings: ServerSettings, tracing: Any) -> None:
                     settings, runtime=runtime, metrics=metrics, access_control=access
                 )
 
-                async def background_access_checks() -> dict[str, str]:
-                    return await access_readiness_checks(application.state)
-
-                probe = _ServerReadinessProbe(metrics, tracing=tracing, access_checks=background_access_checks)
+                probe = _ServerReadinessProbe(application.state, metrics, tracing=tracing)
                 probe.bind(runtime)
                 resources.callback(probe.unbind)
                 await probe()

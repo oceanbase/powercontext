@@ -998,10 +998,13 @@ from powercontext.sources import SourceDefinitionManifest as RuntimeSourceDefini
 from powercontext.sources import SourceRef
 
 if TYPE_CHECKING:
+    from starlette.datastructures import State
+
     from powercontext.server.metrics import ServerMetrics
     from powercontext.server.tracing import ServerTracing
 
 _SCALAR_JS_URL = "https://cdn.jsdelivr.net/npm/@scalar/api-reference@1.66.1"
+_AUTHENTICATION_READINESS_TIMEOUT_SECONDS = 5
 REPORT_SELECTION_DIGEST_HEADER = "X-PowerContext-Selection-Digest"
 REPORT_DIGEST_HEADER = "X-PowerContext-Report-Digest"
 MAX_HANDOFF_REPORT_BYTES = 10 * 1024 * 1024
@@ -1541,6 +1544,7 @@ def create_app(
     app.state.application = application
     app.state.capability_provider = capability_provider
     app.state.readiness_probe = readiness_probe
+    app.state.builtin_readiness_probe = None
     app.state.access_control = access_control
     app.state.authentication_provider = authentication_provider
     app.state.owner_recovery = None
@@ -1825,24 +1829,31 @@ async def get_liveness() -> HealthResponse:
 
 
 async def get_readiness(request: Request) -> JSONResponse:
-    readiness_probe: ReadinessProbe | None = request.app.state.readiness_probe
-    readiness = (
-        await readiness_probe() if readiness_probe is not None else _runtime_readiness(request.app.state.application)
+    state = request.app.state
+    probe: ReadinessProbe | None = state.readiness_probe
+    response = await probe() if probe is not None else _runtime_readiness(state.application)
+    # Only the probe composed for this Server has already checked its security providers.
+    if probe is None or probe is not state.builtin_readiness_probe:
+        response = await server_readiness(response, state)
+    response_status = (
+        status.HTTP_503_SERVICE_UNAVAILABLE if response.status is ReadinessStatus.NOT_READY else status.HTTP_200_OK
     )
-    checks = {**readiness.checks, **await _access_readiness_checks(request)}
-    response_status = status.HTTP_200_OK
-    readiness_status = readiness.status
-    if readiness.status is ReadinessStatus.NOT_READY or any(
-        checks[name] == "not_ready" for name in ("authentication_provider", "access_provider")
-    ):
-        readiness_status = ReadinessStatus.NOT_READY
-        response_status = status.HTTP_503_SERVICE_UNAVAILABLE
-    response = ReadinessResponse(status=readiness_status, checks=checks)
     return JSONResponse(content=response.model_dump(mode="json"), status_code=response_status)
 
 
-async def _access_readiness_checks(request: Request) -> dict[str, str]:
-    return await access_readiness_checks(request.app.state)
+async def server_readiness(runtime: ReadinessResponse, state: State) -> ReadinessResponse:
+    """Include the required Server security providers in this Runtime observation."""
+
+    try:
+        access = await access_readiness_checks(state)
+    except Exception:
+        # The access layer could not be evaluated. Keep the Runtime evidence and withhold traffic.
+        access = {"access_provider": "not_ready"}
+    unavailable = any(access.get(name) == "not_ready" for name in ("authentication_provider", "access_provider"))
+    return ReadinessResponse(
+        status=ReadinessStatus.NOT_READY if unavailable else runtime.status,
+        checks={**runtime.checks, **access},
+    )
 
 
 async def access_readiness_checks(state: Any) -> dict[str, str]:
@@ -1862,7 +1873,8 @@ async def access_readiness_checks(state: Any) -> dict[str, str]:
         authentication_status = "not_ready"
     else:
         try:
-            authentication_status = "ready" if (await authentication.readiness()).ready else "not_ready"
+            async with asyncio.timeout(_AUTHENTICATION_READINESS_TIMEOUT_SECONDS):
+                authentication_status = "ready" if (await authentication.readiness()).ready else "not_ready"
         except Exception:
             authentication_status = "not_ready"
     # This process learns families at startup, on access, or through capabilities discovery.

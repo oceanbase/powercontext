@@ -231,7 +231,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get deployment readiness */
+        /**
+         * Get deployment readiness
+         * @description The Runtime, database, and enabled authentication and access providers must be ready for API traffic. When these checks pass, a failed configured inference check or a degraded local Artifact Processing Supervisor yields HTTP 200 with status degraded. Each artifact_processing.<family> check reports local processing details. Among the processing checks, only artifact_processing_supervisor affects readiness. HTTP admission can reject a request before readiness is evaluated, returning a server_overloaded error without readiness checks.
+         */
         get: operations["get_readiness"];
         put?: never;
         post?: never;
@@ -7214,7 +7217,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Required Server bindings are ready; optional capabilities may be degraded. */
+            /** @description The Server can accept traffic. The status is ready or degraded. */
             200: {
                 headers: {
                     "X-PowerContext-Request-ID": components["headers"]["RequestId"];
@@ -7224,7 +7227,7 @@ export interface operations {
                     "application/json": components["schemas"]["ReadinessResponse"];
                 };
             };
-            /** @description Required Server bindings are not ready. */
+            /** @description A required check failed. The status is not_ready. */
             503: {
                 headers: {
                     "X-PowerContext-Request-ID": components["headers"]["RequestId"];
