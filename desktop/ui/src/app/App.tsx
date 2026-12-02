@@ -34,7 +34,14 @@ import type { DesktopState } from "../generated/ipc";
 import logo from "../../../src-tauri/icons/brand.png";
 
 import { TopBar } from "./TopBar";
-import { Overview, QuickConnectDialog } from "./Overview";
+import {
+  ConnectionFailureEmptyState,
+  Overview,
+  QuickConnectDialog,
+  SavedConnectionEmptyState,
+  SpaceSelectionEmptyState,
+  type StartupConnectionNotice,
+} from "./Overview";
 import { MemoryWorkspace } from "./MemoryWorkspace";
 import {
   MemoryWriteRecovery,
@@ -48,7 +55,7 @@ import {
 } from "./desktop-preferences";
 import { ServiceAgentWorkspace } from "./ServiceAgentWorkspace";
 import { LocalServiceDeploymentDialog } from "./LocalServiceDeploymentDialog";
-import { connectionMessages } from "./connection-messages";
+import { connectionErrorCode, connectionMessages } from "./connection-messages";
 import { ErrorFeedback } from "./ErrorFeedback";
 import { PageFeedback } from "@/components/ui/feedback";
 import {
@@ -62,8 +69,20 @@ import {
 } from "@/components/ui/dialog";
 import {
   activeCheckReport,
+  checkReportFailure,
+  classifyStartupCheck,
+  clearLegacyStartupKeys,
+  clearSavedStartupContext,
+  connectionCheckReport,
+  connectionEndpointKey,
+  isActiveReportVerified,
+  isRetryableStartupError,
+  matchesSavedIdentity,
   operationSupported,
+  readSavedStartupContext,
   refreshConnectionState,
+  startupContextFromState,
+  writeSavedStartupContext,
 } from "./context";
 import { useConfirmation } from "./useConfirmation";
 import {
@@ -205,6 +224,9 @@ export function App() {
   const [nativeError, setNativeError] = useState<unknown>(null);
   const [stateError, setStateError] = useState<unknown>(null);
   const [stateLoading, setStateLoading] = useState(true);
+  const [startupRestoring, setStartupRestoring] = useState(false);
+  const [startupNotice, setStartupNotice] =
+    useState<StartupConnectionNotice | null>(null);
   const stateRequest = useRef(0);
   const [dirty, setDirty] = useState(false);
   const [createScopeOpen, setCreateScopeOpen] = useState(false);
@@ -226,14 +248,62 @@ export function App() {
     setPendingConnections((current) => current + (pending ? 1 : -1));
   }
   const receiveState = useCallback(
-    (next: DesktopState) => {
-      if (
-        currentState.current &&
-        next.generation < currentState.current.generation
-      )
-        return false;
+    (next: DesktopState, options?: { preserveStartupContext?: boolean }) => {
+      const previous = currentState.current;
+      if (previous && next.generation < previous.generation) return false;
       currentState.current = next;
       setDesktop(next);
+      if (!previewMode) {
+        if (next.active?.scope) {
+          const binding = startupContextFromState(next);
+          if (binding) writeSavedStartupContext(binding);
+          else clearSavedStartupContext();
+          setStartupNotice(null);
+        } else if (next.active) {
+          const stored = readSavedStartupContext();
+          if (stored && stored.connectionId !== next.active.connectionId) {
+            clearSavedStartupContext(stored.connectionId);
+          }
+          if (
+            previous?.active?.connectionId &&
+            previous.active.connectionId !== next.active.connectionId
+          ) {
+            clearSavedStartupContext(previous.active.connectionId);
+            setStartupNotice(null);
+          } else if (previous?.active?.scope) {
+            clearSavedStartupContext(previous.active.connectionId);
+            setStartupNotice(null);
+          }
+        } else if (!options?.preserveStartupContext) {
+          const stored = readSavedStartupContext();
+          if (stored) {
+            const matched = next.profiles.find(
+              (candidate) => candidate.id === stored.connectionId,
+            );
+            if (
+              !matched ||
+              matched.revision !== stored.profileRevision ||
+              connectionEndpointKey(matched.endpoint) !== stored.endpoint ||
+              previous?.active?.connectionId === stored.connectionId
+            ) {
+              clearSavedStartupContext(stored.connectionId);
+            }
+          }
+          if (previous?.active) {
+            setStartupNotice(
+              next.profiles.length > 0
+                ? {
+                    kind: "confirm",
+                    reason: "confirm_saved",
+                    preferredProfileId: previous.active.connectionId,
+                  }
+                : null,
+            );
+          } else if (next.profiles.length === 0) {
+            setStartupNotice(null);
+          }
+        }
+      }
       if (previewMode && next.active?.connectionId.startsWith("preview-")) {
         setPreviewConnected(true);
         setPreviewConnectionId(next.active.connectionId);
@@ -242,6 +312,13 @@ export function App() {
       return true;
     },
     [previewMode],
+  );
+  const receiveUserState = useCallback(
+    (next: DesktopState) => {
+      stateRequest.current++;
+      return receiveState(next);
+    },
+    [receiveState],
   );
   const memorySubmissions = useMemorySubmissions();
   const { confirm, confirmation } = useConfirmation(language);
@@ -255,13 +332,16 @@ export function App() {
     (p) => p.id === active?.connectionId,
   );
   const activeReport = activeCheckReport(displayedDesktop);
-  const activeWithoutSpace = !!active && !active.scope;
+  const activeCheckFailed =
+    !!active && !active.scope && !isActiveReportVerified(active.report);
+  const activeWithoutSpace =
+    !!active && !active.scope && isActiveReportVerified(active.report);
   const canChooseSpace =
     !!activeProfile &&
     (operationSupported(active?.report, "list_scopes") ||
       operationSupported(active?.report, "get_scope"));
   const shouldChooseSavedConnection =
-    !!displayedDesktop?.profiles.length && !active;
+    !stateLoading && !!displayedDesktop?.profiles.length && !active;
   const heading = useRef<HTMLHeadingElement>(null);
   const localServerHeading = useRef<HTMLHeadingElement>(null);
   const settingsSection = useRef<"local-server" | undefined>(undefined);
@@ -279,16 +359,6 @@ export function App() {
       open: true,
     }));
   }
-  const setupActions = (
-    <>
-      <Button variant="outline" onClick={openQuickConnect}>
-        {t.guideAddConnection}
-      </Button>
-      <Button variant="outline" onClick={() => setDeploymentOpen(true)}>
-        {t.installLocalServiceAction}
-      </Button>
-    </>
-  );
   function dismissQuickConnect() {
     if (quickConnectPending) {
       setQuickConnect((current) => current && { ...current, open: false });
@@ -301,7 +371,9 @@ export function App() {
     const request = ++stateRequest.current;
     const previous = currentState.current;
     setStateLoading(true);
+    setStartupRestoring(false);
     setStateError(null);
+    setNativeError(null);
     try {
       const next = await desktopApi.state();
       if (request !== stateRequest.current) return;
@@ -313,12 +385,235 @@ export function App() {
         next.generation <= current.generation
       )
         return;
-      receiveState(next);
+      if (next.active || next.profiles.length === 0) {
+        setStartupNotice(null);
+        receiveState(next);
+        return;
+      }
+      const saved = readSavedStartupContext();
+      if (!saved) {
+        receiveState(next);
+        setStartupNotice({
+          kind: "confirm",
+          reason: "confirm_saved",
+          preferredProfileId: next.profiles[0]?.id,
+        });
+        return;
+      }
+      const profile = next.profiles.find(
+        (candidate) => candidate.id === saved.connectionId,
+      );
+      if (!profile) {
+        clearSavedStartupContext();
+        receiveState(next);
+        setStartupNotice({
+          kind: "confirm",
+          reason: "confirm_saved",
+          preferredProfileId: next.profiles[0]?.id,
+        });
+        return;
+      }
+      if (
+        profile.revision !== saved.profileRevision ||
+        connectionEndpointKey(profile.endpoint) !== saved.endpoint
+      ) {
+        clearSavedStartupContext(profile.id);
+        receiveState(next);
+        setStartupNotice({
+          kind: "confirm",
+          reason: "endpoint_changed",
+          preferredProfileId: profile.id,
+        });
+        return;
+      }
+      if (
+        profile.authentication === "bearer" &&
+        profile.credentialState === "missing"
+      ) {
+        clearSavedStartupContext(profile.id);
+        receiveState(next);
+        setStartupNotice({
+          kind: "confirm",
+          reason: "credential_missing",
+          preferredProfileId: profile.id,
+        });
+        return;
+      }
+
+      // Probe without activating so a mismatched service never becomes active.
+      setStartupRestoring(true);
+      let probed: DesktopState | undefined;
+      let probeError: unknown = null;
+      try {
+        probed = await desktopApi.check(profile.id, false);
+      } catch (error) {
+        probeError = error;
+      }
+      if (request !== stateRequest.current) return;
+      const probedProfile =
+        probed?.profiles.find((candidate) => candidate.id === profile.id) ??
+        profile;
+      const report = probed
+        ? connectionCheckReport(probed, profile.id)
+        : undefined;
+      const outcome = classifyStartupCheck(
+        saved,
+        probedProfile,
+        report,
+        probeError != null ? connectionErrorCode(probeError) : null,
+      );
+      if (outcome !== "matched") {
+        if (outcome === "unreachable") {
+          receiveState(probed ?? next, { preserveStartupContext: true });
+          setStartupNotice({
+            kind: "unreachable",
+            profileId: profile.id,
+            error: probeError,
+          });
+        } else {
+          clearSavedStartupContext(profile.id);
+          receiveState(probed ?? next);
+          setStartupNotice({
+            kind: "confirm",
+            reason:
+              outcome === "identity_changed"
+                ? "identity_changed"
+                : "unverifiable",
+            preferredProfileId: profile.id,
+          });
+        }
+        return;
+      }
+
+      let activated: DesktopState;
+      try {
+        activated = await desktopApi.check(profile.id, true);
+      } catch (error) {
+        if (request !== stateRequest.current) return;
+        const code = connectionErrorCode(error);
+        if (isRetryableStartupError(code)) {
+          receiveState(probed ?? next, { preserveStartupContext: true });
+          setStartupNotice({
+            kind: "unreachable",
+            profileId: profile.id,
+            error,
+          });
+        } else {
+          clearSavedStartupContext(profile.id);
+          receiveState(probed ?? next);
+          setStartupNotice({
+            kind: "confirm",
+            reason:
+              code === "stale_context" ? "identity_changed" : "unverifiable",
+            preferredProfileId: profile.id,
+          });
+        }
+        return;
+      }
+      if (request !== stateRequest.current) return;
+
+      const activatedProfile =
+        activated.profiles.find((candidate) => candidate.id === profile.id) ??
+        profile;
+      const activatedReport =
+        activated.active?.connectionId === profile.id
+          ? activated.active.report
+          : connectionCheckReport(activated, profile.id);
+      if (
+        !activated.active ||
+        activated.active.connectionId !== profile.id ||
+        !matchesSavedIdentity(saved, activatedProfile, activatedReport)
+      ) {
+        const postOutcome = classifyStartupCheck(
+          saved,
+          activatedProfile,
+          activatedReport,
+        );
+        const cleared = activated.active
+          ? await desktopApi.disconnect().catch(() => null)
+          : null;
+        if (request !== stateRequest.current) return;
+        const safeState = cleared ?? { ...activated, active: null };
+        if (postOutcome === "unreachable") {
+          receiveState(safeState, { preserveStartupContext: true });
+          setStartupNotice({ kind: "unreachable", profileId: profile.id });
+        } else {
+          clearSavedStartupContext(profile.id);
+          receiveState(safeState);
+          setStartupNotice({
+            kind: "confirm",
+            reason:
+              postOutcome === "identity_changed"
+                ? "identity_changed"
+                : "unverifiable",
+            preferredProfileId: profile.id,
+          });
+        }
+        return;
+      }
+
+      if (!operationSupported(activated.active.report, "get_scope")) {
+        clearSavedStartupContext(profile.id);
+        receiveState(activated);
+        setStartupNotice({ kind: "space_changed" });
+        return;
+      }
+
+      try {
+        const selected = await desktopApi.selectScope(
+          activated.active.generation,
+          saved.scopeId,
+        );
+        if (request !== stateRequest.current) return;
+        setStartupNotice(null);
+        receiveState(selected);
+      } catch (scopeError) {
+        if (request !== stateRequest.current) return;
+        const code = connectionErrorCode(scopeError);
+        if (code === "forbidden" || code === "not_found") {
+          clearSavedStartupContext(profile.id);
+          receiveState(activated);
+          setStartupNotice({ kind: "space_changed" });
+        } else if (isRetryableStartupError(code)) {
+          const disconnected = await desktopApi.disconnect().catch(() => null);
+          if (request !== stateRequest.current) return;
+          receiveState(disconnected ?? { ...activated, active: null }, {
+            preserveStartupContext: true,
+          });
+          setStartupNotice({
+            kind: "unreachable",
+            profileId: profile.id,
+            error: scopeError,
+          });
+        } else {
+          clearSavedStartupContext(profile.id);
+          const refreshed = await desktopApi.state().catch(() => null);
+          const disconnected = refreshed?.active
+            ? await desktopApi.disconnect().catch(() => null)
+            : null;
+          if (request !== stateRequest.current) return;
+          receiveState(
+            disconnected ??
+              (refreshed && !refreshed.active
+                ? refreshed
+                : { ...activated, active: null }),
+          );
+          setStartupNotice({
+            kind: "confirm",
+            reason:
+              code === "stale_context" ? "identity_changed" : "unverifiable",
+            preferredProfileId: profile.id,
+          });
+        }
+      }
     } catch (error) {
       if (request === stateRequest.current && currentState.current === previous)
         setStateError(error);
     } finally {
-      if (request === stateRequest.current) setStateLoading(false);
+      if (request === stateRequest.current) {
+        setStateLoading(false);
+        setStartupRestoring(false);
+      }
     }
   }
   useEffect(() => {
@@ -327,10 +622,7 @@ export function App() {
       setStateError(null);
       return;
     }
-    // Older versions stored only unbound IDs. Require an explicit connection
-    // and Space choice instead of reusing them on a potentially different service.
-    globalThis.localStorage?.removeItem("active-connection-id");
-    globalThis.localStorage?.removeItem("active-scope-id");
+    clearLegacyStartupKeys();
     void loadState();
   }, []);
   useEffect(() => {
@@ -410,16 +702,24 @@ export function App() {
       setPreviewScopeId(previewEmptyScopeId);
       return true;
     }
+    stateRequest.current++;
     connectionPending(true);
     setNativeError(null);
+    setQuickConnectError(null);
     try {
       const checked = await desktopApi.check(profileId, true);
       if (!receiveState(checked)) return false;
       if (
         checked.active?.connectionId !== profileId ||
-        !checked.active.report.compatibilityVerified
-      )
-        throw { code: "compatibility_unverified" };
+        !isActiveReportVerified(checked.active.report)
+      ) {
+        throw (
+          checkReportFailure(checked.active?.report) ?? {
+            code: "compatibility_unverified",
+          }
+        );
+      }
+      setStartupNotice(null);
       return true;
     } catch (error) {
       setNativeError(error);
@@ -437,6 +737,7 @@ export function App() {
     if (currentState.current?.active?.generation !== generation)
       throw { code: "stale_context" };
     if (contextPending || quickConnectPending) throw { code: "busy" };
+    stateRequest.current++;
     connectionPending(true);
     setNativeError(null);
     try {
@@ -624,7 +925,10 @@ export function App() {
             </PageFeedback>
           )}
           {stateLoading && (
-            <PageFeedback kind="loading" title={t.loadingState} />
+            <PageFeedback
+              kind="loading"
+              title={startupRestoring ? t.restoringConnection : t.loadingState}
+            />
           )}
           {!stateLoading && stateError != null && (
             <ErrorFeedback
@@ -638,20 +942,25 @@ export function App() {
               }
             />
           )}
-          {nativeError != null && (
-            <ErrorFeedback
-              error={nativeError}
-              language={language}
-              action={
-                <Button
-                  variant="outline"
-                  onClick={() => navigate("connections")}
-                >
-                  {t.manageConnections}
-                </Button>
-              }
-            />
-          )}
+          {nativeError != null &&
+            !(
+              (page === "home" || page === "memories") &&
+              !stateLoading &&
+              activeCheckFailed
+            ) && (
+              <ErrorFeedback
+                error={nativeError}
+                language={language}
+                action={
+                  <Button
+                    variant="outline"
+                    onClick={() => navigate("connections")}
+                  >
+                    {t.manageConnections}
+                  </Button>
+                }
+              />
+            )}
           {!quickConnect?.open && quickConnectError != null && (
             <ErrorFeedback
               error={quickConnectError}
@@ -664,62 +973,66 @@ export function App() {
               }
             />
           )}
-          {(page === "home" || page === "memories") &&
+          {page === "home" && !stateLoading && activeCheckFailed && active && (
+            <ConnectionFailureEmptyState
+              serviceName={activeProfile?.name}
+              report={active.report}
+              language={language}
+              busy={contextPending || quickConnectPending}
+              onManageConnections={() =>
+                void navigate("connections", { profileId: active.connectionId })
+              }
+              onRetry={() => {
+                void activateConnection(active.connectionId);
+              }}
+            />
+          )}
+          {page === "home" &&
+            !stateLoading &&
             activeWithoutSpace &&
             !contextPending &&
             !quickConnectPending && (
-              <PageFeedback
-                kind={canChooseSpace ? "empty" : "unavailable"}
-                title={
-                  canChooseSpace
-                    ? t.chooseServiceSpaceTitle
-                    : t.spacePickerUnavailableTitle
-                }
-                action={
-                  !canChooseSpace || page === "home" ? (
-                    <>
-                      {!canChooseSpace && (
-                        <Button
-                          variant="outline"
-                          onClick={() => navigate("connections")}
-                        >
-                          {t.manageConnections}
-                        </Button>
-                      )}
-                      {page === "home" && setupActions}
-                    </>
-                  ) : undefined
-                }
-              >
-                <p>
-                  {canChooseSpace
-                    ? t.chooseServiceSpaceHint
-                    : t.spacePickerUnavailableHint}
-                </p>
-              </PageFeedback>
-            )}
-          {(page === "home" || page === "memories") &&
-            shouldChooseSavedConnection && (
-              <PageFeedback
-                kind="empty"
-                title={t.chooseSavedConnectionTitle}
-                action={
-                  <>
-                    <Button onClick={() => navigate("connections")}>
-                      {t.manageConnections}
-                    </Button>
-                    {setupActions}
-                  </>
-                }
+              <SpaceSelectionEmptyState
+                language={language}
+                canChooseSpace={canChooseSpace}
+                spaceAccessChanged={startupNotice?.kind === "space_changed"}
+                onManageConnections={() => void navigate("connections")}
               />
             )}
           {page === "home" &&
+            shouldChooseSavedConnection &&
+            displayedDesktop && (
+              <SavedConnectionEmptyState
+                profiles={displayedDesktop.profiles}
+                notice={
+                  startupNotice && startupNotice.kind !== "space_changed"
+                    ? startupNotice
+                    : {
+                        kind: "confirm",
+                        reason: "confirm_saved",
+                        preferredProfileId: displayedDesktop.profiles[0]?.id,
+                      }
+                }
+                language={language}
+                busy={contextPending || quickConnectPending}
+                onManageConnections={(profileId) =>
+                  void navigate("connections", { profileId })
+                }
+                onUseConnection={(profileId) => {
+                  void activateConnection(profileId);
+                }}
+                onRetry={() => void loadState()}
+              />
+            )}
+          {page === "home" &&
+            !stateLoading &&
             !shouldChooseSavedConnection &&
+            !activeCheckFailed &&
             !activeWithoutSpace && (
               <Overview
                 state={displayedDesktop}
                 language={language}
-                onState={receiveState}
+                onState={receiveUserState}
                 onOpenLocalServer={() => setDeploymentOpen(true)}
                 onOpenExistingServer={openQuickConnect}
                 contextPending={contextPending}
@@ -732,27 +1045,80 @@ export function App() {
                 submissions={memorySubmissions}
                 language={language}
               />
-              {!shouldChooseSavedConnection && !activeWithoutSpace && (
-                <MemoryWorkspace
-                  key={`memory-${displayedDesktop?.active?.connectionId ?? "none"}`}
-                  state={displayedDesktop}
+              {!stateLoading && activeCheckFailed && active && (
+                <ConnectionFailureEmptyState
+                  serviceName={activeProfile?.name}
+                  report={active.report}
                   language={language}
-                  onState={receiveState}
-                  submissions={memorySubmissions}
-                  onManageConnections={() => navigate("connections")}
-                  onOpenLocalServer={() => setDeploymentOpen(true)}
-                  onOpenExistingServer={openQuickConnect}
-                  contextPending={contextPending}
-                  preview={previewMode}
+                  busy={contextPending || quickConnectPending}
+                  onManageConnections={() =>
+                    void navigate("connections", {
+                      profileId: active.connectionId,
+                    })
+                  }
+                  onRetry={() => {
+                    void activateConnection(active.connectionId);
+                  }}
                 />
               )}
+              {!stateLoading &&
+                activeWithoutSpace &&
+                !contextPending &&
+                !quickConnectPending && (
+                  <SpaceSelectionEmptyState
+                    language={language}
+                    canChooseSpace={canChooseSpace}
+                    spaceAccessChanged={startupNotice?.kind === "space_changed"}
+                    onManageConnections={() => void navigate("connections")}
+                  />
+                )}
+              {shouldChooseSavedConnection && displayedDesktop && (
+                <SavedConnectionEmptyState
+                  profiles={displayedDesktop.profiles}
+                  notice={
+                    startupNotice && startupNotice.kind !== "space_changed"
+                      ? startupNotice
+                      : {
+                          kind: "confirm",
+                          reason: "confirm_saved",
+                          preferredProfileId: displayedDesktop.profiles[0]?.id,
+                        }
+                  }
+                  language={language}
+                  busy={contextPending || quickConnectPending}
+                  onManageConnections={(profileId) =>
+                    void navigate("connections", { profileId })
+                  }
+                  onUseConnection={(profileId) => {
+                    void activateConnection(profileId);
+                  }}
+                  onRetry={() => void loadState()}
+                />
+              )}
+              {!stateLoading &&
+                !shouldChooseSavedConnection &&
+                !activeCheckFailed &&
+                !activeWithoutSpace && (
+                  <MemoryWorkspace
+                    key={`memory-${displayedDesktop?.active?.connectionId ?? "none"}`}
+                    state={displayedDesktop}
+                    language={language}
+                    onState={receiveUserState}
+                    submissions={memorySubmissions}
+                    onManageConnections={() => navigate("connections")}
+                    onOpenLocalServer={() => setDeploymentOpen(true)}
+                    onOpenExistingServer={openQuickConnect}
+                    contextPending={contextPending}
+                    preview={previewMode}
+                  />
+                )}
             </>
           )}
           {page === "connections" && (
             <ServiceAgentWorkspace
               state={displayedDesktop}
               language={language}
-              onState={receiveState}
+              onState={receiveUserState}
               onOpenExistingServer={openQuickConnect}
               activationPending={quickConnectPending}
               onActivateConnection={(id) => {
@@ -795,7 +1161,7 @@ export function App() {
               onDeployLocal={() => {
                 setServiceSetupMode("local");
                 if (previewMode)
-                  receiveState(
+                  receiveUserState(
                     previewDesktopState(
                       desktop,
                       language,
@@ -836,7 +1202,7 @@ export function App() {
           onCreated={(scope) => {
             if (!desktop?.active) return;
             const generation = desktop.generation + 1;
-            receiveState({
+            receiveUserState({
               ...desktop,
               generation,
               active: { ...desktop.active, generation, scope },
@@ -866,7 +1232,7 @@ export function App() {
             });
           }}
           onComplete={() => {
-            receiveState(
+            receiveUserState(
               previewDesktopState(
                 desktop,
                 language,
@@ -883,7 +1249,7 @@ export function App() {
         <QuickConnectDialog
           state={displayedDesktop}
           language={language}
-          onState={receiveState}
+          onState={receiveUserState}
           preview={previewMode}
           open={quickConnect.open}
           submitDisabled={contextPending}

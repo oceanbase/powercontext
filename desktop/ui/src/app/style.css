@@ -98,6 +98,7 @@
   --success-text: var(--pc-color-success);
   --info: var(--pc-color-info);
   --info-bg: var(--pc-color-info-surface);
+  --warning: var(--pc-color-warning);
   --destructive: var(--pc-color-destructive);
   --destructive-bg: var(--pc-color-destructive-surface);
   --destructive-text: var(--pc-color-action-foreground);
@@ -135,6 +136,7 @@
   --success-text: var(--pc-color-dark-success-foreground);
   --info: var(--pc-color-dark-info);
   --info-bg: var(--pc-color-dark-info-surface);
+  --warning: #f5b841;
   --destructive: var(--pc-color-dark-destructive);
   --destructive-bg: color-mix(
     in srgb,
@@ -169,6 +171,7 @@
     --success-text: var(--pc-color-dark-success-foreground);
     --info: var(--pc-color-dark-info);
     --info-bg: var(--pc-color-dark-info-surface);
+    --warning: #f5b841;
     --destructive: var(--pc-color-dark-destructive);
     --destructive-bg: color-mix(
       in srgb,
@@ -1635,6 +1638,62 @@ main {
   font-size: var(--pc-text-caption);
   font-weight: var(--pc-weight-caption);
   line-height: var(--pc-leading-caption);
+}
+.startup-confirmation-home {
+  justify-items: center;
+  gap: var(--pc-space-6);
+}
+.startup-confirmation-hero {
+  gap: var(--pc-space-2);
+}
+.startup-confirmation-hero p {
+  text-wrap: balance;
+}
+.startup-confirmation-title {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--pc-space-2);
+  margin: 0;
+  font-size: var(--pc-text-page-title);
+  font-weight: var(--pc-weight-page-title);
+  line-height: var(--pc-leading-page-title);
+  color: var(--text);
+}
+.startup-confirmation-icon {
+  width: var(--pc-controls-icon-lg);
+  height: var(--pc-controls-icon-lg);
+  flex: none;
+  color: var(--warning);
+  stroke-width: var(--pc-controls-icon-stroke);
+}
+.startup-confirmation-field {
+  display: grid;
+  gap: var(--pc-space-2);
+  width: min(100%, 360px);
+  text-align: left;
+}
+.startup-confirmation-field > label {
+  font-size: var(--pc-text-label);
+  font-weight: var(--pc-weight-label);
+  line-height: var(--pc-leading-label);
+  color: var(--text);
+}
+.startup-confirmation-select {
+  width: 100%;
+  height: var(--pc-controls-height-default);
+  min-height: var(--pc-controls-height-default);
+}
+.startup-confirmation-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--pc-space-3);
+}
+.startup-confirmation-actions > button {
+  min-width: 132px;
+  height: var(--pc-controls-height-default);
 }
 dl > div {
   display: flex;

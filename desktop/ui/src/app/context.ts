@@ -14,9 +14,295 @@
  * limitations under the License.
  */
 
-import type { CheckReport, DesktopState } from "../generated/ipc";
+import type {
+  AccessPrincipal,
+  ApiFailure,
+  CheckReport,
+  DesktopState,
+  ProfileView,
+} from "../generated/ipc";
 import type { operations } from "../generated/operations";
 import { desktopApi } from "../shared/ipc";
+
+export const STARTUP_CONTEXT_KEY = "desktop-last-context-v1";
+export const LEGACY_STARTUP_KEYS = [
+  "active-connection-id",
+  "active-scope-id",
+] as const;
+
+export type SavedStartupContext = {
+  version: 1;
+  connectionId: string;
+  profileRevision: number;
+  endpoint: string;
+  serverId: string;
+  authentication: "disabled" | "authenticated";
+  accessMode: "disabled" | "enforced";
+  principal: Pick<AccessPrincipal, "type" | "id"> | null;
+  scopeId: string;
+};
+
+export type StartupCheckOutcome =
+  | "matched"
+  | "unreachable"
+  | "identity_changed"
+  | "unverifiable";
+
+const RETRYABLE_STARTUP_ERRORS = new Set([
+  "network",
+  "timeout",
+  "server",
+  "busy",
+  "authentication_unavailable",
+  "runtime_not_ready",
+]);
+
+const NON_RETRYABLE_STARTUP_ERRORS = new Set([
+  "unauthorized",
+  "forbidden",
+  "invalid_credential",
+  "credential_missing",
+  "credential_unavailable",
+  "tls",
+  "invalid_certificate",
+  "redirect",
+  "insecure_transport",
+  "invalid_endpoint",
+  "invalid_response",
+  "response_too_large",
+  "compatibility_unverified",
+  "stale_context",
+]);
+
+export function clearLegacyStartupKeys() {
+  for (const key of LEGACY_STARTUP_KEYS) {
+    globalThis.localStorage?.removeItem(key);
+  }
+}
+
+export function isRetryableStartupError(
+  code: string | null | undefined,
+): boolean {
+  return !!code && RETRYABLE_STARTUP_ERRORS.has(code);
+}
+
+export function reportServerId(report: CheckReport | undefined): string | null {
+  const id =
+    report?.connectionIdentity?.value?.server_id ??
+    report?.discovery?.server?.server_id ??
+    null;
+  return id && id.length > 0 ? id : null;
+}
+
+function principalsEqual(
+  left: Pick<AccessPrincipal, "type" | "id"> | null | undefined,
+  right: Pick<AccessPrincipal, "type" | "id"> | null | undefined,
+): boolean {
+  if (!left && !right) return true;
+  if (!left || !right) return false;
+  return left.type === right.type && left.id === right.id;
+}
+
+function parseSavedStartupContext(raw: string): SavedStartupContext | null {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return null;
+    const record = parsed as Record<string, unknown>;
+    if (
+      record.version !== 1 ||
+      typeof record.connectionId !== "string" ||
+      !record.connectionId ||
+      typeof record.profileRevision !== "number" ||
+      !Number.isInteger(record.profileRevision) ||
+      record.profileRevision <= 0 ||
+      typeof record.endpoint !== "string" ||
+      !record.endpoint ||
+      typeof record.serverId !== "string" ||
+      !record.serverId ||
+      (record.authentication !== "disabled" &&
+        record.authentication !== "authenticated") ||
+      (record.accessMode !== "disabled" && record.accessMode !== "enforced") ||
+      typeof record.scopeId !== "string" ||
+      !record.scopeId
+    )
+      return null;
+    let principal: Pick<AccessPrincipal, "type" | "id"> | null = null;
+    if (record.principal !== null) {
+      if (!record.principal || typeof record.principal !== "object")
+        return null;
+      const p = record.principal as Record<string, unknown>;
+      if (
+        (p.type !== "user" && p.type !== "service") ||
+        typeof p.id !== "string" ||
+        !p.id
+      )
+        return null;
+      principal = { type: p.type, id: p.id };
+    }
+    return {
+      version: 1,
+      connectionId: record.connectionId,
+      profileRevision: record.profileRevision,
+      endpoint: record.endpoint,
+      serverId: record.serverId,
+      authentication: record.authentication,
+      accessMode: record.accessMode,
+      principal,
+      scopeId: record.scopeId,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function readSavedStartupContext(): SavedStartupContext | null {
+  const raw = globalThis.localStorage?.getItem(STARTUP_CONTEXT_KEY);
+  if (!raw) return null;
+  const parsed = parseSavedStartupContext(raw);
+  if (!parsed) globalThis.localStorage?.removeItem(STARTUP_CONTEXT_KEY);
+  return parsed;
+}
+
+export function writeSavedStartupContext(context: SavedStartupContext) {
+  globalThis.localStorage?.setItem(
+    STARTUP_CONTEXT_KEY,
+    JSON.stringify(context),
+  );
+}
+
+export function clearSavedStartupContext(connectionId?: string) {
+  if (!connectionId) {
+    globalThis.localStorage?.removeItem(STARTUP_CONTEXT_KEY);
+    return;
+  }
+  const existing = readSavedStartupContext();
+  if (existing?.connectionId === connectionId) {
+    globalThis.localStorage?.removeItem(STARTUP_CONTEXT_KEY);
+  }
+}
+
+export function startupContextFromState(
+  state: DesktopState | null,
+): SavedStartupContext | null {
+  if (!state) return null;
+  const active = state.active;
+  const scope = active?.scope;
+  if (!active || !scope) return null;
+  const profile = state.profiles.find(
+    (item) => item.id === active.connectionId,
+  );
+  if (!profile) return null;
+  const report = active.report;
+  const identity = report.connectionIdentity?.value;
+  // Require a durable deployment server_id; legacy servers have no durable deployment fence.
+  if (!report.compatibilityVerified || !identity?.server_id) return null;
+  return {
+    version: 1,
+    connectionId: profile.id,
+    profileRevision: profile.revision,
+    endpoint: connectionEndpointKey(profile.endpoint),
+    serverId: identity.server_id,
+    authentication: identity.authentication,
+    accessMode: identity.access_mode,
+    principal: identity.principal
+      ? { type: identity.principal.type, id: identity.principal.id }
+      : null,
+    scopeId: scope.scope_id,
+  };
+}
+
+export function matchesSavedIdentity(
+  saved: SavedStartupContext,
+  profile: ProfileView,
+  report: CheckReport | undefined,
+): boolean {
+  if (!report) return false;
+  if (
+    profile.id !== saved.connectionId ||
+    profile.revision !== saved.profileRevision ||
+    connectionEndpointKey(profile.endpoint) !== saved.endpoint
+  )
+    return false;
+  if (
+    !report.compatibilityVerified ||
+    report.liveness.value?.status !== "ok" ||
+    report.liveness.error
+  )
+    return false;
+  const identity = report.connectionIdentity?.value;
+  if (!identity) return false;
+  return (
+    identity.server_id === saved.serverId &&
+    identity.authentication === saved.authentication &&
+    identity.access_mode === saved.accessMode &&
+    principalsEqual(identity.principal, saved.principal)
+  );
+}
+
+export function classifyStartupCheck(
+  saved: SavedStartupContext,
+  profile: ProfileView,
+  report: CheckReport | undefined,
+  thrownCode?: string | null,
+): StartupCheckOutcome {
+  if (thrownCode) {
+    if (isRetryableStartupError(thrownCode)) return "unreachable";
+    if (thrownCode === "stale_context") return "identity_changed";
+    return "unverifiable";
+  }
+  if (!report) return "unverifiable";
+  if (matchesSavedIdentity(saved, profile, report)) return "matched";
+
+  const observedServerId = reportServerId(report);
+  if (observedServerId && observedServerId !== saved.serverId) {
+    return "identity_changed";
+  }
+  const ci = report.connectionIdentity?.value;
+  if (
+    ci &&
+    (ci.server_id !== saved.serverId ||
+      ci.authentication !== saved.authentication ||
+      ci.access_mode !== saved.accessMode ||
+      !principalsEqual(ci.principal, saved.principal))
+  ) {
+    return "identity_changed";
+  }
+  const legacyIdentity = report.identity.value;
+  if (
+    legacyIdentity &&
+    (!principalsEqual(legacyIdentity.principal, saved.principal) ||
+      legacyIdentity.mode !== saved.accessMode)
+  ) {
+    return "identity_changed";
+  }
+
+  const discoveryStatus = report.discovery?.status;
+  if (
+    discoveryStatus === "incompatible" ||
+    discoveryStatus === "invalid" ||
+    discoveryStatus === "missing" ||
+    discoveryStatus === "denied"
+  ) {
+    return "unverifiable";
+  }
+  const errorCodes = [
+    report.liveness.error?.code,
+    report.discovery?.error?.code,
+    report.connectionIdentity?.error?.code,
+    report.identity.error?.code,
+  ].filter((code): code is NonNullable<typeof code> => Boolean(code));
+
+  if (errorCodes.some((code) => NON_RETRYABLE_STARTUP_ERRORS.has(code))) {
+    return "unverifiable";
+  }
+  if (
+    errorCodes.some((code) => RETRYABLE_STARTUP_ERRORS.has(code)) ||
+    discoveryStatus === "unavailable"
+  ) {
+    return "unreachable";
+  }
+  return "unverifiable";
+}
 
 export async function refreshConnectionState(
   onState: (state: DesktopState) => void,
@@ -76,6 +362,38 @@ export function identityVerified(report: CheckReport | undefined): boolean {
   return report?.connectionIdentity
     ? !!report.connectionIdentity.value
     : !!report?.compatibilityVerified && !!report.identity.value;
+}
+
+export function isActiveReportVerified(
+  report: CheckReport | undefined,
+): boolean {
+  return (
+    !!report &&
+    report.compatibilityVerified &&
+    report.liveness.value?.status === "ok" &&
+    !report.liveness.error &&
+    (!report.connectionIdentity || !!report.connectionIdentity.value)
+  );
+}
+
+export function checkReportFailure(
+  report: CheckReport | undefined,
+): ApiFailure | { code: string } | null {
+  if (isActiveReportVerified(report)) return null;
+  if (!report) return { code: "compatibility_unverified" };
+  const error =
+    report.liveness.error ??
+    report.discovery?.error ??
+    report.connectionIdentity?.error ??
+    report.identity.error;
+  if (error) return error;
+  if (report.discovery?.status === "unavailable") {
+    return { code: "network" };
+  }
+  if (report.discovery?.status === "denied") {
+    return { code: "forbidden" };
+  }
+  return { code: "compatibility_unverified" };
 }
 
 export function connectionVerified(report: CheckReport | undefined): boolean {

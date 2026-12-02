@@ -65,7 +65,7 @@ Choose **Connect an existing service** on Home or in **Services & Agents**. Ente
 
 Confirm the connection, then use the space menu in the top bar to select an authorized space. The Desktop application verifies the target and credentials before enabling qualified operations.
 
-Saved profiles remain available after you quit Desktop. When you reopen it, go to **Services & Agents**, choose **Use this connection** from the saved service's menu, then select a space in the top bar. Desktop verifies the service before you can select a space for writing.
+Saved profiles remain available after you quit Desktop. When you reopen it, Desktop automatically restores the last space when the saved endpoint, Server deployment (`server_id`), signed-in identity, and space access still match. If the service is temporarily unreachable, Home offers **Retry**. If only space access has changed, Desktop keeps the verified service active so you can choose another space from the top bar. If the service identity has changed or cannot be verified—including expired session-only credentials or edited profiles—Home explains why confirmation is needed and lets you confirm a saved service with **Use this connection** or open **Manage connections** before selecting a space.
 
 To change a saved remote address, choose **Edit connection** from the same menu. For Bearer connections, enter the credential for the new address. Saving the edit ends the active context for that connection. Use the edited connection and select a space before writing again.
 

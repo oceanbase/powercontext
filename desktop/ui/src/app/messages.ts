@@ -43,9 +43,28 @@ export const messages = {
       "可以浏览其他页面。连接操作完成前，记忆编辑、保存、搜索、精确读取及范围切换暂不可用；完成后请核对当前连接与精确 Scope。",
     unknown: "未知",
     loadingState: "正在加载 Desktop 状态…",
-    chooseSavedConnectionTitle: "请选择已保存的服务",
+    restoringConnection: "正在恢复上次连接…",
+    confirmConnectionTitle: "确认服务连接",
+    confirmConnectionIdentityChanged: "上次使用的服务身份已变更。",
+    confirmConnectionEndpointChanged: "上次使用的服务配置已变更，请重新确认。",
+    confirmConnectionCredentialMissing:
+      "上次使用的仅本次会话凭据已失效，请重新提供凭据或选择其他服务。",
+    confirmConnectionUnverifiable:
+      "无法验证上次使用的服务身份，请确认后再连接。",
+    confirmConnectionSaved: "请确认要使用的已保存服务。",
+    confirmConnectionServiceLabel: "服务",
+    useThisConnection: "使用此服务",
+    connectingService: "正在连接…",
+    serviceUnreachableTitle: "服务暂时无法连接",
+    serviceUnreachableHint:
+      "暂时无法连接到上次使用的服务，服务恢复后可点击重试。",
+    connectionFailedTitle: "连接失败",
+    retryConnection: "重试",
+    retryingConnection: "正在重试…",
     chooseServiceSpaceTitle: "请选择记忆空间",
     chooseServiceSpaceHint: "在顶部选择此服务上可访问的记忆空间。",
+    spaceAccessChangedHint:
+      "上次使用的记忆空间已不可访问。当前服务已通过验证，请在顶部选择其他记忆空间。",
     spacePickerUnavailableTitle: "无法选择记忆空间",
     spacePickerUnavailableHint: "此连接未提供空间选择功能。",
     installLocalServiceAction: "在本机安装服务",
@@ -260,10 +279,31 @@ export const messages = {
       "You can browse other pages. Memory editing, saving, searching, exact reads and Scope switching are unavailable until the connection operation finishes. Then verify the current connection and exact Scope.",
     unknown: "Unknown",
     loadingState: "Loading Desktop state…",
-    chooseSavedConnectionTitle: "Choose a saved service",
+    restoringConnection: "Restoring previous connection…",
+    confirmConnectionTitle: "Confirm service connection",
+    confirmConnectionIdentityChanged:
+      "The identity of your last service has changed.",
+    confirmConnectionEndpointChanged:
+      "The saved settings for your last service have changed.",
+    confirmConnectionCredentialMissing:
+      "The session-only credential for your last service expired when Desktop closed.",
+    confirmConnectionUnverifiable:
+      "The identity of your last service could not be verified.",
+    confirmConnectionSaved: "Confirm the saved service you want to use.",
+    confirmConnectionServiceLabel: "Service",
+    useThisConnection: "Use this connection",
+    connectingService: "Connecting…",
+    serviceUnreachableTitle: "Service temporarily unreachable",
+    serviceUnreachableHint:
+      "The last service is temporarily unreachable. Retry when it is available.",
+    connectionFailedTitle: "Connection failed",
+    retryConnection: "Retry",
+    retryingConnection: "Retrying…",
     chooseServiceSpaceTitle: "Choose a memory space",
     chooseServiceSpaceHint:
       "Use the space picker above to choose a space on this service.",
+    spaceAccessChangedHint:
+      "Your last memory space is no longer accessible. This service is verified—choose another space from the top bar.",
     spacePickerUnavailableTitle: "Space selection is unavailable",
     spacePickerUnavailableHint:
       "This connection does not offer a space picker.",

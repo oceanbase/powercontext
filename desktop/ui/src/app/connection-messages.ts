@@ -403,6 +403,25 @@ export function operationRestriction(
   }
 }
 
+export function checkReportFailureMessage(
+  report: CheckReport | undefined,
+  language: "zh" | "en",
+): string {
+  if (!report) {
+    return connectionError({ code: "compatibility_unverified" }, language);
+  }
+  const directError =
+    report.liveness.error ??
+    report.discovery?.error ??
+    report.connectionIdentity?.error ??
+    report.identity.error;
+  if (directError) return connectionError(directError, language);
+  if (report.discovery && report.discovery.status !== "supported") {
+    return discoveryMessage(report.discovery, language);
+  }
+  return connectionError({ code: "compatibility_unverified" }, language);
+}
+
 export function connectionErrorCode(error: unknown): string | null {
   const code =
     typeof error === "string"
