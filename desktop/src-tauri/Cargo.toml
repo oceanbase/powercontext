@@ -64,6 +64,9 @@ libc = "=0.2.189"
 # invoke it from an async runtime thread without a blocking boundary.
 keyring = { version = "=3.6.3", default-features = false, features = ["sync-secret-service", "crypto-rust"] }
 
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+tauri-plugin-autostart = "=2.5.1"
+
 [dev-dependencies]
 tauri = { version = "=2.11.0", features = ["test"] }
 rcgen = "=0.14.8"

@@ -17,6 +17,7 @@
 pub mod commands;
 pub mod connections;
 pub mod credentials;
+mod desktop_preferences;
 pub mod error;
 pub mod ipc;
 pub mod native_menu;
@@ -48,10 +49,17 @@ pub fn run() {
             }
         }))
         .plugin(tauri_plugin_opener::init());
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    let builder = builder.plugin(
+        tauri_plugin_autostart::Builder::new()
+            .app_name("PowerContext Desktop")
+            .build(),
+    );
     builder
         .invoke_handler(tauri::generate_handler![
             ipc::foundation_info,
             native_menu::set_menu_language,
+            desktop_preferences::desktop_login,
             commands::connect_local_server,
             commands::ops_references,
             commands::ops_inspect,

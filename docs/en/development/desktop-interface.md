@@ -193,9 +193,11 @@ Every example name, address, time, and count is design mock data. The product re
 
 ## Implementation boundary
 
-This is a design and interaction description. The current mocks can show the interface completely. Memory listing, Agent management, model configuration, local service control, system notifications, and launch-at-login still need their formal interfaces or Tauri implementations. Accepting the screens does not accept those interfaces or the host behavior.
+This is a design and interaction description. The current mocks can show the interface completely. Memory listing, Agent management, model configuration, local service control, and system notifications still need their formal interfaces or Tauri implementations. Accepting the screens does not accept those interfaces or the host behavior.
 
-Native connection management supports checking, editing, and removing saved local and remote connections. A connection check verifies reachability, identity, and compatibility. Readiness requires a separate probe. Service installation, Agent management, model configuration, service lifecycle, system notifications, and launch-at-login are unavailable in the corresponding native UI until wired to their owning interfaces.
+Native connection management supports checking, editing, and removing saved local and remote connections. A connection check verifies reachability, identity, and compatibility. Readiness requires a separate probe. Service installation, Agent management, model configuration, service lifecycle, and system notifications are unavailable in the corresponding native UI until wired to their owning interfaces.
+
+Open Desktop at login on Windows and macOS reads and changes the operating system registration for Desktop. This setting controls the Desktop application.
 
 After a temporary outage, **Retry read** on Home verifies the original service identity and reopens the same space before loading statistics. To activate a saved service from its action menu, choose **Use this connection** to check it and enter its default space. **Check connection status** leaves the current service and space selection unchanged.
 When changing the address of a Bearer connection, enter the credential for the new address. Desktop keeps the credential's existing storage mode.
