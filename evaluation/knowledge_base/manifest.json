@@ -516,7 +516,7 @@
     "unicode": "15.0.0"
   },
   "schema_version": 1,
-  "scorer_sha256": "09a7dfe6631006830ff97443cd9f6bdfc3d9d4d0c3190d0298247d0b92185ad9",
+  "scorer_sha256": "112a170237fef0cdd85e0062d814c11dc431f1ddf76e81858b3a7327ab797a9c",
   "thresholds": {
     "coverage": 1.0,
     "min_text_similarity": 1.0,

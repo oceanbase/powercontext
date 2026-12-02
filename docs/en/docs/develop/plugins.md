@@ -40,7 +40,8 @@ powercontext server run
 
 ### First-party plugin source layout
 
-Keep a first-party plugin's implementation under one repository root. When its Dashboard is built separately, use
+Keep each first-party plugin's implementation in `plugins/<plugin-name>/` relative to the repository root. The
+configured installation directory is a separate path chosen by the deployer. When its Dashboard is built separately, use
 `frontend/` for React/TypeScript sources, the lockfile and build tooling, and `runtime/` for the contents installed under
 the plugin name (`plugin.py`, the Python package and the built `ui/` assets). The frontend build writes checked-in assets
 to `runtime/ui/`.

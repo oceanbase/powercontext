@@ -37,7 +37,7 @@ powercontext server run
 
 ### 一方插件源码布局
 
-一方插件的实现集中在一个仓库根目录下。如果 Dashboard 需要单独构建，使用 `frontend/` 存放 React/TypeScript 源码、锁文件和构建工具，
+一方插件的实现集中在仓库根目录下的 `plugins/<插件名>/`。配置的安装目录由部署者另行选择。如果 Dashboard 需要单独构建，使用 `frontend/` 存放 React/TypeScript 源码、锁文件和构建工具，
 使用 `runtime/` 存放按插件名安装的内容（`plugin.py`、Python 包和构建后的 `ui/` 资源）。前端构建把资源写到 `runtime/ui/`。
 
 安装时只把 `runtime/` 的**内容**复制到 `<plugins-dir>/<插件名>/`；复制 `runtime` 目录本身会让插件身份错误。构建工具和
