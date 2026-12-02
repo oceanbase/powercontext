@@ -1,0 +1,25 @@
+src/powercontext/builtin/runtime/composition.py
+  s_608daf1eb5517b::t_f0cc4c4d53a176 1103-1104
+src/powercontext/builtin/runtime/relational.py
+  s_608daf1eb5517b::t_f0cc4c4d53a176 689
+src/powercontext/builtin/runtime/application.py
+  s_608daf1eb5517b::t_f0cc4c4d53a176 4752-4762
+tests/e2e/test_scheduled_experience_incubation.py
+  s_608daf1eb5517b::t_99cd3ab3cedf06 20,30,60,138-156
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "19bec80e2120c8c4eae8e420768f00ff2cb74fe3",
+  "prompts": {},
+  "sessions": {
+    "s_608daf1eb5517b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22c2d-448c-70a3-81ba-b4bd147250dd",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Frey <370805886@qq.com>"
+    }
+  }
+}
