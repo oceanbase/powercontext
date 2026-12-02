@@ -1,0 +1,14 @@
+name: Example Rust workflow reuse
+
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  gateway:
+    uses: ./.github/workflows/gateway.yml
+    with:
+      suites: '{"gateway":true}'
