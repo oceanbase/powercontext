@@ -17,8 +17,10 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -109,6 +111,16 @@ def test_supervisor_acceptance_retrieves_scope_owned_topics(tmp_path, monkeypatc
     env_file = tmp_path / "inference.env"
     directory = tmp_path / "acceptance"
     script = Path(__file__).with_name("artifact_supervisor_real.py")
+    command = [
+        sys.executable,
+        str(script),
+        "--backend",
+        "sqlite",
+        "--env-file",
+        str(env_file),
+        "--output",
+        str(directory),
+    ]
     try:
         env_file.write_text(
             "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL=openai-chat:gpt-4o-mini\n"
@@ -120,31 +132,45 @@ def test_supervisor_acceptance_retrieves_scope_owned_topics(tmp_path, monkeypatc
             encoding="utf-8",
         )
         process = subprocess.run(
-            [
-                sys.executable,
-                str(script),
-                "--backend",
-                "sqlite",
-                "--env-file",
-                str(env_file),
-                "--output",
-                str(directory),
-            ],
+            command,
             cwd=tmp_path,
             capture_output=True,
             text=True,
             timeout=90,
             check=False,
         )
+        assert process.returncode == 0, f"{process.stdout}\n{process.stderr}"
+        report = json.loads((directory / "report.json").read_text(encoding="utf-8"))
+        assert report["artifact_counts"]["topic-memory"] >= 1
+        assert report["ownership_counts"].get("topic-memory", 0) == 0
+        assert all(report["ownership_counts"][family] >= 1 for family in ("atomic-memory", "experience", "profile"))
+        assert report["cursors"]["topic-memory"] == report["source_journal_position"] == 2
+        assert report["retrieval"]["mode"] == "hybrid"
+        assert report["retrieval"]["vector_hit_count"] > 0
+        assert report["retrieval"]["all_hits_belong_to_expected_scope"]
+
+        # Preserve the Profile owner count while removing the pending Candidate's attestation.
+        with closing(sqlite3.connect(directory / "runtime.db")) as database, database:
+            changed = database.execute(
+                """
+                UPDATE pc_access_owners
+                SET owner_kind = 'artifact', artifact_id = 'profile', candidate_id = NULL,
+                    target_artifact_id = NULL, established_at = '2026-01-01T00:00:00Z', policy_revision = 'fixture'
+                WHERE family = 'profile' AND owner_kind = 'candidate'
+                """
+            )
+            assert changed.rowcount == 1
+        rejected = subprocess.run(
+            [*command, "--resume"],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            timeout=90,
+            check=False,
+        )
+        assert rejected.returncode == 1, f"{rejected.stdout}\n{rejected.stderr}"
+        failure = json.loads((directory / "report.json").read_text(encoding="utf-8"))
+        assert failure["status"] == "FAIL"
+        assert failure["error_code"] == "atomic-owner-attestation-contract-failed"
     finally:
         server.stop()
-
-    assert process.returncode == 0, f"{process.stdout}\n{process.stderr}"
-    report = json.loads((directory / "report.json").read_text(encoding="utf-8"))
-    assert report["artifact_counts"]["topic-memory"] >= 1
-    assert report["ownership_counts"].get("topic-memory", 0) == 0
-    assert all(report["ownership_counts"][family] >= 1 for family in ("atomic-memory", "experience", "profile"))
-    assert report["cursors"]["topic-memory"] == report["source_journal_position"] == 2
-    assert report["retrieval"]["mode"] == "hybrid"
-    assert report["retrieval"]["vector_hit_count"] > 0
-    assert report["retrieval"]["all_hits_belong_to_expected_scope"]

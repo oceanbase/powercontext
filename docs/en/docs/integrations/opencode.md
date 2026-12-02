@@ -72,10 +72,25 @@ boundary. In a linked Git worktree that has no workspace binding of its own, the
 main checkout applies, so a checkout's binding also covers its linked worktrees. That fallback comes from the real path
 that Git reports, so it matches a checkout binding made from a path without symlinks. Set the explicit variable only to an existing Server-owned Scope.
 
-For a Server using optional bearer authentication, set the complete header in
-`POWERCONTEXT_OPENCODE_AUTHORIZATION`. Never put credentials in the URL. Plain HTTP is allowed on loopback by default;
-for non-loopback HTTP, explicitly set `POWERCONTEXT_OPENCODE_ALLOW_INSECURE_HTTP=true`. HTTPS certificate validation
-stays enabled. See [Connect to a remote Server](../operate/connect-remote-server.md) for setup and saved consent.
+For a Server using bearer authentication, supply its token while running setup, through the complete header in
+`POWERCONTEXT_OPENCODE_AUTHORIZATION` or the token in `POWERCONTEXT_CLIENT_API_TOKEN`:
+
+```bash
+export POWERCONTEXT_OPENCODE_AUTHORIZATION="Bearer $POWERCONTEXT_LOCAL_TOKEN"
+powercontext setup opencode
+```
+
+Setup saves the credential for the Server URL it configures in `$OPENCODE_CONFIG_DIR/powercontext/credentials.json`
+(by default, `~/.config/opencode/powercontext/credentials.json`), and the plugin sends it to that Server, so OpenCode
+needs no authorization export when it starts. The plugin ignores the saved credential when its Server URL differs from
+the one it was saved for, when the file is malformed, or when its POSIX permissions allow group or other access; it
+then sends no Authorization header. A complete `POWERCONTEXT_OPENCODE_AUTHORIZATION` header in the environment that
+starts OpenCode overrides the saved credential without changing it. Rerunning setup without a token keeps the saved
+credential; supplying a new token replaces it.
+
+Never put credentials in the URL. Plain HTTP is allowed on loopback by default; for non-loopback HTTP, explicitly set
+`POWERCONTEXT_OPENCODE_ALLOW_INSECURE_HTTP=true`. HTTPS certificate validation stays enabled. See
+[Connect to a remote Server](../operate/connect-remote-server.md) for setup and saved consent.
 Set `POWERCONTEXT_OPENCODE_CAPTURE_PROMPTS=false` when prompts must not be persisted as Source evidence.
 `POWERCONTEXT_OPENCODE_PROMPT_RECALL` defaults to `true`; set it to `false` to stop preparing and injecting context
 for each prompt. With recall off, the plugin also does not offer the `pc_prepare_context` tool; `pc_search` stays
@@ -151,6 +166,21 @@ powercontext doctor opencode
 
 The integration-specific doctor checks the OpenCode version, resolved plugin configuration, and the owned Skill.
 An unavailable Server does not block OpenCode and is checked separately by the default doctor command.
+
+## Remove the plugin
+
+```bash
+powercontext setup opencode --remove
+```
+
+This deletes the plugin and Skill that setup installed in the OpenCode configuration directory, the PowerContext entries
+in `tui.json` or `tui.jsonc`, any source checkout that setup cloned, the stored credential, and the saved OpenCode
+connection. Other entries and comments in that file stay. A checkout that anything else still links to stays: another
+entry in that file, a package in a DSH profile, or a Codex or Claude Code marketplace set up with `--source` pointing
+into it. So does any checkout while another agent's configuration can't be read, and the result names what kept it.
+Without the OpenCode CLI on `PATH`, removal cannot find the configuration directory; it still deletes the stored
+credential and the saved connection, and the result says what is left. See [CLI](../develop/interfaces.md#cli) for
+what removal keeps.
 
 ## Automatic input privacy
 
