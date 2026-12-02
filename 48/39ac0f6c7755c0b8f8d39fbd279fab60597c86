@@ -1,0 +1,21 @@
+desktop/VALIDATION.md
+  s_608daf1eb5517b::t_30800edf490cc8 4028-4043
+desktop/src-tauri/src/connections/compatibility.json
+  s_608daf1eb5517b::t_aaf7794446df08 2127-2148
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "4839ac0f6c7755c0b8f8d39fbd279fab60597c86",
+  "prompts": {},
+  "sessions": {
+    "s_608daf1eb5517b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22c2d-448c-70a3-81ba-b4bd147250dd",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Frey <370805886@qq.com>"
+    }
+  }
+}
