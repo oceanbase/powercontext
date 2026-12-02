@@ -18,11 +18,12 @@ use serde_json::json;
 use std::{os::unix::fs::PermissionsExt, process::Stdio, time::Duration};
 
 #[tokio::test]
-async fn core_bound_egress_never_starts_a_model_cli() {
-    for enforcing in [Some(true), Some(false), None] {
+async fn enforcing_or_unknown_core_never_starts_a_model_cli() {
+    for enforcing in [Some(true), None] {
         let directory = std::env::temp_dir().join(format!(
-            "pc-cli-enforcement-{}-{enforcing:?}",
-            std::process::id()
+            "pc-cli-enforcement-{}-{}",
+            std::process::id(),
+            enforcing.is_some()
         ));
         std::fs::create_dir_all(&directory).unwrap();
         let marker = directory.join("started");
@@ -36,9 +37,9 @@ async fn core_bound_egress_never_starts_a_model_cli() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let app=Router::new().route("/v1/capabilities",get(move ||async move {
-            Json(if let Some(enforcing) = enforcing {json!({"context_protection": {
+            Json(if enforcing.is_some() {json!({"context_protection": {
                 "check_versions":["powercontext.context-check.v1"],"payload_versions":["powercontext.model-json-payload.v1"],
-                "reuse_versions":[],"reuse_families":[],"enforcing":enforcing,
+                "reuse_versions":[],"reuse_families":[],"enforcing":true,
                 "limits":{"payload_bytes":1048576,"binding_bytes":8192,"prepared_contexts":16,
                     "dependencies":256,"send_seconds":60,"correlate_seconds":300}
             }})} else {json!({})})
@@ -50,27 +51,11 @@ async fn core_bound_egress_never_starts_a_model_cli() {
             .env("PC_GATEWAY_CORE_BASE", base)
             .env("PC_GATEWAY_LISTEN", "127.0.0.1:0")
             .env("PC_GATEWAY_SUBSCRIPTION", "claude")
-            .env("PC_GATEWAY_API_KEY", "gateway-key")
-            .env("PC_GATEWAY_CORE_TOKEN", "core-key")
             .env("CLAUDE_CLI_EXECUTABLE", &executable)
             .env("PC_GATEWAY_EVIDENCE", "off")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        if enforcing == Some(false) {
-            // v1.6.0 语义：Core 非 enforcing 时 Claude 允许降级启动，但启动期不拉 CLI。
-            let mut child = command.spawn().unwrap();
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            assert!(
-                child.try_wait().unwrap().is_none(),
-                "gateway exited for a non-enforcing Core"
-            );
-            child.kill().await.ok();
-            assert!(!marker.exists());
-            peer.abort();
-            std::fs::remove_dir_all(directory).unwrap();
-            continue;
-        }
         let result = tokio::time::timeout(Duration::from_secs(5), command.output())
             .await
             .unwrap()
@@ -79,7 +64,7 @@ async fn core_bound_egress_never_starts_a_model_cli() {
         assert_eq!(result.status.code(), Some(2));
         assert!(String::from_utf8(result.stderr)
             .unwrap()
-            .contains("Claude CLI has unobservable internal sends"));
+            .contains("Claude CLI requires confirmed non-enforcing Core"));
         assert!(!marker.exists());
         std::fs::remove_dir_all(directory).unwrap();
     }

@@ -30,7 +30,8 @@ pub fn load() -> Result<(SocketAddr, Option<String>), &'static str> {
         .map_err(|_| "PC_GATEWAY_LISTEN must be an IP address:port")?;
     let key = match std::env::var("PC_GATEWAY_API_KEY") {
         Ok(value) if !value.is_empty() => Some(value),
-        Ok(_) | Err(VarError::NotPresent) => None,
+        Ok(_) => return Err("PC_GATEWAY_API_KEY must be a nonempty Bearer token"),
+        Err(VarError::NotPresent) => None,
         Err(VarError::NotUnicode(_)) => {
             return Err("PC_GATEWAY_API_KEY must be a valid Bearer token")
         }

@@ -14,14 +14,9 @@
 
 //! 执行器核心：一次托管调用的状态机。
 //!
-//! ```text
-//! 宿主输入 ─► enrich ─► 渲染一次 ─► check(before_send)
-//!                                       ├─ allow(目标、binding、期限) ─► 验期限 ─► 发送同一载荷
-//!                                       │                                  ├─ Delivered ─► check(before_release)
-//!                                       │                                  ├─ NotSent ─► 重准入后重试
-//!                                       │                                  └─ Indeterminate ─► 不重试
-//!                                       └─ block/withhold/error ─► 零发送
-//! ```
+//! Required mode binds Core approval to each actual destination and final payload.
+//! Compatible mode retains explicitly configured URLs and the host-requested,
+//! non-enforcing-only memory-free degradation path. Uncertain sends never retry.
 
 use crate::evidence::CallRecorder;
 use crate::lifecycle::Execution;
@@ -54,15 +49,27 @@ use std::sync::{
 };
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DegradePolicy {
+    #[default]
+    Pause,
+    PassthroughWithoutMemory,
+}
+
 /// 宿主交给执行器的完整输入。
 pub struct ManagedCall {
     pub scope_id: String,
     pub target_profile: String,
     pub request: CanonicalRequest,
     pub target_protocol: String,
+    /// Explicitly configured local upstream target. Used as the send destination
+    /// only when the Core verdict predates target binding (no approved endpoint);
+    /// when Core approves an endpoint it wins, and this value is not consulted.
+    pub target_url: String,
     /// A subscription credential may only accompany its own approved destination.
     pub credential_target: Option<String>,
     pub headers: Vec<(String, String)>,
+    pub degrade_policy: DegradePolicy,
     pub inject_context: bool,
     /// 注入时同时请求代码证据（默认关）。
     pub include_code: bool,
@@ -98,6 +105,11 @@ pub enum ManagedOutcome {
         attempts: u32,
     },
     GatePaused(String),
+    Degraded {
+        status: u16,
+        content_type: String,
+        body: bytes::Bytes,
+    },
     /// 准入已过期（valid_until 超窗）：零发送或零释放，可安全重走完整流程。
     AdmissionExpired,
     /// Local work stopped; sending facts do not imply remote rollback or permission to retry.
@@ -130,6 +142,7 @@ impl ManagedOutcome {
             Self::SendIndeterminate => ExecutionTerminal::SendIndeterminate,
             Self::NotSent { .. } => ExecutionTerminal::NotSent,
             Self::GatePaused(_) => ExecutionTerminal::GatePaused,
+            Self::Degraded { .. } => ExecutionTerminal::Degraded,
             Self::AdmissionExpired => ExecutionTerminal::AdmissionExpired,
             Self::Stopped { reason, .. } => ExecutionTerminal::Stopped(*reason),
         }
@@ -161,6 +174,7 @@ pub struct Executor<G, T> {
     source_tokens: usize,
     capture_batch: Option<usize>,
     require_privacy_coverage: bool,
+    require_target_binding: bool,
     prefixes: PrefixStore,
     turn_counters: TurnCounters,
 }
@@ -189,7 +203,9 @@ impl ModelAdmission {
 /// 单次发送尝试的准入凭证。
 struct Admission {
     binding: String,
-    target_endpoint: String,
+    /// `None` when the Core verdict predates target binding: the send falls back
+    /// to `ManagedCall::target_url` (an explicitly configured local target).
+    target_endpoint: Option<String>,
     /// 截止时间（Unix 毫秒）。解析失败 = 0 = 立即过期（fail-closed，
     /// 不能因无法解析就当作没有截止时间照常发送）。
     valid_until_ms: u64,
@@ -201,23 +217,44 @@ impl Admission {
         result: &ContextCheckResult,
         protocol: &str,
         credential_target: Option<&str>,
+        target_url: &str,
         require_privacy_coverage: bool,
+        require_target_binding: bool,
     ) -> Result<Self, ManagedOutcome> {
         let (binding, valid_until_ms) =
             validate_allow(result, CheckPhase::BeforeSend, require_privacy_coverage)?;
-        let target_endpoint = approved_target(result, protocol)?;
-        if let Some(credential_target) = credential_target {
-            let credential_url = reqwest::Url::parse(credential_target)
-                .map_err(|_| ManagedOutcome::GatePaused("credential_target_mismatch".into()))?;
-            if credential_url != target_endpoint {
-                return Err(ManagedOutcome::GatePaused(
-                    "credential_target_mismatch".into(),
-                ));
+        let target_endpoint = match approved_target(result, protocol)? {
+            Some(endpoint) => {
+                // A subscription credential may only accompany its declared
+                // destination, so it is asserted against the Core-approved
+                // endpoint. Plain routes pass no credential target: in `bound`
+                // posture Core is the only destination source.
+                if let Some(credential_target) = credential_target {
+                    let credential_url = reqwest::Url::parse(credential_target).map_err(|_| {
+                        ManagedOutcome::GatePaused("credential_target_mismatch".into())
+                    })?;
+                    if credential_url != endpoint {
+                        return Err(ManagedOutcome::GatePaused(
+                            "credential_target_mismatch".into(),
+                        ));
+                    }
+                }
+                Some(endpoint.to_string())
             }
-        }
+            None => {
+                // Core predates target binding: send only to an explicitly
+                // configured local target. Never to a generic placeholder.
+                if require_target_binding || target_url.is_empty() {
+                    return Err(ManagedOutcome::GatePaused(
+                        "unbound_send_without_local_target".into(),
+                    ));
+                }
+                None
+            }
+        };
         Ok(Self {
             binding,
-            target_endpoint: target_endpoint.to_string(),
+            target_endpoint,
             valid_until_ms,
         })
     }
@@ -240,12 +277,20 @@ where
             source_tokens: crate::transcript::MAX_SOURCE_TOKENS,
             capture_batch: Some(128),
             require_privacy_coverage: true,
+            require_target_binding: false,
             prefixes: PrefixStore::default(),
             turn_counters: TurnCounters::default(),
         }
     }
 
-    /// Permanently prevent new model attempts, including retries.
+    /// Enforce Core target resolution on initial and retry admission, independently
+    /// of the host's local URL. Required mode never permits degraded sends.
+    pub fn with_target_binding(mut self, required: bool) -> Self {
+        self.require_target_binding = required;
+        self
+    }
+
+    /// Permanently prevent new model attempts, including retries and degraded sends.
     /// Already handed-off work may finish under its original lifecycle. Service draining
     /// can close this boundary without introducing another retry algorithm.
     pub fn close_model_admission(&self) {
@@ -408,7 +453,8 @@ where
             return stop;
         }
         let mut call = call;
-        // 注入前的请求仅用于回合标识与沉淀，不能替代渲染后提交 Core 检查的载荷。
+        // Preserve the uninjected request for replay, capture and explicitly permitted
+        // compatible-mode degradation. Prepared memory must never enter that fallback.
         let pristine_request = call.request.clone();
         // 回合类型只由原始请求尾部决定；在重放与准备之前判定一次，供证据、计数与召回决策共用。
         let kind = turn_kind(&pristine_request, renderer.message_list_key());
@@ -488,13 +534,27 @@ where
                 return stop;
             }
             let admission = match checked {
+                Err(GateError::GateUnavailable(_))
+                    if !self.require_target_binding
+                        && !self.require_privacy_coverage
+                        && !call.target_url.is_empty()
+                        && call.degrade_policy == DegradePolicy::PassthroughWithoutMemory =>
+                {
+                    call.request = pristine_request.clone();
+                    call.prepared_contexts.clear();
+                    return self
+                        .degraded_send(&call, renderer, evidence, execution, recording)
+                        .await;
+                }
                 Err(e) => return ManagedOutcome::GatePaused(classify_gate_error(e)),
                 Ok(result) => match result.decision {
                     CheckDecision::Allow => match Admission::from_allowed(
                         &result,
                         &call.target_protocol,
                         call.credential_target.as_deref(),
+                        &call.target_url,
                         self.require_privacy_coverage,
+                        self.require_target_binding,
                     ) {
                         Ok(admission) => admission,
                         Err(outcome) => return outcome,
@@ -548,7 +608,10 @@ where
                 let send = AdmittedSend {
                     binding: current.binding.clone(),
                     payload: payload.bytes.clone(),
-                    target_url: current.target_endpoint.clone(),
+                    target_url: current
+                        .target_endpoint
+                        .clone()
+                        .unwrap_or_else(|| call.target_url.clone()),
                     headers: call.headers.clone(),
                     stream: call.request.stream,
                 };
@@ -602,7 +665,9 @@ where
                                     &r,
                                     &call.target_protocol,
                                     call.credential_target.as_deref(),
+                                    &call.target_url,
                                     self.require_privacy_coverage,
+                                    self.require_target_binding,
                                 ) {
                                     Ok(admission) => admission,
                                     Err(outcome) => return outcome,
@@ -1112,6 +1177,77 @@ where
             },
         });
     }
+    /// P1-3：降级直通用 pristine 请求（不含注入）重新渲染再发送。
+    async fn degraded_send<R: WireRenderer>(
+        &self,
+        call: &ManagedCall,
+        renderer: &R,
+        evidence: &dyn EvidenceSink,
+        execution: &mut Execution,
+        recording: &mut CallRecorder<'_>,
+    ) -> ManagedOutcome {
+        if let Err(stop) = execution.checkpoint() {
+            return stop;
+        }
+        evidence.record_not_sent(0, "degraded_passthrough");
+        let payload = match renderer.render(&call.request, None) {
+            Ok(p) => p,
+            Err(e) => {
+                return ManagedOutcome::Blocked {
+                    reason_codes: vec![format!("render_failed:{e}")],
+                }
+            }
+        };
+        if payload.bytes.len() > self.max_input_bytes {
+            return ManagedOutcome::Blocked {
+                reason_codes: vec!["request_payload_too_large".into()],
+            };
+        }
+        let send = AdmittedSend {
+            binding: "degraded-passthrough".into(),
+            payload: payload.bytes,
+            target_url: call.target_url.clone(),
+            headers: call.headers.clone(),
+            stream: call.request.stream,
+        };
+        let outcome = match self.send_attempt(send, execution, recording).await {
+            Ok(outcome) => outcome,
+            Err(stop) => return stop,
+        };
+        match outcome {
+            SendOutcome::Delivered(raw) => {
+                recording.received(&raw);
+                execution.model_send(ModelSendState::ResponseReceived);
+                let raw = match restore_protocol_response(&call.request, renderer, raw) {
+                    Ok(raw) => raw,
+                    Err(outcome) => return outcome,
+                };
+                ManagedOutcome::Degraded {
+                    status: raw.status,
+                    content_type: raw.content_type,
+                    body: raw.body,
+                }
+            }
+            SendOutcome::IncompleteResponse {
+                reason,
+                status,
+                response_first_byte_ms,
+            } => {
+                recording.incomplete_response(&reason, status, response_first_byte_ms);
+                indeterminate_outcome(reason)
+            }
+            SendOutcome::Indeterminate(reason) => {
+                recording.indeterminate(&reason);
+                indeterminate_outcome(reason)
+            }
+            SendOutcome::NotSent(reason) => {
+                recording.not_sent(&reason);
+                execution.model_send(ModelSendState::DefinitelyNotSent);
+                evidence.record_not_sent(1, &reason.to_string());
+                ManagedOutcome::NotSent { attempts: 1 }
+            }
+        }
+    }
 }
 
 fn restore_protocol_response<R: WireRenderer>(
@@ -1204,19 +1340,26 @@ fn validate_allow(
     Ok((binding.to_string(), deadline))
 }
 
-/// An allow without the Core-derived endpoint and matching renderer protocol is not a send plan.
+/// An allow with the Core-derived endpoint must also carry the matching renderer
+/// protocol. A verdict with neither endpoint nor protocol predates target binding
+/// and is sent only to the explicitly configured local target (checked by caller).
 fn approved_target(
     result: &ContextCheckResult,
     protocol: &str,
-) -> Result<reqwest::Url, ManagedOutcome> {
+) -> Result<Option<reqwest::Url>, ManagedOutcome> {
+    let Some(url) = result.target_endpoint.as_deref() else {
+        if result.target_protocol.is_some() {
+            return Err(ManagedOutcome::GatePaused(
+                "malformed_verdict: missing approved target".into(),
+            ));
+        }
+        return Ok(None);
+    };
     if result.target_protocol.as_deref() != Some(protocol) {
         return Err(ManagedOutcome::GatePaused(
             "malformed_verdict: target protocol mismatch".into(),
         ));
     }
-    let url = result.target_endpoint.as_deref().ok_or_else(|| {
-        ManagedOutcome::GatePaused("malformed_verdict: missing approved target".into())
-    })?;
     let parsed = reqwest::Url::parse(url).map_err(|_| {
         ManagedOutcome::GatePaused("malformed_verdict: invalid approved target".into())
     })?;
@@ -1231,7 +1374,7 @@ fn approved_target(
             "malformed_verdict: unsafe approved target".into(),
         ));
     }
-    Ok(parsed)
+    Ok(Some(parsed))
 }
 
 fn classify_gate_error(e: GateError) -> String {

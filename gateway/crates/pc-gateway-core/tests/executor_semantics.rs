@@ -15,8 +15,9 @@
 //! PR #2264 失败语义表的状态机级验证（真实契约形态）。
 
 use pc_gateway_core::{
-    ExecutionState, ExecutionTerminal, Executor, GateClient, GateError, LifecycleStopReason,
-    ManagedCall, ManagedOutcome, ModelSendState, RequestControl, TurnCounterSnapshot,
+    DegradePolicy, ExecutionState, ExecutionTerminal, Executor, GateClient, GateError,
+    LifecycleStopReason, ManagedCall, ManagedOutcome, ModelSendState, RequestControl,
+    TurnCounterSnapshot,
 };
 use pc_gateway_evidence::{BufferedEvidenceSink, NoopEvidenceSink};
 use pc_gateway_protocol::{
@@ -273,6 +274,7 @@ fn result(phase: CheckPhase, decision: CheckDecision, reasons: &[&str]) -> Conte
 
 fn call() -> ManagedCall {
     ManagedCall {
+        degrade_policy: pc_gateway_core::DegradePolicy::Pause,
         scope_id: "project:test".into(),
         target_profile: "openai:test".into(),
         request: CanonicalRequest {
@@ -301,6 +303,7 @@ fn call() -> ManagedCall {
             token_limit_field: None,
         },
         target_protocol: "openai-chat".into(),
+        target_url: "http://upstream.invalid/v1/chat/completions".into(),
         credential_target: None,
         headers: vec![("authorization".into(), "Bearer secret".into())],
         inject_context: false,
@@ -1050,8 +1053,16 @@ async fn missing_or_mismatched_core_target_never_sends() {
             2,
         );
         let evidence = BufferedEvidenceSink::new();
+        let mut request = call();
+        request.target_url = "http://legacy.invalid/v1/chat/completions".into();
         let outcome = executor
-            .run(request_control(), call(), &RendererRef(renderer), &evidence)
+            .with_target_binding(true)
+            .run(
+                request_control(),
+                request,
+                &RendererRef(renderer),
+                &evidence,
+            )
             .await;
         assert!(matches!(outcome, ManagedOutcome::GatePaused(_)));
         assert!(transport.destinations.lock().unwrap().is_empty());
@@ -1167,17 +1178,14 @@ async fn definite_not_sent_retry_uses_the_newly_approved_destination() {
 
 #[tokio::test]
 async fn retry_without_a_valid_target_never_reuses_the_previous_admission() {
-    for (endpoint, protocol) in [
-        (None, None),
-        (None, Some("openai-chat".into())),
-        (
-            Some("http://upstream.invalid/v1/chat/completions".into()),
-            Some("openai-responses".into()),
-        ),
-    ] {
+    for missing_target in [true, false] {
         let mut retry = result(CheckPhase::BeforeSend, CheckDecision::Allow, &[]);
-        retry.target_endpoint = endpoint;
-        retry.target_protocol = protocol;
+        if missing_target {
+            retry.target_endpoint = None;
+            retry.target_protocol = None;
+        } else {
+            retry.target_protocol = Some("openai-responses".into());
+        }
         let (executor, renderer, transport, _) = harness(
             vec![
                 Ok(result(CheckPhase::BeforeSend, CheckDecision::Allow, &[])),
@@ -1188,10 +1196,13 @@ async fn retry_without_a_valid_target_never_reuses_the_previous_admission() {
             )],
             2,
         );
+        let mut request = call();
+        request.target_url = "http://legacy.invalid/v1/chat/completions".into();
         let outcome = executor
+            .with_target_binding(true)
             .run(
                 request_control(),
-                call(),
+                request,
                 &RendererRef(renderer),
                 &NoopEvidenceSink,
             )
@@ -4524,6 +4535,7 @@ async fn rendered_capacity_includes_prepared_context_and_replay() {
             .run(
                 control,
                 ManagedCall {
+                    degrade_policy: pc_gateway_core::DegradePolicy::Pause,
                     inject_context: true,
                     conversation_id: Some("capacity-test".into()),
                     ..call()
@@ -5067,4 +5079,255 @@ async fn distinct_large_terminal_records_keep_independent_atomic_batches() {
         metadata[first_parts[0]]["turn_digest"],
         metadata[first_parts[1]]["turn_digest"]
     );
+}
+
+#[tokio::test]
+async fn legacy_passthrough_is_non_enforcing_only_and_never_bypasses_required_binding() {
+    for (enforcing, required, sends) in [(false, false, 1), (true, false, 0), (false, true, 0)] {
+        let (executor, renderer, transport, _) = harness(
+            vec![Err(GateError::GateUnavailable("unavailable".into()))],
+            vec![raw_response()],
+            2,
+        );
+        let mut request = call();
+        request.target_url = "http://legacy.invalid/v1/chat/completions".into();
+        request.degrade_policy = pc_gateway_core::DegradePolicy::PassthroughWithoutMemory;
+        let outcome = executor
+            .with_core_enforcement(enforcing)
+            .with_target_binding(required)
+            .run(
+                request_control(),
+                request,
+                &RendererRef(renderer),
+                &NoopEvidenceSink,
+            )
+            .await;
+        assert_eq!(transport.sends.lock().unwrap().len(), sends);
+        if sends == 1 {
+            assert!(matches!(outcome, ManagedOutcome::Degraded { .. }));
+        } else {
+            assert!(matches!(outcome, ManagedOutcome::GatePaused(_)));
+        }
+    }
+}
+
+fn legacy_call(degrade: DegradePolicy) -> ManagedCall {
+    let mut request = call();
+    request.target_url = "http://legacy.invalid/v1/chat/completions".into();
+    request.degrade_policy = degrade;
+    request
+}
+
+#[tokio::test]
+async fn degraded_and_checked_sends_preserve_their_transport_facts() {
+    for degraded in [false, true] {
+        for send_state in [
+            ModelSendState::DefinitelyNotSent,
+            ModelSendState::PossiblySent,
+            ModelSendState::ResponseReceived,
+        ] {
+            let send = match send_state {
+                ModelSendState::DefinitelyNotSent => {
+                    SendOutcome::NotSent(pc_gateway_transport::NotSentReason::ConnectRefused)
+                }
+                ModelSendState::PossiblySent => SendOutcome::Indeterminate(
+                    pc_gateway_transport::SendIndeterminateReason::LostAfterHandoff,
+                ),
+                _ => raw_response(),
+            };
+            let (executor, renderer, transport, _) = harness(
+                if degraded {
+                    vec![Err(GateError::GateUnavailable("offline".into()))]
+                } else {
+                    vec![
+                        Ok(result(CheckPhase::BeforeSend, CheckDecision::Allow, &[])),
+                        Ok(result(CheckPhase::BeforeRelease, CheckDecision::Allow, &[])),
+                    ]
+                },
+                vec![send],
+                1,
+            );
+            let control = request_control();
+            let observer = control.observation();
+            let outcome = executor
+                .with_core_enforcement(false)
+                .run(
+                    control,
+                    legacy_call(if degraded {
+                        DegradePolicy::PassthroughWithoutMemory
+                    } else {
+                        DegradePolicy::Pause
+                    }),
+                    &RendererRef(renderer),
+                    &NoopEvidenceSink,
+                )
+                .await;
+            let terminal = match outcome {
+                ManagedOutcome::NotSent { attempts: 1 } => ExecutionTerminal::NotSent,
+                ManagedOutcome::SendIndeterminate => ExecutionTerminal::SendIndeterminate,
+                ManagedOutcome::Degraded { .. } if degraded => ExecutionTerminal::Degraded,
+                ManagedOutcome::Released { .. } if !degraded => {
+                    ExecutionTerminal::ReleaseAuthorized
+                }
+                unexpected => panic!("unexpected outcome: {unexpected:?}"),
+            };
+            assert_eq!(observer.snapshot().model_send, send_state);
+            assert_eq!(
+                observer.snapshot().execution,
+                ExecutionState::Finished(terminal)
+            );
+            assert_eq!(transport.sends.lock().unwrap().len(), 1);
+        }
+    }
+}
+
+#[tokio::test]
+async fn gate_unavailable_degrades_when_allowed() {
+    let (executor, renderer, transport, _g) = harness(
+        vec![Err(GateError::GateUnavailable("down".into()))],
+        vec![raw_response()],
+        2,
+    );
+    let evidence = BufferedEvidenceSink::new();
+    let outcome = executor
+        .with_core_enforcement(false)
+        .run(
+            request_control(),
+            legacy_call(DegradePolicy::PassthroughWithoutMemory),
+            &RendererRef(renderer.clone()),
+            &evidence,
+        )
+        .await;
+    assert!(matches!(outcome, ManagedOutcome::Degraded { .. }));
+    assert_eq!(evidence.not_sent().len(), 1);
+    assert_eq!(transport.sends.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn block_does_not_degrade() {
+    let (executor, renderer, transport, _g) = harness(
+        vec![Ok(result(
+            CheckPhase::BeforeSend,
+            CheckDecision::Block,
+            &["privacy.denied"],
+        ))],
+        vec![raw_response()],
+        2,
+    );
+    let outcome = executor
+        .with_core_enforcement(false)
+        .run(
+            request_control(),
+            legacy_call(DegradePolicy::PassthroughWithoutMemory),
+            &RendererRef(renderer.clone()),
+            &NoopEvidenceSink,
+        )
+        .await;
+    assert!(matches!(outcome, ManagedOutcome::Blocked { .. }));
+    assert_eq!(transport.sends.lock().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn malformed_gate_never_degrades_even_with_passthrough() {
+    // Core 可达但返回畸形响应：不是"不可用"，绝不允许降级直通（fail-closed）。
+    let (executor, renderer, transport, _g) = harness(
+        vec![Err(GateError::Malformed("garbage response".into()))],
+        vec![raw_response()],
+        2,
+    );
+    let outcome = executor
+        .with_core_enforcement(false)
+        .run(
+            request_control(),
+            legacy_call(DegradePolicy::PassthroughWithoutMemory),
+            &RendererRef(renderer.clone()),
+            &NoopEvidenceSink,
+        )
+        .await;
+    assert!(
+        matches!(outcome, ManagedOutcome::GatePaused(_)),
+        "Malformed 必须暂停"
+    );
+    assert_eq!(transport.sends.lock().unwrap().len(), 0, "零发送");
+}
+
+#[tokio::test]
+async fn degraded_send_carries_no_injected_memory() {
+    // reviewer 探针复现：prepare 返回 PRIVATE_MEMORY_2307 → check 挂 → Passthrough
+    // → 上游收到的请求不含注入内容（P1-3）。
+    let (executor, renderer, transport, gate) = harness(
+        vec![Err(GateError::GateUnavailable("core down".into()))],
+        vec![raw_response()],
+        2,
+    );
+    *gate.prepare_result.lock().unwrap() = Some(Ok(reuse_result(
+        "BEGIN_POWERCONTEXT_PREPARED_CONTEXT_V1\nPRIVATE_MEMORY_2307\nEND_POWERCONTEXT_PREPARED_CONTEXT_V1",
+    )));
+    let mut c = legacy_call(DegradePolicy::PassthroughWithoutMemory);
+    c.inject_context = true;
+    let outcome = executor
+        .with_core_enforcement(false)
+        .run(
+            request_control(),
+            c,
+            &RendererRef(renderer.clone()),
+            &NoopEvidenceSink,
+        )
+        .await;
+    assert!(matches!(outcome, ManagedOutcome::Degraded { .. }));
+    // 关键断言：发送的字节不含注入标记（降级必须用原始请求）
+    let sent_bytes = &transport.sends.lock().unwrap()[0];
+    let sent_str = String::from_utf8(sent_bytes.to_vec()).unwrap();
+    assert!(
+        !sent_str.contains("PRIVATE_MEMORY_2307"),
+        "降级载荷不得包含注入内容: {sent_str}"
+    );
+    assert!(sent_str.contains("hello"), "原始用户文本必须在: {sent_str}");
+}
+
+#[tokio::test]
+async fn gate_rejected_does_not_degrade() {
+    // P2：Core 可达但返回 401/403/422（明确拒绝）→ 不降级（不是"不可达"）。
+    let (executor, renderer, transport, _gate) = harness(
+        vec![Err(GateError::GateRejected(403))],
+        vec![raw_response()],
+        2,
+    );
+    let outcome = executor
+        .with_core_enforcement(false)
+        .run(
+            request_control(),
+            legacy_call(DegradePolicy::PassthroughWithoutMemory),
+            &RendererRef(renderer.clone()),
+            &NoopEvidenceSink,
+        )
+        .await;
+    assert!(
+        matches!(outcome, ManagedOutcome::GatePaused(ref m) if m.contains("403")),
+        "Core 403 拒绝必须暂停，不降级。实际: {outcome:?}"
+    );
+    assert_eq!(transport.sends.lock().unwrap().len(), 0, "零发送");
+}
+
+#[tokio::test]
+async fn a_degraded_delivery_is_never_captured() {
+    let (executor, renderer, transport, gate) = harness(
+        vec![Err(GateError::GateUnavailable("down".into()))],
+        vec![chat_final_response("unchecked answer")],
+        2,
+    );
+    let mut c = legacy_call(DegradePolicy::PassthroughWithoutMemory);
+    c.sediment = true;
+    let outcome = executor
+        .with_core_enforcement(false)
+        .run(
+            request_control(),
+            c,
+            &RendererRef(renderer.clone()),
+            &NoopEvidenceSink,
+        )
+        .await;
+    assert!(matches!(outcome, ManagedOutcome::Degraded { .. }));
+    assert_eq!(transport.sends.lock().unwrap().len(), 1);
+    assert!(gate.captured.lock().unwrap().is_empty());
 }

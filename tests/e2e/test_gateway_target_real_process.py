@@ -195,6 +195,7 @@ async def test_real_gateway_sends_only_to_core_approved_a_and_never_to_b(tmp_pat
             environment.update({
                 "PC_GATEWAY_CORE_BASE": f"http://127.0.0.1:{core_port}",
                 "PC_GATEWAY_CORE_TOKEN": "transport-admin",
+                "PC_GATEWAY_TARGET_BINDING": "required",
                 "PC_GATEWAY_LISTEN": f"127.0.0.1:{gateway_port}",
                 "PC_GATEWAY_UPSTREAM_PROFILE": "model",
                 "PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES": "model",
@@ -353,6 +354,8 @@ async def test_legacy_gateway_destination_configuration_still_starts():
 async def test_gateway_rejects_unsafe_credentials_before_listening(gateway_key, core_token, listen_host, reason):
     environment = {key: value for key, value in os.environ.items() if not key.startswith("PC_GATEWAY_")}
     environment["PC_GATEWAY_LISTEN"] = f"{listen_host}:{_free_port()}"
+    if gateway_key == core_token and gateway_key is not None:
+        environment["PC_GATEWAY_TARGET_BINDING"] = "required"
     if gateway_key is not None:
         environment["PC_GATEWAY_API_KEY"] = gateway_key
     if core_token is not None:
@@ -393,12 +396,15 @@ async def test_gateway_starts_for_diagnostics_without_a_core_token():
 
 
 @pytest.mark.anyio
-async def test_unbound_real_core_keeps_uds_forwarding_but_sends_no_model_bytes(tmp_path):
+@pytest.mark.parametrize("shared_credentials", [False, True])
+async def test_legacy_real_core_keeps_model_routes_and_uds_forwarding(tmp_path, shared_credentials):
     received: list[bytes] = []
 
     async def upstream(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         received.append(await reader.read(65536))
-        writer.write(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        writer.write(
+            b'HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: 19\r\nConnection: close\r\n\r\n{"error":"fixture"}'
+        )
         await writer.drain()
         writer.close()
         await writer.wait_closed()
@@ -409,7 +415,18 @@ async def test_unbound_real_core_keeps_uds_forwarding_but_sends_no_model_bytes(t
     settings = original.model_copy(
         update={
             "access": original.access.model_copy(update={"mode": "disabled"}),
-            "inference": InferenceConfig(protection=InferenceProtectionConfig(mode="disabled")),
+            "inference": InferenceConfig(
+                protection=InferenceProtectionConfig(
+                    mode="disabled",
+                    targets={
+                        "default": UpstreamProfile(
+                            endpoint=f"http://127.0.0.1:{provider_port}/v1/chat/completions",
+                            model="test",
+                            protocol="openai-chat",
+                        )
+                    },
+                )
+            ),
         }
     )
     await asyncio.to_thread(prepare_server_database, settings)
@@ -427,6 +444,10 @@ async def test_unbound_real_core_keeps_uds_forwarding_but_sends_no_model_bytes(t
                     await core_task
                 await asyncio.sleep(0.05)
             assert core.started
+            async with httpx.AsyncClient(
+                transport=httpx.AsyncHTTPTransport(uds=uds), base_url="http://core", trust_env=False
+            ) as core_client:
+                scope = await _create_scope(core_client, "gateway-legacy-compatible")
             gateway_port = _free_port()
             environment = {
                 key: value
@@ -437,10 +458,14 @@ async def test_unbound_real_core_keeps_uds_forwarding_but_sends_no_model_bytes(t
                 "PC_GATEWAY_CORE_UDS": uds,
                 "PC_GATEWAY_LISTEN": f"127.0.0.1:{gateway_port}",
                 "PC_GATEWAY_API_KEY": "gateway-key",
+                "PC_GATEWAY_DEFAULT_SCOPE": scope,
+                "PC_GATEWAY_INJECTION": "off",
                 "PC_GATEWAY_UPSTREAM_URL_CHAT": f"http://127.0.0.1:{provider_port}/v1/chat/completions",
                 "PC_GATEWAY_UPSTREAM_URL_RESPONSES": f"http://127.0.0.1:{provider_port}/v1/responses",
                 "PC_GATEWAY_UPSTREAM_API_KEY": "provider-key",
             })
+            if shared_credentials:
+                environment["PC_GATEWAY_CORE_TOKEN"] = "gateway-key"  # noqa: S105 - synthetic shared legacy credential
             process = await asyncio.create_subprocess_exec(
                 str(GATEWAY_BINARY),
                 env=environment,
@@ -459,11 +484,13 @@ async def test_unbound_real_core_keeps_uds_forwarding_but_sends_no_model_bytes(t
                         json=body,
                     )
                     assert response.status_code == 503, response.text
+                    assert response.json() == {"error": "fixture"}
                 forwarded = await client.get("/v1/capabilities")
                 assert forwarded.status_code == 200, forwarded.text
                 assert "powercontext.context-target.v1" not in forwarded.json()["context_protection"]["check_versions"]
                 assert (await client.get("/healthz")).status_code == 200
-            assert received == []
+            assert len(received) == 2
+            assert all(b"Bearer provider-key" in request for request in received)
         finally:
             if process is not None and process.returncode is None:
                 process.terminate()

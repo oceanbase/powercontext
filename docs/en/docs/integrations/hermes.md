@@ -198,10 +198,10 @@ assembles the assistant's text from a terminal stream and captures the completed
 
 ### Choose the Core target
 
-Core needs a target for the profile that `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` names, in every privacy mode, including
-`disabled`. Set that variable to the Responses profile containing Hermes' approved endpoint, model and protocol. Without
-that profile, Core withholds each request with `target_unsupported`, and the gateway returns HTTP 400 for every turn.
-See [Configure a supported target](../operate/inference-protection.md#configure-a-supported-target).
+Core needs a target for the profile that `PC_GATEWAY_UPSTREAM_PROFILE` names (`default` unless set), in every privacy
+mode, including `disabled`. Without one, Core withholds each request with `target_unsupported`, and the gateway returns
+HTTP 400 for every turn. See
+[Configure a supported target](../operate/inference-protection.md#configure-a-supported-target).
 
 Hermes 0.20.4 sends `store: false` and `prompt_cache_key` on every Responses request to a custom endpoint, and
 `max_output_tokens` only when `model.max_tokens` is set. An enforcing Core admits its requests when:
@@ -221,12 +221,14 @@ discovers the mode at startup. See [Context reuse and final admission](../operat
 
 ### Configure the gateway
 
-- Set `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` to the Core profile for Hermes' Responses route. Legacy `PC_GATEWAY_UPSTREAM_URL*` values are still accepted for 1.6.0 parity; in `bound` posture they are ignored (Core is the only destination source) and may be removed. Set `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` to
-  the provider key, `PC_GATEWAY_API_KEY` to the key Hermes sends, `PC_GATEWAY_CORE_TOKEN` to the Gateway service
-  credential, and `PC_GATEWAY_SEDIMENT=on`. Core access control must be `enforced` for Core-bound; grant the service identity
-  `server.observer`, and on every Scope that requests select with `X-PowerContext-Scope-ID`, not only on
-  `PC_GATEWAY_DEFAULT_SCOPE`, grant `gateway.user` and, when capture is enabled, `scope.contributor`. See
-  [Gateway model destination](../operate/deploy-server.md#gateway-model-destination) for the binding commands.
+- Set `PC_GATEWAY_UPSTREAM_URL_RESPONSES` and `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` to the provider's Responses
+  endpoint and key, `PC_GATEWAY_API_KEY` to the key Hermes sends, and `PC_GATEWAY_SEDIMENT=on`.
+- When Core enforces authentication, set `PC_GATEWAY_CORE_TOKEN` to an authenticated service identity. Grant it
+  `server.observer` on the Server resource for `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID` (default `powercontext`),
+  and, when capture is enabled, `scope.contributor` (which includes `scope.read`) on `PC_GATEWAY_DEFAULT_SCOPE`
+  and on every Scope that requests select with `X-PowerContext-Scope-ID`. Otherwise `scope.viewer` is sufficient for
+  the gateway's read-side calls. See
+  [Gateway authentication boundaries](../operate/deploy-server.md#gateway-authentication-boundaries).
 - The gateway prepares and captures in the Scope that a request selects with `X-PowerContext-Scope-ID`, and uses
   `PC_GATEWAY_DEFAULT_SCOPE` when the header is absent. Use the Scope that `hermes powercontext status` prints as
   `scope_id`, or set the provider's `scope_id` to an existing Scope and use that one. Set `PC_GATEWAY_DEFAULT_SCOPE`
@@ -262,8 +264,58 @@ discovers the mode at startup. See [Context reuse and final admission](../operat
   not available. A compression rebuilds Hermes' system prompt and rewrites the history, so afterwards the gateway can
   infer a new conversation and prepare again.
 - Auxiliary requests that Hermes sends to the same provider, such as a title or a compression summary, carry their own
-  prompt, so the gateway infers a separate conversation for each and prepares it. With `PC_GATEWAY_SEDIMENT=on` it also
-  captures the completed response as a turn.
+  prompt. Unless they are marked, the gateway infers a separate conversation for each and prepares it, and with
+  `PC_GATEWAY_SEDIMENT=on` it also captures the completed response as a turn. Hermes 0.22.7 or newer can mark its title
+  and compression requests, as the next step shows. Older Hermes sends them unmarked.
+- With Hermes 0.22.7 or newer, mark the title and compression requests with `X-PowerContext-Turn: internal`. The
+  gateway then does not count them as turns: it does not prepare or inject context for them, add its cost guidance, or
+  capture them. Core still checks them. Add a second entry for the gateway that carries the marker, and route the two
+  auxiliary tasks through it:
+
+  ```yaml
+  providers:
+    powercontext-gateway:
+      api: http://127.0.0.1:8787/gateway/v1
+      key_env: PC_GATEWAY_KEY
+      transport: codex_responses
+      extra_headers:
+        X-PowerContext-Scope-ID: <scope-id>
+    powercontext-gateway-internal:
+      api: http://127.0.0.1:8787/gateway/v1
+      key_env: PC_GATEWAY_KEY
+      transport: codex_responses
+      extra_headers:
+        X-PowerContext-Scope-ID: <scope-id>
+        X-PowerContext-Turn: internal
+
+  auxiliary:
+    title_generation:
+      provider: powercontext-gateway-internal
+    compression:
+      provider: powercontext-gateway-internal
+  ```
+
+  Hermes builds the client for a task's named provider with that entry's `extra_headers`. The agent's model client
+  takes the `extra_headers` of the first entry for its URL that declares any. Keep `powercontext-gateway` first and give
+  it its own `extra_headers`, as shown; otherwise every model request carries the marker, and the gateway prepares and
+  captures nothing. Do not put the marker in `model.extra_headers`, which Hermes adds to every client it builds.
+  Hermes' other auxiliary tasks that use the main model stay unmarked.
+- With Hermes 0.22.7 or newer, the background review (`auxiliary.background_review`, on by default) runs after a turn
+  when a memory or skill review is due (by default every 10 user turns for memory, or 10 tool iterations for skills).
+  It replays the conversation with a review prompt through the agent's own client, so it carries the main entry's
+  headers. The gateway therefore treats it as a turn of that conversation: it prepares and injects context for it and,
+  with `PC_GATEWAY_SEDIMENT=on`, captures it. Pointing `auxiliary.background_review.provider` at the internal entry
+  does not mark it. To keep reviews out of the gateway's preparation and capture, turn them off in the `auxiliary`
+  section:
+
+  ```yaml
+  auxiliary:
+    background_review:
+      enabled: false
+  ```
+
+  This also turns off Hermes' automatic memory and skill reviews. `/refine` still runs a review on demand, and the
+  gateway handles it the same way.
 - A standalone gateway (`PC_GATEWAY_CORE_BASE`) injects only with `PC_GATEWAY_INJECTION=on`. Do not put a fixed
   `X-PowerContext-Conversation-ID` in `extra_headers`, because the gateway would then treat every session as one
   conversation.
@@ -284,3 +336,9 @@ powercontext capabilities
 
 The capability output must report Memory extraction as enabled. Explicit `hermes powercontext remember` writes do not
 require a model.
+
+## Remove the plugins
+
+`powercontext setup hermes --remove` is not supported for Hermes: setup makes PowerContext the memory provider and
+enables its command plugin through Hermes itself, and records nothing that tells those settings apart from yours. Remove
+the plugins with Hermes' own plugin and memory commands.

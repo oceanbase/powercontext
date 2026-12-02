@@ -102,7 +102,7 @@ async fn resolve_target_header_only_on_before_send() {
         }
     });
 
-    let client = UdsGateClient::with_token(&socket, None);
+    let client = UdsGateClient::with_token(&socket, None).with_target_resolution(true);
     client.capabilities().await.unwrap();
     assert_eq!(
         client.check(check_request()).await.unwrap().decision,

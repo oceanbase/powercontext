@@ -104,11 +104,8 @@ package 和 gateway。
 
 ### 选择 Core 目标
 
-在任何隐私模式下（包括 `disabled`），Core 都需要为 `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` 指定的 profile
-配置目标。请将该变量设为包含 Pi 获准 endpoint、模型和协议的 Responses profile。没有该 profile 时，Core
-以 `target_unsupported` 暂缓每个请求，gateway 对每一轮都返回 HTTP 400。见[配置受支持的目标](../operate/inference-protection.md#配置受支持的目标)。
-
-Pi 发送输出上限（`max_output_tokens`，取自模型的 `maxTokens`）、`store: false`，以及（除非 `PI_CACHE_RETENTION=none`）
+Core 需要为 `PC_GATEWAY_UPSTREAM_PROFILE` 指定的 profile（未设置时为 `default`）配置目标。Pi
+发送输出上限（`max_output_tokens`，取自模型的 `maxTokens`）、`store: false`，以及（除非 `PI_CACHE_RETENTION=none`）
 `prompt_cache_key`，因此目标满足以下条件时，enforcing 模式的 Core 会放行它的请求：
 
 - 声明 `context_window_tokens`、不小于 Pi 模型 `maxTokens` 的 `max_output_tokens`，以及 `validated_utf8_token_bound`；
@@ -223,10 +220,11 @@ gateway 不会替换这段文本，因此 Core 拒绝该请求，压缩或分支
 
 以组合部署（`PC_GATEWAY_CORE_UDS`）运行 gateway，它默认注入带有会话标识的请求。设置：
 
-- 将 `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` 设为 Pi Responses 路由使用的 Core profile。`PC_GATEWAY_UPSTREAM_URL*` 仍被接受（1.6.0 兼容）；bound 姿态下会被忽略（Core 是唯一目标来源），可以随时移除。将 `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` 设为供应商密钥，
-  将 `PC_GATEWAY_API_KEY` 设为 Pi 发送的密钥，将 `PC_GATEWAY_CORE_TOKEN` 设为 Gateway 服务凭据，并设置
-  `PC_GATEWAY_SEDIMENT=on`。Core 的访问控制必须为 `enforced`；为服务身份授予 `gateway.user` 和 `server.observer`，
-  开启采集时再授予 `scope.contributor`。绑定命令见[网关模型目标](../operate/deploy-server.md#网关模型目标)。
+- `PC_GATEWAY_UPSTREAM_URL_RESPONSES` 设为目标的 `endpoint`，`PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` 设为供应商密钥。
+  未设置 URL 时，Responses 路由返回 HTTP 501 `responses_route_disabled`。
+- `PC_GATEWAY_API_KEY` 设为 Pi 作为 `apiKey` 发送的密钥。监听非回环地址时必须设置。
+- Core 启用鉴权时，设置 `PC_GATEWAY_CORE_TOKEN`。
+- `PC_GATEWAY_SEDIMENT=on`，让 gateway 把每个完成的轮次采集为 Source。
 - `PC_GATEWAY_DEFAULT_SCOPE` 设为 package 为该 workspace 解析的 Scope，`/pc` 会打印这个 Scope。
 
 gateway 把所有会话都放在 `PC_GATEWAY_DEFAULT_SCOPE` 指定的同一个 Scope 中准备和采集，而不是 package 为每个 workspace
@@ -264,12 +262,20 @@ export POWERCONTEXT_SERVER_AUTH_TOKEN="$POWERCONTEXT_LOCAL_TOKEN"
 powercontext server run
 ```
 
-使用完整匹配 header 启动 Pi：
+运行 setup 时提供匹配的 token：
+把完整请求头写入 `POWERCONTEXT_PI_AUTHORIZATION`，或把 token 写入 `POWERCONTEXT_CLIENT_API_TOKEN`。
 
 ```bash
 export POWERCONTEXT_PI_AUTHORIZATION="Bearer $POWERCONTEXT_LOCAL_TOKEN"
-pi
+powercontext setup pi
 ```
+
+setup 会把凭据与它配置的 Server URL 绑定，
+保存到 `$PI_CODING_AGENT_DIR/powercontext/credentials.json`（默认为 `~/.pi/agent/powercontext/credentials.json`）。
+package 把它发送给该 Server，因此启动 Pi 时无需导出鉴权变量。package 的 Server URL 与保存时不同、文件格式错误，
+或 POSIX 权限允许组用户或其他用户访问时，package 会忽略已保存的凭据，不发送 Authorization 请求头。
+启动 Pi 的环境中如有完整的 `POWERCONTEXT_PI_AUTHORIZATION` 请求头，它会覆盖已保存的凭据，但不会修改它。
+不带 token 重新运行 setup 会保留已保存的凭据；提供新 token 则替换它。
 
 不要把凭据放进 `POWERCONTEXT_PI_BASE_URL`。环回地址默认允许明文 HTTP；非环回 Server 使用 HTTPS，或显式设置
 `POWERCONTEXT_PI_ALLOW_INSECURE_HTTP=true`，HTTPS 证书校验仍然启用。
@@ -285,6 +291,16 @@ powercontext doctor pi
 `doctor pi` 会检查 Pi 可执行文件是否存在，以及 Pi 是否列出了 PowerContext package。修改 PowerContext 环境变量后
 需要重启 Pi。
 
+## 移除 package
+
+```bash
+powercontext setup pi --remove
+```
+
+该命令用 `pi remove` 注销 package，并删除 setup 制作的副本、已保存的凭据和 Pi 连接。其他 Pi package 会保留。
+`PATH` 中没有 Pi CLI 时，package 仍保持注册，移除会给出 `pi remove` 命令；Pi 可用后再次移除，也会注销它。
+移除会保留哪些内容见 [CLI](../develop/interfaces.md#cli)。
+
 ## 环境变量
 
 | 变量 | 默认值 | 含义 |
@@ -292,7 +308,7 @@ powercontext doctor pi
 | `POWERCONTEXT_PI_BASE_URL` | `http://127.0.0.1:8000` | Server base URL |
 | `POWERCONTEXT_PI_ALLOW_INSECURE_HTTP` | `false` | 显式允许非环回明文 HTTP |
 | `POWERCONTEXT_PI_SCOPE_ID` | 未设置 | 在 workspace binding 和 Server 默认值之前显式选择已有 Scope |
-| `POWERCONTEXT_PI_AUTHORIZATION` | 未设置 | package HTTP 请求使用的完整 `Bearer <token>` header |
+| `POWERCONTEXT_PI_AUTHORIZATION` | 未设置 | package HTTP 请求使用的完整 `Bearer <token>` header；覆盖 setup 保存的凭据 |
 | `POWERCONTEXT_PI_CAPTURE_PROMPTS` | `true` | 把符合条件的用户提示词采集为 Source 证据 |
 | `POWERCONTEXT_PI_PROMPT_RECALL` | `true` | 为每条提示词准备并添加上下文，并提供 `pc_prepare_context`；`false` 时把提示词时上下文交给 gateway，并发送 gateway 会话请求头和轮次请求头 |
 | `POWERCONTEXT_PI_REQUEST_TIMEOUT_MS` | `3000` | 单请求超时，单位毫秒 |

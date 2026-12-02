@@ -44,7 +44,7 @@ use tokio::{
 
 fn capabilities(limit: Value) -> Value {
     json!({"context_protection": {
-        "check_versions": ["powercontext.context-check.v1", "powercontext.context-target.v1"],
+        "check_versions": ["powercontext.context-check.v1"],
         "payload_versions": ["powercontext.model-json-payload.v1"],
         "reuse_versions": [], "reuse_families": [], "enforcing": true,
         "limits": {"payload_bytes": limit, "binding_bytes": 8192, "prepared_contexts": 16,
@@ -55,7 +55,6 @@ fn capabilities(limit: Value) -> Value {
 struct Receiver {
     caps: Value,
     check_limit: AtomicUsize,
-    approved_target: Mutex<String>,
     sends: AtomicUsize,
     checked: Mutex<Vec<String>>,
     response_bytes: AtomicUsize,
@@ -82,11 +81,7 @@ async fn check(
         Json(json!({
             "schema": "powercontext.context-check.v1", "phase": request["phase"],
             "decision": "allow", "reason_codes": [], "coverage": {"profile": "test", "complete": true},
-            "policy_version": "test", "valid_until": "2999-01-01T00:00:00Z", "binding": "test-binding",
-            "target_endpoint": if request["phase"] == "before_send" { Some(state.approved_target.lock().unwrap().clone()) } else { None },
-            "target_protocol": if request["phase"] == "before_send" {
-                Some(if request["target_profile"] == "model-responses" { "openai-responses" } else { "openai-chat" })
-            } else { None }
+            "policy_version": "test", "valid_until": "2999-01-01T00:00:00Z", "binding": "test-binding"
         })),
     )
 }
@@ -171,15 +166,6 @@ impl Gateway {
         output
     }
 
-    fn assert_running(&mut self) {
-        if let Some(status) = self.process.try_wait().unwrap() {
-            panic!(
-                "gateway exited during startup: {status}; {}",
-                self.take_stderr()
-            );
-        }
-    }
-
     async fn start(
         caps: Value,
         deployment_limit: usize,
@@ -210,7 +196,6 @@ impl Gateway {
         let state = Arc::new(Receiver {
             caps,
             check_limit: AtomicUsize::new(CONTEXT_CHECK_BODY_LIMIT),
-            approved_target: Mutex::new(String::new()),
             sends: AtomicUsize::new(0),
             checked: Mutex::new(vec![]),
             response_bytes: AtomicUsize::new(0),
@@ -220,11 +205,6 @@ impl Gateway {
         let app = Router::new()
             .route("/v1/capabilities", get(|State(s): State<Arc<Receiver>>| async move { (if s.caps.is_null() { StatusCode::SERVICE_UNAVAILABLE } else { StatusCode::OK }, Json(s.caps.clone())) }))
             .route("/v1/context/check", post(check))
-            .route("/v1/access/me", get(|| async { Json(json!({
-                "principal": {"type": "service", "id": "capacity-test"},
-                "mode": "enforced",
-                "resource_kinds": [], "provider_capabilities": [], "artifact_families": []
-            })) }))
             .route("/v1/context/prepare", post(|| async { Json(json!({
                 "schema": "powercontext.prepared-context-with-reuse.v1",
                 "context": {"schema": "powercontext.prepared-context.v1", "status": "ready",
@@ -237,13 +217,12 @@ impl Gateway {
             .route("/provider", post(provider)).with_state(state.clone());
         let receiver = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let receiver_addr = receiver.local_addr().unwrap();
-        *state.approved_target.lock().unwrap() = format!("http://{receiver_addr}/provider");
         let tcp_app = app.clone();
         let server = tokio::spawn(async move {
             axum::serve(receiver, tcp_app).await.unwrap();
         });
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
+        let mut address = listener.local_addr().unwrap();
         drop(listener);
         let mut command = Command::new(env!("CARGO_BIN_EXE_pc-gateway"));
         command
@@ -256,10 +235,14 @@ impl Gateway {
                 "SYNTHETIC_CAPACITY_PROVIDER_KEY",
             )
             .env("PC_GATEWAY_CORE_BASE", format!("http://{receiver_addr}"))
-            .env("PC_GATEWAY_API_KEY", "capacity-gateway-key")
-            .env("PC_GATEWAY_CORE_TOKEN", "capacity-core-token")
-            .env("PC_GATEWAY_UPSTREAM_PROFILE", "model")
-            .env("PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES", "model-responses")
+            .env(
+                "PC_GATEWAY_UPSTREAM_URL",
+                format!("http://{receiver_addr}/provider"),
+            )
+            .env(
+                "PC_GATEWAY_UPSTREAM_URL_RESPONSES",
+                format!("http://{receiver_addr}/provider"),
+            )
             .env("PC_GATEWAY_MAX_BODY_BYTES", deployment_limit.to_string());
         if let Some(injection) = injection {
             command.env("PC_GATEWAY_INJECTION", if injection { "on" } else { "off" });
@@ -302,7 +285,58 @@ impl Gateway {
             command.env("PC_GATEWAY_STEERING_FILE", &path);
             path
         });
-        let mut process = command.spawn().unwrap();
+        let client = reqwest::Client::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let mut attempts = 0;
+        let mut process = loop {
+            attempts += 1;
+            command.env("PC_GATEWAY_LISTEN", address.to_string());
+            let mut child = command.spawn().unwrap();
+            let ready = tokio::time::timeout_at(deadline, async {
+                loop {
+                    if let Some(status) = child.try_wait().unwrap() {
+                        let mut stderr = String::new();
+                        if let Some(mut output) = child.stderr.take() {
+                            std::io::Read::read_to_string(&mut output, &mut stderr).unwrap();
+                        }
+                        return Err((status, stderr));
+                    }
+                    if let Ok(response) =
+                        client.get(format!("http://{address}/healthz")).send().await
+                    {
+                        if response.status() == StatusCode::OK
+                            && response.json::<Value>().await.unwrap_or(Value::Null)["service"]
+                                == "pc-gateway"
+                        {
+                            // A different process can claim the released port. Recheck
+                            // the child before accepting the health response.
+                            if child.try_wait().unwrap().is_none() {
+                                return Ok(());
+                            }
+                        }
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await;
+            match ready {
+                Ok(Ok(())) => break child,
+                Ok(Err((_, stderr)))
+                    if attempts < 5 && stderr.contains("Address already in use") =>
+                {
+                    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                    address = listener.local_addr().unwrap();
+                }
+                Ok(Err((status, stderr))) => {
+                    panic!("gateway exited during startup: {status}; {stderr}")
+                }
+                Err(_) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("gateway did not become ready within 10 seconds");
+                }
+            }
+        };
         let stdout = process.stdout.take().unwrap();
         let evidence = Arc::new(Mutex::new(Vec::new()));
         let records = evidence.clone();
@@ -314,7 +348,7 @@ impl Gateway {
                     .push(serde_json::from_str(&line.unwrap()).unwrap());
             }
         });
-        let mut gateway = Self {
+        Self {
             process,
             evidence,
             evidence_reader: Some(evidence_reader),
@@ -323,34 +357,12 @@ impl Gateway {
             base: format!("http://{address}"),
             steering,
             uds,
-        };
-        let client = reqwest::Client::new();
-        tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
-                gateway.assert_running();
-                if let Ok(response) = client.get(format!("{}/healthz", gateway.base)).send().await {
-                    if response.status() == StatusCode::OK
-                        && response.json::<Value>().await.unwrap_or(Value::Null)["service"]
-                            == "pc-gateway"
-                    {
-                        // The reserved port is released before spawn. A different
-                        // receiver's HTTP response is not this child's readiness.
-                        gateway.assert_running();
-                        break;
-                    }
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
-        gateway
+        }
     }
     async fn request(&self, route: &str, body: String, chunked: bool) -> (u16, String) {
         if !chunked {
             let response = reqwest::Client::new()
                 .post(format!("{}{route}", self.base))
-                .bearer_auth("capacity-gateway-key")
                 .header("content-type", "application/json")
                 .body(body)
                 .send()
@@ -361,7 +373,7 @@ impl Gateway {
         let mut socket = TcpStream::connect(self.base.trim_start_matches("http://"))
             .await
             .unwrap();
-        socket.write_all(format!("POST {route} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer capacity-gateway-key\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+        socket.write_all(format!("POST {route} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
         for chunk in body.as_bytes().chunks(127) {
             if socket
                 .write_all(format!("{:x}\r\n", chunk.len()).as_bytes())

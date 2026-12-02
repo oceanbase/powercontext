@@ -60,6 +60,7 @@ async fn check(State(state): State<Arc<Receiver>>, Json(request): Json<Value>) -
 
 fn call() -> ManagedCall {
     ManagedCall {
+        degrade_policy: pc_gateway_core::DegradePolicy::Pause,
         scope_id: "test".into(),
         target_profile: "test".into(),
         request: CanonicalRequest {
@@ -88,6 +89,7 @@ fn call() -> ManagedCall {
             passthrough_fields: None,
         },
         target_protocol: "openai-chat".into(),
+        target_url: "https://upstream.invalid/v1/chat/completions".into(),
         credential_target: None,
         headers: vec![],
         inject_context: true,

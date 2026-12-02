@@ -72,10 +72,25 @@ boundary. In a linked Git worktree that has no workspace binding of its own, the
 main checkout applies, so a checkout's binding also covers its linked worktrees. That fallback comes from the real path
 that Git reports, so it matches a checkout binding made from a path without symlinks. Set the explicit variable only to an existing Server-owned Scope.
 
-For a Server using optional bearer authentication, set the complete header in
-`POWERCONTEXT_OPENCODE_AUTHORIZATION`. Never put credentials in the URL. Plain HTTP is allowed on loopback by default;
-for non-loopback HTTP, explicitly set `POWERCONTEXT_OPENCODE_ALLOW_INSECURE_HTTP=true`. HTTPS certificate validation
-stays enabled. See [Connect to a remote Server](../operate/connect-remote-server.md) for setup and saved consent.
+For a Server using bearer authentication, supply its token while running setup, through the complete header in
+`POWERCONTEXT_OPENCODE_AUTHORIZATION` or the token in `POWERCONTEXT_CLIENT_API_TOKEN`:
+
+```bash
+export POWERCONTEXT_OPENCODE_AUTHORIZATION="Bearer $POWERCONTEXT_LOCAL_TOKEN"
+powercontext setup opencode
+```
+
+Setup saves the credential for the Server URL it configures in `$OPENCODE_CONFIG_DIR/powercontext/credentials.json`
+(by default, `~/.config/opencode/powercontext/credentials.json`), and the plugin sends it to that Server, so OpenCode
+needs no authorization export when it starts. The plugin ignores the saved credential when its Server URL differs from
+the one it was saved for, when the file is malformed, or when its POSIX permissions allow group or other access; it
+then sends no Authorization header. A complete `POWERCONTEXT_OPENCODE_AUTHORIZATION` header in the environment that
+starts OpenCode overrides the saved credential without changing it. Rerunning setup without a token keeps the saved
+credential; supplying a new token replaces it.
+
+Never put credentials in the URL. Plain HTTP is allowed on loopback by default; for non-loopback HTTP, explicitly set
+`POWERCONTEXT_OPENCODE_ALLOW_INSECURE_HTTP=true`. HTTPS certificate validation stays enabled. See
+[Connect to a remote Server](../operate/connect-remote-server.md) for setup and saved consent.
 Set `POWERCONTEXT_OPENCODE_CAPTURE_PROMPTS=false` when prompts must not be persisted as Source evidence.
 `POWERCONTEXT_OPENCODE_PROMPT_RECALL` defaults to `true`; set it to `false` to stop preparing and injecting context
 for each prompt. With recall off, the plugin also does not offer the `pc_prepare_context` tool; `pc_search` stays
@@ -118,21 +133,16 @@ OpenCode always streams. Configure the OpenCode provider that points at the gate
 `@ai-sdk/openai`, which uses the Responses route. The gateway requests a Responses result from the upstream model
 without streaming and replays the released result as a stream, so streaming does not stop these turns or their
 capture in any Core [privacy mode](../operate/inference-protection.md#configure-a-supported-target). An enforcing
-Core still applies its other request and response rules. `@ai-sdk/openai-compatible` uses the Chat Completions route
-and requires a Core target profile with the `openai-chat` protocol.
+Core still applies its other request and response rules. `@ai-sdk/openai-compatible` uses the Chat Completions route.
 An enforcing Core withholds streamed Chat Completions responses, and the gateway returns HTTP 400. With a
 non-enforcing Core, including the default `disabled` mode, the gateway releases the stream unchanged. With
 `PC_GATEWAY_SEDIMENT=on`, it also assembles the assistant's text from a terminal stream and captures the completed turn.
 
-`@ai-sdk/openai-compatible` uses the Chat route and requires `PC_GATEWAY_UPSTREAM_PROFILE` to select a Core target
-whose endpoint, `openai-chat` protocol and model match the request. `@ai-sdk/openai` uses Responses and requires
-`PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` to select the corresponding `openai-responses` target; the Chat setting does
-not enable Responses. Without the Responses setting, requests return HTTP 501 `responses_route_disabled`. Legacy `PC_GATEWAY_UPSTREAM_URL*` values are still accepted for 1.6.0 parity; in `bound` posture they are ignored (Core is the only destination source) and may be removed. Core access control must be `enforced` for Core-bound,
-`PC_GATEWAY_CORE_TOKEN` must identify an authenticated service principal, and a nonempty `PC_GATEWAY_API_KEY` is
-required on non-loopback listeners (a loopback listener may omit it). Grant the service principal `gateway.user` on every Scope selected with
-`X-PowerContext-Scope-ID`, not only `PC_GATEWAY_DEFAULT_SCOPE`, and `server.observer` on the Server resource for
-`POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID` (default `powercontext`). Because capture is
-enabled, grant `scope.contributor` instead of `scope.viewer`. See [Gateway authentication and target requirements](../operate/deploy-server.md#gateway-model-destination).
+Core also needs a target for the profile that `PC_GATEWAY_UPSTREAM_PROFILE` names (`default` unless set), in every
+privacy mode, including `disabled`. Without one, Core withholds each request with `target_unsupported`, and the gateway
+returns HTTP 400 for every turn on either route, not only for streamed Chat Completions turns. The `reason_codes` field
+of the gateway's response body names the reason and tells the two cases apart. See
+[Configure a supported target](../operate/inference-protection.md#configure-a-supported-target).
 
 ## Verify the installation
 
@@ -156,6 +166,21 @@ powercontext doctor opencode
 
 The integration-specific doctor checks the OpenCode version, resolved plugin configuration, and the owned Skill.
 An unavailable Server does not block OpenCode and is checked separately by the default doctor command.
+
+## Remove the plugin
+
+```bash
+powercontext setup opencode --remove
+```
+
+This deletes the plugin and Skill that setup installed in the OpenCode configuration directory, the PowerContext entries
+in `tui.json` or `tui.jsonc`, any source checkout that setup cloned, the stored credential, and the saved OpenCode
+connection. Other entries and comments in that file stay. A checkout that anything else still links to stays: another
+entry in that file, a package in a DSH profile, or a Codex or Claude Code marketplace set up with `--source` pointing
+into it. So does any checkout while another agent's configuration can't be read, and the result names what kept it.
+Without the OpenCode CLI on `PATH`, removal cannot find the configuration directory; it still deletes the stored
+credential and the saved connection, and the result says what is left. See [CLI](../develop/interfaces.md#cli) for
+what removal keeps.
 
 ## Automatic input privacy
 

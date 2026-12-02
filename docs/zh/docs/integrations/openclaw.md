@@ -232,16 +232,16 @@ OpenClaw 在每个请求中发送会话的完整历史，因此长会话会达�
 - 请让 Core 运行在非 enforcing 隐私模式（`disabled`、`shadow` 或 `advisory`）。OpenClaw 不向自定义 provider 发送 `store`
   字段，因此 enforcing 模式的 Core 会暂缓它的每个 Responses 请求，gateway 返回 HTTP 400。gateway 在启动时发现 Core
   的模式，修改模式后请重启 gateway。
-- 此处使用 Responses 路由，应将 `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` 设为 Core 中 endpoint、`openai-responses`
-  协议和模型均匹配的 target profile。未设置时该路由返回 HTTP 501 `responses_route_disabled`。
-  将 `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` 设为该目标的服务商 Key，并设置 `PC_GATEWAY_SEDIMENT=on`。
-  `PC_GATEWAY_UPSTREAM_URL*` 仍被接受（1.6.0 兼容）；bound 姿态下会被忽略（Core 是唯一目标来源），可以随时移除。
-- 非回环监听必须设置 `PC_GATEWAY_API_KEY`（回环监听可省略），并将 `PC_GATEWAY_CORE_TOKEN` 设为已认证的服务身份。
-  Core 访问控制必须为 `enforced`（仅 Core-bound 发送需要）；在请求以 `X-PowerContext-Scope-ID` 选择的每个 Scope 上（而不只是
-  `PC_GATEWAY_DEFAULT_SCOPE`）授予 `gateway.user`，并在 `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID`
-  对应的 Server resource 上授予 `server.observer`（默认 deployment ID 为 `powercontext`）。本指南开启了采集，
-  因此还要在这些 Scope 上授予 `scope.contributor`（包含 `scope.read`）来替代 `scope.viewer`。
-  详见[Gateway 认证与目标要求](../operate/deploy-server.md#网关模型目标)。
+- 任何隐私模式下，Core 都需要为 `PC_GATEWAY_UPSTREAM_PROFILE` 指定的 profile（未设置时为 `default`）配置目标。
+  没有目标时，Core 以 `target_unsupported` 暂缓每个请求，gateway 返回 HTTP 400。
+  见[配置受支持的目标](../operate/inference-protection.md#配置受支持的目标)。
+- 把 `PC_GATEWAY_UPSTREAM_URL_RESPONSES` 和 `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` 设为供应商的 Responses 端点和密钥，
+  并设置 `PC_GATEWAY_SEDIMENT=on`。
+- Core 启用鉴权时，把 `PC_GATEWAY_CORE_TOKEN` 设为经过认证的服务身份。请在
+  `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID`（默认 `powercontext`）对应的 Server 资源上授予它 `server.observer`，
+  并在 `PC_GATEWAY_DEFAULT_SCOPE` 以及每个通过 `X-PowerContext-Scope-ID` 选择的 Scope 上授予
+  `scope.contributor`（包含 `scope.read`）。本指南会启用采集，因此请使用 `scope.contributor` 而不是 `scope.viewer`。
+  见[网关认证边界](../operate/deploy-server.md#网关认证边界)。
 - gateway 在请求以 `X-PowerContext-Scope-ID` 选择的 Scope 中准备和采集，
   未发送该请求头时使用 `PC_GATEWAY_DEFAULT_SCOPE`。OpenClaw 会在发给某个 provider 的每个请求中带上该 provider 的静态
   `headers`，因此它们可以为使用这个 provider 的所有 OpenClaw 会话选择同一个 Scope，
@@ -268,3 +268,8 @@ powercontext doctor openclaw
 
 `doctor openclaw` 会检查 OpenClaw CLI 是否存在，以及 `openclaw plugins list --enabled --json` 是否将
 `memory-powercontext` 报告为已加载并选中 memory slot。修改 PowerContext 配置后需要重启 OpenClaw gateway。
+
+## 移除插件
+
+`powercontext setup openclaw --remove` 不支持 OpenClaw：setup 通过 `openclaw config` 修改 memory slot、
+工具允许列表和插件配置，但没有记录被替换的原值。请使用 OpenClaw 自己的插件命令移除插件。

@@ -17,7 +17,7 @@
 
 use crate::codex_task_outcome_guidance::CODEX_TASK_OUTCOME_GUIDANCE;
 use crate::evidence_body::FirstContentOffset;
-use crate::{proxy::SharedProxy, AppState, Injection};
+use crate::{proxy::SharedProxy, AppState, Injection, TargetPosture};
 use axum::body::Bytes;
 use axum::extract::{Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
@@ -142,7 +142,7 @@ enum Format {
     Responses,
 }
 
-/// Marks a response carrying released model content.
+/// Marks a response carrying released or explicitly degraded model content.
 #[derive(Clone, Copy)]
 pub(crate) struct ModelContent;
 
@@ -273,10 +273,16 @@ pub async fn extract(
         return subscription_auth_failed();
     };
     let call = ManagedCall {
+        degrade_policy: pc_gateway_core::DegradePolicy::Pause,
         scope_id: scope_id.to_owned(),
         target_profile: profile.clone(),
         request: canonical,
         target_protocol: target_protocol.into(),
+        target_url: if state.target_posture == TargetPosture::Compatible {
+            channel.target_url.clone()
+        } else {
+            String::new()
+        },
         credential_target: state
             .subscription
             .as_ref()
@@ -680,7 +686,7 @@ async fn ingress_model(
             }
         },
     };
-    if state.subscription.is_some()
+    if (state.target_posture == TargetPosture::Compatible || state.subscription.is_some())
         && ((matches!(format, Format::Responses) && state.upstream_responses.is_empty())
             || (matches!(format, Format::Chat) && state.upstream_chat.is_empty()))
     {
@@ -688,7 +694,7 @@ async fn ingress_model(
             StatusCode::NOT_IMPLEMENTED,
             Json(serde_json::json!({
                 "error": match format { Format::Chat => "chat_route_disabled", Format::Responses => "responses_route_disabled" },
-                "hint": "subscription does not support this route"
+                "hint": "configure a provider-supported upstream endpoint for this route"
             })),
         )
             .into_response();
@@ -760,6 +766,14 @@ async fn ingress_model(
         tracing::warn!("context injection skipped: no conversation identity");
     }
     let call = ManagedCall {
+        degrade_policy: if state.target_posture == TargetPosture::Compatible
+            && state.degradation_allowed
+            && subscription_kind != Some(pc_gateway_auth::Subscription::Claude)
+        {
+            state.degrade
+        } else {
+            pc_gateway_core::DegradePolicy::Pause
+        },
         scope_id: scope_id.to_owned(),
         target_profile,
         request: canonical,
@@ -769,6 +783,11 @@ async fn ingress_model(
             }
             Format::Chat => "openai-chat".into(),
             Format::Responses => "openai-responses".into(),
+        },
+        target_url: if state.target_posture == TargetPosture::Compatible {
+            channel.target_url.clone()
+        } else {
+            String::new()
         },
         credential_target: state
             .subscription
@@ -819,13 +838,17 @@ async fn ingress_model(
     )
 }
 
-/// 流式 Responses 客户端：只把过检释放后的完整响应重放为 SSE 事件。
-/// 非 200 或无法解析的结果按普通 JSON 返回，错误状态码不包装成流。
+/// 流式 Responses 客户端：把放行（或允许降级直通）后的完整响应重放为 Responses SSE 事件。
+/// 非 200 或无法解析的结果按普通 JSON 返回，错误状态码不被包装成流；
+/// 降级直通的流保留 `x-pc-degraded` 头。
 fn respond_responses_sse(outcome: ManagedOutcome) -> Response {
-    let body = match &outcome {
+    let (body, degraded) = match &outcome {
         ManagedOutcome::Released {
             status: 200, body, ..
-        } => body,
+        } => (body, false),
+        ManagedOutcome::Degraded {
+            status: 200, body, ..
+        } => (body, true),
         _ => return respond(outcome, OutputProtocol::OpenAiResponses),
     };
     let Ok(resp) = serde_json::from_slice::<serde_json::Value>(body) else {
@@ -844,6 +867,12 @@ fn respond_responses_sse(outcome: ManagedOutcome) -> Response {
     response
         .extensions_mut()
         .insert(FirstContentOffset(first_content));
+    if degraded {
+        response.headers_mut().insert(
+            "x-pc-degraded",
+            header::HeaderValue::from_static("passthrough_without_memory"),
+        );
+    }
     response
 }
 
@@ -1577,7 +1606,7 @@ fn to_canonical_responses(r: OpenAiResponsesRequest) -> Result<CanonicalRequest,
     })
 }
 
-/// 结果映射：只有获准释放的响应可以透传。
+/// 结果映射：不存在静默成功；降级直通必须显式标记。
 fn respond(outcome: ManagedOutcome, protocol: OutputProtocol) -> Response {
     let first_content = match &outcome {
         ManagedOutcome::Released {
@@ -1585,6 +1614,11 @@ fn respond(outcome: ManagedOutcome, protocol: OutputProtocol) -> Response {
             content_type,
             body,
             ..
+        }
+        | ManagedOutcome::Degraded {
+            status,
+            content_type,
+            body,
         } if (200..300).contains(status) => {
             let mime = content_type.split(';').next().unwrap_or("").trim();
             if mime.eq_ignore_ascii_case("application/json")
@@ -1619,6 +1653,26 @@ fn respond(outcome: ManagedOutcome, protocol: OutputProtocol) -> Response {
             response.extensions_mut().insert(ModelContent);
             response
         }
+        ManagedOutcome::Degraded {
+            status,
+            content_type,
+            body,
+        } => match Response::builder()
+            .status(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY))
+            .header(header::CONTENT_TYPE, content_type.as_str())
+            .header("x-pc-degraded", "passthrough_without_memory")
+            .body(axum::body::Body::from(body.to_vec()))
+        {
+            Ok(mut response) => {
+                response.extensions_mut().insert(ModelContent);
+                response
+            }
+            Err(e) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                axum::Json(serde_json::json!({ "error": e.to_string() })),
+            )
+                .into_response(),
+        },
         ManagedOutcome::Blocked { reason_codes } => (
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({ "decision": "block", "reason_codes": reason_codes })),
@@ -1894,6 +1948,9 @@ pub(crate) mod tests {
             prefix_extraction: false,
             default_scope: "test".into(),
             max_body_bytes: 1024 * 1024,
+            target_posture: TargetPosture::Bound,
+            degrade: pc_gateway_core::DegradePolicy::Pause,
+            degradation_allowed: false,
         });
         let router = crate::middleware::apply_chain(
             crate::router(state, crate::proxy::ProxyState::from_env()),
@@ -2493,6 +2550,9 @@ pub(crate) mod tests {
             prefix_extraction: true,
             default_scope: "test".into(),
             max_body_bytes: 1024 * 1024,
+            target_posture: TargetPosture::Bound,
+            degrade: pc_gateway_core::DegradePolicy::Pause,
+            degradation_allowed: false,
         })
     }
 
@@ -2869,43 +2929,73 @@ pub(crate) mod tests {
                 ]
             }]
         });
-        let body = bytes::Bytes::from(serde_json::to_vec(&resp).unwrap());
-        let outcome = ManagedOutcome::Released {
-            binding: None,
+        for degraded in [false, true] {
+            let body = bytes::Bytes::from(serde_json::to_vec(&resp).unwrap());
+            let outcome = if degraded {
+                ManagedOutcome::Degraded {
+                    status: 200,
+                    content_type: "application/json".into(),
+                    body,
+                }
+            } else {
+                ManagedOutcome::Released {
+                    binding: None,
+                    status: 200,
+                    content_type: "application/json".into(),
+                    body,
+                }
+            };
+            let response = respond_responses_sse(outcome);
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let events = sse_events(std::str::from_utf8(&body).unwrap());
+            let added = events
+                .iter()
+                .find(|e| e["type"] == "response.content_part.added" && e["content_index"] == 0)
+                .unwrap();
+            assert_eq!(added["part"]["logprobs"], serde_json::json!([]));
+            for (content_index, expected) in [
+                (0, logprobs.clone()),
+                (1, serde_json::json!([])),
+                (2, serde_json::json!([])),
+            ] {
+                for kind in ["response.output_text.delta", "response.output_text.done"] {
+                    let event = events
+                        .iter()
+                        .find(|e| e["type"] == kind && e["content_index"] == content_index)
+                        .unwrap();
+                    assert_eq!(event["logprobs"], expected);
+                }
+            }
+            let done = events
+                .iter()
+                .find(|e| e["type"] == "response.content_part.done" && e["content_index"] == 0)
+                .unwrap();
+            assert_eq!(done["part"], resp["output"][0]["content"][0]);
+            assert_eq!(events.last().unwrap()["response"], resp);
+        }
+    }
+
+    #[test]
+    fn degraded_responses_are_replayed_as_a_marked_stream() {
+        let outcome = ManagedOutcome::Degraded {
             status: 200,
             content_type: "application/json".into(),
-            body,
+            body: bytes::Bytes::from_static(
+                br#"{"id":"resp_1","object":"response","status":"completed","output":[]}"#,
+            ),
         };
         let response = respond_responses_sse(outcome);
-        assert!(!response.headers().contains_key("x-pc-degraded"));
-        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let events = sse_events(std::str::from_utf8(&body).unwrap());
-        let added = events
-            .iter()
-            .find(|e| e["type"] == "response.content_part.added" && e["content_index"] == 0)
-            .unwrap();
-        assert_eq!(added["part"]["logprobs"], serde_json::json!([]));
-        for (content_index, expected) in [
-            (0, logprobs.clone()),
-            (1, serde_json::json!([])),
-            (2, serde_json::json!([])),
-        ] {
-            for kind in ["response.output_text.delta", "response.output_text.done"] {
-                let event = events
-                    .iter()
-                    .find(|e| e["type"] == kind && e["content_index"] == content_index)
-                    .unwrap();
-                assert_eq!(event["logprobs"], expected);
-            }
-        }
-        let done = events
-            .iter()
-            .find(|e| e["type"] == "response.content_part.done" && e["content_index"] == 0)
-            .unwrap();
-        assert_eq!(done["part"], resp["output"][0]["content"][0]);
-        assert_eq!(events.last().unwrap()["response"], resp);
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "text/event-stream"
+        );
+        assert_eq!(
+            response.headers()["x-pc-degraded"],
+            "passthrough_without_memory"
+        );
     }
 
     #[test]

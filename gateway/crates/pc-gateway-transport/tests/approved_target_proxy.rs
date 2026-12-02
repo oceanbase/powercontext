@@ -74,7 +74,17 @@ fn proxy_probe_child() {
         if mode == "direct" {
             std::env::set_var("PC_GATEWAY_UPSTREAM_PROXY", "direct");
         }
-        let transport = ReqwestTransport::new(Duration::from_secs(2));
+        let transport = match mode.to_str().unwrap() {
+            "direct" => ReqwestTransport::new(Duration::from_secs(2)).with_proxy(None),
+            "explicit" => {
+                let proxy_url = format!("http://{}", proxy.local_addr().unwrap());
+                // A named proxy takes precedence over an unusable ambient proxy.
+                std::env::set_var("HTTP_PROXY", "http://127.0.0.1:1");
+                ReqwestTransport::new(Duration::from_secs(2))
+                    .with_proxy(Some(reqwest::Proxy::all(proxy_url).unwrap()))
+            }
+            _ => ReqwestTransport::new(Duration::from_secs(2)),
+        };
         let send = AdmittedSend {
             binding: "approved-binding".into(),
             payload: bytes::Bytes::from_static(br#"{"model":"approved","messages":[]}"#),
@@ -119,4 +129,9 @@ fn proxy_probe_child() {
             }
         }
     });
+}
+
+#[test]
+fn explicit_proxy_takes_precedence_over_environment_proxy() {
+    run_probe("explicit");
 }

@@ -27,6 +27,23 @@ from evaluation.memory.locomo_plus.prompts import PARTIAL_CATEGORIES, category_n
 
 FAILURE_STAGES = ("dataset", "infrastructure", "retrieval", "generation", "judge")
 REFERENCE_SHAPE_POLICY = "reference-word-bins-v1 (1-2, 3-8, 9+)"
+REFUSAL_SEMANTICS = (
+    "This table cross-tabulates phrase-heuristic matches and accepted judge scores for string answers. "
+    "`refused_*` denotes a phrase match; `answered_*` denotes a non-match. These are not semantic refusal labels: "
+    "mixed answers can match, and semantic refusals can be missed. Scores follow category-specific rubrics and "
+    "saved judge protocols; they do not certify evidence sufficiency or refusal appropriateness."
+)
+_OUTCOME_CELLS = (
+    "refused_correct",
+    "refused_partial",
+    "refused_wrong",
+    "refused_unscored",
+    "answered_correct",
+    "answered_partial",
+    "answered_wrong",
+    "answered_unscored",
+    "no_answer",
+)
 _CONSTRAINT_TYPES = frozenset({"causal", "state", "goal", "value"})
 _ABSTENTION = re.compile(
     r"^(?:unknown\b|i (?:do not|don't) know\b|(?:the |this )?information is (?:unknown|unavailable)\b)"
@@ -140,6 +157,9 @@ def _summarize_group(values: Sequence[Mapping[str, Any]], planned: int | None = 
     contexts = tuple(value["context"] for value in values if isinstance(value.get("context"), Mapping))
     citation = tuple(value["citation"] for value in values if isinstance(value.get("citation"), Mapping))
     failures = {stage: sum(_failure_stage(value) == stage for value in values) for stage in FAILURE_STAGES}
+    outcome_cells = dict.fromkeys(_OUTCOME_CELLS, 0)
+    for value in values:
+        outcome_cells[_outcome_cell(value)] += 1
     return {
         "planned_count": planned,
         "observed_count": len(values),
@@ -158,6 +178,7 @@ def _summarize_group(values: Sequence[Mapping[str, Any]], planned: int | None = 
         "abstention_count": abstentions,
         "abstention_rate": _rate(abstentions, len(answered)),
         "abstention_policy": "explicit-unknown-or-insufficient-evidence-phrases-v1",
+        "outcome_cells": outcome_cells,
         "latency_ms": {
             phase: _distribution([value.get("latency_ms", {}).get(phase) for value in values]) for phase in phases
         },
@@ -185,6 +206,18 @@ def _summarize_group(values: Sequence[Mapping[str, Any]], planned: int | None = 
         },
         "retrieval": _summarize_retrieval(values),
     }
+
+
+def _outcome_cell(value: Mapping[str, Any]) -> str:
+    answer = value.get("generated_answer")
+    if not isinstance(answer, str):
+        return "no_answer"
+    prefix = "refused" if is_abstention(answer) else "answered"
+    score = _score(value)
+    if score is None:
+        return f"{prefix}_unscored"
+    suffix = {1.0: "correct", 0.5: "partial", 0.0: "wrong"}[score]
+    return f"{prefix}_{suffix}"
 
 
 def _score(value: Mapping[str, Any]) -> float | None:
@@ -312,8 +345,11 @@ def render_summary(summary: Mapping[str, Any]) -> str:
         "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     groups: list[tuple[str, Mapping[str, Any]]] = [
-        (name.title(), summary[name]) for name in ("overall", "factual", "cognitive")
+        ("Overall", overall),
+        ("Factual", summary["factual"]),
     ]
+    if "cognitive" in summary:
+        groups.append(("Cognitive", summary["cognitive"]))
     if "comparable_four" in summary:
         groups.append(("Comparable four", summary["comparable_four"]))
     groups += [(f"Ref: {shape} words", group) for shape, group in summary.get("by_reference_shape", {}).items()]
@@ -367,6 +403,9 @@ def render_summary(summary: Mapping[str, Any]) -> str:
         "",
         f"Explicit abstentions: {overall['abstention_count']} / {overall['generated_answer_count']} generated answers "
         f"({_percentage(overall['abstention_rate'])}); phrase heuristic: `{overall['abstention_policy']}`.",
+    ]
+    lines += _render_refusal_outcomes(summary, groups)
+    lines += [
         "",
         "## Latency and context",
         "",
@@ -429,6 +468,51 @@ def render_summary(summary: Mapping[str, Any]) -> str:
         ]
         lines.append("| " + " | ".join(cells) + " |")
     return "\n".join(lines) + "\n"
+
+
+def _render_refusal_outcomes(summary: Mapping[str, Any], groups: Sequence[tuple[str, Mapping[str, Any]]]) -> list[str]:
+    overall = summary["overall"]
+    outcome_presence = ["outcome_cells" in group for _, group in groups]
+    if not any(outcome_presence):
+        return []
+    if not all(outcome_presence):
+        raise ValueError("Refusal outcomes must be present in every summary group")  # noqa: TRY003
+    for _, group in groups:
+        if set(group["outcome_cells"]) != set(_OUTCOME_CELLS):
+            raise ValueError("Refusal outcomes must contain all nine cells in every summary group")  # noqa: TRY003
+    refusal_groups = [("Overall", overall)]
+    adversarial = summary.get("by_qa_type", {}).get("adversarial")
+    if adversarial is not None:
+        refusal_groups.append(("Adversarial", adversarial))
+    if "cognitive" in summary:
+        refusal_groups.append(("Cognitive", summary["cognitive"]))
+    return [
+        "",
+        "## Refusal outcomes",
+        "",
+        REFUSAL_SEMANTICS,
+        "",
+        "| Outcome | " + " | ".join(name for name, _ in refusal_groups) + " |",
+        "| --- | " + " | ".join("---:" for _ in refusal_groups) + " |",
+        *[
+            f"| {cell} | " + " | ".join(str(group["outcome_cells"][cell]) for _, group in refusal_groups) + " |"
+            for cell in _OUTCOME_CELLS
+        ],
+        "",
+        f"Phrase policy: `{overall['abstention_policy']}`. The four `refused_*` cells sum to `abstention_count`. "
+        "The two `*_unscored` cells have no accepted judge score and carry no appropriateness judgment. "
+        "`no_answer` means a missing or non-string answer, not necessarily a missing score; unobserved planned "
+        "cases remain outside this table. Empty strings count as `answered_*`.",
+        "",
+        "Overall includes all categories; Adversarial and Cognitive are selected subsets, not an exhaustive "
+        "partition of Overall. A zero-sample group contains zero counts; see Scores for group sizes. "
+        "Categories 5 and 6 use binary scoring, so their two partial cells are structurally zero.",
+        "",
+        "Cognitive judgments using the current claim-projection and support-validation protocol cannot "
+        "credit empty candidate claims. Phrase-matched mixed answers can still receive correct judgments. "
+        "Historical judgments retain their saved protocol semantics. No frequency claim or cross-category "
+        "refusal appropriateness rate is implied.",
+    ]
 
 
 def _cell(value: Any, *, missing: str = "unknown") -> str:

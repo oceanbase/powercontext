@@ -29,6 +29,7 @@ pub struct HttpGateClient {
     client: reqwest::Client,
     /// Server 认证令牌（POWERCONTEXT_SERVER_AUTH_TOKEN）；None 时不带认证头。
     token: Option<String>,
+    target_resolution: bool,
 }
 
 impl HttpGateClient {
@@ -53,7 +54,14 @@ impl HttpGateClient {
                 .build()
                 .expect("reqwest client build"),
             token: token.filter(|t| !t.is_empty()),
+            target_resolution: false,
         }
+    }
+
+    /// 只在 bound 部署请求 Core 解析批准目标。
+    pub fn with_target_resolution(mut self, enabled: bool) -> Self {
+        self.target_resolution = enabled;
+        self
     }
 
     /// Serialize once before entering recovery. The operation budget includes both
@@ -77,8 +85,10 @@ impl HttpGateClient {
                 let mut request = self
                     .client
                     .request(method.clone(), &url)
-                    .header("x-powercontext-scope-mode", "current")
-                    .bearer_auth(self.token.clone().unwrap_or_default());
+                    .header("x-powercontext-scope-mode", "current");
+                if let Some(token) = &self.token {
+                    request = request.bearer_auth(token);
+                }
                 if resolve_target {
                     request = request.header("x-powercontext-resolve-target", "true");
                 }
@@ -131,7 +141,8 @@ impl HttpGateClient {
 
 impl GateClient for HttpGateClient {
     async fn check(&self, request: ContextCheckRequest) -> Result<ContextCheckResult, GateError> {
-        let resolve_target = matches!(request, ContextCheckRequest::BeforeSend { .. });
+        let resolve_target =
+            self.target_resolution && matches!(request, ContextCheckRequest::BeforeSend { .. });
         if resolve_target {
             let url = reqwest::Url::parse(&self.base_url)
                 .map_err(|_| GateError::Malformed("invalid Core URL".into()))?;
@@ -245,7 +256,8 @@ mod target_security_tests {
             "http://192.0.2.1:8000",
             "http://[2001:db8::1]:8000",
         ] {
-            let client = HttpGateClient::with_token(base, Some("private-token".into()));
+            let client = HttpGateClient::with_token(base, Some("private-token".into()))
+                .with_target_resolution(true);
             let verdict = client.check(before_send()).await;
             assert!(matches!(verdict, Err(GateError::Malformed(_))), "{base}");
         }
@@ -283,7 +295,8 @@ mod target_security_tests {
                 ),
             );
             let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-            let client = HttpGateClient::with_token(&base, Some("private-token".into()));
+            let client = HttpGateClient::with_token(&base, Some("private-token".into()))
+                .with_target_resolution(true);
             let result = client.check(before_send()).await;
             server.abort();
             let result = result.unwrap_or_else(|error| panic!("{base}: {error:?}"));
