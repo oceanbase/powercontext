@@ -152,6 +152,21 @@ powercontext doctor opencode
 The integration-specific doctor checks the OpenCode version, resolved plugin configuration, and the owned Skill.
 An unavailable Server does not block OpenCode and is checked separately by the default doctor command.
 
+## Remove the plugin
+
+```bash
+powercontext setup opencode --remove
+```
+
+This deletes the plugin and Skill that setup installed in the OpenCode configuration directory, the PowerContext entries
+in `tui.json` or `tui.jsonc`, any source checkout that setup cloned, the stored credential, and the saved OpenCode
+connection. Other entries and comments in that file stay. A checkout that anything else still links to stays: another
+entry in that file, a package in a DSH profile, or a Codex or Claude Code marketplace set up with `--source` pointing
+into it. So does any checkout while another agent's configuration can't be read, and the result names what kept it.
+Without the OpenCode CLI on `PATH`, removal cannot find the configuration directory; it still deletes the stored
+credential and the saved connection, and the result says what is left. See [CLI](../develop/interfaces.md#cli) for
+what removal keeps.
+
 ## Automatic input privacy
 
 See [Automatic prompt privacy](index.md#automatic-prompt-privacy) for this host's capture default, disable control, credential recognition limits and independent read-only query handling. Recognized inputs are skipped for capture; accepted Source content and event identity are not rewritten.
