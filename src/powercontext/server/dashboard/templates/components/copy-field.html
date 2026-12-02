@@ -1,0 +1,43 @@
+<!--
+Copyright (c) 2026 OceanBase.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
+{% macro copy_field(id, label, value, button, copied, manual, primary=false) %}
+<div>
+  <label class="form-label" for="{{ id }}">{{ label }}</label>
+  <div class="input-group">
+    <input class="form-control" id="{{ id }}" value="{{ value }}" readonly>
+    <button type="button" class="btn{% if primary %} btn-primary{% endif %}" data-copied="{{ copied }}" data-manual="{{ manual }}">{{ button }}</button>
+  </div>
+  <p class="form-hint mb-0" role="status"></p>
+  <script>
+    me().run(element => {
+      const input = element.querySelector('input');
+      const button = element.querySelector('button');
+      const status = element.querySelector('[role="status"]');
+      button.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(input.value);
+          status.textContent = button.dataset.copied;
+        } catch {
+          input.focus();
+          input.select();
+          status.textContent = button.dataset.manual;
+        }
+      });
+    });
+  </script>
+</div>
+{% endmacro %}

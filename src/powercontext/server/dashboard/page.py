@@ -116,6 +116,8 @@ async def _snapshot(runtime, request, ctx, *, default_scope=False):  # noqa: C90
             from powercontext.server.dashboard.routes import initial_context
 
             empty = initial_context(request, ctx["page"])
+            # Navigation identity was authorized independently of this failed Scope read.
+            empty.update(membership=ctx["membership"], deployment_navigation=ctx["deployment_navigation"])
             ctx.clear()
             ctx.update(empty)
         raise ReadError.from_exception(error) from error

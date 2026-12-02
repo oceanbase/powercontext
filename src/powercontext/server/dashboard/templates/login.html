@@ -14,6 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
+{% from 'components/page-notice.html' import page_notice %}
 <!doctype html>
 <html lang="{{ html_language }}">
 <head>
@@ -21,7 +22,7 @@ limitations under the License.
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
   <link rel="icon" type="image/svg+xml" href="/dashboard/static/brand/favicon-color.svg" media="(prefers-color-scheme: light)">
   <link rel="icon" type="image/svg+xml" href="/dashboard/static/brand/favicon-reverse.svg" media="(prefers-color-scheme: dark)">
-  <title>{{ t.login }} · PowerContext</title>
+  <title>{{ t.organization_join if join else t.login }} · PowerContext</title>
   <link rel="stylesheet" href="/dashboard/static/vendor/tabler.min.css">
   <link rel="stylesheet" href="/dashboard/static/layout.css">
   <script src="/dashboard/static/vendor/surreal.js"></script>
@@ -31,14 +32,60 @@ limitations under the License.
 <main id="workspace" class="page page-center"><div class="container container-tight py-4">
   <div class="d-flex justify-content-end mb-3">{% include 'components/preferences.html' %}</div>
   <div class="mb-4">{% include 'components/brand.html' %}</div>
-  <form class="card card-md" action="/dashboard/session" method="post" hx-boost="false"><div class="card-body">
+  <form class="card card-md" action="/dashboard/session" method="post" hx-boost="false"{% if join %} hidden{% endif %}><div class="card-body">
     {% if next_url %}<input type="hidden" name="next" value="{{ next_url }}">{% endif %}
     <h2>{{ t.login }}</h2><p>{{ t.login_body }}</p>
     <label class="form-label" for="token">{{ t.token }}</label>
     <input class="form-control" type="password" name="token" id="token" autocomplete="current-password" required>
-    {% if status == 503 %}<p class="text-secondary mt-3" role="alert">{{ t.error_503 }}</p>{% elif rejected %}<p class="text-secondary mt-3" role="alert">{{ t.invalid_token }}</p>{% endif %}
+    {% if status == 503 or rejected %}<div class="mt-3">{{ page_notice('warning', t.login, t.error_503 if status == 503 else t.invalid_token) }}</div>{% endif %}
     <button class="btn btn-primary mt-3" type="submit">{{ t.login }}</button>
   </div></form>
+  {% if registration_enabled %}
+  {% if join %}
+  <section class="card card-md" id="registration" data-join>
+    <div class="card-body pb-0">
+      <h1 class="page-title page-title-lg mb-3" id="join-title" data-title="{{ t.organization_join_named }}">{{ t.organization_join }}</h1>
+      <dl class="row mb-0" id="join-invitation" hidden>
+        <dt class="col-sm-4 text-secondary fw-normal">{{ t.invitation_email }}</dt><dd class="col-sm-8" id="join-email"></dd>
+        <dt class="col-sm-4 text-secondary fw-normal">{{ t.organization_role }}</dt><dd class="col-sm-8" id="join-role" data-admin="{{ t.organization_role_admin }}" data-collaborator="{{ t.organization_role_collaborator }}"></dd>
+      </dl>
+    </div>
+  {% else %}
+  <details class="card card-md mt-3" id="registration"><summary class="p-3 link-primary">{{ t.register_with_invitation }}</summary>
+  {% endif %}
+    <p class="card-body mb-0" id="registration-requirements" role="status" data-checking="{{ t.invitation_checking }}" data-unavailable="{{ t.error_503 }}">{{ t.registration_requirements }}</p>
+    {% if join %}<div class="card-body" id="join-problem" hidden>
+      {% call page_notice('warning', t.invitation_unavailable, t.registration_invalid) %}
+        <button class="btn" type="button" id="join-recovery" hidden>{{ t.registration_resume }}</button>
+      {% endcall %}
+    </div>{% endif %}
+    <form class="card-body" method="post" autocomplete="off" hidden
+          data-invalid="{{ t.registration_invalid }}" data-conflict="{{ t.registration_conflict }}"
+          data-retry="{{ t.registration_retry }}" data-show="{{ t.registration_show }}" data-hide="{{ t.registration_hide }}">
+      {% if not join %}<label class="form-label" for="registration-code">{{ t.organization_code }}</label>{% endif %}
+      <input class="form-control mb-3" id="registration-code" {% if join %}type="hidden"{% endif %} required maxlength="256" spellcheck="false">
+      <label class="form-label" for="registration-name">{{ t.registration_name }}</label>
+      <input class="form-control mb-3" id="registration-name" maxlength="255" autocomplete="name">
+      <label class="form-label" for="registration-token">{{ t.token }}</label>
+      <div class="input-group">
+        <input class="form-control" type="password" id="registration-token" required pattern="[a-f0-9]{64}" maxlength="64"
+               autocomplete="off" spellcheck="false" aria-describedby="registration-help">
+        <button class="btn" type="button" id="registration-reveal" aria-controls="registration-token" aria-pressed="false">{{ t.registration_show }}</button>
+      </div>
+      <p class="form-hint mt-2" id="registration-help">{{ t.registration_help }}</p>
+      <label class="form-check mt-3">
+        <input class="form-check-input" type="checkbox" id="registration-saved" required>
+        <span class="form-check-label">{{ t.registration_saved }}</span>
+      </label>
+      <div class="alert alert-warning" role="alert" hidden></div>
+      <button class="btn btn-primary" type="submit" disabled>{{ t.organization_join if join else t.registration_submit }}</button>
+    </form>
+  {% if join %}
+    <p class="card-body pt-0 mb-0"><a href="/dashboard/my-organization">{{ t.invitation_existing_account }}</a></p>
+  </section>
+  {% else %}</details>{% endif %}
+  <script src="/dashboard/static/organization-registration.js" defer></script>
+  {% endif %}
 </div></main>
 </body>
 </html>

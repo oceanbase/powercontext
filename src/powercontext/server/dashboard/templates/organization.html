@@ -1,0 +1,140 @@
+<!--
+Copyright (c) 2026 OceanBase.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
+{% from 'components/page-heading.html' import page_heading %}
+{% from 'components/page-notice.html' import page_notice %}
+{% from 'components/page-tabs.html' import page_tabs with context %}
+{% macro memory(entity) %}
+  {% if entity.scope_id in readable_scopes %}
+    <div class="d-flex flex-wrap gap-2">
+      <a class="btn" href="{{ link('notes', scope=entity.scope_id) }}">{{ t.organization_open_memory }}</a>
+      <a class="btn btn-link" href="{{ link('scopes', branch=entity.scope_id, from_page='notes') }}">{{ t.scope_children }}</a>
+    </div>
+  {% else %}<p class="text-secondary">{{ t.organization_no_read }}</p>{% endif %}
+{% endmacro %}
+{% if organization_settings %}
+  {{ page_heading(t.organization_settings) }}
+  {{ page_tabs(t.organization_settings, ['organization-members', 'organization-invitations', 'organization-teams', 'organization-projects']) }}
+{% elif not project %}
+  {{ page_heading(team.name if team else t[page]) }}
+{% endif %}
+
+{% if page == 'my-organization' %}
+  <div class="card"><div class="card-body">
+    <dl class="row mb-0">
+      <dt class="col-sm-4">{{ t.organization_name }}</dt><dd class="col-sm-8">{{ membership.org_name }}</dd>
+      <dt class="col-sm-4">{{ t.organization_email }}</dt><dd class="col-sm-8">{{ membership.account_email }}</dd>
+      <dt class="col-sm-4">{{ t.organization_role }}</dt><dd class="col-sm-8">{{ t['organization_role_' ~ membership.member_kind] }}</dd>
+      <dt class="col-sm-4">{{ t.organization_status }}</dt><dd class="col-sm-8">{{ t['organization_state_' ~ membership.state] }}</dd>
+      {% if own_team %}<dt class="col-sm-4">{{ t['my-team'] }}</dt><dd class="col-sm-8"><a href="{{ link('my-team') }}">{{ own_team.name }}</a></dd>{% endif %}
+    </dl>
+    {% if membership.state == 'invited' %}
+    <form method="post" action="{{ link() }}" hx-boost="false" class="d-flex flex-wrap gap-2 mt-3">
+      <button class="btn btn-primary" name="action" value="accept">{{ t.organization_accept }}</button>
+      <button class="btn" name="action" value="reject">{{ t.organization_reject }}</button>
+    </form>
+    {% endif %}
+  </div></div>
+
+{% elif page in ['organization-members', 'organization-invitations'] %}
+  {% if page == 'organization-invitations' %}
+    {% if invitation_issued %}{% include 'components/organization-invitation.html' %}{% endif %}
+    <div class="card mb-3"><div class="card-body">
+      <form action="{{ link() }}" method="post" hx-boost="false" class="row g-2 align-items-end">
+        <div class="col-sm"><label class="form-label" for="invite-email">{{ t.organization_email }}</label><input class="form-control" type="email" name="email" id="invite-email" required></div>
+        <div class="col-sm-auto"><label class="form-label" for="invite-role">{{ t.organization_role }}</label><select class="form-select" name="role" id="invite-role"><option value="collaborator">{{ t.organization_role_collaborator }}</option><option value="admin">{{ t.organization_role_admin }}</option></select></div>
+        <div class="col-auto"><button class="btn btn-primary" name="action" value="invite">{{ t.organization_invite }}</button></div>
+      </form>
+    </div></div>
+  {% endif %}
+  <div class="card"><div class="table-responsive"><table class="table table-vcenter card-table">
+    <thead><tr><th scope="col">{{ t.organization_name if page == 'organization-members' else t.invitation_email }}</th><th scope="col">{{ t.organization_role }}</th><th scope="col">{{ t['organization-teams'] if page == 'organization-members' else t.organization_status }}</th><th scope="col" class="text-end">{{ t.organization_member_actions }}</th></tr></thead>
+    <tbody>{% for member in members %}<tr>
+      <td><strong>{{ member.account_name or member.account_email }}</strong>{% if member.account_name %}<div class="text-secondary small">{{ member.account_email }}</div>{% endif %}</td>
+      <td>{{ t['organization_role_' ~ member.member_kind] }}</td>
+      <td>{% if page == 'organization-members' %}
+        <form action="{{ link() }}" method="post" hx-boost="false" class="d-flex flex-wrap gap-2">
+          <input type="hidden" name="member" value="{{ member.id }}">
+          <select class="form-select w-auto" name="team" aria-label="{{ t.my_team_label }} · {{ member.account_name or member.account_email }}"><option value="">{{ t.organization_unassigned }}</option>
+            {% for item in teams %}<option value="{{ item.team_id }}" {% if member.team_id == item.team_id %}selected{% endif %}>{{ item.name }}</option>{% endfor %}
+          </select>
+          <button class="btn" name="action" value="team">{{ t.organization_save }}</button>
+        </form>
+      {% else %}{{ t['organization_state_' ~ member.state] }}{% endif %}</td>
+      {% if page == 'organization-members' %}<td class="text-end">
+        {% if member.id != membership.id %}
+          {% set name = member.account_name or member.account_email %}
+          <button class="btn btn-sm" type="button" data-bs-toggle="modal" data-bs-target="#remove-organization-member"
+            data-member-id="{{ member.id }}" data-member-name="{{ name }}" aria-label="{{ t.organization_member_remove_label.format(name=name) }}">{{ t.organization_member_remove }}</button>
+        {% endif %}
+      </td>{% else %}<td class="text-end">
+        {% if member.state == 'invited' %}
+          <form method="post" action="{{ link() }}" hx-boost="false" class="d-inline-flex flex-wrap gap-2 justify-content-end">
+            <input type="hidden" name="member" value="{{ member.id }}">
+            {% if not member.account_id %}<button class="btn btn-sm" name="action" value="share-invitation">{{ t.invitation_share }}</button>{% endif %}
+            <button class="btn btn-sm" name="action" value="cancel-invitation">{{ t.invitation_cancel }}</button>
+          </form>
+        {% endif %}
+      </td>{% endif %}
+    </tr>{% else %}<tr><td colspan="4" class="text-secondary">{{ t.organization_empty }}</td></tr>{% endfor %}</tbody>
+  </table></div></div>
+  {% if page == 'organization-members' %}{% include 'components/organization-remove-member.html' %}{% endif %}
+
+{% elif page in ['my-team', 'organization-teams'] %}
+  {% if team %}
+    {% if organization_settings %}<a class="d-inline-block mb-3" href="{{ link(page, team=none) }}">{{ t.organization_back }}</a><h2 class="section-title mb-3">{{ team.name }}</h2>{% endif %}
+    <div class="card mb-3"><div class="card-header"><h2 class="card-title">{{ t.organization_team_members }}</h2></div>
+      <div class="list-group list-group-flush">{% for name in team_names %}<div class="list-group-item">{{ name or t['organization-members'] }}</div>{% else %}<div class="list-group-item text-secondary">{{ t.organization_empty }}</div>{% endfor %}</div>
+    </div>
+    {% if organization_settings or team.scope_id in readable_scopes %}
+      {{ memory(team) }}
+    {% else %}
+      {% call page_notice('info', t.organization_team_access_title, t.organization_team_access_hint) %}
+        <a class="btn" href="{{ link('my-projects') }}">{{ t['my-projects'] }}</a>
+      {% endcall %}
+    {% endif %}
+  {% elif organization_settings %}
+    {% include 'components/organization-create.html' %}
+    <div class="card"><div class="list-group list-group-flush">{% for item in teams %}<a class="list-group-item list-group-item-action" href="{{ link(page, team=item.team_id) }}">{{ item.name }}</a>{% else %}<div class="list-group-item text-secondary">{{ t.organization_empty }}</div>{% endfor %}</div></div>
+  {% else %}
+    {% call page_notice('info', t.organization_unassigned, t.organization_team_unassigned_hint) %}
+      <a class="btn" href="{{ link('my-projects') }}">{{ t['my-projects'] }}</a>
+    {% endcall %}
+  {% endif %}
+
+{% else %}
+  {% if organization_settings and request.query_params.get('view') == 'create' %}
+    {% include 'components/project-create.html' %}
+  {% elif project %}
+    {% if organization_settings %}
+      <a class="d-inline-block mb-3" href="{{ link(page, project=none) }}">{{ t.organization_back }}</a>
+      <h2 class="section-title mb-3">{{ project.name }}</h2>
+      {{ memory(project) }}
+      {% if project_bindings is not none %}{% include 'components/project-access.html' %}{% endif %}
+    {% else %}{% include 'components/project-work.html' %}{% endif %}
+  {% elif not organization_settings and not projects %}
+    {% call page_notice('info', t.organization_projects_empty, t.organization_projects_empty_hint.format(organization=membership.org_name)) %}
+      <a class="btn" href="{{ link('notes', scope=none) }}">{{ t.organization_open_personal }}</a>
+    {% endcall %}
+  {% else %}
+    {% if organization_settings %}<a class="btn btn-primary mb-3" href="{{ link(view='create') }}">{{ t.project_create }}</a>{% endif %}
+    <div class="card"><div class="list-group list-group-flush">{% for item in projects %}
+      <a class="list-group-item list-group-item-action d-flex justify-content-between gap-2" href="{{ link(page, project=item.project_id) }}"><span>{{ item.name }}</span>
+        {% if organization_settings and item.scope_id not in readable_scopes %}<span class="text-secondary small">{{ t.organization_no_read }}</span>{% endif %}
+      </a>
+    {% else %}<div class="list-group-item text-secondary">{{ t.organization_empty }}</div>{% endfor %}</div></div>
+  {% endif %}
+{% endif %}

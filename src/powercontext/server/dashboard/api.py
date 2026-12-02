@@ -73,13 +73,22 @@ class DashboardAPI:
         )
 
     async def read(self, path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
-        result = await self.send("GET" if payload is None else "POST", path, payload)
+        return await self.request_json("GET" if payload is None else "POST", path, payload)
+
+    async def read_list(self, path: str) -> list[dict[str, Any]]:
+        data = await self.request_json("GET", path)
+        if not isinstance(data, list):
+            raise ReadError(503, "service_unavailable")
+        return data
+
+    async def request_json(self, method: str, path: str, payload: dict[str, Any] | None = None) -> Any:
+        result = await self.send(method, path, payload)
         if result.is_error:
             code = "service_unavailable"
             with suppress(ValueError, KeyError, TypeError):
                 code = result.json()["error"]["code"]
             raise ReadError(result.status_code, code, result.headers.get("X-PowerContext-Request-ID"))
-        return result.json()
+        return None if result.status_code == 204 else result.json()
 
     async def send(
         self,

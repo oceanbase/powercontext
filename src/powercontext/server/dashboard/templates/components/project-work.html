@@ -1,0 +1,45 @@
+<!--
+Copyright (c) 2026 OceanBase.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
+{% from 'components/copy-field.html' import copy_field %}
+<nav class="mb-3" aria-label="{{ t['my-projects'] }}"><ol class="breadcrumb">
+  <li class="breadcrumb-item"><a href="{{ link(page, project=none) }}">{{ t['my-projects'] }}</a></li>
+  <li class="breadcrumb-item active" aria-current="page">{{ project.name }}</li>
+</ol></nav>
+{% call page_heading(project.name, t.organization_my_access ~ ' · ' ~ t['organization_' ~ project_access]) %}
+  <div class="d-md-flex justify-content-md-end">
+    <a class="btn btn-primary" href="{{ link('notes', scope=project.scope_id) }}">{{ t.project_open_memory }}</a>
+  </div>
+{% endcall %}
+<section class="card mb-3">
+  <div class="card-header"><h2 class="card-title">{{ t.project_agent }}</h2></div>
+  <div class="card-body">
+    <p>{{ (t.project_agent_contribute if project_access == 'scope.contributor' else t.project_agent_view).format(project=project.name) }}</p>
+    {{ copy_field('project-scope-id', t.project_scope_id, project.scope_id, t.project_copy_scope, t.project_scope_copied, t.project_scope_manual) }}
+  </div>
+  <div class="card-footer"><a href="{{ link('scopes', branch=project.scope_id, from_page='notes') }}">{{ t.scope_children }}</a></div>
+</section>
+{% if project_changes is defined %}
+<section class="card">
+  <div class="card-header"><h2 class="card-title">{{ t.recent_saved_content }}</h2></div>
+  <div class="list-group list-group-flush">
+    {% for change in project_changes %}
+      {% if change.url %}<a class="list-group-item list-group-item-action" href="{{ change.url }}">{{ change.title }}</a>
+      {% else %}<div class="list-group-item">{{ change.title }}</div>{% endif %}
+    {% else %}<div class="list-group-item text-secondary">{{ t.notes_empty }}</div>{% endfor %}
+  </div>
+</section>
+{% endif %}

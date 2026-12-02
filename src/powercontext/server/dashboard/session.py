@@ -17,7 +17,7 @@
 from urllib.parse import parse_qs, urlsplit
 
 from fastapi import Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.datastructures import Headers
 from starlette.types import Scope
 
@@ -38,7 +38,12 @@ def same_origin(request: Request) -> bool:
 
 
 def login_response(
-    status: int = 401, *, rejected: bool = False, request: Request | None = None, next_url: str | None = None
+    status: int = 401,
+    *,
+    rejected: bool = False,
+    request: Request | None = None,
+    next_url: str | None = None,
+    join: bool = False,
 ) -> HTMLResponse:
     from powercontext.server.dashboard.preferences import presentation, remember_language
     from powercontext.server.dashboard.routes import ENV
@@ -48,6 +53,8 @@ def login_response(
             **presentation(request),
             status=status,
             rejected=rejected,
+            join=join,
+            registration_enabled=request is not None and getattr(request.app.state, "organization", None) is not None,
             next_url=reading_return(next_url) or (request_reading_return(request) if request is not None else None),
         ),
         status_code=status,
@@ -56,6 +63,29 @@ def login_response(
     if request is not None:
         remember_language(response, request)
     return response
+
+
+async def join_organization(request: Request) -> Response:
+    from powercontext.server.app import _require_secure_remote_transport
+    from powercontext.server.dashboard.errors import ReadError
+    from powercontext.server.dashboard.organization import organization_form
+
+    organization = getattr(request.app.state, "organization", None)
+    headers = {"Cache-Control": "no-store"}
+    if organization is None:
+        return Response(status_code=404, headers=headers)
+    if request.method == "GET":
+        return login_response(200, request=request, join=True)
+    try:
+        _require_secure_remote_transport(request, reason="organization-registration-https")
+        fields = await organization_form(request)
+        code = fields.get("code", "")
+        if not code or len(code) > 256:
+            return Response(status_code=400, headers=headers)
+        preview = await organization.invitation_preview(code)
+    except Exception as error:
+        return Response(status_code=ReadError.from_exception(error).status, headers=headers)
+    return JSONResponse(preview, headers=headers)
 
 
 def authentication_headers(scope: Scope) -> dict[str, str]:

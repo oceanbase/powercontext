@@ -29,10 +29,24 @@ limitations under the License.
         {{ t.loading_error }} <a href="{{ link() }}">{{ t.retry }}</a>
       </div>
       {% from 'components/read-error.html' import read_error with context %}
-      {% if page_error %}
+      {% if access_recovery %}
+        {% from 'components/page-heading.html' import page_heading %}
+        {% from 'components/page-notice.html' import page_notice %}
+        {{ page_heading(page_title) }}
+        {% call page_notice('warning', t.organization_project_unavailable_reason if page_error.code == 'project_unavailable' else t.organization_memory_denied, t.organization_memory_denied_hint) %}
+          <a class="btn btn-primary" href="{{ link('my-projects') }}">{{ t.organization_back_projects }}</a>
+          <a class="btn" href="{{ link('notes') }}">{{ t.organization_open_personal }}</a>
+        {% endcall %}
+      {% elif page_error %}
         {{ read_error(page_error, t.method_generation_failed if page == 'methods' and request.method == 'POST' else '') }}
       {% elif page == 'scopes' %}
         {% include 'components/scope-browser-body.html' %}
+      {% elif page in ['my-organization', 'my-team', 'my-projects', 'organization-members', 'organization-invitations', 'organization-teams', 'organization-projects'] %}
+        {% include 'organization.html' %}
+      {% elif page in ['runtime', 'observability'] %}
+        {% from 'components/page-tabs.html' import page_tabs with context %}
+        {{ page_tabs(t.deployment_management, ['runtime', 'observability']) }}
+        {% include page ~ '.html' %}
       {% elif plugin_page %}
         {% if not record_only %}{% include 'components/scope-context.html' %}{% endif %}
         {% include 'plugin.html' %}
@@ -41,7 +55,7 @@ limitations under the License.
         {% include 'entry.html' %}
       {% else %}
         {% set scope_in_heading = not record_only and page in ['home', 'notes', 'methods', 'prompts', 'handoff', 'usage', 'context-diagnostics'] %}
-        {% if not record_only and not scope_in_heading and page not in ['runtime', 'observability'] %}{% include 'components/scope-context.html' %}{% endif %}
+        {% if not record_only and not scope_in_heading %}{% include 'components/scope-context.html' %}{% endif %}
         {% include page ~ '.html' %}
       {% endif %}
     </div></main>

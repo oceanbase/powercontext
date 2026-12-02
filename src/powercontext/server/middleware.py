@@ -103,7 +103,11 @@ class AuthenticationMiddleware:
         if (
             self._provider is None
             or (scope["method"] == "POST" and path == REGISTER_ORGANIZATION_ACCOUNT.path)
-            or (self._dashboard_enabled and scope["method"] == "POST" and path == "/dashboard/session")
+            or (
+                self._dashboard_enabled
+                and scope["method"] == "POST"
+                and path in {"/dashboard/session", "/dashboard/join"}
+            )
             or public
         ):
             await self.app(scope, receive, send)
@@ -161,6 +165,7 @@ def is_bodyless_public_request(scope: Scope, *, dashboard_enabled: bool) -> bool
         dashboard_enabled
         and (
             path.startswith("/dashboard/static/")
+            or path == "/dashboard/join"
             # Plugin page files are plugin code and assets, never user data.
             or path == "/dashboard/plugins/_client.js"
             or _PLUGIN_ASSET.match(path) is not None

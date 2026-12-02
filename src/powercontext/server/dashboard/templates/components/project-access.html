@@ -1,0 +1,43 @@
+<!--
+Copyright (c) 2026 OceanBase.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
+<div class="card mt-3">
+  <div class="card-header"><h2 class="card-title">{{ t.organization_access }}</h2></div>
+  <div class="table-responsive"><table class="table table-vcenter card-table">
+    <thead><tr><th scope="col">{{ t.organization_name }}</th><th scope="col">{{ t.organization_role }}</th><th scope="col"></th></tr></thead>
+    <tbody>{% for item in project_bindings %}<tr>
+      {% set name = member_names.get(item.subject.id) or item.subject.id %}
+      {% set role_text = t.get('organization_' ~ item.role, item.role) %}
+      <td>{{ name }}</td><td>{{ role_text }}</td>
+      <td>{% if item.role in ['scope.viewer', 'scope.contributor'] %}
+        <form method="post" hx-boost="false" action="{{ link(project=project.project_id, binding_cursor=request.query_params.get('binding_cursor')) }}">
+          <input type="hidden" name="selected_project" value="{{ project.project_id }}"><input type="hidden" name="binding" value="{{ item.binding_id }}">
+          <input type="hidden" name="version" value="{{ item.version }}"><input type="hidden" name="request_id" value="{{ generation_idempotency_key }}:{{ item.binding_id }}">
+          <button class="btn btn-sm" name="action" value="revoke" aria-label="{{ t.organization_revoke_access.format(name=name, role=role_text) }}">{{ t.organization_revoke }}</button>
+        </form>
+      {% endif %}</td>
+    </tr>{% else %}<tr><td colspan="3" class="text-secondary">{{ t.organization_empty }}</td></tr>{% endfor %}</tbody>
+  </table></div>
+  {% if bindings_cursor %}<div class="card-footer"><a href="{{ link(project=project.project_id, binding_cursor=bindings_cursor) }}">{{ t.scope_next }}</a></div>{% endif %}
+  {% if members %}<div class="card-footer">
+  <form method="post" hx-boost="false" action="{{ link(project=project.project_id) }}" class="row g-2 align-items-end">
+    <input type="hidden" name="selected_project" value="{{ project.project_id }}"><input type="hidden" name="request_id" value="{{ generation_idempotency_key }}">
+    <div class="col-sm"><label class="form-label" for="project-account">{{ t['organization-members'] }}</label><select id="project-account" class="form-select" name="account" required>
+      {% for member in members %}<option value="{{ member.account_id }}">{{ member.account_name or member.account_email }}</option>{% endfor %}</select></div>
+    <div class="col-sm"><label class="form-label" for="project-role">{{ t.organization_role }}</label><select id="project-role" class="form-select" name="role"><option value="scope.viewer">{{ t['organization_scope.viewer'] }}</option><option value="scope.contributor">{{ t['organization_scope.contributor'] }}</option></select></div>
+    <div class="col-auto"><button class="btn btn-primary" name="action" value="grant">{{ t.organization_grant }}</button></div>
+  </form></div>{% endif %}
+</div>

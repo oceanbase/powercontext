@@ -34,9 +34,9 @@ callers without that permission receive 403 without the target ID.
 ## Enable access control
 
 For shared or remote use, follow [deployment authentication](../operate/deploy-server.md#enable-authentication) and
-set `POWERCONTEXT_SERVER_ACCESS_MODE=enforced`. The built-in static bearer token represents one administrator
-Principal; it does not distinguish individual users. A multi-user deployment must supply an Authentication Provider
-and an appropriate AccessControlService as described in [Configuration](../operate/configuration.md).
+set `POWERCONTEXT_SERVER_ACCESS_MODE=enforced`. The static bearer token represents the deployment administrator.
+Organization accounts have individual tokens and principals. Embedded deployments can also configure an Authentication
+Provider and an AccessControlService as described in [Configuration](../operate/configuration.md).
 
 Inspect `GET /v1/access/me` for the active identity and provider capabilities. Roles and Bindings govern Server,
 Scope, and Artifact actions. Scope creation requires `server.admin`; Prompt changes require current `scope.admin`.
@@ -54,9 +54,12 @@ target's tags follows that target's write permission. Use [Tags](manage-artifact
 
 ## Team access
 
-Teams use the API, MCP, or host integrations with their own identities and permissions. The Dashboard is limited to
-personal and demonstration deployments, with optional static token authentication. It is not a team RBAC interface; leave
-`POWERCONTEXT_SERVER_DASHBOARD_ENABLED=false` in team deployments.
+Teams use the API, MCP, or host integrations with their own identities and permissions. To use the browser workflow,
+enable `POWERCONTEXT_SERVER_DASHBOARD_ENABLED=true` with enforced Access. Members can browse their team, readable
+projects, and readable Scopes. Organization administrators can manage invitations, change team assignments,
+remove members, and manage project grants. When creating a project, the creator can select their own memory access
+and grant access to an existing member. On a project page, members with read access can copy the project
+Scope ID to use with a connected Agent.
 
 ## Onboard an organization
 
@@ -74,14 +77,20 @@ Organization administrators issue subsequent codes for that organization through
 `POST /v1/orgs/{slug}/members/invite`. Existing accounts accept pending invitations through
 `POST /v1/my/org-membership-requests/{slug}/accept`.
 
+In the Dashboard, organization administrators can copy a new account's join link from **Invitations** and send it to
+the invited person. Open the link to review the invitation, save the generated access token, and join the organization.
+You can also choose **Register with an invitation code** on the sign-in page. To resume after a lost response, use
+the same invitation and saved token. Existing accounts sign in with their current credentials and can accept pending
+invitations in **My organization**.
+
 The Python client's `register_organization_account` generates a random Bearer token and calls the supplied
 `save_token` callback before it sends `POST /v1/org-registration`. The request carries the invitation code
 and SHA-256 token digest. Pass the saved token back through the `token` argument when retrying. The client
 uses that token for subsequent Bearer requests. The Server stores the account and digest in the shared database.
 Use the returned `personal_scope_id` as the explicit Scope for the first session.
 
-Server replicas use the same Access deployment ID and cursor signing secret. Embedded deployments can pass
-an existing account directory to `create_server_app` for authenticated accounts provisioned outside PowerContext.
+Server replicas use the same Access deployment ID and cursor signing secret. Embedded deployments can supply
+an Authentication Provider with an account directory for users provisioned outside PowerContext.
 
 To run background processing on a managed Scope, grant `scope.contributor` on that Scope to the service identity
 configured by `POWERCONTEXT_SERVER_ACCESS_BACKGROUND_PRINCIPAL_ID`. The worker checks the current Access grant and
