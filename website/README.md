@@ -25,6 +25,10 @@ under that bar through `src/components/docs-shell.tsx`. Blog and changelog pages
 `src/components/figures.module.css` (see the `blog-figures` skill). Components use semantic
 tokens only, so light and dark differ in the token layer alone.
 
+The three Latin font families are bundled under [`src/app/fonts/`](src/app/fonts/README.md)
+and loaded with `next/font/local`. Font compilation needs no network access. The font
+directory records their pinned upstream sources, checksums, conversion procedure and licenses.
+
 ## Validation
 
 Run from `website/`:
@@ -34,6 +38,9 @@ pnpm lint
 pnpm test
 pnpm build
 ```
+
+`pnpm test` includes an actual Next.js build of the site's font configuration with HTTP
+requests disabled, then checks that the static export contains the referenced font files.
 
 Static output is written to `website/out/`.
 
