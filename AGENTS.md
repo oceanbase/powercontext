@@ -20,6 +20,9 @@
 
 Before adding or changing CI jobs, runner selection, or dependency/bootstrap setup, read the CI guide:
 [English](docs/en/development/ci-scope.md) / [中文](docs/zh/development/ci-scope.md).
+Start from the checked [CI examples](.github/ci-examples/) and follow the nearby
+[workflow instructions](.github/workflows/AGENTS.md). Run `make ci-runners-check`
+to validate the runner choices before submitting the change.
 
 - Linux jobs in this repository, including pull requests opened from forks, use the existing internal Linux runner pools. Keep native macOS and Windows validation on GitHub-hosted runners. Reuse the relevant workflow's runner-selection pattern; document a concrete platform requirement for any hosted Linux exception. An existing `ubuntu-*` job is not a reason to copy that routing into a new job.
 - Reuse shared setup, cache, and mirror helpers. Preserve dependency versions and hashes, support cache misses and upstream fallback, and keep deliberate cold-install tests cold. General download caching belongs in the shared infrastructure, not a manual warm-up step copied into every job.

@@ -66,8 +66,22 @@ Server 默认 Scope 的顺序解析。解析结果会固定到 Session，resume 
 解析会使用主 checkout 中同一目录的绑定，所以 checkout 的绑定也覆盖它的 linked worktree。这个回退来自 Git 报告的真实路径，
 因此只有 checkout 的绑定建立时所用路径不含符号链接，才能匹配。
 
-启用可选 Bearer 鉴权时，将完整请求头写入 `POWERCONTEXT_OPENCODE_AUTHORIZATION`，不要把凭据写入 URL。
-环回地址默认允许明文 HTTP；非环回地址使用 HTTPS，或显式设置 `POWERCONTEXT_OPENCODE_ALLOW_INSECURE_HTTP=true`，
+Server 启用 Bearer 鉴权时，在运行 setup 时提供其 token：
+把完整请求头写入 `POWERCONTEXT_OPENCODE_AUTHORIZATION`，或把 token 写入 `POWERCONTEXT_CLIENT_API_TOKEN`。
+
+```bash
+export POWERCONTEXT_OPENCODE_AUTHORIZATION="Bearer $POWERCONTEXT_LOCAL_TOKEN"
+powercontext setup opencode
+```
+
+setup 会把凭据与它配置的 Server URL 绑定，
+保存到 `$OPENCODE_CONFIG_DIR/powercontext/credentials.json`（默认为 `~/.config/opencode/powercontext/credentials.json`）。
+插件把它发送给该 Server，因此启动 OpenCode 时无需导出鉴权变量。插件的 Server URL 与保存时不同、文件格式错误，
+或 POSIX 权限允许组用户或其他用户访问时，插件会忽略已保存的凭据，不发送 Authorization 请求头。
+启动 OpenCode 的环境中如有完整的 `POWERCONTEXT_OPENCODE_AUTHORIZATION` 请求头，它会覆盖已保存的凭据，但不会修改它。
+不带 token 重新运行 setup 会保留已保存的凭据；提供新 token 则替换它。
+
+不要把凭据写入 URL。环回地址默认允许明文 HTTP；非环回地址使用 HTTPS，或显式设置 `POWERCONTEXT_OPENCODE_ALLOW_INSECURE_HTTP=true`，
 HTTPS 证书校验仍然启用。安装与持久化同意见[连接远程 Server](../operate/connect-remote-server.md)。
 不应采集当前提示词时，设置 `POWERCONTEXT_OPENCODE_CAPTURE_PROMPTS=false`。
 `POWERCONTEXT_OPENCODE_PROMPT_RECALL` 默认为 `true`；设为 `false` 后，插件不再为每个提示词准备和注入上下文。
@@ -135,6 +149,20 @@ powercontext doctor opencode
 
 集成专用 doctor 会检查 OpenCode 版本、解析后的插件配置和 PowerContext 所有的 Skill。Server 状态由默认
 doctor 单独检查；Server 不可用不会阻止 OpenCode 正常工作。
+
+## 移除插件
+
+```bash
+powercontext setup opencode --remove
+```
+
+该命令删除 setup 安装在 OpenCode 配置目录中的插件和 Skill、`tui.json` 或 `tui.jsonc` 中的 PowerContext 条目、
+setup 克隆的源码 checkout，以及已保存的凭据和 OpenCode 连接。该文件中的其他条目和注释会保留。
+其他链接仍指向的 checkout 会保留：该文件中的其他条目、DSH profile 中的 package，
+或用 `--source` 指向它的 Codex、Claude Code marketplace。
+无法读取其他 Agent 的配置时，checkout 也会保留，结果会说明保留的原因。
+如果 `PATH` 中没有 OpenCode CLI，移除就找不到配置目录；
+它仍会删除已保存的凭据和连接，结果会说明还剩哪些内容。移除会保留哪些内容见 [CLI](../develop/interfaces.md#cli)。
 
 ## 自动输入隐私
 

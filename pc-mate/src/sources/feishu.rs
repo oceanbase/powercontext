@@ -1,0 +1,776 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::process::Stdio;
+use std::time::Duration;
+
+use anyhow::{anyhow, Context, Result};
+use chrono::Utc;
+use serde_json::Value;
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::process::{Child, Command};
+use tokio::sync::mpsc;
+
+use crate::config::{FeishuConfig, Settings};
+use crate::model::{short_hash, Trigger};
+use crate::util::{apply_env, format_error, parse_time, run_command};
+
+#[derive(Clone)]
+pub struct FeishuSource {
+    config: FeishuConfig,
+    env: BTreeMap<OsString, OsString>,
+    checkout: std::path::PathBuf,
+}
+
+pub struct FeishuEventStream {
+    child: Child,
+    receiver: mpsc::Receiver<Result<Trigger>>,
+}
+
+impl FeishuSource {
+    pub fn from_settings(settings: &Settings) -> Self {
+        // The lark-cli needs its app credentials but not the rest of the process environment.
+        // Keep the agent's base allowlist and add only LARK_/FEISHU_ variables.
+        let mut env = crate::config::AgentConfig::default().environment();
+        env.retain(|key, _| {
+            let name = key.to_string_lossy().to_ascii_uppercase();
+            !name.starts_with("ANTHROPIC_")
+                && !name.starts_with("OPENAI_")
+                && !name.starts_with("CLAUDE_")
+                && !name.starts_with("CODEX_")
+        });
+        for (key, value) in std::env::vars_os() {
+            let name = key.to_string_lossy().to_ascii_uppercase();
+            if name.starts_with("LARK_") || name.starts_with("FEISHU_") {
+                env.insert(key, value);
+            }
+        }
+        Self {
+            config: settings.feishu.clone(),
+            env,
+            checkout: settings.checkout.clone(),
+        }
+    }
+
+    pub fn new(
+        config: FeishuConfig,
+        env: BTreeMap<OsString, OsString>,
+        checkout: std::path::PathBuf,
+    ) -> Self {
+        Self {
+            config,
+            env,
+            checkout,
+        }
+    }
+
+    pub async fn start(&self) -> Result<FeishuEventStream> {
+        let mut command = Command::new(&self.config.cli);
+        command
+            .args(["event", "consume", "im.message.receive_v1", "--as", "bot"])
+            .current_dir(&self.checkout)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        // The consumer is long-lived, so it must not inherit the controller's environment: the
+        // model-provider keys `from_settings` filters out would otherwise stay reachable for the
+        // whole process lifetime. `apply_env` clears before applying, exactly like the reply path.
+        apply_env(&mut command, Some(&self.env));
+        let mut child = command
+            .spawn()
+            .with_context(|| format!("spawn {} event consume", self.config.cli))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| anyhow!("lark-cli stdout unavailable"))?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| anyhow!("lark-cli stderr unavailable"))?;
+        let config = self.config.clone();
+        let (sender, receiver) = mpsc::channel(64);
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(stdout).lines();
+            loop {
+                match lines.next_line().await {
+                    Ok(Some(line)) => {
+                        let trimmed = line.trim();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
+                        match serde_json::from_str::<Value>(trimmed) {
+                            Ok(value) => {
+                                if let Some(trigger) = parse_event(&value, &config) {
+                                    if sender.send(Ok(trigger)).await.is_err() {
+                                        break;
+                                    }
+                                }
+                            }
+                            Err(error) => {
+                                tracing::debug!(
+                                    target: "pc_mate::feishu",
+                                    "ignored non-JSON event line: {error}"
+                                );
+                            }
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(error) => {
+                        let _ = sender.send(Err(anyhow!(error))).await;
+                        break;
+                    }
+                }
+            }
+        });
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(stderr).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                tracing::debug!(target: "pc_mate::feishu", "{line}");
+            }
+        });
+        Ok(FeishuEventStream { child, receiver })
+    }
+
+    pub async fn reply(&self, trigger: &Trigger, text: &str) -> Result<Option<String>> {
+        let message_id = trigger
+            .channel
+            .message_id
+            .as_deref()
+            .ok_or_else(|| anyhow!("Feishu trigger has no message id"))?;
+        let key = short_hash(&format!("{}:{}", trigger.id, text));
+        let args = reply_args(trigger.channel.direct, &trigger.actor, message_id, &key);
+        let output = run_command(
+            &self.config.cli,
+            &args,
+            &self.checkout,
+            Some(&self.env),
+            Some(text),
+            Duration::from_secs(60),
+        )
+        .await
+        .context("send Feishu reply")?;
+        if !output.success() {
+            anyhow::bail!("lark-cli reply failed: {}", format_error(&output));
+        }
+        let id = serde_json::from_str::<Value>(output.stdout.trim())
+            .ok()
+            .and_then(|value| {
+                value
+                    .get("message_id")
+                    .or_else(|| value.get("data").and_then(|data| data.get("message_id")))
+                    .and_then(|value| value.as_str())
+                    .map(str::to_string)
+            });
+        Ok(id)
+    }
+
+    /// Send an approval request to the configured maintainer chat. This is not a GitHub write and
+    /// does not require the GitHub approval it is asking for.
+    pub async fn send_to_chat(&self, chat_id: &str, text: &str) -> Result<Option<String>> {
+        let key = short_hash(&format!("approval:{chat_id}:{text}"));
+        let args = chat_args(chat_id, &key);
+        let output = run_command(
+            &self.config.cli,
+            &args,
+            &self.checkout,
+            Some(&self.env),
+            Some(text),
+            Duration::from_secs(60),
+        )
+        .await
+        .context("send Feishu approval request")?;
+        if !output.success() {
+            anyhow::bail!("lark-cli send failed: {}", format_error(&output));
+        }
+        let id = serde_json::from_str::<Value>(output.stdout.trim())
+            .ok()
+            .and_then(|value| {
+                value
+                    .get("message_id")
+                    .or_else(|| value.get("data").and_then(|data| data.get("message_id")))
+                    .and_then(|value| value.as_str())
+                    .map(str::to_string)
+            });
+        Ok(id)
+    }
+}
+
+impl FeishuEventStream {
+    pub async fn next(&mut self) -> Option<Result<Trigger>> {
+        self.receiver.recv().await
+    }
+
+    pub async fn close(&mut self) {
+        self.child.stdin.take();
+        match tokio::time::timeout(Duration::from_secs(5), self.child.wait()).await {
+            Ok(_) => {}
+            Err(_) => {
+                let _ = self.child.start_kill();
+                let _ = self.child.wait().await;
+            }
+        }
+    }
+}
+
+impl Drop for FeishuEventStream {
+    fn drop(&mut self) {
+        let _ = self.child.start_kill();
+    }
+}
+
+/// The payload itself must never be an argv value: lark-cli treats a leading `@path` as a file
+/// reference and would publish any file under the checkout. `-` plus stdin keeps untrusted text
+/// out of `@path` expansion and out of the process list.
+fn reply_args(direct: bool, actor: &str, message_id: &str, key: &str) -> Vec<String> {
+    if direct {
+        vec![
+            "im".into(),
+            "+messages-send".into(),
+            "--as".into(),
+            "bot".into(),
+            "--user-id".into(),
+            actor.to_string(),
+            "--markdown".into(),
+            "-".into(),
+            "--idempotency-key".into(),
+            format!("pc-mate-{key}"),
+        ]
+    } else {
+        vec![
+            "im".into(),
+            "+messages-reply".into(),
+            "--as".into(),
+            "bot".into(),
+            "--message-id".into(),
+            message_id.to_string(),
+            "--markdown".into(),
+            "-".into(),
+            "--reply-in-thread".into(),
+            "--idempotency-key".into(),
+            format!("pc-mate-{key}"),
+        ]
+    }
+}
+
+fn chat_args(chat_id: &str, key: &str) -> Vec<String> {
+    vec![
+        "im".into(),
+        "+messages-send".into(),
+        "--as".into(),
+        "bot".into(),
+        "--chat-id".into(),
+        chat_id.to_string(),
+        // Plain text: the body is untrusted model output and must not become a rendered link.
+        "--text".into(),
+        "-".into(),
+        "--idempotency-key".into(),
+        format!("pc-mate-{key}"),
+    ]
+}
+
+pub fn parse_event(value: &Value, config: &FeishuConfig) -> Option<Trigger> {
+    let event = value.get("event").unwrap_or(value);
+    let message = event.get("message").unwrap_or(event);
+    let sender = event.get("sender").or_else(|| message.get("sender"));
+
+    let sender_type = sender
+        .and_then(|sender| sender.get("sender_type"))
+        .or_else(|| message.get("sender_type"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if matches!(sender_type.to_ascii_lowercase().as_str(), "bot" | "app") {
+        return None;
+    }
+    let sender_id = sender
+        .and_then(|sender| sender.get("sender_id"))
+        .and_then(|id| id.get("open_id").or_else(|| id.get("user_id")))
+        .and_then(Value::as_str)
+        .or_else(|| message.get("sender_id").and_then(Value::as_str))
+        .unwrap_or("")
+        .to_string();
+    if sender_id.is_empty() {
+        return None;
+    }
+    if !config.bot_id.is_empty() && sender_id.eq_ignore_ascii_case(&config.bot_id) {
+        return None;
+    }
+    if !config.app_id.is_empty() && sender_id.eq_ignore_ascii_case(&config.app_id) {
+        return None;
+    }
+    if !config.allowed.is_empty()
+        && !config
+            .allowed
+            .iter()
+            .any(|allowed| allowed.eq_ignore_ascii_case(&sender_id))
+    {
+        return None;
+    }
+
+    let chat_id = message.get("chat_id").and_then(Value::as_str)?;
+    let chat_type = message
+        .get("chat_type")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let direct = chat_type.eq_ignore_ascii_case("p2p");
+    let approval_chat = !config.approval_chat.trim().is_empty()
+        && chat_id.eq_ignore_ascii_case(config.approval_chat.trim());
+    if !direct {
+        if !config
+            .chats
+            .iter()
+            .any(|chat| chat.chat_id.eq_ignore_ascii_case(chat_id))
+            && !approval_chat
+        {
+            return None;
+        }
+    } else if !config.direct_messages {
+        return None;
+    }
+    if message
+        .get("message_type")
+        .and_then(Value::as_str)
+        .map(|kind| kind != "text")
+        .unwrap_or(false)
+    {
+        return None;
+    }
+
+    let message_id = message
+        .get("message_id")
+        .or_else(|| event.get("message_id"))
+        .and_then(Value::as_str)?;
+    let mentions = message
+        .get("mentions")
+        .or_else(|| event.get("mentions"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    // Without a configured bot identity there is no way to tell the bot's mention from a mention of
+    // any other group member, so the mention path fails closed. Direct messages do not depend on it.
+    let bot_identity = !config.bot_id.is_empty() || !config.app_id.is_empty();
+    let mentioned = bot_identity
+        && mentions.iter().any(|mention| {
+            let id = mention_id(mention).unwrap_or("");
+            (!config.bot_id.is_empty() && id.eq_ignore_ascii_case(&config.bot_id))
+                || (!config.app_id.is_empty() && id.eq_ignore_ascii_case(&config.app_id))
+        });
+    // RFC 2919 L92 excludes full group ingestion. There is no switch to widen this: an unaddressed
+    // message in a group is not a trigger, and the only ways in are a mention or a direct message.
+    if !direct && !mentioned && !approval_chat {
+        return None;
+    }
+
+    let raw = extract_text(message.get("content").or_else(|| event.get("content")));
+    // The command is read from the message with the bot's own structured mention removed, before
+    // `@_user_1` becomes a display name. Expanding first breaks parsing whenever that name has a
+    // space: `@PC Mate 确认写入 …` loses only `@PC` and the rest is sent to model triage.
+    let command = mentions.iter().fold(raw.clone(), |text, mention| {
+        if !is_bot_mention(mention, config, bot_identity) {
+            return text;
+        }
+        if let Some(key) = mention
+            .get("key")
+            .and_then(Value::as_str)
+            .filter(|key| !key.is_empty())
+        {
+            if text.contains(key) {
+                return text.replace(key, "");
+            }
+        }
+        // Processed CLI events already expanded the leading mention into the display name.
+        if let Some(name) = mention.get("name").and_then(Value::as_str) {
+            if let Some(rest) = text.trim_start().strip_prefix(&format!("@{name}")) {
+                if rest.starts_with(char::is_whitespace) {
+                    return rest.trim_start().to_owned();
+                }
+            }
+        }
+        text
+    });
+    if !direct
+        && !mentioned
+        && approval_chat
+        && crate::outbox::parse_approval(&command).is_none()
+        && crate::case::parse_confirmation(&command).is_none()
+    {
+        return None;
+    }
+    let mut text = raw;
+    for mention in &mentions {
+        let Some(key) = mention.get("key").and_then(Value::as_str) else {
+            continue;
+        };
+        let name = mention.get("name").and_then(Value::as_str).unwrap_or("bot");
+        text = text.replace(key, &format!("@{name}"));
+    }
+    let text = text.trim().to_string();
+    if text.is_empty() {
+        return None;
+    }
+    if !direct {
+        let lower = text.to_ascii_lowercase();
+        let addressed_by_name = bot_identity
+            && mentions.iter().any(|mention| {
+                mention
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(|name| {
+                        let name = name.to_ascii_lowercase();
+                        lower.contains(&format!("@{name}"))
+                    })
+                    .unwrap_or(false)
+            });
+        if !mentioned && !addressed_by_name && !approval_chat {
+            return None;
+        }
+    }
+
+    let created = message
+        .get("create_time")
+        .or_else(|| event.get("create_time"))
+        .map(|value| match value {
+            Value::String(value) => value.clone(),
+            Value::Number(value) => value.to_string(),
+            _ => String::new(),
+        })
+        .unwrap_or_default();
+    let at = if created.is_empty() {
+        Utc::now()
+    } else {
+        parse_time(&created)
+    };
+    let url = message
+        .get("message_app_link")
+        .or_else(|| event.get("message_app_link"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let root_id = message
+        .get("root_id")
+        .or_else(|| event.get("root_id"))
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    Some(Trigger::feishu(
+        chat_id,
+        message_id,
+        &sender_id,
+        &text,
+        at,
+        direct,
+        direct || mentioned,
+        url,
+        root_id,
+        Some(command.trim().to_string()).filter(|command| !command.is_empty()),
+    ))
+}
+
+/// Whether this mention names the bot itself.
+fn is_bot_mention(mention: &Value, config: &FeishuConfig, bot_identity: bool) -> bool {
+    if !bot_identity {
+        return false;
+    }
+    let id = mention_id(mention).unwrap_or("");
+    (!config.bot_id.is_empty() && id.eq_ignore_ascii_case(&config.bot_id))
+        || (!config.app_id.is_empty() && id.eq_ignore_ascii_case(&config.app_id))
+}
+
+fn mention_id(mention: &Value) -> Option<&str> {
+    mention.get("id").and_then(Value::as_str).or_else(|| {
+        mention
+            .get("id")
+            .and_then(|id| {
+                id.get("open_id")
+                    .or_else(|| id.get("user_id"))
+                    .or_else(|| id.get("union_id"))
+            })
+            .and_then(Value::as_str)
+            .or_else(|| mention.get("open_id").and_then(Value::as_str))
+    })
+}
+
+fn extract_text(content: Option<&Value>) -> String {
+    let Some(content) = content else {
+        return String::new();
+    };
+    match content {
+        Value::String(text) => {
+            let trimmed = text.trim();
+            if trimmed.starts_with('{') {
+                if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
+                    return extract_text(Some(&value));
+                }
+            }
+            text.clone()
+        }
+        Value::Object(map) => map
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        _ => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config() -> FeishuConfig {
+        let mut config = FeishuConfig::default();
+        config.bot_id = "ou_bot".into();
+        config.chats = vec![crate::config::FeishuChat {
+            chat_id: "oc_team".into(),
+            name: "team".into(),
+        }];
+        config
+    }
+
+    #[test]
+    fn direct_message_is_accepted_without_mention() {
+        let event = serde_json::json!({
+            "event": {
+                "sender": {"sender_id": {"open_id": "ou_alice"}, "sender_type": "user"},
+                "message": {
+                    "message_id": "om_1",
+                    "chat_id": "oc_dm",
+                    "chat_type": "p2p",
+                    "message_type": "text",
+                    "content": "{\"text\":\"hello\"}",
+                    "create_time": "1790000000000"
+                }
+            }
+        });
+        let trigger = parse_event(&event, &config()).unwrap();
+        assert_eq!(trigger.actor, "ou_alice");
+        assert_eq!(trigger.text, "hello");
+        assert!(trigger.channel.direct);
+    }
+
+    #[test]
+    fn compact_group_event_matches_the_configured_bot_id() {
+        let mut event = serde_json::json!({
+            "message_id":"om_1", "sender_id":"ou_alice", "sender_type":"user",
+            "chat_id":"oc_team", "chat_type":"group", "message_type":"text",
+            "content":"@PC Mate 确认写入 act_1 abc", "mentions":[{"id":"ou_bot","name":"PC Mate"}]
+        });
+        let trigger = parse_event(&event, &config()).unwrap();
+        assert!(trigger.addressed);
+        assert_eq!(trigger.command_text(), "确认写入 act_1 abc");
+        event["mentions"][0]["id"] = serde_json::json!("ou_other");
+        assert!(parse_event(&event, &config()).is_none());
+    }
+
+    #[test]
+    fn group_message_requires_a_mention() {
+        let event = serde_json::json!({
+            "event": {
+                "sender": {"sender_id": {"open_id": "ou_alice"}, "sender_type": "user"},
+                "message": {
+                    "message_id": "om_2",
+                    "chat_id": "oc_team",
+                    "chat_type": "group",
+                    "message_type": "text",
+                    "content": "plain update",
+                    "create_time": "1790000000000"
+                }
+            }
+        });
+        assert!(parse_event(&event, &config()).is_none());
+    }
+
+    #[test]
+    fn mention_is_replaced_by_a_readable_name() {
+        let event = serde_json::json!({
+            "event": {
+                "sender": {"sender_id": {"open_id": "ou_alice"}, "sender_type": "user"},
+                "message": {
+                    "message_id": "om_3",
+                    "chat_id": "oc_team",
+                    "chat_type": "group",
+                    "message_type": "text",
+                    "content": "{\"text\":\"@_user_1 please check\"}",
+                    "mentions": [
+                        {"key":"@_user_1","id":{"open_id":"ou_bot"},"name":"PC-Mate"}
+                    ],
+                    "create_time": "1790000000000"
+                }
+            }
+        });
+        let trigger = parse_event(&event, &config()).unwrap();
+        assert_eq!(trigger.text, "@PC-Mate please check");
+    }
+
+    #[test]
+    fn a_command_survives_a_bot_name_containing_spaces() {
+        // `strip_leading_mention` removes one `@token`, so expanding `@_user_1` into `@PC Mate`
+        // first left `Mate 确认写入 …` and sent a real command to model triage.
+        let event = serde_json::json!({
+            "event": {
+                "sender": {"sender_id": {"open_id": "ou_alice"}, "sender_type": "user"},
+                "message": {
+                    "message_id": "om_spaced",
+                    "chat_id": "oc_team",
+                    "chat_type": "group",
+                    "message_type": "text",
+                    "content": "{\"text\":\"@_user_1 确认写入 act_1 0a1b2c3d4e5f\"}",
+                    "mentions": [
+                        {"key":"@_user_1","id":{"open_id":"ou_bot"},"name":"PC Mate"}
+                    ],
+                    "create_time": "1790000000000"
+                }
+            }
+        });
+
+        let trigger = parse_event(&event, &config()).unwrap();
+
+        assert_eq!(trigger.command_text(), "确认写入 act_1 0a1b2c3d4e5f");
+        // The model still reads the readable name: only command routing drops the mention.
+        assert_eq!(trigger.text, "@PC Mate 确认写入 act_1 0a1b2c3d4e5f");
+    }
+
+    #[test]
+    fn a_group_mention_without_a_bot_identity_is_ignored() {
+        let mut config = config();
+        config.bot_id.clear();
+        config.app_id.clear();
+        let event = serde_json::json!({
+            "event": {
+                "sender": {"sender_id": {"open_id": "ou_alice"}, "sender_type": "user"},
+                "message": {
+                    "message_id": "om_alice",
+                    "chat_id": "oc_team",
+                    "chat_type": "group",
+                    "message_type": "text",
+                    "content": "{\"text\":\"@_user_1 hello\"}",
+                    "mentions": [
+                        {"key":"@_user_1","id":{"open_id":"ou_alice"},"name":"Alice"}
+                    ],
+                    "create_time": "1790000000000"
+                }
+            }
+        });
+        assert!(
+            parse_event(&event, &config).is_none(),
+            "an unidentifiable mention must not admit a group message"
+        );
+    }
+
+    #[test]
+    fn a_direct_message_still_works_without_a_bot_identity() {
+        let mut config = config();
+        config.bot_id.clear();
+        config.app_id.clear();
+        let event = serde_json::json!({
+            "event": {
+                "sender": {"sender_id": {"open_id": "ou_alice"}, "sender_type": "user"},
+                "message": {
+                    "message_id": "om_dm",
+                    "chat_id": "oc_dm",
+                    "chat_type": "p2p",
+                    "message_type": "text",
+                    "content": "{\"text\":\"hello\"}",
+                    "create_time": "1790000000000"
+                }
+            }
+        });
+        assert!(parse_event(&event, &config).is_some());
+    }
+
+    #[test]
+    fn bot_messages_are_ignored() {
+        let event = serde_json::json!({
+            "event": {
+                "sender": {"sender_id": {"open_id": "ou_bot"}, "sender_type": "bot"},
+                "message": {
+                    "message_id": "om_4",
+                    "chat_id": "oc_team",
+                    "chat_type": "group",
+                    "message_type": "text",
+                    "content": "self"
+                }
+            }
+        });
+        assert!(parse_event(&event, &config()).is_none());
+    }
+
+    #[test]
+    fn the_approval_chat_is_accepted_without_a_mention() {
+        let mut config = config();
+        config.approval_chat = "oc_approvals".into();
+        let event = serde_json::json!({
+            "event": {
+                "sender": {"sender_id": {"open_id": "ou_alice"}, "sender_type": "user"},
+                "message": {
+                    "message_id": "om_5",
+                    "chat_id": "oc_approvals",
+                    "chat_type": "group",
+                    "message_type": "text",
+                    "content": "{\"text\":\"确认写入 act_1 0a1b2c3d4e5f\"}",
+                    "create_time": "1790000000000"
+                }
+            }
+        });
+        let trigger = parse_event(&event, &config).unwrap();
+        assert_eq!(trigger.text, "确认写入 act_1 0a1b2c3d4e5f");
+        assert_eq!(trigger.channel.chat_id.as_deref(), Some("oc_approvals"));
+        let mut chatter = event;
+        chatter["event"]["message"]["content"] = serde_json::json!({"text":"internal discussion"});
+        assert!(parse_event(&chatter, &config).is_none());
+    }
+
+    #[test]
+    fn a_mentioned_group_approval_is_parsed_from_the_incoming_message() {
+        let event = serde_json::json!({
+            "event": {
+                "sender": {"sender_id": {"open_id": "ou_alice"}, "sender_type": "user"},
+                "message": {
+                    "message_id": "om_6",
+                    "chat_id": "oc_team",
+                    "chat_type": "group",
+                    "message_type": "text",
+                    "content": "{\"text\":\"@_user_1 确认写入 act_1 0a1b2c3d4e5f\"}",
+                    "mentions": [
+                        {"key":"@_user_1","id":{"open_id":"ou_bot"},"name":"PC-Mate"}
+                    ],
+                    "create_time": "1790000000000"
+                }
+            }
+        });
+        let trigger = parse_event(&event, &config()).unwrap();
+        assert_eq!(trigger.text, "@PC-Mate 确认写入 act_1 0a1b2c3d4e5f");
+        // The command text has the bot's mention removed before the name is expanded, so routing
+        // never depends on what that display name happens to look like.
+        assert_eq!(
+            trigger.message.as_deref(),
+            Some("确认写入 act_1 0a1b2c3d4e5f")
+        );
+        assert_eq!(trigger.command_text(), "确认写入 act_1 0a1b2c3d4e5f");
+        let approval = crate::outbox::parse_approval(trigger.command_text()).unwrap();
+        assert_eq!(approval.action_id, "act_1");
+    }
+
+    #[test]
+    fn reply_payloads_are_read_from_stdin_not_argv() {
+        let reply = reply_args(false, "ou_alice", "om_3", "key");
+        let markdown = reply.iter().position(|arg| arg == "--markdown").unwrap();
+        assert_eq!(reply[markdown + 1], "-");
+
+        let chat = chat_args("oc_approvals", "key");
+        let text = chat.iter().position(|arg| arg == "--text").unwrap();
+        assert_eq!(chat[text + 1], "-");
+    }
+}
