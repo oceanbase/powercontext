@@ -52,19 +52,21 @@ Issue 使用一个主责模块标签；PR 根据实际改动使用 1 至 3 个�
 | --- | --- |
 | Knowledge base / 知识库 | Document import, processing, retrieval and reading; plugin-owned business storage. 文档导入、处理、检索、阅读与插件业务存储。`plugins/knowledge-base/`, `frontend/knowledge-base/` |
 | Gateway / 网关 | Model protocols, forwarding, context injection, capture and execution of Core verdicts. 模型协议、转发、上下文注入、采集及 Core 裁决执行。`gateway/` |
-| Core / 核心服务 | Memory, context preparation, authorization, public persistence/migrations, APIs, SDK, plugin/Source frameworks and shared service operations. 记忆、上下文准备、授权、公共存储与迁移、API、SDK、插件与 Source 框架及公共服务运行。`src/powercontext/`, `openapi/`, `src/powercontext_service_bootstrap/` |
+| Core / 核心服务 | Memory, context preparation, authorization, public persistence/migrations, APIs, SDK, plugin/Source frameworks and shared service operations. 记忆、上下文准备、授权、公共存储与迁移、API、SDK、插件与 Source 框架及公共服务运行。`src/` |
 | Desktop / 桌面端 | Desktop interaction, local service integration, installation, upgrades and platform adaptation. 桌面交互、本机服务集成、安装升级和平台适配。`desktop/` |
 | pc-mate / 社区机器人 | A community bot using PC services for Feishu group answers, GitHub follow-up, and verified Experience/Skill reuse. 使用 PC 服务答复飞书群咨询、跟进 GitHub 问题并沉淀和复用经验证的 Experience/Skill。`pc-mate/` |
 
-Specific module paths take precedence over shared paths. Integrations and their lifecycle helpers are coordinated by
-Core unless an issue identifies another primary module. Shared CI, releases, deployment, website and community
-operations are coordinated by existing Maintainers, with Core as the issue's administrative module when no more
-specific module applies. Each feature module owns its tests, documentation and release validation, regardless of
-where those files live. Module labels identify affected modules, not exclusive review authority; the primary coordinator remains explicit.
+Core labels apply only to PRs that change files under `src/`. Other module labels follow their actual scope.
+Use `module:other` when no specific module label applies, including standalone website, CI, governance or integration
+work outside `src/` that does not belong to another module. This is a fallback category, not a sixth owner team;
+existing Maintainers and path owners coordinate it. Do not add it merely because a module PR also touches shared files.
+Each feature module owns its tests, documentation and release validation. Module labels do not grant exclusive review authority.
 
-具体模块路径优先于公共路径。集成及生命周期辅助代码默认由 Core 协调，issue 可以指定更合适的主责模块。
-公共 CI、发布、部署、网站和社区事务由现有 Maintainer 协调，没有更具体归属时以 Core 作为 issue 的管理归属。
-各功能模块负责自身测试、文档和发布验证，不因文件所在目录改变责任。模块标签标明受影响模块，不赋予排他评审权；牵头方仍须明确。
+只有修改 `src/` 下文件的 PR 才使用 `module:core`，其他模块按实际职责标注。
+无法归入具体模块的改动使用 `module:other`，例如独立的网站、CI、治理事务，或未涉及 `src/` 且不属于其他模块的集成改动。
+这是兜底分类，不新增第六个 owner 团队，由现有 Maintainer 和原路径负责人协调。
+已有明确模块的 PR 不因同时修改公共文件而额外添加 `module:other`。
+各功能模块负责自身测试、文档和发布验证，模块标签不赋予排他评审权。
 
 ## Handoffs and permissions / 交接与权限
 

@@ -94,6 +94,12 @@ register remains authoritative for personnel; do not maintain a separate owner l
 | `module:core` | Core |
 | `module:desktop` | Desktop |
 | `module:pc-mate` | pc-mate |
+| `module:other` | Other changes without an applicable module |
+
+For PRs, use `module:core` only when files under `src/` change. Use `module:other` when no specific module label
+applies; it does not create another owner team. Standalone shared infrastructure, website, governance and integration
+changes outside `src/` use this fallback unless they belong to another module. Do not add `module:other` merely
+because an otherwise classified PR also changes shared files. Existing path owners and Maintainers coordinate it.
 
 Issues must have **exactly one** primary module label after triage. PRs use **one to three module labels, never more
 than three**, based on the code, tests, documentation or contracts actually changed. Type, version, priority and status

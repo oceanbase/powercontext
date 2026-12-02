@@ -91,6 +91,11 @@ Maintainer 在公开 tracking issue 中登记分流联系人及替补；不假�
 | `module:core` | Core 核心服务 |
 | `module:desktop` | 桌面端 |
 | `module:pc-mate` | pc-mate |
+| `module:other` | 无法归入具体模块的其他改动 |
+
+PR 只有修改 `src/` 下文件时才使用 `module:core`。无法归入具体模块的改动使用 `module:other`，
+不新增 owner 团队。独立的公共设施、网站、治理及 `src/` 外集成改动，没有其他适用模块时使用此分类，
+由原路径负责人和 Maintainer 协调。已有明确模块的 PR 不因同时修改公共文件而额外添加 `module:other`。
 
 Issue 分流后必须有**一个且仅一个**主责模块标签。PR 根据实际修改的代码、测试、文档或契约，
 使用 **1 至 3 个模块标签，最多 3 个**，覆盖主要受影响模块。类型、版本、优先级和状态标签不计入模块标签上限。

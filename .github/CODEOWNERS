@@ -58,10 +58,7 @@
 /gateway/ @frf12 @happy-v587 @NeverENG
 
 # Core services and shared runtime frameworks.
-/src/powercontext/ @hidb4ai @frf12 @Fengzdadi @beatenevo
-/src/powercontext_service_bootstrap/ @hidb4ai @frf12 @Fengzdadi @beatenevo
-/src/powercontext_integration_lifecycle/ @hidb4ai @frf12 @Fengzdadi @beatenevo
-/openapi/ @hidb4ai @frf12 @Fengzdadi @beatenevo
+/src/ @hidb4ai @frf12 @Fengzdadi @beatenevo
 
 # Desktop.
 /desktop/ @PsiACE @knqiufan
