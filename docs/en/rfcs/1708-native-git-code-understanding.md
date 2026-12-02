@@ -692,7 +692,7 @@ CodeGraph sources: [engine entry](https://github.com/colbymchenry/codegraph/blob
 [resolution](https://github.com/colbymchenry/codegraph/blob/ba3c21e50d9129d2f5f3843ec3728868ae6d47a1/src/resolution/index.ts),
 [incremental extraction](https://github.com/colbymchenry/codegraph/blob/ba3c21e50d9129d2f5f3843ec3728868ae6d47a1/src/extraction/index.ts).
 
-[The #1619 document](https://github.com/Teingi/powercontext/blob/8b71c1e9e65298cb0d92a50b74404fe6e73008ed/docs/en/rfcs/1619-git-repository-understanding.md)
+[The #1619 document](https://github.com/hidb4ai/powercontext/blob/8b71c1e9e65298cb0d92a50b74404fe6e73008ed/docs/en/rfcs/1619-git-repository-understanding.md)
 describes an internal CodeGraph adapter, so the entire proposal should not be characterized as MCP. This proposal
 retains ephemeral evidence and business-model boundaries while implementing extraction, resolution, traversal, and
 incremental maintenance internally. Engine validation precedes automatic prepare evaluation.

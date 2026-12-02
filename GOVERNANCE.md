@@ -198,7 +198,7 @@ their use of AI as required by the
 
 | GitHub account                       | Organization                              |
 | ------------------------------------ | ----------------------------------------- |
-| [@Teingi](https://github.com/Teingi) | [OceanBase](https://github.com/oceanbase) |
+| [@hidb4ai](https://github.com/hidb4ai) | [OceanBase](https://github.com/oceanbase) |
 | [@PsiACE](https://github.com/PsiACE) | [OceanBase](https://github.com/oceanbase) |
 
 ### Maintaining the roster and this document

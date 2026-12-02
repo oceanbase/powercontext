@@ -3,45 +3,45 @@
 # The last matching rule wins.
 
 # Default owners.
-* @Teingi @PsiACE @AlexStocks @frostming
+* @hidb4ai @PsiACE @AlexStocks @frostming
 
 # Integrations.
-/integrations/ @Teingi @PsiACE @yihong0618
+/integrations/ @hidb4ai @PsiACE @yihong0618
 
 /integrations/agent-plugin/ @curryxjh @PsiACE
-/integrations/bub/ @PsiACE @Teingi
+/integrations/bub/ @PsiACE @hidb4ai
 /integrations/claude-code/ @XnLemon @frf12
 /integrations/codex/ @PsiACE @Alanxtl
-/integrations/dsh/ @knqiufan @Teingi
-/integrations/hermes/ @Alanxtl @Teingi
-/integrations/langchain/ @Teingi @PsiACE
+/integrations/dsh/ @knqiufan @hidb4ai
+/integrations/hermes/ @Alanxtl @hidb4ai
+/integrations/langchain/ @hidb4ai @PsiACE
 /integrations/langgraph/ @larry-zy @PsiACE
-/integrations/minimax/ @PsiACE @Teingi
-/integrations/openclaw/ @XnLemon @Teingi
+/integrations/minimax/ @PsiACE @hidb4ai
+/integrations/openclaw/ @XnLemon @hidb4ai
 /integrations/opencode/ @happy-v587 @Zxf-xufeng
-/integrations/opendal/ @PsiACE @Teingi
+/integrations/opendal/ @PsiACE @hidb4ai
 /integrations/pi/ @pi-dal @wutongyuonce @Zxf-xufeng
 /integrations/pydantic-ai/ @thunguo @PsiACE
-/integrations/workbuddy/ @AlexStocks @Teingi
+/integrations/workbuddy/ @AlexStocks @hidb4ai
 
 # Tests and evaluation.
-/tests/ @Teingi @PsiACE
+/tests/ @hidb4ai @PsiACE
 /e2e/ @PsiACE @AlexStocks
 /evaluation/ @PsiACE @frf12
-/evaluation/memory/ @Teingi @Alanxtl
+/evaluation/memory/ @hidb4ai @Alanxtl
 /evaluation/memory/longmemeval_v2/ @PsiACE @frf12
-/evaluation/performance/ @Teingi @Alanxtl
+/evaluation/performance/ @hidb4ai @Alanxtl
 
 # Documentation, website, and examples.
 /docs/ @zhanghuidinah @PsiACE
 /website/ @zhanghuidinah @PsiACE
-/examples/ @Teingi @PsiACE
+/examples/ @hidb4ai @PsiACE
 /README*.md @zhanghuidinah @PsiACE
 
 # CI, tooling, and deployment.
 /.github/ @PsiACE @AlexStocks
 /scripts/ @PsiACE @AlexStocks
-/docker/ @Teingi @PsiACE
+/docker/ @hidb4ai @PsiACE
 
 # Governance and ownership.
 /.github/CODEOWNERS @zhanghuidinah @PsiACE
