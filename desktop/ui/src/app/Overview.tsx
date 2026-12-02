@@ -764,22 +764,30 @@ function FirstRunHome(props: Props) {
   );
 }
 
+export type QuickConnectResult =
+  | { kind: "success"; name: string }
+  | { kind: "error"; cause: unknown };
+
 export function QuickConnectDialog({
+  open,
   state,
   language,
   onState,
   preview = false,
   submitDisabled,
-  onPendingChange: setBusy,
+  onStart,
+  onResult,
   busy,
   returnFocus,
   onClose,
   title,
 }: Pick<Props, "state" | "language" | "preview"> & {
-  onState: (state: DesktopState) => void;
+  open: boolean;
+  onState: (state: DesktopState) => boolean;
   submitDisabled: boolean;
   busy: boolean;
-  onPendingChange: (pending: boolean) => void;
+  onStart: () => void;
+  onResult: (result: QuickConnectResult) => void;
   returnFocus: () => HTMLElement | null;
   onClose: () => void;
   title?: string;
@@ -793,6 +801,7 @@ export function QuickConnectDialog({
   const [credential, setCredential] = useState("");
   const [storage, setStorage] = useState<StorageChoice>("persistent");
   const [savedProfile, setSavedProfile] = useState<ProfileView | null>(null);
+  const submitting = useRef(false);
   const [credentialVisible, setCredentialVisible] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const zh = language === "zh";
@@ -819,7 +828,7 @@ export function QuickConnectDialog({
   };
 
   async function connect() {
-    if (busy || submitDisabled) return;
+    if (submitting.current || busy || submitDisabled) return;
     if (
       !name.trim() ||
       !endpoint.trim() ||
@@ -835,25 +844,31 @@ export function QuickConnectDialog({
       setError({ code: "duplicate_name" });
       return;
     }
-    setBusy(true);
+    submitting.current = true;
+    onStart();
     setError(null);
+    const connectionName = name.trim();
+    let attemptedProfileId = savedProfile?.id;
     try {
       if (preview) {
-        onState(
-          demoConnectedState(
-            name.trim(),
-            endpoint.trim(),
-            authentication,
-            (state?.generation ?? 0) + 1,
-          ),
-        );
-        onClose();
+        if (
+          !onState(
+            demoConnectedState(
+              connectionName,
+              endpoint.trim(),
+              authentication,
+              (state?.generation ?? 0) + 1,
+            ),
+          )
+        )
+          throw { code: "stale_context" };
+        onResult({ kind: "success", name: connectionName });
         return;
       }
       const saved = await desktopApi.save({
         id: savedProfile?.id ?? null,
         revision: savedProfile?.revision ?? null,
-        name: name.trim(),
+        name: connectionName,
         endpoint: endpoint.trim(),
         authentication,
         caPem: null,
@@ -862,9 +877,10 @@ export function QuickConnectDialog({
         credential: requiresCredential ? { secret: credential, storage } : null,
       });
       const profile = saved.profiles.find(
-        (candidate) => candidate.name === name.trim(),
+        (candidate) => candidate.name === connectionName,
       );
       if (!profile) throw { code: "not_found" };
+      attemptedProfileId = profile.id;
       setSavedProfile(profile);
       const checked = await desktopApi.check(profile.id, true);
       if (
@@ -879,22 +895,38 @@ export function QuickConnectDialog({
         checked.active.generation,
         defaultScope.scope_id,
       );
-      onState(selected);
-      onClose();
+      if (
+        selected.active?.connectionId !== profile.id ||
+        selected.active.scope?.scope_id !== defaultScope.scope_id ||
+        !selected.active.report.compatibilityVerified ||
+        !onState(selected)
+      )
+        throw { code: "stale_context" };
+      onResult({ kind: "success", name: profile.name });
     } catch (cause) {
+      if (!preview) {
+        await refreshConnectionState((next) => {
+          // A check can expose a diagnostic profile before a Space is selected.
+          // Do not present that provisional activation as a successful switch.
+          const active = next.active;
+          onState(
+            active &&
+              active.connectionId === attemptedProfileId &&
+              !active.scope
+              ? { ...next, active: null }
+              : next,
+          );
+        });
+      }
       setError(cause);
-      if (!preview) await refreshConnectionState(onState);
+      onResult({ kind: "error", cause });
     } finally {
-      setBusy(false);
+      submitting.current = false;
     }
   }
 
-  function dismiss() {
-    if (!busy) onClose();
-  }
-
   return (
-    <Dialog open onOpenChange={(open) => !open && dismiss()}>
+    <Dialog open={open} onOpenChange={(open) => !open && onClose()}>
       <DialogContent returnFocus={returnFocus}>
         <form
           className="quick-connect-form contents"
@@ -905,17 +937,14 @@ export function QuickConnectDialog({
         >
           <DialogHeader>
             <DialogTitle>{dialogTitle}</DialogTitle>
-            <DialogCloseButton
-              label={zh ? "关闭弹窗" : "Close dialog"}
-              disabled={busy}
-            />
+            <DialogCloseButton label={zh ? "关闭弹窗" : "Close dialog"} />
           </DialogHeader>
           <DialogBody>
             {error != null && (
               <PageFeedback
                 compact
                 kind="error"
-                title={zh ? "连接失败" : "Connection failed"}
+                title={messages[language].quickConnectFailed}
               >
                 <p>{connectionError(error, language)}</p>
               </PageFeedback>
@@ -1115,13 +1144,8 @@ export function QuickConnectDialog({
             </fieldset>
           </DialogBody>
           <DialogFooter>
-            <Button
-              variant="outline"
-              type="button"
-              onClick={dismiss}
-              disabled={busy}
-            >
-              {zh ? "取消" : "Cancel"}
+            <Button variant="outline" type="button" onClick={onClose}>
+              {busy ? (zh ? "关闭" : "Close") : zh ? "取消" : "Cancel"}
             </Button>
             <Button type="submit" disabled={busy || submitDisabled}>
               {busy

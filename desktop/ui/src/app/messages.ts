@@ -38,6 +38,9 @@ export const messages = {
       "确认实际 Server 地址、认证方式及受支持的兼容配置；已有独立运行的 Server 可直接连接，无需重复安装。",
     prepareServerConnect:
       "准备完成后，连接已有 Server，保存配置并显式激活，再选择精确 Scope。Desktop 不会自动连接或恢复 Scope。",
+    quickConnectFailed: "连接失败",
+    quickConnectSucceeded: (name: string) => `已连接到 ${name}`,
+    closeNotification: "关闭通知",
     connectionUpdating: "正在更新连接状态…",
     connectionUpdatingHint:
       "可以浏览其他页面。连接操作完成前，记忆编辑、保存、搜索、精确读取及范围切换暂不可用；完成后请核对当前连接与精确 Scope。",
@@ -244,6 +247,9 @@ export const messages = {
       "Confirm the actual Server address, authentication method and supported compatibility profile. An independently running Server can be connected without reinstalling it.",
     prepareServerConnect:
       "When ready, connect the existing Server, save and explicitly activate its profile, then select an exact Scope. Desktop does not automatically connect or restore a Scope.",
+    quickConnectFailed: "Connection failed",
+    quickConnectSucceeded: (name: string) => `Connected to ${name}`,
+    closeNotification: "Close notification",
     connectionUpdating: "Updating connection state…",
     connectionUpdatingHint:
       "You can browse other pages. Memory editing, saving, searching, exact reads and Scope switching are unavailable until the connection operation finishes. Then verify the current connection and exact Scope.",

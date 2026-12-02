@@ -53,7 +53,7 @@ export function MemoryWorkspace({
   onDraftChange,
   preview = false,
 }: Props) {
-  if (!state || contextPending) return null;
+  if (!state) return null;
 
   const active = state.active;
   if (!active?.scope) {
@@ -70,6 +70,8 @@ export function MemoryWorkspace({
       />
     );
   }
+
+  if (contextPending) return null;
 
   const activeProfile = state.profiles.find(
     (profile) => profile.id === active.connectionId,
