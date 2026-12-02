@@ -247,7 +247,7 @@ only-include = ["src", "pyproject.toml", "README.md", "LICENSE", "LICENSES"]
 python = "./.venv"
 python-version = "3.11"
 extra-paths = [
-    "./plugins/knowledge-base",
+    "./plugins/knowledge-base/runtime",
     "./scripts",
     "./deploy/observability",
     "./desktop/tests",
@@ -263,7 +263,7 @@ extra-paths = [
 [tool.ty.src]
 exclude = [
     # The plugin CI installs optional OCR/model dependencies and checks this directory explicitly.
-    "plugins/knowledge-base",
+    "plugins/knowledge-base/runtime",
     # README asset renderers need Playwright and numpy, installed separately when regenerating images.
     "docs/assets",
     # Optional Jupyter dependencies and notebook state are validated by notebooks-test.

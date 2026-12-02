@@ -41,7 +41,7 @@ from evaluation.knowledge_base.fixtures import (
 from evaluation.knowledge_base.legacy import RECORD
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parents[1] / "plugins" / "knowledge-base"))
+sys.path.insert(0, str(HERE.parents[1] / "plugins" / "knowledge-base" / "runtime"))
 from pc_knowledge_base.content import CAPABILITIES, OCR_ASSETS, parse_document, parser_profile  # noqa: E402
 from pc_knowledge_base.embedding import Embedding  # noqa: E402
 from pc_knowledge_base.parser_contract import ParsedDocument, context_locator  # noqa: E402

@@ -34,6 +34,15 @@ powercontext server run
   部署者看的说明，Server 不会自动安装。
 - 新增、修改或删除插件目录不需要重启 Server，见"更新插件"。
 
+### 一方插件源码布局
+
+一方插件的实现集中在一个仓库根目录下。如果 Dashboard 需要单独构建，使用 `frontend/` 存放 React/TypeScript 源码、锁文件和构建工具，
+使用 `runtime/` 存放按插件名安装的内容（`plugin.py`、Python 包和构建后的 `ui/` 资源）。前端构建把资源写到 `runtime/ui/`。
+
+安装时只把 `runtime/` 的**内容**复制到 `<plugins-dir>/<插件名>/`；复制 `runtime` 目录本身会让插件身份错误。构建工具和
+`node_modules` 因此不会进入插件发现、指纹或运行时快照。纯 Python 的一方插件可以把 `plugin.py` 直接放在自己的命名目录中。
+分步安装示例见[知识库插件](../workflows/knowledge-base.md)。
+
 用管理员凭据查看加载结果：
 
 ```bash

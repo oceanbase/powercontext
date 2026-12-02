@@ -7,7 +7,8 @@ A knowledge base is a core Scope; spaces and their membership/defaults live only
 - [中文指南](../../docs/zh/docs/workflows/knowledge-base.md)
 - [Design RFC #2570](https://github.com/oceanbase/powercontext/pull/2570)
 
-Copy this **whole directory**, keeping its name `knowledge-base`, into the configured Server plugin directory.
+Copy the **contents** of `runtime/` into a directory named `knowledge-base` in the configured Server plugin directory.
+Copying the `runtime` directory itself would give the plugin the wrong identity.
 Install `powercontext[server,knowledge-base]` into the same environment used by Server and Workers. The plugin is
 copy-installed rather than automatically enabled by installing the Python extra.
 
@@ -16,4 +17,4 @@ and [#2660](https://github.com/oceanbase/powercontext/pull/2660). The plugin doe
 It uses `ctx.storage`, the framework writer, and the Dashboard `client.artifacts` bridge.
 
 The bundled Dashboard provides a document table, separate chunk reader, retrieval testing and settings.
-Frontend development and rebuild instructions are in [frontend/knowledge-base](../../frontend/knowledge-base/README.md).
+Frontend development and rebuild instructions are in [frontend](frontend/README.md).

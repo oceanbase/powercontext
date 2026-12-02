@@ -22,7 +22,8 @@ using an offline deployment. Server and Worker must use the same Python environm
 ```bash
 uv sync --locked --extra knowledge-base --extra server --extra cli
 mkdir -p "$PWD/.powercontext/kb-demo/plugins"
-cp -R plugins/knowledge-base "$PWD/.powercontext/kb-demo/plugins/knowledge-base"
+mkdir -p "$PWD/.powercontext/kb-demo/plugins/knowledge-base"
+cp -R plugins/knowledge-base/runtime/. "$PWD/.powercontext/kb-demo/plugins/knowledge-base/"
 export POWERCONTEXT_KB_DATA_DIR="$PWD/.powercontext/kb-demo/data"
 export POWERCONTEXT_KB_IMPORT_ROOTS="$PWD/docs"
 export POWERCONTEXT_SERVER_PLUGINS_DIR="$PWD/.powercontext/kb-demo/plugins"

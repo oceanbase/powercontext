@@ -19,7 +19,7 @@ import { readFile, writeFile, stat } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 const root = path.dirname(fileURLToPath(import.meta.url));
-const output = path.resolve(root, "../../plugins/knowledge-base/ui");
+const output = path.resolve(root, "../runtime/ui");
 const license = (await readFile(path.join(root, "src/main.tsx"), "utf8")).split("*/", 1)[0] + "*/";
 await build({
   absWorkingDir: root,

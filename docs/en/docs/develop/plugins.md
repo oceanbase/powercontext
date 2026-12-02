@@ -36,6 +36,18 @@ powercontext server run
   `uv pip install pypdf`. A `requirements.txt` in the plugin directory only informs deployers; Server does not install it.
 - Adding, changing, or removing a plugin directory needs no Server restart; see "Update plugins".
 
+### First-party plugin source layout
+
+Keep a first-party plugin's implementation under one repository root. When its Dashboard is built separately, use
+`frontend/` for React/TypeScript sources, the lockfile and build tooling, and `runtime/` for the contents installed under
+the plugin name (`plugin.py`, the Python package and the built `ui/` assets). The frontend build writes checked-in assets
+to `runtime/ui/`.
+
+Only the **contents** of `runtime/` are copied into `<plugins-dir>/<plugin-name>/`; copying the directory itself would
+give the plugin the wrong identity. Build tooling and `node_modules` therefore never participate in plugin discovery,
+fingerprinting or the runtime snapshot. A Python-only first-party plugin may keep `plugin.py` directly in its named
+directory. See the [knowledge-base plugin](../workflows/knowledge-base.md) for a staged install example.
+
 Check what loaded with administrator credentials:
 
 ```bash
