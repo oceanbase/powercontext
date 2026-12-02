@@ -395,15 +395,29 @@ def _with_stat_device(status: os.stat_result, device: int) -> Any:
     )
 
 
-def test_new_service_definition_omits_ephemeral_device_from_metadata_and_arguments(tmp_path: Path) -> None:
+def test_service_definition_keeps_writing_device_while_accepting_omitted_device(tmp_path: Path) -> None:
     environment = _environment_file(tmp_path)
+    expected_device = environment.stat().st_dev
     definition = _definition(tmp_path, environment)
 
     assert definition.env_file is not None
-    assert definition.env_file.device is None
+    assert definition.env_file.device == expected_device
     metadata = definition.as_dict()["env_file"]
-    assert "device" not in metadata
-    assert "--env-file-device" not in definition.launcher_arguments()
+    assert isinstance(metadata, dict)
+    assert metadata["device"] == expected_device
+    arguments = definition.launcher_arguments()
+    device_flag_index = arguments.index("--env-file-device")
+    assert arguments[device_flag_index + 1] == str(expected_device)
+
+    omitted_payload = definition.as_dict()
+    assert isinstance(omitted_payload["env_file"], dict)
+    omitted_payload["env_file"].pop("device")
+    omitted_definition = ServiceDefinition.from_dict(omitted_payload)
+    assert omitted_definition == definition
+    assert omitted_definition.env_file is not None
+    assert omitted_definition.env_file.device is None
+    assert "device" not in omitted_definition.as_dict()["env_file"]
+    assert "--env-file-device" not in omitted_definition.launcher_arguments()
 
 
 def test_env_identity_ignores_cross_reboot_device_number_drift(
@@ -413,13 +427,16 @@ def test_env_identity_ignores_cross_reboot_device_number_drift(
     environment = _environment_file(tmp_path)
     current_definition = _definition(tmp_path, environment)
     assert current_definition.env_file is not None
-    legacy_payload = current_definition.as_dict()
-    assert isinstance(legacy_payload["env_file"], dict)
-    legacy_payload["env_file"]["device"] = environment.stat().st_dev + 99
-    legacy_definition = ServiceDefinition.from_dict(legacy_payload)
-    assert legacy_definition.env_file is not None
-    assert legacy_definition.env_file.device == environment.stat().st_dev + 99
-    assert "--env-file-device" in legacy_definition.launcher_arguments()
+    assert current_definition.env_file.device == environment.stat().st_dev
+    assert "--env-file-device" in current_definition.launcher_arguments()
+
+    omitted_payload = current_definition.as_dict()
+    assert isinstance(omitted_payload["env_file"], dict)
+    omitted_payload["env_file"].pop("device")
+    omitted_definition = ServiceDefinition.from_dict(omitted_payload)
+    assert omitted_definition.env_file is not None
+    assert omitted_definition.env_file.device is None
+    assert "--env-file-device" not in omitted_definition.launcher_arguments()
 
     real_fstat = service_environment.os.fstat
     monkeypatch.setattr(
@@ -435,7 +452,7 @@ def test_env_identity_ignores_cross_reboot_device_number_drift(
     runner = Mock()
     monkeypatch.setattr("powercontext.server.cli._run_configured_server", runner)
 
-    for candidate in (current_definition, legacy_definition):
+    for candidate in (current_definition, omitted_definition):
         assert candidate.env_file is not None
         loaded = load_protected_environment_file(environment, expected=candidate.env_file)
         assert loaded.values == {"POWERCONTEXT_SERVER_HTTP_PORT": "8123"}

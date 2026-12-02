@@ -96,7 +96,7 @@ class EnvironmentFileIdentity:
     owner_uid: int
     mode: int
     owner_sid: str | None = None
-    # st_dev shifts across reboots on APFS and multi-disk Linux, so ignore it when persisted.
+    # Equality ignores st_dev; _same_open_file checks replacement within one read.
     device: int | None = field(default=None, compare=False)
 
     @classmethod
@@ -109,6 +109,7 @@ class EnvironmentFileIdentity:
     ) -> EnvironmentFileIdentity:
         return cls(
             path=os.path.abspath(path),
+            device=status.st_dev,
             inode=status.st_ino,
             size=status.st_size,
             modified_ns=status.st_mtime_ns,

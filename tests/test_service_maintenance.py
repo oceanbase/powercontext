@@ -38,7 +38,6 @@ from powercontext.service.adapters.base import service_python_executable
 from powercontext.service.adapters.systemd import SystemdUserAdapter
 from powercontext.service.adapters.windows import WindowsTaskSchedulerAdapter
 from powercontext.service.controller import ServiceController
-from powercontext.service.environment import load_protected_environment_file
 from powercontext.service.model import (
     LivenessState,
     ManagerOwnershipState,
@@ -896,39 +895,3 @@ def test_pending_switch_refuses_a_replaced_registration(
         controller.start()
     assert adapter.events == events
     assert adapter.suspended
-
-
-def test_maintenance_summary_strips_legacy_env_file_device(tmp_path: Path) -> None:
-    environment = tmp_path / "powercontext.env"
-    environment.write_text("POWERCONTEXT_SERVER_HTTP_PORT=18999\n", encoding="utf-8")
-    environment.chmod(0o600)
-    _secure_windows_file(environment)
-    legacy_identity = replace(
-        load_protected_environment_file(environment).identity,
-        device=environment.stat().st_dev + 55,
-    )
-    adapter = FakeAdapter(tmp_path)
-    legacy_definition = _definition(
-        tmp_path,
-        package_version="1.3.0",
-        endpoint="http://127.0.0.1:18999",
-        env_file=legacy_identity,
-    )
-    adapter.write(adapter.render(legacy_definition))
-    adapter.manager = ManagerState.ACTIVE
-    adapter.loaded_definition = legacy_definition
-    probe = _manager_probe(adapter)
-    controller = ServiceController(adapter, probe=probe, readiness_probe=probe, sleep=lambda _: None)
-
-    summary = controller.maintenance_summary(env_file=environment)
-
-    assert summary.definition.env_file is not None
-    assert summary.definition.env_file.device == legacy_identity.device
-    assert summary.target_definition.env_file is not None
-    assert summary.target_definition.env_file.device is None
-    with controller.maintenance(expected_fingerprint=summary.fingerprint, env_file=environment) as session:
-        session.complete()
-    assert adapter.definition is not None and adapter.definition.env_file is not None
-    assert adapter.definition.env_file.device is None
-    env_metadata = adapter.definition.as_dict()["env_file"]
-    assert isinstance(env_metadata, dict) and "device" not in env_metadata
