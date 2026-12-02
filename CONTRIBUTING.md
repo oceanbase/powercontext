@@ -5,6 +5,10 @@ Every little bit helps, and credit will always be given.
 
 You can contribute in many ways:
 
+For module contacts, see [MAINTAINERS.md](MAINTAINERS.md). Read the
+[issue and PR collaboration policy](docs/en/development/issue-pr-policy.md)
+([中文](docs/zh/development/issue-pr-policy.md)) for response targets, review decisions and handoffs.
+
 # Types of Contributions
 
 ## Report Bugs
