@@ -36,12 +36,13 @@ neither creates another primary module nor resets the clock.
 同一侧有多位 owner 时，在 issue 或 PR 上分别明确项目侧、社区侧的一位响应负责人，其余人员协助评审与补位。
 双方仍须在既定时限内完成规定回应；指定响应人不增加主责模块，也不重置计时。
 
-The five labels above identify the single primary module for each issue and PR. Name issue discussion contacts in
+Issues use one primary module label. PRs use one to three module labels for the modules affected by their changes;
+the description or linked issue identifies one primary coordinator. Name issue discussion contacts in
 comments or descriptions; set an issue Assignee only after sufficient discussion, acceptance and the implementer
 agrees. PR assignees identify follow-up contacts; review requests identify reviewers. Collaborating modules are listed in the description. Label application alone does
 not notify owners; triage follows the bilingual issue and PR policy for mentions, reminders and handoffs.
 
-以上五个标签用于确定每个 issue 和 PR 唯一的主责模块。Issue 在评论或描述中明确讨论跟进人，
+Issue 使用一个主责模块标签；PR 根据实际改动使用 1 至 3 个模块标签，并在描述或关联 issue 中明确一位主责协调人。Issue 在评论或描述中明确讨论跟进人，
 充分讨论并接受、执行人同意接手后才能设置 Assignee；PR 的 assignee 指定跟进人，review request 指定评审人。
 协作模块列在描述中。仅打标签不会通知 owner，分流时按中英文协作规则完成 `@`、提醒和交接。
 
@@ -59,11 +60,11 @@ Specific module paths take precedence over shared paths. Integrations and their 
 Core unless an issue identifies another primary module. Shared CI, releases, deployment, website and community
 operations are coordinated by existing Maintainers, with Core as the issue's administrative module when no more
 specific module applies. Each feature module owns its tests, documentation and release validation, regardless of
-where those files live. A module label identifies the primary coordinator, not exclusive review authority.
+where those files live. Module labels identify affected modules, not exclusive review authority; the primary coordinator remains explicit.
 
 具体模块路径优先于公共路径。集成及生命周期辅助代码默认由 Core 协调，issue 可以指定更合适的主责模块。
 公共 CI、发布、部署、网站和社区事务由现有 Maintainer 协调，没有更具体归属时以 Core 作为 issue 的管理归属。
-各功能模块负责自身测试、文档和发布验证，不因文件所在目录改变责任。模块标签确定牵头方，不赋予排他评审权。
+各功能模块负责自身测试、文档和发布验证，不因文件所在目录改变责任。模块标签标明受影响模块，不赋予排他评审权；牵头方仍须明确。
 
 ## Handoffs and permissions / 交接与权限
 

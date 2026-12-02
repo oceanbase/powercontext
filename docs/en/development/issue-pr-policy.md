@@ -44,7 +44,7 @@ See below for reminders and closure when awaiting author information; security i
 
 ```mermaid
 flowchart TD
-    A[Create PR: link issue / RFC or explain a standalone small change] --> B[Within 24 hours: primary module label, follow-up contact and owner notification]
+    A[Create PR: link issue / RFC or explain a standalone small change] --> B[Within 24 hours: 1 to 3 module labels, primary contact and owner notification]
     B --> C{Ready?}
     C -->|No| D[Draft: develop the change; design feedback may be requested]
     D --> C
@@ -95,25 +95,29 @@ register remains authoritative for personnel; do not maintain a separate owner l
 | `module:desktop` | Desktop |
 | `module:pc-mate` | pc-mate |
 
-Every issue and PR must have **exactly one** of these primary module labels after triage. Other type, priority and status
-labels may coexist. For cross-module work, list collaborating modules in the description and mention their owners;
-do not add multiple primary module labels. The primary owner coordinates the work, without replacing affected modules'
-review authority.
+Issues must have **exactly one** primary module label after triage. PRs use **one to three module labels, never more
+than three**, based on the code, tests, documentation or contracts actually changed. Type, version, priority and status
+labels do not count toward that module-label limit. The PR description or linked issue still identifies one primary
+coordinator; multiple labels do not replace follow-up responsibility. Notify the owners of each affected module.
+If more than three modules are involved, label the primary module and the two most affected collaborators; list the
+remaining modules in the description and notify their owners. The primary owner coordinates the work without replacing
+affected modules' review authority.
 
 New issues and PRs may initially be unclassified. The triage contact adds or corrects the module label within 24 elapsed
 hours of creation, including for Draft PRs. Authors do not need to resubmit an incorrectly classified item. A PR normally
-inherits its linked issue's module. A PR implementing a subtask owned by another module may use that module instead;
+includes its linked issue's module and adds collaborating module labels according to actual impact. A PR implementing
+a subtask owned by another module may use that module instead;
 explain the difference and retain the issue link. Changing a label does not reset any response or review clock. The
 current follow-up contact remains responsible until the new contact explicitly accepts the handoff.
 
 The three assignments serve different purposes:
 
-- **Module label:** identifies the primary module and its owners.
+- **Module label:** identifies the primary module for an issue, or one to three main affected modules and their owners for a PR.
 - **Assignee:** for an issue, identifies a consenting implementer after sufficient discussion and acceptance; for a PR, identifies the follow-up contact.
 - **Review request:** identifies the reviewer expected to assess a ready PR or a revised change.
 
 Applying a label alone does not notify module owners. When setting or changing a module, the triage contact mentions
-both owners on GitHub, names the discussion contact in a comment or description, and states the requested action and
+both owners of every affected module on GitHub, names the discussion contact in a comment or description, and states the requested action and
 existing response deadline. Do not set an issue Assignee or assign implementation work before sufficient discussion.
 A PR may have a follow-up assignee immediately.
 For ready PRs, request review from the appropriate authorized reviewer as well. If an owner position is vacant or its
