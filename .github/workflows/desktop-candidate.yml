@@ -94,13 +94,22 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - uses: ./.github/actions/setup-uv
+        if: matrix.target == 'linux-x86_64'
+        with:
+          version: '0.13.5'
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        if: matrix.target != 'linux-x86_64'
         with:
           version: '0.13.5'
           enable-cache: true
       - name: Verify exact source and version before building
         run: |
-          uv sync --locked --no-dev --group resource-build --python 3.12 --no-build-package cryptography --no-build-package jieba
+          if [[ "$RESOURCE_TARGET" == linux-* ]]; then
+            python3 scripts/ci_python_mirror.py sync --locked --no-dev --group resource-build --python 3.12 --no-build-package cryptography --no-build-package jieba
+          else
+            uv sync --locked --no-dev --group resource-build --python 3.12 --no-build-package cryptography --no-build-package jieba
+          fi
           uv run --no-sync python scripts/desktop_candidate.py identity \
             --version "$DESKTOP_VERSION" --server-version "$SERVER_VERSION" --source-sha "$SOURCE_SHA" --server-source-sha "$SERVER_SOURCE_SHA"
       - name: Select pinned compiler for Intel resource production
@@ -108,19 +117,11 @@ jobs:
         run: echo 'DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer' >> "$GITHUB_ENV"
       - name: Install Linux Desktop dependencies
         if: matrix.target == 'linux-x86_64'
-        working-directory: .
-        run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y \
-            build-essential \
-            libayatana-appindicator3-dev \
-            libgtk-3-dev \
-            libsecret-1-dev \
-            libssl-dev \
-            libwebkit2gtk-4.1-dev \
-            librsvg2-dev \
-            libxdo-dev \
-            pkg-config
+        uses: ./.github/actions/install-ubuntu-packages
+        with:
+          packages: >-
+            build-essential libayatana-appindicator3-dev libgtk-3-dev libsecret-1-dev
+            libssl-dev libwebkit2gtk-4.1-dev librsvg2-dev libxdo-dev pkg-config
       - name: Produce and smoke-test the pinned 09-C resources
         run: |
           uv run --no-sync python scripts/prepare_managed_resources.py \
@@ -138,20 +139,60 @@ jobs:
         run: |
           uv run --no-sync python scripts/desktop_candidate.py prepare --resources build/resources \
             --version "$DESKTOP_VERSION" --server-version "$SERVER_VERSION" --source-sha "$SOURCE_SHA" --server-source-sha "$SERVER_SOURCE_SHA"
-      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+      - uses: ./.github/actions/setup-mise
+        if: matrix.target == 'linux-x86_64'
         with:
           working_directory: desktop
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+        if: matrix.target != 'linux-x86_64'
+        with:
+          working_directory: desktop
+      - name: Install pinned Linux Rust toolchain
+        if: matrix.target == 'linux-x86_64'
+        uses: ./.github/actions/setup-rust-toolchain
+        with:
+          toolchain: '1.95.0'
       - name: Install pinned Rust target
+        if: matrix.target != 'linux-x86_64'
         run: |
-          if [[ "$RESOURCE_TARGET" == linux-* ]]; then
-            rustup toolchain install 1.95.0 --profile minimal
-          else
-            rustup toolchain install "1.95.0-$RUST_TARGET" --profile minimal
-          fi
+          rustup toolchain install "1.95.0-$RUST_TARGET" --profile minimal
+      # Candidate packaging must start with an empty target directory; only
+      # restore Cargo downloads, never compilation output, on the Linux leg.
+      - name: Cache Linux Cargo downloads
+        id: linux-rust-cache
+        if: matrix.target == 'linux-x86_64'
+        uses: ./.github/actions/setup-rust-cache
+        with:
+          workspaces: ''
+          key: desktop-candidate-linux-downloads
+          cache-bin: false
+      - name: Fetch locked Linux Rust dependencies through the mirror
+        if: matrix.target == 'linux-x86_64'
+        uses: ./.github/actions/setup-cargo-mirror
+        with:
+          manifest-path: desktop/src-tauri/Cargo.toml
+          toolchain: '1.95.0'
+          target: ${{ matrix.triple }}
+      - name: Save Linux Cargo downloads
+        if: matrix.target == 'linux-x86_64' && steps.linux-rust-cache.outputs.cache-backend == 's3' && steps.linux-rust-cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/cache-save
+        with:
+          path: ${{ steps.linux-rust-cache.outputs.cache-path }}
+          key: ${{ steps.linux-rust-cache.outputs.cache-key }}
+      - name: Cache Linux pnpm dependencies
+        if: matrix.target == 'linux-x86_64'
+        uses: ./.github/actions/cache-pnpm
+        with:
+          working-directory: desktop
+          cache-dependency-glob: desktop/pnpm-lock.yaml
       - name: Build the unsigned product configuration
         working-directory: desktop
         run: |
-          pnpm install --frozen-lockfile
+          if [[ "$RESOURCE_TARGET" == linux-* ]]; then
+            node "$PC_CI_NODE_INSTALLER" pnpm install --frozen-lockfile
+          else
+            pnpm install --frozen-lockfile
+          fi
           # Fresh target directory, default product features and no signing secrets or updater artifacts.
           test ! -e src-tauri/target
           if [[ "$RESOURCE_TARGET" == linux-* ]]; then

@@ -700,6 +700,34 @@ def test_desktop_candidate_keeps_linux_optional_and_builds_a_deb_leg():
     assert "desktop_linux_package.py" in verify["run"]
 
 
+def test_desktop_candidate_linux_reuses_internal_dependency_setup_without_restoring_build_output():
+    steps = workflow("desktop-candidate.yml")["jobs"]["native"]["steps"]
+    linux = {
+        step.get("name", step.get("uses")): step
+        for step in steps
+        if step.get("if") == "matrix.target == 'linux-x86_64'"
+    }
+
+    assert linux["Install Linux Desktop dependencies"]["uses"] == "./.github/actions/install-ubuntu-packages"
+    assert linux["./.github/actions/setup-uv"]["with"]["version"] == "0.13.5"
+    assert linux["./.github/actions/setup-mise"]["with"]["working_directory"] == "desktop"
+    assert linux["Install pinned Linux Rust toolchain"]["uses"] == "./.github/actions/setup-rust-toolchain"
+    assert linux["Cache Linux Cargo downloads"]["uses"] == "./.github/actions/setup-rust-cache"
+    assert linux["Cache Linux Cargo downloads"]["with"]["workspaces"] == ""
+    assert linux["Fetch locked Linux Rust dependencies through the mirror"]["uses"] == (
+        "./.github/actions/setup-cargo-mirror"
+    )
+    assert linux["Cache Linux pnpm dependencies"]["uses"] == "./.github/actions/cache-pnpm"
+    assert (
+        "ci_python_mirror.py sync --locked"
+        in next(step for step in steps if step.get("name") == "Verify exact source and version before building")["run"]
+    )
+    assert (
+        'node "$PC_CI_NODE_INSTALLER" pnpm install --frozen-lockfile'
+        in next(step for step in steps if step.get("name") == "Build the unsigned product configuration")["run"]
+    )
+
+
 def test_cancelled_or_draft_runs_cannot_start_terminal_runner_jobs():
     jobs = workflow("master.yml")["jobs"]
     for name in ("upgrade-release-gate", "ci-result"):
