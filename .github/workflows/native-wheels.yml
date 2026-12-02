@@ -18,7 +18,7 @@ permissions:
 jobs:
   rust-checks:
     if: ${{ fromJSON(inputs.suites).packaging }}
-    runs-on: ubuntu-24.04
+    runs-on: powercontext-ci-light
     timeout-minutes: 15
     env:
       RUSTUP_TOOLCHAIN: 1.97.1
@@ -27,6 +27,10 @@ jobs:
         with:
           ref: ${{ inputs.source_ref }}
           persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.12'
       - name: Install the shared Rust version
         run: rustup toolchain install 1.97.1 --profile minimal --component rustfmt --component clippy
       - name: Check the production analyzer crate
@@ -46,7 +50,7 @@ jobs:
       matrix:
         include:
           - platform: manylinux-x86_64
-            runner: ubuntu-24.04
+            runner: powercontext-ci-standard
             arch: x86_64
           - platform: manylinux-aarch64
             runner: ubuntu-24.04-arm

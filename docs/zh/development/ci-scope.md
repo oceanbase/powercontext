@@ -94,6 +94,7 @@ Docker 构建使用 `setup-buildx`。BuildKit 运行在另一个容器中，需�
 | --- | --- |
 | `release.yml` / `npm-publish` | [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/) 支持指定的托管 runner，不支持自建 runner。这个例外仅适用于 npm 发布，不包含构建或其他发布任务。 |
 | `gateway-distribution.yml` / `native` / `aarch64-unknown-linux-gnu` | 任务要原生执行 ARM64 发行物并验证其 glibc 基线。内部资源池当前提供 x86-64 节点，交叉编译不能代替 ARM64 执行验收。 |
+| `native-wheels.yml` / `wheels` / `aarch64` | aarch64 wheel 需要在原生 ARM64 上构建与修复。内部资源池当前提供 x86-64 节点，QEMU 模拟不能代替原生 ARM64 wheel 验收。 |
 | `native-service.yml` / `linux-systemd-user` | [原生生命周期验收](https://github.com/oceanbase/powercontext/blob/master/tests/native/test_personal_service_lifecycle.py) 使用 logind、`loginctl` linger 和系统总线。Runner Pod 没有作为 PID 1 的 systemd，也没有系统总线。候选构建 helper 提供的是用于 bundle 验收的用户总线，不包含这套宿主会话生命周期。 |
 
 例外不扩展到同一文件中的其他 job 或 target。内部环境具备所需能力后，应在那里通过真实验收，并移除对应例外。普通发布任务不会仅因属于发布工作流就必须使用外部 runner。
