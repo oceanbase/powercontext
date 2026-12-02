@@ -31,6 +31,7 @@ If there are breaking changes to public APIs or persisted formats, call them out
 
 <!--
 List commands run, tests added or updated, and any manual validation performed.
+If this PR changes CI, include `make ci-runners-check` and confirm the actual matrix/called-workflow runners and shared setup; explain the capability and evidence for any hosted Linux exception. See docs/en/development/ci-scope.md and .github/ci-examples/.
 -->
 
 # AI usage statement
