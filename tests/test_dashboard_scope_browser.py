@@ -67,6 +67,7 @@ def test_scope_navigation_keeps_picker_closed(dashboard: TestClient, selection: 
             search.press("ArrowDown")
             search.press("Enter")
         page.wait_for_url(f"**scope={second}")
+        page.wait_for_function("document.activeElement === document.querySelector('#main')")
         page.wait_for_function("document.querySelector('#scope').tomselect.loading === 0")
         assert page.evaluate("document.querySelector('#scope').tomselect.isOpen") is False
         assert page.locator("#main").evaluate("element => element === document.activeElement")
