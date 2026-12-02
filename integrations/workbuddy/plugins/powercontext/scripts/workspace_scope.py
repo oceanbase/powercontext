@@ -23,7 +23,6 @@ import os
 import sys
 import threading
 from collections.abc import Mapping, Sequence
-from hashlib import sha256
 from http.client import HTTPException
 from pathlib import Path
 from time import monotonic
@@ -38,7 +37,11 @@ _PLUGIN_ROOT = _SCRIPTS_ROOT.parent
 sys.path.insert(0, str(_PLUGIN_ROOT / "hooks"))
 sys.path.insert(0, str(_PLUGIN_ROOT))
 
-from git_worktree import workspace_paths  # noqa: E402
+from git_worktree import (  # noqa: E402
+    SHARED_WORKSPACE_INTEGRATION,
+    workspace_identity,
+    workspace_locations,
+)
 from workbuddy_settings import WorkBuddyPluginSettings  # noqa: E402
 
 _MAX_RESPONSE_BYTES = 1_048_576
@@ -184,25 +187,75 @@ def clear_scope_binding(
     settings: ScopeBindingSettings,
     deadline: float,
 ) -> bool:
-    """Remove the durable workspace binding from the Scope service."""
+    """Remove the shared workspace binding and WorkBuddy's legacy workspace binding."""
 
+    shared_root, host_path = workspace_locations(cwd, git_root=True, timeout=_git_timeout(deadline))[0]
+    keys = [_shared_workspace_key(shared_root)]
+    if host_path is not None:
+        keys.append(_workspace_key(host_path))
+    cleared_any = False
+    for key in keys:
+        response = _request_json(
+            "/v1/scope-bindings/clear",
+            {"key": key},
+            settings=settings,
+            deadline=deadline,
+        )
+        cleared = response.get("cleared")
+        if not isinstance(cleared, bool):
+            raise ScopeBindingError
+        cleared_any = cleared_any or cleared
+    return cleared_any
+
+
+def diagnose_scope_binding(
+    cwd: str,
+    *,
+    session_id: str | None,
+    settings: ScopeBindingSettings,
+    deadline: float,
+) -> dict[str, Any]:
+    """Resolve the active Scope and identify which candidate binding key matched."""
+
+    if settings.scope_id is not None:
+        scope_id = resolve_scope_id(cwd, session_id=session_id, settings=settings, deadline=deadline)
+        return {"scope_id": scope_id, "source": "explicit", "matched_key": None}
+    for key in binding_keys(cwd, session_id=session_id, deadline=deadline):
+        try:
+            response = _request_json(
+                "/v1/scope-bindings/resolve",
+                {"explicit_scope_id": None, "binding_keys": [key], "allow_default": False},
+                settings=settings,
+                deadline=deadline,
+            )
+        except ScopeBindingStatusError as error:
+            if error.status == 404 and error.code == "scope_not_found":
+                continue
+            raise
+        scope_id = response.get("scope_id")
+        if not isinstance(scope_id, str) or not scope_id.strip() or scope_id != scope_id.strip():
+            raise ScopeBindingError
+        return {"scope_id": scope_id, "source": "binding", "matched_key": key}
     response = _request_json(
-        "/v1/scope-bindings/clear",
-        {"key": workspace_binding_key(cwd, deadline=deadline)},
+        "/v1/scope-bindings/resolve",
+        {"explicit_scope_id": None, "binding_keys": [], "allow_default": True},
         settings=settings,
         deadline=deadline,
     )
-    cleared = response.get("cleared")
-    if not isinstance(cleared, bool):
+    scope_id = response.get("scope_id")
+    if not isinstance(scope_id, str) or not scope_id.strip() or scope_id != scope_id.strip():
         raise ScopeBindingError
-    return cleared
+    return {"scope_id": scope_id, "source": "default", "matched_key": None}
 
 
 def binding_keys(cwd: str, *, session_id: str | None, deadline: float | None = None) -> list[dict[str, str]]:
     keys: list[dict[str, str]] = []
     if session_id is not None:
         keys.append(session_binding_key(session_id))
-    keys.extend(_workspace_key(path) for path in workspace_paths(cwd, git_root=True, timeout=_git_timeout(deadline)))
+    for shared_root, host_path in workspace_locations(cwd, git_root=True, timeout=_git_timeout(deadline)):
+        keys.append(_shared_workspace_key(shared_root))
+        if host_path is not None:
+            keys.append(_workspace_key(host_path))
     return keys
 
 
@@ -214,16 +267,21 @@ def session_binding_key(session_id: str) -> dict[str, str]:
 
 
 def workspace_binding_key(cwd: str, *, deadline: float | None = None) -> dict[str, str]:
-    """Return the key of the workspace's own Git top level, the only key that binding and clearing write."""
+    """Return the shared key of the workspace's own Git top level, the key that binding writes."""
 
-    return _workspace_key(workspace_paths(cwd, git_root=True, timeout=_git_timeout(deadline))[0])
+    shared_root, _host_path = workspace_locations(cwd, git_root=True, timeout=_git_timeout(deadline))[0]
+    return _shared_workspace_key(shared_root)
+
+
+def _shared_workspace_key(path: str) -> dict[str, str]:
+    return {"integration": SHARED_WORKSPACE_INTEGRATION, "kind": "workspace", "external_id": workspace_identity(path)}
 
 
 def _workspace_key(path: str) -> dict[str, str]:
     return {
         "integration": "workbuddy",
         "kind": "workspace",
-        "external_id": sha256(os.fsencode(Path(path).resolve(strict=False))).hexdigest(),
+        "external_id": workspace_identity(path),
     }
 
 
@@ -376,9 +434,11 @@ def _read_bounded(response: _Response, *, deadline: float) -> bytes:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--cwd", default=os.getcwd())
+    parser.add_argument("--session-id")
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--bind-scope", metavar="SCOPE_ID")
     action.add_argument("--clear-scope", action="store_true")
+    action.add_argument("--diagnose", action="store_true")
     arguments = parser.parse_args(argv)
     settings = WorkBuddyPluginSettings.from_environment()
     deadline = monotonic() + settings.http_budget_seconds
@@ -387,7 +447,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     if arguments.clear_scope:
         clear_scope_binding(arguments.cwd, settings=settings, deadline=deadline)
-    print(resolve_scope_id(arguments.cwd, session_id=None, settings=settings, deadline=deadline))
+    if arguments.diagnose:
+        print(
+            json.dumps(
+                diagnose_scope_binding(
+                    arguments.cwd, session_id=arguments.session_id, settings=settings, deadline=deadline
+                )
+            )
+        )
+        return 0
+    print(resolve_scope_id(arguments.cwd, session_id=arguments.session_id, settings=settings, deadline=deadline))
     return 0
 
 

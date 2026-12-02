@@ -22,11 +22,13 @@ integrations/lifecycle/git-worktree.ts applies the same rule for the TypeScript 
 
 from __future__ import annotations
 
+import hashlib
 import os
 import subprocess
 import time
 from shutil import which
 
+SHARED_WORKSPACE_INTEGRATION = "shared"
 # --path-format applies to the options after it, so the top level stays exactly what --show-toplevel alone prints.
 # It needs Git 2.31 or later.
 _ARGUMENTS = ("rev-parse", "--show-toplevel", "--path-format=absolute", "--git-dir", "--git-common-dir")
@@ -34,6 +36,65 @@ _ARGUMENTS = ("rev-parse", "--show-toplevel", "--path-format=absolute", "--git-d
 _UNKNOWN_FORMAT = "\n--path-format=absolute"
 # Asked with --git-dir set to the common directory, because a linked worktree always reports itself as non-bare.
 _BARE_ARGUMENTS = ("rev-parse", "--is-bare-repository")
+
+
+def normalize_windows_real_path(path: str, *, windows: bool = os.name == "nt") -> str:
+    """Normalize extended-length prefixes and drive-letter casing so Python and Node.js hash identical Windows paths."""
+
+    if not windows:
+        return path
+    resolved = path
+    if resolved[:8].upper() == "\\\\?\\UNC\\":
+        resolved = "\\\\" + resolved[8:]
+    elif (
+        len(resolved) >= 6
+        and resolved[:4] == "\\\\?\\"
+        and resolved[4].isascii()
+        and resolved[4].isalpha()
+        and resolved[5] == ":"
+    ):
+        resolved = resolved[4:]
+    if len(resolved) >= 2 and resolved[0].isascii() and resolved[0].isalpha() and resolved[1] == ":":
+        resolved = resolved[0].upper() + resolved[1:]
+    return resolved
+
+
+def real_workspace_path(path: str) -> str:
+    """Return the canonical real path of ``path`` with symbolic links resolved and Windows drive prefixes normalized."""
+
+    return normalize_windows_real_path(os.path.realpath(path))
+
+
+def workspace_identity(path: str) -> str:
+    """Return the lowercase hex SHA-256 of the canonical real path of ``path``."""
+
+    if os.name == "nt":
+        return hashlib.sha256(real_workspace_path(path).encode("utf-8", errors="surrogatepass")).hexdigest()
+    return hashlib.sha256(os.fsencode(real_workspace_path(path))).hexdigest()
+
+
+def workspace_locations(cwd: str, *, git_root: bool, timeout: float = 2.0) -> list[tuple[str, str | None]]:
+    """Return ``(shared_root, host_path)`` pairs for ``cwd`` and, in a linked worktree, its main checkout.
+
+    ``shared_root`` is always the Git top level when inside a work tree, or ``cwd`` outside Git, so every host derives
+    the same shared workspace key. ``host_path`` preserves each host's legacy path rule (the Git top level when
+    ``git_root`` is true, otherwise ``cwd`` and its counterpart subdirectory in the main checkout) from the same Git
+    invocation, or ``None`` when the main-checkout counterpart is unavailable or links back to ``cwd``.
+    """
+
+    deadline = time.monotonic() + timeout
+    top, git_dir, common = _git_paths(_git_output(cwd, _ARGUMENTS, timeout))
+    shared_own = top or cwd
+    host_own = shared_own if git_root else cwd
+    main_root = _main_worktree_root(top, git_dir, common)
+    if main_root is None or common is None:
+        return [(shared_own, host_own)]
+    # An unknown answer leaves the second path out, as for a bare repository.
+    bare = _git_output(cwd, ("--git-dir", common, *_BARE_ARGUMENTS), deadline - time.monotonic())
+    if bare.strip() != "false":
+        return [(shared_own, host_own)]
+    host_main = main_root if git_root else _main_worktree_subdir(cwd, top, main_root)
+    return [(shared_own, host_own), (main_root, host_main)]
 
 
 def workspace_paths(cwd: str, *, git_root: bool, timeout: float = 2.0) -> list[str]:
@@ -53,15 +114,11 @@ def workspace_paths(cwd: str, *, git_root: bool, timeout: float = 2.0) -> list[s
     is the same directory as ``cwd`` is left out. Both Git calls together stay within ``timeout``.
     """
 
-    deadline = time.monotonic() + timeout
-    top, git_dir, common = _git_paths(_git_output(cwd, _ARGUMENTS, timeout))
-    first = (top or cwd) if git_root else cwd
-    main = _main_worktree_path(cwd, top, git_dir, common, git_root=git_root)
-    if main is None or common is None:
-        return [first]
-    # An unknown answer leaves the second path out, as for a bare repository.
-    bare = _git_output(cwd, ("--git-dir", common, *_BARE_ARGUMENTS), deadline - time.monotonic())
-    return [first, main] if bare.strip() == "false" else [first]
+    return [
+        host_path
+        for _shared, host_path in workspace_locations(cwd, git_root=git_root, timeout=timeout)
+        if host_path is not None
+    ]
 
 
 def _git_output(cwd: str, arguments: tuple[str, ...], timeout: float) -> str:
@@ -94,9 +151,7 @@ def _git_paths(stdout: str) -> tuple[str | None, str | None, str | None]:
     return head.strip() or None, git_dir or None, common or None
 
 
-def _main_worktree_path(
-    cwd: str, top: str | None, git_dir: str | None, common: str | None, *, git_root: bool
-) -> str | None:
+def _main_worktree_root(top: str | None, git_dir: str | None, common: str | None) -> str | None:
     if top is None or git_dir is None or common is None or not (os.path.isabs(git_dir) and os.path.isabs(common)):
         return None
     common_directory = os.path.realpath(common)
@@ -104,10 +159,13 @@ def _main_worktree_path(
         return None
     main_root = os.path.dirname(common_directory)
     worktree_root = os.path.realpath(top)
-    if main_root == worktree_root:
+    return None if main_root == worktree_root else main_root
+
+
+def _main_worktree_subdir(cwd: str, top: str | None, main_root: str) -> str | None:
+    if top is None:
         return None
-    if git_root:
-        return main_root
+    worktree_root = os.path.realpath(top)
     try:
         position = os.path.relpath(os.path.realpath(cwd), worktree_root)
     except ValueError:

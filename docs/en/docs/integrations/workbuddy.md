@@ -252,9 +252,11 @@ Later WorkBuddy sessions in the same workspace reuse that Scope. The `powerconte
 operation persists the workspace binding in PowerContext. The workspace path is hashed only as an external binding
 key; the plugin never derives a Scope ID from it.
 
-The workspace is the Git root. A linked Git worktree that has no workspace binding of its own uses its main checkout's
-binding, so a checkout's binding also covers its linked worktrees. Bind inside the worktree to give it a separate
-Scope; binding and clearing there change only the worktree's own binding.
+The workspace is the Git root and writes the cross-host `shared` workspace key (resolved ahead of any legacy `workbuddy`
+workspace key), so binding a checkout once applies across every PowerContext host on the machine and clearing removes
+both the shared binding and WorkBuddy's legacy binding. A linked Git worktree that has no workspace binding of its own
+uses its main checkout's binding, so a checkout's binding also covers its linked worktrees. Bind inside the worktree to
+give it a separate Scope; binding and clearing there change only the worktree's own binding.
 
 ## Connect to an authenticated local Server
 

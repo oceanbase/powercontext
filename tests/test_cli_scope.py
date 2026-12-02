@@ -217,8 +217,10 @@ def test_scope_resolve_mirrors_the_plugin_binding_keys(monkeypatch: pytest.Monke
     assert isinstance(request, ResolveScopeBindingRequest)
     assert request.allow_default is False
     assert request.explicit_scope_id is None
+    shared_id = hashlib.sha256(os.fsencode(workspace.resolve())).hexdigest()
     assert [(key.integration, key.kind, key.external_id) for key in request.binding_keys] == [
         ("opencode", "session", "ses_1"),
+        ("shared", "workspace", shared_id),
         ("opencode", "workspace", _workspace_external_id(workspace)),
     ]
     assert "scp_resolved" in output
@@ -416,35 +418,98 @@ def test_scope_resolve_non_git_symlink_matches_host_rules(
     )
     request = client.calls[0]
     assert isinstance(request, ResolveScopeBindingRequest)
-    expected = os.path.abspath(link) if integration in {"opencode", "pi"} else str(directory.resolve())
-    assert request.binding_keys[0].external_id == hashlib.sha256(os.fsencode(expected)).hexdigest()
+    resolved_id = hashlib.sha256(os.fsencode(directory.resolve())).hexdigest()
+    expected_host = os.path.abspath(link) if integration in {"opencode", "pi", "dsh"} else str(directory.resolve())
+    assert [(key.integration, key.external_id) for key in request.binding_keys] == [
+        ("shared", resolved_id),
+        (integration, hashlib.sha256(os.fsencode(expected_host)).hexdigest()),
+    ]
 
 
-@pytest.mark.parametrize("integration", ["opencode", "pi", "hermes", "kimi-code", "codex", "claude-code"])
+@pytest.mark.parametrize(
+    "integration",
+    ["opencode", "pi", "dsh", "hermes", "kimi-code", "bub", "codex", "claude-code", "workbuddy", "zcode"],
+)
 def test_scope_resolve_in_a_linked_worktree_falls_back_to_the_main_checkouts_key(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     integration: str,
 ) -> None:
     layout = make_git_layout(tmp_path, monkeypatch)
-    git_root = integration in {"codex", "claude-code"}
+    git_root = integration in {"codex", "claude-code", "workbuddy", "zcode"}
 
-    def external_ids(cwd: Path) -> list[str]:
+    def resolved_pairs(cwd: Path) -> list[tuple[str, str]]:
         client, _ = _invoke(
             monkeypatch, _descriptor(), ["scope", "resolve", "--integration", integration, "--cwd", str(cwd)]
         )
         request = client.calls[0]
         assert isinstance(request, ResolveScopeBindingRequest)
-        return [key.external_id for key in request.binding_keys]
+        return [(key.integration, key.external_id) for key in request.binding_keys]
 
-    worktree, checkout = (layout.worktree, layout.checkout) if git_root else (layout.worktree_sub, layout.checkout_sub)
-    # The worktree's own key comes first and is the one the plugin binds; the main checkout's key follows.
-    assert external_ids(layout.worktree_sub) == [
-        hashlib.sha256(os.fsencode(worktree)).hexdigest(),
-        hashlib.sha256(os.fsencode(checkout)).hexdigest(),
+    worktree_root_id = hashlib.sha256(os.fsencode(layout.worktree)).hexdigest()
+    checkout_root_id = hashlib.sha256(os.fsencode(layout.checkout)).hexdigest()
+    worktree_host, checkout_host = (
+        (layout.worktree, layout.checkout) if git_root else (layout.worktree_sub, layout.checkout_sub)
+    )
+    assert resolved_pairs(layout.worktree_sub) == [
+        ("shared", worktree_root_id),
+        (integration, hashlib.sha256(os.fsencode(worktree_host)).hexdigest()),
+        ("shared", checkout_root_id),
+        (integration, hashlib.sha256(os.fsencode(checkout_host)).hexdigest()),
     ]
-    assert external_ids(layout.checkout_sub) == [hashlib.sha256(os.fsencode(checkout)).hexdigest()]
-    assert len(external_ids(layout.bare_worktree)) == 1
+    assert resolved_pairs(layout.checkout_sub) == [
+        ("shared", checkout_root_id),
+        (integration, hashlib.sha256(os.fsencode(checkout_host)).hexdigest()),
+    ]
+    assert len(resolved_pairs(layout.bare_worktree)) == 2
+
+
+def test_scope_binding_set_and_clear_with_cwd_manage_shared_and_host_keys(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    layout = make_git_layout(tmp_path, monkeypatch)
+    checkout_id = hashlib.sha256(os.fsencode(layout.checkout)).hexdigest()
+    sub_id = hashlib.sha256(os.fsencode(layout.checkout_sub)).hexdigest()
+    client, _ = _invoke(
+        monkeypatch,
+        ScopeBinding.model_validate({
+            "key": {"integration": "shared", "kind": "workspace", "external_id": checkout_id},
+            "scope_id": "scp_repo",
+        }),
+        ["scope", "binding", "set", "scp_repo", "--cwd", str(layout.checkout_sub)],
+    )
+    set_req = client.calls[0]
+    assert isinstance(set_req, SetScopeBindingRequest)
+    assert (set_req.root.key.integration, set_req.root.key.kind, set_req.root.key.external_id) == (
+        "shared",
+        "workspace",
+        checkout_id,
+    )
+
+    clear_client, output = _invoke(
+        monkeypatch,
+        ClearScopeBindingResponse(cleared=True),
+        ["scope", "binding", "clear", "--cwd", str(layout.checkout_sub), "--integration", "opencode"],
+    )
+    clear_calls = [call for call in clear_client.calls if isinstance(call, ClearScopeBindingRequest)]
+    assert len(clear_calls) == len(clear_client.calls)
+    assert [(call.key.integration, call.key.external_id) for call in clear_calls] == [
+        ("shared", checkout_id),
+        ("opencode", sub_id),
+    ]
+    assert "Binding cleared." in output
+
+    shared_resolve, _ = _invoke(
+        monkeypatch,
+        _descriptor(),
+        ["scope", "resolve", "--integration", "shared", "--cwd", str(layout.worktree_sub)],
+    )
+    resolve_req = shared_resolve.calls[0]
+    assert isinstance(resolve_req, ResolveScopeBindingRequest)
+    assert [(k.integration, k.external_id) for k in resolve_req.binding_keys] == [
+        ("shared", hashlib.sha256(os.fsencode(layout.worktree)).hexdigest()),
+        ("shared", checkout_id),
+    ]
 
 
 def test_scope_resolve_rejects_unknown_workspace_rules(monkeypatch: pytest.MonkeyPatch) -> None:
