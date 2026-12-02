@@ -20,9 +20,13 @@
 
 Before adding or changing CI jobs, runner selection, or dependency/bootstrap setup, read the CI guide:
 [English](docs/en/development/ci-scope.md) / [中文](docs/zh/development/ci-scope.md).
+Start from the checked [CI examples](.github/ci-examples/) and follow the nearby
+[workflow instructions](.github/workflows/AGENTS.md). Run `make ci-runners-check`
+to validate the runner choices before submitting the change.
 
 - Linux jobs in this repository, including pull requests opened from forks, use the existing internal Linux runner pools. Keep native macOS and Windows validation on GitHub-hosted runners. Reuse the relevant workflow's runner-selection pattern; document a concrete platform requirement for any hosted Linux exception. An existing `ubuntu-*` job is not a reason to copy that routing into a new job.
 - Reuse shared setup, cache, and mirror helpers. Preserve dependency versions and hashes, support cache misses and upstream fallback, and keep deliberate cold-install tests cold. General download caching belongs in the shared infrastructure, not a manual warm-up step copied into every job.
+- Internal runner Pods automatically route supported HTTP(S) downloads through shared caches, mirrors or the outbound proxy, including supported Docker containers and BuildKit builds. Consult the CI guide's download support table before adding a dependency; a reachable URL is not proof of cache coverage. Keep runner-provided network and trust configuration. For a new download source or client outside the supported paths, mention @frf12 in the PR or an issue with the public source URL, pinned version/hash, download command and execution context so infrastructure support can be added centrally. Do not work around a missing route with per-job prewarming, a private proxy, disabled TLS verification or a move to hosted Linux.
 - Size resource requests from measurements and account for the complete runner Pod without overselling. Let available capacity schedule independent work; do not add arbitrary `max-parallel`, `maxRunners`, fixed worker counts, or reserved capacity as a precaution. Preserve ordering or serialization required by the test's actual correctness contract.
 - Diagnose queue time, dependency downloads, process startup, and test execution separately. Preserve logs and browser traces, and reproduce runner-specific failures in an equivalent Pod or VM. Do not repeatedly consume hosted runners to seek a green result, weaken assertions, or raise timeouts without evidence of the cause and required budget.
 - Validate the current PR head and its tested merge result. Earlier green runs do not validate later changes; a selected job skipped because an upstream job failed has not passed. Report incomplete or skipped validation explicitly before recommending a merge.
@@ -76,6 +80,7 @@ The operational field contract is documented in [Logs, metrics, and tracing](doc
 
 ## Design and Implementation
 
+- Follow [Desktop Design](desktop/DESIGN.md) when designing or implementing Desktop UI and UX, including component styling, interaction patterns, and accessibility.
 - Start from the current contract and relevant RFC. Change public APIs only as required by the task and avoid unrelated refactors. Do not weaken behavior tests to accommodate an implementation shortcut.
 - Keep domain rules in the runtime or Artifact service that owns them. Transport and host adapters should translate their inputs and outputs without inventing different domain behavior.
 - Extract helpers for cohesive responsibilities, such as an invariant, algorithm, protocol encoding, or state transition. Share code when callers have the same contract and failure semantics. Similar syntax or a few repeated lines is not enough; avoid forwarding helpers and intermediate types that only scatter an operation across files.
@@ -159,6 +164,9 @@ When the user supplies a blog post as Markdown, prepare both `docs/zh/blog/posts
 commands, links, and technical meaning. The user need not supply a translation or complete
 front matter. Derive the summary and stable slug from the article, reuse known author profiles,
 and ask only for missing facts such as a new author's identity or photo; never invent them.
+
+Diagrams in posts are static HTML figures, not image files; follow
+[`.claude/skills/blog-figures/SKILL.md`](.claude/skills/blog-figures/SKILL.md) to add or change one.
 
 Keep counterpart posts at matching relative paths with identical slugs, publication/update
 dates, author IDs, draft status, and pin status. Localize titles, summaries, body text,

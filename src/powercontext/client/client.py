@@ -203,6 +203,7 @@ from powercontext.http import (
     SkillPackageDownload,
     SkillPackageManifest,
     SourceDefinitionManifest,
+    SourceLimits,
     SourceObservationReceipt,
     SourcePage,
     SourceRecord,
@@ -216,8 +217,10 @@ from powercontext.http import (
 from powercontext.http._generated import models as atomic_models
 from powercontext.http._generated import operations as atomic_operations
 from powercontext.http._generated.models import (
+    ArtifactProcessingStatusResponse,
     ArtifactTagPage,
     ArtifactTagSet,
+    GetArtifactProcessingStatusRequest,
     GetTopicMemoryProcessingBlockRequest,
     QueryArtifactTagsRequest,
     ReplaceArtifactTagsRequest,
@@ -261,6 +264,7 @@ from powercontext.http._generated.operations import (
     GENERATE_SKILL,
     GET_ACCESS_PRINCIPAL,
     GET_ARTIFACT,
+    GET_ARTIFACT_PROCESSING_STATUS,
     GET_ARTIFACT_REVISION,
     GET_ARTIFACT_TAGS,
     GET_CANDIDATE,
@@ -284,6 +288,7 @@ from powercontext.http._generated.operations import (
     GET_SKILL,
     GET_SKILL_PACKAGE_MANIFEST,
     GET_SOURCE,
+    GET_SOURCE_LIMITS,
     GET_STATS,
     GET_TOPIC_MEMORY,
     GET_TOPIC_MEMORY_PROCESSING_BLOCK,
@@ -435,6 +440,11 @@ class PowerContextClient:
         """Read behavior enabled by the assembled runtime."""
 
         return await self._request(GET_CAPABILITIES)
+
+    async def get_source_limits(self) -> SourceLimits:
+        """Read the deployment's effective Content Source capture limit."""
+
+        return await self._request(GET_SOURCE_LIMITS)
 
     async def get_server_info(self) -> ServerInfo:
         """Read stable deployment identity and protocol compatibility metadata."""
@@ -663,6 +673,12 @@ class PowerContextClient:
         """Read one durable Dream without triggering generation."""
 
         return await self._request(GET_DREAM_RUN, path_parameters={"scope_id": scope_id, "run_id": run_id})
+
+    async def get_artifact_processing_status(
+        self, scope_id: str, request: GetArtifactProcessingStatusRequest
+    ) -> ArtifactProcessingStatusResponse:
+        """Read passive Scope evidence without activating processing or recovery."""
+        return await self._request(GET_ARTIFACT_PROCESSING_STATUS, request, path_parameters={"scope_id": scope_id})
 
     async def list_dream_runs(self, scope_id: str, request: ListDreamRunsRequest | None = None) -> DreamRunPage:
         """List a bounded page of Dream history in reverse acceptance order."""

@@ -63,6 +63,7 @@ limitations under the License.
   {% for row in automatic_status %}
   {% set status = row.value %}
   {% set blocked = status and status.block %}
+  {% set input_unavailable = status and status.progress and status.progress.input_state == 'unavailable' %}
   {% set execution = status.executor if status else none %}
   {% set pending = status and status.state == 'pending' %}
   {% set blocked_at = status.block.blocked_at if blocked else none %}
@@ -73,7 +74,7 @@ limitations under the License.
   <details class="automatic-row" data-auto-family="{{ row.family }}">
     <summary>
       <span class="automatic-family">{{ artifact_type('atomic-memory' if row.family == 'memory' else row.family) }}{% if blocked %} <span class="badge bg-red-lt">{{ t.processing_topic_blocked }}</span>{% endif %}</span>
-      <span class="automatic-input">{% if row.error %}{{ t.auto_unavailable }}{% elif status.progress %}<span class="fw-medium">{{ status.progress.source_cursor }} / {{ status.progress.source_head }}</span><span class="text-secondary ms-2">{{ t.auto_pending_inputs if status.progress.pending_inputs else t.auto_caught_up_short }}</span>{% else %}{{ t.unknown_value }}{% endif %}</span>
+      <span class="automatic-input">{% if row.error %}{{ t.auto_unavailable }}{% elif status.progress %}<span class="fw-medium">{{ status.progress.source_cursor }} / {{ status.progress.source_head }}</span><span class="text-secondary ms-2">{{ t.auto_unavailable if input_unavailable else t.auto_pending_inputs if status.progress.pending_inputs else t.auto_caught_up_short }}</span>{% else %}{{ t.unknown_value }}{% endif %}</span>
       <span class="automatic-executor">{% if execution %}{{ t.get('auto_execution_' ~ execution.state, t.auto_unobserved) }}{% else %}<span class="text-secondary">{{ t.auto_unobserved }}</span>{% endif %}</span>
       <span class="automatic-more">{{ t.home_record_details }} <span aria-hidden="true">⌄</span></span>
     </summary>
@@ -86,7 +87,7 @@ limitations under the License.
           </div>
           <div>
             <dt>{{ t.auto_focus_point if blocked else t.auto_current_stage }}</dt>
-            <dd{% if blocked %} class="text-danger"{% endif %} data-diagnosis-headline>{% if row.error %}{{ t.auto_focus_unavailable }}{% elif blocked %}{{ recorded_reason if recorded_reason else t['auto_reason_' ~ status.block.diagnostics.reason.value] if status.block.diagnostics and status.block.diagnostics.reason else t.auto_block_recorded }}{% elif execution and execution.state in ['running','queued','retry_wait'] %}{{ t['auto_focus_' ~ execution.state] }}{% elif pending %}{{ t.auto_focus_pending if status.progress and status.progress.pending_inputs else t.auto_focus_request }}{% else %}{{ t.auto_focus_caught_up }}{% endif %}</dd>
+            <dd{% if blocked %} class="text-danger"{% endif %} data-diagnosis-headline>{% if row.error %}{{ t.auto_focus_unavailable }}{% elif blocked %}{{ recorded_reason if recorded_reason else t['auto_reason_' ~ status.block.diagnostics.reason.value] if status.block.diagnostics and status.block.diagnostics.reason else t.auto_block_recorded }}{% elif execution and execution.state in ['running','queued','retry_wait'] %}{{ t['auto_focus_' ~ execution.state] }}{% elif pending %}{{ t.auto_focus_pending if status.progress and status.progress.pending_inputs else t.auto_focus_request }}{% elif input_unavailable %}{{ t.auto_focus_unavailable }}{% else %}{{ t.auto_focus_caught_up }}{% endif %}</dd>
           </div>
           <div>
             <dt>{{ t.auto_last_processing_record }}</dt>

@@ -40,6 +40,8 @@ impl HttpGateClient {
             base_url: base_url.into().trim_end_matches('/').to_string(),
             client: reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
+                // Keep Core credentials and verdicts off ambient model-egress proxies.
+                .no_proxy()
                 .retry(reqwest::retry::never())
                 // Avoid hyper's implicit stale pooled-connection resend as well.
                 .http1_only()
