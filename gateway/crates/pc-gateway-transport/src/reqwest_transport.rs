@@ -14,6 +14,7 @@
 
 use crate::sender::{
     AdmittedSend, NotSentReason, RawResponse, SendIndeterminateReason, SendOutcome, Transport,
+    TransportObservation,
 };
 use bytes::Bytes;
 use std::future::Future;
@@ -85,7 +86,16 @@ impl Default for ReqwestTransport {
 }
 
 impl Transport for ReqwestTransport {
-    fn send<'a>(&'a self, send: AdmittedSend) -> impl Future<Output = SendOutcome> + Send + 'a {
+    async fn send(&self, send: AdmittedSend) -> SendOutcome {
+        self.send_observed(send, &mut TransportObservation::default())
+            .await
+    }
+
+    fn send_observed<'a>(
+        &'a self,
+        send: AdmittedSend,
+        observation: &'a mut TransportObservation,
+    ) -> impl Future<Output = SendOutcome> + Send + 'a {
         Box::pin(async move {
             let model = if self.codeassist_chat {
                 serde_json::from_slice::<serde_json::Value>(&send.payload)
@@ -105,8 +115,13 @@ impl Transport for ReqwestTransport {
             if !has_content_type {
                 req = req.header("content-type", "application/json");
             }
+            let body_bytes = send.payload.len() as u64;
+            let Ok(req) = req.body(send.payload).build() else {
+                return SendOutcome::NotSent(NotSentReason::RejectedLocally);
+            };
             let start = Instant::now();
-            let resp = match req.body(send.payload).send().await {
+            observation.request_body_bytes = Some(body_bytes);
+            let resp = match self.client.execute(req).await {
                 Err(e) => {
                     // NotSent 仅限于「可证明发生在传输之前」的失败：
                     // - is_connect()：TCP/TLS 握手未完成，body 必然未发出；
@@ -128,6 +143,7 @@ impl Transport for ReqwestTransport {
                 Ok(resp) => resp,
             };
             let status = resp.status().as_u16();
+            observation.http_status = Some(status);
             let declared_content_type = resp
                 .headers()
                 .get(reqwest::header::CONTENT_TYPE)
@@ -156,6 +172,7 @@ impl Transport for ReqwestTransport {
                     Some(Ok(chunk)) => {
                         if !chunk.is_empty() && first_byte.is_none() {
                             first_byte = Some(start.elapsed().as_millis() as u64);
+                            observation.response_first_byte_ms = first_byte;
                         }
                         if chunk.len() > self.max_buffer_bytes.saturating_sub(body.len()) {
                             // 已送达且部分计费：不重发，向上标记不确定。
@@ -170,6 +187,7 @@ impl Transport for ReqwestTransport {
                 }
             }
             let complete_ms = start.elapsed().as_millis() as u64;
+            observation.response_complete_ms = Some(complete_ms);
             let upstream_body = Bytes::from(body);
             let mut upstream_type = content_type.clone();
             let mut body = upstream_body.clone();

@@ -323,7 +323,12 @@ async fn main() {
             .with_core_enforcement(capabilities.as_ref().is_none_or(|caps| caps.enforcing)),
         ),
         telemetry: Arc::new(
-            telemetry::Telemetry::new(evidence.clone(), exporter.clone()).with_logs(logs.clone()),
+            telemetry::Telemetry::new(evidence.clone(), exporter.clone())
+                .with_logs(logs.clone())
+                .with_session_evidence(
+                    std::env::var("PC_GATEWAY_SESSION_EVIDENCE").as_deref() == Ok("on")
+                        && std::env::var("PC_GATEWAY_EVIDENCE").as_deref() != Ok("off"),
+                ),
         ),
         evidence,
         upstream_profile: std::env::var("PC_GATEWAY_UPSTREAM_PROFILE")

@@ -60,7 +60,9 @@ pub(crate) struct Metrics {
     pub(crate) tokens_missing: Counters<1>,
     pub(crate) call_duration: HistogramWithExemplars<TraceLabels>,
     pub(crate) attempt_duration: Histogram,
+    pub(crate) request_body_bytes: Histogram,
     pub(crate) response_first_byte: Histogram,
+    pub(crate) response_complete: Histogram,
     pub(crate) release_decision: Histogram,
     pub(crate) release_authorized: Histogram,
     pub(crate) prepare_duration: Histogram,
@@ -170,10 +172,26 @@ impl Metrics {
                 "Attempt duration in milliseconds",
                 Histogram::new(buckets()),
             ),
+            request_body_bytes: metric(
+                &mut registry,
+                "request_body_bytes",
+                "Final request body bytes handed to the upstream HTTP client",
+                Histogram::new(
+                    (8..=24)
+                        .step_by(2)
+                        .map(|exponent| (1_u64 << exponent) as f64),
+                ),
+            ),
             response_first_byte: metric(
                 &mut registry,
                 "response_first_byte_ms",
                 "Time to first upstream response byte in milliseconds",
+                Histogram::new(buckets()),
+            ),
+            response_complete: metric(
+                &mut registry,
+                "response_complete_ms",
+                "Time to complete the upstream HTTP body in milliseconds",
                 Histogram::new(buckets()),
             ),
             release_decision: metric(

@@ -421,6 +421,8 @@ Rust 网关在 `/gateway/metrics` 导出进程级 OpenMetrics，独立运行时�
   `release_authorized_ms`、`prepare_duration_ms` 和两项 `check_before_*_duration_ms` 均为以毫秒为
   单位的直方图。响应首字节取第一个非空的上游 HTTP 响应体分块。放行时间从请求控制对象创建时开始计算。
   模型首 token 时间仍然未知。
+- `request_body_bytes` 直方图记录每次尝试交给 HTTP 客户端的最终请求体字节数。
+  `response_complete_ms` 直方图记录从 HTTP 发送至正文 EOF 的毫秒数。两者均无标签。
 - `prepare_total` 按 `hit_replay`、`prepared`、`skipped`、`failed` 或 `empty` 统计准备决定。
   `injected_bytes_total` 和 `injected_contexts_total` 统计发送准入时的 UTF-8 字节与声明的上下文块。
   `context_refresh_total` 统计准备上下文的绑定失效后触发的恢复。

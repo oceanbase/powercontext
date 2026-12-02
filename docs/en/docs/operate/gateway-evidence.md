@@ -173,10 +173,34 @@ Each `attempt` contains `attempt`, `outcome`, `started_ms`, `duration_ms`, `upst
 its observed status/first-byte timing but keeps completion and usage unknown. `timeout_awaiting_response` covers
 both waiting for response headers and timing out while reading the body, including after a partial body;
 `lost_after_handoff` covers other transport/body failures. Neither permits automatic retry. Once the transport reports delivery,
-usage survives decoding/release failures. A dropped pending transport cannot provide its private partial observations.
+usage survives decoding/release failures.
 A response-buffer overflow produces a `withheld` call with `possibly_sent`, one `buffer_limit_exceeded` attempt,
 unknown usage/completion, and any observed status/first-byte timing. It releases no response prefix and does not retry,
 including degraded passthrough. This preserves the capacity-limit decision separately from possible billing.
+
+The optional `request_body_bytes` field records the final HTTP entity body offered to the HTTP client after
+enrichment, rendering and provider translation. It excludes HTTP headers and framing. A connection refusal can
+have known size because the HTTP client had the body, even though the provider received zero bytes. If request
+construction fails, the transport never reaches the HTTP client, or the transport is a CLI, the size is unknown.
+A pre-send block has no attempt record. `http_status` is present only when the transport observed real upstream
+HTTP response headers. Transport facts already observed survive cancellation. HTTP completion measures body EOF
+and can be known even if later adapter conversion fails. A CLI attempt can carry its execution duration in
+`response_complete_ms` but has no `http_status` and contributes no HTTP latency sample.
+In a sampled trace, the `upstream.send` span carries the corresponding `attempt` number.
+
+### Session fingerprint
+
+Set `PC_GATEWAY_SESSION_EVIDENCE=on` to add `session_fingerprint` to call, attempt and delivery records and to
+the sampled root span. The Gateway derives it from its existing namespaced host conversation identity and selected
+Scope, using a random key local to this Gateway process and its configured Core connection. The same host
+conversation and Scope correlate until restart. Distinct processes, Scopes and host identity namespaces use
+separate correlation domains. Calls without a host conversation ID and internal turns omit the field. This
+includes requests that only carry a provider cache key or use a history-derived preparation replay identity.
+
+Session search uses the JSON body in Loki. The fingerprint is absent from metric labels and Loki stream indexes.
+It is an operator correlation value and grants no access. Anyone who can query the telemetry backend can read
+fingerprints and associated operational records. Use the authenticated monitoring stack, limit viewer access,
+and treat its retention as the lifetime of stored observations.
 
 ## Usage mapping
 
@@ -193,8 +217,12 @@ provider-reported `known` values or `unknown`; it performs no estimates or recon
 | Cache write | Unknown | Unknown |
 
 Input **includes** cached input: do not add cache reads to input or subtract them from the reported input field.
-No Anthropic cache-creation/write fields are guessed into the OpenAI mapping. Missing, null, malformed or negative
-counts remain unknown; a reported zero is known zero. `total_tokens` alone cannot establish input/output counts.
+The Claude Code print-mode adapter uses `anthropic` when it receives native usage. It uses
+`cache_read_input_tokens` and `cache_creation_input_tokens` directly, and sums those two counts with uncached
+`input_tokens` when all three are known. It reads `output_tokens` directly. See the
+[Anthropic prompt caching contract](https://platform.claude.com/docs/en/build-with-claude/prompt-caching).
+Other current adapters leave cache writes unknown. Missing, null, malformed or negative counts remain unknown,
+and a reported zero is known zero. `total_tokens` alone cannot establish input/output counts.
 SSE uses an explicitly present usage object from a Chat usage chunk or Responses event's `response.usage`.
 It retains the last such object, without summing cumulative chunks. Missing/malformed SSE usage remains unknown.
 The SSE media type is compared case-insensitively after separating parameters. Usage and first-content inspection

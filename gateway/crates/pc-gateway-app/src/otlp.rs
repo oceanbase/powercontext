@@ -140,7 +140,8 @@ impl Exporter {
                 turn_kind = tracing::field::Empty,
                 terminal = tracing::field::Empty,
                 attempt_count = tracing::field::Empty,
-                duration_ms = tracing::field::Empty
+                duration_ms = tracing::field::Empty,
+                session_fingerprint = tracing::field::Empty
             )
         });
         span.set_parent(parent).ok()?;
@@ -187,7 +188,17 @@ impl Exporter {
                 .span_builder(phase.name)
                 .with_start_time(timestamp(phase.start))
                 .with_end_time(timestamp(phase.end))
-                .with_attributes(phase.result.map(|result| KeyValue::new("result", result)))
+                .with_attributes(
+                    phase
+                        .result
+                        .map(|result| KeyValue::new("result", result))
+                        .into_iter()
+                        .chain(
+                            phase
+                                .attempt
+                                .map(|attempt| KeyValue::new("attempt", i64::from(attempt))),
+                        ),
+                )
                 .start_with_context(&self.tracer, &trace.context);
             span.end_with_timestamp(timestamp(phase.end));
         }
@@ -374,6 +385,7 @@ pub(crate) struct Phase {
     pub(crate) start: Instant,
     pub(crate) end: Instant,
     pub(crate) result: Option<&'static str>,
+    pub(crate) attempt: Option<u32>,
 }
 
 pub(crate) struct Trace {
@@ -384,6 +396,10 @@ pub(crate) struct Trace {
 }
 
 impl Trace {
+    pub(crate) fn record_session(&self, fingerprint: &str) {
+        self.span.record("session_fingerprint", fingerprint);
+    }
+
     pub(crate) fn id(&self) -> TraceId {
         self.context.span().span_context().trace_id()
     }

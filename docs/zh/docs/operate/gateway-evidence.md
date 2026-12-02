@@ -153,10 +153,29 @@ reasoning 一类条目以及服务商已在响应内执行完毕的工具为 ass
 部分响应失败保留已观察到的状态码与首字节时间，完整响应时间和 usage 保持未知。
 `timeout_awaiting_response` 包含等待响应头超时和读取正文超时（含已经收到部分正文）；
 `lost_after_handoff` 表示其他传输/正文读取失败。两者均不允许自动重试。
-transport 交付完整响应后，解码或释放失败不会丢掉 usage。直接丢弃 pending transport 时无法取得其内部的部分观测。
+transport 交付完整响应后，解码或释放失败不会丢掉 usage。
 响应缓冲区超限时，调用记录为 `withheld`、发送事实为 `possibly_sent`，仅有一次 `buffer_limit_exceeded` 尝试；
 usage 与完整响应时间未知，保留已观察到的状态码和首字节时间。不释放响应前缀，也不重试，降级直通同样遵循此行为。
 容量限制的拒绝结论与可能计费事实分别保留。
+
+可选字段 `request_body_bytes` 记录补充上下文、渲染及协议转换完成后交给 HTTP 客户端的最终请求体字节数，
+不含 HTTP 头或分帧。连接被拒绝时仍可知道交接大小，即使上游收到零字节。请求构建失败、未到达 HTTP 客户端、
+或使用 CLI 传输时，大小未知。发送前拦截没有尝试记录。只有收到真实上游响应头才有 `http_status`。
+取消保留已观测到的传输事实。HTTP 正文读到 EOF 即可得到完整响应时长，后续适配失败也会保留该值。
+CLI 尝试可在 `response_complete_ms` 中记录执行时长，但没有 `http_status`，也不计入 HTTP 延迟。
+已采样 trace 的 `upstream.send` span 带有对应的 `attempt` 序号。
+
+### Session 指纹
+
+设置 `PC_GATEWAY_SESSION_EVIDENCE=on` 后，调用、尝试、交付记录及已采样的根 span 会加入
+`session_fingerprint`。Gateway 使用已识别的带命名空间宿主会话 ID 和所选 Scope 派生指纹。随机密钥
+属于当前 Gateway 进程及其配置的 Core 连接。相同会话与 Scope 可关联至进程重启。不同进程、Scope 和
+宿主身份命名空间各有独立的关联范围。没有宿主会话 ID 的调用和内部回合省略该字段。这包括只有上游缓存键
+或使用历史推导身份进行准备结果重放的调用。
+
+Session 通过 Loki 日志 JSON 正文查询。指纹不进入指标标签或 Loki 流索引。该值供运维人员关联记录，
+本身不授予访问权限。能查询遥测后端的人可以读取指纹及关联的运维记录。使用带认证的监控栈，限制查看权限，
+并按监控栈保留期管理已有观测。
 
 ## Usage 映射
 
@@ -174,7 +193,10 @@ usage 与完整响应时间未知，保留已观察到的状态码和首字节�
 | 缓存写入 | 未知 | 未知 |
 
 输入数量**包含**缓存输入；不能把缓存读取再加到输入上，也不能从已上报的输入字段减掉它。
-不会把 Anthropic 的缓存创建/写入字段猜测为 OpenAI 字段。缺失、null、畸形或负数保持未知；明确上报的零为已知零。
+Claude Code print-mode 适配器收到原生 usage 后使用 `anthropic`。它直接读取 `cache_read_input_tokens`、
+`cache_creation_input_tokens` 和 `output_tokens`。读取、写入以及未缓存 `input_tokens` 均已知时才相加得到总输入。
+参见 [Anthropic 提示缓存契约](https://platform.claude.com/docs/en/build-with-claude/prompt-caching)。
+其他当前适配器的缓存写入保持未知。缺失、null、畸形或负数保持未知，明确上报的零为已知零。
 仅有 `total_tokens` 不能确定输入/输出数量。SSE 只使用 Chat usage chunk 中明确的 usage 对象或 Responses
 事件的 `response.usage`，保留最后一个对象，不累加累计 chunk。SSE usage 缺失或无法解析时保持未知。
 SSE 媒体类型在分离参数后按大小写不敏感方式比较。usage 与首内容检查只忽略流开头的一个 UTF-8 BOM；

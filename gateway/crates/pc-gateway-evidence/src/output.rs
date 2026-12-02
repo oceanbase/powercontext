@@ -142,14 +142,20 @@ impl JsonEvidenceSink {
 fn valid_identifiers(event: &EvidenceEvent) -> bool {
     let valid_id =
         |id: &str| id.len() <= 64 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-');
+    let valid_session = |id: &str| id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit());
     match event {
         EvidenceEvent::Call(e) => {
             valid_id(&e.call_id)
                 && valid_id(&e.target_fingerprint)
                 && e.request_id_fingerprint.as_deref().is_none_or(valid_id)
+                && e.session_fingerprint.as_deref().is_none_or(valid_session)
         }
-        EvidenceEvent::Attempt(e) => valid_id(&e.call_id),
-        EvidenceEvent::Delivery(e) => valid_id(&e.call_id),
+        EvidenceEvent::Attempt(e) => {
+            valid_id(&e.call_id) && e.session_fingerprint.as_deref().is_none_or(valid_session)
+        }
+        EvidenceEvent::Delivery(e) => {
+            valid_id(&e.call_id) && e.session_fingerprint.as_deref().is_none_or(valid_session)
+        }
     }
 }
 

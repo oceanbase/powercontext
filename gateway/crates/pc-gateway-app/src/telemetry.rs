@@ -35,6 +35,7 @@ pub(crate) struct Telemetry {
     metrics: Metrics,
     exporter: Option<otlp::Exporter>,
     logs: Option<otlp::LogExporter>,
+    session_evidence: bool,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -47,11 +48,17 @@ impl Telemetry {
             metrics: Metrics::new(evidence),
             exporter,
             logs: None,
+            session_evidence: false,
         }
     }
 
     pub(crate) fn with_logs(mut self, logs: Option<otlp::LogExporter>) -> Self {
         self.logs = logs;
+        self
+    }
+
+    pub(crate) fn with_session_evidence(mut self, enabled: bool) -> Self {
+        self.session_evidence = enabled;
         self
     }
 
@@ -78,6 +85,7 @@ impl Telemetry {
             phases: Mutex::new(Vec::new()),
             prepare_result: Mutex::new(None),
             delivery: OnceLock::new(),
+            session_fingerprint: OnceLock::new(),
         })
     }
 }
@@ -108,9 +116,21 @@ pub(crate) struct ModelCall {
     phases: Mutex<Vec<otlp::Phase>>,
     prepare_result: Mutex<Option<&'static str>>,
     delivery: OnceLock<Instant>,
+    session_fingerprint: OnceLock<String>,
 }
 
 impl ModelCall {
+    pub(crate) fn bind_session(&self, scope_id: &str, conversation_id: &str) {
+        if self.telemetry.session_evidence {
+            use std::collections::hash_map::RandomState;
+            use std::hash::BuildHasher;
+            static SESSION_KEY: std::sync::LazyLock<RandomState> =
+                std::sync::LazyLock::new(RandomState::new);
+            let fingerprint = SESSION_KEY.hash_one((scope_id, conversation_id));
+            let _ = self.session_fingerprint.set(format!("{fingerprint:016x}"));
+        }
+    }
+
     fn export_log(&self, event: impl FnOnce() -> EvidenceEvent) {
         if let Some(logs) = &self.telemetry.logs {
             logs.record(
@@ -127,6 +147,7 @@ impl ModelCall {
         start: Instant,
         end: Instant,
         result: Option<&'static str>,
+        attempt: Option<u32>,
     ) {
         if self.trace.is_some() {
             // Keep memory bounded even with many configured deterministic retries.
@@ -137,6 +158,7 @@ impl ModelCall {
                     start,
                     end,
                     result,
+                    attempt,
                 });
             }
         }
@@ -154,6 +176,9 @@ impl Drop for ModelCall {
             self.trace.take(),
             self.completed.get(),
         ) {
+            if let Some(session) = self.session_fingerprint.get() {
+                trace.record_session(session);
+            }
             exporter.finish(
                 trace,
                 &lock(&self.phases),
@@ -167,6 +192,10 @@ impl Drop for ModelCall {
 }
 
 impl EvidenceSink for ModelCall {
+    fn session_fingerprint(&self) -> Option<&str> {
+        self.session_fingerprint.get().map(String::as_str)
+    }
+
     fn record_attempt(&self, attempt: u32) {
         self.evidence.record_attempt(attempt);
     }
@@ -302,8 +331,14 @@ impl EvidenceSink for ModelCall {
             .get_or_create(&[("route", self.route), ("attempt_outcome", outcome)])
             .inc();
         metrics.attempt_duration.observe(attempt.duration_ms as f64);
+        if let Some(value) = attempt.request_body_bytes {
+            metrics.request_body_bytes.observe(value as f64);
+        }
         if let Some(value) = attempt.response_first_byte_ms {
             metrics.response_first_byte.observe(value as f64);
+        }
+        if let (Some(_), Some(value)) = (attempt.http_status, attempt.response_complete_ms) {
+            metrics.response_complete.observe(value as f64);
         }
     }
 
@@ -321,7 +356,7 @@ impl EvidenceSink for ModelCall {
                     } else {
                         "body_dropped"
                     };
-                    self.phase("delivery", *start, Instant::now(), Some(result));
+                    self.phase("delivery", *start, Instant::now(), Some(result), None);
                 }
             }
             _ => {}
@@ -342,7 +377,7 @@ impl EvidenceSink for ModelCall {
                 "check.before_release",
                 Some(&metrics.check_before_release_duration),
             ),
-            CallStage::Upstream => ("upstream.send", None),
+            CallStage::Upstream(_) => ("upstream.send", None),
         };
         let end = Instant::now();
         if let Some(histogram) = histogram {
@@ -351,7 +386,11 @@ impl EvidenceSink for ModelCall {
         let result = (self.trace.is_some() && matches!(stage, CallStage::Enrich))
             .then(|| lock(&self.prepare_result).take())
             .flatten();
-        self.phase(name, started, end, result);
+        let attempt = match stage {
+            CallStage::Upstream(attempt) => Some(attempt),
+            _ => None,
+        };
+        self.phase(name, started, end, result, attempt);
     }
 
     fn record_prepare(&self, result: PrepareResult) {

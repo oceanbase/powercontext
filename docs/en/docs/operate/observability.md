@@ -477,6 +477,8 @@ The `powercontext_gateway_` prefix identifies these metric families.
   `release_authorized_ms`, `prepare_duration_ms`, and both `check_before_*_duration_ms` are histograms in
   milliseconds. Response first byte is the first nonempty upstream HTTP body chunk. Release milestones are elapsed
   from request-control creation. Model time to first token remains unknown.
+- `request_body_bytes` measures final entity bytes handed to the HTTP client per attempt.
+  `response_complete_ms` measures the time from HTTP send start to body EOF. Both histograms are unlabelled.
 - `prepare_total` counts preparation decisions as `hit_replay`, `prepared`, `skipped`, `failed`, or `empty`.
   `injected_bytes_total` and `injected_contexts_total` count UTF-8 bytes and declared blocks at send admission.
   `context_refresh_total` counts recovery after a stale prepared-context binding.

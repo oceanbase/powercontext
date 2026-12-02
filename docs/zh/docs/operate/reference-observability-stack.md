@@ -238,6 +238,26 @@ OTLP 接收端。日志保留完整的证据 JSON。详见[证据契约](gateway
 [网关遥测](observability.md#gateway-telemetry)。要为已有托管部署添加网关监控并保留其配置，
 请设置独立的 `POWERCONTEXT_OBSERVABILITY_HOME`，并选择空闲的监控端口。
 
+### 对比 Gateway Session
+
+启动 Gateway 时，加载生成的遥测环境，并设置 `PC_GATEWAY_SESSION_EVIDENCE=on`。
+在 Loki Explore 中查找带 Session 指纹的调用或尝试：
+
+```text
+{service_name="powercontext-gateway"} | json session="evidence.session_fingerprint" | session!=""
+```
+
+打开 **PowerContext · Gateway Session comparison**（`pc-gateway-session`）并粘贴指纹。
+把仪表盘时间范围设为覆盖两个时段。分别选择每个窗口的长度，以及窗口结束点距仪表盘结束点的时间。
+默认对比相邻的两个 15 分钟窗口。在 **Attempts in the dashboard time range** 按调用 ID 和尝试编号
+查看记录。展开已采样的尝试，再选择 **View trace**。
+
+仪表盘汇总已交接给 HTTP 客户端的请求体字节数。重试单独计数。每个完整的适配器响应只参与一次用量和覆盖率统计。
+输入缓存复用率取输入与缓存读取都已知的响应，把缓存读取 Token 总和除以输入 Token 总和。
+请求缓存命中率在缓存读取已知的响应中统计大于零的占比。两个覆盖率各自用符合对应条件的响应数除以全部完整的
+适配器响应数。未知观测或无法计算的比率不显示数值。明确上报的零仍显示为零。
+字段、采样及隐私边界见 [Gateway 证据](gateway-evidence.md)。
+
 ## 从源码启动
 
 安装 Docker Compose、OpenSSL 和 `uv`，在仓库根目录执行：

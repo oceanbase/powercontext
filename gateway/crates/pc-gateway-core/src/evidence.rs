@@ -18,7 +18,9 @@ use pc_gateway_evidence::{
     fingerprint, AttemptEvidence, AttemptOutcome, CallEvidence, EvidenceSink, Interruption,
     Sending, Terminal, UsageEvidence, UsageMapping,
 };
-use pc_gateway_transport::{NotSentReason, RawResponse, SendIndeterminateReason};
+use pc_gateway_transport::{
+    NotSentReason, RawResponse, SendIndeterminateReason, TransportObservation,
+};
 use std::time::Instant;
 
 pub(crate) struct CallRecorder<'a> {
@@ -27,6 +29,7 @@ pub(crate) struct CallRecorder<'a> {
     cancellation: RequestCancellation,
     call: CallEvidence,
     attempt: Option<(AttemptEvidence, Instant)>,
+    transport: TransportObservation,
 }
 
 impl<'a> CallRecorder<'a> {
@@ -40,6 +43,7 @@ impl<'a> CallRecorder<'a> {
     ) -> Self {
         let call = CallEvidence {
             call_id: observation.call_id().to_owned(),
+            session_fingerprint: sink.session_fingerprint().map(str::to_owned),
             request_id_fingerprint: observation.request_id().map(fingerprint),
             target_fingerprint: fingerprint(target),
             usage_mapping: mapping,
@@ -52,6 +56,7 @@ impl<'a> CallRecorder<'a> {
             cancellation,
             call,
             attempt: None,
+            transport: TransportObservation::default(),
         }
     }
 
@@ -59,27 +64,36 @@ impl<'a> CallRecorder<'a> {
         self.call.target_fingerprint = fingerprint(endpoint);
     }
 
-    pub(crate) fn begin_attempt(&mut self) {
+    pub(crate) fn begin_attempt(&mut self) -> (u32, &mut TransportObservation) {
         self.call.attempts += 1;
         self.call.sending = Sending::PossiblySent;
         self.attempt = Some((
             AttemptEvidence {
                 call_id: self.call.call_id.clone(),
+                session_fingerprint: self.call.session_fingerprint.clone(),
                 attempt: self.call.attempts,
                 started_ms: self.observation.elapsed_ms(),
                 ..Default::default()
             },
             Instant::now(),
         ));
+        self.transport = TransportObservation::default();
+        (self.call.attempts, &mut self.transport)
     }
 
     pub(crate) fn received(&mut self, raw: &RawResponse) {
         self.call.sending = Sending::ResponseReceived;
         self.call.upstream_status = Some(raw.status);
+        let usage = if let Some(native) = &self.transport.anthropic_usage {
+            self.call.usage_mapping = Some(UsageMapping::Anthropic);
+            Some(native)
+        } else {
+            raw.usage.as_ref()
+        };
         self.call.usage = self
             .call
             .usage_mapping
-            .map(|mapping| UsageEvidence::openai(raw.usage.as_ref(), mapping))
+            .map(|mapping| UsageEvidence::from_provider(usage, mapping))
             .unwrap_or_default();
         if let Some((attempt, _)) = &mut self.attempt {
             attempt.outcome = if raw.status >= 400 {
@@ -135,6 +149,16 @@ impl<'a> CallRecorder<'a> {
 
     fn finish_attempt(&mut self) {
         if let Some((mut attempt, start)) = self.attempt.take() {
+            attempt.request_body_bytes = self.transport.request_body_bytes;
+            attempt.http_status = self.transport.http_status;
+            attempt.response_first_byte_ms = self
+                .transport
+                .response_first_byte_ms
+                .or(attempt.response_first_byte_ms);
+            attempt.response_complete_ms = self
+                .transport
+                .response_complete_ms
+                .or(attempt.response_complete_ms);
             attempt.duration_ms = start.elapsed().as_millis() as u64;
             self.sink.record_attempt_evidence(&attempt);
         }

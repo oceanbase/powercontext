@@ -1,5 +1,12 @@
 {
   "uid": "pc-gateway",
+  "links": [
+    {
+      "type": "link",
+      "title": "Session comparison",
+      "url": "/d/pc-gateway-session"
+    }
+  ],
   "title": "PowerContext · Model Gateway",
   "schemaVersion": 40,
   "version": 1,

@@ -757,6 +757,9 @@ async fn ingress_model(
     if injection_enabled && !inject_context {
         tracing::warn!("context injection skipped: no conversation identity");
     }
+    if let Some(conversation_id) = &conversation {
+        telemetry.bind_session(scope_id, conversation_id);
+    }
     let call = ManagedCall {
         scope_id: scope_id.to_owned(),
         target_profile: state.upstream_profile.clone(),
@@ -3351,6 +3354,8 @@ pub(crate) mod tests {
             r#"powercontext_gateway_tokens_total{direction="cache_read",completeness="known"} 100"#,
             r#"powercontext_gateway_tokens_missing_total{direction="cache_write"} 2"#,
             "powercontext_gateway_response_first_byte_ms_count 2",
+            "powercontext_gateway_request_body_bytes_count 2",
+            "powercontext_gateway_response_complete_ms_count 2",
             "powercontext_gateway_in_flight 0",
         ] {
             assert!(
@@ -3363,6 +3368,7 @@ pub(crate) mod tests {
             "private-prompt",
             "gateway-key",
             "call_id=",
+            "session_fingerprint",
             "127.0.0.1",
         ] {
             assert!(!scrape.contains(excluded), "{excluded} leaked in scrape");

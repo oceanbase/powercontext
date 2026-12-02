@@ -38,7 +38,9 @@ impl Drop for Gateway {
     }
 }
 
-async fn evidence_fixture() -> (String, tokio::task::JoinHandle<()>) {
+async fn evidence_fixture() -> (String, Arc<Mutex<Vec<usize>>>, tokio::task::JoinHandle<()>) {
+    let captured_sizes = Arc::new(Mutex::new(Vec::new()));
+    let sizes = captured_sizes.clone();
     let fixture = Router::new()
         .route("/v1/capabilities", get(|| async { Json(json!({"context_protection": {
             "check_versions": ["powercontext.context-check.v1"], "payload_versions": ["powercontext.model-json-payload.v1"], "enforcing":true,
@@ -51,7 +53,9 @@ async fn evidence_fixture() -> (String, tokio::task::JoinHandle<()>) {
             "reason_codes":[], "coverage":{"profile":"text-and-tools.v1", "complete":true},
             "policy_version":"fixture", "valid_until":"2999-01-01T00:00:00Z", "binding":"fixture-binding"
         })) }))
-        .route("/v1/chat/completions", post(|Json(request): Json<Value>| async move {
+        .route("/v1/chat/completions", post(move |body: axum::body::Bytes| async move {
+            sizes.lock().unwrap().push(body.len());
+            let request: Value = serde_json::from_slice(&body).unwrap();
             if request["stream"] == true {
                 ([("content-type", "Text/Event-Stream; charset=utf-8")], BOM_SSE_RESPONSE).into_response()
             } else {
@@ -70,12 +74,12 @@ async fn evidence_fixture() -> (String, tokio::task::JoinHandle<()>) {
     let fixture_task = tokio::spawn(async move {
         axum::serve(listener, fixture).await.unwrap();
     });
-    (base, fixture_task)
+    (base, captured_sizes, fixture_task)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn production_jsonl_and_explicit_noop_keep_real_requests_usable() {
-    let (base, fixture_task) = evidence_fixture().await;
+    let (base, captured_sizes, fixture_task) = evidence_fixture().await;
     let client = reqwest::Client::new();
     for disabled in [false, true] {
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -95,6 +99,7 @@ async fn production_jsonl_and_explicit_noop_keep_real_requests_usable() {
                 format!("{base}/v1/chat/completions"),
             )
             .env("PC_GATEWAY_API_KEY", "SYNTHETIC_GATEWAY_KEY")
+            .env("PC_GATEWAY_SESSION_EVIDENCE", "on")
             .env("PC_GATEWAY_UPSTREAM_API_KEY", "SYNTHETIC_PROVIDER_KEY")
             .env("PC_GATEWAY_INJECTION", "SYNTHETIC_INVALID_INJECTION_VALUE")
             .env("RUST_LOG", "info")
@@ -144,6 +149,8 @@ async fn production_jsonl_and_explicit_noop_keep_real_requests_usable() {
             let response = client.post(format!("{url}/gateway/v1/chat/completions"))
                 .bearer_auth("SYNTHETIC_GATEWAY_KEY")
                 .header("x-powercontext-request-id", "SYNTHETIC_REQUEST_SECRET")
+                .header("x-powercontext-conversation-id", "SYNTHETIC_SESSION_SECRET")
+                .header("x-powercontext-scope-id", if i % 4 < 2 { "scope-a" } else { "scope-b" })
                 .json(&json!({"model":"SYNTHETIC_MODEL", "messages":[{"role":"user", "content":"SYNTHETIC_PROMPT_SECRET"}], "stream":stream}))
                 .send().await.unwrap();
             assert_eq!(response.status(), 200);
@@ -184,9 +191,31 @@ async fn production_jsonl_and_explicit_noop_keep_real_requests_usable() {
             assert_eq!(output.len(), count * 6);
             let mut call_ids = std::collections::BTreeSet::new();
             let mut content_ids = std::collections::BTreeSet::new();
+            let mut attempts = Vec::new();
+            let mut sessions = std::collections::BTreeSet::new();
+            let mut correlated = std::collections::BTreeMap::new();
             for line in output {
                 assert!(!line.contains("SYNTHETIC_"));
                 let record: Value = serde_json::from_str(&line).unwrap();
+                let evidence = &record["evidence"];
+                let session = evidence["session_fingerprint"].as_str().unwrap();
+                assert_eq!(session.len(), 16);
+                sessions.insert(session.to_owned());
+                let call_id = evidence["call_id"].as_str().unwrap().to_owned();
+                assert_eq!(
+                    correlated
+                        .entry(call_id)
+                        .or_insert_with(|| session.to_owned()),
+                    session
+                );
+                if record["event"] == "attempt" {
+                    attempts.push(evidence["request_body_bytes"].as_u64().unwrap() as usize);
+                    assert_eq!(evidence["http_status"], 200);
+                    assert!(
+                        evidence["response_complete_ms"].as_u64().unwrap()
+                            >= evidence["response_first_byte_ms"].as_u64().unwrap()
+                    );
+                }
                 assert_eq!(record["loss"]["dropped"], 0);
                 if record["event"] == "delivery"
                     && record["evidence"]["boundary"] == "first_model_content"
@@ -211,6 +240,8 @@ async fn production_jsonl_and_explicit_noop_keep_real_requests_usable() {
             }
             assert_eq!(call_ids.len(), count);
             assert_eq!(content_ids, call_ids);
+            assert_eq!(sessions.len(), 2);
+            assert_eq!(attempts, *captured_sizes.lock().unwrap());
         }
     }
     fixture_task.abort();
@@ -244,7 +275,7 @@ fn rejected_startup_does_not_expose_uds_or_steering_paths() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn total_evidence_loss_is_reported_on_stderr_without_blocking_requests() {
-    let (base, fixture_task) = evidence_fixture().await;
+    let (base, _, fixture_task) = evidence_fixture().await;
     let client = reqwest::Client::new();
     for closed_stdout in [true, false] {
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

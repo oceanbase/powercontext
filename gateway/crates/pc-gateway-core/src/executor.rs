@@ -288,10 +288,10 @@ where
                 execution.checkpoint()?;
             }
             recording.set_target(&send.target_url);
-            timer = StageTimer::new(evidence, CallStage::Upstream);
-            recording.begin_attempt();
+            let (attempt, transport_observation) = recording.begin_attempt();
+            timer = StageTimer::new(evidence, CallStage::Upstream(attempt));
             execution.model_send(ModelSendState::PossiblySent);
-            self.transport.send(send)
+            self.transport.send_observed(send, transport_observation)
         };
         let result = work.await;
         drop(timer);
