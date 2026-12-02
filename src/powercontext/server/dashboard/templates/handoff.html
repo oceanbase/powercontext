@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-{% from 'components/page-heading.html' import page_heading %}
+{% from 'components/page-heading.html' import page_heading with context %}
 {% from 'components/pagination.html' import pagination %}
 {{ page_heading(t.handoff,t.handoff_subtitle) }}
 {% with processing_family='handoff' %}{% include 'components/artifact-processing.html' %}{% endwith %}

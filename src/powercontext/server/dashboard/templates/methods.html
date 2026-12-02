@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-{% from 'components/page-heading.html' import page_heading %}
+{% from 'components/page-heading.html' import page_heading with context %}
 {% from 'components/pagination.html' import pagination %}
 {% from 'components/search.html' import search_form with context %}
 {% set family = method_kind %}{% set collection = collections.get(family,{}) %}

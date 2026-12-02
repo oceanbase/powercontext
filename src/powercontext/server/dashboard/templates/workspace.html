@@ -31,11 +31,17 @@ limitations under the License.
       {% from 'components/read-error.html' import read_error with context %}
       {% if page_error %}
         {{ read_error(page_error, t.method_generation_failed if page == 'methods' and request.method == 'POST' else '') }}
+      {% elif page == 'scopes' %}
+        {% include 'components/scope-browser-body.html' %}
       {% elif plugin_page %}
+        {% if not record_only %}{% include 'components/scope-context.html' %}{% endif %}
         {% include 'plugin.html' %}
       {% elif (not scope_descriptor and not record_only and not prompt_draft and page not in ['runtime','observability']) or page == 'entry' %}
+        {% include 'components/scope-context.html' %}
         {% include 'entry.html' %}
       {% else %}
+        {% set scope_in_heading = not record_only and page in ['home', 'notes', 'methods', 'prompts', 'handoff', 'usage', 'context-diagnostics'] %}
+        {% if not record_only and not scope_in_heading and page not in ['runtime', 'observability'] %}{% include 'components/scope-context.html' %}{% endif %}
         {% include page ~ '.html' %}
       {% endif %}
     </div></main>

@@ -13,6 +13,6 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 -->
-{% from 'components/page-heading.html' import page_heading %}
+{% from 'components/page-heading.html' import page_heading with context %}
 {{ page_heading(t['context-diagnostics']) }}
 {% include 'components/context-diagnostic-history.html' %}

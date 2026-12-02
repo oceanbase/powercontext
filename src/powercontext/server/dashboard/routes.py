@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
@@ -83,6 +84,7 @@ PAGES = {
     "context-diagnostics",
     "context-diagnostic-detail",
     "entry",
+    "scopes",
     *RECORDS,
 }
 ENV = Environment(
@@ -352,6 +354,7 @@ def initial_context(request: Request, page: str) -> dict[str, Any]:
         "scope_descriptor": None,
         "record_only": False,
         "parent_scope": None,
+        "scope_navigation": None,
         "errors": {},
         "page_error": None,
         "status": 200,
@@ -677,11 +680,42 @@ async def entry_scopes(request: Request) -> HTMLResponse:
 
 
 async def load_entry_scopes(api, request, ctx):
-    params = {"limit": "25"}
-    if request.query_params.get("cursor"):
-        params["cursor"] = request.query_params["cursor"]
-    result = await api.read("/v1/scopes?" + urlencode(params))
+    result = await browse_scopes(api, cursor=request.query_params.get("cursor"), summaries=True)
     ctx.update(scopes=result["items"], scopes_cursor=result["next_cursor"])
+
+
+async def load_scope_browser(api, request, ctx):
+    query = request.query_params.get("query", "").strip()
+    parent = request.query_params.get("branch") or None
+    cursor = request.query_params.get("cursor") or None
+    if len(query) > 256 or (parent and len(parent) > 256) or (cursor and len(cursor) > 4096):
+        raise ReadError(422, "invalid_request")
+    requested = request.query_params.get("from_page")
+    non_content = {"entry", "scopes", "runtime", "observability", "handoff-download"}
+    origin = PARENTS.get(requested, requested) if requested in PAGES - non_content else "home"
+    record_type = request.query_params.get("from_record_type")
+    kind = request.query_params.get("from_kind")
+    selection = {}
+    if origin == "processing" and record_type in {"sources", "dreams"}:
+        selection["record_type"] = record_type
+    if origin == "methods" and kind in {"experience", "skill", "all"}:
+        selection["kind"] = kind
+    source = {"from_page": origin, **{f"from_{key}": value for key, value in selection.items()}}
+    ctx.update(
+        scope_navigation=await browse_scopes(
+            api,
+            query=query,
+            cursor=cursor,
+            parent=parent,
+            current=ctx["scope"],
+            roots=not query and parent is None,
+        ),
+        scope_browser_params=source,
+        scope_browser_link=partial(ctx["link"], "scopes", **source),
+        scope_return_link=partial(ctx["link"], origin, **selection),
+        scope_query=query,
+        scope_branch=parent,
+    )
 
 
 @router.get("/review/inspect")
@@ -958,7 +992,9 @@ async def screen(request: Request, page: str) -> HTMLResponse:  # noqa: C901 -- 
     api = DashboardAPI(request)
     try:
         validate_selection(page, ctx)
-        if page == "entry":
+        if page == "scopes":
+            await load_scope_browser(api, request, ctx)
+        elif page == "entry":
             await load_entry_scopes(api, request, ctx)
         elif page == "runtime":
             from powercontext.server.dashboard.runtime import load_runtime
@@ -993,7 +1029,11 @@ async def screen(request: Request, page: str) -> HTMLResponse:  # noqa: C901 -- 
             from powercontext.server.dashboard.generation import load_generation
 
             await load_generation(api, request, ctx)
-        if page not in {"entry", "runtime", "observability"} and not ctx["scope_descriptor"] and not ctx["record_only"]:
+        if (
+            page not in {"entry", "scopes", "runtime", "observability"}
+            and not ctx["scope_descriptor"]
+            and not ctx["record_only"]
+        ):
             await load_entry_scopes(api, request, ctx)
     except ReadError as error:
         if error.status == 401:

@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-{% from 'components/page-heading.html' import page_heading %}
+{% from 'components/page-heading.html' import page_heading with context %}
 {% macro prompt_feedback_alerts() %}
 {% if prompt_saved %}<p class="alert alert-success" role="status">{{ t.prompt_saved_success }}</p>{% endif %}
 {% if prompt_conflict %}<p class="alert alert-warning" role="alert">{{ t.prompt_conflict }} <a href="{{ link('prompts',prompt_key='profile.generate',prompt_revision=none,compare=none,rollback_error=none,prompt_saved=none) }}">{{ t.prompt_reload }} &rarr;</a></p>{% endif %}
