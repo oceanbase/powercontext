@@ -80,7 +80,7 @@ import localAgentIllustration from "../assets/local-agent-gradient-c.png";
 type Props = {
   state: DesktopState | null;
   language: Language;
-  onState?: (state: DesktopState) => boolean | void;
+  onState?: (state: DesktopState, readError?: unknown) => boolean | void;
   onOpenLocalServer: () => void;
   onOpenExistingServer: () => void;
   contextPending: boolean;
@@ -707,7 +707,22 @@ const copy = {
 
 export function Overview(props: Props) {
   if (!props.state) return null;
-  if (!props.state.active?.scope && props.state.retryGeneration === undefined)
+  if (props.state.active && !props.state.active.scope) {
+    const zh = props.language === "zh";
+    return (
+      <PageFeedback
+        kind="empty"
+        title={zh ? "选择记忆空间" : "Choose a memory space"}
+      >
+        <p>
+          {zh
+            ? "请使用顶部的空间选择器继续。"
+            : "Use the space picker above to continue."}
+        </p>
+      </PageFeedback>
+    );
+  }
+  if (!props.state.active && props.state.retryGeneration === undefined)
     return <FirstRunHome {...props} />;
   return <UsageDashboard {...props} />;
 }
@@ -1228,7 +1243,7 @@ function UsageDashboard({ state, language, contextPending, onState }: Props) {
       await refreshConnectionState((next) => {
         if (ticket !== request.current) return;
         setBusy(false);
-        onState(next);
+        onState(next, failure);
       });
     },
     [onState],

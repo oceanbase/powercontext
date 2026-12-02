@@ -222,11 +222,20 @@ export function App() {
     setPendingConnections((current) => current + (pending ? 1 : -1));
   }
   const receiveState = useCallback(
-    (next: DesktopState) => {
+    (next: DesktopState, readError?: unknown) => {
       const previous = currentState.current;
       if (previous && next.generation < previous.generation) return false;
       currentState.current = next;
       setDesktop(next);
+      if (next.active && previous?.retryGeneration !== undefined) {
+        setNativeError(null);
+      } else if (
+        readError != null &&
+        !next.active &&
+        next.retryGeneration === undefined
+      ) {
+        setNativeError(readError);
+      }
       if (!previewMode && next.active?.scope) {
         globalThis.localStorage?.setItem(
           "active-connection-id",
@@ -605,6 +614,7 @@ export function App() {
           contextPending={contextPending || quickConnectPending}
           preview={previewMode}
           hideContent={page === "connections" || page === "settings"}
+          onState={receiveState}
           onManageConnections={(profileId) =>
             navigate("connections", { profileId })
           }

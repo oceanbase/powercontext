@@ -42,6 +42,7 @@ struct State {
     readiness_status: u16,
     capabilities: (u16, Value),
     principal: Option<String>,
+    scope_a_status: u16,
     pause: Option<String>,
     requests: Vec<String>,
     lose_write_response: bool,
@@ -102,6 +103,7 @@ impl Fixture {
             readiness_status: 200,
             capabilities: (403, json!({})),
             principal: authenticated.then(|| "same-principal".into()),
+            scope_a_status: 200,
             pause: None,
             requests: vec![],
             lose_write_response: false,
@@ -171,6 +173,9 @@ impl Fixture {
                                 "access_mode":if state.principal.is_some() {"enforced"} else {"disabled"}}}),
                             ),
                             "/v1/capabilities" => state.capabilities.clone(),
+                            "/v1/scopes/scope-a" if state.scope_a_status != 200 => {
+                                (state.scope_a_status, json!({}))
+                            }
                             "/v1/scopes/default" | "/v1/scopes/scope-a" => (200, scope()),
                             "/v1/scopes/scope-b" => {
                                 let mut selected = scope();
@@ -727,6 +732,67 @@ async fn retry_reopens_the_original_scope_after_an_outage() {
         .await
         .unwrap();
     assert_eq!(result.hits[0].text, "private result");
+}
+
+#[tokio::test]
+async fn retry_keeps_the_verified_service_when_the_original_scope_is_unavailable() {
+    for status in [403, 404] {
+        let fixture = Fixture::new(true).await;
+        let generation = fixture.select().await;
+        fixture.state.lock().unwrap().identity_response = Some((502, json!({})));
+        let failed = fixture.manager.search_memory(generation, "query").await;
+        assert_eq!(failed.err().unwrap().code, SafeError::Server);
+        let interrupted = fixture.manager.state().unwrap();
+        assert_eq!(interrupted.retry_generation, Some(generation));
+
+        {
+            let mut state = fixture.state.lock().unwrap();
+            state.identity_response = None;
+            state.scope_a_status = status;
+        }
+        let restored = fixture.manager.retry_connection(generation).await.unwrap();
+        assert!(restored.generation > interrupted.generation);
+        assert_eq!(restored.retry_generation, None);
+        let active = restored.active.unwrap();
+        assert_eq!(active.connection_id, fixture.id);
+        assert!(active.report.compatibility_verified);
+        assert!(active.scope.is_none());
+        let selected = fixture
+            .manager
+            .select_scope(restored.generation, "scope-b")
+            .await
+            .unwrap();
+        assert_eq!(selected.active.unwrap().scope.unwrap().scope_id, "scope-b");
+    }
+}
+
+#[tokio::test]
+async fn retry_rechecks_the_service_after_the_original_scope_denies_access() {
+    let fixture = Fixture::new(true).await;
+    let generation = fixture.select().await;
+    fixture.state.lock().unwrap().identity_response = Some((502, json!({})));
+    let failed = fixture.manager.search_memory(generation, "query").await;
+    assert_eq!(failed.err().unwrap().code, SafeError::Server);
+    let interrupted = fixture.manager.state().unwrap();
+    {
+        let mut state = fixture.state.lock().unwrap();
+        state.identity_response = None;
+        state.scope_a_status = 403;
+        state.pause = Some("/v1/scopes/scope-a".into());
+    }
+
+    let manager = fixture.manager.clone();
+    let retry = tokio::spawn(async move { manager.retry_connection(generation).await });
+    fixture.entered().await;
+    fixture.replace();
+    fixture.release.notify_one();
+    let result = timeout(Duration::from_secs(5), retry)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.err().unwrap().code, SafeError::StaleContext);
+    fixture.assert_disconnected(interrupted.generation);
+    assert_eq!(fixture.manager.state().unwrap().retry_generation, None);
 }
 
 #[tokio::test]
