@@ -93,7 +93,6 @@ def observe_core(core_base, client):
                 for name in (
                     "authorization",
                     "content-type",
-                    "x-powercontext-resolve-target",
                     "x-powercontext-scope-mode",
                 )
                 if name in self.headers
@@ -358,7 +357,9 @@ def main():
     key = os.environ.get("PC_GATEWAY_UPSTREAM_API_KEY")
     if not key or args.runs < 1 or not 1 <= args.cases <= 24:
         parser.error("Set PC_GATEWAY_UPSTREAM_API_KEY, use at least one run, and choose 1-24 cases")
-    protocol = "openai-responses" if args.route == "responses" else "openai-chat"
+    responses = args.route == "responses"
+    protocol = "openai-responses" if responses else "openai-chat"
+    upstream_env = "PC_GATEWAY_UPSTREAM_URL_RESPONSES" if responses else "PC_GATEWAY_UPSTREAM_URL_CHAT"
     fixture = json.loads(FIXTURE.read_text())
     protection = {
         "mode": "enforcing" if args.enforce else "disabled",
@@ -437,10 +438,10 @@ def main():
                         PC_GATEWAY_API_KEY=gateway_token,
                         PC_GATEWAY_UPSTREAM_API_KEY=key,
                         PC_GATEWAY_DEFAULT_SCOPE=scope,
-                        PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES="default",
                         PC_GATEWAY_INJECTION="on",
                         PC_GATEWAY_STEERING="off",
                         PC_GATEWAY_CONTEXT_DISAMBIGUATION=setting,
+                        **{upstream_env: args.upstream},
                     ),
                     directory,
                     arm,

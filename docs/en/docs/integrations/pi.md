@@ -110,12 +110,8 @@ Pi through the gateway, configure Core, Pi, the package, and the gateway as foll
 
 ### Choose the Core target
 
-Core needs a target for the profile that `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` names, in every privacy mode,
-including `disabled`. Set that variable to the Responses profile containing Pi's approved endpoint, model and protocol.
-Without that profile, Core withholds each request with `target_unsupported`, and the gateway returns HTTP 400 for every
-turn. See [Configure a supported target](../operate/inference-protection.md#configure-a-supported-target).
-
-Pi sends an output limit (`max_output_tokens`, from the model's `maxTokens`), `store: false`, and, unless
+Core needs a target for the profile that `PC_GATEWAY_UPSTREAM_PROFILE` names (`default` unless set). Pi sends an
+output limit (`max_output_tokens`, from the model's `maxTokens`), `store: false`, and, unless
 `PI_CACHE_RETENTION=none`, `prompt_cache_key`, so an enforcing Core admits its requests when the target:
 
 - declares `context_window_tokens`, `max_output_tokens` at least the Pi model's `maxTokens`, and
@@ -244,12 +240,11 @@ the request and the compaction or branch summary fails. Start a new session inst
 Run the gateway in a combined deployment (`PC_GATEWAY_CORE_UDS`), which injects requests that carry a conversation by
 default. Set:
 
-- Set `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` to the Core profile for Pi's Responses route. Do not set
-  `PC_GATEWAY_UPSTREAM_URL*`; those legacy variables prevent startup. Set `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` to
-  the provider key, `PC_GATEWAY_API_KEY` to the key Pi sends, `PC_GATEWAY_CORE_TOKEN` to the Gateway service
-  credential, and `PC_GATEWAY_SEDIMENT=on`. Core access control must be `enforced`; grant the service identity
-  `gateway.user` and `server.observer`, and grant `scope.contributor` when capture is enabled. See
-  [Gateway model destination](../operate/deploy-server.md#gateway-model-destination) for the binding commands.
+- `PC_GATEWAY_UPSTREAM_URL_RESPONSES` to the target's `endpoint`, and `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` to the
+  provider key. Without the URL, the Responses route returns HTTP 501 `responses_route_disabled`.
+- `PC_GATEWAY_API_KEY` to the key that Pi sends as its `apiKey`. A non-loopback listener requires it.
+- `PC_GATEWAY_CORE_TOKEN` when Core enforces authentication.
+- `PC_GATEWAY_SEDIMENT=on`, so that the gateway captures each completed turn as a Source.
 - `PC_GATEWAY_DEFAULT_SCOPE` to the Scope this package resolves for the workspace, which `/pc` prints.
 
 The gateway prepares and captures every conversation in the one Scope set by `PC_GATEWAY_DEFAULT_SCOPE`, not in the
@@ -310,6 +305,17 @@ powercontext doctor pi
 
 `doctor pi` checks that the Pi executable is available and that Pi lists the PowerContext package. Restart Pi after
 changing PowerContext environment variables.
+
+## Remove the package
+
+```bash
+powercontext setup pi --remove
+```
+
+This unregisters the package with `pi remove` and deletes the copy that setup made, the stored credential, and the saved
+Pi connection. Other Pi packages stay. If the Pi CLI is not on `PATH`, the package stays registered and removal prints
+the `pi remove` command; rerunning removal once Pi is available also unregisters it. See
+[CLI](../develop/interfaces.md#cli) for what removal keeps.
 
 ## Environment variables
 

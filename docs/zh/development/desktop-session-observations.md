@@ -8,7 +8,7 @@ description: 原生请求与用户操作的测量口径、有界保留和安全�
 Desktop 为 [#2107](https://github.com/oceanbase/powercontext/issues/2107) 提供内存中的观察窗口。
 采集随原生宿主启动，不依赖打开观察页面。原生命令 `session_summary`、`reset_session_observations` 和
 `preview_session_diagnostics` 只允许拥有对应 capability 的可信主窗口调用；没有活动连接或配置存储不可用时仍可调用。
-这些命令不会发起 HTTP 请求、探测就绪状态、运行本地诊断、写入剪贴板或上传数据。“观察 → 本次会话”读取这些原生投影，
+这些命令不会发起 HTTP 请求、探测就绪状态、写入剪贴板或上传数据。“观察 → 本次会话”读取这些原生投影，
 并提供显式的预览与复制交互。
 
 ## 测量单位与覆盖范围
@@ -33,7 +33,7 @@ HTTP 延迟是客户端请求耗时，不能解释为 Server 内部处理耗时�
 `coverage.desktopSessionOnly` 为 true，`coverage.persistenceEvidence` 为 false。这些数据只覆盖当前 Desktop 进程，
 不是全局 Server/Agent 链路，也不是持久化成功的权威证据。应用将原生 Ops 桥接接入同一个采集器，
 `coverage.installerOps` 为 true，且不依赖连接状态存储。白名单快照显示在独立的 `installerOps` 区域，契约见下文。
-未接入 Ops 源的独立采集器返回 false，界面显示覆盖不可用，不解释为零次安装失败。本地 CLI 诊断不在采集范围内。
+未接入 Ops 源的独立采集器返回 false，界面显示覆盖不可用，不解释为零次安装失败。
 
 ## 结果语义
 
