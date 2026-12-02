@@ -258,6 +258,12 @@ rate counts positive cache-read values among known cache-read values. Each cover
 count by all complete adapter responses. An explicit zero remains zero. No evidence or a missing denominator
 produces no value.
 
+**Prefix cache trends** applies the same calculations to trailing windows. Each point divides the totals
+from the same window. Dashed lines show coverage. Global windows use Grafana’s Prometheus rate interval, which
+accounts for the scrape interval. Session windows use the chart interval with a one-minute minimum. The global
+**Provider-reported tokens** chart shows cache read and write rates. The Session **Prefix cache tokens** chart
+shows known token totals per window. Both leave a gap when a cache field has no reported value.
+
 For an existing deployment, package upgrades preserve deployed files. Back up any customized dashboards, then
 replace the deployed `grafana/dashboards/main/pc-gateway.json` with the matching file from the new package to
 retain its UID and links. If the old `pc-gateway-session.json` file is an unmodified copy of the previously

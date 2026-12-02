@@ -2,7 +2,7 @@
   "uid": "pc-gateway",
   "title": "PowerContext · Model Gateway",
   "schemaVersion": 40,
-  "version": 2,
+  "version": 3,
   "tags": [
     "powercontext"
   ],
@@ -652,6 +652,291 @@
           }
         },
         {
+          "id": 109,
+          "title": "Prefix cache trends",
+          "description": "Rolling window. Input cache reuse divides cache-read tokens by input tokens from the same reported pairs. Request cache hit rate divides positive cache reads by known cache reads. Coverage measures eligibility among complete adapter responses. A gap means no eligible denominator. Loki uses the chart interval with a minimum of one minute.",
+          "type": "timeseries",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 20,
+            "w": 14,
+            "h": 8
+          },
+          "maxDataPoints": 240,
+          "fieldConfig": {
+            "defaults": {
+              "unit": "percentunit",
+              "min": 0,
+              "custom": {
+                "spanNulls": false,
+                "showPoints": "always",
+                "pointSize": 3,
+                "lineWidth": 2
+              },
+              "max": 1
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byFrameRefID",
+                  "options": "A"
+                },
+                "properties": [
+                  {
+                    "id": "displayName",
+                    "value": "Input cache reuse"
+                  },
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "blue"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byFrameRefID",
+                  "options": "B"
+                },
+                "properties": [
+                  {
+                    "id": "displayName",
+                    "value": "Request cache hit rate"
+                  },
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byFrameRefID",
+                  "options": "C"
+                },
+                "properties": [
+                  {
+                    "id": "displayName",
+                    "value": "Reuse coverage"
+                  },
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "blue"
+                    }
+                  },
+                  {
+                    "id": "custom.lineStyle",
+                    "value": {
+                      "fill": "dash",
+                      "dash": [
+                        5,
+                        4
+                      ]
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byFrameRefID",
+                  "options": "D"
+                },
+                "properties": [
+                  {
+                    "id": "displayName",
+                    "value": "Hit-rate coverage"
+                  },
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  },
+                  {
+                    "id": "custom.lineStyle",
+                    "value": {
+                      "fill": "dash",
+                      "dash": [
+                        5,
+                        4
+                      ]
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "loki",
+                "uid": "loki"
+              },
+              "expr": "((sum(sum_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json input=\"evidence.usage.input.tokens\", input_quality=\"evidence.usage.input.completeness\" | input=~\"[0-9]+\" | input_quality=\"known\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\" | unwrap cache_read | __error__=\"\" [$__interval]))) / (sum(sum_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json input=\"evidence.usage.input.tokens\", input_quality=\"evidence.usage.input.completeness\" | input=~\"[0-9]+\" | input_quality=\"known\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\" | unwrap input | __error__=\"\" [$__interval])) > 0)) or (vector(0) / vector(0))",
+              "legendFormat": "Input cache reuse",
+              "queryType": "range"
+            },
+            {
+              "refId": "B",
+              "datasource": {
+                "type": "loki",
+                "uid": "loki"
+              },
+              "expr": "(((sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\" | cache_read > 0 | __error__=\"\" [$__interval])) or (sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\" [$__interval])) * 0))) / (sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\" [$__interval])) > 0)) or (vector(0) / vector(0))",
+              "legendFormat": "Request cache hit rate",
+              "queryType": "range"
+            },
+            {
+              "refId": "C",
+              "datasource": {
+                "type": "loki",
+                "uid": "loki"
+              },
+              "expr": "(((sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json input=\"evidence.usage.input.tokens\", input_quality=\"evidence.usage.input.completeness\" | input=~\"[0-9]+\" | input_quality=\"known\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\" [$__interval])) or (sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" [$__interval])) * 0))) / (sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" [$__interval])) > 0)) or (vector(0) / vector(0))",
+              "legendFormat": "Reuse coverage",
+              "queryType": "range"
+            },
+            {
+              "refId": "D",
+              "datasource": {
+                "type": "loki",
+                "uid": "loki"
+              },
+              "expr": "(((sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\" [$__interval])) or (sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" [$__interval])) * 0))) / (sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" [$__interval])) > 0)) or (vector(0) / vector(0))",
+              "legendFormat": "Hit-rate coverage",
+              "queryType": "range"
+            }
+          ],
+          "interval": "1m"
+        },
+        {
+          "id": 115,
+          "title": "Prefix cache tokens",
+          "description": "Reported tokens summed over each trailing chart interval, with a minimum of one minute. Only known counts contribute. A gap means no known measurement.",
+          "type": "timeseries",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "gridPos": {
+            "x": 14,
+            "y": 20,
+            "w": 10,
+            "h": 8
+          },
+          "maxDataPoints": 240,
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "min": 0,
+              "custom": {
+                "spanNulls": false,
+                "showPoints": "always",
+                "pointSize": 3,
+                "lineWidth": 2
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byFrameRefID",
+                  "options": "A"
+                },
+                "properties": [
+                  {
+                    "id": "displayName",
+                    "value": "Cache read"
+                  },
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "blue"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byFrameRefID",
+                  "options": "B"
+                },
+                "properties": [
+                  {
+                    "id": "displayName",
+                    "value": "Cache write"
+                  },
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "orange"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "loki",
+                "uid": "loki"
+              },
+              "expr": "(sum(sum_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\" | unwrap cache_read | __error__=\"\" [$__interval]))) or (vector(0) / vector(0))",
+              "legendFormat": "Cache read",
+              "queryType": "range"
+            },
+            {
+              "refId": "B",
+              "datasource": {
+                "type": "loki",
+                "uid": "loki"
+              },
+              "expr": "(sum(sum_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json cache_write=\"evidence.usage.cache_write.tokens\", cache_write_quality=\"evidence.usage.cache_write.completeness\" | cache_write=~\"[0-9]+\" | cache_write_quality=\"known\" | unwrap cache_write | __error__=\"\" [$__interval]))) or (vector(0) / vector(0))",
+              "legendFormat": "Cache write",
+              "queryType": "range"
+            }
+          ],
+          "interval": "1m"
+        },
+        {
           "id": 107,
           "title": "Release and delivery",
           "type": "stat",
@@ -821,7 +1106,7 @@
           },
           "gridPos": {
             "x": 0,
-            "y": 20,
+            "y": 28,
             "w": 24,
             "h": 4
           }
@@ -857,7 +1142,7 @@
           },
           "gridPos": {
             "x": 0,
-            "y": 24,
+            "y": 32,
             "w": 24,
             "h": 10
           }
@@ -1899,6 +2184,191 @@
       }
     },
     {
+      "id": 22,
+      "title": "Prefix cache trends",
+      "description": "Rolling window. Input cache reuse divides cache-read tokens by input tokens from the same reported pairs. Request cache hit rate divides positive cache reads by known cache reads. Coverage measures eligibility among complete adapter responses. A gap means no eligible denominator. Prometheus uses Grafana’s rate interval based on the scrape interval and chart resolution.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 50,
+        "w": 24,
+        "h": 8
+      },
+      "maxDataPoints": 240,
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "custom": {
+            "spanNulls": false,
+            "showPoints": "always",
+            "pointSize": 3,
+            "lineWidth": 2
+          },
+          "max": 1
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "A"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Input cache reuse"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "blue"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "B"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Request cache hit rate"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "C"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Reuse coverage"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "blue"
+                }
+              },
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [
+                    5,
+                    4
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "D"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Hit-rate coverage"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "green"
+                }
+              },
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [
+                    5,
+                    4
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "((sum(rate(powercontext_gateway_cache_reuse_tokens_total{job=\"powercontext-gateway\",direction=\"cache_read\"}[$__rate_interval]))) / (sum(rate(powercontext_gateway_cache_reuse_tokens_total{job=\"powercontext-gateway\",direction=\"input\"}[$__rate_interval])) > 0)) or (vector(0) / vector(0))",
+          "legendFormat": "Input cache reuse",
+          "range": true,
+          "instant": false
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "((sum(rate(powercontext_gateway_cache_responses_total{job=\"powercontext-gateway\",population=\"hit\"}[$__rate_interval]))) / (sum(rate(powercontext_gateway_cache_responses_total{job=\"powercontext-gateway\",population=\"read_known\"}[$__rate_interval])) > 0)) or (vector(0) / vector(0))",
+          "legendFormat": "Request cache hit rate",
+          "range": true,
+          "instant": false
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "((sum(rate(powercontext_gateway_cache_responses_total{job=\"powercontext-gateway\",population=\"paired\"}[$__rate_interval]))) / (sum(rate(powercontext_gateway_cache_responses_total{job=\"powercontext-gateway\",population=\"complete\"}[$__rate_interval])) > 0)) or (vector(0) / vector(0))",
+          "legendFormat": "Reuse coverage",
+          "range": true,
+          "instant": false
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "((sum(rate(powercontext_gateway_cache_responses_total{job=\"powercontext-gateway\",population=\"read_known\"}[$__rate_interval]))) / (sum(rate(powercontext_gateway_cache_responses_total{job=\"powercontext-gateway\",population=\"complete\"}[$__rate_interval])) > 0)) or (vector(0) / vector(0))",
+          "legendFormat": "Hit-rate coverage",
+          "range": true,
+          "instant": false
+        }
+      ]
+    },
+    {
       "id": 2,
       "title": "Provider-reported tokens",
       "type": "timeseries",
@@ -1908,15 +2378,43 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 50,
+        "y": 58,
         "w": 12,
         "h": 6
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "suffix: tokens/s"
+          "unit": "suffix: tokens/s",
+          "custom": {
+            "spanNulls": false
+          }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "B"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Cache read"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "C"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Cache write"
+              }
+            ]
+          }
+        ]
       },
       "targets": [
         {
@@ -1925,10 +2423,29 @@
             "uid": "prometheus",
             "type": "prometheus"
           },
-          "expr": "sum by (direction, completeness) (rate(powercontext_gateway_tokens_total{job=\"powercontext-gateway\"}[$__rate_interval]))",
+          "expr": "sum by (direction, completeness) (rate(powercontext_gateway_tokens_total{job=\"powercontext-gateway\",direction!~\"cache_read|cache_write\"}[$__rate_interval]))",
           "legendFormat": "{{direction}} · {{completeness}}"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "uid": "prometheus",
+            "type": "prometheus"
+          },
+          "expr": "(sum(rate(powercontext_gateway_tokens_total{job=\"powercontext-gateway\",direction=\"cache_read\",completeness=~\"known|reconciled\"}[$__rate_interval])) and (sum(rate(powercontext_gateway_cache_responses_total{job=\"powercontext-gateway\",population=\"read_known\"}[$__rate_interval])) > 0)) or (vector(0) / vector(0))",
+          "legendFormat": "Cache read"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "uid": "prometheus",
+            "type": "prometheus"
+          },
+          "expr": "(sum(rate(powercontext_gateway_tokens_total{job=\"powercontext-gateway\",direction=\"cache_write\",completeness=~\"known|reconciled\"}[$__rate_interval])) and (sum(rate(powercontext_gateway_cache_responses_total{job=\"powercontext-gateway\",population=\"complete\"}[$__rate_interval])) - sum(rate(powercontext_gateway_tokens_missing_total{job=\"powercontext-gateway\",direction=\"cache_write\"}[$__rate_interval])) > 0)) or (vector(0) / vector(0))",
+          "legendFormat": "Cache write"
         }
-      ]
+      ],
+      "description": "Provider token rates. Cache read and cache write appear only in windows with a reported count, including an explicit zero."
     },
     {
       "id": 3,
@@ -1940,7 +2457,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 50,
+        "y": 58,
         "w": 12,
         "h": 6
       },
@@ -1970,7 +2487,7 @@
       "panels": [],
       "gridPos": {
         "x": 0,
-        "y": 56,
+        "y": 64,
         "w": 24,
         "h": 1
       }
@@ -2032,7 +2549,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 57,
+        "y": 65,
         "w": 12,
         "h": 7
       }
@@ -2077,7 +2594,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 57,
+        "y": 65,
         "w": 12,
         "h": 7
       }
@@ -2090,7 +2607,7 @@
       "panels": [],
       "gridPos": {
         "x": 0,
-        "y": 64,
+        "y": 72,
         "w": 24,
         "h": 1
       }
@@ -2134,7 +2651,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 65,
+        "y": 73,
         "w": 12,
         "h": 7
       }
@@ -2149,7 +2666,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 65,
+        "y": 73,
         "w": 12,
         "h": 7
       },

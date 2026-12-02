@@ -104,6 +104,20 @@ def test_model_gateway_check_requires_scrape_and_traffic(deployment, monkeypatch
     session = next(panel for panel in dashboard["panels"] if panel["title"] == "Selected Session · Loki")
     assert session["collapsed"]
     assert all(panel["datasource"]["uid"] == "loki" for panel in session["panels"])
+    for panels in (dashboard["panels"], session["panels"]):
+        cache = next(panel for panel in panels if panel["title"] == "Prefix cache")
+        trend = next(panel for panel in panels if panel["title"] == "Prefix cache trends")
+        assert cache["type"] == "stat"
+        assert trend["type"] == "timeseries"
+        assert trend["fieldConfig"]["defaults"]["unit"] == "percentunit"
+        assert [target["legendFormat"] for target in trend["targets"]] == [
+            "Input cache reuse",
+            "Request cache hit rate",
+            "Reuse coverage",
+            "Hit-rate coverage",
+        ]
+    tokens = next(panel for panel in session["panels"] if panel["title"] == "Prefix cache tokens")
+    assert [target["legendFormat"] for target in tokens["targets"]] == ["Cache read", "Cache write"]
     expressions = [
         target["expr"]
         for panel in dashboard["panels"]

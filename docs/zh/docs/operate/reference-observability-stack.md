@@ -261,6 +261,11 @@ Session 或另一时间段。每个窗口独立保留指纹和时间选择。在
 请求缓存命中率在缓存读取已知的响应中统计大于零的占比。每个覆盖率用符合对应条件的响应数除以全部完整的适配器
 响应数。明确上报的零仍为零。没有证据或缺少分母时不显示数值。
 
+**Prefix cache trends** 按向前回看的窗口计算同样的比率。每个点使用同一窗口的汇总值相除，虚线表示覆盖率。
+全局窗口使用 Grafana 根据抓取间隔确定的 Prometheus rate interval。Session 使用图表间隔，窗口最短为一分钟。
+全局 **Provider-reported tokens** 图展示缓存读取和写入速率。Session **Prefix cache tokens** 图展示每个窗口内的
+已知 Token 总量。缓存字段没有报告值时，两张图均保留空白。
+
 软件包升级保留已有部署文件。请先备份自定义仪表盘，再用新版软件包的对应文件替换部署中的
 `grafana/dashboards/main/pc-gateway.json`，保留 UID 和链接。如果旧 `pc-gateway-session.json`
 是上一版软件包中未经修改的副本，把它移到 Grafana provisioning 目录以外备份。保留自定义仪表盘及存储卷。
