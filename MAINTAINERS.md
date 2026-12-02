@@ -54,7 +54,7 @@ not notify owners; triage follows the bilingual issue and PR policy for mentions
 | Gateway / 网关 | Model protocols, forwarding, context injection, capture and execution of Core verdicts. 模型协议、转发、上下文注入、采集及 Core 裁决执行。`gateway/` |
 | Core / 核心服务 | Memory, context preparation, authorization, public persistence/migrations, APIs, SDK, plugin/Source frameworks and shared service operations. 记忆、上下文准备、授权、公共存储与迁移、API、SDK、插件与 Source 框架及公共服务运行。`src/powercontext/`, `openapi/`, `src/powercontext_service_bootstrap/` |
 | Desktop / 桌面端 | Desktop interaction, local service integration, installation, upgrades and platform adaptation. 桌面交互、本机服务集成、安装升级和平台适配。`desktop/` |
-| pc-mate / 社区机器人 | A community bot using PC services for Feishu group answers, GitHub follow-up, and verified Experience/Skill reuse. 使用 PC 服务答复飞书群咨询、跟进 GitHub 问题并沉淀和复用经验证的 Experience/Skill。Implementation paths are assigned with the first implementation PR. 实现路径随首个实现 PR 登记。 |
+| pc-mate / 社区机器人 | A community bot using PC services for Feishu group answers, GitHub follow-up, and verified Experience/Skill reuse. 使用 PC 服务答复飞书群咨询、跟进 GitHub 问题并沉淀和复用经验证的 Experience/Skill。`pc-mate/` |
 
 Specific module paths take precedence over shared paths. Integrations and their lifecycle helpers are coordinated by
 Core unless an issue identifies another primary module. Shared CI, releases, deployment, website and community

@@ -5,9 +5,6 @@
 # Default owners.
 * @hidb4ai @PsiACE @AlexStocks @frostming
 
-# Repository-root maintainer bot.
-/pc-mate/ @AlexStocks @Teingi
-
 # Integrations.
 /integrations/ @hidb4ai @PsiACE @yihong0618
 
@@ -55,6 +52,7 @@
 /plugins/knowledge-base/ @Zxf-xufeng @Alanxtl
 /frontend/knowledge-base/ @Zxf-xufeng @Alanxtl
 /tests/knowledge_base/ @Zxf-xufeng @Alanxtl
+/evaluation/knowledge_base/ @Zxf-xufeng @Alanxtl
 
 # Gateway.
 /gateway/ @frf12 @happy-v587 @NeverENG
@@ -68,5 +66,5 @@
 # Desktop.
 /desktop/ @PsiACE @knqiufan
 
-# pc-mate: @hidb4ai @AlexStocks.
-# Add its path rule with the first implementation PR, as recorded in MAINTAINERS.md.
+# pc-mate.
+/pc-mate/ @hidb4ai @AlexStocks
