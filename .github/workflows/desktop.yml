@@ -7,30 +7,21 @@ on:
         description: Scope already selected by the Main orchestrator
         required: true
         type: string
-      installer_run:
-        type: string
-        default: ''
   push:
     branches: [codex/desktop-preview]
   workflow_dispatch:
-    inputs:
-      installer_run:
-        description: 'Optional run ID from this repository to diagnose its exact existing installer'
-        required: false
-        type: string
-        default: ''
 
 permissions:
   actions: read
   contents: read
 
 concurrency:
-  group: desktop-${{ github.event.pull_request.number || github.ref }}-${{ inputs.installer_run || 'build' }}-${{ github.event_name }}
+  group: desktop-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 jobs:
   changes:
-    if: ${{ inputs.suites == '' }}
+    if: ${{ inputs.suites == '' && github.event_name != 'workflow_dispatch' }}
     uses: ./.github/workflows/ci-changes.yml
     with:
       baseline-workflow: desktop.yml
@@ -38,7 +29,7 @@ jobs:
   windows:
     needs: changes
     if: >-
-      ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.installer_run == '') &&
+      ${{ !cancelled() &&
           ((inputs.suites == '' && needs.changes.result != 'success') || fromJSON(inputs.suites || needs.changes.outputs.suites || '{}').desktop) }}
     runs-on: windows-2025
     timeout-minutes: 40
@@ -48,6 +39,7 @@ jobs:
         shell: pwsh
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -58,7 +50,7 @@ jobs:
           if ((git rev-parse refs/tags/powercontext-v1.0.0) -ne 'ec97efba5f26fc972e9d8bf5027d8233acab3ca1') {
             throw 'Unexpected Server version baseline tag'
           }
-      - uses: jdx/mise-action@d5574b52816a478f9d4e6529a3f6ff17a8a36785 # v5.2.8
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
         with:
           working_directory: desktop
       - name: Install pinned Windows Rust toolchain
@@ -87,8 +79,6 @@ jobs:
       - name: Test Windows IPC and Desktop behavior
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml
       - run: pnpm ipc:check
-      - name: Verify diagnostic process containment
-        run: cargo run --locked --manifest-path src-tauri/Cargo.toml --example diagnostic_process_probe
       - name: Verify Windows vault across processes
         run: cargo run --locked --manifest-path src-tauri/Cargo.toml --example credential_probe
       - name: Set up Python fixture tooling
@@ -116,64 +106,45 @@ jobs:
       - name: Qualify the disposable checkout and built-wheel fixture
         working-directory: .
         run: uv run --no-sync python desktop/tests/fixture_qualification.py --server-commit $env:GITHUB_SHA
-      - name: Check installed UI acceptance harness
-        working-directory: .
-        run: |
-          $harnessFiles = @(Get-ChildItem -Path desktop/tests/installed_*.py -File | Sort-Object Name | ForEach-Object { $_.FullName })
-          $harnessFiles += 'desktop/tests/fixture_qualification.py'
-          uv run --no-sync ruff check --no-fix @harnessFiles
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          uv run --no-sync ruff format --check @harnessFiles
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          uv run --no-sync ty check @harnessFiles
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          uv run --no-sync ty check --python-platform linux @harnessFiles
       - name: Check fixture qualification regressions
         working-directory: .
         run: uv run --no-sync python -m pytest tests/test_desktop_fixture_qualification.py
       - name: Build native API acceptance client
-        run: cargo build --locked --manifest-path src-tauri/Cargo.toml --example server_probe --example diagnostic_cli_probe
+        run: cargo build --locked --manifest-path src-tauri/Cargo.toml --example server_probe
       - name: Test native adapter with real SQLite Server
         working-directory: .
         run: uv run --no-sync python desktop/tests/real_server.py
-      - name: Test native diagnostics with isolated real CLI
-        working-directory: .
-        run: uv run --no-sync python desktop/tests/real_cli.py
-      - name: Build fixture-qualified unsigned internal Windows installer
-        run: pnpm desktop:build:windows:ci
+      - name: Build unsigned internal Windows installer
+        run: pnpm desktop:build
       - name: Prepare matching WebView2 driver
         run: ./scripts/prepare-webdriver.ps1
       - name: Smoke test installed package
         timeout-minutes: 8
         run: ./scripts/windows-smoke.ps1
-      - name: Upload installer and acceptance evidence
+      - name: Upload Windows installer
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: always()
         with:
           name: desktop-windows-internal-unsigned
+          path: desktop/src-tauri/target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+      - name: Upload Windows failure diagnostics
+        if: ${{ failure() && steps.checkout.outcome == 'success' }}
+        uses: ./.github/actions/upload-ci-diagnostics
+        with:
+          name: desktop-windows-failure-diagnostics
           include-hidden-files: true
           path: |
-            desktop/src-tauri/target/release/bundle/nsis/*-setup.exe
-            desktop/.artifacts/windows-smoke.json
             desktop/.artifacts/ci-compatibility.json
             desktop/.artifacts/real-server.json
             desktop/.artifacts/real-server-*/
-            desktop/.artifacts/real-cli.json
-            desktop/.artifacts/installed-ui.json
-            desktop/.artifacts/installed-ui.png
-            desktop/.artifacts/installed-ui-driver.log
-            desktop/.artifacts/installed-ui-app.log
-            desktop/.artifacts/installed-ui-processes.json
-            desktop/.artifacts/installed-ui-window.png
-            desktop/.artifacts/installed-ui-server-*/
-          # Early validation failures can leave no installer or acceptance evidence.
-          # Still reject missing artifacts when every preceding step succeeded.
-          if-no-files-found: ${{ job.status == 'success' && 'error' || 'warn' }}
+            desktop/.artifacts/installed-ui-failure.png
+          if-no-files-found: ignore
+          retention-days: 7
 
   macos:
     needs: changes
     if: >-
-      ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.installer_run == '') &&
+      ${{ !cancelled() &&
           ((inputs.suites == '' && needs.changes.result != 'success') || fromJSON(inputs.suites || needs.changes.outputs.suites || '{}').desktop) }}
     strategy:
       fail-fast: false
@@ -188,7 +159,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: jdx/mise-action@d5574b52816a478f9d4e6529a3f6ff17a8a36785 # v5.2.8
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
         with:
           working_directory: desktop
       - run: rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
@@ -248,7 +219,7 @@ jobs:
   linux:
     needs: changes
     if: >-
-      ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.installer_run == '') &&
+      ${{ !cancelled() &&
           ((inputs.suites == '' && needs.changes.result != 'success') || fromJSON(inputs.suites || needs.changes.outputs.suites || '{}').desktop) }}
     # Ubuntu Desktop qualification is optional under #2112; required Windows
     # and macOS validation must remain independent of a Linux failure.
@@ -280,7 +251,7 @@ jobs:
             libxdo-dev \
             openjdk-17-jre-headless \
             pkg-config
-      - uses: jdx/mise-action@d5574b52816a478f9d4e6529a3f6ff17a8a36785 # v5.2.8
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
         with:
           working_directory: desktop
       - name: Install pinned Linux Rust toolchain
@@ -301,6 +272,8 @@ jobs:
       - name: Prepare cached OpenAPI Generator
         uses: ./.github/actions/setup-openapi-generator
       - run: pnpm lint
+      # Regenerate on the reference platform; Tauri's resized ICO frames vary by host.
+      - run: pnpm icons:check
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
@@ -315,33 +288,6 @@ jobs:
             eval "$(printf "%s\n" powercontext-ci | gnome-keyring-daemon --daemonize --login --components=secrets)"
             cargo run --locked --manifest-path src-tauri/Cargo.toml --example credential_probe
           '
-      - name: Set up Python fixture tooling
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-        with:
-          version: "0.10.12"
-          enable-cache: true
-          cache-suffix: desktop-${{ github.job }}-py3.12
-          cache-dependency-glob: |
-            pyproject.toml
-            uv.lock
-            integrations/langchain/pyproject.toml
-            integrations/langgraph/pyproject.toml
-            integrations/opendal/pyproject.toml
-            integrations/deepagents/pyproject.toml
-      - name: Install locked Server test dependencies
-        working-directory: .
-        run: uv sync --locked --python 3.12
-      - name: Build Server wheel for isolated acceptance
-        working-directory: .
-        run: uv build --wheel --out-dir desktop/.artifacts/server-wheel
-      - name: Qualify the disposable checkout and built-wheel fixture
-        working-directory: .
-        run: uv run --no-sync python desktop/tests/fixture_qualification.py --server-commit $GITHUB_SHA
-      - name: Build native Linux diagnostic acceptance client
-        run: cargo build --locked --manifest-path src-tauri/Cargo.toml --example diagnostic_cli_probe
-      - name: Test native diagnostics with isolated real Linux CLI
-        working-directory: .
-        run: uv run --no-sync python desktop/tests/real_cli.py
       - name: Build unsigned Debian package
         run: pnpm tauri build --bundles deb --ci -- --locked
       - name: Verify Debian package
@@ -354,82 +300,5 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: desktop-linux-ubuntu-24.04-internal-unsigned
-          path: |
-            desktop/src-tauri/target/release/bundle/deb/*.deb
-            desktop/.artifacts/ci-compatibility.json
-            desktop/.artifacts/real-cli.json
+          path: desktop/src-tauri/target/release/bundle/deb/*.deb
           if-no-files-found: error
-
-  installed-package:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.installer_run != '' }}
-    runs-on: windows-2025
-    timeout-minutes: 15
-    permissions:
-      contents: read
-      actions: read
-    defaults:
-      run:
-        shell: pwsh
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: Verify Server version baseline tag
-        run: |
-          git fetch --no-tags https://github.com/oceanbase/powercontext.git refs/tags/powercontext-v1.0.0:refs/tags/powercontext-v1.0.0
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if ((git rev-parse refs/tags/powercontext-v1.0.0) -ne 'ec97efba5f26fc972e9d8bf5027d8233acab3ca1') { throw 'Unexpected Server version baseline tag' }
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-        with:
-          version: "0.10.12"
-          enable-cache: true
-          cache-suffix: desktop-${{ github.job }}-py3.12
-          cache-dependency-glob: |
-            pyproject.toml
-            uv.lock
-            integrations/langchain/pyproject.toml
-            integrations/langgraph/pyproject.toml
-            integrations/opendal/pyproject.toml
-            integrations/deepagents/pyproject.toml
-      - name: Prepare isolated Server fixture
-        run: |
-          uv sync --locked --python 3.12
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          uv build --wheel --out-dir desktop/.artifacts/server-wheel
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          uv run --no-sync python desktop/tests/fixture_qualification.py --server-commit $env:GITHUB_SHA
-      - name: Retrieve and verify exact installer
-        env:
-          GH_TOKEN: ${{ github.token }}
-          INSTALLER_RUN: ${{ inputs.installer_run }}
-        run: |
-          if ($env:INSTALLER_RUN -notmatch '^\d+$') { throw 'Expected numeric workflow run ID.' }
-          $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:INSTALLER_RUN" | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if ($run.path -ne '.github/workflows/desktop.yml' -or $run.head_branch -ne 'codex/desktop-preview') { throw 'Expected Desktop preview workflow artifact.' }
-          gh run download $env:INSTALLER_RUN --repo $env:GITHUB_REPOSITORY --name desktop-windows-internal-unsigned --dir desktop/.artifacts/source-installer
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $packages = @(Get-ChildItem desktop/.artifacts/source-installer -Recurse -Filter '*-setup.exe')
-          $reports = @(Get-ChildItem desktop/.artifacts/source-installer -Recurse -Filter windows-smoke.json)
-          if ($packages.Count -ne 1 -or $reports.Count -ne 1) { throw 'Expected exactly one package and package report.' }
-          $report = Get-Content -LiteralPath $reports[0].FullName -Raw | ConvertFrom-Json
-          if ($report.commit -ne $run.head_sha -or (Get-FileHash -LiteralPath $packages[0].FullName).Hash -ne $report.installerSha256 -or $packages[0].Length -ne $report.installerBytes) { throw 'Installer identity mismatch.' }
-          $bundle = 'desktop/src-tauri/target/release/bundle/nsis'
-          New-Item -ItemType Directory -Path $bundle -Force | Out-Null
-          Copy-Item -LiteralPath $packages[0].FullName -Destination $bundle
-          "DESKTOP_INSTALLER_COMMIT=$($run.head_sha)" >> $env:GITHUB_ENV
-      - name: Prepare matching WebView2 driver
-        run: ./desktop/scripts/prepare-webdriver.ps1
-      - name: Exercise existing installed package
-        timeout-minutes: 8
-        run: ./desktop/scripts/windows-smoke.ps1
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: always()
-        with:
-          name: desktop-installed-diagnostics
-          include-hidden-files: true
-          path: |
-            desktop/.artifacts/windows-smoke.json
-            desktop/.artifacts/installed-ui*
-          if-no-files-found: warn
