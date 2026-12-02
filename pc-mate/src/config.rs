@@ -265,6 +265,8 @@ pub struct TriageConfig {
     pub enabled: bool,
     pub mode: TriageMode,
     pub categories: Vec<TriageCategory>,
+    /// Kept for compatibility. The supervisor replaced the pipeline that queued the label, so
+    /// this switch no longer has an effect.
     pub auto_label: bool,
     pub allow_community: bool,
     pub max_reply_chars: usize,
@@ -297,14 +299,15 @@ impl Default for TriageConfig {
     }
 }
 
-/// Whether the bot produces an implementation proposal.
+/// The switch that used to stop the pipeline before any code was touched.
 ///
-/// RFC 2919 excludes automatic code changes, merging and pull requests, so there is nothing to
-/// configure beyond the switch itself: a proposal is handed to a person and the pipeline ends.
+/// The supervisor replaced the proposal stage: the ticket's read-only stage answers in prose and
+/// `executor.enabled` decides whether the write stage runs. The switch is kept so an existing
+/// configuration file still loads, but it no longer has an effect.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct ProposalConfig {
-    /// When false the bot stops after triage and no plan is requested.
+    /// Kept for compatibility; `executor.enabled` is the switch that matters now.
     pub enabled: bool,
 }
 
@@ -371,6 +374,11 @@ pub struct ExecutorConfig {
     pub enabled: bool,
     /// Prefix of the branch the worktree is created on, for example `pc-mate/`.
     pub branch_prefix: String,
+    /// Whether the branch is pushed to the remote before its worktree is removed.
+    ///
+    /// The work only exists in the worktree until it is pushed, so a cleanup that drops it loses
+    /// it. The push is what makes the removal safe.
+    pub push: bool,
 }
 
 impl Default for ExecutorConfig {
@@ -378,6 +386,30 @@ impl Default for ExecutorConfig {
         Self {
             enabled: true,
             branch_prefix: "pc-mate/".into(),
+            push: true,
+        }
+    }
+}
+
+/// The supervisor's own settings: how long a thread's messages wait before they are assessed
+/// together.
+///
+/// Consecutive messages about one problem are one problem. The window is the quiet period after
+/// which the burst is assumed to be over; a longer window reads better and answers slower.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct SupervisorConfig {
+    /// When false the supervisor does not assess anything on its own.
+    pub enabled: bool,
+    /// The quiet period, in seconds, before a thread's queued messages are assessed together.
+    pub batch_window_seconds: u64,
+}
+
+impl Default for SupervisorConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            batch_window_seconds: 45,
         }
     }
 }
@@ -394,6 +426,7 @@ pub struct Settings {
     pub triage: TriageConfig,
     pub proposal: ProposalConfig,
     pub executor: ExecutorConfig,
+    pub supervisor: SupervisorConfig,
     pub keynotes: KeynotesConfig,
     pub git: GitConfig,
 }
@@ -410,6 +443,7 @@ impl Default for Settings {
             triage: TriageConfig::default(),
             proposal: ProposalConfig::default(),
             executor: ExecutorConfig::default(),
+            supervisor: SupervisorConfig::default(),
             keynotes: KeynotesConfig::default(),
             git: GitConfig::default(),
         }

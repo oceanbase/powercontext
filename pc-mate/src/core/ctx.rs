@@ -25,7 +25,7 @@ use crate::core::ports::{Assessor, Executor, Outbox, Policy, Repository, SourceS
 
 /// The shared state of one command.
 pub struct Ctx<'a> {
-    pub repo: &'a mut dyn Repository,
+    pub repo: &'a dyn Repository,
     pub policy: &'a dyn Policy,
     pub scope: &'a dyn SourceScope,
     pub assessor: &'a dyn Assessor,

@@ -24,7 +24,7 @@ use fs2::FileExt;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
-use crate::model::{short_hash, Ticket, TriageRecord};
+use crate::model::{short_hash, TriageRecord};
 
 #[derive(Debug)]
 pub struct StateStore {
@@ -61,10 +61,6 @@ impl StateStore {
 
     pub fn ticket_dir(&self, ticket_id: &str) -> PathBuf {
         self.root.join("tickets").join(ticket_id)
-    }
-
-    pub fn ticket_path(&self, ticket_id: &str) -> PathBuf {
-        self.ticket_dir(ticket_id).join("ticket.json")
     }
 
     pub fn ticket_log_path(&self, ticket_id: &str) -> PathBuf {
@@ -113,40 +109,6 @@ impl StateStore {
         }
         records.sort_by_key(|record| std::cmp::Reverse(record.at));
         Ok(records)
-    }
-
-    pub fn save_ticket(&self, ticket: &Ticket) -> Result<()> {
-        let dir = self.ticket_dir(&ticket.id);
-        fs::create_dir_all(&dir)
-            .with_context(|| format!("create ticket directory {}", dir.display()))?;
-        self.write_json(&dir.join("ticket.json"), ticket)
-    }
-
-    pub fn read_ticket(&self, ticket_id: &str) -> Result<Option<Ticket>> {
-        let path = self.ticket_path(ticket_id);
-        if !path.is_file() {
-            return Ok(None);
-        }
-        Ok(Some(read_json(&path)?))
-    }
-
-    pub fn list_tickets(&self) -> Result<Vec<Ticket>> {
-        let mut tickets = Vec::new();
-        let entries = match fs::read_dir(self.root.join("tickets")) {
-            Ok(entries) => entries,
-            Err(_) => return Ok(tickets),
-        };
-        for entry in entries.flatten() {
-            let path = entry.path().join("ticket.json");
-            if !path.is_file() {
-                continue;
-            }
-            if let Ok(ticket) = read_json::<Ticket>(&path) {
-                tickets.push(ticket);
-            }
-        }
-        tickets.sort_by_key(|ticket| std::cmp::Reverse(ticket.updated_at));
-        Ok(tickets)
     }
 
     pub fn write_text(&self, path: &Path, text: &str) -> Result<()> {
@@ -332,42 +294,6 @@ fn append_rotated(path: &Path, line: &str, max_bytes: u64) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn writes_and_reads_tickets() {
-        let dir = tempfile::tempdir().unwrap();
-        let state = StateStore::open(dir.path().join("state")).unwrap();
-        let trigger = crate::model::Trigger::github(
-            "owner/repo",
-            1,
-            "title",
-            "body",
-            "alice",
-            Utc::now(),
-            None,
-            "2026-11-30T00:00:00Z",
-            None,
-            None,
-        );
-        let verdict = crate::model::TriageVerdict {
-            category: crate::model::TriageCategory::BugReport,
-            decision: crate::model::TriageDecision::Implement,
-            title: "Fix it".into(),
-            priority: crate::model::Priority::High,
-            confidence: 0.9,
-            evidence: Default::default(),
-            analysis: "analysis".into(),
-            plan: "plan".into(),
-            reply: "reply".into(),
-            labels: vec![],
-            reason: String::new(),
-        };
-        let ticket = Ticket::new(trigger, verdict);
-        state.save_ticket(&ticket).unwrap();
-        let loaded = state.read_ticket(&ticket.id).unwrap().unwrap();
-        assert_eq!(loaded.id, ticket.id);
-        assert_eq!(state.list_tickets().unwrap().len(), 1);
-    }
 
     #[test]
     fn seen_keys_survive_reopen() {

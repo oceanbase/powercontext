@@ -33,7 +33,7 @@ use crate::model::Trigger;
 
 /// The engine, with the ports it drives.
 pub struct Engine<'a> {
-    pub repo: &'a mut dyn Repository,
+    pub repo: &'a dyn Repository,
     pub policy: &'a dyn Policy,
     pub scope: &'a dyn SourceScope,
     pub assessor: &'a dyn Assessor,
@@ -44,7 +44,7 @@ pub struct Engine<'a> {
 
 impl<'a> Engine<'a> {
     /// The context every part shares.
-    fn ctx(&mut self) -> Ctx<'_> {
+    fn ctx(&self) -> Ctx<'_> {
         Ctx {
             repo: self.repo,
             policy: self.policy,

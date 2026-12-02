@@ -1,10 +1,11 @@
 # pc-mate
 
 An always-on maintainer agent for a GitHub repository and Feishu conversations.
-It triages incoming feedback read-only, answers from a public PowerContext
-Scope, follows each reported problem as a case, implements an accepted task
-inside its own Git worktree, and can create a GitHub issue or comment only
-after a configured maintainer approves the exact text.
+It runs a supervisor over an agent: the supervisor takes messages in, waits
+for a thread to go quiet, assesses the burst, and hands accepted work to an
+agent that works inside its own Git worktree. The agent's report comes back
+as a reply in the conversation it came from. A GitHub issue or comment is
+still written only after a configured maintainer approves the exact text.
 
 This is an independent Rust sub-program at the repository root. It does not
 import the Python package, does not connect to PowerContext tables, and is not an
@@ -37,11 +38,15 @@ fresh installation replies to nothing and writes nothing.
 - Write access exists only inside a case's own Git worktree. The agent's working
   directory is that worktree, and the shared checkout is never a write target —
   not by the pipeline, not by `pc-mate run --write`.
-- An accepted bug/feature becomes a read-only implementation proposal and, when
-  `executor.enabled` is on, an implementation inside the case's own Git
-  worktree. The agent never writes to the shared checkout, and the bot never
-  pushes, opens a pull request or merges: the branch stays local until a person
-  publishes it.
+- An accepted bug/feature becomes a ticket. Its read-only stage reads the
+  repository and answers in prose; when `executor.enabled` is on, the write
+  stage implements it inside the case's own Git worktree. The agent never
+  writes to the shared checkout. The controller commits the result and, when
+  `executor.push` is on, pushes the branch to `git.remote` before the worktree
+  is removed. It never opens a pull request and never merges.
+- The bot only pushes a branch that carries an accepted, implemented task. The
+  push is the last step before the worktree goes away, so a push that fails
+  leaves the work on disk.
 - A problem is resolved only by an explicit confirmation carrying a version, an
   environment, an observation and an evidence reference. A merged PR, a closed
   issue or a release is progress and resolves nothing.
@@ -51,7 +56,7 @@ fresh installation replies to nothing and writes nothing.
 - Every GitHub issue, comment and label write is stored as a pending action
   whose approval binds the target, the exact text and the case version. The
   approval request is sent only to `feishu.approvalChat`.
-- Public proposal text never contains an approval token. The command is shown
+- Public reply text never contains an approval token. The command is shown
   only in the private approval chat.
 - Credentials stay in the process environment. The controller passes only an
   allowlisted environment to the agent and never writes secrets to state.
@@ -62,38 +67,93 @@ fresh installation replies to nothing and writes nothing.
 
 1. Poll open GitHub issues or consume Feishu `im.message.receive_v1` events.
 2. Skip self/bot messages, disallowed chats, ignored labels, and seen events.
-3. Read prepared evidence from the configured public PowerContext Scope. An
-   empty result is reported as insufficient evidence; the model is told not to
-   guess.
-4. Run a read-only agent in the checkout with `AGENTS.md`, keynotes, repository
-   docs, and a cached extract of `https://powercontext.oceanbase.io/`.
-5. Parse one JSON triage verdict into `bug_report`, `feature_request`,
-   `question`, or `other`.
-6. Observe, reply, or run the accepted path according to `triage.mode`.
-7. For an accepted bug/feature, run a second read-only analysis that names the
-   files to touch, the change and the risks, plus a durable lesson when found.
-8. When `executor.enabled` is on, give the case its own Git worktree under
+3. Take the message in. The supervisor stores it once and queues it for its
+   thread. A message is never answered twice.
+4. Wait for the thread to go quiet. Consecutive messages about one problem are
+   one problem, so they are assessed together after
+   `supervisor.batchWindowSeconds` of quiet (45 seconds by default).
+5. Assess the burst. The first step is still pc-mate's own four-way intent
+   analysis — `bug_report`, `feature_request`, `question`, or `other` — run
+   read-only in the checkout with `AGENTS.md`, keynotes, repository docs, and a
+   cached extract of `https://powercontext.oceanbase.io/`. The assessment also
+   decides the *mandate*: a listed person who addressed the agent makes an
+   explicit request, everything else worth assessing is inferred.
+6. Observe, answer in the conversation, or open a ticket according to
+   `triage.mode`. A decision that needs no work is answered where it was
+   asked; a decision that needs work opens a ticket and a case.
+7. Run the read-only stage of the ticket. The agent reads the repository and
+   answers in prose — this answer is the reply for a question.
+8. When the ticket may write, give it its own Git worktree under
    `stateDir/work/<case>` and a branch off `git.baseBranch` (the checkout's
    HEAD when it is unset), then run the agent there with write access. The
-   shared checkout stays read-only. The controller commits the result, saves
-   the patch, and records the branch, base and head in
-   `stateDir/cases/<case>/worktree.json`.
-9. Advance the case the message belongs to (`open → investigating →
+   shared checkout stays read-only.
+9. Read the report. The read stage answers in prose; the write stage reports in
+   a structured file, `.pc-mate/outcome.json`, in the worktree: the summary,
+   the state, the files it changed, the commands it ran, the lesson it learned,
+   the one question it needs answered, and when it wants to look at itself
+   again.
+10. A question in the report is asked in the conversation, and the ticket waits
+    for the answer. The worktree is kept, the answer is put in the prompt of
+    the next run, and the agent continues in the same directory.
+11. The controller commits the result and ends the worktree in a fixed order:
+    save the patch, push the branch, remove the worktree, delete the local
+    branch. A failure anywhere above leaves the worktree and the branch in
+    place.
+12. Advance the case the message belongs to (`open → investigating →
    waiting_reporter → resolved`). A case is keyed by the thread, so a follow-up
    continues it instead of opening a second one.
-10. On GitHub, a reply or filing becomes a pending action at the current case
+13. On GitHub, a reply or filing becomes a pending action at the current case
    version. The maintainer chat receives the exact bounded text and a plain
    `确认写入 <action-id> <token>` line.
-11. A configured maintainer approves; the service rechecks the token, the text
+14. A configured maintainer approves; the service rechecks the token, the text
     hash and the case version, persists `sending`, then sends once. A 4xx is a
     definite failure; a timeout or 5xx is `unknown`, and an interrupted `sending`
     action is never re-approved automatically.
-12. `确认解决 版本=… 环境=… 结果=… 证据=…` and the approval command are applied
+15. `确认解决 版本=… 环境=… 结果=… 证据=…` and the approval command are applied
     without a model call. A model deciding whether a problem is resolved is
     exactly what the RFC excludes. A command is read from the message the actor
     sent — the latest GitHub comment, or the Feishu message with its mention
     stripped — not from the title-and-body context the model sees, and
     `triage.mode: observe` declines both commands instead of applying them.
+
+## Architecture
+
+The loop is superagent's: a **supervisor** decides what should happen and an
+**agent** does it. The supervisor never edits code, and the agent never decides
+what to work on.
+
+```text
+message -> intake -> thread queue -> (quiet window) -> assessment -> mandate
+                                                                    |
+                          +-----------------------------------------+
+                          v
+                   ticket -> assignment -> agent -> report -> reply
+                                    |            |
+                                    |            +-- followupAfterSeconds -> re-check
+                                    +-- worktree -> commit -> push -> remove
+```
+
+The domain lives under `pc-mate/src/core/` (model, engine, intake, evaluations,
+tickets, assignments, replies, reasons, ports) and the ports' pc-mate
+implementations under `pc-mate/src/supervisor/` (policy, assessor, executor,
+outbox, repository, scope).
+
+Two things are pc-mate's own and stay that way:
+
+- The **first step of the assessment** is the four-way intent analysis the
+  project already had. Superagent's own classifier is not used.
+- The **agent runs in a Git worktree**, so the code it changes is never the
+  shared checkout's.
+
+The mandate decides what a ticket may do:
+
+- **Explicit** — a listed person who addressed the agent by name.
+- **Inferred** — everything else worth assessing: a remark from a listed
+  person, a report from anyone, a message from an unlisted person when
+  `triage.allowCommunity` is on.
+
+An explicit mandate may write; an inferred one may only implement when
+`triage.mode: auto` is on, and may only answer otherwise.
 
 ## State layout
 
@@ -102,7 +162,7 @@ stateDir/
 ├── state.db                 # SQLite: events, audit, cases, confirmations,
 │                            #         linked facts, pending actions
 ├── triage/<hash>.json       # verdict, reply id, mode, ticket id
-├── tickets/<id>/ticket.json # ticket, proposal, reply
+├── triage/<hash>.log.md     # the assessment's own log
 ├── tickets/<id>/log.md      # human-readable transition log
 ├── cases/<case>/worktree.json # branch, base, head, worktree directory
 ├── cases/<case>/worktree.patch # the committed change as a binary patch
@@ -112,7 +172,14 @@ stateDir/
 ├── keynotes.md              # active operational lessons
 ├── keynotes/history.jsonl   # add/bump/prune/no-lesson history
 ├── keynotes/archive.md      # stale or over-budget entries
-└── site-cache/              # readable official-site extracts
+├── site-cache/              # readable official-site extracts
+└── supervisor/              # the supervisor's own records
+    ├── triggers/            # every message taken in, by id
+    ├── dispositions/        # what was done with a thread's messages
+    ├── threads/             # one entry per conversation
+    ├── tickets/             # one entry per unit of work
+    ├── decisions/           # what the assessment decided
+    └── outbox/              # replies waiting to go out, and the ones that went
 ```
 
 `ls` and `cat` are enough to inspect the service, but the files are a mirror.
@@ -147,10 +214,9 @@ Useful inspection commands:
 ./pc-mate/target/release/pc-mate worktree remove <case-id>
 ```
 
-Manual `triage` keeps its records under `stateDir/manual` and does not send messages or queue external writes. It defaults to `reply` mode. `--mode auto` additionally asks for an
-implementation proposal, and with `executor.enabled` it also runs the
-implementation in a worktree under `stateDir/manual`. It still publishes
-nothing and changes nothing in the repository itself.
+Manual `triage` is the dry run of the first step: it runs the four-way intent
+analysis on one message and prints the verdict. It opens no ticket, sends no
+message, queues no external write and changes nothing in the repository.
 
 The scheduled keynotes prune only rewrites state under the state directory. It does
 not promote rules into `checkout/promoteTo`; running `keynotes prune` without
@@ -164,7 +230,8 @@ See `settings.example.yaml`. The important switches are:
   `run --write` command: the unattended paths either run read-only or run with
   write access in a worktree, and this runner cannot restrict its own tools.
 - `triage.mode`: `observe`, `reply`, or `auto`.
-- `triage.autoLabel`: when false, no label action is queued.
+- `triage.autoLabel`: kept so an existing settings file still loads. The supervisor no longer
+  queues a label, so this switch no longer has an effect.
 - `github.writeMode`: `off` for M1; `approved` for M2.
 - `github.maintainers`: GitHub logins allowed to resolve a case.
 - `feishu.maintainers`: Feishu `open_id` values allowed to resolve or approve.
@@ -178,11 +245,18 @@ See `settings.example.yaml`. The important switches are:
 - `powercontext.scopeId`, `powercontext.tokenEnv`: the public read-only Scope
   and the Principal token environment variable. Document search uses the knowledge-base plugin. Set
   `powercontext.includeDocuments: false` on installations that only provide built-in artifact families.
-- `proposal.enabled`: when false the bot stops after triage.
+- `proposal.enabled`: kept so an existing settings file still loads. The supervisor replaced
+  the proposal stage, so this switch no longer has an effect; `executor.enabled` is the switch
+  that stops the work before the write stage.
 - `executor.enabled`: when true an accepted task is implemented in its own Git
   worktree instead of stopping at the proposal. `executor.branchPrefix` names
   the branch (`pc-mate/` by default) and `git.baseBranch` the commit the
   worktree branches from; `null` uses the checkout's current HEAD.
+  `executor.push` (on by default) pushes the branch to `git.remote` before the
+  worktree and the local branch are removed.
+- `supervisor.enabled`: when false nothing is assessed on its own.
+  `supervisor.batchWindowSeconds` (45 by default) is the quiet period before
+  one thread's queued messages are assessed together.
 
 `pc-mate worktree list` shows every case worktree, and
 `pc-mate worktree remove <case-id>` removes one after saving whatever only it

@@ -22,6 +22,7 @@ use serde::Serialize;
 
 use crate::app::App;
 use crate::config::Settings;
+use crate::core::ports::Repository as _;
 use crate::keynotes::KeynotesManager;
 use crate::model::{short_hash, TriageMode, Trigger};
 use crate::runner::check_binary;
@@ -106,6 +107,8 @@ struct TriageArgs {
     actor: String,
     #[arg(long, default_value_t = 1)]
     number: u64,
+    /// The mode the dry run is recorded under. The dry run classifies the message and stops; it
+    /// never implements anything.
     #[arg(long, value_enum, default_value_t = ManualMode::Reply)]
     mode: ManualMode,
     #[arg(long)]
@@ -429,7 +432,11 @@ fn status(settings_path: &Path, json: bool) -> Result<()> {
     let settings = Settings::load(settings_path)?;
     let state = StateStore::open(settings.state_path())?;
     let triage = state.list_triage()?;
-    let tickets = state.list_tickets()?;
+    // The supervisor owns the tickets now; the older mirror under `stateDir/tickets` is no
+    // longer written.
+    let tickets = crate::supervisor::repository::FileRepository::new(&settings.state_path())
+        .ticket_list()
+        .unwrap_or_default();
     let keynotes = KeynotesManager::from_settings(&settings).stats(Utc::now())?;
     let last_github = state.read_meta::<serde_json::Value>("github")?;
     let store = crate::store::Store::open(&settings.state_path().join("state.db"))?;
@@ -551,9 +558,9 @@ async fn triage(settings_path: &Path, args: TriageArgs) -> Result<()> {
         println!("category: {}", outcome.triage.verdict.category.as_str());
         println!("decision: {}", outcome.triage.verdict.decision.as_str());
         println!("confidence: {:.2}", outcome.triage.verdict.confidence);
-        println!("replied: {}", outcome.replied);
-        if let Some(ticket) = &outcome.ticket {
-            println!("ticket: {} ({:?})", ticket.id, ticket.state);
+        println!("replied: {}", outcome.triage.replied);
+        if let Some(ticket) = &outcome.triage.ticket_id {
+            println!("ticket: {ticket}");
         }
         if !outcome.triage.verdict.analysis.trim().is_empty() {
             println!("\n{}", outcome.triage.verdict.analysis.trim());

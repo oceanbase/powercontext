@@ -254,12 +254,13 @@ pub fn is_human_login(login: &str) -> bool {
     !login.ends_with("[bot]") && !login.is_empty()
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TriageCategory {
     BugReport,
     FeatureRequest,
     Question,
+    #[default]
     Other,
 }
 
@@ -274,7 +275,7 @@ impl TriageCategory {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TriageDecision {
     Implement,
@@ -282,6 +283,7 @@ pub enum TriageDecision {
     Decline,
     NeedsInfo,
     Duplicate,
+    #[default]
     Ignore,
 }
 
@@ -373,7 +375,7 @@ impl ConfidenceGate {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct TriageVerdict {
     pub category: TriageCategory,
     pub decision: TriageDecision,
@@ -446,6 +448,16 @@ pub enum TriageMode {
     Auto,
 }
 
+impl TriageMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Observe => "observe",
+            Self::Reply => "reply",
+            Self::Auto => "auto",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TriageRecord {
     pub trigger_id: String,
@@ -487,41 +499,6 @@ pub struct ReplyRecord {
     pub id: Option<String>,
     pub text: String,
     pub at: DateTime<Utc>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Ticket {
-    pub id: String,
-    pub trigger: Trigger,
-    pub verdict: TriageVerdict,
-    pub state: TicketState,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub report: Option<AgentReport>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reply: Option<ReplyRecord>,
-}
-
-impl Ticket {
-    pub fn new(trigger: Trigger, verdict: TriageVerdict) -> Self {
-        let now = Utc::now();
-        Self {
-            id: ticket_id(&trigger.id),
-            trigger,
-            verdict,
-            state: TicketState::Triaged,
-            created_at: now,
-            updated_at: now,
-            report: None,
-            reply: None,
-        }
-    }
-
-    pub fn touch(&mut self, state: TicketState) {
-        self.state = state;
-        self.updated_at = Utc::now();
-    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

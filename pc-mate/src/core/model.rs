@@ -277,6 +277,12 @@ impl Mandate {
     /// the assessment that produced it says the work is an implementation; every other inferred
     /// mandate is read-only, and a worker that needs to write must ask.
     pub fn allows_write(&self) -> bool {
+        // The answer scope is read-only by construction: the analysis that produced it said the
+        // work is an answer, not a change. This is pc-mate's own scope — superagent has no way to
+        // ask a question — so the rule belongs here rather than in the ported policy.
+        if self.scope == SCOPE_TRIAGE_ANSWER {
+            return false;
+        }
         self.strength == Strength::Explicit || self.scope == SCOPE_TRIAGE_IMPLEMENT
     }
 }
@@ -971,10 +977,12 @@ mod tests {
 
     #[test]
     fn an_explicit_mandate_may_write_but_an_inferred_one_only_for_an_implementation() {
-        assert!(mandate(Strength::Explicit, SCOPE_TRIAGE_ANSWER).allows_write());
+        assert!(mandate(Strength::Explicit, SCOPE_TRIAGE_IMPLEMENT).allows_write());
         assert!(mandate(Strength::Inferred, SCOPE_TRIAGE_IMPLEMENT).allows_write());
         // An inferred assessment that is not an implementation stays read-only.
         assert!(!mandate(Strength::Inferred, SCOPE_TRIAGE_ANSWER).allows_write());
+        // An answer is an answer, whoever asked for it.
+        assert!(!mandate(Strength::Explicit, SCOPE_TRIAGE_ANSWER).allows_write());
     }
 
     #[test]

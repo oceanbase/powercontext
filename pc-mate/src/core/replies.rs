@@ -235,6 +235,7 @@ fn answer(ctx: &Ctx, request: &ReplyRequest) -> CoreResult<Reply> {
         _ => asker
             .as_ref()
             .map(|asker| asker.channel.clone())
+            .or_else(|| trigger.as_ref().map(|trigger| trigger.channel.clone()))
             .or_else(|| ticket.as_ref().and_then(source_channel))
             .ok_or_else(|| CoreError::new("no_channel"))?,
     };

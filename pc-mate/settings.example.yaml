@@ -108,6 +108,8 @@ triage:
   enabled: true
   mode: observe              # observe | reply | auto
   categories: [bug_report, feature_request, question]
+  # Kept so an existing configuration file still loads. The supervisor no longer queues a
+  # label, so this switch has no effect.
   autoLabel: false
   allowCommunity: true
   # Caps the analysis text in a reply. Approval text is sent separately to approvalChat and is
@@ -120,18 +122,32 @@ triage:
   websiteMaxChars: 20000
   keynotesSummaryEntries: 20
 
-# The read-only proposal stage: the agent analyses the accepted report and names the files to
-# touch. Set enabled: false to stop after triage instead.
+# Kept so an existing configuration file still loads. The supervisor replaced the proposal
+# stage: the ticket's read-only stage answers in prose, and `executor.enabled` decides whether
+# the write stage runs. This switch no longer has an effect.
 proposal:
   enabled: true
 
 # The code-execution stage. An accepted bug/feature runs the agent with write access inside its own
 # Git worktree under `stateDir/work/<case>`; the shared checkout stays read-only. The controller
-# commits the result and keeps the branch local — pushing, opening a pull request and merging stay
-# manual. Only `triage.mode: auto` reaches this stage.
+# commits the result. Only `triage.mode: auto` reaches this stage.
 executor:
   enabled: true
   branchPrefix: pc-mate/
+  # When true the branch is pushed to `git.remote` before its worktree and local branch are
+  # removed. The order is fixed: the patch is saved first, then the branch is pushed, then the
+  # worktree is removed, then the local branch is deleted. A push that fails leaves the worktree
+  # and the branch in place, so nothing is lost.
+  push: true
+
+# The supervisor: the loop that turns a message into work and work into an answer. When disabled,
+# nothing is assessed on its own.
+supervisor:
+  enabled: true
+  # The quiet period, in seconds, before one thread's queued messages are assessed together.
+  # Consecutive messages about one problem are one problem; a longer window reads better and
+  # answers slower.
+  batchWindowSeconds: 45
 
 keynotes:
   enabled: true
