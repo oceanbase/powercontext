@@ -201,6 +201,9 @@ pub struct FeishuConfig {
     pub direct_messages: bool,
     pub bot_id: String,
     pub app_id: String,
+    /// Bot display name used to recognise a group mention when the event source
+    /// flattens the payload and drops Feishu's structured `mentions` array.
+    pub bot_name: String,
     pub allowed: Vec<String>,
     /// Feishu open_id values allowed to resolve cases and approve writes.
     pub maintainers: Vec<String>,
@@ -217,6 +220,7 @@ impl Default for FeishuConfig {
             direct_messages: true,
             bot_id: String::new(),
             app_id: String::new(),
+            bot_name: String::new(),
             allowed: Vec::new(),
             maintainers: Vec::new(),
             approval_chat: String::new(),

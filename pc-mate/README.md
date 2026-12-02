@@ -148,6 +148,10 @@ See `settings.example.yaml`. The important switches are:
 - `github.writeMode`: `off` for M1; `approved` for M2.
 - `github.maintainers`: GitHub logins allowed to resolve a case.
 - `feishu.maintainers`: Feishu `open_id` values allowed to resolve or approve.
+- `feishu.botName`: the bot display name, for example `ClawBot`. Some event
+  transports flatten the callback and drop the structured `mentions` array. When
+  this is set, a group message that addresses the bot by name is still accepted
+  as an explicit `@` mention.
 - `feishu.approvalChat`: the private chat that receives exact write requests.
   Its messages are accepted without an `@` mention, so the approval command is
   not lost when the group does not address the bot.

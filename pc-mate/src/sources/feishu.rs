@@ -153,12 +153,13 @@ impl FeishuSource {
             .ok_or_else(|| anyhow!("Feishu trigger has no message id"))?;
         let key = short_hash(&format!("{}:{}", trigger.id, text));
         let args = reply_args(trigger.channel.direct, &trigger.actor, message_id, &key);
+        let body = reply_body(trigger.channel.direct, &trigger.actor, text, &key);
         let output = run_command(
             &self.config.cli,
             &args,
             &self.checkout,
             Some(&self.env),
-            Some(text),
+            Some(&body),
             Duration::from_secs(60),
         )
         .await
@@ -182,13 +183,14 @@ impl FeishuSource {
     /// does not require the GitHub approval it is asking for.
     pub async fn send_to_chat(&self, chat_id: &str, text: &str) -> Result<Option<String>> {
         let key = short_hash(&format!("approval:{chat_id}:{text}"));
-        let args = chat_args(chat_id, &key);
+        let args = chat_args(chat_id);
+        let body = chat_body(chat_id, text, &key);
         let output = run_command(
             &self.config.cli,
             &args,
             &self.checkout,
             Some(&self.env),
-            Some(text),
+            Some(&body),
             Duration::from_secs(60),
         )
         .await
@@ -232,54 +234,75 @@ impl Drop for FeishuEventStream {
     }
 }
 
-/// The payload itself must never be an argv value: lark-cli treats a leading `@path` as a file
-/// reference and would publish any file under the checkout. `-` plus stdin keeps untrusted text
-/// out of `@path` expansion and out of the process list.
-fn reply_args(direct: bool, actor: &str, message_id: &str, key: &str) -> Vec<String> {
+/// The payload itself must never be an argv value: a leading `@path` would be expanded by the CLI
+/// into a file read. Use the generic API with `--data -` so the body arrives on stdin; the shortcut
+/// flags such as `--markdown -` are not stdin markers and would publish the literal dash.
+fn reply_args(direct: bool, _actor: &str, message_id: &str, _key: &str) -> Vec<String> {
     if direct {
         vec![
-            "im".into(),
-            "+messages-send".into(),
+            "api".into(),
+            "POST".into(),
+            "/open-apis/im/v1/messages".into(),
             "--as".into(),
             "bot".into(),
-            "--user-id".into(),
-            actor.to_string(),
-            "--markdown".into(),
+            "--params".into(),
+            "{\"receive_id_type\":\"open_id\"}".into(),
+            "--data".into(),
             "-".into(),
-            "--idempotency-key".into(),
-            format!("pc-mate-{key}"),
         ]
     } else {
         vec![
-            "im".into(),
-            "+messages-reply".into(),
+            "api".into(),
+            "POST".into(),
+            format!("/open-apis/im/v1/messages/{message_id}/reply"),
             "--as".into(),
             "bot".into(),
-            "--message-id".into(),
-            message_id.to_string(),
-            "--markdown".into(),
+            "--data".into(),
             "-".into(),
-            "--reply-in-thread".into(),
-            "--idempotency-key".into(),
-            format!("pc-mate-{key}"),
         ]
     }
 }
 
-fn chat_args(chat_id: &str, key: &str) -> Vec<String> {
+fn reply_body(direct: bool, actor: &str, text: &str, key: &str) -> String {
+    let content = serde_json::json!({
+        "zh_cn": {"content": [[{"tag": "md", "text": text}]]}
+    })
+    .to_string();
+    let mut body = serde_json::json!({
+        "msg_type": "post",
+        "content": content,
+        "uuid": format!("pc-mate-{key}"),
+    });
+    if direct {
+        body["receive_id"] = serde_json::json!(actor);
+    }
+    // Group replies must land in the chat timeline. Feishu's reply_in_thread=true hides the
+    // response in a side thread, which users experience as "the bot did not answer".
+    body.to_string()
+}
+
+fn chat_args(_chat_id: &str) -> Vec<String> {
     vec![
-        "im".into(),
-        "+messages-send".into(),
+        "api".into(),
+        "POST".into(),
+        "/open-apis/im/v1/messages".into(),
         "--as".into(),
         "bot".into(),
-        "--chat-id".into(),
-        chat_id.to_string(),
-        // Plain text: the body is untrusted model output and must not become a rendered link.
-        "--text".into(),
+        "--params".into(),
+        "{\"receive_id_type\":\"chat_id\"}".into(),
+        "--data".into(),
         "-".into(),
-        "--idempotency-key".into(),
-        format!("pc-mate-{key}"),
     ]
+}
+
+fn chat_body(chat_id: &str, text: &str, key: &str) -> String {
+    serde_json::json!({
+        "receive_id": chat_id,
+        "msg_type": "text",
+        "content": serde_json::json!({"text": text}).to_string(),
+        "uuid": format!("pc-mate-{key}"),
+    })
+    .to_string()
 }
 
 pub fn parse_event(value: &Value, config: &FeishuConfig) -> Option<Trigger> {
@@ -353,6 +376,7 @@ pub fn parse_event(value: &Value, config: &FeishuConfig) -> Option<Trigger> {
         .get("message_id")
         .or_else(|| event.get("message_id"))
         .and_then(Value::as_str)?;
+    let raw = extract_text(message.get("content").or_else(|| event.get("content")));
     let mentions = message
         .get("mentions")
         .or_else(|| event.get("mentions"))
@@ -368,13 +392,20 @@ pub fn parse_event(value: &Value, config: &FeishuConfig) -> Option<Trigger> {
             (!config.bot_id.is_empty() && id.eq_ignore_ascii_case(&config.bot_id))
                 || (!config.app_id.is_empty() && id.eq_ignore_ascii_case(&config.app_id))
         });
+    // Some event transports (notably `lark-cli event consume`) flatten the callback and drop the
+    // structured `mentions` array. Fall back to the configured display name in the rendered text;
+    // it is still an explicit @-address, so this does not widen ingestion to unaddressed messages.
+    let addressed_by_display_name = bot_identity
+        && !config.bot_name.trim().is_empty()
+        && raw
+            .to_ascii_lowercase()
+            .contains(&format!("@{}", config.bot_name.trim().to_ascii_lowercase()));
     // RFC 2919 L92 excludes full group ingestion. There is no switch to widen this: an unaddressed
     // message in a group is not a trigger, and the only ways in are a mention or a direct message.
-    if !direct && !mentioned && !approval_chat {
+    if !direct && !mentioned && !addressed_by_display_name && !approval_chat {
         return None;
     }
 
-    let raw = extract_text(message.get("content").or_else(|| event.get("content")));
     // The command is read from the message with the bot's own structured mention removed, before
     // `@_user_1` becomes a display name. Expanding first breaks parsing whenever that name has a
     // space: `@PC Mate 确认写入 …` loses only `@PC` and the rest is sent to model triage.
@@ -401,6 +432,15 @@ pub fn parse_event(value: &Value, config: &FeishuConfig) -> Option<Trigger> {
         }
         text
     });
+    // Flattened events have no structured mention to strip, so remove the leading @Name here.
+    let command = if addressed_by_display_name && !mentioned {
+        command
+            .replacen(&format!("@{}", config.bot_name.trim()), "", 1)
+            .trim_start()
+            .to_string()
+    } else {
+        command
+    };
     if !direct
         && !mentioned
         && approval_chat
@@ -423,7 +463,7 @@ pub fn parse_event(value: &Value, config: &FeishuConfig) -> Option<Trigger> {
     }
     if !direct {
         let lower = text.to_ascii_lowercase();
-        let addressed_by_name = bot_identity
+        let addressed_by_mention_name = bot_identity
             && mentions.iter().any(|mention| {
                 mention
                     .get("name")
@@ -434,7 +474,8 @@ pub fn parse_event(value: &Value, config: &FeishuConfig) -> Option<Trigger> {
                     })
                     .unwrap_or(false)
             });
-        if !mentioned && !addressed_by_name && !approval_chat {
+        if !mentioned && !addressed_by_mention_name && !addressed_by_display_name && !approval_chat
+        {
             return None;
         }
     }
@@ -471,7 +512,7 @@ pub fn parse_event(value: &Value, config: &FeishuConfig) -> Option<Trigger> {
         &text,
         at,
         direct,
-        direct || mentioned,
+        direct || mentioned || addressed_by_display_name,
         url,
         root_id,
         Some(command.trim().to_string()).filter(|command| !command.is_empty()),
@@ -537,6 +578,25 @@ mod tests {
             name: "team".into(),
         }];
         config
+    }
+
+    #[test]
+    fn flattened_group_event_with_display_name_only_is_accepted() {
+        let mut config = config();
+        config.bot_name = "ClawBot".into();
+        let event = serde_json::json!({
+            "type": "im.message.receive_v1",
+            "chat_id": "oc_team",
+            "chat_type": "group",
+            "message_type": "text",
+            "message_id": "om_flat",
+            "sender_id": "ou_alice",
+            "content": "@ClawBot hello",
+            "create_time": "1790000000000"
+        });
+        let trigger = parse_event(&event, &config).unwrap();
+        assert_eq!(trigger.command_text(), "hello");
+        assert!(trigger.addressed);
     }
 
     #[test]
@@ -766,11 +826,16 @@ mod tests {
     #[test]
     fn reply_payloads_are_read_from_stdin_not_argv() {
         let reply = reply_args(false, "ou_alice", "om_3", "key");
-        let markdown = reply.iter().position(|arg| arg == "--markdown").unwrap();
-        assert_eq!(reply[markdown + 1], "-");
+        let data = reply.iter().position(|arg| arg == "--data").unwrap();
+        assert_eq!(reply[data + 1], "-");
 
-        let chat = chat_args("oc_approvals", "key");
-        let text = chat.iter().position(|arg| arg == "--text").unwrap();
-        assert_eq!(chat[text + 1], "-");
+        let chat = chat_args("oc_approvals");
+        let data = chat.iter().position(|arg| arg == "--data").unwrap();
+        assert_eq!(chat[data + 1], "-");
+
+        let body = reply_body(false, "ou_alice", "hello **world**", "key");
+        let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(parsed["msg_type"], "post");
+        assert!(parsed["reply_in_thread"].is_null());
     }
 }

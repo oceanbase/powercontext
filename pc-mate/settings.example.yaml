@@ -84,6 +84,7 @@ feishu:
   directMessages: true
   botId: ""
   appId: ""
+  botName: ""                # bot display name; used when the event source drops `mentions`
   allowed: []
   maintainers: []              # Feishu open_id values allowed to resolve or approve
   # M2 uses this private chat for approval requests. It carries the exact write text and the
