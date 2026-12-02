@@ -427,7 +427,23 @@ test.each(["success", "failure"] as const)(
       );
       vi.mocked(desktopApi.selectScope).mockResolvedValueOnce(selected);
     } else {
-      vi.mocked(desktopApi.check).mockRejectedValueOnce({ code: "network" });
+      const failedReport = {
+        ...checked.active.report,
+        compatibilityVerified: false,
+        liveness: {
+          value: null,
+          error: {
+            code: "network" as const,
+            requestId: null,
+            dispatched: false,
+          },
+        },
+      };
+      vi.mocked(desktopApi.check).mockResolvedValueOnce({
+        ...checked,
+        active: { ...checked.active, report: failedReport },
+        reports: [failedReport],
+      });
       vi.mocked(desktopApi.state).mockResolvedValueOnce({
         ...saved,
         generation: 2,
@@ -449,12 +465,11 @@ test.each(["success", "failure"] as const)(
       within(dialog).getByLabelText("Credential"),
       "fixture-token",
     );
-    await user.selectOptions(
-      within(dialog).getByRole("combobox", {
+    expect(
+      within(dialog).queryByRole("combobox", {
         name: "Verified compatibility profile",
       }),
-      "qualified",
-    );
+    ).toBeNull();
     await user.click(
       within(dialog).getByRole("button", { name: "Confirm and connect" }),
     );

@@ -137,7 +137,8 @@ export const connectionMessages = {
     scopeHint: "选择只影响此桌面，不创建范围或修改 Agent 绑定。",
     noConnection: "连接并明确启用服务后，才能选择范围。",
     noCompatibility: "请选择已验证的兼容配置并重新检查连接。",
-    compatibility_unverified: "请选择已验证的兼容配置并重新检查连接。",
+    compatibility_unverified:
+      "这个 Desktop 版本无法验证服务支持的操作。请检查服务地址和版本。",
     not_connected: "请先启用连接。",
     scope_required: "请先选择精确范围。",
     error: "操作未完成，请检查连接或输入。",
@@ -304,7 +305,7 @@ export const connectionMessages = {
     noCompatibility:
       "Select a verified compatibility profile and check the connection again.",
     compatibility_unverified:
-      "Select a verified compatibility profile and check the connection again.",
+      "This version of Desktop could not verify the Server's supported operations. Check the address and version.",
     not_connected: "Activate a connection first.",
     scope_required: "Select an exact scope first.",
     error: "The operation did not complete. Check the connection or input.",
