@@ -319,7 +319,7 @@ async def _wait_until_listening(process, port):
 
 @pytest.mark.anyio
 async def test_legacy_gateway_destination_configuration_still_starts():
-    """Legacy URL settings permit diagnostic startup without authorizing unbound model sends."""
+    """Legacy URL settings remain accepted without opting in to target binding."""
     port = _free_port()
     environment = {key: value for key, value in os.environ.items() if not key.startswith("PC_GATEWAY_")}
     environment["PC_GATEWAY_LISTEN"] = f"127.0.0.1:{port}"
@@ -347,7 +347,7 @@ async def test_legacy_gateway_destination_configuration_still_starts():
     [
         # A non-loopback listener must carry a client key (1.6.0 semantics).
         (None, "core-token", "0.0.0.0", "PC_GATEWAY_API_KEY is required"),  # noqa: S104 - non-loopback listener is the point
-        # When both credentials are configured they must differ.
+        # Required mode rejects shared credentials; compatible mode retains them.
         ("same-token", "same-token", "127.0.0.1", "must differ"),
     ],
 )
@@ -374,8 +374,8 @@ async def test_gateway_rejects_unsafe_credentials_before_listening(gateway_key, 
 
 
 @pytest.mark.anyio
-async def test_gateway_starts_for_diagnostics_without_a_core_token():
-    """Missing Core credentials permit diagnostic startup, with model routes paused."""
+async def test_gateway_starts_without_a_core_token():
+    """A missing Core token does not introduce a startup requirement."""
     port = _free_port()
     environment = {key: value for key, value in os.environ.items() if not key.startswith("PC_GATEWAY_")}
     environment["PC_GATEWAY_LISTEN"] = f"127.0.0.1:{port}"

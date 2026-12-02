@@ -258,7 +258,6 @@ async fn main() {
             tracing::warn!("PC_GATEWAY_DEGRADE=passthrough is inactive in required target binding mode; sends pause if Core is unavailable");
             pc_gateway_core::DegradePolicy::Pause
         } else {
-            tracing::warn!("PC_GATEWAY_DEGRADE=passthrough requested; only a confirmed non-enforcing Core permits memory-free degraded sends");
             pc_gateway_core::DegradePolicy::PassthroughWithoutMemory
         }
     } else {
@@ -350,6 +349,13 @@ async fn main() {
         TargetPosture::Compatible
     };
     let degradation_allowed = capabilities.as_ref().is_some_and(|caps| !caps.enforcing);
+    if degrade == pc_gateway_core::DegradePolicy::PassthroughWithoutMemory {
+        if degradation_allowed {
+            tracing::warn!("PC_GATEWAY_DEGRADE=passthrough permits memory-free fallback only when Core is unavailable; explicit Core denials remain blocked");
+        } else {
+            tracing::warn!("PC_GATEWAY_DEGRADE=passthrough is not in effect: Core protection is enforcing or unverified; model requests still require Core approval");
+        }
+    }
     let sediment = matches!(std::env::var("PC_GATEWAY_SEDIMENT").as_deref(), Ok("on"));
     let capture_batch = capabilities
         .as_ref()

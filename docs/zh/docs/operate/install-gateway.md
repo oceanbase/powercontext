@@ -128,7 +128,7 @@ Server 的数据库维护要求需要单独遵循。保留旧二进制以便回�
 
 required 模式无法确认能力或身份时拒绝启动，包括超时、探测被拒绝和响应格式错误。首次发送与重试的每次准入都必须返回有效 endpoint 和匹配的渲染协议；缺少目标信息时绝不回退到 Gateway URL。该模式忽略普通 `PC_GATEWAY_UPSTREAM_URL*` 配置。订阅凭据仍受固定目标约束。Claude CLI 仅在 compatible 模式且已确认 Core 不强制保护时可用；其不可观察的内部发送无法满足 required 绑定。
 
-`PC_GATEWAY_DEGRADE=passthrough` 仅在 compatible 模式、且启动发现确认 Core 不强制保护时保留现有无记忆降级。它不会绕过 Core 的明确拒绝或格式错误的裁决。required 模式将其按 pause 处理并告警。未知或空的目标绑定配置属于配置错误。
+`PC_GATEWAY_DEGRADE=passthrough` 仅在 compatible 模式、且启动发现确认 Core 不强制保护时保留现有无记忆降级。它不会绕过 Core 的明确拒绝或格式错误的裁决。启动告警会根据探测到的 Core 保护状态，明确说明本次是否允许该降级或该配置未生效。required 模式将其按 pause 处理并告警。未知或空的目标绑定配置属于配置错误。
 
 模型 HTTP 请求继续继承环境代理，包括绕过规则。`PC_GATEWAY_UPSTREAM_PROXY=direct` 禁止继承；显式代理 URL 则选择一个受信代理。存在代理配置时启动会告警，但不记录配置值；存在配置不证明某次请求实际经过代理。目标绑定不批准代理，也不证明仅 endpoint 收到数据。HTTP 代理可以接收模型正文和服务商凭据；HTTPS CONNECT 代理通常观察目标元数据，拦截式代理则可观察解密流量。Core HTTP RPC 继续直连。
 

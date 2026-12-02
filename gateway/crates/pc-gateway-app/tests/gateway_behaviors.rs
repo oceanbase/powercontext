@@ -2183,7 +2183,7 @@ async fn prefix_extraction_defaults_on_but_respects_off_and_subscription_boundar
 #[test]
 fn degrade_setting_is_accepted_for_backward_compatibility() {
     // v1.6.0 接受 PC_GATEWAY_DEGRADE；#2630 曾把任何非空值变成启动失败。
-    // 平滑升级要求这些部署仍能启动：pause/空保持原行为，passthrough 告警后按 pause 处理。
+    // 平滑升级保留旧配置值；passthrough 是否生效取决于 Core 已确认的保护状态。
     for degrade in [
         "pause",
         "",
@@ -2595,4 +2595,176 @@ printf '%s\n' '{"type":"result","result":"compatible-cli-ok","is_error":false}'
     assert!(gateway.peers.sent.lock().unwrap().is_empty());
     drop(gateway);
     std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[tokio::test]
+async fn compatible_passthrough_warning_reflects_discovered_core_protection() {
+    for enforcing in [false, true] {
+        let gateway = Gateway::start_with_binding(
+            vec![Reply::fixture("fantasy_chat_simple", 0)],
+            None,
+            &[("PC_GATEWAY_DEGRADE", "passthrough")],
+            enforcing,
+            false,
+            false,
+        )
+        .await;
+        let response = gateway
+            .post(
+                "chat/completions",
+                &json!({
+                    "model":"fixture", "messages":[{"role":"user","content":"hi"}]
+                }),
+            )
+            .await;
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        let log = std::fs::read_to_string(&gateway.log).unwrap();
+        let expected = if enforcing {
+            "PC_GATEWAY_DEGRADE=passthrough is not in effect"
+        } else {
+            "PC_GATEWAY_DEGRADE=passthrough permits memory-free fallback only when Core is unavailable"
+        };
+        assert!(log.contains(expected), "{log}");
+        assert_eq!(
+            log.matches("PC_GATEWAY_DEGRADE=passthrough").count(),
+            1,
+            "{log}"
+        );
+        assert!(!log.contains("provider-test-key"), "{log}");
+        assert_eq!(gateway.peers.sent.lock().unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn compatible_passthrough_never_overrides_an_explicit_denial() {
+    let gateway = Gateway::start_with_binding(
+        vec![],
+        Some(("before_send", "withhold")),
+        &[("PC_GATEWAY_DEGRADE", "passthrough")],
+        false,
+        false,
+        false,
+    )
+    .await;
+    let response = gateway
+        .post(
+            "chat/completions",
+            &json!({
+                "model":"fixture", "messages":[{"role":"user","content":"hi"}]
+            }),
+        )
+        .await;
+    assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
+    assert!(gateway.peers.sent.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn proxy_configuration_warnings_are_redacted_and_respect_direct_override() {
+    for (settings, warning) in [
+        (
+            vec![
+                (
+                    "HTTP_PROXY",
+                    "http://proxy-user:proxy-secret@proxy.invalid:3128",
+                ),
+                ("NO_PROXY", "*"),
+            ],
+            Some("inherit environment proxy configuration subject to bypass rules"),
+        ),
+        (
+            vec![
+                (
+                    "HTTP_PROXY",
+                    "http://proxy-user:proxy-secret@proxy.invalid:3128",
+                ),
+                ("PC_GATEWAY_UPSTREAM_PROXY", "direct"),
+            ],
+            None,
+        ),
+        (
+            vec![(
+                "PC_GATEWAY_UPSTREAM_PROXY",
+                "http://proxy-user:proxy-secret@proxy.invalid:3128",
+            )],
+            Some("use an explicitly configured trusted proxy"),
+        ),
+    ] {
+        let gateway =
+            Gateway::start_with_binding(vec![], None, &settings, false, false, false).await;
+        let log = std::fs::read_to_string(&gateway.log).unwrap();
+        if let Some(warning) = warning {
+            assert_eq!(log.matches(warning).count(), 1, "{log}");
+        } else {
+            assert!(!log.contains("proxy configuration"), "{log}");
+            assert!(!log.contains("configured trusted proxy"), "{log}");
+        }
+        for sensitive in [
+            "proxy-user",
+            "proxy-secret",
+            "proxy.invalid",
+            "core-test-key",
+            "provider-test-key",
+        ] {
+            assert!(!log.contains(sensitive), "{log}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn compatible_passthrough_keeps_model_access_when_non_enforcing_core_disconnects() {
+    let destination = Arc::new(Peers {
+        replies: Mutex::new(vec![Reply::fixture("fantasy_chat_simple", 0)].into()),
+        ..Default::default()
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!(
+        "http://{}/v1/chat/completions",
+        listener.local_addr().unwrap()
+    );
+    let app = Router::new()
+        .route("/v1/chat/completions", post(upstream))
+        .with_state(destination.clone());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let gateway = Gateway::start_with_binding(
+        vec![],
+        None,
+        &[
+            ("PC_GATEWAY_DEGRADE", "passthrough"),
+            ("PC_GATEWAY_UPSTREAM_URL_CHAT", &url),
+            ("PC_GATEWAY_STEERING", "off"),
+        ],
+        false,
+        false,
+        false,
+    )
+    .await;
+    gateway.server.abort();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !gateway.server.is_finished() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let response = gateway
+        .post(
+            "chat/completions",
+            &json!({
+                "model":"fixture", "messages":[{"role":"user","content":"hi"}]
+            }),
+        )
+        .await;
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        response.headers()["x-pc-degraded"],
+        "passthrough_without_memory"
+    );
+    let sent = destination.sent.lock().unwrap();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].0["authorization"], "Bearer provider-test-key");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&sent[0].1).unwrap()["messages"],
+        json!([{"role":"user", "content":"hi"}])
+    );
+    server.abort();
 }
