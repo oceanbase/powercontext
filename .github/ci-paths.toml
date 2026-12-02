@@ -22,9 +22,13 @@ ignore = [
 
 [suites]
 
-knowledge_base = ["frontend/knowledge-base/**", "plugins/knowledge-base/**", "tests/knowledge_base/**", "tests/e2e/test_knowledge_base*.py"]
+knowledge_base = ["evaluation/knowledge_base/**", "frontend/knowledge-base/**", "plugins/knowledge-base/**", "tests/knowledge_base/**", "tests/e2e/test_knowledge_base*.py"]
 
 gateway = ["gateway/**", ".github/workflows/gateway.yml", "tests/e2e/gateway_tck.py", "tests/e2e/test_gateway_authentication.py", "tests/e2e/test_gateway_http1_lifecycle.py"]
+
+# PC-Mate is an independent Rust workspace inside this repository; it is not built by the Python
+# package, the Gateway, or the Desktop workspaces.
+pc-mate = ["pc-mate/**", ".github/workflows/pc-mate.yml"]
 
 helm = ["deploy/helm/**", "tests/test_helm*.py", "tests/e2e/helm_*.py"]
 tests = [
@@ -264,7 +268,7 @@ suites = ["upgrade", "packaging"]
 # A selected scope must produce successful root jobs, not silent skips.
 # Main's result gate consumes this contract; reusable workflows own their children.
 [checks]
-knowledge_base = ["knowledge-base"]
+knowledge_base = ["knowledge-base", "knowledge-base-evaluation"]
 helm = ["helm"]
 tests = ["tests", "windows-unit-portability"]
 evaluation = ["evaluation-tests"]
@@ -297,6 +301,8 @@ release_schema = ["release-schema"]
 seekdb_lock = ["seekdb-lock"]
 skill_guidance = ["skill-guidance"]
 gateway = ["gateway-validation"]
+# Every scope must name the caller job that reports its result, or the preflight refuses to run.
+pc-mate = ["pc-mate-validation"]
 
 # Native prerequisites join the result gate only on scheduled or manual runs.
 [nightly_checks]
@@ -304,5 +310,5 @@ upgrade = ["seekdb-managed-startup"]
 
 # Changes to unrelated root dependencies do not select the optional plugin suite.
 [dependency_suites.knowledge_base]
-extras = ["knowledge-base"]
+extras = ["knowledge-base", "knowledge-base-formats"]
 groups = ["knowledge-base-tests"]

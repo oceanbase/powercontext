@@ -15,7 +15,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
@@ -31,6 +31,7 @@ const ENV_KEYS = [
   'POWERCONTEXT_OPENCODE_FLUSH_ON_CAPTURE',
   'POWERCONTEXT_OPENCODE_ACTIVATION_PROBE_PATH',
   'POWERCONTEXT_OPENCODE_ACTIVATION_PROBE_NONCE',
+  'OPENCODE_CONFIG_DIR',
 ] as const
 
 function pluginInput(sessionDirectories: Map<string, string> = new Map([['session-1', '/tmp/project']])) {
@@ -155,6 +156,51 @@ describe('PowerContextPlugin', () => {
       'http://127.0.0.1:8000/v1/sources/content',
     ])
     expect(calls[1]?.body).toMatchObject({ scope_id: 'project:test', content: 'continue the parser work' })
+  })
+
+  it('authenticates with the credential that setup saved for the Server', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'powercontext-opencode-credential-'))
+    process.env.OPENCODE_CONFIG_DIR = directory
+    process.env.POWERCONTEXT_OPENCODE_BASE_URL = 'http://127.0.0.1:8000'
+    process.env.POWERCONTEXT_OPENCODE_SCOPE_ID = 'project:test'
+    process.env.POWERCONTEXT_OPENCODE_PROMPT_RECALL = 'false'
+    const credentials = join(directory, 'powercontext', 'credentials.json')
+    const calls: Array<{ url: string; authorization: string | null }> = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+      const authorization = new Headers(init.headers).get('Authorization')
+      calls.push({ url, authorization })
+      if (authorization !== 'Bearer saved-token') return Response.json({ detail: 'unauthorized' }, { status: 401 })
+      const body = init.body ? JSON.parse(String(init.body)) : undefined
+      return bindingResponse(url, body) ?? Response.json({ position: 7 }, { status: 202 })
+    }))
+    async function sendPrompt(): Promise<void> {
+      const hooks = await PowerContextPlugin(pluginInput())
+      const incoming = userMessage()
+      await expect(hooks['chat.message']?.(
+        { sessionID: 'session-1', messageID: 'msg-1' },
+        { message: incoming.info, parts: incoming.parts } as any,
+      )).resolves.toBeUndefined()
+    }
+    try {
+      await mkdir(join(directory, 'powercontext'))
+      await writeFile(credentials, JSON.stringify({
+        version: 1, server_url: 'http://127.0.0.1:8000', authorization: 'Bearer saved-token',
+      }))
+      await chmod(credentials, 0o600)
+      await sendPrompt()
+      expect(calls).toEqual([
+        { url: 'http://127.0.0.1:8000/v1/scope-bindings/resolve', authorization: 'Bearer saved-token' },
+        { url: 'http://127.0.0.1:8000/v1/sources/content', authorization: 'Bearer saved-token' },
+      ])
+
+      // Without a saved credential the plugin sends none, and the Server's refusal still fails open.
+      calls.length = 0
+      await rm(credentials)
+      await sendPrompt()
+      expect(calls).toEqual([{ url: 'http://127.0.0.1:8000/v1/scope-bindings/resolve', authorization: null }])
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
   })
 
   it('offers the prepare tool only while prompt recall is on', async () => {

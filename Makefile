@@ -22,7 +22,7 @@ notebooks-test: ## Execute provider-free tutorials in fresh kernels; use ARGS fo
 	@uv run --locked --group notebooks python examples/jupyter/run.py $(ARGS)
 
 .PHONY: check
-check: schema-check version-check upgrade-policy-check workflow-actions-check integration-manifest-check integration-guidance-check integration-lifecycle-check ## Run code quality tools.
+check: schema-check version-check upgrade-policy-check workflow-actions-check ci-runners-check integration-manifest-check integration-guidance-check integration-lifecycle-check ## Run code quality tools.
 
 .PHONY: integration-guidance integration-guidance-check
 integration-guidance: ## Copy shared Skills into native packages.
@@ -38,9 +38,13 @@ integration-lifecycle: ## Write the lifecycle helper copies that plugins and SDK
 integration-lifecycle-check: ## Reject a lifecycle helper copy that has drifted from its source.
 	@uv run python scripts/generate_integration_lifecycle.py --check
 
+.PHONY: ci-runners-check
+ci-runners-check: ## Verify actual Linux job routing and shared CI examples.
+	@uv run python scripts/check_ci_runners.py
+
 .PHONY: workflow-actions-check
 workflow-actions-check: ## Verify third-party GitHub Actions use immutable commit pins.
-	@uv run python scripts/check_workflow_actions.py .github/workflows .github/actions
+	@uv run python scripts/check_workflow_actions.py .github/workflows .github/actions .github/ci-examples
 	@echo "🚀 Checking lock file consistency with 'pyproject.toml'"
 	@uv lock --locked
 	@uv lock --project e2e/bub --locked

@@ -23,7 +23,7 @@ concurrency:
 
 jobs:
   resolve-release:
-    runs-on: ubuntu-24.04
+    runs-on: powercontext-ci-light
     timeout-minutes: 5
     outputs:
       tag: ${{ steps.release.outputs.tag }}
@@ -146,7 +146,7 @@ jobs:
       release_tag: ${{ needs.resolve-release.outputs.tag }}
 
   dsh-release-build:
-    runs-on: ubuntu-24.04
+    runs-on: powercontext-ci-light
     timeout-minutes: 15
     needs: resolve-release
     outputs:
@@ -266,7 +266,7 @@ jobs:
             "dist/dsh/powercontext-dsh-$PACKAGE_VERSION.tgz" "$PACKAGE_VERSION" --required
 
   pypi-publish:
-    runs-on: ubuntu-latest
+    runs-on: powercontext-ci-light
     timeout-minutes: 15
     needs: [resolve-release, release-build, native-wheel-build, dsh-release-build]
     if: >-
@@ -311,7 +311,7 @@ jobs:
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
 
   release-assets:
-    runs-on: ubuntu-latest
+    runs-on: powercontext-ci-light
     timeout-minutes: 15
     needs: [resolve-release, release-build, native-wheel-build, dsh-release-build, gateway-release-build]
     if: >-
@@ -433,7 +433,7 @@ jobs:
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
-    runs-on: ubuntu-latest
+    runs-on: powercontext-ci-standard
     timeout-minutes: 20
     steps:
       - name: Check out

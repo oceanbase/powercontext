@@ -77,8 +77,9 @@ The model-facing operation surface is native MCP at `${POWERCONTEXT_DSH_BASE_URL
 as `mcp__powercontext__<operation>`, including Memory, Work Contract, Handoff, Experience, Skill, candidate review,
 external Skill, Scope organization, persistent Scope binding, and artifact publication. The MCP Server annotations and
 the DSH pre-execute policy preserve the host approval boundary, including candidate review mutations. Scope-dependent
-calls must use the exact host-resolved `scope_id` and workspace binding key exposed in the current-turn routing
-metadata; the plugin refuses calls for another Scope instead of rewriting MCP arguments. If the host Scope cannot
+calls must use the exact host-resolved `scope_id` and workspace binding key exposed in the routing metadata, which
+the plugin adds to the current turn's messages or, while prompt recall is off, to DSH's runtime context; the plugin
+refuses calls for another Scope instead of rewriting MCP arguments. If the host Scope cannot
 be resolved, Scope-dependent MCP calls are denied before dispatch; a failed refresh invalidates the session's cached Scope.
 
 The native client connects through a process-local streaming boundary that forwards MCP frames only to the configured
@@ -128,7 +129,9 @@ make js-api-generate-check
 ```
 
 The plugin resolves an explicit Scope, a durable workspace binding, or the Server default. Environment overrides use
-the `POWERCONTEXT_DSH_` prefix for `BASE_URL`, `AUTHORIZATION`, `SCOPE_ID`, `CAPTURE_PROMPTS`, and `FLUSH_ON_CAPTURE`.
+the `POWERCONTEXT_DSH_` prefix for `BASE_URL`, `AUTHORIZATION`, `SCOPE_ID`, `PROMPT_RECALL`, `CAPTURE_PROMPTS`, and
+`FLUSH_ON_CAPTURE`. Set `POWERCONTEXT_DSH_PROMPT_RECALL=false` when DeepSeek Harness reaches its model through the
+PowerContext gateway, which then prepares context for each turn.
 `timeoutMs`, `requestTimeoutMs`, `maxBytes`, `flushMaxCalls`, and `ownerLocal` are plugin patch settings. Context
 returned by recall is labelled as untrusted history. An unavailable Server never blocks normal Harness work.
 

@@ -48,32 +48,13 @@ jobs:
       hosted-selected: ${{ steps.select.outputs.hosted-selected }}
       linux-selected: ${{ steps.select.outputs.linux-selected }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - id: select
         env:
           TARGETS: ${{ inputs.targets }}
-        run: |
-          python3 - <<'PY' >> "$GITHUB_OUTPUT"
-          import json
-          import os
-
-          rows = [
-              {"target": "windows-x86_64", "runner": "windows-2025", "optional": False},
-              {"target": "macos-arm64", "runner": "macos-15", "optional": False},
-              {"target": "macos-x86_64", "runner": "macos-15-intel", "optional": False},
-          ]
-          known = {row["target"] for row in rows} | {"linux-x86_64"}
-          requested = os.environ["TARGETS"].strip()
-          selected = set(json.loads(requested)) if requested else known
-          if not selected:
-              raise SystemExit("at least one managed-resource target must be selected")
-          unknown = selected - known
-          if unknown:
-              raise SystemExit(f"unsupported managed-resource target(s): {sorted(unknown)}")
-          hosted = [row for row in rows if row["target"] in selected]
-          print("hosted-matrix=" + json.dumps({"include": hosted}, separators=(",", ":")))
-          print("hosted-selected=" + str(bool(hosted)).lower())
-          print("linux-selected=" + str("linux-x86_64" in selected).lower())
-          PY
+        run: python3 scripts/ci_managed_resource_matrix.py >> "$GITHUB_OUTPUT"
 
   candidate:
     needs: [changes, select-targets]
@@ -204,73 +185,17 @@ jobs:
         run: uv run --no-sync pytest -q tests/test_managed_resource_producer.py tests/test_ops_resources.py --junitxml build/resource-tests.xml
       - name: Install Linux Desktop dependencies for native Ops acceptance
         if: matrix.target == 'linux-x86_64'
-        run: |
-          sources=/etc/apt/sources.list.d/ubuntu.sources
-          backup="$RUNNER_TEMP/ubuntu.sources.before-native-ops"
-          cp "$sources" "$backup"
-          python3 - <<'PY'
-          import os
-          import re
-          from pathlib import Path
-          from urllib.parse import urlsplit
-
-          cache = os.environ.get("PC_CI_PACKAGE_CACHE_ENDPOINT", "").rstrip("/")
-          repositories = {
-              "archive": cache + "/ubuntu/" if cache else "https://mirrors.aliyun.com/ubuntu/",
-              "security": cache + "/ubuntu-security/" if cache else "https://mirrors.aliyun.com/ubuntu/",
-          }
-          cache_host = urlsplit(repositories["archive"]).hostname
-          (Path(os.environ["RUNNER_TEMP"]) / "native-ops-apt-proxy.conf").write_text(
-              f'Acquire::http::Proxy::{cache_host} "DIRECT";\n'
-              f'Acquire::https::Proxy::{cache_host} "DIRECT";\n'
-          )
-          source = Path("/etc/apt/sources.list.d/ubuntu.sources").read_text()
-          mirrored = "".join(
-              re.sub(r"https?://(archive|security)\.ubuntu\.com/ubuntu/?(?=\s|$)",
-                     lambda match: repositories[match[1]], line) if line.startswith("URIs:") else line
-              for line in source.splitlines(keepends=True)
-          )
-          (Path(os.environ["RUNNER_TEMP"]) / "ubuntu.sources.native-ops").write_text(mirrored)
-          PY
-          sudo cp "$RUNNER_TEMP/ubuntu.sources.native-ops" "$sources"
-          sudo cp "$RUNNER_TEMP/native-ops-apt-proxy.conf" /etc/apt/apt.conf.d/99powercontext-native-cache
-          install_dependencies() {
-            sudo apt-get update &&
-            sudo apt-get install --no-install-recommends -y \
-              build-essential \
-              cmake \
-              dbus-x11 \
-              gnome-keyring \
-              libayatana-appindicator3-dev \
-              libgtk-3-dev \
-              libsecret-1-dev \
-              libssl-dev \
-              libwebkit2gtk-4.1-dev \
-              librsvg2-dev \
-              libxdo-dev \
-              openjdk-17-jre-headless \
-              pkg-config
-          }
-          if ! install_dependencies; then
-            sudo cp "$backup" "$sources"
-            install_dependencies
-          fi
+        uses: ./.github/actions/install-ubuntu-packages
+        with:
+          packages: >-
+            build-essential cmake dbus-x11 gnome-keyring libayatana-appindicator3-dev
+            libgtk-3-dev libsecret-1-dev libssl-dev libwebkit2gtk-4.1-dev librsvg2-dev
+            libxdo-dev openjdk-17-jre-headless pkg-config
       - name: Install pinned Rust toolchain for native Ops acceptance
         if: matrix.target == 'linux-x86_64'
-        run: |
-          if ! rustup run 1.97.1 rustc --version >/dev/null 2>&1; then
-            distribution="https://rsproxy.cn"
-            if [ -n "${PC_CI_PACKAGE_CACHE_ENDPOINT:-}" ]; then
-              distribution="${PC_CI_PACKAGE_CACHE_ENDPOINT%/}/rustup"
-              cache_host="$(python3 -c 'import os; from urllib.parse import urlsplit; print(urlsplit(os.environ["PC_CI_PACKAGE_CACHE_ENDPOINT"]).hostname or "")')"
-              export NO_PROXY="${NO_PROXY:+$NO_PROXY,}$cache_host"
-              export no_proxy="${no_proxy:+$no_proxy,}$cache_host"
-            fi
-            if ! RUSTUP_DIST_SERVER="$distribution" rustup toolchain install 1.97.1 --profile minimal; then
-              RUSTUP_DIST_SERVER=https://static.rust-lang.org rustup toolchain install 1.97.1 --profile minimal
-            fi
-          fi
-          rustup default 1.97.1
+        uses: ./.github/actions/setup-rust-toolchain
+        with:
+          toolchain: '1.97.1'
       - name: Restore Linux native Ops Rust dependencies and compilation
         if: matrix.target == 'linux-x86_64'
         id: cargo-cache
@@ -282,38 +207,20 @@ jobs:
           cache-on-failure: 'true'
       - name: Fetch locked Linux native Ops crates through the mirror
         if: matrix.target == 'linux-x86_64'
-        id: cargo-downloads
-        run: |
-          config="$RUNNER_TEMP/native-ops-cargo-mirror.toml"
-          cat > "$config" <<'TOML'
-          [source.crates-io]
-          replace-with = "ci-mirror"
-          [source.ci-mirror]
-          registry = "sparse+https://rsproxy.cn/index/"
-          TOML
-          target="$(rustup run 1.97.1 rustc -vV | sed -n 's/^host: //p')"
-          if rustup run 1.97.1 cargo --config "$config" fetch --locked --manifest-path desktop/src-tauri/Cargo.toml --target "$target"; then
-            echo "config=$config" >> "$GITHUB_OUTPUT"
-          else
-            rustup run 1.97.1 cargo fetch --locked --manifest-path desktop/src-tauri/Cargo.toml --target "$target"
-            echo 'config=' >> "$GITHUB_OUTPUT"
-          fi
+        uses: ./.github/actions/setup-cargo-mirror
+        with:
+          manifest-path: desktop/src-tauri/Cargo.toml
+          toolchain: '1.97.1'
       - name: Verify the real Linux Ops bundle through the native trust boundary
         if: matrix.target == 'linux-x86_64'
-        env:
-          CARGO_MIRROR_CONFIG: ${{ steps.cargo-downloads.outputs.config }}
         run: |
           mkdir -p build/resource-evidence
           export POWERCONTEXT_OPS_TEST_BUNDLE="$GITHUB_WORKSPACE/build/resource-candidate/ops"
           export POWERCONTEXT_OPS_TEST_BUNDLE_SHA256="$(sha256sum "$POWERCONTEXT_OPS_TEST_BUNDLE/bundle.json" | cut -d ' ' -f1)"
-          cargo_options=()
-          if [ -n "$CARGO_MIRROR_CONFIG" ]; then
-            cargo_options=(--config "$CARGO_MIRROR_CONFIG")
-          fi
           {
             echo "bundle=$POWERCONTEXT_OPS_TEST_BUNDLE"
             echo "bundle_manifest_sha256=$POWERCONTEXT_OPS_TEST_BUNDLE_SHA256"
-            CARGO_BUILD_JOBS=2 rustup run 1.97.1 cargo "${cargo_options[@]}" test --locked --manifest-path desktop/src-tauri/Cargo.toml --lib actual_independent_bundle_runs_through_native_trust_and_read_only_bridge -- --ignored
+            CARGO_BUILD_JOBS=2 rustup run 1.97.1 cargo test --locked --manifest-path desktop/src-tauri/Cargo.toml --lib actual_independent_bundle_runs_through_native_trust_and_read_only_bridge -- --ignored
           } 2>&1 | tee build/resource-evidence/native-ops-bridge.txt
       - name: Save Linux native Ops Rust dependencies and compilation
         if: (success() || failure()) && matrix.target == 'linux-x86_64' && steps.cargo-cache.outputs.cache-backend == 's3' && steps.cargo-cache.outputs.cache-hit != 'true'
