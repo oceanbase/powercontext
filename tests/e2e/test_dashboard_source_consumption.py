@@ -491,11 +491,17 @@ def test_cursor_ahead_of_head_is_unavailable(dashboard, language, page, family):
     scope = create_scope(dashboard, "Inconsistent progress")["scope_id"]
     _capture(dashboard, scope, 1)
     runtime = _runtime(dashboard)
+    binding = FAMILY_BINDINGS[family]
 
     async def seed():
         async with runtime.primary_database.transaction() as connection:
             await SourceCursorRepository().save(
-                connection, scope, FAMILY_BINDINGS[family], SourceCursor(sequence=2), expected_generation=None
+                connection, scope, binding, SourceCursor(sequence=2), expected_generation=None
+            )
+            intents = ArtifactProcessingIntentRepository()
+            intent = await intents.request(connection, scope, binding)
+            await intents.acknowledge(
+                connection, scope, binding, intent.requested_generation, clean_generation=intent.dirty_generation
             )
 
     _call(dashboard, seed)
@@ -507,6 +513,16 @@ def test_cursor_ahead_of_head_is_unavailable(dashboard, language, page, family):
     assert CATALOGS[language]["source_consumption_input_unavailable"] in section
     assert CATALOGS[language]["source_consumption_caught_up"] not in section
     assert CATALOGS[language]["source_consumption_pending"] not in section
+
+    params = {"scope": scope, "family": "atomic-memory" if family == "memory" else family, "lang": language}
+    overview = dashboard.get("/dashboard/artifact-processing-status", params=params)
+    assert overview.status_code == 200, overview.text
+    assert CATALOGS[language]["source_consumption_input_unavailable"] in overview.text
+    assert CATALOGS[language]["ps_caught_up"] not in overview.text
+    status = dashboard.get(f"/v1/scopes/{scope}/processing-status", params={"family": params["family"]})
+    assert status.status_code == 200, status.text
+    assert status.json()["availability"]["progress"] == "unavailable"
+    assert status.json()["state"] == "unknown"
 
 
 @pytest.mark.parametrize("language", ["en", "zh"])
