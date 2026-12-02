@@ -220,6 +220,61 @@ def test_byte_bound_counts_utf8_bytes_not_characters(tmp_path: Path) -> None:
         assert asyncio.run(_record_ids(database)) == ["record-1"]
 
 
+def test_record_bound_keeps_the_newest_rows_across_chunked_batches(tmp_path: Path) -> None:
+    now = datetime.now(UTC)
+    with TestClient(_app(tmp_path)) as client:
+        database = _runtime(client).primary_database
+        asyncio.run(
+            _seed(
+                database,
+                [_record(index, finished_at=now - timedelta(hours=5 - index)) for index in range(5)],
+            )
+        )
+        report = asyncio.run(
+            PrepareDiagnosticsRetention(chunk_size=1).sweep(database, DiagnosticsRetentionPolicy(max_records=2))
+        )
+        assert report.deleted_rows == 3
+        assert report.remaining_rows == 2
+        assert asyncio.run(_record_ids(database)) == ["record-3", "record-4"]
+
+
+def test_cross_scope_cleanup_is_globally_oldest_first(tmp_path: Path) -> None:
+    now = datetime.now(UTC)
+    with TestClient(_app(tmp_path)) as client:
+        database = _runtime(client).primary_database
+        rows = []
+        for index in range(4):
+            record = _record(index, finished_at=now - timedelta(hours=4 - index))
+            record["scope_id"] = "scope:a" if index < 3 else "scope:b"
+            rows.append(record)
+        asyncio.run(_seed(database, rows))
+        report = asyncio.run(
+            PrepareDiagnosticsRetention(chunk_size=1).sweep(database, DiagnosticsRetentionPolicy(max_records=2))
+        )
+        assert report.deleted_rows == 2
+        assert asyncio.run(_record_ids(database)) == ["record-2", "record-3"]
+
+
+def test_dry_run_combines_bounds_without_double_counting(tmp_path: Path) -> None:
+    now = datetime.now(UTC)
+    with TestClient(_app(tmp_path)) as client:
+        database = _runtime(client).primary_database
+        asyncio.run(
+            _seed(
+                database,
+                [_record(index, finished_at=now - timedelta(days=5 - index)) for index in range(5)],
+            )
+        )
+        policy = DiagnosticsRetentionPolicy(retention_days=2, max_records=2)
+        planned = asyncio.run(PrepareDiagnosticsRetention(chunk_size=1).sweep(database, policy, dry_run=True))
+        assert planned.deleted_rows == 4
+        assert planned.remaining_rows == 1
+        assert asyncio.run(_count(database)) == 5
+        applied = asyncio.run(PrepareDiagnosticsRetention(chunk_size=1).sweep(database, policy))
+        assert applied.deleted_rows == planned.deleted_rows
+        assert applied.remaining_rows == planned.remaining_rows
+
+
 def test_cli_cleanup_reports_json_and_is_durable(tmp_path: Path, monkeypatch) -> None:
     from typer.testing import CliRunner
 
@@ -245,7 +300,7 @@ def test_cli_cleanup_reports_json_and_is_durable(tmp_path: Path, monkeypatch) ->
     assert result.exit_code == 0, result.output
     payload = json.loads(result.output.strip().splitlines()[-1])
     assert payload["deleted_rows"] == 2
-    assert payload["remaining_rows"] == 3  # dry-run keeps every row
+    assert payload["remaining_rows"] == 1  # dry-run previews the post-sweep count
 
     applied = runner.invoke(create_cli([server_app]), ["server", "diagnostics", "cleanup"])
     assert applied.exit_code == 0, applied.output

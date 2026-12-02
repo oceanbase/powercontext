@@ -106,8 +106,10 @@ class PrepareDiagnosticsRetention:
     ) -> DiagnosticsSweep:
         table = CONTEXT_PREPARE_DIAGNOSTICS_TABLE
         size = _payload_bytes()
-        streams = [_ScopeStream(scope_id) for scope_id in await self._scopes(database)]
         state = _SweepState()
+        initial_rows = await self._count(database, table)
+        initial_bytes = await self._total_bytes(database, size)
+        streams = [_ScopeStream(scope_id) for scope_id in await self._scopes(database)]
         cutoff = None if policy.retention_days is None else datetime.now(UTC) - timedelta(days=policy.retention_days)
 
         if cutoff is not None:
@@ -123,7 +125,7 @@ class PrepareDiagnosticsRetention:
                 max_chunks=max_chunks,
             )
 
-        remaining = await self._count(database, table)
+        remaining = max(0, initial_rows - state.deleted_rows) if dry_run else await self._count(database, table)
         streams = [_ScopeStream(scope_id) for scope_id in await self._scopes(database)]
         if policy.max_records is not None and remaining > policy.max_records:
             await self._delete_oldest(
@@ -137,7 +139,9 @@ class PrepareDiagnosticsRetention:
                 max_chunks=max_chunks,
             )
 
-        total_bytes = await self._total_bytes(database, size)
+        total_bytes = (
+            max(0, initial_bytes - state.deleted_bytes) if dry_run else await self._total_bytes(database, size)
+        )
         streams = [_ScopeStream(scope_id) for scope_id in await self._scopes(database)]
         if policy.max_bytes is not None and total_bytes > policy.max_bytes:
             excess = total_bytes - policy.max_bytes
@@ -159,7 +163,7 @@ class PrepareDiagnosticsRetention:
                     break
                 excess -= consumed
 
-        remaining = await self._count(database, table)
+        remaining = max(0, initial_rows - state.deleted_rows) if dry_run else await self._count(database, table)
         return DiagnosticsSweep(
             deleted_rows=state.deleted_rows,
             deleted_bytes=state.deleted_bytes,
@@ -193,27 +197,49 @@ class PrepareDiagnosticsRetention:
         dry_run: bool,
         max_chunks: int | None,
     ) -> None:
+        remaining_limit = limit
+        remaining_bytes = byte_target
         while max_chunks is None or state.chunks < max_chunks:
             async with database.transaction() as connection:
-                if not await self._refill(connection, table, size, streams, extra):
-                    break
-                selected = self._take(streams, limit, byte_target)
+                selected = await self._take(
+                    connection,
+                    table,
+                    size,
+                    streams,
+                    extra=extra,
+                    exclude=state.selected_ids if dry_run else None,
+                    limit=remaining_limit,
+                    byte_target=remaining_bytes,
+                )
                 if not selected:
                     break
                 if not dry_run:
                     await connection.execute(
                         delete(table).where(table.c.record_id.in_([row.record_id for row in selected]))
                     )
+                selected_bytes = sum(int(row.payload_bytes or 0) for row in selected)
                 state.deleted_rows += len(selected)
-                state.deleted_bytes += sum(int(row.payload_bytes or 0) for row in selected)
+                state.deleted_bytes += selected_bytes
+                state.selected_ids.update(row.record_id for row in selected)
                 state.chunks += 1
-                self._advance(streams, selected)
-                if limit is not None and len(selected) >= limit:
-                    break
-                if byte_target is not None and state.deleted_bytes >= byte_target:
+                if remaining_limit is not None:
+                    remaining_limit -= len(selected)
+                if remaining_bytes is not None:
+                    remaining_bytes -= selected_bytes
+                if (remaining_limit is not None and remaining_limit <= 0) or (
+                    remaining_bytes is not None and remaining_bytes <= 0
+                ):
                     break
 
-    async def _refill(self, connection: AsyncConnection, table, size, streams: list[_ScopeStream], extra) -> bool:
+    async def _refill(
+        self,
+        connection: AsyncConnection,
+        table,
+        size,
+        streams: list[_ScopeStream],
+        extra,
+        exclude: set[str] | None = None,
+    ) -> bool:
         any_rows = False
         for stream in streams:
             if stream.rows or stream.exhausted:
@@ -227,6 +253,8 @@ class PrepareDiagnosticsRetention:
             ).where(table.c.scope_id == stream.scope_id)
             if extra is not None:
                 statement = statement.where(extra)
+            if exclude:
+                statement = statement.where(table.c.record_id.not_in(exclude))
             if stream.cursor is not None:
                 finished_at, record_id = stream.cursor
                 statement = statement.where(
@@ -247,10 +275,24 @@ class PrepareDiagnosticsRetention:
             any_rows = any_rows or bool(rows)
         return any_rows
 
-    def _take(self, streams: list[_ScopeStream], limit: int | None, byte_target: int | None) -> list[Any]:
+    async def _take(
+        self,
+        connection: AsyncConnection,
+        table,
+        size,
+        streams: list[_ScopeStream],
+        *,
+        extra,
+        exclude: set[str] | None,
+        limit: int | None,
+        byte_target: int | None,
+    ) -> list[Any]:
         selected: list[Any] = []
         selected_bytes = 0
         while limit is None or len(selected) < limit:
+            # Refill every empty stream before comparing, so a Scope's next row is
+            # considered before an already-buffered newer row from another Scope.
+            await self._refill(connection, table, size, streams, extra, exclude)
             candidates = [
                 (stream.rows[0].finished_at, stream.rows[0].record_id, stream) for stream in streams if stream.rows
             ]
@@ -260,6 +302,7 @@ class PrepareDiagnosticsRetention:
             row = stream.rows.pop(0)
             selected.append(row)
             selected_bytes += int(row.payload_bytes or 0)
+            self._advance(streams, [row])
             if byte_target is not None and selected_bytes >= byte_target:
                 break
         return selected
@@ -279,6 +322,7 @@ class _SweepState:
         self.deleted_rows = 0
         self.deleted_bytes = 0
         self.chunks = 0
+        self.selected_ids: set[str] = set()
 
 
 @asynccontextmanager
