@@ -4749,10 +4749,17 @@ class BuiltinRuntime:
 
         from powercontext.builtin.runtime.relational import RelationalContexts
 
-        if isinstance(self._provider, RelationalContexts) and self._provider.approval_security is None:
-            # A host can attach enforced authorization after opening a standalone runtime.
-            self._provider.experience_auto_approve_scopes = ()
-            self._provider.skill_auto_approve_scopes = ()
+        if isinstance(self._provider, RelationalContexts):
+            # Existing worker specs (including in-flight workers) cannot adopt a new authorization policy.
+            if (
+                self.artifact_processing_supervisor is not None
+                and self._provider.unsecured_experience_worker_auto_approval
+            ):
+                message = "Reopen the runtime with Experience worker security before binding enforced access."
+                raise ValueError(message)
+            if self._provider.approval_security is None:
+                self._provider.experience_auto_approve_scopes = ()
+                self._provider.skill_auto_approve_scopes = ()
         self._review_action_authorizer = review_action
         self._catalog_action_authorizer = catalog_action
         self._review_evidence_authorizer = review

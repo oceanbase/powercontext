@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 from time import monotonic
+from typing import cast
 
 import httpx
 import pytest
@@ -26,6 +27,7 @@ from powercontext.builtin.artifacts.experience import (
     ExperienceCandidateInput,
     ExperienceContent,
 )
+from powercontext.builtin.authz.composition import open_builtin_access_control
 from powercontext.builtin.authz.worker import open_worker_security
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
@@ -55,6 +57,7 @@ from powercontext.http import (
     PrepareContextRequest,
 )
 from powercontext.http._generated.models import PreparedContext
+from powercontext.server.app import ServerApplication, create_app
 from powercontext.server.factory import create_server_app
 from powercontext.server.settings import DashboardConfig, McpConfig, ServerSettings
 from powercontext.sources import Source, SourceRef
@@ -128,6 +131,25 @@ def test_source_batch_incubation_review_and_artifact_readback(migration_backend:
                 GetExperienceRequest(artifact=approved.result_artifact)
             )
             assert experience.lineage.sources == candidate.sources
+
+    asyncio.run(scenario())
+
+
+def test_enforced_binding_rejects_unsecured_experience_auto_approval_worker(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        database = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'standalone.db'}")
+        config = BuiltinConfig(
+            database=database,
+            inference=InferenceConfig(generation_model="test"),
+            runtime=RuntimeConfig(
+                experience_schedule_seconds=60,
+                artifact_processing_families=("experience",),
+                experience_auto_approve_scopes=("team",),
+            ),
+        )
+        async with open_builtin_runtime(config) as runtime, open_builtin_access_control(database) as access:
+            with pytest.raises(ValueError, match="Experience worker"):
+                create_app(application=cast(ServerApplication, runtime), access_control=access, access_mode="enforced")
 
     asyncio.run(scenario())
 

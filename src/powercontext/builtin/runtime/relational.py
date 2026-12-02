@@ -686,6 +686,7 @@ class RelationalContexts:
         self.experience_auto_approve_scopes: tuple[str, ...] = ()
         self.skill_auto_approve_scopes: tuple[str, ...] = ()
         self.approval_security: WorkerSecurity | None = None
+        self.unsecured_experience_worker_auto_approval = False
         self._statistics_write_timeout_seconds = model_usage_write_timeout_seconds
         self._id_factory = _scoped_id_factory(id_factory)
         self.prompt_registry = prompt_registry or PromptRegistry(
