@@ -196,15 +196,16 @@ kimi
 
 Hook 从启动 Kimi 时的环境中读取 `POWERCONTEXT_KIMI_PROMPT_RECALL`，因此请在 shell 中，
 或在启动 Kimi 的 IDE 或 ACP 启动器中设置它；setup 不保存它。它默认为 `true`。
-`false`、`0`、`no` 和 `off` 关闭召回，`true`、`1`、`yes` 和 `on` 保持开启；
-其他值会让 Hook 以 `invalid_settings` 跳过这条提示词。
+`false`、`0`、`no` 和 `off` 关闭召回，`true`、`1`、`yes` 和 `on` 保持开启。
+取其他值时，Hook 跳过这条提示词，doctor 的 settings 检查和插件的脚本也会失败，均报告 `invalid_settings`。
 
 关闭召回后，Hook 不发送准备请求，也不注入任何内容，因此它的消息不再带有本次请求的绑定元数据。
 这时 Skill 用它的 `scope.mjs resolve` 脚本解析 Scope，这是一条 Kimi 可能请你批准的 shell 命令。
 除非 setup 关闭了采集，Hook 仍会采集提示词；两项都关闭时，它不再为提示词发送任何请求。
 MCP 工具和 Skill 照常工作，它们不返回 prepared-context 块。发送提示词后，
 在 workspace 中运行 `powercontext doctor kimi-code --runtime --json`，runtime 检查会把 `prepare` 报告为
-`skipped: disabled`。
+`skipped: disabled`。Hook 的运行观测会记录召回是否开启，因此运行 doctor 和状态脚本时，
+请使用相同的 `POWERCONTEXT_KIMI_PROMPT_RECALL`；否则运行时状态报告 `configuration_mismatch`。
 
 修改后请开启新会话。Kimi 把每个 Hook 结果保存在会话中，并在之后的每一轮再次发送，
 因此在召回开启时运行过的会话会保留插件的块，Core 会拒绝该会话之后的每个请求。
@@ -262,7 +263,7 @@ powercontext doctor kimi-code --runtime --cwd /path/to/workspace --session-id <K
 
 未找到对应历史显示 `not_observed`，配置改变后显示 `configuration_mismatch`；超过五分钟标 `stale`，未写入完成标记的尝试标 `incomplete`。这些结果不会使其他正常的安装/连接诊断失败。存在记录也不证明当前窗口加载了插件；不带 session-id 的查询只选择工作区历史。损坏、容量超限或不可读的观测存储单独报失败。
 
-观测保存在 `<Kimi home>/powercontext/runtime`，按工作区、会话和配置指纹隔离；配置指纹覆盖 endpoint、Scope、采集偏好与鉴权模式，不包含 token。每次提交使用独立文件，旧请求晚完成不会覆盖较新的尝试；记录不包含提示词、上下文正文、回答、原始工作区路径、session ID、endpoint 或凭据。插件更新保留这些记录。每次写入只枚举有界目录；到达 64 条记录时保留最近 32 条已完成记录及未完成尝试。并发写入可能暂时超过该保留阈值；扫描预算内历史仍可查询，下次写入会清理已完成记录。最多检查 128 个目录项、单条最多读取 4 KiB。未知文件不清理；存储故障使观测降级，现有 prepare/capture 继续。
+观测保存在 `<Kimi home>/powercontext/runtime`，按工作区、会话和配置指纹隔离；配置指纹覆盖 endpoint、Scope、采集偏好、提示词召回与鉴权模式，不包含 token。每次提交使用独立文件，旧请求晚完成不会覆盖较新的尝试；记录不包含提示词、上下文正文、回答、原始工作区路径、session ID、endpoint 或凭据。插件更新保留这些记录。每次写入只枚举有界目录；到达 64 条记录时保留最近 32 条已完成记录及未完成尝试。并发写入可能暂时超过该保留阈值；扫描预算内历史仍可查询，下次写入会清理已完成记录。最多检查 128 个目录项、单条最多读取 4 KiB。未知文件不清理；存储故障使观测降级，现有 prepare/capture 继续。
 
 只读查询脚本无需 Server 或运行时 token，也不会整理、删除记录：
 

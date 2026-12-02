@@ -201,15 +201,16 @@ kimi
 
 The hook reads `POWERCONTEXT_KIMI_PROMPT_RECALL` from the environment Kimi starts with, so set it in the shell or in
 the IDE or ACP launcher that starts Kimi; setup does not store it. It defaults to `true`. `false`, `0`, `no` and `off`
-turn recall off, `true`, `1`, `yes` and `on` keep it on, and any other value makes the hook skip the prompt with
-`invalid_settings`.
+turn recall off, `true`, `1`, `yes` and `on` keep it on. With any other value, the hook skips the prompt, and the
+doctor's settings check and the plugin's scripts fail; each reports `invalid_settings`.
 
 With recall off, the hook sends no preparation request and injects nothing, so its message no longer carries this
 request's binding metadata. The Skill then resolves the Scope with its `scope.mjs resolve` script, a shell command that
 Kimi may ask you to approve. The hook still captures prompts unless setup turned capture off; with both off, it sends no
 request for a prompt. The MCP tools and the Skill keep working; they return no prepared-context block. After a prompt,
 `powercontext doctor kimi-code --runtime --json` in the workspace reports the runtime check's `prepare` as
-`skipped: disabled`.
+`skipped: disabled`. The hook's runtime observations record whether recall was on, so run the doctor and the status
+script with the same `POWERCONTEXT_KIMI_PROMPT_RECALL`; otherwise runtime status reports `configuration_mismatch`.
 
 Start a new session after the change. Kimi stores each hook result in the session and sends it again with every later
 turn, so a session that ran with recall on keeps the plugin's block, and Core rejects every later request of that
@@ -274,7 +275,7 @@ powercontext doctor kimi-code --runtime --cwd /path/to/workspace --session-id <K
 
 Missing history is `not_observed`; changed configuration is `configuration_mismatch`. Attempts older than five minutes are `stale`; attempts without a completion marker are `incomplete`. These optional results do not fail otherwise healthy installation/connectivity checks. Records do not establish that the current window loaded the plugin, and workspace history does not identify the current session. Corrupt, unreadable or over-capacity storage reports a separate failure.
 
-Observations live under `<Kimi home>/powercontext/runtime`, isolated by workspace, session and configuration fingerprints. Configuration covers endpoint, Scope, capture preference and authentication mode, excluding tokens. Independent files prevent late completion from overwriting newer attempts. They contain no prompts, context bodies, answers, raw workspace/session/endpoint identities or credentials, and survive plugin updates. Writes use bounded directory enumeration; at 64 records, retain the latest 32 completed records and unfinished attempts. Concurrent writes may temporarily exceed this retention threshold; within the scan budget, history stays readable and the next write prunes completed records. Enumeration stops at 128 directory entries and reads at most 4 KiB per record. Unowned files are preserved. Storage failures degrade observation while existing prepare/capture continues.
+Observations live under `<Kimi home>/powercontext/runtime`, isolated by workspace, session and configuration fingerprints. Configuration covers endpoint, Scope, capture preference, prompt recall and authentication mode, excluding tokens. Independent files prevent late completion from overwriting newer attempts. They contain no prompts, context bodies, answers, raw workspace/session/endpoint identities or credentials, and survive plugin updates. Writes use bounded directory enumeration; at 64 records, retain the latest 32 completed records and unfinished attempts. Concurrent writes may temporarily exceed this retention threshold; within the scan budget, history stays readable and the next write prunes completed records. Enumeration stops at 128 directory entries and reads at most 4 KiB per record. Unowned files are preserved. Storage failures degrade observation while existing prepare/capture continues.
 
 The local status script needs neither Server nor runtime token and never maintains or deletes records:
 
