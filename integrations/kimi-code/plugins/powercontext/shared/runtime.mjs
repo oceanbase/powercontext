@@ -52,12 +52,12 @@ export function loadSettings({ credentials = true } = {}) {
   if (!(value.scope_id === null || isScopeId(value.scope_id)) ||
       typeof value.capture_prompts !== 'boolean' || typeof value.use_token !== 'boolean') throw new Failure('invalid_settings')
   return { serverUrl: url.origin, scopeId: value.scope_id, capturePrompts: value.capture_prompts,
-    profile: value.profile ?? 'minimal', useToken: value.use_token,
+    profile: value.profile ?? 'minimal', useToken: value.use_token, promptRecall: promptRecall(),
     authorization: credentials ? authorization(value.use_token) : undefined }
 }
 
 // Off when the PowerContext gateway carries Kimi's model traffic and injects context itself.
-export function promptRecall(env = process.env) {
+function promptRecall(env = process.env) {
   const value = env[PROMPT_RECALL_ENV]?.trim().toLowerCase()
   if (!value) return true
   if (['1', 'true', 'yes', 'on'].includes(value)) return true

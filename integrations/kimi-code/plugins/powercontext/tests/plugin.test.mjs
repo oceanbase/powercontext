@@ -125,11 +125,17 @@ async function fixture(t, overrides = {}, settings = {}, listenHost = '127.0.0.1
     // No stdout is no hook result; Kimi would add even `{}` to the conversation.
     return { output: stdout ? JSON.parse(stdout) : {}, stdout, stderr }
   }
-  async function status(session = 'session-test', cwd = workspace) {
+  // Diagnostics, like the Hook, see only the prompt recall setting a test passes.
+  function scriptEnvironment(environment = {}) {
+    const env = { ...process.env, KIMI_CODE_HOME: home, ...environment }
+    if (!Object.hasOwn(environment, 'POWERCONTEXT_KIMI_PROMPT_RECALL')) delete env.POWERCONTEXT_KIMI_PROMPT_RECALL
+    return env
+  }
+  async function status(session = 'session-test', cwd = workspace, environment = {}) {
     const args = [join(installed, 'scripts/status.mjs'), '--cwd', cwd]
     if (session !== undefined) args.push('--session-id', session)
     const result = await promisify(execFile)(process.execPath, args,
-      { env: { ...process.env, KIMI_CODE_HOME: home }, windowsHide: true }).catch(error => error)
+      { env: scriptEnvironment(environment), windowsHide: true }).catch(error => error)
     return { exit_code: result.code ?? 0, ...JSON.parse(result.stdout) }
   }
   async function scope(action, scopeId, cwd = workspace) {
@@ -137,12 +143,12 @@ async function fixture(t, overrides = {}, settings = {}, listenHost = '127.0.0.1
     if (cwd !== null) args.push('--cwd', cwd)
     if (scopeId !== undefined) args.push('--scope-id', scopeId)
     const result = await promisify(execFile)(process.execPath, args,
-      { env: { ...process.env, KIMI_CODE_HOME: home }, windowsHide: true }).catch(error => error)
+      { env: scriptEnvironment(), windowsHide: true }).catch(error => error)
     return { exit_code: result.code ?? 0, ...JSON.parse(result.stdout) }
   }
-  async function doctor(cwd = workspace, mcp = false) {
-    const result = await promisify(execFile)(process.execPath, [join(installed, 'scripts/doctor.mjs'), '--cwd', cwd, ...(mcp ? ['--mcp'] : [])],
-      { env: { ...process.env, KIMI_CODE_HOME: home }, windowsHide: true })
+  async function doctor(cwd = workspace, mcp = false, environment = {}, runtime = false) {
+    const result = await promisify(execFile)(process.execPath, [join(installed, 'scripts/doctor.mjs'), '--cwd', cwd,
+      ...(mcp ? ['--mcp'] : []), ...(runtime ? ['--runtime'] : [])], { env: scriptEnvironment(environment), windowsHide: true })
     return JSON.parse(result.stdout)
   }
   return { captures, requests, invoke, installed, home, workspace, status, scope, doctor }
@@ -206,7 +212,7 @@ test('prompt recall off prepares and injects nothing while capture keeps its set
   assert.equal(stderr, '')
   assert.deepEqual(f.requests.map(item => item.path), ['/v1/scope-bindings/resolve', '/v1/sources/content'])
   assert.equal(f.captures[0].content, prompt)
-  const observed = await f.status()
+  const observed = await f.status(undefined, undefined, { POWERCONTEXT_KIMI_PROMPT_RECALL: 'false' })
   assert.deepEqual(observed.stages.prepare, { state: 'skipped', reason: 'disabled' })
   assert.equal(observed.stages.capture.state, 'accepted')
   assert.deepEqual(observed.stages.injection, { state: 'skipped', reason: 'disabled' })
@@ -225,10 +231,43 @@ test('prompt recall and capture both off send no request for a prompt', async t 
   assert.equal(stdout, '')
   assert.equal(stderr, '')
   assert.deepEqual(f.requests, [])
-  const observed = await f.status()
+  const observed = await f.status(undefined, undefined, { POWERCONTEXT_KIMI_PROMPT_RECALL: 'false' })
   for (const name of ['scope', 'prepare', 'capture', 'injection']) {
     assert.deepEqual(observed.stages[name], { state: 'skipped', reason: 'disabled' }, name)
   }
+})
+
+test('runtime status reports a prompt recall setting that differs from the Hook', async t => {
+  const f = await fixture(t)
+  const off = { POWERCONTEXT_KIMI_PROMPT_RECALL: 'false' }
+  await f.invoke()
+  assert.equal((await f.status()).status, 'observed')
+  assert.equal((await f.status(undefined, undefined, off)).status, 'configuration_mismatch')
+  assert.equal((await f.doctor(undefined, false, off, true)).runtime.status, 'configuration_mismatch')
+  await f.invoke(undefined, off)
+  assert.equal((await f.status()).status, 'configuration_mismatch')
+  assert.equal((await f.doctor(undefined, false, {}, true)).runtime.status, 'configuration_mismatch')
+  // Every false spelling is the same setting.
+  assert.equal((await f.status(undefined, undefined, { POWERCONTEXT_KIMI_PROMPT_RECALL: ' OFF ' })).status, 'observed')
+  assert.equal((await f.doctor(undefined, false, off, true)).runtime.status, 'observed')
+})
+
+test('runtime status still matches a record written before prompt recall was part of the configuration', async t => {
+  const f = await fixture(t)
+  await f.invoke()
+  const directory = join(f.home, 'powercontext/runtime')
+  const [name] = await readdir(directory)
+  const stored = JSON.parse(await readFile(join(directory, name), 'utf8'))
+  const settings = JSON.parse(await readFile(join(f.installed, 'powercontext.json'), 'utf8'))
+  // The fingerprint those Hooks wrote, which only ever ran with recall on.
+  const legacy = createHash('sha256').update(JSON.stringify([
+    new URL(settings.server_url).origin, settings.scope_id, settings.capture_prompts, settings.use_token,
+  ])).digest('hex')
+  await writeFile(join(directory, name), JSON.stringify({ ...stored, identity: { ...stored.identity, configuration: legacy } }))
+  assert.equal((await f.status()).status, 'observed')
+  assert.equal((await f.status(undefined, undefined, { POWERCONTEXT_KIMI_PROMPT_RECALL: 'true' })).status, 'observed')
+  assert.equal((await f.status(undefined, undefined, { POWERCONTEXT_KIMI_PROMPT_RECALL: 'false' })).status,
+    'configuration_mismatch')
 })
 
 test('an invalid prompt recall value sends nothing and reports the setting', async t => {
@@ -237,6 +276,10 @@ test('an invalid prompt recall value sends nothing and reports the setting', asy
   assert.equal(stdout, '')
   assert.deepEqual(f.requests, [])
   assert.equal(JSON.parse(stderr).outcome, 'invalid_settings')
+  const status = await f.status(undefined, undefined, { POWERCONTEXT_KIMI_PROMPT_RECALL: 'sometimes' })
+  assert.deepEqual([status.status, status.code], ['failed', 'invalid_settings'])
+  const report = await f.doctor(undefined, false, { POWERCONTEXT_KIMI_PROMPT_RECALL: 'sometimes' })
+  assert.deepEqual(report.checks.settings, { status: 'failed', detail: 'invalid_settings' })
 })
 
 test('doctor discovers paginated MCP tools without domain operations and reports missing tools', async t => {

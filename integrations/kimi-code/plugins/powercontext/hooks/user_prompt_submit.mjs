@@ -16,7 +16,7 @@
 
 import { randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
-import { authorization, diagnostic, Failure, loadSettings, MAX_CONTEXT_BYTES, preparedText, promptRecall, request, resolveScope } from '../shared/runtime.mjs'
+import { authorization, diagnostic, Failure, loadSettings, MAX_CONTEXT_BYTES, preparedText, request, resolveScope } from '../shared/runtime.mjs'
 import { startObservation } from '../shared/observations.mjs'
 import { scrubSecrets } from '../shared/prompt-privacy.mjs'
 
@@ -61,7 +61,7 @@ async function run(input) {
   const prompt = promptText(input.prompt)
   if (!prompt.trim()) return
   const settings = loadSettings({ credentials: false })
-  const recall = promptRecall()
+  const recall = settings.promptRecall
   try {
     observation = startObservation(input, settings, () => diagnostic('observation', new Failure('runtime_unavailable')))
   } catch { diagnostic('observation', new Failure('runtime_unavailable')) }
