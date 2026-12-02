@@ -127,9 +127,9 @@ Windows GitHub Actions 构建未签名的 NSIS 安装包，并将其安装到含
 
 ## 在 macOS 上构建
 
-Desktop 应用要求 macOS 14.0 或更高版本。前端以 macOS 14.0 自带的 [Safari 17 对应的 WebKit](https://webkit.org/blog/14445/webkit-features-in-safari-17-0/) 为构建目标，满足 [Tailwind CSS v4 的 Safari 16.4 基线](https://tailwindcss.com/docs/compatibility#browser-support)。
+Desktop 应用要求 macOS 15.0 或更高版本。前端以 macOS 15.0 自带的 [Safari 18 对应的 WebKit](https://webkit.org/blog/15865/webkit-features-in-safari-18-0/) 为构建目标，满足 [Tailwind CSS v4 的 Safari 16.4 基线](https://tailwindcss.com/docs/compatibility#browser-support)。
 
-开发需要 macOS 14.0 或更高版本、Xcode 命令行工具（`xcode-select --install`）、Node **24.14.1**、pnpm **11.13.1**、Rust **1.95.0** 和 **JDK 11 或更高版本（确保 `java` 位于 `PATH` 中）**。请在目标架构（Apple Silicon 或 Intel）上构建。
+开发需要 macOS 15.0 或更高版本、Xcode 命令行工具（`xcode-select --install`）、Node **24.14.1**、pnpm **11.13.1**、Rust **1.95.0** 和 **JDK 11 或更高版本（确保 `java` 位于 `PATH` 中）**。请在目标架构（Apple Silicon 或 Intel）上构建。
 
 `lint` 和 `build` 包含 `generate:check`，会启动 Java OpenAPI Generator。首次运行可能从 Maven Central 下载固定版本的 JAR，因此需要网络访问；后续运行可以复用已下载的 JAR。
 

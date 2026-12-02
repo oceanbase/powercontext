@@ -148,11 +148,11 @@ With a matching client contract, `sqlite-atomic-112db11e-v1` and `sqlite-atomic-
 
 ## Build on macOS
 
-The Desktop app requires macOS 14.0 or later. Its frontend targets the
-[Safari 17 WebKit generation](https://webkit.org/blog/14445/webkit-features-in-safari-17-0/) included in
-macOS 14.0, which meets [Tailwind CSS v4's Safari 16.4 baseline](https://tailwindcss.com/docs/compatibility#browser-support).
+The Desktop app requires macOS 15.0 or later. Its frontend targets the
+[Safari 18 WebKit generation](https://webkit.org/blog/15865/webkit-features-in-safari-18-0/) included in
+macOS 15.0, which meets [Tailwind CSS v4's Safari 16.4 baseline](https://tailwindcss.com/docs/compatibility#browser-support).
 
-For development, use macOS 14.0 or later, Xcode Command Line Tools (`xcode-select --install`), Node **24.14.1**,
+For development, use macOS 15.0 or later, Xcode Command Line Tools (`xcode-select --install`), Node **24.14.1**,
 pnpm **11.13.1**, Rust **1.95.0**, and **JDK 11 or newer with `java` available on `PATH`**.
 Build on the target architecture (Apple Silicon or Intel).
 
