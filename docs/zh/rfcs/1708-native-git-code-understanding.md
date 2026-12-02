@@ -462,7 +462,7 @@ CodeGraph 依据：[公开引擎入口](https://github.com/colbymchenry/codegrap
 [关系解析](https://github.com/colbymchenry/codegraph/blob/ba3c21e50d9129d2f5f3843ec3728868ae6d47a1/src/resolution/index.ts)、
 [增量提取](https://github.com/colbymchenry/codegraph/blob/ba3c21e50d9129d2f5f3843ec3728868ae6d47a1/src/extraction/index.ts)。
 
-[PR #1619 的具体文档](https://github.com/hidb4ai/powercontext/blob/8b71c1e9e65298cb0d92a50b74404fe6e73008ed/docs/zh/rfcs/1619-git-repository-understanding.md)描述的是内部 CodeGraph 适配器，不宜把全部设计归结为 MCP。本方案保留其临时代码证据和业务模型边界，自行实现提取、解析、图查询和增量维护；先验证引擎，再验证自动 prepare。
+[PR #1619 的具体文档](https://github.com/Teingi/powercontext/blob/8b71c1e9e65298cb0d92a50b74404fe6e73008ed/docs/zh/rfcs/1619-git-repository-understanding.md)描述的是内部 CodeGraph 适配器，不宜把全部设计归结为 MCP。本方案保留其临时代码证据和业务模型边界，自行实现提取、解析、图查询和增量维护；先验证引擎，再验证自动 prepare。
 
 # Unresolved questions
 
