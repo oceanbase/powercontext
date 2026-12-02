@@ -97,7 +97,6 @@ jobs:
     uses: ./.github/workflows/upgrade-release.yml
     with:
       selection: ${{ github.event_name == 'workflow_dispatch' && inputs.upgrade_selection || github.event_name == 'schedule' && 'full' || 'sqlite' }}
-      internal_runner: true
 
   upgrade-release-gate:
     name: Upgrade release gate
@@ -193,6 +192,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+          # Retain every commit/tag; materialize historical file contents on demand.
+          filter: blob:none
           persist-credentials: false
 
       - name: Select checks
@@ -1470,8 +1471,8 @@ jobs:
     needs: [quality, tests]
     if: ${{ !cancelled() && needs.quality.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.tests.result) && (fromJSON(needs.quality.outputs.suites || '{}').claude_code) }}
     timeout-minutes: 20
-    # Claude Code ships no baseline x64 build, and some light runners lack the AVX2 its binary needs.
-    runs-on: ubuntu-24.04
+    # Keep the binary capability assertion below when runner hardware changes.
+    runs-on: powercontext-ci-light
     env:
       CLAUDE_CODE_VERSION: '2.1.277'
     steps:
@@ -1764,6 +1765,16 @@ jobs:
     with:
       suites: ${{ needs.quality.outputs.suites }}
 
+  pc-mate-validation:
+    needs: [quality, tests]
+    if: >-
+      ${{ !cancelled() && needs.quality.result == 'success' &&
+          contains(fromJSON('["success","skipped"]'), needs.tests.result) &&
+          (fromJSON(needs.quality.outputs.suites || '{}')['pc-mate']) }}
+    uses: ./.github/workflows/pc-mate.yml
+    with:
+      suites: ${{ needs.quality.outputs.suites }}
+
   desktop-validation:
     needs: [quality, tests]
     if: >-
@@ -1882,6 +1893,21 @@ jobs:
     with:
       suites: ${{ needs.quality.outputs.suites }}
 
+  knowledge-base-evaluation:
+    needs: [quality, tests]
+    if: ${{ !cancelled() && needs.quality.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.tests.result) && (fromJSON(needs.quality.outputs.suites || '{}').knowledge_base) }}
+    runs-on: powercontext-ci-light
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-python-env
+        with:
+          python-version: '3.12.14'
+          sync-args: --no-default-groups --extra knowledge-base --extra knowledge-base-formats
+      - name: Verify the knowledge-base evaluation baseline
+        run: uv run --no-sync python -m evaluation.knowledge_base dry-run
+
   knowledge-base:
     needs: [quality, tests]
     if: ${{ !cancelled() && needs.quality.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.tests.result) && (fromJSON(needs.quality.outputs.suites || '{}').knowledge_base) }}
@@ -1975,6 +2001,7 @@ jobs:
   ci-result:
     name: CI result
     needs:
+      - knowledge-base-evaluation
       - seekdb-managed-startup
       - upgrade-acceptance
       - upgrade-release-gate
@@ -2005,6 +2032,7 @@ jobs:
       - check-website
       - harness-validation
       - gateway-validation
+      - pc-mate-validation
       - desktop-validation
       - managed-resource-candidates
       - helm

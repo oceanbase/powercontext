@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Register Atomic Memory aliases and durable input-budget recovery."""
+"""Register durable Atomic Memory input-budget recovery."""
 
 import json
 from pathlib import Path

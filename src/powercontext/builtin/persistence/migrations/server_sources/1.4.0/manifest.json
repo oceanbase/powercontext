@@ -112,7 +112,7 @@
       "ecebbef5e9c33c1445a3686a1e6753b7e513c13db70ab8fe79483eceba1930c7"
     ],
     "000": [
-      "4689e44809853bf8828c45a56ad6e01f009a0dcea48dd5196027db75b3d06497"
+      "7127440e2f445253db2f516d9fd8c5583cdb627fb9309805b52235c582cc73f0"
     ]
   },
   "affected_objects": [
@@ -234,7 +234,6 @@
     "pc_topic_memory_work_budgets",
     "pc_source_runners",
     "pc_source_collect_targets",
-    "pc_atomic_memory_alias",
     "pc_memory_work_blocks"
   ],
   "readiness_scope": "server",

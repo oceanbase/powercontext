@@ -121,7 +121,7 @@ MySQL 兼容后端的结构反射支持 CHECK 表达式中的二元 `+`、`-`、
 
 ## 迁移编号与软件版本
 
-目标发布版本为 **PowerContext 1.6.0**。下一个版本的结构变更累积在公共未发布 revision `000` 中。
+目标发布版本为 **PowerContext 1.6.1**。下一个版本的结构变更累积在公共未发布 revision `000` 中。
 发版 PR 将其冻结为 `v<主版本>_<次版本>_<补丁版本>`，不带 PR 号或步骤后缀。
 执行顺序由 `down_revision` 决定，不按名称排序。没有结构变化的发布沿用原数据库 head，不新增 revision。
 
@@ -145,7 +145,7 @@ MySQL 兼容后端的结构反射支持 CHECK 表达式中的二元 `+`、`-`、
 | `v1_5_0_005` | 1.5.0 | 第五步 | `v1_5_0_005` | 移除旧插件框架存储并新增可空的 Artifact 元数据 |
 | `v1_5_0_006` | 1.5.0 | 第六步 | `v1_5_0_006` | Source 采集的 runner 与目标表，移除 write 插件登记表 |
 | `v1_6_0` | 1.6.0 | — | `v1_6_0` | 独立上下文准备诊断 |
-| `000` | — | — | `000` | 可重建的 Atomic Memory 历史别名投影与持久输入预算恢复 |
+| `000` | — | — | `000` | Atomic Memory 输入预算阻塞与持久化恢复 |
 
 两条已登记来源路径都在 `v1_6_0` 之后到达 `000`；CI 升级验收只选择 1.3.0：
 
@@ -371,10 +371,6 @@ SQLite 的 `server atomic-memory-migrate --action apply --maintenance-confirmed`
 会先备份已有数据库再添加 Topic 表，不将维护产物视为空库。缺失或改变的对象、额外业务表及已有 Atomic 证据仍在
 写入前拒绝。此续建路径仅适用于登记的 SQLite 布局，不新增 OceanBase 或 seekDB 基线。
 
-Topic 恢复 bundle 的校验和覆盖两份资源文件的相对路径和精确内容：`schema.json` 和
-`atomic_maintenance_sqlite_v2.json`。任一文件发生变化都会使已审阅计划失效。`README.md` 等文档文件不参与计算。
-恢复时应保留日志中的原始校验和。已发布的仅 schema 校验和的兼容规则见下文。
-
 转换通过递增 generation、按 UTC 使 lease 过期并设置维护窗口 holder，一次性撤销所有旧 processing lease；中断
 恢复时不重复推进这个 holder。这沿用既有 processing 维护的 fence 转换，要求共享这些 lease 的所有工作流均停写。
 已知尝试 owner 保留在预算，未知结束时间仍为 null。即使处理继续禁用、没有新 Supervisor 启动，查询也能固化已停止
@@ -467,8 +463,6 @@ powercontext server db-migrate apply --env-file oceanbase.env --backup manual \
 powercontext server db-migrate verify --env-file oceanbase.env \
   --evidence-dir /var/lib/powercontext/migration-state --lock-coordination single-host
 ```
-
-Topic 恢复校验和覆盖 `schema.json` 和 `atomic_maintenance_sqlite_v2.json`，不包含 `README.md`。使用已发布的仅 schema 校验和的日志，只有在冻结 schema 字节完全一致时才能继续恢复。恢复保留原始日志和备份的校验和身份；配置和备份校验仍然适用。
 
 将 `PLAN_ID` 替换为返回的计划 ID。不能换到空目录绕过恢复错误：中断迁移的证据缺失或不一致时返回 `recovery_required`；选择手动备份或接受不备份风险，也不能授权未知结构或无法证明的 DDL 进度。
 

@@ -16,7 +16,7 @@ env:
 jobs:
   build:
     name: Build Linux amd64 and arm64 images
-    runs-on: ubuntu-24.04
+    runs-on: powercontext-ci-standard
     timeout-minutes: 45
 
     steps:
@@ -24,10 +24,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: ./.github/actions/setup-uv
         with:
           version: "0.10.12"
           enable-cache: true
@@ -36,7 +37,8 @@ jobs:
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+        id: buildx
+        uses: ./.github/actions/setup-buildx
 
       - name: Resolve image metadata
         id: metadata
@@ -68,20 +70,35 @@ jobs:
       - name: Build Docker image archives
         env:
           IMAGE_TAG: ${{ steps.metadata.outputs.image_tag }}
+          BUILD_CACHE_BACKEND: ${{ steps.buildx.outputs.cache-backend }}
         run: |
           mkdir -p docker-images
+          mirror="${PC_CI_PYTHON_MIRROR:-https://mirrors.aliyun.com/pypi/simple/}"
+          if [ -n "${PC_CI_PACKAGE_CACHE_ENDPOINT:-}" ]; then
+            mirror="${PC_CI_PACKAGE_CACHE_ENDPOINT%/}/pypi/simple/"
+            cache_host="$(python3 -c 'import os; from urllib.parse import urlsplit; print(urlsplit(os.environ["PC_CI_PACKAGE_CACHE_ENDPOINT"]).hostname or "")')"
+            export NO_PROXY="${NO_PROXY:+$NO_PROXY,}$cache_host"
+            export no_proxy="${no_proxy:+$no_proxy,}$cache_host"
+          fi
 
           for platform in linux/amd64 linux/arm64; do
             platform_suffix="${platform//\//-}"
             output_file="docker-images/${IMAGE_NAME}-${IMAGE_TAG}-${platform_suffix}.tar"
+            cache=()
+            if [ "$BUILD_CACHE_BACKEND" = s3 ]; then
+              cache_source="type=s3,endpoint_url=$PC_CI_CACHE_ENDPOINT,bucket=$PC_CI_CACHE_BUCKET,region=$PC_CI_CACHE_REGION,use_path_style=true,prefix=buildkit/,name=${IMAGE_NAME}-${platform_suffix}"
+              cache=(--cache-from "$cache_source" --cache-to "$cache_source,mode=max,ignore-error=true")
+            fi
 
             docker buildx build \
               --file docker/Dockerfile \
               --platform "$platform" \
               --tag "${IMAGE_NAME}:${IMAGE_TAG}" \
               --build-arg "POWERCONTEXT_VERSION=${{ steps.metadata.outputs.package_version }}" \
-              --cache-from "type=gha,scope=docker-${platform_suffix}" \
-              --cache-to "type=gha,mode=max,scope=docker-${platform_suffix}" \
+              --build-arg "PC_CI_PYTHON_MIRROR=$mirror" \
+              --build-arg "NO_PROXY=${NO_PROXY:-}" \
+              --build-arg "no_proxy=${no_proxy:-}" \
+              "${cache[@]}" \
               --output "type=docker,dest=${output_file}" \
               .
           done

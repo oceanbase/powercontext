@@ -54,7 +54,7 @@ jobs:
       github.repository == 'oceanbase/powercontext' &&
       github.ref == 'refs/heads/master' && github.ref_protected &&
       github.event.repository.default_branch == 'master'
-    runs-on: ubuntu-24.04
+    runs-on: powercontext-ci-light
     timeout-minutes: 45
     permissions:
       actions: read
@@ -101,7 +101,7 @@ jobs:
       github.ref == 'refs/heads/master' && github.ref_protected &&
       github.event.repository.default_branch == 'master'
     needs: prepare
-    runs-on: ubuntu-24.04
+    runs-on: powercontext-ci-light
     timeout-minutes: 60
     environment: desktop-release
     permissions:

@@ -55,7 +55,7 @@ async function fixture(handler: (path: string, init: RequestInit) => Response | 
   const requests: string[] = []
   const registry = { register: (definition: { name: string; handler?: Command }) => {
     if (definition.name === 'pc') command = definition.handler
-  }, section: () => {} }
+  }, section: () => {}, context: () => {} }
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     const path = new URL(url).pathname
     requests.push(path)
@@ -112,6 +112,16 @@ describe('registered /pc automatic status', () => {
     await h.run()
     expect((await h.status()).automatic.stages).toMatchObject({ prepare: { state: 'empty', content_bytes: 0 },
       capture: { state: 'accepted' }, injection: { state: 'skipped', code: 'no_prepared_content' } })
+  })
+
+  it('reports disabled prompt recall without a preparation request', async () => {
+    const h = await fixture(success, { promptRecall: false })
+    await h.run()
+    expect((await h.status()).automatic.stages).toMatchObject({
+      scope: { state: 'resolved' }, prepare: { state: 'skipped', code: 'recall_disabled' },
+      capture: { state: 'accepted' }, injection: { state: 'skipped', code: 'recall_disabled' },
+    })
+    expect(h.requests).not.toContain(PREPARE)
   })
 
   it.each([PREPARE, CAPTURE, FLUSH])('keeps other stage outcomes when %s fails', async (path) => {
