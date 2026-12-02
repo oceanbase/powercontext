@@ -479,6 +479,12 @@ The `powercontext_gateway_` prefix identifies these metric families.
   from request-control creation. Model time to first token remains unknown.
 - `request_body_bytes` measures final entity bytes handed to the HTTP client per attempt.
   `response_complete_ms` measures the time from HTTP send start to body EOF. Both histograms are unlabelled.
+- `upstream_events_total` counts attempts numbered two or higher (`retry`), observed HTTP headers
+  (`http_response`), and blocked, withheld or expired calls with zero attempts (`pre_send_block`).
+  `cache_responses_total` counts complete adapter responses, responses with paired known input and cache reads,
+  responses with any known cache read, and responses with positive cache reads under the `population` label.
+  `cache_reuse_tokens_total` sums input and cache-read tokens from the same paired responses by `direction`.
+  `delivery_events_total` counts observed local delivery milestones by `boundary`.
 - `prepare_total` counts preparation decisions as `hit_replay`, `prepared`, `skipped`, `failed`, or `empty`.
   `injected_bytes_total` and `injected_contexts_total` count UTF-8 bytes and declared blocks at send admission.
   `context_refresh_total` counts recovery after a stale prepared-context binding.

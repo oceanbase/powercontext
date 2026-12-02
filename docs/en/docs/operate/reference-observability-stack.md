@@ -233,7 +233,7 @@ The same Collector can deliver Gateway traces to Phoenix. See [Gateway telemetry
 for units, label definitions, and sampling. To add the monitored Gateway to an existing managed deployment without
 overwriting its saved configuration, set a separate `POWERCONTEXT_OBSERVABILITY_HOME` and use unused monitoring ports.
 
-### Compare a Gateway Session
+### Inspect and compare Gateway Sessions
 
 Start the Gateway with `PC_GATEWAY_SESSION_EVIDENCE=on` in addition to the generated telemetry environment.
 In Loki Explore, find a call or attempt with a Session fingerprint:
@@ -242,17 +242,27 @@ In Loki Explore, find a call or attempt with a Session fingerprint:
 {service_name="powercontext-gateway"} | json session="evidence.session_fingerprint" | session!=""
 ```
 
-Open **PowerContext · Gateway Session comparison** (`pc-gateway-session`) and paste the fingerprint.
-Set the dashboard range to cover both periods. For each window, select its length and how far its end precedes
-the dashboard end. The default compares consecutive 15-minute windows. Use **Attempts in the dashboard time range**
-to inspect one call ID and attempt number. Expand a sampled attempt and select **View trace**.
+Open **PowerContext · Model Gateway** (`pc-gateway`). The default **All** shows the global panels, which use
+Prometheus and remain available without Session evidence or Loki. To inspect one Session, paste its fingerprint,
+expand **Selected Session · Loki**, and set the dashboard's Grafana time range. Open the same dashboard in a
+second browser window to compare a different Session or time range. Each window keeps its own fingerprint and
+time selection. In **Upstream attempt evidence**, expand a sampled attempt and select **View trace**.
 
-The dashboard sums sizes from HTTP handoffs. Retry attempts count separately. It counts each complete adapter
-response once for usage and coverage. Input cache reuse divides cache-read tokens by input tokens from the same
-responses, using only pairs of known counts. Request cache hit rate counts positive cache-read values among
-known cache-read values. The two coverage panels divide each rate's eligible response count by all complete
-adapter responses. An unknown measurement or an undefined rate displays no value. An explicit zero remains
-zero. See [Gateway evidence](gateway-evidence.md) for field, sampling and privacy boundaries.
+The global and Session panels distinguish transport handoffs, retries, observed HTTP response headers and
+pre-send blocks. Global period totals use Prometheus counter increases estimated from scrape samples. Session
+totals use the matching Loki evidence. Context preparation, injection, process gauges, scrape health and evidence
+loss use global signals. See [Gateway evidence](gateway-evidence.md) for field, sampling and privacy boundaries.
+
+Cache reuse divides cache-read tokens by input tokens from responses where both are known. Request cache hit
+rate counts positive cache-read values among known cache-read values. Each coverage divides the eligible response
+count by all complete adapter responses. An explicit zero remains zero. No evidence or a missing denominator
+produces no value.
+
+For an existing deployment, package upgrades preserve deployed files. Back up any customized dashboards, then
+replace the deployed `grafana/dashboards/main/pc-gateway.json` with the matching file from the new package to
+retain its UID and links. If the old `pc-gateway-session.json` file is an unmodified copy of the previously
+packaged dashboard, move it to a backup outside the provisioned directory. Leave custom dashboards and storage
+volumes in place. Grafana reloads the dashboard from the provisioned directory.
 
 ## Start from a source checkout
 

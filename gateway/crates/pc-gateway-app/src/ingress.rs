@@ -3356,6 +3356,14 @@ pub(crate) mod tests {
             "powercontext_gateway_response_first_byte_ms_count 2",
             "powercontext_gateway_request_body_bytes_count 2",
             "powercontext_gateway_response_complete_ms_count 2",
+            r#"powercontext_gateway_upstream_events_total{event="http_response"} 2"#,
+            r#"powercontext_gateway_upstream_events_total{event="retry"} 0"#,
+            r#"powercontext_gateway_cache_responses_total{population="complete"} 2"#,
+            r#"powercontext_gateway_cache_responses_total{population="paired"} 2"#,
+            r#"powercontext_gateway_cache_responses_total{population="hit"} 2"#,
+            r#"powercontext_gateway_cache_reuse_tokens_total{direction="input"} 180"#,
+            r#"powercontext_gateway_cache_reuse_tokens_total{direction="cache_read"} 100"#,
+            r#"powercontext_gateway_delivery_events_total{boundary="body_completed"} 2"#,
             "powercontext_gateway_in_flight 0",
         ] {
             assert!(

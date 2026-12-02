@@ -48,6 +48,10 @@ pub(crate) struct Metrics {
     pub(crate) admitted: Gauge,
     pub(crate) calls: Counters<4>,
     pub(crate) attempts: Counters<2>,
+    pub(crate) upstream_events: Counters<1>,
+    pub(crate) delivery_events: Counters<1>,
+    pub(crate) cache_responses: Counters<1>,
+    pub(crate) cache_reuse_tokens: Family<Labels<1>, Counter<u64, SaturatingAtomic>>,
     pub(crate) blocked: Counters<1>,
     pub(crate) degraded: Counter,
     pub(crate) send_indeterminate: Counter,
@@ -99,6 +103,30 @@ impl Metrics {
                 "attempts",
                 "Model delivery attempts",
                 Counters::default(),
+            ),
+            upstream_events: metric(
+                &mut registry,
+                "upstream_events",
+                "Observed retry attempts, HTTP responses and pre-send blocks",
+                Counters::default(),
+            ),
+            delivery_events: metric(
+                &mut registry,
+                "delivery_events",
+                "Observed local response delivery boundaries",
+                Counters::default(),
+            ),
+            cache_responses: metric(
+                &mut registry,
+                "cache_responses",
+                "Complete adapter responses and cache observation populations",
+                Counters::default(),
+            ),
+            cache_reuse_tokens: metric(
+                &mut registry,
+                "cache_reuse_tokens",
+                "Input and cache-read token counts paired on the same response",
+                Family::default(),
             ),
             blocked: metric(
                 &mut registry,
@@ -255,6 +283,36 @@ impl Metrics {
         }
         for retryable in ["false", "true"] {
             drop(metrics.withheld.get_or_create(&[("retryable", retryable)]));
+        }
+        for event in ["retry", "http_response", "pre_send_block"] {
+            drop(metrics.upstream_events.get_or_create(&[("event", event)]));
+        }
+        for boundary in [
+            "framework_handoff",
+            "first_body_frame",
+            "first_model_content",
+            "body_completed",
+            "body_dropped",
+        ] {
+            drop(
+                metrics
+                    .delivery_events
+                    .get_or_create(&[("boundary", boundary)]),
+            );
+        }
+        for population in ["complete", "paired", "read_known", "hit"] {
+            drop(
+                metrics
+                    .cache_responses
+                    .get_or_create(&[("population", population)]),
+            );
+        }
+        for direction in ["input", "cache_read"] {
+            drop(
+                metrics
+                    .cache_reuse_tokens
+                    .get_or_create(&[("direction", direction)]),
+            );
         }
         metrics
     }

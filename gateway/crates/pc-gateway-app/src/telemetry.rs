@@ -236,6 +236,17 @@ impl EvidenceSink for ModelCall {
             .set((terminal, call.attempts, call.duration_ms, turn_kind));
 
         let metrics = &self.telemetry.metrics;
+        if call.attempts == 0
+            && matches!(
+                call.terminal,
+                Terminal::Blocked | Terminal::Withheld | Terminal::AdmissionExpired
+            )
+        {
+            metrics
+                .upstream_events
+                .get_or_create(&[("event", "pre_send_block")])
+                .inc();
+        }
         metrics
             .calls
             .get_or_create(&[
@@ -330,6 +341,52 @@ impl EvidenceSink for ModelCall {
             .attempts
             .get_or_create(&[("route", self.route), ("attempt_outcome", outcome)])
             .inc();
+        if attempt.attempt > 1 {
+            metrics
+                .upstream_events
+                .get_or_create(&[("event", "retry")])
+                .inc();
+        }
+        if attempt.http_status.is_some() {
+            metrics
+                .upstream_events
+                .get_or_create(&[("event", "http_response")])
+                .inc();
+        }
+        if matches!(
+            attempt.outcome,
+            AttemptOutcome::Delivered | AttemptOutcome::UpstreamError
+        ) {
+            let population = |name| {
+                metrics
+                    .cache_responses
+                    .get_or_create(&[("population", name)])
+                    .inc()
+            };
+            let known = |usage: &pc_gateway_evidence::TokenUsage| {
+                (usage.completeness == UsageCompleteness::Known)
+                    .then_some(usage.tokens)
+                    .flatten()
+            };
+            population("complete");
+            if let Some(cache_read) = known(&attempt.usage.cache_read) {
+                population("read_known");
+                if cache_read > 0 {
+                    population("hit");
+                }
+                if let Some(input) = known(&attempt.usage.input) {
+                    population("paired");
+                    metrics
+                        .cache_reuse_tokens
+                        .get_or_create(&[("direction", "input")])
+                        .inc_by(input);
+                    metrics
+                        .cache_reuse_tokens
+                        .get_or_create(&[("direction", "cache_read")])
+                        .inc_by(cache_read);
+                }
+            }
+        }
         metrics.attempt_duration.observe(attempt.duration_ms as f64);
         if let Some(value) = attempt.request_body_bytes {
             metrics.request_body_bytes.observe(value as f64);
@@ -345,6 +402,18 @@ impl EvidenceSink for ModelCall {
     fn record_delivery(&self, delivery: &DeliveryEvidence) {
         self.evidence.record_delivery(delivery);
         self.export_log(|| EvidenceEvent::Delivery(delivery.clone()));
+        let boundary = match delivery.boundary {
+            DeliveryBoundary::FrameworkHandoff => "framework_handoff",
+            DeliveryBoundary::FirstBodyFrame => "first_body_frame",
+            DeliveryBoundary::FirstModelContent => "first_model_content",
+            DeliveryBoundary::BodyCompleted => "body_completed",
+            DeliveryBoundary::BodyDropped => "body_dropped",
+        };
+        self.telemetry
+            .metrics
+            .delivery_events
+            .get_or_create(&[("boundary", boundary)])
+            .inc();
         match delivery.boundary {
             DeliveryBoundary::FrameworkHandoff => {
                 let _ = self.delivery.set(Instant::now());

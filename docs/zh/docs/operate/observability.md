@@ -423,6 +423,11 @@ Rust 网关在 `/gateway/metrics` 导出进程级 OpenMetrics，独立运行时�
   模型首 token 时间仍然未知。
 - `request_body_bytes` 直方图记录每次尝试交给 HTTP 客户端的最终请求体字节数。
   `response_complete_ms` 直方图记录从 HTTP 发送至正文 EOF 的毫秒数。两者均无标签。
+- `upstream_events_total` 统计编号为 2 或以上的尝试（`retry`）、收到的 HTTP 响应头（`http_response`），以及
+  零次尝试即被拦截、暂缓或准入过期的调用（`pre_send_block`）。
+  `cache_responses_total` 按 `population` 统计完整适配器响应、输入与缓存读取均已知的响应、缓存读取已知的响应，
+  以及缓存读取大于零的响应。`cache_reuse_tokens_total` 按 `direction` 汇总同一批配对响应的输入与缓存读取 Token。
+  `delivery_events_total` 按 `boundary` 统计观测到的本地交付节点。
 - `prepare_total` 按 `hit_replay`、`prepared`、`skipped`、`failed` 或 `empty` 统计准备决定。
   `injected_bytes_total` 和 `injected_contexts_total` 统计发送准入时的 UTF-8 字节与声明的上下文块。
   `context_refresh_total` 统计准备上下文的绑定失效后触发的恢复。

@@ -99,7 +99,18 @@ def test_model_gateway_check_requires_scrape_and_traffic(deployment, monkeypatch
     assert panes["l0g"]["queries"][0]["expr"] == '{service_name="powercontext-gateway"}'
 
     dashboard = json.loads((deployment / "grafana/dashboards/main/pc-gateway.json").read_text())
-    expressions = [target["expr"] for panel in dashboard["panels"] for target in panel["targets"]]
+    assert dashboard["uid"] == "pc-gateway"
+    assert [variable["name"] for variable in dashboard["templating"]["list"]] == ["session"]
+    session = next(panel for panel in dashboard["panels"] if panel["title"] == "Selected Session · Loki")
+    assert session["collapsed"]
+    assert all(panel["datasource"]["uid"] == "loki" for panel in session["panels"])
+    expressions = [
+        target["expr"]
+        for panel in dashboard["panels"]
+        for target in panel.get("targets", ())
+        if target["datasource"]["uid"] == "prometheus"
+    ]
+    assert all("${session" not in expression for expression in expressions)
     names = {name for expr in expressions for name in re.findall(r"\bpowercontext_gateway_\w+", expr)}
     assert names
 

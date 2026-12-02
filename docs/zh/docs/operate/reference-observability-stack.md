@@ -238,7 +238,7 @@ OTLP 接收端。日志保留完整的证据 JSON。详见[证据契约](gateway
 [网关遥测](observability.md#gateway-telemetry)。要为已有托管部署添加网关监控并保留其配置，
 请设置独立的 `POWERCONTEXT_OBSERVABILITY_HOME`，并选择空闲的监控端口。
 
-### 对比 Gateway Session
+### 查看与对比 Gateway Session
 
 启动 Gateway 时，加载生成的遥测环境，并设置 `PC_GATEWAY_SESSION_EVIDENCE=on`。
 在 Loki Explore 中查找带 Session 指纹的调用或尝试：
@@ -247,16 +247,24 @@ OTLP 接收端。日志保留完整的证据 JSON。详见[证据契约](gateway
 {service_name="powercontext-gateway"} | json session="evidence.session_fingerprint" | session!=""
 ```
 
-打开 **PowerContext · Gateway Session comparison**（`pc-gateway-session`）并粘贴指纹。
-把仪表盘时间范围设为覆盖两个时段。分别选择每个窗口的长度，以及窗口结束点距仪表盘结束点的时间。
-默认对比相邻的两个 15 分钟窗口。在 **Attempts in the dashboard time range** 按调用 ID 和尝试编号
-查看记录。展开已采样的尝试，再选择 **View trace**。
+打开 **PowerContext · Model Gateway**（`pc-gateway`）。默认 **All** 显示全局面板。全局面板使用
+Prometheus，在 Session evidence 未启用或 Loki 不可用时也可查询。查看一个 Session 时，粘贴其指纹，展开
+**Selected Session · Loki**，再使用 Grafana 自带的时间范围。用第二个浏览器窗口打开同一个仪表盘，即可对比另一
+Session 或另一时间段。每个窗口独立保留指纹和时间选择。在 **Upstream attempt evidence** 中展开已采样的尝试，
+再选择 **View trace**。
 
-仪表盘汇总已交接给 HTTP 客户端的请求体字节数。重试单独计数。每个完整的适配器响应只参与一次用量和覆盖率统计。
-输入缓存复用率取输入与缓存读取都已知的响应，把缓存读取 Token 总和除以输入 Token 总和。
-请求缓存命中率在缓存读取已知的响应中统计大于零的占比。两个覆盖率各自用符合对应条件的响应数除以全部完整的
-适配器响应数。未知观测或无法计算的比率不显示数值。明确上报的零仍显示为零。
+全局与 Session 面板都区分传输交接、重试、收到 HTTP 响应头和发送前拦截。全局时段总量由 Prometheus 根据抓取样本
+估算计数器增量，Session 总量来自匹配的 Loki 证据。上下文准备、注入、进程仪表值、抓取健康及证据丢失使用全局信号。
 字段、采样及隐私边界见 [Gateway 证据](gateway-evidence.md)。
+
+输入缓存复用率在输入与缓存读取都已知的响应中，将缓存读取 Token 总和除以输入 Token 总和。
+请求缓存命中率在缓存读取已知的响应中统计大于零的占比。每个覆盖率用符合对应条件的响应数除以全部完整的适配器
+响应数。明确上报的零仍为零。没有证据或缺少分母时不显示数值。
+
+软件包升级保留已有部署文件。请先备份自定义仪表盘，再用新版软件包的对应文件替换部署中的
+`grafana/dashboards/main/pc-gateway.json`，保留 UID 和链接。如果旧 `pc-gateway-session.json`
+是上一版软件包中未经修改的副本，把它移到 Grafana provisioning 目录以外备份。保留自定义仪表盘及存储卷。
+Grafana 会从 provisioning 目录重新加载仪表盘。
 
 ## 从源码启动
 

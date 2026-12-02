@@ -59,7 +59,6 @@ def test_packaged_dashboards_separate_main_and_advanced_folders():
     assert main == {
         "pc-flow.json",
         "pc-gateway.json",
-        "pc-gateway-session.json",
         "pc-overview.json",
         "pc-processing.json",
         "pc-providers.json",
