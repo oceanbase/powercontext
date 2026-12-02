@@ -512,11 +512,147 @@ def test_discovery_failure_is_confined_to_its_family(tmp_path):
                     ArtifactProcessingBinding("topic-binding", "topic-memory", topic),
                 ),
                 lease_mode="single-process",
+                oceanbase_tick_seconds=0.01,
             ) as supervisor:
                 await _wait(lambda: supervisor.family_status["topic-memory"]["completed"] == 1)
-                assert supervisor.family_status["memory"]["status"] == "degraded"
+                await _wait(lambda: supervisor.family_status["memory"]["status"] == "degraded")
                 assert supervisor.family_status["topic-memory"]["status"] == "leader"
                 assert (await _intent(profile.database, "topic-binding", "healthy")).handled_generation == 1
+
+    asyncio.run(scenario())
+
+
+def test_idle_discovery_retries_and_requires_consecutive_outcomes(tmp_path, caplog):
+    class DiscoveryFailure(RuntimeError):
+        pass
+
+    async def scenario():
+        async with _profile(tmp_path, "discovery-hysteresis") as profile:
+            outcomes = asyncio.Queue()
+            inject = False
+
+            class BindingStates(ArtifactProcessingBindingStateRepository):
+                async def load(self, *args, **kwargs):
+                    if inject and not await outcomes.get():
+                        raise DiscoveryFailure
+                    return await super().load(*args, **kwargs)
+
+            async with ArtifactProcessingSupervisor(
+                database=profile.database,
+                bindings=(ArtifactProcessingBinding("memory-binding", "memory", _Launcher(profile.database)),),
+                lease_mode="single-process",
+                binding_states=BindingStates(),
+                oceanbase_tick_seconds=0.01,
+            ) as supervisor:
+                assert supervisor.family_status["memory"]["status"] == "leader"
+                observed = 1  # Initial discovery completed before the binding went idle.
+
+                async def finish_discovery(success, status):
+                    nonlocal observed
+                    outcomes.put_nowait(success)
+                    observed += 1
+                    await _wait(
+                        lambda: (
+                            sum(item.count for item in supervisor.processing_observations["memory"].discovery_durations)
+                            == observed
+                        )
+                    )
+                    assert supervisor.family_status["memory"]["status"] == status
+                    assert supervisor.status.value == status
+
+                inject = True
+                supervisor.wake()
+                await finish_discovery(False, "leader")
+                await finish_discovery(True, "leader")  # Success breaks the initial failure streak.
+
+                supervisor.wake()  # No further notifications: failures 1 and 2 must schedule retries.
+                await finish_discovery(False, "leader")
+                await finish_discovery(False, "leader")
+                await finish_discovery(False, "degraded")
+                await finish_discovery(True, "degraded")
+                await finish_discovery(False, "degraded")  # A failure interrupts recovery.
+                await finish_discovery(True, "degraded")
+                await finish_discovery(True, "leader")
+                assert dict(supervisor.processing_observations["memory"].error_counts) == {"internal": 5}
+                assert sum(getattr(record, "stage", None) == "scope_discovery" for record in caplog.records) == 5
+
+    asyncio.run(scenario())
+
+
+def test_saturated_discovery_preserves_partial_recovery(tmp_path, monkeypatch):
+    class Reconcile:
+        failures = 3
+
+        async def reconcile(self, after_scope_id, limit, *, fence):
+            if self.failures:
+                self.failures -= 1
+                raise RuntimeError
+            return None
+
+    async def scenario():
+        clock = _SchedulerClock(monkeypatch)
+        async with _profile(tmp_path, "saturated-discovery") as profile:
+            await _request(profile.database, "memory-binding", "scope")
+            gate = asyncio.Event()
+            launcher = _Launcher(profile.database, gates={"scope": gate})
+            async with ArtifactProcessingSupervisor(
+                database=profile.database,
+                bindings=(
+                    ArtifactProcessingBinding("memory-binding", "memory", launcher, pending_provider=Reconcile()),
+                ),
+                lease_mode="single-process",
+                oceanbase_tick_seconds=1,
+            ) as supervisor:
+                await clock.settle_before(3, lambda: bool(launcher.assignments))
+                assert supervisor.family_status["memory"]["status"] == "degraded"
+                supervisor.wake()
+                await clock.settle_before(35, lambda: True)  # Also cross an idle pending-observation deadline.
+                assert supervisor.family_status["memory"]["status"] == "degraded"
+                gate.set()
+                await _wait(lambda: supervisor.family_status["memory"]["status"] == "leader")
+                assert supervisor.family_status["memory"]["completed"] == 1
+                discovery = supervisor.processing_observations["memory"].discovery_durations
+                await clock.settle_before(65, lambda: True)
+                assert supervisor.processing_observations["memory"].discovery_durations == discovery
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("failures_before_loss", [2, 3])
+def test_discovery_streak_does_not_cross_leadership_terms(tmp_path, monkeypatch, failures_before_loss):
+    class Reconcile:
+        def __init__(self):
+            self.failures_until_loss = failures_before_loss
+
+        async def reconcile(self, after_scope_id, limit, *, fence):
+            if self.failures_until_loss == 0:
+                self.failures_until_loss = -1
+                raise ArtifactProcessingLeadershipLostError(fence.supervisor_group, fence.holder_id, 0)
+            self.failures_until_loss -= 1
+            raise RuntimeError
+
+    async def scenario():
+        clock = _SchedulerClock(monkeypatch)
+        async with (
+            _profile(tmp_path, "discovery-new-term") as profile,
+            ArtifactProcessingSupervisor(
+                database=profile.database,
+                bindings=(
+                    ArtifactProcessingBinding(
+                        "memory-binding", "memory", _Launcher(profile.database), pending_provider=Reconcile()
+                    ),
+                ),
+                lease_mode="single-process",
+                oceanbase_tick_seconds=1,
+            ) as supervisor,
+        ):
+            old_fence = supervisor.fence
+            await clock.settle_before(failures_before_loss + 2, lambda: supervisor.fence != old_fence)
+            assert supervisor.fence is not None
+            assert supervisor.family_status["memory"]["status"] == "leader"
+            await clock.settle_before(
+                failures_before_loss + 3, lambda: supervisor.family_status["memory"]["status"] == "degraded"
+            )
 
     asyncio.run(scenario())
 
