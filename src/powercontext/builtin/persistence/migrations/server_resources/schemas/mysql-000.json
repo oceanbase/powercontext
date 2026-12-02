@@ -222,8 +222,10 @@
               },
               "completion_reported": {
                 "type": [
-                  "bool",
-                  []
+                  "tinyint",
+                  [
+                    "1"
+                  ]
                 ],
                 "nullable": false,
                 "default": [
