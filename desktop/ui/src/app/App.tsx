@@ -85,6 +85,57 @@ import {
   type ProgressiveGuideStep,
 } from "./ProgressiveSetupGuide";
 
+function WindowControls({
+  language,
+}: {
+  language: DesktopPreferences["language"];
+}) {
+  if (!isTauri()) return null;
+  return (
+    <div className="window-controls">
+      <button
+        type="button"
+        aria-label={language === "zh" ? "关闭窗口" : "Close window"}
+        onClick={() => void getCurrentWindow().close()}
+      >
+        <svg
+          className="window-control-icon"
+          viewBox="0 0 12 12"
+          aria-hidden="true"
+        >
+          <path d="M3.25 3.25 8.75 8.75M8.75 3.25 3.25 8.75" />
+        </svg>
+      </button>
+      <button
+        type="button"
+        aria-label={language === "zh" ? "最小化窗口" : "Minimize window"}
+        onClick={() => void getCurrentWindow().minimize()}
+      >
+        <svg
+          className="window-control-icon"
+          viewBox="0 0 12 12"
+          aria-hidden="true"
+        >
+          <path d="M3 6h6" />
+        </svg>
+      </button>
+      <button
+        type="button"
+        aria-label={language === "zh" ? "最大化窗口" : "Maximize window"}
+        onClick={() => void getCurrentWindow().toggleMaximize()}
+      >
+        <svg
+          className="window-control-icon window-control-icon-maximize"
+          viewBox="0 0 12 12"
+          aria-hidden="true"
+        >
+          <path d="M2.75 2.75H7.7L2.75 7.7ZM9.25 9.25H4.3l4.95-4.95Z" />
+        </svg>
+      </button>
+    </div>
+  );
+}
+
 type Page = "home" | "connections" | "memories" | "observation" | "settings";
 export function App() {
   const usesNativeWindowControls =
@@ -492,7 +543,13 @@ export function App() {
         {t.skip}
       </a>
       <header className="mobile-bar">
-        <span>PowerContext</span>
+        {!usesNativeWindowControls && <WindowControls language={language} />}
+        <span data-tauri-drag-region>PowerContext</span>
+        <div
+          className="window-drag-handle"
+          data-tauri-drag-region
+          aria-hidden="true"
+        />
         <Button
           variant="ghost"
           size="sm"
@@ -505,50 +562,7 @@ export function App() {
       </header>
       <aside id="navigation" className={menu ? "sidebar open" : "sidebar"}>
         <div className="window-chrome">
-          {!usesNativeWindowControls && (
-            <div className="window-controls">
-              <button
-                aria-label={language === "zh" ? "关闭窗口" : "Close window"}
-                onClick={() => void getCurrentWindow().close()}
-              >
-                <svg
-                  className="window-control-icon"
-                  viewBox="0 0 12 12"
-                  aria-hidden="true"
-                >
-                  <path d="M3.25 3.25 8.75 8.75M8.75 3.25 3.25 8.75" />
-                </svg>
-              </button>
-              <button
-                aria-label={
-                  language === "zh" ? "最小化窗口" : "Minimize window"
-                }
-                onClick={() => void getCurrentWindow().minimize()}
-              >
-                <svg
-                  className="window-control-icon"
-                  viewBox="0 0 12 12"
-                  aria-hidden="true"
-                >
-                  <path d="M3 6h6" />
-                </svg>
-              </button>
-              <button
-                aria-label={
-                  language === "zh" ? "最大化窗口" : "Maximize window"
-                }
-                onClick={() => void getCurrentWindow().toggleMaximize()}
-              >
-                <svg
-                  className="window-control-icon window-control-icon-maximize"
-                  viewBox="0 0 12 12"
-                  aria-hidden="true"
-                >
-                  <path d="M2.75 2.75H7.7L2.75 7.7ZM9.25 9.25H4.3l4.95-4.95Z" />
-                </svg>
-              </button>
-            </div>
-          )}
+          {!usesNativeWindowControls && <WindowControls language={language} />}
           <div
             className="window-drag-handle"
             data-tauri-drag-region

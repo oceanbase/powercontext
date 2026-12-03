@@ -1,0 +1,35 @@
+name: Example Node regression
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: powercontext-ci-standard
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Set up pinned Node and pnpm
+        uses: ./.github/actions/setup-mise
+      - name: Restore pnpm downloads and configure the package mirror
+        id: pnpm-cache
+        uses: ./.github/actions/cache-pnpm
+        with:
+          working-directory: website
+          cache-dependency-glob: website/pnpm-lock.yaml
+          save-cache: 'false'
+      - name: Install locked dependencies through the shared installer
+        run: node "$PC_CI_NODE_INSTALLER" pnpm --dir website install --frozen-lockfile
+      - name: Save installed dependency downloads before tests
+        if: steps.pnpm-cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/cache-save
+        with:
+          path: ${{ steps.pnpm-cache.outputs.cache-path }}
+          key: ${{ steps.pnpm-cache.outputs.cache-key }}
+      - name: Test website behavior
+        run: pnpm --dir website test

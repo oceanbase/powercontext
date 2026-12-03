@@ -23,11 +23,17 @@ export async function selectDefaultScope(
   profileId: string,
 ): Promise<DesktopState> {
   const active = checked.active;
-  if (
-    active?.connectionId !== profileId ||
-    !active.report.compatibilityVerified
-  )
+  if (active?.connectionId !== profileId)
     throw { code: "compatibility_unverified" };
+  if (!active.report.compatibilityVerified) {
+    const { discovery, connectionIdentity, liveness } = active.report;
+    const tlsError = [
+      discovery?.error,
+      connectionIdentity?.error,
+      liveness.error,
+    ].find((error) => error?.code === "tls");
+    throw tlsError ?? { code: "compatibility_unverified" };
+  }
 
   try {
     const scope = await desktopApi.defaultScope(active.generation);

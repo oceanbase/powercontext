@@ -1052,6 +1052,7 @@ def candidate_response(value: RuntimeCandidate[Any] | RuntimeTagCandidate) -> Ca
         target=None if value.target is None else artifact_reference(value.target),
         reason=value.reason,
         result_artifact=None if value.result_artifact is None else artifact_reference(value.result_artifact),
+        auto_approved_by=value.auto_approved_by,
         decision_reason=value.decision_reason,
         audit=None if value.audit is None else CandidateAudit.model_validate(value.audit.model_dump(mode="json")),
     )
@@ -1059,7 +1060,9 @@ def candidate_response(value: RuntimeCandidate[Any] | RuntimeTagCandidate) -> Ca
 
 def generated_candidate_response(value: RuntimeGeneratedCandidateResult) -> GeneratedCandidateResponse:
     return GeneratedCandidateResponse(
-        status=GeneratedCandidateStatus.PENDING if value.generated else GeneratedCandidateStatus.NO_OP,
+        status=GeneratedCandidateStatus(value.candidate.status.value)
+        if value.candidate is not None
+        else GeneratedCandidateStatus.NO_OP,
         candidate=None if value.candidate is None else candidate_response(value.candidate),
     )
 

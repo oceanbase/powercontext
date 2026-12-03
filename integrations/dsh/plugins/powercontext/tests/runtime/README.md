@@ -54,7 +54,9 @@ The file also retains ordinary Python transport-policy tests that require no DSH
 These tests launch the real `dsh --profile sdk` subprocess and a real PowerContext Server with isolated homes.
 Only the built distributable plugin files are installed. Host tool registration, pre-step processing, message
 construction, model request assembly, and session persistence are not replaced. A loopback model fixture provides
-scripted OpenAI-compatible streaming replies and Server inference decisions. A loopback proxy can inject HTTP
+scripted OpenAI-compatible streaming replies and Server inference decisions. It also answers the OpenAI
+Responses API for the scenario that configures a custom `llm-pi-ai` Responses provider and checks the tool definitions
+DSH sends. A loopback proxy can inject HTTP
 failures at individual PowerContext endpoints or hold the native MCP initialization response.
 
 The setup scenario first runs `powercontext setup dsh --source <this checkout>` with the pinned DSH executable
