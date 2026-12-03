@@ -25,7 +25,7 @@ DSH 用户今天有两条接入路径，各有明显缺口。
 
 **插件路径只记得住用户说过的话。** 插件在每轮开始时采集用户提示词，助手回复和工具结果不进入 Source。实测中，用户陈述的事实能在新会话召回，助手在工具调用后做出的决定没有入库，新会话回答“不知道”。所有基于 hook 的宿主插件都是这个设计；要采集完整回合只能经过 gateway。
 
-**插件路径的固定开销大。** 插件向模型暴露 Server 的全部 63 个 MCP 工具。同一任务的首个请求，不装插件是 4,389 输入 token，装了是 34,432（[#2040](https://github.com/oceanbase/powercontext/issues/2040) 在其他宿主上量到同类开销）。这些工具定义还会让经 OpenAI Responses API 的请求全部失败（[#2996](https://github.com/oceanbase/powercontext/issues/2996)）。
+**插件路径的固定开销大。** 插件向模型暴露 Server 的全部 63 个 MCP 工具。同一任务的首个请求，不装插件是 4,389 输入 token，装了是 34,432（[#2040](https://github.com/oceanbase/powercontext/issues/2040) 在其他宿主上量到同类开销）。在自定义的 Responses provider 上，这些工具定义还会让发往 OpenAI 的请求全部失败，除非 provider 声明 `compat.supportsStrictMode`（[#2996](https://github.com/oceanbase/powercontext/issues/2996)）。
 
 **gateway 路径效果好，但装不起来。** 现有文档要求用户分别安装 Core、下载 gateway、手写 `cordis.patch.yml` 声明 provider、配置 Core 的上游目标、设置多组环境变量，并在三个终端中分别启动。DSH 自己的插件安装只需要输入一个名字。
 
