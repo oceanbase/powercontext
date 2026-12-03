@@ -218,11 +218,11 @@ Send a regular Chat Completions or Responses call through the Gateway and wait f
 powercontext observability check --exercise
 ```
 
-The check verifies a current Gateway scrape and that every metric used by the Gateway dashboard is queryable.
-It requires observed model traffic but does not require blocks, withholds, or other unusual outcomes; those counters
-can remain at zero. The exercise generates one read-only Server request. Supply Gateway model traffic separately.
-Open **PowerContext · Model Gateway**
-(`pc-gateway`) in Grafana. Select an exemplar on the call duration panel to open the sampled call in Tempo.
+The check verifies a current Gateway scrape, the metric families used by the Gateway dashboard, and at least one
+completed model call in the scraped Gateway process. Counters for rare outcomes can remain at zero. The exercise
+generates one read-only Server request. Supply Gateway model traffic separately.
+Open **PowerContext · Model Gateway** (`pc-gateway`) in Grafana. Choose **Gateway lifecycle** in **View** and
+select an exemplar on **Gateway call duration** to open the sampled call in Tempo.
 The generated profile enables Gateway OTLP evidence logs. Open the Gateway logs URL printed by `up` or `status`,
 or select Loki in Grafana Explore and query `{service_name="powercontext-gateway"} | json`.
 The Gateway root span links to its evidence via **Logs for this span**.
@@ -236,33 +236,48 @@ overwriting its saved configuration, set a separate `POWERCONTEXT_OBSERVABILITY_
 ### Inspect and compare Gateway Sessions
 
 Start the Gateway with `PC_GATEWAY_SESSION_EVIDENCE=on` in addition to the generated telemetry environment.
-In Loki Explore, find a call or attempt with a Session fingerprint:
+The same host conversation and Scope retain their fingerprint within one Gateway process. A restart or another
+instance can yield a different fingerprint.
+
+Open **PowerContext · Model Gateway** (`pc-gateway`) and set the Grafana time range. **Global** shows aggregated
+Gateway metrics. To find a Session, pick **Find a fingerprint** in **View** and select a fingerprint in the
+**Recent observed fingerprints** table. The link opens **Session** for that fingerprint and time range.
+If you already have a fingerprint, choose **Session** in **View** and paste it into **Session fingerprint**.
+You can also find fingerprints in Loki Explore:
 
 ```text
 {service_name="powercontext-gateway"} | json session="evidence.session_fingerprint" | session!=""
 ```
 
-Open **PowerContext · Model Gateway** (`pc-gateway`). The default **All** shows the global panels, which use
-Prometheus and remain available without Session evidence or Loki. To inspect one Session, paste its fingerprint,
-expand **Selected Session · Loki**, and set the dashboard's Grafana time range. Open the same dashboard in a
-second browser window to compare a different Session or time range. Each window keeps its own fingerprint and
-time selection. In **Upstream attempt evidence**, expand a sampled attempt and select **View trace**.
+Open a second browser tab to compare another Session or time range. Each tab keeps its own fingerprint and
+time selection. In **Attempt details**, select a trace ID to open the sampled trace in Tempo.
 
-The global and Session panels distinguish transport handoffs, retries, observed HTTP response headers and
-pre-send blocks. Global period totals use Prometheus counter increases estimated from scrape samples. Session
-totals use the matching Loki evidence. Context preparation, injection, process gauges, scrape health and evidence
-loss use global signals. See [Gateway evidence](gateway-evidence.md) for field, sampling and privacy boundaries.
+Global totals use Prometheus counter increases estimated from scrape samples. Session totals count matching
+Loki evidence. An attempt and its enclosing call can appear in different time ranges. The views distinguish
+transport handoffs, retries, observed HTTP response headers, and pre-send blocks. **Upstream HTTP status**
+shows HTTP 429 separately from other 4xx responses. Compare request body sizes using the bytes handed to the
+HTTP client. For latency, compare time to the first nonempty upstream HTTP body chunk with time to the end
+of the body. Global size and latency
+charts show percentiles. Session size and latency charts plot individual attempts, up to 1,000 records per
+chart or table.
 
-Cache reuse divides cache-read tokens by input tokens from responses where both are known. Request cache hit
-rate counts positive cache-read values among known cache-read values. Each coverage divides the eligible response
-count by all complete adapter responses. An explicit zero remains zero. No evidence or a missing denominator
-produces no value.
+Request cache hit rate divides responses with positive cache reads by responses with known cache reads. Input
+reuse divides cache-read tokens by input tokens across responses where both fields are known. Compare the
+ratios with **Cache observations in range** and **Input reuse sample in range**. Token observations apply to
+complete adapter responses. Explicitly reported zero remains zero. A token direction without a reported value,
+or a ratio without a usable denominator, has no value.
 
-**Prefix cache trends** applies the same calculations to trailing windows. Each point divides the totals
-from the same window. Dashed lines show coverage. Global windows use Grafana’s Prometheus rate interval, which
-accounts for the scrape interval. Session windows use the chart interval with a one-minute minimum. The global
-**Provider-reported tokens** chart shows cache read and write rates. The Session **Prefix cache tokens** chart
-shows known token totals per window. Both leave a gap when a cache field has no reported value.
+Both token trend charts show tokens per second. Global trends use Grafana's Prometheus rate interval and may
+include scrapes before the selected start. Session trends look back one chart interval, at least one second,
+and include only evidence in the selected range. Session rates divide the observed count by the chart interval
+in seconds. Grafana can clip the last plotted point if its bucket ends after the selected range. The Session
+range totals and attempt table still include the matching records.
+
+Choose **Telemetry** to see Gateway, Collector, and Loki scrape status, Gateway stdout evidence loss, OTLP queue
+and export results, and Collector-to-Loki failures. These signals cover the deployment. A missing Session record
+can reflect disabled evidence, export loss, or Loki availability and retention. An OTLP success means the receiver
+returned HTTP 2xx. Query Loki or Tempo to check what was stored. See [Gateway evidence](gateway-evidence.md) for
+the fields, sampling, and privacy boundaries.
 
 For an existing deployment, package upgrades preserve deployed files. Back up any customized dashboards, then
 replace the deployed `grafana/dashboards/main/pc-gateway.json` with the matching file from the new package to

@@ -12,29 +12,34 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::metrics::OtlpMetrics;
 use axum::http::{HeaderMap, Request, Response};
 use bytes::Bytes;
 use opentelemetry::{
     logs::{LogRecord as _, Logger as _, LoggerProvider as _},
     propagation::{Extractor, TextMapPropagator},
     trace::{Span as _, TraceContextExt, TraceId, Tracer as _, TracerProvider as _},
-    Context, KeyValue,
+    Context, InstrumentationScope, KeyValue,
 };
 use opentelemetry_http::{HttpClient, HttpError};
 use opentelemetry_otlp::{Protocol, WithExportConfig, WithHttpConfig};
 use opentelemetry_sdk::{
     error::OTelSdkResult,
-    logs::{BatchConfigBuilder as LogBatchConfig, BatchLogProcessor, SdkLogger, SdkLoggerProvider},
+    logs::{
+        BatchConfigBuilder as LogBatchConfig, BatchLogProcessor, LogBatch,
+        LogExporter as SdkLogExporter, LogProcessor, SdkLogRecord, SdkLogger, SdkLoggerProvider,
+    },
     propagation::TraceContextPropagator,
     trace::{
         BatchConfigBuilder, BatchSpanProcessor, Sampler, SdkTracer, SdkTracerProvider, SpanData,
-        SpanProcessor,
+        SpanExporter, SpanProcessor,
     },
     Resource,
 };
 use pc_gateway_evidence::{encode_evidence, EvidenceEvent, EvidenceStats};
 use std::{
     collections::HashMap,
+    sync::{atomic::Ordering, Arc, RwLock},
     time::{Duration, Instant, SystemTime},
 };
 use tracing::{dispatcher, Dispatch, Span};
@@ -43,6 +48,7 @@ use tracing_subscriber::prelude::*;
 
 const EXPORT_TIMEOUT: Duration = Duration::from_secs(2);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
+const MAX_QUEUED_EVENTS: u16 = 128;
 const CALL_SPAN: &str = "gateway.model_call";
 const SERVICE_NAME: &str = "powercontext-gateway";
 
@@ -51,6 +57,7 @@ pub(crate) struct Exporter {
     provider: SdkTracerProvider,
     tracer: SdkTracer,
     dispatch: Dispatch,
+    queue: Arc<OtlpQueue>,
 }
 
 impl Exporter {
@@ -83,11 +90,12 @@ impl Exporter {
                 .with_headers(headers)
                 .build()
                 .ok()?;
-            let batch = BatchSpanProcessor::builder(exporter)
+            let queue = Arc::new(OtlpQueue::default());
+            let batch = BatchSpanProcessor::builder(TrackedExporter(exporter, queue.clone()))
                 .with_batch_config(
                     BatchConfigBuilder::default()
-                        .with_max_queue_size(128)
-                        .with_max_export_batch_size(128)
+                        .with_max_queue_size(MAX_QUEUED_EVENTS.into())
+                        .with_max_export_batch_size(MAX_QUEUED_EVENTS.into())
                         .with_scheduled_delay(Duration::from_millis(200))
                         .build(),
                 )
@@ -95,7 +103,10 @@ impl Exporter {
             let provider = SdkTracerProvider::builder()
                 .with_sampler(Sampler::ParentBased(Box::new(Sampler::AlwaysOn)))
                 .with_resource(gateway_resource())
-                .with_span_processor(CompletedCalls(batch))
+                .with_span_processor(CompletedCalls {
+                    batch,
+                    queue: queue.clone(),
+                })
                 .build();
             let tracer = provider.tracer("pc-gateway");
             // Scope the OTLP layer to the allowlisted call span. Gateway and dependency
@@ -116,6 +127,7 @@ impl Exporter {
                 provider,
                 tracer,
                 dispatch,
+                queue,
             })
         })
         .await
@@ -156,7 +168,12 @@ impl Exporter {
         })
     }
 
+    pub(crate) fn metrics(&self) -> Arc<OtlpMetrics> {
+        self.queue.metrics.clone()
+    }
+
     pub(crate) async fn shutdown(&self) {
+        self.queue.close();
         let provider = self.provider.clone();
         // SDK shutdown flushes the queue. Wait off the async worker and within the
         // process watchdog's remaining budget after model connections have drained.
@@ -215,6 +232,7 @@ fn gateway_resource() -> Resource {
 pub(crate) struct LogExporter {
     provider: SdkLoggerProvider,
     logger: SdkLogger,
+    queue: Arc<OtlpQueue>,
 }
 
 impl LogExporter {
@@ -246,21 +264,29 @@ impl LogExporter {
                 .with_headers(headers)
                 .build()
                 .ok()?;
-            let processor = BatchLogProcessor::builder(exporter)
+            let queue = Arc::new(OtlpQueue::default());
+            let batch = BatchLogProcessor::builder(TrackedExporter(exporter, queue.clone()))
                 .with_batch_config(
                     LogBatchConfig::default()
-                        .with_max_queue_size(128)
-                        .with_max_export_batch_size(128)
+                        .with_max_queue_size(MAX_QUEUED_EVENTS.into())
+                        .with_max_export_batch_size(MAX_QUEUED_EVENTS.into())
                         .with_scheduled_delay(Duration::from_millis(200))
                         .build(),
                 )
                 .build();
             let provider = SdkLoggerProvider::builder()
                 .with_resource(gateway_resource())
-                .with_log_processor(processor)
+                .with_log_processor(EvidenceLogs {
+                    batch,
+                    queue: queue.clone(),
+                })
                 .build();
             let logger = provider.logger("pc-gateway-evidence");
-            Some(Self { provider, logger })
+            Some(Self {
+                provider,
+                logger,
+                queue,
+            })
         })
         .await
         .ok()?
@@ -276,11 +302,129 @@ impl LogExporter {
         }
     }
 
+    pub(crate) fn metrics(&self) -> Arc<OtlpMetrics> {
+        self.queue.metrics.clone()
+    }
+
     pub(crate) async fn shutdown(&self) {
+        self.queue.close();
         let provider = self.provider.clone();
         let _ =
             tokio::task::spawn_blocking(move || provider.shutdown_with_timeout(SHUTDOWN_TIMEOUT))
                 .await;
+    }
+}
+
+/// The OpenTelemetry SDK's batch processors do not return their admission
+/// result. Keep admission within the SDK queue capacity and measure it here.
+/// Release capacity when a batch leaves the queue and starts exporting.
+#[derive(Debug, Default)]
+struct OtlpQueue {
+    metrics: Arc<OtlpMetrics>,
+    closed: RwLock<bool>,
+}
+
+impl OtlpQueue {
+    fn submit(&self, send: impl FnOnce()) {
+        // Synchronize with close so all accepted records reach the SDK before
+        // it starts its shutdown flush. No exporter I/O holds this lock.
+        let closed = self
+            .closed
+            .read()
+            .unwrap_or_else(|error| error.into_inner());
+        if *closed
+            || self
+                .metrics
+                .queued
+                .inner()
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |queued| {
+                    (queued < i64::from(MAX_QUEUED_EVENTS)).then_some(queued + 1)
+                })
+                .is_err()
+        {
+            self.metrics.dropped.inc();
+        } else {
+            send();
+        }
+    }
+
+    fn close(&self) {
+        *self
+            .closed
+            .write()
+            .unwrap_or_else(|error| error.into_inner()) = true;
+    }
+
+    fn complete_export(&self, count: usize, result: &OTelSdkResult) {
+        if result.is_ok() {
+            self.metrics.exported.inc_by(count as u64);
+        } else {
+            self.metrics.export_failed.inc_by(count as u64);
+        }
+    }
+}
+
+#[derive(Debug)]
+struct TrackedExporter<E>(E, Arc<OtlpQueue>);
+
+impl<E: SdkLogExporter> SdkLogExporter for TrackedExporter<E> {
+    async fn export(&self, batch: LogBatch<'_>) -> OTelSdkResult {
+        let count = batch.iter().count();
+        self.1.metrics.queued.dec_by(count as i64);
+        let result = self.0.export(batch).await;
+        self.1.complete_export(count, &result);
+        result
+    }
+
+    fn shutdown_with_timeout(&self, timeout: Duration) -> OTelSdkResult {
+        self.0.shutdown_with_timeout(timeout)
+    }
+
+    fn set_resource(&mut self, resource: &Resource) {
+        self.0.set_resource(resource);
+    }
+}
+
+impl<E: SpanExporter> SpanExporter for TrackedExporter<E> {
+    async fn export(&self, batch: Vec<SpanData>) -> OTelSdkResult {
+        let count = batch.len();
+        self.1.metrics.queued.dec_by(count as i64);
+        let result = self.0.export(batch).await;
+        self.1.complete_export(count, &result);
+        result
+    }
+
+    fn shutdown_with_timeout(&mut self, timeout: Duration) -> OTelSdkResult {
+        self.0.shutdown_with_timeout(timeout)
+    }
+
+    fn set_resource(&mut self, resource: &Resource) {
+        self.0.set_resource(resource);
+    }
+}
+
+#[derive(Debug)]
+struct EvidenceLogs {
+    batch: BatchLogProcessor,
+    queue: Arc<OtlpQueue>,
+}
+
+impl LogProcessor for EvidenceLogs {
+    fn emit(&self, record: &mut SdkLogRecord, instrumentation: &InstrumentationScope) {
+        self.queue
+            .submit(|| self.batch.emit(record, instrumentation));
+    }
+
+    fn force_flush(&self) -> OTelSdkResult {
+        self.batch.force_flush()
+    }
+
+    fn shutdown_with_timeout(&self, timeout: Duration) -> OTelSdkResult {
+        self.batch.shutdown_with_timeout(timeout)
+    }
+
+    fn set_resource(&mut self, resource: &Resource) {
+        self.batch.set_resource(resource);
     }
 }
 
@@ -348,11 +492,14 @@ impl Extractor for TraceParent<'_> {
 /// Ingress can stop before the executor records a terminal call. Such requests
 /// have no model-call evidence and have never been included in exported traces.
 #[derive(Debug)]
-struct CompletedCalls(BatchSpanProcessor);
+struct CompletedCalls {
+    batch: BatchSpanProcessor,
+    queue: Arc<OtlpQueue>,
+}
 
 impl SpanProcessor for CompletedCalls {
     fn on_start(&self, span: &mut opentelemetry_sdk::trace::Span, context: &Context) {
-        self.0.on_start(span, context);
+        self.batch.on_start(span, context);
     }
 
     fn on_end(&self, span: SpanData) {
@@ -362,20 +509,20 @@ impl SpanProcessor for CompletedCalls {
                 .iter()
                 .any(|entry| entry.key.as_str() == "terminal")
         {
-            self.0.on_end(span);
+            self.queue.submit(|| self.batch.on_end(span));
         }
     }
 
     fn force_flush(&self) -> OTelSdkResult {
-        self.0.force_flush()
+        self.batch.force_flush()
     }
 
     fn shutdown_with_timeout(&self, timeout: Duration) -> OTelSdkResult {
-        self.0.shutdown_with_timeout(timeout)
+        self.batch.shutdown_with_timeout(timeout)
     }
 
     fn set_resource(&mut self, resource: &Resource) {
-        self.0.set_resource(resource);
+        self.batch.set_resource(resource);
     }
 }
 
@@ -408,6 +555,63 @@ impl Trace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn otlp_logs_report_queue_overflow_and_receiver_acceptance() {
+        use pc_gateway_evidence::{new_call_id, CallEvidence};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Semaphore::new(0));
+        let router = axum::Router::new().route(
+            "/v1/logs",
+            axum::routing::post({
+                let entered = entered.clone();
+                let release = release.clone();
+                move |_: Bytes| {
+                    let entered = entered.clone();
+                    let release = release.clone();
+                    async move {
+                        entered.notify_one();
+                        release.acquire().await.unwrap().forget();
+                        axum::http::StatusCode::OK
+                    }
+                }
+            }),
+        );
+        let receiver = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let exporter = LogExporter::new(&format!("http://{addr}/v1/logs"), HashMap::new())
+            .await
+            .unwrap();
+        let stats = exporter.metrics();
+        let record = || {
+            exporter.record(
+                EvidenceEvent::Call(CallEvidence {
+                    call_id: new_call_id(),
+                    ..Default::default()
+                }),
+                EvidenceStats::default(),
+                None,
+            );
+        };
+        record();
+        tokio::time::timeout(Duration::from_secs(3), entered.notified())
+            .await
+            .unwrap();
+        assert_eq!(stats.queued.get(), 0);
+        for _ in 0..=MAX_QUEUED_EVENTS {
+            record();
+        }
+        assert_eq!(stats.queued.get(), i64::from(MAX_QUEUED_EVENTS));
+        assert_eq!(stats.dropped.get(), 1);
+        release.add_permits(2);
+        exporter.shutdown().await;
+        assert_eq!(stats.queued.get(), 0);
+        assert_eq!(stats.exported.get(), u64::from(MAX_QUEUED_EVENTS) + 1);
+        assert_eq!(stats.export_failed.get(), 0);
+        receiver.abort();
+    }
 
     #[tokio::test]
     async fn otlp_http_rejects_redirects_without_exposing_the_endpoint_or_body() {

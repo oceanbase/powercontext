@@ -43,6 +43,7 @@ impl<'a> CallRecorder<'a> {
     ) -> Self {
         let call = CallEvidence {
             call_id: observation.call_id().to_owned(),
+            route: sink.client_route(),
             session_fingerprint: sink.session_fingerprint().map(str::to_owned),
             request_id_fingerprint: observation.request_id().map(fingerprint),
             target_fingerprint: fingerprint(target),
@@ -66,6 +67,7 @@ impl<'a> CallRecorder<'a> {
         self.attempt = Some((
             AttemptEvidence {
                 call_id: self.call.call_id.clone(),
+                route: self.call.route,
                 session_fingerprint: self.call.session_fingerprint.clone(),
                 attempt: self.call.attempts,
                 started_ms: self.observation.elapsed_ms(),

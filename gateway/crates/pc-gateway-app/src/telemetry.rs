@@ -12,15 +12,20 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{metrics::Metrics, otlp, proxy::SharedProxy};
+use crate::{
+    metrics::{Metrics, HTTP_STATUS_CLASSES},
+    otlp,
+    proxy::SharedProxy,
+};
 use axum::{
     extract::State,
     http::{header, HeaderMap, StatusCode},
     response::IntoResponse,
 };
 use pc_gateway_evidence::{
-    AttemptEvidence, AttemptOutcome, CallEvidence, CallStage, DeliveryBoundary, DeliveryEvidence,
-    EvidenceEvent, EvidenceSink, PrepareResult, Sending, Terminal, UsageCompleteness,
+    AttemptEvidence, AttemptOutcome, CallEvidence, CallStage, ClientRoute, DeliveryBoundary,
+    DeliveryEvidence, EvidenceEvent, EvidenceSink, PrepareResult, Sending, Terminal,
+    UsageCompleteness,
 };
 use pc_gateway_types::TurnKind;
 use std::{
@@ -43,18 +48,22 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Telemetry {
-    pub(crate) fn new(evidence: Arc<dyn EvidenceSink>, exporter: Option<otlp::Exporter>) -> Self {
+    pub(crate) fn new(
+        evidence: Arc<dyn EvidenceSink>,
+        exporter: Option<otlp::Exporter>,
+        logs: Option<otlp::LogExporter>,
+    ) -> Self {
+        let metrics = Metrics::new(
+            evidence,
+            exporter.as_ref().map(otlp::Exporter::metrics),
+            logs.as_ref().map(otlp::LogExporter::metrics),
+        );
         Self {
-            metrics: Metrics::new(evidence),
+            metrics,
             exporter,
-            logs: None,
+            logs,
             session_evidence: false,
         }
-    }
-
-    pub(crate) fn with_logs(mut self, logs: Option<otlp::LogExporter>) -> Self {
-        self.logs = logs;
-        self
     }
 
     pub(crate) fn with_session_evidence(mut self, enabled: bool) -> Self {
@@ -66,14 +75,14 @@ impl Telemetry {
         self: &Arc<Self>,
         evidence: Arc<dyn EvidenceSink>,
         headers: &HeaderMap,
-        route: &'static str,
+        route: ClientRoute,
         call_id: &str,
     ) -> Arc<ModelCall> {
         self.metrics.in_flight.inc();
         let trace = self
             .exporter
             .as_ref()
-            .and_then(|exporter| exporter.start(headers, route, call_id));
+            .and_then(|exporter| exporter.start(headers, route.metric_label(), call_id));
         Arc::new(ModelCall {
             telemetry: self.clone(),
             evidence,
@@ -108,7 +117,7 @@ pub(crate) async fn scrape(State((state, _)): State<SharedProxy>) -> impl IntoRe
 pub(crate) struct ModelCall {
     telemetry: Arc<Telemetry>,
     evidence: Arc<dyn EvidenceSink>,
-    route: &'static str,
+    route: ClientRoute,
     trace: Option<otlp::Trace>,
     admitted: AtomicBool,
     blocked_by_core: AtomicBool,
@@ -192,6 +201,10 @@ impl Drop for ModelCall {
 }
 
 impl EvidenceSink for ModelCall {
+    fn client_route(&self) -> Option<ClientRoute> {
+        Some(self.route)
+    }
+
     fn session_fingerprint(&self) -> Option<&str> {
         self.session_fingerprint.get().map(String::as_str)
     }
@@ -250,7 +263,7 @@ impl EvidenceSink for ModelCall {
         metrics
             .calls
             .get_or_create(&[
-                ("route", self.route),
+                ("route", self.route.metric_label()),
                 ("turn_kind", turn_kind),
                 ("terminal", terminal),
                 ("outcome", outcome),
@@ -339,7 +352,10 @@ impl EvidenceSink for ModelCall {
         let metrics = &self.telemetry.metrics;
         metrics
             .attempts
-            .get_or_create(&[("route", self.route), ("attempt_outcome", outcome)])
+            .get_or_create(&[
+                ("route", self.route.metric_label()),
+                ("attempt_outcome", outcome),
+            ])
             .inc();
         if attempt.attempt > 1 {
             metrics
@@ -347,16 +363,34 @@ impl EvidenceSink for ModelCall {
                 .get_or_create(&[("event", "retry")])
                 .inc();
         }
-        if attempt.http_status.is_some() {
+        if let Some(status) = attempt.http_status {
             metrics
                 .upstream_events
                 .get_or_create(&[("event", "http_response")])
                 .inc();
+            let status_class = match status {
+                100..=599 => HTTP_STATUS_CLASSES[(status / 100 - 1) as usize],
+                _ => "other",
+            };
+            metrics
+                .upstream_http_responses
+                .get_or_create(&[
+                    ("route", self.route.metric_label()),
+                    ("status_class", status_class),
+                ])
+                .inc();
+            if status == 429 {
+                metrics
+                    .upstream_http_rate_limited
+                    .get_or_create(&[("route", self.route.metric_label())])
+                    .inc();
+            }
         }
         if matches!(
             attempt.outcome,
             AttemptOutcome::Delivered | AttemptOutcome::UpstreamError
         ) {
+            metrics.attempt_tokens.record(&attempt.usage);
             let population = |name| {
                 metrics
                     .cache_responses
@@ -504,5 +538,120 @@ impl EvidenceSink for ModelCall {
             .withheld
             .get_or_create(&[("retryable", label)])
             .inc();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pc_gateway_evidence::{NoopEvidenceSink, TokenUsage, UsageEvidence};
+
+    #[test]
+    fn first_rare_terminal_events_increment_existing_series_and_keep_tail_buckets() {
+        use pc_gateway_types::LifecycleStopReason;
+
+        let evidence = Arc::new(NoopEvidenceSink);
+        let telemetry = Arc::new(Telemetry::new(evidence.clone(), None, None));
+        let before = telemetry.metrics.render().unwrap();
+        for (terminal, sending, duration_ms, labels) in [
+            (
+                Terminal::Blocked,
+                Sending::NoSend,
+                20,
+                r#"terminal="blocked",outcome="no_send""#,
+            ),
+            (
+                Terminal::Withheld,
+                Sending::NoSend,
+                50,
+                r#"terminal="withheld",outcome="no_send""#,
+            ),
+            (
+                Terminal::Stopped(LifecycleStopReason::DeadlineExceeded),
+                Sending::PossiblySent,
+                179_000,
+                r#"terminal="stopped",outcome="possibly_sent""#,
+            ),
+        ] {
+            let call = telemetry.call(
+                evidence.clone(),
+                &HeaderMap::new(),
+                ClientRoute::Responses,
+                "fixture",
+            );
+            call.record_call(&CallEvidence {
+                terminal,
+                sending,
+                duration_ms,
+                ..Default::default()
+            });
+            let series = format!(
+                r#"powercontext_gateway_calls_total{{route="responses",turn_kind="empty",{labels}}}"#,
+            );
+            let after = telemetry.metrics.render().unwrap();
+            assert!(before.lines().any(|line| line == format!("{series} 0")));
+            assert!(after.lines().any(|line| line == format!("{series} 1")));
+        }
+        let text = telemetry.metrics.render().unwrap();
+        for sample in [
+            r#"powercontext_gateway_call_duration_ms_bucket{le="120000.0"} 2"#,
+            r#"powercontext_gateway_call_duration_ms_bucket{le="180000.0"} 3"#,
+        ] {
+            assert!(text.lines().any(|line| line == sample), "missing {sample}");
+        }
+    }
+
+    #[test]
+    fn attempt_results_separate_http_headers_and_complete_usage() {
+        let evidence = Arc::new(NoopEvidenceSink);
+        let telemetry = Arc::new(Telemetry::new(evidence.clone(), None, None));
+        let call = telemetry.call(evidence, &HeaderMap::new(), ClientRoute::Chat, "fixture");
+        for attempt in [
+            AttemptEvidence {
+                attempt: 1,
+                http_status: Some(429),
+                outcome: AttemptOutcome::UpstreamError,
+                ..Default::default()
+            },
+            AttemptEvidence {
+                attempt: 1,
+                http_status: Some(503),
+                outcome: AttemptOutcome::LostAfterHandoff,
+                ..Default::default()
+            },
+            AttemptEvidence {
+                attempt: 1,
+                outcome: AttemptOutcome::Delivered,
+                usage: UsageEvidence {
+                    input: TokenUsage {
+                        tokens: Some(0),
+                        completeness: UsageCompleteness::Known,
+                    },
+                    output: TokenUsage {
+                        tokens: Some(42),
+                        completeness: UsageCompleteness::Reconciled,
+                    },
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        ] {
+            call.record_attempt_evidence(&attempt);
+        }
+        let text = telemetry.metrics.render().unwrap();
+        for sample in [
+            r#"powercontext_gateway_upstream_events_total{event="http_response"} 2"#,
+            r#"powercontext_gateway_upstream_http_responses_total{route="chat_completions",status_class="4xx"} 1"#,
+            r#"powercontext_gateway_upstream_http_responses_total{route="chat_completions",status_class="5xx"} 1"#,
+            r#"powercontext_gateway_upstream_http_rate_limited_total{route="chat_completions"} 1"#,
+            r#"powercontext_gateway_attempt_tokens_total{direction="input"} 0"#,
+            r#"powercontext_gateway_attempt_token_observations_total{direction="input",observation="known"} 1"#,
+            r#"powercontext_gateway_attempt_token_observations_total{direction="input",observation="missing"} 1"#,
+            r#"powercontext_gateway_attempt_tokens_total{direction="output"} 0"#,
+            r#"powercontext_gateway_attempt_token_observations_total{direction="output",observation="missing"} 2"#,
+            r#"powercontext_gateway_cache_responses_total{population="complete"} 2"#,
+        ] {
+            assert!(text.lines().any(|line| line == sample), "missing {sample}");
+        }
     }
 }

@@ -130,6 +130,9 @@ reasoning 一类条目以及服务商已在响应内执行完毕的工具为 ass
 
 ## 终态与发送事实
 
+调用和尝试记录中的可选 `route` 表示网关入口，取值为 `chat`（Chat Completions）或 `responses`（Responses）。
+证据 sink 无法识别入口时省略此字段。
+
 `call` 记录包含 `terminal`、`sending`、`attempts`、`upstream_status`、归一化 `usage`、`internal`、
 可选 `interruption` 和计时字段。`internal` 为 true 表示宿主用 `X-PowerContext-Turn: internal` 标记了该请求；网关仍会执行检查并转发，但不准备、不注入、不重放，也不把它捕获为回合。终态取值为 `release_authorized`、`blocked`、`withheld`、
 `send_indeterminate`、`not_sent`、`gate_paused`、`degraded`、`admission_expired`、`abandoned`。

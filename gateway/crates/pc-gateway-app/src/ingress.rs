@@ -472,8 +472,8 @@ async fn ingress_common(
         state.evidence.clone(),
         &headers,
         match format {
-            Format::Chat => "chat_completions",
-            Format::Responses => "responses",
+            Format::Chat => pc_gateway_evidence::ClientRoute::Chat,
+            Format::Responses => pc_gateway_evidence::ClientRoute::Responses,
         },
         observation.call_id(),
     );
@@ -1902,9 +1902,11 @@ pub(crate) mod tests {
                 ),
                 std::num::NonZeroU32::new(2).unwrap(),
             )),
-            telemetry: Arc::new(
-                crate::telemetry::Telemetry::new(evidence.clone(), exporter).with_logs(logs),
-            ),
+            telemetry: Arc::new(crate::telemetry::Telemetry::new(
+                evidence.clone(),
+                exporter,
+                logs,
+            )),
             evidence,
             upstream_profile: "test".into(),
             upstream_chat: format!("{base}/v1/chat/completions"),
@@ -2449,7 +2451,11 @@ pub(crate) mod tests {
                 ),
                 std::num::NonZeroU32::new(1).unwrap(),
             )),
-            telemetry: Arc::new(crate::telemetry::Telemetry::new(evidence.clone(), None)),
+            telemetry: Arc::new(crate::telemetry::Telemetry::new(
+                evidence.clone(),
+                None,
+                None,
+            )),
             evidence,
             upstream_profile: "test".into(),
             upstream_chat: String::new(),
@@ -3297,13 +3303,18 @@ pub(crate) mod tests {
             r#"powercontext_gateway_prepare_total{result="prepared"} 0"#,
             r#"powercontext_gateway_blocked_total{reason_class="core_send"} 0"#,
             r#"powercontext_gateway_withheld_total{retryable="true"} 0"#,
+            r#"powercontext_gateway_attempts_total{route="responses",attempt_outcome="delivered"} 0"#,
+            r#"powercontext_gateway_calls_total{route="chat_completions",turn_kind="user_turn",terminal="blocked",outcome="no_send"} 0"#,
+            r#"powercontext_gateway_calls_total{route="responses",turn_kind="user_turn",terminal="withheld",outcome="no_send"} 0"#,
+            r#"powercontext_gateway_calls_total{route="responses",turn_kind="empty",terminal="stopped",outcome="possibly_sent"} 0"#,
+            r#"powercontext_gateway_otlp_enabled{signal="logs"} 0"#,
+            "powercontext_gateway_call_duration_ms_bucket{le=\"180000.0\"} 0",
         ] {
             assert!(
                 idle_scrape.lines().any(|line| line == sample),
                 "missing {sample}"
             );
         }
-        assert!(!idle_scrape.contains("powercontext_gateway_calls_total"));
         for (route, body) in [
             (
                 "chat/completions",
@@ -3353,6 +3364,10 @@ pub(crate) mod tests {
             r#"powercontext_gateway_tokens_total{direction="input",completeness="known"} 180"#,
             r#"powercontext_gateway_tokens_total{direction="cache_read",completeness="known"} 100"#,
             r#"powercontext_gateway_tokens_missing_total{direction="cache_write"} 2"#,
+            r#"powercontext_gateway_attempt_tokens_total{direction="input"} 180"#,
+            r#"powercontext_gateway_attempt_token_observations_total{direction="input",observation="known"} 2"#,
+            r#"powercontext_gateway_attempt_token_observations_total{direction="cache_write",observation="missing"} 2"#,
+            r#"powercontext_gateway_upstream_http_responses_total{route="chat_completions",status_class="2xx"} 1"#,
             "powercontext_gateway_response_first_byte_ms_count 2",
             "powercontext_gateway_request_body_bytes_count 2",
             "powercontext_gateway_response_complete_ms_count 2",
@@ -3381,6 +3396,56 @@ pub(crate) mod tests {
         ] {
             assert!(!scrape.contains(excluded), "{excluded} leaked in scrape");
         }
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn gateway_scrape_reports_attempt_usage_while_release_is_pending() {
+        use std::sync::atomic::Ordering;
+        use tower::ServiceExt;
+
+        let (router, server, upstream) = lifecycle_router().await;
+        upstream.blocked_phase.store(2, Ordering::SeqCst);
+        let call = tokio::spawn(
+            router.clone().oneshot(
+                Request::post("/gateway/v1/responses")
+                    .header(header::AUTHORIZATION, "Bearer gateway-key")
+                    .body(axum::body::Body::from(
+                        r#"{"model":"fixture","input":"fixture","store":false}"#,
+                    ))
+                    .unwrap(),
+            ),
+        );
+        tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            upstream.entered.notified(),
+        )
+        .await
+        .unwrap();
+
+        let scrape = router
+            .oneshot(
+                Request::get("/gateway/metrics")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let body = axum::body::to_bytes(scrape.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let text = std::str::from_utf8(&body).unwrap();
+        for sample in [
+            r#"powercontext_gateway_attempt_tokens_total{direction="input"} 80"#,
+            r#"powercontext_gateway_attempt_tokens_total{direction="cache_write"} 0"#,
+            r#"powercontext_gateway_attempt_token_observations_total{direction="input",observation="known"} 1"#,
+            r#"powercontext_gateway_attempt_token_observations_total{direction="cache_write",observation="known"} 0"#,
+            r#"powercontext_gateway_attempt_token_observations_total{direction="cache_write",observation="missing"} 1"#,
+            "powercontext_gateway_call_duration_ms_count 0",
+        ] {
+            assert!(text.lines().any(|line| line == sample), "missing {sample}");
+        }
+        call.abort();
         server.abort();
     }
 
@@ -3479,6 +3544,9 @@ pub(crate) mod tests {
                 assert_eq!(body["trace_id"], trace_id);
                 assert_eq!(body["schema"], "powercontext.gateway-evidence.v1");
                 assert!(body["loss"].is_object());
+                if matches!(body["unit"].as_str(), Some("attempt" | "call")) {
+                    assert_eq!(body["evidence"]["route"], "responses");
+                }
                 evidence.push(body);
             }
         }
@@ -3551,9 +3619,22 @@ pub(crate) mod tests {
         let body = axum::body::to_bytes(scrape.into_body(), 1024 * 1024)
             .await
             .unwrap();
-        assert!(std::str::from_utf8(&body)
-            .unwrap()
-            .contains(&format!(" # {{trace_id=\"{trace_id}\"}}")));
+        let scrape = std::str::from_utf8(&body).unwrap();
+        assert!(scrape.contains(&format!(" # {{trace_id=\"{trace_id}\"}}")));
+        for sample in [
+            r#"powercontext_gateway_otlp_enabled{signal="logs"} 1"#,
+            r#"powercontext_gateway_otlp_queued_events{signal="logs"} 0"#,
+            r#"powercontext_gateway_otlp_exported_events_total{signal="traces",result="failed"} 7"#,
+            &format!(
+                r#"powercontext_gateway_otlp_exported_events_total{{signal="logs",result="failed"}} {}"#,
+                evidence.len()
+            ),
+        ] {
+            assert!(
+                scrape.lines().any(|line| line == sample),
+                "missing {sample}"
+            );
+        }
         receiver.abort();
         server.abort();
     }

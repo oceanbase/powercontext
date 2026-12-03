@@ -578,6 +578,9 @@ def _check_model_gateway(client: httpx.Client, target: str, *, require_traffic: 
         names = {
             "powercontext_gateway_admitted_in_flight",
             "powercontext_gateway_attempt_duration_ms_count",
+            "powercontext_gateway_attempt_token_observations_total",
+            "powercontext_gateway_attempt_tokens_total",
+            "powercontext_gateway_attempts_total",
             "powercontext_gateway_blocked_total",
             "powercontext_gateway_cache_responses_total",
             "powercontext_gateway_cache_reuse_tokens_total",
@@ -594,6 +597,10 @@ def _check_model_gateway(client: httpx.Client, target: str, *, require_traffic: 
             "powercontext_gateway_in_flight",
             "powercontext_gateway_injected_bytes_total",
             "powercontext_gateway_injected_contexts_total",
+            "powercontext_gateway_otlp_enabled",
+            "powercontext_gateway_otlp_exported_events_total",
+            "powercontext_gateway_otlp_queue_dropped_total",
+            "powercontext_gateway_otlp_queued_events",
             "powercontext_gateway_prepare_duration_ms_bucket",
             "powercontext_gateway_prepare_total",
             "powercontext_gateway_release_authorized_ms_bucket",
@@ -602,11 +609,13 @@ def _check_model_gateway(client: httpx.Client, target: str, *, require_traffic: 
             "powercontext_gateway_request_body_bytes_count",
             "powercontext_gateway_request_body_bytes_sum",
             "powercontext_gateway_response_complete_ms_bucket",
+            "powercontext_gateway_response_complete_ms_count",
             "powercontext_gateway_response_first_byte_ms_bucket",
+            "powercontext_gateway_response_first_byte_ms_count",
             "powercontext_gateway_send_indeterminate_total",
-            "powercontext_gateway_tokens_missing_total",
-            "powercontext_gateway_tokens_total",
             "powercontext_gateway_upstream_events_total",
+            "powercontext_gateway_upstream_http_rate_limited_total",
+            "powercontext_gateway_upstream_http_responses_total",
             "powercontext_gateway_withheld_total",
         }
         selector = f'{{{labels},__name__=~"{"|".join(sorted(names))}"}}'
@@ -617,6 +626,13 @@ def _check_model_gateway(client: httpx.Client, target: str, *, require_traffic: 
             if "powercontext_gateway_calls_total" in missing:
                 message += "; send a model call and wait for a scrape"
             raise ObservabilityError(message)
+        if not any(
+            row["metric"]["__name__"] == "powercontext_gateway_calls_total" and float(row["value"][1]) > 0
+            for row in samples
+        ):
+            raise ObservabilityError(  # noqa: TRY003
+                "No completed Model Gateway calls observed yet; send a model call and wait for a scrape"
+            )
     typer.echo("Model Gateway metrics: current scrape is healthy")
 
 

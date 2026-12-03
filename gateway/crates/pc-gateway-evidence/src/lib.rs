@@ -125,9 +125,30 @@ pub enum Interruption {
     FutureDropped,
 }
 
+/// The bounded client-facing model route, independent of the provider adapter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClientRoute {
+    Chat,
+    Responses,
+}
+
+impl ClientRoute {
+    pub const ALL: [Self; 2] = [Self::Chat, Self::Responses];
+
+    pub const fn metric_label(self) -> &'static str {
+        match self {
+            Self::Chat => "chat_completions",
+            Self::Responses => "responses",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CallEvidence {
     pub call_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub route: Option<ClientRoute>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_fingerprint: Option<String>,
     /// Process-local keyed fingerprint of the bound request ID; absent without host correlation.
@@ -175,6 +196,8 @@ pub enum AttemptOutcome {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AttemptEvidence {
     pub call_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub route: Option<ClientRoute>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_fingerprint: Option<String>,
     pub attempt: u32,
@@ -273,6 +296,10 @@ impl Drop for StageTimer<'_> {
 /// Synchronous submissions MUST be bounded, nonblocking and non-I/O.
 /// Use JsonEvidenceSink to isolate arbitrary I/O on a dedicated bounded worker.
 pub trait EvidenceSink: Send + Sync {
+    fn client_route(&self) -> Option<ClientRoute> {
+        None
+    }
+
     fn session_fingerprint(&self) -> Option<&str> {
         None
     }

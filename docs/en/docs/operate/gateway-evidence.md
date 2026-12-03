@@ -146,6 +146,9 @@ and `RUST_LOG` filtering applies.
 
 ## Terminal and send facts
 
+The optional `route` on call and attempt records identifies the Gateway ingress as `chat` (Chat Completions)
+or `responses` (Responses). Records omit this field when the evidence sink lacks the route.
+
 The `call` record contains `terminal`, `sending`, `attempts`, `upstream_status`, normalized `usage`, optional
 `interruption`, `internal`, and timing fields. `internal` is true when the host marked the request with
 `X-PowerContext-Turn: internal`; the request is still checked and forwarded, but it is never prepared, injected,

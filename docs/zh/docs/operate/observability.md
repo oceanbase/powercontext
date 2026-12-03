@@ -406,7 +406,7 @@ Rust 网关在 `/gateway/metrics` 导出进程级 OpenMetrics，独立运行时�
 通过 UDS 转发到 Core 时，`/metrics` 继续沿用 Server 的认证和指标处理逻辑。
 [参考栈](reference-observability-stack.md)可使用 `job="powercontext-gateway"` 抓取网关指标。
 
-以下网关指标名称以 `powercontext_gateway_` 开头。
+以下网关指标名称以 `powercontext_gateway_` 开头。`route` 标签取值为 `chat_completions` 或 `responses`。
 
 - `calls_total` 按路由、回合类型、执行终态和发送结果统计受管理的模型调用。回合类型包括
   `user_turn`、`tool_continuation`、`assistant_only` 和 `empty`。`outcome` 标签包括 `no_send`（未尝试发送）、
@@ -415,26 +415,42 @@ Rust 网关在 `/gateway/metrics` 导出进程级 OpenMetrics，独立运行时�
   入口校验未通过的请求及抽取请求不计入该指标。`attempts_total` 按路由和尝试结果统计执行器向传输层交接的次数。
 - `in_flight` 涵盖模型入口至可观测的框架响应体处理。`admitted_in_flight` 仅统计通过 Core 发送准入的
   调用。进程级仪表值无法证明客户端已收到响应。
-- `tokens_total` 按方向与完整性累计服务商报告的数量。`tokens_missing_total` 统计对应方向缺少数量的完整
-  上游响应。明确报告的零属于已知数量。OpenAI 协议报告的输入数量包含缓存读取，缓存写入数量可能未知。
+- `tokens_total` 在调用完成时按完整性汇总已知及经对账的用量。此时 `tokens_missing_total` 统计缺失的用量。
+  查看上游活动时，使用
+  `attempt_tokens_total{direction}` 查看 Token 总量，使用
+  `attempt_token_observations_total{direction,observation}` 查看覆盖情况。两项指标均在尝试报告完整适配器
+  响应（`delivered` 或 `upstream_error`）时更新。适配器响应也可来自非 HTTP 传输。
+  四个方向为 `input`、`output`、`cache_read` 和 `cache_write`。每个方向分别统计服务商报告了该值的响应
+  （`known`，含明确报告的零）和其他完整响应（`missing`）。OpenAI 协议报告的输入数量包含缓存读取，
+  缓存写入数量可能未知。
 - `call_duration_ms`、`attempt_duration_ms`、`response_first_byte_ms`、`release_decision_ms`、
   `release_authorized_ms`、`prepare_duration_ms` 和两项 `check_before_*_duration_ms` 均为以毫秒为
-  单位的直方图。响应首字节取第一个非空的上游 HTTP 响应体分块。放行时间从请求控制对象创建时开始计算。
-  模型首 token 时间仍然未知。
+  单位的直方图。最大有限桶为 180,000 毫秒。响应首字节从 HTTP 发送开始计时，到第一个非空的上游 HTTP
+  响应体分块为止，该分块可能承载协议元数据。放行时间从请求控制对象创建时开始计算。
 - `request_body_bytes` 直方图记录每次尝试交给 HTTP 客户端的最终请求体字节数。
   `response_complete_ms` 直方图记录从 HTTP 发送至正文 EOF 的毫秒数。两者均无标签。
 - `upstream_events_total` 统计编号为 2 或以上的尝试（`retry`）、收到的 HTTP 响应头（`http_response`），以及
   零次尝试即被拦截、暂缓或准入过期的调用（`pre_send_block`）。
-  `cache_responses_total` 按 `population` 统计完整适配器响应、输入与缓存读取均已知的响应、缓存读取已知的响应，
-  以及缓存读取大于零的响应。`cache_reuse_tokens_total` 按 `direction` 汇总同一批配对响应的输入与缓存读取 Token。
+  `upstream_http_responses_total{route,status_class}` 在观测尝试时统计已收到 HTTP 响应头的尝试。
+  状态类别为 `1xx`、`2xx`、`3xx`、`4xx`、`5xx` 和 `other`。
+  `upstream_http_rate_limited_total{route}` 统计 HTTP 429，属于 `4xx` 的子集。响应体未读完时，
+  尝试仍可报告已收到的响应头。
+  `cache_responses_total{population}` 统计完整适配器响应（`complete`）、输入与缓存读取均已知的响应
+  （`paired`）、缓存读取已知的响应（`read_known`）以及缓存读取大于零的响应（`hit`）。
+  `cache_reuse_tokens_total` 按 `direction` 汇总同一批配对响应的输入与缓存读取 Token。
   `delivery_events_total` 按 `boundary` 统计观测到的本地交付节点。
 - `prepare_total` 按 `hit_replay`、`prepared`、`skipped`、`failed` 或 `empty` 统计准备决定。
   `injected_bytes_total` 和 `injected_contexts_total` 统计发送准入时的 UTF-8 字节与声明的上下文块。
   `context_refresh_total` 统计准备上下文的绑定失效后触发的恢复。
 - `blocked_total` 按 `local`、`core_send` 或 `core_release` 统计阻止。`withheld_total` 按是否
   可重试统计暂扣。`degraded_total`、`send_indeterminate_total`、`evidence_dropped_total` 和
-  `evidence_write_failed_total` 分别统计降级调用、可能已发送但未得到完整响应的调用、证据队列丢弃和
-  证据写入失败。
+  `evidence_write_failed_total` 分别统计降级调用、可能已发送但未得到完整响应的调用、stdout 证据队列丢弃
+  和 stdout 证据写入失败。
+- `otlp_enabled{signal}` 在对应的导出器启用时为 `1`，否则为 `0`。
+  `otlp_queued_events{signal}` 表示等待导出的事件数。`otlp_queue_dropped_total{signal}` 统计被队列拒收的
+  事件数。`otlp_exported_events_total{signal,result}` 按批次结果 `success` 或 `failed` 统计批次中的
+  每条事件。`signal` 为 `logs`（日志记录）或 `traces`（span）。接收端返回 HTTP 2xx 表示批次导出成功。
+  导出器不解析部分成功的响应正文。要验证能否查询日志或 span，请分别检查 Loki 或 Tempo。
 
 设置 `PC_GATEWAY_OTLP=on` 启用 OTLP/HTTP JSON trace，并用 `OTEL_EXPORTER_OTLP_ENDPOINT` 配置接收端
 基础地址。要配置完整的 trace URL，请设置 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`。使用
