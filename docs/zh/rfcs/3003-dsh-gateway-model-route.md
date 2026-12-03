@@ -9,7 +9,7 @@ description: 让 DSH 用户只安装一个插件，就能通过可选择的模�
 - RFC PR: [oceanbase/powercontext#3003](https://github.com/oceanbase/powercontext/pull/3003)
 - Tracking Issue: 待创建
 - Related RFCs: [RFC 2199](2199-powercontext-gateway.md)、[RFC 2086](2086-core-inference-gates-and-optional-gateway.md)、[RFC 2528](2528-dsh-plugin-ui-and-agent-handoff.md) 和 [RFC 1892](1892-script-installation.md)
-- Related Issues: [#2996](https://github.com/oceanbase/powercontext/issues/2996)、[#2040](https://github.com/oceanbase/powercontext/issues/2040)
+- Related Issues: [#2040](https://github.com/oceanbase/powercontext/issues/2040)
 
 # Summary
 
@@ -25,7 +25,7 @@ DSH 用户今天有两条接入路径，各有明显缺口。
 
 **插件路径只记得住用户说过的话。** 插件在每轮开始时采集用户提示词，助手回复和工具结果不进入 Source。实测中，用户陈述的事实能在新会话召回，助手在工具调用后做出的决定没有入库，新会话回答“不知道”。所有基于 hook 的宿主插件都是这个设计；要采集完整回合只能经过 gateway。
 
-**插件路径的固定开销大。** 插件向模型暴露 Server 的全部 63 个 MCP 工具。同一任务的首个请求，不装插件是 4,389 输入 token，装了是 34,432（[#2040](https://github.com/oceanbase/powercontext/issues/2040) 在其他宿主上量到同类开销）。在自定义的 Responses provider 上，这些工具定义还会让发往 OpenAI 的请求全部失败，除非 provider 声明 `compat.supportsStrictMode`（[#2996](https://github.com/oceanbase/powercontext/issues/2996)）。
+**插件路径的固定开销大。** 插件向模型暴露 Server 的全部 63 个 MCP 工具。同一任务的首个请求，不装插件是 4,389 输入 token，装了是 34,432（[#2040](https://github.com/oceanbase/powercontext/issues/2040) 在其他宿主上量到同类开销）。
 
 **gateway 路径效果好，但装不起来。** 现有文档要求用户分别安装 Core、下载 gateway、手写 `cordis.patch.yml` 声明 provider、配置 Core 的上游目标、设置多组环境变量，并在三个终端中分别启动。DSH 自己的插件安装只需要输入一个名字。
 
@@ -88,11 +88,14 @@ Core 和 gateway 是当前用户的常驻服务，不随 DSH 启停：
         api: openai-responses
         baseURL: http://127.0.0.1:8787/gateway/v1
         apiKeyEnv: POWERCONTEXT_DSH_GATEWAY_KEY
+        compat:
+          supportsStrictMode: true
         models:
           - id: <模型名>
 ```
 
 - 写入使用设置服务的合并更新，保留用户已有的其他 provider。
+- 路由声明 `compat.supportsStrictMode`，与集成文档中的 gateway provider 片段一致，使函数工具带着显式的 `strict: false` 发送。
 - 路由写在用户的 profile 层，因此卸载插件时必须移除；`powercontext setup dsh --remove` 与插件的卸载流程都要清理这条路由。
 - 没有设置服务的 profile（例如 headless）不会自动登记，文档提供等价的 patch 片段。
 - 不再挂载第二个 `llm-pi-ai` 实例：它会因重复声明内置 provider 目录而加载失败。

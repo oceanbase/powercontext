@@ -9,7 +9,7 @@ description: A design proposal that lets DSH users install one plugin and use th
 - RFC PR: [oceanbase/powercontext#3003](https://github.com/oceanbase/powercontext/pull/3003)
 - Tracking Issue: to be created
 - Related RFCs: [RFC 2199](2199-powercontext-gateway.md), [RFC 2086](2086-core-inference-gates-and-optional-gateway.md), [RFC 2528](2528-dsh-plugin-ui-and-agent-handoff.md) and [RFC 1892](1892-script-installation.md)
-- Related Issues: [#2996](https://github.com/oceanbase/powercontext/issues/2996), [#2040](https://github.com/oceanbase/powercontext/issues/2040)
+- Related Issues: [#2040](https://github.com/oceanbase/powercontext/issues/2040)
 
 # Summary
 
@@ -25,7 +25,7 @@ DSH users have two integration paths today, and each has a clear gap.
 
 **The plugin path only remembers what the user said.** The plugin captures the user prompt at the start of each turn; assistant replies and tool results never become Sources. In a real run, a fact the user stated was recalled in a new session, while a decision the assistant made after a tool call was not stored and the new session answered "I do not know". Every hook-based host plugin is designed this way; whole turns are captured only through the gateway.
 
-**The plugin path has a large fixed cost.** The plugin exposes all 63 of the Server's MCP tools to the model. For the same task, the first request is 4,389 input tokens without the plugin and 34,432 with it ([#2040](https://github.com/oceanbase/powercontext/issues/2040) measured the same kind of cost on other hosts). On a custom Responses provider these tool definitions also make every request to OpenAI fail unless the provider declares `compat.supportsStrictMode` ([#2996](https://github.com/oceanbase/powercontext/issues/2996)).
+**The plugin path has a large fixed cost.** The plugin exposes all 63 of the Server's MCP tools to the model. For the same task, the first request is 4,389 input tokens without the plugin and 34,432 with it ([#2040](https://github.com/oceanbase/powercontext/issues/2040) measured the same kind of cost on other hosts).
 
 **The gateway path works well but is hard to install.** The current documentation asks the user to install Core, download the gateway, hand-write a provider in `cordis.patch.yml`, configure Core's upstream target, set several groups of environment variables, and start three processes in three terminals. DSH's own plugin installation takes one name.
 
@@ -88,11 +88,14 @@ The plugin uses DSH's settings service to write one route into the `providers` o
         api: openai-responses
         baseURL: http://127.0.0.1:8787/gateway/v1
         apiKeyEnv: POWERCONTEXT_DSH_GATEWAY_KEY
+        compat:
+          supportsStrictMode: true
         models:
           - id: <model name>
 ```
 
 - The write is the settings service's merging update, so the user's other providers are kept.
+- The route declares `compat.supportsStrictMode`, as the gateway provider snippet in the integration guide does, so function tools are sent with an explicit `strict: false`.
 - The route lives in the user's profile layer, so removing the plugin must remove it; `powercontext setup dsh --remove` and the plugin's removal flow both clean it up.
 - A profile without the settings service (headless, for example) does not get the route automatically; the documentation provides the equivalent patch fragment.
 - A second `llm-pi-ai` instance is not mounted: it fails to load because it declares the built-in provider directory again.
