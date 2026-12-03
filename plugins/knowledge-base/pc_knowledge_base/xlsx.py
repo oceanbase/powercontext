@@ -304,8 +304,9 @@ def _styles(archive: ZipFile, members: dict[str, ZipInfo], name: str, counts: _C
         for item in root.findall(f"{SHEET}numFmts/{SHEET}numFmt")
     }
     built_in = {
-        **dict.fromkeys((*range(14, 23), *range(27, 37), *range(50, 59)), "date"),
-        **dict.fromkeys(range(45, 48), "time"),
+        **dict.fromkeys((*range(14, 18), *range(27, 37), *range(50, 59)), "date"),
+        **dict.fromkeys((*range(18, 22), *range(45, 48)), "time"),
+        22: "datetime",
     }
     return [
         _date_kind(custom[num_fmt]) if num_fmt in custom else built_in.get(num_fmt)

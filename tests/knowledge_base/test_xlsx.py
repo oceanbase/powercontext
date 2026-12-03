@@ -263,6 +263,36 @@ def test_chart_and_1904_date_styles_are_reported_and_read():
     assert [(warning.feature, warning.locator) for warning in output.coverage.warnings] == [("chart", _span(0, 3, 2))]
 
 
+def test_builtin_time_and_datetime_styles_preserve_stored_time():
+    formats = (14, 18, 19, 20, 21, 22)
+    styles = (
+        f'<styleSheet xmlns="{NS}"><cellXfs>'
+        + "".join(f'<xf numFmtId="{number}"/>' for number in formats)
+        + "</cellXfs></styleSheet>"
+    )
+    time_serial = "0.5242592592592593"
+    datetime_serial = "46359.52425925926"
+    cells = "".join(
+        _cell(f"{column}1", datetime_serial if index in {0, 5} else time_serial, kind="n", style=index)
+        for index, column in enumerate("ABCDEF")
+    )
+    source = _workbook(
+        [_sheet(_row(1, cells))],
+        relations=[("styles", "styles.xml")],
+        extra={"xl/styles.xml": ("spreadsheetml.styles", styles)},
+    )
+    document = ADAPTER.parse_document(source)
+    assert [(block.text, block.locator) for block in document.blocks] == [
+        ("2026-12-03", _span(0, 0, 0)),
+        ("12:34:56", _span(0, 0, 1)),
+        ("12:34:56", _span(0, 0, 2)),
+        ("12:34:56", _span(0, 0, 3)),
+        ("12:34:56", _span(0, 0, 4)),
+        ("2026-12-03 12:34:56", _span(0, 0, 5)),
+    ]
+    assert (document.coverage.covered, document.coverage.total, document.coverage.warnings) == (1, 1, ())
+
+
 def test_empty_or_unreadable_workbook_fails_deterministically():
     with pytest.raises(ContentError, match="no usable cell content"):
         ADAPTER.parse_document(_workbook([_sheet(_row(1, '<c r="A1"><f>1+1</f></c>'))]))
