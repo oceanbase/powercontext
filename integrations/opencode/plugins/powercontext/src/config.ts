@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import { resolveTransport } from './transport.ts'
+import { resolveTransport, storedAuthorization } from './transport.ts'
 
 export interface ResolvedConfig {
   contextAssembly?: Record<string, unknown>
@@ -106,7 +106,8 @@ export function resolveConfig(env: NodeJS.ProcessEnv = process.env): ResolvedCon
     baseUrl: transport.baseUrl!,
     allowInsecureHttp: transport.allowInsecureHttp,
     scopeId: envString(env, 'POWERCONTEXT_OPENCODE_SCOPE_ID'),
-    authorization: envString(env, 'POWERCONTEXT_OPENCODE_AUTHORIZATION'),
+    authorization: envString(env, 'POWERCONTEXT_OPENCODE_AUTHORIZATION')
+      ?? storedAuthorization('opencode', env, transport.baseUrl!),
     promptRecall: envBoolean(env, 'POWERCONTEXT_OPENCODE_PROMPT_RECALL') ?? DEFAULTS.promptRecall,
     capturePrompts: envBoolean(env, 'POWERCONTEXT_OPENCODE_CAPTURE_PROMPTS') ?? DEFAULTS.capturePrompts,
     requestTimeoutMs,

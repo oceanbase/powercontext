@@ -22,6 +22,8 @@ import importlib.metadata
 import json
 import os
 import platform
+import re
+import shutil
 import subprocess
 import sys
 import uuid
@@ -191,7 +193,7 @@ def cargo_clean() -> None:
         workspace, _, target = line.partition("->")
         workspace_path = Path(workspace.strip()).resolve()
         manifest = str(workspace_path / "Cargo.toml")
-        target_path = str(workspace_path / (target.strip() or "target"))
+        target_path = (workspace_path / (target.strip() or "target")).resolve()
         metadata_command = [
             "cargo",
             "metadata",
@@ -205,21 +207,17 @@ def cargo_clean() -> None:
         ]
         metadata = json.loads(subprocess.run(metadata_command, capture_output=True, text=True, check=True).stdout)  # noqa: S603
         members = set(metadata["workspace_members"])
-        packages = [package["name"] for package in metadata["packages"] if package["id"] in members]
-        if packages:
-            command = [
-                "cargo",
-                "clean",
-                "--locked",
-                "--offline",
-                "--manifest-path",
-                manifest,
-                "--target-dir",
-                target_path,
-            ]
-            for package in packages:
-                command.extend(["--package", package])
-            subprocess.run(command, check=True)  # noqa: S603 - Cargo workspace package names are passed as argv
+        packages = {package["name"] for package in metadata["packages"] if package["id"] in members}
+        # `cargo clean -p` resolves dependencies even offline. A restored mirror
+        # snapshot may not yet have its registry configuration or complete index.
+        # Missing workspace fingerprints make Cargo rebuild those units; removing
+        # their build-script outputs also refreshes undeclared external inputs.
+        for pattern in ("*/.fingerprint", "*/*/.fingerprint", "*/build", "*/*/build"):
+            for directory in target_path.glob(pattern):
+                for artifact in directory.iterdir():
+                    package, _, unit_hash = artifact.name.rpartition("-")
+                    if package in packages and re.fullmatch(r"[0-9a-f]+", unit_hash) and artifact.is_dir():
+                        shutil.rmtree(artifact)
 
 
 def go() -> None:

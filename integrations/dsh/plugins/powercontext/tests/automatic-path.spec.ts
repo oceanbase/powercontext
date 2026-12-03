@@ -17,9 +17,10 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { existsSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { apply } from '../src/index.ts'
+import { apply, COMPANION_MEMORY_SERVICE } from '../src/index.ts'
 import type { PluginConfig } from '../src/config.ts'
 import type { PreStepDecision, PromptMessage } from '../src/recall.ts'
+import { formatScopeRouting } from '../src/scope.ts'
 import { shippedConfig } from './shipped-config.ts'
 
 const peers = vi.hoisted(() => ({ createUserMessage: vi.fn((input: unknown) => input) }))
@@ -59,13 +60,22 @@ async function fixture(
   type ToolDecision = { kind: 'allow' } | { kind: 'deny'; reason: string } | { kind: 'ask'; reason?: string }
   type ToolHook = (payload: unknown, next: () => Promise<ToolDecision>) => Promise<ToolDecision>
   let toolHook: ToolHook | undefined
+  type HeaderHook = (request: unknown, headers: Headers, next: () => Headers) => Headers
+  let headerHook: HeaderHook | undefined
   const registered: Array<Record<string, unknown>> = []
+  const provided = new Map<string, unknown>()
+  type RuntimeContext = { name: string; required?: boolean; interpolate?: boolean; text: (context: unknown) => string }
+  const contexts: RuntimeContext[] = []
   const registry = {
     register: (definition: Record<string, unknown>) => {
       registered.push(definition)
       return () => {}
     },
     section: () => () => {},
+    context: (context: RuntimeContext) => {
+      contexts.push(context)
+      return () => {}
+    },
   }
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
     const path = new URL(url).pathname
@@ -75,10 +85,13 @@ async function fixture(
   await apply({
     tools: registry,
     get: () => registry,
-    on: (name: string, listener: Hook & ToolHook) => {
+    on: (name: string, listener: Hook & ToolHook & HeaderHook) => {
       if (name === 'agent/pre-step') hook = listener
       if (name === 'tools/pre-execute') toolHook = listener
+      if (name === 'llm-pi-ai/request-headers') headerHook = listener
     },
+    provide: (name: string, service: unknown) => provided.set(name, service),
+    effect: () => {},
     logger,
   } as unknown as Context, {
     baseUrl: 'http://127.0.0.1:8765',
@@ -105,12 +118,28 @@ async function fixture(
     signal: new AbortController().signal,
     agent: { session: { header: { id: 'test-session' } } },
   }, async () => ({ kind: 'allow' }))
+  // Mirrors how llm-pi-ai runs the waterfall: the route's headers in, the final request headers out.
+  const providerHeaders = headerHook && ((request: Record<string, unknown>) => {
+    const headers = new Headers({ 'x-route': 'configured' })
+    return Object.fromEntries(headerHook!(Object.freeze(request), headers, () => headers))
+  })
+  // Mirrors how DSH refreshes runtime context for an agent's step; a bare assembly has no agent.
+  const scopeRoutingContext = contexts.find(({ name }) => name === 'powercontext:scope-routing')
+  const scopeRouting = scopeRoutingContext && ((options: { cwd?: string; sessionId?: string } | null = {}) => (
+    scopeRoutingContext.text(options === null ? {} : {
+      agent: { session: { header: { id: options.sessionId ?? 'test-session', cwd: options.cwd } } },
+    })
+  ))
   return {
     run,
     search,
+    scopeRoutingContext,
+    scopeRouting,
+    providerHeaders,
     requests,
     logger,
     registered,
+    provided,
     diagnostics: () => logger.warn.mock.calls.map(([line]) => JSON.parse(line)),
   }
 }
@@ -137,6 +166,7 @@ function messageInSection(messages: unknown[] | undefined, sectionName: string) 
 }
 
 afterEach(() => {
+  vi.unstubAllEnvs()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
   peers.createUserMessage.mockReset().mockImplementation((input: unknown) => input)
@@ -476,6 +506,94 @@ describe('registered automatic path', () => {
     const rejected = await fixture(successfulRequest)
     expect(await rejected.run({ next: async () => ({ kind: 'reject' }) })).toEqual({ kind: 'reject' })
     expect(rejected.requests).toEqual([])
+  })
+
+  it('prepares, injects and offers companion memory by default', async () => {
+    const h = await fixture(successfulRequest)
+    const result = await h.run()
+    expect(h.requests.map(({ path }) => path)).toEqual([SCOPE, PREPARE, CAPTURE])
+    expect(messageInSection(result.messages, 'PowerContext').content[0].text).toContain(TEXT)
+    expect(h.provided.has(COMPANION_MEMORY_SERVICE)).toBe(true)
+  })
+
+  it.each([
+    ['plugin config', { promptRecall: false }, {}],
+    ['environment', { promptRecall: true }, { POWERCONTEXT_DSH_PROMPT_RECALL: 'false' }],
+  ] as const)('leaves prompt-time context to a gateway when recall is off through %s', async (_, config, env) => {
+    for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value)
+    const h = await fixture(successfulRequest, config)
+    const result = await h.run()
+    if (!('messages' in result) || !result.messages) throw new Error('downstream step did not enter')
+    expect(h.requests.map(({ path }) => path)).toEqual([SCOPE, CAPTURE])
+    // The prompt stays the last user message, which the gateway treats as the turn.
+    expect(result.messages).toEqual([userMessage])
+    expect(h.provided.has(COMPANION_MEMORY_SERVICE)).toBe(false)
+    expect(await h.search()).toEqual({ kind: 'allow' })
+    expect(h.diagnostics()).toEqual([])
+  })
+
+  describe('Scope routing while recall is off', () => {
+    const cwd = '/work/api'
+
+    it('puts the routing in the runtime context instead of the step\'s messages', async () => {
+      const h = await fixture(successfulRequest, { promptRecall: false })
+      expect(h.scopeRoutingContext).toMatchObject({ required: true, interpolate: false })
+      expect(h.scopeRouting!({ cwd })).toBe('')
+      const result = await h.run({ cwd })
+      if (!('messages' in result) || !result.messages) throw new Error('downstream step did not enter')
+      expect(result.messages).toEqual([userMessage])
+      expect(h.scopeRouting!({ cwd })).toBe(formatScopeRouting('scope-test', cwd))
+      // Another session, or an assembly without an agent, has no resolved Scope to state.
+      expect(h.scopeRouting!({ cwd, sessionId: 'other-session' })).toBe('')
+      expect(h.scopeRouting!(null)).toBe('')
+    })
+
+    it('leaves the routing empty when the prompt resolves no Scope', async () => {
+      let unavailable = false
+      const h = await fixture(path => unavailable && path === SCOPE ? failure(503) : successfulRequest(path),
+        { promptRecall: false })
+      await h.run({ cwd })
+      expect(h.scopeRouting!({ cwd })).toContain('"scope-test"')
+      unavailable = true
+      await h.run({ cwd })
+      expect(h.scopeRouting!({ cwd })).toBe('')
+    })
+
+    it('keeps the routing in the step\'s messages while recall is on', async () => {
+      const h = await fixture(successfulRequest)
+      expect(h.scopeRoutingContext).toBeUndefined()
+      const result = await h.run({ cwd })
+      if (!('messages' in result) || !result.messages) throw new Error('downstream step did not enter')
+      expect(messageInSection(result.messages, 'PowerContext Scope routing').content[0].text).toBe(
+        formatScopeRouting('scope-test', cwd))
+    })
+  })
+
+  it('sends gateway headers on model requests only while recall is off', async () => {
+    expect((await fixture(successfulRequest)).providerHeaders).toBeUndefined()
+    const h = await fixture(successfulRequest, { promptRecall: false })
+    const route = { provider: 'powercontext-gateway', model: 'approved-model', baseURL: 'http://127.0.0.1:8787/gateway/v1' }
+    expect(h.providerHeaders!({ ...route, sessionId: 'session-01' })).toEqual({
+      'x-route': 'configured', 'x-powercontext-conversation-id': 'session-01',
+    })
+    // Requests with a purpose are not turns of the conversation: internal, with no conversation header.
+    for (const purpose of ['compaction', 'session-title', 'auto-review']) {
+      expect(h.providerHeaders!({ ...route, sessionId: 'session-01', purpose })).toEqual({
+        'x-route': 'configured', 'x-powercontext-turn': 'internal',
+      })
+      expect(h.providerHeaders!({ ...route, purpose })).toEqual({
+        'x-route': 'configured', 'x-powercontext-turn': 'internal',
+      })
+    }
+    for (const sessionId of [undefined, '', 'has space', 'x'.repeat(257), '会话']) {
+      expect(h.providerHeaders!({ ...route, sessionId })).toEqual({ 'x-route': 'configured' })
+    }
+  })
+
+  it('sends only Scope resolution for a prompt when recall and capture are both off', async () => {
+    const h = await fixture(successfulRequest, { promptRecall: false, capturePrompts: false })
+    await h.run()
+    expect(h.requests.map(({ path }) => path)).toEqual([SCOPE])
   })
 
   it('treats empty as normal and never captures injected content', async () => {
