@@ -21,7 +21,9 @@ import type { LucideIcon } from 'lucide-react';
 import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import sharp from 'sharp';
-import people from '../src/data/contributors/people.json';
+import { readPeople } from '../src/data/contributors/snapshot';
+
+const people = readPeople();
 
 const tools: Record<string, string> = {
   join: 'M87 23 C104 20 98 40 100 49 Q100 56 109 60 Q99 65 100 72 C104 87 103 96 90 96',

@@ -14,12 +14,11 @@
  * limitations under the License.
  */
 
-import people from '../data/contributors/people.json';
-import source from '../data/contributors/records.json';
-import type { Contributor, Evidence } from './contributor-types';
+import { readPeople, readRecords } from '../data/contributors/snapshot';
+import type { Contributor } from './contributor-types';
 
-const records = new Map(Object.entries(source).map(([id, [kind, title, date]]) =>
-  [id, { id, kind: kind as Evidence['kind'], title, date }] as const));
+const people = readPeople();
+const records = new Map(readRecords().map((record) => [record.id, record]));
 
 function read(id: string | number) {
   const record = records.get(String(id));
