@@ -31,6 +31,7 @@ RUN --mount=type=cache,id=powercontext-uv,target=/root/.cache/uv \
     --no-editable \
     --extra cli \
     --extra server \
+    --extra seekdb \
     --extra tracing-otlp \
     --refresh-package powercontext \
     && test "$(.venv/bin/python -c 'from importlib.metadata import version; print(version("powercontext"))')" \
@@ -50,6 +51,7 @@ ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     POWERCONTEXT_HOME=/data \
+    POWERCONTEXT_SERVER_DATABASE_KIND=seekdb \
     POWERCONTEXT_SERVER_HTTP_HOST=0.0.0.0 \
     POWERCONTEXT_SERVER_HTTP_PORT=8000
 

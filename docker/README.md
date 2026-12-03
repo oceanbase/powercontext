@@ -11,7 +11,8 @@ docker build \
   .
 ```
 
-Run the Server with persistent SQLite and scheduler data:
+The image includes `pylibseekdb` and defaults to embedded seekdb. Run the Server with persistent database and
+scheduler data:
 
 ```bash
 docker run --rm \
@@ -34,6 +35,29 @@ requests share one refresh. Checks use the Runtime's credentials and never expos
 another database or inference provider with the same `POWERCONTEXT_SERVER_*` environment variables used by a regular
 Server installation.
 
+With the image's default `POWERCONTEXT_HOME=/data`, embedded seekdb stores its data in `/data/seekdb`. Mount `/data`
+as a persistent volume so both the database and scheduler state survive container replacement. A regular Python
+installation still defaults to SQLite; the seekdb default applies to this image.
+
+### Keep an existing SQLite database
+
+When upgrading a deployment that uses SQLite, explicitly set `POWERCONTEXT_SERVER_DATABASE_KIND=sqlite` and reuse
+its data volume and any existing `POWERCONTEXT_SERVER_DATABASE_URL` override:
+
+```bash
+docker run --rm \
+  --name powercontext-server \
+  --publish 127.0.0.1:8000:8000 \
+  --volume powercontext-data:/data \
+  --env POWERCONTEXT_SERVER_DATABASE_KIND=sqlite \
+  powercontext-server:local
+```
+
+Without a URL override, this uses `/data/powercontext.db`. Selecting seekdb opens a separate database and does not
+migrate existing SQLite records. To use embedded seekdb, remove any `POWERCONTEXT_SERVER_DATABASE_URL` setting;
+SQLAlchemy URLs are not valid for this backend. See [database setup](../docs/en/docs/get-started/install-and-run.md)
+for other backend settings.
+
 ## Network exposure
 
 PowerContext refuses to start an unauthenticated Server on a non-loopback address unless
@@ -45,10 +69,8 @@ TLS-terminating proxy and enable enforced Access Control with
 `POWERCONTEXT_SERVER_ACCESS_MODE=enforced` and `POWERCONTEXT_SERVER_AUTH_TOKEN=...`; in enforced mode the
 opt-in is no longer required.
 
-The `Build Docker image` GitHub workflow builds downloadable Linux amd64 and arm64 image archives for pull requests,
-changes merged to `master`, and manual runs. Publishing a GitHub Release pushes a multi-platform image to Docker Hub.
-Repository configuration must provide `DOCKER_USERNAME` and `DOCKER_PASSWORD` secrets plus a `DOCKER_PUSH_BASE`
-variable such as `oceanbase`; Release tags must use `vX.Y.Z` or `X.Y.Z` semantic versioning.
+The manually triggered `Build Docker image` GitHub workflow builds downloadable Linux amd64 and arm64 image
+archives. It does not publish images to a container registry.
 
 ## Optional observability
 
