@@ -1,0 +1,29 @@
+website/scripts/generate-contributor-art.ts
+  s_40e9f23bd5ec46::t_20ab3a2ccb7607 24-26
+website/src/data/contributors/README.md
+  s_40e9f23bd5ec46::t_ad6e3d90df9b24 5
+website/src/data/contributors/people.jsonl
+  s_40e9f23bd5ec46::t_ef03f86f12f63c 1-215
+website/src/data/contributors/records.jsonl
+  s_40e9f23bd5ec46::t_2bb105f466cabd 1-4340
+website/src/data/contributors/snapshot.ts
+  s_40e9f23bd5ec46::t_652ac084423521 1-36
+website/src/lib/contributors.ts
+  s_40e9f23bd5ec46::t_267ddcbb0cd5bd 17-18,20-21
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8fe4fa1e44165289a5e603fc4cb522a1df7834f6",
+  "prompts": {},
+  "sessions": {
+    "s_40e9f23bd5ec46": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23740-aedb-7250-aee7-ec8a7fdbb922",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "chenguo.zh@oceanbase.com <chenguo.zh@oceanbase.com>"
+    }
+  }
+}
