@@ -1,0 +1,23 @@
+website/scripts/generate-contributor-images.tsx
+  s_40e9f23bd5ec46::t_ff360464192901 26,28-42,44-45
+website/src/app/(localized)/[lang]/contributor/[login]/page.tsx
+  s_40e9f23bd5ec46::t_ff360464192901 44
+website/scripts/verify-static-export.ts
+  s_40e9f23bd5ec46::t_abaaa81a6be1fe 80,83-87
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6b8d5ca37aef86bf2723ebf3da4e1d4e40eaba9d",
+  "prompts": {},
+  "sessions": {
+    "s_40e9f23bd5ec46": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23740-aedb-7250-aee7-ec8a7fdbb922",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "chenguo.zh@oceanbase.com <chenguo.zh@oceanbase.com>"
+    }
+  }
+}
