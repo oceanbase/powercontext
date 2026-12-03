@@ -1157,6 +1157,7 @@ export function QuickConnectDialog({
     }
     setBusy(true);
     setError(null);
+    let failureState: DesktopState | null = null;
     try {
       if (preview) {
         onState(
@@ -1200,13 +1201,27 @@ export function QuickConnectDialog({
       const { generation, report } = checked.active;
       const canChooseById = operationSupported(report, "get_scope");
       let defaultScope: ScopeDescriptor | null = null;
+      let activeState = checked;
       if (operationSupported(report, "get_default_scope") || !canChooseById) {
         defaultScope = await desktopApi
           .defaultScope(generation)
-          .catch((cause: unknown) => {
+          .catch(async (cause: unknown) => {
             const code = connectionErrorCode(cause);
-            if (canChooseById && (code === "forbidden" || code === "not_found"))
-              return null;
+            if (
+              canChooseById &&
+              (code === "forbidden" || code === "not_found")
+            ) {
+              const refreshed = await desktopApi.state().catch(() => null);
+              if (
+                refreshed?.active?.connectionId === profile.id &&
+                refreshed.active.generation === generation &&
+                isActiveReportVerified(refreshed.active.report)
+              ) {
+                activeState = refreshed;
+                return null;
+              }
+              failureState = refreshed;
+            }
             throw cause;
           });
       }
@@ -1216,12 +1231,15 @@ export function QuickConnectDialog({
         );
         onConnected();
       } else {
-        onState(checked);
+        onState(activeState);
         onConnected(true);
       }
     } catch (cause) {
       setError(cause);
-      if (!preview) await refreshConnectionState(onState);
+      if (!preview) {
+        if (failureState) onState(failureState);
+        else await refreshConnectionState(onState);
+      }
     } finally {
       setBusy(false);
     }

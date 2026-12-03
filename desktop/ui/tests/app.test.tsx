@@ -1117,6 +1117,7 @@ test.each(["success", "failure", "restricted"] as const)(
       vi.mocked(desktopApi.defaultScope).mockRejectedValueOnce({
         code: "forbidden",
       });
+      vi.mocked(desktopApi.state).mockResolvedValueOnce(checked);
     } else {
       vi.mocked(desktopApi.check).mockRejectedValueOnce({ code: "network" });
       vi.mocked(desktopApi.state).mockResolvedValueOnce({
@@ -1223,6 +1224,103 @@ test.each(["success", "failure", "restricted"] as const)(
     }
   },
 );
+
+test("does not offer space selection when defaultScope clears the native activation", async () => {
+  globalThis.localStorage.setItem("desktop-language", "en");
+  const connected = connectedMemoryState();
+  connected.compatibilityProfiles = [
+    {
+      id: "qualified",
+      serverCommit: "fixture",
+      contractSha256,
+      artifactSha256: "fixture",
+      operations: [],
+    },
+  ];
+  const disconnected = {
+    ...connected,
+    generation: 0,
+    profiles: [],
+    reports: [],
+    active: null,
+  };
+  const saved = { ...connected, generation: 1, reports: [], active: null };
+  const checked = {
+    ...connected,
+    generation: 2,
+    active: {
+      ...connected.active!,
+      generation: 2,
+      scope: null,
+      report: {
+        ...connected.active!.report,
+        supportedOperations: ["get_scope", "get_default_scope", "list_scopes"],
+      },
+    },
+  };
+  const invalidated = {
+    ...saved,
+    generation: 3,
+    active: null,
+  };
+
+  vi.mocked(desktopApi.state)
+    .mockResolvedValueOnce(disconnected)
+    .mockResolvedValueOnce(invalidated);
+  vi.mocked(desktopApi.save).mockResolvedValueOnce(saved);
+  vi.mocked(desktopApi.check).mockResolvedValueOnce(checked);
+  vi.mocked(desktopApi.defaultScope).mockRejectedValueOnce({
+    code: "forbidden",
+  });
+
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(
+    await screen.findByRole("button", {
+      name: /Connect an existing service/,
+    }),
+  );
+  const dialog = screen.getByRole("dialog", { name: "Connect service" });
+  await user.type(
+    within(dialog).getByLabelText("Connection name"),
+    "Memory service",
+  );
+  await user.type(within(dialog).getByLabelText("Credential"), "fixture-token");
+  await user.selectOptions(
+    within(dialog).getByRole("combobox", {
+      name: "Verified compatibility profile",
+    }),
+    "qualified",
+  );
+  await user.click(
+    within(dialog).getByRole("button", { name: "Confirm and connect" }),
+  );
+
+  expect(
+    await within(dialog).findByText(
+      "This identity cannot perform this operation.",
+    ),
+  ).toBeTruthy();
+  expect(desktopApi.state).toHaveBeenCalledTimes(2);
+  expect(desktopApi.selectScope).not.toHaveBeenCalled();
+  expect(
+    screen.queryByRole("button", { name: "Select a memory space" }),
+  ).toBeNull();
+
+  await user.click(
+    within(dialog).getByRole("button", { name: "Close dialog" }),
+  );
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(
+    await screen.findByRole("heading", { name: "Confirm service connection" }),
+  ).toBeTruthy();
+  expect(
+    screen.queryByRole("heading", { name: "Choose a memory space" }),
+  ).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: "Select a memory space" }),
+  ).toBeNull();
+});
 
 test("closing the existing-service dialog restores focus without scrolling the page", async () => {
   const user = userEvent.setup();
