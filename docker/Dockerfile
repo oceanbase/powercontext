@@ -68,7 +68,8 @@ USER powercontext
 VOLUME ["/data"]
 EXPOSE 8000
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+# Empty seekdb volumes initialize the native engine and managed schema before HTTP becomes ready.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=120s --retries=3 \
     CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=3)"]
 
 ENTRYPOINT ["powercontext"]
