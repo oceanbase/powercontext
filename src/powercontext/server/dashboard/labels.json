@@ -1210,6 +1210,8 @@
   "outcomes_origin_run": "检查该保存版本引用的精确运行",
   "outcomes_handoff_origin": "已保存的 Handoff 生成来源",
   "outcomes_prompt_origin": "生成时使用的操作 Prompt 版本",
+  "outcomes_selection_built_in": "内置模板",
+  "outcomes_selection_artifact": "提示词产物",
   "outcomes_edit_unchanged": "草稿内容未编辑",
   "outcomes_edit_edited": "草稿内容已编辑",
   "outcomes_existing_candidates": "在 Review 中检查已有候选",

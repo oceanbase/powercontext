@@ -1172,6 +1172,46 @@ def test_deadline_keeps_association_from_the_base_record(dashboard, monkeypatch,
         assert CATALOGS["en"]["outcomes_candidate_unavailable"] in run_section(response, name)
 
 
+@pytest.mark.parametrize(
+    ("language", "selection", "expected"),
+    [
+        ("en", "built_in", "Built-in template"),
+        ("zh", "built_in", "内置模板"),
+        ("en", "artifact", "Prompt Artifact"),
+        ("zh", "artifact", "提示词产物"),
+    ],
+)
+def test_handoff_generation_selection_is_localized(dashboard, monkeypatch, language, selection, expected):
+    scope = create_scope(dashboard, "Handoff generation origin")["scope_id"]
+    record = commit_handoff(dashboard, scope)
+    read = DashboardAPI.read
+    prompt = {"family": "prompt", "artifact_id": "handoff.generate", "revision": 2} if selection == "artifact" else None
+
+    async def attributed(self, path, payload=None):
+        value = await read(self, path, payload)
+        if "/artifacts/handoff/" in path and "/revisions/" in path:
+            content = {
+                **value["content"],
+                "generation": {"selection": selection, "artifact": prompt, "edit_status": "unchanged"},
+            }
+            return {**value, "content": content}
+        return value
+
+    monkeypatch.setattr(DashboardAPI, "read", attributed)
+    response = dashboard.get(
+        "/dashboard/handoff-detail",
+        params={"scope": scope, "artifact": record["artifact_id"], "revision": record["revision"], "lang": language},
+    )
+    assert response.status_code == 200, response.text
+    drawer = drawer_section(response)
+    origin = CATALOGS[language]["outcomes_handoff_origin"]
+    assert f"{origin}: {expected} ·" in drawer
+    assert f"{origin}: {selection} ·" not in drawer
+    assert CATALOGS[language]["outcomes_edit_unchanged"] in drawer
+    if prompt:
+        assert "prompt/handoff.generate@2" in drawer
+
+
 def test_unlabeled_generation_metadata_is_not_rendered(dashboard, monkeypatch):
     scope = create_scope(dashboard, "Generation guard")["scope_id"]
     record = commit_handoff(dashboard, scope)

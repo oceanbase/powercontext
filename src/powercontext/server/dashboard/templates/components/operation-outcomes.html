@@ -59,7 +59,7 @@ limitations under the License.
         <p>{{ t.outcomes_saved_generation }}: {{ t['profile_mode_' ~ generation.mode] }} · {{ generation.created_at|display_time }}</p>
         {% if generation.dream_run_id %}<p><a href="{{ link(outcome_operation='revise_profile',outcome_run=generation.dream_run_id,operation_runs_cursor=none,operation_runs_history=none) }}">{{ t.outcomes_origin_run }}: {{ generation.dream_run_id }}</a></p>{% endif %}
       {% elif outcomes.family == 'handoff' %}
-        <p>{{ t.outcomes_handoff_origin }}: {{ generation.selection }} · {{ t['outcomes_edit_' ~ generation.edit_status] }}</p>
+        <p>{{ t.outcomes_handoff_origin }}: {{ t['outcomes_selection_' ~ generation.selection] }} · {{ t['outcomes_edit_' ~ generation.edit_status] }}</p>
         {% if generation.artifact %}<p>{{ t.outcomes_prompt_origin }}: <code>{{ reference(generation.artifact) }}</code></p>{% endif %}
       {% endif %}
     {% endif %}

@@ -1210,6 +1210,8 @@
   "outcomes_origin_run": "Inspect the exact run referenced by this saved revision",
   "outcomes_handoff_origin": "Saved Handoff generation attribution",
   "outcomes_prompt_origin": "Operational Prompt revision used for generation",
+  "outcomes_selection_built_in": "Built-in template",
+  "outcomes_selection_artifact": "Prompt Artifact",
   "outcomes_edit_unchanged": "Draft content unchanged",
   "outcomes_edit_edited": "Draft content edited",
   "outcomes_existing_candidates": "Inspect existing Candidates in Review",
