@@ -139,56 +139,162 @@ what to work on.
 ```mermaid
 flowchart TD
     subgraph src["Sources"]
-        GH["GitHub issues and comments"]
+        GH["GitHub issues / comments"]
         FS["Feishu group messages"]
     end
 
     subgraph sup["Supervisor — decides; never edits code"]
-        IN["Intake + dedupe"]
-        Q["Per-thread queue"]
-        AS["Assessment<br/>four-way intent + mandate"]
-        OUT["Reply outbox"]
-        TK["Ticket"]
-        ASG["Assignment"]
-        WD{"executor.enabled?"}
-        IN --> Q -->|"quiet window<br/>batchWindowSeconds"| AS
-        AS -->|"question / other"| OUT
-        AS -->|"bug / feature accepted"| TK --> ASG --> WD
+        IN["3. Intake + dedupe"]
+        Q["3. Per-thread queue"]
+        AS["5. Assessment<br/>four-way intent + mandate"]
+        OUT["6, 10. Reply outbox"]
+        TK["6. Ticket + case"]
+        ASG["6, 12. Assignment"]
+        WD{"8. executor.enabled?"}
+        CASE["13. Case state<br/>open → investigating<br/>→ waiting_reporter → resolved"]
+        IN -->|"2. skip seen / disallowed"| Q -->|"4. quiet window<br/>batchWindowSeconds"| AS
+        AS -->|"6. question / other"| OUT
+        AS -->|"6. bug / feature accepted"| TK --> ASG --> WD
     end
 
     subgraph pc["PowerContext"]
-        EV["POST /v1/context/prepare<br/>prepared evidence"]
-        MR["POST /v1/memory/search<br/>operational memory"]
-        MW["POST /v1/memory/remember<br/>lesson"]
+        EV["5, 7, 8. POST /v1/context/prepare<br/>prepared evidence"]
+        MR["5, 7, 8. POST /v1/memory/search<br/>operational memory"]
+        MW["11. POST /v1/memory/remember<br/>lesson"]
     end
 
     subgraph ag["Agent — read-only, or writable only inside its worktree"]
-        RO["Read stage<br/>repository + docs → prose answer"]
-        WT["Write stage<br/>stateDir/work/case"]
-        IMPL["Implementation run<br/>.pc-mate/outcome.json"]
-        LIFE["commit → save patch → push branch<br/>→ remove worktree → delete local branch"]
-        WD -->|"no"| RO
-        WD -->|"yes"| WT --> IMPL
-        RO --> OUT
-        IMPL -->|"summary / question"| OUT
-        IMPL --> LIFE
+        RO["7. Read stage<br/>repository + docs → prose answer"]
+        WT["8. Write stage<br/>stateDir/work/case"]
+        IMPL["9. Implementation run<br/>.pc-mate/outcome.json"]
+        LIFE["11. commit → save patch → push branch<br/>→ remove worktree → delete local branch"]
+        WD -->|"7. no write"| RO
+        WD -->|"8. write"| WT --> IMPL
+        RO -->|"6, 10. answer"| OUT
+        IMPL -->|"9-10. summary / question"| OUT
+        IMPL -->|"11. commit"| LIFE
     end
 
-    GH --> IN
-    FS --> IN
-    AS -.-> EV
-    AS -.-> MR
-    RO -.-> EV
-    RO -.-> MR
-    IMPL -.-> EV
-    IMPL -.-> MR
-    IMPL -.->|"lesson"| MW
-    LIFE -.->|"followupAfterSeconds<br/>new assignment"| ASG
-    OUT --> FS
-    OUT --> PA["GitHub pending action"]
-    PA --> APR["Maintainer confirms in<br/>feishu.approvalChat"]
-    APR -->|"approved"| GW["Post once to GitHub"]
+    GH -->|"1. poll"| IN
+    FS -->|"1. receive"| IN
+    AS -.->|"5. evidence"| EV
+    AS -.->|"5. memory"| MR
+    RO -.->|"7. evidence"| EV
+    RO -.->|"7. memory"| MR
+    IMPL -.->|"8. evidence"| EV
+    IMPL -.->|"8. memory"| MR
+    IMPL -.->|"11. lesson"| MW
+    LIFE -.->|"12. followupAfterSeconds<br/>new assignment"| ASG
+    OUT -->|"6, 10. reply"| FS
+    OUT -->|"13. advance case"| CASE
+    OUT -->|"14. pending action"| PA["14. GitHub pending action"]
+    PA -->|"14. approval request"| APR["15. Maintainer confirms in<br/>feishu.approvalChat"]
+    APR -->|"15. approved"| GW["15. Post once to GitHub"]
+    CMD["16. 确认解决 / 确认写入<br/>no model call"]
+    CMD -->|"16. resolve"| CASE
+    CMD -->|"16. approve"| PA
 ```
+
+The numbers on this diagram are the step numbers of [Flow](#flow), so a number
+in a box or on an arrow can be read in the flow list above.
+
+### Module view
+
+The same loop as the sample: two big modules, the numbered phases, and the
+artifacts each phase leaves behind.
+
+```mermaid
+flowchart LR
+    subgraph src["Sources"]
+        GH["GitHub issues / comments"]
+        FS["Feishu group messages"]
+    end
+
+    subgraph sup["Supervisor — decides; never edits code"]
+        IN["1. receive + dedupe + queue"]
+        AS["1. quiet window + assess<br/>four-way intent + mandate"]
+        TK["2. ticket + assignment + case"]
+        CASE["7. case state<br/>open → investigating<br/>→ waiting_reporter → resolved"]
+        REP["5. controller report"]
+        OB["7. reply outbox"]
+        LEARN["8. lesson + follow-up"]
+        DB[("stateDir/state.db")]
+        IN --> AS --> TK
+        IN -.-> DB
+        TK -.-> DB
+        REP -.-> DB
+    end
+
+    subgraph ag["Agent — read-only, or its own worktree"]
+        RO["3. read-only stage<br/>shared checkout"]
+        WT["4. worktree write stage<br/>stateDir/work/case"]
+        OUT["5. report<br/>.pc-mate/outcome.json"]
+        RO --> OUT
+        WT --> OUT
+    end
+
+    subgraph repo["Repository"]
+        SH["shared checkout<br/>read-only"]
+        BR["case branch"]
+        PATCH["stateDir/cases/case/worktree.patch"]
+        REM["git.remote"]
+        CLN["6. remove worktree<br/>delete local branch"]
+    end
+
+    subgraph pc["PowerContext"]
+        EV["context/prepare<br/>evidence"]
+        SE["memory/search<br/>memory"]
+        RE["memory/remember<br/>lesson"]
+    end
+
+    subgraph conv["Conversation / GitHub"]
+        FE["Feishu reply"]
+        PA["GitHub pending action"]
+        AP["approval chat"]
+        GW["post once"]
+        CMD["16. resolve / approval command<br/>no model call"]
+    end
+
+    GH -->|"1. poll"| IN
+    FS -->|"1. receive"| IN
+    TK -->|"2. hand off"| RO
+    TK -->|"2. hand off"| WT
+    RO -->|"3. read"| SH
+    WT -->|"4. write"| BR
+    OUT -->|"5. report"| REP
+    REP -->|"6. commit"| BR
+    REP -->|"6. save patch"| PATCH
+    BR -->|"6. push"| REM
+    BR -->|"6. after push"| CLN
+    REP -->|"7. reply"| OB
+    REP -->|"7. advance case"| CASE
+    OB -->|"7. Feishu"| FE
+    OB -->|"7. pending action"| PA
+    PA -->|"7. request"| AP
+    AP -->|"7. approved"| GW
+    CMD -->|"16. resolve"| CASE
+    CMD -->|"16. approve"| PA
+    REP -->|"8. lesson"| LEARN
+    LEARN --> RE
+    LEARN -.->|"8. followupAfterSeconds"| TK
+    AS -.-> EV
+    AS -.-> SE
+    RO -.-> EV
+    RO -.-> SE
+    WT -.-> EV
+    WT -.-> SE
+```
+
+| Phase | Flow steps | Module |
+| --- | --- | --- |
+| 1 | 1-5 | Sources into the supervisor; dedupe, queue, quiet window, four-way intent and mandate |
+| 2 | 6 | Ticket and assignment handed to the agent |
+| 3 | 7 | Read-only stage in the shared checkout |
+| 4 | 8 | Write stage in the case's own worktree |
+| 5 | 9-10 | `.pc-mate/outcome.json` read by the controller; question waits for an answer |
+| 6 | 11 | Commit, save patch, push, remove worktree, delete local branch |
+| 7 | 13-16 | Reply, advance the case, GitHub pending action, approval chat, post once, resolve command |
+| 8 | 11-12 | Lesson to PowerContext, `followupAfterSeconds` new assignment |
 
 The domain lives under `pc-mate/src/core/` (model, engine, intake, evaluations,
 tickets, assignments, replies, reasons, ports). That is the superagent core
