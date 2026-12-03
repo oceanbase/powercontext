@@ -1,0 +1,25 @@
+docs/en/development/ci-scope.md
+  s_2ef0feea0a110d::t_916d51839b8362 166
+scripts/ci_native_user_manager.py
+  s_2ef0feea0a110d::t_7ebd33bafcca30 39,46-52
+.github/workflows/managed-resource-candidates.yml
+  s_2ef0feea0a110d::t_7ebd33bafcca30 211,218-222,232
+docs/zh/development/ci-scope.md
+  s_2ef0feea0a110d::t_916d51839b8362 166
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "478ff7a238e73feff7c09f37ccb635b5911be90d",
+  "prompts": {},
+  "sessions": {
+    "s_2ef0feea0a110d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1a9cf-a4e7-7f63-9c51-1284f7c332e8",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "frf12 <rongfeng.frf@antgroup.com>"
+    }
+  }
+}

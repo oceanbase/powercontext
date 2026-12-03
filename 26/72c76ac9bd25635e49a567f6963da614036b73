@@ -1,0 +1,166 @@
+src/powercontext/limits.py
+  s_624ad8983708a5::t_ca2d1a01ef1144 17-18,48-61
+docs/zh/docs/integrations/openclaw.md
+  s_624ad8983708a5::t_ca2d1a01ef1144 204,217-229,240-241,243,245-252
+src/powercontext/http/_generated/schema.py
+  s_624ad8983708a5::t_ca2d1a01ef1144 5439,7127,7368,7392,15384,15392-15394,15401,15410-15422,15429,15463,15491,15527,16776,16781,16795
+src/powercontext/builtin/runtime/relational.py
+  s_624ad8983708a5::t_ca2d1a01ef1144 257,521-522,540-541,589-590,625,714-715,727,758,812
+src/powercontext/builtin/catalog_changes/service.py
+  s_624ad8983708a5::t_ca2d1a01ef1144 51,67,78,162-168,180,258,314
+src/powercontext/builtin/runtime/composition.py
+  s_624ad8983708a5::t_ca2d1a01ef1144 515,1338-1339,1424-1425
+docs/en/rfcs/1467_artifact_tags.md
+  s_624ad8983708a5::t_ca2d1a01ef1144 242
+docs/en/docs/integrations/pi.md
+  s_624ad8983708a5::t_ca2d1a01ef1144 166,175-193
+  s_624ad8983708a5::t_8c2ca64f114fc9 194
+src/powercontext/builtin/tags.py
+  s_624ad8983708a5::t_ca2d1a01ef1144 31-35,78-84,120,125,143
+desktop/VALIDATION.md
+  s_624ad8983708a5::t_ca2d1a01ef1144 3995,3997-4001,4003-4005,4007-4027
+.github/workflows/deploy-docs.yml
+  s_624ad8983708a5::t_ca2d1a01ef1144 49
+docs/en/docs/workflows/review-dream-revisions.md
+  s_624ad8983708a5::t_ca2d1a01ef1144 90-91
+docs/zh/docs/integrations/hermes.md
+  s_624ad8983708a5::t_ca2d1a01ef1144 216-240,242-243
+docs/en/docs/integrations/hermes.md
+  s_624ad8983708a5::t_ca2d1a01ef1144 228-229,231-253
+docs/zh/rfcs/1467_artifact_tags.md
+  s_624ad8983708a5::t_ca2d1a01ef1144 232
+integrations/dify/plugin/tools/pc_review_list.yaml
+  s_624ad8983708a5::t_ca2d1a01ef1144 1348,1355,1587
+docs/zh/docs/integrations/dify.md
+  s_624ad8983708a5::t_ca2d1a01ef1144 32-34
+docs/zh/rfcs/1715_multi_artifact_dreaming.md
+  s_624ad8983708a5::t_ca2d1a01ef1144 301
+src/powercontext/server/factory.py
+  s_624ad8983708a5::t_ca2d1a01ef1144 376-377,487
+desktop/ui/src/generated/api.d.ts
+  s_624ad8983708a5::t_ca2d1a01ef1144 6001,6007
+docs/zh/docs/integrations/pydantic-ai.md
+  s_624ad8983708a5::t_ca2d1a01ef1144 151-156,160-161,163,165,170-176,196-197,199,201-202
+docs/zh/docs/operate/configuration.md
+  s_624ad8983708a5::t_ca2d1a01ef1144 57-62,163-164
+integrations/bub/README.md
+  s_624ad8983708a5::t_ca2d1a01ef1144 167-169,171-183
+src/powercontext/server/plugins.py
+  s_624ad8983708a5::t_ca2d1a01ef1144 78,245-246,275-276,303-304,725-726,767
+src/powercontext/builtin/plugins/writer.py
+  s_624ad8983708a5::t_ca2d1a01ef1144 62,66,236-241,673,721-722,735-736,742,805-810,823
+src/powercontext/builtin/catalog_changes/models.py
+  s_624ad8983708a5::t_ca2d1a01ef1144 27,49,54,58,63
+src/powercontext/builtin/runtime/config.py
+  s_624ad8983708a5::t_ca2d1a01ef1144 55-61,178-185
+docs/zh/docs/workflows/manage-artifact-tags.md
+  s_624ad8983708a5::t_ca2d1a01ef1144 111-113,120
+docs/en/docs/integrations/deepagents.md
+  s_624ad8983708a5::t_ca2d1a01ef1144 129-130,139,145-148,156,168-183,201-204,206-207
+.github/workflows/upgrade-release.yml
+  s_624ad8983708a5::t_ca2d1a01ef1144 119
+docs/en/docs/operate/configuration.md
+  s_624ad8983708a5::t_ca2d1a01ef1144 67-71,177-178
+src/powercontext/builtin/plugins/executor.py
+  s_624ad8983708a5::t_ca2d1a01ef1144 45,63-64,186-187
+src/powercontext/http/_generated/models.py
+  s_624ad8983708a5::t_ca2d1a01ef1144 3747,3755,3762,3784,3800,3827,4774-4775,4784,4893,5030,5052
+tests/test_tag_limits.py
+  s_624ad8983708a5::t_ca2d1a01ef1144 1-427
+docs/zh/docs/integrations/pi.md
+  s_624ad8983708a5::t_ca2d1a01ef1144 157,166-180
+  s_624ad8983708a5::t_0900d79cf40c0f 181
+src/powercontext/builtin/plugins/host.py
+  s_624ad8983708a5::t_ca2d1a01ef1144 315-316,466-467
+docs/en/docs/integrations/openclaw.md
+  s_624ad8983708a5::t_ca2d1a01ef1144 222,235-249,260-263,265-271
+integrations/dify/plugin/powercontext_dify/contract.json
+  s_624ad8983708a5::t_ca2d1a01ef1144 1776,1785,1814,3008,5182,5187
+integrations/dify/plugin/tools/pc_review_get.yaml
+  s_624ad8983708a5::t_ca2d1a01ef1144 1235,1242,1472
+desktop/src-tauri/src/connections/compatibility.json
+  s_624ad8983708a5::t_ca2d1a01ef1144 2107-2110,2126
+src/powercontext/builtin/runtime/atomic_memory.py
+  s_624ad8983708a5::t_ca2d1a01ef1144 118,371-372,380-381,408-410,418-426,645,747,857,903
+docs/en/docs/integrations/langchain.md
+  s_624ad8983708a5::t_ca2d1a01ef1144 134-135,144,150-153,161-166,169-174,191-194,196-197
+docs/en/docs/workflows/manage-artifact-tags.md
+  s_624ad8983708a5::t_ca2d1a01ef1144 116-118,126-128
+.github/workflows/desktop.yml
+  s_624ad8983708a5::t_ca2d1a01ef1144 61,191,283
+release/upgrade-support.json
+  s_624ad8983708a5::t_ca2d1a01ef1144 6-7
+src/powercontext/cli/archive.py
+  s_624ad8983708a5::t_ca2d1a01ef1144 56,166-168,172-174,179-181,184-186,191-195,209
+.github/workflows/master.yml
+  s_624ad8983708a5::t_ca2d1a01ef1144 1486,1687
+.github/workflows/desktop-candidate.yml
+  s_624ad8983708a5::t_ca2d1a01ef1144 115
+desktop/ui/src/generated/operations.ts
+  s_624ad8983708a5::t_ca2d1a01ef1144 18
+docs/en/docs/integrations/pydantic-ai.md
+  s_624ad8983708a5::t_ca2d1a01ef1144 161-166,170-185,208-211,213-215
+docs/zh/docs/workflows/review-dream-revisions.md
+  s_624ad8983708a5::t_ca2d1a01ef1144 12,90
+  s_624ad8983708a5::t_23b190b8c82c2b 91
+desktop/src-tauri/src/transport/wire.rs
+  s_624ad8983708a5::t_ca2d1a01ef1144 2883,2895
+docs/en/docs/integrations/dify.md
+  s_624ad8983708a5::t_ca2d1a01ef1144 32-34
+integrations/dify/plugin/tools/pc_skill_generate.yaml
+  s_624ad8983708a5::t_ca2d1a01ef1144 1363,1370,1602
+src/powercontext/builtin/artifacts/atomic_memory/search.py
+  s_624ad8983708a5::t_ca2d1a01ef1144 36,75
+src/powercontext/builtin/persistence/records.py
+  s_624ad8983708a5::t_ca2d1a01ef1144 100-107,109,148,168,649-650
+src/powercontext/builtin/plugins/host_protocol.py
+  s_624ad8983708a5::t_ca2d1a01ef1144 26-27,70-71
+openapi/powercontext.yaml
+  s_624ad8983708a5::t_ca2d1a01ef1144 4787,6196,6432,6486,13918,13923,13932,13937,13947,13978,13994,14018,15224
+src/powercontext/builtin/portability/bundle.py
+  s_624ad8983708a5::t_ca2d1a01ef1144 128,547,550,632-634,658,902,1804,1971-1975,2005,2087,2096,2101-2103,2128
+.github/workflows/release.yml
+  s_624ad8983708a5::t_ca2d1a01ef1144 135,355
+src/powercontext/builtin/persistence/tags.py
+  s_624ad8983708a5::t_ca2d1a01ef1144 41,54,57,126-127,136-137,182-186,195,225
+docs/en/rfcs/1715_multi_artifact_dreaming.md
+  s_624ad8983708a5::t_ca2d1a01ef1144 127
+docs/zh/docs/integrations/langgraph.md
+  s_624ad8983708a5::t_ca2d1a01ef1144 160,166-169,183-184,186,188,193-199,214-215,217,219-220
+integrations/dify/plugin/tools/pc_experience_generate.yaml
+  s_624ad8983708a5::t_ca2d1a01ef1144 1338,1345,1577
+src/powercontext/builtin/runtime/artifact_merge.py
+  s_624ad8983708a5::t_ca2d1a01ef1144 345,373-374
+docs/zh/docs/integrations/deepagents.md
+  s_624ad8983708a5::t_ca2d1a01ef1144 121-122,131,137-140,148,155-156,158,160-161,166-172,187-188,190,192-193
+desktop/src-tauri/src/transport/operations.json
+  s_624ad8983708a5::t_ca2d1a01ef1144 2
+src/powercontext/server/app.py
+  s_624ad8983708a5::t_ca2d1a01ef1144 25,960-965,1522,1540,3232,3236-3237,3520,3567-3588,3614,4670-4673,5094-5097,7809,7821-7826
+docs/zh/docs/integrations/langchain.md
+  s_624ad8983708a5::t_ca2d1a01ef1144 125-126,135,141-144,149-150,152,154,159-165,180-181,183,185-186
+tests/test_archive_cli.py
+  s_624ad8983708a5::t_ca2d1a01ef1144 30,32,420-468
+.env.example
+  s_624ad8983708a5::t_ca2d1a01ef1144 88-91
+tests/builtin/plugins/test_plugin_writer.py
+  s_624ad8983708a5::t_ca2d1a01ef1144 433-478
+docs/en/docs/integrations/langgraph.md
+  s_624ad8983708a5::t_ca2d1a01ef1144 174,180-183,198-214,232-235,237-239
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "2672c76ac9bd25635e49a567f6963da614036b73",
+  "prompts": {},
+  "sessions": {
+    "s_624ad8983708a5": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1ab57-e572-7090-b0f7-d55ee829f4b0",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  }
+}

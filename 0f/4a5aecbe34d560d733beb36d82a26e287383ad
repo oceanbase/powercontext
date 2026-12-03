@@ -1,0 +1,25 @@
+tests/test_managed_resource_producer.py
+  s_2ef0feea0a110d::t_2794d13988a82b 188
+  s_2ef0feea0a110d::t_6ca6d2cef6e5c0 219
+  s_2ef0feea0a110d::t_9e3284900593cc 182-187,189-218,220-246
+  s_2ef0feea0a110d::t_8137176a077fa2 247-248
+scripts/prepare_managed_resources.py
+  s_2ef0feea0a110d::t_a991976375efe8 272-274
+  s_2ef0feea0a110d::t_81bb8486581349 263-266,271,275
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "0f4a5aecbe34d560d733beb36d82a26e287383ad",
+  "prompts": {},
+  "sessions": {
+    "s_2ef0feea0a110d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1a9cf-a4e7-7f63-9c51-1284f7c332e8",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "frf12 <rongfeng.frf@antgroup.com>"
+    }
+  }
+}

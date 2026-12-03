@@ -1,0 +1,43 @@
+evaluation/knowledge_base/manifest.json
+  s_cef99d170d1c24::t_5f983fe7677e90 519
+plugins/knowledge-base/README.md
+  s_cef99d170d1c24::t_cc49ff030b3fc0 10-30
+tests/test_ci_changes.py
+  s_cef99d170d1c24::t_5c073b9bf4bb2b 278-281
+  s_cef99d170d1c24::t_243a42f69d3554 282
+docs/zh/rfcs/2549-plugin-interfaces.md
+  s_cef99d170d1c24::t_b09a40dd2bb052 148-152
+evaluation/knowledge_base/legacy.py
+  s_cef99d170d1c24::t_243a42f69d3554 37-44
+docs/en/rfcs/2549-plugin-interfaces.md
+  s_cef99d170d1c24::t_b09a40dd2bb052 173-178
+tests/e2e/test_knowledge_base.py
+  s_cef99d170d1c24::t_c2e6eea0098108 77
+  s_cef99d170d1c24::t_fbb9d66efd8c01 21,37-76,78-85
+.github/workflows/master.yml
+  s_cef99d170d1c24::t_243a42f69d3554 1951
+docs/en/docs/develop/plugins.md
+  s_cef99d170d1c24::t_03d73341dc0dd4 48-59
+docs/en/docs/workflows/knowledge-base.md
+  s_cef99d170d1c24::t_ea8b1f8209d95d 21-32,157
+docs/zh/docs/develop/plugins.md
+  s_cef99d170d1c24::t_2a3cc5b146cbc0 45-54
+docs/zh/docs/workflows/knowledge-base.md
+  s_cef99d170d1c24::t_aa2a319455e260 19-28,138
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "a1532b9b337af7d9783f2dbb8909578a398b0cdc",
+  "prompts": {},
+  "sessions": {
+    "s_cef99d170d1c24": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a235b5-6243-7da1-83ca-2206c8909721",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  }
+}

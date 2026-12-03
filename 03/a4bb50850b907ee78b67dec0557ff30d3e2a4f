@@ -1,0 +1,151 @@
+docs/en/docs/operate/configuration.md
+  s_608daf1eb5517b::t_24e1ace9f08b5b 585-598
+src/powercontext/http/_generated/models.py
+  s_608daf1eb5517b::t_a691bde1ef9f93 3174,6686-6691
+src/powercontext/http/_generated/schema.py
+  s_608daf1eb5517b::t_a691bde1ef9f93 8365-8380,14188
+  s_608daf1eb5517b::t_978a445fc0f956 3901-3908,3918,4013-4020,4028
+docs/zh/docs/workflows/create-and-review-experience.md
+  s_608daf1eb5517b::t_24e1ace9f08b5b 44,46,50,112
+docs/en/docs/workflows/create-and-review-experience.md
+  s_608daf1eb5517b::t_24e1ace9f08b5b 43,47,110
+src/powercontext/server/dashboard/routes.py
+  s_608daf1eb5517b::t_5e9348f41151fa 829-831
+integrations/dify/plugin/powercontext_dify/contract.json
+  s_608daf1eb5517b::t_ec6f64d0d281d8 1379-1389,2354
+integrations/dify/plugin/tools/pc_review_list.yaml
+  s_608daf1eb5517b::t_ec6f64d0d281d8 151-155,372-377
+openapi/powercontext.yaml
+  s_608daf1eb5517b::t_a691bde1ef9f93 7887-7890,12805
+  s_608daf1eb5517b::t_f7a31fa9998e62 3258-3260,3272,3377-3379,3391
+docs/en/docs/workflows/create-and-export-skill.md
+  s_608daf1eb5517b::t_24e1ace9f08b5b 57
+src/powercontext/server/mapping.py
+  s_608daf1eb5517b::t_a691bde1ef9f93 1055
+  s_608daf1eb5517b::t_efd0cba66c7db1 1063-1065
+src/powercontext/builtin/runtime/relational.py
+  s_608daf1eb5517b::t_a691bde1ef9f93 274,351-353,418-422,431-446,448-451,453-454,456-458,465,681-683,1752-1754,2064-2066
+  s_608daf1eb5517b::t_efd0cba66c7db1 423-425
+  s_608daf1eb5517b::t_5e9348f41151fa 426-430,1678-1680
+  s_608daf1eb5517b::t_3232b9a804625a 27,417,447,452,1670-1671,1677
+src/powercontext/builtin/portability/bundle.py
+  s_608daf1eb5517b::t_a691bde1ef9f93 2523
+docs/zh/docs/workflows/experience-and-skill-lifecycle.md
+  s_608daf1eb5517b::t_24e1ace9f08b5b 9,40
+tests/e2e/test_scheduled_experience_incubation.py
+  s_608daf1eb5517b::t_5e9348f41151fa 150-154,161,168,227-229,262-264
+  s_9bc77ee10f41b9::t_4c4f4439e13d55 146,196,198,206-209,241-243
+  s_608daf1eb5517b::t_c3e7f3886c0ff8 52
+tests/e2e/test_candidate_review_authority.py
+  s_9bc77ee10f41b9::t_4c4f4439e13d55 315-330,342-347,357-365
+  s_608daf1eb5517b::t_5e9348f41151fa 331-341,348-356
+src/powercontext/builtin/persistence/candidates.py
+  s_608daf1eb5517b::t_efd0cba66c7db1 436-438,502-509,533-536
+  s_608daf1eb5517b::t_a691bde1ef9f93 479,501,522,527-529,531,540,549-555,563
+  s_608daf1eb5517b::t_801f295beab6d6 530
+src/powercontext/server/factory.py
+  s_608daf1eb5517b::t_9df8f7a9d07949 314-315
+  s_608daf1eb5517b::t_efd0cba66c7db1 57,310-313,316-317
+  s_608daf1eb5517b::t_a691bde1ef9f93 308-309
+integrations/dify/plugin/tools/pc_experience_generate.yaml
+  s_608daf1eb5517b::t_ec6f64d0d281d8 137,143-147,363-368
+src/powercontext/builtin/review/models.py
+  s_608daf1eb5517b::t_a691bde1ef9f93 75
+tests/e2e/test_reviewed_generation.py
+  s_9bc77ee10f41b9::t_4c4f4439e13d55 71-77,79,104,124,126-127
+  s_608daf1eb5517b::t_9ef5e1c582a4fd 213-243
+  s_608daf1eb5517b::t_9df8f7a9d07949 36,62-67,141,149,156,163,165-172
+  s_608daf1eb5517b::t_8a661a4eb05d40 27,32,69-70,128-140,142-148,150-155,157-162,164,173,209-212,244-251
+docs/en/docs/workflows/experience-and-skill-lifecycle.md
+  s_608daf1eb5517b::t_24e1ace9f08b5b 9,43
+src/powercontext/builtin/runtime/composition.py
+  s_608daf1eb5517b::t_efd0cba66c7db1 248
+  s_608daf1eb5517b::t_a691bde1ef9f93 565,752-754
+src/powercontext/builtin/runtime/config.py
+  s_608daf1eb5517b::t_a691bde1ef9f93 273-274
+src/powercontext/builtin/review/service.py
+  s_608daf1eb5517b::t_a691bde1ef9f93 143,396-397,458
+  s_608daf1eb5517b::t_5e9348f41151fa 502-504,507,509-512
+  s_608daf1eb5517b::t_efd0cba66c7db1 467-469
+  s_608daf1eb5517b::t_f5012ea61e5651 487,498,505-506,508
+docs/zh/docs/operate/configuration.md
+  s_608daf1eb5517b::t_24e1ace9f08b5b 531-544
+integrations/dify/plugin/tools/pc_skill_generate.yaml
+  s_608daf1eb5517b::t_ec6f64d0d281d8 162,168-172,388-393
+integrations/dify/plugin/tools/pc_review_get.yaml
+  s_608daf1eb5517b::t_ec6f64d0d281d8 66-70,265-270
+src/powercontext/builtin/authz/worker.py
+  s_608daf1eb5517b::t_a691bde1ef9f93 106-133
+docs/zh/docs/workflows/create-and-export-skill.md
+  s_608daf1eb5517b::t_24e1ace9f08b5b 57
+.env.example
+  s_608daf1eb5517b::t_a8ab63d5a290c3 122-125
+desktop/src-tauri/src/transport/operations.json
+  s_e9fce81d4b3a2e::t_d7ab1f57f2e0d0 2
+desktop/ui/src/generated/api.d.ts
+  s_e9fce81d4b3a2e::t_7cd67b6c0d3435 1586,1646,3409-3410,5545,9393,9486
+desktop/ui/src/generated/operations.ts
+  s_e9fce81d4b3a2e::t_6d15b815b9e95f 18
+docs/en/docs/get-started/configure-models.md
+  s_608daf1eb5517b::t_0e69031030886d 105
+docs/zh/docs/get-started/configure-models.md
+  s_608daf1eb5517b::t_1b544fa66275c9 97
+integrations/hermes/plugins/powercontext/commands.py
+  s_608daf1eb5517b::t_40a8297475104d 896,935-936
+integrations/opencode/plugins/powercontext/lib/index.js
+  s_608daf1eb5517b::t_57f17ad5ff59b2 3155,3177
+integrations/opencode/plugins/powercontext/src/index.ts
+  s_608daf1eb5517b::t_dd7c911c9aef83 609,632-633
+integrations/pi/plugins/powercontext/src/tools.ts
+  s_608daf1eb5517b::t_e82e192f59ec06 754-755,776-777
+release/upgrade-support.json
+  s_608daf1eb5517b::t_e5b67a8ff21cce 6-7
+src/powercontext/builtin/review/generation.py
+  s_608daf1eb5517b::t_0e1137a849f0cb 68
+src/powercontext/builtin/runtime/application.py
+  s_608daf1eb5517b::t_1e9dbcac614189 3960,4750-4755
+src/powercontext/builtin/runtime/family_processing.py
+  s_608daf1eb5517b::t_51bd5588b630e4 257-258
+src/powercontext/http/_generated/operations.py
+  s_608daf1eb5517b::t_fcafdebf3e7094 2590,2673
+src/powercontext/server/dashboard/labels.en.json
+  s_608daf1eb5517b::t_b27ac09505d333 316
+src/powercontext/server/dashboard/labels.json
+  s_608daf1eb5517b::t_db973b32c4abcf 316
+src/powercontext/server/dashboard/templates/components/review-inspection.html
+  s_608daf1eb5517b::t_be60de830a984f 26
+src/powercontext/server/mcp.py
+  s_608daf1eb5517b::t_a5f144e57838ec 151-152
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "03a4bb50850b907ee78b67dec0557ff30d3e2a4f",
+  "prompts": {},
+  "sessions": {
+    "s_608daf1eb5517b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22c2d-448c-70a3-81ba-b4bd147250dd",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Frey <370805886@qq.com>"
+    },
+    "s_9bc77ee10f41b9": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2077a-2e25-74c0-b19c-1b1be183f412",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Frey <370805886@qq.com>"
+    },
+    "s_e9fce81d4b3a2e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a19a44-5ff9-7891-9752-9a317a67b5e5",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Frey <370805886@qq.com>"
+    }
+  }
+}

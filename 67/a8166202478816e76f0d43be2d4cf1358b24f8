@@ -1,0 +1,26 @@
+scripts/generate_api.py
+  h_231a34833395a1 210,216-226
+src/powercontext/builtin/processing_status.py
+  h_231a34833395a1 159-173,428-430,445-449,476-482,511-516
+src/powercontext/server/dashboard/static/artifact-processing.js
+  h_231a34833395a1 157-158
+src/powercontext/server/dashboard/templates/components/artifact-processing-result.html
+  h_231a34833395a1 18,39
+src/powercontext/server/processing_status.py
+  h_231a34833395a1 45,107-112,144
+tests/builtin/test_processing_status.py
+  h_231a34833395a1 654-687
+tests/test_dashboard_artifact_processing.py
+  h_231a34833395a1 26,38,717-720,760-824
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "67a8166202478816e76f0d43be2d4cf1358b24f8",
+  "prompts": {},
+  "humans": {
+    "h_231a34833395a1": {
+      "author": "Frey <370805886@qq.com>"
+    }
+  }
+}

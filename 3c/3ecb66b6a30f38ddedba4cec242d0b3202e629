@@ -1,0 +1,44 @@
+.github/workflows/build-docker.yml
+  s_2ef0feea0a110d::t_6c5426d30e100d 89
+  s_2ef0feea0a110d::t_d2dca459816fbf 27
+  s_2ef0feea0a110d::t_261a80130e07ba 40-41,73,87-88,90-91,101
+.github/workflows/master.yml
+  s_2ef0feea0a110d::t_60a81ab9da6749 195-196
+docs/zh/development/ci-scope.md
+  s_2ef0feea0a110d::t_d2dca459816fbf 41
+  s_2ef0feea0a110d::t_60a81ab9da6749 42
+  s_2ef0feea0a110d::t_261a80130e07ba 83-84
+docs/en/development/ci-scope.md
+  s_2ef0feea0a110d::t_60a81ab9da6749 42
+  s_2ef0feea0a110d::t_261a80130e07ba 83-84
+  s_2ef0feea0a110d::t_d2dca459816fbf 41
+scripts/ci_buildx.py
+  s_2ef0feea0a110d::t_8c2ef272706569 1-79,86,89-118
+  s_2ef0feea0a110d::t_2a3150e2b2c301 80-85,87-88
+tests/test_ci_buildx.py
+  s_2ef0feea0a110d::t_2a3150e2b2c301 99,109-113
+  s_2ef0feea0a110d::t_ee4074b2e87fb9 1-98,100-108,114-189
+.github/actions/setup-buildx/action.yml
+  s_2ef0feea0a110d::t_8c2ef272706569 1-28
+tests/test_ci_pipeline.py
+  s_2ef0feea0a110d::t_4faacb000af6f8 209-211
+  s_2ef0feea0a110d::t_8a19dd309c4232 202-208,212-287
+scripts/ci_changes.py
+  s_2ef0feea0a110d::t_a86a4bbdbfe31e 105-118
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "3c3ecb66b6a30f38ddedba4cec242d0b3202e629",
+  "prompts": {},
+  "sessions": {
+    "s_2ef0feea0a110d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1a9cf-a4e7-7f63-9c51-1284f7c332e8",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "frf12 <rongfeng.frf@antgroup.com>"
+    }
+  }
+}

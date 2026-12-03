@@ -1,0 +1,42 @@
+integrations/dify/plugin/tools/pc_experience_generate.yaml
+  s_608daf1eb5517b::t_e653bed74ae377 23-28
+integrations/pi/plugins/powercontext/src/invoke.ts
+  s_608daf1eb5517b::t_e653bed74ae377 203
+evaluation/skills/skill-up/skill-lock.json
+  s_608daf1eb5517b::t_e653bed74ae377 4,6,9-10,17
+integrations/dify/ACCEPTANCE.md
+  s_608daf1eb5517b::t_e653bed74ae377 31
+integrations/dify/plugin/references/artifacts.md
+  s_608daf1eb5517b::t_e653bed74ae377 5,7-11
+integrations/dify/catalog.py
+  s_608daf1eb5517b::t_e653bed74ae377 95,106
+  s_608daf1eb5517b::t_6298d684513284 93-94,104-105
+evaluation/zcode_guidance/skill-lock.json
+  s_608daf1eb5517b::t_e653bed74ae377 4,6,9-10
+integrations/dify/plugin/tools/pc_skill_generate.yaml
+  s_608daf1eb5517b::t_e653bed74ae377 23-28
+integrations/pi/plugins/powercontext/tests/tools.spec.ts
+  s_608daf1eb5517b::t_e653bed74ae377 464-466
+evaluation/skills/skill-up/vendor/powercontext-project-context/SKILL.md
+  s_608daf1eb5517b::t_8027a071f20d72 20
+evaluation/skills/skill-up/vendor/powercontext-project-context/references/experience-skill.md
+  s_608daf1eb5517b::t_2ef1d41dc3a8fd 4
+evaluation/skills/skill-up/vendor/powercontext-project-context/references/experience-skills.md
+  s_608daf1eb5517b::t_b33b24ffd49042 8,10
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "c679f261cffbbf30aca2f32b37658b6b3bf4d978",
+  "prompts": {},
+  "sessions": {
+    "s_608daf1eb5517b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22c2d-448c-70a3-81ba-b4bd147250dd",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Frey <370805886@qq.com>"
+    }
+  }
+}

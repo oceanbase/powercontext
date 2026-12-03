@@ -1,0 +1,107 @@
+integrations/kimi-code/plugins/powercontext/skills/powercontext-project-context/SKILL.md
+  s_608daf1eb5517b::t_9cf0e799ef6201 20
+src/powercontext/server/dashboard/templates/components/review-inspection.html
+  s_608daf1eb5517b::t_e5b3ee4fab5657 26
+src/powercontext/server/dashboard/templates/review.html
+  s_608daf1eb5517b::t_e5b3ee4fab5657 102
+integrations/opencode/plugins/powercontext/skills/powercontext-project-context/SKILL.md
+  s_608daf1eb5517b::t_9cf0e799ef6201 20
+integrations/minimax/plugins/powercontext/skills/powercontext-project-context/SKILL.md
+  s_608daf1eb5517b::t_9cf0e799ef6201 20
+integrations/zcode/plugins/powercontext/skills/powercontext-project-context/SKILL.md
+  s_608daf1eb5517b::t_9cf0e799ef6201 20
+integrations/kimi-code/plugins/powercontext/skills/powercontext-project-context/references/experience-skill.md
+  s_608daf1eb5517b::t_e5b3ee4fab5657 4
+integrations/openclaw/plugins/memory-powercontext/skills/powercontext-project-context/SKILL.md
+  s_608daf1eb5517b::t_9cf0e799ef6201 20
+docs/en/docs/operate/configuration.md
+  s_608daf1eb5517b::t_1a8eb322616f8c 589
+docs/zh/docs/operate/configuration.md
+  s_608daf1eb5517b::t_e75b82ac80527c 535
+integrations/agent-plugin/powercontext/skills/powercontext-project-context/SKILL.md
+  s_608daf1eb5517b::t_a60e353a454ba2 20
+integrations/agent-plugin/powercontext/skills/powercontext-project-context/references/experience-skill.md
+  s_608daf1eb5517b::t_03f698fdea4e80 4
+integrations/agent-plugin/powercontext/skills/powercontext-project-context/references/experience-skills.md
+  s_608daf1eb5517b::t_8f3b46864d57a6 8,10
+integrations/claude-code/plugins/powercontext/skills/powercontext-project-context/SKILL.md
+  s_608daf1eb5517b::t_7556b4b26b00da 20
+integrations/claude-code/plugins/powercontext/skills/powercontext-project-context/references/experience-skill.md
+  s_608daf1eb5517b::t_a07ed7aa5c6cb9 4
+integrations/claude-code/plugins/powercontext/skills/powercontext-project-context/references/experience-skills.md
+  s_608daf1eb5517b::t_289c460c681fef 8,10
+integrations/codex/plugins/powercontext/skills/powercontext-project-context/SKILL.md
+  s_608daf1eb5517b::t_7fd4700e73d2f9 20
+integrations/codex/plugins/powercontext/skills/powercontext-project-context/references/experience-skill.md
+  s_608daf1eb5517b::t_5e4e3745409f88 4
+integrations/codex/plugins/powercontext/skills/powercontext-project-context/references/experience-skills.md
+  s_608daf1eb5517b::t_8104f9e8b0342f 8,10
+integrations/dsh/plugins/powercontext/skills/powercontext-project-context/SKILL.md
+  s_608daf1eb5517b::t_03a25b9d5dda44 20
+integrations/dsh/plugins/powercontext/skills/powercontext-project-context/references/experience-skill.md
+  s_608daf1eb5517b::t_d50c299f8d4dbe 4
+integrations/dsh/plugins/powercontext/skills/powercontext-project-context/references/experience-skills.md
+  s_608daf1eb5517b::t_a5e11cc9ef3d09 8,10
+integrations/hermes/plugins/powercontext/skills/powercontext-project-context/SKILL.md
+  s_608daf1eb5517b::t_2fd9906d4ddece 20
+integrations/hermes/plugins/powercontext/skills/powercontext-project-context/references/experience-skill.md
+  s_608daf1eb5517b::t_570e359846e2df 4
+integrations/hermes/plugins/powercontext/skills/powercontext-project-context/references/experience-skills.md
+  s_608daf1eb5517b::t_4372188a26b321 8,10
+integrations/kimi-code/plugins/powercontext/skills/powercontext-project-context/references/experience-skills.md
+  s_608daf1eb5517b::t_a575244983a74e 8,10
+integrations/minimax/plugins/powercontext/skills/powercontext-project-context/references/experience-skill.md
+  s_608daf1eb5517b::t_805e62fffa45a7 4
+integrations/minimax/plugins/powercontext/skills/powercontext-project-context/references/experience-skills.md
+  s_608daf1eb5517b::t_f32b34d76a9134 8,10
+integrations/openclaw/plugins/memory-powercontext/skills/powercontext-project-context/references/experience-skill.md
+  s_608daf1eb5517b::t_dc156d1e4bb1f6 4
+integrations/openclaw/plugins/memory-powercontext/skills/powercontext-project-context/references/experience-skills.md
+  s_608daf1eb5517b::t_49c7f8e2d65d5e 8,10
+integrations/opencode/plugins/powercontext/skills/powercontext-project-context/references/experience-skill.md
+  s_608daf1eb5517b::t_f36dba7d84d078 4
+integrations/opencode/plugins/powercontext/skills/powercontext-project-context/references/experience-skills.md
+  s_608daf1eb5517b::t_89e2c97a55cb37 8,10
+integrations/pi/plugins/powercontext/skills/powercontext-project-context/SKILL.md
+  s_608daf1eb5517b::t_8b56961a0415b3 20
+integrations/pi/plugins/powercontext/skills/powercontext-project-context/references/experience-skill.md
+  s_608daf1eb5517b::t_8a6fc07e96ac8c 4
+integrations/pi/plugins/powercontext/skills/powercontext-project-context/references/experience-skills.md
+  s_608daf1eb5517b::t_a4f43dc58320cb 8,10
+integrations/workbuddy/plugins/powercontext/skills/powercontext-project-context/SKILL.md
+  s_608daf1eb5517b::t_81687dea8bdbe2 20
+integrations/workbuddy/plugins/powercontext/skills/powercontext-project-context/references/experience-skill.md
+  s_608daf1eb5517b::t_8cb26919772fe5 4
+integrations/workbuddy/plugins/powercontext/skills/powercontext-project-context/references/experience-skills.md
+  s_608daf1eb5517b::t_9ad8cc85d3c512 8,10
+integrations/zcode/plugins/powercontext/skills/powercontext-project-context/references/experience-skill.md
+  s_608daf1eb5517b::t_0be489a84625f0 4
+integrations/zcode/plugins/powercontext/skills/powercontext-project-context/references/experience-skills.md
+  s_608daf1eb5517b::t_d4a18acaebf69e 8,10
+scripts/generate_api.py
+  s_608daf1eb5517b::t_5ea4f36d411c3f 196,392-393,399-405
+src/powercontext/builtin/runtime/relational.py
+  s_608daf1eb5517b::t_83722a0d8b0d5e 435-458
+src/powercontext/http/_generated/models.py
+  s_608daf1eb5517b::t_82581aab63ea81 6691
+tests/e2e/test_candidate_review_authority.py
+  s_608daf1eb5517b::t_742127bd335cec 344,349-361
+tests/e2e/test_scheduled_experience_incubation.py
+  s_608daf1eb5517b::t_bd31875cec0802 59,156,245-249
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "c9b1a436fd87aba6f6c90e5b6510f53edcf47550",
+  "prompts": {},
+  "sessions": {
+    "s_608daf1eb5517b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22c2d-448c-70a3-81ba-b4bd147250dd",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Frey <370805886@qq.com>"
+    }
+  }
+}

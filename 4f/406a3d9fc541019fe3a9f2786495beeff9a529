@@ -1,0 +1,156 @@
+tests/test_ci_cache.py
+  s_2ef0feea0a110d::t_677be0fd44b9d0 379
+.github/actions/install-ubuntu-packages/action.yml
+  s_2ef0feea0a110d::t_7185d5139de9ab 1-16
+.github/workflows/release-verify.yml
+  s_2ef0feea0a110d::t_2092eea6e774b2 36
+.github/workflows/gateway.yml
+  s_2ef0feea0a110d::t_611291dbe2db4f 40-43,52-56
+.github/ci-runners.toml
+  s_2ef0feea0a110d::t_437f844b37b040 1-26
+.github/workflows/build-docker.yml
+  s_2ef0feea0a110d::t_2092eea6e774b2 19
+  s_2ef0feea0a110d::t_de977938b5122b 30
+  s_2ef0feea0a110d::t_f65764491f277a 73-79,90-92
+scripts/ci_ubuntu_packages.py
+  s_2ef0feea0a110d::t_fa8d3c4c6e9465 88
+  s_2ef0feea0a110d::t_7ede1b99237daf 31
+  s_2ef0feea0a110d::t_620e0b6b2bb296 32
+  s_2ef0feea0a110d::t_ae23e2aa7d9c49 43,48,60-79,85-86,92-93
+  s_2ef0feea0a110d::t_7185d5139de9ab 1-30,33-42,44-47,49-59,80-84,87,89-91,94-110
+.github/workflows/gateway-distribution.yml
+  s_2ef0feea0a110d::t_de977938b5122b 106,116,184-185,187-189
+  s_2ef0feea0a110d::t_a98c85234a8bc6 111
+  s_2ef0feea0a110d::t_c5c124546ac9c5 87-88,90-91,93-94,114,118
+  s_2ef0feea0a110d::t_72d7c33b90b728 92,108,115,186
+  s_2ef0feea0a110d::t_2092eea6e774b2 28
+  s_2ef0feea0a110d::t_ae10d8637df964 113,117,119
+tests/test_ci_pipeline.py
+  s_2ef0feea0a110d::t_ff19ab621ce3df 451-452
+  s_2ef0feea0a110d::t_e6272e95c6bca7 396-397,399
+docs/en/development/ci-scope.md
+  s_2ef0feea0a110d::t_648a7f7be0d1d3 83-94
+  s_2ef0feea0a110d::t_93c21a0084fa4b 10-20,22-26,29-36
+  s_2ef0feea0a110d::t_72d7c33b90b728 217
+  s_2ef0feea0a110d::t_3682ed5b101b58 21,77
+  s_2ef0feea0a110d::t_a98c85234a8bc6 79
+  s_2ef0feea0a110d::t_611291dbe2db4f 27-28,78
+  s_2ef0feea0a110d::t_8a4991c4b617ca 80
+.github/actions/setup-mise/action.yml
+  s_2ef0feea0a110d::t_677be0fd44b9d0 30,50
+.github/workflows/AGENTS.md
+  s_2ef0feea0a110d::t_7ca39dec9b4219 1-22
+tests/test_ci_runners.py
+  s_2ef0feea0a110d::t_82c81b5d4f5648 184-207,211-216,301-311
+  s_2ef0feea0a110d::t_94ca5948457665 226-231,235-239
+  s_2ef0feea0a110d::t_5e1334fd32e93a 240-281
+  s_2ef0feea0a110d::t_96606c1b143b41 314-323
+  s_2ef0feea0a110d::t_76c71bfe8c12ff 1-25,27-120,127-133,140-146,153-175,179-183,282-284,290-293,299-300,312-313,324-332,339-351,355-394,409-442
+  s_2ef0feea0a110d::t_5a532e30151975 395-408
+  s_2ef0feea0a110d::t_61b9e5c10ced57 26
+  s_2ef0feea0a110d::t_6be4f148f4a545 208-210
+  s_2ef0feea0a110d::t_f7757ecc856e34 217-225
+  s_2ef0feea0a110d::t_90e7641ed27ef0 121-126,134-139,147-152,176-178,285-289,294-298,333-338,352-354
+  s_2ef0feea0a110d::t_db3acd789c3a09 232-234
+.github/ci-examples/rust.yml
+  s_2ef0feea0a110d::t_7ca39dec9b4219 1-14
+docs/zh/development/ci-scope.md
+  s_2ef0feea0a110d::t_611291dbe2db4f 27,30
+  s_2ef0feea0a110d::t_a98c85234a8bc6 79-80
+  s_2ef0feea0a110d::t_648a7f7be0d1d3 83-96
+  s_2ef0feea0a110d::t_3682ed5b101b58 21,77
+  s_2ef0feea0a110d::t_72d7c33b90b728 28-29
+  s_2ef0feea0a110d::t_d136cc9b23729f 219
+  s_2ef0feea0a110d::t_93c21a0084fa4b 10-20,22-26,31-36
+  s_2ef0feea0a110d::t_ac3adf2873c3ef 78
+.github/ci-examples/cross-platform.yml
+  s_2ef0feea0a110d::t_7ca39dec9b4219 1-45
+.github/workflows/master.yml
+  s_2ef0feea0a110d::t_2092eea6e774b2 1472-1473
+.github/actions/setup-uv/action.yml
+  s_2ef0feea0a110d::t_677be0fd44b9d0 59
+.github/actions/setup-cargo-mirror/action.yml
+  s_2ef0feea0a110d::t_aea48f44b1856e 1-17,19-27,29-45,48-69
+  s_2ef0feea0a110d::t_d43bf3ae6eebf1 18
+  s_2ef0feea0a110d::t_2a1f175ad3944e 28,46-47
+.github/ci-examples/node.yml
+  s_2ef0feea0a110d::t_93c21a0084fa4b 14
+  s_2ef0feea0a110d::t_7ca39dec9b4219 1-13,15-35
+.github/workflows/desktop-release.yml
+  s_2ef0feea0a110d::t_2092eea6e774b2 57,104
+.github/workflows/desktop.yml
+  s_2ef0feea0a110d::t_c5c124546ac9c5 267-272,277-280
+  s_2ef0feea0a110d::t_de977938b5122b 273,287-288,293-297,299,318,332,352-357
+  s_2ef0feea0a110d::t_2092eea6e774b2 256
+CONTRIBUTING.md
+  s_2ef0feea0a110d::t_7ca39dec9b4219 100-105,118-122,142
+scripts/ci_managed_resource_matrix.py
+  s_2ef0feea0a110d::t_90e7641ed27ef0 20,24,27
+  s_2ef0feea0a110d::t_e2a602aa52f259 1-19,21-23,25-26,28-65
+.github/actions/setup-rust-toolchain/action.yml
+  s_2ef0feea0a110d::t_d4e11c2cf0eafc 43
+  s_2ef0feea0a110d::t_7185d5139de9ab 1-42,44-51
+.github/actions/setup-rust-cache/action.yml
+  s_2ef0feea0a110d::t_b586e3a451627a 36-37,61,66-73
+scripts/check_ci_runners.py
+  s_2ef0feea0a110d::t_e2a602aa52f259 1-19,21-29,31-95,97,103-106,108,111-119,121,123,125-130,133-139,146-157,159-177,183-184,190-197,199-200,202-203,205-211,213-214,239-240,242-243,246-248,250-252,267,269-270,277-286,314-321,326-331,333-347,349-357,457-459,463,465,467,469,471-487
+  s_2ef0feea0a110d::t_5f4bf4d25ab877 241,244-245,249,268,271-276,405-413,417-419,427-428
+  s_2ef0feea0a110d::t_6be4f148f4a545 414-416
+  s_2ef0feea0a110d::t_de6c1208e45173 287-288,293-310,332
+  s_2ef0feea0a110d::t_9aeafeaaced632 289-292
+  s_2ef0feea0a110d::t_0c036aad45749a 120,122,124,131-132,140-144,198,204,212,218-238
+  s_2ef0feea0a110d::t_7238b9c729c9f3 110,215-217
+  s_2ef0feea0a110d::t_ff19ab621ce3df 253-265,322-325
+  s_2ef0feea0a110d::t_90e7641ed27ef0 20,30,96,98-102,107,109,145,158,178-182,185-189,201,266,311-313,348,358-404,420-426,429-456,460-462,464,466,468,470
+.github/ci-examples/README.md
+  s_2ef0feea0a110d::t_04b1fbf590f7df 1-14
+tests/test_ci_action_resolution.py
+  s_2ef0feea0a110d::t_517f1b059fac52 100,102-103
+  s_2ef0feea0a110d::t_fc3d5e5e438a50 105-109,123-124
+  s_2ef0feea0a110d::t_7316b4014ccbdc 101
+  s_2ef0feea0a110d::t_35f948aaacf5ec 68-72,92-99,104,110-121,144-208
+  s_2ef0feea0a110d::t_1294cc99e9b866 209-210
+.github/pull_request_template.md
+  s_2ef0feea0a110d::t_7ca39dec9b4219 34
+tests/test_ci_tool_setup.py
+  s_2ef0feea0a110d::t_f235d5b2662cd9 95,157
+  s_2ef0feea0a110d::t_9e455c9f97f81e 57-59,138-147
+  s_2ef0feea0a110d::t_e2f4928af9c8e3 1-56,60-94,96-137,148-156,158-218
+.github/workflows/deploy-docs.yml
+  s_2ef0feea0a110d::t_2092eea6e774b2 22
+  s_2ef0feea0a110d::t_de977938b5122b 49
+.github/workflows/upgrade-release.yml
+  s_2ef0feea0a110d::t_2092eea6e774b2 38,271,344
+tests/test_ci_ubuntu_packages.py
+  s_2ef0feea0a110d::t_a4adf854569abb 1-194
+.github/workflows/release.yml
+  s_2ef0feea0a110d::t_2092eea6e774b2 26,120,237,253,340
+AGENTS.md
+  s_2ef0feea0a110d::t_7ca39dec9b4219 23-25
+.github/ci-examples/python.yml
+  s_2ef0feea0a110d::t_7ca39dec9b4219 1-32
+Makefile
+  s_2ef0feea0a110d::t_74418f58b436a7 47
+  s_2ef0feea0a110d::t_2092eea6e774b2 25,41-43
+  s_2ef0feea0a110d::t_6f106c43042369 44
+.github/workflows/managed-resource-candidates.yml
+  s_2ef0feea0a110d::t_2092eea6e774b2 51-53,57
+  s_2ef0feea0a110d::t_c5c124546ac9c5 184-189,192-194,207,209
+  s_2ef0feea0a110d::t_762ccc95534638 206,208,219
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "4f406a3d9fc541019fe3a9f2786495beeff9a529",
+  "prompts": {},
+  "sessions": {
+    "s_2ef0feea0a110d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1a9cf-a4e7-7f63-9c51-1284f7c332e8",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "frf12 <rongfeng.frf@antgroup.com>"
+    }
+  }
+}

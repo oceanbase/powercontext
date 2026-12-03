@@ -1,0 +1,88 @@
+src/powercontext/builtin/persistence/migrations/server_resources/manifest.json
+  s_608daf1eb5517b::t_d653fee1224d8e 230,445
+src/powercontext/builtin/persistence/migrations/atomic_projection.py
+  s_608daf1eb5517b::t_d653fee1224d8e 88,90,128,132
+docs/zh/docs/operate/atomic-memory-migration.md
+  s_608daf1eb5517b::t_d653fee1224d8e 262-263,267,273-274,276-279
+src/powercontext/builtin/runtime/relational.py
+  s_608daf1eb5517b::t_d653fee1224d8e 1513,1522,1531-1532,1544,1546-1547,1558
+docs/zh/docs/operate/database-migrations.md
+  s_608daf1eb5517b::t_d653fee1224d8e 17-18,149,152-153
+src/powercontext/builtin/persistence/migrations/topic_memory_recovery.py
+  s_608daf1eb5517b::t_d653fee1224d8e 109,369,454,458,555,572
+tests/builtin/persistence/test_diagnostic_query_migration.py
+  s_608daf1eb5517b::t_d653fee1224d8e 42-43
+src/powercontext/builtin/persistence/oceanbase/atomic_memory_index.py
+  s_608daf1eb5517b::t_d653fee1224d8e 75,234,236-241,257,263-267,269-271,275
+src/powercontext/builtin/persistence/atomic_memory_index.py
+  s_608daf1eb5517b::t_d653fee1224d8e 392,394
+tests/builtin/persistence/test_full_server_migrations.py
+  s_608daf1eb5517b::t_d653fee1224d8e 76
+tests/test_managed_processing_maintenance.py
+  s_608daf1eb5517b::t_d653fee1224d8e 78
+src/powercontext/builtin/runtime/atomic_memory_processing.py
+  s_608daf1eb5517b::t_d653fee1224d8e 939
+tests/release_upgrades/README.md
+  s_608daf1eb5517b::t_d653fee1224d8e 11
+src/powercontext/builtin/runtime/atomic_memory_rebuild.py
+  s_608daf1eb5517b::t_d653fee1224d8e 476,522,572,581-585,587-604,627
+release/upgrade-support.json
+  s_608daf1eb5517b::t_d653fee1224d8e 6
+  s_608daf1eb5517b::t_37cebf395595aa 7
+tests/e2e/test_topic_memory_recovery_migration.py
+  s_608daf1eb5517b::t_d653fee1224d8e 292
+docs/en/docs/operate/atomic-memory-migration.md
+  s_608daf1eb5517b::t_d653fee1224d8e 296-297,302,309-311,314,316-317
+tests/test_managed_atomic_maintenance.py
+  s_608daf1eb5517b::t_d653fee1224d8e 79,106
+src/powercontext/builtin/persistence/topic_memory_recovery_schema.py
+  s_608daf1eb5517b::t_d653fee1224d8e 179,188-199,201-206
+tests/native/test_oceanbase_engine_recovery.py
+  s_608daf1eb5517b::t_d653fee1224d8e 178
+tests/builtin/persistence/test_portable_storage_migration.py
+  s_608daf1eb5517b::t_d653fee1224d8e 138,222
+tests/test_migration_revision_names.py
+  s_608daf1eb5517b::t_d653fee1224d8e 76,91
+tests/test_release_version.py
+  s_608daf1eb5517b::t_d653fee1224d8e 125
+tests/e2e/test_atomic_memory_description_upgrade.py
+  s_608daf1eb5517b::t_d653fee1224d8e 88,90
+tests/builtin/persistence/test_mysql_migration_runner.py
+  s_608daf1eb5517b::t_d653fee1224d8e 479,772,903,913,980,1048,1212,1234,1314
+tests/builtin/persistence/test_plugin_storage_migration.py
+  s_608daf1eb5517b::t_d653fee1224d8e 162,164,190
+tests/builtin/persistence/test_atomic_description_vector_layout.py
+  s_608daf1eb5517b::t_d653fee1224d8e 46,159,179
+tests/builtin/persistence/test_release140_server_migrations.py
+  s_608daf1eb5517b::t_d653fee1224d8e 376
+src/powercontext/builtin/artifacts/atomic_memory/service.py
+  s_608daf1eb5517b::t_d653fee1224d8e 307
+tests/e2e/test_source_citation_locators.py
+  s_608daf1eb5517b::t_d653fee1224d8e 89
+tests/builtin/persistence/test_mysql_initialization_preflight.py
+  s_608daf1eb5517b::t_d653fee1224d8e 256,265
+docs/en/docs/operate/database-migrations.md
+  s_608daf1eb5517b::t_d653fee1224d8e 20-21,179,182-183
+tests/builtin/persistence/test_atomic_evidence_upgrade_history.py
+  s_608daf1eb5517b::t_d653fee1224d8e 258
+tests/test_registered_source_maintenance_cli.py
+  s_608daf1eb5517b::t_d653fee1224d8e 69
+src/powercontext/builtin/persistence/migrations/server_sources/1.4.0/manifest.json
+  s_608daf1eb5517b::t_d653fee1224d8e 229,449
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "213b1eab0fad9c944cf6534eef0d258ec9122722",
+  "prompts": {},
+  "sessions": {
+    "s_608daf1eb5517b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22c2d-448c-70a3-81ba-b4bd147250dd",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Frey <370805886@qq.com>"
+    }
+  }
+}
