@@ -138,7 +138,7 @@ agent never decides what to work on.
 
 ```mermaid
 flowchart TD
-    subgraph src["Sources"]
+    subgraph src["Channels"]
         GH["GitHub issues / comments"]
         FS["Feishu group messages"]
     end
@@ -205,7 +205,7 @@ artifacts each phase leaves behind.
 
 ```mermaid
 flowchart LR
-    subgraph src["Sources"]
+    subgraph src["Channels"]
         GH["GitHub issues / comments"]
         FS["Feishu group messages"]
     end

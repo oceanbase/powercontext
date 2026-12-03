@@ -33,10 +33,6 @@ impl FileMailbox {
     pub fn new(state_dir: &Path) -> Self {
         let supervisor = state_dir.join("supervisor");
         let current = supervisor.join("mailbox");
-        let legacy = supervisor.join("outbox");
-        if legacy.is_dir() && !current.exists() {
-            let _ = std::fs::rename(&legacy, &current);
-        }
         Self { root: current }
     }
 
