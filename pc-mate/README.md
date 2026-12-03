@@ -9,8 +9,9 @@ still written only after a configured maintainer approves the exact text.
 
 This is an independent Rust sub-program at the repository root. It does not
 import the Python package, does not connect to PowerContext tables, and is not an
-`integrations/` entry. Durable state is SQLite (`stateDir/state.db`) as the
-recovery source, mirrored as readable JSON and Markdown under `stateDir`.
+`integrations/` entry. It uses the public PowerContext HTTP API for evidence and
+memory. Durable state is SQLite (`stateDir/state.db`) as the recovery source,
+mirrored as readable JSON and Markdown under `stateDir`.
 
 ## Status
 
@@ -98,25 +99,31 @@ fresh installation replies to nothing and writes nothing.
    a structured file, `.pc-mate/outcome.json`, in the worktree: the summary,
    the state, the files it changed, the commands it ran, the lesson it learned,
    the one question it needs answered, and when it wants to look at itself
-   again.
+   again. The outcome file is removed before the commit, so it never reaches
+   the branch.
 10. A question in the report is asked in the conversation, and the ticket waits
     for the answer. The worktree is kept, the answer is put in the prompt of
     the next run, and the agent continues in the same directory.
-11. The controller commits the result and ends the worktree in a fixed order:
+11. The controller commits the result, writes the run's lesson to PowerContext
+    memory with `/v1/memory/remember`, and ends the worktree in a fixed order:
     save the patch, push the branch, remove the worktree, delete the local
     branch. A failure anywhere above leaves the worktree and the branch in
     place.
-12. Advance the case the message belongs to (`open → investigating →
-   waiting_reporter → resolved`). A case is keyed by the thread, so a follow-up
-   continues it instead of opening a second one.
-13. On GitHub, a reply or filing becomes a pending action at the current case
-   version. The maintainer chat receives the exact bounded text and a plain
-   `确认写入 <action-id> <token>` line.
-14. A configured maintainer approves; the service rechecks the token, the text
+12. When the outcome asks for it, `followupAfterSeconds` schedules a fresh
+    assignment. The re-check starts from the branch just pushed, so a re-check
+    that finds nothing new produces no second history and its next push is a
+    fast-forward.
+13. Advance the case the message belongs to (`open → investigating →
+    waiting_reporter → resolved`). A case is keyed by the thread, so a follow-up
+    continues it instead of opening a second one.
+14. On GitHub, a reply or filing becomes a pending action at the current case
+    version. The maintainer chat receives the exact bounded text and a plain
+    `确认写入 <action-id> <token>` line.
+15. A configured maintainer approves; the service rechecks the token, the text
     hash and the case version, persists `sending`, then sends once. A 4xx is a
     definite failure; a timeout or 5xx is `unknown`, and an interrupted `sending`
     action is never re-approved automatically.
-15. `确认解决 版本=… 环境=… 结果=… 证据=…` and the approval command are applied
+16. `确认解决 版本=… 环境=… 结果=… 证据=…` and the approval command are applied
     without a model call. A model deciding whether a problem is resolved is
     exactly what the RFC excludes. A command is read from the message the actor
     sent — the latest GitHub comment, or the Feishu message with its mention
@@ -129,28 +136,89 @@ The loop is superagent's: a **supervisor** decides what should happen and an
 **agent** does it. The supervisor never edits code, and the agent never decides
 what to work on.
 
-```text
-message -> intake -> thread queue -> (quiet window) -> assessment -> mandate
-                                                                    |
-                          +-----------------------------------------+
-                          v
-                   ticket -> assignment -> agent -> report -> reply
-                                    |            |
-                                    |            +-- followupAfterSeconds -> re-check
-                                    +-- worktree -> commit -> push -> remove
+```mermaid
+flowchart TD
+    subgraph src["Sources"]
+        GH["GitHub issues and comments"]
+        FS["Feishu group messages"]
+    end
+
+    subgraph sup["Supervisor — decides; never edits code"]
+        IN["Intake + dedupe"]
+        Q["Per-thread queue"]
+        AS["Assessment<br/>four-way intent + mandate"]
+        OUT["Reply outbox"]
+        TK["Ticket"]
+        ASG["Assignment"]
+        WD{"executor.enabled?"}
+        IN --> Q -->|"quiet window<br/>batchWindowSeconds"| AS
+        AS -->|"question / other"| OUT
+        AS -->|"bug / feature accepted"| TK --> ASG --> WD
+    end
+
+    subgraph pc["PowerContext"]
+        EV["POST /v1/context/prepare<br/>prepared evidence"]
+        MR["POST /v1/memory/search<br/>operational memory"]
+        MW["POST /v1/memory/remember<br/>lesson"]
+    end
+
+    subgraph ag["Agent — read-only, or writable only inside its worktree"]
+        RO["Read stage<br/>repository + docs → prose answer"]
+        WT["Write stage<br/>stateDir/work/case"]
+        IMPL["Implementation run<br/>.pc-mate/outcome.json"]
+        LIFE["commit → save patch → push branch<br/>→ remove worktree → delete local branch"]
+        WD -->|"no"| RO
+        WD -->|"yes"| WT --> IMPL
+        RO --> OUT
+        IMPL -->|"summary / question"| OUT
+        IMPL --> LIFE
+    end
+
+    GH --> IN
+    FS --> IN
+    AS -.-> EV
+    AS -.-> MR
+    RO -.-> EV
+    RO -.-> MR
+    IMPL -.-> EV
+    IMPL -.-> MR
+    IMPL -.->|"lesson"| MW
+    LIFE -.->|"followupAfterSeconds<br/>new assignment"| ASG
+    OUT --> FS
+    OUT --> PA["GitHub pending action"]
+    PA --> APR["Maintainer confirms in<br/>feishu.approvalChat"]
+    APR -->|"approved"| GW["Post once to GitHub"]
 ```
 
 The domain lives under `pc-mate/src/core/` (model, engine, intake, evaluations,
-tickets, assignments, replies, reasons, ports) and the ports' pc-mate
-implementations under `pc-mate/src/supervisor/` (policy, assessor, executor,
-outbox, repository, scope).
+tickets, assignments, replies, reasons, ports). That is the superagent core
+ported as-is in shape; the pc-mate implementations of its ports live under
+`pc-mate/src/supervisor/` (policy, assessor, executor, outbox, repository,
+scope). The core is adapted, not vendored: pc-mate fills the ports with its own
+sources, mandate rules and approval rules instead of keeping a second copy of
+superagent's policies.
 
-Two things are pc-mate's own and stay that way:
+PowerContext serves the two data needs of every run:
+
+| Purpose | Call | Scope and token |
+| --- | --- | --- |
+| Evidence | `POST /v1/context/prepare` | `powercontext.scopeId` / `tokenEnv`, read-only |
+| Memory read | `POST /v1/memory/search` | `powercontext.memoryScopeId` / `memoryTokenEnv`, falling back to the evidence Scope |
+| Memory write | `POST /v1/memory/remember` (`kind: lesson`) | the same memory Scope; its Principal needs `scope.contribute` |
+
+Three things are pc-mate's own and stay that way:
 
 - The **first step of the assessment** is the four-way intent analysis the
   project already had. Superagent's own classifier is not used.
-- The **agent runs in a Git worktree**, so the code it changes is never the
-  shared checkout's.
+- **Memory** is PowerContext's, read with `/v1/memory/search` and written with
+  `/v1/memory/remember`. pc-mate does not copy superagent's memory layer; the
+  local keynotes file is only the offline fallback.
+- **Sources and approvals** stay on pc-mate's contract: GitHub writes are
+  pending actions confirmed in `feishu.approvalChat`, and every message is
+  keyed by its thread and case.
+
+The **agent runs in a Git worktree**, so the code it changes is never the
+shared checkout's. The worktree is the sandbox boundary.
 
 The mandate decides what a ticket may do:
 
@@ -267,7 +335,9 @@ See `settings.example.yaml`. The important switches are:
   the branch (`pc-mate/` by default) and `git.baseBranch` the commit the
   worktree branches from; `null` uses the checkout's current HEAD.
   `executor.push` (on by default) pushes the branch to `git.remote` before the
-  worktree and the local branch are removed.
+  worktree and the local branch are removed. A re-check of a ticket that was
+  pushed before branches from that ticket's remote head, so its next push is
+  a fast-forward.
 - `supervisor.enabled`: when false nothing is assessed on its own.
   `supervisor.batchWindowSeconds` (45 by default) is the quiet period before
   one thread's queued messages are assessed together.
@@ -281,13 +351,20 @@ holds. The local branch survives unless `--delete-branch` is given.
 
 ## Verification status
 
-Local:
+Local Linux, Rust `1.95.0`: 191 unit tests and 6 CLI tests pass.
 
 ```text
 cargo test --locked --manifest-path pc-mate/Cargo.toml
 cargo fmt --manifest-path pc-mate/Cargo.toml --all --check
 cargo clippy --locked --manifest-path pc-mate/Cargo.toml --all-targets -- -D warnings
 ```
+
+On Windows, 187 tests pass and one fails:
+`sources::github::tests::polling_a_changed_issue_keeps_unseen_human_comments_across_pages`
+cannot open its loopback listener in this environment; the same test fails on
+the PR's base commit, so it is not caused by this change. The hosted
+`pc-mate-validation / check` job runs the Linux tests, formatting, clippy and
+build.
 
 Not verified in this environment: a real GitHub App installation token, real
 GitHub issue/comment/label writes, real Feishu delivery, real PowerContext
