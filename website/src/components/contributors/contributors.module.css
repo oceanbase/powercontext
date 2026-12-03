@@ -45,6 +45,7 @@
 }
 .toolbar,
 .actions,
+.actionGroup,
 .identity,
 .profileHead {
   display: flex;
@@ -70,6 +71,9 @@
   flex-wrap: wrap;
   margin: 14px 0;
 }
+.deck .actions {
+  padding: 0 12px;
+}
 .actions button,
 .actions a,
 .stage,
@@ -78,6 +82,16 @@
 }
 .actions button:disabled {
   opacity: 0.5;
+}
+.flipButton {
+  display: inline-grid;
+  place-items: center;
+}
+.flipButton span {
+  grid-area: 1 / 1;
+}
+.flipButton span[data-hidden='true'] {
+  visibility: hidden;
 }
 .stage {
   position: relative;
@@ -275,6 +289,16 @@
   }
   .toolbar {
     flex-wrap: wrap;
+  }
+}
+@media (max-width: 480px) {
+  .profile .actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .profile .actions button,
+  .profile .actions a {
+    text-align: center;
   }
 }
 @media (prefers-reduced-motion: reduce) {

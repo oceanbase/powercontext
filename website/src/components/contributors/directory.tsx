@@ -128,28 +128,37 @@ export function Directory({ people, lang }: { people: Contributor[]; lang: Langu
             />
           )}
           <div className={styles.actions}>
-            <button
-              disabled={count < 2}
-              onClick={() => move(index - 1)}
-              aria-label={zh ? '上一张' : 'Previous card'}
-            >
-              ←
-            </button>
-            <button onClick={() => setDeckBack(!deckBack)}>{zh ? '翻面' : 'Flip card'}</button>
-            <button
-              disabled={count < 2}
-              onClick={() => move(index + 1)}
-              aria-label={zh ? '下一张' : 'Next card'}
-            >
-              →
-            </button>
-            <button
-              disabled={count < 2}
-              onClick={() => move(index + 1 + Math.floor(Math.random() * (count - 1)))}
-            >
-              {zh ? '抽一张卡' : 'Draw a card'}
-            </button>
-            <Link href={profilePath(lang, center.login)}>{zh ? '查看个人页' : 'Open profile'}</Link>
+            <div className={styles.actionGroup}>
+              <button
+                type="button"
+                disabled={count < 2}
+                onClick={() => move(index - 1)}
+                aria-label={zh ? '上一张' : 'Previous card'}
+              >
+                ←
+              </button>
+              <button type="button" aria-pressed={deckBack} onClick={() => setDeckBack(!deckBack)}>
+                {zh ? '翻面' : 'Flip card'}
+              </button>
+              <button
+                type="button"
+                disabled={count < 2}
+                onClick={() => move(index + 1)}
+                aria-label={zh ? '下一张' : 'Next card'}
+              >
+                →
+              </button>
+            </div>
+            <div className={styles.actionGroup}>
+              <button
+                type="button"
+                disabled={count < 2}
+                onClick={() => move(index + 1 + Math.floor(Math.random() * (count - 1)))}
+              >
+                {zh ? '抽一张卡' : 'Draw a card'}
+              </button>
+              <Link href={profilePath(lang, center.login)}>{zh ? '查看个人页' : 'Open profile'}</Link>
+            </div>
           </div>
         </section>
       )}
