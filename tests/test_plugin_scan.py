@@ -258,7 +258,16 @@ def test_a_directory_loaded_without_a_snapshot_cannot_use_what_it_ignores(tmp_pa
     (pages / ".pluginignore").write_text("frontend\n", encoding="utf-8")
     with pytest.raises(PluginConfigError) as refused:
         load_plugin(pages)
-    assert str(refused.value) == "pages.directory is ignored by .pluginignore"
+    assert str(refused.value) == "pages are under an entry that .pluginignore ignores"
+
+    # Pages may sit at the plugin root; then the entry file itself is what can be ignored.
+    rooted = write_plugin(tmp_path, "rooted", setup, api=api, pages={"directory": ".", "title": {"en": "Rooted"}})
+    (rooted / "index.html").write_text("<!doctype html>", encoding="utf-8")
+    assert load_plugin(rooted)[0].spec.pages is not None
+    (rooted / ".pluginignore").write_text("index.html\n", encoding="utf-8")
+    with pytest.raises(PluginConfigError) as refused:
+        load_plugin(rooted)
+    assert str(refused.value) == "pages are under an entry that .pluginignore ignores"
 
     importing = write_plugin(tmp_path, "importing", "from scan_ignored_helpers import VALUE\n" + setup)
     (importing / "scan_ignored_helpers").mkdir()
@@ -267,6 +276,15 @@ def test_a_directory_loaded_without_a_snapshot_cannot_use_what_it_ignores(tmp_pa
     with pytest.raises(PluginConfigError) as refused:
         load_plugin(importing)
     assert str(refused.value) == "plugin.py imports from scan_ignored_helpers, which .pluginignore ignores"
+
+    # An invalid ignore file is refused before any plugin code runs.
+    ran = tmp_path / "ran"
+    early = write_plugin(tmp_path, "early", f"from pathlib import Path\nPath({str(ran)!r}).write_text('')\n" + setup)
+    (early / ".pluginignore").write_text("a/b\n", encoding="utf-8")
+    with pytest.raises(PluginConfigError) as refused:
+        load_plugin(early)
+    assert str(refused.value) == ".pluginignore line 1 is not the name of a top-level entry"
+    assert not ran.exists()
 
 
 @pytest.mark.parametrize(

@@ -181,6 +181,8 @@ def load_module(directory: Path, name: str) -> ModuleType:
     path = root / ENTRY_FILE
     if not path.is_file():
         raise PluginConfigError(f"the plugin directory has no {ENTRY_FILE}")  # noqa: TRY003
+    # Read before any plugin code runs, as a Server scan does: an invalid ignore file fails the load by itself.
+    ignored = ignored_entries(root)
     module_name = f"powercontext_plugin_{name.replace('-', '_')}"
     spec = importlib.util.spec_from_file_location(module_name, path)
     if spec is None or spec.loader is None:
@@ -193,11 +195,11 @@ def load_module(directory: Path, name: str) -> ModuleType:
     spec.loader.exec_module(module)
     # A version snapshot holds no ignored entries, so importing from one fails there. A directory loaded as it is,
     # as on a device, still has them on disk; refusing the import here keeps the two from disagreeing.
-    for ignored in sorted(ignored_entries(root)):
+    for entry in sorted(ignored):
         for loaded in list(sys.modules.values()):
             origin = getattr(loaded, "__file__", None)
-            if origin is not None and Path(origin).is_relative_to(root / ignored):
-                raise PluginConfigError(f"{ENTRY_FILE} imports from {ignored}, which {IGNORE_FILE} ignores")  # noqa: TRY003
+            if origin is not None and Path(origin).is_relative_to(root / entry):
+                raise PluginConfigError(f"{ENTRY_FILE} imports from {entry}, which {IGNORE_FILE} ignores")  # noqa: TRY003
     return module
 
 
@@ -295,9 +297,10 @@ def _check_routes_and_pages(directory: Path, name: str, spec: PluginSpec) -> Non
             # A tool's arguments are its path parameters next to `query` and `body`.
             raise PluginConfigError("MCP routes cannot name a path parameter query or body")  # noqa: TRY003
     if spec.pages is not None:
-        if PurePosixPath(spec.pages.directory).parts[0] in ignored_entries(directory.resolve()):
-            # Pages are served from the version snapshot, which holds no ignored entries.
-            raise PluginConfigError(f"pages.directory is ignored by {IGNORE_FILE}")  # noqa: TRY003
+        # Pages are served from the version snapshot, which holds no ignored entries. The entry file is part of
+        # the path because pages.directory may be the plugin directory itself.
+        if (PurePosixPath(spec.pages.directory) / spec.pages.entry).parts[0] in ignored_entries(directory.resolve()):
+            raise PluginConfigError(f"pages are under an entry that {IGNORE_FILE} ignores")  # noqa: TRY003
         pages = (directory.resolve() / spec.pages.directory).resolve()
         if not pages.is_relative_to(directory.resolve()) or not (pages / spec.pages.entry).is_file():
             raise PluginConfigError("pages.entry must be a file inside pages.directory")  # noqa: TRY003

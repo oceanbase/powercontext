@@ -272,8 +272,9 @@ await client.artifacts("PUT", `/${artifactId}`, { scopeId, json: { content }, if
   deployer may leave the development files out. `.pluginignore` itself counts toward the digest, so changing it is a new
   version; when it is a symbolic link it must also lead inside the plugin directory. Entry points that load a plugin
   directory directly, without a snapshot (source-agent on a device, the archive commands' declaration check), apply the
-  same rules: a `pages.directory` under an ignored entry, or a `plugin.py` that uses a module from an ignored entry
-  while it is imported, is a check failure, so neither case passes there and then fails in a Server snapshot. A plugin
+  same rules: a pages entry file that lies under an ignored entry or is itself ignored, or a `plugin.py` that uses a
+  module from an ignored entry while it is imported, is a check failure, so neither case passes there and then fails in
+  a Server snapshot. A plugin
   can thus keep development files such as frontend sources and tests in the same directory as its run-time code, point
   the plugin directory at a source checkout during development, and be deployed by copying the whole directory.
 - Scan cost is proportional to the total bytes of the files that belong to versions in the plugin directories. On a
