@@ -817,12 +817,15 @@ export function QuickConnectDialog({
         (requiresCredential &&
           profile.authenticatedClients?.includes(contractSha256)),
     ) ?? [];
-  const qualified = profiles.some((profile) => profile.id === compatibility);
+  const selectedQualification =
+    profiles.length === 1
+      ? profiles[0]?.id
+      : profiles.find((profile) => profile.id === compatibility)?.id;
   const fieldErrors = {
     name: submitted && !name.trim(),
     endpoint: submitted && !endpoint.trim(),
     credential: submitted && requiresCredential && !credential.trim(),
-    compatibility: submitted && !preview && !qualified,
+    compatibility: submitted && !preview && !selectedQualification,
   };
 
   async function connect() {
@@ -831,7 +834,7 @@ export function QuickConnectDialog({
       !name.trim() ||
       !endpoint.trim() ||
       (requiresCredential && !credential.trim()) ||
-      (!preview && !qualified)
+      (!preview && !selectedQualification)
     ) {
       setSubmitted(true);
       setError(null);
@@ -864,7 +867,7 @@ export function QuickConnectDialog({
         endpoint: endpoint.trim(),
         authentication,
         caPem: null,
-        compatibility,
+        compatibility: selectedQualification ?? null,
         keepCredential: false,
         credential: requiresCredential ? { secret: credential, storage } : null,
       });
@@ -877,8 +880,17 @@ export function QuickConnectDialog({
       if (
         checked.active?.connectionId !== profile.id ||
         !checked.active.report.compatibilityVerified
-      )
-        throw { code: "compatibility_unverified" };
+      ) {
+        const report = checked.reports.find(
+          (item) => item.connectionId === profile.id,
+        );
+        throw (
+          report?.discovery?.error ??
+          report?.connectionIdentity?.error ??
+          report?.identity.error ??
+          report?.liveness.error ?? { code: "compatibility_unverified" }
+        );
+      }
       const defaultScope = await desktopApi.defaultScope(
         checked.active.generation,
       );
@@ -999,7 +1011,7 @@ export function QuickConnectDialog({
                   </SelectContent>
                 </Select>
               </Field>
-              {!preview && (
+              {!preview && profiles.length > 1 && (
                 <Field>
                   <FieldLabel htmlFor="quick-connection-compatibility">
                     {t.compatibility}
@@ -1034,6 +1046,14 @@ export function QuickConnectDialog({
                     </FieldError>
                   )}
                 </Field>
+              )}
+              {fieldErrors.compatibility && profiles.length === 0 && (
+                <FieldError>
+                  {connectionError(
+                    { code: "compatibility_unverified" },
+                    language,
+                  )}
+                </FieldError>
               )}
               {requiresCredential && (
                 <Field>
