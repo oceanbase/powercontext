@@ -1,0 +1,24 @@
+tests/e2e/test_homepage_browser.py
+  s_2ef0feea0a110d::t_b81a3c0d00b995 30
+  s_2ef0feea0a110d::t_d2c49642ccc955 37
+e2e/bub/uv.lock
+  s_2ef0feea0a110d::t_f6796f2b2296de 1899
+evaluation/uv.lock
+  s_2ef0feea0a110d::t_b0c905ddc16112 2055
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "ad67a384f9a30c052425867761a70607143a2b81",
+  "prompts": {},
+  "sessions": {
+    "s_2ef0feea0a110d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1a9cf-a4e7-7f63-9c51-1284f7c332e8",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "frf12 <rongfeng.frf@antgroup.com>"
+    }
+  }
+}
