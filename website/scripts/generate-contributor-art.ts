@@ -18,7 +18,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import * as lucide from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import sharp from 'sharp';
 import people from '../src/data/contributors/people.json';
@@ -96,6 +96,7 @@ async function generate(person: (typeof people)[number]) {
 }
 
 await mkdir(path.join(folder, 'avatars'), { recursive: true });
+await copyFile('node_modules/lucide-react/LICENSE', path.join(folder, 'lucide-LICENSE.txt'));
 await mkdir('.generated/contributor-avatars', { recursive: true });
 for (let start = 0; start < people.length; start += 8) {
   await Promise.all(people.slice(start, start + 8).map(generate));
