@@ -20,7 +20,6 @@ import { isAbsolute, resolve } from 'node:path'
 import { isIP } from 'node:net'
 import { fileURLToPath } from 'node:url'
 import {
-  describeWorkspaceRootSync,
   SHARED_WORKSPACE_INTEGRATION,
   workspaceIdentity,
   workspaceLocationsSync,
@@ -143,11 +142,6 @@ export function workspaceKey(cwd) {
   const externalId = workspaceIdentity(sharedRoot)
   if (externalId === undefined) throw new Failure('workspace_required')
   return { integration: SHARED_WORKSPACE_INTEGRATION, kind: 'workspace', external_id: externalId }
-}
-
-export function describeWorkspace(cwd) {
-  requireAbsoluteWorkspace(cwd)
-  return describeWorkspaceRootSync(cwd, GIT_TIMEOUT_MS)
 }
 
 // Resolution tries shared before Kimi's legacy key at both the checkout and, in a linked worktree, its main checkout.

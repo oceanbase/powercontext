@@ -488,9 +488,9 @@ def test_scope_binding_set_and_clear_with_cwd_manage_shared_and_host_keys(
         "workspace",
         checkout_id,
     )
-    assert "Workspace root:" in set_output
+    assert "scp_repo" in set_output
 
-    # Rejects non-shared --integration and non-existent --cwd on set.
+    # Rejects non-shared --integration and non-existent --cwd on set and clear.
     bad_host = CliRunner().invoke(
         create_cli([]),
         ["scope", "binding", "set", "scp_repo", "--cwd", str(layout.checkout_sub), "--integration", "codex"],
@@ -501,6 +501,11 @@ def test_scope_binding_set_and_clear_with_cwd_manage_shared_and_host_keys(
         ["scope", "binding", "set", "scp_repo", "--cwd", str(tmp_path / "does-not-exist")],
     )
     assert missing_set.exit_code != 0
+    missing_clear = CliRunner().invoke(
+        create_cli([]),
+        ["scope", "binding", "clear", "--cwd", str(tmp_path / "does-not-exist")],
+    )
+    assert missing_clear.exit_code != 0
 
     clear_client, output = _invoke(
         monkeypatch,
@@ -515,42 +520,14 @@ def test_scope_binding_set_and_clear_with_cwd_manage_shared_and_host_keys(
     ]
     assert "Binding cleared." in output
 
-    # Default clear --cwd without --integration clears shared plus all 10 legacy host integrations.
-    clear_all_client, _ = _invoke(
+    # Default clear --cwd without --integration clears only the shared binding (symmetric with set --cwd).
+    clear_shared_client, _ = _invoke(
         monkeypatch,
         ClearScopeBindingResponse(cleared=True),
         ["scope", "binding", "clear", "--cwd", str(layout.checkout_sub)],
     )
-    clear_all_calls = [call for call in clear_all_client.calls if isinstance(call, ClearScopeBindingRequest)]
-    cleared_names = {call.key.integration for call in clear_all_calls}
-    assert cleared_names == {
-        "shared",
-        "bub",
-        "claude-code",
-        "codex",
-        "dsh",
-        "hermes",
-        "kimi-code",
-        "opencode",
-        "pi",
-        "workbuddy",
-        "zcode",
-    }
-
-    # Deleting a directory still allows offline clear --cwd to derive and clear its shared key.
-    ephemeral = tmp_path / "ephemeral-worktree"
-    ephemeral.mkdir()
-    ephemeral_id = client_cli.workspace_identity(str(ephemeral))
-    assert ephemeral_id is not None
-    ephemeral.rmdir()
-    deleted_clear_client, deleted_out = _invoke(
-        monkeypatch,
-        ClearScopeBindingResponse(cleared=True),
-        ["scope", "binding", "clear", "--cwd", str(ephemeral), "--integration", "shared"],
-    )
-    deleted_calls = [call for call in deleted_clear_client.calls if isinstance(call, ClearScopeBindingRequest)]
-    assert [(call.key.integration, call.key.external_id) for call in deleted_calls] == [("shared", ephemeral_id)]
-    assert "directory missing" in deleted_out
+    clear_shared_calls = [call for call in clear_shared_client.calls if isinstance(call, ClearScopeBindingRequest)]
+    assert [(call.key.integration, call.key.external_id) for call in clear_shared_calls] == [("shared", checkout_id)]
 
     shared_resolve, _ = _invoke(
         monkeypatch,
@@ -629,10 +606,9 @@ def test_scope_list_forwards_query_with_field(monkeypatch: pytest.MonkeyPatch) -
     assert client.calls[0] == {"query": "Example", "query_field": "title", "limit": 50, "cursor": None}
 
 
-def test_scope_binding_clear_help_describes_default_legacy_sweep() -> None:
+def test_scope_binding_clear_help_describes_shared_default() -> None:
     result = CliRunner().invoke(create_cli([]), ["scope", "binding", "clear", "--help"])
     assert result.exit_code == 0
     cleaned = unstyle(result.output).replace("│", " ")
     help_text = " ".join(cleaned.split())
-    assert "every derivable legacy host workspace binding" in help_text
-    assert "defaults to 'shared' with --cwd" not in help_text
+    assert "defaults to 'shared' with --cwd" in help_text

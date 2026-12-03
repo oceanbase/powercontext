@@ -190,36 +190,3 @@ test('a linked Git worktree uses its checkout binding until it binds its own', a
     await rm(root, { recursive: true, force: true })
   }
 })
-
-test('a partial unbind failure after clearing shared keeps binding status unknown instead of rejected', async () => {
-  const root = await realpath(await mkdtemp(join(tmpdir(), 'pc-zcode-partial-')))
-  let clears = 0
-  const server = createServer(async (req, res) => {
-    for await (const _chunk of req) { /* drain */ }
-    res.setHeader('Content-Type', 'application/json')
-    if (req.url === '/v1/scope-bindings/clear') {
-      clears += 1
-      if (clears === 1) { res.end('{"cleared":true}'); return }
-      res.statusCode = 429
-      res.end('{"error":{"code":"rate_limited"}}')
-      return
-    }
-    res.end('{"scope_id":"default"}')
-  })
-  try {
-    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
-    const installed = join(root, 'plugin')
-    await cp(plugin, installed, { recursive: true, filter: path => !path.includes('node_modules') })
-    await writeFile(join(installed, 'powercontext.json'), JSON.stringify({
-      server_url: `http://127.0.0.1:${server.address().port}`, capture_prompts: false,
-    }))
-    const cwd = join(root, 'workspace')
-    await mkdir(cwd)
-    const result = await run(join(installed, 'scripts', 'scope.mjs'), ['unbind', '--cwd', cwd], {})
-    assert.equal(result.code, 1)
-    assert.equal(JSON.parse(result.stdout).binding.status, 'unknown')
-  } finally {
-    await new Promise(resolve => server.close(resolve))
-    await rm(root, { recursive: true, force: true })
-  }
-})

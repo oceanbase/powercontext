@@ -30,7 +30,6 @@ from urllib.request import Request
 
 from .git_worktree import (
     SHARED_WORKSPACE_INTEGRATION,
-    describe_workspace_root,
     workspace_identity,
     workspace_locations,
 )
@@ -170,15 +169,12 @@ def diagnose_scope_binding(
 ) -> dict[str, Any]:
     """Resolve the active Scope and identify which candidate binding key matched (for diagnostics, never hooks)."""
 
-    resolved_root, root_source = describe_workspace_root(cwd, timeout=_git_timeout(deadline))
     if settings.scope_id is not None:
         scope_id = resolve_scope_id(host, cwd, session_id=session_id, settings=settings, deadline=deadline)
         return {
             "scope_id": scope_id,
             "source": "explicit",
             "matched_key": None,
-            "resolved_root": resolved_root,
-            "root_source": root_source,
         }
     for key in binding_keys(host, cwd, session_id=session_id, deadline=deadline):
         try:
@@ -200,8 +196,6 @@ def diagnose_scope_binding(
             "scope_id": scope_id,
             "source": "binding",
             "matched_key": key,
-            "resolved_root": resolved_root,
-            "root_source": root_source,
         }
     response = _request_json(
         "/v1/scope-bindings/resolve",
@@ -217,8 +211,6 @@ def diagnose_scope_binding(
         "scope_id": scope_id,
         "source": "default",
         "matched_key": None,
-        "resolved_root": resolved_root,
-        "root_source": root_source,
     }
 
 

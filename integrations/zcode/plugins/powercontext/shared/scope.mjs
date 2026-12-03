@@ -18,7 +18,6 @@ import { createHash } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import { resolve } from 'node:path'
 import {
-  describeWorkspaceRootSync,
   SHARED_WORKSPACE_INTEGRATION,
   workspaceIdentity,
   workspaceLocationsSync,
@@ -51,10 +50,6 @@ export function currentWorkspace(cwd) {
   const directory = resolve(cwd)
   const [sharedRoot = directory] = workspaceLocationsSync(directory, true, 500)[0] ?? [directory]
   return legacyPath(sharedRoot)
-}
-
-export function describeWorkspace(cwd) {
-  return describeWorkspaceRootSync(resolve(cwd), 500)
 }
 
 // Binding writes the shared key; clearing removes both the shared key and ZCode's legacy key.

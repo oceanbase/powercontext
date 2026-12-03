@@ -28,9 +28,7 @@ from pathlib import Path
 import pytest
 
 from powercontext_integration_lifecycle.git_worktree import (
-    describe_workspace_root,
     normalize_windows_real_path,
-    real_workspace_path,
     workspace_identity,
     workspace_locations,
     workspace_paths,
@@ -259,16 +257,9 @@ def test_home_directory_git_repository_does_not_collapse_subdirectories(
         monkeypatch.setenv("USERPROFILE", str(other_home))
 
     # Subdirectories under a git-initialized $HOME fall back to the directory itself for shared identity.
-    py_locations = workspace_locations(str(unrelated), git_root=False)
-    assert py_locations == [(str(unrelated), str(unrelated))]
-    resolved_root, source = describe_workspace_root(str(unrelated))
-    assert resolved_root == real_workspace_path(str(unrelated))
-    assert source == "home_guard"
-
-    # Opening $HOME itself still resolves $HOME.
-    home_root, home_source = describe_workspace_root(str(fake_home))
-    assert home_root == real_workspace_path(str(fake_home))
-    assert home_source == "git_root"
+    assert workspace_locations(str(unrelated), git_root=False) == [(str(unrelated), str(unrelated))]
+    assert workspace_locations(str(unrelated), git_root=True) == [(str(unrelated), str(fake_home))]
+    assert workspace_locations(str(fake_home), git_root=True) == [(str(fake_home), str(fake_home))]
 
     node = shutil.which("node")
     if node is not None:
@@ -278,21 +269,25 @@ def test_home_directory_git_repository_does_not_collapse_subdirectories(
             "USERPROFILE": str(fake_home if os.name == "nt" else other_home),
         }
         script = (
-            "const [helper, dir] = process.argv.slice(1);"
+            "const [helper, subDir, homeDir] = process.argv.slice(1);"
             "const m = await import(helper);"
-            "console.log(JSON.stringify({ locs: m.workspaceLocationsSync(dir, false, 2000),"
-            " desc: m.describeWorkspaceRootSync(dir, 2000) }));"
+            "console.log(JSON.stringify({"
+            " subFalse: m.workspaceLocationsSync(subDir, false, 2000),"
+            " subTrue: m.workspaceLocationsSync(subDir, true, 2000),"
+            " homeTrue: m.workspaceLocationsSync(homeDir, true, 2000)"
+            "}));"
         )
         out = json.loads(
             subprocess.check_output(
-                [node, "--input-type=module", "-e", script, JAVASCRIPT_HELPER.as_uri(), str(unrelated)],
+                [node, "--input-type=module", "-e", script, JAVASCRIPT_HELPER.as_uri(), str(unrelated), str(fake_home)],
                 env=env,
                 text=True,
                 timeout=15,
             )
         )
-        assert out["locs"] == [[str(unrelated), str(unrelated)]]
-        assert out["desc"] == [resolved_root, "home_guard"]
+        assert [[os.path.normpath(p) for p in pair] for pair in out["subFalse"]] == [[str(unrelated), str(unrelated)]]
+        assert [[os.path.normpath(p) for p in pair] for pair in out["subTrue"]] == [[str(unrelated), str(fake_home)]]
+        assert [[os.path.normpath(p) for p in pair] for pair in out["homeTrue"]] == [[str(fake_home), str(fake_home)]]
 
 
 def test_python_and_javascript_normalize_windows_drive_and_extended_prefixes() -> None:

@@ -783,8 +783,6 @@ def test_diagnose_scope_binding_identifies_the_matching_key(
         "scope_id": "scp_legacy",
         "source": "binding",
         "matched_key": legacy_key,
-        "resolved_root": scope_binding_client.describe_workspace_root(str(tmp_path))[0],
-        "root_source": "directory",
     }
 
 

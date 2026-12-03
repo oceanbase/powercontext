@@ -19,8 +19,8 @@ import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { execFile, execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
+import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
 import { createServer, request } from "node:http";
 import { request as request$1 } from "node:https";
@@ -2679,29 +2679,11 @@ function workspaceIdentity(directory) {
 	return createHash("sha256").update(canonical, "utf8").digest("hex");
 }
 function guardedGitTop(directory, top) {
-	if (!top) return ["", "directory"];
+	if (!top) return "";
 	const topReal = realWorkspacePath(top);
-	if (topReal === void 0) return ["", "directory"];
-	const dirReal = realWorkspacePath(directory);
-	if (dirReal !== void 0 && dirReal === topReal) return [top, "git_root"];
-	if (dirname(topReal) === topReal) return ["", "home_guard"];
-	const homeReal = realWorkspacePath(homedir());
-	if (homeReal !== void 0) {
-		let current = homeReal;
-		while (true) {
-			if (current === topReal) return ["", "home_guard"];
-			const parent = dirname(current);
-			if (parent === current) break;
-			current = parent;
-		}
-	}
-	return [top, "git_root"];
-}
-/** Return `[canonicalRootOrEmpty, rootSource]` for diagnostics. */
-async function describeWorkspaceRoot(directory, timeout) {
-	const [rawTop = ""] = gitPaths(await gitOutput(directory, GIT_ARGUMENTS, timeout));
-	const [top = "", source = "directory"] = guardedGitTop(directory, rawTop);
-	return [realWorkspacePath(top || directory) ?? "", source];
+	if (topReal === void 0) return "";
+	if (topReal !== realWorkspacePath(directory) && (dirname(topReal) === topReal || topReal === realWorkspacePath(homedir()))) return "";
+	return top;
 }
 /**
 * Return `[sharedRoot, hostPath]` pairs for `directory` and, in a linked worktree, its main checkout.
@@ -2713,7 +2695,7 @@ async function describeWorkspaceRoot(directory, timeout) {
 async function workspaceLocations(directory, gitRoot, timeout) {
 	const deadline = Date.now() + timeout;
 	const [rawTop = "", gitDir = "", common = ""] = gitPaths(await gitOutput(directory, GIT_ARGUMENTS, timeout));
-	const [top = ""] = guardedGitTop(directory, rawTop);
+	const top = guardedGitTop(directory, rawTop);
 	const sharedOwn = top || directory;
 	const hostOwn = gitRoot ? rawTop || directory : directory;
 	if (!top) return [[sharedOwn, hostOwn]];
@@ -2731,7 +2713,7 @@ async function workspaceLocations(directory, gitRoot, timeout) {
 function workspaceLocationsSync(directory, gitRoot, timeout) {
 	const deadline = Date.now() + timeout;
 	const [rawTop = "", gitDir = "", common = ""] = gitPaths(gitOutputSync(directory, GIT_ARGUMENTS, timeout));
-	const [top = ""] = guardedGitTop(directory, rawTop);
+	const top = guardedGitTop(directory, rawTop);
 	const sharedOwn = top || directory;
 	const hostOwn = gitRoot ? rawTop || directory : directory;
 	if (!top) return [[sharedOwn, hostOwn]];
@@ -3233,7 +3215,6 @@ async function diagnoseServer(runtime, cwd, signal, toolCatalog, toolScope) {
 		scopeId = await runtime.resolveScope(cwd, signal);
 		if (!scopeId) return check("resolve_scope_binding", "unscoped", "Scope resolution returned no usable Scope.", "Check the explicit Scope override, workspace binding and Server default Scope. Doctor does not create bindings.");
 		const workspace = sessionCwd(cwd);
-		const [resolvedRoot = "", rootSource = "directory"] = workspace ? await describeWorkspaceRoot(workspace, 500) : ["", "none"];
 		let matchedKey = runtime.config.scopeId ? "explicit" : "default";
 		if (!runtime.config.scopeId && workspace) for (const candidate of await workspaceBindingKeys(workspace)) try {
 			const single = await runtime.client.request("resolve_scope_binding", {
@@ -3252,11 +3233,7 @@ async function diagnoseServer(runtime, cwd, signal, toolCatalog, toolScope) {
 		}
 		return {
 			...check("resolve_scope_binding", "scope_resolved", "The Server resolved the current session Scope.", void 0, "ok"),
-			...matchedKey ? { matched_key: matchedKey } : {},
-			...workspace ? {
-				resolved_root: resolvedRoot || null,
-				root_source: rootSource
-			} : {}
+			...matchedKey ? { matched_key: matchedKey } : {}
 		};
 	});
 	checks.prepare = scopeId ? await probe("prepare_context", async () => {

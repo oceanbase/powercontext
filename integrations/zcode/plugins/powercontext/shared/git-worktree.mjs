@@ -97,37 +97,16 @@ export function workspaceIdentity(directory) {
 }
 
 function guardedGitTop(directory, top) {
-  if (!top) return ['', 'directory']
+  if (!top) return ''
   const topReal = realWorkspacePath(top)
-  if (topReal === undefined) return ['', 'directory']
-  const dirReal = realWorkspacePath(directory)
-  if (dirReal !== undefined && dirReal === topReal) return [top, 'git_root']
-  if (dirname(topReal) === topReal) return ['', 'home_guard']
-  const homeReal = realWorkspacePath(homedir())
-  if (homeReal !== undefined) {
-    let current = homeReal
-    while (true) {
-      if (current === topReal) return ['', 'home_guard']
-      const parent = dirname(current)
-      if (parent === current) break
-      current = parent
-    }
+  if (topReal === undefined) return ''
+  if (
+    topReal !== realWorkspacePath(directory) &&
+    (dirname(topReal) === topReal || topReal === realWorkspacePath(homedir()))
+  ) {
+    return ''
   }
-  return [top, 'git_root']
-}
-
-/** Return `[canonicalRootOrEmpty, rootSource]` for diagnostics. */
-export async function describeWorkspaceRoot(directory, timeout) {
-  const [rawTop = ''] = gitPaths(await gitOutput(directory, GIT_ARGUMENTS, timeout))
-  const [top = '', source = 'directory'] = guardedGitTop(directory, rawTop)
-  return [realWorkspacePath(top || directory) ?? '', source]
-}
-
-/** Synchronous counterpart of `describeWorkspaceRoot`. */
-export function describeWorkspaceRootSync(directory, timeout) {
-  const [rawTop = ''] = gitPaths(gitOutputSync(directory, GIT_ARGUMENTS, timeout))
-  const [top = '', source = 'directory'] = guardedGitTop(directory, rawTop)
-  return [realWorkspacePath(top || directory) ?? '', source]
+  return top
 }
 
 /**
@@ -140,7 +119,7 @@ export function describeWorkspaceRootSync(directory, timeout) {
 export async function workspaceLocations(directory, gitRoot, timeout) {
   const deadline = Date.now() + timeout
   const [rawTop = '', gitDir = '', common = ''] = gitPaths(await gitOutput(directory, GIT_ARGUMENTS, timeout))
-  const [top = ''] = guardedGitTop(directory, rawTop)
+  const top = guardedGitTop(directory, rawTop)
   const sharedOwn = top || directory
   const hostOwn = gitRoot ? (rawTop || directory) : directory
   if (!top) return [[sharedOwn, hostOwn]]
@@ -157,7 +136,7 @@ export async function workspaceLocations(directory, gitRoot, timeout) {
 export function workspaceLocationsSync(directory, gitRoot, timeout) {
   const deadline = Date.now() + timeout
   const [rawTop = '', gitDir = '', common = ''] = gitPaths(gitOutputSync(directory, GIT_ARGUMENTS, timeout))
-  const [top = ''] = guardedGitTop(directory, rawTop)
+  const top = guardedGitTop(directory, rawTop)
   const sharedOwn = top || directory
   const hostOwn = gitRoot ? (rawTop || directory) : directory
   if (!top) return [[sharedOwn, hostOwn]]

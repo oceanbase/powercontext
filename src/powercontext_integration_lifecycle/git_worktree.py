@@ -98,36 +98,17 @@ def workspace_identity(path: str) -> str | None:
     return hashlib.sha256(encoded).hexdigest()
 
 
-def _guarded_git_top(cwd: str, top: str | None) -> tuple[str | None, str]:
+def _guarded_git_top(cwd: str, top: str | None) -> str | None:
     if top is None:
-        return None, "directory"
+        return None
     top_real = real_workspace_path(top)
     if top_real is None:
-        return None, "directory"
-    cwd_real = real_workspace_path(cwd)
-    if cwd_real is not None and cwd_real == top_real:
-        return top, "git_root"
-    if os.path.dirname(top_real) == top_real:
-        return None, "home_guard"
-    home_real = real_workspace_path("~")
-    if home_real is not None:
-        current = home_real
-        while True:
-            if current == top_real:
-                return None, "home_guard"
-            parent = os.path.dirname(current)
-            if parent == current:
-                break
-            current = parent
-    return top, "git_root"
-
-
-def describe_workspace_root(cwd: str, *, timeout: float = 2.0) -> tuple[str | None, str]:
-    """Return ``(canonical_root, root_source)`` for diagnostics and operator CLI output."""
-
-    raw_top, _git_dir, _common = _git_paths(_git_output(cwd, _ARGUMENTS, timeout))
-    effective_top, source = _guarded_git_top(cwd, raw_top)
-    return real_workspace_path(effective_top or cwd), source
+        return None
+    if top_real != real_workspace_path(cwd) and (
+        os.path.dirname(top_real) == top_real or top_real == real_workspace_path("~")
+    ):
+        return None
+    return top
 
 
 def workspace_locations(cwd: str, *, git_root: bool, timeout: float = 2.0) -> list[tuple[str, str | None]]:
@@ -141,7 +122,7 @@ def workspace_locations(cwd: str, *, git_root: bool, timeout: float = 2.0) -> li
 
     deadline = time.monotonic() + timeout
     raw_top, git_dir, common = _git_paths(_git_output(cwd, _ARGUMENTS, timeout))
-    top, _source = _guarded_git_top(cwd, raw_top)
+    top = _guarded_git_top(cwd, raw_top)
     shared_own = top or cwd
     host_own = (raw_top or cwd) if git_root else cwd
     if top is None:

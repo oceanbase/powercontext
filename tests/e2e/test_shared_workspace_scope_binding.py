@@ -115,44 +115,6 @@ console.log(JSON.stringify({
     return json.loads(completed.stdout)
 
 
-def _seed_all_legacy_bindings(http: httpx.Client, checkout: Path, subdir: Path) -> None:
-    git_root_id = hashlib.sha256(os.fsencode(checkout.resolve())).hexdigest()
-    zcode_root_id = hashlib.sha256(str(checkout.resolve()).encode("utf-8")).hexdigest()
-    realpath_sub_id = hashlib.sha256(os.fsencode(subdir.resolve())).hexdigest()
-    bub_sub_id = hashlib.sha256(str(subdir.resolve()).encode("utf-8")).hexdigest()
-    kimi_sub_id = hashlib.sha256(os.path.realpath(subdir).encode("utf-8")).hexdigest()
-    resolved_sub_id = hashlib.sha256(os.path.abspath(subdir).encode("utf-8")).hexdigest()
-    legacy_seeds = {
-        "claude-code": git_root_id,
-        "codex": git_root_id,
-        "workbuddy": git_root_id,
-        "zcode": zcode_root_id,
-        "hermes": realpath_sub_id,
-        "bub": bub_sub_id,
-        "kimi-code": kimi_sub_id,
-        "dsh": resolved_sub_id,
-        "opencode": resolved_sub_id,
-        "pi": resolved_sub_id,
-    }
-    for host_name, ext_id in legacy_seeds.items():
-        scope_resp = http.post(
-            "/v1/scopes",
-            json={
-                "title": f"legacy-seed-{host_name}",
-                "summary": "Legacy workspace binding seed",
-                "idempotency_key": f"legacy-seed-{host_name}",
-            },
-        )
-        scope_resp.raise_for_status()
-        http.put(
-            "/v1/scope-bindings",
-            json={
-                "key": {"integration": host_name, "kind": "workspace", "external_id": ext_id},
-                "scope_id": scope_resp.json()["scope_id"],
-            },
-        ).raise_for_status()
-
-
 def test_shared_workspace_binding_resolves_across_all_hosts_and_preserves_legacy_bindings(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -360,7 +322,6 @@ def test_shared_workspace_binding_resolves_across_all_hosts_and_preserves_legacy
                 ).stdout
             )
             assert zcode_doc["checks"]["scope_probe"]["matched_key"] == "shared:workspace"
-            assert zcode_doc["checks"]["scope_probe"]["root_source"] == "git_root"
 
             kimi_doc = json.loads(
                 subprocess.run(
@@ -373,16 +334,14 @@ def test_shared_workspace_binding_resolves_across_all_hosts_and_preserves_legacy
                 ).stdout
             )
             assert kimi_doc["checks"]["scope"]["checks"]["matched_key"] == "shared:workspace"
-            assert kimi_doc["checks"]["scope"]["checks"]["root_source"] == "git_root"
 
             # 3. A linked worktree's own shared binding overrides the main checkout across all hosts.
             assert run_zcode_scope("bind", worktree_subdir, "--scope-id", worktree_scope)["scope_id"] == worktree_scope
             assert set(resolve_all_hosts(worktree_subdir).values()) == {worktree_scope}
             assert set(resolve_all_hosts(subdir).values()) == {main_scope}
 
-            # Removing the linked worktree directory from disk still lets offline CLI clear --cwd remove its binding.
-            shutil.rmtree(layout.worktree)
-            clear_deleted_wt = CliRunner().invoke(
+            # Default CLI clear --cwd removes the worktree's shared binding so it falls back to main_scope again.
+            clear_wt = CliRunner().invoke(
                 create_cli(),
                 [
                     "--server-url",
@@ -395,8 +354,9 @@ def test_shared_workspace_binding_resolves_across_all_hosts_and_preserves_legacy
                     str(layout.worktree),
                 ],
             )
-            assert clear_deleted_wt.exit_code == 0, clear_deleted_wt.output
-            assert json.loads(clear_deleted_wt.output)["cleared"] is True
+            assert clear_wt.exit_code == 0, clear_wt.output
+            assert json.loads(clear_wt.output)["cleared"] is True
+            assert set(resolve_all_hosts(worktree_subdir).values()) == {main_scope}
 
             # 4. Scoped clear (--integration claude-code) clears shared + claude-code while preserving Pi's subdir legacy key.
             clear_claude = CliRunner().invoke(
@@ -419,12 +379,8 @@ def test_shared_workspace_binding_resolves_across_all_hosts_and_preserves_legacy
             assert run_py_script(CLAUDE_SCRIPT, "--cwd", str(subdir)) == default_scope
             assert _resolve_ts_hosts(node, base_url, subdir)["pi"] == legacy_pi_scope
 
-            # 5. Seed legacy bindings for all 10 workspace hosts and verify default clear --cwd sweeps every one.
-            _seed_all_legacy_bindings(http, layout.checkout, subdir)
-            seeded_resolved = resolve_all_hosts(subdir)
-            assert default_scope not in set(seeded_resolved.values()), seeded_resolved
-
-            clear_all_subdir = CliRunner().invoke(
+            # 5. Scoped clear (--integration pi) clears Pi's subdir legacy key so every host returns to default_scope.
+            clear_pi = CliRunner().invoke(
                 create_cli(),
                 [
                     "--server-url",
@@ -433,12 +389,14 @@ def test_shared_workspace_binding_resolves_across_all_hosts_and_preserves_legacy
                     "scope",
                     "binding",
                     "clear",
+                    "--integration",
+                    "pi",
                     "--cwd",
                     str(subdir),
                 ],
             )
-            assert clear_all_subdir.exit_code == 0, clear_all_subdir.output
-            assert json.loads(clear_all_subdir.output)["cleared"] is True
+            assert clear_pi.exit_code == 0, clear_pi.output
+            assert json.loads(clear_pi.output)["cleared"] is True
             swept_resolved = resolve_all_hosts(subdir)
             assert set(swept_resolved.values()) == {default_scope}, swept_resolved
     finally:

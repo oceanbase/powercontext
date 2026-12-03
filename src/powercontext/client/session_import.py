@@ -36,8 +36,7 @@ from powercontext.http import (
 from powercontext.redaction import redact_known_secrets
 from powercontext_integration_lifecycle.git_worktree import (
     SHARED_WORKSPACE_INTEGRATION,
-    normalize_windows_real_path,
-    real_workspace_path,
+    workspace_identity,
     workspace_locations,
 )
 
@@ -571,35 +570,11 @@ def _session_binding_keys(session_id: str | None) -> tuple[ScopeBindingKey, ...]
     return (ScopeBindingKey(integration="codex", kind="session", external_id=value),)
 
 
-def best_effort_workspace_identity(path: str) -> tuple[str | None, str, bool]:
-    """Return ``(shared_identity, canonical_path, exists)`` for ``path``.
-
-    When ``path`` has been removed from disk, canonicalize its deepest existing ancestor and preserve the missing tail
-    so offline maintenance (``scope binding clear --cwd`` and ``import-sessions``) can still address the binding.
-    """
-
-    canonical = real_workspace_path(path)
-    exists = canonical is not None
-    if canonical is None:
-        current = os.path.realpath(os.path.expanduser(path))
-        tail: list[str] = []
-        while not os.path.isdir(current) and os.path.dirname(current) != current:
-            tail.insert(0, os.path.basename(current))
-            current = os.path.dirname(current)
-        base = real_workspace_path(current) or current
-        canonical = normalize_windows_real_path(os.path.join(base, *tail) if tail else base)
-    try:
-        return sha256(canonical.encode("utf-8")).hexdigest(), canonical, exists
-    except UnicodeEncodeError:
-        return None, canonical, exists
-
-
 def _workspace_binding_keys(cwd: str) -> list[ScopeBindingKey]:
     # Try the shared workspace key ahead of Codex's legacy key at both the checkout and, in a linked worktree, its main.
     keys: list[ScopeBindingKey] = []
-    locations = workspace_locations(cwd, git_root=True) if real_workspace_path(cwd) is not None else [(cwd, cwd)]
-    for shared_root, host_path in locations:
-        shared_id, _canonical, _exists = best_effort_workspace_identity(shared_root)
+    for shared_root, host_path in workspace_locations(cwd, git_root=True):
+        shared_id = workspace_identity(shared_root)
         if shared_id is not None:
             keys.append(
                 ScopeBindingKey(

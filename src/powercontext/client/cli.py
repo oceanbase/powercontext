@@ -54,7 +54,6 @@ from powercontext.client.session_import import (
     SUPPORTED_SESSION_IMPORT_HOSTS,
     SessionImportError,
     SessionImportResult,
-    best_effort_workspace_identity,
 )
 from powercontext.client.session_import import (
     import_sessions as run_session_import,
@@ -161,7 +160,6 @@ from powercontext.http._generated.models import (
 )
 from powercontext_integration_lifecycle.git_worktree import (
     SHARED_WORKSPACE_INTEGRATION,
-    describe_workspace_root,
     real_workspace_path,
     workspace_identity,
     workspace_locations,
@@ -379,19 +377,6 @@ def _legacy_host_workspace_external_id(path: str, integration: str) -> str:
     return hashlib.sha256(os.fsencode(Path(expanded).resolve())).hexdigest()
 
 
-def _legacy_host_clear_external_ids(path: str, integration: str) -> list[str]:
-    ids = [_legacy_host_workspace_external_id(path, integration)]
-    if integration == "zcode":
-        lexical_id = hashlib.sha256(os.path.abspath(os.path.expanduser(path)).encode("utf-8")).hexdigest()
-        if lexical_id not in ids:
-            ids.append(lexical_id)
-    if integration not in _RESOLVED_CWD_WORKSPACE_INTEGRATIONS:
-        canon_id, _canon, _exists = best_effort_workspace_identity(path)
-        if canon_id is not None and canon_id not in ids:
-            ids.append(canon_id)
-    return ids
-
-
 def _workspace_binding_keys(cwd: Path, integration: str) -> list[ScopeBindingKey]:
     """Return the workspace keys that resolution tries in order, matching the host plugin's sequence."""
 
@@ -424,71 +409,39 @@ def _workspace_binding_keys(cwd: Path, integration: str) -> list[ScopeBindingKey
     return keys
 
 
-def _resolve_set_cwd_binding_target(
-    cwd: Path,
-    integration: str | None,
-) -> tuple[list[ScopeBindingKey], str | None, str | None, bool]:
+def _resolve_set_cwd_binding_target(cwd: Path, integration: str | None) -> list[ScopeBindingKey]:
     if integration is not None and integration != SHARED_WORKSPACE_INTEGRATION:
         raise typer.BadParameter(  # noqa: TRY003
             "--cwd always writes the 'shared' workspace binding; omit --integration.",
             param_hint="--integration",
         )
     if real_workspace_path(str(cwd)) is None:
-        raise typer.BadParameter(  # noqa: TRY003
-            "Workspace directory does not exist.",
-            param_hint="--cwd",
-        )
-    resolved_root, root_source = describe_workspace_root(str(cwd))
+        raise typer.BadParameter("Workspace directory does not exist.", param_hint="--cwd")  # noqa: TRY003
     shared_root, _host_path = workspace_locations(str(cwd), git_root=True)[0]
     shared_id = workspace_identity(shared_root)
     if shared_id is None:
-        raise typer.BadParameter(  # noqa: TRY003
-            "Workspace path cannot be encoded as UTF-8.",
-            param_hint="--cwd",
-        )
-    return (
-        [_binding_key(SHARED_WORKSPACE_INTEGRATION, _BINDING_KIND_WORKSPACE, shared_id)],
-        resolved_root,
-        root_source,
-        True,
-    )
+        raise typer.BadParameter("Workspace path cannot be encoded as UTF-8.", param_hint="--cwd")  # noqa: TRY003
+    return [_binding_key(SHARED_WORKSPACE_INTEGRATION, _BINDING_KIND_WORKSPACE, shared_id)]
 
 
-def _resolve_clear_cwd_binding_target(
-    cwd: Path,
-    integration: str | None,
-) -> tuple[list[ScopeBindingKey], str | None, str | None, bool]:
-    if (
-        integration is not None
-        and integration != SHARED_WORKSPACE_INTEGRATION
-        and integration not in _HOST_WORKSPACE_INTEGRATIONS
-    ):
+def _resolve_clear_cwd_binding_target(cwd: Path, integration: str | None) -> list[ScopeBindingKey]:
+    target = integration or SHARED_WORKSPACE_INTEGRATION
+    if target != SHARED_WORKSPACE_INTEGRATION and target not in _HOST_WORKSPACE_INTEGRATIONS:
         raise typer.BadParameter(  # noqa: TRY003
             "Unsupported workspace integration; use --external-id instead.", param_hint="--integration"
         )
-    existing_root, root_source = describe_workspace_root(str(cwd))
-    if existing_root is not None:
-        shared_root, _ = workspace_locations(str(cwd), git_root=True)[0]
-        shared_id = workspace_identity(shared_root)
-        canonical_root = existing_root
-        exists = True
-    else:
-        shared_id, canonical_root, exists = best_effort_workspace_identity(str(cwd))
-        root_source = "missing_directory"
-    clear_keys = (
-        [_binding_key(SHARED_WORKSPACE_INTEGRATION, _BINDING_KIND_WORKSPACE, shared_id)]
-        if shared_id is not None
-        else []
-    )
-    if integration == SHARED_WORKSPACE_INTEGRATION:
-        return clear_keys, canonical_root, root_source, exists
-    target_hosts = sorted(_HOST_WORKSPACE_INTEGRATIONS) if integration is None else [integration]
-    git_root_host_path = workspace_locations(str(cwd), git_root=True)[0][1] if exists else str(cwd)
-    for host_name in target_hosts:
-        host_dir = (git_root_host_path or str(cwd)) if host_name in _GIT_ROOT_WORKSPACE_INTEGRATIONS else str(cwd)
-        for legacy_id in _legacy_host_clear_external_ids(host_dir, host_name):
-            clear_keys.append(_binding_key(host_name, _BINDING_KIND_WORKSPACE, legacy_id))
-    return clear_keys, canonical_root, root_source, exists
+    if real_workspace_path(str(cwd)) is None:
+        raise typer.BadParameter("Workspace directory does not exist.", param_hint="--cwd")  # noqa: TRY003
+    shared_root, host_path = workspace_locations(str(cwd), git_root=target in _GIT_ROOT_WORKSPACE_INTEGRATIONS)[0]
+    shared_id = workspace_identity(shared_root)
+    if shared_id is None:
+        raise typer.BadParameter("Workspace path cannot be encoded as UTF-8.", param_hint="--cwd")  # noqa: TRY003
+    keys = [_binding_key(SHARED_WORKSPACE_INTEGRATION, _BINDING_KIND_WORKSPACE, shared_id)]
+    if target != SHARED_WORKSPACE_INTEGRATION and host_path is not None:
+        keys.append(
+            _binding_key(target, _BINDING_KIND_WORKSPACE, _legacy_host_workspace_external_id(host_path, target))
+        )
+    return keys
 
 
 def _resolve_cli_binding_target(
@@ -498,7 +451,7 @@ def _resolve_cli_binding_target(
     cwd: Path | None,
     integration: str | None,
     for_clear: bool = False,
-) -> tuple[list[ScopeBindingKey], str | None, str | None, bool]:
+) -> list[ScopeBindingKey]:
     if cwd is not None and external_id is not None:
         raise typer.BadParameter("--cwd and --external-id cannot be used together")  # noqa: TRY003
     if cwd is not None:
@@ -511,7 +464,7 @@ def _resolve_cli_binding_target(
         raise typer.BadParameter("Missing option '--kind' (or pass '--cwd' for a workspace binding).")  # noqa: TRY003
     if external_id is None:
         raise typer.BadParameter("Missing option '--external-id' (or pass '--cwd' for a workspace binding).")  # noqa: TRY003
-    return [_binding_key(integration or _DEFAULT_BINDING_INTEGRATION, kind, external_id)], None, None, True
+    return [_binding_key(integration or _DEFAULT_BINDING_INTEGRATION, kind, external_id)]
 
 
 def _binding_key(integration: str, kind: str, external_id: str) -> ScopeBindingKey:
@@ -677,16 +630,9 @@ def set_scope_binding(
 ) -> None:
     """Bind one external integration identity or local workspace checkout to a Scope."""
 
-    keys, resolved_root, root_source, _exists = _resolve_cli_binding_target(
-        kind=kind, external_id=external_id, cwd=cwd, integration=integration
-    )
+    keys = _resolve_cli_binding_target(kind=kind, external_id=external_id, cwd=cwd, integration=integration)
     request = SetScopeBindingRequest(root=ScopeBinding(key=keys[0], scope_id=scope_id))
     asyncio.run(_execute(context, lambda client: client.set_scope_binding(request)))
-    if cwd is not None and not _options(context).json_output and resolved_root is not None:
-        typer.echo(f"Workspace root: {resolved_root} ({root_source})")
-        typer.echo(
-            "Note: active sessions that pin their Scope at startup (such as Codex and OpenCode) keep their current Scope until a new session starts."
-        )
 
 
 @scope_binding_app.command("clear")
@@ -699,44 +645,28 @@ def clear_scope_binding(
     cwd: Annotated[
         Path | None,
         typer.Option(
-            help=(
-                "Workspace directory to clear. Without --integration, clears the shared binding and every derivable "
-                "legacy host workspace binding. Pass --integration shared for shared only, or --integration <host> "
-                "for shared and that host's."
-            )
+            help="Workspace directory to clear (clears 'shared', plus '<host>' when --integration <host> is given)."
         ),
     ] = None,
     integration: Annotated[
         str | None,
-        typer.Option(
-            help="Binding integration name. With --cwd, narrows what is cleared; without --cwd, defaults to 'opencode'."
-        ),
+        typer.Option(help="Binding integration name (defaults to 'shared' with --cwd, else 'opencode')."),
     ] = None,
 ) -> None:
     """Clear one external integration or local workspace binding."""
 
-    keys, resolved_root, root_source, exists = _resolve_cli_binding_target(
+    keys = _resolve_cli_binding_target(
         kind=kind, external_id=external_id, cwd=cwd, integration=integration, for_clear=True
     )
-    cleared_integrations: list[str] = []
 
     async def operation(client: PowerContextClient) -> ClearScopeBindingResponse:
         cleared = False
         for key in keys:
             response = await client.clear_scope_binding(ClearScopeBindingRequest(key=key))
-            if response.cleared and key.integration not in cleared_integrations:
-                cleared_integrations.append(key.integration)
             cleared = cleared or response.cleared
         return ClearScopeBindingResponse(cleared=cleared)
 
     asyncio.run(_execute(context, operation))
-    if cwd is not None and not _options(context).json_output and resolved_root is not None:
-        if exists:
-            typer.echo(f"Workspace root: {resolved_root} ({root_source})")
-        else:
-            typer.echo(f"Workspace root: {resolved_root} (directory missing; derived from input spelling)")
-        if cleared_integrations:
-            typer.echo(f"Cleared workspace bindings: {', '.join(cleared_integrations)}")
 
 
 @dataclass(frozen=True, slots=True)

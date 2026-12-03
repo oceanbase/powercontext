@@ -16,7 +16,7 @@
 
 import { parseArgs } from 'node:util'
 import { queryObservations } from '../shared/observations.mjs'
-import { describeWorkspace, isScopeId, resolveScope } from '../shared/scope.mjs'
+import { isScopeId, resolveScope } from '../shared/scope.mjs'
 import { loadSettings } from '../shared/settings.mjs'
 import { failureCode, HOOK_BUDGET_MS, request } from '../shared/transport.mjs'
 
@@ -61,14 +61,9 @@ try {
         }
       }
     }
-    const [resolvedRoot = '', rootSource = 'directory'] = settings.remoteWorkspace
-      ? ['', 'remote']
-      : describeWorkspace(input.cwd)
     checks.scope_probe = { status: 'ok', code: 'resolved', scope_id: scope.scopeId,
       session_key_used: scope.keys.some(key => key.kind === 'session'),
-      ...(matchedKey ? { matched_key: matchedKey } : {}),
-      ...(resolvedRoot ? { resolved_root: resolvedRoot } : {}),
-      root_source: rootSource }
+      ...(matchedKey ? { matched_key: matchedKey } : {}) }
   } catch (error) { checks.scope_probe = { status: 'failed', code: failureCode(error) } }
   if (values.prepare && scope) {
     try {

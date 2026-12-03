@@ -2553,23 +2553,11 @@ function workspaceIdentity(directory) {
 	return createHash("sha256").update(canonical, "utf8").digest("hex");
 }
 function guardedGitTop(directory, top) {
-	if (!top) return ["", "directory"];
+	if (!top) return "";
 	const topReal = realWorkspacePath(top);
-	if (topReal === void 0) return ["", "directory"];
-	const dirReal = realWorkspacePath(directory);
-	if (dirReal !== void 0 && dirReal === topReal) return [top, "git_root"];
-	if (dirname(topReal) === topReal) return ["", "home_guard"];
-	const homeReal = realWorkspacePath(homedir());
-	if (homeReal !== void 0) {
-		let current = homeReal;
-		while (true) {
-			if (current === topReal) return ["", "home_guard"];
-			const parent = dirname(current);
-			if (parent === current) break;
-			current = parent;
-		}
-	}
-	return [top, "git_root"];
+	if (topReal === void 0) return "";
+	if (topReal !== realWorkspacePath(directory) && (dirname(topReal) === topReal || topReal === realWorkspacePath(homedir()))) return "";
+	return top;
 }
 /**
 * Return `[sharedRoot, hostPath]` pairs for `directory` and, in a linked worktree, its main checkout.
@@ -2581,7 +2569,7 @@ function guardedGitTop(directory, top) {
 async function workspaceLocations(directory, gitRoot, timeout) {
 	const deadline = Date.now() + timeout;
 	const [rawTop = "", gitDir = "", common = ""] = gitPaths(await gitOutput(directory, GIT_ARGUMENTS, timeout));
-	const [top = ""] = guardedGitTop(directory, rawTop);
+	const top = guardedGitTop(directory, rawTop);
 	const sharedOwn = top || directory;
 	const hostOwn = gitRoot ? rawTop || directory : directory;
 	if (!top) return [[sharedOwn, hostOwn]];
