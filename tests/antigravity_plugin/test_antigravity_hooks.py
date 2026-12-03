@@ -1350,3 +1350,135 @@ def test_pre_invocation_emits_diagnostics_in_user_only_metadata(
     msg = steps[0]["systemMessage"]
     assert msg["systemMessage"] == ""
     assert json.dumps(diag_item, ensure_ascii=False, separators=(",", ":")) in msg["metadata"]["user_markdown"]
+
+
+def test_normalize_workspace_path_handles_windows_drive_percent_colon_and_unc(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(antigravity_host.os, "name", "nt")
+    assert antigravity_host.normalize_workspace_path("file:///c:/Users/alice/my%20repo") == r"c:\Users\alice\my repo"
+    assert antigravity_host.normalize_workspace_path("file:///C%3A/Users/alice/my%20repo") == r"C:\Users\alice\my repo"
+    assert antigravity_host.normalize_workspace_path("file://localhost/D:/work/repo") == r"D:\work\repo"
+    assert (
+        antigravity_host.normalize_workspace_path("file://fileserver/team%20share/repo")
+        == r"\\fileserver\team share\repo"
+    )
+
+    monkeypatch.setattr(antigravity_host.os, "name", "posix")
+    assert antigravity_host.normalize_workspace_path("file:///Users/alice/my%20repo") == "/Users/alice/my repo"
+
+
+@pytest.mark.parametrize("legacy_encoding", ["cp1252", "gbk"])
+def test_hooks_preserve_utf8_stdin_and_stdout_under_legacy_codepages(tmp_path: Path, legacy_encoding: str) -> None:
+    plugin_copy = tmp_path / f"plugin-{legacy_encoding}"
+    shutil.copytree(_PLUGIN_ROOT, plugin_copy, ignore=shutil.ignore_patterns(".venv", "__pycache__", "tests"))
+    workspace = tmp_path / "workspace"
+    workspace.mkdir(exist_ok=True)
+
+    captured_requests: list[tuple[str, dict[str, object]]] = []
+
+    class UnicodeHandler(BaseHTTPRequestHandler):
+        def _handle(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            captured_requests.append((self.path, body))
+            status = 200
+            if self.path == "/v1/scope-bindings/resolve":
+                result: dict[str, object] = {"scope_id": "scp_utf8_123"}
+            elif self.path == "/v1/context/prepare":
+                text = "历史记忆 Windows 11 中文测试 🚀 €"
+                result = {
+                    "schema": "powercontext.prepared-context.v1",
+                    "status": "ready",
+                    "content": text,
+                    "content_bytes": len(text.encode("utf-8")),
+                }
+            elif self.path == "/v1/sources/content":
+                status = 202
+                result = {
+                    "status": "accepted",
+                    "source": {"name": "content", "source_id": body["source_id"]},
+                    "position": 1,
+                }
+            else:
+                self.send_error(404)
+                return
+            raw = json.dumps(result, ensure_ascii=False).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_POST(self) -> None:
+            self._handle()
+
+        def log_message(self, format: str, *_args: object) -> None:  # noqa: A002
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), UnicodeHandler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(("POWERCONTEXT_", "PYTHONPATH", "VIRTUAL_ENV"))
+    }
+    env.update({
+        "HOME": str(tmp_path),
+        "PLUGIN_DATA": str(tmp_path / f"plugin-data-{legacy_encoding}"),
+        "POWERCONTEXT_ANTIGRAVITY_SERVER_URL": f"http://127.0.0.1:{server.server_port}",
+        "POWERCONTEXT_ANTIGRAVITY_CAPTURE_PROMPTS": "true",
+        "PYTHONUTF8": "0",
+        "PYTHONIOENCODING": legacy_encoding,
+    })
+    try:
+        # 1. Unrelated MCP tool with UTF-8 bytes invalid in cp1252/gbk must pass through as "ask"
+        ptu = subprocess.run(
+            [sys.executable, "-S", str(plugin_copy / "hooks/bind_tools.py")],
+            input=json.dumps(
+                {
+                    "conversationId": "c-utf8",
+                    "workspacePaths": [workspace.as_uri()],
+                    "toolCall": {
+                        "name": "call_mcp_tool",
+                        "args": {"ServerName": "openviking", "ToolName": "find", "Arguments": {"query": "能不能 🚀"}},
+                    },
+                },
+                ensure_ascii=False,
+            ).encode("utf-8"),
+            capture_output=True,
+            env=env,
+            cwd=plugin_copy,
+            check=True,
+            timeout=15,
+        )
+        assert json.loads(ptu.stdout.decode("utf-8")) == {"decision": "ask"}
+
+        # 2. PreInvocation with UTF-8 Chinese + emoji recalls and captures losslessly as UTF-8
+        pi = subprocess.run(
+            [sys.executable, "-S", str(plugin_copy / "hooks/hook.py"), "pre-invocation"],
+            input=json.dumps(
+                {
+                    "conversationId": "c-utf8",
+                    "invocationNum": 0,
+                    "lastUserInput": "<USER_REQUEST>\n查一下 Windows 中文编码 🚀\n</USER_REQUEST>",
+                    "workspacePaths": [workspace.as_uri()],
+                },
+                ensure_ascii=False,
+            ).encode("utf-8"),
+            capture_output=True,
+            env=env,
+            cwd=plugin_copy,
+            check=True,
+            timeout=15,
+        )
+        pi_out = json.loads(pi.stdout.decode("utf-8"))
+        injected_msg = pi_out["injectSteps"][0]["systemMessage"]["systemMessage"]
+        assert "历史记忆 Windows 11 中文测试 🚀 €" in injected_msg
+        captured = [body["content"] for path, body in captured_requests if path == "/v1/sources/content"]
+        assert captured == ["查一下 Windows 中文编码 🚀"]
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()

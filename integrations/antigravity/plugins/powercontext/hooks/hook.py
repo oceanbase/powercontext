@@ -153,22 +153,39 @@ def _resolve_turn_step(jsonl: str, initial_num_steps: int | None, last_user_inpu
     return last_user_step + 1
 
 
+def _read_stdin_utf8() -> str:
+    stdin = sys.stdin
+    if hasattr(stdin, "buffer"):
+        return stdin.buffer.read().decode("utf-8")
+    return stdin.read()
+
+
+def _write_stdout_utf8(text: str) -> None:
+    stdout = sys.stdout
+    with contextlib.suppress(BrokenPipeError):
+        if hasattr(stdout, "buffer"):
+            stdout.flush()
+            stdout.buffer.write(text.encode("utf-8"))
+            stdout.buffer.flush()
+        else:
+            stdout.write(text)
+            stdout.flush()
+
+
 def _emit_inject(*, context: str | None = None, user_diagnostic: str | None = None) -> None:
     steps: list[dict[str, Any]] = []
     if user_diagnostic:
         steps.append({"systemMessage": {"systemMessage": "", "metadata": {"user_markdown": user_diagnostic}}})
     if context:
         steps.append({"systemMessage": {"systemMessage": context}})
-    with contextlib.suppress(BrokenPipeError):
-        if steps:
-            sys.stdout.write(json.dumps({"injectSteps": steps}, ensure_ascii=False, separators=(",", ":")) + "\n")
-        else:
-            sys.stdout.write("{}\n")
+    if steps:
+        _write_stdout_utf8(json.dumps({"injectSteps": steps}, ensure_ascii=False, separators=(",", ":")) + "\n")
+    else:
+        _write_stdout_utf8("{}\n")
 
 
 def _emit_empty() -> None:
-    with contextlib.suppress(BrokenPipeError):
-        sys.stdout.write("{}\n")
+    _write_stdout_utf8("{}\n")
 
 
 def _handle_session_start(payload: dict[str, Any], settings: AntigravityPluginSettings) -> None:
@@ -292,7 +309,7 @@ def _handle_pre_invocation(payload: dict[str, Any], settings: AntigravityPluginS
 def main() -> int:
     event_name = sys.argv[1] if len(sys.argv) > 1 else ""
     try:
-        raw = sys.stdin.read()
+        raw = _read_stdin_utf8()
         payload = json.loads(raw) if raw.strip() else {}
         if not isinstance(payload, dict):
             payload = {}

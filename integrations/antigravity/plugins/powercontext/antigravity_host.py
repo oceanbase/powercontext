@@ -95,9 +95,18 @@ def normalize_workspace_path(raw: str) -> str:
     """Convert file:// workspace URIs to local filesystem paths."""
 
     stripped = raw.strip()
-    if stripped.startswith("file://"):
-        return unquote(urlsplit(stripped).path)
-    return stripped
+    if not stripped.lower().startswith("file://"):
+        return stripped
+    parsed = urlsplit(stripped)
+    path = unquote(parsed.path)
+    if os.name == "nt":
+        netloc = unquote(parsed.netloc)
+        if netloc and netloc.lower() != "localhost":
+            return "\\\\" + netloc + path.replace("/", "\\")
+        if len(path) >= 3 and path[0] == "/" and path[1].isalpha() and path[2] == ":":
+            path = path[1:]
+        return path.replace("/", "\\")
+    return path
 
 
 def resolve_cwd(payload: dict[str, Any]) -> str | None:

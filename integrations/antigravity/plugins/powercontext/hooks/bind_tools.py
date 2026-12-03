@@ -30,9 +30,24 @@ if str(_PLUGIN_ROOT) not in sys.path:
 _BINDING_FAILURE_REASON = "PowerContext could not resolve the current Scope binding."
 
 
+def _read_stdin_utf8() -> str:
+    stdin = sys.stdin
+    if hasattr(stdin, "buffer"):
+        return stdin.buffer.read().decode("utf-8")
+    return stdin.read()
+
+
 def _emit(decision: dict[str, object]) -> None:
+    text = json.dumps(decision, ensure_ascii=False, separators=(",", ":")) + "\n"
+    stdout = sys.stdout
     with contextlib.suppress(BrokenPipeError):
-        sys.stdout.write(json.dumps(decision, ensure_ascii=False, separators=(",", ":")) + "\n")
+        if hasattr(stdout, "buffer"):
+            stdout.flush()
+            stdout.buffer.write(text.encode("utf-8"))
+            stdout.buffer.flush()
+        else:
+            stdout.write(text)
+            stdout.flush()
 
 
 def _ask(overwrite: dict[str, object] | None = None) -> None:
@@ -58,7 +73,10 @@ try:
 except Exception:
     if __name__ != "__main__":
         raise
-    sys.stdin.read()
+    if hasattr(sys.stdin, "buffer"):
+        sys.stdin.buffer.read()
+    else:
+        sys.stdin.read()
     _deny()
     raise SystemExit(0) from None
 
@@ -255,7 +273,7 @@ def _bind_operation(
 
 def main(settings: AntigravityPluginSettings | None = None) -> int:
     try:
-        payload = json.load(sys.stdin)
+        payload = json.loads(_read_stdin_utf8())
         tool = payload.get("toolCall") if isinstance(payload, dict) else None
         extracted = _extract_powercontext_call(tool.get("name"), tool.get("args")) if isinstance(tool, dict) else None
         if extracted is None:
