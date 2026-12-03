@@ -1724,6 +1724,7 @@ jobs:
             website/python/pyproject.toml
             website/python/uv.lock
             website/pnpm-lock.yaml
+          sync-args: --group website-tests
 
       - name: Set up website tools
         uses: ./.github/actions/setup-mise
@@ -1736,6 +1737,31 @@ jobs:
 
       - name: Check website
         run: make docs-test
+
+      - name: Set up homepage browser
+        uses: ./.github/actions/setup-playwright
+
+      - name: Check homepage interactions
+        id: homepage-browser
+        env:
+          POWERCONTEXT_TEST_HOMEPAGE_BROWSER: "1"
+        run: |
+          uv run --no-sync pytest tests/e2e/test_homepage_browser.py -q \
+            --basetemp "$RUNNER_TEMP/homepage-browser" \
+            --junitxml "$RUNNER_TEMP/homepage-browser.xml"
+
+      - name: Upload homepage browser evidence
+        id: homepage-browser-evidence
+        if: "!cancelled() && steps.homepage-browser.outcome != 'skipped'"
+        uses: ./.github/actions/upload-ci-diagnostics
+        with:
+          name: homepage-browser-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/homepage-browser.xml
+            ${{ runner.temp }}/homepage-browser/**/trace.zip
+            ${{ runner.temp }}/homepage-browser/**/homepage.png
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Check bilingual blog exports
         env:
@@ -1951,38 +1977,8 @@ jobs:
           git diff --exit-code -- plugins/knowledge-base/ui
       - name: Check plugin types with its optional dependencies
         run: uv run --no-sync ty check --no-force-exclude plugins/knowledge-base
-      - name: Identify the Playwright browser cache
-        id: browser-key
-        run: |
-          echo "PLAYWRIGHT_BROWSERS_PATH=$RUNNER_TEMP/playwright-browsers" >> "$GITHUB_ENV"
-          PYTHONPATH="$PWD/scripts" uv run --no-sync python - <<'PY'
-          from importlib.metadata import version
-          from ci_cache import platform_key, write_command_file
-
-          write_command_file("GITHUB_OUTPUT", {"key": f"playwright-v1-{platform_key()}-{version('playwright')}"})
-          PY
-      - uses: ./.github/actions/cache-restore
-        id: browser-cache
-        with:
-          path: ${{ env.PLAYWRIGHT_BROWSERS_PATH }}
-          key: ${{ steps.browser-key.outputs.key }}
-      - name: Install browser for plugin navigation regressions
-        run: |
-          sources=/etc/apt/sources.list.d/ubuntu.sources
-          backup="$RUNNER_TEMP/ubuntu.sources.before-playwright"
-          cp "$sources" "$backup"
-          sudo sed -E -i '/^URIs:/ s#https?://(archive|security)\.ubuntu\.com/ubuntu/?([[:space:]]|$)#https://mirrors.aliyun.com/ubuntu/\2#g' "$sources"
-          if ! uv run --no-sync playwright install-deps chromium; then
-            sudo cp "$backup" "$sources"
-            uv run --no-sync playwright install-deps chromium
-          fi
-          uv run --no-sync playwright install chromium
-      - name: Save Playwright browser downloads
-        if: steps.browser-cache.outputs.cache-hit != 'true'
-        uses: ./.github/actions/cache-save
-        with:
-          path: ${{ env.PLAYWRIGHT_BROWSERS_PATH }}
-          key: ${{ steps.browser-key.outputs.key }}
+      - name: Set up browser for plugin navigation regressions
+        uses: ./.github/actions/setup-playwright
       - name: Exercise Server, Worker, revision lifecycle and real OCR
         run: |
           uv run --no-sync pytest --basetemp "$RUNNER_TEMP/knowledge-base-e2e" \

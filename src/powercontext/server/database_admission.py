@@ -21,7 +21,6 @@ import json
 import os
 import stat
 import sys
-from dataclasses import asdict
 from importlib.metadata import version
 from pathlib import Path
 from typing import Any, cast
@@ -110,7 +109,7 @@ def _admit(request: object) -> dict[str, object]:
         plan = runner.admit_snapshot(snapshot)
         if _recovery_fingerprint(runner.database) != before:
             raise MigrationError("recovery_required", "The maintenance evidence changed during admission.")
-    if asdict(load_protected_environment_file(Path(identity.path)).identity) != asdict(identity):
+    if load_protected_environment_file(Path(identity.path)).identity != identity:
         raise MigrationError("configuration_changed", "The configuration changed during admission.")
     return {
         "state": "ready",

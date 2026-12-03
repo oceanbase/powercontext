@@ -72,6 +72,7 @@ class Candidate(BaseModel, Generic[ProposalT]):
     target: ArtifactRef | None = None
     reason: str | None = Field(default=None, min_length=1, max_length=MAX_CANDIDATE_REASON_LENGTH)
     result_artifact: ArtifactRef | None = None
+    auto_approved_by: str | None = Field(default=None, min_length=1)
     decision_reason: str | None = Field(default=None, min_length=1, max_length=MAX_CANDIDATE_REASON_LENGTH)
     audit: CandidateAudit | None = None
 

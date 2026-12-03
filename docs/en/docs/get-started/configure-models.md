@@ -102,7 +102,7 @@ lists the model prefix, sign-in, and credential renewal for each subscription.
 | Memory | Captured Sources, working Generation, and enabled Memory processing |
 | Topic Memory | Meaningful Source evidence, Generation settings supported by Topic processing, and enabled Topic scheduling |
 | Profile | Working Generation, Profile scheduling, and an enabled generation policy for the target Scope |
-| Experience | A `task-outcome` Source with task-result semantics; produces a review candidate without automatic approval |
+| Experience | A `task-outcome` Source with task-result semantics; produces a Candidate pending review by default |
 | Skill | On-demand generation, without a fixed “every chat creates a Skill” schedule |
 | Semantic retrieval | Working Embedding and compatibility with the existing vector Profile and dimension |
 

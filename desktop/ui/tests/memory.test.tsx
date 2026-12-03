@@ -23,20 +23,15 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { invoke } from "@tauri-apps/api/core";
 
 import { MemoryWorkspace } from "../src/app/MemoryWorkspace";
 import { MemoryWorkspaceContent } from "../src/app/MemoryWorkspaceContent";
 import { TooltipProvider } from "../src/components/ui/tooltip";
-import type { DesktopState } from "../src/generated/ipc";
+import type { AtomicMemoryDetail, DesktopState } from "../src/generated/ipc";
 import { desktopApi } from "../src/shared/ipc";
 
-vi.mock("../src/shared/ipc", () => ({
-  desktopApi: {
-    search: vi.fn(),
-    atomicEntry: vi.fn(),
-    remember: vi.fn(),
-  },
-}));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
 afterEach(() => {
   cleanup();
@@ -105,7 +100,7 @@ test("searches, saves and reads exact records in the active native space", async
     artifact_id: "recorded",
     revision: 1,
   };
-  vi.mocked(desktopApi.search).mockResolvedValue({
+  vi.spyOn(desktopApi, "search").mockResolvedValue({
     hits: [
       {
         artifact: original,
@@ -115,16 +110,18 @@ test("searches, saves and reads exact records in the active native space", async
       },
     ],
   });
-  vi.mocked(desktopApi.atomicEntry).mockImplementation(async (_, artifact) => ({
-    artifact,
-    kind: "note",
-    text:
-      artifact.artifact_id === original.artifact_id
-        ? "Exact existing text"
-        : "Exact saved text",
-    source_refs: [],
-  }));
-  vi.mocked(desktopApi.remember).mockResolvedValue({
+  vi.spyOn(desktopApi, "atomicEntry").mockImplementation(
+    async (_, artifact) => ({
+      artifact,
+      kind: "note",
+      text:
+        artifact.artifact_id === original.artifact_id
+          ? "Exact existing text"
+          : "Exact saved text",
+      source_refs: [],
+    }),
+  );
+  vi.spyOn(desktopApi, "remember").mockResolvedValue({
     record: {
       operationId: "write",
       context: {
@@ -191,6 +188,184 @@ test("searches, saves and reads exact records in the active native space", async
     active.generation,
     recorded,
   );
+});
+
+test("copies exact native Memory content and citation", async () => {
+  const active = connectedState.active!;
+  const state: DesktopState = {
+    ...connectedState,
+    active: {
+      ...active,
+      report: {
+        ...active.report,
+        supportedOperations: ["search_memory", "get_artifact_revision"],
+      },
+    },
+  };
+  const first: AtomicMemoryDetail = {
+    artifact: {
+      family: "atomic-memory",
+      artifact_id: "shared-memory",
+      revision: 3,
+    },
+    kind: "note",
+    text: "第一条\n  Exact body",
+    source_refs: [
+      {
+        source_type: "conversation",
+        source_id: "讨论 1",
+        locator: { kind: "sequence", sequence: 12 },
+      },
+      {
+        source_type: "document",
+        source_id: "Meeting notes",
+        locator: {
+          kind: "line_range",
+          start_line: 5,
+          end_line: 9,
+          heading_path: "Decisions",
+        },
+      },
+      { source_type: "note", source_id: "Notes without a locator" },
+    ],
+  };
+  const second: AtomicMemoryDetail = {
+    ...first,
+    artifact: { ...first.artifact, revision: 4 },
+    text: "New exact body",
+    source_refs: [],
+  };
+  vi.mocked(invoke)
+    .mockResolvedValueOnce({
+      hits: [first, second].map(({ artifact }) => ({
+        artifact,
+        text: `Search preview ${artifact.revision}`,
+        score: 1,
+        matched_by: ["fts"],
+      })),
+    })
+    .mockResolvedValueOnce(first)
+    .mockResolvedValueOnce(second);
+  const user = userEvent.setup();
+  const clipboard = vi.spyOn(navigator.clipboard, "writeText");
+  const { rerender } = render(
+    <TooltipProvider>
+      <MemoryWorkspace state={state} language="en" />
+    </TooltipProvider>,
+  );
+
+  await user.type(
+    screen.getByRole("textbox", { name: "Search memories" }),
+    "body",
+  );
+  await user.click(
+    await screen.findByRole("button", { name: "Search preview 3" }),
+  );
+  expect(await screen.findByText("第一条 Exact body")).toBeTruthy();
+  expect(invoke).toHaveBeenCalledWith("atomic_memory_entry", {
+    generation: active.generation,
+    artifact: first.artifact,
+  });
+  const panel = within(
+    screen.getByRole("complementary", { name: "Memory details" }),
+  );
+  await user.click(panel.getByRole("button", { name: "Copy content" }));
+  expect(clipboard).toHaveBeenLastCalledWith(first.text);
+  expect(panel.getByRole("status").textContent).toBe("Content copied");
+  expect(panel.getByRole("heading", { name: "Memory sources" })).toBeTruthy();
+  const sources = panel.getByRole("list");
+  const sourceText = within(sources)
+    .getAllByRole("listitem")
+    .map((item) => item.textContent);
+  expect(sourceText).toEqual([
+    "conversation · 讨论 1 · Sequence 12",
+    "document · Meeting notes · Lines 5–9 · Decisions",
+    "note · Notes without a locator",
+  ]);
+
+  const disclosure = panel.getByRole("button", { name: "Revision details" });
+  expect(disclosure.getAttribute("aria-expanded")).toBe("false");
+  expect(panel.queryByRole("button", { name: "Copy citation" })).toBeNull();
+  disclosure.focus();
+  await user.keyboard("{Enter}");
+  expect(disclosure.getAttribute("aria-expanded")).toBe("true");
+  expect(panel.getByText(first.artifact.family)).toBeTruthy();
+  expect(panel.getByText(first.artifact.artifact_id)).toBeTruthy();
+  expect(panel.getByText(String(first.artifact.revision))).toBeTruthy();
+  await user.click(panel.getByRole("button", { name: "Copy citation" }));
+  expect(JSON.parse(clipboard.mock.lastCall![0])).toEqual(first.artifact);
+  expect(panel.getByText("Citation copied").getAttribute("role")).toBe(
+    "status",
+  );
+
+  await user.click(screen.getByRole("button", { name: "Search preview 4" }));
+  expect(await panel.findByText(second.text)).toBeTruthy();
+  expect(panel.getByText("No sources attached")).toBeTruthy();
+  expect(panel.queryByText("讨论 1", { exact: false })).toBeNull();
+  expect(panel.getByRole("status").textContent).toBe("");
+  expect(panel.queryByRole("button", { name: "Copy citation" })).toBeNull();
+  await user.click(panel.getByRole("button", { name: "Revision details" }));
+  await user.click(panel.getByRole("button", { name: "Copy citation" }));
+  expect(JSON.parse(clipboard.mock.lastCall![0])).toEqual(second.artifact);
+
+  clipboard.mockRejectedValueOnce(new Error("Clipboard denied"));
+  await user.click(panel.getByRole("button", { name: "Copy content" }));
+  expect(
+    panel
+      .getByText("Could not copy. Select and copy the text manually.")
+      .getAttribute("role"),
+  ).toBe("status");
+
+  const otherScope = {
+    ...state.active!,
+    generation: 2,
+    scope: { ...active.scope!, scope_id: "scope-b" },
+  };
+  rerender(
+    <TooltipProvider>
+      <MemoryWorkspace state={{ ...state, active: otherScope }} language="zh" />
+    </TooltipProvider>,
+  );
+  expect(screen.queryByText(second.text)).toBeNull();
+  expect(screen.queryByRole("complementary", { name: "记忆详情" })).toBeNull();
+  vi.mocked(invoke)
+    .mockResolvedValueOnce({
+      hits: [
+        {
+          artifact: first.artifact,
+          text: "另一条结果",
+          score: 1,
+          matched_by: ["fts"],
+        },
+      ],
+    })
+    .mockResolvedValueOnce(first);
+  await user.type(screen.getByRole("textbox", { name: "搜索记忆" }), "查找");
+  await user.click(await screen.findByRole("button", { name: "另一条结果" }));
+  await user.click(await screen.findByRole("button", { name: "复制内容" }));
+  expect(screen.getByText("已复制内容")).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "记忆来源" })).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "版本详情" }));
+  expect(screen.getByRole("button", { name: "复制引用" })).toBeTruthy();
+
+  rerender(
+    <TooltipProvider>
+      <MemoryWorkspace
+        state={{
+          ...state,
+          active: {
+            ...otherScope,
+            generation: 3,
+            connectionId: "connection-b",
+          },
+        }}
+        language="zh"
+      />
+    </TooltipProvider>,
+  );
+  expect(screen.queryByText("第一条 Exact body")).toBeNull();
+  expect(screen.queryByText("讨论 1", { exact: false })).toBeNull();
+  expect(screen.queryByRole("button", { name: "复制引用" })).toBeNull();
 });
 
 test("offers a keyboard-accessible return to the top after scrolling", async () => {
