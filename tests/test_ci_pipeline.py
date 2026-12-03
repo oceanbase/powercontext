@@ -199,6 +199,92 @@ def test_dependency_and_unclassified_pr_changes_keep_full_compatibility(path):
     assert len(combinations(ci_changes.test_matrix("pull_request", [path], RULES))) == 8
 
 
+@pytest.mark.parametrize("history", ["online", "offline", "absent"])
+def test_partial_checkout_dependency_selection_preserves_complete_scope(tmp_path, history):
+    origin = tmp_path / "origin"
+    origin.mkdir()
+
+    def git(repository, *arguments):
+        return subprocess.check_output(
+            ["git", "-C", str(repository), *arguments],  # noqa: S607
+            text=True,
+            stderr=subprocess.PIPE,
+        ).strip()
+
+    git(origin, "init", "--initial-branch=master")
+    git(origin, "config", "user.name", "CI scope test")
+    git(origin, "config", "user.email", "ci-scope@example.invalid")
+    git(origin, "config", "uploadpack.allowFilter", "true")
+    for relative in ("scripts/ci_changes.py", ".github/ci-paths.toml"):
+        destination = origin / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / relative, destination)
+    project = '[project]\nname = "scope-fixture"\nversion = "0.0.0"\n'
+    lock = 'version = 1\n[[package]]\nname = "scope-fixture"\nversion = "0.0.0"\n'
+    if history != "absent":
+        (origin / "pyproject.toml").write_text(
+            project
+            + '[project.optional-dependencies]\nknowledge-base = ["fixture-reader==1.0"]\n'
+            + '[dependency-groups]\nknowledge-base-tests = ["fixture-test==1.0"]\n'
+        )
+        (origin / "uv.lock").write_text(
+            lock
+            + '[package.optional-dependencies]\nknowledge-base = [{ name = "fixture-reader" }]\n'
+            + '[package.dev-dependencies]\nknowledge-base-tests = [{ name = "fixture-test" }]\n'
+            + '[[package]]\nname = "fixture-reader"\nversion = "1.0"\n'
+            + '[[package]]\nname = "fixture-test"\nversion = "1.0"\n'
+        )
+    git(origin, "add", ".")
+    git(origin, "commit", "-m", "Dependency baseline")
+    base = git(origin, "rev-parse", "HEAD")
+    (origin / "pyproject.toml").write_text(project)
+    (origin / "uv.lock").write_text(lock)
+    git(origin, "add", ".")
+    git(origin, "commit", "-m", "Remove optional dependency group")
+    head = git(origin, "rev-parse", "HEAD")
+    checkout = tmp_path / "checkout"
+    git(tmp_path, "clone", "--filter=blob:none", "--no-checkout", origin.as_uri(), str(checkout))
+    git(checkout, "checkout", "--detach", head)
+    assert git(checkout, "config", "remote.origin.promisor") == "true"
+    if history != "absent":
+        missing = set(git(checkout, "rev-list", "--objects", "--missing=print", "HEAD").splitlines())
+        # The current checkout is complete, while both historical dependency blobs
+        # must be fetched from the real promisor remote when the selector reads them.
+        for path in ("pyproject.toml", "uv.lock"):
+            assert f"?{git(checkout, 'rev-parse', f'{base}:{path}')}" in missing
+    if history == "offline":
+        origin.rename(tmp_path / "unavailable-origin")
+    output = tmp_path / "github-output"
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(checkout / "scripts/ci_changes.py"),
+            "--event-name",
+            "pull_request",
+            "--base",
+            base,
+            "--head",
+            head,
+        ],
+        env={**os.environ, "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(tmp_path / "summary")},
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    selected = json.loads(outputs["suites"])
+    required = json.loads(outputs["required-jobs"])
+    if history == "offline":
+        assert "trustworthy change baseline is unavailable" in result.stdout
+        assert {suite for suite, enabled in selected.items() if not enabled} == set(RULES["nightly_suites"])
+    else:
+        assert "::warning::" not in result.stdout
+        assert not selected["helm"]  # Valid dependency history keeps unrelated work unselected.
+    assert selected["knowledge_base"] is (history != "absent")
+    assert ("knowledge-base" in required) is (history != "absent")
+
+
 def test_explicit_full_pr_profile_overrides_the_small_matrix():
     assert (
         len(
@@ -311,6 +397,29 @@ def test_website_build_uses_the_standard_internal_runner():
     assert "powercontext-ci-standard" in runs_on
 
 
+def test_website_browser_regressions_require_the_export_and_preserve_evidence():
+    job = workflow("master.yml")["jobs"]["check-website"]
+    steps = job["steps"]
+    python = next(step for step in steps if step.get("uses") == "./.github/actions/setup-python-env")
+    assert python["with"]["sync-args"] == "--group website-tests"
+    build = next(step for step in steps if step.get("run") == "make docs-test")
+    browser = next(step for step in steps if step.get("uses") == "./.github/actions/setup-playwright")
+    regressions = next(step for step in steps if "test_homepage_browser.py" in step.get("run", ""))
+    assert steps.index(build) < steps.index(browser) < steps.index(regressions)
+    assert regressions["env"]["POWERCONTEXT_TEST_HOMEPAGE_BROWSER"] == "1"
+    assert "uv run --no-sync pytest" in regressions["run"]
+    assert "--junitxml" in regressions["run"]
+    for step in (build, browser, regressions):
+        assert "if" not in step
+        assert not step.get("continue-on-error")
+    report = next(step for step in steps if step.get("id") == "homepage-browser-evidence")
+    assert report["if"] == "!cancelled() && steps.homepage-browser.outcome != 'skipped'"
+    assert report["uses"] == "./.github/actions/upload-ci-diagnostics"
+    assert {"trace.zip", "homepage.png", "homepage-browser.xml"} <= {
+        Path(path).name for path in report["with"]["path"].splitlines()
+    }
+
+
 def test_all_end_to_end_suites_have_extended_timeout():
     timeout = workflow("master.yml")["jobs"]["tests"]["timeout-minutes"]
     assert timeout == "${{ matrix.suite == 'e2e' && 90 || 75 }}"
@@ -398,9 +507,10 @@ def test_upgrade_evidence_collects_all_cases():
 def test_managed_resource_target_selection_preserves_hosted_budget(targets, expected_hosted_runners, linux_selected):
     jobs = workflow("managed-resource-candidates.yml")["jobs"]
     selector = jobs["select-targets"]
-    script = selector["steps"][0]["run"].split("\n", 1)[1].rsplit("\nPY", 1)[0]
+    select_step = next(step for step in selector["steps"] if step.get("id") == "select")
+    assert select_step["run"] == 'python3 scripts/ci_managed_resource_matrix.py >> "$GITHUB_OUTPUT"'
     selected = subprocess.run(
-        [sys.executable, "-c", script],
+        [sys.executable, str(ROOT / "scripts/ci_managed_resource_matrix.py")],
         env={**os.environ, "TARGETS": json.dumps(targets) if targets is not None else ""},
         capture_output=True,
         text=True,
@@ -452,7 +562,8 @@ def test_managed_resource_workflow_filters_called_targets():
         candidate = jobs[name]
         assert "matrix.target" not in candidate["if"]
         assert f"needs.select-targets.outputs.{output} == 'true'" in candidate["if"]
-    assert "inputs.targets" in jobs["select-targets"]["steps"][0]["env"]["TARGETS"]
+    select_step = next(step for step in jobs["select-targets"]["steps"] if step.get("id") == "select")
+    assert "inputs.targets" in select_step["env"]["TARGETS"]
     assert "inputs.concurrency_suffix" in workflow("managed-resource-candidates.yml")["concurrency"]["group"]
 
 

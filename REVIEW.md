@@ -11,7 +11,10 @@ Apply [AGENTS.md](AGENTS.md) and the affected contract. Focus on defects introdu
 
 ## Separate defects from design choices
 
-Request changes for demonstrated correctness failures, such as broken authorization, invalid persisted state, lost data, or a violated API or retry contract. State the required behavior without requiring a preferred implementation.
+Only an owner of an affected module may submit or cancel a blocking review. Other reviewers report potential blockers
+in comments and ask the corresponding owner to assess them. Only Maintainers may merge approved PRs.
+
+As an owner, request changes for demonstrated correctness failures, such as broken authorization, invalid persisted state, lost data, or a violated API or retry contract. State the required behavior without requiring a preferred implementation.
 
 List alternative abstractions, versioning policies, and optimization strategies as `Design note (non-blocking)` unless they violate an established requirement. Explain the tradeoff. Quantify performance concerns and distinguish extra work from failure at a supported scale or a breached budget.
 
@@ -41,5 +44,5 @@ Legacy input may be rejected or supported. Neither policy is inherently a defect
 - Use one thread per issue. Link equivalent affected paths instead of repeating the same comment on each implementation.
 - Put correctness findings first and label design notes separately. Avoid style preferences, generic checklists, praise, and speculative edge cases without a supported failure scenario.
 - Keep test pass counts and routine validation logs out of review comments. Include a failing example or material validation limit when it explains the finding.
-- Keep the review body short and use inline comments for details. Request changes when blocking findings remain; design notes alone do not justify that verdict.
+- Keep the review body short and use inline comments for details. Only the corresponding module owner requests changes when blocking findings remain; design notes alone do not justify that verdict.
 - Keep feedback local unless the user asks to publish it. When authorized, submit the review and inline comments against the reviewed commit, then verify their state and locations.
