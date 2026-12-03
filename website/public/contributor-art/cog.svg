@@ -1,0 +1,27 @@
+<svg viewBox="0 0 128 128" xmlns="http://www.w3.org/2000/svg"><g transform="rotate(-4 64 64)" fill="none" stroke-linecap="round" stroke-linejoin="round"><g transform="translate(24 21) scale(3.25)" stroke="#fff5de" stroke-width="2.05"><path d="M12 20a8 8 0 1 0 0-16 8 8 0 0 0 0 16Z"></path>
+  <path d="M12 14a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z"></path>
+  <path d="M12 2v2"></path>
+  <path d="M12 22v-2"></path>
+  <path d="m17 20.66-1-1.73"></path>
+  <path d="M11 10.27 7 3.34"></path>
+  <path d="m20.66 17-1.73-1"></path>
+  <path d="m3.34 7 1.73 1"></path>
+  <path d="M14 12h8"></path>
+  <path d="M2 12h2"></path>
+  <path d="m20.66 7-1.73 1"></path>
+  <path d="m3.34 17 1.73-1"></path>
+  <path d="m17 3.34-1 1.73"></path>
+  <path d="m11 13.73-4 6.93"></path></g><g transform="translate(24 21) scale(3.25)" stroke="#414363" stroke-width=".88"><path d="M12 20a8 8 0 1 0 0-16 8 8 0 0 0 0 16Z"></path>
+  <path d="M12 14a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z"></path>
+  <path d="M12 2v2"></path>
+  <path d="M12 22v-2"></path>
+  <path d="m17 20.66-1-1.73"></path>
+  <path d="M11 10.27 7 3.34"></path>
+  <path d="m20.66 17-1.73-1"></path>
+  <path d="m3.34 7 1.73 1"></path>
+  <path d="M14 12h8"></path>
+  <path d="M2 12h2"></path>
+  <path d="m20.66 7-1.73 1"></path>
+  <path d="m3.34 17 1.73-1"></path>
+  <path d="m17 3.34-1 1.73"></path>
+  <path d="m11 13.73-4 6.93"></path></g><g transform="translate(65 88)"><path d="M-9 -2l3 1 M5 -3l2 -1 M-3 6q5 6 10 -2" stroke="#fff5de" stroke-width="5.9"></path><path d="M-9 -2l3 1 M5 -3l2 -1 M-3 6q5 6 10 -2" stroke="#414363" stroke-width="1.9"></path></g><g transform="translate(51 54) scale(.5)"><g class="ink-action"><path d="M70 50 L78 49 L78 44 L91 44 L92 62 L79 62 L79 57 L70 57 M92 53 Q114 52 108 72" stroke="#fff5de" stroke-width="7.5"></path><path d="M70 50 L78 49 L78 44 L91 44 L92 62 L79 62 L79 57 L70 57 M92 53 Q114 52 108 72" stroke="#414363" stroke-width="3.5"></path></g></g><path d="M100 23 q0 5 5 5 q-5 0 -5 5 q0 -5 -5 -5 q5 0 5 -5" stroke="#f2cf9f" stroke-width="1.7"></path></g><style>@media(prefers-reduced-motion:no-preference){.ink-action{transform-box:fill-box;transform-origin:center;animation:work 3s ease-in-out infinite}}@keyframes work{50%{transform:translate(-2px,1px) rotate(-3deg)}}</style></svg>

@@ -1,0 +1,9 @@
+<svg viewBox="0 0 128 128" xmlns="http://www.w3.org/2000/svg"><g transform="rotate(-3 64 64)" fill="none" stroke-linecap="round" stroke-linejoin="round"><g transform="translate(24 21) scale(3.25)" stroke="#fff5de" stroke-width="2.05"><path d="M6.3 20.3a2.4 2.4 0 0 0 3.4 0L12 18l-6-6-2.3 2.3a2.4 2.4 0 0 0 0 3.4Z"></path>
+  <path d="m2 22 3-3"></path>
+  <path d="M7.5 13.5 10 11"></path>
+  <path d="M10.5 16.5 13 14"></path>
+  <path d="m18 3-4 4h6l-4 4"></path></g><g transform="translate(24 21) scale(3.25)" stroke="#323b59" stroke-width=".88"><path d="M6.3 20.3a2.4 2.4 0 0 0 3.4 0L12 18l-6-6-2.3 2.3a2.4 2.4 0 0 0 0 3.4Z"></path>
+  <path d="m2 22 3-3"></path>
+  <path d="M7.5 13.5 10 11"></path>
+  <path d="M10.5 16.5 13 14"></path>
+  <path d="m18 3-4 4h6l-4 4"></path></g><g transform="translate(65 88)"><path d="M-8 0l2 -1 M5 -1l2 -1 M-1 7q4 1 6 -2" stroke="#fff5de" stroke-width="5.9"></path><path d="M-8 0l2 -1 M5 -1l2 -1 M-1 7q4 1 6 -2" stroke="#323b59" stroke-width="1.9"></path></g><g transform="translate(51 54) scale(.5)"><g class="ink-action"><path d="M70 50 L78 49 L78 44 L91 44 L92 62 L79 62 L79 57 L70 57 M92 53 Q114 52 108 72" stroke="#fff5de" stroke-width="7.5"></path><path d="M70 50 L78 49 L78 44 L91 44 L92 62 L79 62 L79 57 L70 57 M92 53 Q114 52 108 72" stroke="#323b59" stroke-width="3.5"></path></g></g><path d="M100 23 q0 5 5 5 q-5 0 -5 5 q0 -5 -5 -5 q5 0 5 -5" stroke="#bfdee1" stroke-width="1.7"></path></g><style>@media(prefers-reduced-motion:no-preference){.ink-action{transform-box:fill-box;transform-origin:center;animation:work 3s ease-in-out infinite}}@keyframes work{50%{transform:translate(-2px,1px) rotate(-3deg)}}</style></svg>

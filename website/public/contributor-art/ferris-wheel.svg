@@ -1,0 +1,17 @@
+<svg viewBox="0 0 128 128" xmlns="http://www.w3.org/2000/svg"><g transform="rotate(-2 64 64)" fill="none" stroke-linecap="round" stroke-linejoin="round"><g transform="translate(24 21) scale(3.25)" stroke="#fff5de" stroke-width="2.05"><circle cx="12" cy="12" r="2"></circle>
+  <path d="M12 2v4"></path>
+  <path d="m6.8 15-3.5 2"></path>
+  <path d="m20.7 7-3.5 2"></path>
+  <path d="M6.8 9 3.3 7"></path>
+  <path d="m20.7 17-3.5-2"></path>
+  <path d="m9 22 3-8 3 8"></path>
+  <path d="M8 22h8"></path>
+  <path d="M18 18.7a9 9 0 1 0-12 0"></path></g><g transform="translate(24 21) scale(3.25)" stroke="#323b59" stroke-width=".88"><circle cx="12" cy="12" r="2"></circle>
+  <path d="M12 2v4"></path>
+  <path d="m6.8 15-3.5 2"></path>
+  <path d="m20.7 7-3.5 2"></path>
+  <path d="M6.8 9 3.3 7"></path>
+  <path d="m20.7 17-3.5-2"></path>
+  <path d="m9 22 3-8 3 8"></path>
+  <path d="M8 22h8"></path>
+  <path d="M18 18.7a9 9 0 1 0-12 0"></path></g><g transform="translate(65 88)"><path d="M-9 0q2 -4 5 -2 M5 -2q2 -4 5 -2 M-3 7q4 4 9 -2" stroke="#fff5de" stroke-width="5.9"></path><path d="M-9 0q2 -4 5 -2 M5 -2q2 -4 5 -2 M-3 7q4 4 9 -2" stroke="#323b59" stroke-width="1.9"></path></g><g transform="translate(51 54) scale(.5)"><g class="ink-action"><path d="M47 53 L43 34 L74 25 L84 54 M53 40 L68 36" stroke="#fff5de" stroke-width="7.5"></path><path d="M47 53 L43 34 L74 25 L84 54 M53 40 L68 36" stroke="#323b59" stroke-width="3.5"></path></g></g><path d="M100 23 q0 5 5 5 q-5 0 -5 5 q0 -5 -5 -5 q5 0 5 -5" stroke="#f2cf9f" stroke-width="1.7"></path></g><style>@media(prefers-reduced-motion:no-preference){.ink-action{transform-box:fill-box;transform-origin:center;animation:work 3s ease-in-out infinite}}@keyframes work{50%{transform:translate(-2px,1px) rotate(-3deg)}}</style></svg>

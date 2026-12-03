@@ -14,3 +14,4 @@ next-env.d.ts
 *.tsbuildinfo
 
 content/blog
+public/contributor-art/social/
