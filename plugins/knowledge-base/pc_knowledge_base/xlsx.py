@@ -448,6 +448,8 @@ def _worksheet(  # noqa: C901
     root = None
     parents = []
     row_number = None
+    row_span = None
+    column_spans: dict[int, Span] = {}
     with archive.open(_part(members, name)) as raw:
         stream = _BudgetedStream(raw, counts, expanded_limit)
         for event, element in iterparse(stream, events=("start", "end")):
@@ -464,6 +466,7 @@ def _worksheet(  # noqa: C901
                     row_number = _unsigned(raw_number, "row reference")
                     if row_number == 0:
                         raise ContentError("XLSX contains an invalid row reference")  # noqa: TRY003
+                    row_span = None
                 continue
             if element.tag == f"{SHEET}row":
                 counts.rows += 1
@@ -500,9 +503,13 @@ def _worksheet(  # noqa: C901
                     raise ContentError("XLSX contains duplicate cell references")  # noqa: TRY003
                 seen_cells.add((row, column))
                 counts.columns = max(counts.columns, column + 1)
-                locator = SheetLocator(
-                    sheet=sheet, rows=Span(start=row, end=row + 1), columns=Span(start=column, end=column + 1)
-                )
+                if row_span is None:
+                    row_span = Span(start=row, end=row + 1)
+                column_span = column_spans.get(column)
+                if column_span is None:
+                    column_span = Span(start=column, end=column + 1)
+                    column_spans[column] = column_span
+                locator = SheetLocator(sheet=sheet, rows=row_span, columns=column_span)
                 text = _cell_value(element, shared, styles, epoch_1904)
                 if element.find(f"{SHEET}f") is not None:
                     warnings.add("formula_not_recalculated" if text else "formula_without_cache", locator, sheet=sheet)
