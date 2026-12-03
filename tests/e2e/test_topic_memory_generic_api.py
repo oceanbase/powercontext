@@ -251,9 +251,14 @@ def test_topic_lifecycle_tags_filtered_pages_and_publication_survive_restart(tmp
         if embedding:
             embedding.unavailable = True
         assert client.post("/v1/artifact-publications", json=request).json() == published.json()
-        conflict = request | {"source": {"scope_id": scope, "artifact": ref | {"revision": 2}}}
+        conflict = request | {
+            "source": {"scope_id": scope, "artifact": ref | {"artifact_id": second.json()["artifact_id"]}}
+        }
         assert client.post("/v1/artifact-publications", json=conflict).status_code == 409
         if embedding:
+            refresh = request | {"source": {"scope_id": scope, "artifact": ref | {"revision": 2}}}
+            unavailable = client.post("/v1/artifact-publications", json=refresh)
+            assert unavailable.status_code == 503, unavailable.text
             failed = client.post(
                 f"/v1/scopes/{target}/artifacts", json={"family": "topic-memory", "content": _content("failure")}
             )
@@ -274,6 +279,122 @@ def test_topic_lifecycle_tags_filtered_pages_and_publication_survive_restart(tmp
         assert client.get(path).json()["content"] == _content("cobalt")
         search = client.post("/v1/topic-memory/search", json={"scope_id": target, "query": "amber"})
         assert search.status_code == 200 and search.json()["hits"], search.text
+
+
+def test_topic_publication_refresh_preserves_target_and_exact_provenance(tmp_path):
+    embedding = Embeddings()
+    endpoint = "/v1/artifact-publications"
+    with TestClient(_app(tmp_path, embedding)) as client:
+        source, target = _scope(client, "refresh-source"), _scope(client, "refresh-target")
+        created = _create(client, source, "amber")
+        source_path = created.headers["Location"]
+        source_ref = {key: created.json()[key] for key in ("family", "artifact_id", "revision")}
+        request = {
+            "source": {"scope_id": source, "artifact": source_ref},
+            "target_scope_id": target,
+            "idempotency_key": "stable-publication",
+        }
+
+        first = client.post(endpoint, json=request)
+        assert first.status_code == 201, first.text
+        target_ref = first.json()["target"]["artifact"]
+        target_path = f"/v1/scopes/{target}/artifacts/topic-memory/{target_ref['artifact_id']}"
+        updated = client.put(
+            source_path, headers={"If-Match": created.headers["ETag"]}, json={"content": _content("cobalt")}
+        )
+        assert updated.status_code == 200, updated.text
+        newer = request | {"source": {"scope_id": source, "artifact": source_ref | {"revision": 2}}}
+        refreshed = client.post(endpoint, json=newer)
+        assert refreshed.status_code == 201, refreshed.text
+        assert first.headers["X-Publication-Outcome"] == "created"
+        assert refreshed.headers["X-Publication-Outcome"] == "replaced"
+        latest_ref = target_ref | {"revision": 2}
+        assert refreshed.json()["target"]["artifact"] == latest_ref
+
+        embedding.unavailable = True
+        for retry in (request, newer):
+            skipped = client.post(endpoint, json=retry)
+            assert skipped.status_code == 201, skipped.text
+            assert skipped.headers["X-Publication-Outcome"] == "skipped"
+            assert skipped.json() == refreshed.json()
+
+        ordinary = client.get(source_path)
+        assert ordinary.status_code == 200, ordinary.text
+        assert "published_from" not in ordinary.json()
+        for revision, word in ((1, "amber"), (2, "cobalt")):
+            details = client.get(f"{target_path}/revisions/{revision}")
+            assert details.status_code == 200, details.text
+            assert details.json()["content"] == _content(word)
+            expected = {"scope_id": source, "artifact_id": source_ref["artifact_id"], "revision": revision}
+            assert details.json()["published_from"] == expected
+            exact = client.post(
+                "/v1/topic-memory/get", json={"scope_id": target, "artifact": target_ref | {"revision": revision}}
+            )
+            assert exact.status_code == 200, exact.text
+            assert exact.json()["published_from"] == expected
+        assert client.get(target_path).json() == details.json()
+        items = client.get(f"/v1/scopes/{target}/artifacts/topic-memory").json()["items"]
+        assert [(item["artifact_id"], item["revision"]) for item in items] == [(target_ref["artifact_id"], 2)]
+        for word, found in (("amber", False), ("cobalt", True)):
+            search = client.post(
+                f"/v1/scopes/{target}/artifacts/topic-memory/search", json={"query": word, "mode": "text"}
+            )
+            assert search.status_code == 200, search.text
+            assert bool(search.json()["results"]) == found
+
+
+def test_topic_publication_skips_identical_content_and_keeps_relay_source_after_restart(tmp_path):
+    embedding = Embeddings()
+    endpoint = "/v1/artifact-publications"
+    with TestClient(_app(tmp_path, embedding)) as client:
+        source, target, relay = (_scope(client, name) for name in ("source", "target", "relay"))
+        created = _create(client, source, "amber")
+        path = created.headers["Location"]
+        ref = {key: created.json()[key] for key in ("family", "artifact_id", "revision")}
+        request = {
+            "source": {"scope_id": source, "artifact": ref},
+            "target_scope_id": target,
+            "idempotency_key": "published-topic",
+        }
+        published = client.post(endpoint, json=request)
+        assert published.status_code == 201, published.text
+        target_ref = published.json()["target"]["artifact"]
+        changed = client.put(path, headers={"If-Match": created.headers["ETag"]}, json={"content": _content("cobalt")})
+        assert changed.status_code == 200, changed.text
+        refreshed = client.post(
+            endpoint, json=request | {"source": {"scope_id": source, "artifact": ref | {"revision": 2}}}
+        )
+        assert refreshed.status_code == 201, refreshed.text
+        assert refreshed.headers["X-Publication-Outcome"] == "replaced"
+        assert refreshed.json()["target"]["artifact"] == target_ref | {"revision": 2}
+        identical = client.put(
+            path, headers={"If-Match": changed.headers["ETag"]}, json={"content": _content("cobalt")}
+        )
+        assert identical.status_code == 200, identical.text
+        identical_request = request | {"source": {"scope_id": source, "artifact": ref | {"revision": 3}}}
+        embedding.unavailable = True
+        skipped = client.post(endpoint, json=identical_request)
+        assert skipped.status_code == 201, skipped.text
+        assert skipped.headers["X-Publication-Outcome"] == "skipped"
+        assert skipped.json() == refreshed.json()
+        embedding.unavailable = False
+
+        relayed = client.post(endpoint, json=request | {"source": refreshed.json()["target"], "target_scope_id": relay})
+        assert relayed.status_code == 201, relayed.text
+        relay_ref = relayed.json()["target"]["artifact"]
+
+    with TestClient(_app(tmp_path, embedding)) as client:
+        retried = client.post(endpoint, json=request)
+        assert retried.status_code == 201, retried.text
+        assert retried.headers["X-Publication-Outcome"] == "skipped"
+        assert retried.json() == refreshed.json()
+        details = client.get(f"/v1/scopes/{relay}/artifacts/topic-memory/{relay_ref['artifact_id']}")
+        assert details.status_code == 200, details.text
+        assert details.json()["published_from"] == {
+            "scope_id": target,
+            "artifact_id": target_ref["artifact_id"],
+            "revision": 2,
+        }
 
 
 @pytest.mark.parametrize("content", [{"title": "x"}, _content("x") | {"extra": 1}, _content("x") | {"title": " "}])
@@ -962,6 +1083,39 @@ def test_prepared_replace_rechecks_head_and_publication_races_are_idempotent(tmp
             assert results[0].json() == results[1].json()
             assert len((await client.get(f"/v1/scopes/{target}/artifacts/topic-memory")).json()["items"]) == 1
 
+            target_ref = results[0].json()["target"]["artifact"]
+            target_path = f"/v1/scopes/{target}/artifacts/topic-memory/{target_ref['artifact_id']}"
+            slow_revision = await competing_client.put(
+                path, headers={"If-Match": winner.headers["ETag"]}, json={"content": _content("slow")}
+            )
+            assert slow_revision.status_code == 200, slow_revision.text
+            newest = await competing_client.put(
+                path, headers={"If-Match": slow_revision.headers["ETag"]}, json={"content": _content("newest")}
+            )
+            assert newest.status_code == 200, newest.text
+            entered.clear()
+            release.clear()
+            older_request = request | {"source": {"scope_id": source, "artifact": ref | {"revision": 3}}}
+            newer_request = request | {"source": {"scope_id": source, "artifact": ref | {"revision": 4}}}
+            delayed = asyncio.create_task(client.post("/v1/artifact-publications", json=older_request))
+            try:
+                await asyncio.wait_for(entered.wait(), 5)
+                refreshed = await asyncio.wait_for(
+                    competing_client.post("/v1/artifact-publications", json=newer_request), 5
+                )
+                assert refreshed.status_code == 201, refreshed.text
+                assert refreshed.headers["X-Publication-Outcome"] == "replaced"
+            finally:
+                release.set()
+            skipped = await delayed
+            assert skipped.status_code == 201, skipped.text
+            assert skipped.headers["X-Publication-Outcome"] == "skipped"
+            assert skipped.json() == refreshed.json()
+            assert refreshed.json()["target"]["artifact"] == target_ref | {"revision": 2}
+            details = (await client.get(target_path)).json()
+            assert details["content"] == _content("newest")
+            assert details["published_from"]["revision"] == 4
+
     asyncio.run(scenario())
 
 
@@ -976,12 +1130,13 @@ def test_index_failure_rolls_back_create_replace_and_publication(tmp_path):
             "target_scope_id": target,
             "idempotency_key": "atomic",
         }
+        reject_projection = (
+            "CREATE TRIGGER reject_topic_projection BEFORE INSERT ON pc_topic_memory_active_topics "
+            "BEGIN SELECT RAISE(ABORT, 'index storage failure'); END"
+        )
         with sqlite3.connect(tmp_path / "topics.db") as connection:
             source_count = connection.execute("SELECT count(*) FROM pc_sources").fetchone()[0]
-            connection.execute(
-                "CREATE TRIGGER reject_topic_projection BEFORE INSERT ON pc_topic_memory_active_topics "
-                "BEGIN SELECT RAISE(ABORT, 'index storage failure'); END"
-            )
+            connection.execute(reject_projection)
         try:
             failed_create = client.post(
                 f"/v1/scopes/{source}/artifacts", json={"family": "topic-memory", "content": _content("failed")}
@@ -1006,7 +1161,27 @@ def test_index_failure_rolls_back_create_replace_and_publication(tmp_path):
         with sqlite3.connect(tmp_path / "topics.db") as connection:
             assert connection.execute("SELECT count(*) FROM pc_sources").fetchone()[0] == source_count
             assert connection.execute("SELECT count(*) FROM pc_artifact_publications").fetchone()[0] == 0
-        assert client.post("/v1/artifact-publications", json=request).status_code == 201
+        published = client.post("/v1/artifact-publications", json=request)
+        assert published.status_code == 201, published.text
+        target_id = published.json()["target"]["artifact"]["artifact_id"]
+        target_path = f"/v1/scopes/{target}/artifacts/topic-memory/{target_id}"
+        changed = client.put(path, headers={"If-Match": created.headers["ETag"]}, json={"content": _content("changed")})
+        assert changed.status_code == 200, changed.text
+        refresh = request | {"source": {"scope_id": source, "artifact": ref | {"revision": 2}}}
+        with sqlite3.connect(tmp_path / "topics.db") as connection:
+            connection.execute(reject_projection)
+        try:
+            assert client.post("/v1/artifact-publications", json=refresh).status_code == 500
+        finally:
+            with sqlite3.connect(tmp_path / "topics.db") as connection:
+                connection.execute("DROP TRIGGER reject_topic_projection")
+        assert client.get(target_path).json()["content"] == _content("original")
+        assert client.get(target_path + "/revisions/2").status_code == 404
+        assert client.post("/v1/artifact-publications", json=request).json() == published.json()
+        refreshed = client.post("/v1/artifact-publications", json=refresh)
+        assert refreshed.status_code == 201, refreshed.text
+        assert refreshed.headers["X-Publication-Outcome"] == "replaced"
+        assert client.get(target_path).json()["content"] == _content("changed")
 
 
 def test_manual_embedding_obeys_configured_timeout_without_writing(tmp_path):

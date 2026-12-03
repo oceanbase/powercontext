@@ -455,6 +455,9 @@ pub struct ArtifactRevision {
     pub artifacts: Vec<ArtifactReference>,
     #[serde(rename = "content_digest")]
     pub content_digest: String,
+    #[ts(optional)]
+    #[serde(rename = "published_from", skip_serializing_if = "Option::is_none")]
+    pub published_from: Option<TopicMemoryPublicationSource>,
     /// When this revision was committed. Absent for revisions stored before this field existed.
     #[ts(optional)]
     #[ts(type = "string | null")]
@@ -518,6 +521,7 @@ impl ArtifactRevision {
             sources,
             artifacts,
             content_digest,
+            published_from: None,
             created_at: None,
             created_by: None,
             restored_from_revision: None,
@@ -2941,6 +2945,34 @@ impl TokenEstimatorProfile {
     }
 }
 
+/// TopicMemoryPublicationSource : Exact source selected when this Topic Memory revision was published across Scopes.
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct TopicMemoryPublicationSource {
+    #[serde(rename = "scope_id")]
+    pub scope_id: String,
+    #[serde(rename = "artifact_id")]
+    pub artifact_id: String,
+    #[serde(rename = "revision")]
+    pub revision: i64,
+}
+
+impl TopicMemoryPublicationSource {
+    /// Exact source selected when this Topic Memory revision was published across Scopes.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        scope_id: String,
+        artifact_id: String,
+        revision: i64,
+    ) -> TopicMemoryPublicationSource {
+        TopicMemoryPublicationSource {
+            scope_id,
+            artifact_id,
+            revision,
+        }
+    }
+}
+
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 pub struct UsageStatistics {
@@ -3079,6 +3111,7 @@ pub fn declarations(config: &ts_rs::Config) -> Vec<String> {
         <TagMatch as ts_rs::TS>::decl(config),
         <Timezone as ts_rs::TS>::decl(config),
         <TokenEstimatorProfile as ts_rs::TS>::decl(config),
+        <TopicMemoryPublicationSource as ts_rs::TS>::decl(config),
         <Type as ts_rs::TS>::decl(config),
         <UsageStatistics as ts_rs::TS>::decl(config),
     ]

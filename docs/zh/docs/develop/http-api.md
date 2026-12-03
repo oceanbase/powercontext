@@ -168,10 +168,11 @@ Access wire contract 只使用 `server`、`scope` 和 `artifact` 三种 Resource
 未知 Family、未实现 Prompt lifecycle 的 `prompt` 或不匹配的 selector/role 都不会创建 Binding。`/v1/access/me` 会报告
 当前 mode、Provider 能力和每个 Artifact Family 的启用状态。
 
-跨 Scope 的 Artifact 发布统一使用 `POST /v1/artifact-publications`。请求选择一个精确 source Revision，但授权检查的是
-其逻辑 `{family, artifact_id}` identity 上的 `artifact.share`，以及目标 Scope 上的 `scope.admin`。因此一个逻辑分享授权
-可以覆盖 source 的历史与后续 Revision，而每次 publication 仍会记录实际复制的精确 Revision 和 provenance。
-host-local projection 由对应的 Scope 与 Artifact 权限保护。
+跨 Scope 的 Artifact 发布使用 `POST /v1/artifact-publications`，请求选定精确的源 Revision。
+Topic Memory 要求两个 Scope 均有 `scope.contribute` 权限，并支持使用相同的键刷新目标。
+其他受支持的 family 要求逻辑 `{family, artifact_id}` 上的 `artifact.share` 以及目标 Scope 的 `scope.admin`。
+逻辑分享授权覆盖源的历史与后续 Revision，每次发布都记录实际复制的精确 Revision。host-local projection 使用对应的
+Scope 与 Artifact 权限。刷新结果和来源字段见 [Topic Memory](../workflows/topic-memory.md)。
 
 Atomic Memory 不支持跨 Scope 发布。Prompt 发布返回 `422 / artifact_publication_unsupported`，不会创建目标 Artifact。要在另一个 Scope 中配置 Prompt，
 请使用 `POST /v1/scopes/{scope_id}/artifacts`，指定 `family=prompt` 和已注册的 `prompt_key`；更新时使用

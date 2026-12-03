@@ -348,11 +348,21 @@ class TopicMemoryRepository:
         source_address: ArtifactAddress,
         content_digest: str,
         projection: TopicMemoryProjection,
+        *,
+        refresh: bool = False,
     ) -> TopicMemory:
         """Copy an exact published revision and activate its complete target state."""
 
         source = (await self.get_exact(connection, source_address.scope_id, source_address.artifact)).topic
-        projection = self._validate_projection(TopicMemoryDraft(content=source.content), projection)
+        draft = TopicMemoryDraft(content=source.content)
+        if refresh:
+            current = await self.artifacts.latest(
+                connection, target_scope_id, TopicMemory.family, target_artifact_id, for_update=True
+            )
+            if not isinstance(current, TopicMemory):
+                raise TopicMemoryStorageInvariantError("artifact-type", current.as_ref())
+            return (await self.publish_revision(connection, target_scope_id, current, draft, projection)).topic
+        projection = self._validate_projection(draft, projection)
         topic = await self.artifacts.copy_exact(
             connection, target_scope_id, target_artifact_id, source_address, source, content_digest
         )

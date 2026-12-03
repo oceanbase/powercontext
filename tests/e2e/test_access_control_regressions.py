@@ -304,9 +304,11 @@ def test_topic_memory_generic_writes_and_publication_use_scope_authority(tmp_pat
                 "target_scope_id": target,
                 "idempotency_key": "topic-publication",
             }
-            await _grant(client, target, "reader", "scope.admin")
+            await _grant(client, target, "reader", "scope.contributor")
+            await _grant(client, target, "writer", "scope.viewer")
+            assert (await client.post("/v1/artifact-publications", headers=writer, json=request)).status_code == 403
             assert (await client.post("/v1/artifact-publications", headers=reader, json=request)).status_code == 403
-            source_grant = await _grant(client, scope, "reader", "scope.admin")
+            source_grant = await _grant(client, scope, "reader", "scope.contributor")
             published = await client.post("/v1/artifact-publications", headers=reader, json=request)
             assert published.status_code == 201, published.text
             await _grant(client, target, "reader", "scope.viewer")
@@ -316,12 +318,22 @@ def test_topic_memory_generic_writes_and_publication_use_scope_authority(tmp_pat
                 json={
                     "binding_id": source_grant["binding_id"],
                     "expected_version": source_grant["version"],
-                    "idempotency_key": "revoke-topic-admin",
+                    "idempotency_key": "revoke-topic-contributor",
                 },
             )
             assert revoked.status_code == 200
             assert (await client.post("/v1/artifact-publications", headers=reader, json=request)).status_code == 403
-            assert (await client.get(path, headers={"Authorization": "Bearer outsider"})).status_code == 403
+            await _grant(client, target, "outsider", "scope.viewer")
+            outsider = {"Authorization": "Bearer outsider"}
+            target_id = published.json()["target"]["artifact"]["artifact_id"]
+            details = await client.get(f"/v1/scopes/{target}/artifacts/topic-memory/{target_id}", headers=outsider)
+            assert details.status_code == 200, details.text
+            assert details.json()["published_from"] == {
+                "scope_id": scope,
+                "artifact_id": ref["artifact_id"],
+                "revision": 1,
+            }
+            assert (await client.get(path, headers=outsider)).status_code == 403
 
     asyncio.run(scenario())
 

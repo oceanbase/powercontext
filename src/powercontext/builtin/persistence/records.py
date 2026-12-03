@@ -950,6 +950,7 @@ def _artifact_record(
         content=content,
         sources=artifact.lineage.sources,
         artifacts=artifact.lineage.artifacts,
+        published_from=artifact.lineage.publication_parent,
         content_digest=_content_digest(content),
         **_revision_fields(artifact),
     )

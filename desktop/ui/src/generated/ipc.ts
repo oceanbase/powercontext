@@ -138,7 +138,7 @@ export type ArtifactFamilyAccessCapability = { family: string, enabled: boolean,
 export type ArtifactInventoryStatistics = { total: number, by_family: Array<FamilyCount>, };
 export type ArtifactReadFamily = string;
 export type ArtifactReference = { family: string, artifact_id: string, revision: number, };
-export type ArtifactRevision = { scope_id: string, family: string, artifact_id: string, revision: number, content: Record<string, unknown>, sources: Array<SourceTypeReference>, artifacts: Array<ArtifactReference>, content_digest: string,
+export type ArtifactRevision = { scope_id: string, family: string, artifact_id: string, revision: number, content: Record<string, unknown>, sources: Array<SourceTypeReference>, artifacts: Array<ArtifactReference>, content_digest: string, published_from?: TopicMemoryPublicationSource,
 /**
  * When this revision was committed. Absent for revisions stored before this field existed.
  */
@@ -408,5 +408,6 @@ export type TagFilter = { tags: Array<string>, match?: TagMatch, };
 export type TagMatch = "all" | "any";
 export type Timezone = "UTC";
 export type TokenEstimatorProfile = { estimator_id: string, version: string, };
+export type TopicMemoryPublicationSource = { scope_id: string, artifact_id: string, revision: number, };
 export type Type = "user" | "service";
 export type UsageStatistics = { period: ResolvedUsagePeriod, totals: ModelUsageStatistics, by_purpose: Array<ModelUsagePurposeBreakdown>, daily: Array<ModelUsageDay>, };

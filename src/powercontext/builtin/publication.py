@@ -20,21 +20,21 @@ import hashlib
 import secrets
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import nullcontext
-from typing import Any
+from typing import Any, Literal, TypeAlias
 
 from pydantic import BaseModel, ConfigDict, field_validator, model_validator
-from sqlalchemy import insert, select
+from sqlalchemy import insert, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from powercontext.artifacts import ArtifactAddress, ArtifactRef
+from powercontext.artifacts import Artifact, ArtifactAddress, ArtifactRef
 from powercontext.builtin.artifacts.experience import Experience
 from powercontext.builtin.artifacts.topic_memory import TopicMemory, TopicMemoryProjection
 from powercontext.builtin.persistence.artifacts import ArtifactRepository
 from powercontext.builtin.persistence.codec import dump_model
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.experience_index import ExperienceIndex
-from powercontext.builtin.persistence.tables import ARTIFACT_PUBLICATIONS_TABLE
+from powercontext.builtin.persistence.tables import ARTIFACT_PUBLICATIONS_TABLE, SCOPES_TABLE
 from powercontext.builtin.persistence.topic_memory_management import TopicMemoryManagementWriter
 from powercontext.builtin.processing_diagnostics import observe_processing_failure
 from powercontext.builtin.scope import ScopeApplication, ScopeNotFoundError
@@ -42,6 +42,7 @@ from powercontext.errors import PowerContextError
 from powercontext.limits import MAX_SCOPE_IDEMPOTENCY_KEY_LENGTH
 
 PublicationIdFactory = Callable[[], str]
+PublicationOutcome: TypeAlias = Literal["created", "skipped", "replaced"]
 _CROCKFORD = "0123456789abcdefghjkmnpqrstvwxyz"
 
 
@@ -119,6 +120,18 @@ class ArtifactPublicationApplication:
         *,
         on_commit: Callable[[AsyncConnection, ArtifactPublication], Awaitable[None]] | None = None,
     ) -> ArtifactPublication:
+        publication, _ = await self.publish_with_outcome(request, on_commit=on_commit)
+        return publication
+
+    async def publish_with_outcome(
+        self,
+        request: ArtifactPublicationRequest,
+        /,
+        *,
+        on_commit: Callable[[AsyncConnection, ArtifactPublication], Awaitable[None]] | None = None,
+    ) -> tuple[ArtifactPublication, PublicationOutcome]:
+        """Publish an exact revision and report the outcome of this request."""
+
         family = request.source.artifact.family
         async with (
             observe_processing_failure(
@@ -134,7 +147,7 @@ class ArtifactPublicationApplication:
         request: ArtifactPublicationRequest,
         *,
         on_commit: Callable[[AsyncConnection, ArtifactPublication], Awaitable[None]] | None,
-    ) -> ArtifactPublication:
+    ) -> tuple[ArtifactPublication, PublicationOutcome]:
         if request.source.artifact.family == "atomic-memory":
             raise ArtifactPublicationUnsupportedError("atomic-memory")
         scope_ids = (request.source.scope_id, request.target_scope_id)
@@ -148,20 +161,22 @@ class ArtifactPublicationApplication:
             if writer is None:
                 raise ArtifactPublicationUnsupportedError(TopicMemory.family)
             async with self._database.transaction() as connection:
-                existing = await self._find_request(connection, request.target_scope_id, request.idempotency_key)
-                if existing is not None:
-                    return _resolve_request(existing, request)
+                existing = await self._find_request(connection, request)
+                if existing is not None and _can_skip(existing, request):
+                    return existing, "skipped"
                 source = await writer.topics.get_exact(connection, request.source.scope_id, request.source.artifact)
+            if existing is not None and existing.content_digest == _content_digest(source.topic):
+                return existing, "skipped"
             projection = await writer.prepare(source.topic.content, usage_scope_id=request.target_scope_id)
         try:
             async with self._database.transaction() as connection:
                 return await self._publish(connection, request, projection, on_commit=on_commit)
         except IntegrityError:
             async with self._database.transaction() as connection:
-                existing = await self._find_request(connection, request.target_scope_id, request.idempotency_key)
-            if existing is None:
+                existing = await self._find_request(connection, request)
+            if existing is None or not _can_skip(existing, request):
                 raise
-            return _resolve_request(existing, request)
+            return existing, "skipped"
 
     async def _publish(
         self,
@@ -170,20 +185,34 @@ class ArtifactPublicationApplication:
         projection: TopicMemoryProjection | None = None,
         *,
         on_commit: Callable[[AsyncConnection, ArtifactPublication], Awaitable[None]] | None = None,
-    ) -> ArtifactPublication:
+    ) -> tuple[ArtifactPublication, PublicationOutcome]:
+        if projection is not None:
+            # Serialize Topic Memory publications to this Scope across server processes.
+            # In SQLite this also takes the write lock before reading publication state.
+            scope = SCOPES_TABLE.c
+            await connection.execute(
+                update(SCOPES_TABLE).where(scope.scope_id == request.target_scope_id).values(version=scope.version)
+            )
         source = await self._artifacts.get(connection, request.source.scope_id, request.source.artifact)
         if source.family in {"profile", "prompt"}:
             raise ArtifactPublicationUnsupportedError(source.family)
-        existing = await self._find_request(connection, request.target_scope_id, request.idempotency_key)
-        if existing is not None:
-            return _resolve_request(existing, request)
+        existing = await self._find_request(connection, request)
+        content_digest = _content_digest(source)
+        if existing is not None and (_can_skip(existing, request) or existing.content_digest == content_digest):
+            return existing, "skipped"
 
-        content_digest = hashlib.sha256(dump_model(source.content, kind="artifact", name=source.family)).hexdigest()
         if source.family == TopicMemory.family:
             if self._topic_memory_writer is None or projection is None:
                 raise ArtifactPublicationUnsupportedError(TopicMemory.family)
+            artifact_id = self._id_factory() if existing is None else existing.target.artifact.artifact_id
             target = await self._topic_memory_writer.topics.publish_copy(
-                connection, request.target_scope_id, self._id_factory(), request.source, content_digest, projection
+                connection,
+                request.target_scope_id,
+                artifact_id,
+                request.source,
+                content_digest,
+                projection,
+                refresh=existing is not None,
             )
         else:
             target = await self._artifacts.copy_exact(
@@ -201,15 +230,16 @@ class ArtifactPublicationApplication:
             target=ArtifactAddress(scope_id=request.target_scope_id, artifact=target.as_ref()),
             content_digest=content_digest,
         )
+        # Keep the public key on the original row and each exact provenance edge
+        # immutable. Public keys have to be trimmed, so a leading space reserves
+        # these revision keys for internal use without changing the storage schema.
+        key = request.idempotency_key if existing is None else f" {target.artifact_id}:{target.revision}"
         await connection.execute(
-            insert(ARTIFACT_PUBLICATIONS_TABLE).values(
-                **_publication_row(publication),
-                idempotency_key=request.idempotency_key,
-            )
+            insert(ARTIFACT_PUBLICATIONS_TABLE).values(**_publication_row(publication), idempotency_key=key)
         )
         if on_commit is not None:
             await on_commit(connection, publication)
-        return publication
+        return publication, "created" if existing is None else "replaced"
 
     async def get(self, target: ArtifactAddress, /) -> ArtifactPublication | None:
         async with self._database.transaction() as connection:
@@ -232,22 +262,45 @@ class ArtifactPublicationApplication:
     async def _find_request(
         self,
         connection: AsyncConnection,
-        target_scope_id: str,
-        idempotency_key: str,
+        request: ArtifactPublicationRequest,
     ) -> ArtifactPublication | None:
+        table = ARTIFACT_PUBLICATIONS_TABLE
         row = (
             (
                 await connection.execute(
-                    select(ARTIFACT_PUBLICATIONS_TABLE).where(
-                        ARTIFACT_PUBLICATIONS_TABLE.c.target_scope_id == target_scope_id,
-                        ARTIFACT_PUBLICATIONS_TABLE.c.idempotency_key == idempotency_key,
+                    select(table).where(
+                        table.c.target_scope_id == request.target_scope_id,
+                        table.c.idempotency_key == request.idempotency_key,
                     )
                 )
             )
             .mappings()
             .one_or_none()
         )
-        return None if row is None else _decode_publication(row)
+        if row is None:
+            return None
+        publication = _decode_publication(row)
+        if publication.source.artifact.family != TopicMemory.family:
+            return publication
+        # The public key identifies a lifecycle. Read its most recent publication
+        # even if the target has since received a local edit.
+        latest = (
+            (
+                await connection.execute(
+                    select(table)
+                    .where(
+                        table.c.target_scope_id == request.target_scope_id,
+                        table.c.target_family == publication.target.artifact.family,
+                        table.c.target_artifact_id == publication.target.artifact.artifact_id,
+                    )
+                    .order_by(table.c.target_revision.desc())
+                    .limit(1)
+                )
+            )
+            .mappings()
+            .one()
+        )
+        return _decode_publication(latest)
 
 
 def generate_publication_artifact_id() -> str:
@@ -256,13 +309,21 @@ def generate_publication_artifact_id() -> str:
     return f"pub_{encoded}"
 
 
-def _resolve_request(
-    existing: ArtifactPublication,
-    request: ArtifactPublicationRequest,
-) -> ArtifactPublication:
-    if existing.source != request.source:
-        raise ArtifactPublicationConflictError(request.idempotency_key)
-    return existing
+def _can_skip(existing: ArtifactPublication, request: ArtifactPublicationRequest) -> bool:
+    if existing.source == request.source:
+        return True
+    source, incoming = existing.source, request.source
+    if (
+        incoming.artifact.family == source.artifact.family == TopicMemory.family
+        and incoming.scope_id == source.scope_id
+        and incoming.artifact.artifact_id == source.artifact.artifact_id
+    ):
+        return incoming.artifact.revision <= source.artifact.revision
+    raise ArtifactPublicationConflictError(request.idempotency_key)
+
+
+def _content_digest(artifact: Artifact[Any]) -> str:
+    return hashlib.sha256(dump_model(artifact.content, kind="artifact", name=artifact.family)).hexdigest()
 
 
 def _publication_row(publication: ArtifactPublication) -> dict[str, object]:

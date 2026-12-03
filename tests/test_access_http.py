@@ -684,9 +684,9 @@ class _ArtifactPublicationApplication:
     def __init__(self) -> None:
         self.requests: list[ArtifactPublicationRequest] = []
 
-    async def publish(self, request: ArtifactPublicationRequest) -> ArtifactPublication:
+    async def publish_with_outcome(self, request: ArtifactPublicationRequest) -> tuple[ArtifactPublication, str]:
         self.requests.append(request)
-        return ArtifactPublication(
+        publication = ArtifactPublication(
             source=request.source,
             target=ArtifactAddress(
                 scope_id=request.target_scope_id,
@@ -694,6 +694,7 @@ class _ArtifactPublicationApplication:
             ),
             content_digest="0" * 64,
         )
+        return publication, "created"
 
 
 def test_access_api_and_handoff_pep_enforce_exact_receiver_visibility() -> None:

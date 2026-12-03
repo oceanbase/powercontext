@@ -150,11 +150,11 @@ TopicMemoryRepository.browse_current 增加可选 TagFilter，通过已有 tag_p
 | 四个标准读取、Get tags、Query tags、List 标签过滤 | 当前 Scope 的 `scope.read` |
 | Create | 当前 Scope 的 `scope.contribute` |
 | Replace、Replace tags | 当前 Scope 的 `scope.admin` |
-| 跨 Scope Publish | 源 Scope 的 `scope.admin` 且目标 Scope 的 `scope.admin` |
+| 跨 Scope Publish | 源 Scope 和目标 Scope 均需 `scope.contribute` |
 
 Topic Memory 是 Scope 共享知识，自动生成内容也没有单一作者 owner，因此这次不引入 Topic Memory 的独立 Artifact owner 或单主题分享授权。Create 与 Publish 成功后的 owner 建立钩子必须按此语义跳过 Topic Memory；否则可能在数据提交后因不支持的权限资源导致响应失败。
 
-发布的源端管理权限代表允许把整个主题正文导出到另一个 Scope；源端只读权限不足以发布。目标端管理权限控制引入外部主题。鉴权解析器必须针对 Topic Memory 返回 Scope 资源，并保留其他 family 的现有权限规则。
+源端贡献权限允许将整个主题导出到另一个 Scope。目标端贡献权限允许引入外部主题。鉴权解析器必须针对 Topic Memory 返回 Scope 资源，并保留其他 family 的现有权限规则。
 
 纯本地嵌入式调用继续遵循既有可信宿主模型；HTTP/MCP 等受保护入口必须应用上述策略。验收覆盖 enabled/shadow/disabled 模式，验证启用鉴权时的允许与拒绝路径。Source、lineage 和发布记录不自动授予来源 Scope 的读取权限。
 
@@ -162,17 +162,20 @@ Topic Memory 是 Scope 共享知识，自动生成内容也没有单一作者 ow
 
 ### 8.1 精确复制与目标状态
 
-Publish 沿用 PublishArtifactRequest，源地址必须包含 scope_id、family、artifact_id、revision；可以选择有发布记录的历史 revision。目标生成新的 Artifact ID，revision 从 1 开始，内容与源精确版本一致；不合并目标同名主题、不覆盖已有主题。
+Publish 沿用 PublishArtifactRequest，源地址必须包含 scope_id、family、artifact_id、revision；可以选择有发布记录的历史 revision。首次发布创建新的 Artifact ID，revision 从 1 开始，内容与源精确版本一致。从同一源主题刷新时追加目标 revision 并保留 Artifact ID。标题相同不影响目标身份。
 
 发布前验证源 revision 具备合法 Topic Memory 发布记录，并基于目标运行环境的 retrieval shape 重新准备投影。不能直接复制源 chunk/vector 索引行。目标 published_at 使用目标事务时间，列表顺序按目标发布时间确定。
 
-跨 Scope 来源继续使用 `publication_source`、`publication_digest` 与 ArtifactPublication 记录，保持既有多次发布的来源链语义。源 Scope 的 SourceRef 和 ArtifactRef 不直接写成目标本地 lineage；因此纯发布副本的直接 sources 为空、source_count 为 0。源标签、权限、Worker cursor/pending 状态均不复制。
+跨 Scope 来源继续使用 `publication_source`、`publication_digest` 与 ArtifactPublication 记录，保持既有多次发布的来源链语义。已发布 Topic Memory 的详情通过 `published_from` 返回所选的精确来源。源 Scope 的 SourceRef 和 ArtifactRef 不写入目标本地 lineage，因此发布副本的直接 sources 为空、source_count 为 0。源标签、权限、Worker cursor/pending 状态均不复制。
 
 ### 8.2 原子提交与幂等
 
 为 TopicMemoryRepository 增加 family-owned 的跨 Scope 发布方法，在一个事务内完成基础 Artifact 复制、Topic Memory 激活及通用 ArtifactPublication 记录写入。该方法可内部复用 copy_exact 和激活逻辑，但调用方不能先提交基础复制再补投影，也不直接调用 repository 私有方法。
 
-复用现有 target_scope_id 与 idempotency_key 唯一约束。同一键、同一完整请求返回原目标；同一键、不同源版本或请求内容返回 409。并发请求最多留下一个完整目标，不产生孤儿 Artifact。重复命中应在昂贵投影准备前读取已有结果，并在事务内重新检查；已有成功结果不应依赖 Embedding 服务再次可用。
+目标 Scope 内的每个键绑定一个源主题和一个目标 Artifact。源 revision 较新且内容变化时刷新目标。较旧、已发布或内容相同的
+revision 返回最近一次成功发布结果，无需写入或调用 Embedding。为不同来源复用键仍返回 409。`X-Publication-Outcome`
+以 `created`、`skipped` 或 `replaced` 表示发布结果。准备投影前查询键并在写事务中重新检查，避免并发请求创建重复 Artifact
+或使发布回退到较旧的源 revision。
 
 源 revision 不存在时返回 404；源 revision 缺失应有发布记录属于存储完整性错误，沿用错误映射且禁止写目标。任意索引或发布记录写入失败都必须回滚目标的全部状态。成功后以专用 get/search、标准 list/get 和服务重启后的完整性校验验证可用性。
 

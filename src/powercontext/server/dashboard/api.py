@@ -424,7 +424,7 @@ class DashboardAPI:
         except ValueError as error:
             raise ReadError(422, "invalid_request") from error
         return {
-            **mapping.topic_memory_response(value).model_dump(mode="json"),
+            **mapping.topic_memory_response(value).model_dump(mode="json", exclude_unset=True),
             "is_current": value.is_current,
             "current_artifact": value.current_artifact.model_dump(mode="json"),
         }

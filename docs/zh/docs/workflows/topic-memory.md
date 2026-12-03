@@ -229,8 +229,15 @@ Content-Type: application/json
 标签按[使用标签整理内容](manage-artifact-tags.md)管理；Topic Memory 的整体标签使用 `scope.read` 读取、
 `scope.admin` 修改。
 
-把某个精确 Revision 发布到另一个 Scope 使用 `POST /v1/artifact-publications`，需要源 Scope 和目标 Scope 的
-`scope.admin` 权限。发布会在目标 Scope 中创建独立身份并携带其检索索引；标签和直接 Source 不会复制。
+使用 `POST /v1/artifact-publications` 将精确 Revision 发布到明确选定的 Scope。源和目标 Scope 均需要
+`scope.contribute` 权限。首次发布会创建独立的目标 Artifact 并构建检索索引。目标使用自己的标签，不复制源的直接 Source。
+
+在目标 Scope 中复用同一个 `idempotency_key`，可用同一主题的较新 Revision 刷新副本。内容变化时，刷新会追加目标
+Revision 并更新检索索引，同时保留 Artifact ID。响应头 `X-Publication-Outcome` 在新建时为 `created`，刷新时为
+`replaced`，较旧、已发布或内容相同的 Revision 为 `skipped`。跳过时返回最近一次发布结果。不同的源主题使用同一个键会返回 HTTP 409。
+
+已发布 Revision 的当前详情和精确版本详情都包含 `published_from`，其中记录本次发布选定的源 `scope_id`、
+`artifact_id` 和 `revision`。普通主题 Revision 省略此字段。查看来源记录不会授予源 Scope 的访问权限。
 
 ## 组装到 PreparedContext
 

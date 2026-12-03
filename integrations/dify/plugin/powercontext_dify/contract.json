@@ -1006,6 +1006,9 @@
             "type": "string",
             "pattern": "^sha256:[0-9a-f]{64}$"
           },
+          "published_from": {
+            "$ref": "#/components/schemas/TopicMemoryPublicationSource"
+          },
           "created_at": {
             "anyOf": [
               {
@@ -5255,6 +5258,34 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 125000
+          }
+        }
+      },
+      "TopicMemoryPublicationSource": {
+        "description": "Exact source selected when this Topic Memory revision was published across Scopes.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "scope_id",
+          "artifact_id",
+          "revision"
+        ],
+        "properties": {
+          "scope_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "pattern": ".*\\S.*"
+          },
+          "artifact_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[\\x21-\\x7E]+$"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 1
           }
         }
       },

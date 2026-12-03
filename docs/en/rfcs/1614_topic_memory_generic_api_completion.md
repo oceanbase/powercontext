@@ -124,11 +124,11 @@ Pagination is a boundary over a live collection, not a cross-request snapshot. T
 | Existing reads, tag reads/queries, filtered lists | `scope.read` |
 | Create | `scope.contribute` |
 | Replace and replace tags | `scope.admin` |
-| Cross-Scope publish | `scope.admin` in both source and target |
+| Cross-Scope publish | `scope.contribute` in both source and target |
 
 Topics are shared Scope knowledge, including automatically generated topics without a single owner. Do not introduce per-topic Artifact ownership or sharing. Skip the generic owner-establishment hooks for Topic Memory creation and publication; otherwise a successful data commit could be followed by an unsupported resource error.
 
-Source administrator permission authorizes exporting the whole topic; read access alone does not. Target administrator permission authorizes introducing external knowledge. Topic-specific resolvers return Scope resources while retaining other families' rules.
+Source contributor permission authorizes exporting the whole topic. Target contributor permission authorizes introducing external knowledge. Topic-specific resolvers return Scope resources while retaining other families' rules.
 
 Embedded calls retain the trusted-host model; protected HTTP/MCP entrypoints enforce these requirements. Cover enabled/shadow/disabled modes and enabled-mode denial cases. Provenance never grants access to source Scope content.
 
@@ -136,17 +136,21 @@ Embedded calls retain the trusted-host model; protected HTTP/MCP entrypoints enf
 
 ### 8.1 Exact content and target state
 
-Reuse PublishArtifactRequest with a complete source address, including revision. A published historical revision is eligible. Generate a new target ID and revision 1 with identical content; never merge matching titles or overwrite a target topic.
+Reuse PublishArtifactRequest with a complete source address, including revision. A published historical revision is eligible. The first publication creates target revision 1 with identical content and a new artifact ID. A refresh from the same source Topic appends a target revision with the same artifact ID. Matching titles have no effect on target identity.
 
 Validate the source's Topic Memory publication record. Prepare projections using the target deployment's retrieval shape rather than copying source index rows. Use target transaction time for published_at and list ordering.
 
-Preserve existing publication_source/publication_digest and ArtifactPublication provenance, including repeated-publication chain semantics. Do not place source-local SourceRef/ArtifactRef values into target-local lineage. A pure published copy has no direct Sources and source_count is zero. Do not copy tags, permissions, or Worker cursor/pending state.
+Preserve existing publication_source/publication_digest and ArtifactPublication provenance, including repeated-publication chain semantics. Detail responses for published Topic Memory expose the exact selected source as `published_from`. Keep source-local SourceRef/ArtifactRef values out of target-local lineage. A pure published copy has no direct Sources and source_count is zero. Do not copy tags, permissions, or Worker cursor/pending state.
 
 ### 8.2 Transaction and idempotency
 
 Add a family-owned repository publication method that performs base copying, Topic Memory activation, and the generic publication record in one transaction. It may internally reuse copy_exact and activation, but callers must not commit the base copy first or invoke private repository methods directly.
 
-Retain target_scope_id/idempotency_key uniqueness. The same full request returns the original target; a different request with the same key returns 409. Concurrent duplicates leave at most one complete target and no orphan Artifact. Look up successful requests before expensive preparation, then recheck in the transaction. Replaying success must not depend on Embedding availability.
+Bind each key within the target Scope to one source Topic and one target Artifact. A newer source revision with changed
+content refreshes the target. Older, already published, and identical-content revisions return the latest successful
+publication without writing or calling Embedding. Reusing the key for a different source still returns 409. Report the
+outcome in `X-Publication-Outcome` as `created`, `skipped`, or `replaced`. Look up the key before projection preparation
+and recheck it in the write transaction so concurrent requests cannot create duplicate Artifacts or move the publication backwards.
 
 Missing revisions return 404. A missing required Topic Memory publication record is a storage invariant failure and must not write a target. Index or publication-record failure rolls back all target state. Validate publication through dedicated get/search, standard list/get, and restart integrity checks.
 

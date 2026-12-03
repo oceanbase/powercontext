@@ -798,7 +798,15 @@ PUBLISH_ARTIFACT = Operation[PublishArtifactRequest, ArtifactPublication](
     tags=("scopes",),
     scope_mode="none",
     responses={
-        201: {"description": "Independent target Artifact and its exact source provenance."},
+        201: {
+            "description": "Independent target Artifact and its exact source provenance.",
+            "headers": {
+                "X-Publication-Outcome": {
+                    "description": "Whether the request created, reused, or refreshed a publication.",
+                    "schema": {"type": "string", "enum": ["created", "skipped", "replaced"]},
+                }
+            },
+        },
         404: {"$ref": "#/components/responses/NotFound"},
         409: {"$ref": "#/components/responses/Conflict"},
         401: {"$ref": "#/components/responses/Unauthorized"},

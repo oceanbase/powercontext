@@ -86,6 +86,13 @@ def with_artifact_content(statement: Select[Any], heads: FromClause = ARTIFACT_H
     )
 
 
+def _publication_address(identity: tuple[str, str, str, int]) -> ArtifactAddress:
+    scope_id, family, artifact_id, revision = identity
+    return ArtifactAddress(
+        scope_id=scope_id, artifact=ArtifactRef(family=family, artifact_id=artifact_id, revision=revision)
+    )
+
+
 @lru_cache(maxsize=1)
 def _lineage_query():
     """Reuse the bounded lineage query; every execution binds its own selection."""
@@ -990,6 +997,11 @@ class ArtifactRepository:
                     (str(row["ref_scope"]), str(row["ref_family"]), str(row["ref_id"]), int(row["ref_revision"])),
                     str(row["digest"]),
                 )
+        parents = {
+            key: _publication_address(publications[scope_id, *key][0])
+            for key in keys
+            if key[0] == "topic-memory" and (scope_id, *key) in publications
+        }
         provenance = await self._load_publication_provenance_many(connection, scope_id, keys, publications)
         return {
             key: ArtifactLineage(
@@ -997,6 +1009,7 @@ class ArtifactRepository:
                 artifacts=tuple(artifacts[key]),
                 publication_source=provenance[key][0],
                 publication_digest=provenance[key][1],
+                publication_parent=parents.get(key),
             )
             for key in keys
         }
@@ -1045,14 +1058,7 @@ class ArtifactRepository:
                 visited[origin].add(target)
                 publication = publications.get(target)
                 if publication is None:
-                    address = (
-                        None
-                        if digests[origin] is None
-                        else ArtifactAddress(
-                            scope_id=target[0],
-                            artifact=ArtifactRef(family=target[1], artifact_id=target[2], revision=target[3]),
-                        )
-                    )
+                    address = None if digests[origin] is None else _publication_address(target)
                     result[origin] = address, digests[origin]
                     continue
                 source, digest = publication

@@ -691,25 +691,32 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "publication record; other "
                 "supported families retain their "
                 "existing behavior. Topic Memory "
-                "publication requires scope.admin "
-                "in both Scopes and atomically "
-                "copies the exact revision with "
-                "its retrieval indexes into a new "
-                "target identity. Tags and direct "
-                "Sources are not copied. "
-                "Completed idempotent retries do "
-                "not require embedding inference. "
-                "Deliver a user-selected exact "
-                "Artifact revision to an "
-                "explicitly selected target "
-                "Scope. Never infer latest, "
-                "publish unrelated history, or "
-                "treat a handoff preview as "
-                "publication authority. The "
-                "returned target artifact is "
-                "independent; publication does "
-                "not move Sources or authorize "
-                "its execution.",
+                "publication requires "
+                "scope.contribute in both Scopes. "
+                "The first publication copies the "
+                "exact revision and its retrieval "
+                "indexes into a new target "
+                "identity. Reuse the key with a "
+                "newer revision of the same "
+                "source Topic to refresh that "
+                "identity when the content "
+                "changes. Already published, "
+                "older and identical-content "
+                "revisions are skipped. Tags and "
+                "direct Sources are not copied. "
+                "Skipped requests do not require "
+                "embedding inference. Deliver a "
+                "user-selected exact Artifact "
+                "revision to an explicitly "
+                "selected target Scope. Never "
+                "infer latest, publish unrelated "
+                "history, or treat a handoff "
+                "preview as publication "
+                "authority. The returned target "
+                "artifact is independent; "
+                "publication does not move "
+                "Sources or authorize its "
+                "execution.",
                 "operationId": "publish_artifact",
                 "requestBody": {
                     "content": {
@@ -720,6 +727,12 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "responses": {
                     "201": {
                         "description": "Independent target Artifact and its exact source provenance.",
+                        "headers": {
+                            "X-Publication-Outcome": {
+                                "description": "Whether the request created, reused, or refreshed a publication.",
+                                "schema": {"type": "string", "enum": ["created", "skipped", "replaced"]},
+                            }
+                        },
                         "content": {
                             "application/json": {"schema": {"$ref": "#/components/schemas/ArtifactPublication"}}
                         },
@@ -7829,6 +7842,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "sources": {"items": {"$ref": "#/components/schemas/SourceTypeReference"}, "type": "array"},
                     "artifacts": {"items": {"$ref": "#/components/schemas/ArtifactReference"}, "type": "array"},
                     "content_digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+                    "published_from": {"$ref": "#/components/schemas/TopicMemoryPublicationSource"},
                     "created_at": {
                         "type": "string",
                         "format": "date-time",
@@ -15011,10 +15025,22 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "summary": {"type": "string", "maxLength": 8000, "minLength": 1},
                     "detail": {"type": "string", "maxLength": 125000, "minLength": 1},
                     "source_refs": {"items": {"$ref": "#/components/schemas/SourceReference"}, "type": "array"},
+                    "published_from": {"$ref": "#/components/schemas/TopicMemoryPublicationSource"},
                 },
                 "additionalProperties": False,
                 "type": "object",
                 "required": ["artifact", "title", "summary", "detail", "source_refs"],
+            },
+            "TopicMemoryPublicationSource": {
+                "properties": {
+                    "scope_id": {"type": "string", "maxLength": 256, "minLength": 1, "pattern": ".*\\S.*"},
+                    "artifact_id": {"type": "string", "maxLength": 128, "minLength": 1, "pattern": "^[\\x21-\\x7E]+$"},
+                    "revision": {"type": "integer", "minimum": 1.0},
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["scope_id", "artifact_id", "revision"],
+                "description": "Exact source selected when this Topic Memory revision was published across Scopes.",
             },
             "CreateArtifactRequest": {
                 "anyOf": [

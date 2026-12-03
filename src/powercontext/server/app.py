@@ -1687,14 +1687,14 @@ def create_app(
     _add_route(app, GET_ARTIFACT_TAGS, get_artifact_tags)
     _add_route(app, REPLACE_ARTIFACT_TAGS, replace_artifact_tags)
     _add_route(app, QUERY_ARTIFACT_TAGS, query_artifact_tags)
-    _add_route(app, GET_ARTIFACT_REVISION, get_artifact_revision)
-    _add_route(app, GET_ARTIFACT, get_artifact)
+    _add_route(app, GET_ARTIFACT_REVISION, get_artifact_revision, response_model_exclude_unset=True)
+    _add_route(app, GET_ARTIFACT, get_artifact, response_model_exclude_unset=True)
     _add_route(app, LIST_ARTIFACTS, list_artifacts)
     _add_route(app, LIST_ARTIFACT_REVISIONS, list_artifact_revisions)
     _add_route(app, GET_ARTIFACT_RENDERING, get_artifact_rendering)
     _add_route(app, GENERATE_PROMPT_DEMONSTRATIONS, generate_prompt_demonstrations)
     _add_route(app, GET_PROMPT_CONFIGURATION, get_prompt_configuration)
-    _add_route(app, REPLACE_ARTIFACT, replace_artifact)
+    _add_route(app, REPLACE_ARTIFACT, replace_artifact, response_model_exclude_unset=True)
     _add_route(app, CAPTURE_CONTENT_SOURCE, capture_content_source)
     _add_route(app, CAPTURE_CONTENT_SOURCES, capture_content_sources)
     _add_route(app, CAPTURE_WORKING_NOTE, capture_working_note)
@@ -1710,7 +1710,7 @@ def create_app(
     _add_route(app, RETRY_TOPIC_MEMORY_PROCESSING, retry_topic_memory_processing)
     _add_route(app, SEARCH_TOPIC_MEMORY, search_topic_memory)
     _add_route(app, SEARCH_ARTIFACTS, search_artifacts)
-    _add_route(app, GET_TOPIC_MEMORY, get_topic_memory)
+    _add_route(app, GET_TOPIC_MEMORY, get_topic_memory, response_model_exclude_unset=True)
     _add_route(app, REGISTER_SOURCE_DEFINITION, register_source_definition)
     _add_route(app, GET_CONNECTOR_CHECKPOINT, get_connector_checkpoint)
     _add_route(app, SUBMIT_SOURCE_OBSERVATION, submit_source_observation)
@@ -2786,6 +2786,7 @@ async def publish_artifact(
     request: PublishArtifactRequest,
     publications: Annotated[ArtifactPublicationApplication, Depends(_require_publication_application)],
     http_request: Request,
+    response: Response,
 ) -> TransportArtifactPublication:
     access = _transactional_owner_access(http_request)
     principal = _require_principal() if access is not None else None
@@ -2810,7 +2811,7 @@ async def publish_artifact(
             )
             owner_committed = True
 
-    result = await publications.publish(
+    result, outcome = await publications.publish_with_outcome(
         DomainArtifactPublicationRequest(
             source=ArtifactAddress(
                 scope_id=request.source.scope_id,
@@ -2843,6 +2844,7 @@ async def publish_artifact(
         await flush_owner_writes(artifact=resource)
         if await access.artifact_owner(resource) is None:
             raise AccessUnavailableError("artifact_owner_pending")
+    response.headers["X-Publication-Outcome"] = outcome
     return TransportArtifactPublication.model_validate(result.model_dump(mode="json"))
 
 
@@ -3983,7 +3985,7 @@ def _transport_actor(actor: ArtifactRevisionActor | None) -> TransportAccessPrin
 
 
 def _artifact_revision_response(value: RuntimeArtifactRecord) -> ArtifactRevision:
-    return ArtifactRevision(
+    result = ArtifactRevision(
         scope_id=value.scope_id,
         family=value.family,
         artifact_id=value.artifact_id,
@@ -3997,6 +3999,9 @@ def _artifact_revision_response(value: RuntimeArtifactRecord) -> ArtifactRevisio
         restored_from_revision=value.restored_from_revision,
         reason=value.reason,
     )
+    if value.published_from is not None:
+        result.published_from = mapping.topic_memory_publication_source(value.published_from)
+    return result
 
 
 def _artifact_created_response(value: RuntimeArtifactCreated | RuntimeArtifactRecord) -> ArtifactCreated:
@@ -7025,8 +7030,8 @@ def _publish_artifact_access(
         raise AccessInvalidRequestError("artifact-reference")
     if _mapping_text(artifact, "family") == "topic-memory":
         return (
-            (AccessAction.SCOPE_ADMIN, ResourceRef.scope(_mapping_text(source, "scope_id"))),
-            (AccessAction.SCOPE_ADMIN, ResourceRef.scope(_nested_request_value(payload, "target_scope_id"))),
+            (AccessAction.SCOPE_CONTRIBUTE, ResourceRef.scope(_mapping_text(source, "scope_id"))),
+            (AccessAction.SCOPE_CONTRIBUTE, ResourceRef.scope(_nested_request_value(payload, "target_scope_id"))),
         )
     source_resource = ResourceRef.artifact(
         _mapping_text(source, "scope_id"),
