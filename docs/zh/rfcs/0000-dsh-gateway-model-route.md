@@ -1,0 +1,226 @@
+---
+title: "RFC 0000: 在 DSH 中以模型路由接入 PowerContext gateway"
+description: 让 DSH 用户只安装一个插件，就能通过可选择的模型路由使用 gateway 的完整回合采集与召回的设计提案。
+---
+
+- Proposal Name: `dsh_gateway_model_route`
+- Start Date: 2026-12-03
+- Status: 提案
+- RFC PR: 待分配
+- Tracking Issue: 待创建
+- Related RFCs: [RFC 2199](2199-powercontext-gateway.md)、[RFC 2086](2086-core-inference-gates-and-optional-gateway.md)、[RFC 2528](2528-dsh-plugin-ui-and-agent-handoff.md) 和 [RFC 1892](1892-script-installation.md)
+- Related Issues: [#2996](https://github.com/oceanbase/powercontext/issues/2996)、[#2040](https://github.com/oceanbase/powercontext/issues/2040)
+
+# Summary
+
+PowerContext DSH 插件在 DSH 的模型选择器中登记一条名为 `powercontext-gateway` 的模型路由。用户选中它，模型请求就经过本机的 PowerContext gateway：gateway 负责召回和注入，并把完整回合（用户输入、工具调用、助手回复）采集为 Source。用户选回其他模型，插件恢复现有行为。
+
+用户按 DSH 的标准方式安装插件：在 **Plugins → Add plugin** 中输入 `powercontext-dsh`。gateway 可执行文件随 npm 平台包分发；Core 的运行环境在首次使用时下载。Core 和 gateway 作为当前用户的常驻服务由 `powercontext service` 统一管理，DSH 插件只确保它们在运行，不启动第二份。上游模型的地址和密钥在插件面板中填写。
+
+本文是设计提案，不代表相关行为已经发布。
+
+# Motivation
+
+DSH 用户今天有两条接入路径，各有明显缺口。
+
+**插件路径只记得住用户说过的话。** 插件在每轮开始时采集用户提示词，助手回复和工具结果不进入 Source。实测中，用户陈述的事实能在新会话召回，助手在工具调用后做出的决定没有入库，新会话回答“不知道”。所有基于 hook 的宿主插件都是这个设计；要采集完整回合只能经过 gateway。
+
+**插件路径的固定开销大。** 插件向模型暴露 Server 的全部 63 个 MCP 工具。同一任务的首个请求，不装插件是 4,389 输入 token，装了是 34,432（[#2040](https://github.com/oceanbase/powercontext/issues/2040) 在其他宿主上量到同类开销）。这些工具定义还会让经 OpenAI Responses API 的请求全部失败（[#2996](https://github.com/oceanbase/powercontext/issues/2996)）。
+
+**gateway 路径效果好，但装不起来。** 现有文档要求用户分别安装 Core、下载 gateway、手写 `cordis.patch.yml` 声明 provider、配置 Core 的上游目标、设置多组环境变量，并在三个终端中分别启动。DSH 自己的插件安装只需要输入一个名字。
+
+**文档推荐的安装方式目前不可用。** `powercontext-dsh` 尚未发布到 npm，按文档在 DSH 中输入包名会得到 404。
+
+目标是把 gateway 路径的效果装进插件路径的安装体验里。
+
+# Guide-level explanation
+
+## 安装
+
+1. 在 DSH 中打开 **Plugins → Add plugin**，输入 `powercontext-dsh`，安装后重启。
+2. 打开侧栏的 PowerContext 面板。首次打开时面板显示“尚未准备运行环境”，点击 **准备** 后下载并校验 Core 运行环境，注册并启动本机服务。
+3. 在面板的 **模型** 页填写上游模型：协议（Responses 或 Chat Completions）、地址、模型名和密钥。密钥进入 DSH 的凭据存储，不写入配置文件。
+
+完成后，DSH 的模型选择器中出现 **PowerContext gateway** 及所填的模型。
+
+## 使用
+
+- 在会话中选择 **PowerContext gateway** 下的模型：这一会话的召回、注入和采集由 gateway 完成。插件不再向模型注册 PowerContext 的 MCP 工具，也不发送自己的召回和采集请求。
+- 选择其他模型：插件按现有方式工作（提示词采集、每轮一次召回、MCP 工具）。
+- 两种会话可以同时存在。`/pc`、`/pc doctor`、面板和 Dashboard 在两种会话中都可用。
+
+## 服务的生命周期
+
+Core 和 gateway 是当前用户的常驻服务，不随 DSH 启停：
+
+- DSH 启动时，插件探测服务；未在运行且不是用户手动停止的，插件请求启动。
+- 已在运行时插件什么都不做。多个 DSH 进程（Web、Desktop、headless）共用同一份服务。
+- 用户用 `powercontext service stop` 手动停止后，插件不会重新拉起，面板显示“已手动停止”和恢复命令。
+- 同一份服务也可供其他 Agent 的 PowerContext 集成使用。
+
+## 示例
+
+用户在一个会话中让助手运行脚本并据此选定发布代号。助手的回复和工具调用随这一回合被采集。第二天在新会话中询问“上次定的发布代号是什么”，gateway 在请求到达模型前注入相关记忆，助手直接回答。整个过程中用户没有调用任何记忆工具。
+
+# Reference-level explanation
+
+## 1. 职责划分
+
+| 组件 | 职责 |
+| --- | --- |
+| DSH 插件 | 登记模型路由；按会话所选模型切换自身行为；面板配置；引导安装运行环境；确保服务在运行 |
+| `powercontext service` | Core 与 gateway 的注册、启动、停止、崩溃重启；保留用户的显式停止 |
+| gateway | 召回与注入、完整回合采集、前缀抽取所需的会话前缀 |
+| Core | 存储、抽取、检索；对 gateway 转发请求的准入检查 |
+
+插件不拥有 Core 或 gateway 进程，不引入独立的 Ops 工具包，也不修改 DSH 源码。
+
+## 2. 登记模型路由
+
+插件通过 DSH 的设置服务向内置适配器 `llm-pi-ai` 的 `providers` 写入一条路由：
+
+```yaml
+- id: llm-pi-ai
+  config:
+    providers:
+      powercontext-gateway:
+        displayName: PowerContext gateway
+        api: openai-responses
+        baseURL: http://127.0.0.1:8787/gateway/v1
+        apiKeyEnv: POWERCONTEXT_DSH_GATEWAY_KEY
+        models:
+          - id: <模型名>
+```
+
+- 写入使用设置服务的合并更新，保留用户已有的其他 provider。
+- 路由写在用户的 profile 层，因此卸载插件时必须移除；`powercontext setup dsh --remove` 与插件的卸载流程都要清理这条路由。
+- 没有设置服务的 profile（例如 headless）不会自动登记，文档提供等价的 patch 片段。
+- 不再挂载第二个 `llm-pi-ai` 实例：它会因重复声明内置 provider 目录而加载失败。
+- gateway 密钥由插件生成，通过 DSH 的凭据服务以 `POWERCONTEXT_DSH_GATEWAY_KEY` 保存。运行时修改进程环境变量对 DSH 无效，因为 DSH 读取的是启动时的环境快照。
+
+## 3. 按会话切换
+
+插件以每一步固定的模型选择为准：
+
+| 行为 | 选中 gateway 路由 | 选中其他路由 |
+| --- | --- | --- |
+| 插件的提示词时召回与注入 | 关闭 | 现有行为 |
+| 插件的提示词采集 | 关闭 | 现有行为 |
+| PowerContext MCP 工具 | 对该 Agent 隐藏 | 现有行为 |
+| 使用指引与 Skill | 关闭 | 现有行为 |
+| `X-PowerContext-Conversation-ID` / `X-PowerContext-Turn` 请求头 | 发送 | 不发送 |
+| `/pc` 命令、面板、Dashboard | 可用 | 可用 |
+
+实现约束：
+
+- DSH 在 `agent/pre-step` 之前就解析好这一步的工具集。因此工具的隐藏在 `agent/created` 时按 Agent 当前的模型选择执行，并在每个 pre-step 重新同步，供之后的步骤使用。
+- 会话中途切换模型后的第一步可能仍带着切换前的工具可见性；这是已知边界，见未决问题。
+- 插件曾注入过快照的会话切换到 gateway 路由时，历史中的 prepared-context 块会被 Core 拒绝。插件在切换时提示用户新建会话。
+- 现有的全局开关 `promptRecall` 和 `capturePrompts` 保留，用于用户自行部署 gateway 的场景。
+
+## 4. Scope
+
+插件把为当前工作目录解析出的 Scope 通过 `X-PowerContext-Scope-ID` 发送给 gateway，使 gateway 的召回与采集和 `/pc` 命令落在同一个 Scope。未解析出 Scope 时不发送请求头，gateway 使用其默认 Scope。gateway 的默认 Scope 设为 Server 的默认 Scope。
+
+## 5. 分发
+
+| 制品 | 渠道 | 说明 |
+| --- | --- | --- |
+| `powercontext-dsh` | npm | 现有发布作业；需要完成首次发布 |
+| `powercontext-gateway-<platform>-<arch>` | npm，作为插件的可选依赖 | 每个包只含一个可执行文件，约 10 MB；由包管理器按平台选择 |
+| Core 运行环境归档 | GitHub Release，首次使用时下载 | 自带解释器和依赖，用户不需要 Python、uv 或 Git |
+
+Core 运行环境复用托管资源生产器（`prepare_managed_resources.py` 与 `produce_managed_resources.py`）的产物。插件按固定清单中的地址和 SHA-256 下载并校验，解包到 PowerContext 数据目录下的按版本命名的子目录。渲染层不能提供下载地址、命令或安装路径。
+
+运行环境归档目前约 205 MB，解包后约 745 MB，其中解释器的共享库和可执行文件各有完整的重复拷贝（约 250 MB）。发布前应去除这些重复。
+
+## 6. 服务管理
+
+- `powercontext service` 的服务定义扩展为同时覆盖 gateway：gateway 与 Core 一起注册、启动和停止，使用组合部署方式连接 Core。
+- 插件启动时先探测 Core 和 gateway 的健康端点。两者都正常时不调用任何命令；`service status` 的启动开销约 4 秒，不放在快速路径上。
+- 探测失败时，插件读取 `service status --json`：未安装则在用户确认后 `install`；已安装、未运行且不是手动停止则 `start`；手动停止则只显示状态。
+- 服务定义绑定运行环境的绝对路径。升级运行环境后重新执行 `install`；需要数据库迁移时先完成迁移，再启动。
+- 面板的模型配置写入服务的环境文件（模式 0600）：生成模型、可选的 embedding 模型、gateway 的上游地址，以及 Core `inference.protection.targets` 中与之对应的目标。上游密钥通过环境文件传给服务，面板不回显。
+
+## 7. 与现有路径的关系
+
+- `powercontext setup dsh` 的源码安装路径保留，面向开发和调试。
+- 用户自行部署 gateway 的方式保留；插件检测到路由已由用户声明时不覆盖。
+- 默认注册的 MCP 工具集改为 `recommended` 档（[#2040](https://github.com/oceanbase/powercontext/issues/2040)），与本提案相互独立，可单独交付。
+
+## 8. 实施与验收
+
+建议按以下顺序交付，每一项独立可用：
+
+1. 完成 `powercontext-dsh` 的 npm 首次发布；文档在发布前以源码安装为推荐路径。
+2. 插件登记模型路由并按会话切换（依赖用户自行运行的 gateway）。
+3. 插件发送 Scope 请求头。
+4. gateway 的 npm 平台包；`powercontext service` 覆盖 gateway。
+5. Core 运行环境归档的发布，以及插件的引导安装。
+6. 面板的模型配置页。
+
+验收需要在真实 DSH 宿主上执行，并区分实际执行与夹具：
+
+- 选中 gateway 路由的新会话中，助手自己做出的决定能在另一个新会话中被召回，且召回来自 gateway 注入而非模型猜测。
+- 同一安装下，选中其他路由的会话保持现有行为，gateway 不收到请求。
+- 重复启动 DSH、同时运行多个 DSH 进程，服务的主进程不变。
+- 用户手动停止服务后，启动 DSH 不会恢复服务。
+- 卸载后用户的 profile 中没有残留的路由和凭据。
+
+## 9. 已有的验证证据
+
+以下结果来自一台 Linux x86_64 主机上的实际执行：DSH `0.2.2-rc.5`（headless 与 web profile）、PowerContext master `9e40f8996`、模型 `gpt-4.1-mini`（api.openai.com）。
+
+| 验证项 | 结果 |
+| --- | --- |
+| 插件路径下新会话召回助手的决定 | 未召回；Source 只有用户提示词 |
+| 经 gateway 的新会话召回助手的决定 | 召回正确；Source 为完整回合 |
+| 首个请求输入 token | 无插件 4,389；插件路径 34,432；gateway 路由 6,000–7,400 |
+| 通过设置服务登记路由 | 写入 profile 层，并与已有 provider 合并 |
+| 同一安装下按所选模型切换 | gateway 路由上插件不发召回与采集请求；其他路由上保持现有行为 |
+| 运行环境归档在 Linux 上的生产与冒烟 | 通过；Core 可在无系统 Python 的环境中启动 |
+| `powercontext service` 在 Linux 上的注册 | 重复 `start`/`install` 主进程不变；崩溃后自动恢复；手动停止被保留 |
+
+未验证：Windows 与 macOS；DSH Desktop；会话中途切换模型；真实的 npm 可选依赖安装；服务定义覆盖 gateway；除 `gpt-4.1-mini` 以外的模型。
+
+# Drawbacks
+
+- **需要上游模型的 API 密钥。** DSH 默认使用 DeepSeek 账号登录的官方模型，这类额度无法经过 gateway。只使用账号登录的用户不能使用这条路由。
+- **选中 gateway 路由时模型不能主动调用记忆工具。** 模型发起的搜索、显式记忆、交接和候选审查在该路由上不可用，用户通过 `/pc` 命令完成这些操作。
+- **Windows 上暂不可用。** gateway 依赖 Unix socket 和 Unix 信号，目前没有原生 Windows 可执行文件。
+- **首次准备需要下载较大的运行环境。**
+- **常驻服务。** 插件会在用户机器上注册一个登录时启动的用户服务，需要在面板中明确说明并取得确认。
+
+# Rationale and alternatives
+
+**为什么让模型请求经过 gateway，而不是在插件里补采集助手回复。** DSH 提供 `agent/assistant-stream` 事件，插件可以在本进程内读到助手输出。但这会在每个宿主的 hook 插件里各实现一遍回合采集，并且用不上 gateway 会话前缀上的抽取成本优化。该方案保留为账号登录用户的后备，见未来可能性。
+
+**为什么用模型路由而不是全局开关。** 路由让“是否使用 gateway”成为用户在模型选择器里的一次选择，可逐会话切换，也不要求重启 DSH。
+
+**为什么复用 `llm-pi-ai` 而不是自己注册适配器。** DSH 允许插件通过 `ctx.llm.registerAdapter` 注册适配器，但那要求插件自己实现协议转换、流式分片和回放状态。`llm-pi-ai` 已经支持手工声明的 OpenAI 兼容网关。
+
+**为什么统一由 `powercontext service` 管理，而不是由插件拉起子进程。** 插件拉起的子进程在多个 DSH 进程并存时没有明确的拥有者；Core 随 DSH 退出会让后台抽取没有机会完成；其他 Agent 的集成在 DSH 关闭时会失去 Core。常驻服务加“只确保运行”避免了这三个问题，并复用已有的崩溃恢复和显式停止语义。
+
+**为什么不使用独立的 Ops 工具包。** Ops 的价值在于 Server 解释器损坏时仍能修复，代价是再分发一份约 205 MB 的运行环境。本提案中插件承担下载、校验和解包，其余生命周期交给运行环境内的 `powercontext service`。
+
+# Prior art
+
+- Codex 与 OpenCode 的 gateway 接入：通过宿主配置把模型端点指向 gateway，gateway 路径不安装插件。
+- Desktop 的受管本地 Server：固定资源、摘要校验和用户服务注册。
+- DSH 自身的原生模块以 `node-addon-system-<platform>-<arch>` 形式按平台分发。
+
+# Unresolved questions
+
+- 会话中途切换模型后的第一步是否需要额外处理工具可见性，以及历史中带插件快照的会话切换到 gateway 路由时的提示方式。
+- DeepSeek 账号登录的模型能否通过订阅适配器经过 gateway。
+- gateway 的原生 Windows 支持由谁、在什么时间提供；在此之前 Windows 上是否隐藏这条路由。
+- 服务定义覆盖 gateway 时，gateway 与 Core 使用组合部署（UDS）还是回环 HTTP。
+- 多个上游模型：面板是否允许配置多个模型，以及一个 gateway 实例能否在同一条路由上服务它们。
+- 运行环境归档去重后的体积，以及是否需要国内镜像。
+- 小模型作为 Core 生成模型时的抽取质量：验证中同一回合陈述的三条事实只有两条被抽取为记忆。
+
+# Future possibilities
+
+- 为账号登录用户提供不经过 gateway 的完整回合采集：插件通过 `agent/assistant-stream` 读取助手输出并采集。
+- 在 gateway 路由上恢复一小组只读工具（例如搜索记忆），与 gateway 使用同一个 Scope。
+- 把同样的“模型路由 + 统一服务”模式推广到其他支持插件登记模型提供方的宿主。
