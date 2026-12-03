@@ -142,13 +142,20 @@ Core 运行环境复用托管资源生产器（`prepare_managed_resources.py` �
 - 服务定义绑定运行环境的绝对路径。升级运行环境后重新执行 `install`；需要数据库迁移时先完成迁移，再启动。
 - 面板的模型配置写入服务的环境文件（模式 0600）：生成模型、可选的 embedding 模型、gateway 的上游地址，以及 Core `inference.protection.targets` 中与之对应的目标。上游密钥通过环境文件传给服务，面板不回显。
 
-## 7. 与现有路径的关系
+## 7. 供应商、模型与保护模式
+
+- 一个 gateway 实例为每种协议配置一个上游地址（Chat Completions 一个，Responses 一个），或者配置一个订阅通道；订阅通道一次只能选一种，并取代上游的 API 密钥。首期面板只配置一个使用 API 密钥的供应商。
+- 同一供应商下可以登记多个模型。Core 保护模式为 `disabled` 时，gateway 按请求中的模型名转发，不限于某一个模型。
+- 本提案面向个人用户，只在 Core 默认的 `disabled` 保护模式下设计和验收。`enforcing` 模式要求为每个目标声明模型、窗口和缓存策略，属于团队部署的范畴，面板不生成这类配置，也不在该模式下提供这条路由。
+- 同时使用多个供应商需要多个 gateway 实例或 gateway 自身的改动，不在本提案范围内。
+
+## 8. 与现有路径的关系
 
 - `powercontext setup dsh` 的源码安装路径保留，面向开发和调试。
 - 用户自行部署 gateway 的方式保留；插件检测到路由已由用户声明时不覆盖。
 - 默认注册的 MCP 工具集改为 `recommended` 档（[#2040](https://github.com/oceanbase/powercontext/issues/2040)），与本提案相互独立，可单独交付。
 
-## 8. 实施与验收
+## 9. 实施与验收
 
 建议按以下顺序交付，每一项独立可用：
 
@@ -167,7 +174,7 @@ Core 运行环境复用托管资源生产器（`prepare_managed_resources.py` �
 - 用户手动停止服务后，启动 DSH 不会恢复服务。
 - 卸载后用户的 profile 中没有残留的路由和凭据。
 
-## 9. 已有的验证证据
+## 10. 已有的验证证据
 
 以下结果来自一台 Linux x86_64 主机上的实际执行：DSH `0.2.2-rc.5`（headless 与 web profile）、PowerContext master `9e40f8996`、模型 `gpt-4.1-mini`（api.openai.com）。
 
@@ -180,14 +187,15 @@ Core 运行环境复用托管资源生产器（`prepare_managed_resources.py` �
 | 同一安装下按所选模型切换 | gateway 路由上插件不发召回与采集请求；其他路由上保持现有行为 |
 | 运行环境归档在 Linux 上的生产与冒烟 | 通过；Core 可在无系统 Python 的环境中启动 |
 | `powercontext service` 在 Linux 上的注册 | 重复 `start`/`install` 主进程不变；崩溃后自动恢复；手动停止被保留 |
+| 一个 gateway 实例转发多个模型（保护模式 `disabled`） | `gpt-4.1-mini` 与 `gpt-4o-mini` 均转发成功 |
 
-未验证：Windows 与 macOS；DSH Desktop；会话中途切换模型；真实的 npm 可选依赖安装；服务定义覆盖 gateway；除 `gpt-4.1-mini` 以外的模型。
+未验证：Windows（含 WSL2）与 macOS；DSH Desktop；会话中途切换模型；真实的 npm 可选依赖安装；服务定义覆盖 gateway；DeepSeek 的 API 经 gateway 的 Chat Completions 路由；OpenAI 以外的供应商。
 
 # Drawbacks
 
-- **需要上游模型的 API 密钥。** DSH 默认使用 DeepSeek 账号登录的官方模型，这类额度无法经过 gateway。只使用账号登录的用户不能使用这条路由。
+- **需要上游模型的 API 密钥。** DSH 默认使用 DeepSeek 账号登录的官方模型。账号登录与 API 密钥使用同一个推理服务，区别只在凭据：前者发送登录 token，后者发送密钥。gateway 不读取 DSH 的登录 token，因此这类用户需要先在 DeepSeek 平台创建 API 密钥并填入面板。
 - **选中 gateway 路由时模型不能主动调用记忆工具。** 模型发起的搜索、显式记忆、交接和候选审查在该路由上不可用，用户通过 `/pc` 命令完成这些操作。
-- **Windows 上暂不可用。** gateway 依赖 Unix socket 和 Unix 信号，目前没有原生 Windows 可执行文件。
+- **Windows 上需要 WSL2。** gateway 依赖 Unix socket 和 Unix 信号，没有原生 Windows 可执行文件；按现有文档，gateway 和 Core 需要一起运行在 WSL2 中。首期不在 Windows 上自动安装和启动服务，文档提供 WSL2 中的手动步骤。
 - **首次准备需要下载较大的运行环境。**
 - **常驻服务。** 插件会在用户机器上注册一个登录时启动的用户服务，需要在面板中明确说明并取得确认。
 
@@ -212,10 +220,10 @@ Core 运行环境复用托管资源生产器（`prepare_managed_resources.py` �
 # Unresolved questions
 
 - 会话中途切换模型后的第一步是否需要额外处理工具可见性，以及历史中带插件快照的会话切换到 gateway 路由时的提示方式。
-- DeepSeek 账号登录的模型能否通过订阅适配器经过 gateway。
-- gateway 的原生 Windows 支持由谁、在什么时间提供；在此之前 Windows 上是否隐藏这条路由。
+- 是否为 DeepSeek 账号登录单独提供支持（gateway 增加 Messages 入口或专用通道），使这类用户不必创建 API 密钥。这项工作独立于本提案。
+- Windows 上由插件在 WSL2 中自动安装和启动服务的做法，以及 WSL2 与 Windows 上的 DSH 之间的回环访问是否可靠。
 - 服务定义覆盖 gateway 时，gateway 与 Core 使用组合部署（UDS）还是回环 HTTP。
-- 多个上游模型：面板是否允许配置多个模型，以及一个 gateway 实例能否在同一条路由上服务它们。
+- 是否需要同时配置多个供应商，以及由多个 gateway 实例还是由 gateway 的路由能力来支持。
 - 运行环境归档去重后的体积，以及是否需要国内镜像。
 - 小模型作为 Core 生成模型时的抽取质量：验证中同一回合陈述的三条事实只有两条被抽取为记忆。
 
