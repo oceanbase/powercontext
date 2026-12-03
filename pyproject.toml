@@ -199,6 +199,7 @@ notebooks = [
     "playwright>=1.64,<2",
 ]
 knowledge-base-tests = ["playwright>=1.64,<2"]
+website-tests = ["playwright>=1.64,<2"]
 dev = [
     "powercontext[source-images]",
     "powercontext[code]",

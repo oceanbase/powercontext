@@ -28,7 +28,7 @@ Repeated launches activate the existing window for this channel. Profile storage
 
 ## Build on Windows
 
-Use Windows 11 x64, Visual Studio C++ Build Tools with a Windows SDK, Node **24.14.1**, pnpm **11.13.1**, Rust **1.95.0 MSVC**, **JDK 11 or newer with `java` available on `PATH`**, and WebView2. `desktop/.mise.toml`, `rust-toolchain.toml`, `pnpm-lock.yaml` and `src-tauri/Cargo.lock` pin the tools and dependencies independently of Python and the website.
+Use Windows 11 x64, Visual Studio C++ Build Tools with a Windows SDK, Node **24.14.1**, pnpm **11.13.1**, Rust **1.95.0 MSVC**, **JDK 11 or newer with `java` available on `PATH`**, and Evergreen WebView2. The frontend's Windows build target is Edge 111, corresponding to the Chromium 111 baseline of Tailwind CSS v4. `desktop/.mise.toml`, `rust-toolchain.toml`, `pnpm-lock.yaml` and `src-tauri/Cargo.lock` pin the tools and dependencies independently of Python and the website.
 
 The OpenAPI Generator used by `generate` and `generate:check` runs on Java. On the first run, `openapi-generator-cli` may download the pinned generator JAR from Maven Central, so the first generation or drift check requires network access. Subsequent runs can reuse the downloaded JAR.
 
@@ -67,7 +67,7 @@ Confirm the connection, then use the space menu in the top bar to select an auth
 
 ## Save, search, and read a memory
 
-In **Memories**, choose **Record memory** and review the service and space before saving. Enter a keyword to search the selected space. The service returns at most ten matches. Open a result to read the exact version it names. If a save has an unknown outcome, search the original space to check whether it was recorded before trying again.
+In **Memories**, choose **Record memory** and review the service and space before saving. Enter a keyword to search the selected space. The service returns at most ten matches. Open a result to read the exact version it names. Use **Copy content** to copy its text and **Memory sources** to see any attached references. Expand **Revision details** and choose **Copy citation** to copy the artifact family, ID, and revision as JSON. If a save has an unknown outcome, search the original space to check whether it was recorded before trying again.
 
 ## Explicit readiness and connection identity
 
@@ -148,7 +148,11 @@ With a matching client contract, `sqlite-atomic-112db11e-v1` and `sqlite-atomic-
 
 ## Build on macOS
 
-Use macOS 12 or later, Xcode Command Line Tools (`xcode-select --install`), Node **24.14.1**,
+The Desktop app requires macOS 15.0 or later. Its frontend targets the
+[Safari 18 WebKit generation](https://webkit.org/blog/15865/webkit-features-in-safari-18-0/) included in
+macOS 15.0, which meets [Tailwind CSS v4's Safari 16.4 baseline](https://tailwindcss.com/docs/compatibility#browser-support).
+
+For development, use macOS 15.0 or later, Xcode Command Line Tools (`xcode-select --install`), Node **24.14.1**,
 pnpm **11.13.1**, Rust **1.95.0**, and **JDK 11 or newer with `java` available on `PATH`**.
 Build on the target architecture (Apple Silicon or Intel).
 
@@ -174,3 +178,5 @@ in the app first if their credentials must also be deleted.
 Builds are unsigned internal previews. Developer ID signing, notarization, clean-machine Gatekeeper,
 accessibility, actual IME input and installed-app Keychain prompts require separate qualification.
 The macOS CI jobs test Apple Silicon and Intel builds; their existence is not evidence of a passed run.
+See the [macOS qualification procedure](../docs/en/development/desktop-delivery-plan.md#macos-internal-preview)
+for installed checks on the minimum version under [#2109](https://github.com/oceanbase/powercontext/issues/2109).

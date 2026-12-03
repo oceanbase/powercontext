@@ -397,6 +397,29 @@ def test_website_build_uses_the_standard_internal_runner():
     assert "powercontext-ci-standard" in runs_on
 
 
+def test_website_browser_regressions_require_the_export_and_preserve_evidence():
+    job = workflow("master.yml")["jobs"]["check-website"]
+    steps = job["steps"]
+    python = next(step for step in steps if step.get("uses") == "./.github/actions/setup-python-env")
+    assert python["with"]["sync-args"] == "--group website-tests"
+    build = next(step for step in steps if step.get("run") == "make docs-test")
+    browser = next(step for step in steps if step.get("uses") == "./.github/actions/setup-playwright")
+    regressions = next(step for step in steps if "test_homepage_browser.py" in step.get("run", ""))
+    assert steps.index(build) < steps.index(browser) < steps.index(regressions)
+    assert regressions["env"]["POWERCONTEXT_TEST_HOMEPAGE_BROWSER"] == "1"
+    assert "uv run --no-sync pytest" in regressions["run"]
+    assert "--junitxml" in regressions["run"]
+    for step in (build, browser, regressions):
+        assert "if" not in step
+        assert not step.get("continue-on-error")
+    report = next(step for step in steps if step.get("id") == "homepage-browser-evidence")
+    assert report["if"] == "!cancelled() && steps.homepage-browser.outcome != 'skipped'"
+    assert report["uses"] == "./.github/actions/upload-ci-diagnostics"
+    assert {"trace.zip", "homepage.png", "homepage-browser.xml"} <= {
+        Path(path).name for path in report["with"]["path"].splitlines()
+    }
+
+
 def test_all_end_to_end_suites_have_extended_timeout():
     timeout = workflow("master.yml")["jobs"]["tests"]["timeout-minutes"]
     assert timeout == "${{ matrix.suite == 'e2e' && 90 || 75 }}"

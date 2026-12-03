@@ -23,12 +23,22 @@ from hashlib import sha256
 import pytest
 from sqlalchemy import func, select
 
+from powercontext.artifacts.search import ArtifactSearchExecutionContext
 from powercontext.builtin.artifacts.atomic_memory.extraction import AtomicMemoryCandidate, AtomicMemoryExtractionOutput
 from powercontext.builtin.artifacts.atomic_memory.processing import (
     AtomicMemoryBlockNotFoundError,
     AtomicMemoryBlockSourceIneligibleError,
     AtomicMemoryInputBudgetError,
 )
+from powercontext.builtin.authz import (
+    AccessAuditContext,
+    AccessDeniedError,
+    AccessRole,
+    CreateBinding,
+    PrincipalRef,
+    ResourceRef,
+)
+from powercontext.builtin.authz.composition import open_builtin_access_control
 from powercontext.builtin.inference import GenerationResult, TokenEstimator, character_token_estimator
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.seekdb import SeekDBConfig
@@ -187,6 +197,148 @@ def test_block_survives_flush_capture_restart_and_recovers_without_duplicate_pub
             memory = runtime.atomic_memory.for_scope(scope)
             assert await memory.retry(block.block_id) == accepted[0]
             assert await memory.get_block(block.block_id) == accepted[0].block
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("block_state", ["unaccepted", "accepted", "missing", "cross_scope"])
+def test_embedded_retry_authorizes_lookup_and_receipt_replay(tmp_path, block_state):
+    async def scenario():
+        config = _config(tmp_path / "recovery.db")
+        extractor = _Extractor()
+        admin = PrincipalRef(type="service", id="recovery-admin")
+        reader = PrincipalRef(type="user", id="receipt-reader")
+        audit = AccessAuditContext(transport="background", operation="retry-authorization-test")
+        async with open_builtin_runtime(config, candidate_pipeline=atomic_memory_pipeline(extractor)) as runtime:
+            assert runtime.atomic_memory is not None and runtime._atomic_memory_recovery is not None
+            scope = await _scope(runtime, "protected")
+            memory = runtime.atomic_memory.for_scope(scope)
+            await _oversized(runtime, scope)
+            with pytest.raises(ArtifactProcessingBlockedError):
+                await memory.flush(limit=1)
+            block = (await memory.processing_status()).block
+            assert block is not None
+            target_scope = await _scope(runtime, "other") if block_state == "cross_scope" else scope
+            target = runtime.atomic_memory.for_scope(target_scope)
+            block_id = "missing-block" if block_state == "missing" else block.block_id
+            processor = runtime._atomic_memory_recovery.processor
+            receipt = None
+            if block_state == "accepted":
+                processor.config = replace(processor.config, input_tokens_limit=100000)
+                receipt = await memory.retry(block_id)
+                processor.config = replace(processor.config, input_tokens_limit=4000)
+                processor.pipeline = None
+            async with open_builtin_access_control(config.database, bootstrap_administrators=(admin,)) as access:
+                binding = await access.create_binding(
+                    admin,
+                    CreateBinding(
+                        subject=reader,
+                        resource=ResourceRef.scope(target_scope),
+                        role=AccessRole.SCOPE_VIEWER,
+                        idempotency_key="receipt-read",
+                    ),
+                    context=audit,
+                )
+                context = ArtifactSearchExecutionContext(principal=reader, access=access, audit=audit)
+                if block_state == "accepted":
+                    # Replay requires read, but not create, Source preflight or a generator.
+                    assert receipt is not None
+                    assert await target.retry(block_id, context=context) == receipt
+                elif block_state in {"missing", "cross_scope"}:
+                    with pytest.raises(AtomicMemoryBlockNotFoundError):
+                        await target.retry(block_id, context=context)
+                before = await memory.get_block(block.block_id)
+                async with runtime.primary_database.transaction() as connection:
+                    intent = await ArtifactProcessingIntentRepository().load(
+                        connection, scope, SOURCE_WINDOW_TRIGGER_NAME
+                    )
+                await access.revoke_binding(
+                    admin,
+                    binding.binding_id,
+                    expected_version=binding.version,
+                    idempotency_key="revoke-receipt-read",
+                    context=audit,
+                )
+                with pytest.raises(AccessDeniedError):
+                    await target.retry(block_id, context=context)
+                assert await memory.get_block(block.block_id) == before
+                assert (await memory.cursor()).sequence == 0
+                async with runtime.primary_database.transaction() as connection:
+                    assert (
+                        await ArtifactProcessingIntentRepository().load(connection, scope, SOURCE_WINDOW_TRIGGER_NAME)
+                        == intent
+                    )
+                assert not extractor.requests
+
+    asyncio.run(scenario())
+
+
+def test_retry_rechecks_read_access_before_returning_a_concurrent_receipt(tmp_path, monkeypatch):
+    async def scenario():
+        config = _config(tmp_path / "concurrent-recovery.db")
+        extractor = _Extractor()
+        admin = PrincipalRef(type="service", id="recovery-admin")
+        caller = PrincipalRef(type="user", id="recoverer")
+        audit = AccessAuditContext(transport="background", operation="concurrent-retry-authorization-test")
+        async with open_builtin_runtime(config, candidate_pipeline=atomic_memory_pipeline(extractor)) as runtime:
+            assert runtime.atomic_memory is not None and runtime._atomic_memory_recovery is not None
+            scope = await _scope(runtime, "concurrent-receipt")
+            memory = runtime.atomic_memory.for_scope(scope)
+            await _oversized(runtime, scope)
+            with pytest.raises(ArtifactProcessingBlockedError):
+                await memory.flush(limit=1)
+            block = (await memory.processing_status()).block
+            assert block is not None
+            processor = runtime._atomic_memory_recovery.processor
+            processor.config = replace(processor.config, input_tokens_limit=100000)
+            async with open_builtin_access_control(config.database, bootstrap_administrators=(admin,)) as access:
+                binding = await access.create_binding(
+                    admin,
+                    CreateBinding(
+                        subject=caller,
+                        resource=ResourceRef.scope(scope),
+                        role=AccessRole.SCOPE_CONTRIBUTOR,
+                        idempotency_key="recovery-contribute",
+                    ),
+                    context=audit,
+                )
+                context = ArtifactSearchExecutionContext(principal=caller, access=access, audit=audit)
+                original = processor._extraction_input
+                receipt = None
+                intent = None
+
+                async def accept_and_revoke(*args):
+                    nonlocal receipt, intent
+                    value = await original(*args)
+                    # Another request accepts after this request's read transaction.
+                    patch.setattr(processor, "_extraction_input", original)
+                    receipt = await memory.retry(block.block_id)
+                    async with runtime.primary_database.transaction() as connection:
+                        intent = await ArtifactProcessingIntentRepository().load(
+                            connection, scope, SOURCE_WINDOW_TRIGGER_NAME
+                        )
+                    await access.revoke_binding(
+                        admin,
+                        binding.binding_id,
+                        expected_version=binding.version,
+                        idempotency_key="revoke-during-preflight",
+                        context=audit,
+                    )
+                    return value
+
+                with monkeypatch.context() as patch:
+                    patch.setattr(processor, "_extraction_input", accept_and_revoke)
+                    with pytest.raises(AccessDeniedError):
+                        await memory.retry(block.block_id, context=context)
+                assert receipt is not None and intent is not None
+                assert await memory.get_block(block.block_id) == receipt.block
+                assert (await memory.cursor()).sequence == 0
+                async with runtime.primary_database.transaction() as connection:
+                    assert (
+                        await ArtifactProcessingIntentRepository().load(connection, scope, SOURCE_WINDOW_TRIGGER_NAME)
+                        == intent
+                    )
+                assert not extractor.requests
 
     asyncio.run(scenario())
 

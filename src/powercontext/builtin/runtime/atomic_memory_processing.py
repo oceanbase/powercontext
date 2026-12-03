@@ -253,10 +253,11 @@ class AtomicMemorySourceWindowProcessor:
     async def retry_block(self, scope_id, block_id, *, context=None) -> AtomicMemoryRetryResult:
         async with deferred_decision_audit(context):
             async with self.application.database.transaction() as connection:
+                # Receipt replay still requires read access, including exact-ID lookup.
+                await self.application.security.authorize(connection, scope_id, context, "read")
                 block = await get_memory_block(connection, scope_id, SOURCE_WINDOW_TRIGGER_NAME, block_id)
                 if block.retried_at is not None:
                     return AtomicMemoryRetryResult(block=block)
-                await self.application.security.authorize(connection, scope_id, context, "read")
                 cursor = await self.cursors.load(connection, scope_id, SOURCE_WINDOW_TRIGGER_NAME)
                 if cursor is None or cursor.cursor.sequence != block.source_after:
                     raise AtomicMemoryBlockConflictError
@@ -269,6 +270,7 @@ class AtomicMemorySourceWindowProcessor:
                 self._require_budget(self.pipeline, value, "atomic_memory.extract")
                 async with self.application.database.transaction() as connection:
                     await lock_memory_frontier(connection, scope_id)
+                    await self.application.security.authorize(connection, scope_id, context, "read")
                     # A concurrent accepted retry returns its original receipt, even
                     # if another Worker has already advanced the frontier.
                     block = await get_memory_block(connection, scope_id, SOURCE_WINDOW_TRIGGER_NAME, block_id)
