@@ -30,7 +30,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Brain, CircleCheck, Home, Server, Settings } from "lucide-react";
 import { messages, type Language } from "./messages";
 import { desktopApi } from "../shared/ipc";
-import type { DesktopState } from "../generated/ipc";
+import type { DesktopState, ProfileView } from "../generated/ipc";
 import logo from "../../../src-tauri/icons/brand.png";
 
 import { TopBar } from "./TopBar";
@@ -213,7 +213,8 @@ export function App() {
   const [quickConnect, setQuickConnect] = useState<{
     dialog: { fromServices: boolean; open: boolean; pending: boolean } | null;
     result: QuickConnectResult | null;
-  }>({ dialog: null, result: null });
+    retryProfile: ProfileView | null;
+  }>({ dialog: null, result: null, retryProfile: null });
   const quickConnectInFlight = useRef(false);
   const quickConnectDialog = quickConnect.dialog;
   const quickConnectPending = quickConnectDialog?.pending ?? false;
@@ -287,21 +288,26 @@ export function App() {
       focused instanceof HTMLElement && focused !== document.body
         ? focused
         : null;
-    setQuickConnect({
+    setQuickConnect((current) => ({
+      ...current,
       dialog: {
         fromServices: page === "connections",
         open: true,
         pending: false,
       },
       result: null,
-    });
+    }));
   }
   function startQuickConnect() {
     quickConnectInFlight.current = true;
     setNativeError(null);
     setQuickConnect((current) =>
       current.dialog
-        ? { dialog: { ...current.dialog, pending: true }, result: null }
+        ? {
+            ...current,
+            dialog: { ...current.dialog, pending: true },
+            result: null,
+          }
         : current,
     );
   }
@@ -316,13 +322,18 @@ export function App() {
   function finishQuickConnect(result: QuickConnectResult) {
     quickConnectInFlight.current = false;
     setQuickConnect((current) => {
+      const retryProfile = result.kind === "error" ? result.savedProfile : null;
       if (result.kind === "error" && current.dialog?.open)
-        return { ...current, dialog: { ...current.dialog, pending: false } };
-      return { dialog: null, result };
+        return {
+          ...current,
+          dialog: { ...current.dialog, pending: false },
+          retryProfile,
+        };
+      return { dialog: null, result, retryProfile };
     });
   }
   function openLocalServer() {
-    if (!quickConnectPending) setDeploymentOpen(true);
+    if (!contextSwitchPending) setDeploymentOpen(true);
   }
   async function restoreSavedContext(next: DesktopState) {
     if (next.active?.scope || next.profiles.length === 0) return next;
@@ -674,7 +685,33 @@ export function App() {
             </PageFeedback>
           )}
           {quickConnect.result?.kind === "error" && (
-            <PageFeedback kind="error" title={t.quickConnectFailed}>
+            <PageFeedback
+              kind="error"
+              title={t.quickConnectFailed}
+              action={
+                <>
+                  <Button
+                    variant="outline"
+                    disabled={contextSwitchPending}
+                    onClick={() => void openQuickConnect()}
+                  >
+                    {t.retryQuickConnect}
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    onClick={() => {
+                      heading.current?.focus();
+                      setQuickConnect((current) => ({
+                        ...current,
+                        result: null,
+                      }));
+                    }}
+                  >
+                    {t.dismissQuickConnectError}
+                  </Button>
+                </>
+              }
+            >
               <p>{connectionError(quickConnect.result.cause, language)}</p>
             </PageFeedback>
           )}
@@ -874,6 +911,7 @@ export function App() {
         <QuickConnectDialog
           open={quickConnectDialog.open}
           state={displayedDesktop}
+          initialProfile={quickConnect.retryProfile}
           language={language}
           onState={(next) => receiveState(next, true)}
           preview={previewMode}

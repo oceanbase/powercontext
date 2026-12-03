@@ -39,6 +39,8 @@ export const messages = {
     prepareServerConnect:
       "准备完成后，连接已有 Server，保存配置并显式激活，再选择精确 Scope。Desktop 不会自动连接或恢复 Scope。",
     quickConnectFailed: "连接失败",
+    retryQuickConnect: "重试连接",
+    dismissQuickConnectError: "关闭错误提示",
     quickConnectSucceeded: (name: string) => `已连接到 ${name}`,
     closeNotification: "关闭通知",
     connectionUpdating: "正在更新连接状态…",
@@ -248,6 +250,8 @@ export const messages = {
     prepareServerConnect:
       "When ready, connect the existing Server, save and explicitly activate its profile, then select an exact Scope. Desktop does not automatically connect or restore a Scope.",
     quickConnectFailed: "Connection failed",
+    retryQuickConnect: "Retry connection",
+    dismissQuickConnectError: "Dismiss error",
     quickConnectSucceeded: (name: string) => `Connected to ${name}`,
     closeNotification: "Close notification",
     connectionUpdating: "Updating connection state…",

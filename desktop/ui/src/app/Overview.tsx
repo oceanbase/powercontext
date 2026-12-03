@@ -766,11 +766,12 @@ function FirstRunHome(props: Props) {
 
 export type QuickConnectResult =
   | { kind: "success"; name: string }
-  | { kind: "error"; cause: unknown };
+  | { kind: "error"; cause: unknown; savedProfile: ProfileView | null };
 
 export function QuickConnectDialog({
   open,
   state,
+  initialProfile,
   language,
   onState,
   preview = false,
@@ -783,6 +784,7 @@ export function QuickConnectDialog({
   title,
 }: Pick<Props, "state" | "language" | "preview"> & {
   open: boolean;
+  initialProfile: ProfileView | null;
   onState: (state: DesktopState) => boolean;
   submitDisabled: boolean;
   busy: boolean;
@@ -793,37 +795,58 @@ export function QuickConnectDialog({
   title?: string;
 }) {
   const [error, setError] = useState<unknown>(null);
-  const [name, setName] = useState("");
-  const [endpoint, setEndpoint] = useState("http://127.0.0.1:8000");
-  const [authentication, setAuthentication] =
-    useState<Authentication>("bearer");
-  const [compatibility, setCompatibility] = useState("");
+  const [name, setName] = useState(initialProfile?.name ?? "");
+  const [endpoint, setEndpoint] = useState(
+    initialProfile?.endpoint ?? "http://127.0.0.1:8000",
+  );
+  const [authentication, setAuthentication] = useState<Authentication>(
+    initialProfile?.authentication ?? "bearer",
+  );
+  const [compatibility, setCompatibility] = useState(
+    initialProfile?.compatibility ?? "",
+  );
   const [credential, setCredential] = useState("");
-  const [storage, setStorage] = useState<StorageChoice>("persistent");
-  const [savedProfile, setSavedProfile] = useState<ProfileView | null>(null);
+  const [storage, setStorage] = useState<StorageChoice>(
+    initialProfile?.credentialState === "session_only"
+      ? "session_only"
+      : "persistent",
+  );
+  const [savedProfile, setSavedProfile] = useState(initialProfile);
   const submitting = useRef(false);
   const [credentialVisible, setCredentialVisible] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const zh = language === "zh";
   const t = connectionMessages[language];
   const dialogTitle = title ?? (zh ? "连接服务" : "Connect service");
+  const connectionName = name.trim();
+  // Reuse the failed attempt's identity only when retrying its name. A new
+  // name must not rename or overwrite the saved profile.
+  const retryProfile =
+    savedProfile?.name === connectionName ? savedProfile : null;
   const duplicate = state?.profiles.some(
     (profile) =>
-      profile.id !== savedProfile?.id && profile.name.trim() === name.trim(),
+      profile.id !== retryProfile?.id && profile.name.trim() === connectionName,
   );
-  const requiresCredential = authentication === "bearer";
+  const usesCredential = authentication === "bearer";
+  const canKeepCredential =
+    usesCredential &&
+    retryProfile?.authentication === authentication &&
+    retryProfile.endpoint === endpoint.trim() &&
+    (retryProfile.credentialState === "stored" ||
+      retryProfile.credentialState === "session_only");
+  const needsCredential = usesCredential && !canKeepCredential;
   const profiles =
     state?.compatibilityProfiles.filter(
       (profile) =>
         profile.contractSha256 === contractSha256 ||
-        (requiresCredential &&
+        (usesCredential &&
           profile.authenticatedClients?.includes(contractSha256)),
     ) ?? [];
   const qualified = profiles.some((profile) => profile.id === compatibility);
   const fieldErrors = {
     name: submitted && !name.trim(),
     endpoint: submitted && !endpoint.trim(),
-    credential: submitted && requiresCredential && !credential.trim(),
+    credential: submitted && needsCredential && !credential.trim(),
     compatibility: submitted && !preview && !qualified,
   };
 
@@ -832,7 +855,7 @@ export function QuickConnectDialog({
     if (
       !name.trim() ||
       !endpoint.trim() ||
-      (requiresCredential && !credential.trim()) ||
+      (needsCredential && !credential.trim()) ||
       (!preview && !qualified)
     ) {
       setSubmitted(true);
@@ -847,8 +870,7 @@ export function QuickConnectDialog({
     submitting.current = true;
     onStart();
     setError(null);
-    const connectionName = name.trim();
-    let attemptedProfileId = savedProfile?.id;
+    let attemptedProfile = retryProfile;
     try {
       if (preview) {
         if (
@@ -866,21 +888,24 @@ export function QuickConnectDialog({
         return;
       }
       const saved = await desktopApi.save({
-        id: savedProfile?.id ?? null,
-        revision: savedProfile?.revision ?? null,
+        id: retryProfile?.id ?? null,
+        revision: retryProfile?.revision ?? null,
         name: connectionName,
         endpoint: endpoint.trim(),
         authentication,
         caPem: null,
         compatibility,
-        keepCredential: false,
-        credential: requiresCredential ? { secret: credential, storage } : null,
+        keepCredential: canKeepCredential && !credential.trim(),
+        credential:
+          usesCredential && credential.trim()
+            ? { secret: credential, storage }
+            : null,
       });
       const profile = saved.profiles.find(
         (candidate) => candidate.name === connectionName,
       );
       if (!profile) throw { code: "not_found" };
-      attemptedProfileId = profile.id;
+      attemptedProfile = profile;
       setSavedProfile(profile);
       const checked = await desktopApi.check(profile.id, true);
       if (
@@ -911,7 +936,7 @@ export function QuickConnectDialog({
           const active = next.active;
           onState(
             active &&
-              active.connectionId === attemptedProfileId &&
+              active.connectionId === attemptedProfile?.id &&
               !active.scope
               ? { ...next, active: null }
               : next,
@@ -919,7 +944,7 @@ export function QuickConnectDialog({
         });
       }
       setError(cause);
-      onResult({ kind: "error", cause });
+      onResult({ kind: "error", cause, savedProfile: attemptedProfile });
     } finally {
       submitting.current = false;
     }
@@ -1064,7 +1089,7 @@ export function QuickConnectDialog({
                   )}
                 </Field>
               )}
-              {requiresCredential && (
+              {usesCredential && (
                 <Field>
                   <FieldLabel>
                     {zh ? "凭据" : "Credential"}
@@ -1113,6 +1138,13 @@ export function QuickConnectDialog({
                       </Button>
                     </span>
                   </FieldLabel>
+                  {canKeepCredential && (
+                    <FieldDescription>
+                      {zh
+                        ? "留空以使用已保存的凭据"
+                        : "Leave blank to use the saved credential."}
+                    </FieldDescription>
+                  )}
                   {fieldErrors.credential && (
                     <FieldError id="connection-credential-error">
                       {zh ? "请输入凭据" : "Enter a credential"}
@@ -1120,27 +1152,33 @@ export function QuickConnectDialog({
                   )}
                 </Field>
               )}
-              {requiresCredential && !preview && (
-                <Field>
-                  <FieldLabel htmlFor="quick-connection-storage">
-                    {t.storage}
-                  </FieldLabel>
-                  <Select
-                    value={storage}
-                    onValueChange={(value) =>
-                      setStorage(value as StorageChoice)
-                    }
-                  >
-                    <SelectTrigger id="quick-connection-storage">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="persistent">{t.persistent}</SelectItem>
-                      <SelectItem value="session_only">{t.session}</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </Field>
-              )}
+              {usesCredential &&
+                !preview &&
+                (!canKeepCredential || credential.trim()) && (
+                  <Field>
+                    <FieldLabel htmlFor="quick-connection-storage">
+                      {t.storage}
+                    </FieldLabel>
+                    <Select
+                      value={storage}
+                      onValueChange={(value) =>
+                        setStorage(value as StorageChoice)
+                      }
+                    >
+                      <SelectTrigger id="quick-connection-storage">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="persistent">
+                          {t.persistent}
+                        </SelectItem>
+                        <SelectItem value="session_only">
+                          {t.session}
+                        </SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </Field>
+                )}
             </fieldset>
           </DialogBody>
           <DialogFooter>
