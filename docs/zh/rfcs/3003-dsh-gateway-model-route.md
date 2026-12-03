@@ -1,12 +1,12 @@
 ---
-title: "RFC 0000: 在 DSH 中以模型路由接入 PowerContext gateway"
+title: "RFC 3003: 在 DSH 中以模型路由接入 PowerContext gateway"
 description: 让 DSH 用户只安装一个插件，就能通过可选择的模型路由使用 gateway 的完整回合采集与召回的设计提案。
 ---
 
 - Proposal Name: `dsh_gateway_model_route`
 - Start Date: 2026-12-03
 - Status: 提案
-- RFC PR: 待分配
+- RFC PR: [oceanbase/powercontext#3003](https://github.com/oceanbase/powercontext/pull/3003)
 - Tracking Issue: 待创建
 - Related RFCs: [RFC 2199](2199-powercontext-gateway.md)、[RFC 2086](2086-core-inference-gates-and-optional-gateway.md)、[RFC 2528](2528-dsh-plugin-ui-and-agent-handoff.md) 和 [RFC 1892](1892-script-installation.md)
 - Related Issues: [#2996](https://github.com/oceanbase/powercontext/issues/2996)、[#2040](https://github.com/oceanbase/powercontext/issues/2040)

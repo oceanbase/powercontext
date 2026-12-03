@@ -1,12 +1,12 @@
 ---
-title: "RFC 0000: Reach the PowerContext gateway from DSH through a model route"
+title: "RFC 3003: Reach the PowerContext gateway from DSH through a model route"
 description: A design proposal that lets DSH users install one plugin and use the gateway's whole-turn capture and recall through a selectable model route.
 ---
 
 - Proposal Name: `dsh_gateway_model_route`
 - Start Date: 2026-12-03
 - Status: Proposed
-- RFC PR: to be assigned
+- RFC PR: [oceanbase/powercontext#3003](https://github.com/oceanbase/powercontext/pull/3003)
 - Tracking Issue: to be created
 - Related RFCs: [RFC 2199](2199-powercontext-gateway.md), [RFC 2086](2086-core-inference-gates-and-optional-gateway.md), [RFC 2528](2528-dsh-plugin-ui-and-agent-handoff.md) and [RFC 1892](1892-script-installation.md)
 - Related Issues: [#2996](https://github.com/oceanbase/powercontext/issues/2996), [#2040](https://github.com/oceanbase/powercontext/issues/2040)
