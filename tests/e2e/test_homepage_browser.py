@@ -34,10 +34,7 @@ from threading import Thread
 import pytest
 
 REQUIRED = os.environ.get("POWERCONTEXT_TEST_HOMEPAGE_BROWSER") == "1"
-if REQUIRED:
-    playwright = import_module("playwright.sync_api")
-else:
-    playwright = pytest.importorskip("playwright.sync_api")
+playwright = import_module("playwright.sync_api") if REQUIRED else pytest.importorskip("playwright.sync_api")
 
 
 @pytest.fixture(scope="module")
