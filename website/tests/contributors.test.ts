@@ -45,6 +45,13 @@ test('published identities have stable, distinct cards and attributed records', 
   }
 });
 
+test('card numbers follow the date of the first contribution across all profiles', () => {
+  const dates = [...contributors]
+    .sort((left, right) => Number(left.serial) - Number(right.serial))
+    .map((person) => getContributor(person.login)!.history.at(-1)!.date);
+  assert.deepEqual(dates, [...dates].sort());
+});
+
 test('cards preserve role precedence, issue attribution, representative work and Unicode URLs', () => {
   assert.equal(getContributor('AlexStocks')?.summary.role, 'PMC');
   assert.equal(getContributor('PsiACE')?.summary.role, 'Maintainer');
