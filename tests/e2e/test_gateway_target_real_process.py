@@ -29,6 +29,7 @@ from pathlib import Path
 import httpx
 import pytest
 import uvicorn
+from pydantic import SecretStr
 
 from powercontext.builtin.authz.composition import open_builtin_access_control
 from powercontext.builtin.inference.privacy import InferenceProtectionConfig, UpstreamProfile
@@ -396,8 +397,8 @@ async def test_gateway_starts_without_a_core_token():
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("shared_credentials", [False, True])
-async def test_legacy_real_core_keeps_model_routes_and_uds_forwarding(tmp_path, shared_credentials):
+@pytest.mark.parametrize("configuration", ["without-token", "shared-token", "colon-token", "default-chat"])
+async def test_legacy_real_core_keeps_model_routes_and_uds_forwarding(tmp_path, configuration):
     received: list[bytes] = []
 
     async def upstream(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -409,12 +410,17 @@ async def test_legacy_real_core_keeps_model_routes_and_uds_forwarding(tmp_path, 
         writer.close()
         await writer.wait_closed()
 
-    provider = await asyncio.start_server(upstream, "127.0.0.1", 0)
+    default_chat = configuration == "default-chat"
+    core_token = "legacy:core-token" if configuration == "colon-token" else None
+    provider = await asyncio.start_server(upstream, "127.0.0.1", 9000 if default_chat else 0)
     provider_port = provider.sockets[0].getsockname()[1]
     original = _settings(tmp_path)
     settings = original.model_copy(
         update={
             "access": original.access.model_copy(update={"mode": "disabled"}),
+            "auth": original.auth.model_copy(
+                update={"enabled": bool(core_token), "token": SecretStr(core_token or "")}
+            ),
             "inference": InferenceConfig(
                 protection=InferenceProtectionConfig(
                     mode="disabled",
@@ -445,7 +451,10 @@ async def test_legacy_real_core_keeps_model_routes_and_uds_forwarding(tmp_path, 
                 await asyncio.sleep(0.05)
             assert core.started
             async with httpx.AsyncClient(
-                transport=httpx.AsyncHTTPTransport(uds=uds), base_url="http://core", trust_env=False
+                transport=httpx.AsyncHTTPTransport(uds=uds),
+                base_url="http://core",
+                headers={"Authorization": f"Bearer {core_token}"} if core_token else {},
+                trust_env=False,
             ) as core_client:
                 scope = await _create_scope(core_client, "gateway-legacy-compatible")
             gateway_port = _free_port()
@@ -464,7 +473,12 @@ async def test_legacy_real_core_keeps_model_routes_and_uds_forwarding(tmp_path, 
                 "PC_GATEWAY_UPSTREAM_URL_RESPONSES": f"http://127.0.0.1:{provider_port}/v1/responses",
                 "PC_GATEWAY_UPSTREAM_API_KEY": "provider-key",
             })
-            if shared_credentials:
+            if default_chat:
+                del environment["PC_GATEWAY_UPSTREAM_URL_CHAT"]
+                del environment["PC_GATEWAY_UPSTREAM_URL_RESPONSES"]
+            if core_token:
+                environment["PC_GATEWAY_CORE_TOKEN"] = core_token
+            if configuration == "shared-token":
                 environment["PC_GATEWAY_CORE_TOKEN"] = "gateway-key"  # noqa: S105 - synthetic shared legacy credential
             process = await asyncio.create_subprocess_exec(
                 str(GATEWAY_BINARY),
@@ -476,7 +490,7 @@ async def test_legacy_real_core_keeps_model_routes_and_uds_forwarding(tmp_path, 
             async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{gateway_port}", trust_env=False) as client:
                 for route, body in [
                     ("chat/completions", {"model": "test", "messages": [{"role": "user", "content": "hi"}]}),
-                    ("responses", {"model": "test", "input": "hi"}),
+                    *([] if default_chat else [("responses", {"model": "test", "input": "hi"})]),
                 ]:
                     response = await client.post(
                         f"/gateway/v1/{route}",
@@ -485,11 +499,14 @@ async def test_legacy_real_core_keeps_model_routes_and_uds_forwarding(tmp_path, 
                     )
                     assert response.status_code == 503, response.text
                     assert response.json() == {"error": "fixture"}
-                forwarded = await client.get("/v1/capabilities")
+                forwarded = await client.get(
+                    "/v1/capabilities", headers={"Authorization": f"Bearer {core_token}"} if core_token else {}
+                )
                 assert forwarded.status_code == 200, forwarded.text
                 assert "powercontext.context-target.v1" not in forwarded.json()["context_protection"]["check_versions"]
                 assert (await client.get("/healthz")).status_code == 200
-            assert len(received) == 2
+            assert len(received) == (1 if default_chat else 2)
+            assert received[0].startswith(b"POST /v1/chat/completions HTTP/1.1")
             assert all(b"Bearer provider-key" in request for request in received)
         finally:
             if process is not None and process.returncode is None:

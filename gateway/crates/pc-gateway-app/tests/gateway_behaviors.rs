@@ -2363,6 +2363,9 @@ fn invalid_security_and_proxy_configuration_rejects_startup_without_echoing_valu
         ("PC_GATEWAY_TARGET_BINDING", "REQUIRED"),
         ("PC_GATEWAY_TARGET_BINDING", ""),
         ("PC_GATEWAY_API_KEY", ""),
+        ("PC_GATEWAY_UPSTREAM_PROXY", "ftp://127.0.0.1:3128"),
+        ("PC_GATEWAY_UPSTREAM_PROXY", "socks5://127.0.0.1:1080"),
+        ("PC_GATEWAY_UPSTREAM_PROXY", "socks5h://127.0.0.1:1080"),
         (
             "PC_GATEWAY_UPSTREAM_PROXY",
             "http://private-proxy-user:private-proxy-secret@[/",
@@ -3204,4 +3207,44 @@ async fn required_retry_uses_fresh_core_target_and_release_binding() {
         assert!(!headers[2].contains_key("x-powercontext-resolve-target"));
         server.abort();
     }
+}
+
+#[tokio::test]
+async fn required_core_transport_is_rejected_before_discovery() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    for base in [
+        format!("http://localhost:{port}"),
+        "http://192.0.2.1:8000".into(),
+        "ftp://127.0.0.1:8000".into(),
+    ] {
+        let result = tokio::time::timeout(
+            Duration::from_secs(3),
+            tokio::process::Command::new(env!("CARGO_BIN_EXE_pc-gateway"))
+                .env_clear()
+                .env("PC_GATEWAY_LISTEN", "127.0.0.1:0")
+                .env("PC_GATEWAY_CORE_BASE", base)
+                .env("PC_GATEWAY_TARGET_BINDING", "required")
+                .env("PC_GATEWAY_CORE_TOKEN", "core-test-key")
+                .env("PC_GATEWAY_API_KEY", "gateway-test-key")
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .expect("invalid Core transport must fail before network discovery")
+        .unwrap();
+        assert_eq!(result.status.code(), Some(2));
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            stderr.contains("HTTPS or literal loopback HTTP"),
+            "{stderr}"
+        );
+        assert!(!stderr.contains("core-test-key"), "{stderr}");
+    }
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), listener.accept())
+            .await
+            .is_err(),
+        "invalid Core transport must not receive discovery requests"
+    );
 }

@@ -172,16 +172,20 @@ async fn main() {
     }
     let upstream_proxy = match std::env::var("PC_GATEWAY_UPSTREAM_PROXY") {
         Ok(value) if value.trim().eq_ignore_ascii_case("direct") => Some(None),
-        Ok(value) => match reqwest::Proxy::all(value.trim()) {
-            Ok(proxy) if !value.trim().is_empty() => Some(Some(proxy)),
+        Ok(value) => match reqwest::Url::parse(value.trim())
+            .ok()
+            .filter(|url| matches!(url.scheme(), "http" | "https") && url.host().is_some())
+            .and_then(|url| reqwest::Proxy::all(url).ok())
+        {
+            Some(proxy) => Some(Some(proxy)),
             _ => {
-                eprintln!("PC_GATEWAY_UPSTREAM_PROXY must be direct or a valid proxy URL");
+                eprintln!("PC_GATEWAY_UPSTREAM_PROXY must be direct or an HTTP/HTTPS proxy URL");
                 std::process::exit(2);
             }
         },
         Err(std::env::VarError::NotPresent) => None,
         Err(_) => {
-            eprintln!("PC_GATEWAY_UPSTREAM_PROXY must be direct or a valid proxy URL");
+            eprintln!("PC_GATEWAY_UPSTREAM_PROXY must be direct or an HTTP/HTTPS proxy URL");
             std::process::exit(2);
         }
     };
@@ -207,6 +211,12 @@ async fn main() {
         tracing::warn!("model HTTP requests inherit environment proxy configuration subject to bypass rules; trust configured proxies; set PC_GATEWAY_UPSTREAM_PROXY=direct to disable inheritance");
     }
     let core_link = CoreLink::from_env();
+    if target_binding_required {
+        core_link.validate_target_resolution_transport().unwrap_or_else(|_| {
+            eprintln!("PC_GATEWAY_TARGET_BINDING=required requires Core over UDS, HTTPS or literal loopback HTTP");
+            std::process::exit(2);
+        });
+    }
     let proxy_state = proxy::ProxyState::from_env();
     let subscription = subscription_from_env().unwrap_or_else(|reason| {
         eprintln!("{reason}");
@@ -219,7 +229,7 @@ async fn main() {
     }
     let (default_chat, default_responses) = subscription_kind
         .map(pc_gateway_auth::Subscription::default_targets)
-        .unwrap_or(("", ""));
+        .unwrap_or(("http://127.0.0.1:9000/v1/chat/completions", ""));
     // Compatible mode preserves deployment URLs even with a capable Core.
     // Only explicit required mode uses Core as the ordinary destination source.
     let upstream_chat = std::env::var("PC_GATEWAY_UPSTREAM_URL_CHAT")
@@ -511,8 +521,8 @@ fn gateway_credentials(
     // v1.6.0 没有 PC_GATEWAY_CORE_TOKEN：允许缺失（不带认证头），存在时才校验。
     let core_token = core_token.filter(|token| !token.trim().is_empty());
     if let Some(token) = &core_token {
-        if !authentication::is_bearer_token(token) {
-            return Err("PC_GATEWAY_CORE_TOKEN must be a valid Bearer token");
+        if reqwest::header::HeaderValue::from_str(&format!("Bearer {token}")).is_err() {
+            return Err("PC_GATEWAY_CORE_TOKEN must be safe for an Authorization header");
         }
     }
     let api_key = api_key.filter(|key| !key.trim().is_empty());
@@ -745,13 +755,14 @@ mod injection_default_tests {
     }
 
     #[test]
-    fn core_token_must_be_a_valid_bearer_token() {
+    fn core_token_preserves_header_safe_formats_and_rejects_header_injection() {
         let loopback: std::net::SocketAddr = "127.0.0.1:9000".parse().unwrap();
-        for token in [
-            "core key",
-            "core\r\nx-powercontext-resolve-target: true",
-            "core\0key",
-        ] {
+        for token in ["legacy:core-token", "core key"] {
+            assert!(
+                gateway_credentials(loopback, Some("gateway".into()), Some(token.into())).is_ok()
+            );
+        }
+        for token in ["core\r\nx-powercontext-resolve-target: true", "core\0key"] {
             assert!(
                 gateway_credentials(loopback, Some("gateway".into()), Some(token.into())).is_err()
             );

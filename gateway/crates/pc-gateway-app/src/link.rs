@@ -41,6 +41,14 @@ impl CoreLink {
 }
 
 impl CoreLink {
+    /// Startup and admission share the HTTP client's privileged transport rules.
+    pub fn validate_target_resolution_transport(&self) -> Result<(), GateError> {
+        match self {
+            Self::Uds(_) => Ok(()),
+            Self::Http(client) => client.validate_target_resolution_transport(),
+        }
+    }
+
     /// 只在 bound 部署请求 Core 解析批准目标。
     pub fn with_target_resolution(self, enabled: bool) -> Self {
         match self {

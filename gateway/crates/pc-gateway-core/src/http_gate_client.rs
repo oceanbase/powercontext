@@ -58,6 +58,24 @@ impl HttpGateClient {
         }
     }
 
+    /// Validate the transport before privileged discovery or target admission.
+    pub fn validate_target_resolution_transport(&self) -> Result<(), GateError> {
+        let url = reqwest::Url::parse(&self.base_url)
+            .map_err(|_| GateError::Malformed("invalid Core URL".into()))?;
+        let local_http = url.scheme() == "http"
+            && match url.host() {
+                Some(Host::Ipv4(host)) => host.is_loopback(),
+                Some(Host::Ipv6(host)) => host.is_loopback(),
+                _ => false,
+            };
+        if url.scheme() != "https" && !local_http {
+            return Err(GateError::Malformed(
+                "privileged target resolution requires HTTPS or loopback Core".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// 只在 bound 部署请求 Core 解析批准目标。
     pub fn with_target_resolution(mut self, enabled: bool) -> Self {
         self.target_resolution = enabled;
@@ -144,19 +162,7 @@ impl GateClient for HttpGateClient {
         let resolve_target =
             self.target_resolution && matches!(request, ContextCheckRequest::BeforeSend { .. });
         if resolve_target {
-            let url = reqwest::Url::parse(&self.base_url)
-                .map_err(|_| GateError::Malformed("invalid Core URL".into()))?;
-            let local_http = url.scheme() == "http"
-                && match url.host() {
-                    Some(Host::Ipv4(host)) => host.is_loopback(),
-                    Some(Host::Ipv6(host)) => host.is_loopback(),
-                    _ => false,
-                };
-            if url.scheme() != "https" && !local_http {
-                return Err(GateError::Malformed(
-                    "privileged target resolution requires HTTPS or loopback Core".into(),
-                ));
-            }
+            self.validate_target_resolution_transport()?;
         }
         self.request(
             reqwest::Method::POST,
