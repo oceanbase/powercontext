@@ -2805,7 +2805,9 @@ async def publish_artifact(
                     target.scope_id, family=target.artifact.family, artifact_id=target.artifact.artifact_id
                 ),
                 principal,
-                idempotency_key=f"artifact-publication-owner:{target.artifact.artifact_id}",
+                idempotency_key=bounded_idempotency_key(
+                    f"{target.artifact.family}-owner", target.scope_id, target.artifact.artifact_id
+                ),
                 context=context,
             )
             owner_committed = True
@@ -2823,16 +2825,30 @@ async def publish_artifact(
     )
     await flush_owner_writes()
     if access is None and result.target.artifact.family != "topic-memory":
-        await _establish_created_owner(
-            http_request,
-            ResourceRef.artifact(
-                result.target.scope_id,
-                family=result.target.artifact.family,
-                artifact_id=result.target.artifact.artifact_id,
-            ),
-            idempotency_key=f"artifact-publication-owner:{result.target.artifact.artifact_id}",
-            operation=PUBLISH_ARTIFACT.operation_id,
+        target = result.target
+        resource = ResourceRef.artifact(
+            target.scope_id,
+            family=target.artifact.family,
+            artifact_id=target.artifact.artifact_id,
         )
+        try:
+            await _establish_created_owner(
+                http_request,
+                resource,
+                idempotency_key=bounded_idempotency_key(
+                    f"{target.artifact.family}-owner", target.scope_id, target.artifact.artifact_id
+                ),
+                operation=PUBLISH_ARTIFACT.operation_id,
+            )
+        except AccessConflictError:
+            # Pre-upgrade publications recorded the same owner under artifact-publication-owner:<id>.
+            post_commit_access = access_control_for_mode(
+                http_request.app.state.access_control,
+                mode=http_request.app.state.access_mode,
+            )
+            existing = None if post_commit_access is None else await post_commit_access.artifact_owner(resource)
+            if existing is None or existing.owner != _require_principal():
+                raise
     elif access is not None and not owner_committed and result.target.artifact.family != "topic-memory":
         target = result.target
         resource = ResourceRef.artifact(
