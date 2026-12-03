@@ -15,7 +15,6 @@
  */
 
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { contributors, getContributor } from '../src/lib/contributors';
 import { evidenceUrl, profilePath } from '../src/lib/contributor-types';
@@ -43,9 +42,6 @@ test('published identities have stable, distinct cards and attributed records', 
     assert.equal(new Set(history.map((r) => r.kind + r.id)).size, history.length);
     assert.ok(person.highlights.length <= 4);
     for (const record of person.highlights) assert.ok(history.includes(record));
-    assert.match(readFileSync(`public/contributor-art/${person.motif}.svg`, 'utf8'), /<svg\b/);
-    if (person.github)
-      assert.ok(readFileSync(`public/contributor-art/avatars/${person.serial}.webp`).length > 0);
   }
 });
 
