@@ -23,9 +23,14 @@ fresh installation replies to nothing and writes nothing.
 
 ## Boundaries
 
-- M1 is read-only. It reads one public PowerContext Scope through
-  `POST /v1/context/prepare` and GitHub issues through the public API. It never
-  creates, comments on or updates a GitHub issue, PR or label.
+- Evidence is read from one public PowerContext Scope through
+  `POST /v1/context/prepare`; GitHub issues are read through the public API.
+  pc-mate never creates, comments on or updates a GitHub issue, PR or label.
+- pc-mate keeps its own memory in PowerContext, not in a file of its own. A
+  lesson from an implementation is written with `POST /v1/memory/remember`, and
+  the prompts read it back with `POST /v1/memory/search`. The memory Scope is
+  `powercontext.memoryScopeId` (it falls back to `scopeId`); its principal
+  needs `scope.contribute`, while the evidence Scope stays read-only.
 - The agent runs read-only and is isolated from MCP servers: Claude is started
   with an empty MCP config and `mcp__*` disallowed, and Codex ignores the user
   config. OpenCode has no way to remove its write and shell tools for a single
@@ -60,8 +65,9 @@ fresh installation replies to nothing and writes nothing.
   only in the private approval chat.
 - Credentials stay in the process environment. The controller passes only an
   allowlisted environment to the agent and never writes secrets to state.
-- PowerContext remains the evidence service. `pc-mate` does not add domain rules
-  to it and does not call its content write APIs.
+- PowerContext is both the evidence service and pc-mate's memory service.
+  `pc-mate` does not add domain rules to it; it only records the lessons its
+  own runs produced, as `lesson` Atomic Memory entries.
 
 ## Flow
 
@@ -74,10 +80,11 @@ fresh installation replies to nothing and writes nothing.
    `supervisor.batchWindowSeconds` of quiet (45 seconds by default).
 5. Assess the burst. The first step is still pc-mate's own four-way intent
    analysis — `bug_report`, `feature_request`, `question`, or `other` — run
-   read-only in the checkout with `AGENTS.md`, keynotes, repository docs, and a
-   cached extract of `https://powercontext.oceanbase.io/`. The assessment also
-   decides the *mandate*: a listed person who addressed the agent makes an
-   explicit request, everything else worth assessing is inferred.
+   read-only in the checkout with `AGENTS.md`, repository docs, PowerContext
+   memory, a prepared evidence extract, and a cached extract of
+   `https://powercontext.oceanbase.io/`. The assessment also decides the
+   *mandate*: a listed person who addressed the agent makes an explicit
+   request, everything else worth assessing is inferred.
 6. Observe, answer in the conversation, or open a ticket according to
    `triage.mode`. A decision that needs no work is answered where it was
    asked; a decision that needs work opens a ticket and a case.
@@ -169,9 +176,9 @@ stateDir/
 ├── work/<case>/             # the case's Git worktree (the agent's own directory)
 ├── meta/seen.json           # recent event dedupe keys
 ├── logs/main.log            # controller log (one previous file kept at 8 MiB)
-├── keynotes.md              # active operational lessons
-├── keynotes/history.jsonl   # add/bump/prune/no-lesson history
-├── keynotes/archive.md      # stale or over-budget entries
+├── keynotes.md              # offline fallback only; PowerContext holds the memory
+├── keynotes/history.jsonl   # fallback lesson history
+├── keynotes/archive.md      # fallback stale or over-budget entries
 ├── site-cache/              # readable official-site extracts
 └── supervisor/              # the supervisor's own records
     ├── triggers/            # every message taken in, by id
@@ -206,7 +213,7 @@ Useful inspection commands:
 ```bash
 ./pc-mate/target/release/pc-mate status
 ./pc-mate/target/release/pc-mate status --json
-./pc-mate/target/release/pc-mate keynotes stats
+./pc-mate/target/release/pc-mate keynotes stats      # offline fallback only
 ./pc-mate/target/release/pc-mate keynotes prune --dry-run
 ./pc-mate/target/release/pc-mate logs
 ./pc-mate/target/release/pc-mate logs <ticket-id> --tail 40
@@ -218,9 +225,12 @@ Manual `triage` is the dry run of the first step: it runs the four-way intent
 analysis on one message and prints the verdict. It opens no ticket, sends no
 message, queues no external write and changes nothing in the repository.
 
-The scheduled keynotes prune only rewrites state under the state directory. It does
-not promote rules into `checkout/promoteTo`; running `keynotes prune` without
-`--dry-run` is the explicit manual promotion.
+The keynotes file is only the offline fallback for an installation without
+PowerContext. When `powercontext.enabled` is true, lessons are written with
+`/v1/memory/remember` and read with `/v1/memory/search`, and nothing reads or
+writes `keynotes.md`. The scheduled keynotes prune only rewrites state under the
+state directory; running `keynotes prune` without `--dry-run` is the explicit
+manual promotion into `checkout/promoteTo`.
 
 ## Settings
 
@@ -242,9 +252,13 @@ See `settings.example.yaml`. The important switches are:
 - `feishu.approvalChat`: the private chat that receives exact write requests.
   Its messages are accepted without an `@` mention, so the approval command is
   not lost when the group does not address the bot.
-- `powercontext.scopeId`, `powercontext.tokenEnv`: the public read-only Scope
+- `powercontext.scopeId`, `powercontext.tokenEnv`: the public read-only evidence Scope
   and the Principal token environment variable. Document search uses the knowledge-base plugin. Set
   `powercontext.includeDocuments: false` on installations that only provide built-in artifact families.
+- `powercontext.memoryScopeId`, `powercontext.memoryTokenEnv`: the Scope pc-mate
+  keeps its own memory in and the Principal that may contribute to it. Both are
+  optional; when empty they reuse `scopeId` and `tokenEnv`, and that Principal
+  then needs `scope.contribute` on the Scope.
 - `proposal.enabled`: kept so an existing settings file still loads. The supervisor replaced
   the proposal stage, so this switch no longer has an effect; `executor.enabled` is the switch
   that stops the work before the write stage.

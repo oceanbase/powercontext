@@ -21,7 +21,7 @@ use crate::util::{quote_untrusted, truncate_chars};
 pub struct TriageContext<'a> {
     pub trigger: &'a Trigger,
     pub settings: &'a Settings,
-    pub keynotes: &'a [String],
+    pub memory: &'a [String],
     pub site_context: Option<&'a str>,
     pub powercontext: Option<&'a str>,
 }
@@ -71,7 +71,7 @@ pub fn compose_triage_prompt(context: TriageContext<'_>) -> String {
         String::new(),
         "## Investigation rules".to_string(),
         String::new(),
-        "- Read `AGENTS.md`, `README.md`, `keynotes.md`, and relevant docs/tests/source first when present.".to_string(),
+        "- Read `AGENTS.md`, `README.md`, and relevant docs/tests/source first when present.".to_string(),
         "- Never guess a path, symbol, version, line number, or behavior you did not read.".to_string(),
         "- Cite concrete repository evidence in `analysis`; do not invent evidence.".to_string(),
         "- In `analysis`, separate what you directly read (cite the file or doc) from what you infer (name the facts the inference rests on); never present an inference as an observed fact.".to_string(),
@@ -81,11 +81,11 @@ pub fn compose_triage_prompt(context: TriageContext<'_>) -> String {
         "- Reply in the reporter's language. Be direct and factual; no generic filler.".to_string(),
     ]);
 
-    if !context.keynotes.is_empty() {
+    if !context.memory.is_empty() {
         lines.push(String::new());
-        lines.push("## Known repository keynotes".to_string());
+        lines.push("## Operational memory".to_string());
         lines.push(String::new());
-        lines.extend(context.keynotes.iter().cloned());
+        lines.extend(context.memory.iter().cloned());
     }
 
     if let Some(site) = context.site_context {
@@ -391,7 +391,7 @@ mod tests {
         let prompt = compose_triage_prompt(TriageContext {
             trigger: &trigger,
             settings: &settings,
-            keynotes: &[],
+            memory: &[],
             site_context: None,
             powercontext: Some("[C1] set feishu.botName before starting"),
         });
@@ -406,7 +406,7 @@ mod tests {
         let prompt = compose_triage_prompt(TriageContext {
             trigger: &trigger,
             settings: &settings,
-            keynotes: &[],
+            memory: &[],
             site_context: None,
             powercontext: Some(""),
         });

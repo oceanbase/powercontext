@@ -97,6 +97,11 @@ powercontext:
   baseUrl: http://127.0.0.1:8000
   scopeId: ""                  # a public, read-only Scope
   tokenEnv: POWERCONTEXT_TOKEN # a Principal with scope.read only
+  # pc-mate's own memory: lessons are written with /v1/memory/remember and read with
+  # /v1/memory/search. Empty values reuse scopeId / tokenEnv; that Principal then needs
+  # scope.contribute on the memory Scope.
+  memoryScopeId: ""
+  memoryTokenEnv: ""
   maxBytes: 8000
   includeCode: false
   includeDocuments: true  # set false for a Server without the knowledge-base plugin
@@ -120,7 +125,7 @@ triage:
     - https://powercontext.oceanbase.io/
   websiteRefreshHours: 24
   websiteMaxChars: 20000
-  keynotesSummaryEntries: 20
+  keynotesSummaryEntries: 20 # operational-memory entries the prompts read (PowerContext or fallback)
 
 # Kept so an existing configuration file still loads. The supervisor replaced the proposal
 # stage: the ticket's read-only stage answers in prose, and `executor.enabled` decides whether
@@ -150,6 +155,8 @@ supervisor:
   batchWindowSeconds: 45
 
 keynotes:
+  # Offline fallback only. When powercontext.enabled is true, memory is read from and
+  # written to PowerContext and this file is not used.
   enabled: true
   file: keynotes.md
   maxLines: 220

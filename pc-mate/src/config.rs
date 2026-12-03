@@ -235,6 +235,11 @@ pub struct PowerContextConfig {
     pub base_url: String,
     pub scope_id: String,
     pub token_env: String,
+    /// The Scope pc-mate keeps its own operational memory in. Empty reuses `scope_id`.
+    pub memory_scope_id: String,
+    /// The environment variable holding the principal for the memory Scope. Empty reuses
+    /// `token_env`; that principal then needs `scope.contribute` on the memory Scope.
+    pub memory_token_env: String,
     pub max_bytes: usize,
     pub include_code: bool,
     pub include_documents: bool,
@@ -248,6 +253,8 @@ impl Default for PowerContextConfig {
             base_url: "http://127.0.0.1:8000".into(),
             scope_id: String::new(),
             token_env: "POWERCONTEXT_TOKEN".into(),
+            memory_scope_id: String::new(),
+            memory_token_env: String::new(),
             max_bytes: 8000,
             include_code: false,
             include_documents: true,
@@ -274,6 +281,8 @@ pub struct TriageConfig {
     pub website_urls: Vec<String>,
     pub website_refresh_hours: u64,
     pub website_max_chars: usize,
+    /// How many operational-memory entries the prompts read. The field name is historical; the
+    /// entries come from PowerContext when it is enabled.
     pub keynotes_summary_entries: usize,
 }
 

@@ -374,15 +374,13 @@ impl Supervisor {
 
     /// The four-way intent analysis of one batch.
     async fn triage(&self, trigger: &Trigger) -> Result<TriageVerdict> {
-        let keynotes = self
-            .keynotes
-            .summary_for_prompt(self.settings.triage.keynotes_summary_entries)?;
+        let memory = self.memory_summary(&trigger.text).await;
         let site = self.site.context(false).await;
         let prepared = self.prepared_context(&trigger.text).await?;
         let prompt = compose_triage_prompt(TriageContext {
             trigger,
             settings: &self.settings,
-            keynotes: &keynotes,
+            memory: &memory,
             site_context: (!site.text.is_empty()).then_some(site.text.as_str()),
             powercontext: prepared.as_deref(),
         });
@@ -443,6 +441,41 @@ impl Supervisor {
     /// returns the verdict; it neither files a ticket nor answers anybody.
     pub async fn triage_once(&self, trigger: &Trigger) -> Result<TriageVerdict> {
         self.triage(trigger).await
+    }
+
+    /// The operational memory that applies to a message.
+    ///
+    /// PowerContext is the memory service. The entries pc-mate wrote are searched in its own
+    /// Scope; the local keynotes file is only the fallback for an installation that runs
+    /// without PowerContext.
+    async fn memory_summary(&self, query: &str) -> Vec<String> {
+        if !self.settings.powercontext.enabled {
+            return self
+                .keynotes
+                .summary_for_prompt(self.settings.triage.keynotes_summary_entries)
+                .unwrap_or_default();
+        }
+        let limit = self.settings.triage.keynotes_summary_entries.clamp(1, 50);
+        match PowerContextClient::from_settings(&self.settings) {
+            Ok(client) => match client
+                .search_memory(&truncate_chars(query, 4096), limit)
+                .await
+            {
+                Ok(entries) => entries,
+                Err(error) => {
+                    let _ = self
+                        .state
+                        .append_main_log(&format!("powercontext memory search failed: {error:#}"));
+                    Vec::new()
+                }
+            },
+            Err(error) => {
+                let _ = self.state.append_main_log(&format!(
+                    "powercontext memory configuration failed: {error:#}"
+                ));
+                Vec::new()
+            }
+        }
     }
 
     /// What the four-way analysis means for the work.
@@ -638,7 +671,17 @@ impl Supervisor {
 
     /// The read-only stage: the agent reads the code and answers in prose.
     async fn assess_ticket(&self, ticket: &Ticket) -> WorkerReport {
-        let prompt = self.assessment_prompt(ticket);
+        let memory = self.memory_summary(&ticket.trigger.text).await;
+        let prepared = match self.prepared_context(&ticket.trigger.text).await {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                let _ = self
+                    .state
+                    .append_ticket_log(&ticket.id, &format!("the evidence read failed: {error:#}"));
+                None
+            }
+        };
+        let prompt = self.assessment_prompt(ticket, &memory, prepared.as_deref());
         let run = AgentRun {
             prompt,
             cwd: self.settings.checkout.clone(),
@@ -742,7 +785,17 @@ impl Supervisor {
             ),
         );
 
-        let prompt = self.implementation_prompt(ticket, &record);
+        let memory = self.memory_summary(&ticket.trigger.text).await;
+        let prepared = match self.prepared_context(&ticket.trigger.text).await {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                let _ = self
+                    .state
+                    .append_ticket_log(&ticket.id, &format!("the evidence read failed: {error:#}"));
+                None
+            }
+        };
+        let prompt = self.implementation_prompt(ticket, &record, &memory, prepared.as_deref());
         let run = AgentRun {
             prompt,
             cwd: record.directory.clone(),
@@ -828,7 +881,7 @@ impl Supervisor {
         if !commit.changed_files.is_empty() && outcome.changed_files.is_empty() {
             outcome.changed_files = commit.changed_files.clone();
         }
-        self.record_lesson(ticket, &outcome);
+        self.record_lesson(ticket, &outcome).await;
 
         // The worktree goes last: the patch is saved, the branch is pushed, and only then does
         // the directory and the local branch go away.
@@ -876,7 +929,54 @@ impl Supervisor {
     ///
     /// A run that found a trap is worth remembering; a run that found nothing says so, so the
     /// memory does not fill with entries that say nothing.
-    fn record_lesson(&self, ticket: &Ticket, outcome: &Outcome) {
+    async fn record_lesson(&self, ticket: &Ticket, outcome: &Outcome) {
+        let Some(lesson) = outcome
+            .lesson
+            .as_ref()
+            .filter(|lesson| !lesson.rule.trim().is_empty())
+        else {
+            let _ = self
+                .state
+                .append_ticket_log(&ticket.id, "no novel lesson was reported");
+            return;
+        };
+        // PowerContext is the memory service. The local keynotes file is only the fallback for
+        // an installation that runs without PowerContext.
+        if self.settings.powercontext.enabled {
+            let text = format!(
+                "{}\n\nWhy: {}\n\nEvidence: {}\n\nSection: {}",
+                lesson.rule.trim(),
+                lesson.why.trim(),
+                lesson.evidence.trim(),
+                lesson.section.trim()
+            );
+            let result = match PowerContextClient::from_settings(&self.settings) {
+                Ok(client) => client
+                    .remember(
+                        "lesson",
+                        &text,
+                        Some(&lesson.rule),
+                        Some(&format!("pc-mate ticket {}", ticket.id)),
+                    )
+                    .await
+                    .map(|_| ()),
+                Err(error) => Err(error),
+            };
+            match result {
+                Ok(()) => {
+                    let _ = self
+                        .state
+                        .append_ticket_log(&ticket.id, "the lesson was remembered in PowerContext");
+                }
+                Err(error) => {
+                    let _ = self.state.append_ticket_log(
+                        &ticket.id,
+                        &format!("the lesson could not be remembered in PowerContext: {error:#}"),
+                    );
+                }
+            }
+            return;
+        }
         if !self.settings.keynotes.enabled || !self.settings.keynotes.record_after_implementation {
             return;
         }
@@ -1092,13 +1192,13 @@ impl Supervisor {
     }
 
     /// The read-only prompt: the agent may look, not write.
-    fn assessment_prompt(&self, ticket: &Ticket) -> String {
+    fn assessment_prompt(
+        &self,
+        ticket: &Ticket,
+        memory: &[String],
+        prepared: Option<&str>,
+    ) -> String {
         let trigger = &ticket.trigger;
-        let keynotes = self
-            .keynotes
-            .summary_for_prompt(self.settings.triage.keynotes_summary_entries)
-            .unwrap_or_default()
-            .join("\n");
         format!(
             r#"# Answer a maintenance request from the repository
 
@@ -1125,9 +1225,13 @@ post anywhere.
   you checked. Do not guess.
 - Do not ask a list of questions back. If one fact is missing, name that one fact.
 
-## Keynotes
+## Operational memory
 
-{keynotes}
+{memory}
+
+## PowerContext prepared evidence (read-only public Scope)
+
+{powercontext}
 
 ## Repository rules
 
@@ -1138,13 +1242,20 @@ post anywhere.
             title = ticket.title,
             text = crate::util::quote_untrusted(&trigger.text, 12_000),
             conversation = self.conversation_of(ticket),
-            keynotes = keynotes,
+            memory = memory_section(memory),
+            powercontext = powercontext_section(prepared),
             agents = self.agents_rules(),
         )
     }
 
     /// The writable prompt: the agent works in the worktree and reports in a file.
-    fn implementation_prompt(&self, ticket: &Ticket, record: &WorktreeRecord) -> String {
+    fn implementation_prompt(
+        &self,
+        ticket: &Ticket,
+        record: &WorktreeRecord,
+        memory: &[String],
+        prepared: Option<&str>,
+    ) -> String {
         let trigger = &ticket.trigger;
         format!(
             r#"# Implement an accepted maintenance request
@@ -1184,6 +1295,14 @@ worktree; the shared checkout is not yours to write to.
 {analysis}
 
 {conversation}
+## Operational memory
+
+{memory}
+
+## PowerContext prepared evidence (read-only public Scope)
+
+{powercontext}
+
 ## How to report
 
 Write your report to `{outcome_file}` as a JSON object with these fields:
@@ -1214,6 +1333,8 @@ The file is how your report reaches the requester, so it must be written before 
             text = crate::util::quote_untrusted(&trigger.text, 12_000),
             analysis = ticket.verdict.analysis,
             conversation = self.conversation_of(ticket),
+            memory = memory_section(memory),
+            powercontext = powercontext_section(prepared),
             outcome_file = crate::outcome::OUTCOME_FILE,
             agents = self.agents_rules(),
         )
@@ -1230,6 +1351,29 @@ The file is how your report reaches the requester, so it must be written before 
 enum Run {
     Assessed(WorkerReport),
     Implemented(Box<(WorkerReport, Outcome)>),
+}
+
+/// Render the operational memory a prompt reads.
+fn memory_section(entries: &[String]) -> String {
+    if entries.is_empty() {
+        return "(no operational memory was returned)".to_string();
+    }
+    entries
+        .iter()
+        .map(|entry| format!("- {entry}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Render the public Scope evidence a prompt reads, or say it is absent.
+fn powercontext_section(prepared: Option<&str>) -> String {
+    match prepared {
+        None => "(PowerContext is not configured for this installation)".to_string(),
+        Some(text) if text.trim().is_empty() => {
+            "PowerContext returned no evidence. Say that the available context is insufficient; do not guess.".to_string()
+        }
+        Some(text) => text.to_string(),
+    }
 }
 
 /// The report an outcome asks for.

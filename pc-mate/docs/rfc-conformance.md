@@ -11,12 +11,17 @@ says so. Platform behavior that was not exercised is labeled unverified rather t
 
 - `pc-mate/` is a repository-root Rust sub-program with its own `Cargo.toml`; it is not an
   `integrations/` entry and does not depend on the Python package.
-- M1 is read-only: one public PowerContext Scope through `POST /v1/context/prepare`, GitHub issue
-  reads through the public API, and no GitHub issue, comment, label or PR write.
+- Evidence reads are read-only: one public PowerContext Scope through
+  `POST /v1/context/prepare`, GitHub issue reads through the public API, and no GitHub issue,
+  comment, label or PR write.
+- pc-mate's own memory lives in PowerContext, not in a local file: lessons are written with
+  `POST /v1/memory/remember` (`kind: lesson`) and read back with `POST /v1/memory/search` in
+  `powercontext.memoryScopeId`. The local keynotes file is only the offline fallback for an
+  installation without PowerContext.
 - M2 adds GitHub writes through a per-repository GitHub App installation token, only after a
   configured maintainer approves the exact stored text at the current case version.
-- PC content writes, private Memory, group-message Source capture, knowledge ingestion and
-  publishing to GitHub remain out of scope.
+- PC content writes outside pc-mate's own lesson memory, private Memory, group-message Source
+  capture, knowledge ingestion and publishing to GitHub remain out of scope.
 - The implementation stage runs the agent with write access inside a per-case Git worktree
   (`stateDir/work/<case>`), never in the shared checkout. The controller commits the result on a
   local branch and, when `executor.push` is on, pushes that branch to `git.remote` before the
@@ -57,7 +62,9 @@ says so. Platform behavior that was not exercised is labeled unverified rather t
 | Bot credentials do not reach the model or its shell | `AgentConfig::environment` is an allowlist that excludes `GH_TOKEN`, `GITHUB_TOKEN`, `LARK_*`, `FEISHU_*`, `GIT_ASKPASS` and SSH agent variables; only model-provider prefixes pass | `the_environment_is_an_allowlist_not_a_denylist` |
 | A reply body reaches Feishu verbatim and lands in the chat timeline | `reply_body`/`chat_body` build the JSON payload and pass it on stdin to `lark-cli api POST ... --data -`, so no untrusted text becomes an argv value and no shortcut flag is relied on for stdin; `reply_in_thread` is not set, so a group reply is visible in the chat itself | `reply_payloads_are_read_from_stdin_not_argv`; no live delivery test |
 | The Feishu CLI still gets its own credentials | `FeishuSource::from_settings` uses the process environment, while the agent child gets the restricted allowlist | compile-time separation; no live test |
-| M1 reads PowerContext only through `POST /v1/context/prepare` | `PowerContextClient::prepare`; no MCP catalogue is registered and `include_reuse` is `false` | `the_request_asks_for_no_reuse_binding_and_carries_no_receipt` |
+| Evidence is read through `POST /v1/context/prepare` | `PowerContextClient::prepare`; no MCP catalogue is registered and `include_reuse` is `false` | `the_request_asks_for_no_reuse_binding_and_carries_no_receipt` |
+| An implementation lesson is remembered in PowerContext | `Supervisor::record_lesson` writes `kind: lesson` through `PowerContextClient::remember` in the memory Scope, with the rule as the single-line description and the ticket id as the reason; it does not touch `keynotes.md` when PowerContext is on | `the_memory_write_names_its_scope_kind_and_single_line_description`, `memory_text_is_cut_on_a_character_boundary` |
+| Prompts read operational memory from PowerContext | `Supervisor::memory_summary` searches the memory Scope through `PowerContextClient::search_memory`; the triage, answer and implementation prompts render the entries | `the_memory_search_stays_in_the_memory_scope_and_bounds_the_limit` |
 | An empty PowerContext result is explicit evidence absence | the triage prompt tells the model that an empty context is insufficient evidence and that it must not guess | `prepared_evidence_reaches_the_prompt_verbatim`, `an_empty_prepared_context_is_declared_insufficient` |
 | GitHub reads do not need issue write permission | With `writeMode: off`, `GithubSource` reads the public API without a token | `parses_open_issue_payload` |
 | M2 writes require a per-repository GitHub App | `GithubConfig` requires `appId`, `installationId` and a private key; `validate_installation` accepts exactly one repository (fetched from `GET /installation/repositories` when the token response omits the list) and requires `issues: write` | `a_minimal_one_repository_token_is_accepted`, `extra_permissions_are_rejected`, `tokens_for_more_than_one_repository_are_rejected`, `a_token_for_another_repository_is_rejected`, `missing_issue_write_is_rejected` |
@@ -79,7 +86,7 @@ says so. Platform behavior that was not exercised is labeled unverified rather t
 | Every state change is auditable | `audit` rows for reservation, triage, resolution, approval, send, failure, unknown and cancellation | `audit_rows_come_back_in_the_order_they_happened` |
 | A case is keyed by the thread | `case_key` uses `repository#number` on GitHub and `chat#thread` on Feishu; `Channel::thread_id` carries the root while `message_id` stays the reply's own id for delivery | `a_case_is_keyed_by_the_thread_nothing_else` |
 | A baseline skip survives the next poll | `Store::skip` inserts a `skipped` row even when the event was never reserved | `a_baselined_event_is_persisted_without_a_reservation` |
-| Scheduled maintenance never writes checkout | `App::prune_keynotes` calls `KeynotesManager::prune_scheduled`, which keeps promotion candidates in `keynotes.md`; only manual `keynotes prune` writes `promoteTo` | `a_scheduled_prune_does_not_write_repository_instructions` |
+| Offline fallback: scheduled maintenance never writes checkout | `App::prune_keynotes` calls `KeynotesManager::prune_scheduled`, which keeps promotion candidates in `keynotes.md`; only manual `keynotes prune` writes `promoteTo`. This path is not used while PowerContext is enabled. | `a_scheduled_prune_does_not_write_repository_instructions` |
 | One poller at a time | `StateStore::lock` holds `poll.lock` with `fs2` | `seen_keys_survive_reopen` |
 
 ## Deliberate choices
@@ -142,7 +149,8 @@ These are not implemented. None is papered over by a local substitute.
 ## Out of scope by the discussion
 
 Opening a pull request, merging, arbitrary shell, full group-history import, multi-tenancy,
-multi-agent orchestration, PC content writes, and private Memory in group chats. The
+multi-agent orchestration, PC content writes beyond pc-mate's own lesson memory, and private
+Memory in group chats. The
 implementation stage changes code in a worktree of its own and pushes that branch; it opens
 nothing and merges nothing.
 
