@@ -80,8 +80,12 @@ Dashboard 支持选择／拖拽上传，以及明确指定 Server 目录文件�
 独立导入的 PNG／JPEG／WebP 图片使用 RapidOCR 和 ONNX Runtime，生成带原始文字框、阅读顺序、置信度的 Markdown 文本块。
 HTML 由 trafilatura 抽取正文并清理导航、广告和页脚，按标题、段落、列表、表格、代码和引用生成结构化块，
 并保留每个块所映射到的正文节点路径。
-HTML 块不发布字符区间：节点路径通过存档快照与记录的 parser profile 重放校验，`block_char_start`、
-`block_char_end` 指向接口返回的 chunk 文本；Markdown 保留指向存档文件的 `line_start`、`line_end`。
+HTML 块在 `locator` 旁发布 `source_locator`：`kind` 为 `markup`，`path` 是该块映射到的正文节点，`block` 表示块的类型；
+`language`、`rows`、`columns` 仅在该 chunk 仍对应单个节点时描述整块，合并后不再成立时会被清空。HTML 不发布源文档字符区间：
+`block_char_start`、`block_char_end` 是相对接口返回的 chunk 文本的偏移。节点路径可重放，因为解析结果与记录的
+`parser_profile` 绑定，该 profile 概括了 trafilatura 版本、抽取输出设置和映射实现；任一项变化都需要显式重新处理，文档才会重新发布。
+Prepared Context 只携带块类型。Markdown 保留指向存档文件的 `line_start`、`line_end`，Prepared Context 会把它们投影为
+有界的 `source_locator`。
 Markdown 与 HTML 都按标题组织和合并块，OCR 文本按阅读顺序排列；三种格式随后统一按句子／行及长度切分。默认最大 360 字符、重叠 40 字符；向量化前检查完整输入的 tokenizer 长度。
 Markdown 中的 HTML 块（包括 HTML 表格）在 chunk 中保留原始内容和出处行号。
 

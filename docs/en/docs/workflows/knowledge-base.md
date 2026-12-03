@@ -93,9 +93,15 @@ remain references; independently imported PNG/JPEG/WebP images use RapidOCR with
 with original polygons, reading order and confidence. HTML is extracted with trafilatura, which removes navigation, ads and
 footers and emits structured blocks for headings, paragraphs, lists, tables, code and quotes, each carrying the path of the
 node it was mapped from.
-HTML blocks publish no character span: the node path is verified by replaying the stored snapshot with the recorded parser
-profile, while `block_char_start` and `block_char_end` point into the chunk text the API returns. Markdown keeps
-`line_start` and `line_end` over the stored file.
+HTML blocks publish `source_locator` next to `locator`: `kind` is `markup`, `path` is the node the block was mapped
+from, and `block` names its kind. `language`, `rows` and `columns` describe the whole chunk only while it still maps to
+one node; packing clears them when it no longer does. No character span over the source document is published:
+`block_char_start` and `block_char_end` are offsets into the chunk text the API returns. The node path is replayable
+because the parse result stays bound to the recorded `parser_profile`, which digests the trafilatura version, the
+extraction output settings and the mapping source, so changing any of them requires an explicit reprocess before the
+document is republished. Prepared Context
+carries only the block kind. Markdown keeps `line_start` and `line_end` over the stored file, and Prepared Context
+projects them into its bounded `source_locator`.
 Markdown and HTML use heading-aware block packing, OCR text keeps its reading order, and all three
 formats then share bounded sentence/line splits. Default limits are 360 characters and 40-character overlap; complete embedding input is checked against the tokenizer limit.
 Markdown HTML blocks, including HTML tables, retain their literal content and source lines in chunks.

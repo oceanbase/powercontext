@@ -311,8 +311,8 @@ def test_knowledge_base_import_edit_forget_and_space_selection(tmp_path, real_mo
             hits = (await call("POST", base + "/retrieve", json={"query": "health endpoint", "mode": "fts"}))["hits"]
             hit = next(item for item in hits if item["document"]["artifact_id"] == guide["document_id"])
             assert hit["heading_path"] == ["Knowledge base guide", "Verification"]
-            assert hit["locator"]["xml_path"].startswith("/doc/main/")
-            assert "span_unit" not in hit["locator"]
+            assert hit["source_locator"]["path"].startswith("/doc/main/")
+            assert "span_start" not in hit["locator"] and "span_unit" not in hit["locator"]
             assert hit["source"]["source_type"] == "knowledge-base-file"
             assert hit["source"]["source_id"]
             guide_chunks = base + f"/documents/{guide['document_id']}/revisions/1/chunks"
@@ -320,7 +320,7 @@ def test_knowledge_base_import_edit_forget_and_space_selection(tmp_path, real_mo
             assert listing["total"] >= 1
             detail = await call("GET", guide_chunks + "/" + listing["items"][0]["chunk_id"])
             assert detail["text"]
-            assert detail["locator"]["xml_path"].startswith("/doc/main/")
+            assert detail["source_locator"]["path"].startswith("/doc/main/")
 
     asyncio.run(scenario())
 
@@ -355,7 +355,7 @@ _service.Store.add_resource = _interrupted_registration
 )
 
 
-def test_parser_profile_change_reprocesses_unchanged_content(tmp_path):
+def test_parser_profile_change_requires_an_explicit_reprocess(tmp_path):
     plugins = tmp_path / "plugins"
     shutil.copytree(PLUGIN, plugins / "knowledge-base")
     entry = plugins / "knowledge-base" / "plugin.py"
@@ -365,9 +365,10 @@ def test_parser_profile_change_reprocesses_unchanged_content(tmp_path):
 
     async def scenario():
         scope = None
+        document = None
 
-        async def import_again():
-            nonlocal scope
+        async def publish(reprocess=False):
+            nonlocal scope, document
             async with running_server(
                 tmp_path, plugins, extra_env={"POWERCONTEXT_KB_DATA_DIR": str(tmp_path / "data")}
             ) as client:
@@ -382,27 +383,42 @@ def test_parser_profile_change_reprocesses_unchanged_content(tmp_path):
                     body = {"title": "Parser", "space_scope_id": space["space_scope_id"], "idempotency_key": "kb"}
                     scope = (await call("POST", "/knowledge-bases", json=body))["scope_id"]
                 base = f"/scopes/{scope}"
-                receipt = await call(
-                    "POST",
-                    base + "/uploads",
-                    params={"relative_path": "guide.html", "idempotency_key": uuid4().hex},
-                    content=source,
-                    headers={"Content-Type": "application/octet-stream"},
-                )
+                if reprocess:
+                    receipt = await call(
+                        "POST",
+                        f"{base}/documents/{document}/reprocess",
+                        json={"idempotency_key": uuid4().hex, "expected_revision": 1},
+                    )
+                else:
+                    receipt = await call(
+                        "POST",
+                        base + "/uploads",
+                        params={"relative_path": "guide.html", "idempotency_key": uuid4().hex},
+                        content=source,
+                        headers={"Content-Type": "application/octet-stream"},
+                    )
+                document = receipt["document_id"]
                 status = await wait_for(
                     lambda: call("GET", base + "/imports/" + receipt["request_id"]),
                     lambda r: r["state"] in {"completed", "failed"},
                     log=tmp_path / "server.log",
                 )
-                assert status["state"] == "completed", status
-                artifact = f"/v1/scopes/{scope}/artifacts/document/{receipt['document_id']}"
-                return (await client.get(artifact)).json()["revision"]
+                artifact = f"/v1/scopes/{scope}/artifacts/document/{document}"
+                return status, (await client.get(artifact)).json()["revision"]
 
-        assert await import_again() == 1
+        status, revision = await publish()
+        assert (status["state"], revision) == ("completed", 1)
         # Unchanged bytes and an unchanged profile reuse the published revision.
-        assert await import_again() == 1
-        parser.write_text(parser.read_text().replace('"mapping-v1"', '"mapping-v2"'))
-        # A moved parser profile republishes the document without any content change.
-        assert await import_again() == 2
+        status, revision = await publish()
+        assert (status["state"], revision) == ("completed", 1)
+        parser.write_text(parser.read_text().replace('"cell": " ",', '"cell": "  ",'))
+        # A moved parser profile is never applied silently to a published revision.
+        status, revision = await publish()
+        assert status["state"] == "failed"
+        assert "explicitly reprocess" in (status.get("error") or "")
+        assert revision == 1
+        # Reprocessing the stored snapshot is the explicit caller decision.
+        status, revision = await publish(reprocess=True)
+        assert (status["state"], revision) == ("completed", 2)
 
     asyncio.run(scenario())

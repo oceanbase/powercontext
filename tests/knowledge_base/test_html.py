@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import sys
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -24,7 +25,12 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "plugins" / "knowledge-base"))
 import pc_knowledge_base.content as content
 from pc_knowledge_base.content import ContentError, html_blocks, parse, parser_profile, relative_path
-from pc_knowledge_base.service import reuse_parsed_result
+from pc_knowledge_base.parser_contract import MarkupLocator, ParsedBlock, can_reuse_parse, parsed_result_id
+
+
+def map_tree(xml):
+    """Map an extracted tree that carries no source-level preformatted text set."""
+    return html_blocks(xml, Counter())
 
 
 def test_headings_build_paths_and_do_not_rewrite_earlier_blocks():
@@ -34,29 +40,29 @@ def test_headings_build_paths_and_do_not_rewrite_earlier_blocks():
 <head rend="h3">Third</head><p>three</p>
 <head rend="2">Sibling</head><p>four</p>
 </main></doc>"""
-    blocks = html_blocks(xml)
-    assert [block["heading_path"] for block in blocks] == [
-        ["Top"],
-        ["Top"],
-        ["Top", "Second"],
-        ["Top", "Second"],
-        ["Top", "Second", "Third"],
-        ["Top", "Second", "Third"],
-        ["Top", "Sibling"],
-        ["Top", "Sibling"],
+    blocks = map_tree(xml)
+    assert [block.heading_path for block in blocks] == [
+        ("Top",),
+        ("Top",),
+        ("Top", "Second"),
+        ("Top", "Second"),
+        ("Top", "Second", "Third"),
+        ("Top", "Second", "Third"),
+        ("Top", "Sibling"),
+        ("Top", "Sibling"),
     ]
-    assert blocks[1]["heading_path"] == ["Top"]
+    assert blocks[1].heading_path == ("Top",)
 
 
 def test_blank_heading_is_ignored_and_missing_headings_leave_an_empty_path():
-    blocks = html_blocks('<doc><main><head rend="h2">  </head><p>body</p></main></doc>')
-    assert [(block["text"], block["heading_path"]) for block in blocks] == [("body", [])]
+    blocks = map_tree('<doc><main><head rend="h2">  </head><p>body</p></main></doc>')
+    assert [(block.text, block.heading_path) for block in blocks] == [("body", ())]
 
 
 def test_heading_line_breaks_keep_separate_words():
-    blocks = html_blocks('<doc><main><head rend="h1">Restart<lb/>Checklist</head><p>body</p></main></doc>')
-    assert blocks[0]["text"] == "Restart Checklist"
-    assert blocks[1]["heading_path"] == ["Restart Checklist"]
+    blocks = map_tree('<doc><main><head rend="h1">Restart<lb/>Checklist</head><p>body</p></main></doc>')
+    assert blocks[0].text == "Restart Checklist"
+    assert blocks[1].heading_path == ("Restart Checklist",)
 
 
 @pytest.mark.parametrize(
@@ -64,106 +70,107 @@ def test_heading_line_breaks_keep_separate_words():
     [
         (
             "<doc><main><table><row><cell>a</cell><cell>b</cell></row><row><cell>c</cell><cell>d</cell></row></table></main></doc>",
-            {"block_type": "table", "rows": 2, "cols": 2},
+            {"block": "table", "rows": 2, "columns": 2},
         ),
-        ("<doc><main><list><item>one</item><item>two</item></list></main></doc>", {"block_type": "list"}),
-        ("<doc><main><quote><p>first</p><p>second</p></quote></main></doc>", {"block_type": "quote"}),
-        ('<doc><main><code rend="python">print(1)\nprint(2)</code></main></doc>', {"block_type": "code"}),
+        ("<doc><main><list><item>one</item><item>two</item></list></main></doc>", {"block": "list"}),
+        ("<doc><main><quote><p>first</p><p>second</p></quote></main></doc>", {"block": "quote"}),
+        (
+            '<doc><main><code rend="python">print(1)\nprint(2)</code></main></doc>',
+            {"block": "code", "language": "python"},
+        ),
     ],
 )
 def test_structured_elements_produce_single_blocks(xml, expected):
-    blocks = html_blocks(xml)
+    blocks = map_tree(xml)
     assert len(blocks) == 1
     for key, value in expected.items():
-        assert blocks[0]["locator"][key] == value
+        assert getattr(blocks[0].locator, key) == value
 
 
 def test_table_lists_quotes_and_line_breaks_render_text():
-    table = html_blocks(
+    table = map_tree(
         "<doc><main><table><row><cell>Name</cell><cell>Value</cell></row>"
         "<row><cell>Timeout</cell><cell>30s</cell></row></table></main></doc>"
     )
-    assert table[0]["text"] == "Name | Value\nTimeout | 30s"
-    lists = html_blocks("<doc><main><list><item>one</item><item>two</item></list></main></doc>")
-    assert lists[0]["text"] == "one\ntwo"
-    quotes = html_blocks("<doc><main><quote><p>first</p><p>second</p></quote></main></doc>")
-    assert quotes[0]["text"] == "first\n\nsecond"
-    codes = html_blocks('<doc><main><code rend="python">def run():\n    return 1</code></main></doc>')
-    assert codes[0]["text"] == "```python\ndef run():\n    return 1\n```"
-    assert codes[0]["locator"]["language"] == "python"
-    broken = html_blocks("<doc><main><p>a<lb/>b</p></main></doc>")
-    assert broken[0]["text"] == "a\nb"
+    assert table[0].text == "Name | Value\nTimeout | 30s"
+    lists = map_tree("<doc><main><list><item>one</item><item>two</item></list></main></doc>")
+    assert lists[0].text == "one\ntwo"
+    quotes = map_tree("<doc><main><quote><p>first</p><p>second</p></quote></main></doc>")
+    assert quotes[0].text == "first\n\nsecond"
+    codes = map_tree('<doc><main><code rend="python">def run():\n    return 1</code></main></doc>')
+    assert codes[0].text == "```python\ndef run():\n    return 1\n```"
+    assert codes[0].locator.language == "python"
+    broken = map_tree("<doc><main><p>a<lb/>b</p></main></doc>")
+    assert broken[0].text == "a\nb"
 
 
 def test_inline_elements_keep_their_separating_space():
-    blocks = html_blocks("<doc><main><p>Run <code>make test</code> <code>make lint</code> now.</p></main></doc>")
-    assert blocks[0]["text"] == "Run make test make lint now."
+    blocks = map_tree("<doc><main><p>Run <code>make test</code> <code>make lint</code> now.</p></main></doc>")
+    assert blocks[0].text == "Run make test make lint now."
 
 
 def test_nested_lists_keep_item_boundaries():
-    blocks = html_blocks("<doc><main><list><item>one<list><item>nested</item></list></item></list></main></doc>")
-    assert blocks[0]["text"] == "one\nnested"
+    blocks = map_tree("<doc><main><list><item>one<list><item>nested</item></list></item></list></main></doc>")
+    assert blocks[0].text == "one\nnested"
 
 
 def test_embedded_tables_are_separated_from_surrounding_text():
-    blocks = html_blocks(
+    blocks = map_tree(
         "<doc><main><list><item>before<table><row><cell>a</cell><cell>b</cell></row></table>after"
         "</item></list></main></doc>"
     )
-    assert blocks[0]["text"] == "before\na | b\nafter"
+    assert blocks[0].text == "before\na | b\nafter"
 
 
 def test_empty_table_cells_keep_their_position_and_empty_rows_are_skipped():
-    blocks = html_blocks(
+    blocks = map_tree(
         "<doc><main><table><row><cell>a</cell><cell/></row><row/><row><cell>b</cell><cell>c</cell></row>"
         "</table></main></doc>"
     )
-    assert blocks[0]["text"] == "a | \nb | c"
-    assert (blocks[0]["locator"]["rows"], blocks[0]["locator"]["cols"]) == (2, 2)
+    assert blocks[0].text == "a | \nb | c"
+    assert (blocks[0].locator.rows, blocks[0].locator.columns) == (2, 2)
 
 
 def test_table_empty_cells_keep_column_association():
-    leading = html_blocks("<doc><main><table><row><cell>A</cell><cell/><cell>X</cell></row></table></main></doc>")
-    trailing = html_blocks("<doc><main><table><row><cell>A</cell><cell>X</cell><cell/></row></table></main></doc>")
-    assert leading[0]["text"] == "A |  | X"
-    assert trailing[0]["text"] == "A | X | "
-    assert leading[0]["text"] != trailing[0]["text"]
+    leading = map_tree("<doc><main><table><row><cell>A</cell><cell/><cell>X</cell></row></table></main></doc>")
+    trailing = map_tree("<doc><main><table><row><cell>A</cell><cell>X</cell><cell/></row></table></main></doc>")
+    assert leading[0].text == "A |  | X"
+    assert trailing[0].text == "A | X | "
+    assert leading[0].text != trailing[0].text
 
 
 def test_table_columns_count_empty_cells():
-    blocks = html_blocks("<doc><main><table><row><cell>a</cell><cell/><cell>c</cell></row></table></main></doc>")
-    assert blocks[0]["text"] == "a |  | c"
-    assert blocks[0]["locator"]["cols"] == 3
+    blocks = map_tree("<doc><main><table><row><cell>a</cell><cell/><cell>c</cell></row></table></main></doc>")
+    assert blocks[0].text == "a |  | c"
+    assert blocks[0].locator.columns == 3
 
 
 def test_list_items_separate_preformatted_code_but_keep_inline_code():
-    blocks = html_blocks(
+    blocks = map_tree(
         "<doc><main><list><item>Use <code>make build</code> locally.</item>"
         "<item>Run this:<code>make test\nmake lint</code></item></list></main></doc>"
     )
-    assert blocks[0]["text"] == "Use make build locally.\nRun this:\n```\nmake test\nmake lint\n```"
+    assert blocks[0].text == "Use make build locally.\nRun this:\n```\nmake test\nmake lint\n```"
 
 
 def test_code_blocks_are_fenced_so_literal_markup_survives_rendering():
-    blocks = html_blocks('<doc><main><code rend="html">&lt;div&gt;hello&lt;/div&gt;</code></main></doc>')
-    assert blocks[0]["text"] == "```html\n<div>hello</div>\n```"
+    blocks = map_tree('<doc><main><code rend="html">&lt;div&gt;hello&lt;/div&gt;</code></main></doc>')
+    assert blocks[0].text == "```html\n<div>hello</div>\n```"
 
 
 def test_code_fence_outgrows_backtick_runs_in_the_content():
-    blocks = html_blocks("<doc><main><code>```\nx\n```</code></main></doc>")
-    assert blocks[0]["text"] == "````\n```\nx\n```\n````"
+    blocks = map_tree("<doc><main><code>```\nx\n```</code></main></doc>")
+    assert blocks[0].text == "````\n```\nx\n```\n````"
 
 
 def test_preformatted_code_keeps_indentation_inside_a_quote():
-    blocks = html_blocks("<doc><main><quote><p>Example</p><code>def f():\n    return 1</code></quote></main></doc>")
-    assert blocks[0]["text"] == "Example\n```\ndef f():\n    return 1\n```"
+    blocks = map_tree("<doc><main><quote><p>Example</p><code>def f():\n    return 1</code></quote></main></doc>")
+    assert blocks[0].text == "Example\n```\ndef f():\n    return 1\n```"
 
 
 def test_preformatted_code_keeps_indentation_through_enclosing_containers():
-    blocks = html_blocks(
-        "<doc><main><list><item>Run this:<code>def f():\n    return 1</code></item></list></main></doc>"
-    )
-    assert blocks[0]["text"] == "Run this:\n```\ndef f():\n    return 1\n```"
+    blocks = map_tree("<doc><main><list><item>Run this:<code>def f():\n    return 1</code></item></list></main></doc>")
+    assert blocks[0].text == "Run this:\n```\ndef f():\n    return 1\n```"
 
 
 def test_nested_code_is_fenced_so_markdown_rendering_keeps_its_markup():
@@ -173,6 +180,26 @@ def test_nested_code_is_fenced_so_markdown_rendering_keeps_its_markup():
     )
     chunks = parse(source, "guide.html", {"max_chars": 12000, "overlap": 0})
     assert "```\n<div>hello</div>\n<span>world</span>\n```" in chunks[0]["text"]
+
+
+def test_single_line_nested_code_is_fenced_so_literal_markup_survives_rendering():
+    source = (
+        b"<html><body><article><ul><li>Run:<pre><code>&lt;div&gt;hello&lt;/div&gt;</code></pre>"
+        b"</li></ul></article></body></html>"
+    )
+    chunks = parse(source, "guide.html", {"max_chars": 12000, "overlap": 0})
+    assert chunks[0]["text"] == "Run:\n```\n<div>hello</div>\n```"
+
+
+def test_inline_code_sharing_a_preformatted_text_is_fenced_once():
+    source = (
+        b"<html><body><article><ul>"
+        b"<li>Run <code>make test</code>.</li>"
+        b"<li><pre><code>make test</code></pre></li>"
+        b"</ul></article></body></html>"
+    )
+    chunks = parse(source, "guide.html", {"max_chars": 12000, "overlap": 0})
+    assert chunks[0]["text"].count("```") == 2
 
 
 def test_imported_html_keeps_headings_code_and_table_columns():
@@ -188,6 +215,7 @@ def test_imported_html_keeps_headings_code_and_table_columns():
     assert "```\n<div>hello</div>\n```" in chunk["text"]
     assert "A |  | X" in chunk["text"]
     assert "A | X | " in chunk["text"]
+    assert chunk["source_locator"]["path"].startswith("/doc/main/")
 
 
 def test_html_list_code_keeps_indentation_after_extraction():
@@ -200,15 +228,15 @@ def test_html_list_code_keeps_indentation_after_extraction():
 
 
 def test_preformatted_code_does_not_leave_a_blank_line_before_the_next_item():
-    blocks = html_blocks(
+    blocks = map_tree(
         "<doc><main><list><item><code>make test\nmake lint\n</code></item><item>Then verify.</item></list></main></doc>"
     )
-    assert blocks[0]["text"] == "```\nmake test\nmake lint\n```\nThen verify."
+    assert blocks[0].text == "```\nmake test\nmake lint\n```\nThen verify."
 
 
 def test_unknown_heading_rend_is_a_top_level_heading():
-    blocks = html_blocks('<doc><main><head rend="bold">Top</head><head rend="h2">Child</head><p>body</p></main></doc>')
-    assert blocks[-1]["heading_path"] == ["Top", "Child"]
+    blocks = map_tree('<doc><main><head rend="bold">Top</head><head rend="h2">Child</head><p>body</p></main></doc>')
+    assert blocks[-1].heading_path == ("Top", "Child")
 
 
 def test_parser_profile_snapshot_only_tracks_output_settings():
@@ -218,44 +246,50 @@ def test_parser_profile_snapshot_only_tracks_output_settings():
         assert unrelated not in snapshot
 
 
-def _clone(blocks):
-    return [
-        {"text": block["text"], "heading_path": list(block["heading_path"]), "locator": dict(block["locator"])}
-        for block in blocks
-    ]
+def _markup(block):
+    assert isinstance(block.locator, MarkupLocator)
+    return block.locator
 
 
-def _table(index, rows, cols):
-    return {
-        "text": f"table{rows}",
-        "heading_path": ["H"],
-        "locator": {
-            "xml_path": f"/doc/main/table[{index}]",
-            "block_type": "table",
-            "rows": rows,
-            "cols": cols,
-        },
-    }
+def _table(index, rows, columns):
+    return ParsedBlock(
+        text=f"table{rows}",
+        heading_path=("H",),
+        locator=MarkupLocator(path=f"/doc/main/table[{index}]", block="table", rows=rows, columns=columns),
+    )
 
 
-def test_packing_same_type_clears_source_specific_fields(monkeypatch):
-    blocks = [_table(1, 2, 2), _table(2, 3, 4)]
-    monkeypatch.setitem(content.PARSERS, ".html", lambda data: _clone(blocks))
-    chunks = parse(b"", "pack.html", {"max_chars": 12000, "overlap": 0})
-    assert len(chunks) == 1
-    locator = chunks[0]["locator"]
-    assert locator["xml_path"] == "/doc/main/table[1]"
-    assert locator["block_type"] == "table"
-    assert "rows" not in locator and "cols" not in locator
+def test_markup_packing_keeps_the_first_node_and_clears_table_shape():
+    packed = content.pack_markup((_table(1, 2, 2), _table(2, 3, 4)), 12000)
+    assert len(packed) == 1
+    locator = _markup(packed[0])
+    assert locator.path == "/doc/main/table[1]"
+    assert locator.block == "table"
+    assert locator.rows is None and locator.columns is None
 
 
-def test_packing_mixed_types_clears_the_block_type(monkeypatch):
-    blocks = [_table(1, 2, 2), {"text": "note", "heading_path": ["H"], "locator": {"xml_path": "/doc/main/p[1]"}}]
-    monkeypatch.setitem(content.PARSERS, ".html", lambda data: _clone(blocks))
-    chunks = parse(b"", "pack.html", {"max_chars": 12000, "overlap": 0})
-    assert len(chunks) == 1
-    assert "block_type" not in chunks[0]["locator"]
-    assert "rows" not in chunks[0]["locator"]
+def test_markup_packing_clears_mixed_block_kinds():
+    note = ParsedBlock(
+        text="note", heading_path=("H",), locator=MarkupLocator(path="/doc/main/p[1]", block="paragraph")
+    )
+    packed = content.pack_markup((_table(1, 2, 2), note), 12000)
+    assert len(packed) == 1
+    locator = _markup(packed[0])
+    assert locator.block is None
+    assert locator.rows is None
+
+
+def test_markup_packing_stops_at_a_heading_boundary():
+    other = ParsedBlock(
+        text="next", heading_path=("Other",), locator=MarkupLocator(path="/doc/main/p[2]", block="paragraph")
+    )
+    packed = content.pack_markup((_table(1, 2, 2), other), 12000)
+    assert len(packed) == 2
+
+
+def test_markup_packing_respects_the_chunk_limit():
+    packed = content.pack_markup((_table(1, 2, 2), _table(2, 3, 4)), 5)
+    assert len(packed) == 2
 
 
 def test_html_parsing_merges_adjacent_blocks_without_reference_definitions():
@@ -268,7 +302,7 @@ def test_html_parsing_merges_adjacent_blocks_without_reference_definitions():
     chunks = parse(source, "guide.html", {"max_chars": 12000, "overlap": 0})
     assert len(chunks) == 1
     assert chunks[0]["heading_path"] == ["Deployment Guide"]
-    assert chunks[0]["locator"]["xml_path"] == "/doc/main/head"
+    assert chunks[0]["source_locator"]["path"] == "/doc/main/head"
 
 
 def test_short_html_still_produces_a_block():
@@ -324,10 +358,25 @@ def test_html_paths_and_profiles_are_registered():
     assert parser_profile("guide.html") != parser_profile("guide.md")
 
 
+def test_html_profile_mismatch_is_rejected():
+    source = b"<html><body><article><p>Hello.</p></article></body></html>"
+    adapter = content.parser_for("guide.html")
+    stale = adapter.profile().model_copy(update={"version": "0"})
+    with pytest.raises(ContentError, match="different parser profile"):
+        adapter.parse_document(source, profile=stale)
+
+
+def test_html_parse_reuse_requires_the_same_profile():
+    profile = parser_profile("guide.html")
+    result_id = parsed_result_id("0" * 64, "html", profile)
+    assert can_reuse_parse(result_id, "0" * 64, "html", profile)
+    assert not can_reuse_parse(result_id, "0" * 64, "html", profile.model_copy(update={"config_digest": "1" * 64}))
+
+
 def test_markdown_line_locators_are_unchanged():
     chunks = parse(b"# Start\n\nalpha\n\nbeta\n", "steps.md", {"max_chars": 360, "overlap": 0})
     assert all("line_start" in chunk["locator"] for chunk in chunks)
-    assert all("xml_path" not in chunk["locator"] for chunk in chunks)
+    assert all("source_locator" not in chunk["locator"] for chunk in chunks)
 
 
 def test_html_chunk_offsets_slice_the_text_the_api_returns():
@@ -358,16 +407,3 @@ def test_markdown_line_range_locates_the_chunk_in_the_stored_document():
         end = chunk["locator"]["line_end"]
         cited = "\n".join(lines[start - 1 : end])
         assert chunk["text"].split("\n\n[", 1)[0] in cited
-
-
-@pytest.mark.parametrize(
-    ("pinned", "current", "expected"),
-    [
-        ({"parser_profile": "html-parser-v1"}, {"parser_profile": "html-parser-v1"}, True),
-        ({"parser_profile": "html-parser-v1"}, {"parser_profile": "html-parser-v2"}, False),
-        ({}, {"parser_profile": "html-parser-v1"}, True),
-        ({"parser_profile": "html-parser-v1"}, {}, True),
-    ],
-)
-def test_parser_profile_comparison_skips_missing_versions(pinned, current, expected):
-    assert reuse_parsed_result(pinned, current) is expected
