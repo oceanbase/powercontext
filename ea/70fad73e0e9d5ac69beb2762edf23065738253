@@ -1,0 +1,31 @@
+tests/test_agent_install_storage.py
+  s_d4e1f9003cdf4f::t_ffb91f5e21d51d 1-22,24-25,28-33,35-44,46-63,65,68-71
+  s_d4e1f9003cdf4f::t_1d7d9bc5a5c33c 45
+  s_d4e1f9003cdf4f::t_20b43dc87f7b24 23,66-67,72-73
+  s_d4e1f9003cdf4f::t_5c3de55385c624 26-27,64
+  s_d4e1f9003cdf4f::t_a09905eb129037 34
+docs/zh/docs/get-started/agent-install.md
+  s_d4e1f9003cdf4f::t_3151cada7ab42f 308,356-361,363-374,405-432
+  s_d4e1f9003cdf4f::t_82b20a541d8de8 355,362
+  s_d4e1f9003cdf4f::t_60bf63c6dc9c1f 433
+docs/en/docs/get-started/agent-install.md
+  s_d4e1f9003cdf4f::t_82b20a541d8de8 355,362
+  s_d4e1f9003cdf4f::t_3151cada7ab42f 308,356-361,363-374,405-432
+  s_d4e1f9003cdf4f::t_4fce13d6f3df30 433
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "ea70fad73e0e9d5ac69beb2762edf23065738253",
+  "prompts": {},
+  "sessions": {
+    "s_d4e1f9003cdf4f": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23a16-2987-7ec1-a56e-d8be2ec7d80b",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "frf12 <rongfeng.frf@antgroup.com>"
+    }
+  }
+}
