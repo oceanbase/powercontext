@@ -1482,3 +1482,130 @@ def test_hooks_preserve_utf8_stdin_and_stdout_under_legacy_codepages(tmp_path: P
         server.shutdown()
         thread.join()
         server.server_close()
+
+
+def test_configure_replaces_case_insensitive_authorization_headers_and_doctor_detects_duplicates(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from http.client import HTTPConnection
+
+    from powercontext.cli.antigravity import AntigravityInstaller
+    from powercontext.cli.installation import PluginSource
+    from powercontext.cli.system import DiagnosticStatus
+    from powercontext.cli.transport import SetupTransport
+
+    expected_headers = ["Bearer fresh-header-v1"]
+
+    class StrictSingleAuthMcpHandler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            auth_values = self.headers.get_all("Authorization") or []
+            if auth_values != [expected_headers[0]] or self.headers.get("X-Custom") != "keep":
+                self.send_error(401)
+                return
+            body = b'{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26"}}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *_args: object) -> None:  # noqa: A002
+            pass
+
+    def _post_mcp_wire_headers(port: int, headers: dict[str, str]) -> int:
+        payload = b'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}'
+        conn = HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn.putrequest("POST", "/mcp/")
+            conn.putheader("Content-Type", "application/json")
+            conn.putheader("Content-Length", str(len(payload)))
+            for key, value in headers.items():
+                conn.putheader(key, value)
+            conn.endheaders(payload)
+            resp = conn.getresponse()
+            resp.read()
+            return resp.status
+        finally:
+            conn.close()
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), StrictSingleAuthMcpHandler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        server_url = f"http://127.0.0.1:{server.server_port}"
+        monkeypatch.setenv("ANTIGRAVITY_CONFIG_DIR", str(tmp_path / "agy-cfg"))
+        monkeypatch.setenv("POWERCONTEXT_HOME", str(tmp_path / "pc-home"))
+        monkeypatch.delenv("POWERCONTEXT_CLIENT_API_TOKEN", raising=False)
+
+        installer = AntigravityInstaller()
+        res = installer.install(PluginSource(str(Path(__file__).resolve().parents[2])))
+        dest = Path(res["plugin_path"])
+        mcp_path = dest / "mcp_config.json"
+
+        # Seed existing mcp_config.json with stale lowercase authorization + custom header.
+        seeded = json.loads(mcp_path.read_text(encoding="utf-8"))
+        seeded["mcpServers"]["powercontext"]["headers"] = {
+            "authorization": "Bearer stale-token",
+            "AUTHORIZATION": "Bearer older-token",
+            "X-Custom": "keep",
+        }
+        mcp_path.write_text(json.dumps(seeded, indent=2) + "\n", encoding="utf-8")
+
+        # Duplicate case-variant Authorization keys must be flagged by verify() even before credentials.json exists.
+        assert installer.verify()["mcp_configuration"].status is DiagnosticStatus.FAILED
+
+        # 1. Reconfiguring with a fresh credential removes all case-insensitive authorization keys.
+        monkeypatch.setenv("POWERCONTEXT_ANTIGRAVITY_AUTHORIZATION", "fresh-header-v1")
+        installer.configure(SetupTransport(host="antigravity", server_url=server_url, allow_insecure_http=True))
+
+        mcp_entry = json.loads(mcp_path.read_text(encoding="utf-8"))["mcpServers"]["powercontext"]
+        assert mcp_entry["headers"] == {"X-Custom": "keep", "Authorization": "Bearer fresh-header-v1"}
+        assert installer.verify()["mcp_configuration"].status is DiagnosticStatus.OK
+        assert _post_mcp_wire_headers(server.server_port, mcp_entry["headers"]) == 200
+
+        # 2. Doctor catches coexist of canonical Authorization + stale lowercase authorization, and lowercase-only drift.
+        drifted = json.loads(mcp_path.read_text(encoding="utf-8"))
+        drifted["mcpServers"]["powercontext"]["headers"] = {
+            "Authorization": "Bearer fresh-header-v1",
+            "authorization": "Bearer stale-token",
+            "X-Custom": "keep",
+        }
+        mcp_path.write_text(json.dumps(drifted, indent=2) + "\n", encoding="utf-8")
+        assert _post_mcp_wire_headers(server.server_port, drifted["mcpServers"]["powercontext"]["headers"]) == 401
+        assert installer.verify()["mcp_configuration"].status is DiagnosticStatus.FAILED
+
+        lowercase_only = json.loads(mcp_path.read_text(encoding="utf-8"))
+        lowercase_only["mcpServers"]["powercontext"]["headers"] = {
+            "authorization": "Bearer fresh-header-v1",
+            "X-Custom": "keep",
+        }
+        mcp_path.write_text(json.dumps(lowercase_only, indent=2) + "\n", encoding="utf-8")
+        assert installer.verify()["mcp_configuration"].status is DiagnosticStatus.FAILED
+
+        # 3. Rotating credentials on an existing installation replaces stale headers cleanly.
+        expected_headers[0] = "Bearer rotated-header-v2"
+        monkeypatch.setenv("POWERCONTEXT_ANTIGRAVITY_AUTHORIZATION", "rotated-header-v2")
+        installer.configure(SetupTransport(host="antigravity", server_url=server_url, allow_insecure_http=True))
+
+        rotated_entry = json.loads(mcp_path.read_text(encoding="utf-8"))["mcpServers"]["powercontext"]
+        assert rotated_entry["headers"] == {"X-Custom": "keep", "Authorization": "Bearer rotated-header-v2"}
+        assert installer.verify()["mcp_configuration"].status is DiagnosticStatus.OK
+        assert _post_mcp_wire_headers(server.server_port, rotated_entry["headers"]) == 200
+
+        # 4. Reconfiguring without env var (reusing stored credentials.json) also strips lowercase authorization.
+        monkeypatch.delenv("POWERCONTEXT_ANTIGRAVITY_AUTHORIZATION", raising=False)
+        stale_again = json.loads(mcp_path.read_text(encoding="utf-8"))
+        stale_again["mcpServers"]["powercontext"]["headers"] = {
+            "authorization": "Bearer stale-token",
+            "X-Custom": "keep",
+        }
+        mcp_path.write_text(json.dumps(stale_again, indent=2) + "\n", encoding="utf-8")
+        installer.configure(SetupTransport(host="antigravity", server_url=server_url, allow_insecure_http=True))
+
+        preserved_entry = json.loads(mcp_path.read_text(encoding="utf-8"))["mcpServers"]["powercontext"]
+        assert preserved_entry["headers"] == {"X-Custom": "keep", "Authorization": "Bearer rotated-header-v2"}
+        assert installer.verify()["mcp_configuration"].status is DiagnosticStatus.OK
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()

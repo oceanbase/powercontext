@@ -303,16 +303,13 @@ def _verify_hooks(destination: Path) -> Diagnostic:
     return Diagnostic(DiagnosticStatus.OK, "valid (python -S smoke probe passed)")
 
 
-def _authorization_header_from_entry(entry: object) -> str | None:
+def _authorization_headers_from_entry(entry: object) -> list[tuple[str, object]]:
     if not isinstance(entry, dict):
-        return None
+        return []
     headers = entry.get("headers")
     if not isinstance(headers, dict):
-        return None
-    for key, value in headers.items():
-        if str(key).lower() == "authorization" and isinstance(value, str):
-            return value
-    return None
+        return []
+    return [(str(key), value) for key, value in headers.items() if str(key).lower() == "authorization"]
 
 
 def _verify_mcp_and_credentials(home: Path, destination: Path) -> Diagnostic:
@@ -330,6 +327,19 @@ def _verify_mcp_and_credentials(home: Path, destination: Path) -> Diagnostic:
     if not mcp_ok or not isinstance(endpoint, str) or not isinstance(mcp_url, str):
         return Diagnostic(DiagnosticStatus.FAILED, "missing or mismatched")
 
+    headers_raw = entry.get("headers") if isinstance(entry, dict) else None
+    if headers_raw is not None and not isinstance(headers_raw, dict):
+        return Diagnostic(
+            DiagnosticStatus.FAILED,
+            "mcp_config.json headers must be a JSON object; re-run powercontext setup antigravity",
+        )
+    auth_headers = _authorization_headers_from_entry(entry)
+    if len(auth_headers) > 1 or any(not isinstance(value, str) for _, value in auth_headers):
+        return Diagnostic(
+            DiagnosticStatus.FAILED,
+            "mcp_config.json contains duplicate or invalid Authorization headers; re-run powercontext setup antigravity",
+        )
+
     cred_file = credential_path("antigravity")
     cred_status = "not_configured"
     if cred_file.is_symlink() or cred_file.exists():
@@ -342,7 +352,7 @@ def _verify_mcp_and_credentials(home: Path, destination: Path) -> Diagnostic:
             )
         stored = read_stored_authorization(cred_file, server_url=endpoint)
         cred_status = stored.status
-        if stored.authorization is not None and _authorization_header_from_entry(entry) != stored.authorization:
+        if stored.authorization is not None and auth_headers != [("Authorization", stored.authorization)]:
             return Diagnostic(
                 DiagnosticStatus.FAILED,
                 "mcp_config.json Authorization header is out of sync with credentials.json; re-run powercontext setup antigravity",
@@ -544,16 +554,18 @@ class AntigravityInstaller:
             else read_stored_authorization(credential_path("antigravity"), server_url=endpoint).authorization
         )
         headers = entry.get("headers")
+        clean_headers = (
+            {str(k): v for k, v in headers.items() if str(k).lower() != "authorization"}
+            if isinstance(headers, dict)
+            else {}
+        )
         if auth_header:
-            clean_headers = dict(headers) if isinstance(headers, dict) else {}
             clean_headers["Authorization"] = auth_header
             entry["headers"] = clean_headers
-        elif isinstance(headers, dict):
-            clean_headers = {k: v for k, v in headers.items() if str(k).lower() != "authorization"}
-            if clean_headers:
-                entry["headers"] = clean_headers
-            else:
-                entry.pop("headers", None)
+        elif clean_headers:
+            entry["headers"] = clean_headers
+        else:
+            entry.pop("headers", None)
 
         settings = {
             "server_url": endpoint,
