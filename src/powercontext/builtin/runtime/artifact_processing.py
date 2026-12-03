@@ -521,6 +521,9 @@ class _FamilyState:
     pending_since: dict[str, float] = field(default_factory=dict)
 
 
+LeaseAdmission = Callable[[AsyncConnection], Awaitable[bool]]
+
+
 class ArtifactProcessingSupervisor:
     """One Lease and scheduling loop, with independent capacity for each Family."""
 
@@ -537,6 +540,7 @@ class ArtifactProcessingSupervisor:
         holder_id: str | None = None,
         oceanbase_tick_seconds: float = _OCEANBASE_TICK_SECONDS,
         oceanbase_lease_seconds: float = _OCEANBASE_LEASE_SECONDS,
+        lease_admission: LeaseAdmission | None = None,
         retry_base_seconds: float = _RETRY_BASE_SECONDS,
         retry_cap_seconds: float = _RETRY_CAP_SECONDS,
         retry_jitter: Callable[[], float] | None = None,
@@ -563,6 +567,7 @@ class ArtifactProcessingSupervisor:
         self.holder_id = holder_id or str(uuid4())
         self._tick = oceanbase_tick_seconds
         self._lease_seconds = oceanbase_lease_seconds
+        self._lease_admission = lease_admission
         self._retry_base = retry_base_seconds
         self._retry_cap = retry_cap_seconds
         self._jitter = retry_jitter or (lambda: SystemRandom().uniform(0.8, 1.2))
@@ -834,6 +839,9 @@ class ArtifactProcessingSupervisor:
             self._status = ArtifactProcessingSupervisorStatus.DEGRADED
             return
         async with self._database.transaction() as connection:
+            if self._lease_admission is not None and not await self._lease_admission(connection):
+                self._status = ArtifactProcessingSupervisorStatus.STANDBY
+                return
             if self._lease_mode == "single-process":
                 acquired = await self._leases.start_single_process_term(
                     connection, self.holder_id, supervisor_group=self._supervisor_group
@@ -862,6 +870,10 @@ class ArtifactProcessingSupervisor:
                 await asyncio.sleep(self._lease_seconds / 3)
                 fence = self._require_current_fence()
                 async with self._database.transaction() as connection:
+                    if self._lease_admission is not None and not await self._lease_admission(connection):
+                        self._lease_lost = True
+                        self._wake.set()
+                        return
                     await self._leases.renew(connection, fence, self._lease_seconds)
         except asyncio.CancelledError:
             raise

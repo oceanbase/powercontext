@@ -58,6 +58,11 @@ class ScopeRelationshipError(ScopeError, ValueError):
         super().__init__(f"invalid Scope {relationship}: {issue}")
 
 
+class ScopeReservedReferenceError(ScopeRelationshipError):
+    def __init__(self) -> None:
+        super().__init__("external reference", "reserved kind")
+
+
 class ScopeBindingNotFoundError(ScopeError, LookupError):
     """Raised when no explicit, durable, or default binding can be resolved."""
 

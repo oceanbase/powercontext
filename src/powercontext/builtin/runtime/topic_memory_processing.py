@@ -24,6 +24,7 @@ from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
+from functools import partial
 from typing import Any, Generic, TypeVar, cast
 from uuid import uuid4
 
@@ -1827,17 +1828,17 @@ async def _process_topic_dream_if_pending(
             open_builtin_contexts(spec.config, embedding_model=embedding, tracing=tracing, _topic_memory_worker=True)
         )
         async with contexts.database.transaction() as connection:
-            if spec.worker_security is None:
-                await require_unmanaged_scope(connection, assignment.scope_id)
-            record = await DreamRepository().next_pending(
+            pending = await DreamRepository().has_pending(
                 connection,
                 assignment.scope_id,
-                operations,
+                assignment.binding_name,
                 through_generation=assignment.claimed_request_generation,
             )
-        if record is None:
+        if not pending:
             return False
-        generator = await _dream_generator(spec.config.inference, record.run.budget, resources, instrumentation)
+        generator_factory = partial(
+            _dream_generator, spec.config.inference, resources=resources, instrumentation=instrumentation
+        )
         security = None
         if spec.worker_security is not None:
             from powercontext.builtin.authz.worker import open_worker_security
@@ -1854,7 +1855,7 @@ async def _process_topic_dream_if_pending(
                     contexts,
                     assignment,
                     config=spec.config,
-                    generator=generator,
+                    generator_factory=generator_factory,
                     security=security,
                 )
             finally:

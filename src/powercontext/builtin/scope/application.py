@@ -29,12 +29,14 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from powercontext.builtin.persistence.cursor_codec import Clock, SignedCursorCodec
 from powercontext.builtin.persistence.database import AsyncDatabase
+from powercontext.builtin.persistence.scope_ownership import ORGANIZATION_SCOPE_REFERENCE
 from powercontext.builtin.scope.errors import (
     ScopeBindingNotFoundError,
     ScopeBindingTargetMissingError,
     ScopeIdempotencyConflictError,
     ScopeNotFoundError,
     ScopeRelationshipError,
+    ScopeReservedReferenceError,
     ScopeVersionConflictError,
 )
 from powercontext.builtin.scope.models import (
@@ -108,8 +110,15 @@ class ScopeApplication:
                     raise
                 return await self._resolve_creation(connection, draft.idempotency_key, _draft_digest(draft), existing)
 
-    async def create_in_transaction(self, connection: AsyncConnection, draft: ScopeDraft, /) -> ScopeDescriptor:
+    async def create_in_transaction(
+        self, connection: AsyncConnection, draft: ScopeDraft, /, *, organization_managed: bool = False
+    ) -> ScopeDescriptor:
         """Create a Scope inside its caller's already acquired writer boundary."""
+        if any(reference.kind == ORGANIZATION_SCOPE_REFERENCE for reference in draft.external_references):
+            raise ScopeReservedReferenceError
+        if organization_managed:
+            marker = ScopeExternalReference(kind=ORGANIZATION_SCOPE_REFERENCE, value="managed")
+            draft = draft.model_copy(update={"external_references": (*draft.external_references, marker)})
         digest = _draft_digest(draft)
         existing = await self._repository.creation(connection, draft.idempotency_key)
         if existing is not None:
@@ -239,6 +248,15 @@ class ScopeApplication:
                 parent_scope_id=mutation.parent_scope_id,
                 context_references=mutation.context_references,
             )
+            managed = tuple(ref for ref in current.external_references if ref.kind == ORGANIZATION_SCOPE_REFERENCE)
+            if any(
+                ref.kind == ORGANIZATION_SCOPE_REFERENCE and ref not in managed for ref in mutation.external_references
+            ):
+                raise ScopeReservedReferenceError
+            if missing := tuple(ref for ref in managed if ref not in mutation.external_references):
+                mutation = mutation.model_copy(
+                    update={"external_references": (*mutation.external_references, *missing)}
+                )
             if not await self._repository.replace(connection, scope_id, mutation):
                 refreshed = await self._required(connection, scope_id)
                 raise ScopeVersionConflictError(scope_id, mutation.expected_version, refreshed.version)

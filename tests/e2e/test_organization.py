@@ -404,6 +404,17 @@ async def _exercise_two_replicas(settings: ServerSettings) -> None:
         assert replay.status_code == 200, replay.text
         assert replay.json() == info.json()
         assert (await legacy.get("/v1/scopes")).status_code == 503
+        reserved = await first.post(
+            "/v1/scopes",
+            headers=operator,
+            json={
+                "title": "Standalone",
+                "summary": "User-managed metadata",
+                "idempotency_key": "standalone",
+                "external_references": [{"kind": "organization-scope-owner", "value": "managed"}],
+            },
+        )
+        assert reserved.status_code == 422, reserved.text
         assert (await second.get("/v1/my/org-session", headers=admin)).json() == info.json()
         assert (await second.get("/v1/scopes/default", headers=operator)).json()["scope_id"] == old_default
         assert (await second.post("/v1/org-registration", json={})).status_code == 400
@@ -644,6 +655,13 @@ async def test_managed_scope_archive_requires_same_organization_and_owner(tmp_pa
         created = await client.post("/v1/orgs/example/projects", headers=admin, json={"name": "Search"})
         assert created.status_code == 201, created.text
         scope_id = created.json()["scope_id"]
+        edited = await client.put(
+            f"/v1/scopes/{scope_id}",
+            headers=admin,
+            json={"expected_version": 1, "title": "Search", "summary": "Updated project summary"},
+        )
+        assert edited.status_code == 200, edited.text
+        assert edited.json()["external_references"] == [{"kind": "organization-scope-owner", "value": "managed"}]
 
     def copy_target(name: str) -> Path:
         target = tmp_path / f"{name}.sqlite"

@@ -74,9 +74,10 @@ class ScopeInvocation:
             await self.authorize_transaction(connection)
         return intent
 
-    async def start(self, connection: AsyncConnection) -> None:
+    async def start(self, connection: AsyncConnection) -> StoredArtifactProcessingIntent:
         intent = await self.guard(connection)
         self.dirty_generation = intent.dirty_generation
+        return intent
 
     async def complete(self, connection: AsyncConnection, *, remaining_work: bool, dream: bool = False) -> None:
         await self.guard(connection)

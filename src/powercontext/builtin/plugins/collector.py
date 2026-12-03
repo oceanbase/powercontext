@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from contextlib import AsyncExitStack
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -102,13 +103,14 @@ async def execute_collect(  # noqa: C901 - one collection from target selection 
 
         security = await resources.enter_async_context(open_worker_security(spec.security, database))
 
-        async def authorize(connection) -> None:
-            if declared.scopes is not None and scope_id not in declared.scopes:
-                raise CollectionContractError("the Scope is outside the plugin's scopes")  # noqa: TRY003
-            if security is not None:
-                await security.authorize_transaction(connection, scope_id)
-
-        invocation = ScopeInvocation(assignment, authorize_transaction=authorize)
+        if declared.scopes is not None and scope_id not in declared.scopes:
+            raise CollectionContractError("the Scope is outside the plugin's scopes")  # noqa: TRY003
+        invocation = ScopeInvocation(
+            assignment,
+            authorize_transaction=None
+            if security is None
+            else partial(security.authorize_transaction, scope_id=scope_id),
+        )
         try:
             async with database.transaction() as connection:
                 await invocation.start(connection)
@@ -175,7 +177,7 @@ async def execute_collect(  # noqa: C901 - one collection from target selection 
             except Exception as error:
                 # The whole collection failed: record it on every target of this call, so they rotate behind
                 # targets not yet attempted and the failure is visible, then let the Supervisor back off.
-                await _record_failure(database, targets_repository, scope_id, versions, error)
+                await _record_failure(database, targets_repository, invocation, versions, error)
                 raise
             async with database.transaction() as connection:
                 await invocation.guard(connection)
@@ -216,12 +218,18 @@ async def execute_collect(  # noqa: C901 - one collection from target selection 
 
 
 async def _record_failure(
-    database: Any, repository: SourceCollectionRepository, scope_id: str, versions: dict[str, int], error: Exception
+    database: Any,
+    repository: SourceCollectionRepository,
+    invocation: ScopeInvocation,
+    versions: dict[str, int],
+    error: Exception,
 ) -> None:
     """Mark every target of a failed collection as attempted, without masking the failure itself."""
 
     try:
         async with database.transaction() as connection:
+            await invocation.guard(connection)
+            scope_id = invocation.assignment.scope_id
             for target_id in versions:
                 # Only the error type: its text may carry connection strings or paths.
                 await repository.record_status(

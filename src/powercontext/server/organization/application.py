@@ -38,7 +38,6 @@ from powercontext.builtin.authz.service import AccessAuditContext, AccessControl
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.scope_ownership import (
     MEMBERS,
-    ORGANIZATION_SCOPE_REFERENCE,
     ORGANIZATIONS,
     PROJECTS,
     SCOPE_OWNERS,
@@ -46,7 +45,7 @@ from powercontext.builtin.persistence.scope_ownership import (
     lock_scope_ownership,
 )
 from powercontext.builtin.scope.application import ScopeApplication
-from powercontext.builtin.scope.models import ScopeDraft, ScopeExternalReference
+from powercontext.builtin.scope.models import ScopeDraft
 from powercontext.server.organization.accounts import (
     OrganizationAccount,
     OrganizationAccountDirectory,
@@ -241,9 +240,9 @@ class OrganizationApplication:
             ScopeDraft(
                 title=title,
                 summary=f"Organization {kind} context",
-                external_references=(ScopeExternalReference(kind=ORGANIZATION_SCOPE_REFERENCE, value="managed"),),
                 idempotency_key=f"organization:{org_id}:{kind}:{owner_id}",
             ),
+            organization_managed=True,
         )
         await connection.execute(
             insert(SCOPE_OWNERS).values(scope_id=scope.scope_id, org_id=org_id, owner_kind=kind, owner_id=owner_id)

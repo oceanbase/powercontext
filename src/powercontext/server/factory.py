@@ -114,7 +114,11 @@ from powercontext.server.organization.accounts import OrganizationAccountDirecto
 from powercontext.server.organization.application import OrganizationApplication, invitation_key_id
 from powercontext.server.organization.storage import OrganizationCatalog
 from powercontext.server.plugins import PluginManager
-from powercontext.server.processing_security import build_host_security, build_worker_security
+from powercontext.server.processing_security import (
+    build_host_security,
+    build_worker_security,
+    processing_lease_admission,
+)
 from powercontext.server.request_id import HttpRequestIdMiddleware
 from powercontext.server.settings import MissingAuthenticationProviderError, ServerSettings
 from powercontext.server.tracing import HttpTracingMiddleware, ServerTracing
@@ -286,6 +290,7 @@ def create_server_app(  # noqa: C901
                 if resolved.access.mode == "enforced" and isinstance(active_access_control, AccessControlService)
                 else None
             )
+            lease_admission = processing_lease_admission(resolved)
             worker_security = build_worker_security(
                 resolved,
                 active_access_control,
@@ -321,6 +326,7 @@ def create_server_app(  # noqa: C901
                     worker_provider_observer=None if metrics is None else metrics.observe_worker_provider,
                     processing_observer=None if metrics is None else metrics.observe_processing,
                     worker_security=worker_security,
+                    lease_admission=lease_admission,
                     worker_initializer=logging_bootstrap,
                     worker_entrypoint_wrapper=WorkerTracing(
                         resolved.tracing,
@@ -393,6 +399,7 @@ def create_server_app(  # noqa: C901
                     archive=runtime.archive,
                     unregister_merge=None if runtime.artifact_merge is None else runtime.artifact_merge.unregister,
                     dispatch=dispatch_plugins,
+                    lease_admission=lease_admission,
                     inference_config=config.inference,
                     storage_root=powercontext_data_dir() / "plugins",
                     snapshot_root=powercontext_data_dir() / "plugin-versions",

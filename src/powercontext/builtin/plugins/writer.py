@@ -61,6 +61,7 @@ from powercontext.builtin.plugins.families import (
 )
 from powercontext.builtin.records import ArtifactRevisionPreconditionError, InvalidBaseAccessRequestError
 from powercontext.builtin.runtime.artifact_merge import ArtifactMergeAccess, merge_artifact_tags
+from powercontext.builtin.runtime.processing_execution import require_unmanaged_scope
 from powercontext.builtin.sources.content import ContentSource, ContentSourceInternal, ContentSourceTarget
 from powercontext.builtin.tags import normalize_tags
 from powercontext.limits import MAX_QUERY_TAG_LABELS, MAX_TARGET_TAGS
@@ -759,6 +760,11 @@ class PluginArtifactWriter(_Reads):
         @asynccontextmanager
         async def committed_read():
             async with database.transaction() as connection:
+                if not caller_scoped and change is None:
+                    if security is None:
+                        await require_unmanaged_scope(connection, scope_id)
+                    else:
+                        await security.authorize_transaction(connection, scope_id)
                 yield connection
 
         super().__init__(self, committed_read)

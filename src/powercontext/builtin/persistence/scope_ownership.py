@@ -25,9 +25,11 @@ from sqlalchemy import (
     ForeignKeyConstraint,
     Index,
     Integer,
+    LargeBinary,
     MetaData,
     Table,
     UniqueConstraint,
+    cast,
     inspect,
     select,
     text,
@@ -129,7 +131,8 @@ async def lock_scope_ownership(connection: AsyncConnection) -> None:
 def managed_scope_query(scope_ids: Sequence[str], *, catalog_installed: bool = True):
     reference = SCOPE_EXTERNAL_REFERENCES_TABLE.c
     marked = select(reference.scope_id).where(
-        reference.kind == ORGANIZATION_SCOPE_REFERENCE, reference.scope_id.in_(scope_ids)
+        reference.scope_id.in_(scope_ids),
+        cast(reference.kind, LargeBinary) == ORGANIZATION_SCOPE_REFERENCE.encode(),
     )
     if not catalog_installed:
         return marked
@@ -137,12 +140,15 @@ def managed_scope_query(scope_ids: Sequence[str], *, catalog_installed: bool = T
 
 
 async def read_managed_scope_ids(connection: AsyncConnection, scope_ids: Sequence[str]) -> Sequence[str]:
-    has_catalog, has_references = await connection.run_sync(
-        lambda sync: (
-            inspect(sync).has_table(SCOPE_OWNERS.name),
-            inspect(sync).has_table(SCOPE_EXTERNAL_REFERENCES_TABLE.name),
-        )
-    )
+    schema = connection.info.get("managed_scope_schema")
+    if schema is None:
+        # Managed migrations run with writers stopped. Only table availability is cached.
+        def available(sync):
+            inspector = inspect(sync)
+            return inspector.has_table(SCOPE_OWNERS.name), inspector.has_table(SCOPE_EXTERNAL_REFERENCES_TABLE.name)
+
+        schema = connection.info["managed_scope_schema"] = await connection.run_sync(available)
+    has_catalog, has_references = schema
     if has_references:
         query = managed_scope_query(scope_ids, catalog_installed=has_catalog)
     elif has_catalog:
@@ -171,6 +177,10 @@ async def read_scope_owners(connection: AsyncConnection, scope_ids: Sequence[str
 
 
 async def read_scope_authority_deployment(connection: AsyncConnection) -> str | None:
-    if not await connection.run_sync(lambda sync: inspect(sync).has_table(ORGANIZATIONS.name)):
+    installed = connection.info.get("organization_catalog_installed")
+    if installed is None:
+        installed = await connection.run_sync(lambda sync: inspect(sync).has_table(ORGANIZATIONS.name))
+        connection.info["organization_catalog_installed"] = installed
+    if not installed:
         return None
-    return await connection.scalar(select(ORGANIZATIONS.c.deployment_id))
+    return await connection.scalar(select(ORGANIZATIONS.c.deployment_id).where(ORGANIZATIONS.c.singleton == 1))
