@@ -201,6 +201,7 @@ class PrepareDiagnosticsRetention:
         remaining_bytes = byte_target
         while max_chunks is None or state.chunks < max_chunks:
             async with database.transaction() as connection:
+                batch_limit = self._chunk_size if remaining_limit is None else min(remaining_limit, self._chunk_size)
                 selected = await self._take(
                     connection,
                     table,
@@ -208,7 +209,7 @@ class PrepareDiagnosticsRetention:
                     streams,
                     extra=extra,
                     exclude=state.selected_ids if dry_run else None,
-                    limit=remaining_limit,
+                    limit=batch_limit,
                     byte_target=remaining_bytes,
                 )
                 if not selected:

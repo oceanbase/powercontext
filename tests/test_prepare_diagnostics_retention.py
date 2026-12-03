@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -253,6 +254,45 @@ def test_cross_scope_cleanup_is_globally_oldest_first(tmp_path: Path) -> None:
         )
         assert report.deleted_rows == 2
         assert asyncio.run(_record_ids(database)) == ["record-2", "record-3"]
+
+
+def test_one_startup_chunk_deletes_at_most_chunk_size(tmp_path: Path) -> None:
+    now = datetime.now(UTC)
+    with TestClient(_app(tmp_path)) as client:
+        database = _runtime(client).primary_database
+        asyncio.run(
+            _seed(database, [_record(index, finished_at=now - timedelta(hours=5 - index)) for index in range(5)])
+        )
+        report = asyncio.run(
+            PrepareDiagnosticsRetention(chunk_size=1).sweep(
+                database, DiagnosticsRetentionPolicy(max_records=2), max_chunks=1
+            )
+        )
+        assert report.deleted_rows == 1
+        assert report.remaining_rows == 4
+
+
+def test_sweep_counters_pass_the_logging_allowlist() -> None:
+    from powercontext.server.logging import JsonFormatter
+
+    record = logging.LogRecord(
+        "powercontext.server.context_diagnostics",
+        logging.INFO,
+        __file__,
+        1,
+        "prepare diagnostics sweep",
+        (),
+        None,
+    )
+    record.trigger = "startup"
+    record.deleted_rows = 3
+    record.deleted_bytes = 60
+    record.remaining_rows = 2
+    payload = json.loads(JsonFormatter().format(record))
+    assert payload["trigger"] == "startup"
+    assert payload["deleted_rows"] == 3
+    assert payload["deleted_bytes"] == 60
+    assert payload["remaining_rows"] == 2
 
 
 def test_dry_run_combines_bounds_without_double_counting(tmp_path: Path) -> None:
