@@ -288,9 +288,21 @@ def test_memory_focus(browser: Browser, url: str, screenshots: Path | None) -> N
         expect(detail).to_have_count(0)
         expect(trigger).to_be_focused()
 
+        # Wide mode collapses expanded details on the first Escape without
+        # opening a tooltip that would swallow the second Escape.
+        page.set_viewport_size({"width": 901, "height": 600})
+        trigger.focus()
+        page.keyboard.press("Enter")
+        detail.get_by_role("button", name="Expand details").click()
+        detail.get_by_role("button", name="Next memory").click()
+        page.keyboard.press("Escape")
+        expect(detail.get_by_role("button", name="Expand details")).to_be_focused()
+        expect(page.get_by_role("tooltip")).to_have_count(0)
+        page.keyboard.press("Escape")
+        expect(detail).to_have_count(0)
+
         # A live resize must move focus out of the list when it becomes obscured,
         # while wide side mode keeps the list keyboard-accessible.
-        page.set_viewport_size({"width": 901, "height": 600})
         trigger.focus()
         page.keyboard.press("Enter")
         expect(detail).to_be_visible()

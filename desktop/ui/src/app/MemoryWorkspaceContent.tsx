@@ -815,6 +815,7 @@ export function MemoryWorkspaceContent({
   const detailPanelRef = useRef<HTMLElement>(null);
   const detailHeadingRef = useRef<HTMLHeadingElement>(null);
   const detailToggleRef = useRef<HTMLButtonElement>(null);
+  const suppressToggleTooltip = useRef(false);
   const detailBodyRef = useRef<HTMLDivElement>(null);
   const detailMainRef = useRef<HTMLDivElement>(null);
   const detailPropertiesRef = useRef<HTMLElement>(null);
@@ -1084,6 +1085,17 @@ export function MemoryWorkspaceContent({
     setDetailsExpanded(false);
   }, []);
 
+  const focusDetailToggle = useCallback(() => {
+    const button = detailToggleRef.current;
+    if (!button || document.activeElement === button) return;
+    suppressToggleTooltip.current = true;
+    try {
+      button.focus({ preventScroll: true });
+    } finally {
+      suppressToggleTooltip.current = false;
+    }
+  }, []);
+
   useEffect(() => {
     if (!detailOpen || adding) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -1091,14 +1103,21 @@ export function MemoryWorkspaceContent({
       event.preventDefault();
       if (detailsExpanded && !compactLayout) {
         setDetailsExpanded(false);
-        detailToggleRef.current?.focus();
+        focusDetailToggle();
       } else {
         closeDetails();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [adding, closeDetails, compactLayout, detailOpen, detailsExpanded]);
+  }, [
+    adding,
+    closeDetails,
+    compactLayout,
+    detailOpen,
+    detailsExpanded,
+    focusDetailToggle,
+  ]);
 
   function selectMemory(id: string, trigger?: HTMLButtonElement) {
     if (trigger) selectedTriggerRef.current = trigger;
@@ -1110,7 +1129,7 @@ export function MemoryWorkspaceContent({
     const next = visible[nextIndex];
     if (!next) return;
     // The current navigation button becomes disabled at the end of the list.
-    if (!visible[nextIndex + offset]) detailToggleRef.current?.focus();
+    if (!visible[nextIndex + offset]) focusDetailToggle();
     selectMemory(next.id);
   }
 
@@ -1445,6 +1464,10 @@ export function MemoryWorkspaceContent({
                       size="icon-sm"
                       className="memory-detail-icon-button"
                       aria-label={detailsExpanded ? t.collapse : t.expand}
+                      onFocus={(event) => {
+                        if (suppressToggleTooltip.current)
+                          event.preventDefault();
+                      }}
                       onClick={() => setDetailsExpanded(!detailsExpanded)}
                     >
                       {detailsExpanded ? (
