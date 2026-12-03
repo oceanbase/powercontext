@@ -33,7 +33,7 @@ from .mysql_schema import (
     _quote,
     _table_clause,
     _tokens,
-    _use_default_compression,
+    execute_registered_ddl,
     mysql_inventory,
 )
 from .pinned import pinned
@@ -174,11 +174,11 @@ def recorded_ddl(connection, schema, journal, evidence, guard):  # noqa: C901 --
     evidence.compatibility_pending = None
     journal.write(evidence)
 
-    def before_execute(conn, _cursor, statement, parameters, _context, _many):
+    def before_execute(conn, _cursor, statement, parameters, context, _many):
         if not re.match(r"\s*(CREATE|ALTER|DROP|RENAME)\s", statement, re.IGNORECASE):
             return
         guard()
-        changes = _ddl_change(conn, statement, current)
+        changes = _ddl_change(conn, context.execution_options.get("pc_registered_ddl", statement), current)
         evidence.compatibility_pending = {
             "changes": {
                 name: {"before": current["tables"].get(name), "after": after} for name, after in changes.items()
@@ -409,7 +409,7 @@ def _expand(connection, schema, revision):
     names = set(inspect(connection).get_table_names())
     for name, (statement, clauses) in definitions.items():
         if name not in names:
-            connection.exec_driver_sql(_use_default_compression(statement), execution_options={"no_parameters": True})
+            execute_registered_ddl(connection, statement)
             names.add(name)
             continue
         columns = {column["name"] for column in inspect(connection).get_columns(name)}
@@ -468,7 +468,7 @@ def _reconcile(connection, schema, revision, definitions):  # noqa: C901 -- Orde
                 or any(key not in observed["indexes"] for key in fragment["indexes"])
             )
             if missing:
-                connection.exec_driver_sql("ALTER TABLE " + _quote(name) + " ADD " + clause)
+                execute_registered_ddl(connection, "ALTER TABLE " + _quote(name) + " ADD " + clause)
 
 
 def _normalize_identity(connection, schema, revision, journal, evidence, guard):  # noqa: C901 -- Validate every conversion before dropping dependent keys.

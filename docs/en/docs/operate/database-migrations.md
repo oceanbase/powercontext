@@ -505,7 +505,8 @@ identity return `target_identity_unavailable`; a proxy hostname is not used as a
 
 ### Embedded seekdb storage format
 
-New tables use the engine's default compression. Embedded seekdb 1.4.0 and 1.4.1 use different
+When replaying historical DDL, new tables and indexes use the engine defaults for physical storage and the default SPACE full-text configuration.
+The native migration checks still verify tokenization, index definitions and vector parameters. Embedded seekdb 1.4.0 and 1.4.1 use different
 on-disk formats. To move an existing database between them, export it with the matching engine
 and restore it into a fresh directory with the target engine. For a new deployment, start with an empty directory.
 
