@@ -892,17 +892,24 @@ class ArtifactProcessingSupervisor:
             # Reserve fresh admission before retries can occupy a newly freed
             # Worker. FIFO ready order then shares execution between channels.
             discovery_deadline = self._discovery_deadline(state)
+            discovery_succeeded = False
             if discovery_deadline is not None and now >= discovery_deadline:
-                await self._discover_with_health(state, now)
+                discovery_succeeded = await self._discover_with_health(state, now)
             await self._observe_pending_requests(state)
             await self._activate_retries(state)
             await self._dispatch(state)
+            if state.degraded and state.discovery_consecutive_successes > 0:
+                if not self._has_discovery_capacity(state):
+                    state.degraded = False
+                    state.discovery_consecutive_successes = 0
+                elif discovery_succeeded:
+                    state.next_discovery_at = max(state.next_discovery_at, now + self._tick)
             retained = state.queued | state.running.keys() | state.retries.keys()
             state.pending_observed = {
                 key: observed for key, observed in state.pending_observed.items() if key in retained
             }
 
-    async def _discover_with_health(self, state: _FamilyState, started_at: float) -> None:
+    async def _discover_with_health(self, state: _FamilyState, started_at: float) -> bool:
         outcome = "success"
         try:
             async with asyncio.timeout(_DISCOVERY_TIMEOUT_SECONDS):
@@ -922,6 +929,7 @@ class ArtifactProcessingSupervisor:
             state.next_discovery_at = started_at + self._tick
             self._record_failure(state, error, "scope_discovery")
             self._log_failure(state, None, error, "scope_discovery")
+            return False
         else:
             state.discovery_consecutive_failures = 0
             if state.degraded:
@@ -929,9 +937,8 @@ class ArtifactProcessingSupervisor:
                 if state.discovery_consecutive_successes >= _DISCOVERY_RECOVER_THRESHOLD:
                     state.degraded = False
                     state.discovery_consecutive_successes = 0
-                else:
-                    state.next_discovery_at = max(state.next_discovery_at, started_at + self._tick)
             state.discovered_at = time.time()
+            return True
         finally:
             state.discovery_seconds = asyncio.get_running_loop().time() - started_at
             with suppress(Exception):
@@ -1794,8 +1801,11 @@ class ArtifactProcessingSupervisor:
             raise ArtifactProcessingLeadershipLostError(self._supervisor_group, self.holder_id, 0)
         return self._fence
 
+    def _has_discovery_capacity(self, state: _FamilyState) -> bool:
+        return len(state.running) < state.binding.max_workers and self._fresh_capacity(state) > 0
+
     def _discovery_deadline(self, state: _FamilyState) -> float | None:
-        if len(state.running) >= state.binding.max_workers or self._fresh_capacity(state) <= 0:
+        if not self._has_discovery_capacity(state):
             return None
         gate = max(state.next_discovery_at, state.overflow_not_before)
         if (
