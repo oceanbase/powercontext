@@ -37,11 +37,11 @@ export async function generateMetadata({ params }: Props) {
   const p = profile.summary;
   return pageMetadata({
     lang,
-    path: profilePath(lang, login),
-    title: `${login} · ${p.nickname[lang]}`,
+    path: profilePath(lang, p.login),
+    title: `${p.login} · ${p.nickname[lang]}`,
     description: `${p.role} · No. ${p.serial} · ${p.nickname[lang]}`,
-    translations: { en: profilePath('en', login), zh: profilePath('zh', login) },
-    image: { url: `/contributor-art/social/${p.serial}.webp`, alt: login },
+    translations: { en: profilePath('en', p.login), zh: profilePath('zh', p.login) },
+    image: { url: `/contributor-art/social/${p.serial}.webp`, alt: p.login },
   });
 }
 export default async function Page({ params }: Props) {
@@ -63,10 +63,10 @@ export default async function Page({ params }: Props) {
         </div>
         <div className={styles.profileHead}>
           <div>
-            <h1>{login}</h1>
+            <h1>{p.login}</h1>
             <small>No. {p.serial}</small>
           </div>
-          {p.github && <a href={'https://github.com/' + encodeURIComponent(login)}>GitHub</a>}
+          {p.github && <a href={'https://github.com/' + encodeURIComponent(p.login)}>GitHub</a>}
         </div>
         <p>
           {p.nickname[lang]} · {zh ? '首次贡献' : 'Since'} {p.since}

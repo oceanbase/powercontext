@@ -43,4 +43,7 @@ const profiles = people.map(({ featured, records: ids, ...person }) => {
 });
 
 export const contributors = profiles.map((profile) => profile.summary);
-export const getContributor = (login: string) => profiles.find((profile) => profile.summary.login === login);
+const profilesBySegment = new Map(profiles.flatMap((profile) =>
+  [profile.summary.login, encodeURIComponent(profile.summary.login)].map((key) => [key, profile] as const)
+));
+export const getContributor = (segment: string) => profilesBySegment.get(segment);
