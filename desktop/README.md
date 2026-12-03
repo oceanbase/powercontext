@@ -8,7 +8,7 @@ See [中文说明](README.zh.md) and the [security boundary](SECURITY.md). This 
 
 Overview remains the initial page. Its **Get started with PowerContext** guide offers **View local setup** and **Add connection**. Local setup opens and focuses the same **Settings & diagnostics → Local Server** preparation page; installation and recovery remain unavailable in this preview pending [#2306](https://github.com/oceanbase/powercontext/pull/2306). Adding a connection opens the existing editor. A saved-profile selector opens the exact selected profile for review, checking and explicit activation.
 
-After activation, the guide opens the shared exact-Scope picker and continues to Memories only after an explicit successful selection. With a selected Scope, it displays the actual connection and full `scope_id`, opens the existing save/search/exact-read/copy workspace, and explains unavailable operations. The three steps describe the journey; they do not track first-memory completion, usage counts or a complete inventory. **Dismiss guide** collapses the tutorial while preserving next actions and recovery; **Revisit guide** restores it. This preference lasts only until Desktop closes. Keyboard focus, existing draft-discard guards, English/Chinese and theme settings apply to these entries.
+After activation, the guide opens the shared exact-Scope picker and continues to Memories only after an explicit successful selection. With a selected Scope, it displays the actual connection and full `scope_id`, opens the existing save/search/exact-read workspace, and explains unavailable operations. The three steps describe the journey; they do not track first-memory completion, usage counts or a complete inventory. **Dismiss guide** collapses the tutorial while preserving next actions and recovery; **Revisit guide** restores it. This preference lasts only until Desktop closes. Keyboard focus, existing draft-discard guards, English/Chinese and theme settings apply to these entries.
 
 In disconnected Memories, **Set up locally** opens and focuses **Settings & diagnostics → Local Server**; **Connect an existing Server** opens the existing connection editor. Selecting either path does not install software, activate a connection, run diagnostics or probe readiness.
 
@@ -30,7 +30,7 @@ Repeated launches activate the existing window for this channel. Profile storage
 
 The Linux package is an optional Ubuntu 24.04 qualification target. It is intended for an actual GNOME login session on Wayland or X11, not Xvfb or a browser-only test. The package uses the current user's desktop session and does not install a system-level systemd unit. The acceptance harness uses `sudo -n` only for temporary package installation and removal; it must not replace an existing Desktop installation.
 
-From the repository root, run the full installed UI qualification after building or obtaining one Debian package:
+From the repository root, run the installed UI partial acceptance after building or obtaining one Debian package:
 
 ```sh
 uv run --locked python desktop/tests/installed_linux_ui.py \
@@ -40,7 +40,7 @@ uv run --locked python desktop/tests/installed_linux_ui.py \
   --output build/linux-installed-ui-wayland.json
 ```
 
-Use `--session-type x11` in an X11 GNOME login. To exercise an upgrade, pass an earlier locally built Beta package with `--previous-package`. The harness seeds a real saved connection profile and an independent SQLite Server record, checks their supported reads before and after the upgrade, launches the installed Tauri application through `tauri-driver` and the selected `WebKitWebDriver`, captures evidence outside the temporary fixture directory, then removes the package and checks persistence again. Do not click the window while the harness is running.
+Use `--session-type x11` in an X11 GNOME login. To exercise an upgrade, pass an earlier locally built Beta package with `--previous-package`; without it, the report explicitly records that upgrade was not tested. The harness seeds a real saved connection profile and an independent SQLite Server record, checks their supported reads before and after the upgrade, launches the installed Tauri application through `tauri-driver` and the selected `WebKitWebDriver`, captures evidence outside the temporary fixture directory, then removes the package and checks persistence again. To exercise connection, exact Scope selection, and memory save/search/exact read in the normal installed product, supply `--product-server-wheel` with a wheel whose digest and current API contract match a bundled product compatibility profile. The harness rejects mismatched wheels before installation. With an explicitly built `ci-fixtures` test package matching the qualified Server wheel, `--exercise-fixture-workflow` can test the same journey, but that is fixture evidence only: a normal release package does not embed that disposable profile. Do not click the window while the harness is running. This is not full #2111 qualification: packaged clipboard paste-back, observation views, personal setup, accessibility and layout checks remain open. A partial report must not be used to close #2111.
 
 ## Build on Windows
 

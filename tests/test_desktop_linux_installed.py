@@ -16,8 +16,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
+import json
 import os
+import subprocess
+from contextlib import contextmanager
 from pathlib import Path
 
 import httpx
@@ -231,3 +235,90 @@ def test_linux_ui_harness_accepts_explicit_driver_paths(tmp_path: Path) -> None:
     }
     assert UI_MODULE.executable_in_path("tauri-driver", environment) == tauri_driver
     assert UI_MODULE.executable_in_path("WebKitWebDriver", environment) == webkit_driver
+
+
+def test_linux_ui_does_not_claim_full_qualification_from_page_startup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    package = tmp_path / "desktop.deb"
+    package.write_bytes(b"package")
+    executable = tmp_path / "powercontext-desktop"
+    executable.write_bytes(b"executable")
+    monkeypatch.setattr(UI_MODULE, "EXECUTABLE", executable)
+    monkeypatch.setattr(UI_MODULE, "session_evidence", lambda _session: {"session_type": "x11"})
+    monkeypatch.setattr(UI_MODULE, "verify_package", lambda *_args, **_kwargs: {"package": {"version": "0.1.0"}})
+    monkeypatch.setattr(UI_MODULE, "seed_profile", lambda root: root / "profiles.json")
+    monkeypatch.setattr(UI_MODULE, "read_seeded_profile", lambda _path: {})
+    monkeypatch.setattr(UI_MODULE, "exact_memory_text", lambda *_args: "desktop UI upgrade record")
+    monkeypatch.setattr(UI_MODULE, "optional_version", lambda *_args: "")
+    state = {"installed": False}
+    monkeypatch.setattr(UI_MODULE, "package_status", lambda: "install ok installed" if state["installed"] else "")
+    monkeypatch.setattr(UI_MODULE, "install", lambda _package: state.update(installed=True))
+    monkeypatch.setattr(UI_MODULE, "remove_after_install_attempt", lambda: state.update(installed=False))
+    monkeypatch.setattr(
+        UI_MODULE,
+        "command",
+        lambda *_args, **_kwargs: subprocess.CompletedProcess([], 0, stdout="/usr/bin/powercontext-desktop\n"),
+    )
+
+    class Server:
+        def post(self, _path: str, **_kwargs):
+            return httpx.Response(
+                200,
+                request=httpx.Request("POST", "http://127.0.0.1/v1/memory/remember"),
+                json={"records": [{"artifact": {"family": "atomic-memory", "artifact_id": "test", "revision": 1}}]},
+            )
+
+    @contextmanager
+    def fixture():
+        yield Server(), "scope-test", "wheel-digest"
+
+    monkeypatch.setattr(UI_MODULE, "isolated_server", fixture)
+    calls: list[tuple[object, object]] = []
+
+    def startup_only(_exe, _environment, _artifacts, report, *, server=None, scope=None, compatibility_profile_id=None):
+        calls.append((server, scope))
+        assert compatibility_profile_id is None
+        report["page"] = {"url": "tauri://localhost", "title": "PowerContext Desktop"}
+
+    monkeypatch.setattr(UI_MODULE, "run_ui", startup_only)
+    report = UI_MODULE.qualify(package, "x11")
+    assert calls == [(None, None)]
+    assert report["status"] == "installed_ui_partial_passed"
+    assert report["result"] == "partial"
+    assert report["installation"]["upgrade_tested"] is False
+    assert "upgrade" in report["qualification"]["not_covered"]
+    assert "save_search_exact_read" in report["qualification"]["not_covered"]
+
+
+def test_linux_ui_product_server_requires_current_qualified_contract(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wheel = tmp_path / "server.whl"
+    wheel.write_bytes(b"server wheel")
+    contract = tmp_path / "openapi/powercontext.yaml"
+    contract.parent.mkdir()
+    contract.write_bytes(b"current contract")
+    compatibility = tmp_path / "compatibility.json"
+    profile = {
+        "id": "qualified-server",
+        "serverCommit": "source-commit",
+        "artifactSha256": hashlib.sha256(wheel.read_bytes()).hexdigest(),
+        "contractSha256": hashlib.sha256(contract.read_bytes()).hexdigest(),
+        "operations": [
+            "list_scopes",
+            "get_default_scope",
+            "remember_memory",
+            "search_memory",
+            "get_artifact_revision",
+        ],
+    }
+    compatibility.write_text(json.dumps([profile]), encoding="utf-8")
+    monkeypatch.setattr(UI_MODULE, "ROOT", tmp_path)
+    monkeypatch.setattr(UI_MODULE, "PRODUCT_COMPATIBILITY", compatibility)
+
+    assert UI_MODULE.product_profile_for_wheel(wheel)["id"] == "qualified-server"
+    profile["contractSha256"] = "0" * 64
+    compatibility.write_text(json.dumps([profile]), encoding="utf-8")
+    with pytest.raises(ValueError, match="current anonymous Desktop client contract"):
+        UI_MODULE.product_profile_for_wheel(wheel)

@@ -83,15 +83,24 @@ def wait_ready(client: httpx.Client, process: subprocess.Popen[bytes]) -> None:
 
 
 @contextmanager
-def isolated_server() -> Iterator[tuple[httpx.Client, str, str]]:
+def isolated_server(
+    *, qualified_wheel: Path | None = None, expected_sha256: str | None = None
+) -> Iterator[tuple[httpx.Client, str, str]]:
     desktop = Path(__file__).resolve().parents[1]
-    wheels = list((desktop / ".artifacts/server-wheel").glob("*.whl"))
-    if len(wheels) != 1:
-        raise HarnessFailure("installed_server_wheel_count")
-    wheel = wheels[0]
+    if qualified_wheel is None:
+        wheels = list((desktop / ".artifacts/server-wheel").glob("*.whl"))
+        if len(wheels) != 1:
+            raise HarnessFailure("installed_server_wheel_count")
+        wheel = wheels[0]
+        expected_digest = fixture_profile(desktop)["artifactSha256"]
+    else:
+        if not qualified_wheel.is_file() or qualified_wheel.is_symlink() or expected_sha256 is None:
+            raise HarnessFailure("installed_qualified_server_wheel_missing")
+        wheel = qualified_wheel
+        expected_digest = expected_sha256
     wheel_bytes = wheel.read_bytes()
     wheel_digest = hashlib.sha256(wheel_bytes).hexdigest()
-    if wheel_digest != fixture_profile(desktop)["artifactSha256"]:
+    if wheel_digest != expected_digest:
         raise HarnessFailure("installed_server_qualification_mismatch")
     with tempfile.TemporaryDirectory(prefix="desktop-installed-server-") as directory:
         temp = Path(directory)
