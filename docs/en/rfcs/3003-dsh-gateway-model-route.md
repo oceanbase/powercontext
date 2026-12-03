@@ -123,7 +123,9 @@ Implementation constraints:
 
 ## 4. Scope
 
-The plugin sends the Scope it resolves for the current working directory to the gateway in `X-PowerContext-Scope-ID`, so the gateway's recall and capture land in the same Scope as the `/pc` commands. Without a resolved Scope the header is not sent and the gateway uses its default Scope. The gateway's default Scope is set to the Server's default Scope.
+The plugin sends the Scope it resolves for the current working directory to the gateway in `X-PowerContext-Scope-ID`, so the gateway's recall and capture land in the same Scope as the `/pc` commands. Resolution uses the plugin's existing resolver: Core resolves the workspace binding, with fallback to the Server's default Scope allowed. When resolution succeeds, the plugin sends that Scope explicitly, whether it is a bound Scope or the Server's default Scope.
+
+When the resolution request fails, times out, or returns no usable Scope, the plugin does not let the gateway choose another Scope: it sends `X-PowerContext-Turn: internal` for that request, and the gateway forwards it without recall, injection, or capture. This matches the plugin path's existing behavior of skipping recall and capture when no Scope is resolved. On this route, every request from the plugin therefore either carries a resolved Scope or is marked as not taking part in memory; these requests never use the gateway instance's default Scope.
 
 ## 5. Distribution
 
@@ -165,7 +167,7 @@ Suggested delivery order; each item is usable on its own:
 
 1. Complete the first npm publication of `powercontext-dsh`; until then the documentation recommends the source installation.
 2. The plugin registers the model route and switches per session (with a gateway the user runs).
-3. The plugin sends the Scope header.
+3. The plugin sends the Scope header, delivered in the same change as item 2, so the gateway route never uses the gateway instance's default Scope.
 4. npm platform packages for the gateway; `powercontext service` covers the gateway.
 5. Publication of the Core runtime archive, and the plugin's bootstrap installation.
 6. The panel's model configuration page.

@@ -123,7 +123,9 @@ Core 和 gateway 是当前用户的常驻服务，不随 DSH 启停：
 
 ## 4. Scope
 
-插件把为当前工作目录解析出的 Scope 通过 `X-PowerContext-Scope-ID` 发送给 gateway，使 gateway 的召回与采集和 `/pc` 命令落在同一个 Scope。未解析出 Scope 时不发送请求头，gateway 使用其默认 Scope。gateway 的默认 Scope 设为 Server 的默认 Scope。
+插件把为当前工作目录解析出的 Scope 通过 `X-PowerContext-Scope-ID` 发送给 gateway，使 gateway 的召回与采集和 `/pc` 命令落在同一个 Scope。Scope 的解析沿用插件现有的解析器：由 Core 按工作区绑定解析，并允许回退到 Server 的默认 Scope。解析成功时，无论结果是绑定的 Scope 还是 Server 的默认 Scope，插件都显式发送该 Scope。
+
+解析请求失败、超时或没有返回可用的 Scope 时，插件不会让 gateway 改用其他 Scope：它为该请求发送 `X-PowerContext-Turn: internal`，gateway 只转发请求，不召回、不注入、不采集。这与插件路径现有的行为一致，即解析不出 Scope 时跳过召回与采集。因此在这条路由上，插件发出的每个请求要么带有解析出的 Scope，要么被标记为不参与记忆；gateway 实例的默认 Scope 不会被这些请求使用。
 
 ## 5. 分发
 
@@ -165,7 +167,7 @@ Core 运行环境复用托管资源生产器（`prepare_managed_resources.py` �
 
 1. 完成 `powercontext-dsh` 的 npm 首次发布；文档在发布前以源码安装为推荐路径。
 2. 插件登记模型路由并按会话切换（依赖用户自行运行的 gateway）。
-3. 插件发送 Scope 请求头。
+3. 插件发送 Scope 请求头，与第 2 项在同一个改动中交付，使 gateway 路由从一开始就不使用 gateway 实例的默认 Scope。
 4. gateway 的 npm 平台包；`powercontext service` 覆盖 gateway。
 5. Core 运行环境归档的发布，以及插件的引导安装。
 6. 面板的模型配置页。
