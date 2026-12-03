@@ -3090,6 +3090,7 @@ dependencies = [
  "libc",
  "native-tls",
  "objc2-foundation",
+ "plist",
  "rcgen",
  "reqwest 0.12.28",
  "rustls",

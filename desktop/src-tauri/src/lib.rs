@@ -49,7 +49,7 @@ pub fn run() {
             }
         }))
         .plugin(tauri_plugin_opener::init());
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[cfg(target_os = "windows")]
     let builder = builder.plugin(
         tauri_plugin_autostart::Builder::new()
             .app_name("PowerContext Desktop")

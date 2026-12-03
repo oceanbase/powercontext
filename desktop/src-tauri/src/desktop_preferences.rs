@@ -16,13 +16,26 @@
 
 use crate::{error::SafeError, ipc::authorize_window};
 
+#[cfg(any(target_os = "macos", test))]
+mod launch_agent;
+
 #[tauri::command]
 pub fn desktop_login<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,
     enabled: Option<bool>,
 ) -> Result<bool, SafeError> {
     authorize_window(window.label())?;
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        use tauri::Manager;
+
+        let home = window.path().home_dir().map_err(|_| SafeError::Storage)?;
+        let executable = tauri::utils::platform::current_exe()
+            .and_then(std::fs::canonicalize)
+            .map_err(|_| SafeError::Storage)?;
+        launch_agent::configure(&home, &executable, enabled).map_err(|_| SafeError::Storage)
+    }
+    #[cfg(target_os = "windows")]
     {
         use tauri_plugin_autostart::ManagerExt;
         let login = window.autolaunch();
