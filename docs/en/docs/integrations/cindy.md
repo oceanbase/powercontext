@@ -1,6 +1,7 @@
 ---
 title: Cindy
 description: Use scoped recall and automatic capture in Cindy 0.1.115, with native MCP for the full tool catalog.
+icon: Ghost
 ---
 
 # Cindy
