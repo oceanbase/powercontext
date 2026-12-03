@@ -1,0 +1,38 @@
+src/powercontext/builtin/persistence/migrations/mysql_compatibility.py
+  s_f0617d74e9afa8::t_0391391f8ad71e 36,412
+.github/workflows/master.yml
+  s_f0617d74e9afa8::t_70dc71640c9cde 66-67,643-644
+tests/builtin/persistence/test_database_migration_connections.py
+  s_f0617d74e9afa8::t_f0d2a263f40f2f 87-93,97-110
+  s_f0617d74e9afa8::t_a91815e78b65fb 94-96
+docs/en/docs/operate/database-migrations.md
+  s_f0617d74e9afa8::t_3191e01695a392 506-511
+docs/zh/docs/operate/database-migrations.md
+  s_f0617d74e9afa8::t_3191e01695a392 416-420
+src/powercontext/builtin/persistence/migrations/mysql_schema.py
+  s_f0617d74e9afa8::t_0391391f8ad71e 285,548-553
+  s_f0617d74e9afa8::t_b9f96fa1a7eadb 554-555
+src/powercontext/builtin/persistence/seekdb/profile.py
+  s_f0617d74e9afa8::t_f48ea14716c421 23,28,208-214,217,243-246,248-251
+  s_f0617d74e9afa8::t_3191e01695a392 247
+src/powercontext/builtin/persistence/migrations/connections.py
+  s_f0617d74e9afa8::t_f48ea14716c421 201-202
+release/upgrade-support.json
+  s_f0617d74e9afa8::t_cec9ab2c668d77 6-7
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "bfc6f3144fd4c25767ab08c8c76b82a64192e184",
+  "prompts": {},
+  "sessions": {
+    "s_f0617d74e9afa8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23b85-a8c0-7130-a95a-cf6ed396a927",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  }
+}
