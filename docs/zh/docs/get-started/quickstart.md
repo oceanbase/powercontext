@@ -14,7 +14,7 @@ description: 自己通过向导安装 PowerContext，或让 Coding Agent 帮你�
 
 ## 让 Agent 安装
 
-把下面这段话发给你正在使用的 Coding Agent，例如 Codex、OpenCode 或 Claude Code：
+把下面这段话发给你正在使用的 Coding Agent，例如 Codex、OpenCode、Claude Code 等：
 
 ```text
 按照 https://powercontext.oceanbase.io/zh/llms.mdx/docs/get-started/agent-install/content.md 在这台机器上安装 PowerContext。需要我决定的事先问我，不要猜；不要读取或显示我的任何密钥。

@@ -14,7 +14,7 @@ Choose how to install PowerContext:
 
 ## Install with your Agent
 
-Send this message to the coding Agent you use, such as Codex, OpenCode or Claude Code:
+Send this message to the coding Agent you use, such as Codex, OpenCode, Claude Code, or another compatible Agent:
 
 ```text
 Install PowerContext on this machine by following https://powercontext.oceanbase.io/en/llms.mdx/docs/get-started/agent-install/content.md. Ask me before deciding anything on my behalf, don't guess, and never read or show any of my keys.
