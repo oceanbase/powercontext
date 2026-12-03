@@ -35,6 +35,8 @@ powercontext server run
 - Install the third-party libraries a plugin needs into the Server's Python environment, for example
   `uv pip install pypdf`. A `requirements.txt` in the plugin directory only informs deployers; Server does not install it.
 - Adding, changing, or removing a plugin directory needs no Server restart; see "Update plugins".
+- Files used only during development, such as frontend sources and tests, can live in the same directory as the plugin;
+  see "Exclude development files".
 
 Check what loaded with administrator credentials:
 
@@ -498,6 +500,46 @@ plugin = ArtifactPlugin(..., pages=PluginPages(directory="ui", entry="index.html
 - Pages are static files only (HTML, JavaScript, CSS, images, fonts), up to 5 MiB each; scripts may come only from the
   plugin's own directory and `/dashboard/plugins/_client.js`.
 
+## Exclude development files
+
+The files in a plugin directory all belong to a version of the plugin: Server computes the content digest from them and
+copies them into a read-only snapshot, with `__pycache__` as the only exception. When files used only during
+development, such as frontend sources, `node_modules`, or tests, also live in the plugin directory, list them in a
+`.pluginignore` file in that directory and Server does not read them:
+
+```text
+# development only
+frontend/
+tests/
+```
+
+- Each line is one name: a direct entry of the plugin directory, either a file or a directory. A trailing `/` is
+  optional; blank lines and lines that start with `#` are skipped.
+- Paths and patterns are not supported. A line such as `frontend/src` or `*.log`, a repeated name, and ignoring
+  `plugin.py` or `.pluginignore` itself all fail the plugin's check; `last_check_failure` names the line.
+- A listed name that does not exist is not an error, so a deployment may leave the development files out.
+- An ignored entry is not part of the content digest or the snapshot: changing it produces no new version, plugin code
+  cannot import from it, and pages cannot serve its files. Do not list files needed at run time, including the directory
+  that holds the pages.
+- `.pluginignore` itself belongs to the version, so changing it produces a new version. It may be a symbolic link, but
+  like any other link in the plugin directory it must lead inside the plugin directory.
+- Without a `.pluginignore`, every file in the directory belongs to the version.
+
+All of a plugin's sources can therefore live in one directory: point `POWERCONTEXT_SERVER_PLUGINS_DIR` at the directory
+that holds it during development, and copy the whole directory to deploy. `.pluginignore` only decides what Server
+reads, not what gets copied: a plain `cp -R` from a directory where `npm ci` has run still copies `node_modules` to the
+deployment machine. Deploy from a clean checkout, or exclude those directories while copying:
+
+```bash
+rsync -a --exclude node_modules my-plugin/ /srv/powercontext/plugins/my-plugin/
+```
+
+The same rules apply wherever a plugin directory is read directly instead of through a snapshot, such as
+`powercontext source-agent` on a device and the archive commands' check of plugin declarations. Ignored entries are still
+on disk there, so two cases fail at load, as they do on Server: `pages.directory` lies under an ignored entry, or
+`plugin.py` uses a module from an ignored entry while it is imported. An import deferred to run time cannot be detected
+at load: it succeeds on a device and fails in a Server snapshot.
+
 ## Update plugins
 
 Each Server process scans the plugin directory every `POWERCONTEXT_SERVER_PLUGINS_RESCAN_SECONDS` (60 by default; 0
@@ -510,7 +552,8 @@ turns it off) and compares file contents to decide whether a plugin changed:
   directory may be a symbolic link; it is resolved again at every scan, so pointing it at another release publishes that
   release. Symbolic links inside a plugin directory are copied into the snapshot as the content they lead to, so later
   changes to their targets do not reach the loaded version; a link that leads outside the plugin directory fails the
-  check.
+  check. Entries listed in `.pluginignore` are not compared and do not enter the snapshot; see "Exclude development
+  files".
 - Plugin code is imported only from snapshots. New requests go to the new version once its host process is ready; the old
   version's host processes finish the requests they hold and stop, and background generation already started finishes on
   the old version.

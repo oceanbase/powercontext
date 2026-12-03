@@ -33,6 +33,7 @@ powercontext server run
 - 插件依赖的第三方库需要装进 Server 的 Python 环境，例如 `uv pip install pypdf`。插件目录中的 `requirements.txt` 只是给
   部署者看的说明，Server 不会自动安装。
 - 新增、修改或删除插件目录不需要重启 Server，见"更新插件"。
+- 前端源码、测试这类只在开发时用到的文件可以和插件放在同一个目录中，见"排除开发文件"。
 
 用管理员凭据查看加载结果：
 
@@ -453,6 +454,41 @@ plugin = ArtifactPlugin(..., pages=PluginPages(directory="ui", entry="index.html
 - 只提供静态文件（HTML、JavaScript、CSS、图片、字体），单个文件不超过 5 MiB；脚本只能来自插件自己的目录和
   `/dashboard/plugins/_client.js`。
 
+## 排除开发文件
+
+插件目录里的文件都属于插件的一个版本：Server 按它们计算内容摘要，并把它们复制进只读快照，只有 `__pycache__` 例外。
+前端源码、`node_modules`、测试这类只在开发时用到的文件如果也放在插件目录里，在插件目录下的 `.pluginignore` 中列出它们，
+Server 就不会读取：
+
+```text
+# 只在开发时使用
+frontend/
+tests/
+```
+
+- 每行一个名字，对应插件目录下的一个直接子项（文件或目录）。末尾的 `/` 可有可无，空行和以 `#` 开头的行被跳过。
+- 不支持路径和通配符。`frontend/src`、`*.log` 这样的行、重复的名字，以及忽略 `plugin.py` 或 `.pluginignore` 自身，都会让
+  插件检查失败，`last_check_failure` 指出所在的行。
+- 列出的名字在目录中不存在不算错误，所以部署时可以不带开发文件。
+- 被忽略的子项不计入内容摘要，也不进入快照：修改它们不会产生新版本，插件代码不能从中导入，页面也不能提供其中的文件。
+  运行时要用的文件不要列进去，包括页面所在的目录。
+- `.pluginignore` 本身属于插件版本，修改它会产生新版本。它可以是符号链接，但和插件目录中的其他链接一样，必须指向插件
+  目录之内。
+- 没有 `.pluginignore` 的插件，目录中的所有文件都属于版本。
+
+这样一个插件的全部源码可以放在一个目录中：开发时把 `POWERCONTEXT_SERVER_PLUGINS_DIR` 指向存放它的目录，部署时复制整个目录。
+`.pluginignore` 只决定 Server 读取什么，不影响复制：从执行过 `npm ci` 的目录直接 `cp -R`，`node_modules` 仍会被复制到部署
+机上。部署时从干净的检出复制，或者在复制时排除这些目录：
+
+```bash
+rsync -a --exclude node_modules my-plugin/ /srv/powercontext/plugins/my-plugin/
+```
+
+不经过快照、直接读取插件目录的地方遵守同样的规则，例如设备上的 `powercontext source-agent` 和归档命令对插件声明的检查。
+被忽略的子项在这些地方仍在磁盘上，所以下面两种情况在加载时就按失败处理，结果与 Server 一致：`pages.directory` 位于被忽略
+的子项之下；`plugin.py` 在导入时用到了被忽略子项中的模块。推迟到运行时才发生的导入在加载时发现不了：它在设备上能成功，
+在 Server 的快照中会失败。
+
 ## 更新插件
 
 每个 Server 进程每隔 `POWERCONTEXT_SERVER_PLUGINS_RESCAN_SECONDS`（默认 60 秒，0 关闭）扫描一次插件目录，按文件内容判断
@@ -462,7 +498,7 @@ plugin = ArtifactPlugin(..., pages=PluginPages(directory="ui", entry="index.html
   所以修改最晚在两个扫描间隔之后生效，写到一半的目录不会被加载。新增的目录同样处理；删除的目录连续两次扫描都不存在时才
   卸载，用改名替换目录时的中间状态不会让插件下线。插件目录可以是符号链接，每次扫描都重新解析，切换链接指向即可发布新版本。
   插件目录内部的符号链接按链接到的内容复制进快照，之后修改链接目标不影响已加载的版本；指向插件目录之外的链接会让检查
-  失败。
+  失败。`.pluginignore` 中列出的子项不参与比较，也不进入快照，见"排除开发文件"。
 - 插件代码只从快照导入。新版本的宿主进程就绪后，新请求才发往新版本；旧版本的宿主进程完成手头的请求后停止，已经开始的
   后台生成用旧版本完成。
 - 新版本检查失败、`upgrade` 失败、注册失败（例如 Source 定义改了结构却没改版本号）或任何启动阶段超时，都继续使用旧版本，

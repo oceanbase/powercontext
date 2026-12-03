@@ -175,6 +175,100 @@ def test_a_plugin_with_a_loop_of_links_fails_alone(tmp_path):
     asyncio.run(scenario(tmp_path, steps))
 
 
+def test_entries_named_in_pluginignore_stay_out_of_the_version(tmp_path):
+    plugins = tmp_path / "plugins"
+    zeta = plugins / "zeta"
+    write(zeta, "scan-zeta")
+    (zeta / "frontend" / "node_modules").mkdir(parents=True)
+    (zeta / "frontend" / "node_modules" / "left.js").write_text("v1", encoding="utf-8")
+    outside = tmp_path / "secret.txt"
+    outside.write_text("not part of any plugin", encoding="utf-8")
+    # Development trees hold links a version would refuse; an ignored entry is not read at all.
+    (zeta / "frontend" / "secret.txt").symlink_to(outside)
+    (zeta / "tests").mkdir()
+    (zeta / "tests" / "test_zeta.py").write_text("", encoding="utf-8")
+    # A deployer may leave development files out, so a name that matches nothing is fine.
+    (zeta / ".pluginignore").write_text("# development only\nfrontend/\ntests\nevaluation\n", encoding="utf-8")
+
+    async def steps(manager):
+        plugin = manager.plugins["zeta"]
+        assert loaded(manager, "zeta")
+        first = plugin.snapshot
+        assert (first / ".pluginignore").is_file()
+        assert not (first / "frontend").exists() and not (first / "tests").exists()
+
+        (zeta / "frontend" / "node_modules" / "left.js").write_text("v2", encoding="utf-8")
+        await manager.scan()
+        await manager.scan()
+        assert plugin.snapshot == first
+
+        # The ignore file is part of the version: what it stops ignoring arrives with a new one.
+        (zeta / ".pluginignore").write_text("frontend\n", encoding="utf-8")
+        await manager.scan()
+        await manager.scan()
+        assert plugin.snapshot != first
+        assert (plugin.snapshot / "tests" / "test_zeta.py").is_file()
+        assert not (plugin.snapshot / "frontend").exists()
+
+    asyncio.run(scenario(tmp_path, steps))
+
+
+def test_a_pluginignore_that_names_more_than_top_level_entries_fails_the_plugin(tmp_path):
+    plugins = tmp_path / "plugins"
+    cases = {
+        "nested": ("frontend/src\n", ".pluginignore line 1 is not the name of a top-level entry"),
+        "pattern": ("tests\n*.log\n", ".pluginignore line 2 is not the name of a top-level entry"),
+        "absolute": ("/srv/plugins\n", ".pluginignore line 1 is not the name of a top-level entry"),
+        "parent": ("..\n", ".pluginignore line 1 is not the name of a top-level entry"),
+        "entry": ("plugin.py\n", ".pluginignore line 1 cannot ignore plugin.py"),
+        "itself": (".pluginignore\n", ".pluginignore line 1 cannot ignore .pluginignore"),
+        "repeated": ("tests\n\ntests/\n", ".pluginignore line 3 repeats an entry"),
+    }
+    for name, (content, _) in cases.items():
+        write(plugins / name, f"scan-{name}")
+        (plugins / name / ".pluginignore").write_text(content, encoding="utf-8")
+    outside = tmp_path / "ignore"
+    outside.write_text("tests\n", encoding="utf-8")
+    write(plugins / "linked", "scan-linked")
+    (plugins / "linked" / ".pluginignore").symlink_to(outside)
+    cases["linked"] = ("", ".pluginignore links outside the plugin directory")
+    write(plugins / "sound", "scan-sound")
+
+    async def steps(manager):
+        assert loaded(manager, "sound")
+        for name, (_, message) in cases.items():
+            assert not loaded(manager, name)
+            assert manager.plugins[name].last_check_failure == message
+
+    asyncio.run(scenario(tmp_path, steps))
+
+
+def test_a_directory_loaded_without_a_snapshot_cannot_use_what_it_ignores(tmp_path):
+    from powercontext.builtin.plugins.manifest import PluginConfigError, load_plugin
+    from tests.plugin_support import write_plugin
+
+    setup = "async def setup(ctx):\n    return object()\n"
+    # A device and an offline check load the directory as it is, with the ignored entries still on disk.
+    api = {"routes": [{"access": "authenticated", "method": "GET", "path": "/items", "handler": "items"}]}
+    declared = {"directory": "frontend/dist", "title": {"en": "Paged"}}
+    pages = write_plugin(tmp_path, "paged", setup, api=api, pages=declared)
+    (pages / "frontend" / "dist").mkdir(parents=True)
+    (pages / "frontend" / "dist" / "index.html").write_text("<!doctype html>", encoding="utf-8")
+    assert load_plugin(pages)[0].spec.pages is not None
+    (pages / ".pluginignore").write_text("frontend\n", encoding="utf-8")
+    with pytest.raises(PluginConfigError) as refused:
+        load_plugin(pages)
+    assert str(refused.value) == "pages.directory is ignored by .pluginignore"
+
+    importing = write_plugin(tmp_path, "importing", "from scan_ignored_helpers import VALUE\n" + setup)
+    (importing / "scan_ignored_helpers").mkdir()
+    (importing / "scan_ignored_helpers" / "__init__.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (importing / ".pluginignore").write_text("scan_ignored_helpers/\n", encoding="utf-8")
+    with pytest.raises(PluginConfigError) as refused:
+        load_plugin(importing)
+    assert str(refused.value) == "plugin.py imports from scan_ignored_helpers, which .pluginignore ignores"
+
+
 @pytest.mark.parametrize(
     ("routes", "message"),
     [
