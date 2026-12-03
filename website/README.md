@@ -44,6 +44,20 @@ requests disabled, then checks that the static export contains the referenced fo
 
 Static output is written to `website/out/`.
 
+Run the homepage browser regressions from the repository root against that
+production export:
+
+```bash
+uv run --frozen --group website-tests playwright install chromium
+POWERCONTEXT_TEST_HOMEPAGE_BROWSER=1 uv run --frozen --group website-tests pytest tests/e2e/test_homepage_browser.py -q
+```
+
+The website CI job builds the site, installs Chromium, and runs these tests in the
+same job. Required browser checks fail if Playwright or the export is missing.
+Each test saves a trace and screenshot in its pytest temporary directory; CI
+retains them if a browser check fails. `POWERCONTEXT_WEBSITE_URL` can point the
+tests at an existing preview.
+
 ## Content sources
 
 - Bilingual content: `docs/en/` and `docs/zh/`.
