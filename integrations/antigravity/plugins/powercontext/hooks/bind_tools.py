@@ -241,7 +241,6 @@ def _bind_operation(
         session_id=session_id,
         settings=loaded.scope_binding_settings(),
         deadline=monotonic() + budget,
-        persist_session=True,
     )
     updated = dict(tool_input)
     if selection:

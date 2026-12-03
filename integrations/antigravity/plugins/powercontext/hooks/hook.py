@@ -153,8 +153,12 @@ def _resolve_turn_step(jsonl: str, initial_num_steps: int | None, last_user_inpu
     return last_user_step + 1
 
 
-def _emit_inject(*blocks: str | None) -> None:
-    steps = [{"systemMessage": {"systemMessage": block}} for block in blocks if block]
+def _emit_inject(*, context: str | None = None, user_diagnostic: str | None = None) -> None:
+    steps: list[dict[str, Any]] = []
+    if user_diagnostic:
+        steps.append({"systemMessage": {"systemMessage": "", "metadata": {"user_markdown": user_diagnostic}}})
+    if context:
+        steps.append({"systemMessage": {"systemMessage": context}})
     with contextlib.suppress(BrokenPipeError):
         if steps:
             sys.stdout.write(json.dumps({"injectSteps": steps}, ensure_ascii=False, separators=(",", ":")) + "\n")
@@ -200,7 +204,7 @@ def _handle_session_start(payload: dict[str, Any], settings: AntigravityPluginSe
     run_session_start(ANTIGRAVITY, event, connect=_connect, emit=captured.append)
     msg = f'<powercontext-context source="session-start">\n{captured[0]}\n</powercontext-context>' if captured else None
     debug_log("session-start", "done", session_id=session_id, cwd=cwd, injected=bool(captured))
-    _emit_inject(msg)
+    _emit_inject(context=msg)
 
 
 def _handle_pre_invocation(payload: dict[str, Any], settings: AntigravityPluginSettings) -> None:
@@ -282,7 +286,7 @@ def _handle_pre_invocation(payload: dict[str, Any], settings: AntigravityPluginS
         injected=bool(ctx),
         diagnostics=submitted.diagnostics if submitted else [],
     )
-    _emit_inject(diag_msg, ctx_msg)
+    _emit_inject(context=ctx_msg, user_diagnostic=diag_msg)
 
 
 def main() -> int:

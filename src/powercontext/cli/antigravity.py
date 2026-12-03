@@ -252,11 +252,9 @@ def _verify_plugin(home: Path, destination: Path) -> Diagnostic:
     native_cfg = _read_json(destination / "powercontext.json")
     prompt_recall = native_cfg.get("prompt_recall", True)
     capture_prompts = native_cfg.get("capture_prompts", True)
-    bootstrap_context = native_cfg.get("bootstrap_context", False)
     checks = {
         "prompt_recall": str(bool(prompt_recall)).lower(),
         "capture_prompts": str(bool(capture_prompts)).lower(),
-        "bootstrap_context": str(bool(bootstrap_context)).lower(),
     }
     cfg = _read_json(home / "config.json")
     plugin_cfg = (cfg.get("plugins") or {}).get("powercontext") if isinstance(cfg.get("plugins"), dict) else None

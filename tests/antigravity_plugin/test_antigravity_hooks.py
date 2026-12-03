@@ -331,7 +331,13 @@ def test_pre_invocation_dedup_wakeup_and_inject_steps(
 def test_bind_tools_rewrites_lazy_and_eager_and_ignores_other_servers(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
-    monkeypatch.setattr(bind_tools, "resolve_scope_id", lambda *_a, **_kw: "scp_bound_123")
+    seen_persist_flags: list[bool] = []
+
+    def _resolve_without_persist(*_a: object, **kw: object) -> str:
+        seen_persist_flags.append(bool(kw.get("persist_session", False)))
+        return "scp_bound_123"
+
+    monkeypatch.setattr(bind_tools, "resolve_scope_id", _resolve_without_persist)
 
     # 1. Lazy call_mcp_tool for powercontext
     monkeypatch.setattr(
@@ -375,6 +381,7 @@ def test_bind_tools_rewrites_lazy_and_eager_and_ignores_other_servers(
         "decision": "ask",
         "overwrite": {"query": "x", "scope_id": "scp_bound_123"},
     }
+    assert seen_persist_flags == [False, False]
 
     # 3. Non-powercontext server passthrough
     monkeypatch.setattr(
@@ -622,6 +629,7 @@ def test_antigravity_cli_installer_configure_and_verify(monkeypatch: pytest.Monk
 
     checks = installer.verify()
     assert checks["plugin"].status is DiagnosticStatus.OK
+    assert "bootstrap_context" not in (checks["plugin"].checks or {})
     assert checks["plugin_runtime"].status is DiagnosticStatus.OK
     assert "stdlib" in checks["plugin_runtime"].detail
     assert checks["plugin_memory_protocol"].status is DiagnosticStatus.OK
@@ -1303,3 +1311,42 @@ def test_verify_hook_diagnostics_reads_default_user_state_directory(
     assert diag.checks is not None
     assert diag.checks["diagnostic_entries"] == "2"
     assert diag.checks["recorded_codes"] == "invalid_response,server_unavailable"
+
+
+def test_pre_invocation_emits_diagnostics_in_user_only_metadata(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    diag_item = {
+        "component": "powercontext.antigravity.recall",
+        "event": "scope_resolve",
+        "outcome": "server_unavailable",
+        "recovery": "powercontext doctor",
+    }
+    monkeypatch.setenv("PLUGIN_DATA", str(tmp_path))
+    monkeypatch.setattr(hook.AntigravityPluginSettings, "from_environment", classmethod(lambda cls: _settings()))
+    monkeypatch.setattr(
+        hook,
+        "run_user_prompt_submit",
+        lambda *_a, **_kw: SimpleNamespace(scope_id=None, context=None, diagnostics=[diag_item]),
+    )
+    monkeypatch.setattr(
+        sys,
+        "stdin",
+        io.StringIO(
+            json.dumps({
+                "conversationId": "c-diag",
+                "invocationNum": 0,
+                "lastUserInput": "hello",
+                "workspacePaths": [str(tmp_path)],
+            })
+        ),
+    )
+    monkeypatch.setattr(sys, "argv", ["hook.py", "pre-invocation"])
+    assert hook.main() == 0
+
+    parsed = json.loads(capsys.readouterr().out)
+    steps = parsed["injectSteps"]
+    assert len(steps) == 1
+    msg = steps[0]["systemMessage"]
+    assert msg["systemMessage"] == ""
+    assert json.dumps(diag_item, ensure_ascii=False, separators=(",", ":")) in msg["metadata"]["user_markdown"]
