@@ -28,7 +28,7 @@ Run these and record the results; do not ask the user:
 ```bash
 uname -s; uname -m
 getconf GNU_LIBC_VERSION 2>/dev/null || sw_vers -productVersion 2>/dev/null
-for agent in codex opencode claude zcode kimi pi openclaw hermes dsh; do command -v "$agent" >/dev/null && echo "agent: $agent"; done
+for agent in codex opencode claude zcode kimi mcode pi openclaw hermes dsh; do command -v "$agent" >/dev/null && echo "agent: $agent"; done
 test -f "$HOME/.codex/auth.json" && echo "codex login: present"
 command -v powercontext >/dev/null && powercontext --version
 ```
@@ -36,16 +36,36 @@ command -v powercontext >/dev/null && powercontext --version
 From the results, decide:
 
 - **Whether the platform can run the Gateway:** Linux x86_64 or arm64 with glibc 2.28 or later, or macOS 15 or later. Native Windows, musl systems such as Alpine, and other architectures can only use the [plugin path](#3b-plugin-path). On Windows, tell the user that the Gateway must be installed inside WSL2.
-- **Installed Agents:** offer only the detected Agents in step 2.
+- **Installed Agents:** use detected commands as suggestions in step 2. Honor the user's named host even when its CLI is absent from `PATH`: it may be a desktop app, use a custom launcher, or run on another machine. An absent command does not mean the host is unsupported. Ask only for the target or launcher you cannot establish from the environment.
 - **Codex subscription:** `~/.codex/auth.json` exists when the Codex CLI is signed in. Only check that it exists; do not read it.
 - **Existing installation:** when PowerContext is already installed, tell the user the version and ask whether to upgrade or keep it before continuing. When the user's Agent already has the PowerContext plugin, note it for step 3a.
+
+Use the host's installation guide and setup target below. Command names and setup targets can differ:
+
+| Host and installation guide | CLI command | PowerContext setup target |
+| --- | --- | --- |
+| [Codex](../integrations/codex.md) | `codex` | `codex` |
+| [Claude Code](../integrations/claude-code.md) | `claude` | `claude-code` |
+| [DeepSeek Harness](../integrations/dsh.md) | `dsh` | `dsh` |
+| [Hermes](../integrations/hermes.md) | `hermes` | `hermes` |
+| [Kimi Code](../integrations/kimi-code.md) | `kimi` | `kimi-code` |
+| [MiniMax Code](../integrations/minimax.md) | `mcode` | `minimax` |
+| [OpenClaw](../integrations/openclaw.md) | `openclaw` | `openclaw` |
+| [OpenCode](../integrations/opencode.md) | `opencode` | `opencode` |
+| [Pi Coding Agent](../integrations/pi.md) | `pi` | `pi` |
+| [WorkBuddy](../integrations/workbuddy.md) | Desktop app; no CLI required | `workbuddy` |
+| [ZCode](../integrations/zcode.md) | `zcode`, or the supported desktop app | `zcode` |
+
+Kimi Code and MiniMax Code are experimental; follow their guides for version and connection limits. MiniMax has a native plugin, including a marketplace installation path, and does not automatically capture every conversation.
+
+For other hosts, check the [portable Agent Plugin / VS Code guide](../integrations/agent-plugin.md) and the host's native MCP support. [Cindy](../integrations/cindy.md) has a separate experimental connection guide. These paths have no native `setup` target; do not invent one or reject them because they are absent from the table. An external community integration such as [Magpie](https://powercontext.oceanbase.io/en/blog/magpie-gateway-powercontext-memory/) has its own version requirements and verification scope.
 
 ## 2. Ask the user
 
 Ask these questions at once, and state the default for each:
 
 1. **Use it only on this computer, or deploy it for a team?** Default: only on this computer. For a team deployment, go to [step 3c](#3c-team-deployment) and skip the remaining questions.
-2. **Which Agent should it connect to?** List the Agents detected in step 1 and choose the path from this table:
+2. **Which Agent should it connect to?** Use the user's named host, or offer the detected Agents and the desktop/other-host paths from step 1. Choose the path from this table:
 
    | Condition | Path |
    | --- | --- |
@@ -262,9 +282,14 @@ exec opencode "$@"
 Use this for other Agents, or when the Gateway is not used. Follow the steps in the [Quickstart](https://powercontext.oceanbase.io/en/llms.mdx/docs/get-started/quickstart/content.md), with these notes:
 
 - The install command is `curl -fsSL https://powercontext.oceanbase.io/install.sh | bash`.
-- **The setup wizard is interactive, and an Agent cannot operate it.** Ask the user to run `powercontext config init --language en --output .env` in their own terminal. In Claude Code and Codex, the user can type `! powercontext config init --language en --output .env` to run it directly. Tell the user what to choose from the step 2 answers: SQLite for storage, "Only on this machine" for the usage scenario, full memory capabilities or basic memory according to question 3, and the Agent from question 2.
+- **The setup wizard is interactive, and an Agent cannot operate it.** Ask the user to run `powercontext config init --language en --output .env` in their own terminal. In Claude Code and Codex, the user can type `! powercontext config init --language en --output .env` to run it directly. Tell the user what to choose from the step 2 answers: SQLite for storage, "Only on this machine" for the usage scenario, and full memory capabilities or basic memory according to question 3.
+- In the Agent connection step, choose the host only if the wizard offers it. For MiniMax, Kimi Code, ZCode, or another host without a connection-file option, choose **Finish Agent configuration**, confirm continuing without generated Agent configuration, and save the Server configuration. A missing wizard option does not mean a missing integration.
 - The Quickstart registers the personal service with `powercontext service install`, so the Server starts at login.
-- Replace `codex` in the Quickstart with the user's Agent. Host-specific steps are in the [integration guides](../integrations/index.md).
+- After the Server is ready, follow the selected host's guide in step 1 to install, configure, and diagnose its connection. Use the setup target in the table and the same release tag or checkout as the Server. Preserve the host-specific URL, authentication, Scope binding, and restart steps; do not mechanically replace `codex` in every Quickstart command.
+- MiniMax uses `setup minimax` and `doctor minimax`, or its documented marketplace path. Honor its data directory and launcher requirements, and retain the private MCP connection when required by the tested official CLI path. Kimi Code requires an existing Scope selection on first setup and a raw `POWERCONTEXT_KIMI_TOKEN` for an authenticated Server; follow its guide rather than copying another host's Bearer configuration. ZCode persists its endpoint through setup.
+- For the portable Agent Plugin, native MCP, or Cindy, complete the Server steps and load/configure the connection through the host's guide. There is no `setup agent-plugin` or `setup cindy` command.
+
+**Check:** the host can call a PowerContext tool against the intended Server and Scope. A successful setup or `doctor` is not this host invocation check. Continue with the matching acceptance path in step 4.
 
 ## 3c. Team deployment
 
@@ -491,19 +516,25 @@ A team deployment uses the acceptance check in step 3c instead of this section.
 
 Ask the user to start the Agent: on the Gateway path, with `codex-pc` or `opencode-pc` in a new session; on the plugin path, the chosen Agent directly. On the plugin path, Codex and Claude Code must trust the PowerContext hooks in `/hooks` in the first session.
 
-1. Ask the user to send a message with a concrete decision, for example: "Our project decision: store all money amounts as integer cents, never as floats. Repeat this convention."
-2. Wait a minute or two, then check that the decision became a memory:
+Choose the acceptance path that matches the enabled capabilities:
+
+- **Explicit saves:** use this for basic memory, MiniMax, portable Agent Plugin / MCP, or any connection without enabled automatic capture and generation. Ask the user to select the PowerContext plugin or Skill when the host requires it, then say: "Save this project decision in PowerContext: store all money amounts as integer cents, never as floats. Return the saved reference." Check the actual successful tool result and reference; an assistant's promise to remember is not a saved memory. No background generation wait is needed.
+- **Automatic capture and generation:** use this only when the host or Gateway captures input and the Server has generation and scheduling configured. Ask: "Our project decision: store all money amounts as integer cents, never as floats. Repeat this convention." Confirm the input became a Source and wait for processing to produce memory. Check the configured schedule and processing status rather than assuming a fixed wait guarantees success.
+
+For either path:
+
+1. Search the same Scope for the saved decision:
 
    ```bash
    curl -s http://127.0.0.1:17429/v1/memory/search -H 'Content-Type: application/json' \
      -d '{"scope_id":"<scope_id>","query":"money amounts integer cents","limit":5}'
    ```
 
-   The `hits` in the result include the convention. The model rewrites memories, so wording and punctuation change; check the meaning, not an exact string. On the plugin path, use `POWERCONTEXT_CLIENT_SERVER_URL` from `.env` as the address and the Scope the Agent binds; with authentication, add an `Authorization: Bearer` header.
-3. Ask the user to open a **new session** and ask: "How are money amounts stored in this project?" The answer gives the integer-cents convention.
-4. On the Gateway path, confirm that memory generation reused the Agent's cached prefix: look for `atomic_memory.prefixed_extraction` in the logs that `powercontext service status` names. Its presence shows the Server attempted prefix extraction. For short turns, the Server falls back to normal generation because reuse is not cheaper; that is expected.
+   The `hits` in the result include the convention. Generated memories may use different wording; check the meaning, not an exact string. On the plugin path, use the configured Server address and the Scope bound through that host's guide; with authentication, add an `Authorization: Bearer` header to this Server HTTP request. Do not assume that every host reads its Scope or credentials from the shared `.env`.
+2. Ask the user to open a **new session** with the same Server and Scope. For explicit saves, select PowerContext if needed and ask: "Use PowerContext to find how money amounts are stored in this project, with the saved reference." Verify the search tool result and reference. For automatic recall, ask "How are money amounts stored in this project?" and verify that the configured recall path supplies the saved convention.
+3. On the Gateway path, check prefix extraction separately: look for `atomic_memory.prefixed_extraction` in the logs that `powercontext service status` names. Its presence shows an attempt, not proof of a cache hit. For short turns, the Server can fall back to normal generation because reuse is not cheaper.
 
-After step 3 answers correctly, tell the user the installation is complete, and that:
+After the selected save and fresh-session retrieval checks pass, tell the user which memory behavior was verified, and that:
 
 - On the Gateway path, only Codex or OpenCode started with `codex-pc` or `opencode-pc` goes through PowerContext; plain `codex` and `opencode` are unaffected.
 - The configuration is in `<HOME>/powercontext`. `.env` contains keys; do not commit it to Git.

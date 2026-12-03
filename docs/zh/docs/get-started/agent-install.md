@@ -28,7 +28,7 @@ Agent 会先检测环境，再问你几个问题，然后安装、配置并带�
 ```bash
 uname -s; uname -m
 getconf GNU_LIBC_VERSION 2>/dev/null || sw_vers -productVersion 2>/dev/null
-for agent in codex opencode claude zcode kimi pi openclaw hermes dsh; do command -v "$agent" >/dev/null && echo "agent: $agent"; done
+for agent in codex opencode claude zcode kimi mcode pi openclaw hermes dsh; do command -v "$agent" >/dev/null && echo "agent: $agent"; done
 test -f "$HOME/.codex/auth.json" && echo "codex login: present"
 command -v powercontext >/dev/null && powercontext --version
 ```
@@ -36,16 +36,36 @@ command -v powercontext >/dev/null && powercontext --version
 据此判断：
 
 - **平台能否运行网关**：Linux x86_64 或 arm64 且 glibc 2.28 以上，或 macOS 15 以上。Windows 原生环境、musl 系统（如 Alpine）和其他架构只能走[插件路径](#3b-插件路径)。在 Windows 上运行时，告诉用户网关需要在 WSL2 中安装。
-- **已安装的 Agent**：只把检测到的 Agent 作为第 2 步的选项。
+- **已安装的 Agent**：把检测到的命令作为第 2 步的建议。用户已指定宿主时，即使它的 CLI 不在 `PATH` 中，也应按该宿主继续核对：它可能是桌面应用、使用自定义启动器，或运行在另一台机器上。缺少命令不表示宿主不受支持。只询问无法从环境确定的目标或启动器信息。
 - **Codex 订阅**：`~/.codex/auth.json` 存在表示 Codex CLI 已登录。只检查是否存在，不要读取。
 - **已有安装**：已经装有 PowerContext 时，先告诉用户版本，询问是升级还是保留，再继续。用户的 Agent 已经装有 PowerContext 插件时，记下来，第 3a 步要处理。
+
+按下表选择宿主指南和 setup 目标。启动命令与 setup 目标名称可能不同：
+
+| 宿主与安装指南 | CLI 命令 | PowerContext setup 目标 |
+| --- | --- | --- |
+| [Codex](../integrations/codex.md) | `codex` | `codex` |
+| [Claude Code](../integrations/claude-code.md) | `claude` | `claude-code` |
+| [DeepSeek Harness](../integrations/dsh.md) | `dsh` | `dsh` |
+| [Hermes](../integrations/hermes.md) | `hermes` | `hermes` |
+| [Kimi Code](../integrations/kimi-code.md) | `kimi` | `kimi-code` |
+| [MiniMax Code](../integrations/minimax.md) | `mcode` | `minimax` |
+| [OpenClaw](../integrations/openclaw.md) | `openclaw` | `openclaw` |
+| [OpenCode](../integrations/opencode.md) | `opencode` | `opencode` |
+| [Pi Coding Agent](../integrations/pi.md) | `pi` | `pi` |
+| [WorkBuddy](../integrations/workbuddy.md) | 桌面应用；不要求 CLI | `workbuddy` |
+| [ZCode](../integrations/zcode.md) | `zcode` 或受支持的桌面应用 | `zcode` |
+
+Kimi Code 和 MiniMax Code 为实验性接入，版本与连接限制见各自指南。MiniMax 已有原生插件，也可通过插件市场安装；它不会自动采集全部对话。
+
+其他宿主先查阅[通用 Agent Plugin / VS Code 指南](../integrations/agent-plugin.md)及宿主的原生 MCP 能力。[Cindy](../integrations/cindy.md) 有单独的实验性接入指南。这些路径没有原生 `setup` 目标，不要编造命令，也不要因为表中未列出就判定不支持。[Magpie](https://powercontext.oceanbase.io/zh/blog/magpie-gateway-powercontext-memory/) 等外部社区接入有各自的版本要求和验证范围。
 
 ## 2. 询问用户
 
 一次问完以下问题，每个问题说明默认选项：
 
 1. **只在这台电脑上用，还是部署给团队用？**默认"只在这台电脑上用"。选择部署给团队时，转到[第 3c 步](#3c-团队部署)，不再询问后面的问题。
-2. **接入哪个 Agent？**列出第 1 步检测到的 Agent，按下表确定路径：
+2. **接入哪个 Agent？**优先采用用户已指定的宿主；尚未指定时，提供检测到的 Agent，以及第 1 步中的桌面和其他宿主路径。按下表确定路径：
 
    | 条件 | 路径 |
    | --- | --- |
@@ -262,9 +282,14 @@ exec opencode "$@"
 适用于其他 Agent，或者不使用网关的情况。按[快速开始](https://powercontext.oceanbase.io/zh/llms.mdx/docs/get-started/quickstart/content.md)的步骤执行，并注意：
 
 - 安装命令为 `curl -fsSL https://powercontext.oceanbase.io/install.sh | bash`。
-- **配置向导是交互界面，Agent 无法代为操作。**请用户在自己的终端运行 `powercontext config init --language zh --output .env`。在 Claude Code 和 Codex 中，用户可以输入 `! powercontext config init --language zh --output .env` 直接运行。告诉用户根据第 2 步的回答如何选择：存储选 SQLite，使用场景选"只在当前机器"，记忆能力按第 3 题选择"完整记忆能力"或"基础记忆"，Agent 选第 2 题的回答。
+- **配置向导是交互界面，Agent 无法代为操作。**请用户在自己的终端运行 `powercontext config init --language zh --output .env`。在 Claude Code 和 Codex 中，用户可以输入 `! powercontext config init --language zh --output .env` 直接运行。告诉用户根据第 2 步的回答如何选择：存储选 SQLite，使用场景选"只在当前机器"，记忆能力按第 3 题选择"完整记忆能力"或"基础记忆"。
+- 在 Agent 连接步骤中，只有向导提供了该宿主选项时才选择它。MiniMax、Kimi Code、ZCode 或其他没有连接文件选项的宿主，选择**结束 Agent 配置**，确认不生成 Agent 配置并继续，保存 Server 配置。向导缺少选项不等于没有集成。
 - 快速开始用 `powercontext service install` 注册个人服务，Server 会在登录后自动启动。
-- 把快速开始里的 `codex` 换成用户选择的 Agent，宿主特有的步骤见[集成指南](../integrations/index.md)。
+- Server 就绪后，按第 1 步所选宿主的指南安装、配置并诊断连接。使用表中的 setup 目标，并与 Server 使用相同的发布 tag 或源码检出。保留宿主特有的 URL、认证、Scope 绑定和重启步骤，不要把快速开始中所有命令的 `codex` 机械替换成宿主名。
+- MiniMax 使用 `setup minimax` 和 `doctor minimax`，或文档中的市场安装路径。遵循其数据目录和启动器要求；已测试的官方 CLI 路径要求私有 MCP 连接时，应保留该连接。Kimi Code 首次 setup 需要选择已有 Scope；连接受认证保护的 Server 时使用原始 `POWERCONTEXT_KIMI_TOKEN`，不要套用其他宿主的 Bearer 配置。ZCode 通过 setup 保存端点。
+- 通用 Agent Plugin、原生 MCP 或 Cindy 先完成 Server 配置，再按宿主指南加载或配置连接。不存在 `setup agent-plugin` 或 `setup cindy` 命令。
+
+**检查**：宿主能在目标 Server 和 Scope 上实际调用 PowerContext 工具。setup 或 `doctor` 成功不能代替这个宿主调用检查。然后按第 4 步中对应的能力完成验收。
 
 ## 3c. 团队部署
 
@@ -491,19 +516,25 @@ curl -s http://127.0.0.1:17429/v1/memory/search -H 'Content-Type: application/js
 
 请用户启动 Agent：网关路径使用 `codex-pc` 或 `opencode-pc`，并开启新的会话；插件路径直接启动所选 Agent，Codex 和 Claude Code 首次会话要先在 `/hooks` 中信任 PowerContext 的 Hook。
 
-1. 请用户发送一条包含具体决定的消息，例如："我们的项目决定：金额一律用整数分存储，不用浮点数。请复述这条约定。"
-2. 等待一到两分钟，查询这条决定是否已经生成记忆：
+按已启用的能力选择验收方式：
+
+- **显式保存**：基础记忆、MiniMax、通用 Agent Plugin / MCP，以及未启用自动采集与生成的连接，使用这条路径。宿主要求选择插件或 Skill 时，请用户先选择 PowerContext，再发送："请把这条项目决定保存到 PowerContext：金额一律用整数分存储，不用浮点数。返回保存后的引用。"检查实际成功的工具结果和引用；Agent 口头答应记住不等于保存成功。不需要等待后台生成。
+- **自动采集与生成**：只有宿主或网关会采集输入，且 Server 已配置生成模型和调度时，才使用这条路径。请用户发送："我们的项目决定：金额一律用整数分存储，不用浮点数。请复述这条约定。"先确认输入已成为 Source，再等待处理生成记忆。按配置的调度周期和处理状态检查，不要认为等待固定时长就一定成功。
+
+两条路径都需要继续检查：
+
+1. 在同一个 Scope 中搜索已保存的决定：
 
    ```bash
    curl -s http://127.0.0.1:17429/v1/memory/search -H 'Content-Type: application/json' \
      -d '{"scope_id":"<scope_id>","query":"金额 整数分","limit":5}'
    ```
 
-   结果的 `hits` 中应有这条约定。记忆由模型改写，措辞和标点会变化，按意思核对，不要按原句匹配。插件路径下，把地址换成 `.env` 中的 `POWERCONTEXT_CLIENT_SERVER_URL`，使用 Agent 绑定的 Scope；启用认证时加上 `Authorization: Bearer` 请求头。
-3. 请用户开启**新的会话**，提问："这个项目里金额怎么存储？"回答应当给出整数分的约定。
-4. 网关路径下，确认生成记忆复用了 Agent 的缓存前缀：在 `powercontext service status` 给出的日志中查找 `atomic_memory.prefixed_extraction`。找到表示 Server 尝试过前缀抽取；轮次较短时，Server 会因为不划算而回退到普通生成，这是正常行为。
+   结果的 `hits` 中应有这条约定。生成的记忆可能改写措辞，按意思核对，不要按原句匹配。插件路径下，使用配置的 Server 地址和按宿主指南绑定的 Scope；启用认证时，为这次 Server HTTP 请求加上 `Authorization: Bearer` 请求头。不要假定所有宿主都从共享 `.env` 读取 Scope 或凭据。
+2. 请用户使用相同的 Server 和 Scope 开启**新的会话**。显式保存路径下，按需选择 PowerContext，并提问："请用 PowerContext 查找这个项目的金额存储约定，并给出保存的引用。"核对搜索工具结果及引用。自动召回路径下，提问："这个项目里金额怎么存储？"核对已配置的召回路径是否提供了保存的约定。
+3. 网关路径下，单独检查前缀抽取：在 `powercontext service status` 给出的日志中查找 `atomic_memory.prefixed_extraction`。找到只表示发起过尝试，不证明命中缓存。轮次较短时，Server 可能因复用成本不划算而回退到普通生成。
 
-第 3 步回答正确后，告诉用户安装完成，并说明：
+所选保存方式及新会话检索均通过后，告诉用户已验证哪种记忆行为，并说明：
 
 - 网关路径：以后用 `codex-pc` 或 `opencode-pc` 启动才会经过 PowerContext；直接运行 `codex` 或 `opencode` 不受影响。
 - 配置文件在 `<HOME>/powercontext`，其中 `.env` 包含密钥，不要提交到 Git。

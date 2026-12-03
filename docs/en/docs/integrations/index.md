@@ -17,22 +17,26 @@ Choose the integration mechanism, then the host or framework:
 
 ## Agent Hosts
 
-The 9 Agent Hosts use `official` for PowerContext project maintenance and `community` for community contributions.
+The native Agent integrations use `official` for PowerContext project maintenance and `community` for community contributions.
 `official` does not imply endorsement by a host vendor.
 
-| Agent Host | Stewardship | Integration |
-| --- | --- | --- |
-| [Codex](codex.md) | `official` | Prompt Hook + MCP + Skill |
-| [Claude Code](claude-code.md) | `community` | Prompt Hook + MCP + Skill |
-| [DeepSeek Harness](dsh.md) | `community` | HTTP plugin + pc_* + /pc |
-| [Hermes](hermes.md) | `community` | MemoryProvider + /pc |
-| [OpenClaw](openclaw.md) | `community` | Memory plugin + lifecycle hooks |
-| [OpenCode](opencode.md) | `community` | HTTP plugin + pc_* |
-| [Pi Coding Agent](pi.md) | `community` | Extension + pc_* + /pc |
-| [WorkBuddy](workbuddy.md) | `community` | Prompt Hook + MCP + Skill |
-| [ZCode](zcode.md) | `community` | Prompt Hook + MCP + Skill |
+| Agent Host | Stewardship | Integration | Availability |
+| --- | --- | --- | --- |
+| [Codex](codex.md) | `official` | Prompt Hook + MCP + Skill | `master_only` |
+| [Claude Code](claude-code.md) | `community` | Prompt Hook + MCP + Skill | `master_only` |
+| [DeepSeek Harness](dsh.md) | `community` | HTTP plugin + pc_* + /pc | `master_only` |
+| [Hermes](hermes.md) | `community` | MemoryProvider + /pc | `master_only` |
+| [Kimi Code](kimi-code.md) | `community` | Prompt Hook + MCP + Skill | `experimental` |
+| [MiniMax Code](minimax.md) | `community` | Native MCP + Skill; explicit saves | `experimental` |
+| [OpenClaw](openclaw.md) | `community` | Memory plugin + lifecycle hooks | `master_only` |
+| [OpenCode](opencode.md) | `community` | HTTP plugin + pc_* | `master_only` |
+| [Pi Coding Agent](pi.md) | `community` | Extension + pc_* + /pc | `master_only` |
+| [WorkBuddy](workbuddy.md) | `community` | Prompt Hook + MCP + Skill | `master_only` |
+| [ZCode](zcode.md) | `community` | Prompt Hook + MCP + Skill | `master_only` |
 
 Each integration connects to a separately running Server. Follow its guide in the table for installation, connection settings, authentication, and diagnostics.
+Experimental integrations have an implemented installation path with the limits described in their guides; they are not unsupported integrations.
+MiniMax Code has a native PowerContext plugin, also available through its plugin marketplace. It does not automatically capture every conversation; follow the MiniMax guide for the tested CLI versions and MCP connection requirements.
 
 For remote endpoints, see [Connect to a remote Server](../operate/connect-remote-server.md): PowerContext clients
 allow loopback HTTP by default and require explicit consent for non-loopback HTTP. Host-native MCP policies remain separate.
@@ -44,6 +48,10 @@ powercontext setup
 ```
 
 Use the same ref as the Server. `powercontext setup codex dsh` installs, configures, and diagnoses both agents. Use `powercontext config agent codex dsh` to update installed connections without reinstalling or enabling them; consult each Agent guide for native requirements.
+
+The table lists native PowerContext installers. Other compatible hosts can use the [portable Agent Plugin](agent-plugin.md), including the documented VS Code loading path, or connect to the Server's `/mcp` endpoint. These paths do not have a `powercontext setup <host>` command and do not imply automatic conversation capture. An absent CLI on this machine does not establish that a host is unsupported.
+
+For an external community integration, see the [Magpie plugin walkthrough](https://powercontext.oceanbase.io/en/blog/magpie-gateway-powercontext-memory/). Its version and verification scope are separate from the native integrations above.
 
 ## Experimental MCP connections
 
@@ -144,9 +152,13 @@ confidentiality guarantee. Keep secrets out of prompts, configure trusted endpoi
 access. This policy does not scan stored Sources, rewrite immutable revisions, prevent prompt injection,
 or classify all explicit Source writes at the Server.
 
+## Workflow platforms
+
+[Dify](dify.md) provides an experimental HTTP tool plugin. Follow its platform guide rather than `powercontext setup <host>`.
+
 ## Python Agent frameworks
 
-All 3 adapters are `community`. Install them in the application environment; do not use
+These adapters are `community`. Install them in the application environment; do not use
 `powercontext setup <host>`:
 
 | Framework | Integration | Current availability |
@@ -163,7 +175,7 @@ All 3 adapters are `community`. Install them in the application environment; do 
 ## Capabilities and availability
 
 The [capability matrix](capabilities.md) is generated from `integrations/capabilities.toml`.
-The 9 Agent Hosts and Bub are `master_only`; Pydantic AI is `experimental`.
+Consult the matrix and each integration guide for availability and tested versions.
 `released` means available from a specified release tag, `master_only` means implemented but unreleased, and
 `experimental` carries no stability guarantee. These labels are separate from stewardship and the
 Minimal / Recommended / Full capability profiles.
