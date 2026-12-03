@@ -35,7 +35,6 @@ pub struct StateStore {
 impl StateStore {
     pub fn open(root: impl Into<PathBuf>) -> Result<Self> {
         let root = root.into();
-        rename_legacy_dir(&root, "tickets", "work_items");
         for dir in [
             "triage",
             "work_items",
@@ -233,14 +232,6 @@ fn load_seen(root: &Path) -> Result<BTreeMap<String, String>> {
         return Ok(BTreeMap::new());
     }
     read_json(&path)
-}
-
-fn rename_legacy_dir(root: &Path, legacy: &str, current: &str) {
-    let legacy = root.join(legacy);
-    let current = root.join(current);
-    if legacy.is_dir() && !current.exists() {
-        let _ = fs::rename(&legacy, &current);
-    }
 }
 
 pub fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T> {

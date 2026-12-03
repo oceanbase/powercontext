@@ -172,11 +172,8 @@ impl AuthorityLevel {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ContactSlot {
-    #[serde(alias = "listedUnaddressed")]
     ListedQuiet,
-    #[serde(alias = "unlistedAddressed")]
     UnlistedDirect,
-    #[serde(alias = "unlistedUnaddressed")]
     UnlistedQuiet,
 }
 
@@ -223,7 +220,7 @@ pub struct Notice {
     pub mode: AcceptanceMode,
 }
 
-/// How the gate admitted the trigger a authority came from.
+/// How the gate admitted the trigger an authority came from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "via", rename_all = "camelCase")]
 pub enum AuthorityBasis {
@@ -236,7 +233,6 @@ pub enum AuthorityBasis {
         rules: Vec<String>,
     },
     /// A message on a thread that has work items.
-    #[serde(alias = "followup")]
     Continuation {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         authority: Option<String>,
@@ -244,9 +240,7 @@ pub enum AuthorityBasis {
         rules: Vec<String>,
     },
     /// The slot of the receiving scope's contact row.
-    #[serde(alias = "admission")]
     Contact {
-        #[serde(alias = "cell")]
         slot: ContactSlot,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         addressed: Option<Addressed>,
@@ -259,7 +253,7 @@ pub enum AuthorityBasis {
 
 /// Immutable authorization produced by an accept decision.
 ///
-/// RunSlot is bounded by it and it never changes.
+/// The execution slot is bounded by it and it never changes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Authority {
     pub strength: AuthorityLevel,
@@ -406,10 +400,8 @@ pub struct Ruling {
     pub reason: Vec<crate::kernel::rationale::Rationale>,
     pub strength: AuthorityLevel,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[serde(alias = "ticket_id")]
     pub work_item_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[serde(alias = "mandate")]
     pub authority: Option<Authority>,
     /// Reviewer-supplied audit data.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -723,7 +715,7 @@ pub enum WatchOutcome {
 
 /// What the operator of a work_item chose.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct RunSlot {
+pub struct ExecutionSlot {
     pub name: String,
     pub directory: String,
     pub delegation: String,
@@ -749,7 +741,6 @@ pub struct WorkItem {
     pub id: String,
     pub title: String,
     pub decision_id: String,
-    #[serde(alias = "mandate")]
     pub authority: Authority,
     /// The channels of the messages it was accepted from; its responses go to them.
     #[serde(default)]
@@ -758,10 +749,8 @@ pub struct WorkItem {
     pub ended: Option<WorkItemEnd>,
     /// Open question for a person.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[serde(alias = "attention")]
     pub pending_question: Option<PendingQuestion>,
     #[serde(default)]
-    #[serde(alias = "assignments")]
     pub delegations: Vec<Delegation>,
     #[serde(default)]
     pub inputs: Vec<WorkItemInput>,
@@ -779,7 +768,7 @@ pub struct WorkItem {
     /// The triggers it was accepted from: the one that started it, and the batch it held.
     pub origin: WorkItemOrigin,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub execution: Option<RunSlot>,
+    pub execution: Option<ExecutionSlot>,
     /// The latest failed delivery of an input to its worker.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery: Option<SendFailure>,

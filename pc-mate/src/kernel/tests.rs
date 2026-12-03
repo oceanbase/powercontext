@@ -32,8 +32,7 @@ use crate::kernel::contracts::{
 };
 use crate::kernel::delegations::DelegationReport;
 use crate::kernel::entities::{
-    Addressed, Authority, AuthorityBasis, AuthorityLevel, ContactSlot, ConversationRef, RunState,
-    SenderRef,
+    Addressed, AuthorityBasis, AuthorityLevel, ContactSlot, ConversationRef, RunState, SenderRef,
 };
 use crate::kernel::judgements;
 use crate::kernel::pipeline::Pipeline;
@@ -898,24 +897,4 @@ fn the_actor_and_the_thread_of_a_trigger_come_from_its_source() {
         "oc_chat",
         "the thread keeps the source's own vocabulary"
     );
-}
-
-#[test]
-fn a_record_written_under_the_old_names_still_loads() {
-    let authority: Authority = serde_json::from_value(serde_json::json!({
-        "strength": "explicit",
-        "policy_version": "2026.1",
-        "basis": {
-            "via": "admission",
-            "cell": "listedUnaddressed",
-            "addressed": "mention"
-        },
-        "actor": {"source": "feishu", "id": "yuyu"},
-        "scope": "triage_implement"
-    }))
-    .expect("the names a stored record used before the rename still deserialize");
-    match authority.basis {
-        AuthorityBasis::Contact { slot, .. } => assert_eq!(slot, ContactSlot::ListedQuiet),
-        other => panic!("expected a contact basis, got {other:?}"),
-    }
 }

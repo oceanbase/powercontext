@@ -214,10 +214,10 @@ flowchart LR
         IN["1. receive + dedupe + queue"]
         AS["1. quiet window + assess<br/>four-way intent + authority"]
         TK["2. Work item + delegation + case"]
-        CASE["7. case state<br/>open → investigating<br/>→ waiting_reporter → resolved"]
+        CASE["8. case state<br/>open → investigating<br/>→ waiting_reporter → resolved"]
         REP["5. controller report"]
-        OB["7. reply mailbox"]
-        LEARN["8. lesson + follow-up"]
+        OB["8. reply mailbox"]
+        LEARN["6. lesson + 7. follow-up"]
         DB[("stateDir/state.db")]
         IN --> AS --> TK
         IN -.-> DB
@@ -252,7 +252,7 @@ flowchart LR
         PA["GitHub pending action"]
         AP["approval chat"]
         GW["post once"]
-        CMD["16. resolve / approval command<br/>no model call"]
+        CMD["8. resolve / approval command<br/>no model call"]
     end
 
     GH -->|"1. poll"| IN
@@ -266,17 +266,17 @@ flowchart LR
     REP -->|"6. save patch"| PATCH
     BR -->|"6. push"| REM
     BR -->|"6. after push"| CLN
-    REP -->|"7. reply"| OB
-    REP -->|"7. advance case"| CASE
-    OB -->|"7. Feishu"| FE
-    OB -->|"7. pending action"| PA
-    PA -->|"7. request"| AP
-    AP -->|"7. approved"| GW
-    CMD -->|"16. resolve"| CASE
-    CMD -->|"16. approve"| PA
-    REP -->|"8. lesson"| LEARN
+    REP -->|"8. reply"| OB
+    REP -->|"8. advance case"| CASE
+    OB -->|"8. Feishu"| FE
+    OB -->|"8. pending action"| PA
+    PA -->|"8. request"| AP
+    AP -->|"8. approved"| GW
+    CMD -->|"8. resolve"| CASE
+    CMD -->|"8. approve"| PA
+    REP -->|"6. lesson"| LEARN
     LEARN --> RE
-    LEARN -.->|"8. followupAfterSeconds"| TK
+    LEARN -.->|"7. followupAfterSeconds"| TK
     AS -.-> EV
     AS -.-> SE
     RO -.-> EV
@@ -292,9 +292,9 @@ flowchart LR
 | 3 | 7 | Read-only stage in the shared checkout |
 | 4 | 8 | Write stage in the case's own worktree |
 | 5 | 9-10 | `.pc-mate/outcome.json` read by the controller; question waits for an answer |
-| 6 | 11 | Commit, save patch, push, remove worktree, delete local branch |
-| 7 | 13-16 | Response, advance the case, GitHub pending action, approval chat, post once, resolve command |
-| 8 | 11-12 | Lesson to PowerContext, `followupAfterSeconds` new delegation |
+| 6 | 11 | Commit, save patch, push, remove worktree, delete local branch, lesson to PowerContext |
+| 7 | 12 | `followupAfterSeconds` schedules a new delegation |
+| 8 | 13-16 | Response, advance the case, GitHub pending action, approval chat, post once, resolve command |
 
 The domain lives under `pc-mate/src/kernel/` (`entities`, `pipeline`, `ingress`,
 `judgements`, `workitems`, `delegations`, `responses`, `rationale`, `contracts`).
@@ -344,7 +344,7 @@ stateDir/
 │                            #         linked facts, pending actions
 ├── triage/<hash>.json       # verdict, reply id, mode, work item id
 ├── triage/<hash>.log.md     # the assessment's own log
-├── work_items/<id>/log.md      # human-readable transition log
+├── work_items/<id>/log.md   # human-readable transition log
 ├── cases/<case>/worktree.json # branch, base, head, worktree directory
 ├── cases/<case>/worktree.patch # the committed change as a binary patch
 ├── work/<case>/             # the case's Git worktree (the agent's own directory)
@@ -437,7 +437,7 @@ See `settings.example.yaml`. The important switches are:
   the proposal stage, so this switch no longer has an effect; `operator.enabled` is the switch
   that stops the work before the write stage.
 - `operator.enabled`: when true an accepted task is implemented in its own Git
-  worktree instead of stopping at the proposal. `operator.branchPrefix` names
+  worktree instead of stopping at the read-only stage. `operator.branchPrefix` names
   the branch (`pc-mate/` by default) and `git.baseBranch` the commit the
   worktree branches from; `null` uses the checkout's current HEAD.
   `operator.push` (on by default) pushes the branch to `git.remote` before the
@@ -466,7 +466,7 @@ cargo clippy --locked --manifest-path pc-mate/Cargo.toml --all-targets -- -D war
 ```
 
 On Windows, 187 tests pass and one fails:
-`sources::github::tests::polling_a_changed_issue_keeps_unseen_human_comments_across_pages`
+`channels::github::tests::polling_a_changed_issue_keeps_unseen_human_comments_across_pages`
 cannot open its loopback listener in this environment; the same test fails on
 the PR's base commit, so it is not caused by this change. The hosted
 `pc-mate-validation / check` job runs the Linux tests, formatting, clippy and

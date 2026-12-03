@@ -45,7 +45,7 @@ pub enum GateDecision {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScopeReading {
     /// The source listens. `observed` says it also receives messages not addressed to the agent,
-    /// and `row` names the receiving scope the admission table uses.
+    /// and `row` names the receiving scope the authority table uses.
     Listened { observed: bool, row: Option<String> },
     /// The source does not listen; the reason code says why.
     Refused { reason: String },
@@ -147,7 +147,6 @@ pub struct DeliveryMessage {
     pub text: String,
     pub kind: ResponseKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[serde(alias = "ticket_id")]
     pub work_item_id: Option<String>,
 }
 
@@ -318,7 +317,7 @@ impl Storage for MemoryStorage {
     }
 }
 
-/// The name of an admission cell, for a policy that wants to report one.
+/// The name of an authority slot, for a policy that wants to report one.
 pub fn slot_name(slot: ContactSlot) -> &'static str {
     slot.as_str()
 }

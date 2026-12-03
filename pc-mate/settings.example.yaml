@@ -19,7 +19,7 @@ checkout: /absolute/path/to/powercontext
 
 agent:
   # claude | codex | opencode. `opencode` cannot restrict its own tools, so it is refused for the
-  # read-only triage and proposal paths and only works with `pc-mate run --write`.
+  # read-only triage and read stages and only works with `pc-mate run --write`.
   kind: codex
   binary: ""                  # empty uses the agent's own name on PATH
   model: ""                   # empty uses the agent's own default
@@ -128,7 +128,7 @@ triage:
   keynotesSummaryEntries: 20 # operational-memory entries the prompts read (PowerContext or fallback)
 
 # Kept so an existing configuration file still loads. The supervisor replaced the proposal
-# stage: the ticket's read-only stage answers in prose, and `executor.enabled` decides whether
+# stage: the work item's read-only stage answers in prose, and `operator.enabled` decides whether
 # the write stage runs. This switch no longer has an effect.
 proposal:
   enabled: true
@@ -136,7 +136,7 @@ proposal:
 # The code-execution stage. An accepted bug/feature runs the agent with write access inside its own
 # Git worktree under `stateDir/work/<case>`; the shared checkout stays read-only. The controller
 # commits the result. Only `triage.mode: auto` reaches this stage.
-executor:
+operator:
   enabled: true
   branchPrefix: pc-mate/
   # When true the branch is pushed to `git.remote` before its worktree and local branch are

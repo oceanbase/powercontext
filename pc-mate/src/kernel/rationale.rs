@@ -96,7 +96,7 @@ pub fn template_for(code: &str) -> &str {
         "stop_unknown" => "Stop target is unknown or already ended",
         "stop_not_explicit" => "A stop needs an explicit request from a sender on the list",
         "direction_unsettled" => "Implementation intent or target direction is not established",
-        "no_rule_matched" => "No enabled admission rule matched",
+        "no_rule_matched" => "No enabled authority rule matched",
         "ignored_from_card" => "Ignored without a rule assessment",
         "observed" => "Observe mode: would accept ({text})",
         "not_addressed" => "The message does not address the agent",

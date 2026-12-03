@@ -475,7 +475,6 @@ pub struct IntentRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[serde(alias = "ticket_id")]
     pub work_item_id: Option<String>,
     #[serde(default)]
     pub implemented: bool,
