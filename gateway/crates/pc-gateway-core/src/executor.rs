@@ -30,6 +30,9 @@
 
 use crate::evidence::CallRecorder;
 use crate::lifecycle::Execution;
+use crate::output_limits::{
+    supported_limit_from_rejection, OutputLimitState, MAX_OUTPUT_LIMIT_RECOVERIES,
+};
 use crate::prefix_store::{PrefixEntry, PrefixOutput, PrefixStore};
 use crate::replay_cache::{message_anchor, PreparedBlock, ReplayCache, MAX_REPLAY_MS};
 use crate::transcript::turn_transcript;
@@ -180,6 +183,7 @@ pub struct Executor<G, T> {
     capture_batch: Option<usize>,
     require_privacy_coverage: bool,
     prefixes: PrefixStore,
+    output_limits: OutputLimitState,
     turn_counters: TurnCounters,
 }
 
@@ -230,6 +234,7 @@ where
             capture_batch: Some(128),
             require_privacy_coverage: true,
             prefixes: PrefixStore::default(),
+            output_limits: OutputLimitState::default(),
             turn_counters: TurnCounters::default(),
         }
     }
@@ -396,6 +401,21 @@ where
             return stop;
         }
         let mut call = call;
+        // A limit learned from this exact deployment and model avoids repeating a
+        // rejection. Unknown limits stay untouched; this is not a catalog default.
+        if let Some(known) = self
+            .output_limits
+            .known(&call.target_url, &call.request.model)
+        {
+            if call
+                .request
+                .output_limits
+                .max_output_tokens
+                .is_some_and(|requested| requested > known)
+            {
+                call.request.output_limits.max_output_tokens = Some(known);
+            }
+        }
         // P1-3：enrich 之前快照原始请求。降级路径必须用这份（不含注入内容）
         // 重新渲染，否则 prepare 召回的私密记忆会在未经任何检查的情况下外发。
         let pristine_request = call.request.clone();
@@ -558,9 +578,11 @@ where
         };
 
         // P1-4：发送阶段。每次尝试前验有效期；确定性失败后重新走 check 拿新准入。
+        let mut rendered = payload;
         let raw = {
             let mut current = admission;
             let mut attempt: u32 = 0;
+            let mut limit_recoveries: u32 = 0;
             loop {
                 if let Err(stop) = execution.checkpoint() {
                     return stop;
@@ -573,7 +595,7 @@ where
                 }
                 let send = AdmittedSend {
                     binding: current.binding.clone(),
-                    payload: payload.bytes.clone(),
+                    payload: rendered.bytes.clone(),
                     target_url: call.target_url.clone(),
                     headers: call.headers.clone(),
                     stream: call.request.stream,
@@ -585,6 +607,90 @@ where
                 };
                 match outcome {
                     SendOutcome::Delivered(raw) => {
+                        let supported =
+                            call.request
+                                .output_limits
+                                .max_output_tokens
+                                .and_then(|requested| {
+                                    supported_limit_from_rejection(raw.status, &raw.body)
+                                        .filter(|supported| *supported < requested)
+                                });
+                        if let Some(supported) = supported {
+                            self.output_limits.remember(
+                                &call.target_url,
+                                &call.request.model,
+                                supported,
+                            );
+                            if limit_recoveries < MAX_OUTPUT_LIMIT_RECOVERIES {
+                                call.request.output_limits.max_output_tokens = Some(supported);
+                                let next = match renderer.render(&call.request, None) {
+                                    Ok(next) => next,
+                                    Err(error) => {
+                                        return ManagedOutcome::Blocked {
+                                            reason_codes: vec![format!("render_failed:{error}")],
+                                        }
+                                    }
+                                };
+                                // A protocol that removes the field cannot recover by
+                                // resending identical bytes.
+                                if next.bytes == rendered.bytes {
+                                    recording.received(&raw);
+                                    execution.model_send(ModelSendState::ResponseReceived);
+                                    break (raw, sent_binding);
+                                }
+                                if next.bytes.len() > self.max_input_bytes {
+                                    return ManagedOutcome::Blocked {
+                                        reason_codes: vec!["request_payload_too_large".into()],
+                                    };
+                                }
+                                if let Err(stop) = execution.checkpoint() {
+                                    return stop;
+                                }
+                                let checked = self
+                                    .gate
+                                    .check(ContextCheckRequest::BeforeSend {
+                                        scope_id: call.scope_id.clone(),
+                                        target_profile: call.target_profile.clone(),
+                                        payload: ModelJsonPayload::new(
+                                            content_headers(&call.headers, next.content_type),
+                                            String::from_utf8(next.bytes.to_vec())
+                                                .unwrap_or_default(),
+                                        ),
+                                        prepared_contexts: call.prepared_contexts.clone(),
+                                    })
+                                    .await;
+                                if let Err(stop) = execution.checkpoint() {
+                                    return stop;
+                                }
+                                current = match checked {
+                                    Ok(r) if r.decision == CheckDecision::Allow => {
+                                        match validate_allow(
+                                            &r,
+                                            CheckPhase::BeforeSend,
+                                            self.require_privacy_coverage,
+                                        ) {
+                                            Ok((binding, deadline)) => Admission {
+                                                binding,
+                                                valid_until_ms: deadline,
+                                            },
+                                            Err(outcome) => return outcome,
+                                        }
+                                    }
+                                    Ok(r) if r.decision == CheckDecision::Block => {
+                                        return ManagedOutcome::Blocked {
+                                            reason_codes: r.reason_codes,
+                                        }
+                                    }
+                                    Ok(r) => return ManagedOutcome::withheld(r.reason_codes),
+                                    Err(e) => {
+                                        return ManagedOutcome::GatePaused(classify_gate_error(e))
+                                    }
+                                };
+                                rendered = next;
+                                limit_recoveries += 1;
+                                continue;
+                            }
+                        }
                         recording.received(&raw);
                         execution.model_send(ModelSendState::ResponseReceived);
                         break (raw, sent_binding);
@@ -616,8 +722,8 @@ where
                             scope_id: call.scope_id.clone(),
                             target_profile: call.target_profile.clone(),
                             payload: ModelJsonPayload::new(
-                                content_headers(&call.headers, payload.content_type),
-                                String::from_utf8(payload.bytes.to_vec()).unwrap_or_default(),
+                                content_headers(&call.headers, rendered.content_type),
+                                String::from_utf8(rendered.bytes.to_vec()).unwrap_or_default(),
                             ),
                             prepared_contexts: call.prepared_contexts.clone(),
                         };
@@ -779,7 +885,7 @@ where
                             let prefix = self.keep_prefix(
                                 &call,
                                 &pristine_request,
-                                &payload.bytes,
+                                &rendered.bytes,
                                 &release_body,
                                 renderer.message_list_key(),
                             );

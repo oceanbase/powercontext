@@ -14,6 +14,8 @@ The default upstream uses the same API format as the client. [Subscription adapt
 
 Blocked calls return HTTP 403. Withheld calls return HTTP 400 unless the executor marks them retryable, in which case they return HTTP 409. Currently, only a nonempty reason list containing exclusively `context-refresh-required` is retryable. Admission expiry also returns HTTP 409. A retry after upstream generation may spend provider quota again.
 
+An explicit output limit is forwarded unchanged. If an upstream rejects it with a client error that states a single supported maximum, the gateway lowers that limit, re-renders the request, obtains a new before-send admission for the changed bytes, and retries at most twice. This recovery applies only to an explicit limit rejection with an unambiguous maximum, never to a timeout, partial response, or other indeterminate delivery. Learned limits are scoped to the exact upstream URL and model and expire after 30 minutes.
+
 ## Memory
 
 In a combined UDS deployment, recall injection is enabled by default. The Gateway prepares context on a user turn and reuses that turn's prepared block for the requests that follow, without querying again. A tool continuation without a conversation ID has nothing to reuse and is sent without recall. Core verifies the injected text and its binding. Empty or failed preparation leaves the request uninjected.
