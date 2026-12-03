@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+from collections.abc import Iterable
 from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -102,6 +103,55 @@ def source_checkout(source: str, ref: str) -> Path:
         shutil.rmtree(target, ignore_errors=True)
         raise
     return target
+
+
+def linked_checkout(path: Path) -> Path | None:
+    """Return the checkout that ``source_checkout`` created for a linked package path, if it made one."""
+    root = (powercontext_data_dir() / "checkouts").resolve()
+    try:
+        relative = path.resolve().relative_to(root)
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return root / relative.parts[0] if relative.parts else None
+
+
+def retained_checkouts(dropped: Iterable[tuple[str, Path]]) -> tuple[list[Path], list[str]]:
+    """Split the managed checkouts that the ``dropped`` links point into by whether any other link still uses them.
+
+    ``dropped`` holds the ``(user, path)`` links that a removal deletes, labeled as the registration readers label them;
+    every other link counts, including the removing agent's remaining ones. A local ``--source`` can point any agent
+    into another agent's checkout, so every agent's registrations are consulted. When one of them cannot be read, it
+    might link into any checkout, so every checkout stays.
+    """
+    from powercontext.cli import dsh, opencode
+    from powercontext.cli.system import claude_checkout_links, codex_checkout_links
+
+    excluded = set(dropped)
+    candidates = sorted({
+        checkout for _, path in excluded if (checkout := linked_checkout(path)) is not None and checkout.is_dir()
+    })
+    if not candidates:
+        return [], []
+    links: list[tuple[str, Path | None]] = []
+    unreadable: list[str] = []
+    for read in (dsh.checkout_links, opencode.checkout_links, codex_checkout_links, claude_checkout_links):
+        found, failures = read()
+        links.extend((user, linked_checkout(path)) for user, path in found if (user, path) not in excluded)
+        unreadable.extend(failures)
+    deletable: list[Path] = []
+    notes: list[str] = []
+    for checkout in candidates:
+        users = sorted({user for user, linked in links if linked == checkout})
+        if users:
+            notes.append(f"Kept the source checkout {checkout} because it is still linked from {', '.join(users)}.")
+        elif unreadable:
+            notes.append(
+                f"Kept the source checkout {checkout} because {'; '.join(unreadable)}; "
+                "delete it once no agent links to it."
+            )
+        else:
+            deletable.append(checkout)
+    return deletable, notes
 
 
 def resolve_plugin_source(source: str, ref: str, host: str) -> Path:

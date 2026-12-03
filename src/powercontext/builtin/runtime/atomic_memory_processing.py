@@ -61,6 +61,7 @@ from powercontext.builtin.artifacts.atomic_memory.reconciliation import (
     ATOMIC_MEMORY_RECONCILIATION_INSTRUCTIONS,
     AtomicMemoryArtifactEvidence,
     AtomicMemoryReconciliationOutput,
+    AtomicMemoryRevisionIdentityError,
     AtomicMemoryWindowWorkset,
     AtomicMemoryWorkingItem,
     RedundantAtomicMemoryRevisionError,
@@ -111,6 +112,7 @@ from powercontext.builtin.processing_diagnostics import (
     ProcessingFailureReason,
     ProcessingStage,
     attach_diagnostics,
+    classify_processing_storage_failure,
 )
 from powercontext.builtin.runtime.atomic_memory import AtomicMemoryApplication, deferred_decision_audit
 from powercontext.builtin.runtime.decision_policy import emit_decision_observation
@@ -405,7 +407,10 @@ class AtomicMemorySourceWindowProcessor:
                 "powercontext.memory.commit.artifact_revision_count": sum(write.draft is not None for write in writes),
             },
         ):
-            async with application.database.transaction() as connection:
+            async with (
+                classify_processing_storage_failure("atomic-memory-publish-storage"),
+                application.database.transaction() as connection,
+            ):
                 # Every Atomic write uses journal -> heads. Source capture's journal
                 # reservation prevents the exact window changing under validation.
                 await connection.execute(
@@ -504,7 +509,7 @@ class AtomicMemorySourceWindowProcessor:
             await project_atomic_memory_evidence(item, self.sources, evidence_id=f"source:{item.journal_position}")
             for item in eligible
         ])
-        extraction_input = AtomicMemoryExtractionInput(evidence=evidence)
+        extraction_input = AtomicMemoryExtractionInput(evidence=evidence, scope_id=scope_id)
         self._require_budget(pipeline, extraction_input, "atomic_memory.extract")
         extraction_prompt = current_prompt("atomic_memory.extract")
         prompt_refs = (
@@ -627,6 +632,10 @@ class AtomicMemorySourceWindowProcessor:
                         )
                     except RedundantAtomicMemoryRevisionError as error:
                         key = workset.recover_redundant_revision(key, related, error)
+                    except AtomicMemoryRevisionIdentityError:
+                        # Correction could not label the combination. Keeping the proposal's current content,
+                        # identities and evidence equals create; the batch's items stay unchanged and compared.
+                        pass
                     del pending[:selected_count]
                     compared_keys.update(workset.resolve(item) for item in looked)
                     reconciled = True
@@ -770,7 +779,9 @@ class AtomicMemorySourceWindowProcessor:
         basis = tuple(workset.items[key] for key in shown.values())
         await self._authorize_comparison_basis(scope_id, context, basis)
         operations = await conversation.turn(
-            message, lambda reply: apply_one_pass_operations(workset, reply, shown, extraction_input), entries
+            message,
+            lambda reply: apply_one_pass_operations(workset, reply, shown, extraction_input, entries.output),
+            entries,
         )
         workset, created = operations.output
 
@@ -833,17 +844,23 @@ class AtomicMemorySourceWindowProcessor:
                     *(workset.items[workset.resolve(item)] for label in batch for item in unseen[label].values()),
                 ),
             )
-            rechecked = await conversation.turn(
-                message,
-                partial(
-                    apply_one_pass_recheck,
-                    workset,
-                    created=batch,
-                    unseen={label: unseen[label] for label in batch},
-                ),
-                operations,
-            )
-            workset = rechecked.output
+            try:
+                rechecked = await conversation.turn(
+                    message,
+                    partial(
+                        apply_one_pass_recheck,
+                        workset,
+                        created=batch,
+                        unseen={label: unseen[label] for label in batch},
+                    ),
+                    operations,
+                )
+            except AtomicMemoryRevisionIdentityError:
+                # A memory merged by an earlier batch holds several identities. Once correction is exhausted, keep
+                # this batch's created memories unchanged, as a create for each; the rejected reply is not applied.
+                pass
+            else:
+                workset = rechecked.output
             for label in batch:
                 del pending[label]
         return workset

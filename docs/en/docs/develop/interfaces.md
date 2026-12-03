@@ -24,7 +24,7 @@ All remote interfaces operate on the same Server and persistent Artifact storage
 | Python Client SDK | Typed asynchronous calls to a running Server | [Install the client role](../get-started/install-and-run.md#install-a-python-role) |
 | Core SDK | In-process Source, Artifact, Trigger, and composition contracts | [Python API reference](/en/modules/) |
 | HTTP | Service integration from any language | [HTTP API](http-api.md) |
-| MCP | Curated Agent tools for Source capture, Memory, work continuity, reports, and Candidate Review | Enabled by the Server at `/mcp` |
+| MCP | Curated Agent tools for Source capture, Memory, work continuity, reports, Experience and Skill synthesis, Artifacts, and Candidate Review | Enabled by the Server at `/mcp` |
 
 ## Codex plugin
 
@@ -146,6 +146,7 @@ Set `POWERCONTEXT_SCOPE_ID` to an existing ID returned by `create_scope` before 
 ```text
 powercontext setup [agents...]
 powercontext setup codex dsh
+powercontext setup codex --remove --json
 powercontext config agent codex dsh --server-url https://memory.example
 powercontext config init --output .env
 powercontext config show --env-file .env
@@ -181,6 +182,11 @@ current directory; pass `--env-file` to select another file or `--no-env-file` t
 Use `codex`, `claude-code`, `dsh`, `hermes`, `kimi-code`, `openclaw`, `opencode`, `pi`, `workbuddy`, or `zcode` for agents.
 `powercontext setup` offers interactive selection; explicit agent names support non-interactive and multi-agent setup.
 Setup installs, configures, activates where supported, and runs doctor. Failures remain isolated per agent; completed installation is reported even when diagnostics fail.
+
+`powercontext setup [agents...] --remove` undoes setup for the selected agents: it removes their native registrations, the files that PowerContext installed, the stored credentials, and their `hosts.<agent>` entries in the Client settings. It keeps the PowerContext package, the Server and its service, stored memory, Scope bindings, and settings that you added. Against an authenticated Server, a later setup needs the token again.
+Non-interactive runs require agent names, and each agent succeeds or fails on its own. Only `--json` and the DSH options `--profile` and `--dsh-command` combine with `--remove`; any other setup option exits with code 2. With `--json`, each agent reports `"removal": "removed"`, or `"not_set_up"` when there was nothing to remove; `result.removed` lists what was deleted and `result.notes` what is left for you to do.
+Codex, Claude Code, Pi, and DSH keep their registrations in their own CLIs. When that CLI, or the DSH command for the profile, is unavailable, removal still deletes PowerContext's own files, credential, and connection, reports `"host_registration": "not_checked"` instead of `"checked"`, and adds a note with the host command to run. OpenCode's CLI reports its configuration directory; without it, removal deletes only the credential and the connection, also reports `"not_checked"`, and the note says what is left. For DSH, `result.remaining_profiles` lists the other profiles that still register the plugin.
+Removal is not supported for Hermes, OpenClaw, and MiniMax: their setup changes host state that PowerContext cannot attribute to itself, so their guides describe removal with each host's own commands. `powercontext service uninstall` is separate and removes only the personal Server service.
 
 `powercontext config agent [agents...]` updates installed connections without reinstalling or enabling plugins.
 `powercontext doctor [agents...]` checks the selected agents, or saved connections when none are selected.
@@ -321,14 +327,23 @@ See [HTTP API](http-api.md) for authentication, curl examples, operation groups,
 contract. The Server publishes a Scalar API reference at `/docs`, its OpenAPI document at `/openapi.json`, readiness at
 `/health/ready`, capabilities at `/v1/capabilities`, and Streamable HTTP MCP at `/mcp` by default. The Scalar reference
 remains public when bearer authentication is enabled, but the operations it describes retain their normal authentication
-requirements. HTTP is the complete application contract. MCP is a curated Agent-facing projection of Source capture,
-Memory maintenance, work continuity, scope Handoff Report lookup, and Candidate Review. The six Candidate Review
-operations use the same validation, `expected_version` concurrency checks, and approval transaction over HTTP and MCP.
+requirements. HTTP is the complete application contract. MCP is a curated Agent-facing projection covering Source
+capture, Memory maintenance, work continuity, scope and Handoff Report lookup, Experience and Skill synthesis, Artifact
+read, replace, and publication, plus Candidate Review; the Server's `tools/list` response is the authoritative tool set.
+The six Candidate Review operations use the same validation, `expected_version` concurrency checks, and approval
+transaction over HTTP and MCP.
 Readiness is `ready` with HTTP 200 when all checks pass, `degraded` with HTTP 200 when only configured inference checks
 fail, and `not_ready` with HTTP 503 when the Runtime or database fails. Dependency checks use `ready`, `unavailable`,
 `timeout`, or `misconfigured`; an intentionally unbound Runtime reports `not_ready` for the `runtime` check.
-Experience and Skill generation, exact reads, external Registry operations, and low-level proposal operations remain
-HTTP-only.
+Skill lifecycle changes, Skill package download or publishing to remote targets, low-level Artifact administration for
+families other than Atomic Memory (creating, listing, tagging, merging, forgetting, restoring, or enumerating
+revisions), Memory flush, and health or capability inspection remain HTTP-only. Three legacy Memory operations are
+unavailable on both transports: `revise_memory_entry` (`POST /v1/memory/entries/revise`), `retire_memory_entry`
+(`POST /v1/memory/entries/retire`), and `list_memory_changes` (`POST /v1/memory/changes`) reject every call with HTTP
+422 `legacy_memory_operation_unsupported`. Their Atomic Memory equivalents are projected instead: `replace_artifact`
+with the Artifact's content ETag, `change_atomic_memory_lifecycle` with `forgotten`, and `get_artifact_revision`. See
+[Legacy Memory API compatibility](../workflows/atomic-memory.md#legacy-memory-api-compatibility) for the complete list
+of rejected legacy calls.
 
 MCP uses stateless Streamable HTTP and does not issue MCP session IDs. When authentication is enabled, each
 request uses its own verified identity and current group membership. Scopes, Memory, and Handoffs remain

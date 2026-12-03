@@ -46,6 +46,7 @@ from powercontext.builtin.inference.models import (
     InferenceUsage,
     combine_inference_usage,
 )
+from powercontext.limits import MAX_SCOPE_ID_LENGTH
 
 if TYPE_CHECKING:
     from powercontext.builtin.artifacts.atomic_memory.extraction import (
@@ -128,6 +129,13 @@ def _count(value: object) -> TypeGuard[int]:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
+def _scope_headers(scope_id: str | None) -> dict[str, str]:
+    # Legacy Scope IDs outside the header syntax can only have prefixes under the Gateway default.
+    if scope_id and len(scope_id) <= MAX_SCOPE_ID_LENGTH and all("!" <= ch <= "~" and ch != "," for ch in scope_id):
+        return {"X-PowerContext-Scope-ID": scope_id}
+    return {}
+
+
 @dataclass(frozen=True)
 class GatewayPrefixedExtractor:
     """Generate extraction output through the gateway's prefixed extraction route."""
@@ -160,7 +168,7 @@ class GatewayPrefixedExtractor:
         if self.max_output_tokens is not None:
             body["max_output_tokens"] = self.max_output_tokens
         try:
-            response = await self.client.post(EXTRACT_PATH, json=body)
+            response = await self.client.post(EXTRACT_PATH, json=body, headers=_scope_headers(value.scope_id))
         except httpx.HTTPError as error:
             raise PrefixedExtractionUnavailable("gateway_unavailable") from error
         payload = _json_object(response)
@@ -237,6 +245,7 @@ class PrefixStart:
     cached_tokens: int
     uncached_tokens: int
     normal_input_tokens: int
+    scope_id: str | None = None
 
 
 def prefix_start(value: AtomicMemoryExtractionInput, normal_input_tokens: int) -> PrefixStart:
@@ -248,7 +257,7 @@ def prefix_start(value: AtomicMemoryExtractionInput, normal_input_tokens: int) -
     tokens = _prefix_tokens(value.evidence[-1])
     if tokens is None:
         raise PrefixedExtractionUnavailable("prefix_size_unknown")
-    return PrefixStart(handle, tokens[0], tokens[1], normal_input_tokens)
+    return PrefixStart(handle, tokens[0], tokens[1], normal_input_tokens, scope_id=value.scope_id)
 
 
 @dataclass(frozen=True)
@@ -267,6 +276,11 @@ class GatewayPrefixedConversation:
     max_output_tokens: int | None = None
     max_requests: int = 3
 
+    def __post_init__(self) -> None:
+        # Every turn sends at least one request, as the inference request limit requires.
+        if self.max_requests < 1:
+            raise ValueError("max_requests must be at least 1")  # noqa: TRY003
+
     async def generate(self, value: ConversationTurn[Any], /) -> GenerationResult[ConversationReply[Any]]:
         if not value.history or not isinstance(start := value.history[0], PrefixStart):
             raise PrefixedExtractionUnavailable("no_prefix")
@@ -275,30 +289,34 @@ class GatewayPrefixedConversation:
         if len(messages) == 1:
             self._require_cheaper(start, instruction)
         usage: InferenceUsage | None = None
-        detail = "the reply does not satisfy the turn"
-        for _ in range(self.max_requests):
+        requests = 0
+        while True:
             try:
-                text, spent = await self._send(start.handle, instruction, messages[1:])
+                text, spent = await self._send(start, instruction, messages[1:])
             except PrefixedExtractionUnavailable as error:
                 # The requests this turn already made stay accounted for.
                 error.usage = usage
                 raise
+            requests += 1
             usage = spent if usage is None else combine_inference_usage(usage, spent)
             if not text.strip():
                 # The gateway accepts no empty reply in a continuation, so this one cannot be corrected.
-                detail = "the reply is empty"
+                failure = InvalidInferenceOutputError("atomic-memory-one-pass", "the reply is empty")
                 break
             messages.append(("assistant", text))
             try:
                 output = value.check(_unfenced(text))
             except InvalidInferenceOutputError as error:
-                detail = error.detail
-                messages.append(("user", f"{detail}\n\nFix the errors and try again."))
+                if requests >= self.max_requests:
+                    # Raised as the check raised it: the caller recovers from some rules by their class, as it does
+                    # with the conversation generator Core runs.
+                    failure = error
+                    break
+                messages.append(("user", f"{error.detail}\n\nFix the errors and try again."))
                 continue
             history = (start, *messages)
             reply = ConversationReply(output=output, history=history, transcript=tuple(text for _, text in messages))
             return GenerationResult(output=reply, usage=usage)
-        failure = InvalidInferenceOutputError("atomic-memory-one-pass", detail)
         failure.usage = usage
         raise failure
 
@@ -317,15 +335,15 @@ class GatewayPrefixedConversation:
             raise PrefixedExtractionUnavailable("not_cheaper")
 
     async def _send(
-        self, handle: str, instruction: str, continuation: list[tuple[str, str]]
+        self, start: PrefixStart, instruction: str, continuation: list[tuple[str, str]]
     ) -> tuple[str, InferenceUsage]:
-        body: dict[str, Any] = {"handle": handle, "instruction": instruction}
+        body: dict[str, Any] = {"handle": start.handle, "instruction": instruction}
         if continuation:
             body["continuation"] = [{"role": role, "text": text} for role, text in continuation]
         if self.max_output_tokens is not None:
             body["max_output_tokens"] = self.max_output_tokens
         try:
-            response = await self.client.post(EXTRACT_PATH, json=body)
+            response = await self.client.post(EXTRACT_PATH, json=body, headers=_scope_headers(start.scope_id))
         except httpx.HTTPError as error:
             raise PrefixedExtractionUnavailable("gateway_unavailable") from error
         payload = _json_object(response)

@@ -56,6 +56,9 @@ server 表下）设置 `mcp_optional_startup_grace_ms = 0`，改为最多等待�
 请关闭提示词时召回，由 gateway 准备上下文，见[把提示词时上下文交给 gateway](#把提示词时上下文交给-gateway)。
 插件还使用 `PreToolUse` 绑定 MCP 操作的 Scope。插件已加载或 MCP 工具可发现，都不能证明这些 Hook 已执行。
 
+启用召回或采集且 Scope 已解析时，`UserPromptSubmit` 也会向 Codex 提供每轮指引。任务实际完成或明确中断时，
+Codex 可以调用可用的 MCP 工具 `record_task_outcome`。中间回合、`Stop` 和会话结束本身都不足以触发记录。
+
 如果跳过或拒绝信任，进入 `/hooks` 检查 PowerContext 条目，按当前宿主提供的操作启用或信任它们。
 如宿主要求开启新会话，按提示操作，在重新验收采集前再次检查 Hook。不同 Codex 版本的控件和提示可能不同。
 如果找不到预期 Hook，按下文诊断安装与宿主支持情况；没有出现信任提示，不代表 Hook 已启用。
@@ -138,7 +141,7 @@ uv run --frozen --quiet --project "$PLUGIN_ROOT" python "$PLUGIN_ROOT/scripts/sc
 
 `$PLUGIN_ROOT` 是已安装 Codex 插件的根目录，与 Hook 使用的变量相同。在普通终端里把它换成实际目录，例如插件缓存中的 `powercontext/powercontext/<version>`，或本仓库的 `integrations/codex/plugins/powercontext`。命令写入 `integration=codex`、`kind=workspace` 的绑定，外部身份是 Git 根路径的 SHA-256。它不创建 Scope，也不从路径、远程地址或分支生成 `scope_id`。去掉 `--bind-scope` 再执行一次，可以打印该目录当前解析到的编号。`--clear-scope` 只删除这条 workspace binding，不删除 Scope 里的内容。
 
-`POWERCONTEXT_CODEX_SCOPE_ID` 仍然优先于这条登记。已经开着的会话保持启动时写下的 Session binding；在该 Git 根新开一场会话后，没有显式变量、也没有更早的 Session binding 时，会使用这条 workspace binding。MCP 的 `set_scope_binding` 只改当前会话，不能代替这条命令。
+`POWERCONTEXT_CODEX_SCOPE_ID` 仍然优先于这条登记。已经开着的会话保持启动时写下的 Session binding；在该 Git 根新开一场会话后，没有显式变量、也没有更早的 Session binding 时，会使用这条 workspace binding。没有自己 workspace binding 的 linked Git worktree 会使用其主 checkout 的绑定，所以 checkout 的绑定也覆盖它的 linked worktree。要让 worktree 使用单独的 Scope，在 worktree 内执行绑定；在那里绑定或清除，只会改动该 worktree 自己的绑定。记录中的 worktree 仍然存在时，`powercontext session import` 也遵循同一规则。MCP 的 `set_scope_binding` 只改当前会话，不能代替这条命令。
 
 Codex 开始分析提示词前，Hook 只调用一次 `POST /v1/context/prepare`，请求 8000-byte 总预算。它严格校验
 `powercontext.prepared-context.v1`，并原样注入返回内容。召回 query 先做凭据脱敏并去掉首尾空白，再定界：不超过 8192 个字符、
@@ -269,13 +272,13 @@ export POWERCONTEXT_CODEX_FLUSH_ON_CAPTURE=true
 ## 把提示词时上下文交给 gateway
 
 Codex 的模型请求经过 PowerContext gateway 时，gateway 为每一轮准备并注入上下文；设置 `PC_GATEWAY_SEDIMENT=on`
-后，gateway 也会采集这一轮。Core 检查 gateway 转发的每个请求，拒绝不是 gateway 注入的 prepared-context 块。
-Codex 把插件准备的上下文作为 developer 消息加入 thread，因此插件的召回一旦向某个 thread 添加了上下文，即使 Core
-处于非 enforcing 模式，这个请求以及该 thread 之后的每个请求的检查都会被 Core 以 HTTP 422 拒绝。gateway 返回
-HTTP 503 `gate_paused`，这一轮在模型收到请求前失败。
+后，gateway 也会采集这一轮。Codex 将插件准备的上下文保存在 developer 消息中，并随 thread 历史记录重新发送。
+在 Core 和模型收到请求前，gateway 会移除这些消息中完整的 PowerContext prepared-context 块。请求和响应仍会经过
+Core 的常规检查。
 
-Codex 直接调用模型或使用订阅账号登录时，gateway 不承载这些流量，请保留插件的默认值。要让 Codex 经过 gateway，
-按下面的步骤配置 Core、Codex、插件和 gateway。
+Codex 直接调用模型时，gateway 不承载这些流量，请保留插件的默认值。使用 ChatGPT 订阅时，可以让 gateway 通过
+[OAuth 订阅](../operate/deploy-server.md#网关-oauth-订阅)（`PC_GATEWAY_SUBSCRIPTION=codex`）复用 Codex CLI 的登录，Codex 本身指向 gateway。
+要让 Codex 经过 gateway，按下面的步骤配置 Core、Codex、插件和 gateway。
 
 ### 让 Core 运行在非 enforcing 模式
 
@@ -342,11 +345,12 @@ export POWERCONTEXT_CODEX_CAPTURE_PROMPTS=false
 codex
 ```
 
-修改这些设置后请开启新的 thread。Codex 每次请求都会重新发送 thread 的历史，因此已经带有插件上下文的 thread
-在关闭召回后，经过 gateway 时仍会失败。
+修改这些设置后可以继续已有的 thread。gateway 移除重发的上下文时，会记录
+`PowerContext plugin prepared context omitted by the gateway.`。
 
-关闭召回后，`UserPromptSubmit` 不发送准备请求，也不添加上下文。`POWERCONTEXT_CODEX_CAPTURE_PROMPTS` 为 `true`
-时它仍会采集提示词；两项都关闭时，它不发送任何请求。Session binding、启动上下文、MCP 工具和诊断仍由各自的设置控制。
+关闭召回后，`UserPromptSubmit` 不发送准备请求。启用提示词采集且成功解析 Scope 时，仍会注入任务结果记录指引。
+`POWERCONTEXT_CODEX_CAPTURE_PROMPTS` 为 `true` 时它仍会采集提示词；两项都关闭时，它不发送任何请求，
+也不添加提示词 Hook 指引。Gateway 默认固定指令不包含此任务结果记录指引。Session binding、启动上下文、MCP 工具和诊断仍由各自的设置控制。
 
 ### 配置 gateway
 
@@ -357,8 +361,8 @@ codex
 - `PC_GATEWAY_API_KEY` 设为 Codex 以 `PC_GATEWAY_KEY` 发送的密钥。监听非回环地址时必须设置。
 - Core 启用鉴权时，设置 `PC_GATEWAY_CORE_TOKEN`。
 - `PC_GATEWAY_SEDIMENT=on`，让 gateway 把每个完成的轮次采集为 Source。
-- `PC_GATEWAY_DEFAULT_SCOPE` 设为插件为该 workspace 解析的 Scope。按[一句话交接当前工作](#一句话交接当前工作)中的
-  说明，不带 `--bind-scope` 运行 `scope_binding.py`，即可打印这个 Scope。
+- `PC_GATEWAY_DEFAULT_SCOPE` 设为回退 Scope。若要使用插件为该 workspace 解析的 Scope，按
+  [一句话交接当前工作](#一句话交接当前工作)中的说明，不带 `--bind-scope` 运行 `scope_binding.py`，即可打印这个 Scope。
 
 gateway 在启动时读取这些设置。gateway 的鉴权和注入设置见[部署 Server](../operate/deploy-server.md#网关认证边界)。
 经过 gateway 的模型请求正文最多 1 MiB，过长的 thread 可能在发送前被拒绝，见
@@ -366,8 +370,8 @@ gateway 在启动时读取这些设置。gateway 的鉴权和注入设置见[部
 
 关闭召回后，提示词时上下文只来自 gateway，有两点不同：
 
-- gateway 把所有对话都放在 `PC_GATEWAY_DEFAULT_SCOPE` 指定的同一个 Scope 中准备和采集，而不是插件为每个 Session
-  或 workspace 解析的 Scope。
+- gateway 在 `X-PowerContext-Scope-ID` 选择的 Scope 中准备和采集，未发送该请求头时使用回退 Scope。插件的
+  Session 和 workspace binding 独立生效。见 [Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。
 - gateway 不发送启动上下文的 receipt，因此[启动上下文](#选择启用-session-启动上下文)已经注入的 Memory
   可能再次出现在 gateway 的上下文中。
 
@@ -485,6 +489,18 @@ Hook 的 Server 地址从已安装插件 `.mcp.json` 派生，MCP 也读取同�
 运行的 Desktop 仍需重启才能继承。运行 `powercontext doctor codex`，再分别确认 Hook 采集成功与 MCP 可用。
 MCP 显示 connected 也不等于 Source 已采集。
 最后完成[Source、主题演进与新会话召回验收](../get-started/quickstart.md#4-按所选模式验收记忆)。
+
+## 移除插件
+
+```bash
+powercontext setup codex --remove
+```
+
+该命令用 `codex plugin remove` 移除插件；提供该插件的 marketplace 只包含 PowerContext 且没有其他已安装插件使用时，
+也会一并移除。它还会删除已保存的凭据和 Codex 连接；在 Windows 上，
+还会删除 setup 为 Codex Desktop 写入的 `POWERCONTEXT_CODEX_AUTHORIZATION` 值。
+`PATH` 中没有 Codex CLI 时，插件和 marketplace 都会保留，移除会给出移除插件的命令。
+移除会保留哪些内容见 [CLI](../develop/interfaces.md#cli)。
 
 ## 环境变量
 

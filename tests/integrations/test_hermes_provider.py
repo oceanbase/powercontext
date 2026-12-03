@@ -15,19 +15,24 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib
 import importlib.util
 import json
 import logging
+import os
 import re
 import sys
 import threading
 import types
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 import pytest
 from jsonschema import ValidationError, validate
+
+from tests.git_worktree_support import check_worktree_fallback, make_git_layout
 
 HERMES_ROOT = Path(__file__).parents[2] / "integrations" / "hermes"
 _HERMES_MODULE_NAMES = (
@@ -59,6 +64,9 @@ def hermes_modules(monkeypatch):
 
 
 class FakeClient:
+    # A subclass or a test sets the configured Authorization value; the provider reads it like the real client's.
+    authorization: str | None = None
+
     def __init__(self) -> None:
         self.calls: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
         self.base_url = "http://powercontext.test:8000"
@@ -269,7 +277,8 @@ def test_evaluation_trace_redacts_a_credential_the_query_bound_cuts_through(tmp_
         client_factory=lambda _config: client,
     )
     provider.initialize("session-1", hermes_home=str(tmp_path), agent_identity="coder", user_id="user-7")
-    # The query keeps the last 8,192 characters, so the cut drops ``api_key=`` and leaves the bare value.
+    # The query keeps the last 8,192 characters, so bounding before scrubbing would drop ``api_key=`` and leave the
+    # bare value.
     prompt = ("api_key=synthetic-value-2084 " + "filler " * 3000)[:8200]
 
     provider.prefetch(prompt)
@@ -282,10 +291,69 @@ def test_evaluation_trace_redacts_a_credential_the_query_bound_cuts_through(tmp_
         for line in path.read_text(encoding="utf-8").splitlines()
     ]
     injections = [event for event in events if event["event_type"] == "powercontext_injection"]
-    assert client.calls[0][1][1].startswith("synthetic-value-2084 ")
+    assert len(client.calls) == 1
+    assert "synthetic-value-2084" not in client.calls[0][1][1]
     assert len(injections) == 1
     assert prompt.endswith(injections[0]["query"][-100:])
     assert "synthetic-value-2084" not in json.dumps(events)
+
+
+def test_evaluation_trace_keeps_the_plugin_redaction(tmp_path, hermes_modules):
+    provider_module, _cli_module = hermes_modules
+    client = FakeClient()
+    provider = provider_module.PowerContextMemoryProvider(
+        {"evaluation_trace": True},
+        client_factory=lambda _config: client,
+    )
+    provider.initialize("session-1", hermes_home=str(tmp_path), agent_identity="coder", user_id="user-7")
+
+    # The plugin's own rule takes a value from the unindented next line; the shared rule keeps a value on its line and
+    # does not recognize this one.
+    provider.prefetch("X-Api-Key:\nsynthetic-header-2084")
+    provider.shutdown()
+
+    trace_dir = tmp_path / "powercontext" / "evaluation-trace"
+    trace = "".join(path.read_text(encoding="utf-8") for path in (trace_dir / "sessions").glob("*.jsonl"))
+    assert "powercontext_injection" in trace
+    assert "synthetic-header-2084" not in trace
+
+
+PROMPT_PRIVACY_CASES = json.loads(
+    (Path(__file__).resolve().parents[2] / "tests/fixtures/automatic_prompt_privacy.json").read_text(encoding="utf-8")
+)["cases"]
+
+
+@pytest.mark.parametrize(
+    "case",
+    [case for case in PROMPT_PRIVACY_CASES if case["sensitive"]],
+    ids=[case["id"] for case in PROMPT_PRIVACY_CASES if case["sensitive"]],
+)
+def test_evaluation_trace_redacts_every_credential_the_recall_query_redacts(tmp_path, hermes_modules, case):
+    provider_module, _cli_module = hermes_modules
+
+    class EchoingClient(FakeClient):
+        authorization = case.get("authorization")
+
+        def prepare_context(self, scope_id, query, *, max_bytes):
+            super().prepare_context(scope_id, query, max_bytes=max_bytes)
+            # Recalled content can repeat a credential stored before this policy applied.
+            return {"status": "ready", "content": f"Remembered: {case['prompt']}"}
+
+    client = EchoingClient()
+    provider = provider_module.PowerContextMemoryProvider(
+        {"evaluation_trace": True},
+        client_factory=lambda _config: client,
+    )
+    provider.initialize("session-1", hermes_home=str(tmp_path), agent_identity="coder", user_id="user-7")
+
+    provider.prefetch(case["prompt"])
+    provider.shutdown()
+
+    trace_dir = tmp_path / "powercontext" / "evaluation-trace"
+    trace = "".join(path.read_text(encoding="utf-8") for path in (trace_dir / "sessions").glob("*.jsonl"))
+    assert "powercontext_injection" in trace
+    for marker in ("synthetic-value-2084", "synthetic_value_2084", "SyntheticValue2084"):
+        assert marker not in trace
 
 
 def test_evaluation_trace_slash_command_reads_named_session(tmp_path, hermes_modules):
@@ -478,6 +546,63 @@ def test_queue_prefetch_sends_nothing_and_the_next_prefetch_prepares_its_own_pro
     assert [call[1] for call in prepares] == [("scp_00000000000000000000000000", "Which database does staging use?")]
 
 
+@pytest.mark.parametrize("source", ["config_file", "environment"])
+def test_prompt_recall_off_prepares_nothing_and_drops_the_prepare_tool(tmp_path, hermes_modules, monkeypatch, source):
+    provider_module, _cli_module = hermes_modules
+    default_client = FakeClient()
+    default = provider_module.PowerContextMemoryProvider(client_factory=lambda _config: default_client)
+    default.initialize("session-0", hermes_home=str(tmp_path / "default"), agent_identity="coder")
+    try:
+        # By default the provider prepares each prompt and offers the prepare tool.
+        assert "remembered project context" in default.prefetch("Which database does staging use?")
+        assert "powercontext_prepare_context" in {schema["name"] for schema in default.get_tool_schemas()}
+    finally:
+        default.shutdown()
+
+    off_home = tmp_path / "off"
+    if source == "config_file":
+        (off_home / "powercontext").mkdir(parents=True)
+        (off_home / "powercontext" / "config.json").write_text(json.dumps({"prompt_recall": False}), encoding="utf-8")
+    else:
+        monkeypatch.setenv("POWERCONTEXT_HERMES_PROMPT_RECALL", "false")
+    client = FakeClient()
+    provider = provider_module.PowerContextMemoryProvider(client_factory=lambda _config: client)
+    provider.initialize("session-1", hermes_home=str(off_home), agent_identity="coder")
+    try:
+        before = list(client.calls)
+        assert provider.prefetch("Which database does staging use?", session_id="session-1") == ""
+        provider.queue_prefetch("Which database does staging use?", session_id="session-1")
+        provider._wait_for_background()
+        assert client.calls == before
+        assert provider.recall_status() is None
+
+        names = {schema["name"] for schema in provider.get_tool_schemas()}
+        assert "powercontext_prepare_context" not in names
+        assert {"powercontext_search_memory", "powercontext_remember", "powercontext_capture_source"} <= names
+        # Hermes builds its tool routes before initialize() reads the config file, so a call is refused as well.
+        refused = json.loads(provider.handle_tool_call("powercontext_prepare_context", {"query": "staging"}))
+        assert refused == {"error": "Unknown PowerContext tool: powercontext_prepare_context"}
+        assert client.calls == before
+    finally:
+        provider.shutdown()
+
+
+def test_prompt_recall_off_keeps_turn_capture_tools_and_flush(make_provider):
+    provider, client = make_provider({"prompt_recall": False})
+    before = len(client.calls)
+
+    assert provider.prefetch("Use uv for the integration.", session_id="session-1") == ""
+    provider.sync_turn("Use uv for the integration.", "I will add a uv check.", session_id="session-1")
+    provider._wait_for_background()
+    search = json.loads(provider.handle_tool_call("powercontext_search_memory", {"query": "uv"}))
+    provider.on_session_end([])
+
+    assert search == {"mode": "fts", "hits": []}
+    calls = client.calls[before:]
+    assert [call[0] for call in calls] == ["capture_content", "search_memory", "get_capabilities", "flush_memory"]
+    assert calls[0][2]["metadata"]["kind"] == "hermes-turn"
+
+
 def test_json_config_is_loaded_from_hermes_home(tmp_path, hermes_modules):
     provider_module, _cli_module = hermes_modules
     client = FakeClient()
@@ -515,6 +640,8 @@ def test_memory_setup_schema_exposes_powercontext_configuration(hermes_modules):
     assert fields["authorization"]["env_var"] == "POWERCONTEXT_HERMES_AUTHORIZATION"
     assert fields["capture_pre_compress"]["choices"] == ["true", "false"]
     assert "capture_turns" in fields
+    assert fields["prompt_recall"]["default"] == "true"
+    assert fields["prompt_recall"]["choices"] == ["true", "false"]
     assert "flush_on_session_end" in fields
     assert fields["scope_id"]["default"] == ""
     assert "scope_binding" not in fields
@@ -853,6 +980,70 @@ def test_pre_compress_filters_roles_and_redacts_secrets(provider_and_client):
     assert "hunter2" not in content
     assert "[REDACTED]" in content
     assert "deployment" in content
+
+
+@pytest.mark.parametrize("role", ["user", "assistant"])
+@pytest.mark.parametrize("case", PROMPT_PRIVACY_CASES, ids=[case["id"] for case in PROMPT_PRIVACY_CASES])
+def test_pre_compress_keeps_recognized_credentials_out_of_the_checkpoint(tmp_path, hermes_modules, caplog, case, role):
+    provider_module, _cli_module = hermes_modules
+    helpers = importlib.import_module("plugins.powercontext.helpers")
+    client = FakeClient()
+    client.authorization = case.get("authorization")
+    provider = provider_module.PowerContextMemoryProvider(
+        {"capture_pre_compress": True}, client_factory=lambda _config: client
+    )
+    provider.initialize("session-1", hermes_home=str(tmp_path), agent_identity="coder", user_id="user-7")
+    window = [
+        {"role": "user", "content": "Keep the public API stable."},
+        {"role": role, "content": case["prompt"]},
+    ]
+
+    with caplog.at_level(logging.DEBUG):
+        try:
+            provider.on_pre_compress(window, require_checkpoint=True)
+        finally:
+            provider.shutdown()
+
+    captures = [call for call in client.calls if call[0] == "capture_content"]
+    assert len(captures) == 1
+    content = captures[0][1][2]
+    metadata = captures[0][2]["metadata"]
+    assert metadata["message_count"] == 2
+    assert metadata["powercontext_capture_coverage"]["status"] == "complete"
+    if case["sensitive"]:
+        # The message stays in the window with its credential replaced, so the checkpoint still commits.
+        assert content.startswith("[user] Keep the public API stable.\n")
+        assert "[REDACTED]" in content
+        for marker in ("synthetic-value-2084", "synthetic_value_2084", "SyntheticValue2084"):
+            assert marker not in json.dumps({"content": content, "metadata": metadata})
+            assert marker not in caplog.text
+    else:
+        assert (
+            content == f"[user] Keep the public API stable.\n[{role}] {helpers.redact_secrets(case['prompt'].strip())}"
+        )
+
+
+def test_required_checkpoint_commits_a_window_with_a_recognized_credential_once(provider_and_client):
+    provider, client = provider_and_client
+    provider._config["capture_pre_compress"] = True
+    window = [
+        {"role": "user", "content": "Which header does the deploy job send?"},
+        # The plugin's own rule consumes the scheme word and leaves this value; the shared rule replaces it.
+        {"role": "assistant", "content": "It sends Authorization: Bearer synthetic-value-2084 to the registry."},
+    ]
+
+    provider.on_pre_compress(window, require_checkpoint=True)
+    provider.on_pre_compress(window, require_checkpoint=True)
+    provider.on_pre_compress(
+        [*window, {"role": "user", "content": "Rotate it after the release."}], require_checkpoint=True
+    )
+
+    captures = [call for call in client.calls if call[0] == "capture_content"]
+    assert [capture[1][2] for capture in captures] == [
+        "[user] Which header does the deploy job send?\n[assistant] It sends [REDACTED]",
+        "[user] Rotate it after the release.",
+    ]
+    assert all(capture[2]["metadata"]["powercontext_capture_coverage"]["status"] == "complete" for capture in captures)
 
 
 @pytest.mark.parametrize(
@@ -1511,6 +1702,46 @@ def test_scope_resolution_uses_session_workspace_and_server_default(tmp_path, he
     assert [key["kind"] for key in client.resolved_binding_keys] == ["session", "workspace"]
     assert all(key["integration"] == "hermes" for key in client.resolved_binding_keys)
     provider.shutdown()
+
+
+def test_a_linked_worktree_resolves_to_its_checkouts_binding_until_it_has_its_own(
+    tmp_path, hermes_modules, monkeypatch
+):
+    provider_module, _cli_module = hermes_modules
+    layout = make_git_layout(tmp_path, monkeypatch)
+    client = FakeClient()
+    client.default_scope_id = "default"
+
+    @contextmanager
+    def provider_in(cwd: Path):
+        provider = provider_module.PowerContextMemoryProvider({}, client_factory=lambda _config: client)
+        provider.initialize("session-1", hermes_home=str(tmp_path / "hermes"), cwd=str(cwd))
+        try:
+            yield provider
+        finally:
+            provider.shutdown()
+
+    def command(cwd: Path, text: str) -> dict[str, Any]:
+        with provider_in(cwd) as provider:
+            return json.loads(provider.handle_slash_command(text))
+
+    # Hermes keys the working directory, so the checkout's binding applies at the same place in the worktree.
+    check_worktree_fallback(
+        checkout=layout.checkout_sub,
+        worktree=layout.worktree_sub,
+        bare_worktree=layout.bare_worktree,
+        resolve=lambda cwd: command(cwd, "scope status")["active_scope_id"],
+        bind=lambda cwd, scope_id: command(cwd, f"scope bind {scope_id}"),
+        clear=lambda cwd: command(cwd, "scope clear"),
+    )
+    with provider_in(layout.worktree_sub):
+        pass
+    # The first workspace key is still the hash of the resolved working directory, so existing bindings keep matching.
+    assert [key["external_id"] for key in client.resolved_binding_keys] == [
+        "session-1",
+        hashlib.sha256(os.fsencode(layout.worktree_sub)).hexdigest(),
+        hashlib.sha256(os.fsencode(layout.checkout_sub)).hexdigest(),
+    ]
 
 
 def test_explicit_scope_precedes_server_bindings(tmp_path, hermes_modules):
