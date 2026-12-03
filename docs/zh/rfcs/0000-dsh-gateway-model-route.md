@@ -145,6 +145,7 @@ Core 运行环境复用托管资源生产器（`prepare_managed_resources.py` �
 ## 7. 供应商、模型与保护模式
 
 - 一个 gateway 实例为每种协议配置一个上游地址（Chat Completions 一个，Responses 一个），或者配置一个订阅通道；订阅通道一次只能选一种，并取代上游的 API 密钥。首期面板只配置一个使用 API 密钥的供应商。
+- 路由优先使用 Responses 协议。DeepSeek 的 API 提供与 Responses 兼容的无状态接口（`base_url` 为 `https://api.deepseek.com`，支持流式输出和函数工具，不支持 `store` 与 `previous_response_id`），因此 DSH 的默认模型也走 Responses 路由；只提供 Chat Completions 的供应商使用 Chat 路由。
 - 同一供应商下可以登记多个模型。Core 保护模式为 `disabled` 时，gateway 按请求中的模型名转发，不限于某一个模型。
 - 本提案面向个人用户，只在 Core 默认的 `disabled` 保护模式下设计和验收。`enforcing` 模式要求为每个目标声明模型、窗口和缓存策略，属于团队部署的范畴，面板不生成这类配置，也不在该模式下提供这条路由。
 - 同时使用多个供应商需要多个 gateway 实例或 gateway 自身的改动，不在本提案范围内。
@@ -189,7 +190,7 @@ Core 运行环境复用托管资源生产器（`prepare_managed_resources.py` �
 | `powercontext service` 在 Linux 上的注册 | 重复 `start`/`install` 主进程不变；崩溃后自动恢复；手动停止被保留 |
 | 一个 gateway 实例转发多个模型（保护模式 `disabled`） | `gpt-4.1-mini` 与 `gpt-4o-mini` 均转发成功 |
 
-未验证：Windows（含 WSL2）与 macOS；DSH Desktop；会话中途切换模型；真实的 npm 可选依赖安装；服务定义覆盖 gateway；DeepSeek 的 API 经 gateway 的 Chat Completions 路由；OpenAI 以外的供应商。
+未验证：Windows（含 WSL2）与 macOS；DSH Desktop；会话中途切换模型；真实的 npm 可选依赖安装；服务定义覆盖 gateway；DeepSeek 的模型经 gateway（其 Responses API 为无状态接口，支持流式和函数工具）；OpenAI 以外的供应商。
 
 # Drawbacks
 
