@@ -11,8 +11,9 @@ docker build \
   .
 ```
 
-The image includes `pylibseekdb` and defaults to embedded seekdb. Run the Server with persistent database and
-scheduler data:
+The image includes `pylibseekdb==1.4.0.post2` and defaults to embedded seekdb. The dependency is pinned to this exact
+version, so rebuilding the image does not automatically pick up a newer seekdb release. Run the Server with persistent
+database and scheduler data:
 
 ```bash
 docker run --rm \
