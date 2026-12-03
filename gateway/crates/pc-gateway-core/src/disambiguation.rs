@@ -16,6 +16,8 @@ use pc_gateway_protocol::{CanonicalMessage, CanonicalRequest, Role};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+const AUXILIARY_MAX_OUTPUT_TOKENS: u32 = 512;
+
 const INSTRUCTION: &str = concat!(
     "Decide whether the latest user task before this instruction needs persistent memory. ",
     "Use recall when relevant information is missing from this conversation and prior decisions, facts, or preferences could help. ",
@@ -45,7 +47,14 @@ pub(crate) fn auxiliary_request(request: &CanonicalRequest, list_key: &str) -> C
     request.stream = false;
     // A client-supplied output schema may omit the fields the gateway needs.
     request.response_format = None;
-    request.output_limits.max_output_tokens = Some(512);
+    // Raising a caller's limit can make Core withhold an otherwise admissible request.
+    request.output_limits.max_output_tokens = Some(
+        request
+            .output_limits
+            .max_output_tokens
+            .unwrap_or(AUXILIARY_MAX_OUTPUT_TOKENS)
+            .min(AUXILIARY_MAX_OUTPUT_TOKENS),
+    );
     if list_key == "messages" && request.token_limit_field.is_none() {
         request.token_limit_field = Some("max_completion_tokens".into());
     }
