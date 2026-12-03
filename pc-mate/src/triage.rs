@@ -368,4 +368,49 @@ mod tests {
         assert!(parsed.labels.iter().any(|label| label == "enhancement"));
         assert!(parsed.labels.iter().any(|label| label == "duplicate"));
     }
+
+    fn trigger() -> Trigger {
+        Trigger::github(
+            "oceanbase/powercontext",
+            7,
+            "Fix startup",
+            "the startup flag is read before the configuration",
+            "yuyu",
+            chrono::Utc::now(),
+            None,
+            "2026-11-30T00:00:00Z",
+            None,
+            None,
+        )
+    }
+
+    #[test]
+    fn prepared_evidence_reaches_the_prompt_verbatim() {
+        let settings = Settings::default();
+        let trigger = trigger();
+        let prompt = compose_triage_prompt(TriageContext {
+            trigger: &trigger,
+            settings: &settings,
+            keynotes: &[],
+            site_context: None,
+            powercontext: Some("[C1] set feishu.botName before starting"),
+        });
+        assert!(prompt.contains("## PowerContext prepared evidence (read-only public Scope)"));
+        assert!(prompt.contains("[C1] set feishu.botName before starting"));
+    }
+
+    #[test]
+    fn an_empty_prepared_context_is_declared_insufficient() {
+        let settings = Settings::default();
+        let trigger = trigger();
+        let prompt = compose_triage_prompt(TriageContext {
+            trigger: &trigger,
+            settings: &settings,
+            keynotes: &[],
+            site_context: None,
+            powercontext: Some(""),
+        });
+        assert!(prompt.contains("PowerContext returned no evidence"));
+        assert!(prompt.contains("available context is insufficient"));
+    }
 }

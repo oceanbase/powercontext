@@ -49,6 +49,7 @@ use crate::core::replies::{ReplyPurpose, ReplyRequest};
 use crate::keynotes::KeynotesManager;
 use crate::model::{TriageCategory, TriageDecision, TriageMode, TriageVerdict};
 use crate::outcome::Outcome;
+use crate::powercontext::PowerContextClient;
 use crate::runner::{AgentRun, AgentRunner};
 use crate::site::SiteCache;
 use crate::state::StateStore;
@@ -377,12 +378,13 @@ impl Supervisor {
             .keynotes
             .summary_for_prompt(self.settings.triage.keynotes_summary_entries)?;
         let site = self.site.context(false).await;
+        let prepared = self.prepared_context(&trigger.text).await?;
         let prompt = compose_triage_prompt(TriageContext {
             trigger,
             settings: &self.settings,
             keynotes: &keynotes,
             site_context: (!site.text.is_empty()).then_some(site.text.as_str()),
-            powercontext: None,
+            powercontext: prepared.as_deref(),
         });
         let run = AgentRun {
             prompt,
@@ -398,6 +400,41 @@ impl Supervisor {
             .await
             .context("run the triage")?;
         parse_triage_verdict(result.text(), self.settings.triage.max_reply_chars)
+    }
+
+    /// The evidence the public Scope holds for this message.
+    ///
+    /// PowerContext is the evidence service for every stage, so the assessment reads it through
+    /// `POST /v1/context/prepare` just as the earlier pipeline did. An empty Scope and a failed
+    /// call are not hidden from the model: the prompt is told the context is absent, so it can
+    /// say it does not know instead of guessing.
+    async fn prepared_context(&self, text: &str) -> Result<Option<String>> {
+        if !self.settings.powercontext.enabled {
+            return Ok(None);
+        }
+        match PowerContextClient::from_settings(&self.settings) {
+            Ok(client) => match client.prepare(&truncate_chars(text, 8192)).await {
+                Ok(result) => {
+                    if result.status == "empty" {
+                        self.state
+                            .append_main_log("powercontext: empty prepared context")?;
+                        Ok(Some(String::new()))
+                    } else {
+                        Ok(result.content)
+                    }
+                }
+                Err(error) => {
+                    self.state
+                        .append_main_log(&format!("powercontext prepare failed: {error:#}"))?;
+                    Ok(Some(String::new()))
+                }
+            },
+            Err(error) => {
+                self.state
+                    .append_main_log(&format!("powercontext configuration failed: {error:#}"))?;
+                Ok(Some(String::new()))
+            }
+        }
     }
 
     /// The four-way intent analysis of one message, without the rest of the loop.
@@ -1057,6 +1094,11 @@ impl Supervisor {
     /// The read-only prompt: the agent may look, not write.
     fn assessment_prompt(&self, ticket: &Ticket) -> String {
         let trigger = &ticket.trigger;
+        let keynotes = self
+            .keynotes
+            .summary_for_prompt(self.settings.triage.keynotes_summary_entries)
+            .unwrap_or_default()
+            .join("\n");
         format!(
             r#"# Answer a maintenance request from the repository
 
@@ -1083,6 +1125,10 @@ post anywhere.
   you checked. Do not guess.
 - Do not ask a list of questions back. If one fact is missing, name that one fact.
 
+## Keynotes
+
+{keynotes}
+
 ## Repository rules
 
 {agents}
@@ -1092,6 +1138,7 @@ post anywhere.
             title = ticket.title,
             text = crate::util::quote_untrusted(&trigger.text, 12_000),
             conversation = self.conversation_of(ticket),
+            keynotes = keynotes,
             agents = self.agents_rules(),
         )
     }
