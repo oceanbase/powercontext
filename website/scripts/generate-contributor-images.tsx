@@ -23,24 +23,25 @@ import { contributors } from '../src/lib/contributors';
 import { basePath } from '../src/lib/urls';
 
 const folder = path.resolve('public/contributor-art/social');
-await mkdir(folder, { recursive: true });
+
 const embedded = new Map<string, string>();
-for (const person of contributors) {
-  // One neutral-language image per identity for social clients. Both locales
-  // have localized HTML titles and can download their own two-sided PNG.
-  let svg = renderToStaticMarkup(<CardFace person={person} lang="en" />);
-  for (const [, href] of svg.matchAll(/\bhref="([^"]+)"/g)) {
-    if (!embedded.has(href)) {
-      const asset = path.join('public', href.slice(basePath.length));
-      const mime = asset.endsWith('.svg')
-        ? 'image/svg+xml'
-        : asset.endsWith('.webp')
-          ? 'image/webp'
-          : 'image/png';
-      embedded.set(href, `data:${mime};base64,${(await readFile(asset)).toString('base64')}`);
+for (const lang of ['en', 'zh'] as const) {
+  await mkdir(path.join(folder, lang), { recursive: true });
+  for (const person of contributors) {
+    let svg = renderToStaticMarkup(<CardFace person={person} lang={lang} />);
+    for (const [, href] of svg.matchAll(/\bhref="([^"]+)"/g)) {
+      if (!embedded.has(href)) {
+        const asset = path.join('public', href.slice(basePath.length));
+        const mime = asset.endsWith('.svg')
+          ? 'image/svg+xml'
+          : asset.endsWith('.webp')
+            ? 'image/webp'
+            : 'image/png';
+        embedded.set(href, `data:${mime};base64,${(await readFile(asset)).toString('base64')}`);
+      }
+      svg = svg.replaceAll(`href="${href}"`, `href="${embedded.get(href)}"`);
     }
-    svg = svg.replaceAll(`href="${href}"`, `href="${embedded.get(href)}"`);
+    const cover = await sharp(Buffer.from(svg)).webp({ quality: 82 }).toBuffer();
+    await writeFile(path.join(folder, lang, person.serial + '.webp'), cover);
   }
-  const cover = await sharp(Buffer.from(svg)).webp({ quality: 82 }).toBuffer();
-  await writeFile(path.join(folder, person.serial + '.webp'), cover);
 }

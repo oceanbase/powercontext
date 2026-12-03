@@ -77,9 +77,14 @@ const exportedDocuments = new Map(
   ),
 );
 for (const locale of locales) {
-  for (const { login } of contributors) {
+  for (const { login, serial } of contributors) {
     const route = `/${locale}/contributor/${login}`;
     const markup = renderedMarkup(exportedDocuments.get(route) ?? '');
+    const imagePath = `/contributor-art/social/${locale}/${serial}.webp`;
+    await access(path.join(outputDirectory, imagePath));
+    if (!markup.includes(`property="og:image" content="${absoluteSiteUrl(imagePath)}"`)) {
+      throw new Error(`Missing localized share image metadata: ${route}`);
+    }
     if (!markup.includes('id="history"') || !markup.includes(`<h1>${login}</h1>`)) {
       throw new Error(`Contributor profile missing from static HTML: ${route}`);
     }

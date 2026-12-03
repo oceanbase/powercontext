@@ -41,7 +41,7 @@ export async function generateMetadata({ params }: Props) {
     title: `${p.login} · ${p.nickname[lang]}`,
     description: `${p.role} · No. ${p.serial} · ${p.nickname[lang]}`,
     translations: { en: profilePath('en', p.login), zh: profilePath('zh', p.login) },
-    image: { url: `/contributor-art/social/${p.serial}.webp`, alt: p.login },
+    image: { url: `/contributor-art/social/${lang}/${p.serial}.webp`, alt: p.login },
   });
 }
 export default async function Page({ params }: Props) {
