@@ -1,0 +1,51 @@
+name: Set up the pinned Rust toolchain
+description: Reuse installed components or download through the shared mirror with official fallback
+inputs:
+  toolchain:
+    description: Pinned rustup toolchain name, optionally including the target triple
+    default: '1.95.0'
+  components:
+    description: Additional rustup components separated by whitespace
+    default: ''
+runs:
+  using: composite
+  steps:
+    - name: Set up Rust and requested components
+      shell: bash
+      env:
+        CI_RUST_TOOLCHAIN: ${{ inputs.toolchain }}
+        CI_RUST_COMPONENTS: ${{ inputs.components }}
+      run: |
+        components=()
+        while read -r component; do
+          [ -z "$component" ] || components+=("$component")
+        done < <(printf '%s\n' "$CI_RUST_COMPONENTS" | tr '[:space:]' '\n')
+        ready=true
+        if ! rustup run "$CI_RUST_TOOLCHAIN" rustc --version >/dev/null 2>&1; then
+          ready=false
+        else
+          installed="$(rustup component list --toolchain "$CI_RUST_TOOLCHAIN" --installed)"
+          for component in "${components[@]}"; do
+            if ! printf '%s\n' "$installed" | awk -v requested="$component" \
+              '$1 == requested || index($1, requested "-") == 1 { found=1 } END { exit !found }'; then
+              ready=false
+            fi
+          done
+        fi
+        if [ "$ready" != true ]; then
+          distribution=https://rsproxy.cn
+          if [ -n "${PC_CI_PACKAGE_CACHE_ENDPOINT:-}" ]; then
+            distribution="${PC_CI_PACKAGE_CACHE_ENDPOINT%/}/rustup"
+            cache_host="$(python3 -c 'import os; from urllib.parse import urlsplit; print(urlsplit(os.environ["PC_CI_PACKAGE_CACHE_ENDPOINT"]).hostname or "")')"
+            export NO_PROXY="${NO_PROXY:+$NO_PROXY,}$cache_host"
+            export no_proxy="${no_proxy:+$no_proxy,}$cache_host"
+          fi
+          arguments=(toolchain install "$CI_RUST_TOOLCHAIN" --profile minimal --no-self-update)
+          for component in "${components[@]}"; do
+            arguments+=(--component "$component")
+          done
+          if ! RUSTUP_DIST_SERVER="$distribution" rustup "${arguments[@]}"; then
+            RUSTUP_DIST_SERVER=https://static.rust-lang.org rustup "${arguments[@]}"
+          fi
+        fi
+        rustup default "$CI_RUST_TOOLCHAIN"

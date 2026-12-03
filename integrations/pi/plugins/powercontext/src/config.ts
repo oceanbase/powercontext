@@ -16,7 +16,7 @@
 
 import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
-import { resolveTransport } from './transport.ts'
+import { resolveTransport, storedAuthorization } from './transport.ts'
 
 export interface ResolvedConfig {
   contextAssembly?: Record<string, unknown>
@@ -111,7 +111,7 @@ export function resolveConfig(env: NodeJS.ProcessEnv = process.env): ResolvedCon
     baseUrl: transport.baseUrl!,
     allowInsecureHttp: transport.allowInsecureHttp,
     scopeId: envString(env, 'POWERCONTEXT_PI_SCOPE_ID'),
-    authorization: envString(env, 'POWERCONTEXT_PI_AUTHORIZATION'),
+    authorization: envString(env, 'POWERCONTEXT_PI_AUTHORIZATION') ?? storedAuthorization('pi', env, transport.baseUrl!),
     capturePrompts: envBoolean(env, 'POWERCONTEXT_PI_CAPTURE_PROMPTS') ?? DEFAULTS.capturePrompts,
     promptRecall: envBoolean(env, 'POWERCONTEXT_PI_PROMPT_RECALL') ?? DEFAULTS.promptRecall,
     requestTimeoutMs,

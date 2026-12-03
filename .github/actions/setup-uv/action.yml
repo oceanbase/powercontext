@@ -56,7 +56,7 @@ runs:
       run: python3 "$GITHUB_ACTION_PATH/../../../scripts/ci_cache.py" backend
 
     - id: uv
-      uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+      uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       with:
         version: ${{ inputs.version }}
         python-version: ${{ inputs.python-version }}

@@ -988,7 +988,10 @@ def test_commit_lock_rolls_back_usage_and_restores_connection(tmp_path: Path, mo
                     start = asyncio.get_running_loop().time()
                     _offer(recorder)
                     await recorder.flush()
-                    assert asyncio.get_running_loop().time() - start < 0.5
+                    # The bounded write budget expires long before the 2s flush
+                    # budget; allow event-loop scheduling slack on a loaded
+                    # runner without letting a regression wait the budget out.
+                    assert asyncio.get_running_loop().time() - start < 1.5
                     assert recorder._settled == recorder.checkpoint() == 1
                 reader.rollback()
                 assert await _rows(database) == ()

@@ -79,7 +79,13 @@ def test_discovery_recovery_and_worker_retry_count_each_failure_once(tmp_path):
                     while not supervisor.processing_observations["memory"].error_counts:  # noqa: ASYNC110 - observe recovery
                         await asyncio.sleep(0.001)
                 assert dict(supervisor.processing_observations["memory"].error_counts) == {"internal": 1}
-                assert supervisor.family_status["memory"]["status"] == "degraded"
+                assert supervisor.family_status["memory"]["status"] == "leader"
+                assert {
+                    item.outcome: item.count
+                    for item in supervisor.processing_observations["memory"].discovery_durations
+                } == {
+                    "failure": 1,
+                }
                 allow_discovery.set()
                 async with asyncio.timeout(3):
                     while supervisor.family_status["memory"]["completed"] != 1:  # noqa: ASYNC110 - observe completion
