@@ -3,195 +3,132 @@ title: 迁移到 Atomic Memory
 description: "备份数据库后，将旧版 Memory 集合离线转换为 Atomic Memory，并核对身份和版本链。"
 ---
 
-已有 Memory 集合数据库需要停服转换为独立的 `atomic-memory` Artifact。迁移任务为
-`powercontext.memory.v1-to-atomic-memory.v1`；它冻结旧内容格式、版本链、身份规则及导入编码，
-通过现有配置连接数据库，不启动 Runtime 或 Worker。迁移完成后，旧 Memory 集合只保存在离线归档表
-`pc_memory_artifact_archive` 中，不再出现在公共 Artifact 表、检索或任何在线读取路径里。
-普通服务启动只做轻量残留检查：公共表中没有旧集合、没有指向旧集合的 lineage，旧 entry 表到公共表的
-外键已解除，公共表也不再有旧的 `memory_citations` 列。它不读取归档表或旧 entry 表；逐条完整核验由 `verify` 执行。
+# 迁移到 Atomic Memory
 
+已有旧版 Memory 集合的数据库必须停服执行离线转换，将集合条目迁移为独立的 `atomic-memory` Artifact。
+
+- **迁移任务**：`powercontext.memory.v1-to-atomic-memory.v1` 直接连接数据库执行（不启动 Runtime 或 Worker），冻结旧内容格式、版本链、身份规则与导入编码。
+- **归档与清理**：迁移后旧 Memory 集合仅保留在离线归档表 `pc_memory_artifact_archive` 中，从公共 Artifact 表、检索与在线读取路径移除。
+- **启动校验**：普通服务启动仅做轻量残留检查（确认公共表无旧集合、无指向旧集合的 lineage、旧 entry 表外键已解除、公共表不含 `memory_citations` 列）；逐条完整核验由 `verify` 完成。
 
 ## 客户端与 Agent Host 的协议兼容
 
-数据库迁移成功、`/health/live` 或 `/health/ready` 正常，都不能证明插件协议兼容。旧集合引用和集合 CAS
-前置条件不能直接重放到 Atomic Memory。HTTP 422 `legacy_memory_operation_unsupported` 表示协议拒绝，
-不是临时故障，也不表示可以去掉 CAS 后重试。
+完成数据库迁移且 `/health/live`、`/health/ready` 返回正常后，须同步升级客户端与 Agent Host 插件以兼容 Atomic Memory 协议。
 
-1. 将 CLI/SDK 和受影响的插件更新到与 Server 兼容的发布版本或源码 ref。只升级 Server 不会替换 Host 中
-   已安装的插件；插件自己的包版本号也可能在多个 Server 发布版本间保持不变。
-2. 使用预期的 `--source` / `--ref` 和现有服务端地址执行 `powercontext setup HOST`。DSH 要明确选择实际使用的
-   profile：`powercontext setup dsh --profile web` 或 `powercontext setup dsh --profile desktop`。
-3. 完整重启相应 Host 或 Gateway，包括缓存工具 schema 的旧会话。使用更新后的 CLI 执行
-   `powercontext doctor HOST`。DSH 还要在重启后的会话里执行 `/pc doctor`；Pi、OpenCode 同样提供 `/pc doctor`，
-   Hermes 在 `/pc status` 中单独展示 Memory 协议检查。
-4. 重新搜索或列举，取得 Atomic Memory 的 artifact 引用。修改内容时读取当前内容 ETag，改变生命周期时使用当前
-   `state_version`。不要移除旧 CAS、猜测新前置条件或自动重放写入。如果旧 SDK 在写入成功后因响应解析失败而报错，
-   先检查当前记录，再决定是否再次写入。
+> [!WARNING]
+> 旧集合引用与集合级 CAS 前置条件不能重放到 Atomic Memory。收到 HTTP 422 `legacy_memory_operation_unsupported` 表示协议不兼容，切勿去掉 CAS 后盲目重试。
 
-更新后的独立 Doctor 将 Server 协议声明与健康状态分开报告。已安装包检查覆盖 DSH、Pi、OpenCode、OpenClaw
-和 Hermes：`atomic-artifact-v1` 是包声明，与 npm/插件版本号无关。没有声明的包是**兼容性未验证**，不等于已确认
-不兼容；诊断会返回 degraded 并提示更新，不再整体显示正常。有声明也不能证明正在运行的进程已经重新加载。
-Server 协议发现接口缺失或不可访问时，同样不能判定兼容。发现请求会复用所选 Host 按 URL 绑定的已存凭据。发现接口要求鉴权但没有可用凭据时，
-检查显示 skipped 并提示配置凭据，单独这项不会使安装或 Doctor 失败；已配置的凭据被拒绝时仍返回 degraded。
-这些只读检查不会执行写入。
+1. **升级工具与插件**：将 CLI/SDK 与受影响插件更新至与 Server 兼容的发布版本或源码 `ref`（仅升级 Server 不会自动更新 Host 内已安装的插件）。
+2. **重新配置连接**：使用一致的 `--source` / `--ref` 和现有 Server 地址执行 `powercontext setup HOST`。使用 DSH 时显式指定对应 profile（`powercontext setup dsh --profile web` 或 `powercontext setup dsh --profile desktop`）。
+3. **重启宿主并自检**：完整重启受影响的 Host 或 Gateway（清理缓存的旧工具 schema），然后执行 `powercontext doctor HOST`。DSH、Pi 与 OpenCode 需在重启后的会话内运行 `/pc doctor`，Hermes 可在 `/pc status` 中查看 Memory 协议检查。
+4. **使用新引用与版本号**：重新检索或列举获取 Atomic Memory 的 artifact 引用；修改内容时读取当前内容 ETag，更新生命周期状态时使用当前 `state_version`（不要移除旧 CAS、猜测前置条件或自动重放失败写入；若旧 SDK 在写入成功后因响应解析报错，请先查询当前记录再决定是否重试）。
 
-Codex、Claude Code、WorkBuddy、ZCode 和 Kimi Code 的 Memory 操作使用 Server 原生 MCP schema。升级 Server 后
-需要重新连接这些 Host；Hook 的上下文准备或采集检查不能验证缓存中的 MCP 工具目录。Server 会在 HTTP/MCP 错误
-响应中保留原错误码与恢复步骤，Host 适配器不能将其归并为通用 `invalid_request`，也不能引导自动重试。
+### 协议声明检查与 Host 行为
 
-## 执行顺序
+- **独立协议检查**：新版 `doctor` 将 Server 协议声明与服务健康状态分开上报。DSH、Pi、OpenCode、OpenClaw 与 Hermes 会核验 `atomic-artifact-v1` 声明（与插件包版本独立）；未声明时报告 `degraded`，升级后需重启宿主进程生效。
+- **发现接口鉴权**：发现请求复用 Host 按 URL 保存的凭据。若接口需鉴权但本地缺少凭据，检查标记为 `skipped` 并提示配置；凭据被拒绝则报告 `degraded`。
+- **原生 MCP 宿主**：Codex、Claude Code、WorkBuddy、ZCode 与 Kimi Code 直接依赖 Server 原生 MCP schema，升级 Server 后须重新连接。Host 适配器须保留 Server 原错误码与恢复指引，不得归并为通用 `invalid_request` 或自动重试。
 
-数据库已有 `pc_schema_revision` 或 Server 身份标记时，这个兼容命令将 `plan`、`apply`、`verify`
-转发到 `server db-migrate --bundle server`，由共享框架校验登记的 1.3.0、1.4.0 来源。身份标记仅用于选择维护入口，
-不会放行未知结构或配置。命令返回共享计划和结果格式，并使用相同的维护锁、备份策略及恢复证据。
-需要变更时，先审阅计划，再提供对应的 `--plan-id`、显式 `--backup` 策略、`--yes` 和 `--maintenance-confirmed`。
-OceanBase 还要求[数据库迁移](./database-migrations.md)中说明的固定维护主机和证据目录选项。
-已就绪的数据库保持只读，不重复迁移。Candidate 和 Owner 决策文件只适用于未受管的旧 Memory 转换，
-在已登记的 Server 路径上会被拒绝；该路径不因此增加对 1.3.0 之前 Memory 布局的支持。
+## 迁移执行顺序
 
-下文描述未受管数据库的领域独立转换：
+### 受管数据库与未受管数据库入口
 
-先使用新版部署的配置查看只读计划：
+- **受管数据库**：若数据库已包含 `pc_schema_revision` 或 Server 身份标记，以下 `plan`、`apply`、`verify` 命令会自动转发到 `server db-migrate --bundle server`，由共享框架校验已登记的 `1.3.0` / `1.4.0` 来源并使用统一的维护锁、备份策略与恢复证据。变更时需审阅计划后传入 `--plan-id`、显式 `--backup`、`--yes` 与 `--maintenance-confirmed`（OceanBase 需同时遵守[数据库迁移](./database-migrations.md)的固定维护主机与证据目录要求）；已就绪数据库保持只读。注意 `--decisions` 与 `--owner-decisions` 仅适用于未受管数据库，在受管路径上会被拒绝。
+- **未受管数据库**：以下流程直接完成领域独立转换。若后台处理调度 schema 尚未升级，请先完成[Artifact 后台处理状态迁移](./artifact-processing-migration.md)。
 
-```shell
-powercontext server atomic-memory-migrate --action plan --env-file .env
-```
+### 执行步骤（未受管数据库）
 
-计划扫描全部 Scope、全部旧 Memory 容器的集合历史与 entry 历史，包括 inactive 和 compact 条目。
-输出为 JSON，包含 `counts`、`errors`、`ready` 与 Source/处理进度快照摘要。
-`pending_entries` 表示尚未转换的逻辑身份；没有错误但仍有待转换条目时，`ready` 为 false。
+1. **生成只读迁移计划**：使用新版部署配置执行：
 
-SQLite 的 plan 和 verify 要求数据库已存在且持久化。普通文件 URL 与 SQLite file URI 都使用
-`mode=ro` 连接；命令只设置连接参数，不创建目录、初始化 schema 或改变数据库的日志模式。
-路径不存在或不可读时明确失败。`:memory:`、`mode=memory` 的 file URI 和空 file URI 等进程内
-或临时数据库会被拒绝。检查连接忽略 URI 中的 `immutable` 和 `nolock`，保持正常锁协调并读取
-WAL 中已提交的数据。SQLite 的 WAL 协调可能使用或创建 `-wal`、`-shm` 辅助文件。
+   ```shell
+   powercontext server atomic-memory-migrate --action plan --env-file .env
+   ```
 
-备份数据库，停止全部旧 API、宿主、Worker 及其自动重启，暂停 Source 输入、手工写入和显式触发。
-维护确认参数表示操作者已经完成这些条件；命令不会停止外部进程。随后执行：
+   计划扫描所有 Scope、旧 Memory 容器集合与 entry 历史（含 inactive 与 compact 条目），输出包含 `counts`、`errors`、`ready` 及 Source 处理进度快照（存在 `pending_entries` 时 `ready` 为 `false`）。
 
-```shell
-powercontext server atomic-memory-migrate --action apply --env-file .env --maintenance-confirmed
-powercontext server atomic-memory-migrate --action verify --env-file .env
-```
+   SQLite 路径必须已存在且持久化：命令以 `mode=ro` 只读连接，不创建目录或修改日志模式，拒绝 `:memory:` 或空 URI，忽略 `immutable`/`nolock` 并保持正常 WAL 协调。
 
-只有 `verify` 返回 `ready: true` 后才能启动新版服务、恢复写入和后台处理。使用有向量的部署配置时，
-apply 按正常投影发布流程调用配置的 embedding 服务；只为当前 active 条目准备向量。
-无向量配置仍创建和更新全文索引。plan 和 verify 不调用 embedding 服务。
+2. **停服与备份**：手工备份数据库，停止全部旧版 API、宿主、Worker 及其自动重启，暂停 Source 输入、手工写入和显式触发（`--maintenance-confirmed` 仅作操作确认标记，不会停止外部进程）。
 
-如果处理调度 schema 尚未完成其自身升级，应先按
-[Artifact 后台处理状态迁移](./artifact-processing-migration.md)完成该任务。
-它的完成标记只证明处理调度 schema；Atomic Memory 通过自己的历史和导入对象核验就绪条件。
+3. **执行迁移与核验**：
+
+   ```shell
+   powercontext server atomic-memory-migrate --action apply --env-file .env --maintenance-confirmed
+   powercontext server atomic-memory-migrate --action verify --env-file .env
+   ```
+
+   若配置了向量服务，`apply` 会按正常投影发布流程为当前 `active` 条目生成向量（无向量配置仅更新全文索引；`plan` 与 `verify` 不调用 embedding 服务）。
+
+4. **恢复服务**：仅当 `verify` 返回 `ready: true` 时，再启动新版服务并恢复写入与后台处理。
 
 ## 转换规则与阻断条件
 
-新身份由 `(scope_id, old_memory_artifact_id, entry_id)` 通过固定 UUIDv5 规则生成。
-不同容器使用相同 entry_id 不会共用新身份。新 revision 等于旧 entry 的 version；其他条目导致的集合
-revision 不会产生该条记忆的新 revision。
+### 身份、版本链与生命周期映射
 
-导入检查版本从 1 连续增长、前驱指针、内容摘要、精确身份和集合 manifest 的引用。
-当前 manifest 或 compact 前最后一次出现的指针必须指向本 entry 的版本链末端。
-缺失变化记录、无法解释的缺席、重复身份、跳过版本或落后的 head 都会阻断；迁移不会选取最大版本
-来掩盖不一致。旧 active、inactive、compact 分别成为 active、forgotten、retired。
-生命周期以 `pc_artifact_heads` 为权威：这三种状态分别使用 `lifecycle_state` 值 `active`、`deprecated`、
-`retired`，新导入的 head 不设置 `merged_into_id`。Atomic Memory 的 `state_version` 读取 head 的
-`governance_generation`。
+- **确定性身份**：新身份由 `(scope_id, old_memory_artifact_id, entry_id)` 按 UUIDv5 生成（不同容器中的相同 `entry_id` 独立隔离）。新 `revision` 等于旧 entry 的 `version`，同一集合中其他条目引起的集合 revision 变更不产生多余版本。
+- **版本链完整性校验**：导入核验版本自 `1` 连续递增、前驱指针、内容摘要、精确身份及集合 manifest 引用（当前 manifest 或 compact 前末次指针须指向 entry 版本链末端）。缺失变更记录、重复身份、版本跳跃或落后 head 均会直接阻断迁移。
+- **状态映射**：旧 `active`、`inactive`、`compact` 分别映射为 `pc_artifact_heads.lifecycle_state` 的 `active`、`deprecated`、`retired`（不设置 `merged_into_id`），`state_version` 读取 head 的 `governance_generation`。
 
-旧 entry 的精确资源身份上有正式 Owner 时，它迁为新记忆的 Owner；未启用鉴权的部署中没有 Owner 的
-entry 迁移后同样没有 Owner。同一 entry 有多个 Owner 或 Owner 不合法时会阻断，集合 Owner 不会分配给
-所有新记忆。entry 标签迁为新 Artifact 标签；集合标签保留集合含义。
-共享按精确 entry 资源转换，保留原 binding_id、主体、角色、有效期、撤销信息、授权来源和幂等字段。
-不带 entry selector 的旧 Memory 授权不是当前支持的共享格式，会明确阻断。
+### Owner、共享授权与决策文件
 
-启用强制鉴权时，每个没有 Owner 的旧 entry 都必须通过 `--owner-decisions` 提供操作者的明确证明。
-迁移不会从集合 Owner、授权关系或执行维护命令的调用者猜测身份。每条决策精确指定一个
-`(scope_id, memory_id, entry_id)`，以及迁移后 Atomic Memory 的用户或服务 Owner：
+- **Owner 继承**：旧 entry 资源上的正式 Owner 迁为新记忆的 Owner（未启用鉴权时保持无 Owner；同一 entry 存在多个或非法 Owner 时阻断，不会把集合 Owner 泛化分配给条目）。entry 标签迁为 Artifact 标签，集合标签保留原有含义。
+- **精确授权转换**：仅支持带精确 entry selector 的共享授权（保留 `binding_id`、主体、角色、有效期、撤销信息、授权来源及幂等字段；无 entry selector 的集合级授权会阻断迁移）。创建授权的幂等回执会核对并重算为新身份摘要，保持原请求幂等重试语义；撤销与替换授权回执保持不变（回执缺失或摘要异常会阻断）。
+- **强制鉴权下的缺失 Owner 决策**：启用强制鉴权时，每个缺少正式 Owner 的旧 entry 均需通过 `--owner-decisions` 显式指定（不会从集合 Owner 或操作者身份猜测）：
 
-```json
-{
-  "format": "powercontext.atomic-memory-owner-decisions.v1",
-  "decisions": [
-    {
-      "scope_id": "team-a",
-      "memory_id": "legacy-memory",
-      "entry_id": "entry-1",
-      "action": "establish",
-      "owner": {"type": "user", "id": "alice"},
-      "idempotency_key": "recover-owner:team-a:legacy-memory:entry-1"
-    }
-  ]
-}
-```
+  ```json
+  {
+    "format": "powercontext.atomic-memory-owner-decisions.v1",
+    "decisions": [
+      {
+        "scope_id": "team-a",
+        "memory_id": "legacy-memory",
+        "entry_id": "entry-1",
+        "action": "establish",
+        "owner": {"type": "user", "id": "alice"},
+        "idempotency_key": "recover-owner:team-a:legacy-memory:entry-1"
+      }
+    ]
+  }
+  ```
 
-```shell
-powercontext server atomic-memory-migrate --action plan --env-file .env --owner-decisions owners.json
-powercontext server atomic-memory-migrate --action apply --env-file .env --maintenance-confirmed --owner-decisions owners.json
-powercontext server atomic-memory-migrate --action verify --env-file .env --owner-decisions owners.json
-```
+  ```shell
+  powercontext server atomic-memory-migrate --action plan --env-file .env --owner-decisions owners.json
+  powercontext server atomic-memory-migrate --action apply --env-file .env --maintenance-confirmed --owner-decisions owners.json
+  powercontext server atomic-memory-migrate --action verify --env-file .env --owner-decisions owners.json
+  ```
 
-未知 entry、重复决策、已有正式旧 Owner 的 entry，以及与已映射 Owner 冲突的决策都会被拒绝。
-中断后可重复使用同一文件：已建立的 Owner 必须同时匹配 principal 与幂等键。应将决策文件与维护审计记录一同保存。
+  未知 entry、重复决策、已有正式 Owner 或冲突决策均会被拒绝；中断后重复使用同一文件即可（已建立 Owner 需同时匹配 principal 与幂等键）。建议将该文件与维护审计记录一并存档。
 
-创建授权的幂等回执包含资源身份，迁移时会核对原请求摘要，并将其转换为新身份对应的摘要。
-原请求使用相同幂等键重试时仍返回同一条授权；更换主体、角色、有效期、理由或资源会继续报冲突。
-撤销和替换授权的回执不含资源身份，保持原值。回执缺失、关联不符或摘要无法核实时会阻断迁移。
+### Prompt 与管道配置兼容
 
-当前为 custom 的旧 `memory.extract` Prompt 会阻断。操作者需要明确将旧 Prompt 当前模式设置为 Auto，
-并按新输入和输出契约配置 `atomic_memory.extract`、`atomic_memory.reconcile`；新 Prompt 可使用 Auto。
-旧 Prompt 历史继续保留。旧的自定义 CandidatePipeline 需要改为 AtomicMemoryGenerationPipeline。
-迁移不会将自定义指导或样例默认为新默认值。未知 cursor 或持久任务字段，以及未处理的旧 Memory
-candidate，也会阻断，必须先按原契约明确处置。
+- 处于 `custom` 模式的旧 `memory.extract` Prompt 会阻断迁移：请先将旧 Prompt 当前模式切换为 `Auto`（旧历史保留），再按新契约配置 `atomic_memory.extract` 与 `atomic_memory.reconcile`。自定义 `CandidatePipeline` 须替换为 `AtomicMemoryGenerationPipeline`；未知 cursor、未知持久任务字段或未处理的旧 Memory Candidate 均会阻断迁移。
+- 旧 `MemoryWriteGate` 不兼容 Atomic Runtime（开启 `POWERCONTEXT_SERVER_RUNTIME_MEMORY_WRITE_GATE_ENABLED` 或注入旧 gate 会拒绝启动）。旧集合容量与 compact 配置不再约束 Atomic Memory（详见[配置选项](configuration.md#atomic-memory)与[使用 Atomic Memory](../workflows/atomic-memory.md#旧-memory-api-兼容)）。
 
+## 归档、引用转换与参考决策
 
-旧 MemoryWriteGate 依赖集合写入契约，不能注入 Atomic Runtime；开启
-`POWERCONTEXT_SERVER_RUNTIME_MEMORY_WRITE_GATE_ENABLED` 或注入旧 gate 会明确拒绝构造。容量与 compact 旧配置
-不约束 Atomic Memory；配置边界见[配置选项](configuration.md#atomic-memory)，接口和 SDK 适配见
-[使用 Atomic Memory](../workflows/atomic-memory.md#旧-memory-api-兼容)。
+`apply` 按以下可重入步骤执行：
 
-## 归档、旧引用转换与决策文件
+1. **归档旧集合**：逐集合将 revision、lineage、head、Owner、标签、授权及回执写入 `pc_memory_artifact_archive`（一致快照直接复用，归档后又被外部修改则报冲突）。
+2. **导入 entry 版本链**：每条导入 revision 仅保留该 entry 自身的精确 Source 与非集合 Artifact 依据，后续 revision 关联同一新 Artifact 的前一 revision。
+3. **更新精确 entry 引用**：Experience 与 Candidate 的 `memory_citations` 转为 `ArtifactRef` / `artifact_refs`；Handoff 正文及 Work Source（含 Handoff 回执）中的 `kind: memory` 转为 `kind: artifact` 并同步更新 lineage 与摘要；Task Outcome 摘要变化时同步重算 recurrence 账本键。
+4. **清理集合级引用**：将指向整个旧集合的引用位置与原值记入归档 `incoming_references`，随后从在线 lineage、Candidate `artifact_refs`、Task Outcome `produced_artifacts`、Handoff 正文与 Work claim/check 中移除（Handoff 回执中的 `unavailable_evidence` 仅记录历史不可用状态，保留原字段而不作有效依据）。
+5. **转换 Dream 历史**：已结束的 Dream 运行移入 `historical_data`；无旧快照的未结束运行移除空的旧 entry 引用字段并重算摘要（引用过旧 entry 的请求不可再次提交，复用其幂等键报冲突）。
+6. **解除外键与全量核验**：解除旧 entry 表到公共表的外键并在旧集合仍在公共表时核验全部导入历史、投影、授权与引用转换。
+7. **清理公共表旧对象**：先删旧集合自身 lineage，再删公共表中的旧集合、head、标签与 Owner（旧 entry 表保留但不再使用）。
+8. **删除旧列并复核**：从 `pc_artifacts` 与 `pc_artifact_candidate_versions` 删除 `memory_citations` 列并确认无残留。
 
-apply 按以下顺序执行，每一步都可以在中断后重复：
+若重启时提示公共表仍存在 `memory_citations` 列，说明上次 `apply` 中断于清理收尾阶段，保持停服并用相同配置再次执行 `apply` 即可补完。
 
-1. 逐个集合把全部 revision、lineage、head、Owner、标签、授权及授权回执写入
-   `pc_memory_artifact_archive`。已归档且内容一致的集合直接复用原快照；归档后集合又发生变化时报冲突，
-   不覆盖快照。之后的导入和核验都读取这份快照。
-2. 导入每条 entry 的版本链。每个导入 revision 只记录这条 entry 自己的精确 Source 和非集合 Artifact
-   依据；第二个及后续 revision 还引用同一新 Artifact 的前一个 revision。
-3. 把指向旧 entry 的精确引用改为对应的 Atomic revision：Experience 的 `memory_citations` 转为
-   lineage 中的 ArtifactRef；Candidate 的 `memory_citations` 并入 `artifact_refs`；Handoff 正文、
-   Work Source（包括 Handoff 回执）中 `kind: memory` 的 citation 改为 `kind: artifact`，
-   Handoff 的 lineage 和发布摘要随之更新；Task Outcome 条目摘要变化时，同步重算 recurrence 账本的键。
-4. 指向整个旧集合的关系没有单条 Atomic 对应。迁移先把它的原位置和原值记入被引用集合 revision 的
-   归档 `incoming_references`，再从在线 lineage、Candidate `artifact_refs`、Task Outcome
-   `produced_artifacts`，以及 Handoff 正文和 Work claim/check 中以 `kind: artifact` 引用整个集合的
-   citation 中移除。Handoff 回执的 `unavailable_evidence` 记录当时不可用的证据，不表达支持关系：
-   其中的集合地址在原字段中保留原值，只描述历史上不可用的对象。读取回执不查归档，
-   这些地址不能作为新请求的有效依据；精确 entry citation 仍转换为对应的 Atomic 引用。
-5. 已结束的 Dream 运行改为历史格式：原请求、输入清单和请求摘要移入 `historical_data`，
-   不再作为可执行请求读取。没有旧格式快照的未结束运行从请求中删除空的旧 entry 引用字段。请求摘要按当前请求
-   格式重算，用同一幂等键重试相同请求仍会重放原运行。引用过旧 entry 的请求无法再次提交，其运行保留原摘要，
-   复用该幂等键会冲突。
-6. 解除保留的旧 entry 表到公共 Artifact 表的外键，然后在旧集合仍在公共表时完整验收：导入历史、
-   当前投影、授权转换以及全部引用转换都必须通过，否则不删除任何集合。
-7. 先删除所有旧集合自身的 lineage，再删除公共表中的旧集合、集合 head、标签和 Owner，集合之间的
-   相互引用不会因标识排序阻断清理。旧 entry 表保留但不再使用。
-8. 从 `pc_artifacts` 和 `pc_artifact_candidate_versions` 删除已清空的 `memory_citations` 列。
-   最后检查公共表中没有残留。
+### 阻断条件与 `--decisions` 替代文件
 
-如果启动时报告公共表仍有 `memory_citations` 列，说明该数据库的引用转换尚未完成，例如中断前的 apply
-已经移除了全部集合。保持停服，用相同配置再次执行 apply，它会补完回执、Dream 和删列步骤，可以重复执行。
+以下情况会在任何改写前阻断，并在 `plan` 中列出：
 
-以下情况在改写任何数据前阻断，并在 plan 中列出：未结束的 Dream 运行固定的输入会被本次迁移改变，
-包括旧 entry citation、旧集合，以及正文或 lineage 将被改写的 Artifact 和 Work Source；
-旧 Memory Family 的 Candidate 或发布记录；引用无法对应到导入后的精确 Atomic revision；
-Handoff 陈述或 verified 的 Work claim/check 移除集合引用后不再有证据；
-某个 Candidate 版本删除集合引用后没有任何 Source 或 Artifact 依据。
+- **未结束的 Dream 运行**：依赖被迁移改变的输入（含已保存旧格式输入清单的任务，即使未选 Memory 引用也须先执行完毕）。
+- **旧 Memory 残留对象**：存在旧 Memory Family 的 Candidate 或发布记录。
+- **无法映射的引用**：引用无法映射至导入后的 Atomic revision。
+- **失去全部依据**：移除集合引用后，Handoff 陈述、verified Work claim/check 或 Candidate 版本失去全部依据。
 
-已经保存旧格式输入清单的未结束 Dream，需要先运行完成再迁移，即使它只选择了没有 Memory 引用的
-Experience。旧 Artifact 摘要包含空的旧 lineage 字段，删除该字段也会使快照失效。尚未保存输入清单的
-排队任务，在所选输入不受影响时可以迁移；已经使用当前格式保存的快照，在输入不变时仍可继续使用。
-
-如果 Candidate 失去了全部依据，操作者需要通过 `--decisions` 提供决策文件，为每个被阻断的版本指定替代依据：
+若 Candidate 版本失去全部依据，可通过 `--decisions` 指定替代依据（当前仅支持 `replace`，须一一对应并指向已存在的精确 Artifact revision）：
 
 ```json
 {
@@ -215,105 +152,36 @@ powercontext server atomic-memory-migrate --action plan --env-file .env --decisi
 powercontext server atomic-memory-migrate --action apply --env-file .env --maintenance-confirmed --decisions decisions.json
 ```
 
-当前只支持 `replace`。替代依据必须是已存在的精确 Artifact revision，不能是旧 Memory 集合；
-决策必须一一对应被阻断的版本，多余或重复的决策同样报错。原引用仍记入归档，并标明使用了替代依据。
-部分成功后或全部完成后，可以用同一命令和同一决策文件重跑：已生效的决策按 Candidate 版本当前的
-替代依据核对，一致即视为完成，不一致才报冲突。
+已生效的决策在重跑时会按当前替代依据核对，一致即跳过，不一致则报冲突。
 
-旧 lineage_only Source 保留原目标，仍可溯源但不进入模型输入。迁移不改变旧 Source 的绑定，
-也不生成替代历史时间。
+### 调度兼容与回退策略
 
-Source Cursor、CAS generation、高水位、pending/flush 请求、已接受任务和旧调度键保持原值。
-`memory` Family 与 `memory-source-window` binding 继续作为调度兼容身份。
-迁移完成前失效旧 Lease 并推进 fence，已消费的 Source 不重新抽取。
-
-每条记忆的历史、head、Owner、标签、授权转换与当前投影在同一个事务提交。
-向量准备在事务外完成。中途退出后，可以使用相同配置重复 apply；已提交对象先核验精确导入历史。
-与确定性身份对应的内容不同或存在孤立正文历史时明确报错，不覆盖目标数据。
-已经导入的对象后续产生新 revision 或生命周期变化时，迁移不回退其 head、状态或标签。
-
-如果已转换的授权仍保留旧资源摘要，plan 和 verify 会返回 `ready: false`，并在
-`pending_grant_receipts` 中报告待修复数量。保持停服，重复 apply 即可修复这些回执；
-`migrated_grant_receipts` 报告本次修复数量，授权身份、撤销状态和审计记录保持不变。
-
-旧集合只保存在归档表中，归档表没有在线读取接口。此任务不提供数据库降级；回退数据库应恢复停服升级前的
-完整备份。归档、引用转换、移除旧对象和删除旧列由本命令自己执行，不经过 RFC 1771 的迁移执行器：该执行器
-目前只覆盖四张 Artifact 表的结构，不能运行数据转换任务。删列只有在引用转换验收通过后才成立，因此没有登记为
-RFC 1771 的结构版本。Atomic Memory 内容恢复接口不能替代数据库回退。
+- 旧 `lineage_only` Source 保留原目标供溯源，不进入模型输入。Source Cursor、CAS generation、高水位、pending/flush 请求、已接受任务及调度键保持不变（`memory` Family 与 `memory-source-window` binding 保留兼容身份）；迁移结束前失效旧 Lease 并推进 fence，确保已消费 Source 不重复抽取。
+- 单条记忆的历史、head、Owner、标签、授权与投影在同一事务内提交（向量准备在事务外完成）。若已转换的授权仍残留旧资源摘要，`plan`/`verify` 会在 `pending_grant_receipts` 中提示，保持停服重复运行 `apply` 即可修复（`migrated_grant_receipts` 报告修复数）。
+- 归档表没有在线读取接口，此迁移不提供数据库降级；如需回退，请恢复停服前创建的完整数据库备份（Atomic Memory 内容恢复接口不可替代数据库全量回退）。
 
 ## 重建当前检索投影
 
-受管 Server 数据库上，该命令转发到
-[`db-migrate --bundle atomic-projection`](./database-migrations.md#atomic-memory-投影维护)。
-先用 `--action plan` 只读检查，再提供 `--plan-id`、显式 `--backup`、`--yes` 和
-`--maintenance-confirmed` 执行。已登记的无向量修复保留恢复点，在一个事务中提交完整修复，
-返回共享 Server 结果。`--action verify` 检查 current 就绪状态；投影已就绪时只读返回。
-此路径不登记向量 profile 切换。
-
-下文描述未受管数据库的领域独立修复：
-
-更换 embedding 模型、profile、维度或归一化方式，或修复当前检索数据时，先备份数据库，停止全部
-API、宿主、Worker、自动重启和输入写入，然后使用目标部署配置执行：
+- **受管数据库**：命令自动转发到 [`db-migrate --bundle atomic-projection`](./database-migrations.md#atomic-memory-投影维护)，需传入 `--plan-id`、显式 `--backup`、`--yes` 与 `--maintenance-confirmed`。已登记的无向量修复保留恢复点并在单事务内完成（该入口不登记向量 profile 切换）。
+- **未受管数据库**：更换 embedding 模型、profile、维度或归一化方式，或修复检索数据时，先备份数据库并停止所有服务与写入，再执行：
 
 ```shell
 powercontext server atomic-memory-rebuild-projection --env-file .env --maintenance-confirmed
 ```
 
-命令检查公共表中的旧对象、旧列和外键已清理，且 Atomic 的 head、正文 revision 和 head 生命周期数据有效。它只重建 active 的
-current 行，清除非 active 或孤立的 current 行；head、正文 revision、生命周期状态、保留历史及
-Source/处理进度保持原身份和原值。重建不读取归档或旧 entry 表；旧历史是否已完整导入，由停服迁移的
-`verify` 负责核验，投影重建不能补做缺失的历史导入。
+- **重建范围**：命令校验公共表旧对象已清理且核心历史有效后，仅重建 `active` 的 `current` 行并清理非 `active` 或孤立行（不修改 head、revision、生命周期或处理进度，也不读取归档或旧 entry 表）。
+- **向量与并发控制**：每条 `active` 正文在写事务外生成向量，提交前锁定并重新核对 revision、`state_version`、profile 与最新标签；关闭向量时保留正文与全文检索（SQLite 全文辅助索引使用稳定身份 token，不受 `VACUUM` 影响）并清理向量列。OceanBase/seekDB 变更向量维度时，会在停服下重置原生向量索引并调整列维度（注意 DDL 可能独立提交）；维度不变仅更换 profile 时会全部重新生成向量。
+- **恢复与参数**：按行提交，中断后保持停写重跑即可；`--batch-size`（1–1000，默认 100）控制每批读取身份数。输出包含 `profile_fingerprint`、`active_rows`、`obsolete_rows`、`rebuilt_rows`、`removed_rows`、`embedding_calls` 与 `elapsed_ms`。目前符合过滤条件的 `current` 行使用精确 L2 距离计算（计算量随合格行数与向量维度乘积增长），尚未使用 ANN 索引。确认返回 `ready: true` 且普通启动检查通过后再恢复服务。
 
-每条 active 正文在写事务外准备向量。提交前锁定并重新核对精确 revision、state_version 和部署
-profile，再在同一个事务中读取最新正式标签。关闭向量时保留正文与全文检索，
-清除 embedding、profile 和输入摘要。SQLite 的全文辅助索引使用稳定的 Scope/Artifact 身份 token，
-不依赖 `VACUUM` 可能改变的 rowid。
+## 资源预算与运维记录
 
-OceanBase 和 seekDB 的向量维度改变时，先在停服状态下清除派生向量、替换原生向量索引并调整
-current 列的维度。该 DDL 可能独立提交，整个过程必须保持维护条件。维度相同但 profile 改变时，
-也会按目标 profile 为全部 active 行重新准备向量；不保留历史向量缓存。
+- **输出统计**：迁移结果报告集合数、集合历史 revision 数、逻辑 entry 数、entry version 数、各状态计数、`archived_collections`、`removed_collections` 及 `reference_*` 引用转换计数。`elapsed_ms` 仅代表命令内部转换耗时（规划停服窗口需另计停服、备份与验证耗时）；`legacy_collection_payload_bytes` 与 `atomic_content_payload_bytes` 仅统计正文 payload 字节，实际存储开销请以数据库监控为准。
+- **工作集准入预算**：`plan`、`apply`、`verify` 默认按每张表 **256 MiB** 工作集预算预估规范 JSON 行开销，超限返回 `ready: false`（发生在任何写入前；SQLite 事先以只读连接检查，不改变 journal mode）。如需调高，在备份副本实测可用内存后通过 `--snapshot-budget-mib` 指定：
 
-各行分别提交。中断后可能留下部分投影，保持停写并重复执行相同命令即可；重试会重新准备全部
-active 行，不使用进度表续跑。`--batch-size` 控制每批读取的身份数量（1–1000，默认 100），不是
-向量结果上限。JSON 输出包含 `profile_fingerprint`、`active_rows`、`obsolete_rows`、`rebuilt_rows`、
-`removed_rows`、`embedding_calls` 和 `elapsed_ms`。完整 current 核验返回 `ready: true`，且普通启动
-检查成功后再恢复服务。错误不会悄悄启用另一种检索模式。
+  ```shell
+  powercontext server atomic-memory-migrate --action plan --env-file .env --snapshot-budget-mib 512
+  powercontext server atomic-memory-migrate --action apply --env-file .env --maintenance-confirmed --snapshot-budget-mib 512
+  powercontext server atomic-memory-migrate --action verify --env-file .env --snapshot-budget-mib 512
+  ```
 
-当前有结果上限的普通向量搜索，也会对满足资格的 current 行计算精确 L2；资格过滤先于排序和截断。
-相关记忆完整枚举使用同一精确计算，不设结果上限，返回阈值内全部合格结果。计算量随合格行数与向量
-维度的乘积增长。原生向量索引已配置，但这些路径没有使用 ANN；本实现不承诺 ANN 性能，也不代表
-已完成生产后端验收。
-
-## 资源记录
-
-输出包含集合数、集合历史 revision 数、逻辑 entry 数、entry version 数、各状态数量、已导入和已核验
-数量，以及 `archived_collections`、`removed_collections` 和以 `reference_` 开头的引用转换计数。apply 的 `elapsed_ms` 是命令内转换时长，不能代替外部停服总时长。
-`legacy_collection_payload_bytes` 和 `atomic_content_payload_bytes` 是正文 payload 字节数，不包含索引、
-权限记录、数据库页和复制开销；实际并存空间应由数据库监控记录。
-
-plan、apply 和 verify 读取保留的全部旧历史和 Source/任务快照。处理快照默认按每张表设置 256 MiB
-工作集准入预算。读取正文前，先在数据库内统计标量字节数，估算 JSON 转义、保留行和最大单行编码的
-中间对象开销；编码过程中再检查累计保留字节数。超限时返回 `ready: false`，不返回快照摘要；
-初始预算检查失败发生在迁移写入之前。SQLite apply 先通过只读连接检查已有数据库，再打开写连接，
-因此初始拒绝也不会改变 journal mode。
-
-预算保留原有摘要定义：完整 canonical JSON 行按字节字典序排序。它不会将 Source 正文写入临时文件。
-这是保守的准入估算，不是整个进程 RSS 的硬上限；数据库驱动缓冲、保留的旧历史、embedding 和迁移
-其他步骤不属于这项预算。整个维护过程都要停写，包括预检与 apply 之间。在备份副本上测量部署可用
-内存后，如有必要，可显式提高预算：
-
-```shell
-powercontext server atomic-memory-migrate --action plan --env-file .env --snapshot-budget-mib 512
-powercontext server atomic-memory-migrate --action apply --env-file .env --maintenance-confirmed --snapshot-budget-mib 512
-powercontext server atomic-memory-migrate --action verify --env-file .env --snapshot-budget-mib 512
-```
-
-取消执行或内存分配失败不会产生核验成功的结果。保持维护状态，解决资源限制后重复执行命令。读取量
-和内存峰值仍会随历史规模增加；应在备份副本上记录读量、内存峰值、embedding 调用量和总停服时长，
-再安排正式维护窗口。这里不声称已经验证生产规模成本。普通启动的残留检查只统计公共表中的旧对象，
-不读取旧历史，工作量取决于这些表的数据量和执行计划。
-
-本分支开发过程中创建的 current 表（含读取授权副本或 Owner 列）不属于任何发布版本，初始化时会被
-明确拒绝。迁移尚未完成时，apply 会删除并重建这张派生表，结果报告提示随后执行投影重建；迁移已完成
-时，停服后直接执行上述投影重建命令。两种方式都只重建这张派生表，并从正式记录恢复活跃记忆，
-不改变 Artifact 历史、head 的生命周期数据和授权记录。
+- **内存规划与异常表清理**：读取量与内存峰值随历史规模线性增长，请在备份副本上实测读量、峰值内存、embedding 调用量及总停服时长后安排正式维护窗口。若数据库中存在含非标准读取授权副本或 Owner 列的旧实验性 `current` 表，初始化时会拒绝启动；停服后重新运行 `apply`（迁移未完成时）或执行上述投影重建命令（迁移已完成时）即可重建该派生表，不会影响权威历史与授权记录。

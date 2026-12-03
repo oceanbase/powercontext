@@ -2,6 +2,7 @@
 title: DeepSeek Harness
 description: Install the PowerContext DeepSeek Harness plugin, configure scoped recall and prompt capture, and verify its native tools.
 status: community
+icon: deepseek
 ---
 
 # DeepSeek Harness

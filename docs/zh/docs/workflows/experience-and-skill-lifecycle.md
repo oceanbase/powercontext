@@ -5,9 +5,10 @@ description: 了解证据如何变成经过审核的 Experience 和托管 Skill 
 
 # Experience 与 Skill 生命周期
 
-Experience 和 managed Skill 使用同一个审核边界。证据支撑 proposal，审核者检查一个精确 Candidate version，批准后
-创建不可变的 Artifact Revision。Generation 返回 pending 内容，批准需要单独调用操作。审核者可以是有权限的 Agent，
-也可以是提案人自己。需要人工审核时，应[分离提交与审核权限](review-candidates.md#分离-agent-提交与审核)。
+Experience 和托管 Skill 共用同一套审核边界：证据支撑 proposal，审核者检查精确的 Candidate version，批准后生成不可变的 Artifact Revision。
+
+- **显式批准**：生成操作只返回 `pending` 内容，批准需单独调用。
+- **审核者配置**：审核者可以是有权限的 Agent 或提案人自己；需要人工审核时，应[分离提交与审核权限](review-candidates.md#分离-agent-提交与审核)。
 
 ## 先有证据
 
@@ -21,26 +22,22 @@ Source 记录已完成的任务结果、人工材料等证据。Artifact 引用�
 Experience 或 Skill 操作会创建 `pending` Candidate。Candidate 有当前 head 和带编号的不可变 version。修订会把一份完整的
 替代 proposal 追加为下一个 version。
 
-Reviewer 只能操作自己检查过的 version。`expected_version` 防止 Candidate 被其他写入者修改后，批准、拒绝或修订仍静默
-作用于旧内容。批准和拒绝都是终态。
+Reviewer 只能操作自己检查过的 version。`expected_version` 防止 Candidate 被其他写入者修改后，批准、拒绝或修订仍静默作用于旧内容。批准和拒绝都是终态：
 
-授权检查通过后，批准已被拒绝的 Candidate 会直接返回终态错误，不再校验 target、evidence 或请求 embedding。
-对已批准的 Candidate 使用相同 version 重复批准会返回已保存的结果。如果拒绝与准备过程并发发生，提交阶段仍会阻止发布。
-
-Candidate 不是 Artifact Revision：
-
-- `pending` 内容没有 `result_artifact`；
-- 批准会在同一个事务中写入 proposal，并返回精确的 `result_artifact`；
-- 拒绝只记录 decision reason，不写入 Artifact。
+- **重复与并发**：授权通过后，批准已被拒绝的 Candidate 直接返回终态错误，不再校验 target、evidence 或请求 embedding；对已批准的 Candidate 以相同 version 重复批准会返回已保存的结果；若拒绝与准备并发发生，提交阶段仍会阻止发布。
+- **与 Artifact Revision 的区别**：
+  - `pending` 内容没有 `result_artifact`；
+  - 批准在同一事务中写入 proposal 并返回精确的 `result_artifact`；
+  - 拒绝只记录 decision reason，不写入 Artifact。
 
 ## Experience 保存可复用结果
 
-Experience 包含 situation、action、observed outcome 和 reusable lesson。使用模型生成时必须配置 generation inference。
-已经拥有完整类型化内容的人或 integration 可以通过 HTTP 或 Python `propose_experience` operation 提交，不需要模型。
-两条路径都只会创建 pending Candidate。
+Experience 记录 `situation`、`action`、`observed outcome` 和 `reusable lesson`，两种创建路径均生成 `pending` Candidate：
 
-批准后，当前 Experience head 可以在同一 scope 内参与 `PreparedContext` 召回。是否被选中仍取决于 query 和共享输出预算。
-Pending、rejected Candidate 以及历史 Experience Revision 都不会进入召回。
+- **模型生成**：使用模型从证据生成时，需配置 generation inference。
+- **直接提案**：已整理好完整类型化内容的人或集成，可通过 HTTP 或 Python `propose_experience` 提交，无需模型。
+
+批准后，当前 Experience head 可以在同一 Scope 内参与 `PreparedContext` 召回，是否选中取决于查询与共享输出预算。`pending`、`rejected` Candidate 及历史 Experience Revision 不参与召回。
 
 ## Managed Skill 保存指令
 
@@ -53,18 +50,17 @@ Managed Skill 包含名称、用于发现的描述、instructions、validation c
 | `source` | 一个或多个精确 Source，不能引用 Artifact |
 | `usage` | 一个精确 target Skill Revision，以及记录使用情况的 Source |
 
-批准会创建不可变的 Skill Revision。Managed Skill 不会进入 `PreparedContext`，也不会自行安装或授予执行权限。只有显式
-导出并创建 host-local projection 后，Codex 才能使用某个 approved Revision。
+批准会创建不可变的 Skill Revision。Managed Skill 不会进入 `PreparedContext`，也不会自行安装或授予执行权限。只有显式导出到宿主本地目录后，Codex 才能发现并使用某个 approved Revision。
 
 ## Revision 保留历史
 
-创建 replacement Candidate 时必须提供精确的当前 target。批准会在同一 Artifact identity 下创建下一个 Revision。如果
-其他批准先推进了 target head，旧 replacement 会保持 pending，批准请求返回 conflict。Reviewer 必须先检查新的 head，
-再决定如何处理。
+创建 replacement Candidate 时必须指定精确的当前 target，批准后会在同一 Artifact identity 下生成下一个 Revision：
 
-更早的 approved Revision 仍可被精确读取。导出的 Skill 目录只是某个精确 Revision 的副本，managed Artifact 始终是内容
-权威。
+- **冲突保护**：如果其他批准已先推进 target head，旧 replacement 保持 `pending`，批准请求返回 conflict；Reviewer 需先核对新 head 再处理。
+- **只读副本**：更早的 approved Revision 仍可精确读取。导出的 Skill 目录只是精确 Revision 的本地副本，托管 Artifact 始终为权威版本。
 
-审核步骤见[审核 Candidate](review-candidates.md)，Experience 操作见
-[创建并审核 Experience](create-and-review-experience.md)，Skill 操作见
-[创建并导出 managed Skill](create-and-export-skill.md)。
+## 下一步
+
+- 审核步骤：[审核 Candidate](review-candidates.md)
+- Experience 操作：[创建并审核 Experience](create-and-review-experience.md)
+- Skill 操作：[创建并导出 managed Skill](create-and-export-skill.md)

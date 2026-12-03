@@ -2,11 +2,12 @@
 status: community
 title: MiniMax Code
 description: Install the native MiniMax plugin and distinguish package discovery from Server access.
+icon: minimax
 ---
 
 # MiniMax Code
 
-`community` · experimental
+`community` · `experimental`
 
 PowerContext installs a native MiniMax plugin containing the `powercontext-project-context` Skill and a streamable HTTP MCP connection. MiniMax owns the MCP session. The plugin does not start the Server or automatically capture conversations.
 
