@@ -6749,6 +6749,38 @@ function v2Host(context) {
 		async log() {}
 	};
 }
+async function addGatewayScope(runtime, sessionID, providerID, headers) {
+	const provider = runtime.config.gatewayProvider;
+	if (runtime.config.promptRecall || provider === void 0 || providerID !== provider) return;
+	let scopeId;
+	try {
+		scopeId = (await runtime.resolveSessionContext(sessionID)).scopeId;
+	} catch {
+		await runtime.log({
+			event: "gateway_scope",
+			outcome: "failed"
+		});
+		return;
+	}
+	if (GATEWAY_SCOPE_ID.test(scopeId)) {
+		headers[SCOPE_HEADER] = scopeId;
+		return;
+	}
+	const warned = runtime.unsupportedGatewayScopes;
+	if (warned.has(sessionID)) return;
+	warned.add(sessionID);
+	while (warned.size > MAX_SESSION_CACHE) warned.delete(warned.values().next().value);
+	await runtime.log({
+		event: "gateway_scope",
+		outcome: "skipped",
+		reason: "scope_id_unsupported"
+	}, "warn");
+}
+function forgetSession(runtime, sessionID) {
+	runtime.sessionContexts.delete(sessionID);
+	runtime.turns.delete(sessionID);
+	runtime.unsupportedGatewayScopes.delete(sessionID);
+}
 const operationTool = (definition) => definition;
 function operationDefinitions(config$1, z) {
 	const jsonObject = () => z.record(z.string(), z.unknown());
@@ -7237,31 +7269,7 @@ const PowerContextPlugin = async (input) => {
 			output.system.push(GUIDANCE);
 		},
 		"chat.headers": async (event, output) => {
-			const provider = runtime.config.gatewayProvider;
-			if (runtime.config.promptRecall || provider === void 0 || event.model.providerID !== provider) return;
-			let scopeId;
-			try {
-				scopeId = (await runtime.resolveSessionContext(event.sessionID)).scopeId;
-			} catch {
-				await runtime.log({
-					event: "gateway_scope",
-					outcome: "failed"
-				});
-				return;
-			}
-			if (GATEWAY_SCOPE_ID.test(scopeId)) {
-				output.headers[SCOPE_HEADER] = scopeId;
-				return;
-			}
-			const warned = runtime.unsupportedGatewayScopes;
-			if (warned.has(event.sessionID)) return;
-			warned.add(event.sessionID);
-			while (warned.size > MAX_SESSION_CACHE) warned.delete(warned.values().next().value);
-			await runtime.log({
-				event: "gateway_scope",
-				outcome: "skipped",
-				reason: "scope_id_unsupported"
-			}, "warn");
+			await addGatewayScope(runtime, event.sessionID, event.model.providerID, output.headers);
 		},
 		event: async ({ event }) => {
 			const value = event;
@@ -7272,11 +7280,7 @@ const PowerContextPlugin = async (input) => {
 			}
 			if (value.type !== "session.deleted") return;
 			const sessionID = info?.id ?? value.properties?.sessionID;
-			if (sessionID) {
-				runtime.sessionContexts.delete(sessionID);
-				runtime.turns.delete(sessionID);
-				runtime.unsupportedGatewayScopes.delete(sessionID);
-			}
+			if (sessionID) forgetSession(runtime, sessionID);
 		}
 	};
 	await signalActivationProbe(runtime);
@@ -7331,10 +7335,7 @@ async function forgetDeletedSessions(context, runtime, signal) {
 			signal
 		})) {
 			const sessionID = event.type === "session.deleted" ? event.data?.sessionID : void 0;
-			if (sessionID) {
-				runtime.sessionContexts.delete(sessionID);
-				runtime.turns.delete(sessionID);
-			}
+			if (sessionID) forgetSession(runtime, sessionID);
 		}
 	} catch {}
 }
@@ -7375,6 +7376,9 @@ async function PowerContextSetup(context) {
 			type: "text",
 			text: `\n\n${CONTEXT_PREFIX}\n\n${cached$1.content}`
 		});
+	});
+	await context.session.hook("model.request", async (event) => {
+		await addGatewayScope(runtime, event.sessionID, event.model.providerID, event.headers);
 	});
 	const subscription = new AbortController();
 	forgetDeletedSessions(context, runtime, subscription.signal);

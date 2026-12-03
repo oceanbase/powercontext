@@ -61,6 +61,12 @@ export type SessionContext = {
   messages: Array<{ id: string; role: string; content: unknown }>
 }
 
+export type ModelRequest = {
+  readonly sessionID: string
+  readonly model: { readonly id: string; readonly providerID: string }
+  headers: Record<string, string>
+}
+
 export type SessionInfo = { id: string; location?: { directory?: string } }
 
 export type SessionEvent = { type: string; data?: { sessionID?: string } }
@@ -84,6 +90,7 @@ export type Context = {
     get(input: { sessionID: string }): Promise<SessionInfo>
     hook(name: 'prompt', callback: (input: SessionPrompt) => Promise<void> | void): Promise<Registration>
     hook(name: 'context', callback: (input: SessionContext) => Promise<void> | void): Promise<Registration>
+    hook(name: 'model.request', callback: (input: ModelRequest) => Promise<void> | void): Promise<Registration>
   }
   readonly tool: { transform(callback: (editor: ToolEditor) => void): Promise<Registration> }
 }

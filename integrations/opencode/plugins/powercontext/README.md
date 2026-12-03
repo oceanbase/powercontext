@@ -56,7 +56,8 @@ traffic goes through the PowerContext gateway, which prepares and injects contex
 no preparation request, adds no context, and does not offer the `pc_prepare_context` tool. Also set
 `POWERCONTEXT_OPENCODE_GATEWAY_PROVIDER` to the OpenCode provider that points at the gateway; while recall is off, its
 model requests carry the Session's Scope as `X-PowerContext-Scope-ID`, and requests to other providers carry none. A
-Scope whose ID the header cannot carry is left out with a warning, so the gateway uses its default Scope.
+Scope whose ID the header cannot carry is left out, so the gateway uses its default Scope; under OpenCode 1 the plugin
+logs a warning once per Session.
 
 OpenCode 1.18.21 or newer in the 1.x line, or OpenCode 2.4.1 or newer in the 2.x line, is required. OpenCode 2 runs
 the server entrypoint in its background service, so set the same variables for the service with

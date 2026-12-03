@@ -26,6 +26,7 @@ import type { AgentInfo, Context, SessionContext, SessionPrompt, ToolInfo } from
 const ENV_KEYS = [
   'POWERCONTEXT_OPENCODE_SCOPE_ID',
   'POWERCONTEXT_OPENCODE_PROMPT_RECALL',
+  'POWERCONTEXT_OPENCODE_GATEWAY_PROVIDER',
   'POWERCONTEXT_OPENCODE_ACTIVATION_PROBE_PATH',
   'POWERCONTEXT_OPENCODE_ACTIVATION_PROBE_NONCE',
 ] as const
@@ -37,6 +38,7 @@ type Fake = {
   assert: ReturnType<typeof vi.fn>
   prompt: (event: SessionPrompt) => Promise<void>
   request: (event: SessionContext) => Promise<void>
+  modelHeaders: (providerID: string, sessionID?: string) => Promise<Record<string, string>>
   emit: (event: { type: string; data?: { sessionID?: string } }) => Promise<void>
 }
 
@@ -92,6 +94,11 @@ function fakeContext(directories: Map<string, string> = new Map([['session-1', '
     assert,
     prompt: async (event) => hooks.get('prompt')?.(event),
     request: async (event) => hooks.get('context')?.(event),
+    modelHeaders: async (providerID, sessionID = 'session-1') => {
+      const event = { sessionID, agent: 'build', model: { id: 'model', providerID }, kind: 'primary', headers: {} }
+      await hooks.get('model.request')?.(event)
+      return event.headers
+    },
     emit: async (event) => {
       for (const listener of events.splice(0)) listener(event)
       await new Promise((resolve) => setTimeout(resolve, 0))
@@ -292,6 +299,45 @@ describe('PowerContext OpenCode 2 plugin', () => {
       '/tmp/project-before-delete',
       '/tmp/project-after-delete',
     ])
+  })
+
+  it('sends the session Scope only to the gateway provider while prompt recall is off', async () => {
+    process.env.POWERCONTEXT_OPENCODE_PROMPT_RECALL = 'false'
+    process.env.POWERCONTEXT_OPENCODE_GATEWAY_PROVIDER = 'powercontext-gateway'
+    const calls: Array<{ url: string; body: any }> = []
+    serve(calls)
+    const fake = fakeContext()
+    await PowerContextSetup(fake.context)
+
+    expect(await fake.modelHeaders('powercontext-gateway')).toEqual({ 'X-PowerContext-Scope-ID': 'default-scope' })
+    expect(await fake.modelHeaders('openai')).toEqual({})
+    expect(calls.map((call) => call.url)).toEqual([
+      'http://127.0.0.1:8000/v1/scope-bindings/resolve',
+      'http://127.0.0.1:8000/v1/scope-bindings',
+    ])
+
+    process.env.POWERCONTEXT_OPENCODE_PROMPT_RECALL = 'true'
+    const withRecall = fakeContext()
+    await PowerContextSetup(withRecall.context)
+    expect(await withRecall.modelHeaders('powercontext-gateway')).toEqual({})
+  })
+
+  it('sends no Scope header for a Scope ID the gateway header cannot carry', async () => {
+    process.env.POWERCONTEXT_OPENCODE_PROMPT_RECALL = 'false'
+    process.env.POWERCONTEXT_OPENCODE_GATEWAY_PROVIDER = 'powercontext-gateway'
+    process.env.POWERCONTEXT_OPENCODE_SCOPE_ID = 'team,alpha'
+    const calls: Array<{ url: string; body: any }> = []
+    serve(calls)
+    const fake = fakeContext()
+    await PowerContextSetup(fake.context)
+
+    // OpenCode 2 gives plugins no log API, so the one warning per Session is dropped; the request goes on without
+    // the header and the gateway uses its default Scope.
+    expect(await fake.modelHeaders('powercontext-gateway')).toEqual({})
+    expect(await fake.modelHeaders('powercontext-gateway')).toEqual({})
+    expect(calls.find((call) => call.url.endsWith('/v1/scope-bindings/resolve'))?.body).toMatchObject({
+      explicit_scope_id: 'team,alpha',
+    })
   })
 
   it('fails open when the Server is unavailable', async () => {

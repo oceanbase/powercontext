@@ -347,6 +347,42 @@ function v2Host(context: V2.Context): Host {
   }
 }
 
+// The gateway owns prompt-time context only while recall is off, and only the gateway reads the Scope, so a provider
+// that OpenCode calls directly does not receive it. Without the header the gateway uses its default Scope; the request
+// itself still proceeds.
+async function addGatewayScope(
+  runtime: Runtime,
+  sessionID: string,
+  providerID: string,
+  headers: Record<string, string>,
+): Promise<void> {
+  const provider = runtime.config.gatewayProvider
+  if (runtime.config.promptRecall || provider === undefined || providerID !== provider) return
+  let scopeId: string
+  try {
+    scopeId = (await runtime.resolveSessionContext(sessionID)).scopeId
+  } catch {
+    await runtime.log({ event: 'gateway_scope', outcome: 'failed' })
+    return
+  }
+  if (GATEWAY_SCOPE_ID.test(scopeId)) {
+    headers[SCOPE_HEADER] = scopeId
+    return
+  }
+  // The Session keeps this Scope, so one warning per Session is enough.
+  const warned = runtime.unsupportedGatewayScopes
+  if (warned.has(sessionID)) return
+  warned.add(sessionID)
+  while (warned.size > MAX_SESSION_CACHE) warned.delete(warned.values().next().value!)
+  await runtime.log({ event: 'gateway_scope', outcome: 'skipped', reason: 'scope_id_unsupported' }, 'warn')
+}
+
+function forgetSession(runtime: Runtime, sessionID: string): void {
+  runtime.sessionContexts.delete(sessionID)
+  runtime.turns.delete(sessionID)
+  runtime.unsupportedGatewayScopes.delete(sessionID)
+}
+
 type OperationDefinition = {
   description: string
   args: Record<string, any>
@@ -803,28 +839,7 @@ export const PowerContextPlugin: Plugin = async (input) => {
       output.system.push(GUIDANCE)
     },
     'chat.headers': async (event, output) => {
-      // The gateway owns prompt-time context only while recall is off, and only the gateway reads the Scope, so a
-      // provider that OpenCode calls directly does not receive it.
-      const provider = runtime.config.gatewayProvider
-      if (runtime.config.promptRecall || provider === undefined || event.model.providerID !== provider) return
-      // Without the header the gateway uses its default Scope; the request itself still proceeds.
-      let scopeId: string
-      try {
-        scopeId = (await runtime.resolveSessionContext(event.sessionID)).scopeId
-      } catch {
-        await runtime.log({ event: 'gateway_scope', outcome: 'failed' })
-        return
-      }
-      if (GATEWAY_SCOPE_ID.test(scopeId)) {
-        output.headers[SCOPE_HEADER] = scopeId
-        return
-      }
-      // The Session keeps this Scope, so one warning per Session is enough.
-      const warned = runtime.unsupportedGatewayScopes
-      if (warned.has(event.sessionID)) return
-      warned.add(event.sessionID)
-      while (warned.size > MAX_SESSION_CACHE) warned.delete(warned.values().next().value!)
-      await runtime.log({ event: 'gateway_scope', outcome: 'skipped', reason: 'scope_id_unsupported' }, 'warn')
+      await addGatewayScope(runtime, event.sessionID, event.model.providerID, output.headers)
     },
     event: async ({ event }) => {
       const value = event as unknown as {
@@ -838,11 +853,7 @@ export const PowerContextPlugin: Plugin = async (input) => {
       }
       if (value.type !== 'session.deleted') return
       const sessionID = info?.id ?? value.properties?.sessionID
-      if (sessionID) {
-        runtime.sessionContexts.delete(sessionID)
-        runtime.turns.delete(sessionID)
-        runtime.unsupportedGatewayScopes.delete(sessionID)
-      }
+      if (sessionID) forgetSession(runtime, sessionID)
     },
   }
   await signalActivationProbe(runtime)
@@ -897,10 +908,7 @@ async function forgetDeletedSessions(context: V2.Context, runtime: Runtime, sign
   try {
     for await (const event of context.event.subscribe({ types: ['session.deleted'], signal })) {
       const sessionID = event.type === 'session.deleted' ? event.data?.sessionID : undefined
-      if (sessionID) {
-        runtime.sessionContexts.delete(sessionID)
-        runtime.turns.delete(sessionID)
-      }
+      if (sessionID) forgetSession(runtime, sessionID)
     }
   } catch {
     // The subscription ends with the plugin. Without it, `sessionContexts` keeps one small entry per session until the
@@ -938,6 +946,9 @@ export async function PowerContextSetup(context: V2.Context): Promise<V2.Cleanup
     if (!current || current.id !== cached.messageID || !Array.isArray(current.content)) return
     // OpenCode joins a message's text parts without a separator.
     current.content.push({ type: 'text', text: `\n\n${CONTEXT_PREFIX}\n\n${cached.content}` })
+  })
+  await context.session.hook('model.request', async (event) => {
+    await addGatewayScope(runtime, event.sessionID, event.model.providerID, event.headers)
   })
   const subscription = new AbortController()
   void forgetDeletedSessions(context, runtime, subscription.signal)

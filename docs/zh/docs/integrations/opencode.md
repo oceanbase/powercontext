@@ -131,6 +131,9 @@ export POWERCONTEXT_OPENCODE_GATEWAY_PROVIDER=powercontext-gateway
 opencode
 ```
 
+在 OpenCode 2 中，插件的服务端部分只从后台服务读取这些变量。
+请用 `opencode service set env` 保存它们并停止服务，见[配置连接](#配置连接)。
+
 关闭召回后，插件不发送准备请求，不向用户消息添加上下文，也不提供 `pc_prepare_context` 工具。
 `POWERCONTEXT_OPENCODE_CAPTURE_PROMPTS` 为
 `true` 时插件仍会采集提示词；两项都关闭时，插件不再为提示词发送任何请求。Session Scope、其他 `pc_*` 工具和 TUI
@@ -142,14 +145,14 @@ gateway 会将该结果的文本替换为 `PowerContext plugin prepared context 
 请求和响应仍会经过 Core 的常规检查。
 
 关闭召回后，提示词时上下文只来自 gateway。
-`POWERCONTEXT_OPENCODE_GATEWAY_PROVIDER` 指定指向 gateway 的 OpenCode provider，取值为它在 OpenCode 配置 `provider` 下的键名。
+`POWERCONTEXT_OPENCODE_GATEWAY_PROVIDER` 指定指向 gateway 的 OpenCode provider，取值为它在 OpenCode 配置 `provider`（OpenCode 2 中为 `providers`）下的键名。
 关闭召回时，插件会把 Session 的 Scope（即 `pc_*` 工具使用的 Scope）作为 `X-PowerContext-Scope-ID`，
 发送到这个 provider 的每个模型请求上。
 gateway 随后在这个 Scope 而不是 `PC_GATEWAY_DEFAULT_SCOPE` 中准备、检查和采集每一轮。
 发给其他 provider 的请求不带 Scope 请求头。Session 始终使用它最初解析的 Scope，因此它的所有请求都选择同一个 Scope，
 恢复会话后也是如此。
-即使召回和采集都已关闭，每当 OpenCode 报告 Session 已创建或已更新时，插件都会解析 Scope，
-这在一轮中可能发生多次；插件需要 Scope 而没有缓存结果时（例如重启后或解析失败后），也会解析。
+即使召回和采集都已关闭，插件需要 Scope 而没有缓存结果时（例如重启后或解析失败后），也会解析 Scope。
+在 OpenCode 1 中，每当 OpenCode 报告 Session 已创建或已更新时，插件还会解析 Scope，这在一轮中可能发生多次。
 每次解析都发送 `POST /v1/scope-bindings/resolve`；未设置 `POWERCONTEXT_OPENCODE_SCOPE_ID` 时，
 还会用 `PUT /v1/scope-bindings` 把结果写为 Session binding。
 Session binding 优先于 workspace binding，因此之后的每次解析都返回第一次解析的 Scope。
@@ -157,7 +160,7 @@ Session binding 优先于 workspace binding，因此之后的每次解析都返�
 gateway 使用 `PC_GATEWAY_DEFAULT_SCOPE`；未设置这个变量时，请把这个默认值设为插件解析的 Scope。
 插件会自行设置这个请求头，因此不要再在 provider 配置中添加它。
 如果 Scope 的 ID 无法放入这个请求头（早期版本的 Scope 可能有这样的 ID），请求同样不带 Scope 请求头：
-gateway 使用默认 Scope，插件在每个 Session 中记录一次警告。
+gateway 使用默认 Scope；在 OpenCode 1 中，插件在每个 Session 中记录一次警告，OpenCode 2 不向插件提供日志 API。
 请求头的规则见 [Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。
 
 Core 启用鉴权时，把 `PC_GATEWAY_CORE_TOKEN` 设为经过认证的服务身份。

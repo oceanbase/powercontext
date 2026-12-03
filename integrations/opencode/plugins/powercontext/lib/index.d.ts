@@ -70,6 +70,14 @@ type SessionContext = {
     content: unknown;
   }>;
 };
+type ModelRequest = {
+  readonly sessionID: string;
+  readonly model: {
+    readonly id: string;
+    readonly providerID: string;
+  };
+  headers: Record<string, string>;
+};
 type SessionInfo = {
   id: string;
   location?: {
@@ -112,6 +120,7 @@ type Context = {
     }): Promise<SessionInfo>;
     hook(name: 'prompt', callback: (input: SessionPrompt) => Promise<void> | void): Promise<Registration>;
     hook(name: 'context', callback: (input: SessionContext) => Promise<void> | void): Promise<Registration>;
+    hook(name: 'model.request', callback: (input: ModelRequest) => Promise<void> | void): Promise<Registration>;
   };
   readonly tool: {
     transform(callback: (editor: ToolEditor) => void): Promise<Registration>;
