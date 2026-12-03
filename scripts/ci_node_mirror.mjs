@@ -88,7 +88,7 @@ function downloadFailure(manager, output) {
   }
   const codes = [...plain.matchAll(/\b(ERR_PNPM_[A-Z_0-9]+)\b/g)]
   if (codes.length) {
-    return /^ERR_PNPM_(?:FETCH_\d+|META_FETCH_FAIL|TARBALL_INTEGRITY|NO_MATCHING_VERSION)$/.test(codes.at(-1)[1])
+    return /^ERR_PNPM_(?:FETCH_\d+|META_FETCH_FAIL|BROKEN_METADATA_JSON|TARBALL_INTEGRITY|NO_MATCHING_VERSION)$/.test(codes.at(-1)[1])
   }
   // pnpm's tarball downloader can expose native fetch failures without a PNPM error code.
   return /^\s*(?:\[ERROR\]|ERROR)\s+fetch failed\s*$/m.test(plain) && /^\s*TypeError: fetch failed\s*$/m.test(plain)

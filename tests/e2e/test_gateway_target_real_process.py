@@ -397,8 +397,17 @@ async def test_gateway_starts_without_a_core_token():
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("configuration", ["without-token", "shared-token", "colon-token", "default-chat"])
-async def test_legacy_real_core_keeps_model_routes_and_uds_forwarding(tmp_path, configuration):
+@pytest.mark.parametrize(
+    "configuration,chat_url_setting",
+    [
+        ("without-token", "PC_GATEWAY_UPSTREAM_URL_CHAT"),
+        ("shared-token", "PC_GATEWAY_UPSTREAM_URL_CHAT"),
+        ("colon-token", "PC_GATEWAY_UPSTREAM_URL_CHAT"),
+        ("default-chat", "PC_GATEWAY_UPSTREAM_URL_CHAT"),
+        ("legacy-chat-url", "PC_GATEWAY_UPSTREAM_URL"),
+    ],
+)
+async def test_legacy_real_core_keeps_model_routes_and_uds_forwarding(tmp_path, configuration, chat_url_setting):
     received: list[bytes] = []
 
     async def upstream(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -469,12 +478,15 @@ async def test_legacy_real_core_keeps_model_routes_and_uds_forwarding(tmp_path, 
                 "PC_GATEWAY_API_KEY": "gateway-key",
                 "PC_GATEWAY_DEFAULT_SCOPE": scope,
                 "PC_GATEWAY_INJECTION": "off",
-                "PC_GATEWAY_UPSTREAM_URL_CHAT": f"http://127.0.0.1:{provider_port}/v1/chat/completions",
+                # A route-specific URL must take priority over the legacy alias.
+                "PC_GATEWAY_UPSTREAM_URL": f"http://127.0.0.1:{provider_port}/unselected-chat-alias",
+                chat_url_setting: f"http://127.0.0.1:{provider_port}/v1/chat/completions",
                 "PC_GATEWAY_UPSTREAM_URL_RESPONSES": f"http://127.0.0.1:{provider_port}/v1/responses",
                 "PC_GATEWAY_UPSTREAM_API_KEY": "provider-key",
             })
             if default_chat:
                 del environment["PC_GATEWAY_UPSTREAM_URL_CHAT"]
+                del environment["PC_GATEWAY_UPSTREAM_URL"]
                 del environment["PC_GATEWAY_UPSTREAM_URL_RESPONSES"]
             if core_token:
                 environment["PC_GATEWAY_CORE_TOKEN"] = core_token

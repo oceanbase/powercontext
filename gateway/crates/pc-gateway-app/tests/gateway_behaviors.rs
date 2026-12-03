@@ -2541,6 +2541,10 @@ async fn compatible_mode_retains_unconfigured_route_response() {
         vec![],
         None,
         &[
+            (
+                "PC_GATEWAY_UPSTREAM_URL",
+                "http://127.0.0.1:9/unselected-chat-alias",
+            ),
             ("PC_GATEWAY_UPSTREAM_URL_CHAT", ""),
             ("PC_GATEWAY_UPSTREAM_URL_RESPONSES", ""),
         ],
