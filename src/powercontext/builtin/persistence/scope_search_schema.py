@@ -81,61 +81,55 @@ async def _column_nullability(connection: AsyncConnection, table_name: str) -> d
     return {str(row["column_name"]): str(row["is_nullable"]).upper() == "YES" for row in rows}
 
 
+def _is_blank(value: object) -> bool:
+    return value is None or not str(value).strip()
+
+
 async def _backfill_scopes(connection: AsyncConnection) -> None:
-    await connection.execute(
-        update(SCOPES_TABLE)
-        .where(
-            or_(
-                SCOPES_TABLE.c.title.is_(None),
-                func.trim(SCOPES_TABLE.c.title) == "",
-            )
-        )
-        .values(
-            title=SCOPES_TABLE.c.scope_id,
-            title_search=SCOPES_TABLE.c.scope_id,
-        )
-    )
-    await connection.execute(
-        update(SCOPES_TABLE)
-        .where(
-            or_(
-                SCOPES_TABLE.c.summary.is_(None),
-                func.trim(SCOPES_TABLE.c.summary) == "",
-            )
-        )
-        .values(
-            summary=SCOPES_TABLE.c.scope_id,
-            summary_search=SCOPES_TABLE.c.scope_id,
-        )
-    )
     rows = (
         await connection.execute(
             select(
                 SCOPES_TABLE.c.scope_id,
                 SCOPES_TABLE.c.title,
                 SCOPES_TABLE.c.summary,
-            ).where(
-                or_(
-                    SCOPES_TABLE.c.scope_id_search.is_(None),
-                    SCOPES_TABLE.c.scope_id_search == "",
-                    SCOPES_TABLE.c.title_search.is_(None),
-                    SCOPES_TABLE.c.title_search == "",
-                    SCOPES_TABLE.c.summary_search.is_(None),
-                    SCOPES_TABLE.c.summary_search == "",
-                )
+                SCOPES_TABLE.c.scope_id_search,
+                SCOPES_TABLE.c.title_search,
+                SCOPES_TABLE.c.summary_search,
             )
         )
     ).mappings()
     for row in rows:
-        await connection.execute(
-            update(SCOPES_TABLE)
-            .where(SCOPES_TABLE.c.scope_id == row["scope_id"])
-            .values(
-                scope_id_search=str(row["scope_id"]),
-                title_search=str(row["title"]),
-                summary_search=str(row["summary"]),
+        scope_id = str(row["scope_id"])
+        title = row["title"]
+        summary = row["summary"]
+        scope_id_search = row["scope_id_search"]
+        title_search = row["title_search"]
+        summary_search = row["summary_search"]
+
+        new_title = scope_id if _is_blank(title) else str(title)
+        new_summary = scope_id if _is_blank(summary) else str(summary)
+        new_scope_id_search = scope_id if _is_blank(scope_id_search) else str(scope_id_search)
+        new_title_search = new_title if _is_blank(title_search) else str(title_search)
+        new_summary_search = new_summary if _is_blank(summary_search) else str(summary_search)
+
+        if (
+            new_title != title
+            or new_summary != summary
+            or new_scope_id_search != scope_id_search
+            or new_title_search != title_search
+            or new_summary_search != summary_search
+        ):
+            await connection.execute(
+                update(SCOPES_TABLE)
+                .where(SCOPES_TABLE.c.scope_id == scope_id)
+                .values(
+                    title=new_title,
+                    summary=new_summary,
+                    scope_id_search=new_scope_id_search,
+                    title_search=new_title_search,
+                    summary_search=new_summary_search,
+                )
             )
-        )
 
 
 async def _backfill_external_references(connection: AsyncConnection) -> None:

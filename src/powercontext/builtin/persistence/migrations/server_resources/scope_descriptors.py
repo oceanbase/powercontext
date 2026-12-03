@@ -93,20 +93,19 @@ def _missing_scope_ids(connection: Connection) -> set[str]:
     return scope_ids - existing
 
 
+def _is_blank(value: object) -> bool:
+    return value is None or not str(value).strip()
+
+
 def count_invalid_scope_descriptors(connection: Connection) -> int:
     """Return the count of pc_scopes rows or referenced scopes needing descriptor repair."""
-    blank_count = int(
-        connection.execute(
-            text(
-                "SELECT COUNT(*) FROM pc_scopes WHERE "
-                "title IS NULL OR trim(title) = '' OR "
-                "summary IS NULL OR trim(summary) = '' OR "
-                "scope_id_search IS NULL OR trim(scope_id_search) = '' OR "
-                "title_search IS NULL OR trim(title_search) = '' OR "
-                "summary_search IS NULL OR trim(summary_search) = ''"
-            )
-        ).scalar_one()
-    )
+    rows = connection.execute(
+        text(
+            "SELECT title, summary, scope_id_search, title_search, summary_search "
+            "FROM pc_scopes"
+        )
+    ).tuples()
+    blank_count = sum(1 for row in rows if any(_is_blank(val) for val in row))
     return blank_count + len(_missing_scope_ids(connection))
 
 
@@ -121,36 +120,51 @@ def repair_scope_descriptors(connection: Connection) -> None:
             ),
             {"scope": scope_id},
         )
-    connection.execute(
+    rows = connection.execute(
         text(
-            "UPDATE pc_scopes SET title = scope_id, title_search = scope_id "
-            "WHERE title IS NULL OR trim(title) = ''"
+            "SELECT scope_id, title, summary, scope_id_search, title_search, summary_search "
+            "FROM pc_scopes"
         )
-    )
-    connection.execute(
-        text(
-            "UPDATE pc_scopes SET summary = scope_id, summary_search = scope_id "
-            "WHERE summary IS NULL OR trim(summary) = ''"
-        )
-    )
-    connection.execute(
-        text(
-            "UPDATE pc_scopes SET scope_id_search = scope_id "
-            "WHERE scope_id_search IS NULL OR trim(scope_id_search) = ''"
-        )
-    )
-    connection.execute(
-        text(
-            "UPDATE pc_scopes SET title_search = title "
-            "WHERE title_search IS NULL OR trim(title_search) = ''"
-        )
-    )
-    connection.execute(
-        text(
-            "UPDATE pc_scopes SET summary_search = summary "
-            "WHERE summary_search IS NULL OR trim(summary_search) = ''"
-        )
-    )
+    ).mappings()
+    for row in rows:
+        scope_id = str(row["scope_id"])
+        title = row["title"]
+        summary = row["summary"]
+        scope_id_search = row["scope_id_search"]
+        title_search = row["title_search"]
+        summary_search = row["summary_search"]
+
+        new_title = scope_id if _is_blank(title) else str(title)
+        new_summary = scope_id if _is_blank(summary) else str(summary)
+        new_scope_id_search = scope_id if _is_blank(scope_id_search) else str(scope_id_search)
+        new_title_search = new_title if _is_blank(title_search) else str(title_search)
+        new_summary_search = new_summary if _is_blank(summary_search) else str(summary_search)
+
+        if (
+            new_title != title
+            or new_summary != summary
+            or new_scope_id_search != scope_id_search
+            or new_title_search != title_search
+            or new_summary_search != summary_search
+        ):
+            connection.execute(
+                text(
+                    "UPDATE pc_scopes SET "
+                    "title = :title, summary = :summary, "
+                    "scope_id_search = :scope_id_search, "
+                    "title_search = :title_search, "
+                    "summary_search = :summary_search "
+                    "WHERE scope_id = :scope_id"
+                ),
+                {
+                    "scope_id": scope_id,
+                    "title": new_title,
+                    "summary": new_summary,
+                    "scope_id_search": new_scope_id_search,
+                    "title_search": new_title_search,
+                    "summary_search": new_summary_search,
+                },
+            )
 
 
 def preflight(connection, *, configuration):

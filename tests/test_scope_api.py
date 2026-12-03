@@ -692,4 +692,36 @@ def test_scope_descriptors_backfill_ignores_access_audit(tmp_path) -> None:
         assert probe_row is None
 
 
+def test_scope_descriptors_repair_handles_unicode_and_control_whitespace(tmp_path) -> None:
+    db_path = tmp_path / "whitespace.db"
+    settings = ServerSettings(
+        database=SQLiteConfig(url=f"sqlite+aiosqlite:///{db_path}"),
+        mcp=McpConfig(enabled=False),
+    )
+    _initialize_managed_database(settings)
+
+    with sqlite3.connect(db_path) as conn:
+        for sid, blank in (
+            ("scp_empty", ""),
+            ("scp_ctrl_ws", "\t\n"),
+            ("scp_ideographic_ws", "\u3000"),
+        ):
+            conn.execute(
+                "INSERT INTO pc_scopes (scope_id, title, summary, scope_id_search, title_search, summary_search, version) "
+                "VALUES (?, ?, ?, ?, ?, ?, 1)",
+                (sid, blank, blank, blank, blank, blank),
+            )
+
+    _run_scope_descriptors_maintenance(db_path, tmp_path / "ws.env")
+
+    with sqlite3.connect(db_path) as conn:
+        for sid in ("scp_empty", "scp_ctrl_ws", "scp_ideographic_ws"):
+            row = conn.execute(
+                "SELECT title, summary, scope_id_search, title_search, summary_search "
+                "FROM pc_scopes WHERE scope_id = ?",
+                (sid,),
+            ).fetchone()
+            assert row == (sid, sid, sid, sid, sid)
+
+
 
