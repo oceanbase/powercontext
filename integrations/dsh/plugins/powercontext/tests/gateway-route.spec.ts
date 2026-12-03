@@ -19,7 +19,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { apply, COMPANION_MEMORY_SERVICE, type CompanionMemoryService } from '../src/index.ts'
 import type { PluginConfig } from '../src/config.ts'
 import { handlePcCommand } from '../src/commands.ts'
-import { GATEWAY_PROVIDER, removeGatewayRoute, resolveGatewayRoute } from '../src/gateway-route.ts'
+import {
+  GATEWAY_PROVIDER, removeGatewayRoute, resolveGatewayRoute, UNAUTHENTICATED_KEY_ENV,
+} from '../src/gateway-route.ts'
 import type { PluginRuntime } from '../src/invoke.ts'
 import { GUIDANCE } from '../src/guidance.ts'
 import type { PreStepDecision, PromptMessage } from '../src/recall.ts'
@@ -78,6 +80,7 @@ function agent(id: string, provider: string): Agent {
 async function fixture(
   config: PluginConfig = { gateway: ROUTE },
   handler: (path: string) => Promise<Response> | Response = server,
+  host: { profileModels?: unknown[]; credentials?: Map<string, string> } = {},
 ) {
   const requests: string[] = []
   const listeners = new Map<string, (...args: never[]) => unknown>()
@@ -107,7 +110,24 @@ async function fixture(
     on: (name: string, listener: (...args: never[]) => unknown) => { listeners.set(name, listener) },
     inject: (services: string[], callback: (child: unknown) => void) => {
       if (services.includes('settings')) {
-        callback({ settings: { update: async (ns: string, patch: unknown) => { settings.push({ ns, patch }) } } })
+        callback({
+          settings: {
+            update: async (ns: string, patch: unknown) => { settings.push({ ns, patch }) },
+            describe: () => [{
+              ns: 'llm-pi-ai',
+              value: { providers: { [GATEWAY_PROVIDER]: { models: host.profileModels ?? [] } } },
+            }],
+          },
+        })
+      }
+      const store = host.credentials
+      if (services.includes('credentials') && store) {
+        callback({
+          credentials: {
+            resolve: async (name: string) => store.has(name) ? { value: store.get(name) } : undefined,
+            set: async (name: string, value: string) => { store.set(name, value) },
+          },
+        })
       }
     },
     provide: (name: string, service: unknown) => provided.set(name, service),
@@ -171,7 +191,21 @@ describe('gateway route configuration', () => {
     })
   })
 
+  it('reads model limits from a JSON list in the environment', () => {
+    expect(resolveGatewayRoute(undefined, {
+      POWERCONTEXT_DSH_GATEWAY_URL: GATEWAY_URL,
+      POWERCONTEXT_DSH_GATEWAY_MODELS: '[{"id":"first","contextWindow":1047576,"maxTokens":32768},{"id":"second"}]',
+    })?.models).toEqual([{ id: 'first', contextWindow: 1047576, maxTokens: 32768 }, { id: 'second' }])
+  })
+
+  it('keeps the configured limits of a model that the environment names by id', () => {
+    const configured = { ...ROUTE, models: [{ id: 'first', maxTokens: 32768 }, { id: 'unused', maxTokens: 1 }] }
+    expect(resolveGatewayRoute(configured, { POWERCONTEXT_DSH_GATEWAY_MODELS: 'first,second' })?.models)
+      .toEqual([{ id: 'first', maxTokens: 32768 }, { id: 'second' }])
+  })
+
   it.each([
+    ['a model limit that is not a positive integer', { ...ROUTE, models: [{ id: 'first', maxTokens: 0 }] }, /maxTokens/],
     ['an address that is not a URL', { ...ROUTE, baseUrl: 'gateway' }, /gateway\.baseUrl/],
     ['an unknown protocol', { ...ROUTE, api: 'anthropic' as never }, /gateway\.api/],
     ['no model', { ...ROUTE, models: [] }, /gateway\.models/],
@@ -208,6 +242,38 @@ describe('gateway model route', () => {
         },
       },
     }])
+  })
+
+  it('keeps a model limit the profile already holds unless the route configures its own', async () => {
+    const gateway = { ...ROUTE, models: [{ id: 'kept' }, { id: 'configured', maxTokens: 8000 }, { id: 'new' }] }
+    const { settings } = await fixture({ gateway }, server, {
+      profileModels: [
+        { id: 'kept', contextWindow: 400000, maxTokens: 32768 },
+        { id: 'configured', maxTokens: 128000 },
+        { id: 'dropped', maxTokens: 4096 },
+      ],
+    })
+    const route = (settings[0].patch as { providers: Record<string, { models: unknown }> }).providers[GATEWAY_PROVIDER]
+    expect(route.models).toEqual([
+      { id: 'kept', contextWindow: 400000, maxTokens: 32768 },
+      { id: 'configured', maxTokens: 8000 },
+      { id: 'new' },
+    ])
+  })
+
+  it('gives a gateway without a key the placeholder credential that the adapter requires', async () => {
+    const credentials = new Map<string, string>()
+    const { settings } = await fixture({ gateway: { baseUrl: GATEWAY_URL, models: ROUTE.models } }, server, { credentials })
+    const route = (settings[0].patch as { providers: Record<string, { apiKeyEnv: string }> }).providers[GATEWAY_PROVIDER]
+    expect(route.apiKeyEnv).toBe(UNAUTHENTICATED_KEY_ENV)
+    await vi.waitFor(() => expect(credentials.get(UNAUTHENTICATED_KEY_ENV)).toBeTruthy())
+  })
+
+  it('leaves the credential store alone when the gateway key is configured', async () => {
+    const credentials = new Map<string, string>()
+    await fixture({ gateway: ROUTE }, server, { credentials })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(credentials.size).toBe(0)
   })
 
   it('leaves recall and capture to the gateway for a session on the route', async () => {

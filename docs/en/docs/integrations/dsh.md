@@ -797,6 +797,25 @@ The plugin patch setting `gateway` (`baseUrl`, `api`, `apiKeyEnv`, `models`) doe
 `api` defaults to `openai-responses` and can be set to `openai-completions`. The gateway itself still runs as
 described in [Configure the gateway](#configure-the-gateway), and `PC_GATEWAY_KEY` is exported as above.
 
+When the gateway runs without `PC_GATEWAY_API_KEY`, leave `POWERCONTEXT_DSH_GATEWAY_API_KEY_ENV` unset. DSH's
+adapter requires a key for every provider, so the plugin makes the route name the placeholder credential
+`POWERCONTEXT_DSH_GATEWAY_UNAUTHENTICATED` and stores it in DSH's credential store. A profile without the
+credentials service, such as headless, needs that variable exported, with any nonempty value, in the environment
+that starts DSH.
+
+Give `maxTokens` and `contextWindow` for models whose limits are known. The route is a custom provider and does not
+inherit the limits DSH's model catalog holds for a model of the same name; a model without limits gets DSH's generic
+defaults (128,000 output tokens), which can exceed what the model accepts. Put the limits in the patch setting
+`gateway.models`, or give `POWERCONTEXT_DSH_GATEWAY_MODELS` a JSON array:
+
+```bash
+export POWERCONTEXT_DSH_GATEWAY_MODELS='[{"id":"approved-model","contextWindow":400000,"maxTokens":32000}]'
+```
+
+With a comma-separated list of names, a model keeps the limits `gateway.models` configures for the same name. A
+limit the profile already holds for a model of this route stays, unless the configuration above gives that model a
+new value.
+
 Through DSH's settings service the plugin writes `powercontext-gateway` into the profile's `llm-pi-ai` providers
 and keeps the providers already there; the model selector then offers **PowerContext gateway**. A profile without
 the settings service, such as headless, is not registered automatically: declare a provider of the same name by hand
@@ -914,9 +933,9 @@ with `--dsh-command /path/to/Desktop/resources/runtime/cli/bin/dsh` (`dsh.cmd` o
 | `POWERCONTEXT_DSH_PROMPT_RECALL` | `true` | Prepare and add context before each model step and provide the companion memory service; `false` leaves prompt-time context to the gateway and sends the gateway conversation and internal-turn headers |
 | `POWERCONTEXT_DSH_CAPTURE_PROMPTS` | `true` | Capture user prompts as Source evidence |
 | `POWERCONTEXT_DSH_GATEWAY_URL` | unset | The gateway's API root; when set, the plugin registers the `powercontext-gateway` [model route](#choose-the-gateway-per-session-the-model-route) |
-| `POWERCONTEXT_DSH_GATEWAY_MODELS` | unset | Model names the route offers, separated by commas |
+| `POWERCONTEXT_DSH_GATEWAY_MODELS` | unset | Models the route offers: names separated by commas, or a JSON array with `contextWindow` and `maxTokens` |
 | `POWERCONTEXT_DSH_GATEWAY_API` | `openai-responses` | Protocol of the route; `openai-completions` is also accepted |
-| `POWERCONTEXT_DSH_GATEWAY_API_KEY_ENV` | unset | Name of the credential DSH uses as the gateway access key, not the key itself |
+| `POWERCONTEXT_DSH_GATEWAY_API_KEY_ENV` | unset | Name of the credential DSH uses as the gateway access key, not the key itself; leave unset when the gateway requires no key |
 | `POWERCONTEXT_DSH_FLUSH_ON_CAPTURE` | `false` | Wait for Source processing after capture |
 
 `timeoutMs`, `requestTimeoutMs`, `maxBytes`, and `flushMaxCalls` are plugin patch settings. Server unavailability fails open for recall and capture; restart `dsh web` after changing these variables.

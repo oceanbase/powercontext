@@ -690,6 +690,21 @@ dsh web
 `api` 默认是 `openai-responses`，也可以设为 `openai-completions`。
 gateway 本身仍按[配置 gateway](#配置-gateway)运行，`PC_GATEWAY_KEY` 的导出方式与上文相同。
 
+gateway 没有设置 `PC_GATEWAY_API_KEY` 时，不要设置 `POWERCONTEXT_DSH_GATEWAY_API_KEY_ENV`。
+DSH 的适配器要求每个 provider 都有密钥，插件会让路由引用占位凭据 `POWERCONTEXT_DSH_GATEWAY_UNAUTHENTICATED`，
+并把它存入 DSH 的凭据存储。没有凭据服务的 profile（例如 headless）需要在启动 DSH 的环境中导出这个变量，值为任意非空字符串。
+
+请为已知上限的模型给出 `maxTokens` 和 `contextWindow`。这条路由是自定义 provider，不继承 DSH 模型目录中同名模型的上限；
+没有给出上限的模型使用 DSH 的通用默认值（输出 128,000 token），可能超过模型实际接受的上限。
+上限可以写在 patch 配置的 `gateway.models` 中，也可以让 `POWERCONTEXT_DSH_GATEWAY_MODELS` 取 JSON 数组：
+
+```bash
+export POWERCONTEXT_DSH_GATEWAY_MODELS='[{"id":"approved-model","contextWindow":400000,"maxTokens":32000}]'
+```
+
+用逗号分隔的模型名时，同名模型沿用 `gateway.models` 中配置的上限。
+profile 中这条路由已有的模型上限会保留，除非上述配置为同一个模型给出了新的值。
+
 插件通过 DSH 的设置服务把 `powercontext-gateway` 写入该 profile 的 `llm-pi-ai` provider，并保留已有的 provider，
 模型选择器中随后出现 **PowerContext gateway**。没有设置服务的 profile（例如 headless）不会自动登记，
 请按[让 DSH 指向 gateway](#让-dsh-指向-gateway)手工声明同名的 provider。
@@ -799,9 +814,9 @@ powercontext setup dsh --remove --profile desktop
 | `POWERCONTEXT_DSH_PROMPT_RECALL` | `true` | 每次模型调用前准备并添加上下文，并提供桌宠记忆服务；`false` 把提示词时上下文交给 gateway，并发送 gateway 会话请求头和 internal 轮次请求头 |
 | `POWERCONTEXT_DSH_CAPTURE_PROMPTS` | `true` | 把用户提示词采集为 Source 证据 |
 | `POWERCONTEXT_DSH_GATEWAY_URL` | 未设置 | gateway 的 API 根地址；设置后插件登记 `powercontext-gateway` [模型路由](#按会话选择-gateway模型路由) |
-| `POWERCONTEXT_DSH_GATEWAY_MODELS` | 未设置 | 路由提供的模型名，用逗号分隔 |
+| `POWERCONTEXT_DSH_GATEWAY_MODELS` | 未设置 | 路由提供的模型：用逗号分隔的模型名，或带 `contextWindow`、`maxTokens` 的 JSON 数组 |
 | `POWERCONTEXT_DSH_GATEWAY_API` | `openai-responses` | 路由使用的协议，也可以是 `openai-completions` |
-| `POWERCONTEXT_DSH_GATEWAY_API_KEY_ENV` | 未设置 | DSH 用作 gateway 访问密钥的凭据名，不是密钥本身 |
+| `POWERCONTEXT_DSH_GATEWAY_API_KEY_ENV` | 未设置 | DSH 用作 gateway 访问密钥的凭据名，不是密钥本身；gateway 不要求密钥时不设置 |
 | `POWERCONTEXT_DSH_FLUSH_ON_CAPTURE` | `false` | 采集后等待 Source 处理 |
 
 `timeoutMs`、`requestTimeoutMs`、`maxBytes` 和 `flushMaxCalls` 是插件 patch 配置。Server 不可用时，召回和采集会降级；修改这些变量后需要重启 `dsh web`。

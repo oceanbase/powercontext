@@ -21,14 +21,61 @@ export const GATEWAY_PROVIDER = 'powercontext-gateway'
 /** Profile entry of DSH's built-in adapter; its `providers` map declares gateway routes. */
 const PI_AI_ENTRY = 'llm-pi-ai'
 const MCP_TOOL_PREFIX = 'mcp__powercontext__'
+/**
+ * Credential the route names when the gateway needs no key. DSH's adapter refuses a provider without an API key
+ * before it sends anything, so an unauthenticated local gateway still gets a nonempty value.
+ */
+export const UNAUTHENTICATED_KEY_ENV = 'POWERCONTEXT_DSH_GATEWAY_UNAUTHENTICATED'
+const UNAUTHENTICATED_KEY = 'unauthenticated'
 
 export interface GatewayRouteConfig {
   /** Gateway API root, for example `http://127.0.0.1:8787/gateway/v1`. */
   baseUrl: string
   api?: 'openai-responses' | 'openai-completions'
-  /** Name of the credential DSH sends as the bearer token; never the key itself. */
+  /** Name of the credential DSH sends as the bearer token; never the key itself. Omit for a gateway without a key. */
   apiKeyEnv?: string
-  models: ReadonlyArray<{ id: string; contextWindow?: number; maxTokens?: number }>
+  /**
+   * Models the route offers. A model without limits gets DSH's generic defaults, which can exceed what the model
+   * accepts, so give `maxTokens` and `contextWindow` for models whose limits are known.
+   */
+  models: ReadonlyArray<GatewayModel>
+}
+
+export interface GatewayModel { id: string; contextWindow?: number; maxTokens?: number }
+
+function positiveInteger(value: unknown, field: string, id: string): number | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0) {
+    throw new Error(`gateway.models: ${field} of ${JSON.stringify(id)} must be a positive integer`)
+  }
+  return value
+}
+
+function gatewayModel(value: unknown): GatewayModel | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const { id, contextWindow, maxTokens } = value as Record<string, unknown>
+  if (typeof id !== 'string' || !id.trim()) return undefined
+  const name = id.trim()
+  const window = positiveInteger(contextWindow, 'contextWindow', name)
+  const limit = positiveInteger(maxTokens, 'maxTokens', name)
+  return {
+    id: name,
+    ...window === undefined ? {} : { contextWindow: window },
+    ...limit === undefined ? {} : { maxTokens: limit },
+  }
+}
+
+/** The environment names models as a comma-separated list of ids or as a JSON array of model entries. */
+function environmentModels(raw: string, configured: ReadonlyArray<GatewayModel>): GatewayModel[] {
+  if (raw.startsWith('[')) {
+    let parsed: unknown
+    try { parsed = JSON.parse(raw) } catch { parsed = undefined }
+    if (!Array.isArray(parsed)) throw new Error('POWERCONTEXT_DSH_GATEWAY_MODELS must be a list of ids or a JSON array')
+    return parsed.map(gatewayModel).filter((model): model is GatewayModel => model !== undefined)
+  }
+  // A bare id keeps the limits that the plugin configuration gives the same model.
+  const known = new Map(configured.map(model => [model.id, model]))
+  return raw.split(',').map(id => id.trim()).filter(Boolean).map(id => known.get(id) ?? { id })
 }
 
 function envText(env: NodeJS.ProcessEnv, name: string): string | undefined {
@@ -51,10 +98,10 @@ export function resolveGatewayRoute(
   if (api !== 'openai-responses' && api !== 'openai-completions') {
     throw new Error('gateway.api must be openai-responses or openai-completions')
   }
+  const declared = (Array.isArray(configured?.models) ? configured.models : [])
+    .map(gatewayModel).filter((model): model is GatewayModel => model !== undefined)
   const named = envText(env, 'POWERCONTEXT_DSH_GATEWAY_MODELS')
-  const models = named
-    ? named.split(',').map(id => ({ id: id.trim() })).filter(model => model.id)
-    : (configured?.models ?? []).filter(model => typeof model?.id === 'string' && model.id.trim())
+  const models = named ? environmentModels(named, declared) : declared
   if (models.length === 0) throw new Error('gateway.models must name at least one model')
   return {
     baseUrl,
@@ -64,22 +111,53 @@ export function resolveGatewayRoute(
   }
 }
 
-/** The provider declaration that DSH's built-in adapter reads for the route. */
-export function gatewayProviderProfile(route: GatewayRouteConfig): Record<string, unknown> {
+/**
+ * The provider declaration that DSH's built-in adapter reads for the route. `existing` is the model list the
+ * profile already holds for the route: a limit set there stays unless the route configuration gives its own.
+ */
+export function gatewayProviderProfile(
+  route: GatewayRouteConfig,
+  existing: ReadonlyArray<unknown> = [],
+): Record<string, unknown> {
+  const kept = new Map<string, GatewayModel>()
+  for (const entry of existing) {
+    try {
+      const model = gatewayModel(entry)
+      if (model) kept.set(model.id, model)
+    } catch { /* A limit the profile holds in a form this plugin does not write is not carried over. */ }
+  }
   return {
     displayName: 'PowerContext gateway',
     api: route.api,
     baseURL: route.baseUrl,
-    ...route.apiKeyEnv ? { apiKeyEnv: route.apiKeyEnv } : {},
-    models: route.models.map(model => ({ ...model })),
+    apiKeyEnv: route.apiKeyEnv ?? UNAUTHENTICATED_KEY_ENV,
+    models: route.models.map(model => ({ ...kept.get(model.id), ...model })),
     // DSH omits `strict` for a hand-declared Responses provider, and the Responses API then applies strict
     // mode to tool schemas that do not satisfy it.
     ...route.api === 'openai-responses' ? { compat: { supportsStrictMode: true } } : {},
   }
 }
 
+type Credentials = {
+  resolve(name: string): Promise<unknown>
+  set(name: string, value: string): Promise<void>
+}
+
+/** The models the profile currently declares for the route; empty when they cannot be read. */
+function existingRouteModels(settings: Settings): ReadonlyArray<unknown> {
+  try {
+    const entry = settings.describe?.().find(descriptor => String(descriptor.ns) === PI_AI_ENTRY)
+    const providers = (entry?.value as { providers?: Record<string, { models?: unknown }> } | undefined)?.providers
+    const models = providers?.[GATEWAY_PROVIDER]?.models
+    return Array.isArray(models) ? models : []
+  } catch {
+    return []
+  }
+}
+
 type Settings = {
   update(ns: string, patch: object): Promise<void>
+  describe?(): ReadonlyArray<{ ns?: unknown; value?: unknown }>
   mutate?(ns: string, ops: ReadonlyArray<{ op: 'unset'; path: readonly string[] }>): Promise<void>
 }
 
@@ -96,8 +174,24 @@ export function registerGatewayRoute(
   const inject = (ctx as unknown as {
     inject(services: string[], callback: (child: { settings: Settings }) => void): void
   }).inject.bind(ctx)
+  if (!route.apiKeyEnv) {
+    // Without the credentials service, as in a headless profile, the launch environment has to carry the name.
+    (ctx as unknown as {
+      inject(services: string[], callback: (child: { credentials: Credentials }) => void): void
+    }).inject(['credentials'], (child) => {
+      void (async () => {
+        if (await child.credentials.resolve(UNAUTHENTICATED_KEY_ENV) === undefined) {
+          await child.credentials.set(UNAUTHENTICATED_KEY_ENV, UNAUTHENTICATED_KEY)
+        }
+      })().catch((error: unknown) => log({
+        event: 'gateway_route_credential', outcome: 'failed',
+        message: error instanceof Error ? error.message : String(error),
+      }))
+    })
+  }
   inject(['settings'], (child) => {
-    child.settings.update(PI_AI_ENTRY, { providers: { [GATEWAY_PROVIDER]: gatewayProviderProfile(route) } }).then(
+    const profile = gatewayProviderProfile(route, existingRouteModels(child.settings))
+    child.settings.update(PI_AI_ENTRY, { providers: { [GATEWAY_PROVIDER]: profile } }).then(
       () => log({ event: 'gateway_route', outcome: 'ok' }),
       (error: unknown) => log({
         event: 'gateway_route', outcome: 'failed', message: error instanceof Error ? error.message : String(error),

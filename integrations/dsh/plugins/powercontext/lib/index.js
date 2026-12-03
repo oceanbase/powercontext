@@ -3811,6 +3811,45 @@ const GATEWAY_PROVIDER = "powercontext-gateway";
 /** Profile entry of DSH's built-in adapter; its `providers` map declares gateway routes. */
 const PI_AI_ENTRY = "llm-pi-ai";
 const MCP_TOOL_PREFIX$1 = "mcp__powercontext__";
+/**
+* Credential the route names when the gateway needs no key. DSH's adapter refuses a provider without an API key
+* before it sends anything, so an unauthenticated local gateway still gets a nonempty value.
+*/
+const UNAUTHENTICATED_KEY_ENV = "POWERCONTEXT_DSH_GATEWAY_UNAUTHENTICATED";
+const UNAUTHENTICATED_KEY = "unauthenticated";
+function positiveInteger(value, field, id) {
+	if (value === void 0) return void 0;
+	if (typeof value !== "number" || !Number.isInteger(value) || value <= 0) throw new Error(`gateway.models: ${field} of ${JSON.stringify(id)} must be a positive integer`);
+	return value;
+}
+function gatewayModel(value) {
+	if (!value || typeof value !== "object") return void 0;
+	const { id, contextWindow, maxTokens } = value;
+	if (typeof id !== "string" || !id.trim()) return void 0;
+	const name$1 = id.trim();
+	const window = positiveInteger(contextWindow, "contextWindow", name$1);
+	const limit = positiveInteger(maxTokens, "maxTokens", name$1);
+	return {
+		id: name$1,
+		...window === void 0 ? {} : { contextWindow: window },
+		...limit === void 0 ? {} : { maxTokens: limit }
+	};
+}
+/** The environment names models as a comma-separated list of ids or as a JSON array of model entries. */
+function environmentModels(raw, configured) {
+	if (raw.startsWith("[")) {
+		let parsed;
+		try {
+			parsed = JSON.parse(raw);
+		} catch {
+			parsed = void 0;
+		}
+		if (!Array.isArray(parsed)) throw new Error("POWERCONTEXT_DSH_GATEWAY_MODELS must be a list of ids or a JSON array");
+		return parsed.map(gatewayModel).filter((model) => model !== void 0);
+	}
+	const known = new Map(configured.map((model) => [model.id, model]));
+	return raw.split(",").map((id) => id.trim()).filter(Boolean).map((id) => known.get(id) ?? { id });
+}
 function envText(env, name$1) {
 	const value = env[name$1]?.trim();
 	return value ? value : void 0;
@@ -3827,8 +3866,9 @@ function resolveGatewayRoute(configured, env = process.env) {
 	if (!url || url.protocol !== "http:" && url.protocol !== "https:") throw new Error("gateway.baseUrl must be an http or https URL");
 	const api = envText(env, "POWERCONTEXT_DSH_GATEWAY_API") ?? configured?.api ?? "openai-responses";
 	if (api !== "openai-responses" && api !== "openai-completions") throw new Error("gateway.api must be openai-responses or openai-completions");
+	const declared = (Array.isArray(configured?.models) ? configured.models : []).map(gatewayModel).filter((model) => model !== void 0);
 	const named = envText(env, "POWERCONTEXT_DSH_GATEWAY_MODELS");
-	const models = named ? named.split(",").map((id) => ({ id: id.trim() })).filter((model) => model.id) : (configured?.models ?? []).filter((model) => typeof model?.id === "string" && model.id.trim());
+	const models = named ? environmentModels(named, declared) : declared;
 	if (models.length === 0) throw new Error("gateway.models must name at least one model");
 	return {
 		baseUrl,
@@ -3837,16 +3877,36 @@ function resolveGatewayRoute(configured, env = process.env) {
 		models
 	};
 }
-/** The provider declaration that DSH's built-in adapter reads for the route. */
-function gatewayProviderProfile(route) {
+/**
+* The provider declaration that DSH's built-in adapter reads for the route. `existing` is the model list the
+* profile already holds for the route: a limit set there stays unless the route configuration gives its own.
+*/
+function gatewayProviderProfile(route, existing = []) {
+	const kept = /* @__PURE__ */ new Map();
+	for (const entry of existing) try {
+		const model = gatewayModel(entry);
+		if (model) kept.set(model.id, model);
+	} catch {}
 	return {
 		displayName: "PowerContext gateway",
 		api: route.api,
 		baseURL: route.baseUrl,
-		...route.apiKeyEnv ? { apiKeyEnv: route.apiKeyEnv } : {},
-		models: route.models.map((model) => ({ ...model })),
+		apiKeyEnv: route.apiKeyEnv ?? UNAUTHENTICATED_KEY_ENV,
+		models: route.models.map((model) => ({
+			...kept.get(model.id),
+			...model
+		})),
 		...route.api === "openai-responses" ? { compat: { supportsStrictMode: true } } : {}
 	};
+}
+/** The models the profile currently declares for the route; empty when they cannot be read. */
+function existingRouteModels(settings) {
+	try {
+		const models = (((settings.describe?.().find((descriptor) => String(descriptor.ns) === PI_AI_ENTRY))?.value)?.providers)?.[GATEWAY_PROVIDER]?.models;
+		return Array.isArray(models) ? models : [];
+	} catch {
+		return [];
+	}
 }
 /**
 * Declare the gateway as a provider route of the built-in adapter, so the model selector offers its models.
@@ -3854,8 +3914,19 @@ function gatewayProviderProfile(route) {
 * A host without that service, such as a headless profile, keeps whatever its patch declares.
 */
 function registerGatewayRoute(ctx, route, log) {
-	ctx.inject.bind(ctx)(["settings"], (child) => {
-		child.settings.update(PI_AI_ENTRY, { providers: { [GATEWAY_PROVIDER]: gatewayProviderProfile(route) } }).then(() => log({
+	const inject$1 = ctx.inject.bind(ctx);
+	if (!route.apiKeyEnv) ctx.inject(["credentials"], (child) => {
+		(async () => {
+			if (await child.credentials.resolve(UNAUTHENTICATED_KEY_ENV) === void 0) await child.credentials.set(UNAUTHENTICATED_KEY_ENV, UNAUTHENTICATED_KEY);
+		})().catch((error) => log({
+			event: "gateway_route_credential",
+			outcome: "failed",
+			message: error instanceof Error ? error.message : String(error)
+		}));
+	});
+	inject$1(["settings"], (child) => {
+		const profile = gatewayProviderProfile(route, existingRouteModels(child.settings));
+		child.settings.update(PI_AI_ENTRY, { providers: { [GATEWAY_PROVIDER]: profile } }).then(() => log({
 			event: "gateway_route",
 			outcome: "ok"
 		}), (error) => log({
