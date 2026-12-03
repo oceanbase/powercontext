@@ -282,6 +282,7 @@ class MySQLSchema:
             operation = runpy.run_path(str(self.bundle.snapshot_directory / resource))["execute"]
             operation(connection, "@" + name, configuration)
         else:
+            statement = _use_default_compression(statement)
             connection.exec_driver_sql(
                 self._constraint_name(connection, self._column_encoding(statement, revision), revision),
                 execution_options={"no_parameters": True},
@@ -542,6 +543,14 @@ def _business_inventory(inventory: dict[str, Any]) -> dict[str, Any]:
 
 def _quote(identifier: str) -> str:
     return "`" + identifier.replace("`", "``") + "`"
+
+
+def _use_default_compression(statement: str) -> str:
+    """Let the target choose compression for CREATE TABLE from frozen SHOW CREATE output."""
+    if not statement.startswith("CREATE TABLE "):
+        return statement
+    definition, closing, options = statement.rpartition(")")
+    return definition + closing + options.replace(" COMPRESSION = 'zstd_1.3.8'", "", 1)
 
 
 def _tokens(statement: str) -> list[str]:

@@ -413,6 +413,11 @@ powercontext server db-migrate apply --env-file deployment.env --backup manual \
 
 OceanBase 维护须能通过 `effective_tenant_id()`、`oceanbase.GV$OB_PARAMETERS`、`oceanbase.DBA_OB_TENANTS` 读取租户 ID、集群 ID 和租户创建信息。权限不足或身份信息不完整时返回 `target_identity_unavailable`，不以代理主机名代替数据库身份。
 
+### 嵌入式 seekdb 存储格式
+
+新表使用引擎的默认压缩方式。嵌入式 seekdb 1.4.0 和 1.4.1 使用不同的磁盘格式。
+在两者之间迁移已有数据库时，使用与原库匹配的引擎导出数据，再用目标引擎将数据恢复到新的目录。首次部署使用空目录。
+
 ### 独立 seekdb 服务器
 
 独立 seekdb 服务器不是新的存储 kind。它通过现有 `oceanbase` kind 和 `mysql+aoceanbase://` URL 连接；当 `ob_compatibility_mode` 缺失或为空、且 `VERSION()` 包含 `-OceanBase seekdb-` 时，维护命令将其识别为独立 seekdb。其身份来自已连接的数据库名与 `@@server_uuid`，不查询 `effective_tenant_id()` 和 `oceanbase.*` 租户表，也不涉及 `pylibseekdb` 或本地引擎目录。

@@ -33,6 +33,7 @@ from .mysql_schema import (
     _quote,
     _table_clause,
     _tokens,
+    _use_default_compression,
     mysql_inventory,
 )
 from .pinned import pinned
@@ -408,7 +409,7 @@ def _expand(connection, schema, revision):
     names = set(inspect(connection).get_table_names())
     for name, (statement, clauses) in definitions.items():
         if name not in names:
-            connection.exec_driver_sql(statement, execution_options={"no_parameters": True})
+            connection.exec_driver_sql(_use_default_compression(statement), execution_options={"no_parameters": True})
             names.add(name)
             continue
         columns = {column["name"] for column in inspect(connection).get_columns(name)}
