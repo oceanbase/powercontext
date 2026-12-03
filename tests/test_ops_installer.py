@@ -175,9 +175,32 @@ def _free_port() -> int:
 
 
 def install(ops: Ops, port: int | None = None) -> dict[str, Any]:
-    result = ops.handle(_apply_request(_plan(ops, "install", http_port=port or _free_port()), "install"))
-    assert result["outcome"] == "succeeded", result
-    return result
+    preflight: dict[str, Any] = {}
+    for _ in range(3 if port is None else 1):
+        selected_port = port if port is not None else _free_port()
+        preflight = ops.handle(_request("preflight", operation="install", options={"http_port": selected_port}))
+        if port is None and preflight.get("error", {}).get("code") == "port_conflict":
+            continue
+        assert preflight["outcome"] == "succeeded", preflight
+        result = ops.handle(_apply_request(preflight["plan"], "install"))
+        assert result["outcome"] == "succeeded", result
+        return result
+    raise AssertionError(preflight)
+
+
+def test_automatic_port_selection_recovers_from_preflight_collision(managed, monkeypatch):
+    ops, _adapter, _installer = managed
+    with socket.socket() as occupied:
+        occupied.bind(("127.0.0.1", 0))
+        occupied.listen()
+        blocked_port = occupied.getsockname()[1]
+        available_port = _free_port()
+        ports = iter((blocked_port, available_port))
+        monkeypatch.setattr("tests.test_ops_installer._free_port", lambda: next(ports))
+
+        result = install(ops)
+
+    assert result["result"]["components"]["endpoint"] == f"http://127.0.0.1:{available_port}"
 
 
 def test_install_is_readonly_until_approval_and_repeated_install_does_not_restart(managed):
