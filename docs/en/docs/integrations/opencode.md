@@ -100,11 +100,12 @@ available for explicit retrieval.
 
 When OpenCode sends its model requests through the PowerContext gateway, the gateway prepares and injects context for
 each turn and, with `PC_GATEWAY_SEDIMENT=on`, captures the turn. Turn the plugin's prompt-time recall and prompt
-capture off before starting OpenCode:
+capture off, and name the gateway provider, before starting OpenCode:
 
 ```bash
 export POWERCONTEXT_OPENCODE_PROMPT_RECALL=false
 export POWERCONTEXT_OPENCODE_CAPTURE_PROMPTS=false
+export POWERCONTEXT_OPENCODE_GATEWAY_PROVIDER=powercontext-gateway
 opencode
 ```
 
@@ -120,10 +121,30 @@ a complete PowerContext prepared-context block, the gateway replaces that result
 `PowerContext plugin prepared context omitted by the gateway.` and keeps its tool call ID. The request and response
 still go through Core's normal checks.
 
-With recall off, prompt-time context comes only from the gateway. The gateway prepares and captures in the Scope
-selected by `X-PowerContext-Scope-ID` and uses `PC_GATEWAY_DEFAULT_SCOPE` when the header is absent. To match the Scope
-the plugin resolves for the Session or workspace, use that Scope in the header or as the default. See
-[Gateway request Scope](../operate/deploy-server.md#gateway-request-scope).
+With recall off, prompt-time context comes only from the gateway. `POWERCONTEXT_OPENCODE_GATEWAY_PROVIDER` names the
+OpenCode provider that points at the gateway, by its key under `provider` in the OpenCode configuration. While recall
+is off, the plugin sends the Session's Scope, the one its `pc_*` tools use, as `X-PowerContext-Scope-ID` on every model
+request to that provider. The gateway then prepares, checks, and captures each turn in that Scope instead of
+`PC_GATEWAY_DEFAULT_SCOPE`. Requests to any other provider carry no Scope header. A Session keeps the Scope it resolved
+first, so all of its requests select the same Scope, also after a resume. Even with recall and capture both off, the
+plugin resolves the Scope each time OpenCode reports that the Session was created or updated, which can happen several
+times in one turn, and whenever it needs the Scope and has none cached, for example after a restart or a failed
+resolution. Each resolution sends `POST /v1/scope-bindings/resolve` and, unless `POWERCONTEXT_OPENCODE_SCOPE_ID` is
+set, writes the result as the Session binding with `PUT /v1/scope-bindings`. The Session binding takes precedence over
+the workspace binding, so every later resolution returns the Scope of the first one. When the variable is unset or the
+plugin cannot resolve the Session's Scope, the request carries no Scope header and the gateway uses
+`PC_GATEWAY_DEFAULT_SCOPE`; with the variable unset, set that default to the Scope the plugin resolves.
+The plugin sets the header itself, so do not also add it to the provider's configuration. A Scope whose ID the header
+cannot carry (Scopes from early releases can have one) also gets no header: the gateway uses its default Scope, and the
+plugin logs a warning once per Session. See [Gateway request Scope](../operate/deploy-server.md#gateway-request-scope)
+for the header's rule.
+
+When Core enforces authentication, set `PC_GATEWAY_CORE_TOKEN` to an authenticated service identity. Grant it
+`server.observer` on the Server resource for `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID` (default `powercontext`),
+and, when capture is enabled, `scope.contributor` (which includes `scope.read`) on `PC_GATEWAY_DEFAULT_SCOPE` and on
+every Session Scope the plugin sends. Otherwise `scope.viewer` is sufficient for the gateway's read-side calls. Any
+client that can call the gateway can select any Scope that the gateway's Core credential can access. See
+[Gateway authentication boundaries](../operate/deploy-server.md#gateway-authentication-boundaries).
 
 OpenCode sends its session ID in the `x-opencode-session-id` header of every model request. A gateway connected to
 the Core over UDS therefore prepares and injects each OpenCode turn by default; a standalone gateway needs

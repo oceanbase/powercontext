@@ -21,6 +21,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -469,6 +470,9 @@ test.each(["success", "failure"] as const)(
     await user.click(
       within(dialog).getByRole("button", { name: "Confirm and connect" }),
     );
+    expect(desktopApi.save).toHaveBeenCalledWith(
+      expect.objectContaining({ caPem: null }),
+    );
     expect(
       within(dialog).getByRole("button", { name: /Connecting/ }),
     ).toBeTruthy();
@@ -511,6 +515,178 @@ test.each(["success", "failure"] as const)(
         within(reopened).getByText("Unable to reach the Server."),
       ).toBeTruthy();
     }
+  },
+);
+
+const tlsFailure = { code: "tls", requestId: null, dispatched: true } as const;
+
+test.each([
+  {
+    scenario: "HTTPS retry with a liveness TLS failure",
+    tlsReport: { liveness: { value: null, error: tlsFailure } },
+  },
+  {
+    scenario: "HTTPS retry with a discovery TLS failure",
+    tlsReport: {
+      discovery: {
+        status: "unavailable",
+        server: null,
+        error: tlsFailure,
+        reason: "discovery_unavailable",
+        operations: {},
+      },
+    },
+  },
+  {
+    scenario: "HTTPS retry with a connection identity TLS failure",
+    tlsReport: {
+      discovery: {
+        status: "denied",
+        server: null,
+        error: { ...tlsFailure, code: "forbidden" },
+        reason: "discovery_denied",
+        operations: {},
+      },
+      connectionIdentity: { value: null, error: tlsFailure },
+    },
+  },
+  { scenario: "HTTP retry", tlsReport: null },
+] as const)(
+  "keeps rejected CA input for correction and submits the right trust settings on $scenario",
+  async ({ tlsReport }) => {
+    globalThis.localStorage.setItem("desktop-language", "en");
+    const connected = connectedMemoryState();
+    connected.compatibilityProfiles = [
+      {
+        id: "qualified",
+        serverCommit: "fixture",
+        contractSha256,
+        artifactSha256: "fixture",
+        operations: [],
+      },
+    ];
+    const disconnected = {
+      ...connected,
+      generation: 0,
+      profiles: [],
+      reports: [],
+      active: null,
+    };
+    const httpsEndpoint = "https://memory.example.com";
+    const retryEndpoint = tlsReport ? httpsEndpoint : "http://127.0.0.1:8000";
+    const certificate =
+      "-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----";
+    vi.mocked(desktopApi.state).mockResolvedValue(disconnected);
+    vi.mocked(desktopApi.save)
+      .mockRejectedValueOnce({ code: "invalid_certificate" })
+      .mockResolvedValue({ ...connected, active: null });
+    if (tlsReport) {
+      const active = connected.active!;
+      const report = {
+        ...active.report,
+        compatibilityVerified: false,
+        supportedOperations: [],
+        ...tlsReport,
+      };
+      vi.mocked(desktopApi.check).mockResolvedValueOnce({
+        ...connected,
+        reports: [report],
+        active: { ...active, scope: null, report },
+      });
+    }
+    vi.mocked(desktopApi.check).mockResolvedValueOnce(connected);
+    vi.mocked(desktopApi.defaultScope).mockResolvedValueOnce(
+      connected.active!.scope!,
+    );
+    vi.mocked(desktopApi.selectScope).mockResolvedValueOnce(connected);
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(
+      await screen.findByRole("button", {
+        name: /Connect an existing service/,
+      }),
+    );
+    const dialog = within(
+      screen.getByRole("dialog", { name: "Connect service" }),
+    );
+    const address = dialog.getByLabelText("Server address");
+    expect(
+      dialog.queryByRole("button", { name: "Advanced settings" }),
+    ).toBeNull();
+    await user.type(dialog.getByLabelText("Connection name"), "Memory service");
+    fireEvent.change(address, { target: { value: httpsEndpoint } });
+    await user.type(dialog.getByLabelText("Credential"), "fixture-token");
+    await user.selectOptions(
+      dialog.getByRole("combobox", { name: "Verified compatibility profile" }),
+      "qualified",
+    );
+    const advanced = dialog.getByRole("button", { name: "Advanced settings" });
+    expect(advanced.getAttribute("aria-expanded")).toBe("false");
+    expect(
+      dialog.queryByRole("textbox", { name: "CA certificate (PEM, optional)" }),
+    ).toBeNull();
+    await user.click(advanced);
+    const caField = dialog.getByRole<HTMLTextAreaElement>("textbox", {
+      name: "CA certificate (PEM, optional)",
+    });
+    await user.type(caField, "invalid certificate");
+    await user.click(advanced);
+    const connect = dialog.getByRole("button", { name: "Confirm and connect" });
+    await user.click(connect);
+
+    expect(desktopApi.save).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ caPem: "invalid certificate" }),
+    );
+    expect(desktopApi.check).not.toHaveBeenCalled();
+    expect(await dialog.findByRole("alert")).toHaveProperty(
+      "textContent",
+      "The CA certificate is invalid or contains a private key.",
+    );
+    expect(advanced.getAttribute("aria-expanded")).toBe("true");
+    expect(caField.getAttribute("aria-invalid")).toBe("true");
+    expect(caField.value).toBe("invalid certificate");
+    await waitFor(() => expect(document.activeElement).toBe(caField));
+
+    fireEvent.change(caField, { target: { value: certificate } });
+    if (!tlsReport) {
+      fireEvent.change(address, { target: { value: retryEndpoint } });
+      expect(
+        dialog.queryByRole("button", { name: "Advanced settings" }),
+      ).toBeNull();
+    }
+    await user.click(connect);
+
+    expect(desktopApi.save).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        endpoint: retryEndpoint,
+        caPem: tlsReport ? certificate : null,
+      }),
+    );
+    expect(desktopApi.check).toHaveBeenCalledWith("memory-service", true);
+    if (tlsReport) {
+      expect(
+        await dialog.findByText("Certificate or hostname verification failed."),
+      ).toBeTruthy();
+      expect(desktopApi.defaultScope).not.toHaveBeenCalled();
+      expect(caField.value).toBe(certificate);
+      await user.clear(caField);
+      await user.click(connect);
+      expect(desktopApi.save).toHaveBeenNthCalledWith(
+        3,
+        expect.objectContaining({
+          id: "memory-service",
+          revision: 1,
+          caPem: null,
+        }),
+      );
+    }
+    expect(
+      await screen.findByRole("button", {
+        name: /Current memory space: Original space/,
+      }),
+    ).toBeTruthy();
   },
 );
 
@@ -929,6 +1105,121 @@ test("uses the native retry handle when Home starts during an outage", async () 
   expect(desktopApi.retryConnection).toHaveBeenCalledWith(active.generation);
   expect(desktopApi.check).not.toHaveBeenCalled();
   expect(screen.getByRole("button", { name: "Retry read" })).toBeTruthy();
+});
+
+test("offers a connection action when a saved service is unavailable at startup", async () => {
+  globalThis.localStorage.setItem("desktop-language", "en");
+  const saved = connectedMemoryState();
+  const active = saved.active!;
+  const report = {
+    ...active.report,
+    liveness: {
+      value: null,
+      error: { code: "network" as const, requestId: null, dispatched: false },
+    },
+    compatibilityVerified: false,
+    supportedOperations: [],
+  };
+  globalThis.localStorage.setItem("active-connection-id", active.connectionId);
+  vi.mocked(desktopApi.state).mockResolvedValueOnce({
+    ...saved,
+    generation: 0,
+    reports: [],
+    active: null,
+  });
+  vi.mocked(desktopApi.check).mockResolvedValueOnce({
+    ...saved,
+    reports: [report],
+    active: { ...active, report, scope: null },
+  });
+
+  const user = userEvent.setup();
+  render(<App />);
+
+  await user.click(
+    await screen.findByRole("button", { name: /Connect an existing service/ }),
+  );
+  expect(screen.getByRole("dialog", { name: "Connect service" })).toBeTruthy();
+  expect(
+    screen.queryByRole("heading", { name: "Choose a memory space" }),
+  ).toBeNull();
+});
+
+test("clears an invalidation error after reconnecting through Quick Connect", async () => {
+  globalThis.localStorage.setItem("desktop-language", "en");
+  const connected = connectedMemoryState();
+  const active = connected.active!;
+  active.report.supportedOperations.push("get_stats");
+  connected.compatibilityProfiles = [
+    {
+      id: "qualified",
+      serverCommit: "fixture",
+      contractSha256,
+      artifactSha256: "fixture",
+      operations: [],
+    },
+  ];
+  const disconnected = {
+    ...connected,
+    generation: 2,
+    reports: [],
+    active: null,
+  };
+  const replacement = {
+    ...connected.profiles[0],
+    id: "replacement-service",
+    name: "Replacement service",
+  };
+  const saved = {
+    ...disconnected,
+    profiles: [...connected.profiles, replacement],
+  };
+  const report = { ...active.report, connectionId: replacement.id };
+  const reconnected = {
+    ...saved,
+    generation: 3,
+    reports: [report],
+    active: { ...active, connectionId: replacement.id, generation: 3, report },
+  };
+  vi.mocked(desktopApi.state)
+    .mockResolvedValueOnce(connected)
+    .mockResolvedValueOnce(disconnected);
+  vi.mocked(desktopApi.stats)
+    .mockRejectedValueOnce({ code: "stale_context" })
+    .mockResolvedValue(homeStatistics(active.scope!.scope_id));
+  vi.mocked(desktopApi.save).mockResolvedValueOnce(saved);
+  vi.mocked(desktopApi.check).mockResolvedValueOnce({
+    ...reconnected,
+    active: { ...reconnected.active, scope: null },
+  });
+  vi.mocked(desktopApi.defaultScope).mockResolvedValueOnce(active.scope!);
+  vi.mocked(desktopApi.selectScope).mockResolvedValueOnce(reconnected);
+
+  const user = userEvent.setup();
+  render(<App />);
+  const staleMessage =
+    "The connection or scope changed. Try the operation again.";
+  expect(await screen.findByText(staleMessage)).toBeTruthy();
+  await user.click(
+    screen.getByRole("button", { name: /Connect an existing service/ }),
+  );
+  const dialog = within(
+    screen.getByRole("dialog", { name: "Connect service" }),
+  );
+  await user.type(dialog.getByLabelText("Connection name"), replacement.name);
+  await user.type(dialog.getByLabelText("Credential"), "fixture-token");
+  await user.selectOptions(
+    dialog.getByRole("combobox", { name: "Verified compatibility profile" }),
+    "qualified",
+  );
+  await user.click(dialog.getByRole("button", { name: "Confirm and connect" }));
+
+  expect(
+    await screen.findByRole("button", {
+      name: "Current memory space: Original space",
+    }),
+  ).toBeTruthy();
+  expect(screen.queryByText(staleMessage)).toBeNull();
 });
 
 test("restores a saved service directly into its default space", async () => {
