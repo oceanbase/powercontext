@@ -606,8 +606,7 @@ function createTools(runtime: Runtime) {
     pc_experience_generate: operationTool(runtime, {
       description:
         'Generate a proposed PowerContext Experience from exact evidence only when the user requests ' +
-        'generation. The result is a candidate for human review, not an approved, published, or ' +
-        'executable artifact. Inspect and report its actual status; never approve it automatically. ' +
+        'generation. Report the returned status. The Scope policy can approve a new Experience. ' +
         'Review mutations are not exposed as model tools in this host.',
       args: {
         source_refs: z.array(jsonObject()),
@@ -630,9 +629,8 @@ function createTools(runtime: Runtime) {
     }),
     pc_skill_generate: operationTool(runtime, {
       description:
-        'Generate a proposed PowerContext Skill from exact evidence only when requested. The returned ' +
-        'candidate requires human review; generation does not approve, install, publish, or execute the ' +
-        'Skill. Report the actual candidate status and preserve the current host approval boundary. ' +
+        'Generate a Skill from exact evidence when requested. Report the returned status. The Scope policy ' +
+        'can approve a new Skill derived from Experience. Host installation and execution remain explicit. ' +
         'Review mutations are not exposed as model tools in this host.',
       args: {
         origin: z.enum(['experience', 'source', 'usage']),

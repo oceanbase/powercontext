@@ -94,7 +94,7 @@ POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL=openai-codex:<model-name>
 | Memory | 普通 Source 已采集、Generation 可用、Memory 处理调度启用 |
 | Topic Memory | 有可归纳的 Source、Generation 满足 Topic 的配置要求、Topic 调度启用 |
 | Profile | Generation 和 Profile 调度启用，且目标 Scope 的生成策略已启用 |
-| Experience | 具有任务结果语义的 `task-outcome` Source；产生待审候选，不自动批准 |
+| Experience | 具有任务结果语义的 `task-outcome` Source；产生候选，默认进入人工审核 |
 | Skill | 按需触发生成；没有“聊一句就自动生成 Skill”的固定调度 |
 | 语义检索 | Embedding 可用、模型与已有向量 Profile/维度一致 |
 
