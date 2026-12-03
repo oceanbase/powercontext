@@ -674,6 +674,50 @@ DSH 会把这些请求头发给处理该请求的任何 provider，包括它直�
 DSH 之后的请求会再次发送它们，因此 Core 会拒绝这些请求。gateway 只从工具结果中移除插件块，
 在 Responses 路由上还会从 developer 消息中移除；插件的快照是用户消息。
 
+### 按会话选择 gateway：模型路由
+
+上面的做法对 DSH 的所有模型生效。如果只想让一部分会话经过 gateway，可以让插件把 gateway 登记为一条模型路由，
+并保留插件的默认设置。启动 DSH 前设置 gateway 的地址和可选的模型：
+
+```bash
+export POWERCONTEXT_DSH_GATEWAY_URL=http://127.0.0.1:8787/gateway/v1
+export POWERCONTEXT_DSH_GATEWAY_MODELS=approved-model
+export POWERCONTEXT_DSH_GATEWAY_API_KEY_ENV=PC_GATEWAY_KEY
+dsh web
+```
+
+插件 patch 配置 `gateway`（`baseUrl`、`api`、`apiKeyEnv`、`models`）的作用相同，环境变量优先。
+`api` 默认是 `openai-responses`，也可以设为 `openai-completions`。
+gateway 本身仍按[配置 gateway](#配置-gateway)运行，`PC_GATEWAY_KEY` 的导出方式与上文相同。
+
+插件通过 DSH 的设置服务把 `powercontext-gateway` 写入该 profile 的 `llm-pi-ai` provider，并保留已有的 provider，
+模型选择器中随后出现 **PowerContext gateway**。没有设置服务的 profile（例如 headless）不会自动登记，
+请按[让 DSH 指向 gateway](#让-dsh-指向-gateway)手工声明同名的 provider。
+
+插件按每一步所选的模型决定自己的行为：
+
+| 行为 | 模型在 `powercontext-gateway` 路由上 | 其他模型 |
+| --- | --- | --- |
+| 插件的提示词时召回和提示词采集 | 关闭，由 gateway 完成 | 不变 |
+| PowerContext 的 MCP 工具 | 对该 Agent 隐藏 | 不变 |
+| 系统提示中的 PowerContext 使用指引 | 省略 | 不变 |
+| [只读桌宠记忆服务](#只读桌宠记忆服务) | 对该会话返回 `unavailable` | 不变 |
+| gateway 请求头 | 发送 | 不发送 |
+
+在这条路由上，插件把为会话解析出的 Scope 放在 `X-PowerContext-Scope-ID` 中发送，
+gateway 因此在与 `/pc` 命令相同的 Scope 中准备和采集，而不是使用 `PC_GATEWAY_DEFAULT_SCOPE`。
+Scope 解析失败、超时或没有结果时，插件为该请求发送 `X-PowerContext-Turn: internal`：
+gateway 只转发请求，这一轮不使用记忆，也不会落入 gateway 的默认 Scope。
+
+已知限制：
+
+- `powercontext-project-context` Skill 在这条路由上仍然可见，DSH 没有按会话隐藏 Skill 的接口。
+  它描述的 MCP 工具在这条路由上不可用，请改用 `/pc` 命令。
+- DSH 在一步的前置钩子之前就确定了这一步的工具集。会话中途切换模型后，第一步可能仍沿用切换前的工具可见性。
+- 插件召回过上下文的会话不能切换到这条路由，原因同上文；请新建会话。
+- DSH 没有插件卸载钩子。移除插件前先在会话中运行 `/pc route remove`，
+  否则 `powercontext-gateway` 会留在模型选择器中。只要插件仍然安装并配置了 gateway 地址，下次启动时会重新登记这条路由。
+
 ### 配置 gateway
 
 以组合部署（`PC_GATEWAY_CORE_UDS`）运行 gateway，它默认注入带有会话标识的请求。设置：
@@ -733,7 +777,7 @@ powercontext setup dsh --remove --profile desktop
 其他链接仍指向的 checkout 会保留：任一 DSH profile（包括当前 profile）中的其他 package、OpenCode TUI 配置中的条目，
 或用 `--source` 指向它的 Codex、Claude Code marketplace。
 无法读取其他 Agent 的配置时，checkout 也会保留，结果会说明保留的原因。
-该 profile 的 `cordis.patch.yml` 和 dsh-pet 记忆状态会保留。
+该 profile 的 `cordis.patch.yml` 和 dsh-pet 记忆状态会保留，其中包括插件登记的 `powercontext-gateway` [模型路由](#按会话选择-gateway模型路由)；移除前先运行 `/pc route remove`。
 从 Desktop profile 移除插件前，请完全退出 DSH Desktop。
 
 只要还有其他 profile 注册了插件，共享的 Skill、已保存的凭据和连接就会保留，结果会列出这些 profile 和移除它们的命令。
@@ -754,6 +798,10 @@ powercontext setup dsh --remove --profile desktop
 | `POWERCONTEXT_DSH_AUTHORIZATION` | 未设置 | MCP 与生命周期 HTTP 请求使用的完整 `Bearer <token>` header |
 | `POWERCONTEXT_DSH_PROMPT_RECALL` | `true` | 每次模型调用前准备并添加上下文，并提供桌宠记忆服务；`false` 把提示词时上下文交给 gateway，并发送 gateway 会话请求头和 internal 轮次请求头 |
 | `POWERCONTEXT_DSH_CAPTURE_PROMPTS` | `true` | 把用户提示词采集为 Source 证据 |
+| `POWERCONTEXT_DSH_GATEWAY_URL` | 未设置 | gateway 的 API 根地址；设置后插件登记 `powercontext-gateway` [模型路由](#按会话选择-gateway模型路由) |
+| `POWERCONTEXT_DSH_GATEWAY_MODELS` | 未设置 | 路由提供的模型名，用逗号分隔 |
+| `POWERCONTEXT_DSH_GATEWAY_API` | `openai-responses` | 路由使用的协议，也可以是 `openai-completions` |
+| `POWERCONTEXT_DSH_GATEWAY_API_KEY_ENV` | 未设置 | DSH 用作 gateway 访问密钥的凭据名，不是密钥本身 |
 | `POWERCONTEXT_DSH_FLUSH_ON_CAPTURE` | `false` | 采集后等待 Source 处理 |
 
 `timeoutMs`、`requestTimeoutMs`、`maxBytes` 和 `flushMaxCalls` 是插件 patch 配置。Server 不可用时，召回和采集会降级；修改这些变量后需要重启 `dsh web`。
@@ -786,7 +834,7 @@ CAS、不自动重放写入。具体步骤见 [协议升级](../operate/atomic-m
 
 宿主插件提供可选 Cordis 服务 `powercontextCompanionMemory`，协议为
 `powercontext.companion-memory.v1`。同一宿主内受信任的插件可以通过 `ctx.get()` 软查询，
-不增加 Server HTTP 路由，也不暴露凭据或原始客户端。[关闭提示词召回](#把提示词时上下文交给-gateway)时，插件不提供这个服务。
+不增加 Server HTTP 路由，也不暴露凭据或原始客户端。[关闭提示词召回](#把提示词时上下文交给-gateway)时，插件不提供这个服务；会话的模型在 [`powercontext-gateway` 路由](#按会话选择-gateway模型路由)上时，它对该会话返回 `unavailable`。
 
 `prepare({ sessionId, query?, maxBytes?, signal?, traceContext? })` 从真实宿主会话读取工作目录，复用运行中插件的
 客户端、认证、传输策略和 Scope 覆盖设置。必须有持久的 DSH 工作区绑定或显式 Scope，

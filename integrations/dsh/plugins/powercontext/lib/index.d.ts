@@ -16,6 +16,20 @@
 
 import { Context } from "@deepseek-ai/cordis";
 
+//#region src/gateway-route.d.ts
+interface GatewayRouteConfig {
+  /** Gateway API root, for example `http://127.0.0.1:8787/gateway/v1`. */
+  baseUrl: string;
+  api?: 'openai-responses' | 'openai-completions';
+  /** Name of the credential DSH sends as the bearer token; never the key itself. */
+  apiKeyEnv?: string;
+  models: ReadonlyArray<{
+    id: string;
+    contextWindow?: number;
+    maxTokens?: number;
+  }>;
+}
+//#endregion
 //#region src/config.d.ts
 interface PluginConfig {
   contextAssembly?: Record<string, unknown>;
@@ -35,6 +49,8 @@ interface PluginConfig {
   ownerLocal?: boolean;
   updateChannel?: 'stable' | 'preview';
   updateHold?: boolean;
+  /** Offer the PowerContext gateway as a model route; its sessions leave recall, capture and tools to the gateway. */
+  gateway?: GatewayRouteConfig;
 }
 //#endregion
 //#region src/trace-context.d.ts

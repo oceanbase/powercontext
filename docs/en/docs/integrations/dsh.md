@@ -780,6 +780,55 @@ keeps that context in its history, and DSH resends it with later requests, so Co
 a plugin block only from a tool result, and on the Responses route also from a developer message; the plugin's
 snapshot is a user message.
 
+### Choose the gateway per session: the model route
+
+The steps above apply to every model DSH uses. To send only some sessions through the gateway, let the plugin
+register the gateway as a model route and keep the plugin's defaults. Before starting DSH, set the gateway address
+and the models to offer:
+
+```bash
+export POWERCONTEXT_DSH_GATEWAY_URL=http://127.0.0.1:8787/gateway/v1
+export POWERCONTEXT_DSH_GATEWAY_MODELS=approved-model
+export POWERCONTEXT_DSH_GATEWAY_API_KEY_ENV=PC_GATEWAY_KEY
+dsh web
+```
+
+The plugin patch setting `gateway` (`baseUrl`, `api`, `apiKeyEnv`, `models`) does the same; the environment wins.
+`api` defaults to `openai-responses` and can be set to `openai-completions`. The gateway itself still runs as
+described in [Configure the gateway](#configure-the-gateway), and `PC_GATEWAY_KEY` is exported as above.
+
+Through DSH's settings service the plugin writes `powercontext-gateway` into the profile's `llm-pi-ai` providers
+and keeps the providers already there; the model selector then offers **PowerContext gateway**. A profile without
+the settings service, such as headless, is not registered automatically: declare a provider of the same name by hand
+as in [Point DSH at the gateway](#point-dsh-at-the-gateway).
+
+The plugin decides its behavior from the model selected for each step:
+
+| Behavior | Model on the `powercontext-gateway` route | Other models |
+| --- | --- | --- |
+| The plugin's prompt-time recall and prompt capture | Off; the gateway does both | Unchanged |
+| PowerContext MCP tools | Hidden from that Agent | Unchanged |
+| PowerContext guidance in the system prompt | Omitted | Unchanged |
+| [Read-only companion memory service](#read-only-companion-memory-service) | `unavailable` for that session | Unchanged |
+| Gateway headers | Sent | Not sent |
+
+On this route the plugin sends the Scope it resolved for the session in `X-PowerContext-Scope-ID`, so the gateway
+prepares and captures in the same Scope as the `/pc` commands instead of `PC_GATEWAY_DEFAULT_SCOPE`. When Scope
+resolution fails, times out, or finds nothing, the plugin sends `X-PowerContext-Turn: internal` for that request:
+the gateway only forwards it, the turn uses no memory, and nothing reaches the gateway's default Scope.
+
+Known limits:
+
+- The `powercontext-project-context` Skill stays visible on this route; DSH has no interface to hide a Skill per
+  session. The MCP tools it describes are unavailable on the route, so use the `/pc` commands.
+- DSH fixes a step's tool set before that step's pre-step hook. After the model changes in the middle of a session,
+  the first step may still have the previous tool visibility.
+- A session in which the plugin recalled context cannot move to this route, for the reason given above; start a new
+  session.
+- DSH has no hook that runs when a plugin is removed. Run `/pc route remove` in a session before removing the
+  plugin; otherwise `powercontext-gateway` stays in the model selector. While the plugin stays installed with a
+  gateway address configured, it registers the route again at the next start.
+
 ### Configure the gateway
 
 Run the gateway in a combined deployment (`PC_GATEWAY_CORE_UDS`), which injects requests that carry a conversation by
@@ -840,7 +889,9 @@ Removal applies to the saved profile, or to the profile that `--profile` selects
 any source checkout that setup cloned. A checkout that anything else still links to stays: another package in any DSH
 profile, including this one, an entry in OpenCode's TUI config, or a Codex or Claude Code marketplace set up with
 `--source` pointing into it. So does any checkout while another agent's configuration can't be read, and the result
-names what kept it. The profile's `cordis.patch.yml` and the dsh-pet memory state stay. Fully quit DSH Desktop before
+names what kept it. The profile's `cordis.patch.yml` and the dsh-pet memory state stay, including a
+`powercontext-gateway` [model route](#choose-the-gateway-per-session-the-model-route) the plugin registered; run
+`/pc route remove` before removing. Fully quit DSH Desktop before
 removing the plugin from its profile.
 
 While another profile still registers the plugin, the shared Skill, the stored credential, and the saved connection
@@ -861,6 +912,10 @@ with `--dsh-command /path/to/Desktop/resources/runtime/cli/bin/dsh` (`dsh.cmd` o
 | `POWERCONTEXT_DSH_AUTHORIZATION` | unset | Complete `Bearer <token>` header for MCP and lifecycle HTTP requests |
 | `POWERCONTEXT_DSH_PROMPT_RECALL` | `true` | Prepare and add context before each model step and provide the companion memory service; `false` leaves prompt-time context to the gateway and sends the gateway conversation and internal-turn headers |
 | `POWERCONTEXT_DSH_CAPTURE_PROMPTS` | `true` | Capture user prompts as Source evidence |
+| `POWERCONTEXT_DSH_GATEWAY_URL` | unset | The gateway's API root; when set, the plugin registers the `powercontext-gateway` [model route](#choose-the-gateway-per-session-the-model-route) |
+| `POWERCONTEXT_DSH_GATEWAY_MODELS` | unset | Model names the route offers, separated by commas |
+| `POWERCONTEXT_DSH_GATEWAY_API` | `openai-responses` | Protocol of the route; `openai-completions` is also accepted |
+| `POWERCONTEXT_DSH_GATEWAY_API_KEY_ENV` | unset | Name of the credential DSH uses as the gateway access key, not the key itself |
 | `POWERCONTEXT_DSH_FLUSH_ON_CAPTURE` | `false` | Wait for Source processing after capture |
 
 `timeoutMs`, `requestTimeoutMs`, `maxBytes`, and `flushMaxCalls` are plugin patch settings. Server unavailability fails open for recall and capture; restart `dsh web` after changing these variables.
@@ -889,7 +944,8 @@ See [Connect to a remote Server](../operate/connect-remote-server.md) for setup 
 The host plugin provides the optional Cordis service `powercontextCompanionMemory`, with protocol
 `powercontext.companion-memory.v1`. Trusted sibling plugins can soft-look it up with `ctx.get()`;
 it adds no Server HTTP endpoint and does not expose credentials or the raw client. The plugin does not provide it
-while [prompt recall is off](#leave-prompt-time-context-to-the-gateway).
+while [prompt recall is off](#leave-prompt-time-context-to-the-gateway), and it returns `unavailable` for a session
+whose model is on the [`powercontext-gateway` route](#choose-the-gateway-per-session-the-model-route).
 
 `prepare({ sessionId, query?, maxBytes?, signal?, traceContext? })` resolves the actual host session working directory
 and uses the running plugin's client, authentication, transport policy and Scope override. A durable DSH
