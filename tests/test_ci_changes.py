@@ -48,6 +48,20 @@ RULES = tomllib.loads((ROOT / ".github/ci-paths.toml").read_text(encoding="utf-8
         (["tests/native/test_install_sources.py"], {"tests", "native", "packaging"}),
         (["tests/e2e/test_blog_site.py"], {"website", "tests"}),
         (["AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md"], set()),
+        ([".github/workflows/AGENTS.md"], set()),
+        ([".github/ci-examples/README.md"], set()),
+        (
+            [
+                "AGENTS.md",
+                ".github/workflows/AGENTS.md",
+                ".github/ci-examples/README.md",
+                "docs/en/development/ci-scope.md",
+                "docs/zh/development/ci-scope.md",
+            ],
+            {"website", "docs_tests"},
+        ),
+        ([".github/workflows/AGENTS.md", ".github/workflows/gateway.yml"], {"gateway"}),
+        ([".github/ci-examples/README.md", "integrations/opencode/package.json"], {"tests", "opencode"}),
         (["deploy/helm/powercontext/templates/deployments.yaml"], {"helm"}),
         (["deploy/helm/powercontext/README.md"], {"helm"}),
         (["tests/test_helm_chart.py"], {"tests", "helm"}),
@@ -177,6 +191,8 @@ def test_pr_selects_affected_suites(paths: list[str], expected: set[str]) -> Non
         ".github/ci-paths.toml",
         "tests/e2e/conftest.py",
         "new-component/code.py",
+        ".github/workflows/new-workflow.yml",
+        ".github/ci-examples/new-example.yml",
     ],
 )
 def test_shared_or_unclassified_changes_run_every_suite(path: str) -> None:
@@ -264,6 +280,29 @@ def run_selector(repository: Path, event: str, base: str = "", head: str = "") -
     )
     outputs = dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines())
     return json.loads(outputs["suites"])
+
+
+@pytest.mark.parametrize("event", ["pull_request", "push"])
+@pytest.mark.parametrize(
+    ("extra_paths", "expected_suites", "extra_jobs"),
+    [
+        ([], set(), set()),
+        (
+            ["docs/en/development/ci-scope.md", "docs/zh/development/ci-scope.md"],
+            {"website", "docs_tests"},
+            {"check-website", "docs-tests", "website-link-validation-windows"},
+        ),
+    ],
+)
+def test_guidance_cli_keeps_only_required_checks(repository, event, extra_paths, expected_suites, extra_jobs):
+    base = git(repository, "rev-parse", "HEAD")
+    head = commit(repository, "AGENTS.md", ".github/workflows/AGENTS.md", ".github/ci-examples/README.md", *extra_paths)
+
+    selected = run_selector(repository, event, base, head)
+
+    assert {suite for suite, enabled in selected.items() if enabled} == expected_suites
+    outputs = dict(line.split("=", 1) for line in (repository / "outputs.txt").read_text().splitlines())
+    assert set(json.loads(outputs["required-jobs"])) == {"quality", "upgrade-release-gate"} | extra_jobs
 
 
 @pytest.mark.parametrize(
