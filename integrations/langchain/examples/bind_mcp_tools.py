@@ -15,9 +15,10 @@
 """Bind the PowerContext Server's MCP tools to a LangChain model on the OpenAI Responses API.
 
 The example lists the tool catalog of a running Server over MCP, binds every tool to ``ChatOpenAI`` with its JSON
-Schema unchanged, and answers one prompt, executing the MCP tools the model calls. The tools are bound with
-``strict=False``: when ``strict`` is left out, the Responses API applies strict mode to each function tool and can
-fail a request that carries the full catalog. Run it against a Server started with ``powercontext server run``::
+Schema unchanged, and answers one prompt, executing the MCP tools the model calls. The tools are bound through
+``mcp_tool_definitions``, which marks each one non-strict: when ``strict`` is left out, the Responses API applies
+strict mode to each function tool and can fail a request that carries the full catalog. Run it against a Server
+started with ``powercontext server run``::
 
     OPENAI_API_KEY=sk-... uv run --with langchain-openai --with mcp python \
         integrations/langchain/examples/bind_mcp_tools.py "Which PowerContext Scope is the default?"
@@ -40,17 +41,14 @@ from langchain_openai import ChatOpenAI
 from mcp import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
 from mcp.types import TextContent, Tool
+from powercontext_langchain import mcp_tool_definitions
 
 MAX_MODEL_CALLS = 8
 
 
 def bind_mcp_tools(model: ChatOpenAI, tools: Sequence[Tool]) -> Runnable[LanguageModelInput, AIMessage]:
     """Bind MCP tools as non-strict function tools that keep the Server's input schemas."""
-    definitions = [
-        {"name": tool.name, "description": tool.description or "", "parameters": tool.inputSchema} for tool in tools
-    ]
-    # The default strict=None omits the field, and the Responses API then treats every tool as strict.
-    return model.bind_tools(definitions, strict=False)
+    return model.bind_tools(mcp_tool_definitions(tools))
 
 
 async def answer(session: ClientSession, model: ChatOpenAI, prompt: str) -> str:

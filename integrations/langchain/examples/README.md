@@ -5,12 +5,13 @@ Runnable examples for LangChain applications that use a PowerContext Server.
 ## `bind_mcp_tools.py`
 
 Binds the Server's MCP tool catalog to `ChatOpenAI(use_responses_api=True)` and answers one prompt, executing the MCP
-tools the model calls. The tools are bound with `strict=False`, which keeps every input schema unchanged. With the
-default `strict=None`, LangChain leaves `strict` out of the request, the Responses API applies strict mode to each
-function tool, and a request that carries the full catalog can fail.
+tools the model calls. The tools are bound through `mcp_tool_definitions` from `powercontext-langchain`, which sends
+each one with `strict: false` and its input schema unchanged. By default LangChain leaves `strict` out of the request,
+the Responses API applies strict mode to each function tool, and a request that carries the full catalog can fail.
 
 The example is independent of `PowerContextMiddleware`, which does not register MCP tools. It needs a running Server
-(`powercontext server run`), `langchain-openai`, the `mcp` client, and an API key read from the environment:
+(`powercontext server run`), `powercontext-langchain`, `langchain-openai`, the `mcp` client, and an API key read from
+the environment:
 
 ```bash
 OPENAI_API_KEY=sk-... uv run --with langchain-openai --with mcp python \
