@@ -52,6 +52,7 @@ try {
     const target = args.values['scope-id']
     binding = { action, status: 'unknown' }
     let clearedAny = false
+    let completed = 0
     let savedScopeId
     for (const currentKey of keys) {
       let response
@@ -61,7 +62,7 @@ try {
             key: currentKey, ...(action === 'bind' ? { scope_id: target } : {}),
           }, signal)
       } catch (error) {
-        if (/^http_4\d\d$/u.test(error?.message ?? '')) binding.status = 'rejected'
+        if (completed === 0 && /^http_4\d\d$/u.test(error?.message ?? '')) binding.status = 'rejected'
         throw error
       }
       if (response.status !== 200 || action === 'bind' && (response.body.scope_id !== target ||
@@ -71,6 +72,7 @@ try {
       }
       if (action === 'bind') savedScopeId = response.body.scope_id
       else clearedAny = clearedAny || response.body.cleared
+      completed += 1
     }
     binding = action === 'bind' ? { action, status: 'saved', scope_id: savedScopeId } : {
       action, status: clearedAny ? 'cleared' : 'absent', cleared: clearedAny,

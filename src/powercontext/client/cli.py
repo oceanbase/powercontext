@@ -54,6 +54,7 @@ from powercontext.client.session_import import (
     SUPPORTED_SESSION_IMPORT_HOSTS,
     SessionImportError,
     SessionImportResult,
+    best_effort_workspace_identity,
 )
 from powercontext.client.session_import import (
     import_sessions as run_session_import,
@@ -160,9 +161,7 @@ from powercontext.http._generated.models import (
 )
 from powercontext_integration_lifecycle.git_worktree import (
     SHARED_WORKSPACE_INTEGRATION,
-    _darwin_canonical_path,
     describe_workspace_root,
-    normalize_windows_real_path,
     real_workspace_path,
     workspace_identity,
     workspace_locations,
@@ -367,39 +366,6 @@ _HOST_WORKSPACE_INTEGRATIONS = (
 )
 
 
-def _best_effort_canonical_path(path: str) -> tuple[str, bool]:
-    """Resolve ``path`` on disk when it exists, or canonicalize its deepest existing ancestor for offline cleanup."""
-
-    existing = real_workspace_path(path)
-    if existing is not None:
-        return existing, True
-    current = os.path.realpath(os.path.expanduser(path))
-    tail: list[str] = []
-    while True:
-        if os.path.isdir(current):
-            try:
-                canon = _darwin_canonical_path(current)
-            except OSError:
-                canon = current
-            combined = os.path.join(canon, *tail) if tail else canon
-            return normalize_windows_real_path(combined), False
-        parent = os.path.dirname(current)
-        if parent == current:
-            combined = os.path.join(current, *tail) if tail else current
-            return normalize_windows_real_path(combined), False
-        tail.insert(0, os.path.basename(current))
-        current = parent
-
-
-def _best_effort_workspace_identity(path: str) -> tuple[str | None, str, bool]:
-    canonical, exists = _best_effort_canonical_path(path)
-    try:
-        digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-    except UnicodeEncodeError:
-        return None, canonical, exists
-    return digest, canonical, exists
-
-
 def _legacy_host_workspace_external_id(path: str, integration: str) -> str:
     expanded = os.path.expanduser(path)
     if integration in _RESOLVED_CWD_WORKSPACE_INTEGRATIONS:
@@ -415,12 +381,12 @@ def _legacy_host_workspace_external_id(path: str, integration: str) -> str:
 
 def _legacy_host_clear_external_ids(path: str, integration: str) -> list[str]:
     ids = [_legacy_host_workspace_external_id(path, integration)]
+    if integration == "zcode":
+        lexical_id = hashlib.sha256(os.path.abspath(os.path.expanduser(path)).encode("utf-8")).hexdigest()
+        if lexical_id not in ids:
+            ids.append(lexical_id)
     if integration not in _RESOLVED_CWD_WORKSPACE_INTEGRATIONS:
-        canon, _exists = _best_effort_canonical_path(path)
-        try:
-            canon_id = hashlib.sha256(canon.encode("utf-8")).hexdigest()
-        except UnicodeEncodeError:
-            canon_id = None
+        canon_id, _canon, _exists = best_effort_workspace_identity(path)
         if canon_id is not None and canon_id not in ids:
             ids.append(canon_id)
     return ids
@@ -507,7 +473,7 @@ def _resolve_clear_cwd_binding_target(
         canonical_root = existing_root
         exists = True
     else:
-        shared_id, canonical_root, exists = _best_effort_workspace_identity(str(cwd))
+        shared_id, canonical_root, exists = best_effort_workspace_identity(str(cwd))
         root_source = "missing_directory"
     clear_keys = (
         [_binding_key(SHARED_WORKSPACE_INTEGRATION, _BINDING_KIND_WORKSPACE, shared_id)]
@@ -733,12 +699,18 @@ def clear_scope_binding(
     cwd: Annotated[
         Path | None,
         typer.Option(
-            help="Workspace directory to clear (clears shared and, when --integration names a host, its own)."
+            help=(
+                "Workspace directory to clear. Without --integration, clears the shared binding and every derivable "
+                "legacy host workspace binding. Pass --integration shared for shared only, or --integration <host> "
+                "for shared and that host's."
+            )
         ),
     ] = None,
     integration: Annotated[
         str | None,
-        typer.Option(help="Binding integration name (defaults to 'shared' with --cwd, else 'opencode')."),
+        typer.Option(
+            help="Binding integration name. With --cwd, narrows what is cleared; without --cwd, defaults to 'opencode'."
+        ),
     ] = None,
 ) -> None:
     """Clear one external integration or local workspace binding."""

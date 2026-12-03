@@ -2533,7 +2533,7 @@ function realWorkspacePath(directory) {
 	if (!directory) return void 0;
 	let expanded = directory;
 	if (expanded === "~" || expanded.startsWith("~/") || expanded.startsWith("~\\")) {
-		const home = process.env.HOME || process.env.USERPROFILE || homedir();
+		const home = homedir();
 		expanded = expanded === "~" ? home : join(home, expanded.slice(2));
 	}
 	const input = isAbsolute(expanded) ? expanded : process.cwd() + sep + expanded;
@@ -2559,7 +2559,7 @@ function guardedGitTop(directory, top) {
 	const dirReal = realWorkspacePath(directory);
 	if (dirReal !== void 0 && dirReal === topReal) return [top, "git_root"];
 	if (dirname(topReal) === topReal) return ["", "home_guard"];
-	const homeReal = realWorkspacePath(process.env.HOME || process.env.USERPROFILE || homedir());
+	const homeReal = realWorkspacePath(homedir());
 	if (homeReal !== void 0) {
 		let current = homeReal;
 		while (true) {

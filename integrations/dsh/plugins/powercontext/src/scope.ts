@@ -26,6 +26,8 @@ import {
 
 export const UNSCOPED_MESSAGE = 'PowerContext could not resolve the current Scope.'
 const GIT_TIMEOUT_MS = 500
+const SHARED_KEY_CACHE_LIMIT = 256
+const sharedKeys = new Map<string, ScopeBindingKey | undefined>()
 
 export type ScopeBindingKey = { integration: string; kind: string; external_id: string }
 
@@ -35,14 +37,25 @@ export function sessionCwd(cwd: string | undefined): string | undefined {
 }
 
 export function sharedWorkspaceBindingKey(cwd: string): ScopeBindingKey | undefined {
-  const [sharedRoot = cwd] = workspaceLocationsSync(cwd, false, GIT_TIMEOUT_MS)[0] ?? [cwd]
-  const externalId = workspaceIdentity(sharedRoot)
-  if (externalId === undefined) return undefined
-  return {
-    integration: SHARED_WORKSPACE_INTEGRATION,
-    kind: 'workspace',
-    external_id: externalId,
+  if (!sharedKeys.has(cwd)) {
+    if (sharedKeys.size >= SHARED_KEY_CACHE_LIMIT) {
+      const oldest = sharedKeys.keys().next().value
+      if (oldest !== undefined) sharedKeys.delete(oldest)
+    }
+    const [sharedRoot = cwd] = workspaceLocationsSync(cwd, false, GIT_TIMEOUT_MS)[0] ?? [cwd]
+    const externalId = workspaceIdentity(sharedRoot)
+    sharedKeys.set(
+      cwd,
+      externalId === undefined
+        ? undefined
+        : {
+            integration: SHARED_WORKSPACE_INTEGRATION,
+            kind: 'workspace',
+            external_id: externalId,
+          },
+    )
   }
+  return sharedKeys.get(cwd)
 }
 
 export function legacyWorkspaceBindingKey(cwd: string): ScopeBindingKey {
@@ -51,10 +64,6 @@ export function legacyWorkspaceBindingKey(cwd: string): ScopeBindingKey {
     kind: 'workspace',
     external_id: createHash('sha256').update(resolve(cwd)).digest('hex'),
   }
-}
-
-export function workspaceBindingKey(cwd: string): ScopeBindingKey | undefined {
-  return sharedWorkspaceBindingKey(cwd)
 }
 
 /** Return the workspace keys that resolution tries in order, shared before legacy at both checkout levels. */
@@ -76,7 +85,7 @@ export async function workspaceBindingKeys(cwd: string): Promise<ScopeBindingKey
 
 export function formatScopeRouting(scopeId: string, cwd?: string): string {
   const workspace = sessionCwd(cwd)
-  const bindingKey = workspace ? workspaceBindingKey(workspace) : undefined
+  const bindingKey = workspace ? sharedWorkspaceBindingKey(workspace) : undefined
   return [
     'PowerContext host Scope routing is authoritative for this DSH session.',
     `Use exactly this scope_id for every mcp__powercontext__ operation that accepts one: ${JSON.stringify(scopeId)}.`,

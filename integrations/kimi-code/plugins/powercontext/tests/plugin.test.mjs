@@ -665,3 +665,17 @@ test('an unconfirmed binding write stays unknown without retry and invalid works
   assert.equal(result.status, 'failed')
   assert.equal(f.requests.filter(item => item.path === '/v1/scope-bindings').length, 1)
 })
+
+test('a partial unbind failure after clearing shared keeps binding status unknown instead of rejected', async t => {
+  let clears = 0
+  const f = await fixture(t, {
+    '/v1/scope-bindings/clear': (_req, res) => {
+      clears += 1
+      if (clears === 1) { res.writeHead(200); res.end('{"cleared":true}'); return }
+      res.writeHead(429); res.end('{"error":{"code":"rate_limited"}}')
+    },
+  }, { scope_id: null })
+  const result = await f.scope('unbind')
+  assert.equal(result.status, 'failed')
+  assert.equal(result.binding.status, 'unknown')
+})

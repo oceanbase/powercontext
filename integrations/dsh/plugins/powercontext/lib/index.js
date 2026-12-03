@@ -2659,7 +2659,7 @@ function realWorkspacePath(directory) {
 	if (!directory) return void 0;
 	let expanded = directory;
 	if (expanded === "~" || expanded.startsWith("~/") || expanded.startsWith("~\\")) {
-		const home = process.env.HOME || process.env.USERPROFILE || homedir();
+		const home = homedir();
 		expanded = expanded === "~" ? home : join(home, expanded.slice(2));
 	}
 	const input = isAbsolute(expanded) ? expanded : process.cwd() + sep + expanded;
@@ -2685,7 +2685,7 @@ function guardedGitTop(directory, top) {
 	const dirReal = realWorkspacePath(directory);
 	if (dirReal !== void 0 && dirReal === topReal) return [top, "git_root"];
 	if (dirname(topReal) === topReal) return ["", "home_guard"];
-	const homeReal = realWorkspacePath(process.env.HOME || process.env.USERPROFILE || homedir());
+	const homeReal = realWorkspacePath(homedir());
 	if (homeReal !== void 0) {
 		let current = homeReal;
 		while (true) {
@@ -2833,19 +2833,27 @@ function realPath(path) {
 //#region src/scope.ts
 const UNSCOPED_MESSAGE = "PowerContext could not resolve the current Scope.";
 const GIT_TIMEOUT_MS = 500;
+const SHARED_KEY_CACHE_LIMIT = 256;
+const sharedKeys = /* @__PURE__ */ new Map();
 function sessionCwd(cwd) {
 	const value = cwd?.trim();
 	return value ? value : void 0;
 }
 function sharedWorkspaceBindingKey(cwd) {
-	const [sharedRoot = cwd] = workspaceLocationsSync(cwd, false, GIT_TIMEOUT_MS)[0] ?? [cwd];
-	const externalId = workspaceIdentity(sharedRoot);
-	if (externalId === void 0) return void 0;
-	return {
-		integration: SHARED_WORKSPACE_INTEGRATION,
-		kind: "workspace",
-		external_id: externalId
-	};
+	if (!sharedKeys.has(cwd)) {
+		if (sharedKeys.size >= SHARED_KEY_CACHE_LIMIT) {
+			const oldest = sharedKeys.keys().next().value;
+			if (oldest !== void 0) sharedKeys.delete(oldest);
+		}
+		const [sharedRoot = cwd] = workspaceLocationsSync(cwd, false, GIT_TIMEOUT_MS)[0] ?? [cwd];
+		const externalId = workspaceIdentity(sharedRoot);
+		sharedKeys.set(cwd, externalId === void 0 ? void 0 : {
+			integration: SHARED_WORKSPACE_INTEGRATION,
+			kind: "workspace",
+			external_id: externalId
+		});
+	}
+	return sharedKeys.get(cwd);
 }
 function legacyWorkspaceBindingKey(cwd) {
 	return {
@@ -2853,9 +2861,6 @@ function legacyWorkspaceBindingKey(cwd) {
 		kind: "workspace",
 		external_id: createHash("sha256").update(resolve(cwd)).digest("hex")
 	};
-}
-function workspaceBindingKey(cwd) {
-	return sharedWorkspaceBindingKey(cwd);
 }
 /** Return the workspace keys that resolution tries in order, shared before legacy at both checkout levels. */
 async function workspaceBindingKeys(cwd) {
@@ -2873,7 +2878,7 @@ async function workspaceBindingKeys(cwd) {
 }
 function formatScopeRouting(scopeId, cwd) {
 	const workspace = sessionCwd(cwd);
-	const bindingKey = workspace ? workspaceBindingKey(workspace) : void 0;
+	const bindingKey = workspace ? sharedWorkspaceBindingKey(workspace) : void 0;
 	return [
 		"PowerContext host Scope routing is authoritative for this DSH session.",
 		`Use exactly this scope_id for every mcp__powercontext__ operation that accepts one: ${JSON.stringify(scopeId)}.`,

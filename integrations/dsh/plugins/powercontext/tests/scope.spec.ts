@@ -118,7 +118,7 @@ describe('Scope binding', () => {
     }
   })
 
-  it('sends only its own key from a checkout whose Git directory is separate', async () => {
+    it('sends only its own key from a checkout whose Git directory is separate', async () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'pc-separate-')))
     try {
       const checkout = join(root, 'checkout')
@@ -132,6 +132,29 @@ describe('Scope binding', () => {
         { integration: 'shared', kind: 'workspace', external_id: pathHash(checkout) },
         { integration: 'dsh', kind: 'workspace', external_id: pathHash(checkout) },
       ])
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('caches the shared workspace key across repeated routing formatting for the same cwd', () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'pc-dsh-git-cache-')))
+    try {
+      const checkout = join(root, 'checkout')
+      const cachedSub = join(checkout, 'cached-sub')
+      const uncachedSub = join(checkout, 'uncached-sub')
+      execFileSync('git', ['init', '-q', checkout], { stdio: 'ignore' })
+      mkdirSync(cachedSub)
+      mkdirSync(uncachedSub)
+
+      const first = formatScopeRouting('scope-a', cachedSub)
+      expect(first).toContain(pathHash(checkout))
+
+      rmSync(join(checkout, '.git'), { recursive: true, force: true })
+      const second = formatScopeRouting('scope-b', cachedSub)
+      const freshAfterRemoval = formatScopeRouting('scope-b', uncachedSub)
+      expect(second).toContain(pathHash(checkout))
+      expect(freshAfterRemoval).toContain(pathHash(uncachedSub))
     } finally {
       rmSync(root, { recursive: true, force: true })
     }

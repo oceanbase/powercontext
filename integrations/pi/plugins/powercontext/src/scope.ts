@@ -21,23 +21,11 @@ import {
   SHARED_WORKSPACE_INTEGRATION,
   workspaceIdentity,
   workspaceLocations,
-  workspaceLocationsSync,
 } from './git-worktree.ts'
 
 type ScopeBindingKey = { integration: string; kind: string; external_id: string }
 
 const GIT_TIMEOUT_MS = 500
-
-export function sharedWorkspaceBindingKey(cwd: string): ScopeBindingKey | undefined {
-  const [sharedRoot = cwd] = workspaceLocationsSync(cwd, false, GIT_TIMEOUT_MS)[0] ?? [cwd]
-  const externalId = workspaceIdentity(sharedRoot)
-  if (externalId === undefined) return undefined
-  return {
-    integration: SHARED_WORKSPACE_INTEGRATION,
-    kind: 'workspace',
-    external_id: externalId,
-  }
-}
 
 export function legacyWorkspaceBindingKey(cwd: string): ScopeBindingKey {
   return {
@@ -45,10 +33,6 @@ export function legacyWorkspaceBindingKey(cwd: string): ScopeBindingKey {
     kind: 'workspace',
     external_id: createHash('sha256').update(resolve(cwd)).digest('hex'),
   }
-}
-
-export function workspaceBindingKey(cwd: string): ScopeBindingKey | undefined {
-  return sharedWorkspaceBindingKey(cwd)
 }
 
 /** Return the workspace keys that resolution tries in order, shared before legacy at both checkout levels. */

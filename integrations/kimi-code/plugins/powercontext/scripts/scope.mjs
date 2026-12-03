@@ -41,6 +41,7 @@ try {
     ]
     binding = { action, status: 'unknown' }
     let clearedAny = false
+    let completed = 0
     for (const currentKey of keys) {
       let response
       try {
@@ -48,8 +49,10 @@ try {
           action === 'bind' ? '/v1/scope-bindings' : '/v1/scope-bindings/clear',
           { key: currentKey, ...(action === 'bind' ? { scope_id: target } : {}) }, signal)
       } catch (error) {
-        if (error.httpStatus >= 400 && error.httpStatus < 500) binding.status = 'rejected'
-        else if (error instanceof Failure && !error.requestSent) binding.status = 'not_sent'
+        if (completed === 0) {
+          if (error.httpStatus >= 400 && error.httpStatus < 500) binding.status = 'rejected'
+          else if (error instanceof Failure && !error.requestSent) binding.status = 'not_sent'
+        }
         throw error
       }
       const { status, value } = response
@@ -57,6 +60,7 @@ try {
           Object.entries(currentKey).some(([name, expected]) => value.key[name] !== expected) :
           typeof value.cleared !== 'boolean')) throw new Failure('binding_not_confirmed')
       if (action !== 'bind') clearedAny = clearedAny || value.cleared
+      completed += 1
     }
     binding = action === 'bind' ? { action, status: 'saved', scope_id: target } :
       { action, status: clearedAny ? 'cleared' : 'absent', cleared: clearedAny }

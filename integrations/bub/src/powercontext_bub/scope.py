@@ -33,15 +33,6 @@ def workspace_binding_key(workspace: str | Path | None) -> ScopeBindingKey | Non
     return _legacy_workspace_key(workspace)
 
 
-def shared_workspace_binding_key(workspace: str | Path | None) -> ScopeBindingKey | None:
-    """Return the cross-host shared binding key for the checkout containing ``workspace``."""
-
-    if workspace is None:
-        return None
-    shared_root, _host_path = workspace_locations(str(Path(workspace).expanduser()), git_root=False)[0]
-    return _shared_workspace_key(shared_root)
-
-
 def workspace_binding_keys(workspace: str | Path | None) -> list[ScopeBindingKey]:
     """Return the workspace keys that resolution tries in order.
 

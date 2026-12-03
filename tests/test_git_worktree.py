@@ -217,6 +217,12 @@ def test_python_and_javascript_derive_the_same_workspace_identity(layout: GitLay
     except OSError:
         if os.name != "nt":
             raise
+    if os.name == "nt":
+        import _winapi
+
+        junction = tmp_path / "checkout-junction"
+        _winapi.CreateJunction(str(layout.checkout), str(junction))
+        targets.extend([junction, junction / "sub", str(junction) + os.sep + "..", junction / "missing"])
 
     for target in targets:
         py_id = workspace_identity(str(target))
@@ -243,8 +249,14 @@ def test_home_directory_git_repository_does_not_collapse_subdirectories(
     unrelated.mkdir(parents=True)
     subprocess.run([git, "init", "-q", str(fake_home)], check=True, timeout=10)
 
-    monkeypatch.setenv("HOME", str(fake_home))
-    monkeypatch.setenv("USERPROFILE", str(fake_home))
+    other_home = tmp_path / "msys-home"
+    other_home.mkdir()
+    if os.name == "nt":
+        monkeypatch.setenv("HOME", str(other_home))
+        monkeypatch.setenv("USERPROFILE", str(fake_home))
+    else:
+        monkeypatch.setenv("HOME", str(fake_home))
+        monkeypatch.setenv("USERPROFILE", str(other_home))
 
     # Subdirectories under a git-initialized $HOME fall back to the directory itself for shared identity.
     py_locations = workspace_locations(str(unrelated), git_root=False)
@@ -260,7 +272,11 @@ def test_home_directory_git_repository_does_not_collapse_subdirectories(
 
     node = shutil.which("node")
     if node is not None:
-        env = {**os.environ, "HOME": str(fake_home), "USERPROFILE": str(fake_home)}
+        env = {
+            **os.environ,
+            "HOME": str(other_home if os.name == "nt" else fake_home),
+            "USERPROFILE": str(fake_home if os.name == "nt" else other_home),
+        }
         script = (
             "const [helper, dir] = process.argv.slice(1);"
             "const m = await import(helper);"

@@ -36,10 +36,8 @@ from powercontext.http import (
 from powercontext.redaction import redact_known_secrets
 from powercontext_integration_lifecycle.git_worktree import (
     SHARED_WORKSPACE_INTEGRATION,
-    _darwin_canonical_path,
     normalize_windows_real_path,
     real_workspace_path,
-    workspace_identity,
     workspace_locations,
 )
 
@@ -573,30 +571,27 @@ def _session_binding_keys(session_id: str | None) -> tuple[ScopeBindingKey, ...]
     return (ScopeBindingKey(integration="codex", kind="session", external_id=value),)
 
 
-def _offline_shared_identity(path: str) -> str | None:
-    online = workspace_identity(path)
-    if online is not None:
-        return online
-    current = os.path.realpath(os.path.expanduser(path))
-    tail: list[str] = []
-    while True:
-        if os.path.isdir(current):
-            try:
-                canon = _darwin_canonical_path(current)
-            except OSError:
-                canon = current
-            resolved = normalize_windows_real_path(os.path.join(canon, *tail) if tail else canon)
-            break
-        parent = os.path.dirname(current)
-        if parent == current:
-            resolved = normalize_windows_real_path(os.path.join(current, *tail) if tail else current)
-            break
-        tail.insert(0, os.path.basename(current))
-        current = parent
+def best_effort_workspace_identity(path: str) -> tuple[str | None, str, bool]:
+    """Return ``(shared_identity, canonical_path, exists)`` for ``path``.
+
+    When ``path`` has been removed from disk, canonicalize its deepest existing ancestor and preserve the missing tail
+    so offline maintenance (``scope binding clear --cwd`` and ``import-sessions``) can still address the binding.
+    """
+
+    canonical = real_workspace_path(path)
+    exists = canonical is not None
+    if canonical is None:
+        current = os.path.realpath(os.path.expanduser(path))
+        tail: list[str] = []
+        while not os.path.isdir(current) and os.path.dirname(current) != current:
+            tail.insert(0, os.path.basename(current))
+            current = os.path.dirname(current)
+        base = real_workspace_path(current) or current
+        canonical = normalize_windows_real_path(os.path.join(base, *tail) if tail else base)
     try:
-        return sha256(resolved.encode("utf-8")).hexdigest()
+        return sha256(canonical.encode("utf-8")).hexdigest(), canonical, exists
     except UnicodeEncodeError:
-        return None
+        return None, canonical, exists
 
 
 def _workspace_binding_keys(cwd: str) -> list[ScopeBindingKey]:
@@ -604,7 +599,7 @@ def _workspace_binding_keys(cwd: str) -> list[ScopeBindingKey]:
     keys: list[ScopeBindingKey] = []
     locations = workspace_locations(cwd, git_root=True) if real_workspace_path(cwd) is not None else [(cwd, cwd)]
     for shared_root, host_path in locations:
-        shared_id = _offline_shared_identity(shared_root)
+        shared_id, _canonical, _exists = best_effort_workspace_identity(shared_root)
         if shared_id is not None:
             keys.append(
                 ScopeBindingKey(

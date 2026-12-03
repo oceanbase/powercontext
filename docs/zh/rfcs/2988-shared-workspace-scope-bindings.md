@@ -66,7 +66,7 @@ id   = 严格 UTF-8(path) 字节序列的小写十六进制 SHA-256
 
 - 同一检出目录内的所有子目录共享同一个 `root`。在 Git 工作树之外，每个目录各自构成独立工作区。Git submodule 上报其自身工作树顶层，作为独立工作区处理。
 - 家目录、家目录祖先及文件系统根目录守卫可防止用户在家目录执行 `git init`（如管理 dotfiles）或根目录存在残留 `.git` 时，将家目录下所有无关非仓库目录折叠为同一工作区。
-- 存量宿主的旧 `<host>:workspace` 派生逻辑按本 RFC 之前的实现逐字节冻结（`HostProfile.legacy_workspace_binding` 默认设为 `False`，仅在既有宿主中显式开启）。
+- 存量宿主的旧 `<host>:workspace` 派生逻辑按本 RFC 之前的实现逐字节冻结（`HostProfile.legacy_workspace_binding` 默认设为 `False`，仅在既有宿主中显式开启）。唯一有意例外位于非 UTF-8 代码页（如 `cp936`）的 Windows 环境：Python 的 Git 辅助函数现显式按 UTF-8 解码 `git rev-parse` 输出而不再使用系统 ANSI 代码页，避免非 ASCII Git 路径乱码或抛出 `UnicodeDecodeError`；此前在这类路径上由乱码字符串生成的旧绑定重新绑定一次即可。
 - 共享生命周期辅助模块（`src/powercontext_integration_lifecycle/git_worktree.py` 与 `integrations/lifecycle/git-worktree.ts`）复用 [PR #2875](https://github.com/oceanbase/powercontext/pull/2875) 的单次 Git 调用同时派生共享检出根路径与宿主旧兼容路径，不额外启动 Git 子进程，并兼容 Python 3.9+ 标准库。
 
 ## 2. 保留命名空间 `shared`
@@ -124,7 +124,9 @@ Codex 与 OpenCode 在未配置显式 Scope 时会将新会话首次解析出的
 - **多机或容器相同挂载路径边界**：工作区身份仅哈希本地检出目录规范路径，不引入机器 ID。当多台机器或多个 devcontainer 在完全相同的路径（例如 `/workspaces/app`）挂载仓库并连接同一个 PowerContext Server 时，它们会共享该路径对应的工作区绑定；不同路径仍保持独立。
 - **Git 未安装、超时或 `safe.directory` 拒绝**：当 Git 在超时预算内无法返回顶层目录时，`root` 安全回退为 `dir`（诊断中 `root_source = "directory"`），不会阻断会话请求。
 - **按 `cwd` 派生宿主的子目录遗留绑定**：`powercontext scope binding clear --cwd <dir>` 会清除 `<dir>` 及其 Git 顶层对应的旧键；若升级前曾在 `dsh`、`opencode`、`pi`、`kimi-code`、`hermes` 或 `bub` 的某个深层子目录单独创建过旧绑定且当前不存在遮蔽它的共享绑定，则需对该子目录传入 `--cwd` 予以清除。
-- **Windows 原生环境校验**：Python `ntpath.realpath` 与 Node `fs.realpathSync.native` 底层均调用 `GetFinalPathNameByHandleW`，跨运行时路径向量一致性在 CI 的 `windows-latest` 任务中持续验证。
+- **存活检出内已删除子目录的离线推导**：当 `<dir>` 本身已不存在时，离线 `clear --cwd <dir>` 与 `import-sessions` 按最深已存在祖先拼接原相对尾部推导，不会继续向上探测外层 Git 顶层（否则当已删除的嵌套工作树位于 `<repo>/.worktrees/wt` 时会误删主检出目录的共享绑定）。如需清除存活检出目录的共享绑定，请对检出根目录或其中任一存活子目录执行 `clear --cwd`。
+- **Windows 长路径策略（`LongPathsEnabled=0`）**：在未开启长路径支持（Windows 默认 `LongPathsEnabled=0`）的系统上，当工作区根路径本身达到或超过 `MAX_PATH`（约 260 字符）且未携带 `\\?\` 前缀时，Python 标准库目录检查会失败并省略 `shared` 键，而 Node.js（`libuv`）仍能解析；根路径短于 `MAX_PATH` 的常规检出不受影响。
+- **跨平台验证覆盖范围**：在 Windows 上，Python `ntpath.realpath` 与 Node `fs.realpathSync.native` 底层均调用 `GetFinalPathNameByHandleW`，跨运行时路径、目录联接（junction）与家目录守卫一致性在 CI 的 Linux 与 `windows-latest` 任务中持续验证；macOS `fcntl.F_GETPATH` 的 APFS 大小写与 NFD/NFC 一致性已在 macOS 本机验证（CI 未单独配置 macOS Python 测试任务）。
 
 # Future possibilities
 

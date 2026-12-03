@@ -627,3 +627,12 @@ def test_scope_list_forwards_query_with_field(monkeypatch: pytest.MonkeyPatch) -
         ],
     )
     assert client.calls[0] == {"query": "Example", "query_field": "title", "limit": 50, "cursor": None}
+
+
+def test_scope_binding_clear_help_describes_default_legacy_sweep() -> None:
+    result = CliRunner().invoke(create_cli([]), ["scope", "binding", "clear", "--help"])
+    assert result.exit_code == 0
+    cleaned = unstyle(result.output).replace("│", " ")
+    help_text = " ".join(cleaned.split())
+    assert "every derivable legacy host workspace binding" in help_text
+    assert "defaults to 'shared' with --cwd" not in help_text
