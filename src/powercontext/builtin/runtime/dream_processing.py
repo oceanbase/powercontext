@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 from contextlib import nullcontext
+from functools import partial
 from typing import TYPE_CHECKING
 
 from powercontext.builtin.dream.generation import DreamGenerator
@@ -49,6 +50,11 @@ async def process_dream_invocation(
         authorize=None if access is None else access.authorize,
         authorization_context=nullcontext if access is None else access.access.defer_decision_audit,
         attest_candidate=None if access is None else access.attest_candidate,
-        processing=ScopeInvocation(assignment),
+        processing=ScopeInvocation(
+            assignment,
+            authorize_transaction=None
+            if security is None
+            else partial(security.authorize_transaction, scope_id=assignment.scope_id),
+        ),
     )
     return await service.execute()

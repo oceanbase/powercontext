@@ -23,8 +23,7 @@ from copy import copy
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import and_, false, inspect, or_, select, text
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy import and_, false, inspect, or_, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from powercontext.builtin.authz.errors import AccessDeniedError
@@ -37,36 +36,19 @@ from powercontext.builtin.authz.models import (
     ResourceRef,
 )
 from powercontext.builtin.authz.repository import ACCESS_BINDINGS_TABLE
-from powercontext.builtin.organization.storage import (
+from powercontext.builtin.persistence.database import AsyncDatabase
+from powercontext.builtin.persistence.scope_ownership import (
     MEMBERS,
-    ORGANIZATION_SCOPE_REFERENCE,
     ORGANIZATIONS,
     PROJECTS,
     SCOPE_OWNERS,
     TEAMS,
+    lock_scope_ownership,
+    managed_scope_query,
 )
-from powercontext.builtin.persistence.database import AsyncDatabase
-from powercontext.builtin.persistence.errors import PersistenceError
-from powercontext.builtin.persistence.tables import SCOPE_EXTERNAL_REFERENCES_TABLE
-
-_SCOPE_MANAGEMENT_OPERATIONS = frozenset({
-    "list_access_bindings",
-    "create_access_binding",
-    "replace_access_binding",
-    "revoke_access_binding",
-    "list_access_audit",
-    "plan_access_ownership",
-    "apply_access_ownership",
-})
 
 
-async def lock_organization(connection: AsyncConnection) -> None:
-    # Server readiness establishes this shared row before the first registration.
-    # Lock it even before the organization exists, so competing initializers serialize.
-    await connection.execute(text("UPDATE pc_server_identity SET server_id = server_id WHERE singleton_key = 1"))
-
-
-class OrganizationPolicy:
+class RelationalScopeEligibility:
     def __init__(
         self, database: AsyncDatabase, *, deployment_id: str | None = None, connection: AsyncConnection | None = None
     ) -> None:
@@ -75,7 +57,7 @@ class OrganizationPolicy:
         self._connection = connection
         self.background_principal_id: str | None = None
 
-    def with_connection(self, connection: AsyncConnection) -> OrganizationPolicy:
+    def with_connection(self, connection: AsyncConnection) -> RelationalScopeEligibility:
         policy = copy(self)
         policy._connection = connection
         return policy
@@ -85,24 +67,12 @@ class OrganizationPolicy:
         return self._connection is not None
 
     @classmethod
-    async def open(cls, database: AsyncDatabase, *, deployment_id: str | None = None) -> OrganizationPolicy | None:
+    async def open(
+        cls, database: AsyncDatabase, *, deployment_id: str | None = None
+    ) -> RelationalScopeEligibility | None:
         async with database.transaction() as connection:
             installed = await connection.run_sync(lambda sync: inspect(sync).has_table(ORGANIZATIONS.name))
         return cls(database, deployment_id=deployment_id) if installed else None
-
-    async def deployment(self) -> str | None:
-        async with self.database.connection(self._connection) as connection:
-            return await connection.scalar(select(ORGANIZATIONS.c.deployment_id))
-
-    async def access_required(self) -> bool:
-        try:
-            return await self.deployment() is not None
-        except (PersistenceError, SQLAlchemyError):
-            return True
-
-    async def invitation_key_id(self) -> str | None:
-        async with self.database.connection(self._connection) as connection:
-            return await connection.scalar(select(ORGANIZATIONS.c.invitation_key_id))
 
     async def manages(self, scope_id: str | None) -> bool:
         return scope_id is not None and bool(await self.managed_scope_ids((scope_id,)))
@@ -111,12 +81,12 @@ class OrganizationPolicy:
         if not scope_ids:
             return ()
         async with self.database.connection(self._connection) as connection:
-            return (await connection.scalars(_managed_ids(scope_ids))).all()
+            return (await connection.scalars(managed_scope_query(scope_ids))).all()
 
     @asynccontextmanager
     async def mutation(self) -> AsyncIterator[AsyncConnection]:
         async with self.database.connection(self._connection) as connection:
-            await lock_organization(connection)
+            await lock_scope_ownership(connection)
             yield connection
 
     async def membership(
@@ -130,7 +100,7 @@ class OrganizationPolicy:
         org = ORGANIZATIONS.c
         member = MEMBERS.c
         grant = ACCESS_BINDINGS_TABLE.c
-        managed = _managed_ids(scope_ids).subquery()
+        managed = managed_scope_query(scope_ids).subquery()
         organization_join = owner.org_id == org.org_id
         if self._deployment_id is not None:
             organization_join = and_(organization_join, org.deployment_id == self._deployment_id)
@@ -203,7 +173,7 @@ class OrganizationPolicy:
         subject: PrincipalRef,
         checks: Sequence[tuple[AccessAction, ResourceRef]],
         *,
-        operation: str,
+        scope_management: bool = False,
         background: bool = False,
     ) -> tuple[bool, ...]:
         scope_ids = tuple({resource.scope_id for _, resource in checks if resource.scope_id is not None})
@@ -216,7 +186,7 @@ class OrganizationPolicy:
         return tuple(
             _eligible(
                 memberships.get(resource.scope_id),
-                scope_management=action is AccessAction.SCOPE_ADMIN and operation in _SCOPE_MANAGEMENT_OPERATIONS,
+                scope_management=scope_management and action is AccessAction.SCOPE_ADMIN,
             )
             for action, resource in checks
         )
@@ -248,19 +218,6 @@ class OrganizationPolicy:
 
     def _is_background_service(self, recipient: AccessSubjectRef) -> bool:
         return recipient.type == "service" and recipient.id == self.background_principal_id
-
-
-def _managed_ids(scope_ids: Sequence[str]):
-    reference = SCOPE_EXTERNAL_REFERENCES_TABLE.c
-    return (
-        select(SCOPE_OWNERS.c.scope_id)
-        .where(SCOPE_OWNERS.c.scope_id.in_(scope_ids))
-        .union(
-            select(reference.scope_id).where(
-                reference.kind == ORGANIZATION_SCOPE_REFERENCE, reference.scope_id.in_(scope_ids)
-            )
-        )
-    )
 
 
 def _eligible(assignment, *, scope_management: bool = False, granting: bool = False) -> bool:

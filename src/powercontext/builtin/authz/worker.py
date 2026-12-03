@@ -30,8 +30,8 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from powercontext.builtin.authz.keys import bounded_idempotency_key
 from powercontext.builtin.authz.models import AccessAction, CandidateOwnerAttestation, PrincipalRef, ResourceRef
 from powercontext.builtin.authz.repository import RelationalAccessRepository
+from powercontext.builtin.authz.scope_eligibility import RelationalScopeEligibility
 from powercontext.builtin.authz.service import AccessAuditContext, AccessControlService, BuiltinAuthorizationProvider
-from powercontext.builtin.organization.policy import OrganizationPolicy
 from powercontext.builtin.persistence.database import AsyncDatabase
 
 
@@ -57,7 +57,7 @@ async def build_host_access(security: dict[str, Any] | None, database: AsyncData
         deployment_id=spec.deployment_id,
         static_scope_principal=spec.static_scope_principal,
     )
-    access.organization_policy = await OrganizationPolicy.open(database, deployment_id=access.deployment_id)
+    access.scope_eligibility = await RelationalScopeEligibility.open(database, deployment_id=access.deployment_id)
     return access
 
 
@@ -177,5 +177,5 @@ async def open_worker_security(
         deployment_id=spec.deployment_id,
         static_scope_principal=spec.principal if spec.static_preset else None,
     )
-    access.organization_policy = await OrganizationPolicy.open(database, deployment_id=access.deployment_id)
+    access.scope_eligibility = await RelationalScopeEligibility.open(database, deployment_id=access.deployment_id)
     yield WorkerSecurity(access.for_background(spec.principal), spec.principal)

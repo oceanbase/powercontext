@@ -47,6 +47,7 @@ from powercontext.builtin.persistence.processing_migration import (
     plan_processing_migration,
     verify_processing_migration,
 )
+from powercontext.builtin.persistence.scope_ownership import read_scope_authority_deployment
 from powercontext.builtin.persistence.seekdb import (
     LegacySeekDBDatabaseError,
     SeekDBConfig,
@@ -1001,6 +1002,16 @@ async def _run_background_async(settings: ServerSettings, tracing: Any) -> None:
     from powercontext.builtin.persistence.migrations.server_readiness import prepare_server_storage
 
     await asyncio.to_thread(prepare_server_storage, settings)
+    if isinstance(settings.database, OceanBaseConfig):
+        async with (
+            OceanBaseProfile.open_existing(settings.database, tables=()) as profile,
+            profile.database.transaction() as connection,
+        ):
+            deployment = await read_scope_authority_deployment(connection)
+        if deployment is not None and (
+            settings.access.mode != "enforced" or settings.access.deployment_id != deployment
+        ):
+            raise typer.BadParameter("Organization storage requires enforced Access with the matching deployment ID.")  # noqa: TRY003
     metrics = ServerMetrics(role="background") if settings.metrics.enabled else None
     stopped = asyncio.Event()
     loop = asyncio.get_running_loop()

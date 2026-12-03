@@ -23,10 +23,10 @@ from secrets import compare_digest
 from typing import Any, Protocol
 
 from powercontext.builtin.authz import GroupRef, PrincipalRef
-from powercontext.builtin.organization.identity import (
+from powercontext.server.organization.accounts import (
+    AccountBearerStore,
     OrganizationAccount,
     OrganizationDirectoryUnavailableError,
-    RelationalOrganizationAccounts,
 )
 
 _MAX_AUTHENTICATED_GROUPS = 100
@@ -261,9 +261,7 @@ def bearer_token_digest(headers: Mapping[str, str]) -> str | None:
 class OrganizationBearerAuthenticationProvider:
     """Authenticate shared-database accounts through the existing Bearer boundary."""
 
-    def __init__(
-        self, accounts: Callable[[], RelationalOrganizationAccounts | None], fallback: AuthenticationProvider
-    ) -> None:
+    def __init__(self, accounts: Callable[[], AccountBearerStore | None], fallback: AuthenticationProvider) -> None:
         self._accounts = accounts
         self._fallback = fallback
 
@@ -275,7 +273,7 @@ class OrganizationBearerAuthenticationProvider:
             digest = bearer_token_digest(request.headers)
             if accounts is None or digest is None:
                 raise
-            account_id = await accounts.authenticate(digest)
+            account_id = await accounts.account_id_for_token(digest)
             if account_id is None:
                 raise
         return AuthenticationResult(PrincipalRef(type="user", id=account_id), credential_id=account_id)

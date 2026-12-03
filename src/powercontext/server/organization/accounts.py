@@ -26,8 +26,8 @@ from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from powercontext.builtin.authz.models import PrincipalRef
-from powercontext.builtin.organization.storage import ACCOUNTS
 from powercontext.builtin.persistence.database import AsyncDatabase
+from powercontext.server.organization.storage import ACCOUNTS
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,6 +64,10 @@ class OrganizationAccountDirectory(Protocol):
 @runtime_checkable
 class OrganizationAccountSnapshot(Protocol):
     async def account_snapshot(self, /) -> Mapping[str, OrganizationAccount]: ...
+
+
+class AccountBearerStore(Protocol):
+    async def account_id_for_token(self, digest: str, /) -> str | None: ...
 
 
 class RelationalOrganizationAccounts:
@@ -105,7 +109,7 @@ class RelationalOrganizationAccounts:
             return {**await self.fallback.account_snapshot(), **stored}
         return stored
 
-    async def authenticate(self, token_digest: str, connection: AsyncConnection | None = None) -> str | None:
+    async def account_id_for_token(self, token_digest: str, connection: AsyncConnection | None = None) -> str | None:
         async with self.database.connection(connection) as bound:
             return await bound.scalar(select(ACCOUNTS.c.account_id).where(ACCOUNTS.c.token_digest == token_digest))
 

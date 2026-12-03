@@ -56,9 +56,6 @@ from powercontext.builtin.authz.owner_recovery import (
 from powercontext.builtin.authz.repository import RelationalAccessRepository
 from powercontext.builtin.dream.generation import DreamGenerator
 from powercontext.builtin.inference import EmbeddingModel
-from powercontext.builtin.organization.application import OrganizationApplication, invitation_key_id
-from powercontext.builtin.organization.identity import OrganizationAccountDirectory, RelationalOrganizationAccounts
-from powercontext.builtin.organization.policy import OrganizationPolicy
 from powercontext.builtin.persistence.records import RelationalRecordService
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.builtin.runtime import (
@@ -113,6 +110,9 @@ from powercontext.server.mapping import MAX_CAPTURE_BATCH_SOURCES
 from powercontext.server.mcp import mount_mcp
 from powercontext.server.metrics import HttpMetricsMiddleware, ServerMetrics, http_operations
 from powercontext.server.middleware import AuthenticationMiddleware
+from powercontext.server.organization.accounts import OrganizationAccountDirectory, RelationalOrganizationAccounts
+from powercontext.server.organization.application import OrganizationApplication, invitation_key_id
+from powercontext.server.organization.storage import OrganizationCatalog
 from powercontext.server.plugins import PluginManager
 from powercontext.server.processing_security import build_host_security, build_worker_security
 from powercontext.server.request_id import HttpRequestIdMiddleware
@@ -200,9 +200,10 @@ def create_server_app(  # noqa: C901
         )
     )
 
+    accounts: RelationalOrganizationAccounts | None = None
+
     def organization_accounts() -> RelationalOrganizationAccounts | None:
-        organization: OrganizationApplication | None = app.state.organization
-        return None if organization is None else organization.identities
+        return accounts
 
     request_authentication = (
         None
@@ -234,6 +235,7 @@ def create_server_app(  # noqa: C901
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        nonlocal accounts
         _log_lifecycle("server.starting", "PowerContext Server is starting")
         if resolved.allow_insecure_http:
             _log_insecure_remote_http_warning()
@@ -356,6 +358,7 @@ def create_server_app(  # noqa: C901
                 cursor_secret=cursor_secret,
                 background_principal_id=resolved.access.background_principal_id,
             )
+            accounts = None if app.state.organization is None else app.state.organization.identities
             records = runtime._records()
             if not isinstance(records, RelationalRecordService):
                 raise TypeError("Plugins require relational record storage")  # noqa: TRY003
@@ -458,6 +461,7 @@ def create_server_app(  # noqa: C901
                 app.state.capability_provider = None
                 app.state.access_control = configured_access_control
                 app.state.owner_recovery = None
+                accounts = None
                 app.state.organization = None
                 app.state.organization_access_guard = None
                 app.state.server_info = None
@@ -591,25 +595,25 @@ async def _organization_application(
     authentication: AuthenticationProvider | None,
     cursor_secret: bytes | None,
     background_principal_id: str | None,
-) -> tuple[OrganizationApplication | None, OrganizationPolicy | None]:
-    if access is not None and access.organization_policy is not None:
-        access.organization_policy.background_principal_id = background_principal_id
-    policy = await OrganizationPolicy.open(runtime.primary_database)
-    deployment = None if policy is None else await policy.deployment()
+) -> tuple[OrganizationApplication | None, OrganizationCatalog | None]:
+    if access is not None and access.scope_eligibility is not None:
+        access.scope_eligibility.background_principal_id = background_principal_id
+    catalog = await OrganizationCatalog.open(runtime.primary_database)
+    deployment = None if catalog is None else await catalog.deployment()
     compatible = (
         access is not None
-        and access.organization_policy is not None
+        and access.scope_eligibility is not None
         and access.supports_write_transaction(runtime.primary_database.engine)
         and access.supports_read_snapshot(runtime.primary_database.engine)
     )
     if deployment is not None and (not compatible or access is None or deployment != access.deployment_id):
         raise ValueError("Organization database and Server Access configuration disagree")  # noqa: TRY003
     if not compatible or authentication is None:
-        return None, None if compatible else policy
+        return None, None if compatible else catalog
     if access is None or runtime.scopes is None or cursor_secret is None:
         raise ValueError("Organization management requires persistent colocated Scope and Access storage")  # noqa: TRY003
-    if policy is not None:
-        stored_key = await policy.invitation_key_id()
+    if catalog is not None:
+        stored_key = await catalog.invitation_key_id()
         if stored_key is not None and stored_key != invitation_key_id(cursor_secret):
             raise ValueError("Organization replicas must share the invitation signing key")  # noqa: TRY003
     application = OrganizationApplication(
@@ -624,9 +628,9 @@ async def _organization_application(
             else None
         ),
     )
-    if isinstance(authentication, StaticBearerAuthenticationProvider) and await application.identities.authenticate(
-        authentication.bearer_digest
-    ):
+    if isinstance(
+        authentication, StaticBearerAuthenticationProvider
+    ) and await application.identities.account_id_for_token(authentication.bearer_digest):
         raise ValueError("The deployment Bearer token conflicts with an organization account")  # noqa: TRY003
     return application, None
 

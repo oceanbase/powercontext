@@ -221,8 +221,6 @@ from powercontext.builtin.inference.errors import (
     InferenceTimeoutError,
     InferenceUnavailableError,
 )
-from powercontext.builtin.organization.application import OrganizationError
-from powercontext.builtin.organization.identity import OrganizationDirectoryUnavailableError
 from powercontext.builtin.persistence.agent_skill_targets import RemoteAgentSkillTarget
 from powercontext.builtin.persistence.artifact_governance import (
     ArtifactGovernance,
@@ -983,6 +981,10 @@ from powercontext.server.dream_compatibility import (
     require_extended_dream,
 )
 from powercontext.server.metrics import HttpMetricsMiddleware, HttpResponseMetricsMiddleware, http_operations
+from powercontext.server.organization.accounts import OrganizationDirectoryUnavailableError
+from powercontext.server.organization.application import OrganizationError
+from powercontext.server.organization.routes import ROUTES as ORGANIZATION_ROUTES
+from powercontext.server.organization.routes import VALIDATION_OPERATIONS as ORGANIZATION_VALIDATION_OPERATIONS
 from powercontext.server.ownership import (
     ArtifactOwnershipGap,
     CandidateOwnershipGap,
@@ -1597,9 +1599,8 @@ def create_app(
             and item["loc"][0] == "query"
             for item in errors
         )
-        organization_request = request.url.path.startswith(("/v1/orgs/", "/v1/my/org")) or (
-            request.url.path in {"/v1/org-registration", "/v1/org-bootstrap"}
-        )
+        operation_id = getattr(request.scope.get("route"), "operation_id", None)
+        organization_request = operation_id in ORGANIZATION_VALIDATION_OPERATIONS
         return _error_response(
             status.HTTP_400_BAD_REQUEST
             if scoped_resource_syntax_error or organization_request
@@ -2584,13 +2585,13 @@ async def _migration_scope_ids(
         scope_ids = list(
             dict.fromkeys(value.root if isinstance(value, TransportScopeId) else str(value) for value in requested)
         )
-    if access is None or access.organization_policy is None:
+    if access is None or access.scope_eligibility is None:
         return scope_ids
-    managed = await access.organization_policy.managed_scope_ids(scope_ids)
+    managed = await access.scope_eligibility.managed_scope_ids(scope_ids)
     if not managed:
         return scope_ids
     checks = tuple((AccessAction.SCOPE_ADMIN, ResourceRef.scope(scope_id)) for scope_id in managed)
-    decisions = await access.check_batch(_require_principal(), checks, context=context)
+    decisions = await access.check_batch(_require_principal(), checks, context=context, scope_management=True)
     denied = {scope_id for scope_id, decision in zip(managed, decisions, strict=True) if not decision.allowed}
     if denied and requested is not None:
         raise AccessDeniedError
@@ -2702,7 +2703,7 @@ async def list_scopes(
         cursor=request.cursor,
     )
     access = access_control_for_mode(http_request.app.state.access_control, mode=http_request.app.state.access_mode)
-    if access is not None and access.organization_policy is not None:
+    if access is not None and access.scope_eligibility is not None:
 
         async def visible(connection, batch):
             return await _visible_organization_scopes(
@@ -2725,10 +2726,10 @@ async def _visible_organization_scopes(
 ) -> Sequence[DomainScopeDescriptor]:
     if access is None:
         access = access_control_for_mode(request.app.state.access_control, mode=request.app.state.access_mode)
-    if access is None or access.organization_policy is None or not scopes:
+    if access is None or access.scope_eligibility is None or not scopes:
         return scopes
     principal = _require_principal()
-    managed = await access.organization_policy.managed_scope_ids(tuple(scope.scope_id for scope in scopes))
+    managed = await access.scope_eligibility.managed_scope_ids(tuple(scope.scope_id for scope in scopes))
     if not managed:
         return scopes
     checks = tuple((AccessAction.SCOPE_READ, ResourceRef.scope(scope_id)) for scope_id in managed)
@@ -2739,7 +2740,7 @@ async def _visible_organization_scopes(
 
 def _organization_scope_filter(request: Request, *, operation: str):
     access = access_control_for_mode(request.app.state.access_control, mode=request.app.state.access_mode)
-    if access is None or access.organization_policy is None:
+    if access is None or access.scope_eligibility is None:
         return None
 
     async def filter_scopes(scopes: Sequence[DomainScopeDescriptor]) -> Sequence[DomainScopeDescriptor]:
@@ -6606,9 +6607,7 @@ def _transport_binding_key(value: DomainScopeBindingKey) -> ScopeBindingKey:
 
 
 def _add_organization_routes(app: FastAPI) -> None:
-    from powercontext.server.organization import ROUTES
-
-    for operation, handler in ROUTES:
+    for operation, handler in ORGANIZATION_ROUTES:
         _add_route(app, operation, handler)
 
 
@@ -6649,7 +6648,11 @@ def _authorization_dependency(
             mode=request.app.state.access_mode,
         )
         if access is not None:
-            payload = await _authorization_payload(request, operation)
+            # Organization routes with static authority have no request-derived Access target.
+            if requirement.resolver == "static" and operation.operation_id in ORGANIZATION_VALIDATION_OPERATIONS:
+                payload = {}
+            else:
+                payload = await _authorization_payload(request, operation)
             checks = _resolve_access_requirements(requirement, payload, deployment_id=access.deployment_id)
             await _authorize_checks(request, access, checks, operation=operation.operation_id)
 

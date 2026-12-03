@@ -13,4 +13,4 @@
 # limitations under the License.
 
 
-"""Organization membership and Scope ownership."""
+"""Server organization management and account onboarding."""

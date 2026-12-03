@@ -23,10 +23,10 @@ from fastapi import Depends, Request, Response
 
 from powercontext.builtin.authz.errors import AccessIdentityRequiredError, AccessUnavailableError
 from powercontext.builtin.authz.models import PrincipalRef
-from powercontext.builtin.organization.application import OrganizationApplication
 from powercontext.http._generated import models, operations
 from powercontext.server.authentication import bearer_token_digest
 from powercontext.server.context import current_principal
+from powercontext.server.organization.application import OrganizationApplication
 
 
 def _application(request: Request) -> OrganizationApplication:
@@ -226,3 +226,5 @@ ROUTES = (
     (operations.CREATE_ORGANIZATION_PROJECT, create_project),
     (operations.LIST_ORGANIZATION_PROJECTS, list_projects),
 )
+
+VALIDATION_OPERATIONS = frozenset(operation.operation_id for operation, _ in ROUTES)

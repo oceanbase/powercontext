@@ -29,6 +29,7 @@ from sqlalchemy import (
     Column,
     Integer,
     MetaData,
+    Select,
     String,
     Table,
     Text,
@@ -392,17 +393,16 @@ class RelationalAccessRepository:
             row = await _binding_by_id(connection, binding_id)
         return None if row is None else _decode_binding(row)
 
-    async def organization_bindings(self, org_id: str, account_id: str) -> tuple[AccessBinding, ...]:
-        from powercontext.builtin.organization.storage import SCOPE_OWNERS
-
+    async def active_scope_bindings(
+        self, subject: PrincipalRef, scopes: Select[tuple[str]]
+    ) -> tuple[AccessBinding, ...]:
         binding = ACCESS_BINDINGS_TABLE.c
-        scopes = select(SCOPE_OWNERS.c.scope_id).where(SCOPE_OWNERS.c.org_id == org_id)
         statement = (
             select(ACCESS_BINDINGS_TABLE)
             .where(
                 binding.scope_id.in_(scopes),
-                binding.subject_id == account_id,
-                binding.subject_type == "user",
+                binding.subject_id == subject.id,
+                binding.subject_type == subject.type,
                 binding.state == AccessBindingState.ACTIVE.value,
             )
             .order_by(binding.binding_id)

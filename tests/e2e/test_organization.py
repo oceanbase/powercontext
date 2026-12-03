@@ -34,14 +34,19 @@ from powercontext.builtin.authz import AccessDeniedError
 from powercontext.builtin.authz.composition import open_builtin_access_control
 from powercontext.builtin.authz.models import PrincipalRef
 from powercontext.builtin.authz.worker import WorkerSecuritySpec, open_worker_security
-from powercontext.builtin.organization.identity import OrganizationAccount
 from powercontext.builtin.persistence.migrations.server_readiness import prepare_server_storage
+from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
+from powercontext.builtin.persistence.supervision import ArtifactProcessingLeaseRepository
 from powercontext.builtin.portability import BundleCompatibilityError
 from powercontext.builtin.runtime import BuiltinConfig, CaptureSource, open_builtin_runtime
+from powercontext.builtin.runtime.family_processing import FAMILY_BINDINGS
+from powercontext.builtin.runtime.processing_contracts import ArtifactProcessingWorkAssignment
+from powercontext.builtin.runtime.processing_execution import ScopeInvocation
 from powercontext.client import PowerContextClient
 from powercontext.server.authentication import AuthenticationRejectedError, AuthenticationResult, ProviderReadiness
 from powercontext.server.factory import create_server_app
+from powercontext.server.organization.accounts import OrganizationAccount
 from powercontext.server.settings import AccessControlConfig, BearerAuthConfig, ServerSettings
 from tests.e2e.plugin_server import ADMIN_AUTHORIZATION_VALUE, running_server
 
@@ -230,6 +235,14 @@ async def test_server_run_registers_shared_database_accounts_using_only_an_invit
         ).status_code == 401
 
         rotation_path = "/v1/my/account-token"
+        malformed = await first.put(
+            rotation_path,
+            headers={**_headers(member_token), "Content-Type": "application/json"},
+            content=b'{"token_digest":',
+        )
+        assert malformed.status_code == 400, malformed.text
+        missing_digest = await first.put(rotation_path, headers=_headers(member_token), json={})
+        assert missing_digest.status_code == 400, missing_digest.text
         candidate = {"token_digest": sha256(token_urlsafe(32).encode()).hexdigest()}
         assert (await first.put(rotation_path, json=candidate)).status_code == 403
         for existing_token in (ADMIN_AUTHORIZATION_VALUE, admin_token, member_token):
@@ -426,13 +439,14 @@ async def _exercise_two_replicas(settings: ServerSettings) -> None:
         assert (await _grant(first, admin, project_scope, "outsider")).status_code == 403
         viewer_grant = await _grant(first, admin, project_scope, "mei")
         assert viewer_grant.status_code == 201, viewer_grant.text
-        scope_resource = {"type": "scope", "scope_id": project_scope}
-        for path, payload in (
-            ("/v1/access/bindings/list", {"management_resource": scope_resource}),
-            ("/v1/access/audit/list", {"resource": scope_resource}),
-        ):
-            assert (await second.post(path, headers=operator, json=payload)).status_code == 403
-            assert (await second.post(path, headers=admin, json=payload)).status_code == 200
+        for scope_id in (team_scope, project_scope):
+            resource = {"type": "scope", "scope_id": scope_id}
+            for path, payload in (
+                ("/v1/access/bindings/list", {"management_resource": resource}),
+                ("/v1/access/audit/list", {"resource": resource}),
+            ):
+                assert (await second.post(path, headers=operator, json=payload)).status_code == 403
+                assert (await second.post(path, headers=admin, json=payload)).status_code == 200
         assert (
             await second.post("/v1/access/ownership/plan", headers=operator, json={"scope_ids": [project_scope]})
         ).status_code == 403
@@ -564,6 +578,22 @@ async def test_managed_scope_background_processing_requires_current_service_gran
         assert (await client.post("/v1/my/org-membership-requests/example/accept", headers=mei)).status_code == 204
         scope_id = (await client.get("/v1/my/org-session", headers=mei)).json()["personal_scope_id"]
         (member,) = (await client.get("/v1/my/orgs", headers=mei)).json()
+        binding_name = FAMILY_BINDINGS["memory"]
+        async with profile.database.transaction() as connection:
+            lease = await ArtifactProcessingLeaseRepository().start_single_process_term(connection, "worker")
+            pending = await ArtifactProcessingIntentRepository().request(connection, scope_id, binding_name)
+        assignment = ArtifactProcessingWorkAssignment(
+            binding_name=binding_name,
+            scope_id=scope_id,
+            artifact_family="memory",
+            claimed_request_generation=pending.requested_generation,
+            fence=lease.fence("single-process"),
+            worker_id=worker_id,
+        )
+        with pytest.raises(AccessDeniedError):
+            async with profile.database.transaction() as connection:
+                await ScopeInvocation(assignment).start(connection)
+
         spec = WorkerSecuritySpec(
             principal=PrincipalRef(type="service", id=worker_id),
             deployment_id=settings.access.deployment_id,

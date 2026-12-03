@@ -13,7 +13,10 @@
 # limitations under the License.
 
 
-"""Canonical relational schema for organization management."""
+"""Relational catalog of managed Scope owners and their eligibility."""
+
+from collections.abc import Sequence
+from typing import TypedDict
 
 from sqlalchemy import (
     CheckConstraint,
@@ -25,24 +28,17 @@ from sqlalchemy import (
     MetaData,
     Table,
     UniqueConstraint,
+    inspect,
+    select,
+    text,
 )
+from sqlalchemy.ext.asyncio import AsyncConnection
 
-from powercontext.builtin.persistence.tables import SCOPES_TABLE, identity_string
+from powercontext.builtin.persistence.tables import SCOPE_EXTERNAL_REFERENCES_TABLE, SCOPES_TABLE, identity_string
 
 ORGANIZATION_SCOPE_REFERENCE = "organization-scope-owner"
 
 METADATA = MetaData()
-ACCOUNTS = Table(
-    "pc_organization_accounts",
-    METADATA,
-    Column("account_id", identity_string(255), primary_key=True),
-    Column("invited_email", identity_string(255), nullable=False),
-    Column("name", identity_string(255), nullable=False),
-    Column("token_digest", identity_string(64), nullable=False),
-    Column("created_at", identity_string(32), nullable=False),
-    UniqueConstraint("invited_email", name="uq_pc_org_account_email"),
-    UniqueConstraint("token_digest", name="uq_pc_org_account_token"),
-)
 ORGANIZATIONS = Table(
     "pc_organizations",
     METADATA,
@@ -107,30 +103,6 @@ MEMBERS = Table(
         name="ck_pc_org_members_active",
     ),
 )
-INVITATIONS = Table(
-    "pc_invitation_codes",
-    METADATA,
-    Column("invitation_id", identity_string(64), primary_key=True),
-    Column("code", identity_string(64), nullable=False),
-    Column("email", identity_string(255), nullable=False),
-    Column("org_id", identity_string(64), ForeignKey(ORGANIZATIONS.c.org_id)),
-    Column("member_id", identity_string(64)),
-    Column("org_name", identity_string(255)),
-    Column("org_slug", identity_string(128)),
-    Column("member_kind", identity_string(16), nullable=False),
-    Column("expire_seconds", Integer, nullable=False),
-    Column("created_at", identity_string(32), nullable=False),
-    Column("used_at", identity_string(32)),
-    Column("deleted_at", identity_string(32)),
-    UniqueConstraint("code", name="uq_pc_invitation_codes_code"),
-    Index("ix_pc_invitation_codes_member", "org_id", "member_id"),
-    CheckConstraint(
-        "(org_id IS NULL AND org_name IS NOT NULL AND org_slug IS NOT NULL AND member_kind = 'admin')"
-        " OR (org_id IS NOT NULL AND member_id IS NOT NULL AND org_name IS NULL AND org_slug IS NULL)",
-        name="ck_pc_invitation_codes_target",
-    ),
-    CheckConstraint("used_at IS NULL OR member_id IS NOT NULL", name="ck_pc_invitation_codes_consumed"),
-)
 SCOPE_OWNERS = Table(
     "pc_organization_scope_owners",
     METADATA,
@@ -141,3 +113,64 @@ SCOPE_OWNERS = Table(
     UniqueConstraint("org_id", "owner_kind", "owner_id", name="uq_pc_org_scope_owner"),
     CheckConstraint("owner_kind IN ('team', 'project', 'personal')", name="ck_pc_org_scope_owners_kind"),
 )
+
+
+class ScopeOwner(TypedDict):
+    org_id: str
+    owner_kind: str
+    owner_id: str
+
+
+async def lock_scope_ownership(connection: AsyncConnection) -> None:
+    # The Server identity exists before the first organization is created.
+    await connection.execute(text("UPDATE pc_server_identity SET server_id = server_id WHERE singleton_key = 1"))
+
+
+def managed_scope_query(scope_ids: Sequence[str], *, catalog_installed: bool = True):
+    reference = SCOPE_EXTERNAL_REFERENCES_TABLE.c
+    marked = select(reference.scope_id).where(
+        reference.kind == ORGANIZATION_SCOPE_REFERENCE, reference.scope_id.in_(scope_ids)
+    )
+    if not catalog_installed:
+        return marked
+    return marked.union(select(SCOPE_OWNERS.c.scope_id).where(SCOPE_OWNERS.c.scope_id.in_(scope_ids)))
+
+
+async def read_managed_scope_ids(connection: AsyncConnection, scope_ids: Sequence[str]) -> Sequence[str]:
+    has_catalog, has_references = await connection.run_sync(
+        lambda sync: (
+            inspect(sync).has_table(SCOPE_OWNERS.name),
+            inspect(sync).has_table(SCOPE_EXTERNAL_REFERENCES_TABLE.name),
+        )
+    )
+    if has_references:
+        query = managed_scope_query(scope_ids, catalog_installed=has_catalog)
+    elif has_catalog:
+        query = select(SCOPE_OWNERS.c.scope_id).where(SCOPE_OWNERS.c.scope_id.in_(scope_ids))
+    else:
+        return ()
+    return (await connection.scalars(query)).all()
+
+
+async def read_scope_owners(connection: AsyncConnection, scope_ids: Sequence[str]) -> dict[str, ScopeOwner]:
+    if not await connection.run_sync(lambda sync: inspect(sync).has_table(SCOPE_OWNERS.name)):
+        return {}
+    owner = SCOPE_OWNERS.c
+    rows = (
+        await connection.execute(
+            select(owner.scope_id, owner.org_id, owner.owner_kind, owner.owner_id)
+            .select_from(SCOPE_OWNERS.join(ORGANIZATIONS, owner.org_id == ORGANIZATIONS.c.org_id))
+            .where(owner.scope_id.in_(scope_ids))
+            .order_by(owner.scope_id)
+        )
+    ).mappings()
+    return {
+        row["scope_id"]: ScopeOwner(org_id=row["org_id"], owner_kind=row["owner_kind"], owner_id=row["owner_id"])
+        for row in rows
+    }
+
+
+async def read_scope_authority_deployment(connection: AsyncConnection) -> str | None:
+    if not await connection.run_sync(lambda sync: inspect(sync).has_table(ORGANIZATIONS.name)):
+        return None
+    return await connection.scalar(select(ORGANIZATIONS.c.deployment_id))

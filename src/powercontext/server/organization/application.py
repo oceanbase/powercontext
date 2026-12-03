@@ -35,26 +35,25 @@ from sqlalchemy.sql.elements import ColumnElement
 from powercontext.builtin.authz.errors import AccessDeniedError
 from powercontext.builtin.authz.models import AccessAction, AccessRole, PrincipalRef, ResourceRef
 from powercontext.builtin.authz.service import AccessAuditContext, AccessControlService
-from powercontext.builtin.organization.identity import (
-    OrganizationAccount,
-    OrganizationAccountDirectory,
-    OrganizationDirectoryUnavailableError,
-    RelationalOrganizationAccounts,
-)
-from powercontext.builtin.organization.policy import lock_organization
-from powercontext.builtin.organization.storage import (
-    ACCOUNTS,
-    INVITATIONS,
+from powercontext.builtin.persistence.database import AsyncDatabase
+from powercontext.builtin.persistence.scope_ownership import (
     MEMBERS,
     ORGANIZATION_SCOPE_REFERENCE,
     ORGANIZATIONS,
     PROJECTS,
     SCOPE_OWNERS,
     TEAMS,
+    lock_scope_ownership,
 )
-from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.scope.application import ScopeApplication
 from powercontext.builtin.scope.models import ScopeDraft, ScopeExternalReference
+from powercontext.server.organization.accounts import (
+    OrganizationAccount,
+    OrganizationAccountDirectory,
+    OrganizationDirectoryUnavailableError,
+    RelationalOrganizationAccounts,
+)
+from powercontext.server.organization.storage import ACCOUNTS, INVITATIONS
 
 Row = RowMapping | dict[str, Any]
 INVITATION_LIFETIME = timedelta(days=7)
@@ -160,7 +159,7 @@ class OrganizationApplication:
     @asynccontextmanager
     async def _write(self) -> AsyncIterator[AsyncConnection]:
         async with self.database.transaction() as connection:
-            await lock_organization(connection)
+            await lock_scope_ownership(connection)
             yield connection
 
     def _require_configuration(self, org: Row | None) -> None:
@@ -251,7 +250,13 @@ class OrganizationApplication:
         )
         role = AccessRole.SCOPE_CONTRIBUTOR if kind == "personal" else AccessRole.SCOPE_ADMIN
         await self.access.grant_new_scope(
-            connection, principal, scope.scope_id, role=role, context=context, operation="organization"
+            connection,
+            principal,
+            scope.scope_id,
+            role=role,
+            context=context,
+            operation="organization",
+            reason="Organization scope allocation",
         )
         return scope.scope_id
 
@@ -345,10 +350,10 @@ class OrganizationApplication:
         _validate_token_digest(token_digest)
         async with self._write() as connection:
             # Recheck the presented credential under the same lock used by registration and rotation.
-            if await self.identities.authenticate(current_digest, connection) != principal.id:
+            if await self.identities.account_id_for_token(current_digest, connection) != principal.id:
                 raise AccessDeniedError
             reserved = self._credential_in_use is not None and self._credential_in_use(token_digest)
-            if reserved or await self.identities.authenticate(token_digest, connection) is not None:
+            if reserved or await self.identities.account_id_for_token(token_digest, connection) is not None:
                 raise OrganizationError(409, "organization_credential_conflict", "The token is already in use.")
             await connection.execute(
                 update(ACCOUNTS).where(ACCOUNTS.c.account_id == principal.id).values(token_digest=token_digest)
@@ -400,7 +405,7 @@ class OrganizationApplication:
     ) -> dict[str, str]:
         org = self._invitation_organization(org, invitation)
         member = await self._invitation_member(connection, org, invitation)
-        account_id = await self.identities.authenticate(token_digest, connection)
+        account_id = await self.identities.account_id_for_token(token_digest, connection)
         if account_id is None or member["account_id"] != account_id or member["state"] != "active":
             raise _invalid_invitation()
         return {"org_slug": org["slug"], "personal_scope_id": member["personal_scope_id"]}
@@ -785,8 +790,13 @@ class OrganizationApplication:
             if member_id == caller["member_id"]:
                 raise AccessDeniedError
             if member["account_id"] is not None:
-                await self.access.revoke_organization_bindings(
-                    connection, principal, member["account_id"], org["org_id"], context=context
+                await self.access.revoke_scope_bindings(
+                    connection,
+                    principal,
+                    PrincipalRef(type="user", id=member["account_id"]),
+                    select(SCOPE_OWNERS.c.scope_id).where(SCOPE_OWNERS.c.org_id == org["org_id"]),
+                    context=context,
+                    idempotency_prefix="organization-removal",
                 )
             else:
                 await connection.execute(
