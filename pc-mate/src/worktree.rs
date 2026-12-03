@@ -20,7 +20,7 @@
 //! checkout as a write target. The controller commits the resulting tree, saves a binary patch and
 //! records the branch, base and head in `stateDir/cases/<case>/worktree.json`.
 //!
-//! The lifecycle of a worktree ends in the order superagent ends it: what only the worktree holds
+//! The lifecycle of a worktree ends in one fixed order: what only the worktree holds
 //! becomes a patch, the branch is pushed so the work is not lost with the directory, and then the
 //! worktree and its local branch go away. A worktree is removed only when its recorded path is
 //! inside the installation's own `stateDir/work` directory; the shared checkout is never a
@@ -35,8 +35,8 @@ use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::model::short_hash;
-use crate::state::{atomic_write, read_json};
+use crate::domain::short_hash;
+use crate::runtime_state::{atomic_write, read_json};
 use crate::util::{run_command, slug, truncate_chars};
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(120);
@@ -161,7 +161,7 @@ pub async fn prepare(
 ) -> Result<WorktreeRecord> {
     validate_case_id(case_id)?;
     if branch_prefix.trim().is_empty() {
-        bail!("executor.branchPrefix must not be empty");
+        bail!("operator.branchPrefix must not be empty");
     }
 
     if let Some(record) = load(state_dir, case_id)? {
@@ -189,8 +189,8 @@ pub async fn prepare(
             "branch {branch} already exists but has no pc-mate worktree record; refusing to reuse it"
         );
     }
-    // A branch this installation pushed before belongs to the same ticket: a re-check of that
-    // ticket continues from what it pushed, so the next push is a fast-forward and not a second
+    // A branch this installation pushed before belongs to the same work_item: a re-check of that
+    // work_item continues from what it pushed, so the next push is a fast-forward and not a second
     // history of the same work.
     let base = match remote_head(checkout, remote, &branch).await? {
         Some(head) => head,
@@ -366,7 +366,7 @@ pub struct CleanupOptions<'a> {
     pub env: Option<&'a BTreeMap<OsString, OsString>>,
 }
 
-/// End a worktree's life the way superagent does: save what only it holds, publish the branch, and
+/// End a worktree's life in the fixed order: save what only it holds, publish the branch, and
 /// then remove the worktree and the local branch.
 ///
 /// The order matters. The patch is written before the push, so a push that fails leaves the work

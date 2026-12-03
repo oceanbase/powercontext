@@ -20,7 +20,7 @@ This is a proposal for community review. It accompanies
 [Discussion #2922](https://github.com/oceanbase/powercontext/discussions/2922)
 and RFC [#2919](https://github.com/oceanbase/powercontext/pull/2919), but it is
 not an approved product change. The default `triage.mode` is `observe`, so a
-fresh installation replies to nothing and writes nothing.
+fresh installation responses to nothing and writes nothing.
 
 ## Boundaries
 
@@ -44,11 +44,11 @@ fresh installation replies to nothing and writes nothing.
 - Write access exists only inside a case's own Git worktree. The agent's working
   directory is that worktree, and the shared checkout is never a write target —
   not by the pipeline, not by `pc-mate run --write`.
-- An accepted bug/feature becomes a ticket. Its read-only stage reads the
-  repository and answers in prose; when `executor.enabled` is on, the write
+- An accepted bug/feature becomes a work item. Its read-only stage reads the
+  repository and answers in prose; when `operator.enabled` is on, the write
   stage implements it inside the case's own Git worktree. The agent never
   writes to the shared checkout. The controller commits the result and, when
-  `executor.push` is on, pushes the branch to `git.remote` before the worktree
+  `operator.push` is on, pushes the branch to `git.remote` before the worktree
   is removed. It never opens a pull request and never merges.
 - The bot only pushes a branch that carries an accepted, implemented task. The
   push is the last step before the worktree goes away, so a push that fails
@@ -84,14 +84,14 @@ fresh installation replies to nothing and writes nothing.
    read-only in the checkout with `AGENTS.md`, repository docs, PowerContext
    memory, a prepared evidence extract, and a cached extract of
    `https://powercontext.oceanbase.io/`. The assessment also decides the
-   *mandate*: a listed person who addressed the agent makes an explicit
+   *authority*: a listed person who addressed the agent makes an explicit
    request, everything else worth assessing is inferred.
-6. Observe, answer in the conversation, or open a ticket according to
+6. Observe, answer in the conversation, or open a work item according to
    `triage.mode`. A decision that needs no work is answered where it was
-   asked; a decision that needs work opens a ticket and a case.
-7. Run the read-only stage of the ticket. The agent reads the repository and
+   asked; a decision that needs work opens a work item and a case.
+7. Run the read-only stage of the work item. The agent reads the repository and
    answers in prose — this answer is the reply for a question.
-8. When the ticket may write, give it its own Git worktree under
+8. When the work item may write, give it its own Git worktree under
    `stateDir/work/<case>` and a branch off `git.baseBranch` (the checkout's
    HEAD when it is unset), then run the agent there with write access. The
    shared checkout stays read-only.
@@ -101,7 +101,7 @@ fresh installation replies to nothing and writes nothing.
    the one question it needs answered, and when it wants to look at itself
    again. The outcome file is removed before the commit, so it never reaches
    the branch.
-10. A question in the report is asked in the conversation, and the ticket waits
+10. A question in the report is asked in the conversation, and the work item waits
     for the answer. The worktree is kept, the answer is put in the prompt of
     the next run, and the agent continues in the same directory.
 11. The controller commits the result, writes the run's lesson to PowerContext
@@ -110,7 +110,7 @@ fresh installation replies to nothing and writes nothing.
     branch. A failure anywhere above leaves the worktree and the branch in
     place.
 12. When the outcome asks for it, `followupAfterSeconds` schedules a fresh
-    assignment. The re-check starts from the branch just pushed, so a re-check
+    delegation. The re-check starts from the branch just pushed, so a re-check
     that finds nothing new produces no second history and its next push is a
     fast-forward.
 13. Advance the case the message belongs to (`open → investigating →
@@ -132,9 +132,9 @@ fresh installation replies to nothing and writes nothing.
 
 ## Architecture
 
-The loop is superagent's: a **supervisor** decides what should happen and an
-**agent** does it. The supervisor never edits code, and the agent never decides
-what to work on.
+The loop is a **supervisor** over an **agent**: the supervisor decides what
+should happen and the agent does it. The supervisor never edits code, and the
+agent never decides what to work on.
 
 ```mermaid
 flowchart TD
@@ -144,13 +144,13 @@ flowchart TD
     end
 
     subgraph sup["Supervisor — decides; never edits code"]
-        IN["3. Intake + dedupe"]
+        IN["3. Ingress + dedupe"]
         Q["3. Per-thread queue"]
-        AS["5. Assessment<br/>four-way intent + mandate"]
-        OUT["6, 10. Reply outbox"]
-        TK["6. Ticket + case"]
-        ASG["6, 12. Assignment"]
-        WD{"8. executor.enabled?"}
+        AS["5. Assessment<br/>four-way intent + authority"]
+        OUT["6, 10. Response mailbox"]
+        TK["6. WorkItem + case"]
+        ASG["6, 12. Delegation"]
+        WD{"8. operator.enabled?"}
         CASE["13. Case state<br/>open → investigating<br/>→ waiting_reporter → resolved"]
         IN -->|"2. skip seen / disallowed"| Q -->|"4. quiet window<br/>batchWindowSeconds"| AS
         AS -->|"6. question / other"| OUT
@@ -184,7 +184,7 @@ flowchart TD
     IMPL -.->|"8. evidence"| EV
     IMPL -.->|"8. memory"| MR
     IMPL -.->|"11. lesson"| MW
-    LIFE -.->|"12. followupAfterSeconds<br/>new assignment"| ASG
+    LIFE -.->|"12. followupAfterSeconds<br/>new delegation"| ASG
     OUT -->|"6, 10. reply"| FS
     OUT -->|"13. advance case"| CASE
     OUT -->|"14. pending action"| PA["14. GitHub pending action"]
@@ -212,11 +212,11 @@ flowchart LR
 
     subgraph sup["Supervisor — decides; never edits code"]
         IN["1. receive + dedupe + queue"]
-        AS["1. quiet window + assess<br/>four-way intent + mandate"]
-        TK["2. ticket + assignment + case"]
+        AS["1. quiet window + assess<br/>four-way intent + authority"]
+        TK["2. Work item + delegation + case"]
         CASE["7. case state<br/>open → investigating<br/>→ waiting_reporter → resolved"]
         REP["5. controller report"]
-        OB["7. reply outbox"]
+        OB["7. reply mailbox"]
         LEARN["8. lesson + follow-up"]
         DB[("stateDir/state.db")]
         IN --> AS --> TK
@@ -233,7 +233,7 @@ flowchart LR
         WT --> OUT
     end
 
-    subgraph repo["Repository"]
+    subgraph repo["Storage"]
         SH["shared checkout<br/>read-only"]
         BR["case branch"]
         PATCH["stateDir/cases/case/worktree.patch"]
@@ -287,22 +287,21 @@ flowchart LR
 
 | Phase | Flow steps | Module |
 | --- | --- | --- |
-| 1 | 1-5 | Sources into the supervisor; dedupe, queue, quiet window, four-way intent and mandate |
-| 2 | 6 | Ticket and assignment handed to the agent |
+| 1 | 1-5 | Sources into the supervisor; dedupe, queue, quiet window, four-way intent and authority |
+| 2 | 6 | WorkItem and delegation handed to the agent |
 | 3 | 7 | Read-only stage in the shared checkout |
 | 4 | 8 | Write stage in the case's own worktree |
 | 5 | 9-10 | `.pc-mate/outcome.json` read by the controller; question waits for an answer |
 | 6 | 11 | Commit, save patch, push, remove worktree, delete local branch |
-| 7 | 13-16 | Reply, advance the case, GitHub pending action, approval chat, post once, resolve command |
-| 8 | 11-12 | Lesson to PowerContext, `followupAfterSeconds` new assignment |
+| 7 | 13-16 | Response, advance the case, GitHub pending action, approval chat, post once, resolve command |
+| 8 | 11-12 | Lesson to PowerContext, `followupAfterSeconds` new delegation |
 
-The domain lives under `pc-mate/src/core/` (model, engine, intake, evaluations,
-tickets, assignments, replies, reasons, ports). That is the superagent core
-ported as-is in shape; the pc-mate implementations of its ports live under
-`pc-mate/src/supervisor/` (policy, assessor, executor, outbox, repository,
-scope). The core is adapted, not vendored: pc-mate fills the ports with its own
-sources, mandate rules and approval rules instead of keeping a second copy of
-superagent's policies.
+The domain lives under `pc-mate/src/kernel/` (`entities`, `pipeline`, `ingress`,
+`judgements`, `workitems`, `delegations`, `responses`, `rationale`, `contracts`).
+The pc-mate implementations of its contracts live under `pc-mate/src/supervisor/`
+(`authority`, `reviewer`, `operator`, `mailbox`, `storage`, `evidence`). The
+kernel is adapted, not vendored: pc-mate fills the contracts with its own
+channels, authority rules and approval rules.
 
 PowerContext serves the two data needs of every run:
 
@@ -314,10 +313,11 @@ PowerContext serves the two data needs of every run:
 
 Three things are pc-mate's own and stay that way:
 
-- The **first step of the assessment** is the four-way intent analysis the
-  project already had. Superagent's own classifier is not used.
+- The **first step of the assessment** is the project's own four-way intent
+  analysis: a question, a bug report, a feature request, or something else. No
+  generic classifier replaces it.
 - **Memory** is PowerContext's, read with `/v1/memory/search` and written with
-  `/v1/memory/remember`. pc-mate does not copy superagent's memory layer; the
+  `/v1/memory/remember`. pc-mate keeps no separate memory layer of its own; the
   local keynotes file is only the offline fallback.
 - **Sources and approvals** stay on pc-mate's contract: GitHub writes are
   pending actions confirmed in `feishu.approvalChat`, and every message is
@@ -326,14 +326,14 @@ Three things are pc-mate's own and stay that way:
 The **agent runs in a Git worktree**, so the code it changes is never the
 shared checkout's. The worktree is the sandbox boundary.
 
-The mandate decides what a ticket may do:
+The authority decides what a work item may do:
 
 - **Explicit** — a listed person who addressed the agent by name.
 - **Inferred** — everything else worth assessing: a remark from a listed
   person, a report from anyone, a message from an unlisted person when
   `triage.allowCommunity` is on.
 
-An explicit mandate may write; an inferred one may only implement when
+An explicit authority may write; an inferred one may only implement when
 `triage.mode: auto` is on, and may only answer otherwise.
 
 ## State layout
@@ -342,9 +342,9 @@ An explicit mandate may write; an inferred one may only implement when
 stateDir/
 ├── state.db                 # SQLite: events, audit, cases, confirmations,
 │                            #         linked facts, pending actions
-├── triage/<hash>.json       # verdict, reply id, mode, ticket id
+├── triage/<hash>.json       # verdict, reply id, mode, work item id
 ├── triage/<hash>.log.md     # the assessment's own log
-├── tickets/<id>/log.md      # human-readable transition log
+├── work_items/<id>/log.md      # human-readable transition log
 ├── cases/<case>/worktree.json # branch, base, head, worktree directory
 ├── cases/<case>/worktree.patch # the committed change as a binary patch
 ├── work/<case>/             # the case's Git worktree (the agent's own directory)
@@ -358,9 +358,9 @@ stateDir/
     ├── triggers/            # every message taken in, by id
     ├── dispositions/        # what was done with a thread's messages
     ├── threads/             # one entry per conversation
-    ├── tickets/             # one entry per unit of work
+    ├── work_items/             # one entry per unit of work
     ├── decisions/           # what the assessment decided
-    └── outbox/              # replies waiting to go out, and the ones that went
+    └── mailbox/              # responses waiting to go out, and the ones that went
 ```
 
 `ls` and `cat` are enough to inspect the service, but the files are a mirror.
@@ -390,13 +390,13 @@ Useful inspection commands:
 ./pc-mate/target/release/pc-mate keynotes stats      # offline fallback only
 ./pc-mate/target/release/pc-mate keynotes prune --dry-run
 ./pc-mate/target/release/pc-mate logs
-./pc-mate/target/release/pc-mate logs <ticket-id> --tail 40
+./pc-mate/target/release/pc-mate logs <work_item-id> --tail 40
 ./pc-mate/target/release/pc-mate worktree list
 ./pc-mate/target/release/pc-mate worktree remove <case-id>
 ```
 
 Manual `triage` is the dry run of the first step: it runs the four-way intent
-analysis on one message and prints the verdict. It opens no ticket, sends no
+analysis on one message and prints the verdict. It opens no work item, sends no
 message, queues no external write and changes nothing in the repository.
 
 The keynotes file is only the offline fallback for an installation without
@@ -434,15 +434,15 @@ See `settings.example.yaml`. The important switches are:
   optional; when empty they reuse `scopeId` and `tokenEnv`, and that Principal
   then needs `scope.contribute` on the Scope.
 - `proposal.enabled`: kept so an existing settings file still loads. The supervisor replaced
-  the proposal stage, so this switch no longer has an effect; `executor.enabled` is the switch
+  the proposal stage, so this switch no longer has an effect; `operator.enabled` is the switch
   that stops the work before the write stage.
-- `executor.enabled`: when true an accepted task is implemented in its own Git
-  worktree instead of stopping at the proposal. `executor.branchPrefix` names
+- `operator.enabled`: when true an accepted task is implemented in its own Git
+  worktree instead of stopping at the proposal. `operator.branchPrefix` names
   the branch (`pc-mate/` by default) and `git.baseBranch` the commit the
   worktree branches from; `null` uses the checkout's current HEAD.
-  `executor.push` (on by default) pushes the branch to `git.remote` before the
-  worktree and the local branch are removed. A re-check of a ticket that was
-  pushed before branches from that ticket's remote head, so its next push is
+  `operator.push` (on by default) pushes the branch to `git.remote` before the
+  worktree and the local branch are removed. A re-check of a work item that was
+  pushed before branches from that work item's remote head, so its next push is
   a fast-forward.
 - `supervisor.enabled`: when false nothing is assessed on its own.
   `supervisor.batchWindowSeconds` (45 by default) is the quiet period before

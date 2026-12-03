@@ -19,8 +19,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::model::TriageCategory;
-use crate::model::TriageMode;
+use crate::domain::IntentCategory;
+use crate::domain::IntentMode;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -267,11 +267,11 @@ impl Default for PowerContextConfig {
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct TriageConfig {
     /// The operator's brake on automatic triage. `false` stops the model call and every side effect
-    /// it leads to (labels, replies, queued actions), while typed confirmations and approvals still
+    /// it leads to (labels, responses, queued actions), while typed confirmations and approvals still
     /// work because they are commands, not triage.
     pub enabled: bool,
-    pub mode: TriageMode,
-    pub categories: Vec<TriageCategory>,
+    pub mode: IntentMode,
+    pub categories: Vec<IntentCategory>,
     /// Kept for compatibility. The supervisor replaced the pipeline that queued the label, so
     /// this switch no longer has an effect.
     pub auto_label: bool,
@@ -290,11 +290,11 @@ impl Default for TriageConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            mode: TriageMode::Observe,
+            mode: IntentMode::Observe,
             categories: vec![
-                TriageCategory::BugReport,
-                TriageCategory::FeatureRequest,
-                TriageCategory::Question,
+                IntentCategory::BugReport,
+                IntentCategory::FeatureRequest,
+                IntentCategory::Question,
             ],
             auto_label: false,
             allow_community: true,
@@ -310,13 +310,13 @@ impl Default for TriageConfig {
 
 /// The switch that used to stop the pipeline before any code was touched.
 ///
-/// The supervisor replaced the proposal stage: the ticket's read-only stage answers in prose and
-/// `executor.enabled` decides whether the write stage runs. The switch is kept so an existing
+/// The supervisor replaced the proposal stage: the work_item's read-only stage answers in prose and
+/// `operator.enabled` decides whether the write stage runs. The switch is kept so an existing
 /// configuration file still loads, but it no longer has an effect.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct ProposalConfig {
-    /// Kept for compatibility; `executor.enabled` is the switch that matters now.
+    /// Kept for compatibility; `operator.enabled` is the switch that matters now.
     pub enabled: bool,
 }
 
@@ -378,7 +378,7 @@ impl Default for GitConfig {
 /// local: pushing, opening a pull request and merging stay with a person.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
-pub struct ExecutorConfig {
+pub struct OperatorConfig {
     /// When false an accepted task stops after the read-only proposal, as before.
     pub enabled: bool,
     /// Prefix of the branch the worktree is created on, for example `pc-mate/`.
@@ -390,7 +390,7 @@ pub struct ExecutorConfig {
     pub push: bool,
 }
 
-impl Default for ExecutorConfig {
+impl Default for OperatorConfig {
     fn default() -> Self {
         Self {
             enabled: true,
@@ -434,7 +434,8 @@ pub struct Settings {
     pub feishu: FeishuConfig,
     pub triage: TriageConfig,
     pub proposal: ProposalConfig,
-    pub executor: ExecutorConfig,
+    #[serde(alias = "executor")]
+    pub operator: OperatorConfig,
     pub supervisor: SupervisorConfig,
     pub keynotes: KeynotesConfig,
     pub git: GitConfig,
@@ -451,7 +452,7 @@ impl Default for Settings {
             feishu: FeishuConfig::default(),
             triage: TriageConfig::default(),
             proposal: ProposalConfig::default(),
-            executor: ExecutorConfig::default(),
+            operator: OperatorConfig::default(),
             supervisor: SupervisorConfig::default(),
             keynotes: KeynotesConfig::default(),
             git: GitConfig::default(),
@@ -511,8 +512,8 @@ impl Settings {
         {
             bail!("automatic triage requires a read-only runner; select claude or codex");
         }
-        if self.executor.enabled
-            && self.triage.mode == TriageMode::Auto
+        if self.operator.enabled
+            && self.triage.mode == IntentMode::Auto
             && self.agent.kind == AgentKind::Opencode
         {
             // The implementation stage gives the agent write access. OpenCode cannot remove its
@@ -582,17 +583,17 @@ impl Settings {
             bail!("triage.maxReplyChars must be at least 200");
         }
         // The prefix becomes a real branch name, so it has to satisfy the rules git applies to one.
-        if self.executor.branch_prefix.trim().is_empty() {
-            bail!("executor.branchPrefix must not be empty");
+        if self.operator.branch_prefix.trim().is_empty() {
+            bail!("operator.branchPrefix must not be empty");
         }
-        if self.executor.branch_prefix.contains("..")
-            || self.executor.branch_prefix.starts_with('-')
-            || self.executor.branch_prefix.ends_with(".lock")
-            || self.executor.branch_prefix.chars().any(|ch| {
+        if self.operator.branch_prefix.contains("..")
+            || self.operator.branch_prefix.starts_with('-')
+            || self.operator.branch_prefix.ends_with(".lock")
+            || self.operator.branch_prefix.chars().any(|ch| {
                 ch.is_whitespace() || matches!(ch, '~' | '^' | ':' | '?' | '*' | '[' | '\\' | '@')
             })
         {
-            bail!("executor.branchPrefix is not usable as a git branch prefix");
+            bail!("operator.branchPrefix is not usable as a git branch prefix");
         }
         if self.powercontext.enabled {
             if self.powercontext.scope_id.trim().is_empty() {
@@ -771,7 +772,7 @@ triage:
 proposal:
   enabled: true
 
-executor:
+operator:
   # An accepted bug/feature runs the agent with write access inside its own Git worktree under
   # `stateDir/work/<case>`, never in the shared checkout. The controller commits the result and
   # keeps it local: push, pull request and merge stay manual. Only `triage.mode: auto` reaches it.
@@ -858,13 +859,13 @@ mod tests {
             state_dir: dir.path().join("state"),
             ..Settings::default()
         };
-        settings.executor.branch_prefix = "pc mate/".into();
+        settings.operator.branch_prefix = "pc mate/".into();
         let error = settings
             .validate()
             .expect_err("a space is not a branch character");
         assert!(format!("{error:#}").contains("branchPrefix"), "{error:#}");
 
-        settings.executor.branch_prefix = "pc-mate/".into();
+        settings.operator.branch_prefix = "pc-mate/".into();
         settings.validate().expect("a normal prefix is accepted");
     }
 
@@ -878,7 +879,7 @@ mod tests {
             state_dir: dir.path().join("state"),
             ..Settings::default()
         };
-        settings.triage.mode = TriageMode::Auto;
+        settings.triage.mode = IntentMode::Auto;
         settings.agent.kind = AgentKind::Opencode;
         let error = settings
             .validate()

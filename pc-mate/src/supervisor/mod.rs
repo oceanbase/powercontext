@@ -14,9 +14,9 @@
 
 //! The supervisor: the loop that turns messages into work and work into answers.
 //!
-//! The shape is superagent's. A message arrives and is taken in; the messages of one thread wait
+//! A message arrives and is taken in; the messages of one conversation wait
 //! for a quiet period and are assessed together; the assessment says whether the work is wanted
-//! and how strong the authorization is; a ticket carries that authorization to a worker; the
+//! and how strong the authorization is; a work_item carries that authorization to a worker; the
 //! worker runs in a worktree of its own and reports; the report is answered in the conversation it
 //! came from.
 //!
@@ -24,65 +24,65 @@
 //! the project already had: a bug report, a feature request, a question, or something else. The
 //! worker runs in a Git worktree, so the code it changes is never the shared checkout's.
 
-pub mod assessor;
-pub mod executor;
-pub mod outbox;
-pub mod policy;
-pub mod repository;
-pub mod scope;
+pub mod authority;
+pub mod evidence;
+pub mod mailbox;
+pub mod operator;
+pub mod reviewer;
+pub mod storage;
 
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 
+use crate::agent_cli::{AgentRun, AgentRunner};
 use crate::case::case_key;
 use crate::config::Settings;
-use crate::core::assignments::WorkerReport;
-use crate::core::engine::Engine;
-use crate::core::evals;
-use crate::core::intake::ReceiveResult;
-use crate::core::model::{Assignment, AssignmentStage, ReportState, Ticket, Trigger};
-use crate::core::ports::{AssessmentOutcome, OutboundMessage};
-use crate::core::ports::{Executor as _, Repository as _};
-use crate::core::replies::{ReplyPurpose, ReplyRequest};
+use crate::domain::{IntentCategory, IntentDecision, IntentMode, IntentVerdict};
+use crate::intent::{compose_triage_prompt, parse_triage_verdict, TriageContext};
+use crate::kernel::contracts::{DeliveryMessage, ReviewOutcome};
+use crate::kernel::contracts::{Operator as _, Storage as _};
+use crate::kernel::delegations::DelegationReport;
+use crate::kernel::entities::{Delegation, DelegationStage, InboundEvent, RunState, WorkItem};
+use crate::kernel::ingress::ReceiveResult;
+use crate::kernel::judgements;
+use crate::kernel::pipeline::Pipeline;
+use crate::kernel::responses::{ResponsePurpose, ResponseRequest};
 use crate::keynotes::KeynotesManager;
-use crate::model::{TriageCategory, TriageDecision, TriageMode, TriageVerdict};
-use crate::outcome::Outcome;
 use crate::powercontext::PowerContextClient;
-use crate::runner::{AgentRun, AgentRunner};
+use crate::run_result::ReviewResult;
+use crate::runtime_state::StateStore;
 use crate::site::SiteCache;
-use crate::state::StateStore;
 use crate::store::{AuditEntry, Store};
-use crate::triage::{compose_triage_prompt, parse_triage_verdict, TriageContext};
 use crate::util::{first_prose_paragraph, truncate_chars};
 use crate::worktree::{CleanupOptions, WorktreeRecord};
 
-use assessor::TriageAssessor;
-use executor::{stage_of, WorktreeExecutor};
-use outbox::FileOutbox;
-use policy::{MandatePolicy, SCOPE_ANSWER, SCOPE_IMPLEMENT, TRIAGE_RULE};
-use repository::FileRepository;
-use scope::PcMateScope;
+use authority::{AuthorityGate, SCOPE_ANSWER, SCOPE_IMPLEMENT, TRIAGE_RULE};
+use evidence::PcMateEvidence;
+use mailbox::FileMailbox;
+use operator::{stage_of, WorktreeOperator};
+use reviewer::IntentReviewer;
+use storage::FileStorage;
 
 /// What one round of the loop did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TickSummary {
     /// How many batches were assessed.
     pub assessed: usize,
-    /// How many assignments were run.
+    /// How many delegations were run.
     pub ran: usize,
-    /// How many tickets were asked to look at themselves again.
+    /// How many work_items were asked to look at themselves again.
     pub followed_up: usize,
 }
 
 /// What a dry run of the four-way analysis found.
 ///
-/// A dry run answers one question about one message: it neither files a ticket nor answers
+/// A dry run answers one question about one message: it neither files a work_item nor answers
 /// anybody, so it has a verdict and a record, and nothing else.
 #[derive(Debug, Clone)]
-pub struct TriageOutcome {
-    pub triage: crate::model::TriageRecord,
+pub struct IntentOutcome {
+    pub triage: crate::domain::IntentRecord,
 }
 
 /// The supervisor of one installation.
@@ -93,12 +93,12 @@ pub struct Supervisor {
     keynotes: Arc<KeynotesManager>,
     runner: Arc<dyn AgentRunner>,
     site: SiteCache,
-    policy: MandatePolicy,
-    scope: PcMateScope,
-    repo: FileRepository,
-    assessor: TriageAssessor,
-    executor: WorktreeExecutor,
-    outbox: FileOutbox,
+    policy: AuthorityGate,
+    scope: PcMateEvidence,
+    repo: FileStorage,
+    reviewer: IntentReviewer,
+    operator: WorktreeOperator,
+    mailbox: FileMailbox,
 }
 
 impl Supervisor {
@@ -111,12 +111,12 @@ impl Supervisor {
     ) -> Self {
         Self {
             site: SiteCache::from_settings(&settings),
-            policy: MandatePolicy::new(&settings),
-            scope: PcMateScope::new(&settings),
-            repo: FileRepository::new(state.root()),
-            assessor: TriageAssessor::default(),
-            executor: WorktreeExecutor::default(),
-            outbox: FileOutbox::new(state.root()),
+            policy: AuthorityGate::new(&settings),
+            scope: PcMateEvidence::new(&settings),
+            repo: FileStorage::new(state.root()),
+            reviewer: IntentReviewer::default(),
+            operator: WorktreeOperator::default(),
+            mailbox: FileMailbox::new(state.root()),
             store,
             settings,
             state,
@@ -125,15 +125,15 @@ impl Supervisor {
         }
     }
 
-    /// The engine, with the ports it drives.
-    fn engine(&self) -> Engine<'_> {
-        Engine {
+    /// The pipeline, with the contracts it drives.
+    fn pipeline(&self) -> Pipeline<'_> {
+        Pipeline {
             repo: &self.repo,
             policy: &self.policy,
             scope: &self.scope,
-            assessor: &self.assessor,
-            executor: &self.executor,
-            outbox: &self.outbox,
+            reviewer: &self.reviewer,
+            operator: &self.operator,
+            mailbox: &self.mailbox,
             now: Utc::now(),
         }
     }
@@ -142,9 +142,9 @@ impl Supervisor {
     ///
     /// The message is stored once and queued for the assessment of its thread; a thread whose
     /// worker already holds the message does not get it again.
-    pub fn receive(&self, trigger: Trigger) -> Result<ReceiveResult> {
-        let mut engine = self.engine();
-        let result = engine
+    pub fn receive(&self, trigger: InboundEvent) -> Result<ReceiveResult> {
+        let mut pipeline = self.pipeline();
+        let result = pipeline
             .receive(trigger.clone())
             .map_err(|error| anyhow::anyhow!("take in the message: {error:?}"))?;
         if result == ReceiveResult::Stored {
@@ -153,11 +153,11 @@ impl Supervisor {
         Ok(result)
     }
 
-    /// Start the tickets that were waiting for this message.
+    /// Start the work_items that were waiting for this message.
     ///
-    /// The core delivers a person's message to the ticket that asked a question. The agent is a
+    /// The kernel delivers a person's message to the work_item that asked a question. The agent is a
     /// one-shot run and not a session that stays open, so the delivery has to become a new run
-    /// of the ticket's assignment; otherwise the answer would sit on the ticket until something
+    /// of the work_item's delegation; otherwise the answer would sit on the work_item until something
     /// else moved it.
     fn resume_waiting(&self, trigger_id: &str) -> Result<()> {
         let disposition = match self.repo.disposition_get(trigger_id) {
@@ -170,19 +170,19 @@ impl Supervisor {
                 return Ok(());
             }
         };
-        for ticket_id in disposition.fanout {
-            let Ok(Some(ticket)) = self.repo.ticket_get(&ticket_id) else {
+        for work_item_id in disposition.fanout {
+            let Ok(Some(work_item)) = self.repo.work_item_get(&work_item_id) else {
                 continue;
             };
-            // Only a ticket that waits for a person is resumed; everything else is the
+            // Only a work_item that waits for a person is resumed; everything else is the
             // assessment's business.
-            if !ticket.is_live() || ticket.attention.is_none() {
+            if !work_item.is_live() || work_item.pending_question.is_none() {
                 continue;
             }
-            let Some(assignment) = ticket.latest_assignment().cloned() else {
+            let Some(delegation) = work_item.latest_delegation().cloned() else {
                 continue;
             };
-            self.executor.start(&ticket, &assignment);
+            self.operator.start(&work_item, &delegation);
         }
         Ok(())
     }
@@ -195,9 +195,9 @@ impl Supervisor {
         }
         let window = ChronoDuration::seconds(self.settings.supervisor.batch_window_seconds as i64);
         {
-            let mut engine = self.engine();
-            engine
-                .evaluate_due(window)
+            let mut pipeline = self.pipeline();
+            pipeline
+                .judge_due(window)
                 .map_err(|error| anyhow::anyhow!("start the assessments: {error:?}"))?;
         }
         summary.assessed = self.assess().await?;
@@ -206,31 +206,31 @@ impl Supervisor {
         Ok(summary)
     }
 
-    /// The replies that wait to go out.
-    pub fn pending_replies(&self) -> Vec<OutboundMessage> {
-        self.outbox.pending().unwrap_or_default()
+    /// The responses that wait to go out.
+    pub fn pending_replies(&self) -> Vec<DeliveryMessage> {
+        self.mailbox.pending().unwrap_or_default()
     }
 
     /// Record that a reply went out.
     pub fn mark_sent(&self, id: &str) -> Result<()> {
-        self.outbox
+        self.mailbox
             .mark_sent(id)
             .map_err(|error| anyhow::anyhow!("record the reply: {error:?}"))
     }
 
-    /// The ticket with this id.
+    /// The work_item with this id.
     ///
-    /// A delivery needs the ticket to know which case the reply belongs to.
-    pub fn ticket(&self, ticket_id: &str) -> Option<Ticket> {
-        self.repo.ticket_get(ticket_id).ok().flatten()
+    /// A delivery needs the work_item to know which case the reply belongs to.
+    pub fn work_item(&self, work_item_id: &str) -> Option<WorkItem> {
+        self.repo.work_item_get(work_item_id).ok().flatten()
     }
 
     // ---- The assessment
 
-    /// Assess every batch the engine queued, and decide each one.
+    /// Assess every batch the pipeline queued, and decide each one.
     async fn assess(&self) -> Result<usize> {
         let mut assessed = 0;
-        while let Some(candidate) = self.assessor.take() {
+        while let Some(candidate) = self.reviewer.take() {
             let Some(primary) = candidate.triggers.first().cloned() else {
                 continue;
             };
@@ -246,12 +246,12 @@ impl Supervisor {
                 Err(error) => {
                     let _ = self.state.append_main_log(&format!(
                         "assessment of {} failed: {error:#}",
-                        candidate.eval_id
+                        candidate.judgement_id
                     ));
                     // A failed assessment is visible as `unavailable`, which a person may re-run,
                     // rather than as a quiet ignore.
                     (
-                        AssessmentOutcome::Unavailable {
+                        ReviewOutcome::Unavailable {
                             reason: format!("the assessment could not run: {error:#}"),
                             audit: None,
                         },
@@ -259,31 +259,35 @@ impl Supervisor {
                     )
                 }
             };
-            let opens_ticket = matches!(outcome, AssessmentOutcome::Accept { .. });
-            if !opens_ticket {
+            let opens_work_item = matches!(outcome, ReviewOutcome::Accept { .. });
+            if !opens_work_item {
                 if let Some(verdict) = verdict.as_ref() {
                     self.answer_in_conversation(&primary, verdict)?;
                 }
             }
-            let ticket_id = self.decide(&primary.id, &candidate.eval_id, outcome)?;
-            if ticket_id.is_some() {
+            let work_item_id = self.decide(&primary.id, &candidate.judgement_id, outcome)?;
+            if work_item_id.is_some() {
                 self.open_case(&primary)?;
             }
-            self.record_triage(&primary, verdict.as_ref(), ticket_id.as_deref())?;
+            self.record_triage(&primary, verdict.as_ref(), work_item_id.as_deref())?;
             assessed += 1;
         }
         Ok(assessed)
     }
 
-    /// Answer the person in the conversation, when no ticket will.
+    /// Answer the person in the conversation, when no work_item will.
     ///
     /// The reply the triage produced is the answer for a decision that needs no work: a refusal,
     /// a request for more information, or an implementation the installation only answers about.
-    fn answer_in_conversation(&self, trigger: &Trigger, verdict: &TriageVerdict) -> Result<()> {
-        if verdict.category == TriageCategory::Other
+    fn answer_in_conversation(
+        &self,
+        trigger: &InboundEvent,
+        verdict: &IntentVerdict,
+    ) -> Result<()> {
+        if verdict.category == IntentCategory::Other
             || !self.settings.triage.categories.contains(&verdict.category)
-            || self.settings.triage.mode == TriageMode::Observe
-            || matches!(verdict.decision, TriageDecision::Ignore)
+            || self.settings.triage.mode == IntentMode::Observe
+            || matches!(verdict.decision, IntentDecision::Ignore)
         {
             return Ok(());
         }
@@ -291,22 +295,22 @@ impl Supervisor {
         if text.trim().is_empty() {
             return Ok(());
         }
-        let engine = self.engine();
-        engine.outbox.send(OutboundMessage {
-            id: crate::core::ids::key(&["triage-reply", &trigger.id]),
+        let pipeline = self.pipeline();
+        pipeline.mailbox.send(DeliveryMessage {
+            id: crate::kernel::keys::key(&["triage-reply", &trigger.id]),
             channel: trigger.channel.clone(),
             text,
-            kind: crate::core::ports::ReplyKind::Acknowledgement,
-            ticket_id: None,
+            kind: crate::kernel::contracts::ResponseKind::Acknowledgement,
+            work_item_id: None,
         });
         Ok(())
     }
 
-    /// Open the case a ticket belongs to.
+    /// Open the case a work_item belongs to.
     ///
-    /// The RFC 2919 case is the problem's record and the ticket is one delivery of it. The case
+    /// The RFC 2919 case is the problem's record and the work_item is one delivery of it. The case
     /// is written when the work starts, so a person can confirm the answer resolved the problem.
-    fn open_case(&self, trigger: &Trigger) -> Result<()> {
+    fn open_case(&self, trigger: &InboundEvent) -> Result<()> {
         let key = case_key(&trigger.channel);
         let now = Utc::now();
         let mut case = match self.store.load_case(&key)? {
@@ -322,15 +326,15 @@ impl Supervisor {
 
     /// Write the readable mirror of what the assessment decided.
     ///
-    /// The core's own record is the authority; this file is what a person reads with `cat`, and
+    /// The kernel's own record is the authority; this file is what a person reads with `cat`, and
     /// it keeps the shape the triage log has always had.
     fn record_triage(
         &self,
-        trigger: &Trigger,
-        verdict: Option<&TriageVerdict>,
-        ticket_id: Option<&str>,
+        trigger: &InboundEvent,
+        verdict: Option<&IntentVerdict>,
+        work_item_id: Option<&str>,
     ) -> Result<()> {
-        let record = crate::model::TriageRecord {
+        let record = crate::domain::IntentRecord {
             trigger_id: trigger.id.clone(),
             source: trigger.source,
             actor: trigger.actor.clone(),
@@ -340,7 +344,7 @@ impl Supervisor {
             mode: self.settings.triage.mode,
             replied: false,
             reply_id: None,
-            ticket_id: ticket_id.map(str::to_string),
+            work_item_id: work_item_id.map(str::to_string),
             implemented: false,
         };
         self.state.save_triage(&record)?;
@@ -362,10 +366,10 @@ impl Supervisor {
                 actor: Some(trigger.actor.clone()),
                 outcome: "done".to_string(),
                 detail: Some(format!(
-                    "category={} decision={} ticket={:?}",
+                    "category={} decision={} work_item={:?}",
                     verdict.category.as_str(),
                     verdict.decision.as_str(),
-                    ticket_id
+                    work_item_id
                 )),
             });
         }
@@ -373,7 +377,7 @@ impl Supervisor {
     }
 
     /// The four-way intent analysis of one batch.
-    async fn triage(&self, trigger: &Trigger) -> Result<TriageVerdict> {
+    async fn triage(&self, trigger: &InboundEvent) -> Result<IntentVerdict> {
         let memory = self.memory_summary(&trigger.text).await;
         let site = self.site.context(false).await;
         let prepared = self.prepared_context(&trigger.text).await?;
@@ -438,8 +442,8 @@ impl Supervisor {
     /// The four-way intent analysis of one message, without the rest of the loop.
     ///
     /// A dry run answers one question about one message, so it takes the message as it is and
-    /// returns the verdict; it neither files a ticket nor answers anybody.
-    pub async fn triage_once(&self, trigger: &Trigger) -> Result<TriageVerdict> {
+    /// returns the verdict; it neither files a work_item nor answers anybody.
+    pub async fn triage_once(&self, trigger: &InboundEvent) -> Result<IntentVerdict> {
         self.triage(trigger).await
     }
 
@@ -479,7 +483,7 @@ impl Supervisor {
     }
 
     /// What the four-way analysis means for the work.
-    fn outcome_of(&self, verdict: &TriageVerdict, trigger: &Trigger) -> AssessmentOutcome {
+    fn outcome_of(&self, verdict: &IntentVerdict, trigger: &InboundEvent) -> ReviewOutcome {
         let audit = Some(serde_json::json!({
             "category": verdict.category.as_str(),
             "decision": verdict.decision.as_str(),
@@ -491,10 +495,10 @@ impl Supervisor {
         };
         // A category this installation does not act on is not answered at all: the message was
         // read, and nothing else happened.
-        if verdict.category == TriageCategory::Other
+        if verdict.category == IntentCategory::Other
             || !self.settings.triage.categories.contains(&verdict.category)
         {
-            return AssessmentOutcome::Ignore {
+            return ReviewOutcome::Ignore {
                 reason: format!(
                     "Triage ({}): {}",
                     verdict.category.as_str(),
@@ -508,8 +512,8 @@ impl Supervisor {
             };
         }
         // Observe mode records what would have happened and stops there.
-        if self.settings.triage.mode == TriageMode::Observe {
-            return AssessmentOutcome::Ignore {
+        if self.settings.triage.mode == IntentMode::Observe {
+            return ReviewOutcome::Ignore {
                 reason: format!(
                     "Observe mode: triage {} -> {}",
                     verdict.category.as_str(),
@@ -521,8 +525,8 @@ impl Supervisor {
         match verdict.decision {
             // Only the auto mode turns a triage into work on the repository; the other modes
             // answer and stop there.
-            TriageDecision::Implement if self.settings.triage.mode == TriageMode::Auto => {
-                AssessmentOutcome::Accept {
+            IntentDecision::Implement if self.settings.triage.mode == IntentMode::Auto => {
+                ReviewOutcome::Accept {
                     title: verdict.title.clone(),
                     scope: SCOPE_IMPLEMENT.to_string(),
                     reason: format!("Triage accepted {}: {}", verdict.category.as_str(), reason),
@@ -533,9 +537,9 @@ impl Supervisor {
                     case_id: case_key(&trigger.channel),
                 }
             }
-            // A question is answered by the worker that reads the repository; the ticket is
+            // A question is answered by the worker that reads the repository; the work_item is
             // read-only, and its answer is the reply.
-            TriageDecision::Answer => AssessmentOutcome::Accept {
+            IntentDecision::Answer => ReviewOutcome::Accept {
                 title: verdict.title.clone(),
                 scope: SCOPE_ANSWER.to_string(),
                 reason: format!(
@@ -549,9 +553,9 @@ impl Supervisor {
                 verdict: Box::new(verdict.clone()),
                 case_id: case_key(&trigger.channel),
             },
-            // Everything else is answered in the conversation and opens no ticket.
-            TriageDecision::Decline | TriageDecision::Duplicate | TriageDecision::Ignore => {
-                AssessmentOutcome::Ignore {
+            // Everything else is answered in the conversation and opens no work_item.
+            IntentDecision::Decline | IntentDecision::Duplicate | IntentDecision::Ignore => {
+                ReviewOutcome::Ignore {
                     reason: format!(
                         "Triage ({} -> {}): {}",
                         verdict.category.as_str(),
@@ -561,14 +565,14 @@ impl Supervisor {
                     audit,
                 }
             }
-            TriageDecision::NeedsInfo => AssessmentOutcome::Ignore {
+            IntentDecision::NeedsInfo => ReviewOutcome::Ignore {
                 reason: format!("Triage needs more information: {}", reason),
                 audit,
             },
             // The reply mode answers but never changes the repository.
-            TriageDecision::Implement => AssessmentOutcome::Ignore {
+            IntentDecision::Implement => ReviewOutcome::Ignore {
                 reason: format!(
-                    "Reply mode: triage {} -> implement",
+                    "Response mode: triage {} -> implement",
                     verdict.category.as_str()
                 ),
                 audit,
@@ -577,36 +581,36 @@ impl Supervisor {
     }
 
     /// The text of the triage's own reply.
-    fn reply_text(&self, verdict: &TriageVerdict) -> String {
-        crate::triage::format_reply(verdict, self.settings.triage.max_reply_chars)
+    fn reply_text(&self, verdict: &IntentVerdict) -> String {
+        crate::intent::format_reply(verdict, self.settings.triage.max_reply_chars)
     }
 
     /// Record what the assessment reached.
     fn decide(
         &self,
         trigger_id: &str,
-        eval_id: &str,
-        kind: AssessmentOutcome,
+        judgement_id: &str,
+        kind: ReviewOutcome,
     ) -> Result<Option<String>> {
-        let mut engine = self.engine();
-        let outcome = evals::Outcome {
-            eval_id: Some(eval_id.to_string()),
+        let mut pipeline = self.pipeline();
+        let outcome = judgements::ReviewResult {
+            judgement_id: Some(judgement_id.to_string()),
             kind,
         };
-        match engine.decide(trigger_id, outcome) {
+        match pipeline.decide(trigger_id, outcome) {
             Ok(decision) => {
                 let _ = self.state.append_main_log(&format!(
                     "decided {trigger_id}: {}{}",
                     decision.kind.as_str(),
                     decision
-                        .ticket_id
+                        .work_item_id
                         .as_ref()
-                        .map(|id| format!(", ticket {id}"))
+                        .map(|id| format!(", work_item {id}"))
                         .unwrap_or_default()
                 ));
-                Ok(decision.ticket_id)
+                Ok(decision.work_item_id)
             }
-            // A decision the engine refuses is logged, not thrown: one refused batch must not stop
+            // A decision the pipeline refuses is logged, not thrown: one refused batch must not stop
             // the others.
             Err(error) => {
                 let _ = self
@@ -619,38 +623,39 @@ impl Supervisor {
 
     // ---- The worker
 
-    /// Run every assignment that waits.
+    /// Run every delegation that waits.
     ///
     /// The work itself runs in the background. An implementation takes minutes, and the loop that
     /// took the message in has to keep taking messages in while it does; a bot that stops reading
     /// its chat for the length of a task is a bot that answers late.
     async fn run(self: &Arc<Self>) -> Result<usize> {
         let mut ran = 0;
-        while let Some((ticket, assignment)) = self.executor.take() {
+        while let Some((work_item, delegation)) = self.operator.take() {
             {
-                let mut engine = self.engine();
-                let _ = engine.assignment_started(&ticket.id, &assignment.id);
+                let mut pipeline = self.pipeline();
+                let _ = pipeline.delegation_started(&work_item.id, &delegation.id);
             }
             ran += 1;
-            self.spawn(ticket, assignment);
+            self.spawn(work_item, delegation);
         }
         Ok(ran)
     }
 
-    /// Run one assignment in the background and record what it reported.
-    fn spawn(self: &Arc<Self>, ticket: Ticket, assignment: Assignment) {
+    /// Run one delegation in the background and record what it reported.
+    fn spawn(self: &Arc<Self>, work_item: WorkItem, delegation: Delegation) {
         let this = Arc::clone(self);
-        let ticket_id = ticket.id.clone();
-        let assignment_id = assignment.id.clone();
+        let work_item_id = work_item.id.clone();
+        let delegation_id = delegation.id.clone();
         tokio::spawn(async move {
-            let _ = this
-                .state
-                .append_ticket_log(&ticket_id, &format!("assignment {assignment_id} started"));
-            let stage = stage_of(&ticket, this.settings.executor.enabled);
+            let _ = this.state.append_work_item_log(
+                &work_item_id,
+                &format!("delegation {delegation_id} started"),
+            );
+            let stage = stage_of(&work_item, this.settings.operator.enabled);
             let run = match stage {
-                AssignmentStage::Assess => Run::Assessed(this.assess_ticket(&ticket).await),
-                AssignmentStage::Implement => {
-                    Run::Implemented(Box::new(this.implement_ticket(&ticket).await))
+                DelegationStage::Assess => Run::Assessed(this.assess_work_item(&work_item).await),
+                DelegationStage::Implement => {
+                    Run::Implemented(Box::new(this.implement_work_item(&work_item).await))
                 }
             };
             let (report, outcome) = match run {
@@ -660,9 +665,9 @@ impl Supervisor {
                     (report, Some(outcome))
                 }
             };
-            if let Err(error) = this.report(&ticket, report, outcome).await {
-                let _ = this.state.append_ticket_log(
-                    &ticket_id,
+            if let Err(error) = this.report(&work_item, report, outcome).await {
+                let _ = this.state.append_work_item_log(
+                    &work_item_id,
                     &format!("the report could not be recorded: {error:#}"),
                 );
             }
@@ -670,18 +675,19 @@ impl Supervisor {
     }
 
     /// The read-only stage: the agent reads the code and answers in prose.
-    async fn assess_ticket(&self, ticket: &Ticket) -> WorkerReport {
-        let memory = self.memory_summary(&ticket.trigger.text).await;
-        let prepared = match self.prepared_context(&ticket.trigger.text).await {
+    async fn assess_work_item(&self, work_item: &WorkItem) -> DelegationReport {
+        let memory = self.memory_summary(&work_item.trigger.text).await;
+        let prepared = match self.prepared_context(&work_item.trigger.text).await {
             Ok(prepared) => prepared,
             Err(error) => {
-                let _ = self
-                    .state
-                    .append_ticket_log(&ticket.id, &format!("the evidence read failed: {error:#}"));
+                let _ = self.state.append_work_item_log(
+                    &work_item.id,
+                    &format!("the evidence read failed: {error:#}"),
+                );
                 None
             }
         };
-        let prompt = self.assessment_prompt(ticket, &memory, prepared.as_deref());
+        let prompt = self.assessment_prompt(work_item, &memory, prepared.as_deref());
         let run = AgentRun {
             prompt,
             cwd: self.settings.checkout.clone(),
@@ -694,8 +700,8 @@ impl Supervisor {
             Ok(result) => {
                 let text = result.text().to_string();
                 if !result.ok {
-                    let _ = self.state.append_ticket_log(
-                        &ticket.id,
+                    let _ = self.state.append_work_item_log(
+                        &work_item.id,
                         &format!(
                             "analysis agent exit={:?} timed_out={} stderr={}",
                             result.exit_code,
@@ -704,11 +710,11 @@ impl Supervisor {
                         ),
                     );
                 }
-                WorkerReport {
+                DelegationReport {
                     state: if result.ok {
-                        ReportState::Ready
+                        RunState::Ready
                     } else {
-                        ReportState::Failed
+                        RunState::Failed
                     },
                     summary: if result.ok {
                         first_prose_paragraph(&text).unwrap_or_else(|| {
@@ -721,7 +727,7 @@ impl Supervisor {
                     asked_by: None,
                     // The answer to an open question is this stage's own answer.
                     answers: if result.ok {
-                        self.answer_of(ticket)
+                        self.answer_of(work_item)
                     } else {
                         None
                     },
@@ -730,11 +736,12 @@ impl Supervisor {
             // A runner error is a controller failure, not a verdict: it may carry a checkout path
             // or command output, so it goes to the log and not to the person.
             Err(error) => {
-                let _ = self
-                    .state
-                    .append_ticket_log(&ticket.id, &format!("analysis agent failed: {error:#}"));
-                WorkerReport {
-                    state: ReportState::Failed,
+                let _ = self.state.append_work_item_log(
+                    &work_item.id,
+                    &format!("analysis agent failed: {error:#}"),
+                );
+                DelegationReport {
+                    state: RunState::Failed,
                     summary: "The analysis could not be completed.".to_string(),
                     question: None,
                     asked_by: None,
@@ -745,13 +752,13 @@ impl Supervisor {
     }
 
     /// The writable stage: the agent works in a worktree of its own.
-    async fn implement_ticket(&self, ticket: &Ticket) -> (WorkerReport, Outcome) {
+    async fn implement_work_item(&self, work_item: &WorkItem) -> (DelegationReport, ReviewResult) {
         let mut record = match crate::worktree::prepare(
             &self.settings.checkout,
             self.state.root(),
-            &ticket.id,
-            &ticket.title,
-            &self.settings.executor.branch_prefix,
+            &work_item.id,
+            &work_item.title,
+            &self.settings.operator.branch_prefix,
             self.settings.git.base_branch.as_deref(),
             &self.settings.git.remote,
         )
@@ -759,24 +766,24 @@ impl Supervisor {
         {
             Ok(record) => record,
             Err(error) => {
-                let _ = self.state.append_ticket_log(
-                    &ticket.id,
+                let _ = self.state.append_work_item_log(
+                    &work_item.id,
                     &format!("the worktree could not be prepared: {error:#}"),
                 );
                 return (
-                    WorkerReport {
-                        state: ReportState::Failed,
+                    DelegationReport {
+                        state: RunState::Failed,
                         summary: "The implementation stage could not start.".to_string(),
                         question: None,
                         asked_by: None,
                         answers: None,
                     },
-                    Outcome::default(),
+                    ReviewResult::default(),
                 );
             }
         };
-        let _ = self.state.append_ticket_log(
-            &ticket.id,
+        let _ = self.state.append_work_item_log(
+            &work_item.id,
             &format!(
                 "implementation: worktree={} branch={} base={}",
                 record.directory.display(),
@@ -785,17 +792,18 @@ impl Supervisor {
             ),
         );
 
-        let memory = self.memory_summary(&ticket.trigger.text).await;
-        let prepared = match self.prepared_context(&ticket.trigger.text).await {
+        let memory = self.memory_summary(&work_item.trigger.text).await;
+        let prepared = match self.prepared_context(&work_item.trigger.text).await {
             Ok(prepared) => prepared,
             Err(error) => {
-                let _ = self
-                    .state
-                    .append_ticket_log(&ticket.id, &format!("the evidence read failed: {error:#}"));
+                let _ = self.state.append_work_item_log(
+                    &work_item.id,
+                    &format!("the evidence read failed: {error:#}"),
+                );
                 None
             }
         };
-        let prompt = self.implementation_prompt(ticket, &record, &memory, prepared.as_deref());
+        let prompt = self.implementation_prompt(work_item, &record, &memory, prepared.as_deref());
         let run = AgentRun {
             prompt,
             cwd: record.directory.clone(),
@@ -808,8 +816,8 @@ impl Supervisor {
         let (text, ok) = match self.runner.run(run, &self.settings.agent).await {
             Ok(result) => {
                 if !result.ok {
-                    let _ = self.state.append_ticket_log(
-                        &ticket.id,
+                    let _ = self.state.append_work_item_log(
+                        &work_item.id,
                         &format!(
                             "implementation agent exit={:?} timed_out={} stderr={}",
                             result.exit_code,
@@ -821,8 +829,8 @@ impl Supervisor {
                 (result.text().to_string(), result.ok)
             }
             Err(error) => {
-                let _ = self.state.append_ticket_log(
-                    &ticket.id,
+                let _ = self.state.append_work_item_log(
+                    &work_item.id,
                     &format!("implementation agent failed: {error:#}"),
                 );
                 (String::new(), false)
@@ -831,21 +839,22 @@ impl Supervisor {
 
         // The structured outcome is what the run produced; the run's own last words are what it
         // said when it produced nothing.
-        let mut outcome = crate::outcome::read(&record.directory)
-            .unwrap_or_else(|| Outcome::from_text(&text, ok));
+        let mut outcome = crate::run_result::read(&record.directory)
+            .unwrap_or_else(|| ReviewResult::from_text(&text, ok));
         if outcome.is_empty() {
-            outcome = Outcome::from_text(&text, ok);
+            outcome = ReviewResult::from_text(&text, ok);
         }
         // An outcome that asks a question is waiting, whatever its state says.
-        if outcome.question.is_some() && outcome.state == crate::outcome::OutcomeState::Ready {
-            outcome.state = crate::outcome::OutcomeState::Blocked;
+        if outcome.question.is_some() && outcome.state == crate::run_result::CompletionState::Ready
+        {
+            outcome.state = crate::run_result::CompletionState::Blocked;
         }
 
         // A run that stopped to ask a question keeps its worktree: the work is not finished, and
         // the answer comes back to the same directory.
-        if outcome.state == crate::outcome::OutcomeState::Blocked {
-            let _ = self.state.append_ticket_log(
-                &ticket.id,
+        if outcome.state == crate::run_result::CompletionState::Blocked {
+            let _ = self.state.append_work_item_log(
+                &work_item.id,
                 &format!(
                     "implementation: waiting for an answer, worktree={} kept",
                     record.directory.display()
@@ -856,7 +865,7 @@ impl Supervisor {
 
         // The outcome file is how the run reported, not part of the change; it does not belong
         // in the branch.
-        let outcome_path = crate::outcome::path_of(&record.directory);
+        let outcome_path = crate::run_result::path_of(&record.directory);
         if outcome_path.is_file() {
             let _ = std::fs::remove_file(&outcome_path);
         }
@@ -864,24 +873,24 @@ impl Supervisor {
         let commit = crate::worktree::commit_all(
             &mut record,
             self.state.root(),
-            &format!("pc-mate: {}", ticket.title.trim()),
+            &format!("pc-mate: {}", work_item.title.trim()),
         )
         .await;
         let commit = match commit {
             Ok(commit) => commit,
             Err(error) => {
-                let _ = self.state.append_ticket_log(
-                    &ticket.id,
+                let _ = self.state.append_work_item_log(
+                    &work_item.id,
                     &format!("the result could not be committed: {error:#}"),
                 );
-                outcome.state = crate::outcome::OutcomeState::Failed;
+                outcome.state = crate::run_result::CompletionState::Failed;
                 return (report_of(&outcome, None), outcome);
             }
         };
         if !commit.changed_files.is_empty() && outcome.changed_files.is_empty() {
             outcome.changed_files = commit.changed_files.clone();
         }
-        self.record_lesson(ticket, &outcome).await;
+        self.record_lesson(work_item, &outcome).await;
 
         // The worktree goes last: the patch is saved, the branch is pushed, and only then does
         // the directory and the local branch go away.
@@ -889,10 +898,10 @@ impl Supervisor {
         match crate::worktree::cleanup(
             &self.settings.checkout,
             self.state.root(),
-            &ticket.id,
+            &work_item.id,
             &CleanupOptions {
                 delete_branch: true,
-                push: self.settings.executor.push,
+                push: self.settings.operator.push,
                 remote: &self.settings.git.remote,
                 env: Some(&env),
             },
@@ -900,8 +909,8 @@ impl Supervisor {
         .await
         {
             Ok(cleaned) => {
-                let _ = self.state.append_ticket_log(
-                    &ticket.id,
+                let _ = self.state.append_work_item_log(
+                    &work_item.id,
                     &format!(
                         "implementation: committed={} pushed={} branch_deleted={}",
                         commit.head, cleaned.pushed, cleaned.deleted_branch
@@ -909,8 +918,8 @@ impl Supervisor {
                 );
             }
             Err(error) => {
-                let _ = self.state.append_ticket_log(
-                    &ticket.id,
+                let _ = self.state.append_work_item_log(
+                    &work_item.id,
                     &format!("the worktree could not be cleaned up: {error:#}"),
                 );
             }
@@ -919,7 +928,7 @@ impl Supervisor {
         // A run that finished and asked nothing new is the answer to the question that was
         // waiting.
         let answers = match (outcome.state, outcome.question.as_ref()) {
-            (crate::outcome::OutcomeState::Ready, None) => self.answer_of(ticket),
+            (crate::run_result::CompletionState::Ready, None) => self.answer_of(work_item),
             _ => None,
         };
         (report_of(&outcome, answers), outcome)
@@ -929,7 +938,7 @@ impl Supervisor {
     ///
     /// A run that found a trap is worth remembering; a run that found nothing says so, so the
     /// memory does not fill with entries that say nothing.
-    async fn record_lesson(&self, ticket: &Ticket, outcome: &Outcome) {
+    async fn record_lesson(&self, work_item: &WorkItem, outcome: &ReviewResult) {
         let Some(lesson) = outcome
             .lesson
             .as_ref()
@@ -937,7 +946,7 @@ impl Supervisor {
         else {
             let _ = self
                 .state
-                .append_ticket_log(&ticket.id, "no novel lesson was reported");
+                .append_work_item_log(&work_item.id, "no novel lesson was reported");
             return;
         };
         // PowerContext is the memory service. The local keynotes file is only the fallback for
@@ -956,7 +965,7 @@ impl Supervisor {
                         "lesson",
                         &text,
                         Some(&lesson.rule),
-                        Some(&format!("pc-mate ticket {}", ticket.id)),
+                        Some(&format!("pc-mate work_item {}", work_item.id)),
                     )
                     .await
                     .map(|_| ()),
@@ -964,13 +973,14 @@ impl Supervisor {
             };
             match result {
                 Ok(()) => {
-                    let _ = self
-                        .state
-                        .append_ticket_log(&ticket.id, "the lesson was remembered in PowerContext");
+                    let _ = self.state.append_work_item_log(
+                        &work_item.id,
+                        "the lesson was remembered in PowerContext",
+                    );
                 }
                 Err(error) => {
-                    let _ = self.state.append_ticket_log(
-                        &ticket.id,
+                    let _ = self.state.append_work_item_log(
+                        &work_item.id,
                         &format!("the lesson could not be remembered in PowerContext: {error:#}"),
                     );
                 }
@@ -988,18 +998,18 @@ impl Supervisor {
                     &lesson.why,
                     &lesson.evidence,
                     &lesson.section,
-                    Some(&ticket.id),
+                    Some(&work_item.id),
                 )
                 .map(|_| ()),
             _ => self
                 .keynotes
-                .record_no_lesson(&ticket.id, "No novel lesson was reported."),
+                .record_no_lesson(&work_item.id, "No novel lesson was reported."),
         };
         match result {
             Ok(_) => {}
             Err(error) => {
-                let _ = self.state.append_ticket_log(
-                    &ticket.id,
+                let _ = self.state.append_work_item_log(
+                    &work_item.id,
                     &format!("the lesson could not be recorded: {error:#}"),
                 );
             }
@@ -1009,49 +1019,49 @@ impl Supervisor {
     /// Record what the worker reported, and answer the person.
     async fn report(
         &self,
-        ticket: &Ticket,
-        report: WorkerReport,
-        outcome: Option<Outcome>,
+        work_item: &WorkItem,
+        report: DelegationReport,
+        outcome: Option<ReviewResult>,
     ) -> Result<()> {
         let question = report.question.clone();
         let summary = report.summary.clone();
         let state = report.state;
-        let ticket_id = ticket.id.clone();
+        let work_item_id = work_item.id.clone();
         {
-            let mut engine = self.engine();
-            let _ = engine.report(&ticket_id, &report);
+            let mut pipeline = self.pipeline();
+            let _ = pipeline.report(&work_item_id, &report);
         }
         if let Some(outcome) = outcome {
             if let Some(seconds) = outcome.followup_after_seconds {
-                self.schedule_follow_up(&ticket_id, seconds)?;
+                self.schedule_follow_up(&work_item_id, seconds)?;
             }
         }
         if let Some(question) = question {
-            let request = ReplyRequest {
-                purpose: ReplyPurpose::Attention,
-                ticket_id: Some(ticket_id.clone()),
-                trigger_id: ticket
-                    .attention
+            let request = ResponseRequest {
+                purpose: ResponsePurpose::PendingQuestion,
+                work_item_id: Some(work_item_id.clone()),
+                trigger_id: work_item
+                    .pending_question
                     .as_ref()
-                    .and_then(|attention| attention.trigger_id.clone()),
+                    .and_then(|pending_question| pending_question.trigger_id.clone()),
                 question: Some(question.clone()),
                 text: question,
             };
-            let mut engine = self.engine();
-            let _ = engine.reply(&request);
+            let mut pipeline = self.pipeline();
+            let _ = pipeline.reply(&request);
             return Ok(());
         }
-        if state == ReportState::Ready {
-            let request = ReplyRequest {
-                purpose: ReplyPurpose::Result,
-                ticket_id: Some(ticket_id),
+        if state == RunState::Ready {
+            let request = ResponseRequest {
+                purpose: ResponsePurpose::Result,
+                work_item_id: Some(work_item_id),
                 trigger_id: None,
                 question: None,
                 text: summary,
             };
-            let mut engine = self.engine();
-            let _ = engine.reply(&request);
-            self.await_reporter(ticket);
+            let mut pipeline = self.pipeline();
+            let _ = pipeline.reply(&request);
+            self.await_reporter(work_item);
         }
         Ok(())
     }
@@ -1059,8 +1069,8 @@ impl Supervisor {
     /// Ask the reporter to confirm that the work resolved the problem.
     ///
     /// The RFC 2919 case waits for the reporter: an answer nobody confirmed is not a resolution.
-    fn await_reporter(&self, ticket: &Ticket) {
-        let key = case_key(&ticket.trigger.channel);
+    fn await_reporter(&self, work_item: &WorkItem) {
+        let key = case_key(&work_item.trigger.channel);
         let now = Utc::now();
         let Ok(Some(mut case)) = self.store.load_case(&key) else {
             return;
@@ -1081,8 +1091,8 @@ impl Supervisor {
             return;
         }
         if let Err(error) = self.store.save_case(&case) {
-            let _ = self.state.append_ticket_log(
-                &ticket.id,
+            let _ = self.state.append_work_item_log(
+                &work_item.id,
                 &format!("the case could not be updated: {error:#}"),
             );
         }
@@ -1090,17 +1100,17 @@ impl Supervisor {
 
     // ---- The self-check
 
-    /// Ask a ticket to look at itself again, when it said it would.
-    fn schedule_follow_up(&self, ticket_id: &str, seconds: u64) -> Result<()> {
-        let engine = self.engine();
-        let Some(mut ticket) = engine.repo.ticket_get(ticket_id)? else {
+    /// Ask a work_item to look at itself again, when it said it would.
+    fn schedule_follow_up(&self, work_item_id: &str, seconds: u64) -> Result<()> {
+        let pipeline = self.pipeline();
+        let Some(mut work_item) = pipeline.repo.work_item_get(work_item_id)? else {
             return Ok(());
         };
-        if ticket.ended.is_some() {
+        if work_item.ended.is_some() {
             return Ok(());
         }
-        ticket.followup_at = Some(follow_up_at(Utc::now(), seconds));
-        engine.repo.ticket_save(&ticket)?;
+        work_item.followup_at = Some(follow_up_at(Utc::now(), seconds));
+        pipeline.repo.work_item_save(&work_item)?;
         Ok(())
     }
 
@@ -1109,24 +1119,24 @@ impl Supervisor {
         let now = Utc::now();
         let due: Vec<String> = self
             .repo
-            .ticket_list()
+            .work_item_list()
             .unwrap_or_default()
             .into_iter()
-            .filter(|ticket| {
-                ticket.followup_at.map(|at| at <= now).unwrap_or(false) && ticket.is_live()
+            .filter(|work_item| {
+                work_item.followup_at.map(|at| at <= now).unwrap_or(false) && work_item.is_live()
             })
-            .map(|ticket| ticket.id)
+            .map(|work_item| work_item.id)
             .collect();
         let mut followed = 0;
-        for ticket_id in due {
-            let engine = self.engine();
-            let Some(mut ticket) = engine.repo.ticket_get(&ticket_id)? else {
+        for work_item_id in due {
+            let pipeline = self.pipeline();
+            let Some(mut work_item) = pipeline.repo.work_item_get(&work_item_id)? else {
                 continue;
             };
-            ticket.followup_at = None;
-            let assignment = crate::core::tickets::new_assignment(&mut ticket);
-            engine.repo.ticket_save(&ticket)?;
-            engine.executor.start(&ticket, &assignment);
+            work_item.followup_at = None;
+            let delegation = crate::kernel::workitems::new_delegation(&mut work_item);
+            pipeline.repo.work_item_save(&work_item)?;
+            pipeline.operator.start(&work_item, &delegation);
             followed += 1;
         }
         Ok(followed)
@@ -1134,17 +1144,17 @@ impl Supervisor {
 
     // ---- The prompts
 
-    /// The messages that reached the ticket after the one it started from, oldest first.
+    /// The messages that reached the work_item after the one it started from, oldest first.
     ///
-    /// The ticket's own trigger is the request; anything else that reached it is what the
+    /// The work_item's own trigger is the request; anything else that reached it is what the
     /// requester said afterwards, and the answer to a question the worker asked is one of them.
-    fn later_messages(&self, ticket: &Ticket) -> Vec<(String, Trigger)> {
-        ticket
+    fn later_messages(&self, work_item: &WorkItem) -> Vec<(String, InboundEvent)> {
+        work_item
             .inputs
             .iter()
             .filter_map(|input| {
                 let trigger_id = input.trigger_id()?.to_string();
-                if trigger_id == ticket.trigger.id {
+                if trigger_id == work_item.trigger.id {
                     return None;
                 }
                 let trigger = self.repo.trigger_get(&trigger_id).ok().flatten()?;
@@ -1153,13 +1163,13 @@ impl Supervisor {
             .collect()
     }
 
-    /// The answer to the ticket's open question, if one arrived.
+    /// The answer to the work_item's open question, if one arrived.
     ///
-    /// The core's contract is that a report names the trigger that answered the question, so the
-    /// answer is the newest message a person wrote after the ticket was opened.
-    fn answer_of(&self, ticket: &Ticket) -> Option<String> {
-        ticket.attention.as_ref()?;
-        self.later_messages(ticket)
+    /// The kernel's contract is that a report names the trigger that answered the question, so the
+    /// answer is the newest message a person wrote after the work_item was opened.
+    fn answer_of(&self, work_item: &WorkItem) -> Option<String> {
+        work_item.pending_question.as_ref()?;
+        self.later_messages(work_item)
             .into_iter()
             .rev()
             .find(|(_, trigger)| trigger.human)
@@ -1170,15 +1180,15 @@ impl Supervisor {
     ///
     /// A worker that asked a question and hears nothing back cannot continue, so the answer has
     /// to be in the prompt of the run that continues.
-    fn conversation_of(&self, ticket: &Ticket) -> String {
+    fn conversation_of(&self, work_item: &WorkItem) -> String {
         let mut text = String::new();
-        if let Some(attention) = ticket.attention.as_ref() {
+        if let Some(pending_question) = work_item.pending_question.as_ref() {
             text.push_str(&format!(
                 "The question you asked is still open:\n\n{}\n\n",
-                attention.question
+                pending_question.question
             ));
         }
-        let later = self.later_messages(ticket);
+        let later = self.later_messages(work_item);
         if !later.is_empty() {
             text.push_str("What the requester said since:\n\n");
             for (_, trigger) in later {
@@ -1194,11 +1204,11 @@ impl Supervisor {
     /// The read-only prompt: the agent may look, not write.
     fn assessment_prompt(
         &self,
-        ticket: &Ticket,
+        work_item: &WorkItem,
         memory: &[String],
         prepared: Option<&str>,
     ) -> String {
-        let trigger = &ticket.trigger;
+        let trigger = &work_item.trigger;
         format!(
             r#"# Answer a maintenance request from the repository
 
@@ -1208,7 +1218,7 @@ post anywhere.
 
 ## The request
 
-- Ticket: {ticket_id}
+- WorkItem: {work_item_id}
 - Category: {category}
 - Title: {title}
 
@@ -1233,15 +1243,15 @@ post anywhere.
 
 {powercontext}
 
-## Repository rules
+## Storage rules
 
 {agents}
 "#,
-            ticket_id = ticket.id,
-            category = ticket.verdict.category.as_str(),
-            title = ticket.title,
+            work_item_id = work_item.id,
+            category = work_item.verdict.category.as_str(),
+            title = work_item.title,
             text = crate::util::quote_untrusted(&trigger.text, 12_000),
-            conversation = self.conversation_of(ticket),
+            conversation = self.conversation_of(work_item),
             memory = memory_section(memory),
             powercontext = powercontext_section(prepared),
             agents = self.agents_rules(),
@@ -1251,12 +1261,12 @@ post anywhere.
     /// The writable prompt: the agent works in the worktree and reports in a file.
     fn implementation_prompt(
         &self,
-        ticket: &Ticket,
+        work_item: &WorkItem,
         record: &WorktreeRecord,
         memory: &[String],
         prepared: Option<&str>,
     ) -> String {
-        let trigger = &ticket.trigger;
+        let trigger = &work_item.trigger;
         format!(
             r#"# Implement an accepted maintenance request
 
@@ -1277,7 +1287,7 @@ worktree; the shared checkout is not yours to write to.
 
 ## Where this task lives
 
-- Ticket: {ticket_id}
+- WorkItem: {work_item_id}
 - Branch: {branch}, cut from {base}
 - Worktree: {directory}
 
@@ -1320,22 +1330,22 @@ Write your report to `{outcome_file}` as a JSON object with these fields:
 
 The file is how your report reaches the requester, so it must be written before you finish.
 
-## Repository rules
+## Storage rules
 
 {agents}
 "#,
-            ticket_id = ticket.id,
+            work_item_id = work_item.id,
             branch = record.branch,
             base = record.base,
             directory = record.directory.display(),
-            category = ticket.verdict.category.as_str(),
-            title = ticket.title,
+            category = work_item.verdict.category.as_str(),
+            title = work_item.title,
             text = crate::util::quote_untrusted(&trigger.text, 12_000),
-            analysis = ticket.verdict.analysis,
-            conversation = self.conversation_of(ticket),
+            analysis = work_item.verdict.analysis,
+            conversation = self.conversation_of(work_item),
             memory = memory_section(memory),
             powercontext = powercontext_section(prepared),
-            outcome_file = crate::outcome::OUTCOME_FILE,
+            outcome_file = crate::run_result::OUTCOME_FILE,
             agents = self.agents_rules(),
         )
     }
@@ -1347,10 +1357,10 @@ The file is how your report reaches the requester, so it must be written before 
     }
 }
 
-/// What a run of one assignment produced.
+/// What a run of one delegation produced.
 enum Run {
-    Assessed(WorkerReport),
-    Implemented(Box<(WorkerReport, Outcome)>),
+    Assessed(DelegationReport),
+    Implemented(Box<(DelegationReport, ReviewResult)>),
 }
 
 /// Render the operational memory a prompt reads.
@@ -1377,8 +1387,8 @@ fn powercontext_section(prepared: Option<&str>) -> String {
 }
 
 /// The report an outcome asks for.
-fn report_of(outcome: &Outcome, answers: Option<String>) -> WorkerReport {
-    WorkerReport {
+fn report_of(outcome: &ReviewResult, answers: Option<String>) -> DelegationReport {
+    DelegationReport {
         state: outcome.state.report_state(),
         summary: if outcome.summary.trim().is_empty() {
             "The implementation stage finished without a summary.".to_string()
@@ -1392,7 +1402,7 @@ fn report_of(outcome: &Outcome, answers: Option<String>) -> WorkerReport {
 }
 
 /// The text of a batch of messages, oldest first.
-fn batch_text(triggers: &[Trigger]) -> String {
+fn batch_text(triggers: &[InboundEvent]) -> String {
     triggers
         .iter()
         .map(|trigger| trigger.text.trim().to_string())
@@ -1401,7 +1411,7 @@ fn batch_text(triggers: &[Trigger]) -> String {
         .join("\n\n")
 }
 
-/// The time a ticket should look at itself again.
+/// The time a work_item should look at itself again.
 pub fn follow_up_at(now: DateTime<Utc>, seconds: u64) -> DateTime<Utc> {
     now + ChronoDuration::seconds(seconds as i64)
 }
@@ -1409,9 +1419,9 @@ pub fn follow_up_at(now: DateTime<Utc>, seconds: u64) -> DateTime<Utc> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent_cli::AgentResult;
     use crate::config::SupervisorConfig;
-    use crate::core::model::Trigger;
-    use crate::runner::AgentResult;
+    use crate::kernel::entities::InboundEvent;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     const TRIAGE_VERDICT: &str = r#"{"category":"bug_report","decision":"implement","confidence":0.9,"title":"Fix startup","priority":"high","analysis":"src/lib.rs reads the flag before the configuration is loaded","plan":"edit src/lib.rs","reply":"working on it"}"#;
@@ -1433,7 +1443,7 @@ mod tests {
 
         async fn run(
             &self,
-            run: crate::runner::AgentRun,
+            run: crate::agent_cli::AgentRun,
             _agent: &crate::config::AgentConfig,
         ) -> anyhow::Result<AgentResult> {
             match self.calls.fetch_add(1, Ordering::SeqCst) {
@@ -1467,7 +1477,7 @@ mod tests {
                         "verification": "cargo test: ok",
                         "followupAfterSeconds": 1200
                     });
-                    let path = crate::outcome::path_of(&run.cwd);
+                    let path = crate::run_result::path_of(&run.cwd);
                     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
                     std::fs::write(&path, serde_json::to_string_pretty(&outcome).unwrap()).unwrap();
                     Ok(AgentResult {
@@ -1507,7 +1517,7 @@ mod tests {
 
         async fn run(
             &self,
-            run: crate::runner::AgentRun,
+            run: crate::agent_cli::AgentRun,
             _agent: &crate::config::AgentConfig,
         ) -> anyhow::Result<AgentResult> {
             let call = self.calls.fetch_add(1, Ordering::SeqCst);
@@ -1544,7 +1554,7 @@ mod tests {
                 "verification": "cargo test: ok",
                 "question": question,
             });
-            let path = crate::outcome::path_of(&run.cwd);
+            let path = crate::run_result::path_of(&run.cwd);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, serde_json::to_string_pretty(&outcome).unwrap()).unwrap();
             Ok(AgentResult {
@@ -1618,7 +1628,7 @@ mod tests {
             checkout: checkout.to_path_buf(),
             state_dir: state_dir.to_path_buf(),
             triage: crate::config::TriageConfig {
-                mode: TriageMode::Auto,
+                mode: IntentMode::Auto,
                 // No site fetch in a test: the pipeline must not depend on the network.
                 website_urls: Vec::new(),
                 ..crate::config::TriageConfig::default()
@@ -1655,7 +1665,8 @@ mod tests {
 
     fn supervisor_with_runner(settings: Settings, runner: Arc<dyn AgentRunner>) -> Arc<Supervisor> {
         let settings = Arc::new(settings);
-        let state = Arc::new(crate::state::StateStore::open(settings.state_path()).expect("state"));
+        let state =
+            Arc::new(crate::runtime_state::StateStore::open(settings.state_path()).expect("state"));
         let store = Arc::new(
             crate::store::Store::open(&settings.state_path().join("state.db")).expect("store"),
         );
@@ -1663,8 +1674,8 @@ mod tests {
         Arc::new(Supervisor::new(settings, state, store, keynotes, runner))
     }
 
-    fn bug_trigger() -> Trigger {
-        Trigger::github(
+    fn bug_trigger() -> InboundEvent {
+        InboundEvent::github(
             "oceanbase/powercontext",
             42,
             "Fix startup",
@@ -1680,14 +1691,14 @@ mod tests {
 
     /// Wait until the background worker has reported.
     ///
-    /// The acknowledgement the ticket carries when it opens is not the result; the result is the
+    /// The acknowledgement the work_item carries when it opens is not the result; the result is the
     /// message that answers the person's request.
     async fn settle(supervisor: &Arc<Supervisor>) {
         for _ in 0..200 {
             let answered = supervisor
                 .pending_replies()
                 .iter()
-                .any(|message| message.kind == crate::core::ports::ReplyKind::Reply);
+                .any(|message| message.kind == crate::kernel::contracts::ResponseKind::Response);
             if answered {
                 return;
             }
@@ -1755,13 +1766,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_disabled_executor_stops_after_the_read_only_stage() {
+    async fn a_disabled_operator_stops_after_the_read_only_stage() {
         if !git_available() {
             return;
         }
         let (temp, repo, _remote) = seed_repository();
         let mut settings = settings_for(&repo, &temp.path().join("state"));
-        settings.executor.enabled = false;
+        settings.operator.enabled = false;
         let supervisor = supervisor_with(settings.clone());
 
         supervisor
@@ -1774,7 +1785,7 @@ mod tests {
             crate::worktree::list(&settings.state_path())
                 .expect("worktree records")
                 .is_empty(),
-            "a disabled executor creates no worktree"
+            "a disabled operator creates no worktree"
         );
         assert_eq!(status_of(&repo), "", "the shared checkout stays clean");
         let pending = supervisor.pending_replies();
@@ -1818,7 +1829,7 @@ mod tests {
         assert_eq!(records.len(), 1, "the worktree waits for the answer");
 
         // The requester answers in the same thread.
-        let answer = Trigger::github(
+        let answer = InboundEvent::github(
             "oceanbase/powercontext",
             42,
             "Fix startup",
@@ -1843,20 +1854,23 @@ mod tests {
         let records = crate::worktree::list(&settings.state_path()).expect("worktree records");
         assert!(records.is_empty(), "the worktree is cleaned up at the end");
 
-        // The ticket is closed and the answer is recorded.
-        let tickets = supervisor
+        // The work_item is closed and the answer is recorded.
+        let work_items = supervisor
             .repo
-            .ticket_list()
-            .expect("the tickets of the installation");
-        let ticket = tickets.first().expect("the ticket exists");
-        assert!(ticket.attention.is_none(), "the question is answered");
+            .work_item_list()
+            .expect("the work_items of the installation");
+        let work_item = work_items.first().expect("the work_item exists");
         assert!(
-            ticket
+            work_item.pending_question.is_none(),
+            "the question is answered"
+        );
+        assert!(
+            work_item
                 .answers
                 .iter()
                 .any(|id| id.contains("feishu") || id.contains("github")),
             "the answer is recorded: {:?}",
-            ticket.answers
+            work_item.answers
         );
     }
 
@@ -1890,39 +1904,39 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_ticket_that_asks_to_look_again_is_checked_again() {
+    async fn a_work_item_that_asks_to_look_again_is_checked_again() {
         let temp = tempfile::tempdir().unwrap();
         let mut settings = settings_for(&temp.path().join("repo"), &temp.path().join("state"));
-        settings.executor.enabled = false;
+        settings.operator.enabled = false;
         let supervisor = supervisor_with(settings);
 
-        let ticket = crate::core::model::Ticket {
-            id: "ticket-1".to_string(),
+        let work_item = crate::kernel::entities::WorkItem {
+            id: "work_item-1".to_string(),
             title: "Fix startup".to_string(),
             decision_id: "decision-1".to_string(),
-            mandate: crate::core::model::Mandate {
-                strength: crate::core::model::Strength::Inferred,
+            authority: crate::kernel::entities::Authority {
+                strength: crate::kernel::entities::AuthorityLevel::Inferred,
                 policy_version: "test".to_string(),
-                basis: crate::core::model::MandateBasis::Admission {
-                    cell: crate::core::model::AdmissionCell::ListedUnaddressed,
+                basis: crate::kernel::entities::AuthorityBasis::Contact {
+                    slot: crate::kernel::entities::ContactSlot::ListedQuiet,
                     addressed: None,
                     observation: None,
                     rules: vec![],
                 },
-                actor: crate::core::model::ActorRef::new("github", "alice"),
+                actor: crate::kernel::entities::SenderRef::new("github", "alice"),
                 scope: SCOPE_ANSWER.to_string(),
             },
             channels: Vec::new(),
             ended: None,
-            attention: None,
-            assignments: Vec::new(),
+            pending_question: None,
+            delegations: Vec::new(),
             inputs: Vec::new(),
             undelivered: Vec::new(),
             follows: Vec::new(),
             answers: Vec::new(),
             created_at: Utc::now(),
             updated_at: Utc::now(),
-            origin: crate::core::model::TicketOrigin {
+            origin: crate::kernel::entities::WorkItemOrigin {
                 trigger_id: "trigger-1".to_string(),
                 trigger_ids: vec!["trigger-1".to_string()],
             },
@@ -1930,35 +1944,35 @@ mod tests {
             delivery: None,
             case_id: "case-1".to_string(),
             trigger: bug_trigger(),
-            verdict: crate::model::TriageVerdict::default(),
-            state: crate::model::TicketState::Triaged,
+            verdict: crate::domain::IntentVerdict::default(),
+            state: crate::domain::WorkItemState::Triaged,
             report: None,
             reply: None,
             followup_at: None,
         };
         supervisor
             .repo
-            .ticket_save(&ticket)
-            .expect("the ticket is stored");
+            .work_item_save(&work_item)
+            .expect("the work_item is stored");
 
         let due = follow_up_at(Utc::now(), 0);
-        let mut ticket = supervisor.ticket("ticket-1").expect("the ticket");
-        ticket.followup_at = Some(due);
+        let mut work_item = supervisor.work_item("work_item-1").expect("the work_item");
+        work_item.followup_at = Some(due);
         supervisor
             .repo
-            .ticket_save(&ticket)
+            .work_item_save(&work_item)
             .expect("the follow-up is stored");
 
         let followed = supervisor.follow_up().await.expect("the round runs");
-        assert_eq!(followed, 1, "the ticket is asked to look again");
-        let ticket = supervisor.ticket("ticket-1").expect("the ticket");
+        assert_eq!(followed, 1, "the work_item is asked to look again");
+        let work_item = supervisor.work_item("work_item-1").expect("the work_item");
         assert!(
-            ticket.followup_at.is_none(),
+            work_item.followup_at.is_none(),
             "the re-check is scheduled again"
         );
         assert!(
-            !ticket.assignments.is_empty(),
-            "a re-check is a new assignment"
+            !work_item.delegations.is_empty(),
+            "a re-check is a new delegation"
         );
     }
 }

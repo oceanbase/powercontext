@@ -429,13 +429,13 @@ mod tests {
             "lesson",
             "line one\nline two",
             Some("one\nline  summary"),
-            Some("ticket CASE-1"),
+            Some("work_item CASE-1"),
         );
         assert_eq!(body["scope_id"], "scope-memory");
         assert_eq!(body["kind"], "lesson");
         assert_eq!(body["text"], "line one\nline two");
         assert_eq!(body["description"], "one line summary");
-        assert_eq!(body["reason"], "ticket CASE-1");
+        assert_eq!(body["reason"], "work_item CASE-1");
         std::env::remove_var("PC_MATE_TEST_MEMORY_WRITE");
     }
 

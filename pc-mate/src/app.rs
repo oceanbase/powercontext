@@ -19,21 +19,21 @@ use anyhow::{anyhow, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::agent_cli::{self, AgentRun};
+use crate::approvals::{parse_approval, ActionTarget, ApprovalInput};
 use crate::case::{
     case_key, mentioned_case, parse_confirmation, Case, Confirmation, ConfirmationAttempt,
 };
+use crate::casework::Workflow;
+use crate::channels::github::WriteOutcome;
+use crate::channels::{FeishuEventStream, FeishuSource, GithubSource};
 use crate::config::Settings;
-use crate::core::ports::OutboundMessage;
+use crate::domain::{InboundEvent, IntentMode, Source};
+use crate::kernel::contracts::DeliveryMessage;
 use crate::keynotes::KeynotesManager;
-use crate::model::{Source, TriageMode, Trigger};
-use crate::outbox::{parse_approval, ActionTarget, ApprovalInput};
-use crate::runner::{self, AgentRun};
-use crate::sources::github::WriteOutcome;
-use crate::sources::{FeishuEventStream, FeishuSource, GithubSource};
-use crate::state::StateStore;
+use crate::runtime_state::StateStore;
 use crate::store::{AuditEntry, Reserve, Store};
 use crate::supervisor::Supervisor;
-use crate::workflow::Workflow;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -79,7 +79,7 @@ struct GithubState {
     #[serde(default)]
     repository: String,
     #[serde(default)]
-    cursors: std::collections::BTreeMap<u64, crate::sources::github::CommentCursor>,
+    cursors: std::collections::BTreeMap<u64, crate::channels::github::CommentCursor>,
     own_login: String,
     last_poll: Option<DateTime<Utc>>,
     #[serde(default)]
@@ -88,19 +88,19 @@ struct GithubState {
 
 impl App {
     pub fn new(settings: Settings) -> Result<Self> {
-        let runner = runner::from_settings(&settings);
+        let runner = agent_cli::from_settings(&settings);
         Self::build(settings, runner)
     }
 
     #[cfg(test)]
     pub fn with_runner(
         settings: Settings,
-        runner: Arc<dyn crate::runner::AgentRunner>,
+        runner: Arc<dyn crate::agent_cli::AgentRunner>,
     ) -> Result<Self> {
         Self::build(settings, runner)
     }
 
-    fn build(settings: Settings, runner: Arc<dyn crate::runner::AgentRunner>) -> Result<Self> {
+    fn build(settings: Settings, runner: Arc<dyn crate::agent_cli::AgentRunner>) -> Result<Self> {
         let settings = Arc::new(settings);
         let state = Arc::new(StateStore::open(settings.state_path())?);
         let store = Arc::new(Store::open(&settings.state_path().join("state.db"))?);
@@ -216,7 +216,7 @@ impl App {
                 }
             }
         }
-        // The supervisor's round runs after the intake, so a message that arrived in this pass is
+        // The supervisor's round runs after the ingress, so a message that arrived in this pass is
         // assessed as soon as its batch window is over.
         if let Err(error) = self.supervisor_tick().await {
             self.state
@@ -233,8 +233,8 @@ impl App {
 
     /// One round of the supervisor's loop, and the delivery of what it answered.
     ///
-    /// A round assesses the batches whose quiet period is over, runs the assignments that wait,
-    /// starts the re-checks that are due, and sends the replies that were queued.
+    /// A round assesses the batches whose quiet period is over, runs the delegations that wait,
+    /// starts the re-checks that are due, and sends the responses that were queued.
     async fn supervisor_tick(&mut self) -> Result<()> {
         let summary = self.supervisor.tick().await?;
         if summary.assessed > 0 || summary.ran > 0 || summary.followed_up > 0 {
@@ -247,7 +247,7 @@ impl App {
         Ok(())
     }
 
-    /// Send the replies the supervisor queued.
+    /// Send the responses the supervisor queued.
     ///
     /// A reply that fails stays queued, so the next round tries again: a delivery that did not
     /// happen is not a reply that happened.
@@ -272,7 +272,7 @@ impl App {
     }
 
     /// Deliver one queued message to the conversation it belongs to.
-    async fn deliver(&self, message: &OutboundMessage) -> Result<()> {
+    async fn deliver(&self, message: &DeliveryMessage) -> Result<()> {
         match message.channel.source {
             Source::Github => self.queue_github_comment(message).await,
             Source::Feishu => {
@@ -287,18 +287,18 @@ impl App {
 
     /// The message a queued reply answers.
     ///
-    /// The outbox carries the conversation, not the message that was answered. A reply needs the
-    /// actor as well as the message id, so the ticket's own trigger is used when there is one.
-    fn trigger_of(&self, message: &OutboundMessage) -> Trigger {
-        if let Some(ticket) = message
-            .ticket_id
+    /// The mailbox carries the conversation, not the message that was answered. A reply needs the
+    /// actor as well as the message id, so the work_item's own trigger is used when there is one.
+    fn trigger_of(&self, message: &DeliveryMessage) -> InboundEvent {
+        if let Some(work_item) = message
+            .work_item_id
             .as_deref()
-            .and_then(|id| self.supervisor.ticket(id))
+            .and_then(|id| self.supervisor.work_item(id))
         {
-            return ticket.trigger;
+            return work_item.trigger;
         }
         let channel = message.channel.clone();
-        Trigger::feishu(
+        InboundEvent::feishu(
             channel.chat_id.as_deref().unwrap_or_default(),
             channel.message_id.as_deref().unwrap_or_default(),
             "",
@@ -316,7 +316,7 @@ impl App {
     ///
     /// A public write is a write: it waits for the approval the installation asks for, exactly as
     /// a comment from the older pipeline did.
-    async fn queue_github_comment(&self, message: &OutboundMessage) -> Result<()> {
+    async fn queue_github_comment(&self, message: &DeliveryMessage) -> Result<()> {
         if !matches!(
             self.settings.github.write_mode,
             crate::config::GithubWriteMode::Approved
@@ -345,17 +345,17 @@ impl App {
         };
         let id = format!(
             "act-comment-{}",
-            crate::model::short_hash(&format!("{}:{}", case.id, message.id))
+            crate::domain::short_hash(&format!("{}:{}", case.id, message.id))
         );
-        let action = crate::outbox::PendingAction::new(
+        let action = crate::approvals::PendingAction::new(
             id,
             &case.id,
             case.version,
-            crate::outbox::ActionTarget::GithubComment {
+            crate::approvals::ActionTarget::GithubComment {
                 repository: repository.to_string(),
                 number,
             },
-            crate::workflow::bounded_action_text(&message.text),
+            crate::casework::bounded_action_text(&message.text),
             now,
         );
         if let Some(existing) = self.store.load_action(&action.id)? {
@@ -519,7 +519,7 @@ impl App {
     ///
     /// The write path is [`App::run_agent_in_worktree`]: no agent writes to the shared checkout.
     pub async fn run_agent(&self, prompt: &str) -> Result<String> {
-        let runner = runner::from_settings(&self.settings);
+        let runner = agent_cli::from_settings(&self.settings);
         let result = runner
             .run(
                 AgentRun {
@@ -553,18 +553,18 @@ impl App {
         &self,
         prompt: &str,
     ) -> Result<(String, crate::worktree::WorktreeRecord)> {
-        let case_id = format!("manual-{}", crate::model::short_hash(prompt));
+        let case_id = format!("manual-{}", crate::domain::short_hash(prompt));
         let mut record = crate::worktree::prepare(
             &self.settings.checkout,
             &self.settings.state_path(),
             &case_id,
             "manual run",
-            &self.settings.executor.branch_prefix,
+            &self.settings.operator.branch_prefix,
             self.settings.git.base_branch.as_deref(),
             &self.settings.git.remote,
         )
         .await?;
-        let runner = runner::from_settings(&self.settings);
+        let runner = agent_cli::from_settings(&self.settings);
         let result = runner
             .run(
                 AgentRun {
@@ -601,14 +601,14 @@ impl App {
     /// Run the four-way intent analysis on one message, without the rest of the loop.
     ///
     /// This is the dry run a person asks for: what would pc-mate make of this message? It opens
-    /// no ticket, changes no code and answers nobody.
+    /// no work_item, changes no code and answers nobody.
     pub async fn execute_triage(
         &mut self,
-        trigger: Trigger,
-    ) -> Result<crate::supervisor::TriageOutcome> {
+        trigger: InboundEvent,
+    ) -> Result<crate::supervisor::IntentOutcome> {
         let _lock = self.state.lock()?;
         let verdict = self.supervisor.triage_once(&trigger).await?;
-        let record = crate::model::TriageRecord {
+        let record = crate::domain::IntentRecord {
             trigger_id: trigger.id.clone(),
             source: trigger.source,
             actor: trigger.actor.clone(),
@@ -618,7 +618,7 @@ impl App {
             mode: self.settings.triage.mode,
             replied: false,
             reply_id: None,
-            ticket_id: None,
+            work_item_id: None,
             implemented: false,
         };
         self.state.save_triage(&record)?;
@@ -632,7 +632,7 @@ impl App {
                 verdict.reason
             ),
         )?;
-        Ok(crate::supervisor::TriageOutcome { triage: record })
+        Ok(crate::supervisor::IntentOutcome { triage: record })
     }
 
     async fn poll_github(&mut self, initial: bool) -> Result<PollSummary> {
@@ -717,13 +717,13 @@ impl App {
         Ok(summary)
     }
 
-    pub async fn process_trigger(&mut self, trigger: Trigger) -> bool {
+    pub async fn process_trigger(&mut self, trigger: InboundEvent) -> bool {
         self.process_trigger_result(trigger).await.unwrap_or(false)
     }
 
     /// Handle one message. `Ok(true)` means work was done, `Ok(false)` that the event was skipped.
-    async fn process_trigger_result(&mut self, trigger: Trigger) -> Result<bool> {
-        // Admission is `Store::reserve` alone. The readable triage mirror is written by a delivery
+    async fn process_trigger_result(&mut self, trigger: InboundEvent) -> Result<bool> {
+        // Taking a message in is `Store::reserve` alone. The readable triage mirror is written by a delivery
         // that may then have failed, so treating the mirror as "already handled" would strand a
         // failed reply forever: the reservation, not the file, decides whether work happens.
         let key = trigger.id.clone();
@@ -758,7 +758,7 @@ impl App {
             return Ok(false);
         }
         // The switch has to stop the work, not just the wish to do it. Reads on `enabled` were
-        // missing entirely, so `enabled: false` still ran the model and its replies. The event is
+        // missing entirely, so `enabled: false` still ran the model and its responses. The event is
         // recorded as skipped rather than done: nothing was triaged.
         if !self.settings.triage.enabled {
             self.state.append_main_log(&format!(
@@ -775,19 +775,19 @@ impl App {
             return Ok(false);
         }
         // The message is the supervisor's business now. It takes the message in, applies the
-        // mandate, and works on it in its own time: the reply comes later, from the ticket the
+        // authority, and works on it in its own time: the reply comes later, from the work_item the
         // assessment opened. The event is complete once the message is stored, because the work
-        // it started is tracked by the ticket, not by the event.
+        // it started is tracked by the work_item, not by the event.
         let trigger_id = trigger.id.clone();
         let actor = trigger.actor.clone();
         let source = trigger.source;
         match self.supervisor.receive(trigger) {
-            Ok(crate::core::intake::ReceiveResult::Stored) => {
+            Ok(crate::kernel::ingress::ReceiveResult::Stored) => {
                 self.store.complete(&key)?;
                 self.state.mark_seen(&trigger_id)?;
                 let _ = self.store.record_audit(&AuditEntry {
                     at: Utc::now(),
-                    event: "supervisor.intaken".to_string(),
+                    event: "supervisor.ingressn".to_string(),
                     trigger_id: Some(trigger_id.clone()),
                     actor: Some(actor.clone()),
                     outcome: "taken".to_string(),
@@ -795,11 +795,11 @@ impl App {
                 });
                 Ok(true)
             }
-            Ok(crate::core::intake::ReceiveResult::Duplicate) => {
+            Ok(crate::kernel::ingress::ReceiveResult::Duplicate) => {
                 self.store.complete(&key)?;
                 Ok(false)
             }
-            Ok(crate::core::intake::ReceiveResult::Filtered) => {
+            Ok(crate::kernel::ingress::ReceiveResult::Filtered) => {
                 self.store
                     .skip(&key, source.as_str(), &trigger_id, "source off")?;
                 Ok(false)
@@ -815,7 +815,7 @@ impl App {
     ///
     /// `None` means someone else owns it or it is already finished, and the caller must do nothing:
     /// that is what stops a redelivery from producing a second reply.
-    fn claim(&mut self, trigger: &Trigger) -> Result<Option<u32>> {
+    fn claim(&mut self, trigger: &InboundEvent) -> Result<Option<u32>> {
         match self
             .store
             .reserve(&trigger.id, trigger.source.as_str(), &trigger.id)?
@@ -861,7 +861,7 @@ impl App {
     /// chatter resolve a problem, and a fuzzy reading of an approval phrase would let a sentence
     /// approve a publication.
     ///
-    /// The text is `Trigger::command_text` — the message the actor sent — because the assembled
+    /// The text is `InboundEvent::command_text` — the message the actor sent — because the assembled
     /// triage context puts an issue title and a `Latest comment by …` header in front of the comment,
     /// and a command that is only recognised at offset zero would never match there. A leading bot
     /// mention is dropped for the same reason.
@@ -870,14 +870,14 @@ impl App {
     /// approval is a side effect too, and the mode is a property of the installation, not of the
     /// message that arrives. The command is logged instead of applied so the operator can see what
     /// was declined.
-    async fn handle_command(&self, trigger: &Trigger) -> Result<bool> {
+    async fn handle_command(&self, trigger: &InboundEvent) -> Result<bool> {
         let text = trigger.command_text();
         let command = match (parse_confirmation(text), parse_approval(text)) {
             (Some(attempt), _) => Command::Confirmation(attempt),
             (None, Some(approval)) => Command::Approval(approval),
             (None, None) => return Ok(false),
         };
-        if matches!(self.settings.triage.mode, TriageMode::Observe) {
+        if matches!(self.settings.triage.mode, IntentMode::Observe) {
             self.state.append_main_log(&format!(
                 "observe mode: {} from {} recognised and not applied ({})",
                 command.name(),
@@ -900,7 +900,7 @@ impl App {
     }
 
     /// Record a resolution. The only path that can set a case to `resolved` (RFC 2919 L216).
-    async fn confirm(&self, trigger: &Trigger, attempt: ConfirmationAttempt) -> Result<()> {
+    async fn confirm(&self, trigger: &InboundEvent, attempt: ConfirmationAttempt) -> Result<()> {
         let Some(mut case) = self.lookup_case(trigger)? else {
             self.reply(
                 trigger,
@@ -987,7 +987,7 @@ impl App {
 
     /// Send an approved action. The approval binds the text, so this cannot publish something the
     /// approver did not read (RFC 2919 L208).
-    async fn approve(&self, trigger: &Trigger, approval: ApprovalInput) -> Result<()> {
+    async fn approve(&self, trigger: &InboundEvent, approval: ApprovalInput) -> Result<()> {
         let Some(mut action) = self.store.load_action(&approval.action_id)? else {
             self.reply(
                 trigger,
@@ -1166,7 +1166,7 @@ impl App {
         Ok(())
     }
 
-    async fn send_action(&self, action: &crate::outbox::PendingAction) -> WriteOutcome {
+    async fn send_action(&self, action: &crate::approvals::PendingAction) -> WriteOutcome {
         let github = GithubSource::from_settings(&self.settings);
         match &action.target {
             ActionTarget::GithubIssue { repository, title } => {
@@ -1189,7 +1189,7 @@ impl App {
     }
 
     /// Find the case a message refers to: an explicit number wins, the thread is the fallback.
-    fn lookup_case(&self, trigger: &Trigger) -> Result<Option<Case>> {
+    fn lookup_case(&self, trigger: &InboundEvent) -> Result<Option<Case>> {
         // A case number routes the message. It must come from what the actor typed, not from the
         // assembled title/body context, or a number quoted in the issue body could outrank the
         // command in the comment.
@@ -1199,7 +1199,7 @@ impl App {
         self.store.load_case(&case_key(&trigger.channel))
     }
 
-    fn is_maintainer(&self, trigger: &Trigger) -> bool {
+    fn is_maintainer(&self, trigger: &InboundEvent) -> bool {
         let configured = match trigger.source {
             Source::Github => &self.settings.github.maintainers,
             Source::Feishu => &self.settings.feishu.maintainers,
@@ -1209,7 +1209,7 @@ impl App {
             .any(|actor| actor.eq_ignore_ascii_case(trigger.actor.trim()))
     }
 
-    async fn reply(&self, trigger: &Trigger, text: &str) -> Result<()> {
+    async fn reply(&self, trigger: &InboundEvent, text: &str) -> Result<()> {
         match trigger.source {
             Source::Github => {
                 // A command response is itself a public comment. M2 never posts it without an
@@ -1302,8 +1302,8 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
-    use crate::outbox::{ActionStatus, PendingAction};
-    use crate::runner::{AgentResult, AgentRunner};
+    use crate::agent_cli::{AgentResult, AgentRunner};
+    use crate::approvals::{ActionStatus, PendingAction};
     use crate::store::EventStatus;
 
     /// A runner that answers without a model and counts how often it was asked.
@@ -1329,7 +1329,7 @@ mod tests {
 
         async fn run(
             &self,
-            _run: crate::runner::AgentRun,
+            _run: crate::agent_cli::AgentRun,
             _agent: &crate::config::AgentConfig,
         ) -> Result<AgentResult> {
             self.calls.fetch_add(1, Ordering::SeqCst);
@@ -1354,7 +1354,7 @@ mod tests {
 
         async fn run(
             &self,
-            _run: crate::runner::AgentRun,
+            _run: crate::agent_cli::AgentRun,
             _agent: &crate::config::AgentConfig,
         ) -> Result<AgentResult> {
             self.calls.fetch_add(1, Ordering::SeqCst);
@@ -1373,12 +1373,12 @@ mod tests {
     #[tokio::test]
     async fn a_disabled_triage_switch_stops_before_the_model() {
         // `triage.enabled: false` used to change nothing: the workflow still called the model and
-        // sent replies. The switch has to stop the work, not just sit in the configuration.
+        // sent responses. The switch has to stop the work, not just sit in the configuration.
         let temp = tempfile::tempdir().unwrap();
         let calls = Arc::new(AtomicUsize::new(0));
         let mut settings = settings_in(&temp);
         settings.triage.enabled = false;
-        settings.triage.mode = TriageMode::Reply;
+        settings.triage.mode = IntentMode::Response;
         let mut app = App::with_runner(
             settings,
             Arc::new(StubRunner {
@@ -1389,7 +1389,7 @@ mod tests {
             }),
         )
         .unwrap();
-        let trigger = Trigger::github(
+        let trigger = InboundEvent::github(
             "oceanbase/powercontext",
             8,
             "How do I start?",
@@ -1423,7 +1423,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let calls = Arc::new(AtomicUsize::new(0));
         let mut settings = settings_in(&temp);
-        settings.triage.mode = TriageMode::Reply;
+        settings.triage.mode = IntentMode::Response;
         settings.feishu.approval_chat = "oc_approvals".into();
         let mut app = App::with_runner(
             settings,
@@ -1433,7 +1433,7 @@ mod tests {
             }),
         )
         .unwrap();
-        let trigger = Trigger::feishu(
+        let trigger = InboundEvent::feishu(
             "oc_approvals",
             "om_private",
             "alice",
@@ -1463,8 +1463,8 @@ mod tests {
         let mut settings = settings_in(&temp);
         settings.github.enabled = true;
         settings.github.allowed = vec!["bob".to_string()];
-        settings.triage.mode = TriageMode::Reply;
-        settings.triage.categories = vec![crate::model::TriageCategory::Question];
+        settings.triage.mode = IntentMode::Response;
+        settings.triage.categories = vec![crate::domain::IntentCategory::Question];
         // Approved writes make an unfiltered reply queue a real action, so this test fails if the
         // category policy is not applied before the reply path.
         settings.github.write_mode = crate::config::GithubWriteMode::Approved;
@@ -1479,7 +1479,7 @@ mod tests {
             }),
         )
         .unwrap();
-        let trigger = Trigger::github(
+        let trigger = InboundEvent::github(
             "oceanbase/powercontext",
             9,
             "Fix startup",
@@ -1507,14 +1507,14 @@ mod tests {
     #[tokio::test]
     async fn a_reply_that_could_not_be_delivered_is_tried_again() {
         // The shape of a delivery that wrote its readable mirror and then failed to send: a reply
-        // that did not go out is still owed, so the outbox keeps it and the next round tries again.
+        // that did not go out is still owed, so the mailbox keeps it and the next round tries again.
         let temp = tempfile::tempdir().unwrap();
         let calls = Arc::new(AtomicUsize::new(0));
         let mut settings = settings_in(&temp);
         settings.feishu.enabled = true;
         settings.feishu.cli = "pc-mate-no-such-cli".to_string();
         settings.feishu.allowed = vec!["ou_alice".to_string()];
-        settings.triage.mode = TriageMode::Reply;
+        settings.triage.mode = IntentMode::Response;
         settings.supervisor.batch_window_seconds = 0;
         let mut app = App::with_runner(
             settings,
@@ -1525,7 +1525,7 @@ mod tests {
             }),
         )
         .unwrap();
-        let trigger = Trigger::feishu(
+        let trigger = InboundEvent::feishu(
             "oc_team",
             "om_1",
             "ou_alice",
@@ -1556,7 +1556,7 @@ mod tests {
     async fn observe_mode_declines_a_typed_approval() {
         let temp = tempfile::tempdir().unwrap();
         let mut settings = settings_in(&temp);
-        settings.triage.mode = TriageMode::Observe;
+        settings.triage.mode = IntentMode::Observe;
         // The actor is a configured maintainer, so nothing but the mode stands between this command
         // and a send. That is what makes the assertion below about the mode rather than about
         // authorization.
@@ -1578,7 +1578,7 @@ mod tests {
             Utc::now(),
         );
         app.store().save_action(&action).unwrap();
-        let trigger = Trigger::github(
+        let trigger = InboundEvent::github(
             "oceanbase/powercontext",
             1,
             "Fix startup",
@@ -1613,7 +1613,7 @@ mod tests {
         // `GithubSource::poll` builds this: the issue title, its body, and the comment under a header.
         let body =
             "body\n\nLatest comment by @alice at 2026-11-30T00:00:00Z:\n确认写入 act_1 deadbeef";
-        let trigger = Trigger::github(
+        let trigger = InboundEvent::github(
             "oceanbase/powercontext",
             1,
             "Fix startup",
@@ -1638,7 +1638,7 @@ mod tests {
     fn a_mention_is_stripped_before_a_strict_command_match() {
         // A group message must mention the bot to reach the parser, so the mention sits in front of
         // the command. Both the trigger and the parser normalize it; neither depends on the other.
-        let trigger = Trigger::feishu(
+        let trigger = InboundEvent::feishu(
             "oc_chat",
             "om_1",
             "ou_alice",
@@ -1665,7 +1665,7 @@ mod tests {
         let desired = crate::case::Case::new("oceanbase/powercontext#1", now);
         app.store().save_case(&decoy).unwrap();
         app.store().save_case(&desired).unwrap();
-        let trigger = Trigger::github(
+        let trigger = InboundEvent::github(
             "oceanbase/powercontext",
             1,
             "Fix startup",
@@ -1688,7 +1688,7 @@ mod tests {
         let mut settings = settings_in(&temp);
         settings.github.enabled = true;
         settings.github.allowed = vec!["alice".to_string()];
-        settings.triage.mode = TriageMode::Auto;
+        settings.triage.mode = IntentMode::Auto;
         settings.supervisor.batch_window_seconds = 0;
         let mut app = App::with_runner(
             settings,
@@ -1699,7 +1699,7 @@ mod tests {
             }),
         )
         .unwrap();
-        let trigger = Trigger::github(
+        let trigger = InboundEvent::github(
             "oceanbase/powercontext",
             1,
             "How do I start?",
@@ -1738,7 +1738,7 @@ mod tests {
     async fn redelivery_after_a_failed_confirmation_reply_preserves_the_committed_result() {
         let temp = tempfile::tempdir().unwrap();
         let mut settings = settings_in(&temp);
-        settings.triage.mode = TriageMode::Reply;
+        settings.triage.mode = IntentMode::Response;
         settings.feishu.enabled = true;
         settings.feishu.maintainers = vec!["ou_alice".into()];
         settings.feishu.cli = "pc-mate-missing-test-cli".into();
@@ -1750,7 +1750,7 @@ mod tests {
             "confirm-resolved caseVersion={} version=1 env=linux result=works evidence=log",
             case.version
         );
-        let trigger = Trigger::feishu(
+        let trigger = InboundEvent::feishu(
             "oc_dm", "om_1", "ou_alice", &text, now, true, true, None, None, None,
         );
         let mut app = App::new(settings.clone()).unwrap();
@@ -1789,7 +1789,7 @@ mod tests {
         settings.feishu.enabled = true;
         settings.feishu.cli = "pc-mate-no-such-cli".to_string();
         settings.feishu.allowed = vec!["ou_alice".to_string()];
-        settings.triage.mode = TriageMode::Reply;
+        settings.triage.mode = IntentMode::Response;
         settings.supervisor.batch_window_seconds = 0;
         let mut app = App::with_runner(
             settings,
@@ -1800,7 +1800,7 @@ mod tests {
             }),
         )
         .unwrap();
-        let trigger = Trigger::feishu(
+        let trigger = InboundEvent::feishu(
             "oc_team",
             "om_1",
             "ou_alice",
@@ -1836,7 +1836,7 @@ mod tests {
         settings.feishu.enabled = true;
         settings.feishu.cli = "pc-mate-no-such-cli".to_string();
         settings.feishu.allowed = vec!["ou_alice".to_string()];
-        settings.triage.mode = TriageMode::Reply;
+        settings.triage.mode = IntentMode::Response;
         settings.supervisor.batch_window_seconds = 0;
         let mut app = App::new(settings).unwrap();
         let now = Utc::now();
@@ -1857,7 +1857,7 @@ mod tests {
         .unwrap();
         let resolved = case.clone();
         app.store().save_case(&resolved).unwrap();
-        let trigger = Trigger::feishu(
+        let trigger = InboundEvent::feishu(
             "oc_dm",
             "om_2",
             "ou_alice",
@@ -1890,7 +1890,7 @@ mod tests {
         let mut settings = settings_in(&temp);
         settings.github.enabled = true;
         settings.github.allowed = vec!["alice".to_string()];
-        settings.triage.mode = TriageMode::Auto;
+        settings.triage.mode = IntentMode::Auto;
         settings.supervisor.batch_window_seconds = 0;
         let mut app = App::with_runner(
             settings,
@@ -1899,7 +1899,7 @@ mod tests {
             }),
         )
         .unwrap();
-        let trigger = Trigger::github(
+        let trigger = InboundEvent::github(
             "oceanbase/powercontext",
             1,
             "Fix startup",
@@ -1937,7 +1937,7 @@ mod tests {
         // answered from the stored reply instead of trying to cancel a second time.
         let temp = tempfile::tempdir().unwrap();
         let mut settings = settings_in(&temp);
-        settings.triage.mode = TriageMode::Reply;
+        settings.triage.mode = IntentMode::Response;
         settings.github.maintainers = vec!["alice".to_string()];
         let app = App::new(settings).unwrap();
         let now = Utc::now();
@@ -1972,7 +1972,7 @@ mod tests {
         )
         .unwrap();
         app.store().save_case(&case).unwrap();
-        let trigger = Trigger::github(
+        let trigger = InboundEvent::github(
             "oceanbase/powercontext",
             1,
             "Fix startup",
@@ -2021,7 +2021,7 @@ mod tests {
 
     #[test]
     fn an_unchanged_recovery_snapshot_is_logged_once() {
-        use crate::outbox::{ActionTarget, PendingAction};
+        use crate::approvals::{ActionTarget, PendingAction};
         let temp = tempfile::tempdir().unwrap();
         let settings = Settings {
             state_dir: temp.path().join("state"),
@@ -2089,7 +2089,7 @@ mod tests {
         };
         let app = App::new(settings).unwrap();
 
-        let github = Trigger::github(
+        let github = InboundEvent::github(
             "oceanbase/powercontext",
             1,
             "title",
@@ -2107,7 +2107,7 @@ mod tests {
         outsider.actor = "bob".to_string();
         assert!(!app.is_maintainer(&outsider));
 
-        let feishu = Trigger::feishu(
+        let feishu = InboundEvent::feishu(
             "oc_chat",
             "om_1",
             "ou_alice",
