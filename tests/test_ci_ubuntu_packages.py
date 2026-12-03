@@ -173,6 +173,32 @@ def test_both_sources_failing_is_not_hidden(installer, apt_environment, monkeypa
     assert snapshot(apt) == before
 
 
+def test_playwright_dependencies_use_the_shared_cache_and_original_source_fallback(
+    installer, apt_environment, tmp_path, monkeypatch
+):
+    apt, log = apt_environment
+    before = snapshot(apt)
+    playwright = tmp_path / "playwright"
+    playwright.mkdir()
+    (playwright / "__init__.py").touch()
+    (playwright / "__main__.py").write_text(
+        "import os, sys\n"
+        "assert sys.argv[1:] == ['install-deps', 'chromium']\n"
+        "os.execvp('apt-get', ['apt-get', 'install', 'chromium-system-dependencies'])\n"
+    )
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    monkeypatch.setenv("TEST_FAIL_APT", "mirror")
+
+    assert installer.install_playwright_dependencies(Path(sys.executable), apt, "http://cache.example.org:8080") == 0
+
+    mirrored, restored = [json.loads(line) for line in log.read_text().splitlines()]
+    ubuntu_sources = "sources.list.d/ubuntu.sources"
+    assert "http://cache.example.org:8080/ubuntu/" in mirrored["sources"][ubuntu_sources]
+    assert "http://cache.example.org:8080/ubuntu-security/" in mirrored["sources"][ubuntu_sources]
+    assert restored["sources"][ubuntu_sources].encode() == before[ubuntu_sources]
+    assert snapshot(apt) == before
+
+
 def test_legacy_ubuntu_list_and_regional_archive_are_supported(installer, apt_environment):
     apt, log = apt_environment
     (apt / "sources.list.d/ubuntu.sources").unlink()
