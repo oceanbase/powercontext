@@ -205,8 +205,8 @@ powercontext doctor opencode
 OpenCode 1 下它读取解析后的插件配置；OpenCode 2 下它检查插件目录。
 doctor 用自己的环境启动一个独立的 OpenCode server，因此在 OpenCode 2 下，
 它看不到用 `opencode service set env` 保存的变量。
-如果保存的值被插件拒绝，例如未设置 `POWERCONTEXT_OPENCODE_ALLOW_INSECURE_HTTP=true` 时使用非 loopback 的 `http://` URL，
-后台服务中的插件会不提示地保持未启用，而 doctor 仍报告它已启用。
+如果保存的值被插件拒绝，例如未设置 `POWERCONTEXT_OPENCODE_ALLOW_INSECURE_HTTP=true` 时使用非环回地址的 `http://` URL，
+后台服务中的插件会保持未启用，且没有任何提示；doctor 仍可能报告它已启用。
 请用 `opencode service get env` 检查保存的值。Server 状态由默认
 doctor 单独检查；Server 不可用不会阻止 OpenCode 正常工作。
 

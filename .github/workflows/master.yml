@@ -1391,36 +1391,22 @@ jobs:
           test -x "$OPENCODE_CLI_BIN"
           uv run pytest tests/e2e/test_opencode_service_chain.py --basetemp "$RUNNER_TEMP/opencode-e2e"
 
-      - name: Restore the pinned OpenCode 2 release
-        id: opencode-2-cache
-        uses: ./.github/actions/cache-restore
-        with:
-          path: ${{ runner.temp }}/opencode-2-download
-          key: opencode-release-${{ env.OPENCODE_2_VERSION }}-${{ env.OPENCODE_2_SHA256 }}
-
-      - name: Download the pinned OpenCode 2 release
-        if: steps.opencode-2-cache.outputs.cache-hit != 'true'
+      - name: Download, verify and unpack the pinned OpenCode 2 release
         run: |
           mkdir -p "$RUNNER_TEMP/opencode-2-download"
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/opencode-2-download/$OPENCODE_2_ASSET" \
-            "https://github.com/anomalyco/opencode/releases/download/v$OPENCODE_2_VERSION/$OPENCODE_2_ASSET"
-
-      - name: Verify and unpack the pinned OpenCode 2 release
-        run: |
           cd "$RUNNER_TEMP/opencode-2-download"
+          curl -fsSL --retry 3 -D "$RUNNER_TEMP/opencode-2-headers" -o "$OPENCODE_2_ASSET" \
+            "https://github.com/anomalyco/opencode/releases/download/v$OPENCODE_2_VERSION/$OPENCODE_2_ASSET"
+          # Show how the shared download infrastructure served the release. Print only this header: the redirect
+          # responses carry a signed Location URL.
+          grep -i '^x-ci-cache:' "$RUNNER_TEMP/opencode-2-headers" || echo 'no X-CI-Cache header'
+          rm -f "$RUNNER_TEMP/opencode-2-headers"
           echo "$OPENCODE_2_SHA256  $OPENCODE_2_ASSET" | sha256sum --check --strict
           mkdir -p "$RUNNER_TEMP/opencode-2-host"
           tar -xzf "$OPENCODE_2_ASSET" -C "$RUNNER_TEMP/opencode-2-host"
           cli="$RUNNER_TEMP/opencode-2-host/opencode"
           test "$("$cli" --version)" = "opencode v$OPENCODE_2_VERSION"
           echo "OPENCODE_2_CLI_BIN=$cli" >> "$GITHUB_ENV"
-
-      - name: Save the pinned OpenCode 2 release
-        if: steps.opencode-2-cache.outputs.cache-hit != 'true'
-        uses: ./.github/actions/cache-save
-        with:
-          path: ${{ runner.temp }}/opencode-2-download
-          key: ${{ steps.opencode-2-cache.outputs.cache-primary-key }}
 
       - name: Run OpenCode 2 with the PowerContext plugin against a real Server
         run: |

@@ -216,10 +216,10 @@ powercontext doctor opencode
 
 The integration-specific doctor checks the OpenCode version, the installed plugin, and the owned Skill. For OpenCode 1
 it reads the resolved plugin configuration; for OpenCode 2 it checks the plugin directory.
-Doctor starts its own OpenCode server with Doctor's environment, so for OpenCode 2 it does not see variables saved with
+Doctor starts its own OpenCode server with doctor's environment, so for OpenCode 2 it does not see variables saved with
 `opencode service set env`. A saved value that the plugin rejects, such as a non-loopback `http://` URL without
 `POWERCONTEXT_OPENCODE_ALLOW_INSECURE_HTTP=true`, leaves the plugin inactive in the service without a message, while
-Doctor still reports it active. Check the saved values with `opencode service get env`.
+doctor can still report it active. Check the saved values with `opencode service get env`.
 An unavailable Server does not block OpenCode and is checked separately by the default doctor command.
 
 ## Remove the plugin
