@@ -185,6 +185,32 @@ checkpointer 的 thread ID，长度为 1～256 个可见 ASCII 字符；不要�
 - 把 `PC_GATEWAY_DEFAULT_SCOPE` 设为不带 `X-PowerContext-Scope-ID` 的请求所用的 Scope。应用不发送该请求头时，
   请把它设为 middleware 使用过的 Scope，使 gateway 能召回之前采集的 Memory。
 
+## 在 Responses API 上绑定 Server 的 MCP 工具
+
+`PowerContextMiddleware` 不会注册 Server 的 MCP 工具。如果应用自己把这些工具绑定到
+`ChatOpenAI(use_responses_api=True)`，调用 `bind_tools` 时必须传 `strict=False`。
+默认的 `strict=None` 会让 LangChain 发出的每个函数工具都不带 `strict` 字段。
+Responses API 会对缺少该字段的函数工具启用 strict 模式，带有完整 PowerContext 工具目录的请求可能因此失败：
+服务端返回 HTTP 500，或者返回 HTTP 200 但响应流以 `response.failed` 结束，模型没有给出回答。
+
+```python
+from langchain_openai import ChatOpenAI
+
+# `tools` 是 MCP 客户端对 Server 的 `/mcp/` 端点调用 `list_tools()` 得到的结果。
+definitions = [
+    {"name": tool.name, "description": tool.description or "", "parameters": tool.inputSchema}
+    for tool in tools
+]
+model = ChatOpenAI(model="gpt-4.1-mini", use_responses_api=True)
+bound = model.bind_tools(definitions, strict=False)
+```
+
+`strict=False` 让每个工具带上 `strict: false`，输入 schema 保持不变。不要为了适配 strict 模式去改写 schema。
+这一要求只针对通用的 MCP 绑定方式，与 middleware 以及 [LangGraph 适配层](langgraph.md)自带的工具无关。
+
+[`integrations/langchain/examples/bind_mcp_tools.py`](https://github.com/oceanbase/powercontext/blob/master/integrations/langchain/examples/bind_mcp_tools.py)
+是可以直接运行的版本：它从运行中的 Server 列出工具目录，按上面的方式绑定，并执行模型调用的 MCP 工具。
+
 ## 故障行为
 
 召回和采集都是 best-effort。Server 不可用、响应无效或请求校验失败时，不会替换模型回答或中止 agent。HTTP 401 和 403

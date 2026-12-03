@@ -197,6 +197,34 @@ Configure Core and the gateway as well:
 - Set `PC_GATEWAY_DEFAULT_SCOPE` to the Scope for requests without `X-PowerContext-Scope-ID`. If the application does
   not send the header, set it to the Scope the middleware used, so that the gateway recalls the Memory captured before.
 
+## Bind the Server's MCP tools on the Responses API
+
+`PowerContextMiddleware` does not register the Server's MCP tools. An application that binds them itself to
+`ChatOpenAI(use_responses_api=True)` must pass `strict=False` to `bind_tools`. With the default `strict=None`,
+LangChain leaves `strict` out of every function tool. The Responses API applies strict mode to a function tool that
+omits the field, and a request that carries the full PowerContext catalog can then fail: the provider answers HTTP
+500, or HTTP 200 with a stream that ends in `response.failed`, and the model returns no answer.
+
+```python
+from langchain_openai import ChatOpenAI
+
+# `tools` is the result of the MCP client's `list_tools()` call on the Server's `/mcp/` endpoint.
+definitions = [
+    {"name": tool.name, "description": tool.description or "", "parameters": tool.inputSchema}
+    for tool in tools
+]
+model = ChatOpenAI(model="gpt-4.1-mini", use_responses_api=True)
+bound = model.bind_tools(definitions, strict=False)
+```
+
+`strict=False` sends each tool with `strict: false` and its input schema unchanged. Do not rewrite the schemas to fit
+strict mode. This concerns the generic MCP binding only. It is separate from the middleware and from the tools
+of the [LangGraph adapter](langgraph.md).
+
+[`integrations/langchain/examples/bind_mcp_tools.py`](https://github.com/oceanbase/powercontext/blob/master/integrations/langchain/examples/bind_mcp_tools.py)
+is a runnable version that lists the catalog from a running Server, binds it this way, and executes the MCP tools the
+model calls.
+
 ## Failure behavior
 
 Recall and capture are best-effort. Server unavailability, an invalid response, or request validation failure does not
