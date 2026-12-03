@@ -231,13 +231,16 @@ gateway 的 npm 平台包只是下载渠道。准备阶段把其中的可执行�
 | 运行环境归档在 Linux 上的生产与冒烟 | 通过；Core 可在无系统 Python 的环境中启动 |
 | `powercontext service` 在 Linux 上的注册 | 重复 `start`/`install` 主进程不变；崩溃后自动恢复；手动停止被保留 |
 | 一个 gateway 实例转发多个模型（保护模式 `disabled`） | `gpt-4.1-mini` 与 `gpt-4o-mini` 均转发成功 |
+| gateway 路由上插件发送 Scope 请求头 | Source 落在插件解析出的 Scope，gateway 的默认 Scope 中没有新增 |
+| gateway 路由上 Scope 解析失败 | 回合正常完成；gateway 把请求记录为 internal；任何 Scope 中都没有新增 Source |
+| 经 gateway 的流式请求首个增量到达的时间（保护模式 `disabled`） | Chat Completions 与 Responses 路由各两次，首个增量都在整轮结束时到达（整轮 11–17 秒） |
 
-未验证：Windows（含 WSL2）与 macOS；DSH Desktop；会话中途切换模型；真实的 npm 可选依赖安装；服务定义覆盖 gateway；DeepSeek 的模型经 gateway（其 Responses API 为无状态接口，支持流式和函数工具）；OpenAI 以外的供应商；Scope 解析失败路径在真实宿主上的表现；同一宿主中其他插件（例如 dsh-pet）经 gateway 路由发起的模型请求；gateway 路由上首个输出的延迟。
+未验证：Windows（含 WSL2）与 macOS；DSH Desktop；会话中途切换模型；真实的 npm 可选依赖安装；服务定义覆盖 gateway；DeepSeek 的模型经 gateway（其 Responses API 为无状态接口，支持流式和函数工具）；OpenAI 以外的供应商；同一宿主中其他插件（例如 dsh-pet）经 gateway 路由发起的模型请求。
 
 # Drawbacks
 
 - **需要上游模型的 API 密钥。** DSH 默认使用 DeepSeek 账号登录的官方模型。账号登录与 API 密钥使用同一个推理服务，区别只在凭据：前者发送登录 token，后者发送密钥。gateway 不读取 DSH 的登录 token，因此这类用户需要先在 DeepSeek 平台创建 API 密钥并填入面板。
-- **gateway 路由上没有实时的流式输出。** gateway 在释放检查通过后才向客户端返回内容：它先完整接收上游的回复，再一次性重放为流式事件。用户在整轮回复生成完之前看不到任何输出，对推理模型和较长的代码回复尤其明显，回复超过缓冲上限（默认 16 MB）时请求失败。`disabled` 保护模式下，Core 的释放检查不检查回复内容，这段等待没有对应的保护作用；第 7 项交付用于消除它。
+- **gateway 路由上没有实时的流式输出。** gateway 在释放检查通过后才向客户端返回内容：它先完整接收上游的回复，再一次性重放为流式事件。用户在整轮回复生成完之前看不到任何输出，对推理模型和较长的代码回复尤其明显，回复超过缓冲上限（默认 16 MB）时请求失败。这在 Chat Completions 和 Responses 两条路由上都是如此。`disabled` 保护模式下，Core 的释放检查不检查回复内容，这段等待没有对应的保护作用；第 7 项交付用于消除它。
 - **服务停止时 gateway 路由不可用。** 插件路径在 Core 不可达时只是失去记忆；gateway 路由的模型请求本身要经过本机服务，服务停止后必须启动服务或切换模型。
 - **选中 gateway 路由时模型不能主动调用记忆工具。** 模型发起的搜索、显式记忆、交接和候选审查在该路由上不可用，用户通过 `/pc` 命令完成这些操作。
 - **Windows 上需要 WSL2。** gateway 依赖 Unix socket 和 Unix 信号，没有原生 Windows 可执行文件；按现有文档，gateway 和 Core 需要一起运行在 WSL2 中。首期不在 Windows 上自动安装和启动服务，文档提供 WSL2 中的手动步骤。
