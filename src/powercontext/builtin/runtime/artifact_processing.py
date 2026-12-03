@@ -222,7 +222,11 @@ async def _read_worker_result(channel: socket.socket) -> object:
     async def read_exactly(size: int) -> bytearray:
         data = bytearray()
         while len(data) < size:
-            chunk = await loop.sock_recv(channel, min(size - len(data), _RESULT_READ_SIZE))
+            try:
+                chunk = await loop.sock_recv(channel, min(size - len(data), _RESULT_READ_SIZE))
+            except ConnectionResetError as error:
+                # An abruptly exited worker can reset the private socket rather than send EOF.
+                raise EOFError from error
             if not chunk:
                 raise EOFError
             data.extend(chunk)

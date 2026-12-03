@@ -335,8 +335,22 @@ def test_stop_worker_before_result_endpoint_is_restored(tmp_path) -> None:
     asyncio.run(scenario())
 
 
-def test_supervisor_reaps_crashed_worker_and_releases_slot(tmp_path) -> None:
+@pytest.mark.parametrize("reset_on_eof", [False, True], ids=["native", "reset"])
+def test_supervisor_reaps_crashed_worker_and_releases_slot(tmp_path, monkeypatch, reset_on_eof) -> None:
     async def scenario() -> None:
+        if reset_on_eof:
+            loop = asyncio.get_running_loop()
+            native_recv = loop.sock_recv
+
+            async def recv_with_reset(channel: socket.socket, size: int) -> bytes:
+                data = await native_recv(channel, size)
+                if not data:
+                    # Windows may report a reset instead of EOF after os._exit().
+                    raise ConnectionResetError
+                return data
+
+            monkeypatch.setattr(loop, "sock_recv", recv_with_reset)
+
         config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'spawn-crash.db'}")
         async with SQLiteProfile.open(config, tables=SHARED_TABLES) as profile:
             await _request(profile.database, "scope-a")
