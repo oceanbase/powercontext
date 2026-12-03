@@ -103,7 +103,8 @@ powercontext setup dsh --source ./powercontext-dsh-dev
 本地目录必须包含仓库提交的已构建文件 `lib/index.js`。`setup dsh --source oceanbase/powercontext --ref master`
 每次都会创建新的 checkout；Server 也应从同一 ref 更新，并在重装插件后重启 DSH。
 
-交互终端会询问安装到 `web` 还是 `desktop`；非交互模式默认使用 `web`，也可以显式指定：
+未指定 `--profile` 时，setup、doctor 和移除使用当前 DSH 主目录保存的 profile；
+该主目录没有保存时使用 `web`。也可以用 `--profile` 显式指定：
 
 ```bash
 powercontext setup dsh --profile web
@@ -115,7 +116,12 @@ Desktop 必须使用桌面版自带的 dsh 命令，npm/pnpm 版 dsh 无权管�
 `DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh`；Windows 可以显式传入 `--dsh-command`。
 安装前先完全退出 Desktop，安装后重新打开。Setup 不会替你启动 Server。
 
-Web 和 Desktop 共用已保存的 `hosts.dsh` 连接设置及 `$DSH_HOME/powercontext/credentials.json`。
+每个 profile 安装在 `$DSH_HOME/profiles/<profile>` 下。`desktop` 以外的 profile，
+例如 `tui` 或其他应用创建的 profile，按 Web 的方式安装：
+使用 PATH 上的 npm/pnpm 版 `dsh`，或 `--dsh-command` 指定的命令。
+profile 名称以字母或数字开头，只能包含字母、数字、`.`、`_` 和 `-`。
+
+同一 DSH 主目录下的各个 profile 共用已保存的 `hosts.dsh` 连接设置及 `$DSH_HOME/powercontext/credentials.json`。
 `DSH_HOME` 默认是 `~/.dsh`。使用 `powercontext setup dsh --json` 时，可从 `hosts.dsh.result.plugin_path`
 取得插件路径并记录插件 commit；`hosts.dsh.setup: "complete"` 只表示注册完成，不代表运行中的 Server 已就绪。
 插件检查还会分别报告 `browser_client`、`client_declaration`、`asset_export` 和 `host_bundle`。缺少浏览器入口时
@@ -123,6 +129,44 @@ Web 和 Desktop 共用已保存的 `hosts.dsh` 连接设置及 `$DSH_HOME/powerc
 
 已有界面和模型 patch 可以保留。setup 会检查合成后的 PowerContext 连接设置；冲突处理和动态配置限制见
 [远程连接配置](../operate/connect-remote-server.md)。原生 include 文件必须存在，循环引用、不支持的文件类型或无法验证的动态结构会在保存前报错。
+
+### 其他 DSH 主目录
+
+应用可以用自己的 `DSH_HOME` 运行 DSH。
+用同一个 `DSH_HOME` 运行 setup、doctor 和移除，即可连接、检查或断开该主目录：
+
+```bash
+DSH_HOME="$HOME/Library/Application Support/Example/dsh" powercontext setup dsh --profile example-acp
+DSH_HOME="$HOME/Library/Application Support/Example/dsh" powercontext doctor dsh
+DSH_HOME="$HOME/Library/Application Support/Example/dsh" powercontext setup dsh --remove
+```
+
+每个主目录各自保存 Skill、凭据、profile 和 DSH 命令，连接一个主目录不会替换另一个主目录的连接。
+`hosts.dsh` 中的 Server URL 和 HTTP 许可由所有主目录共用，因为插件读取它们时并不知道自己所在的主目录。
+运行这些命令时，PATH 上应是管理该主目录的 DSH 命令，或者传入 `--dsh-command`。
+不指定 Agent 的 `powercontext doctor` 只在当前主目录有记录时检查 DSH，
+因此其他主目录的连接不会显示为 `~/.dsh` 的失败检查。
+
+Client 设置把默认主目录 `~/.dsh` 记录在 `hosts.dsh` 顶层的 `profile` 和 `dsh_command` 字段中，
+早期版本也读取这两个字段。其他主目录记录在 `hosts.dsh.homes` 下，键为解析后的绝对路径：
+
+```json
+{
+  "server_url": "http://127.0.0.1:8000",
+  "allow_insecure_http": false,
+  "profile": "web",
+  "dsh_command": null,
+  "homes": {
+    "/Users/me/Library/Application Support/Example/dsh": {"profile": "example-acp", "dsh_command": null}
+  }
+}
+```
+
+顶层字段始终属于默认主目录；早期版本保存的记录没有 `homes`，或只有 Server URL，也是如此。
+因此，早期版本在 `DSH_HOME` 指向其他目录时保存的记录，会被当作默认主目录的记录读取；
+要记录那个主目录，请用该 `DSH_HOME` 和相同的 `--profile` 重新运行 `powercontext setup dsh`；
+原来的 setup 用过 `--dsh-command` 时，也要再次传入。
+没有记录的主目录在不带 `--profile` 时会记录为 `web`。
 
 ## 可选：为 dsh-pet 开启长期记忆
 
@@ -685,18 +729,20 @@ powercontext setup dsh --remove
 powercontext setup dsh --remove --profile desktop
 ```
 
-移除作用于已保存的 profile，或 `--profile` 指定的 profile。
+移除作用于当前 DSH 主目录：即该主目录保存的 profile，或 `--profile` 指定的 profile。
 它用 `dsh plugin --profile <profile> remove` 注销 `powercontext-dsh`；如果注册了 `powercontext-dsh-pet`，也会一并注销。
 随后删除 package 链接，以及 setup 克隆的源码 checkout。
-其他链接仍指向的 checkout 会保留：任一 DSH profile（包括当前 profile）中的其他 package、OpenCode TUI 配置中的条目，
+其他链接仍指向的 checkout 会保留：当前主目录或其他已保存主目录中任一 DSH profile（包括当前 profile）的其他 package、OpenCode TUI 配置中的条目，
 或用 `--source` 指向它的 Codex、Claude Code marketplace。
 无法读取其他 Agent 的配置时，checkout 也会保留，结果会说明保留的原因。
 该 profile 的 `cordis.patch.yml` 和 dsh-pet 记忆状态会保留。
 从 Desktop profile 移除插件前，请完全退出 DSH Desktop。
 
-只要还有其他 profile 注册了插件，共享的 Skill、已保存的凭据和连接就会保留，结果会列出这些 profile 和移除它们的命令。
+只要同一主目录中还有其他 profile 注册了插件，该主目录的 Skill、已保存的凭据和记录就会保留，
+结果会列出这些 profile 和移除它们的命令。
 其他 profile 的 manifest 无法读取时，这些内容也会保留；
 结果会列出该 manifest，修复或删除该 profile 后再次移除即可。
+移除主目录中最后一个 profile 时，会删除该主目录的记录；共用的 Server URL 和 HTTP 许可只在最后一个主目录的记录删除时一并删除。
 该 profile 的 DSH 命令不可用时，移除仍会删除 PowerContext 的文件和共享状态，并给出之后要运行的 `dsh plugin` 命令。
 对于 Desktop profile，请用 Desktop 安装的 dsh 运行这些命令，
 或带上 `--dsh-command /path/to/Desktop/resources/runtime/cli/bin/dsh`（Windows 上为 `dsh.cmd`）再次移除。

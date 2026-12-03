@@ -36,7 +36,6 @@ from powercontext.paths import powercontext_data_dir
 
 DSH_PLUGIN_NAME = "powercontext-dsh"
 DSH_PLUGIN_RELATIVE = Path("integrations") / "dsh" / "plugins" / "powercontext"
-DSH_PROFILE = "web"
 DSH_BUNDLE = Path("lib") / "index.js"
 DSH_CLIENT_BUNDLE = Path("lib") / "client.js"
 DSH_ASSETS = Path("lib") / "assets"
@@ -176,17 +175,35 @@ def _package_links(directory: Path, dependencies: dict[str, str]) -> dict[str, P
 
 
 def checkout_links() -> tuple[list[tuple[str, Path]], list[str]]:
-    """Name each DSH profile with the paths its packages link to, and the manifests that can't be read."""
+    """Name each DSH profile with the paths its packages link to, and the manifests that can't be read.
+
+    The selected home's profiles are named as removal names them; every other home that the saved connection
+    records is read too, because setup there may link into the same checkout.
+    """
+    from powercontext.cli.dsh_runtime import saved_dsh_homes
+    from powercontext.client.transport_policy import load_client_settings
+
     links: list[tuple[str, Path]] = []
     unreadable: list[str] = []
-    for manifest in sorted((dsh_home() / "profiles").glob("*/package.json")):
-        try:
-            dependencies = _profile_dependencies(manifest.parent)
-        except SetupError:
-            unreadable.append(f"the DSH profile manifest {manifest} could not be read")
-            continue
-        user = f"DSH profile {manifest.parent.name}"
-        links.extend((user, path) for path in _package_links(manifest.parent, dependencies).values())
+    current = dsh_home()
+    homes = [(current, "")]
+    try:
+        saved = load_client_settings("dsh")
+    except ValueError:
+        unreadable.append("the saved DSH homes could not be read")
+    else:
+        homes += [
+            (home, f" in DSH home {home}") for home in saved_dsh_homes(saved) if home.resolve() != current.resolve()
+        ]
+    for home, where in homes:
+        for manifest in sorted((home / "profiles").glob("*/package.json")):
+            try:
+                dependencies = _profile_dependencies(manifest.parent)
+            except SetupError:
+                unreadable.append(f"the DSH profile manifest {manifest} could not be read")
+                continue
+            user = f"DSH profile {manifest.parent.name}{where}"
+            links.extend((user, path) for path in _package_links(manifest.parent, dependencies).values())
     return links, unreadable
 
 
@@ -221,7 +238,7 @@ def _removal_command(target: DshTarget) -> str | None:
         return None
 
 
-def _unregister_note(profile: DshProfile, registered: list[str]) -> str:
+def _unregister_note(profile: str, registered: list[str]) -> str:
     """Tell how to unregister PowerContext from ``profile`` after removal could not run its DSH command."""
     commands = " and ".join(f"`dsh plugin --profile {profile} remove {name}`" for name in registered)
     if profile == DshProfile.DESKTOP:
@@ -476,28 +493,30 @@ class DshInstaller:
             }
         if target and target.profile == DshProfile.DESKTOP:
             return _desktop_diagnostics(target)
+        resolved_target = target or DshTarget(DshProfile.WEB)
+        profile = resolved_target.profile
+        label = "the Web profile" if profile == DshProfile.WEB else f"DSH profile {profile}"
+        dump = f"dsh --profile {profile} --dump-config"
         try:
-            output = _run_dsh(
-                "--profile", DSH_PROFILE, "--dump-config", **({"executable": executable} if target else {})
-            )
+            output = _run_dsh("--profile", profile, "--dump-config", **({"executable": executable} if target else {}))
         except SetupError as error:
             cause = error.__cause__
             checks = {"dump_config": "failed"}
-            detail = "dsh --profile web --dump-config failed"
+            detail = f"{dump} failed"
             if isinstance(cause, subprocess.TimeoutExpired):
                 checks["dump_config"] = "timeout"
-                detail = "dsh --profile web --dump-config exceeded the 120-second deadline"
+                detail = f"{dump} exceeded the 120-second deadline"
             elif isinstance(cause, subprocess.CalledProcessError):
                 checks["exit_code"] = str(cause.returncode)
-                detail = f"dsh --profile web --dump-config exited with code {cause.returncode}"
+                detail = f"{dump} exited with code {cause.returncode}"
             elif isinstance(cause, OSError):
                 checks["dump_config"] = "launch_failed"
-                detail = "could not launch dsh --profile web --dump-config; verify the executable and its permissions"
+                detail = f"could not launch {dump}; verify the executable and its permissions"
             return {
                 "dsh": Diagnostic(
                     status=DiagnosticStatus.FAILED,
                     detail=(
-                        f"{detail}; inspect the Web profile locally for configuration "
+                        f"{detail}; inspect {label} locally for configuration "
                         "or plugin-load errors. Raw host output is withheld because it can contain credentials."
                     ),
                     checks=checks,
@@ -508,18 +527,17 @@ class DshInstaller:
         from powercontext.cli.dsh_transport import read_dsh_settings
 
         try:
-            settings = read_dsh_settings(profile=DSH_PROFILE, executable=executable, require_installed=True)
+            settings = read_dsh_settings(profile=profile, executable=executable, require_installed=True)
             protocol = installed_memory_protocol(settings.get("memoryProtocol"), "dsh")
         except ValueError:
             protocol = installed_memory_protocol(None, "dsh")
-        resolved_target = target or DshTarget(DshProfile.WEB)
         capabilities = capability_checks(resolved_target)
         browser_ui = (
             capabilities.get("browser_client") == "present" and capabilities.get("client_declaration") == "present"
         )
         if installed:
             detail = (
-                f"{DSH_PLUGIN_NAME} is registered in the Web profile. This standalone check cannot observe "
+                f"{DSH_PLUGIN_NAME} is registered in {label}. This standalone check cannot observe "
                 "the running DSH process environment or overrides; run /pc doctor inside that session. "
                 + (
                     "Browser client assets are installed; the running host must load the plugin entry "
@@ -530,7 +548,9 @@ class DshInstaller:
                 )
             )
         else:
-            detail = "PowerContext DSH plugin is not registered in the Web profile; run powercontext setup dsh."
+            detail = f"PowerContext DSH plugin is not registered in {label}; run powercontext setup dsh" + (
+                "." if profile == DshProfile.WEB else f" --profile {profile}."
+            )
         return {
             "dsh": Diagnostic(status=DiagnosticStatus.OK, detail=executable),
             "plugin_memory_protocol": protocol,

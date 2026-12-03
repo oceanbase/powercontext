@@ -305,7 +305,7 @@ def configure_agents(
 ) -> None:
     """Update existing agent connections without installing or activating plugins."""
     from powercontext.cli.authorization import validate_setup_authorization
-    from powercontext.cli.dsh_runtime import DshProfile, resolve_dsh_target
+    from powercontext.cli.dsh_runtime import resolve_dsh_target
     from powercontext.cli.hosts import native_options, report_agents, select_hosts, validate_native_options
     from powercontext.cli.installation import installers
     from powercontext.cli.transport import prepare_setup_transport, setup_environment_file
@@ -334,9 +334,7 @@ def configure_agents(
             profile=profile,
         )
         if host == "dsh":
-            options["dsh_target"] = resolve_dsh_target(
-                DshProfile(profile) if profile is not None else None, dsh_command
-            )
+            options["dsh_target"] = resolve_dsh_target(profile, dsh_command)
         installer = installers()[host](**options) if host == "minimax" else None
         native = {"native_endpoint": installer.native_endpoint()} if installer is not None else {}
         connection = prepare_setup_transport(

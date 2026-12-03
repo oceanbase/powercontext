@@ -78,19 +78,25 @@ def validate_native_options(selected: Sequence[str], **options: Any) -> None:
             raise typer.BadParameter(f"{flag} requires selecting {', '.join(owners[key])}")  # noqa: TRY003
 
     if options.get("profile") is not None:
-        from powercontext.cli.dsh_runtime import DshProfile
+        from powercontext.cli.dsh_runtime import dsh_profile_name
         from powercontext.cli.kimi_code import KimiProfile
 
-        profiles = {"dsh": DshProfile, "kimi-code": KimiProfile}
-        for host in selected:
-            profile_type = profiles.get(host)
-            if profile_type is None:
-                continue
+        if {"dsh", "kimi-code"} <= set(selected):
+            # The flag names a DSH profile for one and an MCP tool profile for the other; one value can't mean both.
+            message = "--profile selects a DSH profile for dsh and an MCP profile for kimi-code; set them up separately"
+            raise typer.BadParameter(message, param_hint="--profile")
+        if "dsh" in selected:
             try:
-                profile_type(options["profile"])
+                dsh_profile_name(options["profile"])
             except ValueError as error:
-                choices = ", ".join(item.value for item in profile_type)
-                raise typer.BadParameter(f"{host} profile must be one of: {choices}", param_hint="--profile") from error  # noqa: TRY003 - CLI input validation.
+                raise typer.BadParameter(f"dsh: {error}", param_hint="--profile") from error  # noqa: TRY003
+        if "kimi-code" in selected:
+            try:
+                KimiProfile(options["profile"])
+            except ValueError as error:
+                choices = ", ".join(item.value for item in KimiProfile)
+                message = f"kimi-code profile must be one of: {choices}"
+                raise typer.BadParameter(message, param_hint="--profile") from error
 
 
 def native_options(host: str, **options: Any) -> dict[str, Any]:
