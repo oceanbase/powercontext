@@ -43,6 +43,7 @@ from powercontext.ops.resources import (
     ResourceError,
     ResourceSpec,
     ResourceStore,
+    same_owned_identity,
     validate_destination,
     validate_owned_tree,
     verify,
@@ -246,8 +247,8 @@ class ManagedInstaller:
         identity = validate_owned_tree(self.directory)
         prepared = evidence.get("prepared") if evidence else None
         owned = evidence is not None and (
-            identity == evidence.get("resource_identity")
-            or (isinstance(prepared, dict) and identity == prepared.get("identity"))
+            same_owned_identity(identity, evidence.get("resource_identity"))
+            or (isinstance(prepared, dict) and same_owned_identity(identity, prepared.get("identity")))
         )
         if not owned:
             raise OpsError("ownership_conflict")
@@ -524,7 +525,7 @@ class ManagedInstaller:
                     if (
                         not path.is_absolute()
                         or path.resolve().parent != (self.layout.programs / "staging").resolve()
-                        or validate_owned_tree(path) != prepared["identity"]
+                        or not same_owned_identity(validate_owned_tree(path), prepared["identity"])
                     ):
                         raise OpsError("resource_identity_changed") from error
                     shutil.rmtree(path)
@@ -628,9 +629,8 @@ class ManagedInstaller:
 
     def _verify_prepared(self, prepared: dict[str, Any], *, cancelled: Callable[[], bool] = lambda: False) -> Path:
         path = Path(prepared["directory"])
-        if (
-            not path.is_relative_to(self.layout.programs / "staging")
-            or validate_owned_tree(path) != prepared["identity"]
+        if not path.is_relative_to(self.layout.programs / "staging") or not same_owned_identity(
+            validate_owned_tree(path), prepared["identity"]
         ):
             raise OpsError("resource_identity_changed")
         verify(self.spec, path, cancelled=cancelled)
@@ -672,14 +672,14 @@ class ManagedInstaller:
             checkpoint("publishing")
             self._publish_directory(self.directory, backup)
         else:
-            if backup.exists() and validate_owned_tree(backup) != state["backup_identity"]:
+            if backup.exists() and not same_owned_identity(validate_owned_tree(backup), state["backup_identity"]):
                 raise OpsError("resource_identity_changed")
             checkpoint("publishing")
         if self.directory.exists() or self.directory.is_symlink():
             raise OpsError("resource_identity_changed")
         self._publish_directory(source, self.directory)
         verify(self.spec, self.directory, cancelled=cancelled)
-        if validate_owned_tree(self.directory) != prepared["identity"]:
+        if not same_owned_identity(validate_owned_tree(self.directory), prepared["identity"]):
             raise OpsError("resource_identity_changed")
         state["resource_identity"] = prepared["identity"]
         checkpoint("resources_published")
