@@ -429,7 +429,7 @@ Inference probe 保留原有正常结果 300 秒、临时失败 30 秒的缓存�
 | `readiness_state{state}` | `ready`、`degraded`、`not_ready` 的 one-hot 状态；与 `/health/ready` 使用同一份合并后的 aggregate，包含 access/authentication provider 的失败。兼容指标 `runtime_ready` 仍只表示可接收操作 |
 | `dependency_state{dependency,state}` | 与上文详细 Runtime 观察合并的有界 one-hot 状态。总体检查还包括 runtime、supervisor、access 与 authentication provider；`access_mode` 等配置回显不出现。详细观察中的 disabled/unobserved 依赖保留明确状态 |
 | `readiness_evaluated_timestamp_seconds` | 最近一次 aggregate 评估的 Unix 秒，评估可能使用 cached probe |
-| `artifact_processing_supervisor_alive`、`artifact_processing_leader`、`artifact_processing_degraded` | 按已注册 family 记录本进程 supervisor task、fence 持有状态和 discovery 状态 |
+| `artifact_processing_supervisor_alive`、`artifact_processing_leader`、`artifact_processing_degraded` | 按已注册 family 记录本进程 supervisor task、fence 持有状态和 discovery 状态。`artifact_processing_degraded` 在连续 3 次发现失败后置为 `1`，在连续 2 次按调度器 tick 间隔的成功（或一次成功发现填满该 family 的发现容量）后清零。前 2 次失败仍会记录在 `errors_total`、`discovery_duration_seconds` 的 `failure` outcome、`observation.last_failure` 和 `artifact_processing.failed` 日志中，但不会反映到 `artifact_processing_degraded` 或 `/health/ready` |
 | `artifact_processing_blocked` | 本地保留的 policy-blocked invocation 数量，不表示 worker failure |
 | `artifact_processing_discovered_timestamp_seconds`、`artifact_processing_unacknowledged_observed_timestamp_seconds` | 最近成功 discovery 和最近 unacknowledged count 查询的 Unix 秒；两者不是同一次观察 |
 | `artifact_processing_last_success_timestamp_seconds` | 最近一次 supervisor 验证 acknowledgement 的时间，不是 child return 时间 |
