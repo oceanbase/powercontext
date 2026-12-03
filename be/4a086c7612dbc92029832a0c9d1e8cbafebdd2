@@ -1,0 +1,34 @@
+gateway/crates/pc-gateway-app/tests/support/gateway_process.rs
+  s_2ef0feea0a110d::t_fbd7b8f1f2166a 1-61,66-77,80-86,92-108
+  s_2ef0feea0a110d::t_2a6a18ba0a0e74 78-79
+  s_2ef0feea0a110d::t_4f596e07cc0a4b 62-65
+  s_2ef0feea0a110d::t_734fe88f8bb823 87-91
+gateway/crates/pc-gateway-app/tests/capacity_process.rs
+  s_2ef0feea0a110d::t_734fe88f8bb823 314-315
+  s_2ef0feea0a110d::t_d98ddeac5c6d16 133-136,139,167,171,229,253,280,285,300,305,310,313,317-323,330-331
+gateway/crates/pc-gateway-app/tests/evidence_process.rs
+  s_2ef0feea0a110d::t_b07da005ee0e8e 22,26,33-37,85,102,106-107,121,123,130-132,138-139,174-175,177,250-262,268,270,277-279,285-286,306,316,369,384-386
+  s_2ef0feea0a110d::t_734fe88f8bb823 124-129,271-276,348-350,355-357
+gateway/crates/pc-gateway-app/src/main.rs
+  s_2ef0feea0a110d::t_8312edd75dd163 362-363
+gateway/crates/pc-gateway-app/tests/gateway_behaviors.rs
+  s_2ef0feea0a110d::t_734fe88f8bb823 290-293
+  s_2ef0feea0a110d::t_cb5fd34b045b64 30-33,172,254-287,298-299,303,305-309,1083-1098,1208,1263
+  s_2ef0feea0a110d::t_d98ddeac5c6d16 682
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "be4a086c7612dbc92029832a0c9d1e8cbafebdd2",
+  "prompts": {},
+  "sessions": {
+    "s_2ef0feea0a110d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1a9cf-a4e7-7f63-9c51-1284f7c332e8",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "frf12 <rongfeng.frf@antgroup.com>"
+    }
+  }
+}
