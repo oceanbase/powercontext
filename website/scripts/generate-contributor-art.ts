@@ -16,7 +16,8 @@
 
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { icons } from 'lucide-react';
+import * as lucide from 'lucide-react';
+import type { LucideIcon } from 'lucide-react';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import sharp from 'sharp';
@@ -47,7 +48,7 @@ async function illustration(person: (typeof people)[number]) {
     .split('-')
     .map((word) => word[0].toUpperCase() + word.slice(1))
     .join('');
-  const icon = icons[name as keyof typeof icons];
+  const icon = lucide[name as keyof typeof lucide] as LucideIcon | undefined;
   if (!icon || !tools[person.gesture ?? '']) throw new Error('Unknown illustration for ' + person.login);
   const shape = renderToStaticMarkup(createElement(icon)).replace(/^<svg[^>]*>|<\/svg>$/g, '');
   const serial = Number(person.serial);
