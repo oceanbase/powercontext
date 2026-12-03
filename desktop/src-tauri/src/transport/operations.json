@@ -72,6 +72,10 @@
       "memory.explicit": {
         "major": 1,
         "minor": 0
+      },
+      "gateway.bound-execution": {
+        "major": 1,
+        "minor": 0
       }
     },
     "operationFeatures": {
