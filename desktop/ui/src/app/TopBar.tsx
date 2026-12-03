@@ -37,6 +37,7 @@ import {
   activeCheckReport,
   connectionCheckReport,
   connectionVerified,
+  operationSupported,
   refreshConnectionState,
 } from "./context";
 import { messages, type Language } from "./messages";
@@ -81,8 +82,7 @@ export function TopBar({
     (profile) => profile.id === active?.connectionId,
   );
   const hasService = !!activeProfile;
-  const canListSpaces =
-    !!active?.report.supportedOperations.includes("list_scopes");
+  const canListSpaces = operationSupported(active?.report, "list_scopes");
   const hasScopeMenu = hasService && (!!active?.scope || canListSpaces);
   const scopeTitle =
     active?.scope?.title ??

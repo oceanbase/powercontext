@@ -44,7 +44,11 @@ import type {
 import { contractSha256 } from "../generated/operations";
 import { desktopApi } from "../shared/ipc";
 import { messages, type Language } from "./messages";
-import { activeCheckReport, refreshConnectionState } from "./context";
+import {
+  activeCheckReport,
+  operationSupported,
+  refreshConnectionState,
+} from "./context";
 import {
   connectionError,
   connectionErrorCode,
@@ -741,7 +745,8 @@ const copy = {
 
 export function Overview(props: Props) {
   if (!props.state) return null;
-  if (props.state.active && !props.state.active.scope) {
+  const { active, retryGeneration } = props.state;
+  if (!active?.scope && operationSupported(active?.report, "list_scopes")) {
     const zh = props.language === "zh";
     return (
       <PageFeedback
@@ -756,7 +761,7 @@ export function Overview(props: Props) {
       </PageFeedback>
     );
   }
-  if (!props.state.active && props.state.retryGeneration === undefined)
+  if (!active?.scope && retryGeneration === undefined)
     return <FirstRunHome {...props} />;
   return <UsageDashboard {...props} />;
 }

@@ -1462,6 +1462,121 @@ test("uses the native retry handle when Home starts during an outage", async () 
   expect(screen.getByRole("button", { name: "Retry read" })).toBeTruthy();
 });
 
+test("offers a connection action when a saved service is unavailable at startup", async () => {
+  globalThis.localStorage.setItem("desktop-language", "en");
+  const saved = connectedMemoryState();
+  const active = saved.active!;
+  const report = {
+    ...active.report,
+    liveness: {
+      value: null,
+      error: { code: "network" as const, requestId: null, dispatched: false },
+    },
+    compatibilityVerified: false,
+    supportedOperations: [],
+  };
+  globalThis.localStorage.setItem("active-connection-id", active.connectionId);
+  vi.mocked(desktopApi.state).mockResolvedValueOnce({
+    ...saved,
+    generation: 0,
+    reports: [],
+    active: null,
+  });
+  vi.mocked(desktopApi.check).mockResolvedValueOnce({
+    ...saved,
+    reports: [report],
+    active: { ...active, report, scope: null },
+  });
+
+  const user = userEvent.setup();
+  render(<App />);
+
+  await user.click(
+    await screen.findByRole("button", { name: /Connect an existing service/ }),
+  );
+  expect(screen.getByRole("dialog", { name: "Connect service" })).toBeTruthy();
+  expect(
+    screen.queryByRole("heading", { name: "Choose a memory space" }),
+  ).toBeNull();
+});
+
+test("clears an invalidation error after reconnecting through Quick Connect", async () => {
+  globalThis.localStorage.setItem("desktop-language", "en");
+  const connected = connectedMemoryState();
+  const active = connected.active!;
+  active.report.supportedOperations.push("get_stats");
+  connected.compatibilityProfiles = [
+    {
+      id: "qualified",
+      serverCommit: "fixture",
+      contractSha256,
+      artifactSha256: "fixture",
+      operations: [],
+    },
+  ];
+  const disconnected = {
+    ...connected,
+    generation: 2,
+    reports: [],
+    active: null,
+  };
+  const replacement = {
+    ...connected.profiles[0],
+    id: "replacement-service",
+    name: "Replacement service",
+  };
+  const saved = {
+    ...disconnected,
+    profiles: [...connected.profiles, replacement],
+  };
+  const report = { ...active.report, connectionId: replacement.id };
+  const reconnected = {
+    ...saved,
+    generation: 3,
+    reports: [report],
+    active: { ...active, connectionId: replacement.id, generation: 3, report },
+  };
+  vi.mocked(desktopApi.state)
+    .mockResolvedValueOnce(connected)
+    .mockResolvedValueOnce(disconnected);
+  vi.mocked(desktopApi.stats)
+    .mockRejectedValueOnce({ code: "stale_context" })
+    .mockResolvedValue(homeStatistics(active.scope!.scope_id));
+  vi.mocked(desktopApi.save).mockResolvedValueOnce(saved);
+  vi.mocked(desktopApi.check).mockResolvedValueOnce({
+    ...reconnected,
+    active: { ...reconnected.active, scope: null },
+  });
+  vi.mocked(desktopApi.defaultScope).mockResolvedValueOnce(active.scope!);
+  vi.mocked(desktopApi.selectScope).mockResolvedValueOnce(reconnected);
+
+  const user = userEvent.setup();
+  render(<App />);
+  const staleMessage =
+    "The connection or scope changed. Try the operation again.";
+  expect(await screen.findByText(staleMessage)).toBeTruthy();
+  await user.click(
+    screen.getByRole("button", { name: /Connect an existing service/ }),
+  );
+  const dialog = within(
+    screen.getByRole("dialog", { name: "Connect service" }),
+  );
+  await user.type(dialog.getByLabelText("Connection name"), replacement.name);
+  await user.type(dialog.getByLabelText("Credential"), "fixture-token");
+  await user.selectOptions(
+    dialog.getByRole("combobox", { name: "Verified compatibility profile" }),
+    "qualified",
+  );
+  await user.click(dialog.getByRole("button", { name: "Confirm and connect" }));
+
+  expect(
+    await screen.findByRole("button", {
+      name: "Current memory space: Original space",
+    }),
+  ).toBeTruthy();
+  expect(screen.queryByText(staleMessage)).toBeNull();
+});
+
 test("restores a saved service directly into its default space", async () => {
   const profile = {
     id: "saved-service",

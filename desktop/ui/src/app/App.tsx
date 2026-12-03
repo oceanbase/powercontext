@@ -293,7 +293,7 @@ export function App() {
         return false;
       currentState.current = next;
       setDesktop(next);
-      if (next.active && previous?.retryGeneration !== undefined) {
+      if (next.active && !previous?.active) {
         setNativeError(null);
       } else if (
         readError != null &&
