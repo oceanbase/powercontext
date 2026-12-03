@@ -181,6 +181,8 @@ Device login also supports `copilot` and `kimi`. It creates a new `0600` file an
 
 Gemini disables Gateway context injection. Claude CLI accepts fresh text-only turns and requires a confirmed non-enforcing Core deployment. Codex can be withheld when Core requires an output token cap its endpoint cannot enforce. See [Gateway OAuth subscriptions](https://github.com/oceanbase/powercontext/blob/master/gateway/SUBSCRIPTIONS.md) for credentials, routes and Core profile settings.
 
+A single Gateway process can also serve several API-key providers and subscription channels. Set `PC_GATEWAY_CHANNELS` to a JSON array or `PC_GATEWAY_CHANNELS_FILE` to a JSON file. Each entry has an `id`, an optional `profile`, endpoints, server-side credentials, an optional `adapter` (`api_key` by default, or a subscription name) and an optional `models` alias map. Select a channel with `X-PowerContext-Channel: <id>` or a `channel/model` model ID; without explicit selection, a uniquely mapped alias applies, then `PC_GATEWAY_DEFAULT_CHANNEL`. Overlapping bare model names return `ambiguous_model` instead of choosing an account. The selected channel supplies its endpoint, model translation, adapter, credentials and Core profile to both checks and the upstream send. The legacy `PC_GATEWAY_SUBSCRIPTION` layout remains a one-channel configuration. See [multiple channels](https://github.com/oceanbase/powercontext/blob/master/gateway/SUBSCRIPTIONS.md#multiple-channels) for the document schema and precedence.
+
 Do not route Core's own generation through automatic Gateway recall or capture without a separate recursion boundary.
 
 ### Gateway request Scope

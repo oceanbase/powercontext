@@ -183,6 +183,8 @@ PC_GATEWAY_UPSTREAM_PROFILE=approved-qwen \
 
 Gemini 关闭 Gateway 上下文注入。Claude CLI 只接受新的单轮文本请求，要求已确认的非 enforcing Core 部署。Codex 的端点无法执行输出 token 上限，因此要求该上限的 Core 策略可能暂缓请求。凭据、路由和 Core profile 配置见 [Gateway OAuth 订阅](https://github.com/oceanbase/powercontext/blob/master/gateway/SUBSCRIPTIONS.md)。
 
+一个 Gateway 进程也可同时服务多个 API-key 服务商和订阅渠道。将 `PC_GATEWAY_CHANNELS` 设为 JSON 数组，或将 `PC_GATEWAY_CHANNELS_FILE` 设为 JSON 文件。每一项包含 `id`、可选的 `profile`、endpoint、服务端凭据、可选的 `adapter`（默认 `api_key`，也可为订阅名称）以及可选的 `models` 别名映射。通过 `X-PowerContext-Channel: <id>` 或 `channel/model` 形式的模型 ID 选择渠道；未显式选择时，先使用唯一匹配的别名，再使用 `PC_GATEWAY_DEFAULT_CHANNEL`。多个渠道映射同一裸模型名时返回 `ambiguous_model`，不会自行选择账号。选中渠道的 endpoint、模型转换、adapter、凭据和 Core profile 同时用于两阶段检查与上游发送。旧的 `PC_GATEWAY_SUBSCRIPTION` 配置仍等价于单渠道配置。文档结构和优先级见 [多渠道](https://github.com/oceanbase/powercontext/blob/master/gateway/SUBSCRIPTIONS.md#multiple-channels)。
+
 不要在缺少独立递归边界时，让 Core 内部生成回经自动召回或捕获对话的 Gateway。
 
 ### Gateway 请求 Scope
