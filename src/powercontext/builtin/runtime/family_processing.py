@@ -254,6 +254,8 @@ async def _process_family_invocation(  # noqa: C901 - one guarded dispatch per r
                 config.runtime.source_window_limit,
                 processing=invocation,
                 on_commit=None if security is None else partial(security.experience_commit, scope_id=scope),
+                automatic_approval=scope in config.runtime.experience_auto_approve_scopes,
+                approval_security=security,
             )
             return ArtifactProcessingWorkerCompletion(noop=not experience_result.processed)
         else:

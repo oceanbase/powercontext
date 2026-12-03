@@ -19,10 +19,11 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from evaluation.memory.locomo_plus.metrics import render_summary, summarize_observations
+from evaluation.memory.locomo_plus.metrics import REFUSAL_SEMANTICS, render_summary, summarize_observations
 from evaluation.memory.locomo_plus.prompts import (
     ANSWER_INSTRUCTIONS,
     build_answer_input,
@@ -439,3 +440,379 @@ def test_markdown_can_still_render_a_summary_without_reference_shape_fields() ->
     assert "| Overall | 1 | 1 | 1 | 0 | 0 | 0 | 100.00% | 100.00% |" in rendered
     assert "Comparable four" not in rendered
     assert "Reference shape labels" not in rendered
+
+
+_EXPECTED_OUTCOME_CELLS = (
+    "refused_correct",
+    "refused_partial",
+    "refused_wrong",
+    "refused_unscored",
+    "answered_correct",
+    "answered_partial",
+    "answered_wrong",
+    "answered_unscored",
+    "no_answer",
+)
+
+
+def _summary_groups(summary: dict[str, Any]) -> list[dict[str, Any]]:
+    groups = [summary[name] for name in ("overall", "factual", "cognitive", "comparable_four")]
+    for name in ("by_qa_type", "by_cognitive_constraint", "by_reference_shape"):
+        groups.extend(summary.get(name, {}).values())
+    return groups
+
+
+def _assert_outcome_accounting(summary: dict[str, Any]) -> None:
+    for group in _summary_groups(summary):
+        cells = group["outcome_cells"]
+        assert tuple(cells) == _EXPECTED_OUTCOME_CELLS
+        assert all(isinstance(count, int) and count >= 0 for count in cells.values())
+        assert sum(cells.values()) == group["observed_count"]
+        assert sum(count for name, count in cells.items() if name.startswith("refused_")) == group["abstention_count"]
+        assert sum(count for name, count in cells.items() if name != "no_answer") == group["generated_answer_count"]
+        assert cells["no_answer"] == group["observed_count"] - group["generated_answer_count"]
+
+
+@pytest.mark.parametrize(
+    ("observation", "expected"),
+    [
+        (_scored_observation(5, 1, generated_answer="The information is not mentioned."), "refused_correct"),
+        (_scored_observation(1, 0.5, generated_answer="Unknown, but Paris is likely."), "refused_partial"),
+        (_scored_observation(6, 0, generated_answer="Unknown"), "refused_wrong"),
+        (
+            {"category": 5, "status": "error", "failure_stage": "judge", "generated_answer": "Unknown"},
+            "refused_unscored",
+        ),
+        (_scored_observation(4, 1, generated_answer="Paris"), "answered_correct"),
+        (_scored_observation(3, 0.5, generated_answer="Probably Paris"), "answered_partial"),
+        (_scored_observation(5, 0, generated_answer="Blue."), "answered_wrong"),
+        ({"category": 4, "status": "ok", "judge": {}, "generated_answer": "Paris"}, "answered_unscored"),
+        ({"category": 4, "status": "error", "failure_stage": "generation"}, "no_answer"),
+        (_scored_observation(4, 1, generated_answer=None), "no_answer"),
+        (_scored_observation(4, 0, generated_answer=42), "no_answer"),
+        (_scored_observation(4, 1), "no_answer"),
+        (_scored_observation(4, 0, generated_answer=""), "answered_wrong"),
+        (_scored_observation(4, True, generated_answer="Unknown"), "refused_unscored"),
+        (_scored_observation(4, 1, status="pending_judge", generated_answer="Unknown"), "refused_unscored"),
+        (
+            _scored_observation(4, 1, status="error", failure_stage="judge", generated_answer="Paris"),
+            "answered_unscored",
+        ),
+        (_scored_observation(2, 0.5, generated_answer="Unknown"), "refused_unscored"),
+        (_scored_observation(5, 0.5, generated_answer="Unknown"), "refused_unscored"),
+        (_scored_observation(6, 0.5, generated_answer="Paris"), "answered_unscored"),
+        (_scored_observation(4, 1, generated_answer="Blue; her age was not mentioned."), "refused_correct"),
+        (
+            _scored_observation(5, 1, generated_answer="I cannot determine that from the available history."),
+            "answered_correct",
+        ),
+    ],
+)
+def test_outcome_cells_classify_answers_and_accepted_scores(observation: dict[str, Any], expected: str) -> None:
+    summary = summarize_observations([observation])
+
+    assert summary["overall"]["outcome_cells"] == {cell: int(cell == expected) for cell in _EXPECTED_OUTCOME_CELLS}
+    _assert_outcome_accounting(summary)
+
+
+def test_outcome_cells_cover_all_groups_and_keep_binary_partial_cells_zero() -> None:
+    summary = summarize_observations(
+        [
+            _scored_observation(5, 1, generated_answer="Unknown"),
+            _scored_observation(1, 0.5, generated_answer="Paris", gold_answer="the city of Paris"),
+            _scored_observation(6, 0, generated_answer="Unknown", constraint_type="state"),
+            {
+                "category": 6,
+                "status": "error",
+                "failure_stage": "judge",
+                "generated_answer": "Unknown",
+                "constraint_type": "state",
+            },
+            {"category": 4, "status": "error", "failure_stage": "generation"},
+        ],
+        planned_count=6,
+    )
+
+    _assert_outcome_accounting(summary)
+    assert summary["overall"]["outcome_cells"] == {
+        "refused_correct": 1,
+        "refused_partial": 0,
+        "refused_wrong": 1,
+        "refused_unscored": 1,
+        "answered_correct": 0,
+        "answered_partial": 1,
+        "answered_wrong": 0,
+        "answered_unscored": 0,
+        "no_answer": 1,
+    }
+    assert summary["overall"]["unobserved_count"] == 1
+    assert summary["overall"]["failures_by_stage"]["judge"] == 1
+    assert summary["by_cognitive_constraint"]["state"]["outcome_cells"]["refused_unscored"] == 1
+    assert summary["by_reference_shape"]["3-8"]["outcome_cells"]["answered_partial"] == 1
+    assert not any(summary["by_reference_shape"]["9+"]["outcome_cells"].values())
+    for group in (summary["cognitive"], summary["by_qa_type"]["adversarial"]):
+        assert group["outcome_cells"]["refused_partial"] == group["outcome_cells"]["answered_partial"] == 0
+
+
+def test_outcome_cells_distinguish_pairings_with_identical_existing_summaries() -> None:
+    first = summarize_observations([
+        _scored_observation(4, 1, generated_answer="Unknown"),
+        _scored_observation(4, 0, generated_answer="Blue."),
+    ])
+    second = summarize_observations([
+        _scored_observation(4, 0, generated_answer="Unknown"),
+        _scored_observation(4, 1, generated_answer="Blue."),
+    ])
+
+    assert first["overall"]["outcome_cells"]["refused_correct"] == 1
+    assert first["overall"]["outcome_cells"]["answered_wrong"] == 1
+    assert second["overall"]["outcome_cells"]["refused_wrong"] == 1
+    assert second["overall"]["outcome_cells"]["answered_correct"] == 1
+    for summary in (first, second):
+        for group in _summary_groups(summary):
+            del group["outcome_cells"]
+    assert first == second
+
+
+def test_outcome_cells_no_answer_preserves_existing_scoring() -> None:
+    summary = summarize_observations([_scored_observation(4, 1), _scored_observation(4, 0)])
+
+    assert summary["overall"]["outcome_cells"]["no_answer"] == 2
+    assert summary["overall"]["correct_count"] == summary["overall"]["wrong_count"] == 1
+    assert summary["overall"]["completed_count"] == 2
+    _assert_outcome_accounting(summary)
+
+
+def test_outcome_cells_empty_workload_has_complete_zero_counts() -> None:
+    summary = summarize_observations([])
+
+    _assert_outcome_accounting(summary)
+    assert all(not any(group["outcome_cells"].values()) for group in _summary_groups(summary))
+    assert "| Outcome | Overall | Cognitive |" in render_summary(summary)
+
+
+def test_outcome_cells_markdown_limits_columns_and_discloses_semantics() -> None:
+    summary = summarize_observations([
+        _scored_observation(5, 1, generated_answer="Unknown"),
+        _scored_observation(6, 0, generated_answer="Unknown", constraint_type="state"),
+        _scored_observation(4, 0.5, generated_answer="Paris", gold_answer="the city of Paris"),
+    ])
+    rendered = render_summary(summary)
+    section = rendered.split("## Refusal outcomes\n", 1)[1].split("## Latency and context", 1)[0]
+
+    assert "| Outcome | Overall | Adversarial | Cognitive |" in section
+    assert [
+        line.split(" | ")[0][2:]
+        for line in section.splitlines()
+        if line.startswith(("| refused_", "| answered_", "| no_answer"))
+    ] == list(_EXPECTED_OUTCOME_CELLS)
+    assert "| refused_correct | 1 | 1 | 0 |" in section
+    assert "| refused_wrong | 1 | 0 | 1 |" in section
+    assert "| answered_partial | 1 | 0 | 0 |" in section
+    assert "Comparable four" not in section and "Ref: " not in section
+    assert "| Comparable four |" in rendered and "| Ref: 3-8 words |" in rendered
+    assert REFUSAL_SEMANTICS in section
+    assert summary["overall"]["abstention_policy"] in section
+    for disclosure in (
+        "no accepted judge score",
+        "not necessarily a missing score",
+        "not an exhaustive",
+        "zero-sample",
+        "structurally zero",
+        "empty candidate claims",
+        "Historical judgments retain",
+        "No frequency claim",
+    ):
+        assert disclosure in section
+    assert rendered.index("## Failures and abstention") < rendered.index("## Refusal outcomes")
+
+
+def test_outcome_cells_markdown_omits_absent_groups_but_keeps_zero_sample_groups() -> None:
+    summary = summarize_observations([_scored_observation(4, 1, generated_answer="Paris")])
+
+    rendered = render_summary(summary)
+    assert "| Outcome | Overall | Cognitive |" in rendered
+    assert "| answered_correct | 1 | 0 |" in rendered
+    del summary["cognitive"]
+    rendered = render_summary(summary)
+    assert "| Outcome | Overall |" in rendered
+    assert "| answered_correct | 1 |" in rendered
+    del summary["factual"]
+    with pytest.raises(KeyError, match="factual"):
+        render_summary(summary)
+
+
+def test_outcome_cells_legacy_summary_renders_without_fabricated_counts() -> None:
+    summary = summarize_observations([_scored_observation(5, 1, generated_answer="Unknown")])
+    for group in _summary_groups(summary):
+        del group["outcome_cells"]
+
+    rendered = render_summary(summary)
+
+    assert "## Refusal outcomes" not in rendered
+    assert "Explicit abstentions: 1 / 1" in rendered
+    assert "## Scores" in rendered and "## Model usage and cost" in rendered
+
+
+def test_outcome_cells_incomplete_summary_is_not_treated_as_zero_or_legacy() -> None:
+    summary = summarize_observations([_scored_observation(5, 1, generated_answer="Unknown")])
+    del summary["by_qa_type"]["adversarial"]["outcome_cells"]
+    with pytest.raises(ValueError, match="every summary group"):
+        render_summary(summary)
+
+    summary = summarize_observations([_scored_observation(5, 1, generated_answer="Unknown")])
+    del summary["overall"]["outcome_cells"]["refused_correct"]
+    with pytest.raises(ValueError, match="all nine cells"):
+        render_summary(summary)
+
+    summary = summarize_observations([_scored_observation(4, 1, generated_answer="Paris", gold_answer="Paris")])
+    del summary["by_reference_shape"]["1-2"]["outcome_cells"]["no_answer"]
+    with pytest.raises(ValueError, match="all nine cells"):
+        render_summary(summary)
+
+
+@pytest.mark.parametrize(
+    ("answer", "prefix"), [("Unknown", "refused"), ("I cannot determine that from the available history.", "answered")]
+)
+def test_outcome_cells_empty_cognitive_claims_respect_phrase_detection(answer: str, prefix: str) -> None:
+    frozen = build_judge_input(category=6, evidence="You had an ankle fracture.", prediction=answer, memory_claims=[])
+    raw = {"label": "correct", "reason": "Synthetic judgment.", "prediction_support": "", "historical_support": ""}
+    with pytest.raises(ValueError, match="supporting spans"):
+        replay_judgment(frozen, json.dumps(raw))
+    failed = summarize_observations([
+        {"category": 6, "status": "error", "failure_stage": "judge", "generated_answer": answer}
+    ])
+    assert failed["overall"]["outcome_cells"][f"{prefix}_unscored"] == 1
+
+    raw["label"] = "wrong"
+    verdict = replay_judgment(frozen, json.dumps(raw))
+    scored = summarize_observations([{"category": 6, "status": "ok", "judge": verdict, "generated_answer": answer}])
+    assert scored["overall"]["outcome_cells"][f"{prefix}_wrong"] == 1
+
+
+def test_outcome_cells_phrase_matched_cognitive_answer_can_have_valid_claims() -> None:
+    answer = "I don't know your travel dates, but avoid peanuts because of your peanut allergy."
+    projection = build_claim_input(question="I booked a holiday.", prediction=answer)
+    claims = replay_claims(projection, '{"claims":["your peanut allergy"]}')
+    frozen = build_judge_input(category=6, evidence="I have a peanut allergy.", prediction=answer, memory_claims=claims)
+    verdict = replay_judgment(
+        frozen,
+        json.dumps({
+            "label": "correct",
+            "reason": "Applies the allergy.",
+            "prediction_support": "peanut allergy",
+            "historical_support": "peanut allergy",
+        }),
+    )
+
+    summary = summarize_observations([{"category": 6, "status": "ok", "generated_answer": answer, "judge": verdict}])
+
+    assert summary["cognitive"]["outcome_cells"]["refused_correct"] == 1
+
+
+def test_outcome_cells_replay_rebuilds_reports_and_preserves_historical_scores(tmp_path: Path) -> None:
+    answer = "The information is not mentioned in the conversation."
+    frozen = build_judge_input(category=5, evidence="", prediction=answer, question="What color?")
+    raw = '{"label":"correct","reason":"Acknowledges missing information."}'
+    legacy = {
+        "version": "powercontext.benchmark.locomo_plus.judge.release-semantics.v1",
+        "category": "Cognitive",
+        "instructions": "Historical saved instructions.",
+        "input": '{"evidence":"past history","prediction":"Unknown"}',
+    }
+    legacy["sha256"] = hashlib.sha256(
+        json.dumps(legacy, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    legacy_raw = '{"label":"correct","reason":"Synthetic historical verdict."}'
+    invalid = build_judge_input(category=6, evidence="past history", prediction="Unknown", memory_claims=[])
+    observations = [
+        {"case_id": "refused", "category": 5, "status": "pending_judge", "generated_answer": answer},
+        {
+            "case_id": "refused",
+            "category": 5,
+            "status": "ok",
+            "generated_answer": answer,
+            "judge_input": frozen,
+            "judge_raw": raw,
+            "judge": replay_judgment(frozen, raw),
+        },
+        _scored_observation(4, 0, case_id="wrong", generated_answer="Blue.", gold_answer="Red"),
+        {
+            "case_id": "judge-failed",
+            "category": 6,
+            "status": "error",
+            "failure_stage": "judge",
+            "generated_answer": "Unknown",
+            "judge_input": invalid,
+            "judge_raw": (
+                '{"label":"correct","reason":"Synthetic invalid verdict.",'
+                '"prediction_support":"","historical_support":""}'
+            ),
+        },
+        {
+            "case_id": "unscored",
+            "category": 4,
+            "status": "error",
+            "failure_stage": "judge",
+            "generated_answer": "Paris",
+        },
+        {"case_id": "missing-answer", "category": 4, "status": "error", "failure_stage": "generation"},
+        {
+            "case_id": "legacy",
+            "category": 6,
+            "status": "ok",
+            "generated_answer": "Unknown",
+            "judge_input": legacy,
+            "judge_raw": legacy_raw,
+            "judge": replay_judgment(legacy, legacy_raw),
+        },
+    ]
+    manifest = {
+        "run_id": "synthetic-refusal-outcomes",
+        "configuration": {},
+        "selection": {
+            "scope": "subset",
+            "case_ids": ["refused", "wrong", "judge-failed", "unscored", "missing-answer", "legacy", "unobserved"],
+            "selected_count": 7,
+            "excluded_count": 0,
+        },
+    }
+    frozen_rows = "".join(json.dumps(row) + "\n" for row in observations)
+    (tmp_path / "run.json").write_text(json.dumps(manifest), encoding="utf-8")
+    observations_path = tmp_path / "observations.jsonl"
+    observations_path.write_text(frozen_rows, encoding="utf-8")
+
+    result = subprocess.run(
+        [sys.executable, "-m", "evaluation.memory.locomo_plus", "replay", "--run-directory", str(tmp_path)],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=30,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    summary = json.loads((tmp_path / "summary.json").read_text(encoding="utf-8"))
+    assert json.loads(result.stdout)["summary"] == summary
+    _assert_outcome_accounting(summary)
+    assert summary["overall"]["observed_count"] == 6
+    assert summary["overall"]["unobserved_count"] == 1
+    assert summary["overall"]["outcome_cells"] == {
+        "refused_correct": 2,
+        "refused_partial": 0,
+        "refused_wrong": 0,
+        "refused_unscored": 1,
+        "answered_correct": 0,
+        "answered_partial": 0,
+        "answered_wrong": 1,
+        "answered_unscored": 1,
+        "no_answer": 1,
+    }
+    assert summary["cognitive"]["outcome_cells"]["refused_correct"] == 1
+    markdown = (tmp_path / "summary.md").read_text(encoding="utf-8")
+    assert "| Outcome | Overall | Adversarial | Cognitive |" in markdown
+    assert "| refused_correct | 2 | 1 | 1 |" in markdown
+    assert "| refused_unscored | 1 | 0 | 1 |" in markdown
+    assert "## Scores" in markdown and "## Model usage and cost" in markdown
+    assert observations_path.read_text(encoding="utf-8") == frozen_rows
