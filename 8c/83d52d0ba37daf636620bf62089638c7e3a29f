@@ -1,0 +1,19 @@
+tests/e2e/test_homepage_browser.py
+  s_40e9f23bd5ec46::t_4c7a1363d8cebf 30,38
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8c83d52d0ba37daf636620bf62089638c7e3a29f",
+  "prompts": {},
+  "sessions": {
+    "s_40e9f23bd5ec46": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23740-aedb-7250-aee7-ec8a7fdbb922",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "chenguo.zh@oceanbase.com <chenguo.zh@oceanbase.com>"
+    }
+  }
+}
