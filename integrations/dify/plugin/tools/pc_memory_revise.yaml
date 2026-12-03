@@ -163,6 +163,21 @@ output_schema:
         content_digest:
           $ref: '#/definitions/Result/properties/content_digest'
           type: string
+        published_from:
+          $ref: '#/definitions/Result/properties/published_from'
+          type: object
+          properties:
+            scope_id:
+              $ref: '#/definitions/Result/properties/published_from/properties/scope_id'
+              type: string
+            artifact_id:
+              $ref: '#/definitions/Result/properties/published_from/properties/artifact_id'
+              type: string
+            revision:
+              $ref: '#/definitions/Result/properties/published_from/properties/revision'
+              type: number
+          description: Exact source selected when this Topic Memory revision was published
+            across Scopes.
         created_at:
           $ref: '#/definitions/Result/properties/created_at'
           type: string
@@ -311,6 +326,29 @@ output_schema:
         content_digest:
           type: string
           pattern: ^sha256:[0-9a-f]{64}$
+        published_from:
+          description: Exact source selected when this Topic Memory revision was published
+            across Scopes.
+          type: object
+          additionalProperties: false
+          required:
+          - scope_id
+          - artifact_id
+          - revision
+          properties:
+            scope_id:
+              type: string
+              minLength: 1
+              maxLength: 256
+              pattern: .*\S.*
+            artifact_id:
+              type: string
+              minLength: 1
+              maxLength: 128
+              pattern: ^[\x21-\x7E]+$
+            revision:
+              type: integer
+              minimum: 1
         created_at:
           anyOf:
           - type: string
