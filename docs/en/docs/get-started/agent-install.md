@@ -15,11 +15,11 @@ The Agent detects the environment, asks you a few questions, then installs, conf
 
 ## Rules
 
-1. **Detect before asking.** Do not ask the user for facts you can detect on the system. Ask only the questions in [step 2](#2-ask-the-user); you can ask them all at once.
-2. **Do not handle keys.** Never read, print or copy the contents of key files, such as `~/.codex/auth.json` or the API keys in `.env`; only check whether a file exists. When a key is needed, tell the user which line of which file to fill in, and let the user fill it in.
-3. **Confirm before changing things.** Back up an existing configuration file and say what you will change before modifying it. Ask before registering a background service.
-4. **Check every step and stop on failure.** Verify each step against its "Check". When something fails, stop and report the command and its output to the user. Do not work around the failure another way.
-5. **Only the acceptance check counts.** A running service or a passing `doctor` only shows that installation and connections work, not that memory works. Do not tell the user the installation is complete before [step 4](#4-acceptance-check) passes.
+1. **Detect before asking**. Do not ask the user for facts you can detect on the system. Ask only the questions in [step 2](#2-ask-the-user); you can ask them all at once.
+2. **Do not handle keys**. Never read, print or copy the contents of key files, such as `~/.codex/auth.json` or the API keys in `.env`; only check whether a file exists. When a key is needed, tell the user which line of which file to fill in, and let the user fill it in.
+3. **Confirm before changing things**. Back up an existing configuration file and say what you will change before modifying it. Ask before registering a background service.
+4. **Check every step and stop on failure**. Verify each step against its "Check". When something fails, stop and report the command and its output to the user. Do not work around the failure another way.
+5. **Only the acceptance check counts**. A running service or a passing `doctor` only shows that installation and connections work, not that memory works. Do not tell the user the installation is complete before [step 4](#4-acceptance-check) passes.
 
 ## 1. Detect the environment
 
@@ -64,21 +64,21 @@ For other hosts, check the [portable Agent Plugin / VS Code guide](../integratio
 
 Ask these questions at once, and state the default for each:
 
-1. **Use it only on this computer, or deploy it for a team?** Default: only on this computer. For a team deployment, go to [step 3c](#3c-team-deployment) and skip the remaining questions.
-2. **Which Agent should it connect to?** Use the user's named host, or offer the detected Agents and the desktop/other-host paths from step 1. Choose the path from this table:
+1. **Use it only on this computer, or deploy it for a team**? Default: only on this computer. For a team deployment, go to [step 3c](#3c-team-deployment) and skip the remaining questions.
+2. **Which Agent should it connect to**? Use the user's named host, or offer the detected Agents and the desktop/other-host paths from step 1. Choose the path from this table:
 
    | Condition | Path |
    | --- | --- |
    | The Agent is Codex or OpenCode, the platform can run the Gateway, and the Codex CLI is signed in | Recommend the [Gateway path](#3a-gateway-path) |
-   | Any other Agent, or any condition in the previous row is not met | [Plugin path](#3b-plugin-path) |
+   | Another Agent or configuration | Follow the host's [integration guide](../integrations/index.md); for native plugin installation, use the [plugin path](#3b-plugin-path) |
 
-   The Gateway path applies only to Agents that can use the OpenAI Responses API and send a conversation identifier with each request, which today means Codex and OpenCode. Other Agents get incomplete context injection or capture through the Gateway, so they use the plugin.
+   This page's Gateway quick-start configures Codex and OpenCode with a Codex subscription. The Gateway accepts both OpenAI Responses and Chat Completions requests; these two hosts are not its full client list. For other setups, follow [Gateway deployment](../operate/deploy-server.md#gateway-context-injection) and the host-specific instructions, including [DeepSeek Harness](../integrations/dsh.md#leave-prompt-time-context-to-the-gateway) and [Pi](../integrations/pi.md#leave-prompt-time-context-to-the-gateway). Conversation identity, context injection and capture depend on the host, protocol and Core configuration.
 
    When you recommend the Gateway path, explain the trade-off and let the user decide:
-   - **Benefits:** the Gateway adds cost guidance to model requests, captures every turn in full, and generates memory after the prefix the Agent has already cached, so less input is paid for twice. Memory generation uses the Codex subscription, so no separate generation API is needed.
-   - **Costs:** the Gateway is one more long-running process. Conversations from all projects go into one Scope. The plugin's MCP tools are not available, so the Agent cannot save memories or hand off work explicitly. Generation with a subscription does not support Topic Memory or Dream, and generation requests count against the subscription's usage limits.
-3. **Which model generates memory?** The Gateway path uses the Codex subscription; do not ask. On the plugin path, the user can configure a model API (protocol, address, model name and API key), or choose basic memory, which generates no memory automatically and supports only explicit saves and searches.
-4. **Which embedding model?** Subscriptions do not include an embedding model, so a separate API is needed.
+   - **Benefits:** the Gateway adds cost guidance to model requests, captures completed user turns, and can reuse the Agent's cached prefix for memory generation. In this quick-start, memory generation uses the Codex subscription, so no separate generation API is needed.
+   - **Costs:** the Gateway is one more long-running process. This example sends all projects to one default Scope; other deployments can select a Scope per request. Installed plugin tools remain available, with their own Scope binding as described below. Generation with a subscription does not support Topic Memory or Dream, and generation requests count against the subscription's usage limits.
+3. **Which model generates memory**? The Gateway path uses the Codex subscription; do not ask. On the plugin path, the user can configure a model API (protocol, address, model name and API key), or choose basic memory, which generates no memory automatically and supports only explicit saves and searches.
+4. **Which embedding model**? Subscriptions do not include an embedding model, so a separate API is needed.
    - When the user has an OpenAI-compatible embedding API, ask for the model name and output dimension, for example OpenAI's `text-embedding-3-small` with dimension 1536.
    - When the user does not want one, state the consequence: only full-text search remains, and longer prompts often recall nothing. Continue after the user confirms.
 
@@ -98,11 +98,13 @@ Run the `export PATH=...` command that the installer prints at the end.
 
 ### When the plugin is already installed
 
-On the Gateway path, the Gateway owns each turn's context and capture. The plugin cannot do the same at the same time; requests would be rejected with HTTP 503 `gate_paused`. Do not uninstall the plugin. Turn off its prompt-time recall and capture instead; the launch scripts below set both. Tell the user first:
+On the Gateway path, the Gateway owns each turn's context and capture. Keep the plugin installed, but turn off its prompt-time recall and capture to avoid duplicate handling; the launch scripts below set both. Tell the user first:
 
-- The plugin's MCP tools still work through the Gateway, but they write to the Scope the plugin binds, not the Scope the Gateway uses.
-- Codex: earlier threads cannot continue through the Gateway; start a new thread. Old threads opened with plain `codex` are unaffected.
-- OpenCode: earlier sessions can usually continue. A session in which the model called `pc_prepare_context` needs a new session.
+- The plugin's tools remain available through their configured Server connection and use the Scope the plugin binds. The Gateway selects its Scope from `X-PowerContext-Scope-ID`, or `PC_GATEWAY_DEFAULT_SCOPE` when the header is absent. Align these settings if the plugin and Gateway should use the same memories; see [Gateway request Scope](../operate/deploy-server.md#gateway-request-scope).
+- Codex: existing threads can continue. The Gateway omits complete, recognizable plugin prepared-context blocks from retained developer messages before forwarding the history. See the [Codex guide](../integrations/codex.md#leave-prompt-time-context-to-the-gateway).
+- OpenCode: existing sessions can continue, including sessions with a complete, successful `pc_prepare_context` result. The Gateway replaces that result with an omission marker and keeps the tool call ID. See the [OpenCode guide](../integrations/opencode.md#leave-prompt-time-context-to-the-gateway).
+
+Malformed or unrecognized context still goes through Core's normal admission checks.
 
 ### Configure and start the Server
 
@@ -249,7 +251,9 @@ The Gateway listens only on this machine, so `PC_GATEWAY_KEY` can be any value, 
 
 ### Connect OpenCode
 
-Write the following to `<HOME>/powercontext/opencode-gateway.json`. OpenCode must use `@ai-sdk/openai`, which uses the Responses API. `@ai-sdk/openai-compatible` uses the Chat API, and streamed responses there are not captured:
+This Codex subscription example uses `@ai-sdk/openai` and the Responses API. For Chat Completions providers, `@ai-sdk/openai-compatible` streams can also be captured with `PC_GATEWAY_SEDIMENT=on` when a non-enforcing Core allows a terminal assistant response; an enforcing Core withholds streamed Chat responses. See the [OpenCode Gateway guide](../integrations/opencode.md#leave-prompt-time-context-to-the-gateway) for the protocol requirements.
+
+Write the following to `<HOME>/powercontext/opencode-gateway.json`:
 
 ```json
 {
@@ -282,7 +286,7 @@ exec opencode "$@"
 Use this for other Agents, or when the Gateway is not used. Follow the steps in the [Quickstart](https://powercontext.oceanbase.io/en/llms.mdx/docs/get-started/quickstart/content.md), with these notes:
 
 - The install command is `curl -fsSL https://powercontext.oceanbase.io/install.sh | bash`.
-- **The setup wizard is interactive, and an Agent cannot operate it.** Ask the user to run `powercontext config init --language en --output .env` in their own terminal. In Claude Code and Codex, the user can type `! powercontext config init --language en --output .env` to run it directly. Tell the user what to choose from the step 2 answers: SQLite for storage, "Only on this machine" for the usage scenario, and full memory capabilities or basic memory according to question 3.
+- **The setup wizard is interactive, and an Agent cannot operate it**. Ask the user to run `powercontext config init --language en --output .env` in their own terminal. In Claude Code and Codex, the user can type `! powercontext config init --language en --output .env` to run it directly. Tell the user what to choose from the step 2 answers: SQLite for storage, "Only on this machine" for the usage scenario, and full memory capabilities or basic memory according to question 3.
 - In the Agent connection step, choose the host only if the wizard offers it. For MiniMax, Kimi Code, ZCode, or another host without a connection-file option, choose **Finish Agent configuration**, confirm continuing without generated Agent configuration, and save the Server configuration. A missing wizard option does not mean a missing integration.
 - The Quickstart registers the personal service with `powercontext service install`, so the Server starts at login.
 - After the Server is ready, follow the selected host's guide in step 1 to install, configure, and diagnose its connection. Use the setup target in the table and the same release tag or checkout as the Server. Preserve the host-specific URL, authentication, Scope binding, and restart steps; do not mechanically replace `codex` in every Quickstart command.
@@ -302,19 +306,19 @@ Ask these questions at once, and state the defaults:
 1. **How do members reach it?**
    - **Reverse proxy or SSH forwarding** (default): the Server listens only on this machine. The administrator's existing Nginx, Caddy or similar provides HTTPS, or members use SSH port forwarding. The Server can be registered as a personal service and start automatically.
    - **Listen on a network address:** for a test environment on an internal network. Members use `http://<host address>:17429`, without HTTPS.
-2. **Enable authentication?** Default: yes.
+2. **Enable authentication**? Default: yes.
    - With authentication, the Server generates one token and every member shares that one identity, with the same permissions and visibility. Distinguishing users requires injecting an Authentication Provider in the deployment.
    - Without authentication is suitable only for a test environment on a trusted network. When authentication is enabled later, data written before then has no owner and cannot be modified until the administrator backfills it as described in [Migrate data written before enforcement](../operate/deploy-server.md#migrate-data-written-before-enforcement).
-3. **Which storage?** Default for a single-host trial: SQLite, with one Server process in `all` mode and data on this host. For multiple replicas or separate API/background processes, use OceanBase. Confirm the existing MySQL-compatible user tenant and database; ask the administrator to fill the connection URL directly into the private configuration file, not into the conversation.
-4. **Which generation and embedding models?** A team deployment uses model APIs, not a personal subscription. Ask for each provider, base URL (optional for OpenAI), and model name, and for the embedding model's dimension.
-5. **Which features?** Explain each row of this table and let the administrator decide:
+3. **Which storage**? Default for a single-host trial: SQLite, with one Server process in `all` mode and data on this host. For multiple replicas or separate API/background processes, use OceanBase. Confirm the existing MySQL-compatible user tenant and database; ask the administrator to fill the connection URL directly into the private configuration file, not into the conversation.
+4. **Which generation and embedding models**? A team deployment uses model APIs, not a personal subscription. Ask for each provider, base URL (optional for OpenAI), and model name, and for the embedding model's dimension.
+5. **Which features**? Explain each row of this table and let the administrator decide:
 
 | Feature | Default | When to enable | Requirements and costs |
 | --- | --- | --- | --- |
-| Gateway | Not deployed | Members' Agents can use the Responses API (such as Codex and OpenCode), and you want automatic capture, context injection and token savings | Members point their model address at the Gateway. The Gateway has one shared key and one default Scope today, so every member's conversations go into the same Scope. When deploying it, also ask for the upstream model's Responses address and model name |
-| Context injection | On with the Gateway | You want the Gateway to add relevant memory to each turn automatically | Turning it off does not let an Agent plugin's prompt-time recall run alongside the Gateway: the Core rejects any context in a Gateway-forwarded request that the Gateway did not add |
-| Capture | On with the Gateway | You want every turn to become a Source | The Source keeps the full conversation, including tool calls and their output |
-| Cost guidance (Steering) | On | You want the model to avoid repeated reads and calls | Applies to the Responses API only. It can be replaced with the team's own instruction file of up to 4096 bytes |
+| Gateway | Not deployed | Members' Agents can send compatible Responses or Chat Completions requests, and you want automatic capture, context injection and token savings | Members point their model address at the Gateway. This example uses Responses, one shared Gateway key and one default Scope. Clients can select another Scope with `X-PowerContext-Scope-ID`, subject to the Gateway's Core credentials and access rules. For this example, ask for the upstream model's Responses address and model name |
+| Context injection | On with the Gateway | You want the Gateway to add relevant memory to each turn automatically | Disable the plugin's prompt-time recall when the Gateway owns context. Complete, recognizable plugin context in supported history positions is omitted; other unbound context can still be rejected by Core |
+| Capture | On with the Gateway | You want completed user turns to become Sources | Captures completed turns, including tool calls and their output, but excludes injected context and provider reasoning ciphertext. Blocked or degraded requests are not captured |
+| Cost guidance (Steering) | On | You want the model to avoid repeated reads and calls | Applies to both Responses and Chat Completions. It can be replaced with the team's own instruction file of up to 4096 bytes |
 | Prefix extraction | On with the Gateway | You want memory generation to reuse the prefix the Agent has already cached, so less input is paid for twice | Requires capture, with the Gateway and the Server on the same host. Extraction requests go to the Gateway's upstream account and are billed; when reuse is not cheaper, normal generation is used. See [Memory extraction over the cached prefix](../operate/deploy-server.md#memory-extraction-over-the-cached-prefix) |
 | One-pass memory processing | Used with prefix extraction | You want extraction, reconciliation and re-checks done in one conversation | When off, candidates are processed one at a time. Over the prefix, the existing memories being compared are also sent to the Gateway's upstream model and account |
 | Inference protection | `disabled` | You need privacy and compliance checks before and after every model call | In `enforcing` mode, requests without an output limit are withheld. Codex sends no output limit, so every Codex request through the Gateway is withheld. See [Inference privacy protection](../operate/inference-protection.md) |

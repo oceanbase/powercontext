@@ -1,6 +1,6 @@
 ---
 title: Connect Agents
-description: Choose Plugins, MCP, Skills, an Agent Host, or a Python framework adapter.
+description: Choose Plugins, MCP, Skills, Gateway, an Agent Host, or a Python framework adapter.
 ---
 
 # Connect Agents
@@ -14,6 +14,28 @@ Choose the integration mechanism, then the host or framework:
 - **Skills** provide discoverable workflow instructions. Installing a Skill does not start the Server or grant host
   tool permissions. Use the [portable Agent Plugin](agent-plugin.md) in a compatible host, or
   [export a managed Skill](../workflows/configure-agent-skill-targets.md).
+- **Gateway** adds context injection and optional conversation capture to compatible model traffic. The host sends
+  model requests through a separately running Gateway; explicit Agent tools still use MCP or a plugin.
+
+## Model traffic through the Gateway
+
+The Gateway serves OpenAI-compatible Chat Completions and Responses at `/gateway/v1/chat/completions` and
+`/gateway/v1/responses`. It does not serve Anthropic Messages. Start with [Install the Gateway](../operate/install-gateway.md),
+then follow the host-specific settings and limits for [Codex](codex.md#leave-prompt-time-context-to-the-gateway),
+[DeepSeek Harness](dsh.md#leave-prompt-time-context-to-the-gateway), [Hermes](hermes.md#leave-prompt-time-context-to-the-gateway),
+[OpenClaw](openclaw.md#leave-prompt-time-context-to-the-gateway), [OpenCode](opencode.md#leave-prompt-time-context-to-the-gateway),
+or [Pi](pi.md#leave-prompt-time-context-to-the-gateway). The native installer list below does not imply Gateway
+compatibility for every host.
+
+Use a conversation identifier that stays stable within one session and differs between sessions. The Gateway recognizes
+`X-PowerContext-Conversation-ID` and specific native session headers; the limited full-history fallback only supplies
+process-local context replay. See [conversation identity and injection](../operate/deploy-server.md#gateway-context-injection).
+Enable completed-turn capture with `PC_GATEWAY_SEDIMENT=on`; a standalone Gateway also needs `PC_GATEWAY_INJECTION=on`
+for recall injection.
+
+When the Gateway owns prompt-time recall and capture, turn off those functions in a coexisting plugin as its host guide
+describes. Explicit tools can remain available. The Gateway's [request Scope](../operate/deploy-server.md#gateway-request-scope)
+and the plugin's Scope bindings are separate; align them when both should use the same memory.
 
 ## Agent Hosts
 

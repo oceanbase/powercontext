@@ -1,6 +1,6 @@
 ---
 title: 接入 Agent
-description: 选择插件、MCP、Skills、Agent Host 或 Python 框架接入。
+description: 选择插件、MCP、Skills、Gateway、Agent Host 或 Python 框架接入。
 ---
 
 # 接入 Agent
@@ -11,6 +11,25 @@ description: 选择插件、MCP、Skills、Agent Host 或 Python 框架接入。
 - **MCP** 在 Server 的 `/mcp` 暴露 Agent 工具。MCP 本身不提供自动 Prompt 采集、召回 Hook 或 Skill 安装。
 - **Skills** 提供 Agent 可发现的工作指令。安装 Skill 不等于启动 Server，也不会增加宿主工具权限。
   在兼容宿主中使用[通用 Agent Plugin](agent-plugin.md)，或[导出受管理 Skill](../workflows/configure-agent-skill-targets.md)。
+- **Gateway** 为兼容的模型流量提供上下文注入和可选的对话采集。宿主把模型请求发给独立运行的 Gateway；
+  显式 Agent 工具仍通过 MCP 或插件提供。
+
+## 通过 Gateway 接入模型流量
+
+Gateway 在 `/gateway/v1/chat/completions` 和 `/gateway/v1/responses` 提供 OpenAI 兼容的 Chat Completions 和
+Responses 接口，不提供 Anthropic Messages 接口。先阅读[安装 Gateway](../operate/install-gateway.md)，
+再按 [Codex](codex.md#把提示词时上下文交给-gateway)、[DeepSeek Harness](dsh.md#把提示词时上下文交给-gateway)、
+[Hermes](hermes.md#把提示词时上下文交给-gateway)、[OpenClaw](openclaw.md#把提示词时上下文交给-gateway)、
+[OpenCode](opencode.md#把提示词时上下文交给-gateway) 或 [Pi](pi.md#把提示词时上下文交给-gateway) 指南配置并确认限制。
+下方的原生安装器清单不代表其中每个宿主都兼容 Gateway。
+
+会话标识应在同一会话内保持稳定，并区分不同会话。Gateway 识别 `X-PowerContext-Conversation-ID` 和特定宿主的
+原生会话请求头；有限的完整历史回退仅用于进程内上下文重放。详见[会话标识与注入设置](../operate/deploy-server.md#网关上下文注入)。
+通过 `PC_GATEWAY_SEDIMENT=on` 开启完整轮次采集；独立部署的 Gateway 还需设置 `PC_GATEWAY_INJECTION=on` 才会注入召回上下文。
+
+由 Gateway 负责提示词时召回和采集时，请按宿主指南关闭共存插件中的这两项功能；显式工具可以继续使用。
+Gateway 的[请求 Scope](../operate/deploy-server.md#gateway-请求-scope) 与插件的 Scope 绑定分别配置，
+两者需要使用同一份记忆时，应将它们对齐。
 
 ## Agent Hosts
 
