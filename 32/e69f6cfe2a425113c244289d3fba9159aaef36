@@ -1,0 +1,27 @@
+website/.gitignore
+  s_40e9f23bd5ec46::t_01b2923131a8ac 18-19
+website/package.json
+  s_40e9f23bd5ec46::t_3ab4fca157f023 10
+website/scripts/generate-contributor-art.ts
+  s_40e9f23bd5ec46::t_b126ec8292731f 1-101
+website/src/data/contributors/README.md
+  s_40e9f23bd5ec46::t_fd2209bac68c85 7
+website/src/data/contributors/people.json
+  s_40e9f23bd5ec46::t_17cc2bd6caca13 2-216
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "32e69f6cfe2a425113c244289d3fba9159aaef36",
+  "prompts": {},
+  "sessions": {
+    "s_40e9f23bd5ec46": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23740-aedb-7250-aee7-ec8a7fdbb922",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "chenguo.zh@oceanbase.com <chenguo.zh@oceanbase.com>"
+    }
+  }
+}
