@@ -39,7 +39,9 @@ The goal is to deliver the gateway path's results with the plugin path's install
 
 1. In DSH, open **Plugins → Add plugin**, enter `powercontext-dsh`, and restart after installation.
 2. Open the PowerContext panel in the sidebar. On first open the panel shows "runtime not prepared"; **Prepare** downloads and verifies the Core runtime, then registers and starts the local service.
-3. On the panel's **Models** page, enter the upstream model: protocol (Responses or Chat Completions), endpoint, model name, and key. The key goes into DSH's credential store, not into a configuration file.
+3. On the panel's **Models** page, choose a provider preset (DeepSeek, OpenAI, or Custom), enter the model name and key, and save once **Test connection** succeeds. The upstream key is kept in the local service's protected configuration (mode 0600); it does not go into the DSH profile or DSH's credential store.
+
+These steps describe DSH Desktop, the primary path. On `dsh web` the panel's write operations are available only after the local owner is confirmed; see section 6.
 
 After that, DSH's model selector shows **PowerContext gateway** with the models entered.
 
@@ -47,6 +49,7 @@ After that, DSH's model selector shows **PowerContext gateway** with the models 
 
 - Select a model under **PowerContext gateway** in a session: the gateway recalls, injects, and captures for that session. The plugin registers no PowerContext MCP tools with the model and sends no recall or capture requests of its own.
 - Select any other model: the plugin works as it does today (prompt capture, one recall per turn, MCP tools).
+- On the gateway route, a conversation continues when Core is unreachable, but that turn uses no memory; the panel and the status bar show "this turn did not use memory" with the reason.
 - Both kinds of session can exist at the same time. `/pc`, `/pc doctor`, the panel, and the Dashboard work in both.
 
 ## Service lifecycle
@@ -86,7 +89,7 @@ The plugin uses DSH's settings service to write one route into the `providers` o
       powercontext-gateway:
         displayName: PowerContext gateway
         api: openai-responses
-        baseURL: http://127.0.0.1:8787/gateway/v1
+        baseURL: http://127.0.0.1:8000/gateway/v1
         apiKeyEnv: POWERCONTEXT_DSH_GATEWAY_KEY
         compat:
           supportsStrictMode: true
@@ -96,10 +99,11 @@ The plugin uses DSH's settings service to write one route into the `providers` o
 
 - The write is the settings service's merging update, so the user's other providers are kept.
 - The route declares `compat.supportsStrictMode`, as the gateway provider snippet in the integration guide does, so function tools are sent with an explicit `strict: false`.
-- The route lives in the user's profile layer, so removing the plugin must remove it; `powercontext setup dsh --remove` and the plugin's removal flow both clean it up.
+- The route lives in the user's profile layer. DSH's plugin management offers no removal hook, so the route is removed by `powercontext setup dsh --remove` and by the plugin's `/pc route remove` command; removing the plugin only through the DSH interface leaves the route in the model selector, and the documentation tells users to run the removal command first.
 - A profile without the settings service (headless, for example) does not get the route automatically; the documentation provides the equivalent patch fragment.
 - A second `llm-pi-ai` instance is not mounted: it fails to load because it declares the built-in provider directory again.
-- The plugin generates the gateway key and stores it through DSH's credential service as `POWERCONTEXT_DSH_GATEWAY_KEY`. Changing the process environment at runtime has no effect on DSH, which reads a snapshot of the environment taken at launch.
+- `baseURL` points at the local service's single external port; see section 6.
+- The plugin does not generate the gateway access key. `powercontext service` allocates it and keeps it in the PowerContext data directory, where every host that shares the service reads it; the plugin only passes the value it read to `llm-pi-ai` through DSH's credential service as `POWERCONTEXT_DSH_GATEWAY_KEY` and never rewrites it. When the service runs without an access key on loopback, this credential has no authentication role. Changing the process environment at runtime has no effect on DSH, which reads a snapshot of the environment taken at launch.
 
 ## 3. Switching per session
 
@@ -110,8 +114,10 @@ The plugin follows the model selection that DSH fixes for each step:
 | Plugin's prompt-time recall and injection | off | current behavior |
 | Plugin's prompt capture | off | current behavior |
 | PowerContext MCP tools | hidden from that Agent | current behavior |
-| Guidance and Skill | off | current behavior |
-| `X-PowerContext-Conversation-ID` / `X-PowerContext-Turn` headers | sent | not sent |
+| Guidance | omitted from that step's system prompt | current behavior |
+| Skill | stays registered | current behavior |
+| `powercontextCompanionMemory` service | unavailable for that session | current behavior |
+| `X-PowerContext-Scope-ID` / `X-PowerContext-Conversation-ID` / `X-PowerContext-Turn` headers | sent | not sent |
 | `/pc` commands, panel, Dashboard | available | available |
 
 Implementation constraints:
@@ -119,6 +125,9 @@ Implementation constraints:
 - DSH resolves a step's tool set before `agent/pre-step`. The tools are therefore hidden on `agent/created` from the Agent's current model selection, and synchronized again on every pre-step for the steps that follow.
 - The first step after a mid-session model change may still have the previous tool visibility; this is a known boundary, see the unresolved questions.
 - When a session into which the plugin injected snapshots moves to the gateway route, Core rejects the prepared-context blocks in its history. The plugin tells the user to start a new session when that switch happens.
+- DSH assembles the system prompt per step, with that step's model selection, so the guidance can be omitted per step. A Skill is registered globally in DSH and there is no interface to hide it per session; it stays visible on the gateway route, where the MCP tools it describes are unavailable.
+- The content returned by `powercontextCompanionMemory` carries a prepared-context block, and the gateway rejects a block it did not inject itself, so the service is unavailable for sessions on the gateway route. The `powercontext-dsh-pet` adapter does not use this service; it reaches Core directly with the pet's own bound Scope and is not affected by per-session switching.
+- Model requests on this route that are not turns of a session are marked `X-PowerContext-Turn: internal`: requests DSH marks with a `purpose` (compaction, session titles, auto review), and requests that did not pass a session pre-step, such as requests made by other plugins in the same host. The gateway only forwards them.
 - The existing global switches `promptRecall` and `capturePrompts` stay, for users who deploy the gateway themselves.
 
 ## 4. Scope
@@ -132,28 +141,52 @@ When the resolution request fails, times out, or returns no usable Scope, the pl
 | Artifact | Channel | Notes |
 | --- | --- | --- |
 | `powercontext-dsh` | npm | The existing release job; the first publication still has to happen |
-| `powercontext-gateway-<platform>-<arch>` | npm, as optional dependencies of the plugin | Each package holds one executable, about 10 MB; the package manager selects by platform |
+| `powercontext-gateway-<platform>-<arch>` | npm, as optional dependencies of the plugin | Each package holds one executable, about 10 MB; the package manager selects by platform; a download channel only |
 | Core runtime archive | GitHub Release, downloaded on first use | Carries its own interpreter and dependencies; the user needs no Python, uv, or Git |
 
 The Core runtime reuses the output of the managed resource producer (`prepare_managed_resources.py` and `produce_managed_resources.py`). The plugin downloads from the address in a pinned manifest, verifies the SHA-256, and unpacks into a version-named subdirectory of the PowerContext data directory. The rendering layer cannot supply download addresses, commands, or installation paths.
 
-The runtime archive is currently about 205 MB, 745 MB unpacked, of which the interpreter's shared library and executables are stored as full duplicate copies (about 250 MB). These duplicates should be removed before publication.
+The gateway's npm platform packages are only a download channel. Preparation copies the executable into the PowerContext data directory, where it is managed per version alongside the Core runtime; the service definition refers to that copy and not to DSH's `node_modules`. Removing or upgrading `powercontext-dsh` therefore does not move or delete a file that a service shared with other Agents depends on.
+
+The runtime archive is currently about 205 MB, 745 MB unpacked, of which the interpreter's shared library and executables are stored as full duplicate copies (about 250 MB). Removing these duplicates, and providing a download mirror reachable from mainland China, are prerequisites of delivery item 5.
 
 ## 6. Service management
 
-- The `powercontext service` definition is extended to cover the gateway: the gateway is registered, started, and stopped together with Core.
-- At startup the plugin first probes the health endpoints of Core and the gateway. When both answer, it runs no command; `service status` costs about 4 seconds to start and stays off the fast path.
-- When a probe fails, the plugin reads `service status --json`: not installed → `install` after the user confirms; installed, not running, and not stopped manually → `start`; stopped manually → show the state only.
-- The service definition binds the absolute path of the runtime. After a runtime upgrade, run `install` again; when a database migration is required, complete it before starting.
-- The panel's model configuration is written to the service's environment file (mode 0600): the generation model, an optional embedding model, the gateway's upstream endpoint, and the matching target in Core's `inference.protection.targets`. The upstream key reaches the service through the environment file and the panel never displays it.
+**Deployment shape.** The `powercontext service` definition is extended to cover the gateway: the gateway is registered, started, and stopped together with Core, in the combined deployment, with a UDS between the two and a single loopback port to the outside. The port stays 8000, so the existing `/pc`, Dashboard, CLI, and Desktop clients keep their address. This requires lifting the restriction in `service/launcher.py` that currently rejects UDS for personal services. In the combined deployment recall injection is on by default, and capture is turned on explicitly with `PC_GATEWAY_SEDIMENT=on`. When the gateway stops, Core is unreachable as well; the remedy in that case is to recover the gateway, not to bypass it.
+
+**Ensuring the service runs.**
+
+- At startup the plugin first probes the service's health endpoint. When it answers, the plugin runs no command; `service status` costs about 4 seconds to start and stays off the fast path.
+- When the probe fails, the plugin reads `service status --json`: not installed → `install` after the user confirms; installed, not running, and not stopped manually → `start`; stopped manually → show the state only.
+- The service definition binds the absolute paths of the runtime and of the gateway executable in the PowerContext data directory. After an upgrade, run `install` again; when a database migration is required, complete it before starting.
+
+**Keys.** Two different keys are involved:
+
+| Key | Purpose | Ownership and storage |
+| --- | --- | --- |
+| Gateway access key | A host reaching the local gateway | Allocated by `powercontext service`, kept in the PowerContext data directory; hosts only read it |
+| Upstream API key | The gateway and Core reaching the upstream model | Kept in the service's protected configuration (mode 0600); the panel never displays it |
+
+**Ownership of configuration.** Several clients (Desktop, the CLI, the DSH plugin) share one service. Who may change the service's configuration, how changes are merged, and how the service is registered again after the environment file's pinned identity changes are specified by a separate configuration management design. This proposal does not define those rules; delivery item 6 (the panel's model configuration page) aligns with that design once it is settled. When the machine already has a service, for example one registered by Desktop, the plugin reuses it: it does not register it again and does not change the runtime it is bound to.
+
+**Behavior when Core is unreachable.** The managed service runs with `PC_GATEWAY_DEGRADE=passthrough`: when the gateway is running but cannot use Core, it forwards requests without recall or capture. That is acceptable only if the user can see that memory is not in effect, so the plugin must show it: on this route the plugin resolves the Scope through Core before every step, a failed resolution marks the request as not taking part in memory as described in section 4, and the panel and the status bar show "this turn did not use memory" with the reason. When the whole service is stopped, requests cannot be forwarded, and the plugin's error message offers the two ways to recover: start the service, or switch to a direct model.
+
+**The panel's write operations.** The panel grows from a read-only status view into something that downloads and unpacks a runtime, registers a service that starts at login, stores the upstream key, and changes DSH's model configuration. These operations keep the status interface's existing local-owner decision, without loosening it:
+
+| Host | Panel write operations |
+| --- | --- |
+| DSH Desktop | Available, with a confirmation before each operation |
+| `dsh web` with `ownerLocal` configured | Same as Desktop |
+| `dsh web` without a confirmed local owner | Not available; the panel shows the current state and the equivalent terminal commands |
 
 ## 7. Providers, models, and protection mode
 
-- One gateway instance has one upstream endpoint per protocol (one for Chat Completions, one for Responses), or one subscription channel; only one subscription channel can be selected at a time, and it replaces the upstream API key. The first version of the panel configures one provider that uses an API key.
+- One gateway instance has one upstream endpoint per protocol (one for Chat Completions, one for Responses), or one subscription channel; only one subscription channel can be selected at a time, and it replaces the upstream API key. The first version of the panel configures one provider that uses an API key and offers three presets: DeepSeek, OpenAI, and Custom. A preset fixes the protocol and the endpoint, so the user does not have to decide between Responses and Chat Completions. **Test connection** sends one minimal request with the entered model before saving.
 - The route prefers the Responses protocol. DeepSeek's API offers a stateless Responses-compatible interface (`base_url` `https://api.deepseek.com`, streaming and function tools supported, `store` and `previous_response_id` not supported), so DSH's default models also use the Responses route; providers that offer only Chat Completions use the Chat route.
 - Several models of one provider can be registered. With Core protection mode `disabled`, the gateway forwards by the model name in the request and is not limited to one model.
 - This proposal targets individual users and is designed and accepted only under Core's default `disabled` protection mode. `enforcing` mode requires each target to declare its model, window, and cache policy and belongs to team deployments; the panel does not generate that configuration and does not offer this route in that mode.
 - Using several providers at once needs several gateway instances or changes to the gateway itself and is out of scope.
+- The model used for memory extraction is configured on the Models page and defaults to "automatic". In automatic mode, extraction continues from the request prefix retained for the turn, so it uses the model of that turn's conversation and reuses its prefix cache; when the prefix is unavailable or is not cheaper than ordinary extraction, it falls back to Core's generation model, which defaults to the first model on the Models page. When the user names an extraction model, that model is used. Extraction is billed to the user's upstream account, and the Models page says so.
 
 ## 8. Relation to the existing paths
 
@@ -166,11 +199,12 @@ The runtime archive is currently about 205 MB, 745 MB unpacked, of which the int
 Suggested delivery order; each item is usable on its own:
 
 1. Complete the first npm publication of `powercontext-dsh`; until then the documentation recommends the source installation.
-2. The plugin registers the model route and switches per session (with a gateway the user runs).
+2. The plugin registers the model route, switches per session, and provides the command that removes the route (with a gateway the user runs).
 3. The plugin sends the Scope header, delivered in the same change as item 2, so the gateway route never uses the gateway instance's default Scope.
-4. npm platform packages for the gateway; `powercontext service` covers the gateway.
-5. Publication of the Core runtime archive, and the plugin's bootstrap installation.
-6. The panel's model configuration page.
+4. npm platform packages for the gateway; `powercontext service` covers the gateway in the combined deployment and allocates the gateway access key.
+5. Publication of the Core runtime archive, and the plugin's bootstrap installation. Prerequisites: an archive without duplicates, and a download mirror reachable from mainland China.
+6. The panel's model configuration page, aligned with the separate configuration management design.
+7. The gateway forwards streamed output to the client as it arrives in the `disabled` protection mode. Until this is delivered, the documentation does not present the route as the default recommendation.
 
 Acceptance has to run on a real DSH host and distinguish real execution from fixtures:
 
@@ -178,7 +212,9 @@ Acceptance has to run on a real DSH host and distinguish real execution from fix
 - In the same installation, a session on another route keeps the current behavior and the gateway receives no request.
 - Starting DSH repeatedly, and running several DSH processes at once, leaves the service's main process unchanged.
 - After the user stops the service manually, starting DSH does not resume it.
-- After removal, no route or credential is left in the user's profile.
+- After the removal command, no route or credential is left in the user's profile.
+- When Scope resolution fails or Core is unreachable, a conversation on the gateway route continues, no Source is added to the gateway's default Scope, and the panel shows that the turn did not use memory.
+- After delivery item 7, a reply on the gateway route appears progressively, and the delay before the first output is comparable to calling the same model directly.
 - With DeepSeek's official endpoint as the upstream, a multi-step turn with tool calls completes through the Responses route, is captured, and is recalled in a new session.
 
 ## 10. Existing evidence
@@ -196,13 +232,17 @@ The following results come from real execution on one Linux x86_64 host: DSH `0.
 | Registering with `powercontext service` on Linux | Repeated `start`/`install` keep the main process; recovery after a crash; a manual stop is kept |
 | One gateway instance forwarding several models (protection mode `disabled`) | `gpt-4.1-mini` and `gpt-4o-mini` both forwarded |
 
-Not verified: Windows (including WSL2) and macOS; DSH Desktop; changing the model in the middle of a session; a real npm optional-dependency installation; a service definition that covers the gateway; DeepSeek models through the gateway (its Responses API is stateless and supports streaming and function tools); providers other than OpenAI.
+Not verified: Windows (including WSL2) and macOS; DSH Desktop; changing the model in the middle of a session; a real npm optional-dependency installation; a service definition that covers the gateway; DeepSeek models through the gateway (its Responses API is stateless and supports streaming and function tools); providers other than OpenAI; the Scope resolution failure path on a real host; model requests made through the gateway route by other plugins in the same host (for example dsh-pet); the delay before the first output on the gateway route.
 
 # Drawbacks
 
 - **An API key for the upstream model is required.** DSH defaults to the official models through a DeepSeek account login. The account login and an API key use the same inference service and differ only in the credential: the former sends a login token, the latter a key. The gateway does not read DSH's login token, so these users first create an API key on the DeepSeek platform and enter it in the panel.
+- **No live streaming on the gateway route.** The gateway returns content to the client only after the release check passes: it receives the whole upstream reply and then replays it as stream events at once. The user sees no output until the entire reply has been generated, which is most noticeable with reasoning models and long code replies, and a reply above the buffer limit (16 MB by default) fails. In the `disabled` protection mode Core's release check does not inspect the reply, so this wait protects nothing; delivery item 7 removes it.
+- **The gateway route is unavailable while the service is stopped.** The plugin path only loses memory when Core is unreachable; on the gateway route the model request itself goes through the local service, so a stopped service means starting it or switching models.
 - **On the gateway route the model cannot call memory tools.** Model-initiated search, explicit remembering, handoff, and candidate review are unavailable on that route; the user does them with `/pc` commands.
 - **Windows needs WSL2.** The gateway depends on Unix sockets and Unix signals and has no native Windows executable; per the current documentation the gateway and Core run together in WSL2. The first version does not install or start the service automatically on Windows; the documentation gives the manual steps inside WSL2.
+- **Skill and removal are cleaned up incompletely.** The Skill stays visible on the gateway route, and removing the plugin only through the DSH interface leaves the model route. Both follow from the interfaces DSH offers today.
+- **One more step on `dsh web`.** Without a confirmed local owner the panel performs no write operation, and the user completes preparation and configuration in a terminal.
 - **The first preparation downloads a large runtime.**
 - **A persistent service.** The plugin registers a user service that starts at login on the user's machine; the panel has to say so clearly and obtain confirmation.
 
@@ -229,9 +269,10 @@ Not verified: Windows (including WSL2) and macOS; DSH Desktop; changing the mode
 - Whether the first step after a mid-session model change needs extra handling of tool visibility, and how to prompt the user when a session with plugin snapshots in its history moves to the gateway route.
 - Whether to support the DeepSeek account login separately (a Messages ingress or a dedicated channel in the gateway), so these users need no API key. That work is independent of this proposal.
 - How the plugin would install and start the service inside WSL2 on Windows, and whether loopback access between WSL2 and DSH on Windows is reliable.
-- When the service definition covers the gateway, whether the gateway and Core use the combined deployment (UDS) or loopback HTTP.
+- How streaming is forwarded: the gateway accumulates the reply while forwarding it and completes capture when the stream ends; whether the release check stays in the `disabled` mode as a record made after the stream ends.
+- Whether DSH offers an interface to show "this turn did not use memory" inside the session; without one the notice appears only in the panel and the status bar.
 - Whether several providers need to be configured at once, and whether several gateway instances or routing inside the gateway should support that.
-- The size of the runtime archive after removing duplicates, and whether a mirror in China is needed.
+- The size of the runtime archive after removing duplicates, and who provides and maintains the download mirror.
 - Extraction quality with a small model as Core's generation model: in the verification, one turn stated three facts and only two became memories.
 
 # Future possibilities
