@@ -305,7 +305,7 @@ Ask these questions at once, and state the defaults:
 2. **Enable authentication?** Default: yes.
    - With authentication, the Server generates one token and every member shares that one identity, with the same permissions and visibility. Distinguishing users requires injecting an Authentication Provider in the deployment.
    - Without authentication is suitable only for a test environment on a trusted network. When authentication is enabled later, data written before then has no owner and cannot be modified until the administrator backfills it as described in [Migrate data written before enforcement](../operate/deploy-server.md#migrate-data-written-before-enforcement).
-3. **Which storage?** Default: SQLite, with data on this host. With an existing OceanBase, ask for the connection URL.
+3. **Which storage?** Default for a single-host trial: SQLite, with one Server process in `all` mode and data on this host. For multiple replicas or separate API/background processes, use OceanBase. Confirm the existing MySQL-compatible user tenant and database; ask the administrator to fill the connection URL directly into the private configuration file, not into the conversation.
 4. **Which generation and embedding models?** A team deployment uses model APIs, not a personal subscription. Ask for each provider, base URL (optional for OpenAI), and model name, and for the embedding model's dimension.
 5. **Which features?** Explain each row of this table and let the administrator decide:
 
@@ -352,6 +352,26 @@ OPENAI_API_KEY=
 - For another OpenAI-compatible service, add `POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL` and `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_BASE_URL`. For a different protocol, rewrite the lines as described in [Configure models](configure-models.md).
 - Leave `OPENAI_API_KEY=` empty and ask the administrator to fill it in. Continue after the administrator confirms.
 
+**For a new SQLite deployment,** append this block. Replace `<HOME>` with the absolute home directory, keeping the resulting four slashes before an absolute Unix path:
+
+```dotenv
+POWERCONTEXT_SERVER_DATABASE_KIND=sqlite
+POWERCONTEXT_SERVER_DATABASE_URL=sqlite+aiosqlite:///<HOME>/powercontext/powercontext.db
+```
+
+This explicitly keeps the database beside the configuration in `<HOME>/powercontext/powercontext.db`. Without an explicit URL, Linux normally uses `~/.local/share/powercontext/powercontext.db`, subject to `XDG_DATA_HOME`; the configuration directory alone does not change that default. For an existing deployment, retain its current resolved database path, including when it uses the default; do not replace it with this new-deployment example. Changing the path requires an intentional migration with backup and validated readback. Keep this deployment on one host with one Server process in `all` mode. Follow [Protect and back up data](../operate/deploy-server.md) before copying or replacing an existing database; stop writers before a file backup.
+
+**For OceanBase,** append this block instead:
+
+```dotenv
+POWERCONTEXT_SERVER_DATABASE_KIND=oceanbase
+POWERCONTEXT_SERVER_DATABASE_URL=
+```
+
+Ask the administrator to fill the URL privately, for example `mysql+aoceanbase://user%40tenant:encoded-password@host:2881/powercontext?charset=utf8mb4`. Percent-encode reserved characters in the username and password, use the actual tenant endpoint and port, and select the database in the URL path. Do not use the `sys` tenant or fall back to SQLite if the connection fails. The database must already exist; PowerContext does not provision the instance, tenant, or account. Follow [Use OceanBase](install-and-run.md#use-oceanbase) for provisioning and account privileges, and grant the maintenance operator the identity-inspection access described in [database migrations](../operate/database-migrations.md).
+
+Use only the selected storage block. When updating an existing file, replace its storage settings rather than appending duplicate keys. Keep the completed `.env` private.
+
 **When listening on a network address,** append:
 
 ```dotenv
@@ -381,6 +401,35 @@ POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_URL=http://127.0.0.1:878
 Without one-pass, append `POWERCONTEXT_SERVER_RUNTIME_ATOMIC_MEMORY_PROCESSING_MODE=per_candidate`.
 
 **Check:** `powercontext config validate --env-file "$HOME/powercontext/.env"` passes.
+
+### Initialize OceanBase before starting the Server
+
+Skip this section for a new SQLite database; normal Server startup initializes it. For OceanBase, configure the model profiles above before planning maintenance. The following sequence is for a newly provisioned, empty application database. If the selected database already contains data, follow [database migrations](../operate/database-migrations.md) to review compatibility, stop all writers, and choose a verified backup policy before applying anything. Do not treat an existing database as empty or silently switch to `--backup skip`.
+
+Run all maintenance commands on one fixed host with the same durable evidence directory. Keep that directory after initialization and use it for later inspection and maintenance of this database:
+
+```bash
+powercontext server db-migrate plan --bundle server \
+  --env-file "$HOME/powercontext/.env" --backup auto \
+  --evidence-dir "$HOME/powercontext/migration-state" \
+  --lock-coordination single-host
+```
+
+Review the plan and replace `PLAN_ID` below with its `plan_id`. Confirm that the selected database is the intended empty database and that no Server, Worker, SDK client, or automatic restart can write to it. Run apply in the administrator's terminal and accept its maintenance confirmation only after these conditions hold:
+
+```bash
+powercontext server db-migrate apply --bundle server \
+  --env-file "$HOME/powercontext/.env" --backup auto \
+  --evidence-dir "$HOME/powercontext/migration-state" \
+  --lock-coordination single-host --plan-id PLAN_ID
+
+powercontext server db-migrate verify --bundle server \
+  --env-file "$HOME/powercontext/.env" \
+  --evidence-dir "$HOME/powercontext/migration-state" \
+  --lock-coordination single-host
+```
+
+Genuinely empty initialization reports backup status `not_required`; a backup failure stops maintenance. **Check:** the final verification reports `state=ready`, `readiness_scope=server`, and `server_ready=true`. Only then continue to Server startup. Creating a database or passing configuration validation alone does not initialize the full Server schema.
 
 ### Start the Server
 

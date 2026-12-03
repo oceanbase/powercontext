@@ -305,7 +305,7 @@ exec opencode "$@"
 2. **开启认证吗？**默认开启。
    - 开启后，Server 生成一个 Token，所有成员共用这一个身份，权限和可见范围相同。要区分用户，需要在部署中注入 Authentication Provider。
    - 不开启只适合可信网络中的测试环境。之后再开启时，未开启期间写入的数据没有归属，需要管理员按[迁移认证开启前写入的数据](../operate/deploy-server.md#迁移认证开启前写入的数据)补齐后才能修改。
-3. **存储用什么？**默认 SQLite，数据在本机。已有 OceanBase 时提供连接 URL。
+3. **存储用什么？**单机试用默认 SQLite，数据保存在本机，由一个 `all` 模式的 Server 进程访问。需要多副本或拆分 API 与后台进程时，使用 OceanBase。确认已有 MySQL 兼容用户租户和数据库，请管理员把连接 URL 直接填入私有配置文件，不要粘贴到对话中。
 4. **生成模型和嵌入模型？**团队部署使用模型 API，不使用个人订阅。询问各自的服务商、Base URL（OpenAI 官方可省略）、模型名，以及嵌入模型的维度。
 5. **使用哪些功能？**逐项说明下表，由管理员决定：
 
@@ -352,6 +352,26 @@ OPENAI_API_KEY=
 - 使用 OpenAI 兼容的其他服务时，增加 `POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL` 和 `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_BASE_URL`；协议不同的服务按[模型配置](configure-models.md)改写。
 - `OPENAI_API_KEY=` 留空，请管理员自己填写，确认填好后再继续。
 
+**新建 SQLite 部署时**追加下面的配置。把 `<HOME>` 换成主目录的绝对路径，保留绝对 Unix 路径前形成的四个斜杠：
+
+```dotenv
+POWERCONTEXT_SERVER_DATABASE_KIND=sqlite
+POWERCONTEXT_SERVER_DATABASE_URL=sqlite+aiosqlite:///<HOME>/powercontext/powercontext.db
+```
+
+这会把数据库明确放在配置旁边的 `<HOME>/powercontext/powercontext.db`。未显式设置 URL 时，Linux 通常使用 `~/.local/share/powercontext/powercontext.db`，并受 `XDG_DATA_HOME` 影响；仅创建配置目录不会改变默认数据位置。已有部署应保留当前实际使用的数据库路径，包括默认路径，不要用这个新部署示例覆盖。需要更换路径时，应明确执行迁移，先备份并验证迁移后的读回结果。此部署使用单宿主、单个 `all` 模式的 Server 进程。复制或替换已有数据库前，按[保护和备份数据](../operate/deploy-server.md)操作；文件备份前先停止写入。
+
+**选择 OceanBase 时**改为追加下面的配置：
+
+```dotenv
+POWERCONTEXT_SERVER_DATABASE_KIND=oceanbase
+POWERCONTEXT_SERVER_DATABASE_URL=
+```
+
+请管理员私下填写 URL，例如 `mysql+aoceanbase://user%40tenant:encoded-password@host:2881/powercontext?charset=utf8mb4`。用户名和密码中的保留字符需要百分号编码，地址和端口使用实际租户入口，数据库名写在 URL 路径中。不要使用 `sys` 租户，也不要在连接失败时回退到 SQLite。所选数据库必须已经存在；PowerContext 不负责创建实例、租户或账号。数据库准备与账号权限见[使用 OceanBase](install-and-run.md#使用-oceanbase)，维护身份还需具备[数据库迁移](../operate/database-migrations.md)中要求的身份查询权限。
+
+只写入所选存储的一组配置。更新已有文件时，替换原来的存储设置，不要追加重复键。填写后的 `.env` 应保持私有。
+
 **直接监听网络地址时**追加：
 
 ```dotenv
@@ -381,6 +401,35 @@ POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_URL=http://127.0.0.1:878
 关闭 one-pass 时追加 `POWERCONTEXT_SERVER_RUNTIME_ATOMIC_MEMORY_PROCESSING_MODE=per_candidate`。
 
 **检查**：`powercontext config validate --env-file "$HOME/powercontext/.env"` 通过。
+
+### 启动 Server 前初始化 OceanBase
+
+新建 SQLite 数据库可跳过本节，由正常 Server 启动流程初始化。OceanBase 应在上面的模型配置完成后再生成维护计划。下面的流程用于刚创建的空应用数据库。所选数据库已有数据时，先按[数据库迁移](../operate/database-migrations.md)检查兼容性、停止全部写入并选择已验证的备份方式，再执行维护。不要把已有库当成空库，也不要自动改用 `--backup skip`。
+
+全部维护命令使用同一台固定主机和同一个持久证据目录。初始化后保留该目录，后续对这个数据库的检查和维护继续使用它：
+
+```bash
+powercontext server db-migrate plan --bundle server \
+  --env-file "$HOME/powercontext/.env" --backup auto \
+  --evidence-dir "$HOME/powercontext/migration-state" \
+  --lock-coordination single-host
+```
+
+检查计划，把下面的 `PLAN_ID` 换成返回的 `plan_id`。确认目标就是预期的空数据库，且没有 Server、Worker、SDK 客户端或自动重启服务会向它写入。请管理员在自己的终端执行 apply，只有满足这些条件后才接受维护确认：
+
+```bash
+powercontext server db-migrate apply --bundle server \
+  --env-file "$HOME/powercontext/.env" --backup auto \
+  --evidence-dir "$HOME/powercontext/migration-state" \
+  --lock-coordination single-host --plan-id PLAN_ID
+
+powercontext server db-migrate verify --bundle server \
+  --env-file "$HOME/powercontext/.env" \
+  --evidence-dir "$HOME/powercontext/migration-state" \
+  --lock-coordination single-host
+```
+
+真正空库的初始化会报告备份状态 `not_required`；备份失败则停止维护。**检查**：最终 verify 返回 `state=ready`、`readiness_scope=server` 和 `server_ready=true` 后，才继续启动 Server。创建数据库或配置校验通过，都不能代替完整 Server schema 初始化。
 
 ### 启动 Server
 
