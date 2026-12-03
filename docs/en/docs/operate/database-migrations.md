@@ -572,7 +572,8 @@ all execution and background DDL from that run have ended. Then review a new pla
 to `apply --acknowledge-previous-run TOKEN`. This is a manual declaration, not a PC verification, automatic approval,
 schema bypass, or generic run-ID resume. `--yes` and the interactive confirmation never supply this token for you.
 Missing or mismatched acknowledgement returns `recovery_required`; an acknowledgement without a pending run returns
-`stale_ack`. The option is supported only by OceanBase `apply`; SQLite and seekdb reject it.
+`stale_ack`. The option applies to `apply` for the `oceanbase` storage kind, including standalone seekdb servers.
+SQLite and embedded seekdb reject it.
 
 For seekdb, configure its path in `seekdb.env` and use the same commands. Before this interactive manual-backup example,
 complete your backup and stop every writer:

@@ -21,6 +21,7 @@ from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager, suppress
 from importlib import import_module
 from pathlib import Path
+from stat import S_ISREG
 from types import ModuleType
 from typing import Any, Literal, Protocol, TypeVar, cast
 
@@ -205,7 +206,30 @@ class SeekDBProfile:
 
 def has_native_storage(path: Path) -> bool:
     """Recognize the native storage markers used for seekdb reopen and maintenance."""
-    return (path / "etc" / "seekdb.data_version.bin").is_file() and (path / "store" / "sstable" / "meta.db").is_file()
+    store = path / "store"
+    sstable = store / "sstable"
+    if (path / "etc" / "seekdb.data_version.bin").is_file() and (sstable / "meta.db").is_file():
+        return True
+    if not _is_nonempty_regular_file(sstable / "block_file"):
+        return False
+    # Newer seekdb stores its data in block_file and recovers it with the
+    # system redo log. The initial segment can be pruned after log rotation.
+    log = store / "redo" / "sys" / "log_stream" / "log"
+    try:
+        return any(
+            segment.name.isascii() and segment.name.isdecimal() and _is_nonempty_regular_file(segment)
+            for segment in log.iterdir()
+        )
+    except OSError:
+        return False
+
+
+def _is_nonempty_regular_file(path: Path) -> bool:
+    try:
+        metadata = path.stat()
+    except OSError:
+        return False
+    return S_ISREG(metadata.st_mode) and metadata.st_size > 0
 
 
 def _require_existing_storage(path: Path) -> None:

@@ -18,6 +18,8 @@ from __future__ import annotations
 
 from threading import Event
 
+import pytest
+
 import powercontext.cli.config_wizard_seekdb as seekdb_installer
 from powercontext.cli.config_wizard_seekdb import (
     ALIYUN_SIMPLE_INDEX,
@@ -122,6 +124,30 @@ def test_dependency_inspection_prefers_aliyun_for_china_timezone(monkeypatch) ->
 
     assert dependency.plan is not None
     assert dependency.plan.prefer_aliyun
+
+
+@pytest.mark.parametrize(
+    ("installed", "expected"),
+    [("1.4.0", "installable"), ("1.4.0.post2", "ready"), ("2.0.0", "installable")],
+)
+def test_dependency_inspection_checks_the_running_release_requirement(monkeypatch, installed, expected) -> None:
+    monkeypatch.setattr(seekdb_installer.importlib.metadata, "version", lambda _name: installed)
+    monkeypatch.setattr(
+        seekdb_installer.importlib.metadata,
+        "requires",
+        lambda _name: ("pylibseekdb>=1.4.0.post2,<2; extra == 'seekdb'",),
+    )
+    monkeypatch.setattr(seekdb_installer.importlib, "import_module", lambda _name: object())
+    monkeypatch.setattr(seekdb_installer.shutil, "which", lambda _name: "/usr/bin/uv")
+
+    dependency = inspect_seekdb_dependency()
+
+    assert dependency.status == expected
+    if expected == "installable":
+        assert dependency.plan is not None
+        assert dependency.plan.requirements == ("pylibseekdb<2,>=1.4.0.post2",)
+    else:
+        assert dependency.version == installed
 
 
 def test_explicit_uv_index_overrides_china_timezone_default() -> None:

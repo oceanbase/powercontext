@@ -439,7 +439,7 @@ OceanBase 协调使用配置中的直连或 ODP 连接，不依赖物理会话 I
 
 应保留绑定维护主机的 `<evidence-dir>/coordinator.json`、同目录的 `coordinator.lock`，以及数据库专属目录中的 `migration.lock`、`active-run.json` 和恢复摘要。平台不支持原生锁返回 `migration_lock_unsupported`；其他进程持锁返回 `migration_locked`。旧运行尚未确认结束、运行证据损坏或绑定主机不一致返回 `recovery_required`；锁文件或维护连接丢失返回 `migration_lock_lost`。这些错误均不授权删除协调文件或换主机继续。
 
-只有正常返回且迁移主连接成功关闭后，才清理 `active-run.json`。执行中断或主连接关闭失败会保留记录，包括已知 DDL 完成后按 Ctrl+C。只读计划将其 token 展示为 `coordination.pending_run_id`，纳入 `plan_id`，并报告 `state=recovery_required`。用户须先由 DBA 确认该次运行的全部远端执行和后台 DDL 已结束，再重新审阅计划，执行 `apply --acknowledge-previous-run TOKEN` 并提供准确 token。该参数仅作人工声明，不表示 PC 已核验，不自动审批、不绕过结构检查，也不是通用 run ID 续跑。`--yes` 与交互确认均不会替用户填入 token。缺少或不匹配的声明返回 `recovery_required`；没有遗留运行却提供 token 返回 `stale_ack`。参数仅支持 OceanBase 的 `apply`，SQLite 和 seekdb 拒绝该参数。
+只有正常返回且迁移主连接成功关闭后，才清理 `active-run.json`。执行中断或主连接关闭失败会保留记录，包括已知 DDL 完成后按 Ctrl+C。只读计划将其 token 展示为 `coordination.pending_run_id`，纳入 `plan_id`，并报告 `state=recovery_required`。用户须先由 DBA 确认该次运行的全部远端执行和后台 DDL 已结束，再重新审阅计划，执行 `apply --acknowledge-previous-run TOKEN` 并提供准确 token。该参数仅作人工声明，不表示 PC 已核验，不自动审批、不绕过结构检查，也不是通用 run ID 续跑。`--yes` 与交互确认均不会替用户填入 token。缺少或不匹配的声明返回 `recovery_required`；没有遗留运行却提供 token 返回 `stale_ack`。该参数适用于 `oceanbase` 存储 kind 的 `apply`，包括独立 seekdb 服务器。SQLite 和嵌入式 seekdb 拒绝该参数。
 
 seekdb 在 `seekdb.env` 中配置路径后使用同一组命令。下面的手动备份交互示例要求先完成备份并停止所有写入者：
 

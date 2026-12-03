@@ -29,12 +29,16 @@ from pathlib import Path
 from typing import cast
 
 import pytest
-from sqlalchemy import Connection
+from pydantic import SecretStr
+from sqlalchemy import Connection, create_engine
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from powercontext.builtin.persistence.migrations import oceanbase
+from powercontext.builtin.persistence.migrations.connections import BackendIdentity, MaintenanceConnections
 from powercontext.builtin.persistence.migrations.models import MigrationError
 from powercontext.builtin.persistence.migrations.oceanbase import oceanbase_migration_lock, pending_run
+from powercontext.builtin.persistence.migrations.topic_memory_recovery import TopicMemoryRecoveryMigrationRunner
+from powercontext.builtin.persistence.oceanbase import OceanBaseConfig
 
 _DATABASE_ID = "scratch-database-identity"
 
@@ -89,6 +93,58 @@ class _Connection:
 
 def _receipt(directory: Path) -> Path:
     return directory / _DATABASE_ID / "active-run.json"
+
+
+def test_completed_topic_recovery_requires_acknowledgement_after_remote_close_failure(tmp_path, monkeypatch):
+    engine = create_engine("sqlite://")
+    config = OceanBaseConfig(url=SecretStr("mysql+aoceanbase://operator@database.invalid:2881/topic?charset=utf8mb4"))
+    identity = BackendIdentity("seekdb", _DATABASE_ID, "topic")
+    close_failure = True
+
+    async def simulated_remote(self, operation, _config, *, writable):
+        with engine.connect() as connection:
+            if not writable:
+                return operation(connection, identity, lambda: None)
+            remote = _Connection()
+            remote.close_error = close_failure
+            async with oceanbase_migration_lock(
+                remote.connection(),
+                database_id=identity.database_id,
+                directory=tmp_path,
+                acknowledged_run=self.acknowledge_previous_run,
+            ) as lock:
+                return operation(connection, identity, lambda: lock.verify_sync(connection))
+
+    monkeypatch.setattr(MaintenanceConnections, "_oceanbase", simulated_remote)
+    runner = TopicMemoryRecoveryMigrationRunner(config, evidence_directory=tmp_path, lock_coordination="single-host")
+    accepted = {"accepted": True, "maintenance_confirmed": True}
+    try:
+        with pytest.raises(OSError, match="simulated close failure"):
+            runner.apply(plan_id=runner.plan().plan_id, **accepted)
+        close_failure = False
+
+        recovery = runner.plan()
+        assert recovery.state == "recovery_required"
+        assert recovery.revisions == ()
+        assert recovery.backup_available is True
+        assert recovery.coordination is not None
+        token = recovery.coordination["pending_run_id"]
+        with pytest.raises(MigrationError, match="recovery_required"):
+            runner.verify()
+        with pytest.raises(MigrationError, match="recovery_required"):
+            runner.apply(plan_id=recovery.plan_id, **accepted)
+        assert pending_run(tmp_path, identity.database_id) == token
+
+        resumed = TopicMemoryRecoveryMigrationRunner(
+            config, evidence_directory=tmp_path, lock_coordination="single-host", acknowledge_previous_run=token
+        )
+        result = resumed.apply(plan_id=recovery.plan_id, **accepted)
+        assert result.changed is False
+        assert result.backup_state == "not_required"
+        assert pending_run(tmp_path, identity.database_id) is None
+        assert runner.verify().revision == result.revision
+    finally:
+        engine.dispose()
 
 
 def test_commits_and_proxy_session_changes_keep_the_lock_until_successful_connection_close(tmp_path: Path) -> None:

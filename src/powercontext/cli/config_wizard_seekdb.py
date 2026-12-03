@@ -34,6 +34,7 @@ from typing import Literal
 from packaging.markers import default_environment
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
+from packaging.version import InvalidVersion, Version
 
 ALIYUN_SIMPLE_INDEX = "https://mirrors.aliyun.com/pypi/simple/"
 _CHINA_TIMEZONES = {
@@ -383,7 +384,17 @@ class _CommandExecutor:
 
 def _validated_version() -> str | None:
     try:
+        installed = importlib.metadata.version("pylibseekdb")
+        version = Version(installed)
+        requirements = declared_seekdb_requirements(importlib.metadata.requires("powercontext") or ())
+        seekdb_requirements = [
+            requirement
+            for requirement in map(Requirement, requirements)
+            if canonicalize_name(requirement.name) == "pylibseekdb"
+        ]
+        if not seekdb_requirements or any(version not in requirement.specifier for requirement in seekdb_requirements):
+            return None
         importlib.import_module("pylibseekdb")
-        return importlib.metadata.version("pylibseekdb")
-    except (ImportError, importlib.metadata.PackageNotFoundError, OSError):
+    except (ImportError, importlib.metadata.PackageNotFoundError, InvalidVersion, OSError):
         return None
+    return installed
