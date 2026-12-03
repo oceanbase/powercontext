@@ -457,8 +457,8 @@ fn status(settings_path: &Path, json: bool) -> Result<()> {
         "settings": settings_path.display().to_string(),
         "stateDir": settings.state_path().display().to_string(),
         "triageRecords": triage.len(),
-        "work_items": work_items.len(),
-        "work_itemStates": work_item_states,
+        "workItems": work_items.len(),
+        "workItemStates": work_item_states,
         "cases": case_states,
         "pendingActions": action_states,
         "keynotes": keynotes,
@@ -469,7 +469,7 @@ fn status(settings_path: &Path, json: bool) -> Result<()> {
     } else {
         println!("stateDir: {}", settings.state_path().display());
         println!("triage records: {}", triage.len());
-        println!("work_items: {}", work_items.len());
+        println!("work items: {}", work_items.len());
         for (state, count) in &work_item_states {
             println!("  {state}: {count}");
         }

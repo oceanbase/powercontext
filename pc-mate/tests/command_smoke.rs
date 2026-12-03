@@ -48,7 +48,7 @@ fn init_creates_settings_and_readable_state() {
         String::from_utf8_lossy(&output.stderr)
     );
     let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(value["work_items"], 0);
+    assert_eq!(value["workItems"], 0);
     assert_eq!(value["triageRecords"], 0);
     // The case and action records are part of the readable state from the first run, so an operator
     // never has to guess whether the database was created.
