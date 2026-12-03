@@ -1272,7 +1272,9 @@ impl App {
     }
 
     async fn prune_keynotes(&self) -> Result<()> {
-        if !self.settings.keynotes.enabled {
+        // The keynotes file is the offline fallback; an installation that keeps its memory in
+        // PowerContext has nothing here to prune.
+        if !self.settings.keynotes.enabled || self.settings.powercontext.enabled {
             return Ok(());
         }
         let last = self.state.read_meta::<DateTime<Utc>>("keynotes-prune")?;
