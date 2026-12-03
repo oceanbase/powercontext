@@ -25,6 +25,7 @@ import time
 from contextlib import suppress
 from pathlib import Path
 from typing import Any, cast
+from unittest.mock import Mock
 
 import pytest
 
@@ -223,6 +224,80 @@ def test_spawn_launcher_runs_a_real_child_process(entrypoint, expected) -> None:
             await handle.terminate()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("finished_frame", [False, True], ids=["incomplete", "buffered-completion"])
+def test_wait_drains_only_briefly_after_child_exit(monkeypatch, finished_frame) -> None:
+    async def scenario() -> None:
+        joined = asyncio.Event()
+        decode_threads = []
+        loop = asyncio.get_running_loop()
+        process = Mock(name="process")
+        process.name = "worker-result-test"
+        process.join.side_effect = lambda: loop.call_soon_threadsafe(joined.set)
+        receiver = Mock(spec=socket.socket)
+        frame = asyncio.Event()
+        completion = ArtifactProcessingWorkerCompletion()
+
+        async def read_result(channel) -> bytearray:
+            assert channel is receiver
+            await frame.wait()
+            return bytearray(b"report")
+
+        def decode_result(payload: bytearray) -> ArtifactProcessingWorkerCompletion:
+            assert payload == b"report"
+            decode_threads.append(threading.current_thread())
+            return completion
+
+        monkeypatch.setattr(artifact_processing_module, "_read_worker_result", read_result)
+        monkeypatch.setattr(artifact_processing_module, "_decode_worker_result", decode_result)
+        monkeypatch.setattr(artifact_processing_module, "_POST_EXIT_RESULT_DRAIN_SECONDS", 0.2)
+        handle = artifact_processing_module._SpawnedWorkerHandle(process, receiver)
+        waiter = asyncio.create_task(handle.wait())
+        try:
+            await asyncio.wait_for(joined.wait(), timeout=SPAWN_TEST_TIMEOUT_SECONDS)
+            if finished_frame:
+                await asyncio.shield(handle._start_join())
+                frame.set()
+                assert await asyncio.wait_for(waiter, timeout=SPAWN_TEST_TIMEOUT_SECONDS) == completion
+                assert len(decode_threads) == 1
+                assert decode_threads[0] is not threading.current_thread()
+            else:
+                with pytest.raises(artifact_processing_module._WorkerExecutionError) as raised:
+                    await asyncio.wait_for(waiter, timeout=SPAWN_TEST_TIMEOUT_SECONDS)
+                assert raised.value.failure.error_code == "worker_crash"
+                assert not decode_threads
+                assert handle._result_future is not None and handle._result_future.cancelled()
+            receiver.close.assert_called_once()
+            process.close.assert_called_once()
+        finally:
+            if not waiter.done():
+                waiter.cancel()
+                with suppress(asyncio.CancelledError):
+                    await waiter
+            process.is_alive.return_value = False
+            await handle.terminate()
+
+    asyncio.run(scenario())
+
+
+def test_worker_socket_pair_verifies_both_endpoints() -> None:
+    receiver, sender = Mock(spec=socket.socket), Mock(spec=socket.socket)
+    receiver.getsockname.return_value = sender.getpeername.return_value = ("127.0.0.1", 12001)
+    sender.getsockname.return_value = receiver.getpeername.return_value = ("127.0.0.1", 12002)
+    artifact_processing_module._verify_worker_socket_pair(receiver, sender)
+
+    sender.getpeername.return_value = ("127.0.0.1", 12003)
+    with pytest.raises(ConnectionError, match="peers do not match"):
+        artifact_processing_module._verify_worker_socket_pair(receiver, sender)
+
+
+def test_worker_result_size_limit() -> None:
+    limit = artifact_processing_module._MAX_RESULT_BYTES
+    artifact_processing_module._check_worker_result_size(limit)
+    for size in (0, limit + 1):
+        with pytest.raises(artifact_processing_module._InvalidWorkerResultSize):
+            artifact_processing_module._check_worker_result_size(size)
 
 
 @pytest.mark.parametrize("partial", [False, True], ids=["no-report", "partial-report"])

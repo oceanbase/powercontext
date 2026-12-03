@@ -180,6 +180,18 @@ class ArtifactProcessingBinding:
 
 _RESULT_LENGTH = struct.Struct("!Q")
 _RESULT_READ_SIZE = 64 * 1024
+# Worker reports carry control metadata, not the durable artifact itself.
+_MAX_RESULT_BYTES = 64 * 1024 * 1024
+_POST_EXIT_RESULT_DRAIN_SECONDS = 1.0
+
+
+class _InvalidWorkerResultSize(ValueError):
+    pass
+
+
+def _check_worker_result_size(size: int) -> None:
+    if not 0 < size <= _MAX_RESULT_BYTES:
+        raise _InvalidWorkerResultSize
 
 
 class _WorkerResultSender:
@@ -203,6 +215,7 @@ class _WorkerResultSender:
 
     def send(self, result: object) -> None:
         payload = ForkingPickler.dumps(result)
+        _check_worker_result_size(len(payload))
         self._channel.sendall(_RESULT_LENGTH.pack(len(payload)))
         self._channel.sendall(payload)
 
@@ -216,7 +229,7 @@ if sys.platform == "win32":
         return _WorkerResultSender(socket.fromshare(shared))
 
 
-async def _read_worker_result(channel: socket.socket) -> object:
+async def _read_worker_result(channel: socket.socket) -> bytearray:
     loop = asyncio.get_running_loop()
 
     async def read_exactly(size: int) -> bytearray:
@@ -224,7 +237,7 @@ async def _read_worker_result(channel: socket.socket) -> object:
         while len(data) < size:
             try:
                 chunk = await loop.sock_recv(channel, min(size - len(data), _RESULT_READ_SIZE))
-            except ConnectionResetError as error:
+            except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError) as error:
                 # An abruptly exited worker can reset the private socket rather than send EOF.
                 raise EOFError from error
             if not chunk:
@@ -233,7 +246,30 @@ async def _read_worker_result(channel: socket.socket) -> object:
         return data
 
     (size,) = _RESULT_LENGTH.unpack(await read_exactly(_RESULT_LENGTH.size))
-    return ForkingPickler.loads(await read_exactly(size))
+    _check_worker_result_size(size)
+    return await read_exactly(size)
+
+
+def _decode_worker_result(payload: bytearray) -> object:
+    try:
+        return ForkingPickler.loads(payload)
+    except Exception as error:
+        return _invalid_worker_result(type(error).__name__)
+
+
+def _invalid_worker_result(exception_type: str) -> ArtifactProcessingWorkerFailure:
+    return ArtifactProcessingWorkerFailure(
+        stage="worker_process",
+        error_code="invalid_worker_result",
+        exception_type=exception_type,
+        traceback="",
+    )
+
+
+def _verify_worker_socket_pair(receiver: socket.socket, sender: socket.socket) -> None:
+    # On Windows socketpair uses TCP. Verify both endpoints before sharing either socket.
+    if receiver.getpeername() != sender.getsockname() or sender.getpeername() != receiver.getsockname():
+        raise ConnectionError("Worker result socket peers do not match")  # noqa: TRY003
 
 
 @dataclass(slots=True)
@@ -290,11 +326,15 @@ class SpawnArtifactProcessingWorkerLauncher:
         self._collect_provider_observations = collect_provider_observations
 
     async def start(self, assignment: ArtifactProcessingWorkAssignment) -> ArtifactProcessingWorkerHandle:
-        with ExitStack() as launch_resources:
+        with ExitStack() as launch_resources, ExitStack() as socket_resources:
             initializer = self._initializer
             if isinstance(initializer, WorkerInitializerPreparation):
                 initializer = launch_resources.enter_context(initializer.prepare())
             receiver, child_socket = socket.socketpair()
+            socket_resources.enter_context(receiver)
+            socket_resources.enter_context(child_socket)
+            if sys.platform == "win32":
+                _verify_worker_socket_pair(receiver, child_socket)
             receiver.setblocking(False)
             sender = _WorkerResultSender(child_socket)
             entrypoint = self._entrypoint
@@ -335,8 +375,10 @@ class SpawnArtifactProcessingWorkerLauncher:
                 )
                 await _complete_cleanup(cleanup_task)
                 raise
+            handle = _SpawnedWorkerHandle(process, receiver)
             sender.close()
-            return _SpawnedWorkerHandle(process, receiver)
+            socket_resources.pop_all()  # The handle owns the receiver; the parent writer is closed.
+            return handle
 
 
 async def _cleanup_cancelled_spawn_start(
@@ -410,19 +452,15 @@ class _SpawnedWorkerHandle:
         self._closed = False
         self._close_lock = asyncio.Lock()
         self._join_future: asyncio.Future[None] | None = None
-        self._result_future: asyncio.Task[object] | None = None
+        self._result_future: asyncio.Task[bytearray] | None = None
+        self._decode_future: asyncio.Future[object] | None = None
 
     async def wait(self) -> ArtifactProcessingWorkerCompletion:
         join = self._start_join()
-        if self._result_future is None:
-            self._result_future = asyncio.create_task(
-                _read_worker_result(self._receiver), name=f"{self._process.name}-result"
-            )
-        # Drain the report before awaiting join: the worker can block sending a large report.
-        # Leaving wait() does not transfer cleanup ownership or cancel an in-progress read.
-        await asyncio.wait((self._result_future,))
+        result: object
         try:
-            result = self._result_future.result()
+            payload = await self._receive_result(join)
+            result = await self._decode_result_after_join(join, payload)
         except EOFError:
             result = ArtifactProcessingWorkerFailure(
                 stage="worker_process",
@@ -430,20 +468,50 @@ class _SpawnedWorkerHandle:
                 exception_type="WorkerProcessExit",
                 traceback="",
             )
+        except _InvalidWorkerResultSize:
+            # The body was not drained, so the sender may be blocked in sendall.
+            await self.terminate()
+            raise _WorkerExecutionError(_invalid_worker_result("WorkerResultSize")) from None
         await asyncio.shield(join)
         await self._close()
         if isinstance(result, ArtifactProcessingWorkerFailure):
             raise _WorkerExecutionError(result)
         if not isinstance(result, ArtifactProcessingWorkerCompletion):
-            raise _WorkerExecutionError(
-                ArtifactProcessingWorkerFailure(
-                    stage="worker_process",
-                    error_code="invalid_worker_result",
-                    exception_type=type(result).__name__,
-                    traceback="",
-                )
-            )
+            raise _WorkerExecutionError(_invalid_worker_result(type(result).__name__))
         return result
+
+    async def _decode_result_after_join(self, join: asyncio.Future[None], payload: bytearray) -> object:
+        # Reuse the handle's join thread after it has reaped the child.
+        # Decoding owns neither the process nor the socket and does not run
+        # on the Server event loop or its default executor.
+        await asyncio.shield(join)
+        if self._decode_future is None:
+            if self._closed:
+                raise EOFError
+            self._decode_future = asyncio.get_running_loop().run_in_executor(
+                self._executor, _decode_worker_result, payload
+            )
+        return await asyncio.shield(self._decode_future)
+
+    async def _receive_result(self, join: asyncio.Future[None]) -> bytearray:
+        if self._result_future is None:
+            self._result_future = asyncio.create_task(
+                _read_worker_result(self._receiver), name=f"{self._process.name}-result"
+            )
+        receive = self._result_future
+        # Drain while the child is alive, since sending a large frame can block.
+        await asyncio.wait((receive, join), return_when=asyncio.FIRST_COMPLETED)
+        if not receive.done():
+            # The child is gone. Let buffered data finish draining without
+            # waiting indefinitely for another writer to close.
+            await asyncio.shield(join)
+            await asyncio.wait((receive,), timeout=_POST_EXIT_RESULT_DRAIN_SECONDS)
+            if not receive.done():
+                receive.cancel()
+                await asyncio.wait((receive,))
+        if receive.cancelled():
+            raise EOFError
+        return receive.result()
 
     async def terminate(self) -> None:
         async with self._close_lock:
