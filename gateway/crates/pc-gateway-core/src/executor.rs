@@ -31,7 +31,7 @@
 use crate::evidence::CallRecorder;
 use crate::lifecycle::Execution;
 use crate::prefix_store::{PrefixEntry, PrefixOutput, PrefixStore};
-use crate::replay_cache::{message_anchor, PreparedBlock, ReplayCache, MAX_REPLAY_MS};
+use crate::replay_cache::{PreparedBlock, ReplayCache, ReplayState, MAX_REPLAY_MS};
 use crate::transcript::turn_transcript;
 use crate::turn::{TurnCounterSnapshot, TurnCounters};
 use crate::turn_message::{is_text_part, last_user_index, text_part};
@@ -127,10 +127,7 @@ pub enum ManagedOutcome {
 impl ManagedOutcome {
     // Keep recovery classification beside the executor's context refresh handling.
     fn withheld(reason_codes: Vec<String>) -> Self {
-        let retryable = !reason_codes.is_empty()
-            && reason_codes
-                .iter()
-                .all(|reason| reason == CONTEXT_REFRESH_REQUIRED);
+        let retryable = context_refresh_is_retryable(&reason_codes);
         Self::Withheld {
             reason_codes,
             retryable,
@@ -152,6 +149,13 @@ impl ManagedOutcome {
             Self::Stopped { reason, .. } => ExecutionTerminal::Stopped(*reason),
         }
     }
+}
+
+fn context_refresh_is_retryable(reason_codes: &[String]) -> bool {
+    !reason_codes.is_empty()
+        && reason_codes
+            .iter()
+            .all(|reason| reason == CONTEXT_REFRESH_REQUIRED)
 }
 
 /// 召回策略：用户回合总是准备；复用证明失效后的重试额外放行一次非用户回合的准备。
@@ -406,11 +410,15 @@ where
         tracing::debug!(turn_kind = kind.as_str(), "gateway request turn classified");
 
         let conversation = call.conversation_id.clone();
-        let replay = conversation
+        let replay_id = conversation
             .as_deref()
             .or(replay_identity)
-            .filter(|_| call.inject_context)
-            .and_then(|id| Some((id, message_anchor(&pristine_request)?)));
+            .filter(|_| call.inject_context);
+        let anchors = replay_id.map_or_else(Vec::new, |_| {
+            self.replays
+                .message_anchors(&pristine_request, renderer.message_list_key())
+        });
+        let replay = replay_id.map(|id| (id, anchors.as_slice()));
         let mut refreshed = false;
         // Core 使已重放的块失效后，本请求需要重新准备一次；`refreshed` 保证每个请求至多刷新一次。
         let mut reprepare = false;
@@ -419,15 +427,16 @@ where
                 return stop;
             }
             if call.inject_context {
-                self.enrich(
-                    &mut call,
-                    RecallPolicy { kind, reprepare },
-                    replay,
-                    renderer.message_list_key(),
-                    recording,
-                    execution,
-                )
-                .await;
+                refreshed |= self
+                    .enrich(
+                        &mut call,
+                        RecallPolicy { kind, reprepare },
+                        replay,
+                        renderer.message_list_key(),
+                        recording,
+                        execution,
+                    )
+                    .await;
             }
 
             if let Err(stop) = execution.checkpoint() {
@@ -530,8 +539,8 @@ where
                             reason_codes: result.reason_codes,
                         }
                     }
-                    // 复用证明的依赖已变化（例如 Agent 改了被引用的代码文件）：丢弃该会话的重放，从注入前的
-                    // 请求重新准备一次再送检，不把可恢复的过期交给客户端。每个请求最多刷新一次。
+                    // Core does not identify the invalid binding. Discard the matching
+                    // replay window and prepare only the current turn before checking again.
                     CheckDecision::Withhold
                         if !refreshed
                             && !call.prepared_contexts.is_empty()
@@ -542,15 +551,17 @@ where
                     {
                         refreshed = true;
                         reprepare = true;
-                        if let Some((conversation, anchor)) = replay {
-                            self.replays.forget(&call.scope_id, conversation, anchor);
+                        if let Some((conversation, anchors)) = replay {
+                            self.replays
+                                .forget_matching(&call.scope_id, conversation, anchors);
                         }
                         call.request = pristine_request.clone();
                         call.prepared_contexts.clear();
                         continue;
                     }
                     CheckDecision::Withhold => {
-                        return ManagedOutcome::withheld(result.reason_codes)
+                        self.defer_replay_refresh(&call.scope_id, replay, &result.reason_codes);
+                        return ManagedOutcome::withheld(result.reason_codes);
                     }
                 },
             };
@@ -646,7 +657,10 @@ where
                                     reason_codes: r.reason_codes,
                                 }
                             }
-                            Ok(r) => return ManagedOutcome::withheld(r.reason_codes),
+                            Ok(r) => {
+                                self.defer_replay_refresh(&call.scope_id, replay, &r.reason_codes);
+                                return ManagedOutcome::withheld(r.reason_codes);
+                            }
                             Err(e) => return ManagedOutcome::GatePaused(classify_gate_error(e)),
                         }
                     }
@@ -871,9 +885,36 @@ where
                             reason_codes: result.reason_codes,
                         }
                     }
-                    CheckDecision::Withhold => ManagedOutcome::withheld(result.reason_codes),
+                    CheckDecision::Withhold => {
+                        // Do not resend a completed provider call. Invalidate replay for
+                        // the next client request while preserving Core's release verdict.
+                        self.defer_replay_refresh(&call.scope_id, replay, &result.reason_codes);
+                        ManagedOutcome::withheld(result.reason_codes)
+                    }
                 },
             };
+        }
+    }
+
+    fn defer_replay_refresh(
+        &self,
+        scope_id: &str,
+        replay: Option<(&str, &[(usize, u64)])>,
+        reason_codes: &[String],
+    ) {
+        if let Some((conversation, anchors)) = replay {
+            if reason_codes
+                .iter()
+                .any(|reason| reason == CONTEXT_REFRESH_REQUIRED)
+            {
+                self.replays.defer_refresh(
+                    scope_id,
+                    conversation,
+                    anchors,
+                    context_refresh_is_retryable(reason_codes),
+                    now_ms(),
+                );
+            }
         }
     }
 
@@ -964,7 +1005,7 @@ where
         Some(fields)
     }
 
-    /// 用户回合准备并注入；非用户回合只复用本轮已准备的块，不发起新的查询。
+    /// 重放仍匹配的历史块，再为最新的用户消息重放或准备。
     /// 有重放会话 ID 时：同一消息锚点（工具续写、重试）精确重放已准备的内容与绑定，不再检索；
     /// 新锚点（新的用户消息）准备一次。没有重放身份时每个用户回合各自准备，不继承任何旧注入，
     /// 因此没有重放身份的工具续写既不准备也不注入。
@@ -975,34 +1016,38 @@ where
         &self,
         call: &mut ManagedCall,
         policy: RecallPolicy,
-        replay: Option<(&str, u64)>,
+        replay: Option<(&str, &[(usize, u64)])>,
         list_key: &str,
         recording: &mut CallRecorder<'_>,
         execution: &Execution,
-    ) {
-        let cached = replay.and_then(|(conversation, anchor)| {
+    ) -> bool {
+        let replay = replay.and_then(|(id, anchors)| Some((id, anchors.split_last()?)));
+        let cached = replay.and_then(|(conversation, (&(_, anchor), _))| {
             self.replays
                 .get(&call.scope_id, conversation, anchor, now_ms())
         });
-        if cached.is_none() && !policy.allows_prepare() {
-            self.turn_counters.record_skipped_prepare();
-            recording.prepare_skipped();
-            tracing::debug!(
-                turn_kind = policy.kind.as_str(),
-                "skipping prepare for a non-user turn without a replay entry"
-            );
-            return;
-        }
+        let pending = matches!(cached, Some(ReplayState::RefreshPending));
+        let may_prepare =
+            policy.allows_prepare() || (pending && policy.kind == TurnKind::ToolContinuation);
+        let used_deferred_refresh = pending && may_prepare;
         let prepared = match cached {
-            Some(prepared) => prepared,
-            None => {
-                let Some((prepared, expires_at)) =
-                    self.prepare_turn(call, recording, execution).await
-                else {
-                    return;
-                };
-                match replay {
-                    Some((conversation, anchor)) => {
+            Some(ReplayState::Prepared(prepared)) => prepared,
+            _ if !may_prepare => {
+                self.turn_counters.record_skipped_prepare();
+                recording.prepare_skipped();
+                tracing::debug!(
+                    turn_kind = policy.kind.as_str(),
+                    "skipping prepare for a non-user turn without a replay entry"
+                );
+                None
+            }
+            _ => {
+                let result = self.prepare_turn(call, recording, execution).await;
+                match (result, replay) {
+                    (
+                        Some((prepared, expires_at)),
+                        Some((conversation, (&(_, anchor), history))),
+                    ) => {
                         let now = now_ms();
                         let expires = expires_at
                             .as_deref()
@@ -1014,16 +1059,29 @@ where
                             anchor,
                             prepared,
                             expires,
+                            history,
                         )
                     }
-                    None => prepared,
+                    (Some((prepared, _)), None) => prepared,
+                    (None, _) => None,
                 }
             }
         };
-        let Some(PreparedBlock { block, binding }) = prepared else {
-            return;
-        };
-        self.inject(call, &block, &binding, list_key);
+        if let Some((conversation, (_, history))) = replay.filter(|_| !policy.reprepare && !pending)
+        {
+            // Read after storing the current block so the same retention bound
+            // applies to this request, even when a new entry evicted an old one.
+            for (index, prepared) in
+                self.replays
+                    .history(&call.scope_id, conversation, history, now_ms())
+            {
+                self.inject(call, index, &prepared, list_key);
+            }
+        }
+        if let (Some(index), Some(prepared)) = (last_user_index(&call.request), prepared) {
+            self.inject(call, index, &prepared, list_key);
+        }
+        used_deferred_refresh
     }
 
     /// 调用 prepare：失败返回 None（不缓存、不阻塞主请求）；
@@ -1073,11 +1131,15 @@ where
         Some((block, expires_at))
     }
 
-    /// 把准备好的块注入最后一条用户消息，并声明它在渲染后请求体中的位置。
-    fn inject(&self, call: &mut ManagedCall, block: &str, binding: &str, list_key: &str) {
-        let Some(index) = last_user_index(&call.request) else {
-            return;
-        };
+    /// 把准备好的块注入指定的用户消息，并声明它在渲染后请求体中的位置。
+    fn inject(
+        &self,
+        call: &mut ManagedCall,
+        index: usize,
+        prepared: &PreparedBlock,
+        list_key: &str,
+    ) {
+        let PreparedBlock { block, binding } = prepared;
         let Some(message) = call.request.messages.get_mut(index) else {
             return;
         };
