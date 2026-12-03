@@ -891,7 +891,8 @@ profile, including this one, an entry in OpenCode's TUI config, or a Codex or Cl
 `--source` pointing into it. So does any checkout while another agent's configuration can't be read, and the result
 names what kept it. The profile's `cordis.patch.yml` and the dsh-pet memory state stay, including a
 `powercontext-gateway` [model route](#choose-the-gateway-per-session-the-model-route) the plugin registered; run
-`/pc route remove` before removing. Fully quit DSH Desktop before
+`/pc route remove` before removing. When the patch still declares the route, the removal result says so; setup does
+not rewrite the file. Fully quit DSH Desktop before
 removing the plugin from its profile.
 
 While another profile still registers the plugin, the shared Skill, the stored credential, and the saved connection

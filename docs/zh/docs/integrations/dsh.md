@@ -777,7 +777,7 @@ powercontext setup dsh --remove --profile desktop
 其他链接仍指向的 checkout 会保留：任一 DSH profile（包括当前 profile）中的其他 package、OpenCode TUI 配置中的条目，
 或用 `--source` 指向它的 Codex、Claude Code marketplace。
 无法读取其他 Agent 的配置时，checkout 也会保留，结果会说明保留的原因。
-该 profile 的 `cordis.patch.yml` 和 dsh-pet 记忆状态会保留，其中包括插件登记的 `powercontext-gateway` [模型路由](#按会话选择-gateway模型路由)；移除前先运行 `/pc route remove`。
+该 profile 的 `cordis.patch.yml` 和 dsh-pet 记忆状态会保留，其中包括插件登记的 `powercontext-gateway` [模型路由](#按会话选择-gateway模型路由)；移除前先运行 `/pc route remove`。patch 中仍留有这条路由时，移除结果会给出提示，setup 不改写这个文件。
 从 Desktop profile 移除插件前，请完全退出 DSH Desktop。
 
 只要还有其他 profile 注册了插件，共享的 Skill、已保存的凭据和连接就会保留，结果会列出这些 profile 和移除它们的命令。
