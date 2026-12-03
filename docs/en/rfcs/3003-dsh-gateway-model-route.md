@@ -99,7 +99,7 @@ The plugin uses DSH's settings service to write one route into the `providers` o
 
 - The write is the settings service's merging update, so the user's other providers are kept.
 - The route declares `compat.supportsStrictMode`, as the gateway provider snippet in the integration guide does, so function tools are sent with an explicit `strict: false`.
-- The route lives in the user's profile layer. DSH's plugin management offers no removal hook, so the route is removed by `powercontext setup dsh --remove` and by the plugin's `/pc route remove` command; removing the plugin only through the DSH interface leaves the route in the model selector, and the documentation tells users to run the removal command first.
+- The route lives in the user's profile layer. DSH's plugin management offers no removal hook, so the route is removed by the plugin's `/pc route remove` command; removing the plugin only through the DSH interface leaves the route in the model selector, and the documentation tells users to run the removal command first. `powercontext setup dsh --remove` keeps its rule of not rewriting the user's patch: when the patch still declares the route, its result says so.
 - A profile without the settings service (headless, for example) does not get the route automatically; the documentation provides the equivalent patch fragment.
 - A second `llm-pi-ai` instance is not mounted: it fails to load because it declares the built-in provider directory again.
 - `baseURL` points at the local service's single external port; see section 6.

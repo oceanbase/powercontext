@@ -99,7 +99,7 @@ Core 和 gateway 是当前用户的常驻服务，不随 DSH 启停：
 
 - 写入使用设置服务的合并更新，保留用户已有的其他 provider。
 - 路由声明 `compat.supportsStrictMode`，与集成文档中的 gateway provider 片段一致，使函数工具带着显式的 `strict: false` 发送。
-- 路由写在用户的 profile 层。DSH 的插件管理没有提供卸载钩子，因此路由由 `powercontext setup dsh --remove` 和插件的 `/pc route remove` 命令移除；只通过 DSH 界面卸载插件会在模型选择器中留下这条路由，文档说明卸载前先执行移除命令。
+- 路由写在用户的 profile 层。DSH 的插件管理没有提供卸载钩子，因此路由由插件的 `/pc route remove` 命令移除；只通过 DSH 界面卸载插件会在模型选择器中留下这条路由，文档说明卸载前先执行移除命令。`powercontext setup dsh --remove` 沿用不改写用户 patch 的规则：patch 中仍声明这条路由时，它在结果中给出提示。
 - 没有设置服务的 profile（例如 headless）不会自动登记，文档提供等价的 patch 片段。
 - 不再挂载第二个 `llm-pi-ai` 实例：它会因重复声明内置 provider 目录而加载失败。
 - `baseURL` 指向本机服务对外的唯一端口，见第 6 节。
