@@ -296,7 +296,11 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   registerMcpPolicy(ctx, sessionScope.forTool, runtime.config.authorization)
   registerSkill(ctx)
   const route = runtime.config.gateway
-  const sessions = route ? createGatewaySessions() : undefined
+  const sessions = route
+    ? createGatewaySessions(execute => (
+        ctx as unknown as { effect(execute: () => () => void): () => unknown }
+      ).effect(execute))
+    : undefined
   registerGuidance(ctx, route ? GATEWAY_PROVIDER : undefined)
   registerRecall(ctx, runtime, llmMod.createUserMessage, sessionScope.forPreStep, sessions)
   // With prompt recall off, every provider is taken to be a gateway: the gateway headers go to all of them and

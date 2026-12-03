@@ -3884,8 +3884,12 @@ const MAX_TRACKED_SESSIONS = 1024;
 * Track which sessions run on the gateway route. The gateway recalls and captures by itself, so the plugin's own
 * memory paths stand down for those sessions; the MCP tools are hidden because they address a memory the gateway
 * already maintains.
+*
+* A restriction belongs to the Agent's own context and outlives the plugin instance that placed it. `effect`
+* registers each one with the plugin's lifecycle, so disposing the plugin, as a configuration reload does,
+* restores the tools of every Agent that is still alive.
 */
-function createGatewaySessions() {
+function createGatewaySessions(effect) {
 	const routed = /* @__PURE__ */ new Set();
 	const hidden = /* @__PURE__ */ new WeakMap();
 	return {
@@ -3901,7 +3905,7 @@ function createGatewaySessions() {
 			const tools = agent.ctx?.tools;
 			if (!onGateway || !tools) return;
 			const names = tools.definitions().map((definition) => definition.name).filter((name$1) => name$1.startsWith(MCP_TOOL_PREFIX$1));
-			if (names.length > 0) hidden.set(agent, tools.restrict({ deny: new Set(names) }));
+			if (names.length > 0) hidden.set(agent, effect(() => tools.restrict({ deny: new Set(names) })));
 		},
 		onGateway: (sessionId) => routed.has(sessionId)
 	};
@@ -6094,7 +6098,7 @@ async function apply(ctx, config) {
 	registerMcpPolicy(ctx, sessionScope.forTool, runtime.config.authorization);
 	registerSkill(ctx);
 	const route = runtime.config.gateway;
-	const sessions = route ? createGatewaySessions() : void 0;
+	const sessions = route ? createGatewaySessions((execute) => ctx.effect(execute)) : void 0;
 	registerGuidance(ctx, route ? GATEWAY_PROVIDER : void 0);
 	registerRecall(ctx, runtime, llmMod.createUserMessage, sessionScope.forPreStep, sessions);
 	const routeScope = route ? sessionScope.forSession : void 0;

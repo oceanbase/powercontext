@@ -85,6 +85,8 @@ async function fixture(
   const settings: Array<{ ns: string; patch: unknown }> = []
   const sections: Array<{ name: string; text: string | ((context: unknown) => string) }> = []
   const sessions = new Map<string, { header: { cwd?: string } }>()
+  // Effects still registered with the plugin; disposing the plugin runs them, as Cordis does on a reload.
+  const effects = new Set<() => void>()
   const registry = {
     register: () => () => {},
     section: (section: (typeof sections)[number]) => {
@@ -109,7 +111,14 @@ async function fixture(
       }
     },
     provide: (name: string, service: unknown) => provided.set(name, service),
-    effect: () => {},
+    effect: (execute: () => () => void) => {
+      const dispose = execute()
+      const registered = () => {
+        if (effects.delete(registered)) dispose()
+      }
+      effects.add(registered)
+      return registered
+    },
     logger: { warn: vi.fn(), debug: vi.fn() },
   } as unknown as Context, { baseUrl: 'http://127.0.0.1:8765', timeoutMs: 1000, requestTimeoutMs: 200, ...config })
   const step = (target: Agent, provider = target.model.current().provider) => {
@@ -134,7 +143,8 @@ async function fixture(
     const text = sections.find(section => section.name === 'tool:powercontext')!.text
     return typeof text === 'string' ? text : text({ modelSelection: { provider } })
   }
-  return { requests, settings, listeners, provided, step, created, headers, guidance }
+  const disposePlugin = () => { for (const dispose of [...effects]) dispose() }
+  return { requests, settings, listeners, provided, step, created, headers, guidance, disposePlugin }
 }
 
 afterEach(() => {
@@ -261,6 +271,20 @@ describe('gateway model route', () => {
     const direct = agent('session-b', 'deepseek')
     created(direct)
     expect(direct.denied()).toEqual([])
+  })
+
+  it('restores the MCP tools of a live Agent when the plugin is disposed', async () => {
+    const { created, disposePlugin } = await fixture()
+    const target = agent('session-a', GATEWAY_PROVIDER)
+    created(target)
+    expect(target.denied()).toEqual(['mcp__powercontext__search_memory'])
+    // A configuration reload disposes this instance; the Agent and its context stay.
+    disposePlugin()
+    expect(target.denied()).toEqual([])
+    // The reloaded instance then sees the Agent on a direct provider and has nothing left to lift.
+    const reloaded = await fixture()
+    await reloaded.step(target, 'deepseek')
+    expect(target.denied()).toEqual([])
   })
 
   it('omits the tool guidance from the system prompt of a route step', async () => {

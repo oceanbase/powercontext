@@ -137,10 +137,14 @@ const MAX_TRACKED_SESSIONS = 1024
  * Track which sessions run on the gateway route. The gateway recalls and captures by itself, so the plugin's own
  * memory paths stand down for those sessions; the MCP tools are hidden because they address a memory the gateway
  * already maintains.
+ *
+ * A restriction belongs to the Agent's own context and outlives the plugin instance that placed it. `effect`
+ * registers each one with the plugin's lifecycle, so disposing the plugin, as a configuration reload does,
+ * restores the tools of every Agent that is still alive.
  */
-export function createGatewaySessions(): GatewaySessions {
+export function createGatewaySessions(effect: (execute: () => () => void) => () => unknown): GatewaySessions {
   const routed = new Set<string>()
-  const hidden = new WeakMap<object, () => void>()
+  const hidden = new WeakMap<object, () => unknown>()
   return {
     update(agent, onGateway) {
       const sessionId = agent.session.header.id
@@ -155,7 +159,7 @@ export function createGatewaySessions(): GatewaySessions {
       if (!onGateway || !tools) return
       // Tools registered later, such as after an MCP reconnect, are picked up on the next step.
       const names = tools.definitions().map(definition => definition.name).filter(name => name.startsWith(MCP_TOOL_PREFIX))
-      if (names.length > 0) hidden.set(agent, tools.restrict({ deny: new Set(names) }))
+      if (names.length > 0) hidden.set(agent, effect(() => tools.restrict({ deny: new Set(names) })))
     },
     onGateway: sessionId => routed.has(sessionId),
   }
