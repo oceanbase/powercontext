@@ -136,7 +136,7 @@ Core 运行环境复用托管资源生产器（`prepare_managed_resources.py` �
 
 ## 6. 服务管理
 
-- `powercontext service` 的服务定义扩展为同时覆盖 gateway：gateway 与 Core 一起注册、启动和停止，使用组合部署方式连接 Core。
+- `powercontext service` 的服务定义扩展为同时覆盖 gateway：gateway 与 Core 一起注册、启动和停止。
 - 插件启动时先探测 Core 和 gateway 的健康端点。两者都正常时不调用任何命令；`service status` 的启动开销约 4 秒，不放在快速路径上。
 - 探测失败时，插件读取 `service status --json`：未安装则在用户确认后 `install`；已安装、未运行且不是手动停止则 `start`；手动停止则只显示状态。
 - 服务定义绑定运行环境的绝对路径。升级运行环境后重新执行 `install`；需要数据库迁移时先完成迁移，再启动。
@@ -174,6 +174,7 @@ Core 运行环境复用托管资源生产器（`prepare_managed_resources.py` �
 - 重复启动 DSH、同时运行多个 DSH 进程，服务的主进程不变。
 - 用户手动停止服务后，启动 DSH 不会恢复服务。
 - 卸载后用户的 profile 中没有残留的路由和凭据。
+- 以 DeepSeek 官方端点为上游，经 Responses 路由完成带工具调用的多步回合，回合被采集并能在新会话中召回。
 
 ## 10. 已有的验证证据
 
