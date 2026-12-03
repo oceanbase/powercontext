@@ -1910,7 +1910,7 @@ jobs:
         id: python-env
         with:
           python-version: '3.12'
-          sync-args: '--extra knowledge-base --group knowledge-base-tests'
+          sync-args: '--extra knowledge-base --extra knowledge-base-formats --group knowledge-base-tests'
           save-cache: 'false'
       - name: Save plugin Python downloads
         if: steps.python-env.outputs.cache-hit != 'true'

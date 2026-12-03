@@ -27,6 +27,8 @@ from PIL import Image
 
 from evaluation.knowledge_base.fixtures import OFFICE, SCHEMAS, office, pptx, relationships
 
+pytest.importorskip("defusedxml")
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "plugins" / "knowledge-base"))
 from pc_knowledge_base.parser_contract import (
     ContentError,
