@@ -1,0 +1,35 @@
+docs/zh/docs/operate/deploy-server.md
+  s_471b172c78cd7e::t_f8b6c383e958b1 302-303,325-340,427
+docker/Dockerfile
+  s_471b172c78cd7e::t_7b833ce1657098 34,54
+scripts/ci_docker_smoke.py
+  s_471b172c78cd7e::t_f5447a7dba50d6 31
+  s_471b172c78cd7e::t_0e06c746e7b35e 26,48-50
+  s_471b172c78cd7e::t_241e6331e16129 32-36,55,68,72-73
+  s_471b172c78cd7e::t_bed5c40e968d62 1-25,27-30,37-47,51-54,56-67,69-71,74-175
+.github/workflows/build-docker.yml
+  s_471b172c78cd7e::t_bed5c40e968d62 106,112,114-121,143-144
+docs/en/docs/operate/deploy-server.md
+  s_471b172c78cd7e::t_f8b6c383e958b1 324-325,347-362,449
+docker/README.md
+  s_471b172c78cd7e::t_f8b6c383e958b1 14-15,38-60,72-73
+tests/test_docker_contract.py
+  s_471b172c78cd7e::t_afbbd128c31d7a 36,48-67
+  s_471b172c78cd7e::t_a1b63c3cbf9c4e 68-69
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "6520fbf28f3ef445041dde4a004b4f0804f10182",
+  "prompts": {},
+  "sessions": {
+    "s_471b172c78cd7e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23c36-ca9d-7273-8ff9-652abc201e1c",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "frf12 <rongfeng.frf@antgroup.com>"
+    }
+  }
+}
