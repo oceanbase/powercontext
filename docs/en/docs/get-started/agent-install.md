@@ -1,21 +1,15 @@
 ---
-title: Install with your Agent
-description: Send one message to your coding Agent; it detects the environment, asks a few questions, and installs and checks PowerContext from your answers.
+title: Agent installation guide
+description: Execution instructions for a Coding Agent to detect the environment, choose an installation path, configure PowerContext, and verify memory.
 ---
 
-# Install with your Agent
+# Agent installation guide
 
-Send this message to the coding Agent you use, such as Codex, OpenCode or Claude Code:
-
-```text
-Install PowerContext on this machine by following https://powercontext.oceanbase.io/en/llms.mdx/docs/get-started/agent-install/content.md. Ask me before deciding anything on my behalf, don't guess, and never read or show any of my keys.
-```
-
-The Agent detects the environment, asks you a few questions, then installs, configures, and walks you through the acceptance check. The rest of this page is written for the Agent that performs the installation.
+Execute this guide when the user asks you to install PowerContext. Detect the target environment, ask for decisions that cannot be inferred, then install, configure, and verify the selected path. Ask the user to handle secrets and interactive steps in their own terminal or editor. Use the platform-specific commands for the target environment.
 
 ## Rules
 
-1. **Detect before asking**. Do not ask the user for facts you can detect on the system. Ask only the questions in [step 2](#2-ask-the-user); you can ask them all at once.
+1. **Detect before asking**. Do not ask the user for facts you can detect on the system. Ask only for information you cannot safely establish and decisions the user needs to make; group the questions in [step 2](#2-ask-the-user).
 2. **Do not handle keys**. Never read, print or copy the contents of key files, such as `~/.codex/auth.json` or the API keys in `.env`; only check whether a file exists. When a key is needed, tell the user which line of which file to fill in, and let the user fill it in.
 3. **Confirm before changing things**. Back up an existing configuration file and say what you will change before modifying it. Ask before registering a background service.
 4. **Check every step and stop on failure**. Verify each step against its "Check". When something fails, stop and report the command and its output to the user. Do not work around the failure another way.
@@ -23,21 +17,33 @@ The Agent detects the environment, asks you a few questions, then installs, conf
 
 ## 1. Detect the environment
 
-Run these and record the results; do not ask the user:
+First distinguish the Agent's environment from the environment that will run the Server and Gateway. Use Bash below on Linux, macOS, or inside WSL2, and PowerShell on native Windows. Do not run Bash templates in PowerShell. Record the results without asking the user for facts you can detect. Missing commands or credential files are environment findings, not failed installation steps:
 
 ```bash
 uname -s; uname -m
 getconf GNU_LIBC_VERSION 2>/dev/null || sw_vers -productVersion 2>/dev/null
 for agent in codex opencode claude zcode kimi mcode pi openclaw hermes dsh; do command -v "$agent" >/dev/null && echo "agent: $agent"; done
-test -f "$HOME/.codex/auth.json" && echo "codex login: present"
+pc_codex_home="${CODEX_HOME:-$HOME/.codex}"
+test -f "$pc_codex_home/auth.json" && echo "codex credentials file: present"
 command -v powercontext >/dev/null && powercontext --version
+```
+
+```powershell
+[System.Environment]::OSVersion.VersionString
+$env:PROCESSOR_ARCHITECTURE
+foreach ($agentCommand in @("codex", "opencode", "claude", "zcode", "kimi", "mcode", "pi", "openclaw", "hermes", "dsh")) {
+    if (Get-Command $agentCommand -ErrorAction SilentlyContinue) { "agent: $agentCommand" }
+}
+$pcCodexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $HOME ".codex" }
+if (Test-Path -LiteralPath (Join-Path $pcCodexHome "auth.json") -PathType Leaf) { "codex credentials file: present" }
+if (Get-Command powercontext -ErrorAction SilentlyContinue) { powercontext --version }
 ```
 
 From the results, decide:
 
-- **Whether the platform can run the Gateway:** Linux x86_64 or arm64 with glibc 2.28 or later, or macOS 15 or later. Native Windows, musl systems such as Alpine, and other architectures can only use the [plugin path](#3b-plugin-path). On Windows, tell the user that the Gateway must be installed inside WSL2.
+- **Where the Gateway can run:** native packages cover Linux x86_64 or arm64 with glibc 2.28 or later, and macOS 15 or later on Intel or Apple Silicon. Native Windows and musl systems such as Alpine cannot run these packages. For local Gateway deployment on Windows, follow the [WSL2 instructions](../operate/install-gateway.md#windows), running Core and the provider CLI in that Linux environment; distribution CI does not cover WSL2 host integration. A compatible Windows client can instead connect to a remote Gateway: follow its host guide for the URL, key, and protocol requirements. Without a Gateway, use the [plugin path](#3b-plugin-path).
 - **Installed Agents:** use detected commands as suggestions in step 2. Honor the user's named host even when its CLI is absent from `PATH`: it may be a desktop app, use a custom launcher, or run on another machine. An absent command does not mean the host is unsupported. Ask only for the target or launcher you cannot establish from the environment.
-- **Codex subscription:** `~/.codex/auth.json` exists when the Codex CLI is signed in. Only check that it exists; do not read it.
+- **Codex credentials:** use `CODEX_HOME`, falling back to the current environment's user home plus `.codex`. A present `auth.json` only establishes that a credential file exists, not that a subscription is usable. Codex can also use the OS credential store, so a missing file does not prove it is signed out. The subscription path below requires file credentials accessible to Core and the Gateway. Ask the user to confirm ChatGPT login with `codex login status` in that environment's own terminal and report only the authentication mode and success, not the raw output. Do not read or copy the credential file or change its storage mode automatically. A file on the Windows client does not establish credentials for WSL2 or a remote Gateway. See [Codex credential storage](https://learn.chatgpt.com/docs/auth#credential-storage).
 - **Existing installation:** when PowerContext is already installed, tell the user the version and ask whether to upgrade or keep it before continuing. When the user's Agent already has the PowerContext plugin, note it for step 3a.
 
 Use the host's installation guide and setup target below. Command names and setup targets can differ:
@@ -69,7 +75,7 @@ Ask these questions at once, and state the default for each:
 
    | Condition | Path |
    | --- | --- |
-   | The Agent is Codex or OpenCode, the platform can run the Gateway, and the Codex CLI is signed in | Recommend the [Gateway path](#3a-gateway-path) |
+   | The Agent is Codex or OpenCode, the target environment can run the Gateway, and Codex ChatGPT login and file credentials are confirmed there | Recommend the [Gateway path](#3a-gateway-path) |
    | Another Agent or configuration | Follow the host's [integration guide](../integrations/index.md); for native plugin installation, use the [plugin path](#3b-plugin-path) |
 
    This page's Gateway quick-start configures Codex and OpenCode with a Codex subscription. The Gateway accepts both OpenAI Responses and Chat Completions requests; these two hosts are not its full client list. For other setups, follow [Gateway deployment](../operate/deploy-server.md#gateway-context-injection) and the host-specific instructions, including [DeepSeek Harness](../integrations/dsh.md#leave-prompt-time-context-to-the-gateway) and [Pi](../integrations/pi.md#leave-prompt-time-context-to-the-gateway). Conversation identity, context injection and capture depend on the host, protocol and Core configuration.
@@ -84,7 +90,7 @@ Ask these questions at once, and state the default for each:
 
 ## 3a. Gateway path
 
-In these steps, `<HOME>` is the absolute path of the user's home directory and `<model>` is a model the Codex subscription can use. Read the top-level `model` from `~/.codex/config.toml` as `<model>`; ask the user when the file or the key is missing.
+These Bash steps deploy a local Gateway on Linux or macOS, including Linux inside WSL2. `<HOME>` is the absolute user home in that environment; `<CODEX_HOME>` is the absolute Codex state directory resolved in step 1. `<model>` is a model the Codex subscription can use. Read the top-level `model` from `<CODEX_HOME>/config.toml`; ask the user when the file or key is missing. For an existing remote Gateway, follow the host guide instead of installing locally or choosing credentials from the client machine.
 
 ### Install
 
@@ -117,6 +123,7 @@ Write the following to `<HOME>/powercontext/.env`, replace the values in angle b
 ```dotenv
 POWERCONTEXT_SERVER_HTTP_PORT=17429
 POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL=openai-codex:<model>
+CODEX_HOME='<CODEX_HOME>'
 POWERCONTEXT_SERVER_INFERENCE_PROTECTION='{"mode":"disabled","targets":{"approved-codex":{"endpoint":"https://chatgpt.com/backend-api/codex/responses","model":"<model>","protocol":"openai-responses","allow_streaming":true}}}'
 POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_URL=http://127.0.0.1:8787
 POWERCONTEXT_SERVER_RUNTIME_MEMORY_SCHEDULE_SECONDS=60
@@ -157,7 +164,7 @@ PC_GATEWAY_DEFAULT_SCOPE=<scope_id>
 PC_GATEWAY_INJECTION=on
 PC_GATEWAY_SEDIMENT=on
 PC_GATEWAY_SUBSCRIPTION=codex
-PC_GATEWAY_SUBSCRIPTION_CREDENTIALS=<HOME>/.codex/auth.json
+PC_GATEWAY_SUBSCRIPTION_CREDENTIALS='<CODEX_HOME>/auth.json'
 PC_GATEWAY_UPSTREAM_PROFILE=approved-codex
 ```
 
@@ -223,7 +230,7 @@ launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/io.oceanbase.powercont
 
 ### Connect Codex
 
-Write the following to `~/.codex/powercontext-gateway.config.toml`. It is a separate file and leaves the user's existing Codex configuration unchanged:
+Write the following to `<CODEX_HOME>/powercontext-gateway.config.toml`. It is a separate file and leaves the user's existing Codex configuration unchanged:
 
 ```toml
 model = "<model>"
@@ -241,6 +248,7 @@ After the user agrees, create the launch script `~/.local/bin/codex-pc` and run 
 ```sh
 #!/bin/sh
 # Codex through the PowerContext gateway; the gateway owns prompt-time context.
+export CODEX_HOME='<CODEX_HOME>'
 export PC_GATEWAY_KEY=local
 export POWERCONTEXT_CODEX_PROMPT_RECALL=false
 export POWERCONTEXT_CODEX_CAPTURE_PROMPTS=false
@@ -283,9 +291,9 @@ exec opencode "$@"
 
 ## 3b. Plugin path
 
-Use this for other Agents, or when the Gateway is not used. Follow the steps in the [Quickstart](https://powercontext.oceanbase.io/en/llms.mdx/docs/get-started/quickstart/content.md), with these notes:
+Use this for other Agents, or when the Gateway is not used. Follow the [manual installation steps](https://powercontext.oceanbase.io/en/llms.mdx/docs/get-started/quickstart/content.md#install-manually), without returning to the Agent installation option, with these notes:
 
-- The install command is `curl -fsSL https://powercontext.oceanbase.io/install.sh | bash`.
+- Use the macOS/Linux or Windows installer from those steps, matching the target operating system and shell.
 - **The setup wizard is interactive, and an Agent cannot operate it**. Ask the user to run `powercontext config init --language en --output .env` in their own terminal. In Claude Code and Codex, the user can type `! powercontext config init --language en --output .env` to run it directly. Tell the user what to choose from the step 2 answers: SQLite for storage, "Only on this machine" for the usage scenario, and full memory capabilities or basic memory according to question 3.
 - In the Agent connection step, choose the host only if the wizard offers it. For MiniMax, Kimi Code, ZCode, or another host without a connection-file option, choose **Finish Agent configuration**, confirm continuing without generated Agent configuration, and save the Server configuration. A missing wizard option does not mean a missing integration.
 - The Quickstart registers the personal service with `powercontext service install`, so the Server starts at login.

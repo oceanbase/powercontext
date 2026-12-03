@@ -1,21 +1,15 @@
 ---
-title: 让 Agent 帮你安装
-description: 把一段话发给 Coding Agent，由它检测环境、询问几个问题，并按回答安装和验收 PowerContext。
+title: Agent 安装指南
+description: 供 Coding Agent 执行的环境检测、安装路径选择、PowerContext 配置与记忆验收流程。
 ---
 
-# 让 Agent 帮你安装
+# Agent 安装指南
 
-把下面这段话发给你正在使用的 Coding Agent，例如 Codex、OpenCode 或 Claude Code：
-
-```text
-按照 https://powercontext.oceanbase.io/zh/llms.mdx/docs/get-started/agent-install/content.md 在这台机器上安装 PowerContext。需要我决定的事先问我，不要猜；不要读取或显示我的任何密钥。
-```
-
-Agent 会先检测环境，再问你几个问题，然后安装、配置并带你完成验收。以下内容写给执行安装的 Agent。
+收到用户安装 PowerContext 的请求后，按本页执行。先检测目标环境，询问无法推断的选择，再按所选路径安装、配置和验收。需要密钥或交互操作时，请用户在自己的终端或编辑器中完成。命令使用目标环境对应的平台版本。
 
 ## 执行规则
 
-1. **先检测，再提问**。能从系统中检测到的事实不要问用户；只问[第 2 步](#2-询问用户)列出的问题，可以一次问完。
+1. **先检测，再提问**。能从系统中检测到的事实不要问用户；只询问无法安全确定的信息和需要用户决定的事项，[第 2 步](#2-询问用户)列出的问题可以一次问完。
 2. **不接触密钥**。不读取、不打印、不复制密钥文件的内容，例如 `~/.codex/auth.json` 和 `.env` 中的 API key；只检查文件是否存在。需要密钥时，告诉用户写入哪个文件的哪一行，由用户自己填写。
 3. **改动前先确认**。修改用户已有的配置文件前先备份，并说明要改什么；注册后台服务前征得同意。
 4. **逐步检查，失败就停**。每一步都按"检查"核对结果。失败时停下，向用户报告执行的命令和输出，不要换一种方式绕过。
@@ -23,21 +17,33 @@ Agent 会先检测环境，再问你几个问题，然后安装、配置并带�
 
 ## 1. 检测环境
 
-依次执行，记录结果，不需要询问用户：
+先区分 Agent 当前所在环境与 Server、Gateway 将要运行的环境。Linux、macOS 或 WSL2 内使用下面的 Bash 命令，原生 Windows 使用 PowerShell。不要在 PowerShell 中执行 Bash 模板。记录结果，不要询问能够检测到的事实。未发现命令或凭据文件是环境检测结果，不算安装步骤失败：
 
 ```bash
 uname -s; uname -m
 getconf GNU_LIBC_VERSION 2>/dev/null || sw_vers -productVersion 2>/dev/null
 for agent in codex opencode claude zcode kimi mcode pi openclaw hermes dsh; do command -v "$agent" >/dev/null && echo "agent: $agent"; done
-test -f "$HOME/.codex/auth.json" && echo "codex login: present"
+pc_codex_home="${CODEX_HOME:-$HOME/.codex}"
+test -f "$pc_codex_home/auth.json" && echo "codex credentials file: present"
 command -v powercontext >/dev/null && powercontext --version
+```
+
+```powershell
+[System.Environment]::OSVersion.VersionString
+$env:PROCESSOR_ARCHITECTURE
+foreach ($agentCommand in @("codex", "opencode", "claude", "zcode", "kimi", "mcode", "pi", "openclaw", "hermes", "dsh")) {
+    if (Get-Command $agentCommand -ErrorAction SilentlyContinue) { "agent: $agentCommand" }
+}
+$pcCodexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $HOME ".codex" }
+if (Test-Path -LiteralPath (Join-Path $pcCodexHome "auth.json") -PathType Leaf) { "codex credentials file: present" }
+if (Get-Command powercontext -ErrorAction SilentlyContinue) { powercontext --version }
 ```
 
 据此判断：
 
-- **平台能否运行网关**：Linux x86_64 或 arm64 且 glibc 2.28 以上，或 macOS 15 以上。Windows 原生环境、musl 系统（如 Alpine）和其他架构只能走[插件路径](#3b-插件路径)。在 Windows 上运行时，告诉用户网关需要在 WSL2 中安装。
+- **网关运行位置**：原生包覆盖 Linux x86_64 或 arm64 且 glibc 2.28 以上，以及 macOS 15 以上的 Intel 或 Apple Silicon。原生 Windows 和 Alpine 等 musl 系统不能运行这些包。Windows 本机部署网关时，按 [WSL2 说明](../operate/install-gateway.md#windows)操作，Core 和提供方 CLI 也在该 Linux 环境中运行；分发 CI 尚未覆盖 WSL2 宿主集成。兼容的 Windows 客户端也可以连接远程网关，按宿主指南配置地址、Key 和协议。不使用网关时走[插件路径](#3b-插件路径)。
 - **已安装的 Agent**：把检测到的命令作为第 2 步的建议。用户已指定宿主时，即使它的 CLI 不在 `PATH` 中，也应按该宿主继续核对：它可能是桌面应用、使用自定义启动器，或运行在另一台机器上。缺少命令不表示宿主不受支持。只询问无法从环境确定的目标或启动器信息。
-- **Codex 订阅**：`~/.codex/auth.json` 存在表示 Codex CLI 已登录。只检查是否存在，不要读取。
+- **Codex 凭据**：优先使用 `CODEX_HOME`，未设置时使用当前环境的用户主目录加 `.codex`。`auth.json` 存在只说明发现了凭据文件，不能证明订阅可用；Codex 也可以使用系统凭据库，因此缺少文件不代表未登录。下方的订阅路径要求 Core 和 Gateway 能访问文件凭据。请用户在该环境自己的终端用 `codex login status` 确认 ChatGPT 登录，只回报认证方式与是否成功，不粘贴原始输出。不要读取或复制凭据文件，也不要自动改变凭据存储方式。Windows 客户端的文件不能代表 WSL2 或远程网关的凭据。详见 [Codex 凭据存储](https://learn.chatgpt.com/docs/auth#credential-storage)。
 - **已有安装**：已经装有 PowerContext 时，先告诉用户版本，询问是升级还是保留，再继续。用户的 Agent 已经装有 PowerContext 插件时，记下来，第 3a 步要处理。
 
 按下表选择宿主指南和 setup 目标。启动命令与 setup 目标名称可能不同：
@@ -69,7 +75,7 @@ Kimi Code 和 MiniMax Code 为实验性接入，版本与连接限制见各自�
 
    | 条件 | 路径 |
    | --- | --- |
-   | Agent 是 Codex 或 OpenCode，平台能运行网关，Codex CLI 已登录 | 推荐[网关路径](#3a-网关路径) |
+   | Agent 是 Codex 或 OpenCode，目标环境能运行网关，且已在该环境确认 Codex 的 ChatGPT 登录与文件凭据 | 推荐[网关路径](#3a-网关路径) |
    | 其他 Agent 或配置 | 按宿主的[集成指南](../integrations/index.md)操作；安装原生插件时使用[插件路径](#3b-插件路径) |
 
    本页的网关快捷示例使用 Codex 订阅接入 Codex 和 OpenCode。网关接受 OpenAI Responses 和 Chat Completions 两种接口的请求，这两个宿主并非完整的客户端列表。其他配置请按[网关部署说明](../operate/deploy-server.md#网关上下文注入)和宿主专用指南操作，包括 [DeepSeek Harness](../integrations/dsh.md#把提示词时上下文交给-gateway) 和 [Pi](../integrations/pi.md#把提示词时上下文交给-gateway)。会话标识、上下文注入和采集取决于宿主、协议和 Core 配置。
@@ -84,7 +90,7 @@ Kimi Code 和 MiniMax Code 为实验性接入，版本与连接限制见各自�
 
 ## 3a. 网关路径
 
-以下步骤中，`<HOME>` 指用户主目录的绝对路径，`<model>` 是 Codex 订阅可用的模型名。读取 `~/.codex/config.toml` 顶层的 `model` 作为 `<model>`；文件或该项不存在时询问用户。
+以下 Bash 步骤用于在 Linux 或 macOS 本机部署网关，包括 WSL2 内的 Linux。`<HOME>` 指该环境中用户主目录的绝对路径；`<CODEX_HOME>` 是第 1 步确定的 Codex 状态目录绝对路径。`<model>` 是 Codex 订阅可用的模型名。读取 `<CODEX_HOME>/config.toml` 顶层的 `model`；文件或该项不存在时询问用户。使用已有远程网关时，按宿主指南操作，不要在客户端安装本机网关或选用客户端机器上的凭据。
 
 ### 安装
 
@@ -117,6 +123,7 @@ mkdir -p "$HOME/powercontext"
 ```dotenv
 POWERCONTEXT_SERVER_HTTP_PORT=17429
 POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL=openai-codex:<model>
+CODEX_HOME='<CODEX_HOME>'
 POWERCONTEXT_SERVER_INFERENCE_PROTECTION='{"mode":"disabled","targets":{"approved-codex":{"endpoint":"https://chatgpt.com/backend-api/codex/responses","model":"<model>","protocol":"openai-responses","allow_streaming":true}}}'
 POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_URL=http://127.0.0.1:8787
 POWERCONTEXT_SERVER_RUNTIME_MEMORY_SCHEDULE_SECONDS=60
@@ -157,7 +164,7 @@ PC_GATEWAY_DEFAULT_SCOPE=<scope_id>
 PC_GATEWAY_INJECTION=on
 PC_GATEWAY_SEDIMENT=on
 PC_GATEWAY_SUBSCRIPTION=codex
-PC_GATEWAY_SUBSCRIPTION_CREDENTIALS=<HOME>/.codex/auth.json
+PC_GATEWAY_SUBSCRIPTION_CREDENTIALS='<CODEX_HOME>/auth.json'
 PC_GATEWAY_UPSTREAM_PROFILE=approved-codex
 ```
 
@@ -223,7 +230,7 @@ launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/io.oceanbase.powercont
 
 ### 接入 Codex
 
-在 `~/.codex/powercontext-gateway.config.toml` 写入以下内容。这是一个单独的配置文件，不影响用户原有的 Codex 配置：
+在 `<CODEX_HOME>/powercontext-gateway.config.toml` 写入以下内容。这是一个单独的配置文件，不影响用户原有的 Codex 配置：
 
 ```toml
 model = "<model>"
@@ -241,6 +248,7 @@ env_key = "PC_GATEWAY_KEY"
 ```sh
 #!/bin/sh
 # Codex through the PowerContext gateway; the gateway owns prompt-time context.
+export CODEX_HOME='<CODEX_HOME>'
 export PC_GATEWAY_KEY=local
 export POWERCONTEXT_CODEX_PROMPT_RECALL=false
 export POWERCONTEXT_CODEX_CAPTURE_PROMPTS=false
@@ -283,9 +291,9 @@ exec opencode "$@"
 
 ## 3b. 插件路径
 
-适用于其他 Agent，或者不使用网关的情况。按[快速开始](https://powercontext.oceanbase.io/zh/llms.mdx/docs/get-started/quickstart/content.md)的步骤执行，并注意：
+适用于其他 Agent，或者不使用网关的情况。直接按[手动安装步骤](https://powercontext.oceanbase.io/zh/llms.mdx/docs/get-started/quickstart/content.md#手动安装)执行，不要回到“让 Agent 安装”的入口，并注意：
 
-- 安装命令为 `curl -fsSL https://powercontext.oceanbase.io/install.sh | bash`。
+- 使用其中对应 macOS/Linux 或 Windows 的安装器，匹配目标操作系统和 Shell。
 - **配置向导是交互界面，Agent 无法代为操作**。请用户在自己的终端运行 `powercontext config init --language zh --output .env`。在 Claude Code 和 Codex 中，用户可以输入 `! powercontext config init --language zh --output .env` 直接运行。告诉用户根据第 2 步的回答如何选择：存储选 SQLite，使用场景选"只在当前机器"，记忆能力按第 3 题选择"完整记忆能力"或"基础记忆"。
 - 在 Agent 连接步骤中，只有向导提供了该宿主选项时才选择它。MiniMax、Kimi Code、ZCode 或其他没有连接文件选项的宿主，选择**结束 Agent 配置**，确认不生成 Agent 配置并继续，保存 Server 配置。向导缺少选项不等于没有集成。
 - 快速开始用 `powercontext service install` 注册个人服务，Server 会在登录后自动启动。
