@@ -18,8 +18,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import multiprocessing
 import re
+import socket
+import struct
 import sys
 import time
 import traceback as traceback_module
@@ -30,8 +31,9 @@ from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
-from multiprocessing.context import SpawnProcess
+from multiprocessing.context import SpawnProcess, get_spawning_popen
 from multiprocessing.process import BaseProcess
+from multiprocessing.reduction import ForkingPickler
 from random import SystemRandom
 from typing import Literal, Protocol
 from uuid import uuid4
@@ -176,22 +178,58 @@ class ArtifactProcessingBinding:
             CronTrigger.from_crontab(self.cron, timezone=ZoneInfo(self.timezone))
 
 
-class _WorkerResultSender(Protocol):
-    """The child's end of the result pipe; POSIX yields `Connection`, Windows `PipeConnection`."""
-
-    def send(self, obj: object, /) -> None: ...
-
-    def close(self) -> None: ...
+_RESULT_LENGTH = struct.Struct("!Q")
+_RESULT_READ_SIZE = 64 * 1024
 
 
-class _WorkerResultReceiver(Protocol):
-    """The owner's end of the result pipe; POSIX yields `Connection`, Windows `PipeConnection`."""
+class _WorkerResultSender:
+    """Write one framed report over the private socket shared with the parent."""
 
-    def poll(self) -> bool: ...
+    def __init__(self, channel: socket.socket) -> None:
+        self._channel = channel
+        self._channel.setblocking(True)
 
-    def recv(self) -> object: ...
+    @override
+    def __reduce__(self) -> tuple[object, tuple[object, ...]]:
+        if sys.platform == "win32":
+            popen = get_spawning_popen()
+            if popen is None:
+                raise RuntimeError("Worker results are shared only during spawn")  # noqa: TRY003
+            # Share directly with the spawned process. The default Windows
+            # socket reducer retains a writer in the parent's resource sharer
+            # until the child unpickles it, which it may never get to do.
+            return _restore_worker_result_sender, (self._channel.share(popen.pid),)
+        return type(self), (self._channel,)
 
-    def close(self) -> None: ...
+    def send(self, result: object) -> None:
+        payload = ForkingPickler.dumps(result)
+        self._channel.sendall(_RESULT_LENGTH.pack(len(payload)))
+        self._channel.sendall(payload)
+
+    def close(self) -> None:
+        self._channel.close()
+
+
+if sys.platform == "win32":
+
+    def _restore_worker_result_sender(shared: bytes) -> _WorkerResultSender:
+        return _WorkerResultSender(socket.fromshare(shared))
+
+
+async def _read_worker_result(channel: socket.socket) -> object:
+    loop = asyncio.get_running_loop()
+
+    async def read_exactly(size: int) -> bytearray:
+        data = bytearray()
+        while len(data) < size:
+            chunk = await loop.sock_recv(channel, min(size - len(data), _RESULT_READ_SIZE))
+            if not chunk:
+                raise EOFError
+            data.extend(chunk)
+        return data
+
+    (size,) = _RESULT_LENGTH.unpack(await read_exactly(_RESULT_LENGTH.size))
+    return ForkingPickler.loads(await read_exactly(size))
 
 
 @dataclass(slots=True)
@@ -252,8 +290,9 @@ class SpawnArtifactProcessingWorkerLauncher:
             initializer = self._initializer
             if isinstance(initializer, WorkerInitializerPreparation):
                 initializer = launch_resources.enter_context(initializer.prepare())
-            context = multiprocessing.get_context("spawn")
-            receiver, sender = context.Pipe(duplex=False)
+            receiver, child_socket = socket.socketpair()
+            receiver.setblocking(False)
+            sender = _WorkerResultSender(child_socket)
             entrypoint = self._entrypoint
             if self._entrypoint_wrapper is not None:
                 with suppress(Exception):
@@ -261,8 +300,8 @@ class SpawnArtifactProcessingWorkerLauncher:
             process = _OwnedSpawnProcess(
                 target=_run_spawned_worker,
                 args=(
-                    sender,
                     entrypoint,
+                    sender,
                     assignment,
                     initializer,
                     self._collect_model_usage,
@@ -300,7 +339,7 @@ async def _cleanup_cancelled_spawn_start(
     start_task: asyncio.Task[None],
     process: BaseProcess,
     owner: _SpawnStartOwner,
-    receiver: _WorkerResultReceiver,
+    receiver: socket.socket,
     sender: _WorkerResultSender,
 ) -> None:
     """Own and reap a partially-started child before cancellation returns."""
@@ -327,7 +366,7 @@ async def _complete_cleanup(cleanup_task: asyncio.Task[None]) -> None:
 
 async def _cleanup_failed_spawn_start(
     owner: _SpawnStartOwner,
-    receiver: _WorkerResultReceiver,
+    receiver: socket.socket,
     sender: _WorkerResultSender,
 ) -> None:
     """Terminate a child whose Popen exists but was never published by BaseProcess."""
@@ -358,23 +397,25 @@ def _wait_for_spawn_popen_exit(popen: SpawnPopen, timeout_seconds: float) -> Non
 
 
 class _SpawnedWorkerHandle:
-    def __init__(self, process: BaseProcess, receiver: _WorkerResultReceiver) -> None:
+    def __init__(self, process: BaseProcess, receiver: socket.socket) -> None:
         self._process = process
         self._receiver = receiver
-        # The pipe must be drained concurrently with reaping. Reserve both
-        # threads for this child so neither wait can delay another launch.
-        self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix=process.name)
+        # Reaping has its own thread so it cannot starve another launch.
+        # Result reads use cancellable event-loop I/O, not executor threads.
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix=process.name)
         self._closed = False
         self._close_lock = asyncio.Lock()
         self._join_future: asyncio.Future[None] | None = None
-        self._result_future: asyncio.Future[object] | None = None
+        self._result_future: asyncio.Task[object] | None = None
 
     async def wait(self) -> ArtifactProcessingWorkerCompletion:
         join = self._start_join()
         if self._result_future is None:
-            self._result_future = asyncio.get_running_loop().run_in_executor(self._executor, self._receiver.recv)
-        # Drain the report before awaiting join: send() can block on a full pipe.
-        # Leaving wait() must not cancel the read that termination also owns.
+            self._result_future = asyncio.create_task(
+                _read_worker_result(self._receiver), name=f"{self._process.name}-result"
+            )
+        # Drain the report before awaiting join: the worker can block sending a large report.
+        # Leaving wait() does not transfer cleanup ownership or cancel an in-progress read.
         await asyncio.wait((self._result_future,))
         try:
             result = self._result_future.result()
@@ -415,10 +456,13 @@ class _SpawnedWorkerHandle:
                 self._process.kill()
             await asyncio.shield(self._start_join())
             if self._result_future is not None:
-                # Exiting during send may leave a truncated report. Wait for the
-                # reader to finish before closing its connection.
+                # After reaping, a completion can no longer be used on this
+                # path. Abort the read even if a writer is still open or left
+                # a partial report, then close the socket after I/O stops.
+                self._result_future.cancel()
                 await asyncio.wait((self._result_future,))
-                self._result_future.exception()
+                if not self._result_future.cancelled():
+                    self._result_future.exception()
             self._close_resources()
 
     def _start_join(self) -> asyncio.Future[None]:
@@ -1966,8 +2010,8 @@ class ArtifactProcessingSupervisors:
 
 
 def _run_spawned_worker(
-    sender: _WorkerResultSender,
     entrypoint: WorkerEntrypoint,
+    sender: _WorkerResultSender,
     assignment: ArtifactProcessingWorkAssignment,
     initializer: Callable[[], None] | None = None,
     collect_model_usage: bool = False,

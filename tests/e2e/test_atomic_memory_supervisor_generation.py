@@ -265,7 +265,8 @@ def test_slow_worker_leaves_executor_available_for_profile(tmp_path, monkeypatch
                 artifact_processing_families=("memory", "profile"),
                 generation_concurrency=1,
                 memory_max_workers=1,
-                memory_worker_timeout_seconds=90,
+                # Keep the worker deadline above startup plus the Profile checks.
+                memory_worker_timeout_seconds=300,
                 profile_max_workers=1,
                 profile_worker_timeout_seconds=60,
                 atomic_memory_related_mode="fts",

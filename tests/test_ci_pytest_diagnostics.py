@@ -72,17 +72,22 @@ def test_worker_timeout_retains_live_wait_before_cleanup(pytester, monkeypatch):
         import asyncio
         import multiprocessing
         import os
+        import socket
 
         from powercontext.builtin.runtime.artifact_processing import (
             ArtifactProcessingWorkerCompletion,
             _SpawnedWorkerHandle,
+            _WorkerResultSender,
         )
         from tests.e2e.worker_timeout_diagnostics import record_worker_timeout
 
         def complete_when_released(release, result):
-            with release, result:
-                release.recv()
-                result.send(ArtifactProcessingWorkerCompletion())
+            with release:
+                try:
+                    release.recv()
+                    result.send(ArtifactProcessingWorkerCompletion())
+                finally:
+                    result.close()
 
         def test_timeout(request, tmp_path):
             original = []
@@ -90,7 +95,9 @@ def test_worker_timeout_retains_live_wait_before_cleanup(pytester, monkeypatch):
             async def scenario():
                 context = multiprocessing.get_context("spawn")
                 release_reader, release_writer = context.Pipe(duplex=False)
-                result_reader, result_writer = context.Pipe(duplex=False)
+                result_reader, result_socket = socket.socketpair()
+                result_reader.setblocking(False)
+                result_writer = _WorkerResultSender(result_socket)
                 process = context.Process(
                     target=complete_when_released,
                     args=(release_reader, result_writer),
@@ -151,7 +158,7 @@ def test_worker_timeout_retains_live_wait_before_cleanup(pytester, monkeypatch):
     assert re.search(r"parent_pid=\d+", snapshot)
     assert "name=diagnostic-worker" in snapshot
     assert re.search(r"executor threads=(?:\d+|unknown) queued=(?:\d+|unknown)", snapshot)
-    assert "worker_executor_threads=2" in snapshot
+    assert "worker_executor_threads=1" in snapshot
     assert "closed=False" in snapshot
     assert "close_lock_locked=False" in snapshot
     assert "cached_returncode=unknown" in snapshot
