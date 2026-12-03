@@ -69,6 +69,7 @@ struct Peers {
     sent: Mutex<Vec<(HeaderMap, Bytes)>>,
     checks: Mutex<Vec<Value>>,
     check_headers: Mutex<Vec<HeaderMap>>,
+    send_verdict_overrides: Mutex<VecDeque<Value>>,
     queries: Mutex<Vec<Value>>,
     prepares: Mutex<Vec<Value>>,
     fixed_preparation: Mutex<bool>,
@@ -136,7 +137,7 @@ async fn check(
         )
             .into_response();
     }
-    Json(json!({
+    let mut verdict = json!({
         "schema": "powercontext.context-check.v1", "phase": phase,
         "decision": match peers.deny {
             Some((denied_phase, decision)) if denied_phase == phase => decision,
@@ -151,8 +152,15 @@ async fn check(
         "binding": format!("test-{phase}"),
         "target_endpoint": if phase == "before_send" && resolve_target { Some(endpoint) } else { None },
         "target_protocol": if phase == "before_send" && resolve_target { Some(if is_responses { "openai-responses" } else { "openai-chat" }) } else { None }
-    }))
-    .into_response()
+    });
+    if phase == "before_send" {
+        if let Some(fields) = peers.send_verdict_overrides.lock().unwrap().pop_front() {
+            for (name, value) in fields.as_object().unwrap() {
+                verdict[name] = value.clone();
+            }
+        }
+    }
+    Json(verdict).into_response()
 }
 
 const PREPARED_BLOCK: &str = "Recall: température";
@@ -3034,5 +3042,166 @@ async fn compatible_proxy_modes_preserve_model_requests_and_released_responses()
             assert!(proxied.is_empty(), "{mode}");
         }
         proxy_server.abort();
+    }
+}
+
+#[tokio::test]
+async fn required_target_verdict_errors_never_fall_back_to_gateway_urls() {
+    for format in ["chat", "responses"] {
+        for failure in ["initial_missing", "initial_protocol", "retry_missing"] {
+            let local = Arc::new(Peers {
+                replies: Mutex::new(
+                    vec![Reply::fixture(&format!("fantasy_{format}_simple"), 0)].into(),
+                ),
+                ..Default::default()
+            });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let route = if format == "chat" {
+                "chat/completions"
+            } else {
+                "responses"
+            };
+            let local_url = format!("http://{}/v1/{route}", listener.local_addr().unwrap());
+            let app = Router::new().fallback(upstream).with_state(local.clone());
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let gateway = Gateway::start_with_binding(
+                vec![Reply::fixture(&format!("fantasy_{format}_simple"), 0)],
+                None,
+                &[
+                    ("PC_GATEWAY_UPSTREAM_URL_CHAT", &local_url),
+                    ("PC_GATEWAY_UPSTREAM_URL_RESPONSES", &local_url),
+                    ("PC_GATEWAY_MAX_ATTEMPTS", "2"),
+                    ("PC_GATEWAY_STEERING", "off"),
+                ],
+                true,
+                true,
+                true,
+            )
+            .await;
+            let mut overrides = vec![];
+            if failure == "retry_missing" {
+                let refused = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                let refused_url = format!("http://{}/v1/{route}", refused.local_addr().unwrap());
+                drop(refused);
+                overrides.push(json!({"target_endpoint":refused_url}));
+            }
+            overrides.push(if failure == "initial_protocol" {
+                json!({"target_protocol":"unsupported-protocol"})
+            } else {
+                json!({"target_endpoint":null, "target_protocol":null})
+            });
+            *gateway.peers.send_verdict_overrides.lock().unwrap() = overrides.into();
+            let response = gateway.post(route, &request(format, "simple", true)).await;
+            assert_eq!(
+                response.status(),
+                reqwest::StatusCode::SERVICE_UNAVAILABLE,
+                "{format}: {failure}"
+            );
+            assert!(!response.headers().contains_key("x-pc-degraded"));
+            assert_eq!(
+                response.json::<Value>().await.unwrap()["decision"],
+                "gate_paused"
+            );
+            assert!(
+                local.sent.lock().unwrap().is_empty(),
+                "{format}: {failure}: local fallback"
+            );
+            assert!(
+                gateway.peers.sent.lock().unwrap().is_empty(),
+                "{format}: {failure}: unapproved Core destination"
+            );
+            let checks = gateway.peers.checks.lock().unwrap();
+            assert_eq!(checks.len(), if failure == "retry_missing" { 2 } else { 1 });
+            assert!(checks.iter().all(|check| check["phase"] == "before_send"));
+            assert!(gateway
+                .peers
+                .check_headers
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|headers| headers["x-powercontext-resolve-target"] == "true"));
+            server.abort();
+        }
+    }
+}
+
+#[tokio::test]
+async fn required_retry_uses_fresh_core_target_and_release_binding() {
+    for format in ["chat", "responses"] {
+        let reply = Reply::fixture(&format!("fantasy_{format}_simple"), 0);
+        let expected_body = reply.body.clone();
+        let local = Arc::new(Peers {
+            replies: Mutex::new(
+                vec![Reply::fixture(&format!("fantasy_{format}_simple"), 0)].into(),
+            ),
+            ..Default::default()
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let route = if format == "chat" {
+            "chat/completions"
+        } else {
+            "responses"
+        };
+        let local_url = format!("http://{}/v1/{route}", listener.local_addr().unwrap());
+        let app = Router::new().fallback(upstream).with_state(local.clone());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let gateway = Gateway::start_with_binding(
+            vec![reply],
+            None,
+            &[
+                ("PC_GATEWAY_UPSTREAM_URL_CHAT", &local_url),
+                ("PC_GATEWAY_UPSTREAM_URL_RESPONSES", &local_url),
+                ("PC_GATEWAY_MAX_ATTEMPTS", "2"),
+                ("PC_GATEWAY_STEERING", "off"),
+            ],
+            true,
+            true,
+            true,
+        )
+        .await;
+        let refused = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let refused_url = format!("http://{}/v1/{route}", refused.local_addr().unwrap());
+        drop(refused);
+        *gateway.peers.send_verdict_overrides.lock().unwrap() = vec![
+            json!({"target_endpoint":refused_url, "binding":"first-refused-binding"}),
+            json!({"binding":"retry-approved-binding"}),
+        ]
+        .into();
+        let mut body = request(format, "simple", true);
+        // Chat forwards streaming upstream responses; this test uses JSON for both protocols.
+        if format == "chat" {
+            body["stream"] = json!(false);
+            body.as_object_mut().unwrap().remove("stream_options");
+        }
+        let response = gateway.post(route, &body).await;
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        assert!(!response.headers().contains_key("x-pc-degraded"));
+        if format == "responses" {
+            released_responses(response, &expected_body, true).await;
+            body["stream"] = json!(false);
+        } else {
+            assert_eq!(response.bytes().await.unwrap().as_ref(), expected_body);
+        }
+        assert!(local.sent.lock().unwrap().is_empty());
+        let sent = gateway.peers.sent.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0["authorization"], "Bearer provider-test-key");
+        assert_eq!(serde_json::from_slice::<Value>(&sent[0].1).unwrap(), body);
+        let checks = gateway.peers.checks.lock().unwrap();
+        assert_eq!(checks.len(), 3);
+        assert_eq!(checks[0]["phase"], "before_send");
+        assert_eq!(checks[1]["phase"], "before_send");
+        assert_eq!(checks[0]["payload"]["body"], checks[1]["payload"]["body"]);
+        assert_eq!(checks[2]["phase"], "before_release");
+        assert_eq!(checks[2]["request_binding"], "retry-approved-binding");
+        assert_eq!(
+            checks[2]["payload"]["body"].as_str().unwrap().as_bytes(),
+            expected_body
+        );
+        let headers = gateway.peers.check_headers.lock().unwrap();
+        assert!(headers[0].contains_key("x-powercontext-resolve-target"));
+        assert!(headers[1].contains_key("x-powercontext-resolve-target"));
+        assert!(!headers[2].contains_key("x-powercontext-resolve-target"));
+        server.abort();
     }
 }
