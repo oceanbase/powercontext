@@ -538,8 +538,9 @@ The same rules apply wherever a plugin directory is read directly instead of thr
 `powercontext source-agent` on a device and the archive commands' check of plugin declarations. Ignored entries are still
 on disk there, so two cases fail at load, as they do on Server: the pages' entry file lies under an ignored entry or is
 itself ignored, or `plugin.py` uses a module from an ignored entry while it is imported. An invalid `.pluginignore` is
-refused before any plugin code runs. An import deferred to run time cannot be detected at load: it succeeds on a device
-and fails in a Server snapshot.
+refused before any plugin code runs. Only modules brought in by this import of `plugin.py` count, so tests kept in an
+ignored directory can load the plugin next to them. An import deferred to run time cannot be detected at load: it
+succeeds on a device and fails in a Server snapshot.
 
 ## Update plugins
 

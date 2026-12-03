@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib
 import time
 from types import SimpleNamespace
 from typing import Any, cast
@@ -277,6 +278,15 @@ def test_a_directory_loaded_without_a_snapshot_cannot_use_what_it_ignores(tmp_pa
         load_plugin(importing)
     assert str(refused.value) == "plugin.py imports from scan_ignored_helpers, which .pluginignore ignores"
 
+    # A directory without __init__.py is importable too, and just as absent from a snapshot.
+    spanning = write_plugin(tmp_path, "spanning", "import scan_ignored_extras\n" + setup)
+    (spanning / "scan_ignored_extras").mkdir()
+    (spanning / "scan_ignored_extras" / "data.json").write_text("{}", encoding="utf-8")
+    (spanning / ".pluginignore").write_text("scan_ignored_extras\n", encoding="utf-8")
+    with pytest.raises(PluginConfigError) as refused:
+        load_plugin(spanning)
+    assert str(refused.value) == "plugin.py imports from scan_ignored_extras, which .pluginignore ignores"
+
     # An invalid ignore file is refused before any plugin code runs.
     ran = tmp_path / "ran"
     early = write_plugin(tmp_path, "early", f"from pathlib import Path\nPath({str(ran)!r}).write_text('')\n" + setup)
@@ -285,6 +295,21 @@ def test_a_directory_loaded_without_a_snapshot_cannot_use_what_it_ignores(tmp_pa
         load_plugin(early)
     assert str(refused.value) == ".pluginignore line 1 is not the name of a top-level entry"
     assert not ran.exists()
+
+
+def test_tests_kept_in_an_ignored_directory_can_load_their_own_plugin(tmp_path, monkeypatch):
+    from powercontext.builtin.plugins.manifest import load_plugin
+    from tests.plugin_support import write_plugin
+
+    directory = write_plugin(tmp_path, "tested", "async def setup(ctx):\n    return object()\n")
+    (directory / "scan_ignored_suite").mkdir()
+    (directory / "scan_ignored_suite" / "test_tested.py").write_text("", encoding="utf-8")
+    (directory / ".pluginignore").write_text("scan_ignored_suite/\n", encoding="utf-8")
+    # A test runner has imported the test module by the time the test loads the plugin next to it.
+    monkeypatch.syspath_prepend(str(directory))
+    importlib.import_module("scan_ignored_suite.test_tested")
+
+    assert load_plugin(directory)[0].name == "tested"
 
 
 @pytest.mark.parametrize(

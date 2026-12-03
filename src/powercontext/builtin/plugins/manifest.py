@@ -192,15 +192,22 @@ def load_module(directory: Path, name: str) -> ModuleType:
     # Plugins may import sibling modules from their own directory.
     if str(root) not in sys.path:
         sys.path.insert(0, str(root))
+    before = set(sys.modules)
     spec.loader.exec_module(module)
     # A version snapshot holds no ignored entries, so importing from one fails there. A directory loaded as it is,
-    # as on a device, still has them on disk; refusing the import here keeps the two from disagreeing.
+    # as on a device, still has them on disk; refusing the import here keeps the two from disagreeing. Only what
+    # this import brought in counts: tests kept in an ignored directory are already imported when they load the plugin.
+    imported = [loaded for key, loaded in list(sys.modules.items()) if key not in before]
     for entry in sorted(ignored):
-        for loaded in list(sys.modules.values()):
-            origin = getattr(loaded, "__file__", None)
-            if origin is not None and Path(origin).is_relative_to(root / entry):
-                raise PluginConfigError(f"{ENTRY_FILE} imports from {entry}, which {IGNORE_FILE} ignores")  # noqa: TRY003
+        if any(_is_inside(loaded, root / entry) for loaded in imported):
+            raise PluginConfigError(f"{ENTRY_FILE} imports from {entry}, which {IGNORE_FILE} ignores")  # noqa: TRY003
     return module
+
+
+def _is_inside(module: ModuleType, location: Path) -> bool:
+    # A package without ``__init__.py`` has no file, only the directories it spans.
+    origins = [getattr(module, "__file__", None), *getattr(module, "__path__", ())]
+    return any(isinstance(origin, str) and Path(origin).is_relative_to(location) for origin in origins)
 
 
 def load_plugin(directory: Path, name: str | None = None) -> tuple[PluginManifest, ArtifactPlugin | SourcePlugin]:
