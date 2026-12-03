@@ -1,0 +1,27 @@
+docs/zh/development/ci-scope.md
+  s_2ef0feea0a110d::t_c962a992df7619 119
+.github/ci-examples/README.md
+  s_2ef0feea0a110d::t_c962a992df7619 19
+docs/en/development/ci-scope.md
+  s_2ef0feea0a110d::t_c962a992df7619 117
+.github/workflows/AGENTS.md
+  s_2ef0feea0a110d::t_c962a992df7619 22
+AGENTS.md
+  s_2ef0feea0a110d::t_c962a992df7619 29
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "83212f1a8c949739a93c55633022f24abdd9a1b6",
+  "prompts": {},
+  "sessions": {
+    "s_2ef0feea0a110d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1a9cf-a4e7-7f63-9c51-1284f7c332e8",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "frf12 <rongfeng.frf@antgroup.com>"
+    }
+  }
+}

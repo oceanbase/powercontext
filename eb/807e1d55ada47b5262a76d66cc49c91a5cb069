@@ -1,0 +1,21 @@
+website/src/data/contributors/people.json
+  s_40e9f23bd5ec46::t_b5095e06f04169 59,133,135
+website/tests/contributors.test.ts
+  s_40e9f23bd5ec46::t_cfc307afc4f27c 48-54
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "eb807e1d55ada47b5262a76d66cc49c91a5cb069",
+  "prompts": {},
+  "sessions": {
+    "s_40e9f23bd5ec46": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23740-aedb-7250-aee7-ec8a7fdbb922",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "chenguo.zh@oceanbase.com <chenguo.zh@oceanbase.com>"
+    }
+  }
+}

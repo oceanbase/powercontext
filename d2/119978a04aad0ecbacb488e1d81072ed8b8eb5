@@ -1,0 +1,21 @@
+e2e/bub/uv.lock
+  s_40e9f23bd5ec46::t_78dc0217d46de6 1899
+evaluation/uv.lock
+  s_40e9f23bd5ec46::t_7a0a353dfd9ab9 2055
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d2119978a04aad0ecbacb488e1d81072ed8b8eb5",
+  "prompts": {},
+  "sessions": {
+    "s_40e9f23bd5ec46": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23740-aedb-7250-aee7-ec8a7fdbb922",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "chenguo.zh@oceanbase.com <chenguo.zh@oceanbase.com>"
+    }
+  }
+}
