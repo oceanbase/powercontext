@@ -66,7 +66,8 @@ still decides the operations it matches. Each request names the operation as its
 `"permissions": [{"action": "powercontext", "resource": "remember_memory", "effect": "allow"}]` saves memories
 without asking while other writes still ask.
 
-In either version, answering "Allow always" approves only that call.
+Answering "Allow always" approves only that call. OpenCode 2's terminal client offers only "Allow once" and "Reject"
+for these requests.
 
 In OpenCode 1's `opencode run`, OpenCode rejects each permission request and ends the turn, so a non-interactive run
 stops at its first PowerContext write. Allow the operations such a run needs, for example with

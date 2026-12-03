@@ -62,7 +62,8 @@ OpenCode 2 把权限读作有序的 `permissions` 列表，最后一条匹配的
 `"permissions": [{"action": "powercontext", "resource": "remember_memory", "effect": "allow"}]`
 会让保存 Memory 时不再询问，其他写入仍会询问。
 
-在两个版本中，选择 “Allow always” 都只批准当前这一次调用。
+选择 “Allow always” 只批准当前这一次调用。
+OpenCode 2 的终端界面对这些请求只提供 “Allow once” 和 “Reject”。
 
 在 OpenCode 1 的 `opencode run` 中，OpenCode 会拒绝每个权限请求并结束当前回合，
 因此非交互运行会停在第一次 PowerContext 写入。
