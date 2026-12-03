@@ -24,6 +24,8 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 import pytest
 
+pytest.importorskip("defusedxml")
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "plugins" / "knowledge-base"))
 from pc_knowledge_base.content import chunk_document
 from pc_knowledge_base.parser_contract import ContentError, ParsedDocument, SheetLocator, Span, context_locator
@@ -139,6 +141,74 @@ def test_all_sheets_and_cell_types_keep_source_order_and_gaps():
     assert output.coverage.covered == output.coverage.total == 2
     assert facts.sheets == 2 and facts.rows == 3 and facts.cells == 7 and facts.columns == 5
     assert facts.extracted_chars == sum(len(block.text) for block in output.blocks)
+
+
+@pytest.mark.parametrize(("omit_row", "omit_cell"), [(True, False), (False, True), (True, True)])
+def test_missing_first_row_and_cell_references_keep_the_same_locators(omit_row: bool, omit_cell: bool):
+    first = _cell("A1", "first")
+    if omit_cell:
+        first = first.replace(' r="A1"', "")
+    row = _row(1, first + _cell("B1", "second"))
+    if omit_row:
+        row = row.replace(' r="1"', "")
+    blocks = ADAPTER.parse_document(_workbook([_sheet(row)])).blocks
+    assert [(block.text, block.locator) for block in blocks] == [
+        ("first", _span(0, 0, 0)),
+        ("second", _span(0, 0, 1)),
+    ]
+
+
+def test_missing_references_follow_explicit_positions_and_keep_limits():
+    rows = (
+        _row(1, _cell("C1", "explicit") + _cell("D1", "inferred").replace(' r="D1"', ""))
+        + _row(3, _cell("B3", "gap"))
+        + _row(4, _cell("A4", "next").replace(' r="A4"', "")).replace(' r="4"', "")
+    )
+    blocks = ADAPTER.parse_document(_workbook([_sheet(rows)])).blocks
+    assert [(block.text, block.locator) for block in blocks] == [
+        ("explicit", _span(0, 0, 2)),
+        ("inferred", _span(0, 0, 3)),
+        ("gap", _span(0, 2, 1)),
+        ("next", _span(0, 3, 0)),
+    ]
+    row_limit = LIMITS.rows
+    assert row_limit is not None
+    with pytest.raises(ContentError, match="row limit"):
+        ADAPTER.parse_document(_workbook([_sheet(_row(row_limit, "") + "<row/>")]))
+    overflow_cells = _cell("AMJ1", "last") + _cell("A1", "overflow").replace(' r="A1"', "")
+    with pytest.raises(ContentError, match="column limit"):
+        ADAPTER.parse_document(_workbook([_sheet(_row(1, overflow_cells))]))
+    duplicate_cells = _cell("B1", "first") + _cell("A1", "second") + _cell("A1", "again").replace(' r="A1"', "")
+    with pytest.raises(ContentError, match="duplicate cell"):
+        ADAPTER.parse_document(_workbook([_sheet(_row(1, duplicate_cells))]))
+
+
+def test_package_part_names_match_ascii_case_and_reject_ambiguous_duplicates():
+    worksheet = _sheet(_row(1, _cell("A1", "value")))
+    source = _workbook([worksheet])
+    renamed = io.BytesIO()
+    with ZipFile(io.BytesIO(source)) as archive, ZipFile(renamed, "w", compression=ZIP_DEFLATED) as target:
+        for info in archive.infolist():
+            name = "xl/worksheets/Sheet1.XML" if info.filename == "xl/worksheets/sheet1.xml" else info.filename
+            target.writestr(name, archive.read(info))
+    assert [(block.text, block.locator) for block in ADAPTER.parse_document(renamed.getvalue()).blocks] == [
+        ("value", _span(0, 0, 0))
+    ]
+    with pytest.raises(ContentError, match="duplicate ZIP members"):
+        ADAPTER.parse_document(
+            _workbook([worksheet], extra={"xl/worksheets/Sheet1.XML": ("spreadsheetml.worksheet", worksheet)})
+        )
+
+
+def test_empty_extension_list_preserves_full_coverage():
+    worksheet = _row(1, _cell("A1", "value"))
+    empty = ADAPTER.parse_document(_workbook([_sheet(worksheet, "<extLst/>")]))
+    assert [(block.text, block.locator) for block in empty.blocks] == [("value", _span(0, 0, 0))]
+    assert (empty.coverage.covered, empty.coverage.total, empty.coverage.warnings) == (1, 1, ())
+
+    populated = ADAPTER.parse_document(_workbook([_sheet(worksheet, '<extLst><ext uri="unsupported"/></extLst>')]))
+    assert (populated.coverage.covered, populated.coverage.total) == (0, 1)
+    assert [warning.feature for warning in populated.coverage.warnings] == ["extLst"]
 
 
 def test_formula_cache_and_drawing_gaps_are_reported_at_cells():

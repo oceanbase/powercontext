@@ -66,6 +66,7 @@ MAX_XML_DEPTH = 64
 MAX_METADATA_BYTES = 2 * 1024 * 1024
 MAX_SHARED_STRINGS = 50_000
 MAX_WARNINGS = 64
+ASCII_LOWERCASE = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 CAPABILITY = FormatCapability(format="xlsx", extensions=(".xlsx",), limits=LIMITS)
 
 
@@ -158,6 +159,10 @@ def _member_name(name: str) -> str:
     return name
 
 
+def _part_key(name: str) -> str:
+    return name.translate(ASCII_LOWERCASE)
+
+
 def _target(source: str, target: str) -> str:
     if not target or "\\" in target or "\x00" in target or ":" in target:
         raise ContentError("XLSX contains an invalid relationship target")  # noqa: TRY003
@@ -176,7 +181,7 @@ def _rels_path(source: str) -> str:
 
 def _part(members: dict[str, ZipInfo], name: str) -> ZipInfo:
     try:
-        return members[name]
+        return members[_part_key(name)]
     except KeyError:
         raise ContentError("XLSX is missing a required package part") from None  # noqa: TRY003
 
@@ -448,6 +453,8 @@ def _worksheet(  # noqa: C901
     root = None
     parents = []
     row_number = None
+    next_row_number = 1
+    next_column = 0
     row_span = None
     column_spans: dict[int, Span] = {}
     with archive.open(_part(members, name)) as raw:
@@ -462,18 +469,20 @@ def _worksheet(  # noqa: C901
                     if root.tag != f"{SHEET}worksheet":
                         raise ContentError("XLSX has an invalid worksheet part")  # noqa: TRY003
                 if element.tag == f"{SHEET}row" and len(parents) >= 2 and parents[-2] == f"{SHEET}sheetData":
-                    raw_number = element.get("r", "")
-                    row_number = _unsigned(raw_number, "row reference")
+                    raw_number = element.get("r")
+                    row_number = _unsigned(raw_number, "row reference") if raw_number is not None else next_row_number
                     if row_number == 0:
                         raise ContentError("XLSX contains an invalid row reference")  # noqa: TRY003
+                    if limits.rows is not None and row_number > limits.rows:
+                        raise ContentError("XLSX exceeds the row limit")  # noqa: TRY003
                     row_span = None
+                    next_column = 0
                 continue
             if element.tag == f"{SHEET}row":
                 counts.rows += 1
-                if limits.rows is not None and (
-                    counts.rows > limits.rows or row_number is None or row_number > limits.rows
-                ):
+                if row_number is None or (limits.rows is not None and counts.rows > limits.rows):
                     raise ContentError("XLSX exceeds the row limit")  # noqa: TRY003
+                next_row_number = row_number + 1
                 row_number = None
                 element.clear()
                 if root is not None:
@@ -496,12 +505,21 @@ def _worksheet(  # noqa: C901
                 counts.cells += 1
                 if limits.cells is not None and counts.cells > limits.cells:
                     raise ContentError("XLSX exceeds the cell limit")  # noqa: TRY003
-                row, column = _coordinates(element.get("r", ""), limits)
-                if row_number is None or row + 1 != row_number:
+                if row_number is None:
+                    raise ContentError("XLSX cell and row references disagree")  # noqa: TRY003
+                reference = element.get("r")
+                if reference is None:
+                    row, column = row_number - 1, next_column
+                    if column >= column_limit:
+                        raise ContentError("XLSX exceeds the column limit")  # noqa: TRY003
+                else:
+                    row, column = _coordinates(reference, limits)
+                if row + 1 != row_number:
                     raise ContentError("XLSX cell and row references disagree")  # noqa: TRY003
                 if (row, column) in seen_cells:
                     raise ContentError("XLSX contains duplicate cell references")  # noqa: TRY003
                 seen_cells.add((row, column))
+                next_column = column + 1
                 counts.columns = max(counts.columns, column + 1)
                 if row_span is None:
                     row_span = Span(start=row, end=row + 1)
@@ -525,7 +543,8 @@ def _worksheet(  # noqa: C901
                 drawing_ids.append(element.get(f"{REL}id"))
                 element.clear()
             elif element.tag in {f"{SHEET}oleObjects", f"{SHEET}controls", f"{SHEET}extLst"}:
-                warnings.add(element.tag.rsplit("}", 1)[-1], sheet=sheet)
+                if element.tag != f"{SHEET}extLst" or len(element):
+                    warnings.add(element.tag.rsplit("}", 1)[-1], sheet=sheet)
                 element.clear()
             parents.pop()
     if drawing_ids:
@@ -557,17 +576,20 @@ def parse_workbook(data: bytes, limits: ResourceLimits = LIMITS) -> tuple[Parser
             if len(infos) > MAX_MEMBERS:
                 raise ContentError("XLSX exceeds the ZIP member limit")  # noqa: TRY003
             members = {}
+            seen_members = set()
             expanded = 0
             for info in infos:
                 name = _member_name(info.filename.rstrip("/") if info.is_dir() else info.filename)
-                if name in members:
+                key = _part_key(name)
+                if key in seen_members:
                     raise ContentError("XLSX contains duplicate ZIP members")  # noqa: TRY003
+                seen_members.add(key)
                 if info.flag_bits & 1:
                     raise ContentError("Encrypted XLSX packages are unsupported")  # noqa: TRY003
                 if info.compress_type not in {ZIP_STORED, ZIP_DEFLATED}:
                     raise ContentError("XLSX uses an unsupported ZIP compression method")  # noqa: TRY003
                 if not info.is_dir():
-                    members[name] = info
+                    members[key] = info
                 expanded += info.file_size
                 if expanded > expanded_limit:
                     raise ContentError("XLSX exceeds the expanded byte limit")  # noqa: TRY003
@@ -621,11 +643,11 @@ def parse_workbook(data: bytes, limits: ResourceLimits = LIMITS) -> tuple[Parser
                 ("xl/embeddings/", "embedded_object"),
                 ("xl/externalLinks/", "external_link"),
             ):
-                if any(name.startswith(prefix) for name in members) and not any(
+                if any(name.startswith(_part_key(prefix)) for name in members) and not any(
                     warning.feature == feature for warning in warnings.items
                 ):
                     warnings.add(feature)
-            if any(name.lower().endswith("/vbaproject.bin") for name in members):
+            if any(name.endswith("/vbaproject.bin") for name in members):
                 warnings.add("macro")
             if not blocks:
                 raise ContentError("XLSX contains no usable cell content")  # noqa: TRY003
