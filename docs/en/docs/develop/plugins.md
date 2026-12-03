@@ -539,8 +539,20 @@ The same rules apply wherever a plugin directory is read directly instead of thr
 on disk there, so two cases fail at load, as they do on Server: the pages' entry file lies under an ignored entry or is
 itself ignored, or `plugin.py` uses a module from an ignored entry while it is imported. An invalid `.pluginignore` is
 refused before any plugin code runs. Only modules brought in by this import of `plugin.py` count, so tests kept in an
-ignored directory can load the plugin next to them. An import deferred to run time cannot be detected at load: it
-succeeds on a device and fails in a Server snapshot.
+ignored directory can load the plugin next to them.
+
+A plugin's run-time code must not depend on an ignored entry, and keeping to that rule is the plugin author's
+responsibility. The check at load covers only the most common mistake. It misses two cases:
+
+- An import deferred to run time, such as an `import` inside a function body. That line has not run at load.
+- A module that other code in the same process imported before the load. Python reuses it, so this import does not bring
+  it in again.
+
+In both cases a place that reads the directory directly loads the plugin, while the Server snapshot does not hold those
+files and the import fails there. Detecting them would mean intercepting imports for the life of the process, which
+affects code in the process that has nothing to do with the plugin, including a test runner that is importing `tests/`.
+That costs more than the failures it would prevent, so the framework does not do it. A failure caused by going around
+this rule is the plugin's own: listing an entry in `.pluginignore` declares that the plugin does not need it at run time.
 
 ## Update plugins
 
