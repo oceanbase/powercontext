@@ -266,6 +266,9 @@ export function App() {
   const settingsSection = useRef<"local-server" | undefined>(undefined);
   const scopeReturnFocus = useRef<HTMLElement | null>(null);
   const quickConnectTrigger = useRef<HTMLElement | null>(null);
+  const finishQuickConnect = useRef<(connected: DesktopState) => void>(
+    () => {},
+  );
   const t = messages[language];
   function openQuickConnect() {
     const focused = document.activeElement;
@@ -406,6 +409,18 @@ export function App() {
     setPage(next);
     setMenu(false);
   }
+  useLayoutEffect(() => {
+    // A pending submission can outlive the dialog and its original page.
+    finishQuickConnect.current = (connected) => {
+      setQuickConnect(null);
+      if (
+        quickConnect?.open &&
+        page === "connections" &&
+        !connected.active?.scope
+      )
+        void navigate("home");
+    };
+  });
   async function activateConnection(profileId: string) {
     const active = displayedDesktop?.active;
     if (
@@ -844,14 +859,7 @@ export function App() {
               : heading.current
           }
           onDismiss={dismissQuickConnect}
-          onConnected={(connected) => {
-            setQuickConnect(null);
-            if (!connected.active?.scope) {
-              setPage((current) =>
-                current === "connections" ? "home" : current,
-              );
-            }
-          }}
+          onConnected={(connected) => finishQuickConnect.current(connected)}
           title={
             quickConnect.fromServices
               ? language === "zh"

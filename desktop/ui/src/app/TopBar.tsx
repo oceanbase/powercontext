@@ -32,7 +32,7 @@ import type {
   ScopePage,
 } from "../generated/ipc";
 import { desktopApi } from "../shared/ipc";
-import { connectionError } from "./connection-messages";
+import { connectionError, connectionErrorCode } from "./connection-messages";
 import {
   activeCheckReport,
   connectionCheckReport,
@@ -336,8 +336,8 @@ function ScopeMenu({
   onSelect: (scope: ScopeDescriptor) => void;
   onCreate: () => void;
 }) {
-  const [request, setRequest] = useState<{ cursor: string }>();
-  const [loadingMore, setLoadingMore] = useState(false);
+  const [request, setRequest] = useState<{ cursor: string | null }>();
+  const [paginationPending, setPaginationPending] = useState(false);
   const [page, setPage] = useState<ScopePage>();
   const [error, setError] = useState<unknown>(null);
   useEffect(() => {
@@ -353,12 +353,12 @@ function ScopeMenu({
             ? { ...next, items: [...previous.items, ...next.items] }
             : next,
         );
-        setLoadingMore(false);
+        setPaginationPending(false);
       },
       (reason: unknown) => {
         if (!current) return;
         setError(reason);
-        setLoadingMore(false);
+        setPaginationPending(false);
       },
     );
     return () => {
@@ -367,6 +367,10 @@ function ScopeMenu({
   }, [request, generation, list, preview]);
 
   const nextCursor = page?.next_cursor;
+  // Keep retrying from page one if the restart itself fails.
+  const restart =
+    connectionErrorCode(error) === "cursor_expired" ||
+    (request?.cursor === null && (paginationPending || error != null));
   const scopes = preview ? previewScopes(language) : (page?.items ?? []);
   const choices =
     active && !scopes.some((scope) => scope.scope_id === active.scope_id)
@@ -409,17 +413,21 @@ function ScopeMenu({
           {messages[language].loadingScopes}
         </DropdownMenuItem>
       )}
-      {nextCursor && (
+      {(restart || nextCursor) && (
         <DropdownMenuItem
-          disabled={loadingMore}
-          aria-busy={loadingMore}
+          disabled={paginationPending}
+          aria-busy={paginationPending}
           onSelect={(event) => {
             event.preventDefault();
-            setLoadingMore(true);
-            setRequest({ cursor: nextCursor });
+            setPaginationPending(true);
+            setRequest({ cursor: restart ? null : (nextCursor ?? null) });
           }}
         >
-          {language === "zh" ? "加载更多空间" : "Load more spaces"}
+          {restart
+            ? messages[language].restartScopeSearch
+            : language === "zh"
+              ? "加载更多空间"
+              : "Load more spaces"}
         </DropdownMenuItem>
       )}
       {preview && (
