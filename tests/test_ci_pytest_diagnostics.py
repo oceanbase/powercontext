@@ -15,15 +15,106 @@
 """Failed xdist cases retain their identity and existing structured diagnostics."""
 
 import json
+import logging
 import os
 import re
+import subprocess
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 pytest_plugins = ["pytester"]
+
+
+@pytest.mark.parametrize(
+    ("run_name", "stdout", "stderr", "writable"),
+    [
+        ("initial", b"partial stdout\xff", b"partial stderr", True),
+        ("resume", "部分输出", "部分错误", True),
+        ("initial", None, None, True),
+        ("resume", b"partial stdout", b"partial stderr", False),
+    ],
+    ids=["bytes", "text", "empty", "write-failure"],
+)
+def test_supervisor_cli_timeout_retains_process_output(tmp_path, monkeypatch, run_name, stdout, stderr, writable):
+    """Save subprocess-provided evidence without waiting for a real startup or timeout."""
+    from tests.e2e import test_artifact_supervisor_real
+
+    timeout = subprocess.TimeoutExpired(["supervisor"], 90, output=stdout, stderr=stderr)
+
+    def run_until_timeout(command, **kwargs):
+        raise timeout
+
+    directory = tmp_path / "acceptance"
+    if not writable:
+        directory.touch()
+    monkeypatch.setattr(test_artifact_supervisor_real.subprocess, "run", run_until_timeout)
+    with pytest.raises(subprocess.TimeoutExpired) as raised:
+        test_artifact_supervisor_real._run_supervisor_cli(
+            ["supervisor"], cwd=tmp_path, directory=directory, run_name=run_name
+        )
+    assert raised.value is timeout
+    if writable:
+        for stream, content in (("stdout", stdout), ("stderr", stderr)):
+            expected = content.encode("utf-8") if isinstance(content, str) else content or b""
+            assert (directory / "logs" / f"{run_name}-{stream}.log").read_bytes() == expected
+
+
+@pytest.mark.parametrize("returncode", [0, 1], ids=["success", "rejected-resume"])
+def test_supervisor_cli_retains_completed_output(tmp_path, monkeypatch, returncode):
+    from tests.e2e import test_artifact_supervisor_real
+
+    completed = subprocess.CompletedProcess(["supervisor"], returncode, "stdout\n", "stderr\n")
+    monkeypatch.setattr(test_artifact_supervisor_real.subprocess, "run", lambda *_args, **_kwargs: completed)
+    run_name = "initial" if returncode == 0 else "resume"
+    result = test_artifact_supervisor_real._run_supervisor_cli(
+        ["supervisor"], cwd=tmp_path, directory=tmp_path, run_name=run_name
+    )
+    assert result is completed
+    assert (tmp_path / "logs" / f"{run_name}-stdout.log").read_text() == completed.stdout
+    assert (tmp_path / "logs" / f"{run_name}-stderr.log").read_text() == completed.stderr
+
+
+@pytest.mark.parametrize("writable", [True, False], ids=["persisted-before-report", "write-failure"])
+def test_supervisor_worker_failure_is_retained_without_content(tmp_path, writable):
+    from tests.e2e.artifact_supervisor_real import FailureCapture
+
+    directory = tmp_path / "acceptance"
+    if not writable:
+        directory.touch()
+    capture = FailureCapture(directory, time.monotonic())
+    record = logging.LogRecord(
+        "powercontext.builtin.runtime.artifact_processing", logging.ERROR, "", 0, "private-message", (), None
+    )
+    record.__dict__.update({
+        "event": "artifact_processing.failed",
+        "error_code": "worker_failed",
+        "exception_type": "TimeoutError",
+        "stage": "worker",
+        "family": "memory",
+        "traceback": "private-traceback",
+        "prompt": "private-prompt",
+    })
+    capture.handle(record)
+    assert capture.failures[0]["traceback"] == "private-traceback"
+    if writable:
+        saved = (directory / "logs" / "supervisor-phases.jsonl").read_text()
+        evidence = json.loads(saved)
+        assert evidence == {
+            "phase": "worker_failed",
+            "elapsed_seconds": evidence["elapsed_seconds"],
+            "event": "artifact_processing.failed",
+            "error_code": "worker_failed",
+            "exception_type": "TimeoutError",
+            "stage": "worker",
+            "family": "memory",
+        }
+        assert evidence["elapsed_seconds"] >= 0
+        assert "private-" not in saved
+        assert not (directory / "report.json").exists()
 
 
 def test_xdist_failure_is_retained_with_its_existing_error_classification(pytester, monkeypatch):
