@@ -10,7 +10,7 @@
 
 默认启动页为总览。顶部“开始使用 PowerContext”引导提供“查看本机设置”和“添加连接”。前者打开并聚焦同一个“设置与诊断 → Local Server”准备说明页；当前预览尚未接入安装和恢复，相关集成仍由 [#2306](https://github.com/oceanbase/powercontext/pull/2306) 推进。后者进入现有连接编辑器。已保存配置可通过选择器精确打开，核对、检查后再明确启用。
 
-连接激活后，引导打开共享的精确 Scope 选择器，只有明确选择成功才进入记忆页。已有 Scope 时，显示实际连接和完整 `scope_id`，提供现有保存、搜索和精确读取流程的入口，并说明不可用操作。“连接之后”三步卡描述操作路径，不追踪首次记忆完成情况、使用次数或完整库存。“收起引导”会收起教程并保留下一步操作和恢复入口，“重新查看引导”可展开；该偏好仅保留到 Desktop 关闭。入口沿用键盘焦点、草稿丢弃确认、中英文和主题设置。
+连接激活后，引导打开共享的精确 Scope 选择器，只有明确选择成功才进入记忆页。已有 Scope 时，显示实际连接和完整 `scope_id`，提供现有保存、搜索、精确读取和复制流程的入口，并说明不可用操作。“连接之后”三步卡描述操作路径，不追踪首次记忆完成情况、使用次数或完整库存。“收起引导”会收起教程并保留下一步操作和恢复入口，“重新查看引导”可展开；该偏好仅保留到 Desktop 关闭。入口沿用键盘焦点、草稿丢弃确认、中英文和主题设置。
 
 记忆页未连接时，“本地设置”进入并聚焦“设置与诊断 → Local Server”；“连接已有 Server”进入现有连接编辑器。选择任一路径都不会安装软件、激活连接、执行诊断或探测就绪状态。
 
@@ -46,7 +46,7 @@ uv run --locked python desktop/tests/installed_linux_ui.py \
 
 ## 开发与构建
 
-Windows 11 x64 上需要 Node 24.14.1、pnpm 11.13.1、Rust 1.95.0 MSVC、JDK 11 或更高版本（确保 `java` 位于 `PATH` 中）、Visual Studio C++ Build Tools、Windows SDK 和 WebView2。安装后的用户程序不依赖 Node、Rust、Python 或本地 Server。
+Windows 11 x64 上需要 Node 24.14.1、pnpm 11.13.1、Rust 1.95.0 MSVC、JDK 11 或更高版本（确保 `java` 位于 `PATH` 中）、Visual Studio C++ Build Tools、Windows SDK 和 Evergreen WebView2。前端在 Windows 上的构建目标是 Edge 111，对应 Tailwind CSS v4 的 Chromium 111 基线。安装后的用户程序不依赖 Node、Rust、Python 或本地 Server。
 
 `generate` 和 `generate:check` 会启动基于 Java 的 OpenAPI Generator。首次运行时，`openapi-generator-cli` 可能从 Maven Central 下载固定版本的 Generator JAR，因此首次生成或漂移检查需要网络访问；后续运行可以复用已下载的 JAR。
 
@@ -121,7 +121,7 @@ pnpm --dir desktop desktop:dev
 
 ## 保存、搜索和阅读记忆
 
-在「记忆」中点击「录入记忆」，确认目标服务和空间后保存。输入关键词可搜索当前空间，服务每次最多返回十条结果。打开结果可读取对应的精确版本。如果保存结果未知，先在原空间搜索确认是否已经写入，再决定是否重试。
+在「记忆」中点击「录入记忆」，确认目标服务和空间后保存。输入关键词可搜索当前空间，服务每次最多返回十条结果。打开结果可读取对应的精确版本。点击「复制内容」可复制原文，「记忆来源」会列出关联的来源。展开「版本详情」并点击「复制引用」，可将制品类型、标识和版本以 JSON 格式复制。如果保存结果未知，先在原空间搜索确认是否已经写入，再决定是否重试。
 
 ## 当前范围的存量与用量
 
@@ -143,7 +143,9 @@ Windows GitHub Actions 构建未签名的 NSIS 安装包，并将其安装到含
 
 ## 在 macOS 上构建
 
-使用 macOS 12 或更高版本、Xcode 命令行工具（`xcode-select --install`）、Node **24.14.1**、pnpm **11.13.1**、Rust **1.95.0** 和 **JDK 11 或更高版本（确保 `java` 位于 `PATH` 中）**。请在目标架构（Apple Silicon 或 Intel）上构建。
+Desktop 应用要求 macOS 15.0 或更高版本。前端以 macOS 15.0 自带的 [Safari 18 对应的 WebKit](https://webkit.org/blog/15865/webkit-features-in-safari-18-0/) 为构建目标，满足 [Tailwind CSS v4 的 Safari 16.4 基线](https://tailwindcss.com/docs/compatibility#browser-support)。
+
+开发需要 macOS 15.0 或更高版本、Xcode 命令行工具（`xcode-select --install`）、Node **24.14.1**、pnpm **11.13.1**、Rust **1.95.0** 和 **JDK 11 或更高版本（确保 `java` 位于 `PATH` 中）**。请在目标架构（Apple Silicon 或 Intel）上构建。
 
 `lint` 和 `build` 包含 `generate:check`，会启动 Java OpenAPI Generator。首次运行可能从 Maven Central 下载固定版本的 JAR，因此需要网络访问；后续运行可以复用已下载的 JAR。
 
@@ -158,3 +160,4 @@ pnpm desktop:build
 应用位于 `src-tauri/target/release/bundle/macos/`，安装镜像位于 `src-tauri/target/release/bundle/dmg/`。打开 DMG 并把应用拖入「应用程序」后启动 **PowerContext Desktop**。更新时先退出 Desktop，再用新版 DMG 替换「应用程序」里的应用。记忆操作需要已有独立 Server。Bearer 凭据可持久保存到 macOS 钥匙串，也可显式选择仅本次会话。移除应用不会删除 Server 数据或钥匙串凭据；如需一并删除凭据，请先在应用内移除已保存的连接配置。
 
 构建产物是未签名的内部预览。Developer ID 签名、公证、干净机器上的 Gatekeeper、辅助功能权限、真实输入法输入以及安装版钥匙串弹窗仍需单独验收。macOS CI 任务会测试 Apple Silicon 和 Intel 构建，但任务本身的存在不代表运行已通过。
+最低版本的安装验收步骤见 [macOS 验收流程](../docs/zh/development/desktop-delivery-plan.md#macos-内部预览)，由 [#2109](https://github.com/oceanbase/powercontext/issues/2109) 跟踪。

@@ -1765,6 +1765,16 @@ jobs:
     with:
       suites: ${{ needs.quality.outputs.suites }}
 
+  pc-mate-validation:
+    needs: [quality, tests]
+    if: >-
+      ${{ !cancelled() && needs.quality.result == 'success' &&
+          contains(fromJSON('["success","skipped"]'), needs.tests.result) &&
+          (fromJSON(needs.quality.outputs.suites || '{}')['pc-mate']) }}
+    uses: ./.github/workflows/pc-mate.yml
+    with:
+      suites: ${{ needs.quality.outputs.suites }}
+
   desktop-validation:
     needs: [quality, tests]
     if: >-
@@ -2022,6 +2032,7 @@ jobs:
       - check-website
       - harness-validation
       - gateway-validation
+      - pc-mate-validation
       - desktop-validation
       - managed-resource-candidates
       - helm

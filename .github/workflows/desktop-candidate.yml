@@ -204,6 +204,10 @@ jobs:
             pnpm tauri build --target "$RUST_TARGET" --ci --no-sign \
               --config src-tauri/tauri.ops.conf.json --config .artifacts/candidate.conf.json -- --locked
           fi
+      - name: Verify the candidate app's macOS deployment target
+        if: startsWith(matrix.target, 'macos-')
+        working-directory: desktop
+        run: python3 scripts/check_macos_deployment_target.py "src-tauri/target/$RUST_TARGET/release/bundle/macos"/*.app
       - name: Verify optional Linux Debian package contract
         if: matrix.target == 'linux-x86_64'
         working-directory: .

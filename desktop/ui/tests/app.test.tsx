@@ -184,7 +184,7 @@ test.each(["stale_context", "forbidden"] as const)(
       artifact: reference,
       kind: "note",
       text: "Exact private detail",
-      source_refs: [],
+      source_refs: [{ source_type: "note", source_id: "Private source" }],
     });
     vi.mocked(desktopApi.search).mockRejectedValueOnce({ code });
     const user = userEvent.setup();
@@ -201,6 +201,13 @@ test.each(["stale_context", "forbidden"] as const)(
     ).toBeTruthy();
 
     const search = screen.getByRole("textbox", { name: "Search memories" });
+    const panel = within(
+      screen.getByRole("complementary", { name: "Memory details" }),
+    );
+    expect(panel.getByText("note · Private source")).toBeTruthy();
+    await user.click(panel.getByRole("button", { name: "Revision details" }));
+    expect(panel.getByText(reference.artifact_id)).toBeTruthy();
+
     await user.type(search, "check access");
     if (code === "forbidden") {
       expect(
@@ -224,6 +231,9 @@ test.each(["stale_context", "forbidden"] as const)(
     }
     expect(screen.queryByText("Cached private memory")).toBeNull();
     expect(screen.queryByText("Exact private detail")).toBeNull();
+    expect(screen.queryByText("note · Private source")).toBeNull();
+    expect(screen.queryByText(reference.artifact_id)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Copy citation" })).toBeNull();
   },
 );
 
