@@ -132,8 +132,8 @@ powercontext --server-url http://127.0.0.1:9000 ready
 ```
 
 随附的 Codex 和 Claude Code 插件以及 Pi package 默认使用 8000 端口。liveness 探测失败时，诊断会跳过 readiness。
-请求到达 `/health/live` 处理函数时返回 HTTP 200 和 `status: ok`。达到 HTTP 并发上限时，API 可以在任一健康检查处理函数
-执行前直接返回 HTTP 503 和 `error.code: server_overloaded`。
+请求到达 `/health/live` 处理函数时返回 HTTP 200 和 `status: ok`。达到 HTTP 并发上限时，
+API 可以在任一健康检查处理函数执行前直接返回 HTTP 503 和 `error.code: server_overloaded`。
 
 就绪检查返回 `503 / not_ready` 时，检查 `checks.runtime`、`checks.database`、`checks.authentication_provider`
 和 `checks.access_provider`，定位失败的必选检查。

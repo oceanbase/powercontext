@@ -269,10 +269,14 @@ HTTP 503，这个指标也可以保持为 `1`。查看完整 Server 状态请使
 powercontext_server_dependency_state{dependency="artifact_processing_supervisor",state="degraded"} == 1
 ```
 
-这项检查覆盖 family 发现失败、Supervisor 主循环异常和无法确认 worker 已退出三种情况。其他依赖同时故障时，
+对于每个已启用的加工 family，还应为 `powercontext_server_artifact_processing_supervisor_alive == 0` 设置告警。
+调度任务意外退出时，Supervisor 仍可能显示 standby。在独立的 `background` 实例上，
+Supervisor 降级会使 `readiness_state{state="not_ready"}` 变为 1，`runtime_ready` 变为 0。
+
+依赖检查覆盖 family 发现失败、Supervisor 主循环捕获的异常和无法确认 worker 已退出三种情况。其他依赖同时故障时，
 它仍能单独反映 Supervisor 的状态。按 family 上报的 `powercontext_server_artifact_processing_degraded` 衡量发现失败。
-仅推理服务故障也可能使 Server 整体状态变为 `degraded`。启用指标时，独立的 `background` 进程在开放监听端口前
-执行就绪评估，之后每 30 秒评估一次。抓取该进程自己的 `/metrics`（默认端口 `8001`）即可看到其 Supervisor
+仅推理服务故障也可能使 Server 整体状态变为 `degraded`。启用指标时，
+独立的 `background` 进程在开放监听端口前执行就绪评估，之后每 30 秒评估一次。抓取该进程自己的 `/metrics`（默认端口 `8001`）即可看到其 Supervisor
 最近一次评估的状态。
 
 下表后缀均以 `powercontext_server_artifact_processing_` 开头。逐 Family 指标使用 `family` 标签，额外标签

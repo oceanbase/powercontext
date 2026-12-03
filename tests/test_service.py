@@ -2069,3 +2069,85 @@ def test_launchd_launcher_stops_after_a_bounded_number_of_rapid_failures(
 
     assert [service_bootstrap.main(arguments) for _ in range(4)] == [1, 1, 0, 0]
     assert not retry_token.exists()
+
+
+@pytest.mark.parametrize("adapter_kind", ["launchd", "systemd", "windows"])
+def test_v2_artifacts_keep_writing_device_and_tolerate_shifted_or_omitted_device(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    adapter_kind: str,
+) -> None:
+    environment = tmp_path / "powercontext.env"
+    environment.write_text(
+        f"{POWERCONTEXT_HOME_ENV}={tmp_path / 'data'}\nPOWERCONTEXT_SERVER_HTTP_PORT=8000\n",
+        encoding="utf-8",
+    )
+    environment.chmod(0o600)
+    _secure_windows_file(environment)
+
+    identity = load_protected_environment_file(environment).identity
+    if adapter_kind == "launchd":
+        adapter: LaunchdUserAdapter | SystemdUserAdapter | WindowsTaskSchedulerAdapter = LaunchdUserAdapter(
+            home=tmp_path, uid=501
+        )
+    elif adapter_kind == "systemd":
+        adapter = SystemdUserAdapter(config_home=tmp_path)
+    else:
+        adapter = WindowsTaskSchedulerAdapter(
+            config_home=tmp_path,
+            user_account="DESKTOP\\user",
+            user_sid="S-1-5-21-1",
+        )
+        if os.name != "nt":
+            identity = replace(identity, owner_sid="S-1-5-21-1")
+
+    encoding = "utf-16" if adapter_kind == "windows" else "utf-8"
+    for expected_device in (environment.stat().st_dev + 99, None):
+        candidate_identity = replace(identity, device=expected_device)
+        candidate_definition = _definition(tmp_path, env_file=candidate_identity)
+        rendered = adapter.render(candidate_definition)
+        assert ("--env-file-device" in rendered.decode(encoding)) is (expected_device is not None)
+        adapter.write(rendered)
+
+        inspected = adapter.inspect()
+        assert inspected.state is RegistrationState.INSTALLED
+        assert inspected.definition == candidate_definition
+        assert inspected.definition is not None and inspected.definition.env_file is not None
+        assert inspected.definition.env_file.device == expected_device
+        if adapter_kind != "windows" or os.name == "nt":
+            assert (
+                definition_state(
+                    inspected.definition,
+                    package_version=candidate_definition.package_version,
+                    python_executable=candidate_definition.python_executable,
+                )
+                is DefinitionState.CURRENT
+            )
+
+    if adapter_kind == "windows" and os.name != "nt":
+        return
+
+    monkeypatch.setattr(adapter, "platform_support", lambda: (SupportState.SUPPORTED, "supported"))
+    monkeypatch.setattr(adapter, "support", lambda: (SupportState.SUPPORTED, "supported"))
+    monkeypatch.setattr(
+        adapter,
+        "loaded_registration",
+        lambda: ManagerRegistration(ManagerOwnershipState.NOT_LOADED),
+    )
+    monkeypatch.setattr(adapter, "reload", lambda: None)
+    monkeypatch.setattr(adapter, "enable", lambda: None)
+    monkeypatch.setattr(adapter, "start", lambda *, reload_definition: None)
+    controller = ServiceController(
+        adapter,
+        probe=lambda endpoint: ProbeResult(ProbeState.LIVE, f"{endpoint} status=ok"),
+        readiness_probe=lambda endpoint: ProbeResult(ProbeState.LIVE, f"{endpoint} status=ok"),
+    )
+
+    status = controller.install(env_file=environment)
+
+    assert status.definition is DefinitionState.CURRENT
+    updated = adapter.inspect()
+    assert updated.state is RegistrationState.INSTALLED
+    assert updated.content is not None and "--env-file-device" in updated.content.decode(encoding)
+    assert updated.definition is not None and updated.definition.env_file is not None
+    assert updated.definition.env_file.device == environment.stat().st_dev

@@ -297,7 +297,11 @@ To alert on a degraded local Artifact Processing Supervisor, evaluate this expre
 powercontext_server_dependency_state{dependency="artifact_processing_supervisor",state="degraded"} == 1
 ```
 
-This check covers family discovery failures, Supervisor loop failures, and workers whose exit cannot be confirmed.
+For each enabled processing family, also alert on `powercontext_server_artifact_processing_supervisor_alive == 0`.
+An unexpectedly stopped scheduler task can still report standby. On a standalone `background` instance, a degraded
+Supervisor sets `readiness_state{state="not_ready"}` to 1 and `runtime_ready` to 0.
+
+The dependency check covers family discovery failures, errors caught by the Supervisor loop, and workers whose exit cannot be confirmed.
 It retains the Supervisor observation when another dependency also fails. The per-family
 `powercontext_server_artifact_processing_degraded` gauge measures discovery failures. The overall Server status can
 also be `degraded` from an inference failure alone. With metrics enabled, a standalone `background` process evaluates

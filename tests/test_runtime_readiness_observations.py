@@ -15,7 +15,9 @@
 """Readiness observations describe existing probes without adding provider traffic."""
 
 import asyncio
+from contextlib import asynccontextmanager
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -33,8 +35,10 @@ from powercontext.builtin.runtime.readiness import (
     ReadinessProbeDefinition,
     RuntimeReadinessChecks,
 )
+from powercontext.server import cli
 from powercontext.server.factory import create_server_app
 from powercontext.server.settings import McpConfig, ServerSettings
+from powercontext.server.tracing import ServerTracing
 
 
 class _ReportedSupervisors(ArtifactProcessingSupervisors):
@@ -268,3 +272,32 @@ def test_api_readiness_with_a_degraded_local_supervisor(monkeypatch, tmp_path) -
             assert f'powercontext_server_readiness_state{{state="{expected_state}"}} 1.0' in metrics
             assert f'powercontext_server_runtime_readiness_state{{state="{expected_state}"}} 1.0' in metrics
             assert f"powercontext_server_runtime_ready {float(database_available)}" in metrics
+
+
+def test_background_supervisor_fault_blocks_runtime_and_server_readiness(tmp_path, monkeypatch):
+    settings = ServerSettings(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'background.db'}"))
+
+    @asynccontextmanager
+    async def background_runtime(config, **kwargs):
+        # Use local storage to exercise the split-role policy without a remote test tenant.
+        background = config.runtime.model_copy(update={"artifact_processing_role": "background"})
+        async with open_builtin_runtime(config.model_copy(update={"runtime": background}), **kwargs) as runtime:
+            supervisor = runtime.artifact_processing_supervisor
+            runtime.artifact_processing_supervisor = _ReportedSupervisors(())
+            try:
+                yield runtime
+            finally:
+                runtime.artifact_processing_supervisor = supervisor
+
+    async def serve(app, _settings, stopped):
+        assert app.state.application.readiness_snapshot().status == "not_ready"
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+            metrics = await client.get("/metrics")
+        assert metrics.status_code == 200
+        assert 'powercontext_server_readiness_state{state="not_ready"} 1.0' in metrics.text
+        assert "powercontext_server_runtime_ready 0.0" in metrics.text
+        stopped.set()
+
+    monkeypatch.setattr(cli, "open_builtin_runtime", background_runtime)
+    monkeypatch.setattr(cli, "serve_background_metrics", serve)
+    asyncio.run(cli._run_background_async(settings, ServerTracing.context_only(role="background")))
