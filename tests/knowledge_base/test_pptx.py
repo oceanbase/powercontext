@@ -41,6 +41,11 @@ from pc_knowledge_base.pptx import PPTX_ADAPTER
 _NS = f'xmlns:p="{SCHEMAS}/presentationml/2006/main" xmlns:a="{SCHEMAS}/drawingml/2006/main"'
 _GROUP_PROPERTIES = '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>'
 _DRAWING = f"{SCHEMAS}/drawingml/2006"
+_MATH = (
+    '<a14:m xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main"'
+    f' xmlns:m="{SCHEMAS}/officeDocument/2006/math">'
+    "<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath></a14:m>"
+)
 _NOTES = (
     "presentationml.notesSlide",
     f"<p:notes {_NS}><p:cSld><p:spTree>{_GROUP_PROPERTIES}</p:spTree></p:cSld></p:notes>",
@@ -118,6 +123,186 @@ def _picture(relationship_id: int, shape_id: int, attribute: str = "embed") -> s
         '<p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1000" cy="1000"/></a:xfrm>'
         '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>'
     )
+
+
+def _inheritance_parts(
+    layout: str, master: str, *, targets: tuple[str, ...] = ("../slideLayouts/layout.xml",)
+) -> dict[str, tuple[str, str]]:
+    return {
+        **{
+            f"ppt/slides/_rels/slide{index}.xml.rels": ("", relationships([("slideLayout", target)]))
+            for index, target in enumerate(targets, 1)
+        },
+        "ppt/slideLayouts/layout.xml": ("presentationml.slideLayout", layout),
+        "ppt/slideLayouts/_rels/layout.xml.rels": (
+            "",
+            relationships([("slideMaster", "../slideMasters/master.xml")]),
+        ),
+        "ppt/slideMasters/master.xml": ("presentationml.slideMaster", master),
+    }
+
+
+def _template(kind: str, shapes: str, *, attrs: str = "", background: str = "") -> str:
+    return (
+        f'<p:{kind} {_NS} xmlns:r="{OFFICE}"{attrs}><p:cSld>{background}'
+        f"<p:spTree>{_GROUP_PROPERTIES}{shapes}</p:spTree></p:cSld></p:{kind}>"
+    )
+
+
+def test_inherited_text_and_image_report_slide_level_gaps_and_read_shared_parts_once(monkeypatch):
+    slides = [(f"slide{index}", _slide(_shape(f"Local {index}"), hidden=index == 2)) for index in range(1, 71)]
+    layout = _template("sldLayout", _group(_shape("Layout brand"), 3))
+    master = _template("sldMaster", _picture(1, 2, "link"))
+    parts = _inheritance_parts(
+        layout, master, targets=("../slideLayouts/layout.xml", "../SLIDELAYOUTS/LAYOUT.XML") * 35
+    )
+    parts["ppt/slideMasters/_rels/master.xml.rels"] = (
+        "",
+        relationships([("image", "https://example.invalid/brand.png")]).replace(
+            'Target="', 'TargetMode="External" Target="'
+        ),
+    )
+    data = _deck(slides, extra_parts=parts)
+    original_open = ZipFile.open
+    reads = []
+
+    def track_reads(self, name, *args, **kwargs):
+        filename = name if isinstance(name, str) else name.filename
+        if filename in {
+            "ppt/slideLayouts/layout.xml",
+            "ppt/slideLayouts/_rels/layout.xml.rels",
+            "ppt/slideMasters/master.xml",
+        }:
+            reads.append(filename)
+        return original_open(self, name, *args, **kwargs)
+
+    monkeypatch.setattr(ZipFile, "open", track_reads)
+    document = PPTX_ADAPTER.parse_document(data)
+    assert (document.coverage.covered, document.coverage.total) == (0, 70)
+    assert [block.text for block in document.blocks] == [f"Local {index}" for index in range(1, 71)]
+    assert [(warning.code, warning.feature, warning.locator) for warning in document.coverage.warnings] == [
+        ("unsupported_content", "inherited_layout_content", SlideLocator(slide=0)),
+        ("unsupported_content", "inherited_master_content", SlideLocator(slide=0)),
+    ]
+    assert sorted(reads) == sorted([
+        "ppt/slideLayouts/layout.xml",
+        "ppt/slideLayouts/_rels/layout.xml.rels",
+        "ppt/slideMasters/master.xml",
+    ])
+
+
+@pytest.mark.parametrize(
+    ("slide_shows_shapes", "layout_shows_master", "expected"),
+    [
+        (True, True, ["inherited_master_content"]),
+        (True, False, []),
+        (False, True, []),
+    ],
+)
+def test_inheritance_ignores_placeholder_prompts_and_hidden_shapes(slide_shows_shapes, layout_shows_master, expected):
+    prompt = _shape("Click to add text").replace("<p:nvPr/>", '<p:nvPr><p:ph type="body" idx="1"/></p:nvPr>')
+    hidden_group = _group(_shape("Invisible child", shape_id=5), 4).replace('id="4"', 'id="4" hidden="true"')
+    layout = _template("sldLayout", prompt + hidden_group, attrs=f' showMasterSp="{int(layout_shows_master)}"')
+    master = _template("sldMaster", _shape("Master headline"))
+    slide = _slide(_shape("Slide text")).replace("<p:sld ", f'<p:sld showMasterSp="{int(slide_shows_shapes)}" ')
+    document = PPTX_ADAPTER.parse_document(_deck([("slide1", slide)], extra_parts=_inheritance_parts(layout, master)))
+    assert [warning.feature for warning in document.coverage.warnings] == expected
+    assert document.coverage.covered == int(not expected)
+
+
+@pytest.mark.parametrize("override", ["none", "slide", "layout"])
+def test_inherited_picture_background_is_independent_of_master_shapes(override):
+    solid = '<p:bg><p:bgPr><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>'
+    picture = '<p:bg><p:bgPr><a:blipFill><a:blip r:link="rId1"/></a:blipFill><a:effectLst/></p:bgPr></p:bg>'
+    layout = _template("sldLayout", "", background=solid if override == "layout" else "")
+    master = _template("sldMaster", "", background=picture)
+    slide = _slide(_shape("Slide text")).replace("<p:sld ", '<p:sld showMasterSp="false" ')
+    if override == "slide":
+        slide = slide.replace("<p:cSld>", f"<p:cSld>{solid}")
+    parts = _inheritance_parts(layout, master)
+    parts["ppt/slideMasters/_rels/master.xml.rels"] = (
+        "",
+        relationships([("image", "https://example.invalid/background.png")]).replace(
+            'Target="', 'TargetMode="External" Target="'
+        ),
+    )
+    document = PPTX_ADAPTER.parse_document(_deck([("slide1", slide)], extra_parts=parts))
+    assert [warning.feature for warning in document.coverage.warnings] == (
+        ["inherited_master_content"] if override == "none" else []
+    )
+    assert document.coverage.covered == int(override != "none")
+
+
+@pytest.mark.parametrize("unsafe", ["external_layout", "unsafe_master"])
+def test_inheritance_parts_observe_existing_package_and_xml_bounds(unsafe):
+    layout = _template("sldLayout", "")
+    master = _template("sldMaster", _shape("Master"))
+    parts = _inheritance_parts(layout, master)
+    if unsafe == "external_layout":
+        parts["ppt/slides/_rels/slide1.xml.rels"] = (
+            "",
+            relationships([("slideLayout", "https://example.invalid/layout.xml")]).replace(
+                'Target="', 'TargetMode="External" Target="'
+            ),
+        )
+        error = "Unsupported PPTX relationship target"
+    else:
+        parts["ppt/slideMasters/master.xml"] = ("presentationml.slideMaster", f"<!DOCTYPE sldMaster>{master}")
+        error = "Invalid or unsafe PPTX XML"
+    with pytest.raises(ContentError, match=error):
+        PPTX_ADAPTER.parse_document(_deck([("slide1", _slide(_shape("Slide text")))], extra_parts=parts))
+
+
+@pytest.mark.parametrize("alternate_content", [False, True])
+def test_inline_math_preserves_shape_text_and_anchor(alternate_content):
+    shape = _shape("before ", textbox=True).replace("</a:p>", _MATH + _run(" after") + "</a:p>")
+    if alternate_content:
+        shape = (
+            f'<mc:AlternateContent xmlns:mc="{SCHEMAS}/markup-compatibility/2006"'
+            ' xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main">'
+            f'<mc:Choice Requires="a14">{shape}</mc:Choice>'
+            f"<mc:Fallback>{_picture(1, 2)}</mc:Fallback></mc:AlternateContent>"
+        )
+    parts = (
+        {
+            "ppt/slides/_rels/slide1.xml.rels": (
+                "",
+                relationships([("image", "https://example.invalid/fallback.png")]).replace(
+                    'Target="', 'TargetMode="External" Target="'
+                ),
+            ),
+        }
+        if alternate_content
+        else None
+    )
+    data = _deck([("slide1", _slide(shape + _shape("next", shape_id=3)))], extra_parts=parts)
+    document = PPTX_ADAPTER.parse_document(data)
+    assert [(block.text, block.locator) for block in document.blocks] == [
+        ("before  after", SlideLocator(slide=0, shape_path=(0,))),
+        ("next", SlideLocator(slide=0, shape_path=(1,))),
+    ]
+    assert (document.coverage.covered, document.coverage.total) == (0, 1)
+    inline = [warning for warning in document.coverage.warnings if warning.feature == "inline_content"]
+    assert [(warning.code, warning.locator) for warning in inline] == [
+        ("unsupported_content", SlideLocator(slide=0, shape_path=(0,))),
+    ]
+
+
+@pytest.mark.parametrize("mixed_text", [True, False])
+def test_inline_math_in_table_uses_cell_locator_even_without_extractable_cell_text(mixed_text):
+    runs = _run("left ") + _MATH + _run(" right") if mixed_text else _MATH
+    table = _table(2, (_cell(runs), _cell(_run("Cell two"))))
+    document = PPTX_ADAPTER.parse_document(_deck([("slide1", _slide(_shape("Header") + table))]))
+    anchor = SlideLocator(slide=0, shape_path=(1,), rows=Span(start=0, end=1), columns=Span(start=0, end=1))
+    assert [block.text for block in document.blocks] == (
+        ["Header", "left  right", "Cell two"] if mixed_text else ["Header", "Cell two"]
+    )
+    assert (document.coverage.covered, document.coverage.total) == (0, 1)
+    assert [(warning.code, warning.feature, warning.locator) for warning in document.coverage.warnings] == [
+        ("unsupported_content", "inline_content", anchor),
+    ]
+    if mixed_text:
+        assert document.blocks[1].locator == anchor
 
 
 def test_standalone_textbox_and_shape_result_round_trip(tmp_path):

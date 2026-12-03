@@ -21,7 +21,7 @@ import posixpath
 import struct
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from importlib.metadata import version
 from string import ascii_lowercase, ascii_uppercase
 from xml.etree.ElementTree import Element, ParseError
@@ -49,6 +49,8 @@ from pc_knowledge_base.parser_contract import (
 
 _P = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
 _A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+_A14 = "{http://schemas.microsoft.com/office/drawing/2010/main}"
+_MC = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
 _OFFICE_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 _PACKAGE_REL = "{http://schemas.openxmlformats.org/package/2006/relationships}"
 _DRAWING = "http://schemas.openxmlformats.org/drawingml/2006"
@@ -218,6 +220,13 @@ def _relationship_part(source: str) -> str:
     return posixpath.join(folder, "_rels", f"{name}.rels")
 
 
+def _part_relationships(package: _Package, part: str) -> dict[str, Element]:
+    name = _relationship_part(part)
+    if name.translate(_OPC_CASE) not in package.members:
+        return {}
+    return _relationships(package, name)
+
+
 def _target(source: str, relation: Element) -> str:
     target = relation.get("Target", "")
     if (
@@ -271,37 +280,149 @@ def _count(data: bytes, limits: ResourceLimits) -> PreflightCounts:
         return PreflightCounts(slides=len(_slide_parts(package)))
 
 
-def _text(body: Element | None) -> str:
+def _text(body: Element | None) -> tuple[str, bool]:
     if body is None:
-        return ""
-    return "\n".join(
-        "".join(
-            "\n" if item.tag == f"{_A}br" else item.findtext(f"{_A}t", "")
-            for item in paragraph
-            if item.tag in (f"{_A}r", f"{_A}fld", f"{_A}br")
-        )
-        for paragraph in body.findall(f"{_A}p")
-    )
+        return "", False
+    paragraphs = []
+    unsupported = False
+    for paragraph in body.findall(f"{_A}p"):
+        runs = []
+        for item in paragraph:
+            if item.tag in (f"{_A}r", f"{_A}fld"):
+                runs.append(item.findtext(f"{_A}t", ""))
+            elif item.tag == f"{_A}br":
+                runs.append("\n")
+            elif item.tag not in (f"{_A}pPr", f"{_A}endParaRPr"):
+                unsupported = True
+        paragraphs.append("".join(runs))
+    text = "\n".join(paragraphs)
+    return text if text.strip() else "", unsupported
 
 
-def _slide_tree(package: _Package, part: str) -> Element:
-    slide = _read_xml(package, part, f"{_P}sld")
-    tree = slide.find(f"{_P}cSld/{_P}spTree")
+def _located_text(
+    text: str, unsupported: bool, locator: SlideLocator, gaps: dict[str, SlideLocator]
+) -> Iterator[tuple[str, SlideLocator]]:
+    if unsupported:
+        gaps.setdefault("inline_content", locator)
+    if text:
+        yield text, locator
+
+
+def _shape_tree(root: Element) -> Element:
+    tree = root.find(f"{_P}cSld/{_P}spTree")
     if tree is None:
-        raise ContentError("PPTX slide has no shape tree")  # noqa: TRY003
+        raise ContentError("PPTX part has no shape tree")  # noqa: TRY003
     return tree
 
 
-def _shapes(tree: Element, parent: tuple[int, ...] = ()) -> Iterator[tuple[tuple[int, ...], Element]]:
+def _math_drawing(shape: Element) -> Element:
+    # PowerPoint can wrap the entire editable drawing with an image fallback.
+    if shape.tag == f"{_MC}AlternateContent":
+        for choice in shape.findall(f"{_MC}Choice"):
+            if (
+                len(choice) == 1
+                and choice[0].tag in (f"{_P}sp", f"{_P}graphicFrame")
+                and next(choice[0].iter(f"{_A14}m"), None) is not None
+            ):
+                return choice[0]
+    return shape
+
+
+def _shapes(
+    tree: Element, parent: tuple[int, ...] = (), *, visible_only: bool = False
+) -> Iterator[tuple[tuple[int, ...], Element]]:
     drawings = (shape for shape in tree if shape.tag not in (f"{_P}nvGrpSpPr", f"{_P}grpSpPr", f"{_P}extLst"))
     for index, shape in enumerate(drawings):
+        shape = _math_drawing(shape)
+        if visible_only:
+            properties = shape.find(f"*/{_P}cNvPr")
+            if properties is not None and properties.get("hidden") in ("1", "true"):
+                continue
         path = (*parent, index)
-        if len(path) > _MAX_SHAPE_DEPTH:
+        if not visible_only and len(path) > _MAX_SHAPE_DEPTH:
             raise ContentError("PPTX shape nesting exceeds the locator depth limit")  # noqa: TRY003
         if shape.tag == f"{_P}grpSp":
-            yield from _shapes(shape, path)
+            yield from _shapes(shape, path, visible_only=visible_only)
         else:
             yield path, shape
+
+
+def _parent_part(package: _Package, part: str, relations: dict[str, Element], kind: str) -> str | None:
+    parents = [relation for relation in relations.values() if relation.get("Type") == f"{_OFFICE_REL}/{kind}"]
+    if len(parents) > 1:
+        raise ContentError("Ambiguous PPTX layout or master relationship")  # noqa: TRY003
+    if not parents:
+        return None
+    return package.getinfo(_target(posixpath.dirname(part), parents[0])).filename
+
+
+def _visible_layer_content(tree: Element) -> bool:
+    for _, shape in _shapes(tree, visible_only=True):
+        if shape.find(f"*/{_P}nvPr/{_P}ph") is not None:
+            continue
+        if shape.tag == f"{_P}sp":
+            text, unsupported = _text(shape.find(f"{_P}txBody"))
+            if text or unsupported or shape.find(f"{_P}spPr/{_A}blipFill/{_A}blip") is not None:
+                return True
+        elif (
+            shape.find(f"{_P}blipFill/{_A}blip") is not None or shape.find(f"{_A}graphic/{_A}graphicData/*") is not None
+        ):
+            return True
+    return False
+
+
+def _shows_master_shapes(root: Element) -> bool:
+    return root.get("showMasterSp") not in ("0", "false")
+
+
+def _background(root: Element) -> Element | None:
+    return root.find(f"{_P}cSld/{_P}bg")
+
+
+@dataclass(frozen=True)
+class _Layer:
+    drawings: bool
+    background_image: bool | None  # None means this part inherits its background.
+    shows_master_shapes: bool
+
+
+@dataclass
+class _Inheritance:
+    package: _Package
+    layers: dict[tuple[str, str], _Layer] = field(default_factory=dict)
+    layout_masters: dict[str, str | None] = field(default_factory=dict)
+
+    def _layer(self, part: str, tag: str) -> _Layer:
+        key = (part, tag)
+        if key not in self.layers:
+            root = _read_xml(self.package, part, tag)
+            background = _background(root)
+            image = None if background is None else background.find(f"{_P}bgPr/{_A}blipFill/{_A}blip") is not None
+            self.layers[key] = _Layer(_visible_layer_content(_shape_tree(root)), image, _shows_master_shapes(root))
+        return self.layers[key]
+
+    def gaps(self, part: str, root: Element, relations: dict[str, Element]) -> Iterator[str]:
+        layout_part = _parent_part(self.package, part, relations, "slideLayout")
+        if layout_part is None:
+            return
+        layout = self._layer(layout_part, f"{_P}sldLayout")
+        show_layout = _shows_master_shapes(root)
+        inherit_background = _background(root) is None
+        if (show_layout and layout.drawings) or (inherit_background and layout.background_image):
+            yield "inherited_layout_content"
+        show_master = show_layout and layout.shows_master_shapes
+        inherit_background = inherit_background and layout.background_image is None
+        if not show_master and not inherit_background:
+            return
+        if layout_part not in self.layout_masters:
+            self.layout_masters[layout_part] = _parent_part(
+                self.package, layout_part, _part_relationships(self.package, layout_part), "slideMaster"
+            )
+        master_part = self.layout_masters[layout_part]
+        if master_part is not None:
+            master = self._layer(master_part, f"{_P}sldMaster")
+            if (show_master and master.drawings) or (inherit_background and master.background_image):
+                yield "inherited_master_content"
 
 
 def _merge_flag(cell: Element, name: str) -> bool:
@@ -331,7 +452,9 @@ def _table_grid(table: Element | None) -> tuple[list[Element], int]:
     return rows, width
 
 
-def _table_text(table: Element | None, slide: int, path: tuple[int, ...]) -> Iterator[tuple[str, SlideLocator]]:
+def _table_text(
+    table: Element | None, slide: int, path: tuple[int, ...], gaps: dict[str, SlideLocator]
+) -> Iterator[tuple[str, SlideLocator]]:
     rows, width = _table_grid(table)
     # Office writes a physical cell at every grid position, including merge
     # continuations. Track the anchor and ending row of the active merge per column.
@@ -354,25 +477,24 @@ def _table_text(table: Element | None, slide: int, path: tuple[int, ...]) -> Ite
             if any(other is not None and row < other[2] for other in active[column:column_end]):
                 raise ContentError("Overlapping PPTX table merges")  # noqa: TRY003
             active[column:column_end] = [(row, column, row_end)] * (column_end - column)
-            text = _text(cell.find(f"{_A}txBody"))
-            if text.strip():
-                yield (
-                    text,
-                    SlideLocator(
-                        slide=slide,
-                        shape_path=path,
-                        rows=Span(start=row, end=row_end),
-                        columns=Span(start=column, end=column_end),
-                    ),
-                )
+            text, unsupported = _text(cell.find(f"{_A}txBody"))
+            if not text and not unsupported:
+                continue
+            locator = SlideLocator(
+                slide=slide,
+                shape_path=path,
+                rows=Span(start=row, end=row_end),
+                columns=Span(start=column, end=column_end),
+            )
+            yield from _located_text(text, unsupported, locator, gaps)
 
 
 def _slide_text(tree: Element, slide: int, gaps: dict[str, SlideLocator]) -> Iterator[tuple[str, SlideLocator]]:
     for path, shape in _shapes(tree):
         if shape.tag == f"{_P}sp":
-            text = _text(shape.find(f"{_P}txBody"))
-            if text.strip():
-                yield text, SlideLocator(slide=slide, shape_path=path)
+            text, unsupported = _text(shape.find(f"{_P}txBody"))
+            if text or unsupported:
+                yield from _located_text(text, unsupported, SlideLocator(slide=slide, shape_path=path), gaps)
             continue
         if shape.tag == f"{_P}cxnSp":
             continue
@@ -385,21 +507,18 @@ def _slide_text(tree: Element, slide: int, gaps: dict[str, SlideLocator]) -> Ite
                 raise ContentError("PPTX graphic frame has no graphic data")  # noqa: TRY003
             uri = graphic.get("uri", "")
             if uri == _TABLE_URI:
-                yield from _table_text(graphic.find(f"{_A}tbl"), slide, path)
+                yield from _table_text(graphic.find(f"{_A}tbl"), slide, path, gaps)
                 continue
             feature = _GRAPHIC_FEATURES.get(uri, feature)
         if feature not in gaps:
             gaps[feature] = SlideLocator(slide=slide, shape_path=path)
 
 
-def _related_gaps(package: _Package, part: str, slide: int, gaps: dict[str, SlideLocator]) -> None:
-    relation_part = _relationship_part(part)
-    try:
-        package.getinfo(relation_part)
-    except KeyError:
-        return
+def _related_gaps(
+    package: _Package, part: str, relations: dict[str, Element], slide: int, gaps: dict[str, SlideLocator]
+) -> None:
     folder = posixpath.dirname(part)
-    for relation in _relationships(package, relation_part).values():
+    for relation in relations.values():
         feature = _RELATION_FEATURES.get(relation.get("Type", ""))
         if feature is None:
             continue
@@ -415,17 +534,21 @@ def _extract(package: _Package, parts: list[str], limits: ResourceLimits) -> Par
     blocks = []
     warnings = {}
     covered = chars = 0
+    inheritance = _Inheritance(package)
     for slide, part in enumerate(parts):
         start = len(blocks)
         gaps: dict[str, SlideLocator] = {}
-        for text, locator in _slide_text(_slide_tree(package, part), slide, gaps):
+        root = _read_xml(package, part, f"{_P}sld")
+        for text, locator in _slide_text(_shape_tree(root), slide, gaps):
             chars += len(text)
             if limits.extracted_chars is not None and chars > limits.extracted_chars:
                 raise ContentError("PPTX text exceeds the extraction limit")  # noqa: TRY003
             if len(blocks) >= _MAX_BLOCKS:
                 raise ContentError("PPTX block count exceeds the extraction limit")  # noqa: TRY003
             blocks.append(ParsedBlock(text=text, locator=locator))
-        _related_gaps(package, part, slide, gaps)
+        relations = _part_relationships(package, part)
+        _related_gaps(package, part, relations, slide, gaps)
+        gaps.update({feature: SlideLocator(slide=slide) for feature in inheritance.gaps(part, root, relations)})
         # One representative anchor per feature keeps warnings bounded even
         # when a gap recurs. Every affected slide still reduces coverage.
         for feature, locator in gaps.items():
@@ -452,7 +575,7 @@ def _parse(data: bytes, limits: ResourceLimits) -> ParserOutput:
 def _profile() -> ParserProfile:
     return ParserProfile(
         parser="pptx-xml",
-        version="2",
+        version="3",
         config_digest=identity(
             version("defusedxml"),
             _CAPABILITY.limits.model_dump(mode="json"),
