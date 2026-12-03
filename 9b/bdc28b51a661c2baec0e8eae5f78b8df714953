@@ -1,0 +1,32 @@
+tests/builtin/runtime/test_worker_start_handoff.py
+  s_25e13d587f1093::t_f3f6ff7855c004 18,25,95-130
+src/powercontext/builtin/runtime/artifact_processing.py
+  s_25e13d587f1093::t_dbf4f34cd3ab15 28,30,40,401-402,413,417,419-423,427-429,441-445,447,449,451-452,457,462,466,468-470,472,481-487,502-504,517,535-544,549,553,558,561,563-564,572
+  s_25e13d587f1093::t_7cd3f018f62f71 21,437-440,505-516
+  s_25e13d587f1093::t_5df00885708918 534,547-548,550-552,555-557,559-560,589
+  s_25e13d587f1093::t_241a0575bdb904 300,446,448,450,453-456,458-461,463-465,467,471,473-480,488-501,526,528,565-571,590-593
+  s_25e13d587f1093::t_ce6be83caea3b5 247-251,389
+tests/builtin/runtime/test_worker_result_lifecycle.py
+  s_25e13d587f1093::t_f3f6ff7855c004 268-273
+  s_25e13d587f1093::t_508dcdfe57a026 25,27,213-254,267,274,276-289
+  s_25e13d587f1093::t_a2a1c2dce7977c 256-258,261,291-292,295-305,309-310,312-318
+  s_25e13d587f1093::t_06570120c2757e 306
+  s_25e13d587f1093::t_2f4c78cebc979b 307-308,311
+  s_25e13d587f1093::t_f9c18489603aa9 23,255,259-260,262-266,275,290,293-294
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "9bbdc28b51a661c2baec0e8eae5f78b8df714953",
+  "prompts": {},
+  "sessions": {
+    "s_25e13d587f1093": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23603-74e8-7713-85aa-c94d42459a5c",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  }
+}
