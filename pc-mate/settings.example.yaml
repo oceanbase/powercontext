@@ -1,0 +1,140 @@
+# Copyright (c) 2026 OceanBase.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# pc-mate settings
+# SQLite under stateDir is the recovery source; JSON/Markdown files are readable mirrors.
+stateDir: .pc-mate
+checkout: /absolute/path/to/powercontext
+
+agent:
+  # claude | codex | opencode. `opencode` cannot restrict its own tools, so it is refused for the
+  # read-only triage and proposal paths and only works with `pc-mate run --write`.
+  kind: codex
+  binary: ""                  # empty uses the agent's own name on PATH
+  model: ""                   # empty uses the agent's own default
+  extraArgs: []
+  readOnlyTimeoutSeconds: 300
+  implementTimeoutMinutes: 60
+  dangerousPermissions: false
+  # The agent gets these variables only. Bot credentials are kept out: the agent runs untrusted
+  # issue text and must not be able to authenticate a GitHub or Feishu write.
+  envAllowlist:
+    - PATH
+    - HOME
+    - USER
+    - TMPDIR
+    - TEMP
+    - TMP
+    - LANG
+    - LC_ALL
+    - TERM
+    - SHELL
+    - USERPROFILE
+    - APPDATA
+    - LOCALAPPDATA
+    - WSL_INTEROP
+    - WSL_DISTRO_NAME
+    - WSLENV
+    - ComSpec
+    - SystemRoot
+    - PATHEXT
+    - RUSTUP_HOME
+    - CARGO_HOME
+  envPassthroughPrefixes:
+    - ANTHROPIC_
+    - OPENAI_
+    - CLAUDE_
+    - CODEX_
+
+github:
+  enabled: true
+  repository: owner/name
+  pollSeconds: 60
+  allowed: []
+  ignoreLabels: [wontfix, duplicate, invalid]
+  baselineOnFirstRun: true
+  maxOpenIssues: 50
+  triageOpenIssues: false
+  # M2 write credentials. Leave appId/installationId at 0 and writeMode: off for M1.
+  appId: 0
+  installationId: 0
+  privateKeyPath: ""
+  apiBase: https://api.github.com
+  botLogin: ""
+  writeMode: off               # off | approved
+  maintainers: []              # GitHub logins allowed to resolve a case
+
+feishu:
+  enabled: false
+  cli: lark-cli
+  chats:
+    - chatId: oc_xxxxxxxxxxxxxxxx
+      name: community
+  directMessages: true
+  botId: ""
+  appId: ""
+  allowed: []
+  maintainers: []              # Feishu open_id values allowed to resolve or approve
+  # M2 uses this private chat for approval requests. It carries the exact write text and the
+  # approval token, so it must not be a public community group. Commands in this chat are accepted
+  # without an @ mention.
+  approvalChat: ""
+
+powercontext:
+  enabled: false
+  baseUrl: http://127.0.0.1:8000
+  scopeId: ""                  # a public, read-only Scope
+  tokenEnv: POWERCONTEXT_TOKEN # a Principal with scope.read only
+  maxBytes: 8000
+  includeCode: false
+  includeDocuments: true  # set false for a Server without the knowledge-base plugin
+  timeoutSeconds: 30
+
+triage:
+  # The operator's brake: false stops the model call and everything it leads to (labels, replies,
+  # queued actions). Typed confirmations and approvals still work, because they are commands.
+  enabled: true
+  mode: observe              # observe | reply | auto
+  categories: [bug_report, feature_request, question]
+  autoLabel: false
+  allowCommunity: true
+  # Caps the analysis text in a reply. Approval text is sent separately to approvalChat and is
+  # never part of the public reply.
+  maxReplyChars: 4000
+  guidelines: ""
+  websiteUrls:
+    - https://powercontext.oceanbase.io/
+  websiteRefreshHours: 24
+  websiteMaxChars: 20000
+  keynotesSummaryEntries: 20
+
+# A proposal is where the pipeline ends: the bot never edits code, commits, pushes or opens a pull
+# request (RFC 2919 excludes those). Set enabled: false to stop after triage instead.
+proposal:
+  enabled: true
+
+keynotes:
+  enabled: true
+  file: keynotes.md
+  maxLines: 220
+  pruneIntervalDays: 7
+  staleDays: 90
+  promoteThreshold: 3
+  # Written only by a manual `keynotes prune`; the scheduled prune keeps candidates in keynotes.md.
+  promoteTo: AGENTS.md
+  recordAfterImplementation: true
+
+git:
+  remote: origin
+  baseBranch: null

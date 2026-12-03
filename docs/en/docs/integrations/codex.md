@@ -241,9 +241,11 @@ Work Contracts, Handoffs, acknowledgements, Task Outcomes and candidate review, 
 
 For example, ask Codex to “generate an Experience candidate from these exact Source references” or “list the approved
 Skills in this Scope.” Generation requires the corresponding Server model configuration; caller-authored proposals
-do not. Generated and proposed content enters review as a pending candidate. A `no_op` result means no candidate was
-created. Only an explicit review decision produces an approved Artifact; reading or importing does not install or
-execute a Skill.
+do not. By default, generated candidates enter review as `pending`. A Scope can enable automatic approval separately
+for new Experience and for new Skills derived from approved Experience. For `approved`, read the exact
+`candidate.result_artifact` revision. For `pending`, report the candidate ID and version for review. A `no_op`
+result means no candidate was created. Manual proposals and external Skill imports enter review as pending
+candidates. Skill installation and execution require separate actions.
 
 External Skill discovery uses configured roots on the **Server host**. Configure `POWERCONTEXT_SERVER_EXTERNAL_SKILLS`
 for custom roots and host identity; see [Agent Skill targets](../workflows/configure-agent-skill-targets.md).
@@ -559,6 +561,18 @@ Desktop apps do not inherit changes made inside an already running terminal. On 
 the current user's environment, but an already running Desktop instance must still be restarted. Run `powercontext
 doctor codex`, then check Hook capture and MCP separately. An MCP connected status does not prove Source capture.
 Complete the [Source, topic evolution, and cross-session recall check](../get-started/quickstart.md#4-verify-memory-in-your-selected-mode).
+
+## Remove the plugin
+
+```bash
+powercontext setup codex --remove
+```
+
+This removes the plugin with `codex plugin remove`, along with its marketplace when that marketplace offers only
+PowerContext and no other installed plugin uses it. It also deletes the stored credential and the saved Codex
+connection, and on Windows the `POWERCONTEXT_CODEX_AUTHORIZATION` value that setup wrote for Codex Desktop. If the Codex
+CLI is not on `PATH`, the plugin and its marketplace stay, and removal prints the command that removes the plugin. See
+[CLI](../develop/interfaces.md#cli) for what removal keeps.
 
 ## Environment variables
 

@@ -893,8 +893,7 @@ def get_tool_schemas() -> list[dict[str, Any]]:
             "powercontext_generate_experience",
             (
                 "Generate a proposed PowerContext Experience from exact evidence only when the user requests "
-                "generation. The result is a candidate for human review, not an approved, published, or executable "
-                "artifact. Inspect and report its actual status; never approve it automatically."
+                "generation. Report the returned status. The Scope policy can approve a new Experience."
             ),
             {
                 "source_refs": json_array,
@@ -933,9 +932,8 @@ def get_tool_schemas() -> list[dict[str, Any]]:
         _operation_schema(
             "powercontext_generate_skill",
             (
-                "Generate a proposed PowerContext Skill from exact evidence only when requested. The returned "
-                "candidate requires human review; generation does not approve, install, publish, or execute the "
-                "Skill. Report the actual candidate status and preserve the current host approval boundary."
+                "Generate a Skill from exact evidence when requested. Report the returned status. The Scope policy "
+                "can approve a new Skill derived from Experience. Host installation and execution remain explicit."
             ),
             {
                 "origin": {"type": "string", "enum": ["experience", "source", "usage"]},

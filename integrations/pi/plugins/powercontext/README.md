@@ -43,3 +43,10 @@ Setup-saved URLs and endpoint-specific consent are read from `~/.config/powercon
 (override with `POWERCONTEXT_CLIENT_CONFIG_FILE`). The host URL environment variable, then
 `POWERCONTEXT_CLIENT_SERVER_URL`, override the saved URL and loopback default. Changing the endpoint does not
 reuse saved HTTP consent.
+
+For a Server with bearer authentication, run setup with the token in `POWERCONTEXT_PI_AUTHORIZATION` (complete header)
+or `POWERCONTEXT_CLIENT_API_TOKEN`. Setup saves it for the configured Server URL in
+`$PI_CODING_AGENT_DIR/powercontext/credentials.json` (default `~/.pi/agent/powercontext/credentials.json`), and the
+package sends it only to that Server. The package ignores a credential saved for another URL, a malformed file, or a
+file that group or other users can access. A `POWERCONTEXT_PI_AUTHORIZATION` header in the host's environment overrides
+the saved credential.
