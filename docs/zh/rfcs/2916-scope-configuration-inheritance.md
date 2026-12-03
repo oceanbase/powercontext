@@ -133,6 +133,7 @@ Custom 保存继续遵循现有 supported 校验，未知或外部管理而不�
 | Handoff | 不自动继承 | 是一次交接内容与访问边界，不是长期默认值；继承 `handoff.generate` 不等于共享交接记录 |
 | Experience | 首期不接入 | 是有来源的经验对象，可能适合显式复用；没有等价于操作键的覆盖契约，不能按同名自动替换 |
 | Skill | 首期不接入 | 是独立能力对象，复用需要明确版本、身份和授权；不能通过 Parent 自动获得执行能力 |
+| Experience/Skill 自动审批配置 | 首期不继承 | 现有部署配置按精确 Scope ID 指定审批资格；继承生成 Prompt 不继承批准或发布权，详见第 9.3 节 |
 | 对象已有的标签、属性或元数据 | 不独立继承 | 属于具体对象，不存在通用“父 Scope 标签”。Prompt 使用来源修订时携带必要来源信息，不把父标签写为子对象事实 |
 | Scope title、summary、external_references | 不继承 | 描述当前节点的身份与外部关系；summary 不是隐藏的提示词配置 |
 | Parent、Context References、ScopeBinding | 不继承 | 是显式关系或路由；继承解析使用 Parent，不复制这些关系 |
@@ -169,23 +170,32 @@ Custom 保存继续遵循现有 supported 校验，未知或外部管理而不�
 
 ## 5. 当前契约与功能增量
 
-核对源码基线：`origin/main@0b60e52acfcefe2fe64cca52249db83c98d9a3ba`。2026-12-02 核对；以下代码证据以该提交为准。
+核对源码基线：`origin/main@d896b799ab316a452e868565c228f6807818e734`。2026-12-03 核对；以下代码证据以该提交为准。
 
 | 现有能力与源码 | 需要的增量 |
 | --- | --- |
-| [Scope models](https://github.com/oceanbase/powercontext/blob/0b60e52acfcefe2fe64cca52249db83c98d9a3ba/src/powercontext/builtin/scope/models.py) 有 Parent，没有通用属性、偏好或 Scope 标签 | 只新增类型化的继承共享设置，不新增通用配置内容 |
-| [ScopeApplication](https://github.com/oceanbase/powercontext/blob/0b60e52acfcefe2fe64cca52249db83c98d9a3ba/src/powercontext/builtin/scope/application.py) 已有单父、防环和 Binding 解析 | 复用父链；新增目标父节点接入授权，继承读取不复用全量 subtree 扫描 |
-| [Prompt models](https://github.com/oceanbase/powercontext/blob/0b60e52acfcefe2fe64cca52249db83c98d9a3ba/src/powercontext/builtin/artifacts/prompt/models.py) v1 有 auto/custom、instructions、demonstrations | v2 增加 inherit，复用操作键与内容大小校验 |
-| [Prompt service](https://github.com/oceanbase/powercontext/blob/0b60e52acfcefe2fe64cca52249db83c98d9a3ba/src/powercontext/builtin/artifacts/prompt/service.py) 读取本级 head，已有请求快照 | 扩展为祖先选择和完整来源快照，继续复用重试选择 |
-| [ProfileService](https://github.com/oceanbase/powercontext/blob/0b60e52acfcefe2fe64cca52249db83c98d9a3ba/src/powercontext/builtin/artifacts/profile/service.py) 按当前 Scope 读取策略，后台筛选本级开启；[策略存储](https://github.com/oceanbase/powercontext/blob/0b60e52acfcefe2fe64cca52249db83c98d9a3ba/src/powercontext/builtin/persistence/profile.py) 默认创建 false | 增加模式区分、统一有效策略消费与调度候选发现，保留旧 false 的含义 |
-| [Profile models](https://github.com/oceanbase/powercontext/blob/0b60e52acfcefe2fe64cca52249db83c98d9a3ba/src/powercontext/builtin/artifacts/profile/models.py) 保存 Markdown 画像及生成信息 | 内容不变；只允许其生成操作消费继承 Prompt |
-| [Runtime](https://github.com/oceanbase/powercontext/blob/0b60e52acfcefe2fe64cca52249db83c98d9a3ba/src/powercontext/builtin/runtime/application.py) 有当前 Scope、直接 Context References 与 reuse 约束 | 不扩大读取集；受 Prompt 选择影响的重用路径纳入快照校验 |
-| [Casbin](https://github.com/oceanbase/powercontext/blob/0b60e52acfcefe2fe64cca52249db83c98d9a3ba/src/powercontext/builtin/authz/casbin.py) 的 ROLE_CHILD_ACTIONS 指 Scope 对内部资源的关系 | 不作为父子 Scope 的角色继承 |
-| [Access profiles](https://github.com/oceanbase/powercontext/blob/0b60e52acfcefe2fe64cca52249db83c98d9a3ba/src/powercontext/builtin/authz/profiles.py) 的 Prompt 直接 grantable_roles 为空 | 新增共享 Prompt 的窄消费授权，不能假设已有直接共享路径 |
-| [Dashboard Prompt 编辑器](https://github.com/oceanbase/powercontext/blob/0b60e52acfcefe2fe64cca52249db83c98d9a3ba/src/powercontext/server/dashboard/prompts_editor.py) 已支持 profile.generate 的 Auto/Custom 编辑、ETag 与冲突草稿保留 | 扩展现有入口和三态；本级写入版本与祖先来源版本分开 |
-| [诊断读取](https://github.com/oceanbase/powercontext/blob/0b60e52acfcefe2fe64cca52249db83c98d9a3ba/src/powercontext/builtin/runtime/scope_reads.py) 可返回独立保存的 prepare 正文，并复验引用对象权限 | 继承来源不成为祖先正文的诊断旁路，不将诊断历史当作缓存 |
-| [宿主 Binding helper](https://github.com/oceanbase/powercontext/blob/0b60e52acfcefe2fe64cca52249db83c98d9a3ba/src/powercontext_integration_lifecycle/scope_binding.py) 可按 session/workspace/main checkout 候选解析 | 宿主路由回退不等于 Parent 继承；先选定唯一 Scope |
-| [Persistence](https://github.com/oceanbase/powercontext/blob/0b60e52acfcefe2fe64cca52249db83c98d9a3ba/src/powercontext/builtin/persistence/tables.py) 有 Scope version、部署级 Binding/创建幂等键 | 共享设置参与 Scope version；路由命名空间仍由集成维护 |
+| [Scope models](https://github.com/oceanbase/powercontext/blob/d896b799ab316a452e868565c228f6807818e734/src/powercontext/builtin/scope/models.py) 有 Parent，没有通用属性、偏好或 Scope 标签 | 只新增类型化的继承共享设置，不新增通用配置内容 |
+| [ScopeApplication](https://github.com/oceanbase/powercontext/blob/d896b799ab316a452e868565c228f6807818e734/src/powercontext/builtin/scope/application.py) 已有单父、防环和 Binding 解析 | 复用父链；新增目标父节点接入授权，继承读取不复用全量 subtree 扫描 |
+| [Prompt models](https://github.com/oceanbase/powercontext/blob/d896b799ab316a452e868565c228f6807818e734/src/powercontext/builtin/artifacts/prompt/models.py) v1 有 auto/custom、instructions、demonstrations | v2 增加 inherit，复用操作键与内容大小校验 |
+| [Prompt service](https://github.com/oceanbase/powercontext/blob/d896b799ab316a452e868565c228f6807818e734/src/powercontext/builtin/artifacts/prompt/service.py) 读取本级 head，已有请求快照 | 扩展为祖先选择和完整来源快照，继续复用重试选择 |
+| [ProfileService](https://github.com/oceanbase/powercontext/blob/d896b799ab316a452e868565c228f6807818e734/src/powercontext/builtin/artifacts/profile/service.py) 按当前 Scope 读取策略，后台筛选本级开启；[策略存储](https://github.com/oceanbase/powercontext/blob/d896b799ab316a452e868565c228f6807818e734/src/powercontext/builtin/persistence/profile.py) 默认创建 false | 增加模式区分、统一有效策略消费与调度候选发现，保留旧 false 的含义 |
+| [Profile models](https://github.com/oceanbase/powercontext/blob/d896b799ab316a452e868565c228f6807818e734/src/powercontext/builtin/artifacts/profile/models.py) 保存 Markdown 画像及生成信息 | 内容不变；只允许其生成操作消费继承 Prompt |
+| [Runtime](https://github.com/oceanbase/powercontext/blob/d896b799ab316a452e868565c228f6807818e734/src/powercontext/builtin/runtime/application.py) 有当前 Scope、直接 Context References 与 reuse 约束 | 不扩大读取集；受 Prompt 选择影响的重用路径纳入快照校验 |
+| [Casbin](https://github.com/oceanbase/powercontext/blob/d896b799ab316a452e868565c228f6807818e734/src/powercontext/builtin/authz/casbin.py) 的 ROLE_CHILD_ACTIONS 指 Scope 对内部资源的关系 | 不作为父子 Scope 的角色继承 |
+| [Access profiles](https://github.com/oceanbase/powercontext/blob/d896b799ab316a452e868565c228f6807818e734/src/powercontext/builtin/authz/profiles.py) 的 Prompt 直接 grantable_roles 为空 | 新增共享 Prompt 的窄消费授权，不能假设已有直接共享路径 |
+| [Dashboard Prompt 编辑器](https://github.com/oceanbase/powercontext/blob/d896b799ab316a452e868565c228f6807818e734/src/powercontext/server/dashboard/prompts_editor.py) 已支持 profile.generate 的 Auto/Custom 编辑、ETag 与冲突草稿保留 | 扩展现有入口和三态；本级写入版本与祖先来源版本分开 |
+| [诊断读取](https://github.com/oceanbase/powercontext/blob/d896b799ab316a452e868565c228f6807818e734/src/powercontext/builtin/runtime/scope_reads.py) 可返回独立保存的 prepare 正文，并复验引用对象权限 | 继承来源不成为祖先正文的诊断旁路，不将诊断历史当作缓存 |
+| [宿主 Binding helper](https://github.com/oceanbase/powercontext/blob/d896b799ab316a452e868565c228f6807818e734/src/powercontext_integration_lifecycle/scope_binding.py) 可按 session/workspace/main checkout 候选解析 | 宿主路由回退不等于 Parent 继承；先选定唯一 Scope |
+| [Persistence](https://github.com/oceanbase/powercontext/blob/d896b799ab316a452e868565c228f6807818e734/src/powercontext/builtin/persistence/tables.py) 有 Scope version、部署级 Binding/创建幂等键 | 共享设置参与 Scope version；路由命名空间仍由集成维护 |
+
+现有自动审批、调度发现和宿主路由还提供以下接入约束：
+
+| 现有能力与源码 | 需要的增量 |
+| --- | --- |
+| [自动审批](https://github.com/oceanbase/powercontext/blob/d896b799ab316a452e868565c228f6807818e734/src/powercontext/builtin/runtime/relational.py) 按精确 Scope ID 决定新 Experience/Skill 候选能否自动批准 | 共享生成 Prompt 不传播审批资格；保留当前 Scope 的审批、证据与归属检查 |
+| [调度发现](https://github.com/oceanbase/powercontext/blob/d896b799ab316a452e868565c228f6807818e734/src/powercontext/builtin/runtime/artifact_processing.py) 有容量门控、失败重试和降级/恢复滞后 | 有效画像策略接入候选发现时保留这些机制，解析失败不能伪装为关闭 |
+| [OpenCode 请求头](https://github.com/oceanbase/powercontext/blob/d896b799ab316a452e868565c228f6807818e734/integrations/opencode/plugins/powercontext/src/index.ts) 可向指定 Gateway provider 传递 Session Scope | 先以实际请求 Scope 路由，再解析继承；默认 Scope 回退不是父级查找 |
+| [Desktop 连接](https://github.com/oceanbase/powercontext/blob/d896b799ab316a452e868565c228f6807818e734/desktop/ui/src/app/Overview.tsx) 支持新 HTTPS 连接的自定义 CA | CA 信任属于连接上下文，不参与 Scope 配置继承 |
 
 对于显式共享的类型，本文替代 RFC 1468“不支持父级继承”的规则及其排除父继承方案的结论，并仅对共享配置收窄
 RFC 1345 中“Parent 不授予读取能力”的约束：有效父路径、显式类型共享和当前操作授权共同允许第 8 节定义的窄消费/读取。
@@ -310,6 +320,13 @@ Parent 影响共享受众。强制授权模式下，带父节点创建需要原�
 Binding 和创建幂等键仍是部署级标识；集成需要为相同外部 ID 提供可信命名空间。身份或目标不明确时，要求
 隔离的集成不能靠回退部署级 default 获得正确性。这些路由问题不由 Prompt 继承解决。
 
+OpenCode 在关闭插件召回并设置 `POWERCONTEXT_OPENCODE_GATEWAY_PROVIDER` 时，会向匹配的 provider 发送
+Session Scope 的 `X-PowerContext-Scope-ID`。未配置此 provider、解析失败或 ID 不符合请求头语法时，现有插件
+不发送该头，Gateway 使用 `PC_GATEWAY_DEFAULT_SCOPE`。继承从 Gateway 实际选择的 Scope 开始，不能把此回退解释为
+Session Scope 的父级选择，也不能假设工具与模型调用一定落在同一 Scope。要求精确隔离的集成须在路由层验证目标一致性；
+本提案不修改既有回退行为。请求头是目标选择，不是调用者身份；Gateway 的 Core 服务身份仍需具备目标 Scope 权限，
+配置继承不提供独立的终端用户身份隔离。
+
 所有内部操作和后台任务通过同一个 PromptService 解析，后台任务保留原有可信执行身份，不能伪造交互用户权限。
 首期不向 Prepare Context 添加助手说明块，不扩展外部宿主 system prompt 协议，不要求 Gateway 理解继承。
 Gateway 继续执行 Core 决策与原有双阶段、字节精确的协议；不能把操作 Prompt 转为面向用户模型的额外注入内容。
@@ -329,6 +346,10 @@ ProfileService 的生成入口、自动调度、Dream、复用和结果提交都
 记录的 Scope 永远不会被处理。后台按已有可处理 Source/任务候选分页枚举，再批量解析有效开关；父级变更不逐个
 写入后代，已有积压在下一次完整调度遍历发现，新增输入走现有任务入口。记录遍历周期与延迟，不能承诺一次 tick
 覆盖所有后代；服务端 profile 调度关闭时，继承 true 不会自动启动调度。
+
+有效策略解析必须保留 Supervisor 的容量门控、分页预算、发现失败重试、降级/恢复滞后及领导权 fence。
+解析或存储错误走已有失败处理，不能转换成 false 后把候选当作关闭而跳过，也不能因一轮发现失败改变画像策略。
+发现健康状态与有效开关分别展示；恢复期间继续遵守既有调度节奏，不新增绕过预算的全树扫描或紧密重试。
 
 调度后和结果提交前重验有效策略与依赖版本；关闭、撤权或父链变化导致快照失效时，不提交过期自动生成结果，
 按现有冲突/禁用语义结束或重新调度。已发出的模型请求无法收回。pending candidate 不自动删除、不沿父链共享；
@@ -355,6 +376,11 @@ ProfileService 的生成入口、自动调度、Dream、复用和结果提交都
 | 来源与访问权 | 展示“跟随空间……”及选中的配置修订，精确标识逐步展开。配置来源与记忆或画像生成使用的 Source 证据分开展示。继承配置读取不授予父目录或通用 Artifact 读取权；共享项独立授权。共享或访问权撤销后清除缓存的继承正文及来源，不能通过界面继续暴露历史内容。 |
 | 能力发现 | 通过 Server 公布的能力以及统一继承类型/生效接口识别支持情况。旧服务缺少接口表示不支持，不能解释成继承链为空或静默使用内置值。区分“不支持继承”和“已登记操作暂停执行，但有权配置仍可读”；Desktop 不在本地重做祖先解析或合并规则。 |
 
+Desktop 的自定义 CA 仅作用于所属连接，并继续验证服务主机名；它不是可继承类型，也不向父子 Scope 或其他连接传播。
+连接信任设置变化时重新验证服务身份与能力，不能仅因 endpoint 和 scope_id 相同就继续复用旧连接的有效配置响应。
+Memory 详情保留精确 Artifact 引用与数据来源，统计保留精确 Scope ID；新增配置来源展示沿用这些身份边界，不能将
+显示名称或经过裁剪的 ID 当作解析键。
+
 这些边界对应[连接失效 #2937](https://github.com/oceanbase/powercontext/issues/2937)、
 [能力发现 #2938](https://github.com/oceanbase/powercontext/issues/2938)、
 [服务身份 #2945](https://github.com/oceanbase/powercontext/issues/2945)、
@@ -368,6 +394,23 @@ RFC 1455 的桌面端首期范围尚未承诺专门的 Prompt 管理。继承首
 不以完整桌面继承编辑器为前置条件。Desktop 接入时通过支持的原生操作边界使用相同的发现/生效查询和领域写入，
 按需更新生成的 HTTP/IPC 契约；不新增第二套解析器、不绕过原生凭据处理，也不把“向子空间共享配置”显示成“共享团队记忆”。
 共用静态 Bearer 仍是一个服务身份；配置继承不创建独立员工身份或团队成员体系。
+
+### 9.3. 生成 Prompt 与自动审批
+
+现有 `experience_auto_approve_scopes` 和 `skill_auto_approve_scopes` 是 Runtime 的部署配置，按精确 Scope ID
+匹配，默认空列表；并非 Scope 上已持久化的通用审批策略。首期不将其注册为继承类型，也不沿 Parent 扩展匹配范围。
+画像 `generation_enabled`、Profile 的本级 activation_mode 与 Experience/Skill 自动审批是不同控制，不互相启用。
+
+当前自动审批可覆盖显式生成或定时孵化的新 Experience，以及由 Experience 生成的新 Skill；替换、手工提案、Dream、
+导入、直接基于 Source 生成的 Skill 和已有待审候选不因此自动批准。访问控制启用时继续使用可信后台审批身份，
+检查当前 Scope 的 `scope.review`、证据读取和事务内归属；不能因继承 Prompt 而借用父级的审批身份、权限或产物所有者。
+权限或归属确认失败时保留现有待审语义，不能通过继承绕开它。
+
+生成入口实际可能返回 pending、approved 或 no_op；客户端保留实际状态与 `auto_approved_by`，不能统一显示为“待人工审核”。
+父级共享 `experience.generate`、`experience.incubate` 或 `skill.generate` 后，已独立获准自动审批的跟随子级可能
+直接发布受该 Prompt 影响的新 Artifact。因此影响说明须覆盖生成与后续自动发布，不能宣称共享 Prompt 只影响待审草稿；
+未配置自动审批的子级仍保持原审批流程，不要求新增逐子级发布审批。历史候选及已发布版本不因父 Prompt 修改而重审或重写，
+Skill 导出、安装和执行仍是显式操作。
 
 ## 10. 快照、缓存与规模
 
@@ -474,6 +517,10 @@ CAS 和副作用只有一份实现。原有独立 Scope/策略/Prompt 保存分�
 | 不同部署的相同 scope_id；无可访问默认 Scope | 不跨部署继承，不隐式选择父节点；明确选择获授权的精确 Scope |
 | 团队配置、员工私有记忆、精确共享项 | 继承规则不扩大 Memory/统计范围或父目录读取权；配置来源与数据证据分开 |
 | Desktop 连接旧 Server 或操作暂停执行 | 明确不支持继承；暂停执行仍保留有权配置查看；不增加客户端回退解析器 |
+| 父共享生成 Prompt，只有部分精确 Scope 配置自动审批 | Prompt 可继承，审批名单不扩展；分别保留 pending/approved/no_op、审批身份与当前 Scope 归属 |
+| 继承画像开启时发现失败、恢复或领导权切换 | 不把错误写成关闭；保留容量/分页预算、降级恢复和 fence，不忙循环 |
+| OpenCode Session 请求头缺失或 ID 不支持 | 按实际 Gateway Scope 解释配置来源，不假装与工具 Scope 一致，不把默认回退当父链 |
+| Desktop 连接 CA 变化、精确 ID 与来源展示 | 信任不继承，重新验证连接；配置来源不替代 Memory 的精确证据或统计范围 |
 | 十万后代与深链 | 父保存无逐后代写入；测量真实后端读取量、延迟和资源预算失败行为 |
 | 真实内部操作执行 | 最终模型调用使用选定 Prompt，不只验证 resolver 返回值；无 Provider 时明确标注未完成该项 |
 
