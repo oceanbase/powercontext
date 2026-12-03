@@ -1,0 +1,37 @@
+docs/zh/docs/get-started/agent-install.md
+  s_d4e1f9003cdf4f::t_0800500707b637 20
+  s_d4e1f9003cdf4f::t_6c93a39f17af7b 26-27,31-41,44,46,78,93
+  s_d4e1f9003cdf4f::t_c991342bb18900 126,167,251
+  s_d4e1f9003cdf4f::t_5e4567ba4e1bca 12
+  s_d4e1f9003cdf4f::t_0697533e3ef8f7 233
+  s_d4e1f9003cdf4f::t_5919edb5f47f00 2-3,6,8,294,296
+docs/zh/docs/get-started/quickstart.md
+  s_d4e1f9003cdf4f::t_1ee064ffdd971a 3,8-30,35,81,115,165,169,185,214,230
+docs/en/docs/get-started/quickstart.md
+  s_d4e1f9003cdf4f::t_1ee064ffdd971a 3,8-31,36,82,116,166,170,187,217,233
+website/tests/installation-docs.test.ts
+  s_d4e1f9003cdf4f::t_855ce6c152dd94 20,23-43,46-78,81,85,89
+docs/en/docs/get-started/agent-install.md
+  s_d4e1f9003cdf4f::t_6c93a39f17af7b 26-27,31-41,44,46,78,93
+  s_d4e1f9003cdf4f::t_c991342bb18900 126,167,251
+  s_d4e1f9003cdf4f::t_5e4567ba4e1bca 12
+  s_d4e1f9003cdf4f::t_0697533e3ef8f7 233
+  s_d4e1f9003cdf4f::t_0800500707b637 20
+  s_d4e1f9003cdf4f::t_5919edb5f47f00 2-3,6,8,294,296
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "75a2d67bd6a486dcd8074762bf06533f9bbb6152",
+  "prompts": {},
+  "sessions": {
+    "s_d4e1f9003cdf4f": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23a16-2987-7ec1-a56e-d8be2ec7d80b",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "frf12 <rongfeng.frf@antgroup.com>"
+    }
+  }
+}
