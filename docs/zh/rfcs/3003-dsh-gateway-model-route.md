@@ -204,7 +204,7 @@ gateway 的 npm 平台包只是下载渠道。准备阶段把其中的可执行�
 4. gateway 的 npm 平台包；`powercontext service` 以组合部署覆盖 gateway，并分配 gateway 访问密钥。
 5. Core 运行环境归档的发布，以及插件的引导安装。前置条件：归档去重，以及中国大陆可达的下载镜像。
 6. 面板的模型配置页，与独立的配置管理设计对齐。
-7. gateway 在 `disabled` 保护模式下向客户端实时转发流式输出。在它交付之前，文档不把这条路由作为默认推荐。
+7. gateway 在 `disabled` 保护模式下向客户端实时转发流式输出。Core 在 `before_send` 的准许结果里按请求许可提前交付；gateway 在转发的同时缓冲回复，放行记录与采集在流结束后完成。客户端在回复结束之前断开时调用取消；回复已经完整之后断开不取消收尾工作，它们在限定时间内完成，期间保持并发许可。先交付 Chat Completions 路由，再交付 Responses 路由。在它交付之前，文档不把这条路由作为默认推荐。
 
 验收需要在真实 DSH 宿主上执行，并区分实际执行与夹具：
 
@@ -234,13 +234,14 @@ gateway 的 npm 平台包只是下载渠道。准备阶段把其中的可执行�
 | gateway 路由上插件发送 Scope 请求头 | Source 落在插件解析出的 Scope，gateway 的默认 Scope 中没有新增 |
 | gateway 路由上 Scope 解析失败 | 回合正常完成；gateway 把请求记录为 internal；任何 Scope 中都没有新增 Source |
 | 经 gateway 的流式请求首个增量到达的时间（保护模式 `disabled`） | Chat Completions 与 Responses 路由各两次，首个增量都在整轮结束时到达（整轮 11–17 秒） |
+| Chat Completions 路由实时转发（[#3035](https://github.com/oceanbase/powercontext/pull/3035) 的构建，保护模式 `disabled`） | 首个正文字节在 0.41–1.62 秒到达（整轮 9.4–11.5 秒）；读到结束和在 `[DONE]` 处断开各 3 次，全部完成采集；回复中途断开 2 次，调用取消，没有新增 Source；`shadow` 模式 2 次，仍在整轮结束时一次到达 |
 
 未验证：Windows（含 WSL2）与 macOS；DSH Desktop；会话中途切换模型；真实的 npm 可选依赖安装；服务定义覆盖 gateway；DeepSeek 的模型经 gateway（其 Responses API 为无状态接口，支持流式和函数工具）；OpenAI 以外的供应商；同一宿主中其他插件（例如 dsh-pet）经 gateway 路由发起的模型请求。
 
 # Drawbacks
 
 - **需要上游模型的 API 密钥。** DSH 默认使用 DeepSeek 账号登录的官方模型。账号登录与 API 密钥使用同一个推理服务，区别只在凭据：前者发送登录 token，后者发送密钥。gateway 不读取 DSH 的登录 token，因此这类用户需要先在 DeepSeek 平台创建 API 密钥并填入面板。
-- **gateway 路由上没有实时的流式输出。** gateway 在释放检查通过后才向客户端返回内容：它先完整接收上游的回复，再一次性重放为流式事件。用户在整轮回复生成完之前看不到任何输出，对推理模型和较长的代码回复尤其明显，回复超过缓冲上限（默认 16 MB）时请求失败。这在 Chat Completions 和 Responses 两条路由上都是如此。`disabled` 保护模式下，Core 的释放检查不检查回复内容，这段等待没有对应的保护作用；第 7 项交付用于消除它。
+- **gateway 路由上没有实时的流式输出。** gateway 在释放检查通过后才向客户端返回内容：它先完整接收上游的回复，再一次性重放为流式事件。用户在整轮回复生成完之前看不到任何输出，对推理模型和较长的代码回复尤其明显，回复超过响应缓冲上限（1 MiB）时请求失败。这在 Chat Completions 和 Responses 两条路由上都是如此。`disabled` 保护模式下，Core 的释放检查不检查回复内容，这段等待没有对应的保护作用；第 7 项交付用于消除它。
 - **服务停止时 gateway 路由不可用。** 插件路径在 Core 不可达时只是失去记忆；gateway 路由的模型请求本身要经过本机服务，服务停止后必须启动服务或切换模型。
 - **选中 gateway 路由时模型不能主动调用记忆工具。** 模型发起的搜索、显式记忆、交接和候选审查在该路由上不可用，用户通过 `/pc` 命令完成这些操作。
 - **Windows 上需要 WSL2。** gateway 依赖 Unix socket 和 Unix 信号，没有原生 Windows 可执行文件；按现有文档，gateway 和 Core 需要一起运行在 WSL2 中。首期不在 Windows 上自动安装和启动服务，文档提供 WSL2 中的手动步骤。
@@ -272,7 +273,7 @@ gateway 的 npm 平台包只是下载渠道。准备阶段把其中的可执行�
 - 会话中途切换模型后的第一步是否需要额外处理工具可见性，以及历史中带插件快照的会话切换到 gateway 路由时的提示方式。
 - 是否为 DeepSeek 账号登录单独提供支持（gateway 增加 Messages 入口或专用通道），使这类用户不必创建 API 密钥。这项工作独立于本提案。
 - Windows 上由插件在 WSL2 中自动安装和启动服务的做法，以及 WSL2 与 Windows 上的 DSH 之间的回环访问是否可靠。
-- 流式转发的具体做法：gateway 在转发的同时累积回复，在流结束后完成采集；释放检查在 `disabled` 模式下是否保留为流结束后的记录。
+- Responses 路由的实时转发：gateway 目前对上游发送非流式请求。要实时转发，就要在渲染上游请求时（即 `before_send` 之前）决定请求流式，而许可在 `before_send` 的结果里才给出；gateway 在检查之前如何得知可以提前交付（例如 Core 能力发现中的一项提示）尚未确定。
 - DSH 是否提供在会话内显示“本回合未使用记忆”的接口；没有时提示只出现在面板和状态栏。
 - 是否需要同时配置多个供应商，以及由多个 gateway 实例还是由 gateway 的路由能力来支持。
 - 运行环境归档去重后的体积，以及下载镜像由谁提供和维护。
