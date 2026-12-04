@@ -1,6 +1,6 @@
 ---
 title: "RFC 2857: PowerContext Organizations, Teams, and Projects"
-description: "Define how organizations, teams, and projects relate, and describe the data structures, interfaces, and permissions needed to manage an organization."
+description: "Define how organizations, teams, and projects relate, and describe the data model, interfaces, and permissions needed to manage an organization."
 ---
 
 - Proposal Name: `organization_team_and_project`
@@ -11,38 +11,45 @@ description: "Define how organizations, teams, and projects relate, and describe
 
 This RFC defines the PowerContext model for organizations, teams, members, and projects. Organizations directly own teams
 and projects. Teams manage members, and a member can participate in multiple projects within the same organization. In
-the first version, each shared database serves one organization and can be used by multiple Servers. People using
-PowerContext independently manage their own memory through the same Server and Scope interfaces.
+the first version, each shared database serves at most one organization and can be used by multiple Servers.
+
+People using PowerContext independently do not need to create an organization; they continue managing memory through the
+existing Server and Scope interfaces, and standalone Scopes in existing deployments keep working as before. In this RFC,
+"organization" refers to the management boundary for accounts, membership, and access, which is separate from the Scope
+`Organization Parent` defined in [RFC 1345](1345_scope_organization_and_agent_integration.md) for organizing Scopes in a
+hierarchy.
 
 # Motivation
 
-Organizations need to manage membership and team rosters in one place. Team and project boundaries support different
-working relationships. Moving to another team should leave a member's existing project participation intact. An
-organization should be able to scale by adding Server instances while keeping membership, projects, and authorization
-consistent.
+Team collaboration requires managing members and team rosters in one place, while team assignment and project
+participation represent different working relationships. Moving to another team should leave a member's existing project
+permissions intact. An organization also needs to scale by adding Server replicas while keeping rosters, projects, and
+authorization decisions consistent.
 
 # Guide-level explanation
 
-## Deploy PowerContext for yourself
+## Standalone use and creating your own organization
 
-In an empty deployment, Mei uses the deployment administrator credential to request a signup code with no
-associated organization. She redeems it to create her account and default organization, and becomes its first
-administrator. She can organize notes in her personal Scope and add teams and projects as needed. Scopes in
-existing deployments can still be used as before.
+Standalone Scopes in existing deployments keep working as before, and local solo deployments do not require enabling
+organizations.
+
+If Mei wants to start with an organization deployment so she can invite collaborators later, she uses the deployment
+administrator credential in an empty deployment to request a signup code with no associated organization. She redeems it
+to create her account and default organization, and becomes its first administrator. She starts organizing notes in her
+personal Scope and adds teams and projects as needed.
 
 ## Join an organization
 
-The organization gives administrators a place to admit users and manage membership. An administrator invites Mei by
-email address. If Mei already has an account, she can accept the pending invitation. If she has yet to create an
-account, the administrator shares an invitation code associated with the organization. Mei joins that organization
-when she signs up. The pending invitation appears in the roster. Mei can begin working in the organization once her
-membership becomes active.
+The organization is where administrators admit users and manage membership. An administrator invites Mei by email
+address. If Mei already has an account, she accepts the pending invitation directly. If she does not have an account
+yet, the administrator shares an invitation code associated with the organization, and Mei joins when she signs up.
+Pending invitations appear in the roster, and Mei can work in the organization once her membership becomes active.
 
 ## Create teams and assign project members
 
-An administrator creates the Platform team and two projects, Search and Import. The team roster records which team Mei
-belongs to. The organization owns both projects directly, and the administrator gives Mei access to each one separately.
-Chen can join the same Platform team and participate only in Search.
+An administrator creates the Platform team and two projects, Search and Import. The team roster records that Mei and
+Chen belong to Platform. Both projects belong directly to the organization: the administrator grants Mei access to both
+projects and grants Chen access only to Search.
 
 ```text
 Organization
@@ -51,40 +58,72 @@ Organization
   +-- Import project --- participant: Mei
 ```
 
-Mei can open either project, and Chen can open Search with the permissions he received. When Mei looks up or records a
-decision in Search, project memory is one of the use cases. The detailed design describes the corresponding Scopes and
-access rules.
+Mei can open Search and Import, and Chen can open Search with the permissions he received. Looking up or recording
+decisions in Search is one use case for project memory.
 
 ## Move teams, leave a project, and remove a member
 
-If Mei moves from Platform to another team, the administrator only needs to update her team assignment. She loses
-access to Platform's team memory and keeps her existing project permissions. If Mei finishes her work on Import, the
-administrator can revoke her access to that project separately. Removing Mei from the organization ends her access to its
-teams and projects. Existing project materials stay in the original projects.
+Team assignment, project access, and organization membership change independently:
 
-| Administrator action | Mei's team assignment | Mei's project access |
-| --- | --- | --- |
-| Move Mei to another team | Switches to the new team | Keeps access to Search and Import |
-| Revoke Mei's access to Import | Keeps her current team | Keeps access to Search |
-| Remove Mei from the organization | Clears her team assignment | Ends access to projects in the organization |
+| Administrator action | Mei's team assignment | Mei's project access | Team memory and existing materials |
+| --- | --- | --- | --- |
+| Move Mei to another team | Switches to the new team | Keeps access to Search and Import | Immediately loses access to Platform team memory |
+| Revoke Mei's access to Import | Keeps her current team | Keeps access to Search | Existing Import materials stay in the project |
+| Remove Mei from the organization | Clears her team assignment | Ends access to all projects in the organization | Ends team memory access; existing materials stay in their original Scopes |
 
 ## Serve one organization from multiple Servers
 
-An operator can add a second Server to serve the same organization. Both Servers share one OceanBase logical database.
-Users see the same roster, projects, and authorization decisions from either Server. An administrator can issue an
+An operator can add a second Server to serve the same organization. Both Servers share one OceanBase logical database,
+so users see the same roster, projects, and authorization decisions from either Server. An administrator can issue an
 invitation on one Server, and Mei can accept it on the other.
 
 # Reference-level explanation
 
-## Organization creation and account signup
+## Organization model, Scope ownership, and data invariants
 
-Organization creation and account signup are separate actions that can complete together on first signup.
-Signup requires a valid invitation code. **The code's organization association determines whether the user joins an
-existing organization or creates a default organization.** A code associated with an organization admits the user
-to that organization with the invited role. A deployment administrator issues a code with no organization association
-as bootstrap authority for an empty database. The registrant redeems it to create the organization and becomes its
-first administrator. The first version supports one organization per logical database. Once it exists, new accounts
-join through invitations from that organization.
+### Entities and Scope allocation
+
+| Level | Scope allocation | Purpose |
+| --- | --- | --- |
+| Organization | No organization-level Scope in the first version | Manage membership, team rosters, and the project catalog. |
+| Team | One dedicated Scope per team | Store memory needed for the team's ongoing work. |
+| Project | One dedicated Scope per project | Store project memory for members of the organization participating in the project. |
+| Personal | One dedicated Scope per active member | Store personal memory; team or project relationships do not grant read access. |
+
+```text
+PowerContext Server
+  +-- Organization
+      +-- Platform team  ------> Team Scope
+      +-- Search project ------> Project Scope
+      +-- Mei ----------------> Personal Scope
+```
+
+Dedicated Scopes for teams, projects, and active members are newly allocated through the existing Scope creation flow.
+The first version does not claim existing standalone Scopes, and a Scope can belong to only one entity. A Scope is
+published together with its ownership record; a Scope whose creation is incomplete stays out of all discovery endpoints.
+
+### Logical data model and invariants
+
+The table below defines the logical entities and invariants required in the first version. Storage implementations may
+choose physical table layouts, column types, auxiliary columns, indexes, and Scope-ownership lookup structures as long
+as these invariants and external semantics hold. IDs are opaque strings, and timestamps use UTC.
+
+| Entity | Core fields and states | Key invariants |
+| --- | --- | --- |
+| Organization | `org_id, slug, name, state, creator_id`; states: `initializing / active / removed` | `org_id` and `slug` are unique. At most one organization per logical database in the first version. Created when the first account redeems a code with no organization association. |
+| Account | `account_id, invited_email, name, token_digest` | `account_id` maps to Server `PrincipalRef`. For self-service accounts, the invited email and Bearer token digest are each unique. |
+| Member | `member_id, org_id, account_id?, invite_email, kind, state, team_id?, personal_scope_id?`; kinds: `admin / collaborator`; states: `invited / active / rejected / expired` | `(org_id, account_id)` is unique once bound. An active member must have a bound account and a unique `personal_scope_id`. A non-null `team_id` must belong to the same organization. `account_id` is not limited to local self-service accounts so external identity providers remain compatible. |
+| Invitation | `invitation_id, code, email, org_id?, member_id?, org_name?, org_slug?, member_kind` | `code` is unique with a 7-day lifetime. Organization association is fixed at issuance. An unassociated code carries the future organization's name and slug and keeps a null `org_id` after redemption. An associated code points to the target organization and member invitation. |
+| Team | `org_id, team_id, name, scope_id` | `team_id` is unique within the organization; `scope_id` is globally unique. |
+| Project | `org_id, project_id, name, scope_id` | Owned directly by the organization with no team ID. `project_id` is unique within the organization; `scope_id` is globally unique. Project participation reuses existing direct user role bindings on the project Scope instead of a separate project-member table. |
+
+## Registration, invitations, and credential rotation
+
+### Signup and invitation lifecycle
+
+Organization creation and account signup are separate actions that can complete together on first signup in an empty
+database. Signup requires a valid invitation code, and **the code's organization association determines whether the
+registrant joins an existing organization or creates a default one**:
 
 ```text
 Register with a valid invitation code -> Create account
@@ -95,133 +134,6 @@ Register with a valid invitation code -> Create account
 Both paths -> Activate membership -> Allocate personal Scope -> Consume code -> First session
 ```
 
-The account, credential digest, organization record if one is created, consumed code, membership, personal Scope,
-and Access binding are committed together. A retry with the same code and digest reuses the signup result while the
-credential digest is current.
-The client generates and saves a random Bearer token and submits its SHA-256 digest with the code. Subsequent
-requests use the token through existing Server Bearer authentication. An existing account accepts its own pending
-invitation through the organization API to establish or activate membership and receive a personal Scope.
-
-The system makes the organization just joined or created the account's default organization. The first version has
-one organization per database, so the default is derived from the active membership record without storing an
-additional field on the account. The client selects the member's personal Scope
-in their first organization session. The deployment default Scope, existing bindings, and data are preserved.
-
-When signing in again, the client calls `GET /v1/my/org-session` with the saved Bearer token to resolve the default
-organization and personal Scope from the current active membership. Subsequent requests use the same token.
-
-An account can call `PUT /v1/my/account-token` with its current token and the SHA-256 digest of a fresh random
-token. The client saves the candidate separately before sending the request, then switches credentials after
-confirming the outcome. In one shared database transaction, the Server verifies the current digest still belongs to
-the caller and replaces it. At most one concurrent replacement succeeds. After commit, subsequent authentication
-on every replica requires the new token. The account ID, membership, and Scope grants remain intact. If the
-response is lost, the client can call `GET /v1/access/me` with the new token to verify its account identity.
-Static deployment tokens and external credentials are managed through their respective configuration or provider.
-Recovering an account after credential loss requires a separate flow.
-
-Subsequent Scope selection follows the order in [RFC 1345](1345_scope_organization_and_agent_integration.md) of
-explicit selection, persisted binding, and configured default Scope. Resolving the default organization or selecting a
-Scope leaves read and write permissions subject to authorization.
-
-## Organization boundary and shared database
-
-The first version supports at most one organization per **logical database**. Multiple Servers can connect to the same
-logical database on an OceanBase instance and serve the organization together. Server replicas share the deployment
-identity, accounts, credential digests, organization record, members, teams, projects, Scopes, and Access bindings.
-Servers connected to different logical databases on the same physical instance use the configuration and data of
-their respective logical databases.
-
-```text
-Server A ----+
-            +--> OceanBase logical database --> Organization
-Server B ----+                                  +-- Teams
-                                                +-- Projects
-```
-
-A deployment administrator issues the organization bootstrap code through the shared database. At redemption,
-the transaction and uniqueness constraints allow concurrent signups to create at most one organization.
-Retrying a successful redemption with the same code and credential digest returns its result. A configuration
-mismatch rejects redemption.
-Replicas read organization and role state from the shared database and use the same Access deployment identifier and
-identity mapping. The identity of a replica process is excluded from organization, member, and Scope keys. A request
-from the same account uses the same organization member record through either replica. Invitation code consumption,
-member changes, and Scope allocation rely on shared database transactions and constraints. Replicas must use current
-state to authorize requests. Once a member or role revocation commits, subsequent authorization on any replica must
-see it. Migration is coordinated once per logical database using the existing
-[shared database migration process](../docs/operate/database-migrations.md).
-
-The account's default organization is resolved from its sole active membership in the deployment. The first version
-derives this value and needs no switch endpoint. The organization slug in a route must identify the deployment's
-organization. Persistence keys, queries, and authorization still use `org_id` explicitly. Teams and projects are
-resolved within the organization, and members are identified by `(org_id, account_id)`. Account identity, the Access
-deployment identifier, and the organization ID are stored separately. A future version can resolve the organization per
-request and verify the account's membership in that organization. Existing organization IDs, records, and Scope IDs
-keep their identities. Before serving multiple organizations, existing standalone Scopes, database queries, background
-jobs, and other shared state need organization isolation. Existing standalone Scopes keep their current access paths in
-the first version. Access to an organization-managed Scope must be denied if its ownership cannot be verified.
-
-Shared database acceptance uses two Servers with the same deployment identifier. After creating a team and project on A,
-B should discover the same IDs. Accepting an invitation through either replica should produce one member record and one
-personal Scope. After A revokes permissions, the next request on B should be denied. After restarting B, it should
-still resolve the same organization and Scopes.
-
-## Use case for team, project, and personal memory
-
-| Level | Scope allocation | Purpose |
-| --- | --- | --- |
-| Organization | No organization-level Scope in the first version | Manage accounts, members, teams, and projects. |
-| Team | Allocate a Scope for each team | Store memory needed for the team's ongoing work. |
-| Project | Allocate a Scope for each project | Store project memory for members of the organization who participate in the project. |
-| Personal | Allocate a personal Scope for each member | Store personal memory. Read access is authorized separately from team or project relationships. |
-
-```text
-PowerContext Server
-  +-- Organization
-      +-- Platform team  ------> Team Scope
-      +-- Search project ------> Project Scope
-      +-- Mei ----------------> Personal Scope
-```
-
-Team, project, and personal Scopes each own their memory. Read and write permissions are checked independently of team
-assignment, project participation, or Scope selection. Organization and member state determine whether the subject is
-eligible to access this deployment. The target Scope and requested operation still require authorization.
-
-## Data structures and constraints
-
-The table below defines the first version's logical SQL schema. Each backend can map the physical types. IDs are
-opaque strings, timestamps use UTC, and fields are non-null by default. A `?` marks a nullable field. Account IDs
-identify Server `PrincipalRef` values. Self-service accounts use a shared database record and one Bearer credential digest.
-
-| Table | Columns | Keys and constraints |
-| --- | --- | --- |
-| `pc_organizations` | `org_id, slug, name, state, creator_id, created_at, updated_at` | Primary key `org_id`. Unique `slug`. At most one row per database. Created when the first registrant redeems a code with no organization association. `creator_id` is the registrant's account ID. States are `initializing / active / removed`. |
-| `pc_organization_accounts` | `account_id, invited_email, name, token_digest, created_at` | Primary key `account_id`. Unique invited email and token digest. The email records the administrator's invitation address. |
-| `pc_organization_members` | `member_id, org_id, account_id?, invite_email, kind, state, invited_at?, created_at, updated_at, team_id?, personal_scope_id?` | Primary key `member_id` and foreign key `org_id`. Unique `(org_id, account_id)` once the account is bound. Indexes on `account_id` and `(org_id, invite_email)`. An active member must have an account and a personal Scope. |
-| `pc_invitation_codes` | `invitation_id, code, email, org_id?, member_id?, org_name?, org_slug?, member_kind, expire_seconds, created_at, used_at?, deleted_at?` | Primary key `invitation_id`, unique `code`, and nullable foreign key `org_id`. An associated code points to the target organization and membership invitation. A code with no organization association records the future organization's name and slug and records the member ID upon redemption. |
-| `pc_teams` | `org_id, team_id, name, scope_id` | Primary key `(org_id, team_id)` and foreign key `org_id`. Unique `scope_id`. |
-| `pc_projects` | `org_id, project_id, name, scope_id` | Primary key `(org_id, project_id)` and foreign key `org_id`. Unique `scope_id`. |
-
-The organization association is set when a code is issued. A code issued with a null `org_id` keeps that value
-after redemption.
-
-A member's `kind` is `admin` or `collaborator`, and their `state` is `invited / active / rejected / expired`.
-The first version uses a nullable `team_id` on the member row for the primary team. The composite foreign key
-`(org_id, team_id)` keeps the assignment within the organization. Project records use only `org_id` for organizational
-ownership. In the first memory use case, existing direct user role bindings on a project's Scope provide the entire
-project membership model.
-
-Each team, project, and active member has its own Scope allocated through the existing Scope creation flow.
-`personal_scope_id` is unique in the member table. All three types of binding reference existing Scope records.
-The first version allocates new Scopes to these entities, and a Scope can only be assigned to one entity.
-The Scope and its ownership record are published together. A Scope whose creation is incomplete stays out of all
-discovery endpoints.
-
-## Invitations and membership state
-
-A deployment administrator issues a code with no organization association in an empty database. An organization
-administrator issues a signup code associated with the current organization. The first administrator and subsequent
-new accounts redeem their invitations through the same signup endpoint.
-
 ```text
 Invite a registered account --> pending membership --> accept / reject
 Invite an unregistered email -> pending membership + signup code
@@ -229,90 +141,157 @@ Invite an unregistered email -> pending membership + signup code
                              -> signup joins organization
 ```
 
-Redeeming an unassociated code publishes the organization together with the creator's member record and personal
-Scope. An associated code requires an existing, active target organization. Existing accounts only act on pending
-records bound to their own identity. Acceptance makes the member active, and rejection marks the record as rejected.
-An invitation code must be unused, unrevoked, and within its seven-day lifetime. A new account inherits the email
-address assigned by the administrator. If an account is provisioned separately after the code was issued, the
-administrator can reissue the invitation to bind it to that account for acceptance. Consuming the code and activating
-membership must succeed together. Retries and concurrent acceptance must avoid duplicate members and personal Scopes.
-Removing a member deletes the membership. Removing an unregistered invitee
-also revokes registration codes for that organization and email.
+Signup and invitation handling follow these rules:
+
+- **Issuance and validation.** A deployment administrator issues an unassociated bootstrap code in an empty database; an
+  organization administrator issues a signup code associated with the current organization. A code must be unused,
+  unrevoked, and within its 7-day lifetime. A new account inherits the invited email assigned by the administrator. Once
+  the database has an organization, issuing or first redeeming an unassociated bootstrap code is rejected.
+- **Atomic commit and idempotency.** The account, credential digest, organization record if created, consumed code,
+  active membership, personal Scope, and Access binding commit in one transaction. While the credential digest has not
+  been rotated, retrying with the same code and digest returns the original signup result.
+- **Inviting existing accounts.** Existing accounts may only accept or reject pending invitations addressed to them.
+  Acceptance activates membership and allocates a personal Scope; rejection marks the record `rejected`. Retries and
+  concurrent acceptance must not create duplicate members or personal Scopes. If an account is provisioned externally
+  after a code was issued, an administrator can reissue the invitation to bind it to that account for acceptance.
+- **Cancellation and removal.** Removing a member deletes the member record. Removing an unregistered invitee also
+  revokes signup codes for that organization and email.
+
+### Credentials, session resolution, and rotation
+
+During signup, the client generates and saves a random Bearer token locally and submits its SHA-256 digest with the
+invitation code. Subsequent requests use that token through existing Bearer authentication.
+
+An account's default organization is derived from its sole active membership in the deployment, so the first version
+needs no extra stored field or organization switch endpoint. In the first organization session, the client selects the
+member's personal Scope. When signing in again, the client calls `GET /v1/my/org-session` to resolve the default
+organization and personal Scope. The deployment default Scope, existing bindings, and existing data remain intact.
+Subsequent Scope selection follows the order in [RFC 1345](1345_scope_organization_and_agent_integration.md) (explicit
+selection, persisted binding, configured default Scope). Selecting an organization or Scope does not itself grant read
+or write access.
+
+An account can rotate its token by calling `PUT /v1/my/account-token` with its current token and the SHA-256 digest of a
+fresh random token:
+
+1. The client saves the candidate token separately first and switches credentials only after confirming the request
+   succeeded.
+2. In one shared database transaction, the Server verifies the current digest still belongs to the caller and replaces
+   it with the new digest; at most one concurrent replacement succeeds.
+3. After commit, every Server replica immediately requires the new token. The account ID, membership, and Scope grants
+   remain unchanged, and consumed signup receipts can no longer be replayed.
+4. If the response is lost, the client can call `GET /v1/access/me` with the new token to verify its account identity.
+
+Static deployment tokens and external identity provider credentials continue to be managed through their own
+configuration or provider. Recovering an account after complete credential loss is a separate flow.
+
+## Shared database and multi-replica consistency
+
+Multiple Servers can connect to the same OceanBase logical database and serve the organization together. Replicas share
+the deployment identity, accounts, credential digests, organization catalog, members, teams, projects, Scopes, Access
+bindings, and invitation verification configuration. Servers connected to different logical databases on the same
+physical instance operate independently.
+
+```text
+Server A ----+
+             +--> OceanBase logical database --> Organization
+Server B ----+                                   +-- Teams
+                                                 +-- Projects
+```
+
+- **Replica independence.** A replica's process identity never enters organization, member, or Scope keys. Requests from
+  the same account hit the same membership record and authorization state on any replica.
+- **Concurrency and immediate revocation.** Organization creation, invitation consumption, membership mutations, and
+  credential rotation rely on shared database transactions and uniqueness constraints; mismatched configuration rejects
+  redemption. Replicas must not authorize against stale local state: once member removal, role changes, or permission
+  revocations commit, the next request on any replica must observe them immediately.
+- **Database migrations.** Migrations are coordinated once per logical database using the existing
+  [shared database migration process](../docs/operate/database-migrations.md).
+- **Room for future multi-organization support.** Persistence keys, queries, and authorization still carry `org_id`
+  explicitly; account identity, the Access deployment identifier, and `org_id` are stored separately, and the route
+  `slug` must match the deployment's organization. Existing standalone Scopes keep their current access paths; access to
+  an organization-managed Scope must be denied if its ownership cannot be verified.
+
+Shared-database acceptance uses two Servers sharing the same deployment identity and verification configuration:
+creating a team and project on Server A exposes the same IDs on Server B; accepting an invitation through either replica
+produces one member record and one personal Scope; revoking permissions on A causes the next request on B to be denied;
+restarting B still resolves the same organization and Scopes.
 
 ## HTTP API
 
-The following paths are relative to `/v1`. Registration uses the invitation code as authorization. Other paths require
-Bearer authentication. The path parameter `slug` is the
-organization slug, and `member_id` is the ID of a member record in the organization. JSON uses lower snake case field
-names. A successful object or array response returns `200`. An empty array indicates no records, and `204` has no
-response body. A `?` marks an optional request field.
+Paths below are relative to `/v1`. Registration uses the invitation code as authorization; all other paths require
+Bearer authentication. Outside loopback addresses, bootstrap, registration, and token rotation require HTTPS (unless
+insecure remote HTTP is explicitly enabled). The path parameter `slug` is the organization slug, and `member_id` is the
+member record ID within that organization.
+
+JSON uses lower snake case field names and RFC 3339 timestamps. Successful object or array responses return `200`
+(`201` when creating a team or project; empty arrays indicate no records), and `204` has no response body. A `?` marks
+an optional request field.
+
+### Organization, account, and membership endpoints
 
 | Method and path | JSON request body | Success response | Behavior |
 | --- | --- | --- | --- |
-| `POST /org-bootstrap` | `{email, name, slug}` | `200 OrganizationBootstrapResponse` | A deployment administrator issues a code with no organization association in an empty database. |
-| `POST /org-registration` | `{invitation_code, token_digest, name?}` | `200 OrganizationSession` | Create an account. Use the code's association to join an existing organization or create a default one, and activate membership. |
-| `GET /orgs/{slug}` | `—` | `Organization` | Active members read organization details. |
-| `POST /orgs/{slug}/edit` | `{name?, slug?}` | `204` | Administrators update the supplied fields. |
-| `GET /orgs/{slug}/members` | `—` | `Member[]` | Active organization administrators list the full roster and invitation states. |
-| `GET /orgs/{slug}/member-kinds` | `—` | `MemberKind[]` | Returns the fixed role options. |
-| `POST /orgs/{slug}/members/invite` | `{email, org_member_kind}` | `200 InviteOrganizationMemberResponse` | Administrators invite an existing account or unregistered email. |
-| `POST /orgs/{slug}/members/{member_id}/edit` | `{member_kind}` | `204` | Administrators change another member's role. |
-| `DELETE /orgs/{slug}/members/{member_id}` | `—` | `204` | Administrators remove another member or cancel an invitation. |
-| `GET /my/orgs` | `—` | `Member[]` | Returns up to one current member record for the caller. |
-| `GET /my/org-session` | `—` | `OrganizationSession` | Resolves the caller's default organization and personal Scope from active membership. |
-| `PUT /my/account-token` | `{token_digest}` | `204` | Authenticates with the current account token and replaces its stored digest. |
-| `GET /my/org-membership-requests` | `—` | `MembershipRequest[]` | Lists pending invitations addressed to the caller. |
-| `POST /my/org-membership-requests/{slug}/accept` | `—` | `204` | Accepts the caller's own pending invitation. |
-| `POST /my/org-membership-requests/{slug}/reject` | `—` | `204` | Rejects the caller's own pending invitation. |
+| `POST /org-bootstrap` | `{email, name, slug}` | `200 OrganizationBootstrapResponse` | Deployment administrator issues an unassociated bootstrap code in an empty database. |
+| `POST /org-registration` | `{invitation_code, token_digest, name?}` | `200 OrganizationSession` | Redeems an invitation code to create an account, joining an existing organization or creating a default one. |
+| `GET /orgs/{slug}` | — | `Organization` | Active members read organization details. |
+| `POST /orgs/{slug}/edit` | `{name?, slug?}` | `204` | Active administrators update the supplied fields. |
+| `GET /orgs/{slug}/members` | — | `Member[]` | Active administrators list the full roster and invitation states. |
+| `GET /orgs/{slug}/member-kinds` | — | `MemberKind[]` | Active members fetch the fixed role options. |
+| `POST /orgs/{slug}/members/invite` | `{email, org_member_kind}` | `200 InviteOrganizationMemberResponse` | Active administrators invite an existing account or unregistered email. |
+| `POST /orgs/{slug}/members/{member_id}/edit` | `{member_kind}` | `204` | Active administrators change another member's role; cannot edit self. |
+| `DELETE /orgs/{slug}/members/{member_id}` | — | `204` | Active administrators remove another member or cancel an invitation; cannot remove self. |
+| `GET /my/orgs` | — | `Member[]` | Returns up to one current member record for the caller. |
+| `GET /my/org-session` | — | `OrganizationSession` | Resolves the caller's default organization and personal Scope from active membership. |
+| `PUT /my/account-token` | `{token_digest}` | `204` | Authenticates with the current account token and replaces the stored digest. |
+| `GET /my/org-membership-requests` | — | `MembershipRequest[]` | Lists pending invitations addressed to the caller. |
+| `POST /my/org-membership-requests/{slug}/accept` | — | `204` | Accepts the caller's own pending invitation. |
+| `POST /my/org-membership-requests/{slug}/reject` | — | `204` | Rejects the caller's own pending invitation. |
 
-Timestamps in the response structures below are RFC 3339 strings. IDs, names, emails, roles, and states are strings.
-A `null` value for `account_id` indicates an invitee whose account has yet to be bound.
+### Team and project endpoints
+
+These endpoints manage assignments and discovery only; memory reads and writes continue to use the existing Scope API.
+`team_id` and `project_id` are opaque IDs within the organization.
+
+| Method and path | JSON request body | Success response | Behavior |
+| --- | --- | --- | --- |
+| `POST /orgs/{slug}/teams` | `{name}` | `201 Team` | Active administrators create a team and its dedicated Scope. |
+| `GET /orgs/{slug}/teams` | — | `Team[]` | Administrators list all teams; other active members receive only their own team. |
+| `PUT /orgs/{slug}/members/{member_id}/team` | `{team_id: ID or null}` | `204` | Active administrators set an active member's team (`null` clears assignment); unknown or foreign teams return `404`. |
+| `POST /orgs/{slug}/projects` | `{name}` | `201 Project` | Active administrators create a project and its dedicated Scope. |
+| `GET /orgs/{slug}/projects` | — | `Project[]` | Administrators list project metadata; other active members receive only projects they can read. |
+
+### Response schemas and error codes
+
+Unless noted otherwise, all fields are non-null strings. `Member.account_id` and `Member.team_id` are nullable.
 
 | Type | JSON fields |
 | --- | --- |
-| `Organization` | `name, member_count, state, created_at, updated_at`. The integer `member_count` counts the organization's member records, including pending invitations. |
-| `Member` | `id, account_id, account_name, account_email, account_avatar_url, org_slug, org_name, org_state, member_kind, state, created_at, updated_at`. |
+| `Organization` | `name, member_count, state, created_at, updated_at`. `member_count` is an integer counting all member records in the organization, including pending invitations. |
+| `Member` | `id, account_id, account_name, account_email, account_avatar_url, org_slug, org_name, org_state, member_kind, state, team_id, created_at, updated_at`. |
 | `MembershipRequest` | `org_name, org_slug, account_id, state, created_at, updated_at`. |
-| `OrganizationBootstrapResponse` | `org_slug, invitation_code`. The slug is for the organization to be created. |
-| `OrganizationSession` | `org_slug, personal_scope_id`. |
-| `InviteOrganizationMemberResponse` | `invitation_code` is a string for an unregistered email or `null` for an existing account. The response uses `Cache-Control: no-store`. |
-| `MemberKind` | `value`, either `admin` or `collaborator`. |
+| `OrganizationBootstrapResponse` | `org_slug, invitation_code`. Uses `Cache-Control: no-store`. |
+| `OrganizationSession` | `org_slug, personal_scope_id`. Registration responses use `Cache-Control: no-store`. |
+| `InviteOrganizationMemberResponse` | `invitation_code` (string for an unregistered email, `null` for an existing account). Uses `Cache-Control: no-store`. |
+| `MemberKind` | `value` (`admin` or `collaborator`). |
+| `Team` | `team_id, name, scope_id`. |
+| `Project` | `project_id, name, scope_id`. |
 
-Invalid parameters return `400`, missing authentication returns `401`, and insufficient permissions return `403`.
-A missing target organization, member, or pending invitation addressed to the caller returns `404`. An invalid,
-expired, or revoked registration code returns `403`. Inviting an active member again or registering an account
-that already exists returns `409`. Rotation also returns `409` if the replacement matches the current token,
-another account's token, or a known deployment credential. Errors use the existing PowerContext HTTP error format.
-Issuing or first redeeming a code with no organization association returns `409` if the database already has an
-organization. The first version needs no organization switch endpoint. Memory operations use the existing Scope API.
+Members discover Scopes they are authorized to access (including their personal Scope) through the existing
+`POST /v1/access/resources/list` endpoint.
 
-### Team and project management interfaces
+Errors use the existing PowerContext HTTP error format: `400` for invalid parameters, `401` for missing or invalid
+authentication, `403` for insufficient permissions or invalid/expired/revoked invitation codes, and `404` for a missing
+organization, member, team, or pending invitation addressed to the caller. Conflicts return `409`: issuing or first
+redeeming an unassociated bootstrap code when an organization already exists, re-inviting an active member, registering
+an account that already exists, or rotating to a digest that matches the current token, another account's token, or a
+known deployment credential.
 
-These interfaces manage only assignments and discovery. Memory for projects, teams, and individuals still uses the
-existing Scope API. The `team_id` and `project_id` values used in these routes are opaque IDs within the deployment's
-organization.
+## Authentication, permissions, and memory access
 
-| Method and path | JSON request body | Success response | Behavior |
-| --- | --- | --- | --- |
-| `POST /orgs/{slug}/teams` | `{name}` | `201 Team` | Administrators create a team and its dedicated Scope. |
-| `GET /orgs/{slug}/teams` | — | `Team[]` | Administrators list teams to manage rosters. Other active members discover only their own team. |
-| `PUT /orgs/{slug}/members/{member_id}/team` | `{team_id: ID or null}` | `204` | Administrators set an active member's team. `null` clears the assignment. An unknown team or one from another organization returns `404`. |
-| `POST /orgs/{slug}/projects` | `{name}` | `201 Project` | Administrators create a project and its dedicated Scope. |
-| `GET /orgs/{slug}/projects` | — | `Project[]` | Administrators can manage project metadata. Other active members discover only the projects they have permission to read. |
+### Bearer authentication and three authorization layers
 
-`Team` returns `team_id, name, scope_id`, and `Project` returns `project_id, name, scope_id`.
-All of those fields are non-null strings. The `Member` response adds a nullable `team_id`. Members can discover
-Scopes they are authorized to access, including their organization-assigned personal Scope, through the existing
-`POST /v1/access/resources/list` endpoint. A caller who can manage project metadata must still pass the data-plane
-check to read the project's memory.
-
-## RBAC, attribute checks, and existing Scope permissions
-
-### Bearer authentication and authorization
-
-**A Bearer token identifies the caller.** For protected requests, the Server first resolves the credential to a
-Principal through its Authentication Provider, then checks deployment, organization, or Scope permissions for the
-requested operation and target resource.
+Protected requests first resolve the Bearer token to a Principal through the Authentication Provider, then evaluate
+permissions by operation kind:
 
 ```text
 Authorization: Bearer <token>
@@ -325,129 +304,109 @@ Authorization: Bearer <token>
                                               and permission for the target Scope and action
 ```
 
-When `POWERCONTEXT_SERVER_AUTH_TOKEN` is used for compatibility authentication, the static token resolves to a fixed
-service Principal, `server-token`. The Server initializes deployment administrator permissions for that Principal,
-and callers who use the same credential share that identity. Organization collaboration uses account-level tokens.
-The Server resolves them to individual user Principals through its Authentication Provider and checks permissions
-through existing Access. For accounts registered with an invitation code, the provider uses the credential digest
-in the shared database. See [Server configuration](../docs/operate/configuration.md).
-
-### Deployment administrators, organization administrators, and members
-
-The account provides identity. Server Access, organization membership, and Scope Access record three independent layers
-of authorization.
+An account provides identity. Deployment permissions, organization roles, and Scope data-plane permissions are three
+independent layers:
 
 ```text
 Account
-  +-- Server Access binding -> server.admin
+  +-- Server Access binding   -> server.admin
   +-- Organization membership -> admin | collaborator
-  +-- Scope Access bindings -> permissions on specific Scopes
+  +-- Scope Access bindings   -> permissions on specific Scopes
 ```
 
-| Identity or role | Responsibilities |
+| Identity or role | Responsibilities and boundary |
 | --- | --- |
-| Deployment administrator `server.admin` | Manage the Server deployment and issue organization bootstrap codes. Its authority covers the deployment identifier shared by its Server replicas. |
-| Organization administrator `admin` | Manage the organization, membership invitations, team rosters, and projects. The registrant who creates the organization receives this role. |
-| Organization member `collaborator` | Participate as an active member and use projects and memory according to the corresponding Scope authorizations. |
+| Deployment administrator `server.admin` | Manages the Server deployment and issues empty-database bootstrap codes across replicas sharing the deployment identifier. When `POWERCONTEXT_SERVER_AUTH_TOKEN` is used for compatibility auth, the static token resolves to the service Principal `server-token` with this role; it does not confer organization membership and cannot access organization-managed Scopes over HTTP. |
+| Organization administrator `admin` | Manages the organization, roster, invitations, teams, and project metadata. Granted to the registrant who creates the organization; this role does not itself grant read access to any memory. |
+| Organization member `collaborator` | Participates as an active member and accesses memory according to Scope Access grants. |
 
-The same person can hold both deployment and organization administrator permissions when setting up their own
-deployment. Inviting another organization administrator grants an organization role on that person's membership.
-Reading team, project, and personal memory still requires authorization on the target Scope.
+In a self-hosted initial setup, the same person can hold both deployment and organization administrator roles; inviting
+another organization administrator grants only the organization role. Accounts created with invitation codes
+authenticate against their credential digest in the shared database. See
+[Server configuration](../docs/operate/configuration.md).
 
 ### Organization operations and Scope authorization
 
-Active collaborators and administrators can read organization details. Editing the organization requires an active
-administrator. The role determines the available operations. Authorization checks the account, target organization, and
-member state. The slug in the route resolves the target organization.
+The route `slug` resolves the target organization. Reading organization details requires active membership; editing the
+organization or managing the roster requires an active organization administrator:
 
 ```text
 Authenticated account + organization slug
-                    |
-                    v
-          Resolve organization ID
-                    |
-                    v
-     Find membership for account + org
-                    |
-             active membership?
-              /             \
-            no               yes
-           deny         read allowed
-                              |
-                        admin role?
-                              |
-                        yes: edit allowed
+  -> Resolve organization ID
+  -> Find membership for (account, org)
+       +-- not active -> deny
+       +-- active     -> read allowed
+                           +-- admin role -> edit allowed
 ```
 
-Server Access still evaluates existing PowerContext operations such as `scope.read` and `scope.contribute`.
-Sources and Artifact revisions still belong to their Scope. The product organization manages membership. The Scope
-`Organization Parent` organizes Scopes, and the parent relationship leaves read access subject to authorization.
-[RFC 1345](1345_scope_organization_and_agent_integration.md)
+Organization-managed Scopes reuse existing Access endpoints to create, replace, and revoke bindings, with organization
+eligibility checks applied:
 
-Organization-managed Scopes use existing Access endpoints to create, replace, and revoke bindings.
-Organization administrators can grant team Scope roles only to active members of the current team and project Scope
-roles only to active members of the current organization. Grants must also satisfy existing Access management
-permissions. An administrator who creates a team or project receives `scope.admin` for its Scope. Reading still
-requires `scope.read`. When the initial member or a new member is activated, existing Access grants that member
-`scope.contributor` for their personal Scope and publishes the binding with the member record.
+- Organization administrators can grant team Scope roles only to active members of that team and project Scope roles only
+  to active members of the organization, while still satisfying existing Access management permissions.
+- An administrator who creates a team or project receives `scope.admin` on its Scope; per existing role definitions,
+  `scope.admin` does not imply `scope.read`.
+- When a member is activated, existing Access grants `scope.contributor` on their personal Scope and publishes it with
+  the member record.
+- Sources and Artifact revisions remain owned by their Scope. Product organizations and the RFC 1345 `Organization
+  Parent` edge do not substitute for each other's authorization.
 
-## Access behavior for memory
+### Access behavior for memory
 
-- **Team.** An administrator creates a team and allocates a team Scope. Administrators can add active members to a
-  team, remove them, or move them to another team. Moving teams updates only the team field on the organization
-  member row. Existing project bindings are preserved. Team memory requires current team assignment and permission
-  for the requested operation on its Scope.
-- **Project.** An administrator creates a project and its Scope in the current organization. Eligible organization
-  members can receive roles on multiple project Scopes through existing Access. Each memory operation uses a
-  single, explicitly selected project. Scope authorization is evaluated for that operation and target.
-- **Personal.** The initial administrator and each approved member receive a personal Scope, published when their
-  membership becomes active. The data plane allows only the member to perform operations that Access authorizes in
-  their personal Scope.
-- **Member removal.** Revoke the member's Scope bindings in the organization before deleting the roster record.
-  Once deletion takes effect, the membership check immediately denies subsequent access even if other resource bindings
-  exist. Memory stays in its original Scope, and existing Scope ownership is preserved. A member who later rejoins
-  needs new project permissions.
-- **Access boundary.** The organization and member must both be active, and the operation must be authorized on the
-  Scope. This check applies to reads, writes, discovery, and the Scope candidates considered by Prepare Context.
-  Context References still require authorization. Managing the organization or roster leaves memory reads subject to
-  the same permission check.
+- **Team.** Moving teams updates only the member's team assignment and keeps existing project bindings intact. Leaving a
+  team immediately blocks access to that team's memory (which requires both current team assignment and the requested
+  Scope permission).
+- **Project.** Eligible organization members can hold bindings on multiple project Scopes. Each memory operation targets
+  a single explicitly selected project and checks permissions for that operation and target.
+- **Personal.** The data plane allows only the active owning member to perform operations authorized by Access in their
+  personal Scope.
+- **Member removal.** Organization Scope bindings for the member are revoked before the roster record is deleted. Once
+  deletion commits, the membership check immediately denies access even if other resource bindings remain. Removal does
+  not migrate memory or change Scope ownership; rejoining later requires new project grants.
+- **Enforcement boundary.** An active organization, active membership, and the requested Scope permission must all hold.
+  This check applies to reads, writes, discovery, and Prepare Context Scope candidates. Context References do not bypass
+  authorization, and managing the organization, roster, or project metadata does not grant memory reads.
 
 ## Background processing and portable archives
 
-Server background processing uses a configured service identity and checks its current Access grant on the Scope.
-For a managed Scope it also verifies the Scope's organization and ownership. Requests from a service identity over
-HTTP follow the same organization eligibility rules as other HTTP requests.
+Server background processing runs under a configured service identity and checks its current Access grant on the target
+Scope. For a managed Scope, it also verifies the Scope's organization and ownership. HTTP requests sent by a service
+identity follow the same organization eligibility rules as other HTTP requests.
 
-A portable archive records the organization ID, owner kind, and owner ID for each managed Scope. Restore requires
-the target database to have the same Scope, organization, and ownership. Use native database recovery to restore
-the organization catalog itself. See [Portable archives](../docs/operate/portable-archive.md).
+Portable archives record the organization ID, owner kind, and owner ID for each managed Scope. Restore requires the
+target database to already have the same Scope, organization, and ownership. Restoring the organization catalog itself
+uses native database recovery. See [Portable archives](../docs/operate/portable-archive.md).
 
 # Drawbacks
 
-Hosting multiple organizations in the first version requires separate logical databases and Server deployment
-contexts, which increases operational cost. A single organization can still add Server replicas.
+Hosting multiple organizations in the first version requires separate logical databases and Server deployment contexts,
+which increases operational overhead (a single organization can still scale horizontally by adding Server replicas).
 
 # Rationale and alternatives
 
-One organization per shared database supports multiple teams and projects within an organization and simplifies how
-accounts select an organization. Hosting multiple organizations in one service requires resolving the organization on
-each request, isolating member and discovery operations by organization, and checking that the target team, project,
-personal Scope, and referenced resources all belong to that organization. Personal Scopes are identified by organization
-and member, so the same person can have a separate personal Scope in each organization. Whether to allocate an
-organization-level Scope depends on whether organization-wide memory is needed.
+One organization per logical database already supports multi-team and multi-project collaboration while avoiding
+request-level organization routing and tenant isolation of existing global state in the first version. Hosting multiple
+organizations in one service requires resolving the organization per request, isolating members, discovery, background
+jobs, and cross-resource references, and verifying that target teams, projects, and personal Scopes belong to the same
+organization. Personal Scopes are keyed by organization and member so one person can have separate personal Scopes in
+different organizations. Adding an organization-level Scope depends on whether organization-wide shared memory is needed.
 
 # Prior art
 
-[RFC 1345](1345_scope_organization_and_agent_integration.md) defines Scope ownership of persistent memory.
-Server Access already evaluates operation permissions on Scope resources.
+[RFC 1345](1345_scope_organization_and_agent_integration.md) defines Scope ownership of persistent memory. Server Access
+already evaluates operation permissions on Scope resources.
 
 # Unresolved questions
 
-- Claiming existing standalone Scopes and handling retained personal Scopes after someone leaves the organization need
-  separate lifecycle rules.
-- The need for team management roles beyond administrators is left to future work.
+- Lifecycle rules for claiming existing standalone Scopes and handling retained personal Scopes after a member leaves
+  the organization.
+- Whether moving teams should proactively clean up old team Scope bindings, and whether demoting an administrator to a
+  collaborator should revoke existing `scope.admin` bindings on managed Scopes.
+- Whether team-scoped management roles beyond organization administrators are needed.
+- Account recovery after complete Bearer token loss, as well as organization session resolution and Scope selection UX
+  for non-Dashboard clients (CLI, Desktop, agent plugins, MCP, and Gateway).
 
 # Future possibilities
 
-A single service could host multiple organizations by reusing tables keyed by organization and stable IDs, and adding
-request-level organization resolution and data isolation.
+A single service can later host multiple organizations by reusing the `org_id`-scoped data model and stable IDs while
+adding request-level organization resolution, standalone Scope isolation, and background job isolation.
