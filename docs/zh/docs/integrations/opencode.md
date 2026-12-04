@@ -76,11 +76,12 @@ opencode
 
 当 OpenCode 的模型请求经过 PowerContext gateway 时，由 gateway 为每一轮准备并注入上下文；设置 `PC_GATEWAY_SEDIMENT=on` 后，gateway 也会负责采集完成轮次。
 
-启动 OpenCode 前，关闭插件侧的提示词召回和采集：
+启动 OpenCode 前，关闭插件侧的提示词召回和采集，并指定 gateway provider：
 
 ```bash
 export POWERCONTEXT_OPENCODE_PROMPT_RECALL=false
 export POWERCONTEXT_OPENCODE_CAPTURE_PROMPTS=false
+export POWERCONTEXT_OPENCODE_GATEWAY_PROVIDER=powercontext-gateway
 opencode
 ```
 
@@ -92,10 +93,22 @@ opencode
 > [!NOTE]
 > 你可以继续复用已有 OpenCode 会话。若历史消息中仍留有此前 `pc_prepare_context` 返回的完整 `prepared-context` 块，gateway 会将其文本替换为 `PowerContext plugin prepared context omitted by the gateway.`（保留工具调用 ID），确保通过 Core 校验。
 
+### 让 gateway 使用 Session 的 Scope
+
+`POWERCONTEXT_OPENCODE_GATEWAY_PROVIDER` 指定指向 gateway 的 OpenCode provider，取值为它在 OpenCode 配置 `provider` 下的键名。关闭召回时，插件会把 Session 的 Scope（即 `pc_*` 工具使用的 Scope）作为 `X-PowerContext-Scope-ID`，发送到这个 provider 的每个模型请求上。gateway 随后在这个 Scope 而不是 `PC_GATEWAY_DEFAULT_SCOPE` 中准备、检查和采集每一轮。
+
+- **固定的 Scope**：Session 始终使用它最初解析的 Scope，恢复会话后也是如此，因此它的所有请求都选择同一个 Scope。发给其他 provider 的请求不带 Scope 请求头。
+- **解析时机**：即使召回和采集都已关闭，每当 OpenCode 报告 Session 已创建或已更新时，插件都会解析 Scope，这在一轮中可能发生多次；插件需要 Scope 而没有缓存结果时（例如重启后或解析失败后），也会解析。
+- **解析请求**：每次解析都发送 `POST /v1/scope-bindings/resolve`；未设置 `POWERCONTEXT_OPENCODE_SCOPE_ID` 时，还会用 `PUT /v1/scope-bindings` 把结果写为 Session binding。Session binding 优先于 workspace binding，因此之后的每次解析都返回第一次解析的 Scope。
+- **回退到默认 Scope**：未设置 `POWERCONTEXT_OPENCODE_GATEWAY_PROVIDER`，或插件无法解析 Session 的 Scope 时，请求不带 Scope 请求头，gateway 使用 `PC_GATEWAY_DEFAULT_SCOPE`；未设置这个变量时，请把这个默认值设为插件解析的 Scope。
+- **请求头限制**：插件会自行设置这个请求头，不要再在 provider 配置中添加它。如果 Scope 的 ID 无法放入这个请求头（早期版本的 Scope 可能有这样的 ID），请求同样不带 Scope 请求头：gateway 使用默认 Scope，插件在每个 Session 中记录一次警告。规则见 [Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。
+
+Core 启用鉴权时，把 `PC_GATEWAY_CORE_TOKEN` 设为经过认证的服务身份。请在 `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID`（默认 `powercontext`）对应的 Server 资源上授予它 `server.observer`；启用采集时，还要在 `PC_GATEWAY_DEFAULT_SCOPE` 以及插件发送的每个 Session Scope 上授予 `scope.contributor`（包含 `scope.read`），否则 `scope.viewer` 足以完成 gateway 的只读调用。任何能调用 gateway 的客户端，都能选择 gateway 的 Core 凭据可访问的任何 Scope。见[网关认证边界](../operate/deploy-server.md#网关认证边界)。
+
 ### Gateway 请求头、Scope 与路由设置
 
 - **会话识别**：OpenCode 会在每个模型请求的 `x-opencode-session-id` 头中发送会话 ID，因此通过 UDS 连接 Core 的 gateway 默认会自动为每轮准备并注入上下文；独立部署的 gateway 须设置 `PC_GATEWAY_INJECTION=on` 才会注入。见[网关上下文注入](../operate/deploy-server.md#网关上下文注入)。
-- **Scope 选择**：gateway 在 `X-PowerContext-Scope-ID` 指定的 Scope 中准备和采集，未携带时使用 `PC_GATEWAY_DEFAULT_SCOPE`。如需对齐插件为 Session 或 workspace 解析的 Scope，请配置请求头或修改默认值。见 [Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。
+- **Scope 选择**：gateway 在 `X-PowerContext-Scope-ID` 指定的 Scope 中准备和采集，未携带时使用 `PC_GATEWAY_DEFAULT_SCOPE`。插件按[上一节](#让-gateway-使用-session-的-scope)自动发送该请求头。
 - **Provider 选择**：OpenCode 始终发送流式请求。指向 gateway `/gateway/v1` 时请使用走 Responses 路由的 `@ai-sdk/openai`：gateway 会以非流式向模型发起请求并重放流式结果，在 Core 的任何[隐私模式](../operate/inference-protection.md#配置受支持的目标)下都能正常完成并采集（enforcing 模式仍会校验其余规则）。若使用走 Chat Completions 路由的 `@ai-sdk/openai-compatible`，enforcing 模式的 Core 会拦截流式响应并返回 HTTP 400；非 enforcing 模式（包括默认的 `disabled`）会原样放行并在 `PC_GATEWAY_SEDIMENT=on` 时拼接助手文本完成采集。
 - **目标配置**：无论处于何种隐私模式（包括 `disabled`），Core 均须为 `PC_GATEWAY_UPSTREAM_PROFILE`（默认 `default`）配置受支持目标；缺失目标时 Core 以 `target_unsupported` 拒绝请求，两条路由均返回 HTTP 400（可通过响应体 `reason_codes` 字段区分原因）。见[配置受支持的目标](../operate/inference-protection.md#配置受支持的目标)。
 

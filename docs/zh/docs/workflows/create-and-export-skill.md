@@ -53,7 +53,7 @@ powercontext skill generate \
   --reason "根据已批准的操作规程创建 Skill。"
 ```
 
-响应包含 `status: pending` 和 Candidate，或者返回 `status: no_op` 且没有 Candidate。生成操作只创建待审核提案，不会自动批准、安装、导出或执行 Skill。
+响应可为 `pending`、`no_op`（没有 Candidate）或 `approved`。Scope 开启自动审批时，由已批准 Experience 生成的新 Skill 可以直接进入导出步骤。生成操作不会自动安装、导出或执行 Skill。
 
 ## 2. 检查并批准 Candidate
 

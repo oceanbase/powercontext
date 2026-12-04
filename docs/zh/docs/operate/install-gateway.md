@@ -25,8 +25,11 @@ Gateway 是名为 `pc-gateway` 的独立可执行程序，需要配合运行中�
 
 - **Linux**：发布包基于 Ubuntu 22.04（原生）与 Rocky Linux 8（容器用户空间）构建验证，不适用于 Alpine/musl 环境；更早的内核或旧发行版不在验证范围内。
 - **macOS**：压缩包未签名、未公证，首次运行可能需要按系统安全提示手动放行。
-- **Windows**：当前不提供原生 Windows 二进制文件或 Gateway 容器镜像。Gateway 依赖 Unix domain socket 与 Unix 信号处理，Windows 用户需在 WSL2（Ubuntu 22.04 或更新版本）内按 Linux 步骤操作，并将 Core 及所需供应商 CLI 一同运行在该 Linux 环境中。
 - **依赖独立性**：Core 对 Python/SQLite 的版本要求以及通过 CLI 接入的订阅通道（需在 Gateway 主机安装并登录对应 CLI），均独立于 Gateway 的 glibc 基线。
+
+### Windows
+
+当前不提供原生 Windows 二进制文件或 Gateway 容器镜像。Gateway 依赖 Unix domain socket 与 Unix 信号处理，Windows 用户需在 WSL2（Ubuntu 22.04 或更新版本）内按 Linux 步骤操作，并将 Core 及所需供应商 CLI 一同运行在该 Linux 环境中。分发 CI 尚未验证 WSL2 宿主集成。
 
 ## 使用安装脚本一键安装
 

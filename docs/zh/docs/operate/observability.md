@@ -218,7 +218,7 @@ Server 默认通过 `/metrics` 输出 Prometheus 指标（带 `Accept: applicati
 | `readiness_state{state}` | `ready`、`degraded`、`not_ready` 的 one-hot 状态，与 `/health/ready` 共用合并聚合结果 |
 | `dependency_state{dependency,state}` | 合并 Runtime 探测与总体检查（runtime、supervisor、access/auth provider）的 one-hot 状态 |
 | `readiness_evaluated_timestamp_seconds` | 最近一次 aggregate 评估时间（UNIX 秒，可能命中 300 秒/30 秒缓存） |
-| `artifact_processing_supervisor_alive`、`artifact_processing_leader`、`artifact_processing_degraded` | 逐 Family 的本进程 Supervisor 存活、Leader 持有与发现状态 |
+| `artifact_processing_supervisor_alive`、`artifact_processing_leader`、`artifact_processing_degraded` | 逐 Family 的本进程 Supervisor 存活、Leader 持有与发现状态。`artifact_processing_degraded` 在连续 3 次发现失败后置为 `1`，在连续 2 次按调度器 tick 间隔的成功（或一次成功发现填满该 family 的发现容量）后清零。前 2 次失败仍会记录在 `errors_total`、`discovery_duration_seconds` 的 `failure` outcome、`observation.last_failure` 和 `artifact_processing.failed` 日志中，但不会反映到 `artifact_processing_degraded` 或 `/health/ready` |
 | `artifact_processing_blocked` | 本地保留的规则阻止数量 |
 | `artifact_processing_discovered_timestamp_seconds`、`artifact_processing_unacknowledged_observed_timestamp_seconds` | 最近发现与最近未确认数查询时间（UNIX 秒） |
 | `artifact_processing_last_success_timestamp_seconds` | 最近一次 Supervisor 验证持久化确认的时间 |

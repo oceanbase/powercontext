@@ -96,6 +96,42 @@ powercontext setup dsh --source ./powercontext-dsh-dev
 - **Desktop 要求**：Desktop profile 必须使用桌面版自带的 `dsh` 命令（macOS 位于 `DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh`，Windows 可通过 `--dsh-command` 指定）；安装前先完全退出 Desktop，安装后重新打开。
 - **安装输出与 patch 合并**：Web 与 Desktop 共用 `hosts.dsh` 连接配置及 `$DSH_HOME/powercontext/credentials.json`（`DSH_HOME` 默认 `~/.dsh`）。`setup dsh --json` 通过 `hosts.dsh.result.plugin_path` 输出插件路径并报告 `browser_client`、`client_declaration`、`asset_export` 与 `host_bundle` 状态（缺少浏览器入口时仅侧栏控件不可用，工具与生命周期 Hook 照常工作）。既有界面和模型 patch 会保留，冲突与动态结构限制见[远程连接配置](../operate/connect-remote-server.md)。
 
+## 使用自定义的 Responses API provider
+
+插件把 Server 的 MCP 工具注册到 DSH，DSH 在每次模型请求中都会带上这些工具的定义。
+自定义的 `llm-pi-ai` provider 如果声明了 `api: openai-responses`，又没有设置 `compat.supportsStrictMode`，
+发出的函数工具就不带 `strict` 字段。OpenAI Responses API 会对缺少该字段的函数工具启用 strict 模式，
+而带有 PowerContext 工具定义的请求在这种模式下会失败：响应流以 `server_error` 结束，DSH 报告：
+
+```text
+dsh: PI_AI_ERROR: An error occurred while processing your request.
+```
+
+请在 profile 的 `cordis.patch.yml` 中为该 provider 打开这个开关：
+
+```yaml
+- id: llm-pi-ai
+  config:
+    providers:
+      my-openai:
+        displayName: OpenAI
+        api: openai-responses
+        baseURL: https://api.openai.com/v1
+        apiKeyEnv: OPENAI_API_KEY
+        compat:
+          supportsStrictMode: true
+        models:
+          - id: gpt-4.1-mini
+            contextWindow: 400000
+            maxTokens: 8000
+```
+
+打开后，DSH 发出的每个函数工具都带 `strict: false`，JSON Schema 保持不变。
+如果只有部分模型需要，也可以把同样的 `compat` 写在模型条目上。
+DSH 从自带模型目录提供的模型（例如内置 `openai` provider 的模型）本来就发送 `strict: false`；
+使用 `api: openai-completions` 的 provider 不受影响。
+[PowerContext gateway](#让-dsh-指向-gateway) 的 provider 属于自定义的 Responses provider，需要打开这个开关。
+
 ## 可选：为 dsh-pet 开启长期记忆
 
 DSH Web 与 Desktop 的桌宠聊天可通过独立 Scope 检索历史偏好，同时保留原有性格设定与本地记录。该适配器支持 DSH `0.2.2-rc.1+` 与 `dsh-pet` `0.4.8+`（以及同版本的适配器与 Server；独立桌宠模式不使用该适配器）。
@@ -340,6 +376,8 @@ export POWERCONTEXT_SERVER_INFERENCE_PROTECTION='{
         api: openai-responses
         baseURL: http://127.0.0.1:8787/gateway/v1
         apiKeyEnv: PC_GATEWAY_KEY
+        compat:
+          supportsStrictMode: true
         models:
           - id: approved-model
             contextWindow: 400000
@@ -351,6 +389,10 @@ export POWERCONTEXT_SERVER_INFERENCE_PROTECTION='{
 ```
 
 在启动 DSH 的环境中将 gateway 的 `PC_GATEWAY_API_KEY` 导出为 `PC_GATEWAY_KEY`。
+
+`compat.supportsStrictMode` 让 DSH 发出的工具定义（包括 PowerContext 的 MCP 工具）带上 `strict: false`。
+gateway 按 DSH 发来的内容转发工具定义，缺少这个开关时，上游会像
+[使用自定义的 Responses API provider](#使用自定义的-responses-api-provider)所述那样失败。
 
 DSH 始终发起流式请求，建议走 Responses 路由（gateway 以非流式请求模型并重放流式结果；若使用 `api: openai-completions`，enforcing 模式拦截流式响应并返回 HTTP 400，非 enforcing 模式原样放行并在 `PC_GATEWAY_SEDIMENT=on` 时采集完成回合）。
 

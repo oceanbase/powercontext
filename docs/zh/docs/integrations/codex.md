@@ -138,7 +138,8 @@ export POWERCONTEXT_CODEX_BOOTSTRAP_HANDOFF='{"artifact_id":"HANDOFF_ID","revisi
 | 受管 Skill | `list_managed_skills`、`get_skill`、`generate_skill`、`propose_skill` |
 | 外部 Skill | `scan_external_skills`、`list_external_skills`、`resolve_external_skill`、`import_external_skill` |
 
-- **审核边界**：生成和提案进入待审候选（`no_op` 表示未创建），经明确批准后才成为正式 Artifact（读取或导入不自动安装或执行 Skill）。
+- **待审与自动审批**：生成需要在 Server 配置对应模型，直接提交完整内容的提案不需要模型。生成的候选默认进入 `pending` 待审状态；每个 Scope 可分别为新 Experience 和基于已批准 Experience 生成的新 Skill 开启自动审批。返回 `approved` 时，按 `candidate.result_artifact` 中的精确版本读取制品；返回 `pending` 时，报告候选 ID 和版本以供审核；`no_op` 表示没有创建候选。
+- **始终待审的操作**：手工提案和外部 Skill 导入均进入待审流程。安装和执行 Skill 需要单独操作。
 - **外部 Skill 权限与导入**：扫描读取 **Server 所在主机**通过 `POWERCONTEXT_SERVER_EXTERNAL_SKILLS` 配置的目录（见 [Agent Skill 目标](../workflows/configure-agent-skill-targets.md)）。开启访问控制时，扫描需 `server.admin`，列出与解析需 `server.observe`，导入需绑定 Scope 的贡献权限。按精确 ID 与 `fingerprint` 导入（`mode: import` 直接提交待审候选，`mode: fork` 需配置 Skill 生成模型），详见 [Experience 与 Skill 生命周期](../workflows/experience-and-skill-lifecycle.md)。
 
 同时升级 Server 与插件后开启新 Codex 会话即可发现这些工具。`full` 表示支持的工具覆盖范围，自动生成仍需在 Server 配置对应模型，写入操作遵循宿主审批规则。

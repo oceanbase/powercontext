@@ -292,7 +292,20 @@ export POWERCONTEXT_SERVER_RUNTIME_MEMORY_RERANK_CANDIDATE_LIMIT=30
 ```
 
 - **自定义 `JevMemoryReranker`**：Python 部署可通过 `open_builtin_runtime(memory_reranker=...)` 传入 `JevRerankConfig`（如 `jev-1.13.0`）与自定义 HTTPX client，默认关闭召回扩展（除非显式开启 `RECALL_GATE_ALLOW_WITH_RERANK`）。
-- **Experience 孵化与 Skill 生成**：同一 generation 模型也驱动显式 Experience/Skill 生成与语义演进（External Skill 精确导入与完整包上传不调用模型）。Experience 定时孵化仅向模型发送 `metadata` 含 `"kind": "task-outcome"` 的 Content Source，并在 Review Inbox 创建待审核 Candidate，不自动批准或发布。详见[创建并审核 Experience](../workflows/create-and-review-experience.md)。
+- **Experience 孵化与 Skill 生成**：同一 generation 模型也驱动显式 Experience/Skill 生成与语义演进（External Skill 精确导入与完整包上传不调用模型）。Experience 定时孵化仅向模型发送 `metadata` 含 `"kind": "task-outcome"` 的 Content Source，默认在 Review Inbox 创建待审核 Candidate，可按 Scope 开启[自动审批](#按-scope-自动审批)。Memory 和 Experience 各自使用独立的调度周期、Worker 额度和 Cursor；关闭调度间隔会停止新任务准入，已接受的任务继续处理。详见[创建并审核 Experience](../workflows/create-and-review-experience.md)。
+
+### 按 Scope 自动审批
+
+下面两个配置项分别列出允许自动审批的 Scope ID，均默认为空列表。开启自动审批前，先更新会读候选或生成结果的客户端，使其支持审批身份字段和生成结果的 `approved` 状态。将示例 ID 替换为实际 Scope ID，在所有 API 和后台进程应用相同配置并重启。
+
+```dotenv
+POWERCONTEXT_SERVER_RUNTIME_EXPERIENCE_AUTO_APPROVE_SCOPES='["SCOPE_ID"]'
+POWERCONTEXT_SERVER_RUNTIME_SKILL_AUTO_APPROVE_SCOPES='["SCOPE_ID"]'
+```
+
+Experience 开关覆盖显式生成和定时孵化的新经验。Skill 开关覆盖由已批准 Experience 生成的新 Skill。服务复用原有审批检查，在创建候选的事务中发布版本并记录 `auto_approved_by`。开启开关即接受生成内容可以未经人工复核和独立效果验证而发布。Skill 导出、安装和执行仍需显式操作。
+
+启用访问控制时，审批使用已有后台身份（本地静态管理员部署可复用静态身份）。该身份需要 Scope 审核权限和证据读取权限。缺少权限或无法在同一事务内确认归属时，候选保留待审。现有待审候选、替换、手工提案、Dream、导入和直接基于 Source 生成的 Skill 继续显式审批。
 
 ### Agent Skill 目标
 

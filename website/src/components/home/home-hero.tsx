@@ -22,7 +22,7 @@ import { GitHubStarButton } from '@/components/github-star-button';
 import { HomeContributors } from '@/components/home-contributors';
 import type { HomeContent } from '@/lib/home-content';
 import type { Language } from '@/lib/i18n';
-import { repositoryUrl } from '@/lib/urls';
+import { repositoryUrl, withBasePath } from '@/lib/urls';
 import { agentBySlug } from './agents';
 import { HeroDemo } from './hero-demo';
 import { HeroStage } from './hero-stage';
@@ -107,7 +107,7 @@ export function HomeHero({ home, lang, contributors, stars }: {
             <HomeContributors
               contributors={contributors}
               label={community.contributors_label}
-              url={`${repositoryUrl}/graphs/contributors`}
+              url={withBasePath(`/${lang}/contributor/`)}
             />
             <a href={`${repositoryUrl}/blob/master/CONTRIBUTING.md`} rel="noopener noreferrer" target="_blank">
               {community.contribute_label}

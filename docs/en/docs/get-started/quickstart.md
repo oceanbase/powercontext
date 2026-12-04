@@ -1,15 +1,39 @@
 ---
 title: Quick Start
-description: Configure full memory, connect Codex, and verify Source capture, Topic Memory evolution, and cross-session recall.
+description: Install PowerContext yourself with the wizard or ask your coding Agent to install, configure, and verify it.
 ---
 
 # Quick Start
+
+Choose how to install PowerContext:
+
+| Method | What you do | Start here |
+| --- | --- | --- |
+| Install manually | Run the installer and configuration wizard, then connect Codex and verify memory. | [Follow the steps below](#install-manually) |
+| Install with your Agent | Send your coding Agent the instructions, answer its questions, and fill in your own keys. | [Copy the message](#install-with-your-agent) |
+
+## Install with your Agent
+
+Send this message to the coding Agent you use, such as Codex, OpenCode, Claude Code, or another compatible Agent:
+
+```text
+Install PowerContext on this machine by following https://powercontext.oceanbase.io/en/llms.mdx/docs/get-started/agent-install/content.md. Ask me before deciding anything on my behalf, don't guess, and never read or show any of my keys.
+```
+
+The Agent detects the environment, asks you a few questions, then installs, configures, and walks you through the acceptance check.
+When a key is needed, the Agent tells you which file and setting to fill in; enter it yourself without sharing it in the conversation.
+The [Agent installation guide](agent-install.md) contains the instructions the Agent follows.
+
+## Install manually
+
+This path uses the configuration wizard. To write your own configuration and run the Server in the foreground without the wizard,
+see [Manually start PowerContext](manual-start.md).
 
 Start with installation, discuss a project in Codex, watch its input become Source evidence and an evolving topic, then recover the decisions in a new session. The installer selects the latest stable release; the plugin commands below select the tag matching your installed version.
 
 You need macOS, Linux, or Windows, Git, and an installed Codex CLI. The installer provisions Python and uv if needed. Full memory also needs working Generation and Embedding model APIs: prepare their base URLs, model names, and API keys. An existing subscription such as Codex or Claude Code can replace the Generation API for Memory, Experience, and Profile, but not for the Topic Memory this guide uses; see [Use an existing subscription](configure-models.md#use-an-existing-subscription). Without separate model APIs, select basic memory to test explicit saves and recall; that does not enable automatic Topic Memory.
 
-## 1. Install and open the wizard
+### 1. Install and open the wizard
 
 ```bash tab="macOS / Linux"
 curl -fsSL https://powercontext.oceanbase.io/install.sh | bash
@@ -55,7 +79,7 @@ The wizard writes:
 
 The final screen shows the Dashboard URL and the SSH command when selected. If authentication is enabled, it also shows a newly generated Server token once; later, look up `POWERCONTEXT_SERVER_AUTH_TOKEN` in `.env`. These files can contain credentials; do not commit them. If seekdb is still installing, the wizard waits with an activity indicator. Complete any reported dependency recovery before starting the Server. Saving files or installing dependencies does not start the Server.
 
-## 2. Start the Server
+### 2. Start the Server
 
 Register a personal service so the Server keeps running after you close the terminal. Linux needs an available `systemd --user` manager. On Windows, answer the prompt about starting at your next login. These commands work on all three platforms:
 
@@ -89,7 +113,7 @@ powercontext capabilities
 
 Confirm readiness and the capabilities you selected. A `degraded` result means some dependencies still need attention; it is not a successful full-memory check. `config validate` checks configuration, while these commands check the running service.
 
-## 3. Create a Scope and install the Codex plugin
+### 3. Create a Scope and install the Codex plugin
 
 Open `.env.next-steps.md` and run the request under “Create the planned isolated Scopes”. In PowerShell, you can instead create the Scope through the same Server-backed CLI:
 
@@ -139,11 +163,11 @@ These commands use Codex CLI. A desktop app may not inherit terminal environment
 
 Full memory also needs a generation policy for this real Scope to use Profile. Follow the [Profile policy steps](configure-models.md#enable-a-profile-policy-for-the-scope) to read its current version and update it; saving the configuration does not perform this operation.
 
-## 4. Verify memory in your selected mode
+### 4. Verify memory in your selected mode
 
 Both modes can capture Source evidence when the Hook is enabled. Basic memory needs no separate Server model API; the Agent still uses its own model. Choose the check matching your configuration.
 
-### Basic memory: explicitly save and retrieve
+#### Basic memory: explicitly save and retrieve
 
 Ask in the bound Codex session:
 
@@ -160,7 +184,7 @@ Search PowerContext for Aurora's Python dependency-management decision, with its
 
 Verify the saved content and citation. A conversational acknowledgement is not proof of a write; this check verifies explicit save and retrieval, not automatic extraction or Topic Memory generation.
 
-### Full memory: Source processing and Topic Memory
+#### Full memory: Source processing and Topic Memory
 
 Send a concrete project decision in the new Codex session:
 
@@ -190,7 +214,7 @@ Full memory does not generate every Artifact from every message. Profile, Experi
 | Automatic processing | A related Topic Memory and its Source evidence; check updates without assuming a fixed completion time |
 | Cross-session retrieval | Correct content with a citation, using the same Server and Scope |
 
-## 5. Choose your next workflow
+### 5. Choose your next workflow
 
 The seven Artifact families have different inputs and consumption paths. Source is evidence and Tag is metadata; neither is an Artifact family. The examples below are requests, not guaranteed keyword triggers. Use the actual tools available in your connection; follow the linked HTTP/CLI workflow for operations without a dedicated MCP tool. Read the [Artifact overview](faq.md#artifact-families-at-a-glance) for conceptual differences.
 
@@ -206,7 +230,7 @@ The seven Artifact families have different inputs and consumption paths. Source 
 | [Source](../workflows/sources.md): original evidence | Send a distinctive ordinary message; for explicit material use `capture_content_source`. | Hook capture needs no generation model. Verify the Source; capture alone does not establish Memory generation. Do not infer capture of all Agent replies. |
 | [Tag](../workflows/manage-artifact-tags.md): organize saved Artifacts | Use the Python Client or HTTP workflow to label an exact Artifact and query the label. | No model is required. Use the existing Artifact ID, permissions, and tag ETag; verify the saved label and query result. There is no dedicated MCP tag-management tool. |
 
-### Plugin guidance and managed Skills
+#### Plugin guidance and managed Skills
 
 The installed plugin includes `powercontext-project-context`, which routes requests to the relevant workflow. It is separate from a managed Skill stored in PowerContext. If the routing Skill is absent from the host catalog, check plugin installation; a natural-language example does not add missing tools or grant permission.
 

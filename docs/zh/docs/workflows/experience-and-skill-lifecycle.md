@@ -7,7 +7,7 @@ description: 了解证据如何变成经过审核的 Experience 和托管 Skill 
 
 Experience 和托管 Skill 共用同一套审核边界：证据支撑 proposal，审核者检查精确的 Candidate version，批准后生成不可变的 Artifact Revision。
 
-- **显式批准**：生成操作只返回 `pending` 内容，批准需单独调用。
+- **待审与自动审批**：默认生成待审候选，批准需单独调用。管理员可为指定 Scope 开启普通生成的自动审批，详见[配置](../operate/configuration.md#按-scope-自动审批)。
 - **审核者配置**：审核者可以是有权限的 Agent 或提案人自己；需要人工审核时，应[分离提交与审核权限](review-candidates.md#分离-agent-提交与审核)。
 
 ## 先有证据
@@ -32,10 +32,10 @@ Reviewer 只能操作自己检查过的 version。`expected_version` 防止 Cand
 
 ## Experience 保存可复用结果
 
-Experience 记录 `situation`、`action`、`observed outcome` 和 `reusable lesson`，两种创建路径均生成 `pending` Candidate：
+Experience 记录 `situation`、`action`、`observed outcome` 和 `reusable lesson`，有两种创建路径：
 
 - **模型生成**：使用模型从证据生成时，需配置 generation inference。
-- **直接提案**：已整理好完整类型化内容的人或集成，可通过 HTTP 或 Python `propose_experience` 提交，无需模型。
+- **直接提案**：已整理好完整类型化内容的人或集成，可通过 HTTP 或 Python `propose_experience` 提交，无需模型。手工提案始终进入 Review Inbox。
 
 批准后，当前 Experience head 可以在同一 Scope 内参与 `PreparedContext` 召回，是否选中取决于查询与共享输出预算。`pending`、`rejected` Candidate 及历史 Experience Revision 不参与召回。
 

@@ -198,6 +198,49 @@ Configure Core and the gateway as well:
 - Set `PC_GATEWAY_DEFAULT_SCOPE` to the Scope for requests without `X-PowerContext-Scope-ID`. If the application does
   not send the header, set it to the Scope the middleware used, so that the gateway recalls the Memory captured before.
 
+## Bind the Server's MCP tools on the Responses API
+
+`PowerContextMiddleware` does not register the Server's MCP tools. An application that binds them itself to
+`ChatOpenAI(use_responses_api=True)` must send them as non-strict function tools. By default LangChain leaves
+`strict` out of every function tool. The Responses API applies strict mode to a function tool that omits the field,
+and a request that carries the full PowerContext catalog can then fail: the provider answers HTTP 500, or HTTP 200
+with a stream that ends in `response.failed`, and the model returns no answer.
+
+`mcp_tool_definitions` turns the tools into function tool definitions that set `strict: false` and keep each input
+schema unchanged. It accepts the tools an MCP client's `list_tools()` returns for the Server's `/mcp/` endpoint, and
+LangChain tools built from them. Bind the definitions next to the application's own tools, which stay as they are:
+
+```python
+from langchain_openai import ChatOpenAI
+from powercontext_langchain import mcp_tool_definitions
+
+model = ChatOpenAI(model="gpt-4.1-mini", use_responses_api=True)
+bound = model.bind_tools([*mcp_tool_definitions(mcp_tools), *application_tools])
+```
+
+`create_agent` binds its tools itself. Pass the executable MCP tools to the agent as usual and add
+`McpToolDefinitionsMiddleware` with the same tools. For each model call it replaces those tools, by name, with their
+non-strict definitions; the agent still executes the tools it was created with:
+
+```python
+from langchain.agents import create_agent
+from powercontext_langchain import McpToolDefinitionsMiddleware
+
+agent = create_agent(
+    model,
+    tools=[*mcp_tools, *application_tools],
+    middleware=[McpToolDefinitionsMiddleware(mcp_tools)],
+)
+```
+
+Neither helper changes the application's other tools or their `strict` settings, and neither rewrites a schema to fit
+strict mode. They are independent of `PowerContextMiddleware` and of the tools of the
+[LangGraph adapter](langgraph.md).
+
+[`integrations/langchain/examples/bind_mcp_tools.py`](https://github.com/oceanbase/powercontext/blob/master/integrations/langchain/examples/bind_mcp_tools.py)
+is a runnable version of the first form that lists the catalog from a running Server and executes the MCP tools the
+model calls.
+
 ## Failure behavior
 
 Recall and capture are best-effort. Server unavailability, an invalid response, or request validation failure does not

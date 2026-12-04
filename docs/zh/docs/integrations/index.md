@@ -1,6 +1,6 @@
 ---
 title: 接入 Agent
-description: 选择插件、MCP、Skills、Agent Host 或 Python 框架接入。
+description: 选择插件、MCP、Skills、Gateway、Agent Host 或 Python 框架接入。
 ---
 
 # 接入 Agent
@@ -10,24 +10,48 @@ description: 选择插件、MCP、Skills、Agent Host 或 Python 框架接入。
 - **Plugins**：打包宿主所需的配置、工具、Hook 或 Skill。专用插件可自动接入宿主生命周期；通用 Agent Plugin 提供标准 MCP 配置和 Skill。
 - **MCP**：通过 Server 的 `/mcp` 端点提供 Agent 工具。MCP 协议本身不提供自动 Prompt 采集、召回 Hook 或 Skill 安装能力。
 - **Skills**：为 Agent 提供可发现的工作流指令。Skill 仅包含操作说明，不会启动 Server 或变更宿主工具权限；可在兼容宿主中使用[通用 Agent Plugin](agent-plugin.md)，或[导出受管理 Skill](../workflows/configure-agent-skill-targets.md)。
+- **Gateway** 为兼容的模型流量提供上下文注入和可选的对话采集。宿主把模型请求发给独立运行的 Gateway；
+  显式 Agent 工具仍通过 MCP 或插件提供。
+
+## 通过 Gateway 接入模型流量
+
+Gateway 在 `/gateway/v1/chat/completions` 和 `/gateway/v1/responses` 提供 OpenAI 兼容的 Chat Completions 和
+Responses 接口，不提供 Anthropic Messages 接口。先阅读[安装 Gateway](../operate/install-gateway.md)，
+再按 [Codex](codex.md#把提示词时上下文交给-gateway)、[DeepSeek Harness](dsh.md#把提示词时上下文交给-gateway)、
+[Hermes](hermes.md#把提示词时上下文交给-gateway)、[OpenClaw](openclaw.md#把提示词时上下文交给-gateway)、
+[OpenCode](opencode.md#把提示词时上下文交给-gateway) 或 [Pi](pi.md#把提示词时上下文交给-gateway) 指南配置并确认限制。
+下方的原生安装器清单不代表其中每个宿主都兼容 Gateway。
+
+会话标识应在同一会话内保持稳定，并区分不同会话。Gateway 识别 `X-PowerContext-Conversation-ID` 和特定宿主的
+原生会话请求头；有限的完整历史回退仅用于进程内上下文重放。详见[会话标识与注入设置](../operate/deploy-server.md#网关上下文注入)。
+通过 `PC_GATEWAY_SEDIMENT=on` 开启完整轮次采集；独立部署的 Gateway 还需设置 `PC_GATEWAY_INJECTION=on` 才会注入召回上下文。
+
+由 Gateway 负责提示词时召回和采集时，请按宿主指南关闭共存插件中的这两项功能；显式工具可以继续使用。
+Gateway 的[请求 Scope](../operate/deploy-server.md#gateway-请求-scope) 与插件的 Scope 绑定分别配置，
+两者需要使用同一份记忆时，应将它们对齐。
 
 ## Agent Hosts
 
-9 个 Agent Host 按维护归属分为 `official`（PowerContext 项目团队维护）和 `community`（社区维护）：
+原生 Agent 集成按 `official`（PowerContext 项目维护）和 `community`（社区贡献）标注。
+`official` 不代表宿主厂商背书。
 
-| Agent Host | 维护归属 | 接入方式 |
-| --- | --- | --- |
-| [Codex](codex.md) | `official` | Prompt Hook + MCP + Skill |
-| [Claude Code](claude-code.md) | `community` | Prompt Hook + MCP + Skill |
-| [DeepSeek Harness](dsh.md) | `community` | HTTP plugin + pc_* + /pc |
-| [Hermes](hermes.md) | `community` | MemoryProvider + /pc |
-| [OpenClaw](openclaw.md) | `community` | Memory plugin + lifecycle hooks |
-| [OpenCode](opencode.md) | `community` | HTTP plugin + pc_* |
-| [Pi Coding Agent](pi.md) | `community` | Extension + pc_* + /pc |
-| [WorkBuddy](workbuddy.md) | `community` | Prompt Hook + MCP + Skill |
-| [ZCode](zcode.md) | `community` | Prompt Hook + MCP + Skill |
+| Agent Host | 维护归属 | 接入方式 | 可用状态 |
+| --- | --- | --- | --- |
+| [Codex](codex.md) | `official` | Prompt Hook + MCP + Skill | `master_only` |
+| [Claude Code](claude-code.md) | `community` | Prompt Hook + MCP + Skill | `master_only` |
+| [DeepSeek Harness](dsh.md) | `community` | HTTP plugin + pc_* + /pc | `master_only` |
+| [Hermes](hermes.md) | `community` | MemoryProvider + /pc | `master_only` |
+| [Kimi Code](kimi-code.md) | `community` | Prompt Hook + MCP + Skill | `experimental` |
+| [MiniMax Code](minimax.md) | `community` | 原生 MCP + Skill；显式保存 | `experimental` |
+| [OpenClaw](openclaw.md) | `community` | Memory plugin + lifecycle hooks | `master_only` |
+| [OpenCode](opencode.md) | `community` | HTTP plugin + pc_* | `master_only` |
+| [Pi Coding Agent](pi.md) | `community` | Extension + pc_* + /pc | `master_only` |
+| [WorkBuddy](workbuddy.md) | `community` | Prompt Hook + MCP + Skill | `master_only` |
+| [ZCode](zcode.md) | `community` | Prompt Hook + MCP + Skill | `master_only` |
 
 所有集成均连接到独立运行的 PowerContext Server。安装步骤、连接参数、鉴权配置和排查方法见上表对应的宿主文档。
+实验性集成已有安装路径，具体限制见各自指南；实验性不等于不支持。
+MiniMax Code 已有 PowerContext 原生插件，也可从其插件市场获取。插件不会自动采集全部对话；已测试的 CLI 版本和 MCP 连接要求见 MiniMax 指南。
 
 远程连接方式见[连接远程 Server](../operate/connect-remote-server.md)。PowerContext 客户端默认允许环回 HTTP，访问非环回 HTTP 端点需要显式配置允许规则；宿主自身的 MCP 安全策略独立生效。
 
@@ -40,6 +64,10 @@ powercontext setup
 也可以直接指定宿主名称（例如 `powercontext setup codex dsh`），一次性完成多个 Agent 的安装、配置与诊断；安装版本与当前 Server 的 ref 保持一致。
 
 更新已有连接参数时运行 `powercontext config agent codex dsh`，该命令只更新连接配置，不会重新安装或启用插件。
+
+上表列出有 PowerContext 原生安装器的宿主。其他兼容宿主可使用[通用 Agent Plugin](agent-plugin.md)，包括文档中的 VS Code 加载方式，或连接 Server 的 `/mcp` 端点。这些路径没有 `powercontext setup <host>` 命令，也不代表会自动采集对话。本机没有检测到 CLI，不能据此判断宿主不受支持。
+
+外部社区接入可参考 [Magpie 插件实践](https://powercontext.oceanbase.io/zh/blog/magpie-gateway-powercontext-memory/)。它的版本和验证范围与上面的原生集成分别说明。
 
 ## 实验性 MCP 接入
 
@@ -108,9 +136,13 @@ powercontext setup
 > [!NOTE]
 > 如需确保任何 prompt 都不离开宿主，请同时关闭自动捕获与宿主的自动准备 Hook 或扩展。仅关闭自动捕获时，自动只读召回仍会发送已脱敏的查询；同时请配置可信端点并妥善管理运维访问权限，本策略仅覆盖自动 prompt 路径，不扫描历史存量 Source 或显式工具写入。
 
+## 工作流平台
+
+[Dify](dify.md) 提供实验性的 HTTP 工具插件。按其平台指南安装，不使用 `powercontext setup <host>`。
+
 ## Python Agent 框架
 
-以下 4 个适配器均为 `community` 维护，直接安装到 Python 应用环境中运行，无需执行 `powercontext setup <host>`：
+以下适配器均为 `community` 维护，直接安装到 Python 应用环境中运行，无需执行 `powercontext setup <host>`：
 
 | 框架 | 接入方式 | 当前发布状态 |
 | --- | --- | --- |

@@ -8,7 +8,7 @@
     "check:links": "pnpm test:links && pnpm generate && tsx scripts/validate-links.ts",
     "test:links": "tsx --test tests/link-validation.test.ts",
     "favicons": "tsx scripts/fetch-favicons.ts",
-    "generate": "tsx scripts/generate-content.ts && tsx scripts/generate-blog.ts",
+    "generate": "tsx scripts/generate-content.ts && tsx scripts/generate-blog.ts && tsx scripts/generate-contributor-art.ts && tsx scripts/generate-contributor-images.tsx",
     "preview": "serve out",
     "test": "node --import tsx --test tests/*.test.ts",
     "types:check": "next typegen && tsc --noEmit",

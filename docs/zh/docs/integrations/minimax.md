@@ -20,6 +20,12 @@ PowerContext 为 MiniMax Code 提供原生插件与 MCP 连接配置，包含 `p
 
 官方 0.7.2 版本的推荐安装流程会同时保留 `setup` 创建的私有 `powercontext` MCP 条目与完整插件：私有连接稳定提供 MCP 工具，插件保留 Skill。若在 `mcp.json` 中启用了该私有条目，执行 `powercontext config agent minimax` 并重启 MiniMax 即可生效；详见[验收记录](https://github.com/oceanbase/powercontext/blob/master/integrations/minimax/acceptance.md)。
 
+## 使用插件市场
+
+PowerContext 也可从 MiniMax 插件市场获取。先启动兼容版本的 PowerContext Server，在市场中启用 PowerContext，再在 MiniMax Code 消息中用 `@` 选择它。让它保存一条项目决定并返回保存的引用，然后在新会话中搜索这条决定。插件默认连接 `http://127.0.0.1:8000/mcp`，不会启动 Server。[MiniMax 使用示例](https://powercontext.oceanbase.io/zh/blog/building-durable-project-context/)展示了这些步骤。
+
+市场上架不扩大上面记录的版本和平台验收范围。尤其是官方 CLI 0.7.2 已验收的路径，会在插件之外保留已启用的私有 MCP 连接。连接受保护或远程 Server 时，按下文的连接配置步骤操作，并核对实际工具结果。已有市场安装与受管理的本地安装应分别处理；替换已有本地包前，先按升级与恢复章节操作。
+
 ## 安装与选择目标
 
 ```bash
