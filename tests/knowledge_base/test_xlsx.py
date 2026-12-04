@@ -1,0 +1,432 @@
+# Copyright (c) 2026 OceanBase.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Observable XLSX content, coverage, and resource-limit behavior."""
+
+from __future__ import annotations
+
+import io
+import sys
+from pathlib import Path
+from typing import cast
+from zipfile import ZIP_DEFLATED, ZipFile
+
+import pytest
+
+pytest.importorskip("defusedxml")
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "plugins" / "knowledge-base"))
+from pc_knowledge_base.content import chunk_document
+from pc_knowledge_base.parser_contract import ContentError, ParsedDocument, SheetLocator, Span, context_locator
+from pc_knowledge_base.xlsx import ADAPTER, LIMITS, MAX_SHEETS, parse_workbook
+
+from evaluation.knowledge_base.__main__ import score_parse
+from evaluation.knowledge_base.fixtures import OFFICE, SCHEMAS, generate, office, relationships, xlsx
+
+NS = f"{SCHEMAS}/spreadsheetml/2006/main"
+
+
+def _workbook(
+    worksheets: list[str],
+    *,
+    hidden: set[int] | None = None,
+    extra: dict[str, tuple[str, str | bytes]] | None = None,
+    relations: list[tuple[str, str]] | None = None,
+    date1904: bool = False,
+) -> bytes:
+    hidden = hidden or set()
+    sheet_tags = "".join(
+        f'<sheet name="Sheet {i + 1}" sheetId="{i + 1}" r:id="rId{i + 1}"'
+        + (' state="hidden"' if i in hidden else "")
+        + "/>"
+        for i in range(len(worksheets))
+    )
+    properties = '<workbookPr date1904="1"/>' if date1904 else ""
+    workbook = f'<workbook xmlns="{NS}" xmlns:r="{OFFICE}">{properties}<sheets>{sheet_tags}</sheets></workbook>'
+    parts: dict[str, tuple[str, str | bytes]] = {
+        "xl/workbook.xml": ("spreadsheetml.sheet.main", workbook),
+        "xl/_rels/workbook.xml.rels": (
+            "",
+            relationships(
+                [("worksheet", f"worksheets/sheet{i + 1}.xml") for i in range(len(worksheets))] + (relations or [])
+            ),
+        ),
+    }
+    parts.update({
+        f"xl/worksheets/sheet{i + 1}.xml": ("spreadsheetml.worksheet", body) for i, body in enumerate(worksheets)
+    })
+    parts.update(extra or {})
+    # The fixture writer forwards bodies to ZipFile.writestr, which also accepts bytes.
+    return office(cast("dict[str, tuple[str, str]]", parts), "xl/workbook.xml")
+
+
+def _sheet(rows: str, after: str = "") -> str:
+    return f'<worksheet xmlns="{NS}" xmlns:r="{OFFICE}"><sheetData>{rows}</sheetData>{after}</worksheet>'
+
+
+def _row(number: int, cells: str) -> str:
+    return f'<row r="{number}">{cells}</row>'
+
+
+def _cell(reference: str, value: str, *, kind: str = "inlineStr", style: int | None = None) -> str:
+    style_attr = f' s="{style}"' if style is not None else ""
+    body = f"<is><t>{value}</t></is>" if kind == "inlineStr" else f"<v>{value}</v>"
+    return f'<c r="{reference}" t="{kind}"{style_attr}>{body}</c>'
+
+
+def _span(sheet: int, row: int, column: int) -> SheetLocator:
+    return SheetLocator(sheet=sheet, rows=Span(start=row, end=row + 1), columns=Span(start=column, end=column + 1))
+
+
+def test_frozen_workbook_is_serializable_and_chunkable():
+    files, expected = generate()
+    assert files["stock.xlsx"] == xlsx()
+    document = ADAPTER.parse_document(files["stock.xlsx"])
+    assert score_parse({"stock.xlsx": document}, expected)
+    assert [(block.text, block.locator) for block in document.blocks] == [
+        ("Copper inventory", _span(0, 0, 0)),
+        ("17", _span(0, 0, 1)),
+    ]
+    assert document.coverage.unit == "sheet"
+    assert (document.coverage.covered, document.coverage.total, document.coverage.warnings) == (1, 1, ())
+    assert ParsedDocument.model_validate_json(document.model_dump_json()) == document
+    chunks = chunk_document(document, {"max_chars": 80, "overlap": 10})
+    assert [chunk["text"] for chunk in chunks] == ["Copper inventory", "17"]
+    assert [chunk["source_locator"] for chunk in chunks] == [
+        block.locator.model_dump(mode="json") for block in document.blocks
+    ]
+    assert [context_locator(block.locator) for block in document.blocks] == [
+        {"kind": "sheet", "sheet": 0, "rows": {"start": 0, "end": 1}, "columns": {"start": 0, "end": 1}},
+        {"kind": "sheet", "sheet": 0, "rows": {"start": 0, "end": 1}, "columns": {"start": 1, "end": 2}},
+    ]
+
+
+def test_all_sheets_and_cell_types_keep_source_order_and_gaps():
+    first = _sheet(
+        _row(1, _cell("A1", "文字😀") + _cell("C1", "2", kind="s"))
+        + _row(3, _cell("B3", "17", kind="n") + _cell("D3", "", kind="inlineStr") + _cell("E3", "1", kind="s"))
+    )
+    second = _sheet(_row(2, _cell("C2", "1", kind="b") + _cell("D2", "44562", kind="n", style=1)))
+    strings = f'<sst xmlns="{NS}"><si><t>zero</t></si><si><r><t>rich</t></r><r><t> text</t></r><rPh><t>guide</t></rPh></si><si><t>共享</t></si></sst>'
+    styles = f'<styleSheet xmlns="{NS}"><cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="14"/></cellXfs></styleSheet>'
+    source = _workbook(
+        [first, second],
+        hidden={1},
+        relations=[("sharedStrings", "sharedStrings.xml"), ("styles", "styles.xml")],
+        extra={
+            "xl/sharedStrings.xml": ("spreadsheetml.sharedStrings", strings),
+            "xl/styles.xml": ("spreadsheetml.styles", styles),
+        },
+    )
+    output, facts = parse_workbook(source)
+    assert [(block.text, block.locator) for block in output.blocks] == [
+        ("文字😀", _span(0, 0, 0)),
+        ("共享", _span(0, 0, 2)),
+        ("17", _span(0, 2, 1)),
+        ("rich text", _span(0, 2, 4)),
+        ("TRUE", _span(1, 1, 2)),
+        ("2022-01-01", _span(1, 1, 3)),
+    ]
+    assert output.coverage.covered == output.coverage.total == 2
+    assert facts.sheets == 2 and facts.rows == 3 and facts.cells == 7 and facts.columns == 5
+    assert facts.extracted_chars == sum(len(block.text) for block in output.blocks)
+
+
+@pytest.mark.parametrize(("omit_row", "omit_cell"), [(True, False), (False, True), (True, True)])
+def test_missing_first_row_and_cell_references_keep_the_same_locators(omit_row: bool, omit_cell: bool):
+    first = _cell("A1", "first")
+    if omit_cell:
+        first = first.replace(' r="A1"', "")
+    row = _row(1, first + _cell("B1", "second"))
+    if omit_row:
+        row = row.replace(' r="1"', "")
+    blocks = ADAPTER.parse_document(_workbook([_sheet(row)])).blocks
+    assert [(block.text, block.locator) for block in blocks] == [
+        ("first", _span(0, 0, 0)),
+        ("second", _span(0, 0, 1)),
+    ]
+
+
+def test_missing_references_follow_explicit_positions_and_keep_limits():
+    rows = (
+        _row(1, _cell("C1", "explicit") + _cell("D1", "inferred").replace(' r="D1"', ""))
+        + _row(3, _cell("B3", "gap"))
+        + _row(4, _cell("A4", "next").replace(' r="A4"', "")).replace(' r="4"', "")
+    )
+    blocks = ADAPTER.parse_document(_workbook([_sheet(rows)])).blocks
+    assert [(block.text, block.locator) for block in blocks] == [
+        ("explicit", _span(0, 0, 2)),
+        ("inferred", _span(0, 0, 3)),
+        ("gap", _span(0, 2, 1)),
+        ("next", _span(0, 3, 0)),
+    ]
+    row_limit = LIMITS.rows
+    assert row_limit is not None
+    with pytest.raises(ContentError, match="row limit"):
+        ADAPTER.parse_document(_workbook([_sheet(_row(row_limit, "") + "<row/>")]))
+    overflow_cells = _cell("AMJ1", "last") + _cell("A1", "overflow").replace(' r="A1"', "")
+    with pytest.raises(ContentError, match="column limit"):
+        ADAPTER.parse_document(_workbook([_sheet(_row(1, overflow_cells))]))
+    duplicate_cells = _cell("B1", "first") + _cell("A1", "second") + _cell("A1", "again").replace(' r="A1"', "")
+    with pytest.raises(ContentError, match="duplicate cell"):
+        ADAPTER.parse_document(_workbook([_sheet(_row(1, duplicate_cells))]))
+
+
+def test_package_part_names_match_ascii_case_and_reject_ambiguous_duplicates():
+    worksheet = _sheet(_row(1, _cell("A1", "value")))
+    source = _workbook([worksheet])
+    renamed = io.BytesIO()
+    with ZipFile(io.BytesIO(source)) as archive, ZipFile(renamed, "w", compression=ZIP_DEFLATED) as target:
+        for info in archive.infolist():
+            name = "xl/worksheets/Sheet1.XML" if info.filename == "xl/worksheets/sheet1.xml" else info.filename
+            target.writestr(name, archive.read(info))
+    assert [(block.text, block.locator) for block in ADAPTER.parse_document(renamed.getvalue()).blocks] == [
+        ("value", _span(0, 0, 0))
+    ]
+    with pytest.raises(ContentError, match="duplicate ZIP members"):
+        ADAPTER.parse_document(
+            _workbook([worksheet], extra={"xl/worksheets/Sheet1.XML": ("spreadsheetml.worksheet", worksheet)})
+        )
+
+
+def test_empty_extension_list_preserves_full_coverage():
+    worksheet = _row(1, _cell("A1", "value"))
+    empty = ADAPTER.parse_document(_workbook([_sheet(worksheet, "<extLst/>")]))
+    assert [(block.text, block.locator) for block in empty.blocks] == [("value", _span(0, 0, 0))]
+    assert (empty.coverage.covered, empty.coverage.total, empty.coverage.warnings) == (1, 1, ())
+
+    populated = ADAPTER.parse_document(_workbook([_sheet(worksheet, '<extLst><ext uri="unsupported"/></extLst>')]))
+    assert (populated.coverage.covered, populated.coverage.total) == (0, 1)
+    assert [warning.feature for warning in populated.coverage.warnings] == ["extLst"]
+
+
+def test_formula_cache_and_drawing_gaps_are_reported_at_cells():
+    drawing = (
+        f'<xdr:wsDr xmlns:xdr="{SCHEMAS}/drawingml/2006/spreadsheetDrawing">'
+        "<xdr:oneCellAnchor><xdr:from><xdr:col>3</xdr:col><xdr:row>4</xdr:row></xdr:from>"
+        "<xdr:pic/></xdr:oneCellAnchor></xdr:wsDr>"
+    )
+    cells = '<c r="A1"><f>1+1</f><v>2</v></c><c r="B1"><f>1+2</f><v></v></c>'
+    source = _workbook(
+        [_sheet(_row(1, cells), '<drawing r:id="rId1"/>')],
+        extra={
+            "xl/worksheets/_rels/sheet1.xml.rels": ("", relationships([("drawing", "../drawings/drawing1.xml")])),
+            "xl/drawings/drawing1.xml": ("drawing", drawing),
+            "xl/vbaProject.bin": ("", b"synthetic macro bytes; never executed"),
+        },
+    )
+    output, _ = parse_workbook(source)
+    assert [(block.text, block.locator) for block in output.blocks] == [("2", _span(0, 0, 0))]
+    assert output.coverage.covered == 0 and output.coverage.total == 1
+    assert [(warning.feature, warning.locator) for warning in output.coverage.warnings] == [
+        ("formula_not_recalculated", _span(0, 0, 0)),
+        ("formula_without_cache", _span(0, 0, 1)),
+        ("image", _span(0, 4, 3)),
+        ("macro", None),
+    ]
+
+
+def test_chart_and_1904_date_styles_are_reported_and_read():
+    chart = (
+        f'<xdr:wsDr xmlns:xdr="{SCHEMAS}/drawingml/2006/spreadsheetDrawing" '
+        f'xmlns:c="{SCHEMAS}/drawingml/2006/chart">'
+        "<xdr:oneCellAnchor><xdr:from><xdr:col>2</xdr:col><xdr:row>3</xdr:row></xdr:from>"
+        "<xdr:graphicFrame><c:chart/></xdr:graphicFrame></xdr:oneCellAnchor></xdr:wsDr>"
+    )
+    styles = (
+        f'<styleSheet xmlns="{NS}"><numFmts><numFmt numFmtId="164" formatCode="yyyy-mm-dd"/>'
+        '</numFmts><cellXfs><xf numFmtId="164"/></cellXfs></styleSheet>'
+    )
+    source = _workbook(
+        [_sheet(_row(1, _cell("A1", "1", kind="n", style=0)), '<drawing r:id="rId1"/>')],
+        date1904=True,
+        relations=[("styles", "styles.xml")],
+        extra={
+            "xl/styles.xml": ("spreadsheetml.styles", styles),
+            "xl/worksheets/_rels/sheet1.xml.rels": ("", relationships([("drawing", "../drawings/chart.xml")])),
+            "xl/drawings/chart.xml": ("drawing", chart),
+        },
+    )
+    output, _ = parse_workbook(source)
+    assert output.blocks[0].text == "1904-01-02"
+    assert [(warning.feature, warning.locator) for warning in output.coverage.warnings] == [("chart", _span(0, 3, 2))]
+
+
+def test_builtin_time_and_datetime_styles_preserve_stored_time():
+    formats = (14, 18, 19, 20, 21, 22)
+    styles = (
+        f'<styleSheet xmlns="{NS}"><cellXfs>'
+        + "".join(f'<xf numFmtId="{number}"/>' for number in formats)
+        + "</cellXfs></styleSheet>"
+    )
+    time_serial = "0.5242592592592593"
+    datetime_serial = "46359.52425925926"
+    cells = "".join(
+        _cell(f"{column}1", datetime_serial if index in {0, 5} else time_serial, kind="n", style=index)
+        for index, column in enumerate("ABCDEF")
+    )
+    source = _workbook(
+        [_sheet(_row(1, cells))],
+        relations=[("styles", "styles.xml")],
+        extra={"xl/styles.xml": ("spreadsheetml.styles", styles)},
+    )
+    document = ADAPTER.parse_document(source)
+    assert [(block.text, block.locator) for block in document.blocks] == [
+        ("2026-12-03", _span(0, 0, 0)),
+        ("12:34:56", _span(0, 0, 1)),
+        ("12:34:56", _span(0, 0, 2)),
+        ("12:34:56", _span(0, 0, 3)),
+        ("12:34:56", _span(0, 0, 4)),
+        ("2026-12-03 12:34:56", _span(0, 0, 5)),
+    ]
+    assert (document.coverage.covered, document.coverage.total, document.coverage.warnings) == (1, 1, ())
+
+
+def test_empty_or_unreadable_workbook_fails_deterministically():
+    with pytest.raises(ContentError, match="no usable cell content"):
+        ADAPTER.parse_document(_workbook([_sheet(_row(1, '<c r="A1"><f>1+1</f></c>'))]))
+    with pytest.raises(ContentError, match="invalid or unreadable"):
+        ADAPTER.parse_document(b"not a ZIP archive")
+    with pytest.raises(ContentError, match="duplicate cell"):
+        ADAPTER.parse_document(_workbook([_sheet(_row(1, _cell("A1", "one") + _cell("A1", "two")))]))
+
+
+def test_encrypted_zip_flag_fails_before_extraction():
+    package = bytearray(xlsx())
+    central = package.find(b"PK\x01\x02")
+    assert central > 0
+    package[central + 8] |= 1
+    with pytest.raises(ContentError, match="Encrypted XLSX"):
+        ADAPTER.parse_document(bytes(package))
+
+
+def test_untrusted_xml_and_package_paths_fail():
+    entity = '<!DOCTYPE worksheet [<!ENTITY boom "expanded">]>' + _sheet(_row(1, _cell("A1", "x"))).replace(
+        "<t>x</t>", "<t>&boom;</t>"
+    )
+    with pytest.raises(ContentError, match="invalid or unreadable"):
+        ADAPTER.parse_document(_workbook([entity]))
+    with pytest.raises(ContentError, match="invalid package path"):
+        ADAPTER.parse_document(
+            _workbook([_sheet(_row(1, _cell("A1", "x")))], extra={"../outside.bin": ("", b"ignored")})
+        )
+
+
+def test_warning_overflow_is_bounded_and_explicit():
+    # Keep the source positions explicit; no formula is evaluated by the parser.
+    rows = "".join(_row(row, f'<c r="A{row}"><f>1+1</f><v>2</v></c>') for row in range(1, 71))
+    output, _ = parse_workbook(_workbook([_sheet(rows)]))
+    assert len(output.blocks) == 70
+    assert len(output.coverage.warnings) == 64
+    assert output.coverage.warnings[-1].feature == "additional_unsupported_content_7"
+
+
+def test_source_coordinate_and_sheet_boundaries():
+    row_limit = LIMITS.rows
+    assert row_limit is not None
+    valid = _workbook([_sheet(_row(row_limit, _cell(f"A{row_limit}", "last")))])
+    locator = ADAPTER.parse_document(valid).blocks[0].locator
+    assert isinstance(locator, SheetLocator)
+    assert locator.rows.end == row_limit
+    invalid = _workbook([_sheet(_row(row_limit + 1, _cell(f"A{row_limit + 1}", "too far")))])
+    with pytest.raises(ContentError, match="row limit"):
+        ADAPTER.parse_document(invalid)
+    assert parse_workbook(_workbook([_sheet(_row(1, _cell("AMJ1", "last")))]))[1].columns == LIMITS.columns
+    with pytest.raises(ContentError, match="column limit"):
+        ADAPTER.parse_document(_workbook([_sheet(_row(1, _cell("AMK1", "too far")))]))
+    sheets = [_sheet(_row(1, _cell("A1", "text")))] + [_sheet("")] * (MAX_SHEETS - 1)
+    assert parse_workbook(_workbook(sheets))[1].sheets == MAX_SHEETS
+    with pytest.raises(ContentError, match="sheet limit"):
+        ADAPTER.parse_document(_workbook([*sheets, _sheet("")]))
+
+
+def test_declared_grid_and_malformed_stored_values_fail():
+    declared = _sheet(_row(1, _cell("A1", "x")))
+    declared = declared.replace("<sheetData>", '<dimension ref="A1:AMK1"/><sheetData>')
+    with pytest.raises(ContentError, match="column limit"):
+        ADAPTER.parse_document(_workbook([declared]))
+    columns = _sheet(_row(1, _cell("A1", "x"))).replace(
+        "<sheetData>", '<cols><col min="1" max="1025"/></cols><sheetData>'
+    )
+    with pytest.raises(ContentError, match="column limit"):
+        ADAPTER.parse_document(_workbook([columns]))
+    with pytest.raises(ContentError, match="invalid numeric value"):
+        ADAPTER.parse_document(_workbook([_sheet(_row(1, _cell("A1", "not a number", kind="n")))]))
+    with pytest.raises(ContentError, match="invalid shared string index"):
+        ADAPTER.parse_document(_workbook([_sheet(_row(1, _cell("A1", "0", kind="s")))]))
+
+
+def test_huge_date_serial_is_a_content_error():
+    styles = f'<styleSheet xmlns="{NS}"><cellXfs><xf numFmtId="14"/></cellXfs></styleSheet>'
+    source = _workbook(
+        [_sheet(_row(1, _cell("A1", "1e100000000", kind="n", style=0)))],
+        relations=[("styles", "styles.xml")],
+        extra={"xl/styles.xml": ("spreadsheetml.styles", styles)},
+    )
+    with pytest.raises(ContentError, match="invalid date value"):
+        ADAPTER.parse_document(source)
+
+
+def test_actual_cell_and_character_limits():
+    cell_limit, char_limit = LIMITS.cells, LIMITS.extracted_chars
+    assert cell_limit is not None and char_limit is not None
+    cells = "".join(_row(row, f'<c r="A{row}"/>') for row in range(2, cell_limit + 1))
+    valid = _workbook([_sheet(_row(1, _cell("A1", "x")) + cells)])
+    assert parse_workbook(valid)[1].cells == cell_limit
+    invalid = _workbook([
+        _sheet(_row(1, _cell("A1", "x")) + cells + _row(cell_limit + 1, f'<c r="A{cell_limit + 1}"/>'))
+    ])
+    with pytest.raises(ContentError, match="cell limit"):
+        ADAPTER.parse_document(invalid)
+    valid_text = "x" * char_limit
+    assert parse_workbook(_workbook([_sheet(_row(1, _cell("A1", valid_text)))]))[1].extracted_chars == len(valid_text)
+    with pytest.raises(ContentError, match="character limit"):
+        ADAPTER.parse_document(_workbook([_sheet(_row(1, _cell("A1", valid_text + "x")))]))
+
+
+def test_actual_input_and_expanded_byte_limits():
+    expanded_limit = LIMITS.expanded_bytes
+    assert expanded_limit is not None
+    base = _workbook([_sheet(_row(1, _cell("A1", "x")))], extra={"xl/unused.bin": ("", b"")})
+    exact = _workbook(
+        [_sheet(_row(1, _cell("A1", "x")))],
+        extra={"xl/unused.bin": ("", b"x" * (LIMITS.input_bytes - len(base)))},
+    )
+    assert len(exact) == LIMITS.input_bytes
+    assert ADAPTER.parse_document(exact).blocks[0].text == "x"
+    with pytest.raises(ContentError, match="16 MiB"):
+        ADAPTER.parse_document(exact + b"x")
+
+    source = _workbook([_sheet(_row(1, _cell("A1", "x")))])
+    with ZipFile(io.BytesIO(source)) as archive:
+        expanded = sum(info.file_size for info in archive.infolist())
+
+    def package_with_filler(size: int) -> bytes:
+        result = io.BytesIO()
+        with ZipFile(io.BytesIO(source)) as original, ZipFile(result, "w", compression=ZIP_DEFLATED) as target:
+            for info in original.infolist():
+                target.writestr(info.filename, original.read(info))
+            target.writestr("xl/unused.bin", b"x" * size)
+        return result.getvalue()
+
+    exact_expanded = package_with_filler(expanded_limit - expanded)
+    assert parse_workbook(exact_expanded)[1].expanded_bytes == expanded_limit
+    with pytest.raises(ContentError, match="expanded byte limit"):
+        ADAPTER.parse_document(package_with_filler(expanded_limit - expanded + 1))
+
+
+def test_low_counting_limits_use_the_same_parser_path():
+    data = _workbook([_sheet(_row(1, _cell("A1", "one") + _cell("B1", "two")))])
+    with pytest.raises(ContentError, match="cell limit"):
+        parse_workbook(data, LIMITS.model_copy(update={"cells": 1}))
