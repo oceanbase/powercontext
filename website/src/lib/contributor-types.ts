@@ -20,6 +20,8 @@ export type Evidence = { id: string; kind: 'issue' | 'pull' | 'commit'; title: s
 export type Contributor = {
   login: string; serial: string; nickname: Record<LanguageKey, string>; role: string;
   github: boolean; since: string; motif: string; aliases: string[];
+  /** Seed of the card seal: `commit:<sha>` of the first commit, else the first `issue:<id>` / `pull:<id>`; `:<login>` is appended when shared. */
+  seal: string;
   total: number; latest: Evidence[]; highlights: Evidence[];
 };
 export function profilePath(lang: LanguageKey, login: string) {

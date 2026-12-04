@@ -52,10 +52,7 @@ test('card numbers follow the date of the first contribution across all profiles
   assert.deepEqual(dates, [...dates].sort());
 });
 
-test('cards preserve role precedence, issue attribution, representative work and Unicode URLs', () => {
-  assert.equal(getContributor('AlexStocks')?.summary.role, 'PMC');
-  assert.equal(getContributor('PsiACE')?.summary.role, 'Maintainer');
-  assert.equal(getContributor('beatenevo')?.summary.role, 'Active Committer');
+test('cards preserve issue attribution, representative work and Unicode URLs', () => {
   assert.equal(
     evidenceUrl(getContributor('jackie-cqz')!.summary.highlights[0]),
     'https://github.com/oceanbase/powercontext/pull/1752',
@@ -64,4 +61,12 @@ test('cards preserve role precedence, issue attribution, representative work and
   assert.equal(getContributor('伊修')?.summary.github, false);
   assert.equal(profilePath('zh', '伊修'), '/zh/contributor/%E4%BC%8A%E4%BF%AE/');
   assert.equal(getContributor('no-such-login'), undefined);
+});
+
+test('people are Maintainers or Contributors, and nothing else', () => {
+  const role = (login: string) => getContributor(login)?.summary.role;
+  for (const login of ['AsperforMias', 'thunguo', 'PsiACE', 'AlexStocks', 'beatenevo']) assert.equal(role(login), 'Maintainer');
+  assert.equal(role('kazmiller0'), 'Contributor');
+  assert.equal(contributors.filter((p) => p.role === 'Maintainer').length, 21);
+  assert.equal(contributors.filter((p) => p.role === 'Contributor').length, 194);
 });
