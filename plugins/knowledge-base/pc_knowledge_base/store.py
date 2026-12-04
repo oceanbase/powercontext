@@ -12,7 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Four domain tables, immutable search projections, and portable CAS operations."""
+"""Domain tables, immutable search projections, doc/link indexes, and portable CAS operations."""
+# ruff: noqa: S608
 
 from __future__ import annotations
 
@@ -32,8 +33,10 @@ from sqlalchemy import (
     Table,
     Text,
     UniqueConstraint,
+    and_,
     event,
     insert,
+    or_,
     select,
     text,
     update,
@@ -41,6 +44,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.mysql import LONGTEXT
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
+from pc_knowledge_base.content import extract_identifiers, identifier_token
 from pc_knowledge_base.models import canonical, identity
 
 metadata = MetaData()
@@ -91,10 +95,50 @@ chunks = Table(
     UniqueConstraint("scope_id", "document_id", "result_id", "chunk_id"),
     UniqueConstraint("scope_id", "document_id", "result_id", "ordinal"),
 )
+doc_index = Table(
+    "pc_knowledge_base_doc_index",
+    metadata,
+    Column("scope_id", String(128), primary_key=True),
+    Column("document_id", String(64), primary_key=True),
+    Column("result_id", String(64), primary_key=True),
+    Column("collection_id", String(64), nullable=False),
+    Column("relative_path", String(1024), nullable=False),
+    Column("doc_title", String(512), nullable=False),
+    Column("embedding_profile", String(128), nullable=False),
+    Column("identifiers_json", JSON, nullable=False),
+    Column("outline_json", JSON, nullable=False),
+    Column("abstract_text", Text, nullable=True),
+)
+links = Table(
+    "pc_knowledge_base_links",
+    metadata,
+    Column("link_id", String(64), primary_key=True),
+    Column("scope_id", String(128), nullable=False),
+    Column("collection_id", String(64), nullable=False),
+    Column("source_document_id", String(64), nullable=False),
+    Column("result_id", String(64), nullable=False),
+    Column("source_section_key", String(256), nullable=False),
+    Column("source_chunk_id", String(64), nullable=False),
+    Column("anchor_text", String(512), nullable=False),
+    Column("anchor_identifier", String(256), nullable=False),
+    Column("target_path", String(1024), nullable=False),
+    Column("target_path_hash", String(64), nullable=False),
+    Column("target_fragment", String(256), nullable=False),
+    Index("kb_links_target", "scope_id", "collection_id", "target_path_hash"),
+    Index("kb_links_anchor", "scope_id", "anchor_identifier", "collection_id"),
+    Index("kb_links_source", "scope_id", "source_document_id", "result_id"),
+)
+
+
+def _escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 def tokens(value):
-    return " ".join(word.lower() for word in jieba.cut(value) if any(c.isalnum() for c in word))
+    """Dual-track tokenization: jieba natural language tokens + 14-char pure [a-z0-9] identifier hashes."""
+    words = [word.lower() for word in jieba.cut(value) if any(c.isalnum() for c in word)]
+    id_tokens = [identifier_token(ident) for ident in extract_identifiers(value)]
+    return " ".join((*words, *id_tokens))
 
 
 class Store:
@@ -119,6 +163,12 @@ class Store:
             await c.run_sync(metadata.create_all)
             if self.backend == "sqlite":
                 await c.execute(text("CREATE VIRTUAL TABLE IF NOT EXISTS kb_fts USING fts5(row_id UNINDEXED, tokens)"))
+                await c.execute(
+                    text(
+                        "CREATE INDEX IF NOT EXISTS kb_doc_index_path "
+                        "ON pc_knowledge_base_doc_index(scope_id, relative_path, collection_id)"
+                    )
+                )
             else:
                 # Caller IDs include the principal kind: "service:" plus up to 255 characters.
                 # create_all does not widen existing tables. Each additive DDL can be repeated
@@ -137,6 +187,13 @@ class Store:
                     )
                     if length is not None and length < 263:
                         await c.execute(text(f"ALTER TABLE {table} MODIFY COLUMN {column} {definition}"))
+                # Prefix index stays within utf8mb4 3072-byte limit: (128 + 512 + 64) * 4 = 2816 bytes.
+                await c.execute(
+                    text(
+                        "CREATE INDEX IF NOT EXISTS kb_doc_index_path "
+                        "ON pc_knowledge_base_doc_index(scope_id, relative_path(512), collection_id)"
+                    )
+                )
                 # Derived native projections; they never replace the authoritative chunk rows.
                 await c.execute(
                     text(f"""CREATE TABLE IF NOT EXISTS kb_search (
@@ -145,9 +202,6 @@ class Store:
                     FULLTEXT INDEX kb_tokens_v2(tokens) WITH PARSER SPACE PARSER_PROPERTIES=(min_token_size=1),
                     KEY kb_scope(scope_id))""")
                 )
-                # Build from the existing projection before removing the old index. Native DDL
-                # commits independently; either step can be retried after an interrupted startup.
-                # The versioned name also avoids rebuilding on every Server/Worker initialization.
                 await c.execute(
                     text(
                         "CREATE FULLTEXT INDEX IF NOT EXISTS kb_tokens_v2 ON kb_search(tokens) "
@@ -159,7 +213,6 @@ class Store:
                     try:
                         await c.execute(text("DROP INDEX kb_tokens ON kb_search"))
                     except DBAPIError as error:
-                        # Another process may finish the same upgrade after SHOW INDEX.
                         if not error.orig or error.orig.args[0] != 1091:
                             raise
 
@@ -223,8 +276,32 @@ class Store:
                 return
         raise RuntimeError("processing observation changed too often")  # noqa: TRY003
 
-    async def prepare(self, scope, document, result, blocks, vectors):
-        # A result is either entirely durable (including both indexes), or entirely absent.
+    async def cached_vectors(self, scope, document, result_id):
+        """Return {index_text_hash: list[float]} from a prior result_id for incremental vector reuse."""
+        if not result_id:
+            return {}
+        rows = await self.rows(chunks, scope_id=scope, document_id=document, result_id=result_id)
+        cache = {}
+        for row in rows:
+            h = (row.get("details") or {}).get("index_text_hash")
+            blob = row.get("embedding")
+            if h and blob and len(blob) == self.dimension * 4:
+                cache[h] = list(struct.unpack(f"<{self.dimension}f", blob))
+        return cache
+
+    async def prepare(
+        self,
+        scope,
+        document,
+        result,
+        blocks,
+        vectors,
+        *,
+        index_texts=None,
+        doc_index_entry=None,
+        link_entries=None,
+    ):
+        # A result is either entirely durable (including indexes & metadata), or entirely absent.
         existing = await self.rows(chunks, scope_id=scope, document_id=document, result_id=result)
         if existing:
             if len(existing) != len(blocks):
@@ -234,7 +311,8 @@ class Store:
             async with self.engine.begin() as c:
                 for ordinal, (block, vector) in enumerate(zip(blocks, vectors, strict=True)):
                     row_id = identity(scope, document, result, block["chunk_id"])
-                    lexical = tokens(block["text"])
+                    source_for_tokens = index_texts[ordinal] if index_texts is not None else block["text"]
+                    lexical = tokens(source_for_tokens)
                     await c.execute(
                         insert(chunks).values(
                             row_id=row_id,
@@ -261,6 +339,39 @@ class Store:
                                 "VALUES(:id,:scope,:tokens,:vector)"
                             ),
                             {"id": row_id, "scope": scope, "tokens": lexical, "vector": canonical(vector)},
+                        )
+                if doc_index_entry is not None:
+                    await c.execute(
+                        insert(doc_index).values(
+                            scope_id=scope,
+                            document_id=document,
+                            result_id=result,
+                            collection_id=doc_index_entry["collection_id"],
+                            relative_path=doc_index_entry["relative_path"],
+                            doc_title=doc_index_entry["doc_title"],
+                            embedding_profile=doc_index_entry["embedding_profile"],
+                            identifiers_json=doc_index_entry["identifiers_json"],
+                            outline_json=doc_index_entry["outline_json"],
+                            abstract_text=doc_index_entry.get("abstract_text"),
+                        )
+                    )
+                if link_entries:
+                    for link_ord, entry in enumerate(link_entries):
+                        await c.execute(
+                            insert(links).values(
+                                link_id=identity(scope, document, result, link_ord),
+                                scope_id=scope,
+                                collection_id=entry["collection_id"],
+                                source_document_id=document,
+                                result_id=result,
+                                source_section_key=entry["source_section_key"],
+                                source_chunk_id=entry["source_chunk_id"],
+                                anchor_text=entry["anchor_text"],
+                                anchor_identifier=entry["anchor_identifier"],
+                                target_path=entry["target_path"],
+                                target_path_hash=entry["target_path_hash"],
+                                target_fragment=entry["target_fragment"],
+                            )
                         )
         except IntegrityError:
             # Concurrent deterministic preparations have identical content-addressed identities.
@@ -291,32 +402,267 @@ class Store:
                 for row in rows
             ]
 
-    async def candidates(self, scopes, query, vector, mode, limit):
+    async def section_chunks(self, scope, document, result, section_key, *, offset=0, limit=50):
+        """Return chunks belonging to a specific section_key ordered by ordinal using SQL-level filtering."""
+        if self.backend == "sqlite":
+            sec_expr = "json_extract(details, '$.section_key') = :section_key"
+        else:
+            sec_expr = "JSON_UNQUOTE(JSON_EXTRACT(details, '$.section_key')) = :section_key"
+        params = {
+            "scope": scope,
+            "doc": document,
+            "res": result,
+            "section_key": section_key,
+            "limit": limit,
+            "offset": offset,
+        }
+        async with self.engine.connect() as c:
+            total = int(
+                await c.scalar(
+                    text(
+                        f"SELECT COUNT(*) FROM pc_knowledge_base_chunks "
+                        f"WHERE scope_id = :scope AND document_id = :doc AND result_id = :res AND {sec_expr}"
+                    ),
+                    params,
+                )
+                or 0
+            )
+            if total == 0:
+                return [], 0
+            rows = (
+                await c.execute(
+                    text(
+                        f"SELECT ordinal, text, details FROM pc_knowledge_base_chunks "
+                        f"WHERE scope_id = :scope AND document_id = :doc AND result_id = :res AND {sec_expr} "
+                        f"ORDER BY ordinal LIMIT :limit OFFSET :offset"
+                    ),
+                    params,
+                )
+            ).mappings()
+            import json
+
+            items = []
+            for row in rows:
+                details = row["details"]
+                if isinstance(details, str):
+                    details = json.loads(details)
+                items.append({**details, "ordinal": row["ordinal"], "text": row["text"]})
+            return items, total
+
+    async def doc_index_row(self, scope, document, result):
+        return await self.one(doc_index, scope_id=scope, document_id=document, result_id=result)
+
+    async def list_doc_index(
+        self, scope, *, prefix=None, collection_id=None, after_path=None, after_doc_id=None, limit=200
+    ):
+        stmt = select(doc_index).where(doc_index.c.scope_id == scope)
+        if prefix:
+            stmt = stmt.where(doc_index.c.relative_path.like(f"{_escape_like(prefix)}%", escape="\\"))
+        if collection_id:
+            stmt = stmt.where(doc_index.c.collection_id == collection_id)
+        if after_path is not None:
+            if after_doc_id is not None:
+                stmt = stmt.where(
+                    or_(
+                        doc_index.c.relative_path > after_path,
+                        and_(doc_index.c.relative_path == after_path, doc_index.c.document_id > after_doc_id),
+                    )
+                )
+            else:
+                stmt = stmt.where(doc_index.c.relative_path > after_path)
+        stmt = stmt.order_by(doc_index.c.relative_path, doc_index.c.document_id, doc_index.c.result_id).limit(limit)
+        async with self.engine.connect() as c:
+            return [dict(row) for row in (await c.execute(stmt)).mappings()]
+
+    async def doc_index_by_path(self, scope, collection_id, target_path):
+        stmt = select(doc_index).where(
+            doc_index.c.scope_id == scope,
+            doc_index.c.collection_id == collection_id,
+            doc_index.c.relative_path == target_path,
+        )
+        async with self.engine.connect() as c:
+            return [dict(row) for row in (await c.execute(stmt)).mappings()]
+
+    async def links_out(self, scope, document, result, *, after_link_id=None, limit=50):
+        stmt = select(links).where(
+            links.c.scope_id == scope,
+            links.c.source_document_id == document,
+            links.c.result_id == result,
+        )
+        if after_link_id:
+            stmt = stmt.where(links.c.link_id > after_link_id)
+        stmt = stmt.order_by(links.c.link_id).limit(limit)
+        async with self.engine.connect() as c:
+            return [dict(row) for row in (await c.execute(stmt)).mappings()]
+
+    async def links_in(self, scope, collection_id, target_path_hash, *, after_link_id=None, limit=50):
+        stmt = select(links).where(
+            links.c.scope_id == scope,
+            links.c.collection_id == collection_id,
+            links.c.target_path_hash == target_path_hash,
+        )
+        if after_link_id:
+            stmt = stmt.where(links.c.link_id > after_link_id)
+        stmt = stmt.order_by(links.c.link_id).limit(limit)
+        async with self.engine.connect() as c:
+            return [dict(row) for row in (await c.execute(stmt)).mappings()]
+
+    async def links_by_anchor(self, scopes, anchor_identifier, *, collection_id=None, limit=50):
+        if not scopes or not anchor_identifier:
+            return []
+        stmt = select(links).where(
+            links.c.scope_id.in_(scopes),
+            links.c.anchor_identifier == anchor_identifier.lower(),
+        )
+        if collection_id:
+            stmt = stmt.where(links.c.collection_id == collection_id)
+        stmt = stmt.order_by(links.c.link_id).limit(limit)
+        async with self.engine.connect() as c:
+            return [dict(row) for row in (await c.execute(stmt)).mappings()]
+
+    async def fts_rows_for_token(self, scopes, exact_token, *, limit=100):
+        """Batched exact-token probe in FTS index for per-identifier signal verification."""
+        if not scopes or not exact_token:
+            return []
+        params = {f"s{i}": value for i, value in enumerate(scopes)}
+        scope_sql = ",".join(":" + key for key in params)
+        params["limit"] = limit
+        async with self.engine.connect() as c:
+            if self.backend == "sqlite":
+                params["query"] = '"' + exact_token.replace('"', '""') + '"'
+                sql = (
+                    f"SELECT c.scope_id, c.document_id, c.result_id, c.chunk_id "
+                    f"FROM kb_fts JOIN pc_knowledge_base_chunks c ON c.row_id=kb_fts.row_id "
+                    f"WHERE kb_fts MATCH :query AND c.scope_id IN ({scope_sql}) "
+                    f"ORDER BY c.row_id LIMIT :limit"
+                )
+            else:
+                params["query"] = exact_token
+                sql = (
+                    f"SELECT c.scope_id, c.document_id, c.result_id, c.chunk_id "
+                    f"FROM kb_search s JOIN pc_knowledge_base_chunks c ON c.row_id=s.row_id "
+                    f"WHERE s.scope_id IN ({scope_sql}) AND MATCH(s.tokens) AGAINST(:query IN NATURAL LANGUAGE MODE) > 0 "
+                    f"ORDER BY s.row_id LIMIT :limit"
+                )
+            return [dict(row) for row in (await c.execute(text(sql), params)).mappings()]
+
+    async def candidates(self, scopes, query, vector, mode, limit, *, path_prefix=None, collection_id=None):  # noqa: C901
         if not scopes:
             return []
         params = {f"s{i}": value for i, value in enumerate(scopes)}
         scope_sql = ",".join(":" + key for key in params)
         params["limit"] = limit
-        ranks = {}
+
+        filter_join = ""
+        filter_where = ""
+        if path_prefix or collection_id:
+            filter_join = (
+                " JOIN pc_knowledge_base_doc_index di "
+                "ON di.scope_id=c.scope_id AND di.document_id=c.document_id AND di.result_id=c.result_id"
+            )
+            if path_prefix:
+                params["path_prefix"] = f"{_escape_like(path_prefix)}%"
+                filter_where += " AND di.relative_path LIKE :path_prefix ESCAPE '\\'"
+            if collection_id:
+                params["collection_id"] = collection_id
+                filter_where += " AND di.collection_id = :collection_id"
+
+        ranks: dict[str, float] = {}
+
         async with self.engine.connect() as c:
             if mode != "vector" and tokens(query):
                 if self.backend == "sqlite":
                     params["query"] = " OR ".join('"' + term.replace('"', '""') + '"' for term in tokens(query).split())
-                    sql = f"SELECT c.row_id FROM kb_fts JOIN pc_knowledge_base_chunks c ON c.row_id=kb_fts.row_id WHERE kb_fts MATCH :query AND c.scope_id IN ({scope_sql}) ORDER BY bm25(kb_fts),c.row_id LIMIT :limit"  # noqa: S608
+                    sql = (
+                        f"SELECT c.row_id FROM kb_fts "
+                        f"JOIN pc_knowledge_base_chunks c ON c.row_id=kb_fts.row_id{filter_join} "
+                        f"WHERE kb_fts MATCH :query AND c.scope_id IN ({scope_sql}){filter_where} "
+                        f"ORDER BY bm25(kb_fts),c.row_id LIMIT :limit"
+                    )
                 else:
                     params["query"] = tokens(query)
-                    sql = f"SELECT row_id FROM kb_search WHERE scope_id IN ({scope_sql}) AND MATCH(tokens) AGAINST(:query IN NATURAL LANGUAGE MODE) > 0 ORDER BY MATCH(tokens) AGAINST(:query IN NATURAL LANGUAGE MODE) DESC,row_id LIMIT :limit"  # noqa: S608
+                    if filter_join:
+                        sql = (
+                            f"SELECT c.row_id FROM kb_search s "
+                            f"JOIN pc_knowledge_base_chunks c ON c.row_id=s.row_id{filter_join} "
+                            f"WHERE s.scope_id IN ({scope_sql}){filter_where} "
+                            f"AND MATCH(s.tokens) AGAINST(:query IN NATURAL LANGUAGE MODE) > 0 "
+                            f"ORDER BY MATCH(s.tokens) AGAINST(:query IN NATURAL LANGUAGE MODE) DESC,c.row_id LIMIT :limit"
+                        )
+                    else:
+                        sql = (
+                            f"SELECT row_id FROM kb_search WHERE scope_id IN ({scope_sql}) "
+                            f"AND MATCH(tokens) AGAINST(:query IN NATURAL LANGUAGE MODE) > 0 "
+                            f"ORDER BY MATCH(tokens) AGAINST(:query IN NATURAL LANGUAGE MODE) DESC,row_id LIMIT :limit"
+                        )
                 for rank, row in enumerate(await c.execute(text(sql), params), 1):
-                    ranks[row[0]] = 1 / (60 + rank)
+                    ranks[row[0]] = ranks.get(row[0], 0.0) + 1 / (60 + rank)
+
+                # Dedicated exact-identifier short-hash channel with fixed selectivity threshold (<50)
+                # decoupled from refill candidate_limit so selectivity never drifts across refill rounds.
+                query_ids = [
+                    ident
+                    for ident in extract_identifiers(query)
+                    if not (ident.isdigit() and 1990 <= int(ident) <= 2099)
+                ]
+                if query_ids:
+                    id_tokens = [identifier_token(ident) for ident in query_ids]
+                    id_params = {**params, "id_limit": 51}
+                    if self.backend == "sqlite":
+                        id_params["id_query"] = " OR ".join(f'"{t}"' for t in id_tokens)
+                        id_sql = (
+                            f"SELECT c.row_id FROM kb_fts "
+                            f"JOIN pc_knowledge_base_chunks c ON c.row_id=kb_fts.row_id{filter_join} "
+                            f"WHERE kb_fts MATCH :id_query AND c.scope_id IN ({scope_sql}){filter_where} "
+                            f"ORDER BY bm25(kb_fts),c.row_id LIMIT :id_limit"
+                        )
+                    else:
+                        id_params["id_query"] = " ".join(id_tokens)
+                        if filter_join:
+                            id_sql = (
+                                f"SELECT c.row_id FROM kb_search s "
+                                f"JOIN pc_knowledge_base_chunks c ON c.row_id=s.row_id{filter_join} "
+                                f"WHERE s.scope_id IN ({scope_sql}){filter_where} "
+                                f"AND MATCH(s.tokens) AGAINST(:id_query IN NATURAL LANGUAGE MODE) > 0 "
+                                f"ORDER BY MATCH(s.tokens) AGAINST(:id_query IN NATURAL LANGUAGE MODE) DESC,c.row_id LIMIT :id_limit"
+                            )
+                        else:
+                            id_sql = (
+                                f"SELECT row_id FROM kb_search WHERE scope_id IN ({scope_sql}) "
+                                f"AND MATCH(tokens) AGAINST(:id_query IN NATURAL LANGUAGE MODE) > 0 "
+                                f"ORDER BY MATCH(tokens) AGAINST(:id_query IN NATURAL LANGUAGE MODE) DESC,row_id LIMIT :id_limit"
+                            )
+                    id_rows = list(await c.execute(text(id_sql), id_params))
+                    if len(id_rows) < 50:
+                        for rank, row in enumerate(id_rows, 1):
+                            ranks[row[0]] = ranks.get(row[0], 0.0) + 1 / (60 + rank)
+
             if mode != "fts":
                 if self.backend == "sqlite":
                     params["vector"] = struct.pack(f"<{len(vector)}f", *vector)
-                    sql = f"SELECT row_id FROM pc_knowledge_base_chunks WHERE scope_id IN ({scope_sql}) ORDER BY vec_distance_cosine(embedding,:vector),row_id LIMIT :limit"  # noqa: S608
+                    sql = (
+                        f"SELECT c.row_id FROM pc_knowledge_base_chunks c{filter_join} "
+                        f"WHERE c.scope_id IN ({scope_sql}){filter_where} "
+                        f"ORDER BY vec_distance_cosine(c.embedding,:vector),c.row_id LIMIT :limit"
+                    )
                 else:
                     params["vector"] = canonical(vector)
-                    sql = f"SELECT row_id FROM kb_search WHERE scope_id IN ({scope_sql}) ORDER BY cosine_distance(embedding,:vector),row_id LIMIT :limit"  # noqa: S608
+                    if filter_join:
+                        sql = (
+                            f"SELECT c.row_id FROM kb_search s "
+                            f"JOIN pc_knowledge_base_chunks c ON c.row_id=s.row_id{filter_join} "
+                            f"WHERE s.scope_id IN ({scope_sql}){filter_where} "
+                            f"AND cosine_distance(s.embedding,:vector) IS NOT NULL "
+                            f"ORDER BY cosine_distance(s.embedding,:vector),c.row_id LIMIT :limit"
+                        )
+                    else:
+                        sql = (
+                            f"SELECT row_id FROM kb_search WHERE scope_id IN ({scope_sql}) "
+                            f"ORDER BY cosine_distance(embedding,:vector),row_id LIMIT :limit"
+                        )
                 for rank, row in enumerate(await c.execute(text(sql), params), 1):
-                    ranks[row[0]] = ranks.get(row[0], 0) + 1 / (60 + rank)
+                    ranks[row[0]] = ranks.get(row[0], 0.0) + 1 / (60 + rank)
+
             if not ranks:
                 return []
             found = (await c.execute(select(chunks).where(chunks.c.row_id.in_(ranks)))).mappings()

@@ -58,6 +58,8 @@ class KBCreate(SpaceCreate):
 class Chunking(Model):
     max_chars: int = Field(default=360, ge=80, le=12000)
     overlap: int = Field(default=40, ge=0, le=1000)
+    table_row_mode: Literal["packed", "per_row"] = "packed"
+    max_chunks_per_doc: int = Field(default=2000, ge=100, le=20000)
 
 
 class Settings(Model):
@@ -86,6 +88,12 @@ class Retrieve(Model):
     scope_ids: list[str] | None = Field(default=None, max_length=20)
     limit: int = Field(default=10, ge=1, le=50)
     mode: Literal["hybrid", "fts", "vector"] = "hybrid"
+    path_prefix: str | None = Field(default=None, max_length=1024)
+    collection_id: str | None = Field(default=None, max_length=64)
+    expand_section: bool = False
+    expand_links: int = Field(default=0, ge=0, le=1)
+    include_outline: bool = False
+    include_identifier_signals: bool = False
 
 
 class BatchChunks(Model):

@@ -17,6 +17,9 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
+import json
 import os
 from pathlib import Path
 from typing import NoReturn
@@ -24,7 +27,15 @@ from typing import NoReturn
 from pc_knowledge_base.content import (
     ContentError,
     Snapshots,
+    assign_section_keys,
+    build_doc_index,
+    build_index_text,
     chunk_document,
+    extract_high_confidence_identifiers,
+    extract_identifiers,
+    extract_markdown_links,
+    identifier_token,
+    index_text_hash,
     parser_for,
     parser_profile,
     project_legacy_chunk_locator,
@@ -560,6 +571,7 @@ class KnowledgeBase:
                         "manually_modified": False,
                     },
                     blocks,
+                    prior_result_id=None if current is None else current.content.get("result_id"),
                 )
                 prepared.append((source, manifest, pinned))
             except ContentError as error:
@@ -587,15 +599,67 @@ class KnowledgeBase:
             )
         # Status reads reconcile committed publication/conflicts if observation updates are interrupted.
 
-    async def prepare(self, scope, document, manifest, blocks):
-        result = identity("result-v1", document, self.embedding.profile, blocks)
-        vectors = await self.embedding.embed([block["text"] for block in blocks])
-        await self.store.prepare(scope, document, result, blocks, vectors)
+    async def prepare(self, scope, document, manifest, blocks, *, prior_result_id=None):
+        doc_path = manifest["relative_path"]
+        collection_id = manifest.get("collection_id", "")
+        doc_index_payload = build_doc_index(doc_path, blocks)
+        doc_index_entry = {
+            **doc_index_payload,
+            "collection_id": collection_id,
+            "embedding_profile": self.embedding.profile,
+        }
+        doc_title = doc_index_payload["doc_title"]
+        index_texts = []
+        enriched_blocks = []
+        for block in blocks:
+            idx_text = build_index_text(doc_path, doc_title, block.get("heading_path") or [], block["text"])
+            idx_hash = index_text_hash(idx_text)
+            enriched = {**block, "index_text_hash": idx_hash}
+            enriched_blocks.append(enriched)
+            index_texts.append(idx_text)
+
+        result = identity("result-v1", document, self.embedding.profile, enriched_blocks)
+        cached = (
+            await self.store.cached_vectors(scope, document, prior_result_id)
+            if prior_result_id and hasattr(self.store, "cached_vectors")
+            else {}
+        )
+        vectors: list[list[float] | None] = [None] * len(enriched_blocks)
+        missing_indices: list[int] = []
+        missing_texts: list[str] = []
+        for idx, (block, idx_text) in enumerate(zip(enriched_blocks, index_texts, strict=True)):
+            hit_vec = cached.get(block["index_text_hash"])
+            if hit_vec is not None:
+                vectors[idx] = hit_vec
+            else:
+                missing_indices.append(idx)
+                missing_texts.append(idx_text)
+        if missing_texts:
+            computed = await self.embedding.embed(missing_texts)
+            for idx, vec in zip(missing_indices, computed, strict=True):
+                vectors[idx] = vec
+
+        link_entries = [
+            {**entry, "collection_id": collection_id} for entry in extract_markdown_links(enriched_blocks, doc_path)
+        ]
+        if isinstance(self.store, Store):
+            await self.store.prepare(
+                scope,
+                document,
+                result,
+                enriched_blocks,
+                vectors,
+                index_texts=index_texts,
+                doc_index_entry=doc_index_entry,
+                link_entries=link_entries,
+            )
+        else:
+            await self.store.prepare(scope, document, result, enriched_blocks, vectors)
         return {
             **manifest,
             "result_id": result,
-            "chunk_count": len(blocks),
-            "title": Path(manifest["relative_path"]).name,
+            "chunk_count": len(enriched_blocks),
+            "title": Path(doc_path).name,
             "embedding_profile": self.embedding.profile,
         }
 
@@ -604,6 +668,8 @@ class KnowledgeBase:
         current = await writer.get(request.artifact_id)
         if current is None or current.lifecycle_state != "active":
             raise InvalidContent("Only active documents can be edited")  # noqa: TRY003
+        if current.content.get("embedding_profile") != self.embedding.profile:
+            raise InvalidContent("Document embedding profile differs; run reprocess first")  # noqa: TRY003
         try:
             edit = ChunkEdit.model_validate(request.content)
             blocks = await self.store.blocks(request.scope_id, request.artifact_id, current.content["result_id"])
@@ -616,9 +682,17 @@ class KnowledgeBase:
                 if edit.text is None:
                     raise ContentError("edit_chunk requires text")  # noqa: TRY003
                 match = next(block for block in blocks if block["chunk_id"] == edit.chunk_id)
-                match.update(text=edit.text, length=len(edit.text), manually_modified=True)
+                locator = dict(match.get("locator") or {})
+                locator.pop("line_start", None)
+                locator.pop("line_end", None)
+                match.update(text=edit.text, length=len(edit.text), locator=locator, manually_modified=True)
+            assign_section_keys(blocks)
             manifest = await self.prepare(
-                request.scope_id, request.artifact_id, {**current.content, "manually_modified": True}, blocks
+                request.scope_id,
+                request.artifact_id,
+                {**current.content, "manually_modified": True},
+                blocks,
+                prior_result_id=current.content["result_id"],
             )
         except ValueError as error:
             raise InvalidContent(str(error)) from error
@@ -698,51 +772,614 @@ class KnowledgeBase:
         for scope in selected:
             await self.settings(scope)
         try:
-            hits = await self.search(selected, body.query, body.mode, body.limit)
+            hits, signals = await self.search_with_signals(
+                selected,
+                body.query,
+                body.mode,
+                body.limit,
+                path_prefix=body.path_prefix,
+                collection_id=body.collection_id,
+                expand_section=body.expand_section,
+                expand_links=body.expand_links,
+                include_outline=body.include_outline,
+                include_identifier_signals=body.include_identifier_signals,
+            )
         except ContentError as error:
             fail(str(error), 422)
-        return {"space_scope_id": space, "scope_ids": selected, "hits": hits}
+        return {
+            "space_scope_id": space,
+            "scope_ids": selected,
+            "hits": hits,
+            "identifier_signals": signals,
+        }
 
     retrieve_scope = retrieve
 
-    async def search(self, scopes, query_text, mode, limit):
-        if not scopes:
+    async def _active_head(self, heads: dict, scope: str, doc_id: str):
+        key = (scope, doc_id)
+        if key not in heads:
+            heads[key] = await self.ctx.reads(scope).get(doc_id)
+        head = heads[key]
+        if head is None or head.lifecycle_state != "active":
+            return None
+        return head
+
+    async def _probe_identifier_signals(self, scopes: list[str], query_text: str, mode: str, heads: dict):  # noqa: C901
+        """Per-identifier bounded batched 4-state signal verification."""
+        high_conf = extract_high_confidence_identifiers(query_text, limit=5)
+        if not high_conf:
             return []
+        has_legacy = False
+        for scope in scopes:
+            cfg = await self.store.resource(scope, "scope", "settings")
+            if cfg and (cfg.get("value") or {}).get("has_legacy_unindexed"):
+                has_legacy = True
+                break
+
+        signals = []
+        max_candidates = 10
+        for ident in high_conf:
+            if mode == "vector":
+                signals.append({"identifier": ident, "status": "unverified", "reason": "vector_mode_skips_exact"})
+                continue
+            resolved_docs: list[dict[str, object]] = []
+            resolved_keys: set[tuple[str, str]] = set()
+            truncated = False
+
+            # 1. Check active explicit link aliases by anchor_identifier.
+            alias_rows = await self.store.links_by_anchor(scopes, ident, limit=100)
+            for lrow in alias_rows:
+                src_head = await self._active_head(heads, lrow["scope_id"], lrow["source_document_id"])
+                if src_head is None or src_head.content.get("result_id") != lrow["result_id"]:
+                    continue
+                target_rows = await self.store.doc_index_by_path(
+                    lrow["scope_id"], lrow["collection_id"], lrow["target_path"]
+                )
+                for trow in target_rows:
+                    tgt_head = await self._active_head(heads, trow["scope_id"], trow["document_id"])
+                    if tgt_head is None or tgt_head.content.get("result_id") != trow["result_id"]:
+                        continue
+                    rk = (trow["scope_id"], trow["document_id"])
+                    if rk not in resolved_keys:
+                        if len(resolved_docs) >= max_candidates:
+                            truncated = True
+                            break
+                        resolved_keys.add(rk)
+                        resolved_docs.append({
+                            "scope_id": trow["scope_id"],
+                            "document_id": trow["document_id"],
+                            "revision": tgt_head.ref.revision,
+                            "relative_path": trow["relative_path"],
+                            "via": "anchor_alias",
+                        })
+
+            # 2. Batched FTS short-hash probe for object identifiers and text mentions.
+            token = identifier_token(ident)
+            text_mention_hit = False
+            exhausted = False
+            for probe_limit in (100, 500):
+                fts_rows = await self.store.fts_rows_for_token(scopes, token, limit=probe_limit)
+                for frow in fts_rows:
+                    head = await self._active_head(heads, frow["scope_id"], frow["document_id"])
+                    if head is None or head.content.get("result_id") != frow["result_id"]:
+                        continue
+                    text_mention_hit = True
+                    di = await self.store.doc_index_row(frow["scope_id"], frow["document_id"], frow["result_id"])
+                    if di and ident in (di.get("identifiers_json") or []):
+                        rk = (frow["scope_id"], frow["document_id"])
+                        if rk not in resolved_keys:
+                            if len(resolved_docs) >= max_candidates:
+                                truncated = True
+                                break
+                            resolved_keys.add(rk)
+                            resolved_docs.append({
+                                "scope_id": frow["scope_id"],
+                                "document_id": frow["document_id"],
+                                "revision": head.ref.revision,
+                                "relative_path": di["relative_path"],
+                                "via": "doc_identifier",
+                            })
+                if len(fts_rows) < probe_limit:
+                    exhausted = True
+                    break
+                if resolved_docs and truncated:
+                    break
+
+            if resolved_docs:
+                signals.append({
+                    "identifier": ident,
+                    "status": "resolved_object",
+                    "candidates": resolved_docs,
+                    "truncated": truncated,
+                })
+            elif text_mention_hit:
+                signals.append({"identifier": ident, "status": "text_mention_only"})
+            elif exhausted and not has_legacy and len(alias_rows) < 100:
+                signals.append({"identifier": ident, "status": "not_found"})
+            else:
+                signals.append({
+                    "identifier": ident,
+                    "status": "unverified",
+                    "reason": "legacy_unindexed" if has_legacy else "probe_budget_exhausted",
+                })
+        return signals
+
+    async def search(self, scopes, query_text, mode, limit):
+        hits, _ = await self.search_with_signals(scopes, query_text, mode, limit)
+        return hits
+
+    async def search_with_signals(  # noqa: C901
+        self,
+        scopes,
+        query_text,
+        mode,
+        limit,
+        *,
+        path_prefix=None,
+        collection_id=None,
+        expand_section=False,
+        expand_links=0,
+        include_outline=False,
+        include_identifier_signals=False,
+    ):
+        if not scopes:
+            return [], []
         vector = [] if mode == "fts" else (await self.embedding.embed([query_text], query=True))[0]
+        query_ids = set(extract_identifiers(query_text))
+        heads = {}
+
+        # Resolve active explicit link aliases for query identifiers to boost exact matches.
+        alias_boost_docs: set[tuple[str, str]] = set()
+        alias_boost_chunks: set[tuple[str, str, str]] = set()
+        if mode != "vector" and query_ids:
+            for ident in list(query_ids)[:5]:
+                for lrow in await self.store.links_by_anchor(scopes, ident, collection_id=collection_id, limit=50):
+                    src_head = await self._active_head(heads, lrow["scope_id"], lrow["source_document_id"])
+                    if src_head is None or src_head.content.get("result_id") != lrow["result_id"]:
+                        continue
+                    alias_boost_chunks.add((lrow["scope_id"], lrow["source_document_id"], lrow["source_chunk_id"]))
+                    alias_boost_docs.add((lrow["scope_id"], lrow["source_document_id"]))
+                    for trow in await self.store.doc_index_by_path(
+                        lrow["scope_id"], lrow["collection_id"], lrow["target_path"]
+                    ):
+                        tgt_head = await self._active_head(heads, trow["scope_id"], trow["document_id"])
+                        if tgt_head is not None and tgt_head.content.get("result_id") == trow["result_id"]:
+                            alias_boost_docs.add((trow["scope_id"], trow["document_id"]))
+
+        doc_index_cache: dict[tuple[str, str, str], dict | None] = {}
         hits = []
-        # Refill after filtering historical/orphan results; bound total work for this first release.
+        # Refill after filtering historical/orphan results; bound total work.
         for candidate_limit in (max(100, limit * 4), 1000, 5000):
-            candidates = await self.store.candidates(scopes, query_text, vector, mode, candidate_limit)
-            heads = {}
+            candidates = await self.store.candidates(
+                scopes,
+                query_text,
+                vector,
+                mode,
+                candidate_limit,
+                path_prefix=path_prefix,
+                collection_id=collection_id,
+            )
             hits = []
             for row in candidates:
                 key = (row["scope_id"], row["document_id"])
-                if key not in heads:
-                    heads[key] = await self.ctx.reads(key[0]).get(key[1])
-                head = heads[key]
+                head = await self._active_head(heads, key[0], key[1])
                 if (
                     head is None
-                    or head.lifecycle_state != "active"
                     or head.content["result_id"] != row["result_id"]
                     or head.content["embedding_profile"] != self.embedding.profile
                 ):
                     continue
-                hits.append({
+                di_key = (key[0], key[1], row["result_id"])
+                if di_key not in doc_index_cache:
+                    doc_index_cache[di_key] = await self.store.doc_index_row(key[0], key[1], row["result_id"])
+                di = doc_index_cache[di_key]
+
+                score = float(row["score"])
+                match_reasons: list[str] = []
+                # Keep post-processing boosts on the same scale as RRF (~0.008..0.032)
+                # and avoid doc-wide or substring heading boosts that drown out BM25/vector relevance.
+                if (key[0], key[1], row["chunk_id"]) in alias_boost_chunks:
+                    score += 0.015
+                    match_reasons.append("anchor_alias_chunk")
+                elif key in alias_boost_docs:
+                    score += 0.012
+                    match_reasons.append("anchor_alias")
+
+                hp = row["details"].get("heading_path") or []
+                if query_ids and di:
+                    doc_ids = set(di.get("identifiers_json") or [])
+                    if query_ids & doc_ids:
+                        match_reasons.append("exact_identifier")
+
+                hit = {
                     "scope_id": key[0],
                     "document": head.ref.model_dump(mode="json"),
+                    "relative_path": head.content.get("relative_path"),
+                    "collection_id": head.content.get("collection_id"),
                     "chunk_id": row["chunk_id"],
                     "text": row["text"],
-                    "score": row["score"],
+                    "score": score,
                     "locator": row["details"]["locator"],
-                    "heading_path": row["details"]["heading_path"],
+                    "heading_path": hp,
+                    "section_key": row["details"].get("section_key"),
+                    "table_id": row["details"].get("table_id"),
+                    "table_row_mode": row["details"].get("table_row_mode"),
                     "manually_modified": row["details"]["manually_modified"],
                     "source": head.content["original_source"],
-                })
-                if len(hits) >= limit:
-                    return hits
-            if len(candidates) < candidate_limit:
+                    "match_reasons": match_reasons,
+                }
+                if include_outline and di:
+                    hit["outline"] = di.get("outline_json") or []
+                hits.append(hit)
+            if len(hits) >= limit or len(candidates) < candidate_limit:
                 break
-        return hits
+
+        hits.sort(key=lambda item: (-item["score"], item["chunk_id"]))
+        hits = hits[:limit]
+
+        # Bounded same-section expansion (disabled for per_row large tables to avoid token explosion).
+        if expand_section and hits:
+            max_expanded = 8
+            for hit in hits:
+                sec_key = hit.get("section_key")
+                if not sec_key or hit.get("table_row_mode") == "per_row":
+                    continue
+                doc_id = hit["document"]["artifact_id"]
+                head = heads.get((hit["scope_id"], doc_id))
+                if head is None:
+                    continue
+                sec_rows, total = await self.store.section_chunks(
+                    hit["scope_id"], doc_id, head.content["result_id"], sec_key, offset=0, limit=max_expanded + 1
+                )
+                if 1 < total <= max_expanded:
+                    seen_parts = set()
+                    deduped = []
+                    for srow in sec_rows:
+                        part_key = (
+                            (srow.get("table_id"), srow.get("row_id"), srow.get("part_index"))
+                            if srow.get("table_id") and srow.get("row_id")
+                            else srow["chunk_id"]
+                        )
+                        if part_key not in seen_parts:
+                            seen_parts.add(part_key)
+                            deduped.append({"chunk_id": srow["chunk_id"], "text": srow["text"]})
+                    hit["expanded_chunks"] = deduped
+
+        # Bounded 1-hop intra-scope & intra-collection link expansion.
+        if expand_links == 1 and hits:
+            max_links = 10
+            for hit in hits:
+                doc_id = hit["document"]["artifact_id"]
+                scope_id = hit["scope_id"]
+                head = heads.get((scope_id, doc_id))
+                if head is None:
+                    continue
+                res_id = head.content["result_id"]
+                coll_id = head.content.get("collection_id") or ""
+                rel_path = head.content.get("relative_path") or ""
+                related = []
+                out_rows = await self.store.links_out(scope_id, doc_id, res_id, limit=max_links + 1)
+                for lrow in out_rows:
+                    if len(related) >= max_links:
+                        break
+                    target_rev = None
+                    target_abstract = None
+                    for trow in await self.store.doc_index_by_path(scope_id, coll_id, lrow["target_path"]):
+                        tgt_head = await self._active_head(heads, scope_id, trow["document_id"])
+                        if tgt_head is not None and tgt_head.content.get("result_id") == trow["result_id"]:
+                            target_rev = tgt_head.ref.revision
+                            target_abstract = trow.get("abstract_text")
+                            break
+                    related.append({
+                        "direction": "out",
+                        "source_section_key": lrow["source_section_key"],
+                        "anchor_text": lrow["anchor_text"],
+                        "target_path": lrow["target_path"],
+                        "target_fragment": lrow["target_fragment"],
+                        "target_revision": target_rev,
+                        "target_abstract": target_abstract,
+                    })
+                if rel_path and len(related) < max_links:
+                    path_hash = hashlib.sha256(rel_path.encode("utf-8")).hexdigest()
+                    in_rows = await self.store.links_in(scope_id, coll_id, path_hash, limit=max_links + 1)
+                    for lrow in in_rows:
+                        if len(related) >= max_links:
+                            break
+                        src_head = await self._active_head(heads, scope_id, lrow["source_document_id"])
+                        if src_head is None or src_head.content.get("result_id") != lrow["result_id"]:
+                            continue
+                        related.append({
+                            "direction": "in",
+                            "source_document_id": lrow["source_document_id"],
+                            "source_revision": src_head.ref.revision,
+                            "source_path": src_head.content.get("relative_path"),
+                            "source_section_key": lrow["source_section_key"],
+                            "anchor_text": lrow["anchor_text"],
+                            "target_fragment": lrow["target_fragment"],
+                        })
+                hit["related_links"] = related
+                hit["links_truncated"] = len(out_rows) > max_links
+
+        signals = (
+            await self._probe_identifier_signals(scopes, query_text, mode, heads) if include_identifier_signals else []
+        )
+        return hits, signals
+
+    @staticmethod
+    def _encode_tree_cursor(rel_path: str, doc_id: str) -> str:
+        raw = json.dumps([rel_path, doc_id], ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        return base64.urlsafe_b64encode(raw).decode("ascii")
+
+    @staticmethod
+    def _decode_tree_cursor(cursor: str) -> tuple[str, str]:
+        try:
+            decoded = json.loads(base64.urlsafe_b64decode(cursor.encode("ascii")).decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            fail("Invalid tree cursor", 422)
+        if isinstance(decoded, list) and len(decoded) == 2 and all(isinstance(v, str) for v in decoded):
+            return decoded[0], decoded[1]
+        fail("Invalid tree cursor", 422)
+
+    async def kb_list_tree(self, request):
+        scope = request.scope_id
+        cfg = await self.settings(scope)
+        prefix = query(request, "prefix")
+        collection_id = query(request, "collection_id")
+        cursor = query(request, "cursor")
+        limit = integer(query(request, "limit", 100), "limit", 1, 200)
+        after_path, after_doc_id = self._decode_tree_cursor(cursor) if cursor else (None, None)
+
+        heads = {}
+        items = []
+        seen_docs: set[str] = set()
+        batch_limit = max(limit * 3, 50)
+        while len(items) <= limit:
+            rows = await self.store.list_doc_index(
+                scope,
+                prefix=prefix,
+                collection_id=collection_id,
+                after_path=after_path,
+                after_doc_id=after_doc_id,
+                limit=batch_limit,
+            )
+            if not rows:
+                break
+            for row in rows:
+                doc_id = row["document_id"]
+                head = await self._active_head(heads, scope, doc_id)
+                if head is None or head.content.get("result_id") != row["result_id"]:
+                    continue
+                if doc_id in seen_docs:
+                    continue
+                seen_docs.add(doc_id)
+                items.append({
+                    "document_id": doc_id,
+                    "revision": head.ref.revision,
+                    "collection_id": row["collection_id"],
+                    "relative_path": row["relative_path"],
+                    "doc_title": row["doc_title"],
+                    "abstract_text": row.get("abstract_text"),
+                })
+                if len(items) > limit:
+                    break
+            if len(rows) < batch_limit:
+                break
+            after_path = rows[-1]["relative_path"]
+            after_doc_id = rows[-1]["document_id"]
+
+        has_more = len(items) > limit
+        page_items = items[:limit]
+        has_legacy = bool((cfg.get("value") or {}).get("has_legacy_unindexed"))
+        next_cursor = (
+            self._encode_tree_cursor(page_items[-1]["relative_path"], page_items[-1]["document_id"])
+            if has_more and page_items
+            else None
+        )
+        return {
+            "scope_id": scope,
+            "items": page_items,
+            "truncated": has_more,
+            "next_cursor": next_cursor,
+            "index_coverage": "partial" if has_legacy else "complete",
+        }
+
+    async def kb_get_outline(self, request):
+        scope = request.scope_id
+        await self.settings(scope)
+        doc_id = request.path_params["document_id"]
+        rev_param = query(request, "revision")
+        if rev_param is not None:
+            rev = integer(rev_param, "revision", 1, 2**31 - 1)
+            current = await self.ctx.reads(scope).get(doc_id, revision=rev)
+        else:
+            current = await self.ctx.reads(scope).get(doc_id)
+        if current is None or (rev_param is None and current.lifecycle_state != "active"):
+            fail("Document not found", 404)
+        res_id = current.content["result_id"]
+        di = await self.store.doc_index_row(scope, doc_id, res_id)
+        if di is None:
+            return {
+                "document_id": doc_id,
+                "revision": current.ref.revision,
+                "relative_path": current.content.get("relative_path"),
+                "doc_title": current.content.get("title"),
+                "identifiers": [],
+                "outline": [],
+                "out_link_count": 0,
+                "in_link_count": 0,
+            }
+        out_links = await self.store.links_out(scope, doc_id, res_id, limit=200)
+        path_hash = hashlib.sha256(di["relative_path"].encode("utf-8")).hexdigest()
+        in_links_raw = await self.store.links_in(scope, di["collection_id"], path_hash, limit=200)
+        heads = {}
+        in_count = 0
+        for lrow in in_links_raw:
+            src_head = await self._active_head(heads, scope, lrow["source_document_id"])
+            if src_head is not None and src_head.content.get("result_id") == lrow["result_id"]:
+                in_count += 1
+        return {
+            "document_id": doc_id,
+            "revision": current.ref.revision,
+            "collection_id": di["collection_id"],
+            "relative_path": di["relative_path"],
+            "doc_title": di["doc_title"],
+            "identifiers": di.get("identifiers_json") or [],
+            "outline": di.get("outline_json") or [],
+            "out_link_count": len(out_links),
+            "in_link_count": in_count,
+        }
+
+    async def kb_read_section(self, request):
+        scope = request.scope_id
+        await self.settings(scope)
+        doc_id = request.path_params["document_id"]
+        revision = integer(request.path_params["revision"], "revision", 1, 2**31 - 1)
+        section_key = query(request, "section_key")
+        if not section_key:
+            fail("section_key is required", 422)
+        offset = integer(query(request, "offset", 0), "offset", 0, 2**31 - 1)
+        limit = integer(query(request, "limit", 50), "limit", 1, 100)
+        current = await self.ctx.reads(scope).get(doc_id, revision=revision)
+        if current is None:
+            fail("Document revision not found", 404)
+        rows, total = await self.store.section_chunks(
+            scope, doc_id, current.content["result_id"], section_key, offset=offset, limit=limit
+        )
+        max_bytes = 64 * 1024
+        selected = []
+        used_bytes = 0
+        byte_truncated = False
+        for row in rows:
+            size = len(row["text"].encode("utf-8"))
+            if selected and used_bytes + size > max_bytes:
+                byte_truncated = True
+                break
+            selected.append(row)
+            used_bytes += size
+        next_offset = offset + len(selected) if (offset + len(selected) < total or byte_truncated) else None
+        return {
+            "document_id": doc_id,
+            "revision": revision,
+            "section_key": section_key,
+            "items": selected,
+            "total": total,
+            "truncated": next_offset is not None,
+            "next_offset": next_offset,
+        }
+
+    async def kb_list_links(self, request):  # noqa: C901
+        scope = request.scope_id
+        await self.settings(scope)
+        doc_id = request.path_params["document_id"]
+        revision = integer(request.path_params["revision"], "revision", 1, 2**31 - 1)
+        direction = query(request, "direction", "both")
+        if direction not in {"in", "out", "both"}:
+            fail("direction must be in, out, or both", 422)
+        cursor = query(request, "cursor")
+        limit = integer(query(request, "limit", 50), "limit", 1, 100)
+        current = await self.ctx.reads(scope).get(doc_id, revision=revision)
+        if current is None:
+            fail("Document revision not found", 404)
+        res_id = current.content["result_id"]
+        coll_id = current.content.get("collection_id") or ""
+        rel_path = current.content.get("relative_path") or ""
+
+        cursor_phase: str | None = None
+        cursor_id: str | None = None
+        if cursor is not None:
+            if cursor.startswith("out:"):
+                cursor_phase = "out"
+                cursor_id = cursor[4:] or None
+            elif cursor.startswith("in:"):
+                cursor_phase = "in"
+                cursor_id = cursor[3:] or None
+            else:
+                fail("Invalid links cursor", 422)
+
+        heads = {}
+        items = []
+        next_cursor: str | None = None
+
+        run_out = direction in {"out", "both"} and cursor_phase != "in"
+        if run_out:
+            out_after = cursor_id if cursor_phase == "out" else None
+            out_rows = await self.store.links_out(scope, doc_id, res_id, after_link_id=out_after, limit=limit + 1)
+            for lrow in out_rows[:limit]:
+                target_rev = None
+                target_doc_id = None
+                for trow in await self.store.doc_index_by_path(scope, coll_id, lrow["target_path"]):
+                    tgt_head = await self._active_head(heads, scope, trow["document_id"])
+                    if tgt_head is not None and tgt_head.content.get("result_id") == trow["result_id"]:
+                        target_rev = tgt_head.ref.revision
+                        target_doc_id = trow["document_id"]
+                        break
+                items.append({
+                    "link_id": lrow["link_id"],
+                    "direction": "out",
+                    "source_section_key": lrow["source_section_key"],
+                    "source_chunk_id": lrow["source_chunk_id"],
+                    "anchor_text": lrow["anchor_text"],
+                    "anchor_identifier": lrow["anchor_identifier"],
+                    "target_path": lrow["target_path"],
+                    "target_fragment": lrow["target_fragment"],
+                    "target_document_id": target_doc_id,
+                    "target_revision": target_rev,
+                })
+            if len(out_rows) > limit:
+                next_cursor = f"out:{items[-1]['link_id']}"
+
+        run_in = direction in {"in", "both"} and bool(rel_path) and next_cursor is None
+        if run_in:
+            in_after = cursor_id if cursor_phase == "in" else None
+            path_hash = hashlib.sha256(rel_path.encode("utf-8")).hexdigest()
+            remaining = limit - len(items)
+            # If out links filled the page exactly, probe 1 active incoming link to decide next_cursor="in:".
+            target_needed = remaining + 1
+            active_in = []
+            batch_limit = max(target_needed * 3, 20)
+            while len(active_in) < target_needed:
+                in_rows = await self.store.links_in(
+                    scope, coll_id, path_hash, after_link_id=in_after, limit=batch_limit
+                )
+                if not in_rows:
+                    break
+                for lrow in in_rows:
+                    src_head = await self._active_head(heads, scope, lrow["source_document_id"])
+                    if src_head is None or src_head.content.get("result_id") != lrow["result_id"]:
+                        continue
+                    active_in.append({
+                        "link_id": lrow["link_id"],
+                        "direction": "in",
+                        "source_document_id": lrow["source_document_id"],
+                        "source_revision": src_head.ref.revision,
+                        "source_path": src_head.content.get("relative_path"),
+                        "source_section_key": lrow["source_section_key"],
+                        "source_chunk_id": lrow["source_chunk_id"],
+                        "anchor_text": lrow["anchor_text"],
+                        "anchor_identifier": lrow["anchor_identifier"],
+                        "target_fragment": lrow["target_fragment"],
+                    })
+                    if len(active_in) >= target_needed:
+                        break
+                if len(in_rows) < batch_limit:
+                    break
+                in_after = in_rows[-1]["link_id"]
+
+            if remaining == 0:
+                if active_in:
+                    next_cursor = "in:"
+            else:
+                items.extend(active_in[:remaining])
+                if len(active_in) > remaining:
+                    next_cursor = f"in:{items[-1]['link_id']}"
+
+        return {
+            "document_id": doc_id,
+            "revision": revision,
+            "items": items,
+            "truncated": next_cursor is not None,
+            "next_cursor": next_cursor,
+        }
 
     async def search_artifacts(self, request):
         unsupported = set(request.search) - {"query", "limit", "mode"}
@@ -753,7 +1390,9 @@ class KnowledgeBase:
         try:
             # The generic limit counts documents. Bound chunk recall separately before grouping;
             # Prepared Context deduplicates hits by Artifact revision, not by chunk locator.
-            results = await self.search([request.scope_id], body.query, body.mode, 50)
+            results, _ = await self.search_with_signals(
+                [request.scope_id], body.query, body.mode, 50, expand_section=False
+            )
         except ContentError as error:
             raise InvalidContent(str(error)) from error
         documents = {}

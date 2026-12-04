@@ -20,10 +20,14 @@ import hashlib
 import io
 import json
 import os
+import posixpath
+import re
+from dataclasses import dataclass
 from importlib.metadata import version
 from inspect import getsource
 from pathlib import Path, PurePosixPath
 from typing import Annotated
+from urllib.parse import unquote
 from uuid import uuid4
 
 from markdown_it import MarkdownIt
@@ -385,39 +389,558 @@ def project_legacy_chunk_locator(location: dict[str, object]) -> dict[str, objec
     return projection
 
 
-def pack_markdown(blocks: tuple[ParsedBlock, ...], maximum: int) -> list[ParsedBlock]:
-    # Pack adjacent Markdown blocks within a heading, retaining their complete source line range.
-    packed: list[ParsedBlock] = []
+_DOTTED_ID_RE = re.compile(r"(?<![A-Za-z0-9_])([A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+)(?![A-Za-z0-9_])")
+_SNAKE_ID_RE = re.compile(r"(?<![A-Za-z0-9_])([A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]+)(?![A-Za-z0-9_])")
+_NUMERIC_ID_RE = re.compile(r"(?<![A-Za-z0-9_])(\d{3,})(?![A-Za-z0-9_])")
+_EXTERNAL_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
+_HEADING_ONLY_RE = re.compile(r"^#{1,6}\s+\S")
+_MAX_INDEX_PREFIX_CHARS = 120
+
+
+@dataclass(frozen=True)
+class TableBlock:
+    """Format-agnostic tabular block shared by Markdown and future CSV/XLSX parsers."""
+
+    table_id: str
+    headers: tuple[str, ...]
+    rows: tuple[tuple[str, ...], ...]
+    heading_path: tuple[str, ...]
+    locator: dict[str, object]
+
+
+def identifier_token(value: str) -> str:
+    """Encode an identifier into a 14-char pure [a-z0-9] token immune to FTS5/OB splitting."""
+    digest = hashlib.sha256(value.strip().lower().encode("utf-8")).hexdigest()[:12]
+    return f"id{digest}"
+
+
+def extract_identifiers(text: str) -> list[str]:
+    """Extract normalized identifiers (dotted names, snake_case, 3+ digit IDs) preserving order."""
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for pattern in (_DOTTED_ID_RE, _SNAKE_ID_RE, _NUMERIC_ID_RE):
+        for match in pattern.finditer(text):
+            raw = match.group(1).strip().lower()
+            if raw and raw not in seen:
+                seen.add(raw)
+                ordered.append(raw)
+    return ordered
+
+
+def extract_high_confidence_identifiers(text: str, *, limit: int = 5) -> list[str]:
+    """Extract high-confidence structured identifiers (dotted names or >=6-char snake_case)."""
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for match in _DOTTED_ID_RE.finditer(text):
+        raw = match.group(1).strip().lower()
+        if raw and raw not in seen:
+            seen.add(raw)
+            ordered.append(raw)
+            if len(ordered) >= limit:
+                return ordered
+    for match in _SNAKE_ID_RE.finditer(text):
+        raw = match.group(1).strip().lower()
+        if len(raw) >= 6 and raw not in seen:
+            if any(f".{raw}" in dotted or dotted.startswith(f"{raw}.") for dotted in seen):
+                continue
+            seen.add(raw)
+            ordered.append(raw)
+            if len(ordered) >= limit:
+                return ordered
+    return ordered
+
+
+def extract_anchor_identifier(anchor_text: str) -> str:
+    """Extract the primary identifier from a Markdown link anchor."""
+    ids = extract_identifiers(anchor_text)
+    return ids[0] if ids else ""
+
+
+def _trim_prefix(value: str, limit: int) -> str:
+    if len(value) <= limit:
+        return value
+    head = max(1, limit // 2 - 2)
+    tail = max(1, limit - head - 3)
+    return f"{value[:head]}...{value[-tail:]}"
+
+
+def build_index_text(relative_doc_path: str, doc_title: str, heading_path: list[str], chunk_text: str) -> str:
+    """Construct language-neutral context-enriched index_text within a bounded prefix budget."""
+    path_part = _trim_prefix(relative_doc_path, 48) if relative_doc_path else ""
+    title_part = _trim_prefix(doc_title, 36) if doc_title else ""
+    section_part = _trim_prefix(" > ".join(heading_path), 40) if heading_path else ""
+    header_lines = []
+    if path_part or title_part:
+        header_lines.append(" | ".join(part for part in (path_part, title_part) if part))
+    if section_part:
+        header_lines.append(section_part)
+    prefix = "\n".join(header_lines)
+    if len(prefix) > _MAX_INDEX_PREFIX_CHARS:
+        prefix = _trim_prefix(prefix, _MAX_INDEX_PREFIX_CHARS)
+    return f"{prefix}\n{chunk_text}" if prefix else chunk_text
+
+
+def index_text_hash(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _is_heading_only(text: str) -> bool:
+    return "\n" not in text and bool(_HEADING_ONLY_RE.match(text))
+
+
+def _parse_table_from_markdown(  # noqa: C901
+    text: str, table_id: str, heading_path: tuple[str, ...], locator: dict[str, object]
+) -> TableBlock | None:
+    if "|" not in text or "\n" not in text:
+        return None
+    parsed = MarkdownIt("commonmark").enable("table").parse(text)
+    if not parsed or parsed[0].type != "table_open":
+        return None
+    headers: list[str] = []
+    rows: list[tuple[str, ...]] = []
+    in_head = False
+    in_body = False
+    current_row: list[str] | None = None
+    for tok in parsed[1:]:
+        if tok.type == "table_close":
+            break
+        if tok.type == "thead_open":
+            in_head = True
+        elif tok.type == "thead_close":
+            in_head = False
+        elif tok.type == "tbody_open":
+            in_body = True
+        elif tok.type == "tbody_close":
+            in_body = False
+        elif tok.type == "tr_open":
+            current_row = []
+        elif tok.type == "tr_close" and current_row is not None:
+            if in_head:
+                headers = current_row
+            elif in_body:
+                rows.append(tuple(current_row))
+            current_row = None
+        elif tok.type == "inline" and current_row is not None:
+            current_row.append(tok.content.strip())
+    if not headers or not rows:
+        return None
+    return TableBlock(
+        table_id=table_id,
+        headers=tuple(headers),
+        rows=tuple(rows),
+        heading_path=heading_path,
+        locator=dict(locator),
+    )
+
+
+def _format_table_row(cells: tuple[str, ...]) -> str:
+    return "| " + " | ".join(cells) + " |"
+
+
+def _format_table_header(headers: tuple[str, ...]) -> str:
+    sep = "| " + " | ".join(":---" for _ in headers) + " |"
+    return f"{_format_table_row(headers)}\n{sep}"
+
+
+def _split_oversized_row(  # noqa: C901
+    headers: tuple[str, ...],
+    row: tuple[str, ...],
+    maximum: int,
+    row_id: str,
+) -> list[tuple[str, int, int]]:
+    """Split an oversized single table row with bounded header prefixes and guaranteed progress."""
+    max_header = max(8, min(32, maximum // 6))
+    max_anchor = max(16, maximum // 3)
+    col_labels = [_trim_prefix(headers[i] if i < len(headers) else f"col{i}", max_header) for i in range(len(row))]
+    pairs = [f"{col_labels[i]}: {val}" for i, val in enumerate(row)]
+    anchor = _trim_prefix(pairs[0], max_anchor) if pairs else ""
+    if len(pairs) > 1 and len(anchor) + len(pairs[1]) + 3 <= max_anchor:
+        anchor = f"{anchor} | {pairs[1]}"
+        rest_start = 2
+    else:
+        rest_start = 1
+
+    segments: list[str] = []
+    for idx in range(rest_start, len(row)):
+        label = col_labels[idx]
+        val = row[idx]
+        prefix = f"{label}: "
+        # Reserve space for optional anchor + separator + column label so step is strictly >= 1.
+        prefix_budget = (len(anchor) + 3 if anchor else 0) + len(prefix)
+        step = max(1, maximum - prefix_budget)
+        if len(val) <= step:
+            segments.append(f"{prefix}{val}")
+            continue
+        parts = [p.strip() for p in re.split(r"(?:<br\s*/?>|\n|；|;|。)", val) if p.strip()]  # noqa: RUF001
+        if not parts:
+            parts = [val]
+        for part in parts:
+            for pos in range(0, len(part), step):
+                segments.append(f"{prefix}{part[pos : pos + step]}")
+
+    if not segments:
+        segments = [anchor[:maximum]] if anchor else [""]
+        anchor = ""
+
+    grouped: list[str] = []
+    current = anchor
+    for seg in segments:
+        candidate = f"{current} | {seg}" if current else seg
+        if len(candidate) <= maximum:
+            current = candidate
+        else:
+            if current:
+                grouped.append(current[:maximum])
+            with_anchor = f"{anchor} | {seg}" if anchor else seg
+            current = with_anchor if len(with_anchor) <= maximum else seg[:maximum]
+    if current:
+        grouped.append(current[:maximum])
+    total = len(grouped)
+    return [(text, idx, total) for idx, text in enumerate(grouped)]
+
+
+def _chunk_table(  # noqa: C901
+    table: TableBlock,
+    maximum: int,
+    table_row_mode: str,
+    section_key: str,
+    leading_heading: str | None = None,
+) -> list[dict[str, object]]:
+    """Chunk a TableBlock by complete rows with header inheritance and row provenance."""
+    header_md = _format_table_header(table.headers)
+    items: list[dict[str, object]] = []
+
+    if table_row_mode == "per_row":
+        for row_idx, row in enumerate(table.rows):
+            row_id = f"{table.table_id}:r{row_idx}"
+            row_md = f"{header_md}\n{_format_table_row(row)}"
+            if len(row_md) <= maximum:
+                items.append({
+                    "text": row_md,
+                    "heading_path": list(table.heading_path),
+                    "locator": dict(table.locator),
+                    "section_key": section_key,
+                    "table_id": table.table_id,
+                    "table_row_mode": "per_row",
+                    "row_id": row_id,
+                    "part_index": 0,
+                    "part_total": 1,
+                    "synthetic_prefix": row_idx > 0,
+                })
+            else:
+                for text, p_idx, p_total in _split_oversized_row(table.headers, row, maximum, row_id):
+                    items.append({
+                        "text": text,
+                        "heading_path": list(table.heading_path),
+                        "locator": dict(table.locator),
+                        "section_key": section_key,
+                        "table_id": table.table_id,
+                        "table_row_mode": "per_row",
+                        "row_id": row_id,
+                        "part_index": p_idx,
+                        "part_total": p_total,
+                        "synthetic_prefix": True,
+                    })
+        return items
+
+    current_rows: list[tuple[int, str]] = []
+    slice_idx = 0
+
+    def flush_packed():
+        nonlocal slice_idx, current_rows
+        if not current_rows:
+            return
+        prefix = f"{leading_heading}\n\n" if (slice_idx == 0 and leading_heading) else ""
+        body = f"{prefix}{header_md}\n" + "\n".join(line for _, line in current_rows)
+        if len(body) > maximum and prefix:
+            body = f"{header_md}\n" + "\n".join(line for _, line in current_rows)
+        first_row = current_rows[0][0]
+        last_row = current_rows[-1][0]
+        items.append({
+            "text": body,
+            "heading_path": list(table.heading_path),
+            "locator": dict(table.locator),
+            "section_key": section_key,
+            "table_id": table.table_id,
+            "table_row_mode": "packed",
+            "row_id": f"{table.table_id}:r{first_row}"
+            if first_row == last_row
+            else f"{table.table_id}:r{first_row}-r{last_row}",
+            "part_index": 0,
+            "part_total": 1,
+            "synthetic_prefix": slice_idx > 0,
+        })
+        slice_idx += 1
+        current_rows = []
+
+    for row_idx, row in enumerate(table.rows):
+        row_line = _format_table_row(row)
+        prefix_len = (len(leading_heading) + 2) if (slice_idx == 0 and leading_heading and not current_rows) else 0
+        single_len = len(header_md) + 1 + len(row_line)
+        if single_len > maximum:
+            flush_packed()
+            row_id = f"{table.table_id}:r{row_idx}"
+            for text, p_idx, p_total in _split_oversized_row(table.headers, row, maximum, row_id):
+                items.append({
+                    "text": text,
+                    "heading_path": list(table.heading_path),
+                    "locator": dict(table.locator),
+                    "section_key": section_key,
+                    "table_id": table.table_id,
+                    "table_row_mode": "packed",
+                    "row_id": row_id,
+                    "part_index": p_idx,
+                    "part_total": p_total,
+                    "synthetic_prefix": True,
+                })
+            slice_idx += 1
+            continue
+        candidate_len = prefix_len + len(header_md) + 1 + sum(len(line) + 1 for _, line in current_rows) + len(row_line)
+        if current_rows and candidate_len > maximum:
+            flush_packed()
+        current_rows.append((row_idx, row_line))
+    flush_packed()
+    return items
+
+
+def assign_section_keys(blocks: list[dict[str, object]]) -> None:
+    """Assign collision-free section_key ('full > path#seq') to every chunk in order."""
+    seen_counts: dict[str, int] = {}
+    prev_path_str: str | None = None
+    current_key = "_root#0"
     for block in blocks:
+        hp = block.get("heading_path") or []
+        path_str = " > ".join(hp) if hp else "_root"
+        if path_str != prev_path_str:
+            occ = seen_counts.get(path_str, 0)
+            seen_counts[path_str] = occ + 1
+            current_key = f"{path_str}#{occ}"
+            prev_path_str = path_str
+        block["section_key"] = current_key
+
+
+def extract_doc_title(relative_doc_path: str, blocks: list[dict[str, object]]) -> str:
+    """Derive display title from first H1 heading or relative path stem."""
+    for block in blocks:
+        hp = block.get("heading_path") or []
+        if hp:
+            return str(hp[0]).strip()
+    return PurePosixPath(relative_doc_path).stem if relative_doc_path else ""
+
+
+def build_doc_index(relative_doc_path: str, blocks: list[dict[str, object]]) -> dict[str, object]:
+    """Build deterministic doc_index payload (title, identifiers, outline, abstract)."""
+    doc_title = extract_doc_title(relative_doc_path, blocks)
+    stem = PurePosixPath(relative_doc_path).stem if relative_doc_path else ""
+    id_sources = " ".join(part for part in (stem, doc_title) if part)
+    identifiers = extract_identifiers(id_sources)
+    if stem and stem.lower() not in identifiers:
+        identifiers.append(stem.lower())
+
+    outline_map: dict[str, dict[str, object]] = {}
+    outline: list[dict[str, object]] = []
+    abstract = ""
+    for block in blocks:
+        sec_key = str(block.get("section_key") or "_root#0")
+        if sec_key not in outline_map:
+            entry = {
+                "section_key": sec_key,
+                "heading_path": list(block.get("heading_path") or []),
+                "chunk_count": 0,
+                "has_table": False,
+            }
+            outline_map[sec_key] = entry
+            outline.append(entry)
+        outline_map[sec_key]["chunk_count"] = int(outline_map[sec_key]["chunk_count"]) + 1
+        if block.get("table_id"):
+            outline_map[sec_key]["has_table"] = True
+        if not abstract:
+            text_val = str(block.get("text") or "").strip()
+            lines = [ln.strip() for ln in text_val.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+            if lines:
+                abstract = " ".join(lines)[:200]
+
+    return {
+        "relative_path": relative_doc_path,
+        "doc_title": doc_title,
+        "identifiers_json": identifiers,
+        "outline_json": outline,
+        "abstract_text": abstract or None,
+    }
+
+
+def extract_markdown_links(blocks: list[dict[str, object]], source_path: str) -> list[dict[str, str]]:
+    """Extract normalized intra-collection relative links from parsed Markdown chunks."""
+    md = MarkdownIt("commonmark").enable("table")
+    base_dir = posixpath.dirname(source_path)
+    results: list[dict[str, str]] = []
+
+    def visit(tokens, chunk_id: str, section_key: str):
+        for i, tok in enumerate(tokens):
+            if tok.type == "link_open":
+                href = tok.attrGet("href") or ""
+                anchor_parts: list[str] = []
+                j = i + 1
+                while j < len(tokens) and tokens[j].type != "link_close":
+                    if tokens[j].content:
+                        anchor_parts.append(tokens[j].content)
+                    j += 1
+                anchor_text = "".join(anchor_parts).strip()
+                norm = _normalize_relative_href(href, base_dir)
+                if norm is not None:
+                    target_path, target_fragment = norm
+                    results.append({
+                        "source_section_key": section_key,
+                        "source_chunk_id": chunk_id,
+                        "anchor_text": anchor_text[:512],
+                        "anchor_identifier": extract_anchor_identifier(anchor_text)[:256],
+                        "target_path": target_path,
+                        "target_path_hash": hashlib.sha256(target_path.encode("utf-8")).hexdigest(),
+                        "target_fragment": target_fragment[:256],
+                    })
+            if tok.children:
+                visit(tok.children, chunk_id, section_key)
+
+    for block in blocks:
+        text_val = str(block.get("text") or "")
+        if "](" not in text_val and "][" not in text_val:
+            continue
+        parsed = md.parse(text_val)
+        visit(parsed, str(block.get("chunk_id") or ""), str(block.get("section_key") or "_root#0"))
+    return results
+
+
+def _normalize_relative_href(href: str, base_dir: str) -> tuple[str, str] | None:
+    href = href.strip()
+    if not href or href.startswith("#") or _EXTERNAL_SCHEME_RE.match(href):
+        return None
+    path_part, _, fragment = href.partition("#")
+    path_part, _, _query = path_part.partition("?")
+    path_part = unquote(path_part).strip()
+    fragment = unquote(fragment).strip()
+    if not path_part:
+        return None
+    joined = posixpath.normpath(posixpath.join(base_dir, path_part)) if base_dir else posixpath.normpath(path_part)
+    try:
+        validated = relative_path(joined)
+    except ContentError:
+        return None
+    return validated, fragment
+
+
+def pack_markdown(blocks: tuple[ParsedBlock, ...], maximum: int) -> list[tuple[ParsedBlock, str | None]]:
+    """Pack adjacent Markdown blocks within a heading and attach standalone headings to following same-section blocks."""
+    packed: list[tuple[ParsedBlock, str | None]] = []
+    for block in blocks:
+        is_table = _parse_table_from_markdown(block.text, "t", block.heading_path, {}) is not None
         if packed and isinstance(block.locator, LineLocator):
-            previous = packed[-1]
+            previous, prev_heading = packed[-1]
+            prev_is_table = _parse_table_from_markdown(previous.text, "t", previous.heading_path, {}) is not None
             if (
                 isinstance(previous.locator, LineLocator)
                 and previous.heading_path == block.heading_path
+                and not prev_is_table
+                and not is_table
                 and len(previous.text) + len(block.text) + 2 <= maximum
             ):
-                packed[-1] = ParsedBlock(
-                    text=f"{previous.text}\n\n{block.text}",
-                    heading_path=block.heading_path,
-                    locator=LineLocator(lines=Span(start=previous.locator.lines.start, end=block.locator.lines.end)),
-                    references=tuple((dict(previous.references) | dict(block.references)).items()),
+                packed[-1] = (
+                    ParsedBlock(
+                        text=f"{previous.text}\n\n{block.text}",
+                        heading_path=block.heading_path,
+                        locator=LineLocator(
+                            lines=Span(start=previous.locator.lines.start, end=block.locator.lines.end)
+                        ),
+                        references=tuple((dict(previous.references) | dict(block.references)).items()),
+                    ),
+                    prev_heading,
                 )
                 continue
-        packed.append(block)
+            if (
+                isinstance(previous.locator, LineLocator)
+                and previous.heading_path == block.heading_path
+                and _is_heading_only(previous.text)
+            ):
+                packed.pop()
+                merged_locator = LineLocator(
+                    lines=Span(start=previous.locator.lines.start, end=block.locator.lines.end)
+                )
+                if is_table:
+                    packed.append((
+                        ParsedBlock(
+                            text=block.text,
+                            heading_path=block.heading_path,
+                            locator=merged_locator,
+                            references=tuple((dict(previous.references) | dict(block.references)).items()),
+                        ),
+                        previous.text,
+                    ))
+                else:
+                    packed.append((
+                        ParsedBlock(
+                            text=f"{previous.text}\n\n{block.text}",
+                            heading_path=block.heading_path,
+                            locator=merged_locator,
+                            references=tuple((dict(previous.references) | dict(block.references)).items()),
+                        ),
+                        None,
+                    ))
+                continue
+        packed.append((block, None))
     return packed
 
 
 def chunk_document(document: ParsedDocument, config, *, structured=True):  # noqa: C901
     maximum, overlap = config["max_chars"], config["overlap"]
+    table_row_mode = config.get("table_row_mode", "packed")
+    max_chunks = config.get("max_chunks_per_doc", 2000)
     if overlap >= maximum:
         raise ContentError("Overlap must be smaller than chunk size")  # noqa: TRY003
     markdown = document.format == "markdown"
-    packed = pack_markdown(document.blocks, maximum) if markdown else document.blocks
+    packed = pack_markdown(document.blocks, maximum) if markdown else [(b, None) for b in document.blocks]
+
+    # Assign collision-free section_keys across packed blocks before chunk emission.
+    seen_sections: dict[str, int] = {}
+    prev_path_str: str | None = None
+    current_sec_key = "_root#0"
+    block_section_keys: list[str] = []
+    for block, _ in packed:
+        path_str = " > ".join(block.heading_path) if block.heading_path else "_root"
+        if path_str != prev_path_str:
+            occ = seen_sections.get(path_str, 0)
+            seen_sections[path_str] = occ + 1
+            current_sec_key = f"{path_str}#{occ}"
+            prev_path_str = path_str
+        block_section_keys.append(current_sec_key)
+
     chunks = []
-    for block in packed:
+    table_idx = 0
+    for (block, leading_heading), sec_key in zip(packed, block_section_keys, strict=True):
         value = block.text
         legacy = legacy_location(block.locator, legacy_lines=markdown)
         references = dict(block.references)
+
+        if markdown and not references:
+            table_obj = _parse_table_from_markdown(value, f"t{table_idx}", block.heading_path, legacy)
+            if table_obj is not None:
+                table_idx += 1
+                for t_item in _chunk_table(
+                    table_obj, maximum, table_row_mode, sec_key, leading_heading=leading_heading
+                ):
+                    item = {
+                        **t_item,
+                        "manually_modified": False,
+                        "length": len(t_item["text"]),
+                    }
+                    if not legacy:
+                        item["source_locator"] = block.locator.model_dump(mode="json", exclude_none=True)
+                    item["chunk_id"] = identity("parsed", len(chunks), item)
+                    if structured and legacy:
+                        item["source_locator"] = block.locator.model_dump(mode="json", exclude_none=True)
+                    chunks.append(item)
+                    if len(chunks) > max_chunks:
+                        raise ContentError(f"Document exceeds {max_chunks} chunks; split the input document")  # noqa: TRY003
+                continue
+
         included_references = set()
         environment = {}
         if references:
@@ -451,6 +974,7 @@ def chunk_document(document: ParsedDocument, config, *, structured=True):  # noq
             item = {
                 "text": text,
                 "heading_path": list(block.heading_path),
+                "section_key": sec_key,
                 "locator": {**legacy, "block_char_start": start, "block_char_end": end},
                 "manually_modified": False,
                 "length": len(text),
@@ -461,8 +985,8 @@ def chunk_document(document: ParsedDocument, config, *, structured=True):  # noq
             if structured and legacy:
                 item["source_locator"] = block.locator.model_dump(mode="json", exclude_none=True)
             chunks.append(item)
-            if len(chunks) > 2000:
-                raise ContentError("Document exceeds 2000 chunks; split the input document")  # noqa: TRY003
+            if len(chunks) > max_chunks:
+                raise ContentError(f"Document exceeds {max_chunks} chunks; split the input document")  # noqa: TRY003
             if end == len(value):
                 break
             start = max(start + 1, end - overlap)
