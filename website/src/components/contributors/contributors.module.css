@@ -154,6 +154,7 @@
 }
 .roles {
   display: flex;
+  flex-wrap: wrap;
   padding: 4px;
   gap: 2px;
   border: 1px solid var(--line);
@@ -189,6 +190,8 @@
   color: var(--ink);
   box-shadow: 0 0 0 1px var(--line-strong);
 }
+.roles button[data-role='PMC'][aria-pressed='true'],
+.roles button[data-role='Active Committer'][aria-pressed='true'],
 .roles button[data-role='Maintainer'][aria-pressed='true'] {
   color: var(--gold);
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--gold) 55%, transparent);
