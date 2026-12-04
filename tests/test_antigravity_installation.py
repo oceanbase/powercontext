@@ -363,7 +363,8 @@ def _check_skill_scope(bundle, endpoint, tmp_path):
     scoped = pre_tool({**session, "toolCall": call})
     assert scoped["decision"] == "allow"
     resolve = {**wrapper, **scoped["overwrite"]}["Arguments"]
-    assert resolve == {"allow_default": False, "binding_keys": [session_key, workspace_key]}
+    expected_resolve = {"allow_default": False, "binding_keys": [session_key, workspace_key]}
+    assert resolve == expected_resolve
 
     # The same resolver works without SessionStart when the current workspace is bound.
     other = pre_tool({**session, "conversationId": "workspace-only", "toolCall": call})
@@ -381,7 +382,7 @@ def _check_skill_scope(bundle, endpoint, tmp_path):
     eager_result = pre_tool({**session, "toolCall": eager})
     assert eager_result["decision"] == "allow"
     eager_resolve = {**example, **eager_result["overwrite"]}
-    assert eager_resolve == {**resolve, "explicit_scope_id": None}
+    assert eager_resolve == {**expected_resolve, "explicit_scope_id": None}
 
     async def resolve_over_mcp():
         async with Client(StreamableHttpTransport(config["url"], headers=config["headers"])) as mcp:
