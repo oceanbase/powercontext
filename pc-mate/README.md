@@ -406,6 +406,26 @@ writes `keynotes.md`. The scheduled keynotes prune only rewrites state under the
 state directory; running `keynotes prune` without `--dry-run` is the explicit
 manual promotion into `checkout/promoteTo`.
 
+### Windows
+
+On Windows the Codex CLI needs the unelevated sandbox selected explicitly.
+Without the override the agent runs under the managed permission profile with
+approval `never`, and every `exec_command` is rejected when the process is
+created. The agent still reads the injected `AGENTS.md` and the web, but it
+cannot read the repository, so it cannot answer a question about the code or
+finish a task that needs an edit. Pass the override through `agent.extraArgs`:
+
+```yaml
+agent:
+  kind: codex
+  extraArgs:
+    - "-c"
+    - 'windows.sandbox="unelevated"'
+```
+
+The same override applies when the agent runs with write access inside a case
+worktree.
+
 ## Settings
 
 See `settings.example.yaml`. The important switches are:

@@ -23,6 +23,12 @@ agent:
   kind: codex
   binary: ""                  # empty uses the agent's own name on PATH
   model: ""                   # empty uses the agent's own default
+  # On Windows the Codex CLI needs the unelevated sandbox selected explicitly.
+  # Without the override the agent runs under the managed permission profile with
+  # approval `never`, and every `exec_command` is rejected when the process is
+  # created: the agent still reads the injected `AGENTS.md` and the web, but it
+  # cannot read the repository, so it cannot finish a task that needs the code.
+  #   extraArgs: ["-c", 'windows.sandbox="unelevated"']
   extraArgs: []
   readOnlyTimeoutSeconds: 300
   implementTimeoutMinutes: 60
