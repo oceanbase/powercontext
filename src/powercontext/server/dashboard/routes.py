@@ -711,7 +711,7 @@ async def load_scope_browser(api, request, ctx):
             roots=not query and parent is None,
         ),
         scope_browser_params=source,
-        scope_browser_link=partial(ctx["link"], "scopes", **source),
+        scope_browser_link=partial(ctx["link"], "scopes", cursor=None, **source),
         scope_return_link=partial(ctx["link"], origin, **selection),
         scope_query=query,
         scope_branch=parent,

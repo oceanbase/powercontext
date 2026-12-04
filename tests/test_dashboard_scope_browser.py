@@ -19,13 +19,48 @@ POWERCONTEXT_TEST_BROWSER_CHANNEL can select an installed Chrome or Edge instead
 """
 
 import os
+import re
 import time
+from html import unescape
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from fastapi.testclient import TestClient
 
 from tests.test_dashboard import create_scope
 from tests.test_dashboard import dashboard as dashboard
+
+
+def test_scope_browser_restarts_pagination_for_branch_navigation(dashboard: TestClient) -> None:
+    def href(html: str, label: str) -> str:
+        match = re.search(r'href="([^"]+)"[^>]*>' + re.escape(label) + r"</a>", html)
+        assert match is not None, label
+        return unescape(match.group(1))
+
+    for index in range(27):
+        create_scope(dashboard, f"Root {index:02d}")
+
+    roots = dashboard.get("/dashboard/scopes", params={"lang": "en", "from_page": "notes"})
+    assert roots.status_code == 200
+    more_roots = dashboard.get(href(roots.text, "Next page"))
+    assert more_roots.status_code == 200
+
+    children_link = href(more_roots.text, "Browse child scopes")
+    children = dashboard.get(children_link)
+    assert children.status_code == 200
+    branch = parse_qs(urlsplit(children_link).query)["branch"][0]
+    for index in range(26):
+        create_scope(dashboard, f"Child {index:02d}", parent=branch)
+
+    children = dashboard.get(children_link)
+    assert children.status_code == 200
+    more_children = dashboard.get(href(children.text, "Next page"))
+    assert more_children.status_code == 200
+    assert re.search(r"<strong>Child \d{2}</strong>", more_children.text)
+
+    roots = dashboard.get(href(more_children.text, "Accessible entry points"))
+    assert roots.status_code == 200
+    assert re.search(r"<strong>Root \d{2}</strong>", roots.text)
 
 
 @pytest.mark.parametrize("selection", ["mouse", "keyboard"])
