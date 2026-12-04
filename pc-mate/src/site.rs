@@ -22,8 +22,8 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::config::Settings;
-use crate::model::short_hash;
-use crate::state::{atomic_write, read_json};
+use crate::domain::short_hash;
+use crate::runtime_state::{atomic_write, read_json};
 use crate::util::truncate_chars;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

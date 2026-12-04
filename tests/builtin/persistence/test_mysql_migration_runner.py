@@ -48,7 +48,7 @@ from powercontext.builtin.persistence.migrations.connections import BackendIdent
 from powercontext.builtin.persistence.migrations.deployment import deployment_runner, production_bundle, server_bundle
 from powercontext.builtin.persistence.migrations.models import MigrationError, MigrationPlan
 from powercontext.builtin.persistence.migrations.mysql import MySQLMigrationRunner
-from powercontext.builtin.persistence.migrations.mysql_schema import mysql_inventory
+from powercontext.builtin.persistence.migrations.mysql_schema import execute_registered_ddl, mysql_inventory
 from powercontext.builtin.persistence.oceanbase import OceanBaseConfig
 from powercontext.builtin.persistence.oceanbase import profile as oceanbase_profile
 from powercontext.builtin.persistence.seekdb import SeekDBConfig
@@ -516,7 +516,7 @@ def _load_historical_memory(backend, encoding="utf8mb4"):
                     foreign_keys.append((name, line.strip().rstrip(",")))
                 else:
                     lines.append(line)
-            connection.exec_driver_sql("\n".join(lines).replace(",\n)", "\n)"))
+            execute_registered_ddl(connection, "\n".join(lines).replace(",\n)", "\n)"))
         for name, table in capture["tables"].items():
             for row in table["rows"]:
                 values = {
@@ -800,7 +800,7 @@ def test_embedded_code_migration_preserves_registered_tables_and_reopens_server(
 
         def populate(connection, _identity, _guard):
             for statement in profile["statements"]:
-                connection.exec_driver_sql(statement, execution_options={"no_parameters": True})
+                execute_registered_ddl(connection, statement)
             connection.exec_driver_sql(
                 "INSERT INTO pc_code_generations VALUES (%s,%s,%s,0,0,0)",
                 ("a" * 32, "b" * 64, "c" * 64),

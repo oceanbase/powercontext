@@ -25,8 +25,8 @@ import { pageMetadata } from '@/lib/metadata';
 import { baseOptions } from '@/lib/site';
 
 const copy = {
-  zh: { title: '贡献者', lead: '感谢 PowerContext 的贡献者，看看他们为项目带来了哪些改变。' },
-  en: { title: 'Contributors', lead: 'Meet the people behind PowerContext and explore their contributions.' },
+  zh: { title: '贡献者', people: '位贡献者', maintainers: '位 Maintainer', lead: '感谢 PowerContext 的贡献者，看看他们为项目带来了哪些改变。' },
+  en: { title: 'Contributors', people: 'contributors', maintainers: 'maintainers', lead: 'Meet the people behind PowerContext and explore their contributions.' },
 };
 type Props = { params: Promise<{ lang: string }> };
 export async function generateMetadata({ params }: Props) {
@@ -43,11 +43,21 @@ export async function generateMetadata({ params }: Props) {
 export default async function Page({ params }: Props) {
   const { lang } = await params;
   if (!isLanguage(lang)) notFound();
+  const maintainers = contributors.filter((p) => p.role === 'Maintainer').length;
   return (
     <HomeLayout {...baseOptions(lang)}>
       <main className={styles.main}>
+        <p className={styles.eyebrow}>
+          <span>IRIS / 2026</span>
+          <span>
+            {contributors.length} {copy[lang].people}
+          </span>
+          <span>
+            {maintainers} {copy[lang].maintainers}
+          </span>
+        </p>
         <h1>{copy[lang].title}</h1>
-        <p>{copy[lang].lead}</p>
+        <p className={styles.lead}>{copy[lang].lead}</p>
         <Directory lang={lang} people={contributors} />
       </main>
       <SiteFooter lang={lang} />
