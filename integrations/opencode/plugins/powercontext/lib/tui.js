@@ -2649,8 +2649,10 @@ function guardedGitTop(directory, top) {
 * Return `[sharedRoot, hostPath]` pairs for `directory` and, in a linked worktree, its main checkout.
 *
 * `sharedRoot` is always the Git top level inside a work tree (unless guarded by home/filesystem-root rules), or
-* `directory` outside Git. `hostPath` preserves the host's legacy rule from the same Git invocation, and is omitted
-* when the main-checkout counterpart is unavailable or links back to `directory`.
+* `directory` outside Git. When the shared guard blocks Git root climbing in a linked worktree, the main-checkout
+* fallback still preserves `hostPath` with an empty `sharedRoot`. `hostPath` preserves the host's legacy rule from
+* the same Git invocation, and is omitted when the main-checkout counterpart is unavailable or links back to
+* `directory`.
 */
 async function workspaceLocations(directory, gitRoot, timeout) {
 	const deadline = Date.now() + timeout;
@@ -2658,15 +2660,16 @@ async function workspaceLocations(directory, gitRoot, timeout) {
 	const top = guardedGitTop(directory, rawTop);
 	const sharedOwn = top || directory;
 	const hostOwn = gitRoot ? rawTop || directory : directory;
-	if (!top) return [[sharedOwn, hostOwn]];
-	const mainRoot = mainWorktreeRoot(top, gitDir, common);
+	if (!rawTop) return [[sharedOwn, hostOwn]];
+	const mainRoot = mainWorktreeRoot(rawTop, gitDir, common);
 	if (mainRoot === void 0) return [[sharedOwn, hostOwn]];
 	if ((await gitOutput(directory, [
 		"--git-dir",
 		common,
 		...BARE_ARGUMENTS
 	], deadline - Date.now())).trim() !== "false") return [[sharedOwn, hostOwn]];
-	const hostMain = gitRoot ? mainRoot : mainWorktreeSubdir(directory, top, mainRoot);
+	const hostMain = gitRoot ? mainRoot : mainWorktreeSubdir(directory, rawTop, mainRoot);
+	if (!top) return hostMain === void 0 ? [[sharedOwn, hostOwn]] : [[sharedOwn, hostOwn], ["", hostMain]];
 	return hostMain === void 0 ? [[sharedOwn, hostOwn], [mainRoot]] : [[sharedOwn, hostOwn], [mainRoot, hostMain]];
 }
 function existingDirectory(directory) {
@@ -2726,7 +2729,7 @@ function mainWorktreeSubdir(directory, top, mainRoot) {
 }
 function realPath(path) {
 	try {
-		return realpathSync.native(path);
+		return realpathSync(path);
 	} catch {
 		return resolve(path);
 	}

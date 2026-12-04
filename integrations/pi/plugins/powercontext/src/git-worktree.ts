@@ -113,8 +113,10 @@ function guardedGitTop(directory: string, top: string): string {
  * Return `[sharedRoot, hostPath]` pairs for `directory` and, in a linked worktree, its main checkout.
  *
  * `sharedRoot` is always the Git top level inside a work tree (unless guarded by home/filesystem-root rules), or
- * `directory` outside Git. `hostPath` preserves the host's legacy rule from the same Git invocation, and is omitted
- * when the main-checkout counterpart is unavailable or links back to `directory`.
+ * `directory` outside Git. When the shared guard blocks Git root climbing in a linked worktree, the main-checkout
+ * fallback still preserves `hostPath` with an empty `sharedRoot`. `hostPath` preserves the host's legacy rule from
+ * the same Git invocation, and is omitted when the main-checkout counterpart is unavailable or links back to
+ * `directory`.
  */
 export async function workspaceLocations(directory: string, gitRoot: boolean, timeout: number): Promise<string[][]> {
   const deadline = Date.now() + timeout
@@ -122,13 +124,14 @@ export async function workspaceLocations(directory: string, gitRoot: boolean, ti
   const top = guardedGitTop(directory, rawTop)
   const sharedOwn = top || directory
   const hostOwn = gitRoot ? (rawTop || directory) : directory
-  if (!top) return [[sharedOwn, hostOwn]]
-  const mainRoot = mainWorktreeRoot(top, gitDir, common)
+  if (!rawTop) return [[sharedOwn, hostOwn]]
+  const mainRoot = mainWorktreeRoot(rawTop, gitDir, common)
   if (mainRoot === undefined) return [[sharedOwn, hostOwn]]
   // An unknown answer leaves the second path out, as for a bare repository.
   const bare = await gitOutput(directory, ['--git-dir', common, ...BARE_ARGUMENTS], deadline - Date.now())
   if (bare.trim() !== 'false') return [[sharedOwn, hostOwn]]
-  const hostMain = gitRoot ? mainRoot : mainWorktreeSubdir(directory, top, mainRoot)
+  const hostMain = gitRoot ? mainRoot : mainWorktreeSubdir(directory, rawTop, mainRoot)
+  if (!top) return hostMain === undefined ? [[sharedOwn, hostOwn]] : [[sharedOwn, hostOwn], ['', hostMain]]
   return hostMain === undefined ? [[sharedOwn, hostOwn], [mainRoot]] : [[sharedOwn, hostOwn], [mainRoot, hostMain]]
 }
 
@@ -139,12 +142,13 @@ export function workspaceLocationsSync(directory: string, gitRoot: boolean, time
   const top = guardedGitTop(directory, rawTop)
   const sharedOwn = top || directory
   const hostOwn = gitRoot ? (rawTop || directory) : directory
-  if (!top) return [[sharedOwn, hostOwn]]
-  const mainRoot = mainWorktreeRoot(top, gitDir, common)
+  if (!rawTop) return [[sharedOwn, hostOwn]]
+  const mainRoot = mainWorktreeRoot(rawTop, gitDir, common)
   if (mainRoot === undefined) return [[sharedOwn, hostOwn]]
   const bare = gitOutputSync(directory, ['--git-dir', common, ...BARE_ARGUMENTS], deadline - Date.now())
   if (bare.trim() !== 'false') return [[sharedOwn, hostOwn]]
-  const hostMain = gitRoot ? mainRoot : mainWorktreeSubdir(directory, top, mainRoot)
+  const hostMain = gitRoot ? mainRoot : mainWorktreeSubdir(directory, rawTop, mainRoot)
+  if (!top) return hostMain === undefined ? [[sharedOwn, hostOwn]] : [[sharedOwn, hostOwn], ['', hostMain]]
   return hostMain === undefined ? [[sharedOwn, hostOwn], [mainRoot]] : [[sharedOwn, hostOwn], [mainRoot, hostMain]]
 }
 
@@ -227,7 +231,7 @@ function mainWorktreeSubdir(directory: string, top: string, mainRoot: string): s
 
 function realPath(path: string): string {
   try {
-    return realpathSync.native(path)
+    return realpathSync(path)
   } catch {
     return resolve(path)
   }

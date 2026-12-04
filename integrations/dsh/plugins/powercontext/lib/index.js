@@ -2689,8 +2689,10 @@ function guardedGitTop(directory, top) {
 * Return `[sharedRoot, hostPath]` pairs for `directory` and, in a linked worktree, its main checkout.
 *
 * `sharedRoot` is always the Git top level inside a work tree (unless guarded by home/filesystem-root rules), or
-* `directory` outside Git. `hostPath` preserves the host's legacy rule from the same Git invocation, and is omitted
-* when the main-checkout counterpart is unavailable or links back to `directory`.
+* `directory` outside Git. When the shared guard blocks Git root climbing in a linked worktree, the main-checkout
+* fallback still preserves `hostPath` with an empty `sharedRoot`. `hostPath` preserves the host's legacy rule from
+* the same Git invocation, and is omitted when the main-checkout counterpart is unavailable or links back to
+* `directory`.
 */
 async function workspaceLocations(directory, gitRoot, timeout) {
 	const deadline = Date.now() + timeout;
@@ -2698,15 +2700,16 @@ async function workspaceLocations(directory, gitRoot, timeout) {
 	const top = guardedGitTop(directory, rawTop);
 	const sharedOwn = top || directory;
 	const hostOwn = gitRoot ? rawTop || directory : directory;
-	if (!top) return [[sharedOwn, hostOwn]];
-	const mainRoot = mainWorktreeRoot(top, gitDir, common);
+	if (!rawTop) return [[sharedOwn, hostOwn]];
+	const mainRoot = mainWorktreeRoot(rawTop, gitDir, common);
 	if (mainRoot === void 0) return [[sharedOwn, hostOwn]];
 	if ((await gitOutput(directory, [
 		"--git-dir",
 		common,
 		...BARE_ARGUMENTS
 	], deadline - Date.now())).trim() !== "false") return [[sharedOwn, hostOwn]];
-	const hostMain = gitRoot ? mainRoot : mainWorktreeSubdir(directory, top, mainRoot);
+	const hostMain = gitRoot ? mainRoot : mainWorktreeSubdir(directory, rawTop, mainRoot);
+	if (!top) return hostMain === void 0 ? [[sharedOwn, hostOwn]] : [[sharedOwn, hostOwn], ["", hostMain]];
 	return hostMain === void 0 ? [[sharedOwn, hostOwn], [mainRoot]] : [[sharedOwn, hostOwn], [mainRoot, hostMain]];
 }
 /** Return what `workspaceLocations` returns, for hosts whose hooks compute their keys synchronously. */
@@ -2716,15 +2719,16 @@ function workspaceLocationsSync(directory, gitRoot, timeout) {
 	const top = guardedGitTop(directory, rawTop);
 	const sharedOwn = top || directory;
 	const hostOwn = gitRoot ? rawTop || directory : directory;
-	if (!top) return [[sharedOwn, hostOwn]];
-	const mainRoot = mainWorktreeRoot(top, gitDir, common);
+	if (!rawTop) return [[sharedOwn, hostOwn]];
+	const mainRoot = mainWorktreeRoot(rawTop, gitDir, common);
 	if (mainRoot === void 0) return [[sharedOwn, hostOwn]];
 	if (gitOutputSync(directory, [
 		"--git-dir",
 		common,
 		...BARE_ARGUMENTS
 	], deadline - Date.now()).trim() !== "false") return [[sharedOwn, hostOwn]];
-	const hostMain = gitRoot ? mainRoot : mainWorktreeSubdir(directory, top, mainRoot);
+	const hostMain = gitRoot ? mainRoot : mainWorktreeSubdir(directory, rawTop, mainRoot);
+	if (!top) return hostMain === void 0 ? [[sharedOwn, hostOwn]] : [[sharedOwn, hostOwn], ["", hostMain]];
 	return hostMain === void 0 ? [[sharedOwn, hostOwn], [mainRoot]] : [[sharedOwn, hostOwn], [mainRoot, hostMain]];
 }
 function existingDirectory(directory) {
@@ -2805,7 +2809,7 @@ function mainWorktreeSubdir(directory, top, mainRoot) {
 }
 function realPath(path) {
 	try {
-		return realpathSync.native(path);
+		return realpathSync(path);
 	} catch {
 		return resolve(path);
 	}
@@ -2821,15 +2825,20 @@ function sessionCwd(cwd) {
 	const value = cwd?.trim();
 	return value ? value : void 0;
 }
+function cacheSharedWorkspaceKey(cwd, key$1) {
+	if (sharedKeys.has(cwd)) sharedKeys.delete(cwd);
+	else if (sharedKeys.size >= SHARED_KEY_CACHE_LIMIT) {
+		const oldest = sharedKeys.keys().next().value;
+		if (oldest !== void 0) sharedKeys.delete(oldest);
+	}
+	sharedKeys.set(cwd, key$1);
+	return key$1;
+}
 function sharedWorkspaceBindingKey(cwd) {
 	if (!sharedKeys.has(cwd)) {
-		if (sharedKeys.size >= SHARED_KEY_CACHE_LIMIT) {
-			const oldest = sharedKeys.keys().next().value;
-			if (oldest !== void 0) sharedKeys.delete(oldest);
-		}
 		const [sharedRoot = cwd] = workspaceLocationsSync(cwd, false, GIT_TIMEOUT_MS)[0] ?? [cwd];
 		const externalId = workspaceIdentity(sharedRoot);
-		sharedKeys.set(cwd, externalId === void 0 ? void 0 : {
+		return cacheSharedWorkspaceKey(cwd, externalId === void 0 ? void 0 : {
 			integration: SHARED_WORKSPACE_INTEGRATION,
 			kind: "workspace",
 			external_id: externalId
@@ -2847,15 +2856,22 @@ function legacyWorkspaceBindingKey(cwd) {
 /** Return the workspace keys that resolution tries in order, shared before legacy at both checkout levels. */
 async function workspaceBindingKeys(cwd) {
 	const keys = [];
-	for (const [sharedRoot = cwd, hostPath] of await workspaceLocations(cwd, false, GIT_TIMEOUT_MS)) {
+	const locations = await workspaceLocations(cwd, false, GIT_TIMEOUT_MS);
+	let ownSharedKey;
+	for (const [index, [sharedRoot = cwd, hostPath]] of locations.entries()) {
 		const externalId = workspaceIdentity(sharedRoot);
-		if (externalId !== void 0) keys.push({
-			integration: SHARED_WORKSPACE_INTEGRATION,
-			kind: "workspace",
-			external_id: externalId
-		});
+		if (externalId !== void 0) {
+			const sharedKey = {
+				integration: SHARED_WORKSPACE_INTEGRATION,
+				kind: "workspace",
+				external_id: externalId
+			};
+			if (index === 0) ownSharedKey = sharedKey;
+			keys.push(sharedKey);
+		}
 		if (hostPath !== void 0) keys.push(legacyWorkspaceBindingKey(hostPath));
 	}
+	cacheSharedWorkspaceKey(cwd, ownSharedKey);
 	return keys;
 }
 function formatScopeRouting(scopeId, cwd) {

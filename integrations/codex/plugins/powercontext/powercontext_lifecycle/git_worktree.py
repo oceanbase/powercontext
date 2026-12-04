@@ -118,9 +118,10 @@ def workspace_locations(cwd: str, *, git_root: bool, timeout: float = 2.0) -> li
     """Return ``(shared_root, host_path)`` pairs for ``cwd`` and, in a linked worktree, its main checkout.
 
     ``shared_root`` is always the Git top level when inside a work tree (unless guarded by home/filesystem-root rules),
-    or ``cwd`` outside Git, so every host derives the same shared workspace key. ``host_path`` preserves each host's
-    legacy path rule from the same Git invocation, or ``None`` when the main-checkout counterpart is unavailable or
-    links back to ``cwd``.
+    or ``cwd`` outside Git, so every host derives the same shared workspace key. When the shared guard blocks Git root
+    climbing in a linked worktree, the main-checkout fallback still preserves ``host_path`` with an empty
+    ``shared_root``. ``host_path`` preserves each host's legacy path rule from the same Git invocation, or ``None``
+    when the main-checkout counterpart is unavailable or links back to ``cwd``.
     """
 
     deadline = time.monotonic() + timeout
@@ -128,16 +129,18 @@ def workspace_locations(cwd: str, *, git_root: bool, timeout: float = 2.0) -> li
     top = _guarded_git_top(cwd, raw_top)
     shared_own = top or cwd
     host_own = (raw_top or cwd) if git_root else cwd
-    if top is None:
+    if raw_top is None:
         return [(shared_own, host_own)]
-    main_root = _main_worktree_root(top, git_dir, common)
+    main_root = _main_worktree_root(raw_top, git_dir, common)
     if main_root is None or common is None:
         return [(shared_own, host_own)]
     # An unknown answer leaves the second path out, as for a bare repository.
     bare = _git_output(cwd, ("--git-dir", common, *_BARE_ARGUMENTS), deadline - time.monotonic())
     if bare.strip() != "false":
         return [(shared_own, host_own)]
-    host_main = main_root if git_root else _main_worktree_subdir(cwd, top, main_root)
+    host_main = main_root if git_root else _main_worktree_subdir(cwd, raw_top, main_root)
+    if top is None:
+        return [(shared_own, host_own), ("", host_main)] if host_main is not None else [(shared_own, host_own)]
     return [(shared_own, host_own), (main_root, host_main)]
 
 

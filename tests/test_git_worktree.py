@@ -338,3 +338,112 @@ def test_workspace_locations_pair_shared_roots_with_legacy_host_paths(layout: Gi
     assert workspace_locations(str(layout.checkout_sub), git_root=False) == [
         (str(layout.checkout), str(layout.checkout_sub)),
     ]
+
+
+def test_home_guard_preserves_legacy_main_checkout_fallback_in_linked_worktree(
+    layout: GitLayout, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other_home = layout.outside
+    if os.name == "nt":
+        monkeypatch.setenv("HOME", str(other_home))
+        monkeypatch.setenv("USERPROFILE", str(layout.worktree))
+    else:
+        monkeypatch.setenv("HOME", str(layout.worktree))
+        monkeypatch.setenv("USERPROFILE", str(other_home))
+
+    assert workspace_locations(str(layout.worktree_sub), git_root=True) == [
+        (str(layout.worktree_sub), str(layout.worktree)),
+        ("", str(layout.checkout)),
+    ]
+    assert workspace_locations(str(layout.worktree_sub), git_root=False) == [
+        (str(layout.worktree_sub), str(layout.worktree_sub)),
+        ("", str(layout.checkout_sub)),
+    ]
+    assert workspace_paths(str(layout.worktree_sub), git_root=True) == [str(layout.worktree), str(layout.checkout)]
+    assert workspace_paths(str(layout.worktree_sub), git_root=False) == [
+        str(layout.worktree_sub),
+        str(layout.checkout_sub),
+    ]
+
+    node = shutil.which("node")
+    if node is not None:
+        env = {
+            **os.environ,
+            "HOME": str(other_home if os.name == "nt" else layout.worktree),
+            "USERPROFILE": str(layout.worktree if os.name == "nt" else other_home),
+        }
+        script = (
+            "const [helper, subDir] = process.argv.slice(1);"
+            "const m = await import(helper);"
+            "console.log(JSON.stringify({"
+            " locTrue: await m.workspaceLocations(subDir, true, 2000),"
+            " locTrueSync: m.workspaceLocationsSync(subDir, true, 2000),"
+            " locFalse: await m.workspaceLocations(subDir, false, 2000),"
+            " locFalseSync: m.workspaceLocationsSync(subDir, false, 2000),"
+            " pathsTrue: await m.workspacePaths(subDir, true, 2000),"
+            " pathsFalse: await m.workspacePaths(subDir, false, 2000)"
+            "}));"
+        )
+        out = json.loads(
+            subprocess.check_output(
+                [node, "--input-type=module", "-e", script, JAVASCRIPT_HELPER.as_uri(), str(layout.worktree_sub)],
+                env=env,
+                text=True,
+                timeout=15,
+            )
+        )
+
+        def _norm(pairs: list[list[str]]) -> list[list[str]]:
+            return [[os.path.normpath(p) if p else "" for p in pair] for pair in pairs]
+
+        expected_true = [[str(layout.worktree_sub), str(layout.worktree)], ["", str(layout.checkout)]]
+        expected_false = [[str(layout.worktree_sub), str(layout.worktree_sub)], ["", str(layout.checkout_sub)]]
+        assert _norm(out["locTrue"]) == _norm(out["locTrueSync"]) == expected_true
+        assert _norm(out["locFalse"]) == _norm(out["locFalseSync"]) == expected_false
+        assert [os.path.normpath(p) for p in out["pathsTrue"]] == [str(layout.worktree), str(layout.checkout)]
+        assert [os.path.normpath(p) for p in out["pathsFalse"]] == [
+            str(layout.worktree_sub),
+            str(layout.checkout_sub),
+        ]
+
+
+def test_legacy_worktree_fallback_preserves_case_spelling_after_case_only_rename(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if sys.platform != "darwin":
+        pytest.skip("case-only directory rename check applies to case-insensitive macOS filesystems")
+    git = shutil.which("git")
+    assert git is not None
+    root = tmp_path.resolve()
+    upper = root / "Checkout"
+    lower = root / "checkout"
+    worktree = root / "Worktree"
+    env = {
+        **os.environ,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_AUTHOR_NAME": "test",
+        "GIT_AUTHOR_EMAIL": "test@example.com",
+        "GIT_COMMITTER_NAME": "test",
+        "GIT_COMMITTER_EMAIL": "test@example.com",
+    }
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    subprocess.run([git, "init", "-q", str(upper)], check=True, env=env, timeout=10)
+    subprocess.run(
+        [git, "-C", str(upper), "commit", "-q", "--allow-empty", "-m", "init"], check=True, env=env, timeout=10
+    )
+    subprocess.run([git, "-C", str(upper), "worktree", "add", "-q", str(worktree)], check=True, env=env, timeout=10)
+    (upper / "sub").mkdir()
+    worktree_sub = worktree / "sub"
+    worktree_sub.mkdir()
+    upper.rename(root / "Checkout-tmp")
+    (root / "Checkout-tmp").rename(lower)
+    if not upper.exists():
+        pytest.skip("filesystem is case-sensitive")
+
+    expected_legacy = [str(worktree_sub), str(upper / "sub")]
+    assert workspace_paths(str(worktree_sub), git_root=False) == expected_legacy
+    node = shutil.which("node")
+    if node is not None:
+        assert _javascript(worktree_sub, False) == expected_legacy
+        assert _javascript_identity(upper) == workspace_identity(str(lower))

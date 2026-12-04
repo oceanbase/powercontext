@@ -380,9 +380,10 @@ def _legacy_host_workspace_external_id(path: str, integration: str) -> str:
 def _workspace_binding_keys(cwd: Path, integration: str) -> list[ScopeBindingKey]:
     """Return the workspace keys that resolution tries in order, matching the host plugin's sequence."""
 
+    expanded = str(cwd.expanduser())
     if integration == SHARED_WORKSPACE_INTEGRATION:
         shared_keys: list[ScopeBindingKey] = []
-        for shared_root, _host_path in workspace_locations(str(cwd), git_root=True):
+        for shared_root, _host_path in workspace_locations(expanded, git_root=True):
             shared_id = workspace_identity(shared_root)
             if shared_id is not None:
                 shared_keys.append(_binding_key(SHARED_WORKSPACE_INTEGRATION, _BINDING_KIND_WORKSPACE, shared_id))
@@ -393,7 +394,7 @@ def _workspace_binding_keys(cwd: Path, integration: str) -> list[ScopeBindingKey
         )
     keys: list[ScopeBindingKey] = []
     for shared_root, host_path in workspace_locations(
-        str(cwd), git_root=integration in _GIT_ROOT_WORKSPACE_INTEGRATIONS
+        expanded, git_root=integration in _GIT_ROOT_WORKSPACE_INTEGRATIONS
     ):
         shared_id = workspace_identity(shared_root)
         if shared_id is not None:
@@ -415,9 +416,10 @@ def _resolve_set_cwd_binding_target(cwd: Path, integration: str | None) -> list[
             "--cwd always writes the 'shared' workspace binding; omit --integration.",
             param_hint="--integration",
         )
-    if real_workspace_path(str(cwd)) is None:
+    expanded = str(cwd.expanduser())
+    if real_workspace_path(expanded) is None:
         raise typer.BadParameter("Workspace directory does not exist.", param_hint="--cwd")  # noqa: TRY003
-    shared_root, _host_path = workspace_locations(str(cwd), git_root=True)[0]
+    shared_root, _host_path = workspace_locations(expanded, git_root=True)[0]
     shared_id = workspace_identity(shared_root)
     if shared_id is None:
         raise typer.BadParameter("Workspace path cannot be encoded as UTF-8.", param_hint="--cwd")  # noqa: TRY003
@@ -430,9 +432,10 @@ def _resolve_clear_cwd_binding_target(cwd: Path, integration: str | None) -> lis
         raise typer.BadParameter(  # noqa: TRY003
             "Unsupported workspace integration; use --external-id instead.", param_hint="--integration"
         )
-    if real_workspace_path(str(cwd)) is None:
+    expanded = str(cwd.expanduser())
+    if real_workspace_path(expanded) is None:
         raise typer.BadParameter("Workspace directory does not exist.", param_hint="--cwd")  # noqa: TRY003
-    shared_root, host_path = workspace_locations(str(cwd), git_root=target in _GIT_ROOT_WORKSPACE_INTEGRATIONS)[0]
+    shared_root, host_path = workspace_locations(expanded, git_root=target in _GIT_ROOT_WORKSPACE_INTEGRATIONS)[0]
     shared_id = workspace_identity(shared_root)
     if shared_id is None:
         raise typer.BadParameter("Workspace path cannot be encoded as UTF-8.", param_hint="--cwd")  # noqa: TRY003

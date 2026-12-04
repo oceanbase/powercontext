@@ -159,4 +159,34 @@ describe('Scope binding', () => {
       rmSync(root, { recursive: true, force: true })
     }
   })
+
+  it('refreshes the advertised workspace key when resolution detects a new Git root', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'pc-dsh-git-init-')))
+    try {
+      const project = join(root, 'project')
+      const api = join(project, 'packages', 'api')
+      mkdirSync(api, { recursive: true })
+      const bindings = new Map<string, string>()
+      const keyOf = (key: { integration: string; external_id: string }) => `${key.integration}:${key.external_id}`
+      const request = vi.fn(async (_operation: string, input: BindingInput) => ({
+        value: {
+          scope_id: input.binding_keys.map(key => bindings.get(keyOf(key))).find(Boolean) ?? 'default',
+        },
+      }))
+
+      await expect(resolveScopeId({ request } as never, api)).resolves.toBe('default')
+      expect(formatScopeRouting('default', api)).toContain(pathHash(api))
+
+      execFileSync('git', ['init', '-q', project], { stdio: 'ignore' })
+      await expect(resolveScopeId({ request } as never, api)).resolves.toBe('default')
+      const refreshed = formatScopeRouting('default', api)
+      expect(refreshed).toContain(pathHash(project))
+      expect(refreshed).not.toContain(pathHash(api))
+
+      bindings.set(`shared:${pathHash(project)}`, 'project-scope')
+      await expect(resolveScopeId({ request } as never, api)).resolves.toBe('project-scope')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
 })

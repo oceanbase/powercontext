@@ -36,15 +36,22 @@ export function sessionCwd(cwd: string | undefined): string | undefined {
   return value ? value : undefined
 }
 
+function cacheSharedWorkspaceKey(cwd: string, key: ScopeBindingKey | undefined): ScopeBindingKey | undefined {
+  if (sharedKeys.has(cwd)) {
+    sharedKeys.delete(cwd)
+  } else if (sharedKeys.size >= SHARED_KEY_CACHE_LIMIT) {
+    const oldest = sharedKeys.keys().next().value
+    if (oldest !== undefined) sharedKeys.delete(oldest)
+  }
+  sharedKeys.set(cwd, key)
+  return key
+}
+
 export function sharedWorkspaceBindingKey(cwd: string): ScopeBindingKey | undefined {
   if (!sharedKeys.has(cwd)) {
-    if (sharedKeys.size >= SHARED_KEY_CACHE_LIMIT) {
-      const oldest = sharedKeys.keys().next().value
-      if (oldest !== undefined) sharedKeys.delete(oldest)
-    }
     const [sharedRoot = cwd] = workspaceLocationsSync(cwd, false, GIT_TIMEOUT_MS)[0] ?? [cwd]
     const externalId = workspaceIdentity(sharedRoot)
-    sharedKeys.set(
+    return cacheSharedWorkspaceKey(
       cwd,
       externalId === undefined
         ? undefined
@@ -69,17 +76,22 @@ export function legacyWorkspaceBindingKey(cwd: string): ScopeBindingKey {
 /** Return the workspace keys that resolution tries in order, shared before legacy at both checkout levels. */
 export async function workspaceBindingKeys(cwd: string): Promise<ScopeBindingKey[]> {
   const keys: ScopeBindingKey[] = []
-  for (const [sharedRoot = cwd, hostPath] of await workspaceLocations(cwd, false, GIT_TIMEOUT_MS)) {
+  const locations = await workspaceLocations(cwd, false, GIT_TIMEOUT_MS)
+  let ownSharedKey: ScopeBindingKey | undefined
+  for (const [index, [sharedRoot = cwd, hostPath]] of locations.entries()) {
     const externalId = workspaceIdentity(sharedRoot)
     if (externalId !== undefined) {
-      keys.push({
+      const sharedKey: ScopeBindingKey = {
         integration: SHARED_WORKSPACE_INTEGRATION,
         kind: 'workspace',
         external_id: externalId,
-      })
+      }
+      if (index === 0) ownSharedKey = sharedKey
+      keys.push(sharedKey)
     }
     if (hostPath !== undefined) keys.push(legacyWorkspaceBindingKey(hostPath))
   }
+  cacheSharedWorkspaceKey(cwd, ownSharedKey)
   return keys
 }
 

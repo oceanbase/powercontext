@@ -544,6 +544,71 @@ def test_scope_binding_set_and_clear_with_cwd_manage_shared_and_host_keys(
     ]
 
 
+def test_scope_binding_set_resolve_and_clear_expand_tilde_before_git_root_discovery(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    git = which("git")
+    assert git is not None
+    fake_home = tmp_path.resolve()
+    repo = fake_home / "pc-review"
+    sub = repo / "src"
+    sub.mkdir(parents=True)
+    subprocess.run([git, "init", "-q", str(repo)], check=True, timeout=10)
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setenv("USERPROFILE", str(fake_home))
+
+    repo_id = client_cli.workspace_identity(str(repo))
+    assert repo_id is not None
+    tilde_sub = "~/pc-review/src"
+
+    set_client, _ = _invoke(
+        monkeypatch,
+        ScopeBinding.model_validate({
+            "key": {"integration": "shared", "kind": "workspace", "external_id": repo_id},
+            "scope_id": "scp_tilde",
+        }),
+        ["scope", "binding", "set", "scp_tilde", "--cwd", tilde_sub],
+    )
+    set_req = set_client.calls[0]
+    assert isinstance(set_req, SetScopeBindingRequest)
+    assert (set_req.root.key.integration, set_req.root.key.kind, set_req.root.key.external_id) == (
+        "shared",
+        "workspace",
+        repo_id,
+    )
+
+    abs_resolve, _ = _invoke(
+        monkeypatch,
+        _descriptor(),
+        ["scope", "resolve", "--integration", "codex", "--cwd", str(sub)],
+    )
+    tilde_resolve, _ = _invoke(
+        monkeypatch,
+        _descriptor(),
+        ["scope", "resolve", "--integration", "codex", "--cwd", tilde_sub],
+    )
+    abs_req = abs_resolve.calls[0]
+    tilde_req = tilde_resolve.calls[0]
+    assert isinstance(abs_req, ResolveScopeBindingRequest)
+    assert isinstance(tilde_req, ResolveScopeBindingRequest)
+    assert [(k.integration, k.external_id) for k in tilde_req.binding_keys] == [
+        (k.integration, k.external_id) for k in abs_req.binding_keys
+    ]
+    assert abs_req.binding_keys[0].integration == "shared"
+    assert abs_req.binding_keys[0].external_id == repo_id
+
+    clear_client, _ = _invoke(
+        monkeypatch,
+        ClearScopeBindingResponse(cleared=True),
+        ["scope", "binding", "clear", "--cwd", tilde_sub, "--integration", "codex"],
+    )
+    clear_calls = [call for call in clear_client.calls if isinstance(call, ClearScopeBindingRequest)]
+    assert clear_calls[0].key.integration == "shared"
+    assert clear_calls[0].key.external_id == repo_id
+    assert clear_calls[1].key.integration == "codex"
+    assert clear_calls[1].key.external_id == hashlib.sha256(os.fsencode(repo.resolve())).hexdigest()
+
+
 def test_scope_resolve_rejects_unknown_workspace_rules(monkeypatch: pytest.MonkeyPatch) -> None:
     client = _recording_type(_descriptor())()
     monkeypatch.setattr(client_cli, "PowerContextClient", lambda *_args, **_kwargs: client)

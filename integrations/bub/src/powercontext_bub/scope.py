@@ -53,6 +53,8 @@ def workspace_binding_keys(workspace: str | Path | None) -> list[ScopeBindingKey
 
 
 def _shared_workspace_key(workspace: str | Path) -> ScopeBindingKey | None:
+    if not workspace:
+        return None
     identity = workspace_identity(str(Path(workspace).expanduser()))
     if identity is None:
         return None
