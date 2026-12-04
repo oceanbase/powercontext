@@ -79,9 +79,7 @@ invitation on one Server, and Mei can accept it on the other.
 
 # Reference-level explanation
 
-## Organization model, Scope ownership, and data invariants
-
-### Entities and Scope allocation
+## Organization model and Scope ownership
 
 | Level | Scope allocation | Purpose |
 | --- | --- | --- |
@@ -101,21 +99,6 @@ PowerContext Server
 Dedicated Scopes for teams, projects, and active members are newly allocated through the existing Scope creation flow.
 The first version does not claim existing standalone Scopes, and a Scope can belong to only one entity. A Scope is
 published together with its ownership record; a Scope whose creation is incomplete stays out of all discovery endpoints.
-
-### Logical data model and invariants
-
-The table below defines the logical entities and invariants required in the first version. Storage implementations may
-choose physical table layouts, column types, auxiliary columns, indexes, and Scope-ownership lookup structures as long
-as these invariants and external semantics hold. IDs are opaque strings, and timestamps use UTC.
-
-| Entity | Core fields and states | Key invariants |
-| --- | --- | --- |
-| Organization | `org_id, slug, name, state, creator_id`; states: `initializing / active / removed` | `org_id` and `slug` are unique. At most one organization per logical database in the first version. Created when the first account redeems a code with no organization association. |
-| Account | `account_id, invited_email, name, token_digest` | `account_id` maps to Server `PrincipalRef`. For self-service accounts, the invited email and Bearer token digest are each unique. |
-| Member | `member_id, org_id, account_id?, invite_email, kind, state, team_id?, personal_scope_id?`; kinds: `admin / collaborator`; states: `invited / active / rejected / expired` | `(org_id, account_id)` is unique once bound. An active member must have a bound account and a unique `personal_scope_id`. A non-null `team_id` must belong to the same organization. `account_id` is not limited to local self-service accounts so external identity providers remain compatible. |
-| Invitation | `invitation_id, code, email, org_id?, member_id?, org_name?, org_slug?, member_kind` | `code` is unique with a 7-day lifetime. Organization association is fixed at issuance. An unassociated code carries the future organization's name and slug and keeps a null `org_id` after redemption. An associated code points to the target organization and member invitation. |
-| Team | `org_id, team_id, name, scope_id` | `team_id` is unique within the organization; `scope_id` is globally unique. |
-| Project | `org_id, project_id, name, scope_id` | Owned directly by the organization with no team ID. `project_id` is unique within the organization; `scope_id` is globally unique. Project participation reuses existing direct user role bindings on the project Scope instead of a separate project-member table. |
 
 ## Registration, invitations, and credential rotation
 
@@ -285,6 +268,22 @@ organization, member, team, or pending invitation addressed to the caller. Confl
 redeeming an unassociated bootstrap code when an organization already exists, re-inviting an active member, registering
 an account that already exists, or rotating to a digest that matches the current token, another account's token, or a
 known deployment credential.
+
+## New tables and schema
+
+The first version adds the following 7 tables in one shared database migration without altering existing tables. IDs are
+opaque strings, timestamps use UTC RFC 3339 strings, and columns are non-null by default (`?` marks nullable columns).
+SQLite and OceanBase (MySQL-compatible mode) map the physical column types respectively.
+
+| Table | Columns | Keys, indexes, and constraints |
+| --- | --- | --- |
+| `pc_organizations` | `org_id, singleton, deployment_id, invitation_key_id, slug, name, state, creator_id, created_at, updated_at` | Primary key `org_id`; unique `slug`; unique `singleton` checked to equal `1` (at most one organization row per database in v1); `state` in `initializing / active / removed`; stores `deployment_id` and `invitation_key_id` for cross-replica consistency checks. |
+| `pc_organization_accounts` | `account_id, invited_email, name, token_digest, created_at` | Primary key `account_id` (maps to Server `PrincipalRef`); unique `invited_email` and unique `token_digest` (SHA-256 hex digest). Stores only self-service accounts created with an invitation code. |
+| `pc_organization_members` | `member_id, org_id, account_id?, invite_email, kind, state, invited_at?, created_at, updated_at, team_id?, personal_scope_id?` | Primary key `member_id`; foreign keys `org_id -> pc_organizations(org_id)`, `(org_id, team_id) -> pc_teams(org_id, team_id)`, `personal_scope_id -> pc_scopes(scope_id)`; unique `(org_id, account_id)` and unique `personal_scope_id`; indexes on `account_id`, `(org_id, invite_email)`, and `(org_id, team_id)`; checks `kind` in `admin / collaborator`, `state` in `invited / active / rejected / expired`, and non-null `account_id` and `personal_scope_id` whenever `state = 'active'`. `account_id` has no foreign key to `pc_organization_accounts` so external identity provider accounts remain compatible. |
+| `pc_invitation_codes` | `invitation_id, code, email, org_id?, member_id?, org_name?, org_slug?, member_kind, expire_seconds, created_at, used_at?, deleted_at?` | Primary key `invitation_id`; unique `code` (SHA-256 digest of the issued code); nullable foreign key `org_id -> pc_organizations(org_id)`; index on `(org_id, member_id)`; checks that bootstrap and organization codes are mutually exclusive (a bootstrap code has null `org_id`, non-null `org_name` and `org_slug`, and `member_kind = 'admin'`, and keeps null `org_id` after redemption; an organization code has non-null `org_id` and `member_id` with null `org_name` and `org_slug`), and requires non-null `member_id` once consumed. `member_id` has no foreign key so consumption receipts survive member removal. |
+| `pc_teams` | `org_id, team_id, name, scope_id` | Primary key `(org_id, team_id)`; unique `scope_id`; foreign keys `org_id -> pc_organizations(org_id)` and `scope_id -> pc_scopes(scope_id)`. |
+| `pc_projects` | `org_id, project_id, name, scope_id` | Primary key `(org_id, project_id)`; unique `scope_id`; foreign keys `org_id -> pc_organizations(org_id)` and `scope_id -> pc_scopes(scope_id)`. Stores no `team_id`; project participation reuses existing Scope Access bindings. |
+| `pc_organization_scope_owners` | `scope_id, org_id, owner_kind, owner_id` | Primary key `scope_id`; unique `(org_id, owner_kind, owner_id)`; foreign keys `scope_id -> pc_scopes(scope_id)` and `org_id -> pc_organizations(org_id)`; checks `owner_kind` in `team / project / personal`. Written in the same transaction as managed Scope allocation so each Scope belongs to at most one organization entity, and used directly by data-plane authorization, background processing, and portable archives to verify ownership. |
 
 ## Authentication, permissions, and memory access
 

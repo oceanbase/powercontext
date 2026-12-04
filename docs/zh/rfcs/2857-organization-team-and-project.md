@@ -71,9 +71,7 @@ Organization
 
 # Reference-level explanation
 
-## 组织模型、Scope 归属与数据不变量
-
-### 实体与 Scope 分配
+## 组织模型与 Scope 归属
 
 | 层级 | Scope 分配 | 用途 |
 | --- | --- | --- |
@@ -92,20 +90,6 @@ PowerContext Server
 
 团队、项目和活跃成员的专属 Scope 均通过现有 Scope 创建流程新分配，首版不接管已有独立 Scope，同一个
 Scope 不能同时归属多个对象。Scope 与归属记录一起发布，创建未完成的 Scope 不出现在任何发现入口。
-
-### 逻辑数据模型与不变量
-
-下表定义首版需要满足的逻辑实体和不变量。物理表结构、列类型、辅助列、索引和归属检索结构由存储层自行实现，
-只要保证这些不变量和外部语义即可。所有 ID 为不透明字符串，时间戳使用 UTC。
-
-| 实体 | 核心属性与状态 | 关键不变量 |
-| --- | --- | --- |
-| Organization | `org_id, slug, name, state, creator_id`；状态为 `initializing / active / removed` | `org_id` 与 `slug` 唯一；首版每个逻辑库最多一个组织；由首次兑换未关联邀请码的账号创建。 |
-| Account | `account_id, invited_email, name, token_digest` | `account_id` 对应 Server `PrincipalRef`；自助开户账号的受邀邮箱与 Bearer 凭据摘要各自唯一。 |
-| Member | `member_id, org_id, account_id?, invite_email, kind, state, team_id?, personal_scope_id?`；角色为 `admin / collaborator`，状态为 `invited / active / rejected / expired` | 绑定账号后 `(org_id, account_id)` 唯一；活跃成员必须绑定账号和唯一的 `personal_scope_id`；`team_id` 非空时须属于同一组织；`account_id` 不要求只指向本地自助账号，以兼容外部身份提供方。 |
-| Invitation | `invitation_id, code, email, org_id?, member_id?, org_name?, org_slug?, member_kind` | 邀请码唯一，7 天有效，组织关联在签发时确定；未关联码携带待建组织的名称与 slug，兑换后仍保持空的 `org_id`；关联码指向目标组织及成员邀请。 |
-| Team | `org_id, team_id, name, scope_id` | 组织内 `team_id` 唯一，`scope_id` 全局唯一。 |
-| Project | `org_id, project_id, name, scope_id` | 直接归组织，不保存团队 ID；组织内 `project_id` 唯一，`scope_id` 全局唯一；项目参与直接复用现有 Scope Access 的用户角色绑定，不单设项目成员表。 |
 
 ## 注册、邀请与凭据轮替
 
@@ -254,6 +238,21 @@ JSON 使用小写下划线字段名，时间戳使用 RFC 3339 字符串。对�
 已撤销返回 `403`，目标组织、成员、团队或待处理邀请不存在返回 `404`。以下冲突返回 `409`：库中已有组织时
 签发或首次兑换未关联引导码、重复邀请活跃成员、注册已有账号、或凭据轮替时新摘要与当前 Token、其他账号
 Token 或部署已知凭据冲突。
+
+## 新增表与表结构
+
+首版通过一次共享数据库迁移新增以下 7 张表，不修改既有表结构。ID 为不透明字符串，时间戳使用 UTC
+RFC 3339 字符串；列默认非空，`?` 表示可空。物理类型由 SQLite 与 OceanBase（MySQL 兼容模式）各自映射。
+
+| 表 | 列 | 键、索引与约束 |
+| --- | --- | --- |
+| `pc_organizations` | `org_id, singleton, deployment_id, invitation_key_id, slug, name, state, creator_id, created_at, updated_at` | 主键 `org_id`；`slug` 唯一；`singleton` 唯一且约束为 `1`（首版每库最多一条组织记录）；`state` 为 `initializing / active / removed`；记录 `deployment_id` 与 `invitation_key_id` 供多副本校验一致性。 |
+| `pc_organization_accounts` | `account_id, invited_email, name, token_digest, created_at` | 主键 `account_id`（对应 Server `PrincipalRef`）；`invited_email` 与 `token_digest`（SHA-256 十六进制摘要）各自唯一。仅存放通过邀请码自助开户的账号。 |
+| `pc_organization_members` | `member_id, org_id, account_id?, invite_email, kind, state, invited_at?, created_at, updated_at, team_id?, personal_scope_id?` | 主键 `member_id`；外键 `org_id -> pc_organizations(org_id)`、`(org_id, team_id) -> pc_teams(org_id, team_id)`、`personal_scope_id -> pc_scopes(scope_id)`；`(org_id, account_id)` 唯一、`personal_scope_id` 唯一；索引 `account_id`、`(org_id, invite_email)`、`(org_id, team_id)`；约束 `kind` 为 `admin / collaborator`、`state` 为 `invited / active / rejected / expired`，且 `state = 'active'` 时 `account_id` 与 `personal_scope_id` 均非空。`account_id` 不建指向 `pc_organization_accounts` 的外键，以兼容外部身份提供方账号。 |
+| `pc_invitation_codes` | `invitation_id, code, email, org_id?, member_id?, org_name?, org_slug?, member_kind, expire_seconds, created_at, used_at?, deleted_at?` | 主键 `invitation_id`；`code`（邀请码 SHA-256 摘要）唯一；可空外键 `org_id -> pc_organizations(org_id)`；索引 `(org_id, member_id)`；约束两类邀请互斥（空库引导码 `org_id` 为空、`org_name`/`org_slug` 非空且 `member_kind = 'admin'`，兑换后仍保持空的 `org_id`；组织邀请码 `org_id`/`member_id` 非空且 `org_name`/`org_slug` 为空），已消费时 `member_id` 必非空。`member_id` 不建外键，便于成员移除后保留消费回执。 |
+| `pc_teams` | `org_id, team_id, name, scope_id` | 主键 `(org_id, team_id)`；`scope_id` 唯一；外键 `org_id -> pc_organizations(org_id)`、`scope_id -> pc_scopes(scope_id)`。 |
+| `pc_projects` | `org_id, project_id, name, scope_id` | 主键 `(org_id, project_id)`；`scope_id` 唯一；外键 `org_id -> pc_organizations(org_id)`、`scope_id -> pc_scopes(scope_id)`。不存 `team_id`，项目成员关系直接复用现有 Scope Access 绑定。 |
+| `pc_organization_scope_owners` | `scope_id, org_id, owner_kind, owner_id` | 主键 `scope_id`；`(org_id, owner_kind, owner_id)` 唯一；外键 `scope_id -> pc_scopes(scope_id)`、`org_id -> pc_organizations(org_id)`；约束 `owner_kind` 为 `team / project / personal`。在分配受管 Scope 时同事务写入，保证同一 Scope 只能归属一个组织对象，并供数据面授权、后台任务与便携归档直接校验归属。 |
 
 ## 认证、权限与记忆访问
 
