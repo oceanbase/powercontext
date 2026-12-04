@@ -253,7 +253,10 @@ export function LocalServiceDeploymentDialog({
   connectionPending: boolean;
   getGeneration: () => number | undefined;
   captureRestartRecovery?: (endpoint: string) => RestoreScope | undefined;
-  connect: (generation: number) => Promise<void>;
+  connect: (
+    generation: number,
+    installationOperationId?: string,
+  ) => Promise<void>;
   onVerified: () => void;
   returnFocus?: () => HTMLElement | null;
   onServiceChanged: () => void;
@@ -322,14 +325,17 @@ export function LocalServiceDeploymentDialog({
     showPlan(await opsApi.preflight(input), !!input.resume);
   }
 
-  async function verify(expectedGeneration: number | undefined) {
+  async function verify(
+    expectedGeneration: number | undefined,
+    installationOperationId?: string,
+  ) {
     if (expectedGeneration === undefined) {
       setPhase({ kind: "connect_error", error: { code: "stale_context" } });
       return;
     }
     setPhase({ kind: "connecting" });
     try {
-      await connect(expectedGeneration);
+      await connect(expectedGeneration, installationOperationId);
       if (!mounted.current) return;
       if (visible.current) onVerified();
       else setPhase({ kind: "complete" });
@@ -516,7 +522,11 @@ export function LocalServiceDeploymentDialog({
       onServiceChanged();
       if (reply.outcome === "succeeded") {
         if (!setup) await completeOperation(restoreScope);
-        else if (visible.current) await verify(generation);
+        else if (visible.current)
+          await verify(
+            generation,
+            plan.operation === "install" ? reply.operationId : undefined,
+          );
         else setPhase({ kind: "connect" });
       } else if (reply.outcome === "rejected") {
         fail(outcomeCode(reply));

@@ -1291,6 +1291,37 @@ fn local_qualification_is_bound_to_the_pinned_catalog_and_observed_resource_dige
             .unwrap(),
         ("qualified-profile-a".into(), "1.4.2".into())
     );
+    let operation_id = Uuid::new_v4().to_string();
+    let endpoint = "http://127.0.0.1:8000";
+    let installed: OpsComponents = serde_json::from_value(json!({
+        "resourceId": "resource-a", "resourceDigest": digest,
+        "managerOwnership": "owned", "manager": "active", "registration": "installed",
+        "definition": "current", "configuration": "valid", "liveness": "live",
+        "readiness": "verified_during_operation", "resources": "present",
+        "installationId": "personal-a", "endpoint": endpoint
+    }))
+    .unwrap();
+    *host.0.install_handoff.lock().unwrap() = Some(InstallHandoff {
+        approval_id: Uuid::new_v4().to_string(),
+        verified: Some(VerifiedInstall {
+            operation_id: operation_id.clone(),
+            confirmed_at: Instant::now(),
+            components: installed,
+        }),
+    });
+    assert_eq!(
+        host.connection_target(&qualifications, Some(&operation_id))
+            .unwrap(),
+        (
+            endpoint.into(),
+            "qualified-profile-a".into(),
+            "1.4.2".into()
+        )
+    );
+    assert!(
+        host.connection_target(&qualifications, Some(&operation_id))
+            .is_err()
+    );
     qualifications[0].artifact_sha256 = "f".repeat(64);
     assert!(matches!(
         host.0

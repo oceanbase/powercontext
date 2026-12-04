@@ -159,7 +159,10 @@ test("shows approved installation progress and retries only the default space ha
     await screen.findByText("Could not open the default memory space"),
   ).toBeTruthy();
   await user.click(screen.getByRole("button", { name: "Retry connection" }));
-  expect(connect.mock.calls).toEqual([[7], [7]]);
+  expect(connect.mock.calls).toEqual([
+    [7, reference.operationId],
+    [7, undefined],
+  ]);
   expect(mocks.apply).toHaveBeenCalledExactlyOnceWith({
     approvalId: plan.approvalId,
     planId: plan.planId,
@@ -206,7 +209,7 @@ test("reopening with an interrupted installation reviews and resumes the retaine
     approvalId: plan.approvalId,
     planId: plan.planId,
   });
-  expect(connect).toHaveBeenCalledExactlyOnceWith(7);
+  expect(connect).toHaveBeenCalledExactlyOnceWith(7, reference.operationId);
 });
 
 test("closing while installation runs keeps the result available without switching context", async () => {
@@ -261,6 +264,6 @@ test("closing while installation runs keeps the result available without switchi
   await user.click(
     screen.getByRole("button", { name: "Verify and open default space" }),
   );
-  expect(connect).toHaveBeenCalledExactlyOnceWith(7);
+  expect(connect).toHaveBeenCalledExactlyOnceWith(7, undefined);
   expect(mocks.apply).toHaveBeenCalledOnce();
 });

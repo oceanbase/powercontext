@@ -329,10 +329,15 @@ export function App() {
     setPage("home");
     setMenu(false);
   }
-  async function connectManagedLocalService(generation: number) {
+  async function connectManagedLocalService(
+    generation: number,
+    installationOperationId?: string,
+  ) {
     connectionPending(true);
     try {
-      if (!receiveState(await opsApi.connect(generation)))
+      if (
+        !receiveState(await opsApi.connect(generation, installationOperationId))
+      )
         throw { code: "stale_context" };
     } catch (error) {
       await refreshConnectionState(receiveState);
