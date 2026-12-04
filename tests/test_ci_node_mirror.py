@@ -94,6 +94,8 @@ def test_official_installer_uses_direct_mirror_and_keeps_version_and_flags(insta
         ("npm", "npm error code ECONNRESET"),
         ("pnpm", "ERR_PNPM_FETCH_503 GET mirror failed"),
         ("pnpm", "[ERROR] fetch failed\nTypeError: fetch failed\n    at Object.processResponse (pnpm.mjs:82959:22)"),
+        ("pnpm", "[ERR_PNPM_BROKEN_METADATA_JSON] The operation was aborted due to timeout"),
+        ("pnpm", "\x1b[31mERR_PNPM_BROKEN_METADATA_JSON\x1b[0m  The operation was aborted due to timeout"),
     ],
 )
 def test_registry_failure_falls_back_to_official_source(installer, manager, error):
@@ -104,13 +106,39 @@ def test_registry_failure_falls_back_to_official_source(installer, manager, erro
     assert "--registry=https://registry.npmjs.org/" in calls[1]["args"]
 
 
-def test_official_fallback_failure_is_returned_without_another_retry(installer):
+@pytest.mark.parametrize(
+    "manager,error",
+    [
+        ("npm", "npm error code ECONNRESET"),
+        ("pnpm", "[ERR_PNPM_BROKEN_METADATA_JSON] The operation was aborted due to timeout"),
+    ],
+)
+def test_official_fallback_failure_is_returned_without_another_retry(installer, manager, error):
     result, calls = installer(
-        "npm", "install", env={"TEST_ERROR": "npm error code ECONNRESET", "TEST_OFFICIAL_ERROR": "npm error code E404"}
+        manager, "install", env={"TEST_ERROR": error, "TEST_OFFICIAL_ERROR": "official registry unavailable"}
     )
     assert result.returncode == 7
     assert len(calls) == 2
-    assert "npm error code E404" in result.stderr
+    assert "official registry unavailable" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        "[ERR_PNPM_BROKEN_METADATA_JSON] Unexpected token 't', \"timeout\" is not valid JSON",
+        "[WARN] The operation was aborted due to timeout; retrying\n"
+        "[ERR_PNPM_BROKEN_METADATA_JSON] Unexpected end of JSON input",
+        "[ERR_PNPM_BROKEN_METADATA_JSON] The operation was aborted due to timeout\n"
+        "ERR_PNPM_PEER_DEP_ISSUES unmet peers",
+        "[ERR_PNPM_BROKEN_METADATA_JSON] The operation was aborted",
+        "[ERR_PNPM_BROKEN_METADATA_JSON] The operation was aborted due to timeout\n"
+        "ELIFECYCLE Command failed with exit code 1.",
+    ],
+)
+def test_pnpm_metadata_and_policy_errors_are_not_retried(installer, error):
+    result, calls = installer("pnpm", "install", "--frozen-lockfile", env={"TEST_ERROR": error})
+    assert result.returncode == 1
+    assert len(calls) == 1
 
 
 @pytest.mark.parametrize(

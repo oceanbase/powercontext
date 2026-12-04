@@ -59,16 +59,19 @@ export default async function Page({ params }: Props) {
           ← {zh ? '全部贡献者' : 'All contributors'}
         </Link>
         <div className={styles.cardBlock}>
-          <Card person={p} lang={lang} share />
+          <Card person={p} lang={lang} share interactive3d />
         </div>
         <div className={styles.profileHead}>
           <div>
+            <p className={styles.eyebrow}>
+              No. {p.serial}
+              {p.role === 'Maintainer' && <span className={styles.tag}>Maintainer</span>}
+            </p>
             <h1>{p.login}</h1>
-            <small>No. {p.serial}</small>
           </div>
-          {p.github && <a href={'https://github.com/' + encodeURIComponent(p.login)}>GitHub</a>}
+          {p.github && <a href={'https://github.com/' + encodeURIComponent(p.login)}>GitHub ↗</a>}
         </div>
-        <p>
+        <p className={styles.summary}>
           {p.nickname[lang]} · {zh ? '首次贡献' : 'Since'} {p.since}
         </p>
         <h2 id="history">{zh ? '贡献记录' : 'Contributions'}</h2>
