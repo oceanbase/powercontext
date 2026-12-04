@@ -133,6 +133,10 @@ pub struct ContextCheckResult {
     /// 仅 allow 有：不透明绑定字符串。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub binding: Option<String>,
+    /// 仅保护模式为 disabled 时的 before_send allow 为 true：许可执行器在这次请求的响应到达时就把它转发给
+    /// 调用方。完整响应仍要用这次请求的 binding 过 before_release。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub early_release: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

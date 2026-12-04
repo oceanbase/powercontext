@@ -129,6 +129,10 @@ pub struct CallEvidence {
     /// not prepared, injected, replayed or captured as a conversation turn.
     #[serde(default)]
     pub internal: bool,
+    /// With Core's permission, the response was handed to the client while it arrived. `terminal` and the
+    /// release timestamps then describe the release record made after delivery, not a gate before it.
+    #[serde(default)]
+    pub early_release: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

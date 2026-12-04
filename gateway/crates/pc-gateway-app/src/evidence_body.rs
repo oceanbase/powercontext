@@ -17,6 +17,7 @@ use axum::body::{Body, Bytes};
 use http_body::{Body as HttpBody, Frame, SizeHint};
 use pc_gateway_core::ExecutionObservation;
 use pc_gateway_evidence::{DeliveryBoundary, DeliveryEvidence, EvidenceSink};
+use pc_gateway_protocol::{first_model_content_offset, OutputProtocol};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -25,12 +26,25 @@ use std::task::{Context, Poll};
 #[derive(Clone, Copy)]
 pub(crate) struct FirstContentOffset(pub(crate) Option<usize>);
 
+/// Where the first model content of the outgoing body is.
+pub(crate) enum FirstContent {
+    /// Located in the complete body before handoff.
+    At(Option<usize>),
+    /// The body is forwarded while it arrives; locate it in the SSE frames as they pass.
+    Arriving(OutputProtocol),
+}
+
+/// A forwarded body is searched for its first model content only this far.
+const LOCATE_LIMIT: usize = 256 * 1024;
+
 pub(crate) struct EvidenceBody {
     body: Body,
     observation: ExecutionObservation,
     sink: Arc<dyn EvidenceSink>,
     first: bool,
     first_content: Option<usize>,
+    /// Frames seen so far of a body whose first model content is not located yet.
+    arriving: Option<(OutputProtocol, Vec<u8>)>,
     body_bytes: usize,
     completed: bool,
 }
@@ -40,14 +54,19 @@ impl EvidenceBody {
         body: Body,
         observation: ExecutionObservation,
         sink: Arc<dyn EvidenceSink>,
-        first_content: Option<usize>,
+        first_content: FirstContent,
     ) -> Body {
+        let (first_content, arriving) = match first_content {
+            FirstContent::At(offset) => (offset, None),
+            FirstContent::Arriving(protocol) => (None, Some((protocol, Vec::new()))),
+        };
         let wrapper = Self {
             body,
             observation,
             sink,
             first: false,
             first_content,
+            arriving,
             body_bytes: 0,
             completed: false,
         };
@@ -84,6 +103,21 @@ impl HttpBody for EvidenceBody {
                     self.record(DeliveryBoundary::FirstBodyFrame);
                 }
                 self.body_bytes = self.body_bytes.saturating_add(data.len());
+                let located = self.arriving.as_mut().map(|(protocol, seen)| {
+                    seen.extend_from_slice(data);
+                    // Only complete events count, so the content found lies within the frames already polled.
+                    first_model_content_offset(seen, *protocol, true).is_some()
+                        || seen.len() > LOCATE_LIMIT
+                });
+                if located == Some(true) {
+                    let within = self
+                        .arriving
+                        .take()
+                        .is_some_and(|(_, seen)| seen.len() <= LOCATE_LIMIT);
+                    if within {
+                        self.record(DeliveryBoundary::FirstModelContent);
+                    }
+                }
                 if self
                     .first_content
                     .is_some_and(|offset| offset < self.body_bytes)
@@ -123,7 +157,6 @@ mod tests {
     use http_body_util::BodyExt;
     use pc_gateway_core::RequestControl;
     use pc_gateway_evidence::{BufferedEvidenceSink, EvidenceEvent};
-    use pc_gateway_protocol::{first_model_content_offset, OutputProtocol};
     use std::collections::VecDeque;
     use std::convert::Infallible;
 
@@ -165,7 +198,7 @@ mod tests {
             Body::new(Frames(bytes.into())),
             control.observation(),
             sink,
-            offset,
+            FirstContent::At(offset),
         )
     }
 

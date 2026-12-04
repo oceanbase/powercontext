@@ -25,7 +25,8 @@ use std::time::{Duration, Instant};
 /// - 连接失败/请求构造失败 → 确定性 NotSent（可重试）；
 /// - 发送后连接丢失、超时、解码中断 → Indeterminate（不自动重发）；
 /// - 流式接收：逐块读入（计量首字节延迟、字节数受 `max_buffer_bytes` 上限），
-///   strict 语义不变——完整缓冲后仍需过 before_release 才释放。
+///   strict 语义不变——完整缓冲后仍需过 before_release 才释放；
+/// - 发送带有 [`crate::LiveOutput`] 时，原样交付的 200 SSE 响应在逐块读入的同时交给它，并照常缓冲。
 #[derive(Debug, Clone)]
 pub struct ReqwestTransport {
     client: reqwest::Client,
@@ -105,6 +106,9 @@ impl Transport for ReqwestTransport {
             if !has_content_type {
                 req = req.header("content-type", "application/json");
             }
+            let live = send.live;
+            let converts_response = self.codeassist_chat
+                || (self.subscription_responses_sse && send.target_url.ends_with("/responses"));
             let start = Instant::now();
             let resp = match req.body(send.payload).send().await {
                 Err(e) => {
@@ -143,6 +147,16 @@ impl Transport for ReqwestTransport {
             let mut body: Vec<u8> = Vec::with_capacity(16 * 1024);
             let mut first_byte: Option<u64> = None;
             let mut stream = resp.bytes_stream();
+            // 调用方拿到的必须就是上游的字节：非 200、非 SSE 或要转换的响应不提前交付。
+            let live = live.filter(|_| {
+                status == 200
+                    && !converts_response
+                    && content_type
+                        .split(';')
+                        .next()
+                        .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"))
+            });
+            let mut overflowed = false;
             loop {
                 match next_chunk(&mut stream).await {
                     None => break,
@@ -157,17 +171,40 @@ impl Transport for ReqwestTransport {
                         if !chunk.is_empty() && first_byte.is_none() {
                             first_byte = Some(start.elapsed().as_millis() as u64);
                         }
-                        if chunk.len() > self.max_buffer_bytes.saturating_sub(body.len()) {
-                            // 已送达且部分计费：不重发，向上标记不确定。
-                            return SendOutcome::IncompleteResponse {
-                                reason: SendIndeterminateReason::BufferLimitExceeded,
-                                status,
-                                response_first_byte_ms: first_byte,
-                            };
+                        if !overflowed
+                            && chunk.len() > self.max_buffer_bytes.saturating_sub(body.len())
+                        {
+                            if live.is_none() {
+                                // 已送达且部分计费：不重发，向上标记不确定。
+                                return SendOutcome::IncompleteResponse {
+                                    reason: SendIndeterminateReason::BufferLimitExceeded,
+                                    status,
+                                    response_first_byte_ms: first_byte,
+                                };
+                            }
+                            // 调用方已经收到前面的内容：继续交付到上游结束，只是不再缓冲，这次发送仍按超限返回。
+                            overflowed = true;
+                            body = Vec::new();
                         }
-                        body.extend_from_slice(&chunk);
+                        if !overflowed {
+                            body.extend_from_slice(&chunk);
+                        }
+                        if let Some(live) = &live {
+                            live.forward(&content_type, chunk).await;
+                        }
                     }
                 }
+            }
+            // 上游正文到此完整结束，接收端据此结束对调用方的响应。
+            if let Some(live) = live {
+                live.complete();
+            }
+            if overflowed {
+                return SendOutcome::IncompleteResponse {
+                    reason: SendIndeterminateReason::BufferLimitExceeded,
+                    status,
+                    response_first_byte_ms: first_byte,
+                };
             }
             let complete_ms = start.elapsed().as_millis() as u64;
             let upstream_body = Bytes::from(body);

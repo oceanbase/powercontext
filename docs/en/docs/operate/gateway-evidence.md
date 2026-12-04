@@ -140,7 +140,7 @@ and `RUST_LOG` filtering applies.
 ## Terminal and send facts
 
 The `call` record contains `terminal`, `sending`, `attempts`, `upstream_status`, normalized `usage`, optional
-`interruption`, `internal`, and timing fields. `internal` is true when the host marked the request with
+`interruption`, `internal`, `early_release`, and timing fields. `internal` is true when the host marked the request with
 `X-PowerContext-Turn: internal`; the request is still checked and forwarded, but it is never prepared, injected,
 replayed or captured as a turn. Terminal values are `release_authorized`, `blocked`, `withheld`,
 `send_indeterminate`, `not_sent`, `gate_paused`, `degraded`, `admission_expired`, and `abandoned`.
@@ -159,6 +159,13 @@ observations at destruction; the shared execution terminal identifies a confirme
 cancellation authority or timer. Cancellation during transport remains `possibly_sent`, with unknown usage,
 never `not_sent`.
 
+`early_release` is true when the gateway, with Core's permission, forwarded the reply to the client while it arrived
+(see [Streamed replies](deploy-server.md#streamed-replies)). For such a call, `terminal`, `release_decision_ms` and
+`release_authorized_ms` describe the release record and capture made after the client had the reply, not a gate
+before delivery: a terminal other than `release_authorized` means the turn was not captured, not that the reply was
+withheld from the client. `delivery` records show what was handed to the framework. The field is false for every
+call that was released only when complete.
+
 Each `attempt` contains `attempt`, `outcome`, `started_ms`, `duration_ms`, `upstream_status`, normalized `usage`,
 `response_first_byte_ms`, and `response_complete_ms`. Outcomes are `possibly_sent` (interrupted pending send),
 `delivered`, `upstream_error` (complete HTTP response with status >= 400), `connect_refused`, `rejected_locally`,
@@ -169,7 +176,8 @@ both waiting for response headers and timing out while reading the body, includi
 usage survives decoding/release failures. A dropped pending transport cannot provide its private partial observations.
 A response-buffer overflow produces a `withheld` call with `possibly_sent`, one `buffer_limit_exceeded` attempt,
 unknown usage/completion, and any observed status/first-byte timing. It releases no response prefix and does not retry,
-including degraded passthrough. This preserves the capacity-limit decision separately from possible billing.
+including degraded passthrough; with `early_release`, the reply was forwarded to its end and only the capture and
+release record are missing. This preserves the capacity-limit decision separately from possible billing.
 
 ## Usage mapping
 
@@ -205,7 +213,7 @@ All durations are monotonic milliseconds, truncated to integers. Null means unav
 | Attempt `started_ms` | Request-control creation to transport handoff |
 | Attempt `duration_ms` | Handoff to transport result or future destruction |
 | `response_first_byte_ms` | Transport send start, **before** awaiting headers, to first nonempty HTTP body chunk |
-| `response_complete_ms` | Same transport origin to complete buffered response |
+| `response_complete_ms` | Same transport origin to complete buffered response; a forwarded reply is buffered too |
 | `upstream_ttft_ms` | Always null: HTTP JSON/SSE bytes do not establish a model's first token |
 | `release_decision_ms` | Request-control creation to before-release check result, including error/refusal |
 | `release_authorized_ms` | Request-control creation to validated, unexpired release after optional capture |
@@ -218,13 +226,15 @@ A `delivery` record reports `framework_handoff` when the released/degraded body 
 `first_body_frame` when the framework first polls a nonempty data frame, `first_model_content` when it polls
 the frame containing the first encoded byte of recognized model output, `body_completed` when the wrapped body
 reports completion, or `body_dropped` if dropped before observed completion. Strict release authorization precedes
-framework handoff and both first-frame/content observations. A degraded response has no release authorization timestamp.
+framework handoff and both first-frame/content observations; with `early_release` it follows them. A degraded response has no release authorization timestamp.
 
 The content boundary recognizes nonempty assistant text, refusal strings, and function-call names/arguments in
 OpenAI Chat/Responses JSON and their supported SSE output, including Responses replay. It skips role-only, usage,
 reasoning, error and other control events. An item-added event containing an actual function name or output text
 can establish content; the event name alone cannot. The locator inspects the exact buffered outgoing body and passes
-only a byte offset to the observer. The observer counts polled data bytes across arbitrary frame splits; it neither
+only a byte offset to the observer. A reply forwarded under `early_release` has no complete body at handoff: the
+observer keeps the frames polled so far, up to 256 KiB, until a complete SSE event establishes content, reports the
+boundary with that frame, and then drops them. The observer counts polled data bytes across arbitrary frame splits; it neither
 retains content nor changes response bytes. This measures the frame containing the first **encoded** content byte,
 which can be a JSON escape, rather than waiting for a complete decoded character or SSE event.
 

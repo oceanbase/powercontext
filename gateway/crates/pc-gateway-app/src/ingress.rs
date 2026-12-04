@@ -267,6 +267,7 @@ pub async fn extract(
         return subscription_auth_failed();
     };
     let call = ManagedCall {
+        live: None,
         scope_id: scope_id.to_owned(),
         target_profile: state.upstream_profile.clone(),
         request: canonical,
@@ -454,7 +455,11 @@ async fn ingress_common(
     req: Request,
     format: Format,
 ) -> Response {
-    let control = match req.extensions().get::<crate::connection::ModelConnection>() {
+    let owner = req
+        .extensions()
+        .get::<crate::connection::ModelConnection>()
+        .cloned();
+    let control = match &owner {
         Some(owner) => owner.take_control(),
         None => RequestControl::new(
             tokio::time::Instant::now() + std::time::Duration::from_secs(180),
@@ -469,7 +474,14 @@ async fn ingress_common(
     let observation = control.observation();
     let cancellation = control.cancellation();
     let mut response = match lifecycle
-        .run(ingress_model(state.clone(), headers, req, format, control))
+        .run(ingress_model(
+            state.clone(),
+            headers,
+            req,
+            format,
+            control,
+            owner,
+        ))
         .await
     {
         Ok(response) => response,
@@ -482,10 +494,16 @@ async fn ingress_common(
         ),
     };
     if response.extensions().get::<ModelContent>().is_some() {
-        let first_content = response
-            .extensions()
-            .get::<FirstContentOffset>()
-            .and_then(|offset| offset.0);
+        let first_content = if response.extensions().get::<LiveContent>().is_some() {
+            crate::evidence_body::FirstContent::Arriving(protocol)
+        } else {
+            crate::evidence_body::FirstContent::At(
+                response
+                    .extensions()
+                    .get::<FirstContentOffset>()
+                    .and_then(|offset| offset.0),
+            )
+        };
         let (parts, body) = response.into_parts();
         response = Response::from_parts(
             parts,
@@ -513,6 +531,7 @@ async fn ingress_model(
     req: Request,
     format: Format,
     control: RequestControl,
+    owner: Option<crate::connection::ModelConnection>,
 ) -> Response {
     if let Some(rejected) = unauthorized(&state, &headers) {
         return rejected;
@@ -737,7 +756,8 @@ async fn ingress_model(
     if injection_enabled && !inject_context {
         tracing::warn!("context injection skipped: no conversation identity");
     }
-    let call = ManagedCall {
+    let mut call = ManagedCall {
+        live: None,
         scope_id: scope_id.to_owned(),
         target_profile: state.upstream_profile.clone(),
         request: canonical,
@@ -773,6 +793,47 @@ async fn ingress_model(
             },
         );
     }
+    // A streamed Chat reply that reaches the client unchanged can be forwarded while it arrives, when
+    // Core permits it for this request. The connection driver owns that execution: it ends the response
+    // with the upstream body and completes the release record and capture afterwards.
+    if let Some(owner) = owner.filter(|_| {
+        call.request.stream && matches!(format, Format::Chat) && subscription_kind.is_none()
+    }) {
+        let (output, mut reply) = pc_gateway_transport::LiveOutput::channel();
+        call.live = Some(output);
+        let (finished, outcome) = tokio::sync::oneshot::channel();
+        let execution = state.clone();
+        owner.own(async move {
+            let outcome = execution
+                .executor
+                .run_with_replay_identity(
+                    control,
+                    call,
+                    &renderer,
+                    execution.evidence.as_ref(),
+                    history_id.as_deref(),
+                )
+                .await;
+            let _ = finished.send(outcome);
+        });
+        return match reply.next().await {
+            Some(first) => live_response(owner, reply, first),
+            // Nothing was forwarded: the complete outcome decides the response, as on every other call.
+            None => match outcome.await {
+                Ok(outcome) => respond(outcome, OutputProtocol::OpenAiChat),
+                Err(_) => respond(
+                    ManagedOutcome::Stopped {
+                        reason: lifecycle
+                            .checkpoint()
+                            .err()
+                            .unwrap_or(pc_gateway_core::LifecycleStopReason::RequestCancelled),
+                        model_send: lifecycle.observation().snapshot().model_send,
+                    },
+                    OutputProtocol::OpenAiChat,
+                ),
+            },
+        };
+    }
     let outcome = state
         .executor
         .run_with_replay_identity(
@@ -793,6 +854,88 @@ async fn ingress_model(
             Format::Responses => OutputProtocol::OpenAiResponses,
         },
     )
+}
+
+/// 边到达边交付的 Chat SSE 响应。正文在上游正文结束时结束；上游中途停止时以错误结束，连接随之中断，
+/// 客户端不会把残缺的流当成完整回复。
+fn live_response(
+    owner: crate::connection::ModelConnection,
+    reply: pc_gateway_transport::LiveResponse,
+    first: bytes::Bytes,
+) -> Response {
+    let content_type = header::HeaderValue::from_str(reply.content_type().unwrap_or_default())
+        .unwrap_or(header::HeaderValue::from_static("text/event-stream"));
+    let mut response = (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, content_type)],
+        axum::body::Body::new(LiveBody {
+            first: Some(first),
+            reply,
+            framer: Default::default(),
+            owner,
+            ended: false,
+        }),
+    )
+        .into_response();
+    response.extensions_mut().insert(ModelContent);
+    response.extensions_mut().insert(LiveContent);
+    response
+}
+
+/// Marks a response whose body is forwarded while it arrives, so its first model content is located
+/// in the frames as they pass.
+#[derive(Clone, Copy)]
+pub(crate) struct LiveContent;
+
+struct LiveBody {
+    first: Option<bytes::Bytes>,
+    reply: pc_gateway_transport::LiveResponse,
+    framer: pc_gateway_protocol::SseFramer,
+    owner: crate::connection::ModelConnection,
+    ended: bool,
+}
+
+impl http_body::Body for LiveBody {
+    type Data = bytes::Bytes;
+    type Error = std::io::Error;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<http_body::Frame<bytes::Bytes>, Self::Error>>> {
+        use std::task::Poll;
+        if self.ended {
+            return Poll::Ready(None);
+        }
+        let chunk = match self.first.take() {
+            Some(first) => Some(first),
+            None => match self.reply.poll_next(cx) {
+                Poll::Ready(chunk) => chunk,
+                Poll::Pending => return Poll::Pending,
+            },
+        };
+        let Some(chunk) = chunk else {
+            self.ended = true;
+            if !self.reply.complete() {
+                return Poll::Ready(Some(Err(std::io::Error::other(
+                    "upstream response ended before completion",
+                ))));
+            }
+            self.owner.reply_complete();
+            return Poll::Ready(None);
+        };
+        // A client may close as soon as it reads the protocol end; from here on that is not a cancellation.
+        self.framer.push(&chunk);
+        if self
+            .framer
+            .take_events()
+            .iter()
+            .any(|event| event.data.as_ref() == b"[DONE]")
+        {
+            self.owner.reply_complete();
+        }
+        Poll::Ready(Some(Ok(http_body::Frame::data(chunk))))
+    }
 }
 
 /// 流式 Responses 客户端：把放行（或允许降级直通）后的完整响应重放为 Responses SSE 事件。
