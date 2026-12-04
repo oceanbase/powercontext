@@ -16,6 +16,7 @@
 
 /** Marks in `public/icons/platforms`, usable as `icon` in a page's front matter. */
 export const platformIcons = new Set([
+  'cindy',
   'claude-code',
   'codex',
   'deepseek',
