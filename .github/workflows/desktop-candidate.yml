@@ -56,12 +56,23 @@ jobs:
           - target: windows-x86_64
             runner: windows-2025
             triple: x86_64-pc-windows-msvc
+            optional: false
           - target: macos-arm64
             runner: macos-15
             triple: aarch64-apple-darwin
+            optional: false
           - target: macos-x86_64
             runner: macos-15-intel
             triple: x86_64-apple-darwin
+            optional: false
+          - target: linux-x86_64
+            runner: powercontext-ci-standard
+            triple: x86_64-unknown-linux-gnu
+            optional: true
+    # Linux is an advisory producer under #2112. Required Windows/macOS legs
+    # remain blocking, while a successful Linux leg is retained separately for
+    # optional candidate handoff.
+    continue-on-error: ${{ matrix.optional }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     defaults:
@@ -83,18 +94,34 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - uses: ./.github/actions/setup-uv
+        if: matrix.target == 'linux-x86_64'
+        with:
+          version: '0.13.5'
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        if: matrix.target != 'linux-x86_64'
         with:
           version: '0.13.5'
           enable-cache: true
       - name: Verify exact source and version before building
         run: |
-          uv sync --locked --no-dev --group resource-build --python 3.12 --no-build-package cryptography --no-build-package jieba
+          if [[ "$RESOURCE_TARGET" == linux-* ]]; then
+            python3 scripts/ci_python_mirror.py sync --locked --no-dev --group resource-build --python 3.12 --no-build-package cryptography --no-build-package jieba
+          else
+            uv sync --locked --no-dev --group resource-build --python 3.12 --no-build-package cryptography --no-build-package jieba
+          fi
           uv run --no-sync python scripts/desktop_candidate.py identity \
             --version "$DESKTOP_VERSION" --server-version "$SERVER_VERSION" --source-sha "$SOURCE_SHA" --server-source-sha "$SERVER_SOURCE_SHA"
       - name: Select pinned compiler for Intel resource production
         if: matrix.target == 'macos-x86_64'
         run: echo 'DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer' >> "$GITHUB_ENV"
+      - name: Install Linux Desktop dependencies
+        if: matrix.target == 'linux-x86_64'
+        uses: ./.github/actions/install-ubuntu-packages
+        with:
+          packages: >-
+            build-essential libayatana-appindicator3-dev libgtk-3-dev libsecret-1-dev
+            libssl-dev libwebkit2gtk-4.1-dev librsvg2-dev libxdo-dev pkg-config
       - name: Produce and smoke-test the pinned 09-C resources
         run: |
           uv run --no-sync python scripts/prepare_managed_resources.py \
@@ -112,26 +139,92 @@ jobs:
         run: |
           uv run --no-sync python scripts/desktop_candidate.py prepare --resources build/resources \
             --version "$DESKTOP_VERSION" --server-version "$SERVER_VERSION" --source-sha "$SOURCE_SHA" --server-source-sha "$SERVER_SOURCE_SHA"
-      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+      - uses: ./.github/actions/setup-mise
+        if: matrix.target == 'linux-x86_64'
         with:
           working_directory: desktop
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+        if: matrix.target != 'linux-x86_64'
+        with:
+          working_directory: desktop
+      - name: Install pinned Linux Rust toolchain
+        if: matrix.target == 'linux-x86_64'
+        uses: ./.github/actions/setup-rust-toolchain
+        with:
+          toolchain: '1.95.0'
       - name: Install pinned Rust target
-        run: rustup toolchain install "1.95.0-$RUST_TARGET" --profile minimal
+        if: matrix.target != 'linux-x86_64'
+        run: |
+          rustup toolchain install "1.95.0-$RUST_TARGET" --profile minimal
+      # Candidate packaging must start with an empty target directory; only
+      # restore Cargo downloads, never compilation output, on the Linux leg.
+      - name: Cache Linux Cargo downloads
+        id: linux-rust-cache
+        if: matrix.target == 'linux-x86_64'
+        uses: ./.github/actions/setup-rust-cache
+        with:
+          workspaces: ''
+          key: desktop-candidate-linux-downloads
+          cache-bin: false
+      - name: Fetch locked Linux Rust dependencies through the mirror
+        if: matrix.target == 'linux-x86_64'
+        uses: ./.github/actions/setup-cargo-mirror
+        with:
+          manifest-path: desktop/src-tauri/Cargo.toml
+          toolchain: '1.95.0'
+          target: ${{ matrix.triple }}
+      - name: Save Linux Cargo downloads
+        if: matrix.target == 'linux-x86_64' && steps.linux-rust-cache.outputs.cache-backend == 's3' && steps.linux-rust-cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/cache-save
+        with:
+          path: ${{ steps.linux-rust-cache.outputs.cache-path }}
+          key: ${{ steps.linux-rust-cache.outputs.cache-key }}
+      - name: Cache Linux pnpm dependencies
+        if: matrix.target == 'linux-x86_64'
+        uses: ./.github/actions/cache-pnpm
+        with:
+          working-directory: desktop
+          cache-dependency-glob: desktop/pnpm-lock.yaml
       - name: Build the unsigned product configuration
         working-directory: desktop
         run: |
-          pnpm install --frozen-lockfile
+          if [[ "$RESOURCE_TARGET" == linux-* ]]; then
+            node "$PC_CI_NODE_INSTALLER" pnpm install --frozen-lockfile
+          else
+            pnpm install --frozen-lockfile
+          fi
           # Fresh target directory, default product features and no signing secrets or updater artifacts.
           test ! -e src-tauri/target
-          pnpm tauri build --target "$RUST_TARGET" --ci --no-sign \
-            --config src-tauri/tauri.ops.conf.json --config .artifacts/candidate.conf.json -- --locked
+          if [[ "$RESOURCE_TARGET" == linux-* ]]; then
+            pnpm tauri build --target "$RUST_TARGET" --bundles deb --ci --no-sign \
+              --config src-tauri/tauri.ops.conf.json \
+              --config src-tauri/tauri.linux.conf.json \
+              --config .artifacts/candidate.conf.json -- --locked
+          else
+            pnpm tauri build --target "$RUST_TARGET" --ci --no-sign \
+              --config src-tauri/tauri.ops.conf.json --config .artifacts/candidate.conf.json -- --locked
+          fi
       - name: Verify the candidate app's macOS deployment target
         if: startsWith(matrix.target, 'macos-')
         working-directory: desktop
         run: python3 scripts/check_macos_deployment_target.py "src-tauri/target/$RUST_TARGET/release/bundle/macos"/*.app
+      - name: Verify optional Linux Debian package contract
+        if: matrix.target == 'linux-x86_64'
+        working-directory: .
+        run: |
+          packages=(desktop/src-tauri/target/$RUST_TARGET/release/bundle/deb/*.deb)
+          test "${#packages[@]}" -eq 1
+          uv run --no-sync python scripts/desktop_linux_package.py \
+            --package "${packages[0]}" \
+            --version "$DESKTOP_VERSION" \
+            --output build/linux-package-evidence.json
       - name: Collect the normal package and exact producer outputs
         run: |
-          uv run --no-sync python scripts/desktop_candidate.py stage \
+          stage_args=()
+          if [[ "$RESOURCE_TARGET" == linux-* ]]; then
+            stage_args+=(--package-evidence build/linux-package-evidence.json)
+          fi
+          uv run --no-sync python scripts/desktop_candidate.py stage "${stage_args[@]}" \
             --version "$DESKTOP_VERSION" --server-version "$SERVER_VERSION" --source-sha "$SOURCE_SHA" --server-source-sha "$SERVER_SOURCE_SHA" \
             --target "$RESOURCE_TARGET" --bundles "desktop/src-tauri/target/$RUST_TARGET/release/bundle" \
             --inputs build/resource-inputs --resources build/resources --smoke build/resource-smoke.json \
@@ -181,6 +274,11 @@ jobs:
         with:
           name: desktop-candidate-leg-macos-x86_64
           path: build/desktop-candidate/macos-x86_64
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: desktop-candidate-leg-linux-x86_64
+          path: build/desktop-candidate/linux-x86_64
+        continue-on-error: true
       - name: Validate required targets and freeze manifest
         run: |
           set -o pipefail
