@@ -1,6 +1,6 @@
 ---
 title: "RFC 2916: Unified Scope inheritance"
-description: "General parent-child Scope inheritance semantics, with existing operational Prompts and profile-generation enablement as the first supported types and explicit boundaries for other existing objects."
+description: "General parent-child Scope inheritance semantics, with operational Prompts, profile-generation enablement, and new Scope attributes, plus unified API, storage, and authorization boundaries."
 ---
 
 - Proposal Name: `scope_configuration_inheritance`
@@ -11,9 +11,9 @@ description: "General parent-child Scope inheritance semantics, with existing op
 
 Build consistent inheritance on existing Scope Parent relationships. Each participating type defines its inheritance unit. Local definitions win; otherwise, the nearest shared definition along the single-parent chain applies. Restoring inheritance removes the local selection. After a parent save, following descendants use the new value on their next new operation. Resolution returns provenance and revisions without copying parent objects, expanding data searches, or propagating roles and permissions.
 
-**The first release supports existing operational Prompts and profile-generation enablement**: `prompt` overrides operation keys such as `memory.extract` and `profile.generate`; `profile_policy` initially exposes only `generation_enabled`. Bodies and policies remain in their domain stores, with unified inheritance semantics and effective reads. Other existing objects are assessed according to their domain semantics; matching fields or parent ownership do not automatically make them inheritable.
+**The first release supports operational Prompts, profile-generation enablement, and new Scope attributes**: `prompt` overrides operation keys such as `memory.extract` and `profile.generate`; `profile_policy` initially exposes only existing `generation_enabled`; `attributes` overrides individual attribute keys. Prompts and policies remain in their domain stores, while new attributes live on Scope. All three use unified inheritance semantics and effective reads. Other existing objects are assessed according to their domain semantics; matching fields or parent ownership do not automatically make them inheritable.
 
-This is a proposed design. The general mechanism, sharing settings, Prompt inherit mode, three-state profile policy, and provenance responses are new capabilities. Parent, operational Prompts, Artifact revisions, and authorization are existing foundations. New assistant system instructions, general Scope attributes, labels, and preference configuration are outside the first release and are not prerequisites for inheritance.
+This is a proposed design. The general mechanism, sharing settings, Prompt inherit mode, three-state profile policy, and provenance responses are new capabilities. Scope attributes and their reads/writes are also new. Parent, operational Prompts, generation_enabled, Artifact revisions, and authorization are existing foundations. Assistant system instructions, Scope labels, separate preference configuration, and general Source/Artifact attribute extensions remain outside the first release.
 
 # Motivation
 
@@ -31,12 +31,12 @@ Related contracts: [Scope organization](1345_scope_organization_and_agent_integr
 
 ## 1. General parent-child Scope model
 
-A Scope has at most one Parent and may have multiple children. Parent and child are relative positions: a node may both inherit and provide defaults. Roots have no special business type, and siblings do not inherit from one another. Cascading supports multiple levels without prescribing enterprise, project, or user depths.
+A Scope has at most one Parent and may have multiple children. Parent and child are relative positions: a node may both inherit and provide defaults. Roots have no special business type, and siblings do not inherit from one another. Cascading supports multiple levels without prescribing enterprise, project, or user depths; the deployment defaults to at most 5 levels, counting the root as level 1.
 
 | Concept | Meaning |
 | --- | --- |
-| Inheritable type | An object type explicitly integrated with inheritance; initially prompt and profile_policy |
-| Inheritance key | An independently overridable unit within a type; Prompts use existing operation keys; profile policy uses generation_enabled |
+| Inheritable type | An object type explicitly integrated with inheritance; initially prompt, profile_policy, and attributes |
+| Inheritance key | An independently overridable unit within a type; Prompts use existing operation keys; profile policy uses generation_enabled; attributes use application-defined keys |
 | Local definition | A selection or content persisted in the current Scope, editable only by its authorized editors |
 | Shared definition | A local definition available to descendants after enabling sharing for its type |
 | Effective selection | The result of prioritizing local, eligible ancestor, and product-default definitions, not a copied descendant object |
@@ -53,7 +53,7 @@ Resolution follows “local → nearest shared ancestor definition → more dist
 
 ## 2. First-release workflow
 
-An authorized administrator enables “Apply to child Scopes” per type in Scope inheritance settings. The enable action lists affected keys and paginates direct children using the existing `GET /v1/scopes?parent_scope_id=...` filter under existing list authorization. It explains that sharing reaches following descendants at every depth, including existing relationships that predate parent-admission checks. A permission-filtered list is not a complete audience inventory; disclose that limit without revealing unreadable nodes. There is no mandatory full-subtree scan or per-child approval. Thereafter, ordinary saves in existing Prompt or profile-policy editors are sufficient. Existing content stays private on upgrade; creation flows may offer sharing, but an authorized administrator must explicitly select it.
+An authorized administrator enables “Apply to child Scopes” per type in Scope inheritance settings. The enable action lists affected keys and paginates direct children using the existing `GET /v1/scopes?parent_scope_id=...` filter under existing list authorization. It explains that sharing reaches following descendants at every depth, including existing relationships that predate parent-admission checks. A permission-filtered list is not a complete audience inventory; disclose that limit without revealing unreadable nodes. There is no mandatory full-subtree scan or per-child approval. Thereafter, ordinary saves in Prompt, profile-policy, or Scope-attribute editors are sufficient. Existing content stays private on upgrade; creation flows may offer sharing, but an authorized administrator must explicitly select it.
 
 Children need no switch. Each operation key offers three choices:
 
@@ -86,12 +86,21 @@ Display effective values separately from local editing. “Restore inheritance�
 
 Disabled capability still permits configuration/provenance reads and restoring auto/inherit; temporarily absent Providers must not remove configuration management. Custom saves retain existing supported-capability checks. Unknown or externally managed unreadable instructions display unavailable. Enforced mode retains current-Scope scope.admin for Prompt edits; trusted deployments with disabled Access Control retain existing behavior. Saving a Prompt invokes no inference, does not enable profile generation, and does not reprocess historical Sources.
 
-## 3. Decisions for existing objects
+### 2.2. Scope attribute workflow
 
-| Existing object | First-release decision | Reason and appropriate usage |
+Attributes are a new Scope key-value map, not Scope tags or reused Artifact tags. A parent can maintain `语言=中文` and `业务线=客服` and enable attributes sharing. A child setting only `语言=英文` has effective attributes `语言=英文` and `业务线=客服`. Each key selects its own source; setting one local key does not replace the parent's whole attribute set.
+
+The attribute view separates local value, effective value, and source. Adding/editing a local key overrides it; “Restore inheritance” removes that local definition. Without an ancestor definition the attribute is absent. Removing a local key neither blocks inheritance nor deletes the parent key. Initially provide only inherit/override, without mask, locks, or per-key sharing. Empty strings, false, zero, empty arrays/objects, and null are explicit values, not absence. Disabling attributes sharing at a parent resumes lookup through more distant shared ancestors; siblings and separate roots do not participate.
+
+Initial consumers are Scope editing, unified effective queries, and SDK reads. A language attribute does not automatically switch Prompts, model language, profile enablement, search filters, or permissions. Applications explicitly read effective values and define their use. Operations consuming a key freeze its effective value and provenance rather than reading local attributes and merging ancestors themselves. Attributes are not credentials, verified user facts, or access-control rules.
+
+## 3. Decisions by object
+
+| Object | First-release decision | Reason and appropriate usage |
 | --- | --- | --- |
 | Operational Prompt | Support inheritance | A reusable operation definition with stable keys, revisions, and consumers, allowing deterministic selection of a complete definition |
 | ProfilePolicy.generation_enabled | Support inheritance | Existing generation setting: unset follows, explicit false overrides. activation_mode remains local initially; runtime state such as pending_candidate_id never participates |
+| Scope attributes (new) | Support inheritance | Explicit key-value attributes with per-key overrides and provenance; Scope descriptions do not automatically become Artifact facts, model instructions, or authorization inputs |
 | Profile | Do not inherit content | Complete current-Scope Markdown and generation evidence; propagating parent profiles changes fact ownership. Inherit `profile.generate` rules instead, while generation uses inputs authorized for the current operation and writes to the current Scope |
 | Memory | Do not inherit automatically | Memory content is not default configuration; parent memories are not child memories. Use authorized queries and supported direct references |
 | Atomic Memory | Do not inherit automatically | Preserve identity, provenance, and revisions; extraction/reconciliation Prompts can inherit without transferring memories |
@@ -116,6 +125,8 @@ Map each level to an ordinary Scope. An enterprise shares `memory.extract` rule 
 
 The enterprise can also share generation enablement true: unset employees follow, explicitly disabled employees stay disabled, and each generates its own profile.
 
+The enterprise shares attributes `语言=中文` and `业务线=客服`; an employee overriding only `语言=英文` receives English and customer service as effective values. Unshared department-local attributes are not exposed to employees.
+
 This example standardizes internal operation configuration. Standardizing external assistant conversation instructions requires a separately defined instruction object and host consumption path.
 
 ### 4.2. Project → environment → experiment
@@ -123,6 +134,8 @@ This example standardizes internal operation configuration. Standardizing extern
 A project shares `memory.rerank` rule A. A validation environment shares custom B, while a release environment does not override it. Experiment A under validation follows B; Experiment B selects auto and uses the deployed built-in rule. When the project updates A, release follows, while validation B and Experiment B's auto remain unchanged. Restoring inheritance for Experiment B selects B. If validation disables sharing, it retains B locally while following experiments select A.
 
 The project can share generation enablement true while validation overrides false: following experiments stay disabled and release remains enabled. Restoring inheritance at validation enables it and its followers again. Experiment records, Sources, and model credentials do not propagate with configuration. Experiments and environments are application names; Core uses the same fields, resolution rules, and authorization checks as in the first example.
+
+The project shares `语言=中文` and `组件=检索`; validation overrides and shares `语言=英文`, so following experiments receive English and retrieval. Experiment-local edits change neither environment nor project and do not automatically become Artifact tags.
 
 # Reference-level explanation
 
@@ -132,7 +145,7 @@ Source baseline: `origin/main@d896b799ab316a452e868565c228f6807818e734`. Checked
 
 | Existing capability and source | Required change |
 | --- | --- |
-| [Scope models](https://github.com/oceanbase/powercontext/blob/d896b799ab316a452e868565c228f6807818e734/src/powercontext/builtin/scope/models.py) has Parent but no general attributes, preferences, or Scope labels | Add typed inheritance-sharing settings only, not general configuration content |
+| [Scope models](https://github.com/oceanbase/powercontext/blob/d896b799ab316a452e868565c228f6807818e734/src/powercontext/builtin/scope/models.py) has Parent but no general attributes, preferences, or Scope labels | Add typed inheritance sharing and local attributes, without repurposing title/summary or object labels |
 | [ScopeApplication](https://github.com/oceanbase/powercontext/blob/d896b799ab316a452e868565c228f6807818e734/src/powercontext/builtin/scope/application.py) supports single parents, cycle prevention, and Binding resolution | Reuse the chain and add target-parent admission authorization; avoid full subtree scans |
 | [Prompt models](https://github.com/oceanbase/powercontext/blob/d896b799ab316a452e868565c228f6807818e734/src/powercontext/builtin/artifacts/prompt/models.py) v1 has auto/custom, instructions, demonstrations | Add inherit in v2 and reuse operation keys and size validation |
 | [Prompt service](https://github.com/oceanbase/powercontext/blob/d896b799ab316a452e868565c228f6807818e734/src/powercontext/builtin/artifacts/prompt/service.py) reads local heads and supports request snapshots | Add ancestor selection and complete provenance snapshots while retaining retry selections |
@@ -159,7 +172,7 @@ For explicitly shared types, this proposal replaces RFC 1468's no-parent-inherit
 
 ## 6. General resolution and type integration contract
 
-The domain layer accepts the resolved current Scope, inheritable type, requested inheritance keys, and the current operation's authorization context. It returns effective selections and provenance. A participating type defines stable keys, persisted local states, defaults, complete-replacement semantics, consumption authorization, and source versions. Initially adapt prompt and profile_policy. Types are registered server-side, without arbitrary caller-defined names or dynamic code loading.
+The domain layer accepts the resolved current Scope, inheritable type, requested inheritance keys, and the current operation's authorization context. It returns effective selections and provenance. A participating type defines stable keys, persisted local states, defaults, complete-replacement semantics, consumption authorization, and source versions. Initially adapt prompt, profile_policy, and attributes. Types are registered server-side, without arbitrary caller-defined names or dynamic code loading.
 
 | Adapter responsibility | Required contract |
 | --- | --- |
@@ -171,15 +184,60 @@ The domain layer accepts the resolved current Scope, inheritable type, requested
 | Writes and restoring inheritance | Reuse domain commands, CAS, history, and side effects without duplicating bodies in the general layer |
 | Actual consumers | Wire effective values into execution, scheduling, and reuse rather than implementing only a query API |
 
+```mermaid
+flowchart LR
+    Request[Request or background task] --> Binding[Binding selects current Scope]
+    Binding --> Auth[Authorize current operation]
+    Auth --> Resolver[Core shared resolver]
+    ScopeStore[(Scope chain, sharing, local attributes)] --> Resolver
+    DomainStore[(Prompt revisions, ProfilePolicy)] --> Resolver
+    Resolver --> Snapshot[Effective values, provenance, snapshot]
+    Snapshot --> Prompt[Internal Prompt consumers]
+    Snapshot --> Profile[Profile generation and scheduling]
+    Snapshot --> Attributes[Attribute reads and explicit application use]
+    Prompt --> Output[Results remain in current Scope]
+    Profile --> Output
+```
+
+Core owns reads and interpretation; domain writes update only their object's local definitions. Attribute queries do not generate Artifacts or invoke models.
+
 The shared resolver owns parent traversal, sharing filters, precedence, provenance, snapshots, and caching. New types implement adapters and domain consumers without duplicating resolution or adding type-specific effective-read routes. Registering a type never enables sharing on existing Scopes automatically.
 
 1. Resolve the current Scope through existing Binding/call arguments and authorize the operation.
 2. Walk Parent, reading relationship/sharing fields and consistency tokens and detecting cycles without listing descendants.
 3. Check each key locally first; only absence or inherit continues to ancestors sharing that type, nearest first.
 4. Skip private definitions. Inherit continues; override stops and returns the type-defined value. Prompt custom selects a complete revision and auto selects built-in; profile false also stops lookup.
-5. With no applicable definition, select the existing product default. Record all dependencies and freeze the operation snapshot.
+5. If no definition applies, use the type default: built-in for Prompts, false for profile generation, and absence for attributes. Record all dependencies and freeze the operation snapshot.
 
-Authorization errors, storage failures, and unknown content versions must not become silent missing-value fallbacks. Built-ins remain subject to existing supported/disabled/unsupported capability states; inheritance cannot enable unsupported operations. Cascading has no business-level depth limit, but retains cycle prevention and configurable resource budgets. Exhaustion returns an explicit error instead of silently truncating the chain.
+Authorization errors, storage failures, and unknown content versions must not become silent missing-value fallbacks. Built-ins remain subject to existing supported/disabled/unsupported capability states; inheritance cannot enable unsupported operations. Cascading obeys deployment-level scope_max_depth, defaulting to 5 levels, with cycle prevention and resolution resource budgets. Excess depth or budget exhaustion fails explicitly without truncating the chain or falling back to built-in defaults.
+
+### 6.1. Hierarchy depth configuration and protection
+
+Add deployment-level `RuntimeConfig.scope_max_depth`, exposed as Server configuration `runtime.scope_max_depth`, defaulting to **5**. The root has depth 1, so the default allows the current node plus at most four ancestors, not five additional parent levels. Accept positive integers: 1 permits roots only; reject zero, negatives, and non-integers. Deployments needing deeper trees may raise the value explicitly; there is no unlimited sentinel. This is not an inheritable Scope attribute or a local editor override. Server instances, background workers, and embedded Core use the same setting. Changes take effect through deployment restarts; rolling updates must not allow instances with different limits to accept relationship writes concurrently.
+
+Proposed configuration example, not a released setting before implementation:
+
+```json
+{
+  "runtime": {"scope_max_depth": 5}
+}
+```
+
+The Server environment variable is `POWERCONTEXT_SERVER_RUNTIME_SCOPE_MAX_DEPTH=5`. Embedded applications pass the same RuntimeConfig field. Core's Scope domain owns enforcement, not only HTTP or UI validation.
+
+| Scenario | Behavior |
+| --- | --- |
+| Create a child Scope | Validate parent depth + 1; permit level 5 and reject level 6 before writing with scope_depth_exceeded |
+| Change Parent / move a subtree | Require new parent depth + moved subtree height ≤ limit; subtree height includes its root, and detachment uses parent depth 0; checking only the moved node is insufficient |
+| Concurrent relationship changes | Keep depth, cycle, Parent, and version checks/updates within one storage consistency boundary; serialize or revalidate relevant relationship changes, including concurrent subtree additions, rather than relying on pre-transaction checks |
+| Inheritance reads | All types share parent-chain validation; private/undefined nodes count too; read at most the configured number of nodes and reject if the highest still has a Parent, without unbounded traversal |
+| Ordinary local edits | An unchanged Parent does not require subtree scans; existing over-depth nodes retain local descriptor reads/field edits and can be repaired through valid relationship changes |
+
+Even a local override hit performs bounded chain validation within the same request snapshot. A shared cached chain validation can be reused while its dependencies remain valid. `scope_depth_exceeded` identifies a structural limit, not missing configuration or disabled profile generation; do not retry automatically with defaults. Errors report the configured limit without disclosing unreadable ancestor identifiers and suggest changing Parent or asking an administrator to raise the limit. Type discovery returns `scope_max_depth` and `root_depth=1` under common limits for client explanations; client prechecks do not replace Core validation.
+
+Upgrades and reduced limits neither delete nor automatically split existing over-depth trees, and startup requires no full-tree scan. Affected inheritance queries and operations depending on them fail explicitly. Existing data, local administration, and exact-Scope reads that do not consume inheritance remain available. Administrators can assess existing trees and temporarily raise the limit or repair relationships before using the default. Background tasks report structural errors separately without busy loops or treating them as generation_enabled=false.
+
+This setting adds no database table/column or persisted per-node depth. Ordinary configuration saves do not traverse descendants. Relationship moves calculate affected subtree height with existing Parent queries and bounded probing inside the consistency boundary, stopping when excess depth is established. The default bounds the ancestor chain, not child count, SQL count, or latency. Attribute volume, authorization, and domain reads retain their own resource budgets and require real-backend measurements. Parent inheritance does not expand Memory searches; this protection bounds configuration ancestor resolution within operations.
 
 ## 7. Storage and compatibility
 
@@ -189,18 +247,19 @@ Add typed `inheritance` to Scope creation, mutation, and read models. Initially 
 {
   "inheritance": {
     "prompt": {"share_with_children": true},
-    "profile_policy": {"share_with_children": true}
+    "profile_policy": {"share_with_children": true},
+    "attributes": {"share_with_children": true}
   }
 }
 ```
 
-This is inheritance metadata, not a business configuration store. Existing records and new Scopes omitting the field default to false. Omitting it during updates preserves the current setting; explicit false disables local sharing. The prompt policy covers all existing and future local operational Prompts; profile_policy initially covers only generation_enabled, and the enabling UI states that audience. Existing children need no backfill: absent local Prompts can follow directly. Reparenting copies no definitions; sharing policies and local overrides stay with their node.
+inheritance records sharing behavior only; attribute values live separately in attributes. Existing records and new Scopes omitting the field default to false. Omitting it during updates preserves the current setting; explicit false disables local sharing. The prompt policy covers all existing and future local operational Prompts; profile_policy initially covers only generation_enabled, attributes covers all existing and future local attribute keys, and the enabling UI states each type’s scope. Existing children need no backfill: absent local Prompts can follow directly. Reparenting copies no definitions; sharing policies and local overrides stay with their node.
 
-Sharing participates in Scope versioning alongside other fields. Add `inheritance_json` to `pc_scopes` for this typed document with a compatible private default, reusing Scope CAS. Do not add a scope_config Artifact, publication manifest, or per-descendant materialized table. This changes the database schema. Fold implementation into the shared cumulative revision `000`, not a new PR-numbered revision. This RFC registers no migration. Scope fields, the ProfilePolicy mode column, and data tasks join the existing `000`, reconciling SQLite/MySQL scripts, schema snapshots, fingerprints, recovery layouts, and source/profile registrations while preserving frozen history. Validate the merged result with `make schema-check`, frozen-baseline comparison, and selected installed-release upgrades. Rebuild development databases and recovery plans after `000` changes. Release preparation runs `make schema-freeze VERSION=X.Y.Z` to freeze the version revision. Follow [database migrations](../docs/operate/database-migrations.md), without independently bumping the release for this feature.
+Sharing participates in Scope versioning alongside other fields. Add `inheritance_json` for sharing and `attributes_json` for local attributes to `pc_scopes`, with a compatible private default and existing Scope CAS. Do not add a scope_config Artifact, publication manifest, or per-descendant materialized table. This changes the database schema. Fold implementation into the shared cumulative revision `000`, not a new PR-numbered revision. This RFC registers no migration. The two Scope fields, the ProfilePolicy generation_mode column, and data tasks join the existing `000`, reconciling SQLite/MySQL scripts, schema snapshots, fingerprints, recovery layouts, and source/profile registrations while preserving frozen history. Validate the merged result with `make schema-check`, frozen-baseline comparison, and selected installed-release upgrades. Rebuild development databases and recovery plans after `000` changes. Release preparation runs `make schema-freeze VERSION=X.Y.Z` to freeze the version revision. Follow [database migrations](../docs/operate/database-migrations.md), without independently bumping the release for this feature.
 
 Prompt content retains its existing family and operation-key identifiers. Add `powercontext.prompt.v2`, preserving auto/custom and adding inherit. Both inherit and auto require empty instructions/demonstrations; custom retains current validation. v1 auto always means built-in. Restoring inheritance writes v2 inherit without deleting history or copying the source Prompt to the current Scope. An ancestor origin does not change current-operation write ownership.
 
-Old clients continue handling v1 and must report unsupported v2 rather than interpret it as auto. Scope updates omitting inheritance must preserve it. Binary downgrade requires compatibility checks for the new column and content version. Business rollback writes old Prompt content as a new revision or disables sharing; arbitrary downgrades are not promised.
+Old clients continue handling v1 and must report unsupported v2 rather than interpret it as auto. Scope updates omitting inheritance or attributes must preserve the corresponding field. Binary downgrade requires compatibility checks for the new column and content version. Business rollback writes old Prompt content as a new revision or disables sharing; arbitrary downgrades are not promised.
 
 ### 7.1. Three-state profile enablement and existing data
 
@@ -210,7 +269,38 @@ Migrate all old rows to override, preserving true and false. The existing system
 
 Use ProfilePolicy.version CAS and update mode/value atomically. activation_mode, pending_candidate_id, and processing cursors remain local. Existing policy GET/PUT responses describe the local row: generation_enabled is the stored local boolean, and generation_mode tells clients whether that boolean participates. Under inherit it is not the effective switch. GET with no row retains 404, meaning “no local policy,” never “generation disabled”; creation still uses expected_version=0. Do not synthesize version or updated_at or create a row on read. The unified effective endpoint supplies the effective switch and provenance, including when no row exists. An old client reading then writing establishes an explicit override; the UI must explain this. Add a policy mode column in the same logical migration as Scope changes and validate old requests, serialization, and persisted readback.
 
+### 7.2. Scope attribute storage and writes
+
+`attributes` maps application-defined keys to JSON values. Keys are nonempty, case-sensitive strings matched in full, without tag casefolding or interpreting dots/equals signs as paths. Values may be JSON scalars, arrays, or objects; replace each key as a whole, without deep merging or array concatenation. Null is an explicit override, not a deletion marker. Reject duplicate JSON keys before accepting writes to avoid parser-dependent values. Reuse request-size and resource budgets, without prescribed industry fields or registering each application key.
+
+Creation without attributes uses `{}`. Updates omitting attributes preserve the current map; supplying a map replaces the complete local map under Scope CAS. Clients read local attributes and version before editing keys. Removing a key restores inheritance; `{}` removes all local overrides. Never save effective query results directly as local attributes. Sharing and attributes may be saved atomically in one Scope update without changing existing fields' update semantics. Reject version conflicts and retain drafts; an ancestor version is not the child's write version.
+
+```json
+{
+  "inheritance": {"attributes": {"share_with_children": true}},
+  "attributes": {"语言": "中文", "业务线": "客服"}
+}
+```
+
+This is a fragment showing the new Scope write fields; complete requests retain existing required fields and concurrency versions. The child stores only `{"语言":"英文"}` locally, not the inherited business-line value.
+
+| Storage object | Change | Existing data and ownership |
+| --- | --- | --- |
+| pc_scopes | Add inheritance_json and attributes_json | Existing rows default to private with empty attributes; store only local definitions and reuse Scope.version |
+| Existing ProfilePolicy storage | Add generation_mode | generation_enabled already exists; migrate old rows to override |
+| Existing Prompt Artifact storage | Support powercontext.prompt.v2 | No new Prompt table; retain historical v1 content and revisions |
+| pc_artifact_tags | No schema change | Tags remain strings; key=value gains neither key uniqueness nor structured attribute semantics |
+| Source metadata | No change | Retain each Source's domain uses without ancestor resolution |
+
+Add no attribute table, per-descendant effective table, or Scope-to-Artifact synchronization task. An application explicitly mapping an attribute to a `key=value` tag performs an Artifact-tag write under existing tag rules and authorization. It represents the write-time selection; later parent changes do not update historical tags. Never infer/backfill attributes from tags, Source metadata, or Scope title/summary. Archives preserve local attributes and sharing, not effective results masquerading as local definitions.
+
+Specified-key queries resolve each key; a valid key absent throughout the chain returns `present=false`. Without key, enumerate local keys and local keys of ancestors sharing attributes, resolve the union within one snapshot, and sort stably by key. Private ancestor keys do not enter the set; no definitions returns empty items. Full reads cost proportionally to attribute volume along the chain and obey response/resolution budgets. Budget exhaustion fails explicitly and suggests querying specific keys, without truncation. Future dynamic-key types must define key validation, enumeration, and budgets rather than assuming registration lists every key.
+
+Attribute source version is the selected Scope version and object_ref is null. It identifies read-time provenance without introducing an attribute revision archive. Operation snapshots freeze consumed values and sources; historical values cannot be rebuilt from current Scope rows. Digests compare relevant per-key semantic states rather than invalidating on other attribute or title changes. Internal snapshots containing values retain the consumer's content protections; ordinary logs and public digests exclude attribute values.
+
 ## 8. Authorization and relationship changes
+
+Local Scope attribute reads/writes retain `scope.read` / `scope.admin`. Inherited reads require current-Scope read permission and a valid sharing path, without granting general ancestor reads. Sharing the attributes type makes all its local keys available to descendants under these rules; the editor explains that audience. Add no per-key ACL initially, and never let attribute names or values change server authorization decisions.
 
 Reuse existing roles and operation permissions. Prompt body and profile-policy edits retain their respective write checks; changing sharing requires current-Scope `scope.admin`. Management does not grant body-read access, and sharing UI displays only bodies the caller may read. Initial sharing changes existing Prompts' audience and is therefore an explicit management action. Subsequent body edits require no additional approval or per-child AccessBinding.
 
@@ -280,11 +370,11 @@ Generation can return pending, approved, or no_op. Clients preserve actual statu
 
 ## 10. Snapshots, caches, and scale
 
-Freeze required type selections per operation and reuse them on retries, subject to profile-policy commit revalidation above. New operations see parent updates; started operations do not switch Prompts midway. Snapshots record the current Scope, traversed node identities and `parent_scope_id`, sharing settings for the requested types, relevant Prompt heads and ProfilePolicy versions/modes encountered during lookup including missing/inherit states, selected revisions, and operation definition/builtin versions. Only dependencies actually used in lookup participate; recording only the winner cannot detect a new intermediate override.
+Freeze required type selections per operation and reuse them on retries, subject to profile-policy commit revalidation above. New operations see parent updates; started operations do not switch Prompts midway. Snapshots record the current Scope, traversed node identities and `parent_scope_id`, sharing settings for the requested types, relevant Prompt heads, ProfilePolicy versions/modes, and requested local attribute values/absence encountered during lookup, selected revisions, and operation definition/builtin versions. All-attribute queries also record enumerated key sets to detect additions/deletions; queries for specific keys ignore unrelated attribute changes. Only dependencies actually used in lookup participate; recording only the winner cannot detect a new intermediate override.
 
-Scope.version remains the write-CAS and read-consistency token, not a semantic inheritance dependency. If it changes, reread the row and compare the relevant parent/sharing fields. A title, summary, or external-reference edit alone must neither change the selection digest nor discard a completed generation. Before profile commit, resolve again under current authorization and compare the selected source/revision and the traversed intermediate states and sharing/relationship dependencies; never reject solely because a Scope's raw version changed. Real dependency changes follow §9.1 conflict/disabled handling. This separation needs no new tree-wide version table.
+Scope.version remains the write-CAS and read-consistency token, not a semantic inheritance dependency. If it changes, reread the row and compare relevant parent/sharing fields and actually requested attribute dependencies. A title, summary, or external-reference edit alone must neither change the selection digest nor discard a completed generation. Before profile commit, resolve again under current authorization and compare the selected source/revision and the traversed intermediate states and sharing/relationship dependencies; never reject solely because a Scope's raw version changed. Real dependency changes follow §9.1 conflict/disabled handling. This separation needs no new tree-wide version table.
 
-Construct snapshots through consistent read transactions or post-read validation. Bound contention retries and then return a retryable error. Cache by complete semantic dependencies; processes revalidate stored consistency tokens and reread changed rows before comparing those dependencies, with notifications only accelerating invalidation. Saves write locally without descendant scans; resolution cost depends on chain depth and requested keys. Do not initially introduce a tree-wide epoch coordination table; measure before optimizing, and keep impact statistics off the ordinary save path.
+Construct snapshots through consistent read transactions or post-read validation. Bound contention retries and then return a retryable error. Cache by complete semantic dependencies; processes revalidate stored consistency tokens and reread changed rows before comparing those dependencies, with notifications only accelerating invalidation. Ordinary configuration saves write locally without descendant scans; Parent changes validate subtree depth as in §6.1. Resolution cost depends on chain depth and requested keys, with a default maximum of five chain nodes. Do not initially introduce a tree-wide epoch coordination table; measure before optimizing, and keep impact statistics off the ordinary save path.
 
 Recheck sharing and access before new operations and reuse. Disabled sharing must invalidate old ancestor selections; revoked access cannot be recovered through old tokens. Bytes already sent to a model cannot be recalled. Later model calls and output-release boundaries with authorization checks revalidate access. Historical provenance retains original revisions rather than reinterpreting old selections through today's chain. Referenced historical revisions are retained or explicitly marked unavailable for replay, never silently replaced by current content.
 
@@ -297,13 +387,14 @@ The built-in Server separately persists prepare queries, candidate text, and fin
 | Interface or structure | Contract |
 | --- | --- |
 | inheritance in Scope create/update/read | Sharing by type with Scope versioning; omitted types retain values and unknown types are rejected |
-| `GET /v1/inheritance/types` | Return caller-available types, keys/key rules, value schemas, defaults, and domain edit/restore operations, without Scope content |
-| `GET /v1/scopes/{scope_id}/inheritance/effective` | Unified effective reads; required type, repeatable key for batching within a type; omitted key selects all registered keys of that type |
+| attributes in Scope create/update/read | Creation and `/v1/scopes/{scope_id}` reads/writes expose only local attributes; omission preserves them, a complete map replaces them, and removing a local key restores inheritance; share Scope version with inheritance |
+| `GET /v1/inheritance/types` | Return caller-available types, keys/key rules, value schemas, defaults, and domain edit/restore operations, without Scope content; common limits expose scope_max_depth and root_depth=1 |
+| `GET /v1/scopes/{scope_id}/inheritance/effective` | Unified effective reads; required type, repeatable key for batching within a type; omitted key selects all registered Prompt/profile keys, or the effective attribute-key union from local/shared ancestor definitions; see §7.2 for consistency and budgets |
 | Existing Prompt CRUD | Map custom/auto to override and v2 inherit to following; retain original Prompt Artifacts |
 | Existing ProfilePolicy GET/PUT | Add generation_mode; true/false map to override, inherit restores following, retaining policy version CAS |
 | Dashboard / SDK | Consistent follow/override interaction across types, schema-driven value editors, automatically carried versions |
 
-Use the following response envelope. Values remain typed: Prompt values include domain auto/custom selection and readable content; the profile switch is boolean. Return actual values only after authorization. Snapshot digests contain no bodies, and local.mode always uses inherit/override:
+Use the following response envelope. Values remain typed: Prompt values include domain auto/custom selection and readable content; the profile switch is boolean and attributes are JSON values. local/effective present distinguishes absence from explicit null. Return actual values only after authorization. Snapshot digests contain no bodies, and local.mode always uses inherit/override:
 
 ```json
 {
@@ -313,8 +404,9 @@ Use the following response envelope. Values remain typed: Prompt values include 
   "items": [{
     "key": "generation_enabled",
     "capability": {"status": "supported", "reason": null},
-    "local": {"mode": "inherit", "value": null, "version": null},
+    "local": {"mode": "inherit", "present": false, "value": null, "version": null},
     "effective": {
+      "present": true,
       "value": true,
       "source": {"kind": "ancestor", "scope_id": "scp_parent", "version": 7, "object_ref": null}
     }
@@ -324,7 +416,44 @@ Use the following response envelope. Values remain typed: Prompt values include 
 
 Here local.value=null and version=null mean no local policy row; an existing inherit row returns its version. Explicit disable returns local.mode=override and local.value=false. source.kind is local/ancestor/default. Defaults have null scope_id and a product-default version. Prompt object_ref carries the actual Artifact identifier/revision, with version equal to that revision; ProfilePolicy uses its policy version. Ancestor auto still identifies that ancestor as source, with auto and builtin_version in the value, preserving the definition that stopped lookup.
 
-Each item includes capability.status (supported/disabled/unsupported) and capability.reason, distinguishing configuration selection from execution availability. Unknown type/key returns an explicit parameter error. Registered disabled/unsupported types or keys still return authorized local selections, provenance, and readable effective values. Unavailable content is null with a reason, without fabricating built-in text or selecting a different ancestor. Execution rejects unavailable operations; inspection does not fail merely because execution is paused. No local definition is ordinary inheritance rather than not-found. Unauthorized reads fail rather than skipping an item or pretending it is default. Batch reads share one snapshot and fail as a whole if any item fails. Do not return unrelated private types or accept client-supplied ancestor chains. Discovery describes capability without granting access.
+Attributes use the same envelope. For example, query `type=attributes&key=language` when the parent shares language and the child has no local value:
+
+```json
+{
+  "scope_id": "scp_child",
+  "type": "attributes",
+  "snapshot_digest": "sha256:example",
+  "items": [
+    {
+      "key": "language",
+      "capability": {
+        "status": "supported",
+        "reason": null
+      },
+      "local": {
+        "mode": "inherit",
+        "present": false,
+        "value": null,
+        "version": 3
+      },
+      "effective": {
+        "present": true,
+        "value": "zh-CN",
+        "source": {
+          "kind": "ancestor",
+          "scope_id": "scp_parent",
+          "version": 7,
+          "object_ref": null
+        }
+      }
+    }
+  ]
+}
+```
+
+local.present indicates a local override value and is false for inherit even when an explicit inherit row exists; version can still identify that row. Attributes use current Scope.version for local.version, including local absence, to support local CAS. Other types keep their own version rules. An ancestor selection creates no local override. A valid attribute key absent throughout the chain has effective present=false, value=null, and source.kind=default. Explicit null has present=true and the actual definition as source. Capability status/reason still distinguishes unavailable content from explicit null.
+
+Each item includes capability.status (supported/disabled/unsupported) and capability.reason, distinguishing configuration selection from execution availability. Unknown types, unknown fixed-type keys, and invalid attribute keys return explicit parameter errors. Valid but absent attribute keys return present=false. Registered disabled/unsupported types or keys still return authorized local selections, provenance, and readable effective values. Unavailable content is null with a reason, without fabricating built-in text or selecting a different ancestor. Execution rejects unavailable operations; inspection does not fail merely because execution is paused. No local definition is ordinary inheritance rather than not-found. Unauthorized reads fail rather than skipping an item or pretending it is default. Batch reads share one snapshot and fail as a whole if any item fails. Do not return unrelated private types or accept client-supplied ancestor chains. Discovery describes capability without granting access.
 
 Unify states, response envelopes, and operation semantics rather than body-write storage. Edits and restoring inheritance delegate to existing domain APIs, keeping validation, CAS, and side effects in one implementation. Scope/policy/Prompt saves remain separately atomic, without cross-object transactions. Update OpenAPI, generated code, Python, and actually exposed MCP surfaces. These routes are proposed, not published APIs; do not retain a separate prompts/effective route. Archive/import/export preserves local modes, values, sharing, and version identity rather than storing effective results as local overrides.
 
@@ -344,7 +473,7 @@ Unify states, response envelopes, and operation semantics rather than body-write
 | Existing Prompt editor, disabled capability, inherited provenance | Inspection and restore remain available; distinguish local/ancestor ETags; retain correct-Scope drafts on conflicts/navigation and copy demonstrations |
 | Workspaces sharing one Scope versus explicit child Scopes | The former share one local definition; only the latter use Parent; main-checkout fallback is not inheritance |
 | Historical diagnostics, provenance reads, disabled sharing | Diagnostics do not bypass ancestor authorization; new provenance does not expand data reads |
-| Discovery, unified reads, domain writes | Both types share envelopes, unknown keys fail clearly, no authorization bypass, local modes survive readback |
+| Discovery, unified reads, domain writes | All three types share envelopes, unknown fixed-type keys fail, dynamic attribute absence differs from null, no authorization bypass, local modes survive readback |
 | Inherited `profile.generate` | Rules come from ancestors; inputs/results retain current-Scope authorization and ownership |
 | Generic writes, reparenting, external PDP | No sharing-management or admission bypass; unsupported capability is explicit |
 | Concurrent saves/moves/new overrides, multiprocess use, restart | Complete snapshots and correct invalidation without mixed versions; retry selections remain stable |
@@ -360,10 +489,35 @@ Unify states, response envelopes, and operation semantics rather than body-write
 | Inherited profile enablement during discovery failure, recovery, or leadership change | Errors do not become disabled policies; preserve capacity/pagination budgets, health recovery, and fences without busy loops |
 | Missing OpenCode Session header or unsupported ID | Explain configuration in the actual Gateway Scope; do not assume tool-Scope equality or treat default fallback as ancestry |
 | Desktop CA changes, exact IDs, and provenance | Trust does not inherit; revalidate connections, and keep configuration provenance separate from exact Memory evidence and statistics scope |
-| 100,000 descendants and deep chains | No per-descendant parent-save writes; measure real-backend reads, latency, and budget-exhaustion behavior |
+| Attribute same-key overrides, other-key retention, restore | Overriding language still inherits business line; removing the local key restores the ancestor value or absence |
+| Null/false/zero/empty values and object/array values | All explicitly override; whole-key replacement without deep merging or null-as-deletion |
+| Full attribute reads, absent keys, private ancestors | Effective key union exposes no private keys; distinguish absence/null; explicit budget failure without truncation |
+| Omitted/full/empty attribute maps, old clients, concurrency | Preserve/replace/restore all respectively; reject version conflicts; old clients do not clear new fields |
+| Attribute provenance, snapshots, unrelated edits | Freeze consumed values and detect new intermediate overrides; unrelated keys do not invalidate specified-key reads; no claim of an attribute revision archive |
+| Scope attributes versus Source/Artifact tags | No automatic mapping/backfill, historical tag rewriting, or extra permissions |
+| Default depth 5, root 1, configurable limit | Level 5 creation succeeds, level 6 fails; limit 1 permits roots only; invalid settings fail |
+| Subtree moves and concurrent additions/moves | Validate the deepest descendant with transactional race protection; rejection preserves relationships |
+| Existing over-depth trees, reduced limits, local overrides | No automatic splitting; inheritance consistently fails with scope_depth_exceeded without fallback; local management and valid repairs remain available |
+| Private ancestors, all-local overrides, discovery | Private nodes count, local overrides do not bypass chain protection, discovery reports the actual limit |
+| 100,000 descendants and chains within the configured limit | Ordinary configuration saves do not write descendants; measure moves, real-backend reads, latency, and budget failures separately |
 | Real internal operation execution | Actual model calls consume selected Prompts, not merely resolver outputs; explicitly report incomplete validation without a provider |
 
-Implement sharing policy/migration, general ancestor selection, and narrow authorization first, followed by Prompt v2/PromptService, ProfilePolicy three-state handling and actual scheduling, unified effective reads, and UI. Together they form the first complete workflow without hypothetical types. Run existing Scope, Prompt, and authorization tests before adding these cross-component cases. Report real database upgrades, multiprocess behavior, and real model execution separately; mocks do not replace them. Logs exclude Prompt bodies and operation inputs/outputs, recording only allowed operation metadata. Authorized interfaces expose detailed provenance. Documentation validation does not establish implementation acceptance.
+Implement sharing policy/migration, general ancestor selection, and narrow authorization first, followed by Prompt v2/PromptService, ProfilePolicy three-state handling and actual scheduling, Scope attribute reads/writes and resolution, unified effective reads, and UI. These three types form the first workflow; Scope editing and effective reads are the initial attribute consumers, without assuming automatic model consumption. Run existing Scope, Prompt, and authorization tests before adding these cross-component cases. Report real database upgrades, multiprocess behavior, and real model execution separately; mocks do not replace them. Logs exclude Prompt bodies and operation inputs/outputs, recording only allowed operation metadata. Authorized interfaces expose detailed provenance. Documentation validation does not establish implementation acceptance.
+
+### 12.1. Impact and release boundaries
+
+| Area | Direct change and impact boundary |
+| --- | --- |
+| Deployment configuration | Add runtime.scope_max_depth, default 5, consistently across Server, background tasks, and embedded Core; no new database field |
+| Persistence | Two Scope columns, one ProfilePolicy column, and Prompt v2 content; shared cumulative migration 000, no new tables or descendant copies |
+| Public contracts | Two new GET endpoints; extend Scope create/update/read, ProfilePolicy GET/PUT, and Prompt content schema; update OpenAPI, generated code, SDK, and actually exposed MCP/UI surfaces |
+| Core | Shared resolver, narrow authorization, snapshots, and caches; integrate Prompt consumption, real Profile generation/scheduling, and attribute reads; Binding still only selects the current Scope |
+| Parent updates | Affect new operations in descendants following that shared key without overrides; sharing and Parent changes may affect an entire subtree, not just direct children |
+| Data and publication | No historical Source/profile/memory/tag rewrites; new generated content may reflect inherited Prompts, including automatic publication described in §9.3 |
+| Clients | Local/effective/source views, overrides and restore; service/identity/Scope-bound caches; no second inheritance algorithm |
+| Unchanged | Gateway two-phase execution, role/tool authorization, data-search scope, Source metadata, and Artifact tag storage do not expand because attributes inherit |
+
+Private defaults keep upgrades from publishing parent definitions; first enabling sharing changes behavior. Disabling sharing makes followers resolve more distant ancestors or defaults, without deleting historical results or replacing local overrides. Attributes affect only applications explicitly consuming their keys, not automatically every behavior in a Scope.
 
 # Drawbacks
 
@@ -373,8 +527,8 @@ Dynamic ancestor reads add cost. Shared Prompt edits can affect many descendants
 
 | Approach | Assessment |
 | --- | --- |
-| Unified inheritance with Prompts and profile enablement first | Recommended: validates a complete inheritance workflow while reusing existing objects, keys, and consumers |
-| A general configuration store plus attributes, preferences, and assistant instructions | Exclude initially; adds content and consumers absent from the current product and obscures inheritance scope |
+| Unified inheritance with Prompts, profile enablement, and Scope attributes | Recommended: existing operation settings keep their stores, new attributes extend only Scope, and all three share resolution and effective reads |
+| General attributes across Scope, Source, and Artifacts | Exclude initially; preserve Source metadata and Artifact tags without new attribute tables or synchronization |
 | Deep-merge arbitrary parent object fields | Reject; breaks facts, object identity, and authorization boundaries without a shared override key |
 | Copy Prompts to every descendant | Reject; write amplification obscures local overrides versus inheritance |
 | Publication, per-key grants, locks, new roles | Exclude initially; enable sharing once, then save normally |
@@ -384,8 +538,8 @@ The Java analogy is single-parent lookup and nearest overrides. Unlike class inh
 
 # Unresolved questions
 
-Before implementation, align unified response fields and naming with existing APIs, determine migrations for supported backends, and set performance acceptance targets. These do not expand the first-release scope of operational Prompts and profile-generation enablement. Each future inheritable type must define override keys, missing/disabled semantics, ownership, authorization, and actual consumers rather than claiming support merely because a general mechanism exists.
+Before implementation, align unified response fields and naming with existing APIs, determine migrations for supported backends, and set performance acceptance targets. These do not expand the first-release scope of operational Prompts, profile-generation enablement, and Scope attributes. Each future inheritable type must define override keys, missing/disabled semantics, ownership, authorization, and actual consumers rather than claiming support merely because a general mechanism exists.
 
 # Future possibilities
 
-Evaluate explicit Skill/Experience template reuse later; references or copies may suit them better than implicit inheritance. Assistant system instructions, general attributes, preferences, and Scope labels need their own object and consumption contracts if they become product requirements, before considering inheritance. Do not preemptively add mandatory user options or restrictions for future extensions.
+Evaluate explicit Skill/Experience template reuse later; references or copies may suit them better than implicit inheritance. Assistant system instructions, general Source/Artifact attributes, preferences, and Scope labels need their own object and consumption contracts if they become product requirements, before considering inheritance. Do not preemptively add mandatory user options or restrictions for future extensions.
