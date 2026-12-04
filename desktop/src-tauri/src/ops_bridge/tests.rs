@@ -543,7 +543,7 @@ fn packaged_ops_repairs_only_its_cache_and_preserves_it_when_app_resources_are_r
 }
 
 #[test]
-fn concurrent_packaged_provisioning_returns_busy_and_can_retry() {
+fn an_intact_ops_installation_is_usable_while_repairs_wait_for_provisioning() {
     let f = Fixture::new();
     fs::rename(f.support.join("bundle"), f.resources.join("ops")).unwrap();
     let host = f.host();
@@ -554,6 +554,14 @@ fn concurrent_packaged_provisioning_returns_busy_and_can_retry() {
         .open(f.support.join("bundles/provision.lock"))
         .unwrap();
     lock.lock().unwrap();
+    assert_eq!(host.inspect().outcome, OpsOutcome::Succeeded);
+    let provision: Value =
+        serde_json::from_slice(&fs::read(f.resources.join("ops-provision.json")).unwrap()).unwrap();
+    let cache = f
+        .support
+        .join("bundles")
+        .join(provision["bundle_manifest_sha256"].as_str().unwrap());
+    fs::write(cache.join("entry.py"), b"damaged").unwrap();
     assert_eq!(host.inspect().bridge_error, Some(OpsBridgeError::Busy));
     drop(lock);
     assert_eq!(host.inspect().outcome, OpsOutcome::Succeeded);
