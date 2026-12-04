@@ -588,6 +588,61 @@ async fn managed_device_login_then_refresh_and_readback() {
 }
 
 #[tokio::test]
+async fn kimi_login_accepts_official_www_verification_and_rejects_foreign_origins() {
+    let server = Server::new(&json!({"token_responses":[
+        {"status":200,"json":{"access_token":"login-access","refresh_token":"login-refresh","token_type":"Bearer","expires_in":3600}},
+    ],"resource_response":{"status":200,"json":{}}})).await;
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("kimi.json");
+    let mut auth = server.auth(Subscription::Kimi, &path);
+    auth.device_peer(format!("{}/device", server.base));
+    *server.peer.device_reply.lock().unwrap() = json!({
+        "device_code":"test-device", "user_code":"ABCD",
+        "verification_uri":"https://www.kimi.com/code/authorize_device",
+        "verification_uri_complete":"https://www.kimi.com/code/authorize_device?user_code=ABCD",
+        "expires_in":600, "interval":1,
+    });
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        auth.login_device(|uri, code| {
+            assert_eq!(
+                uri,
+                "https://www.kimi.com/code/authorize_device?user_code=ABCD"
+            );
+            assert_eq!(code, "ABCD");
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(read_store(&path).unwrap()["access_token"], "login-access");
+    assert_eq!(
+        server.peer.device_forms.lock().unwrap()[0]["client_id"],
+        "17e5f671-d194-4dfb-9706-5516cb48c098"
+    );
+
+    let foreign = directory.path().join("foreign.json");
+    let mut auth = server.auth(Subscription::Kimi, &foreign);
+    auth.device_peer(format!("{}/device", server.base));
+    *server.peer.device_reply.lock().unwrap() = json!({
+        "device_code":"test-device", "user_code":"ABCD",
+        "verification_uri":"https://www.kimi.com.evil.example/code/authorize_device",
+        "verification_uri_complete":"https://www.kimi.com.evil.example/code/authorize_device?user_code=ABCD",
+        "expires_in":600, "interval":1,
+    });
+    let error = tokio::time::timeout(
+        Duration::from_secs(5),
+        auth.login_device(|_, _| panic!("foreign verification origin was presented")),
+    )
+    .await
+    .unwrap()
+    .unwrap_err();
+    assert!(matches!(error, AuthError::Target));
+    assert!(!foreign.exists());
+    assert_eq!(server.peer.forms.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn copilot_uses_current_github_credentials_and_preserves_resource_401() {
     let server = Server::new(&json!({"token_responses":[],
         "resource_response":{"status":401,"json":{"error":"expired-token"}}}))
