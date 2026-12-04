@@ -635,14 +635,20 @@ describe('registered automatic path', () => {
       expect(recalling.providerHeaders).toBeUndefined()
     })
 
-    it('sends no Scope header and reports once per prompt when the prompt resolved no Scope', async () => {
+    it('marks the gateway requests internal and reports once per prompt when the prompt resolved no Scope', async () => {
       const h = await fixture(path => path === SCOPE ? failure(503) : successfulRequest(path),
         { promptRecall: false, gatewayProvider: GATEWAY })
       await h.run()
+      // Without the workspace's Scope, the gateway must neither prepare nor capture the turn in its default Scope.
       for (const purpose of [undefined, undefined, 'session-title']) {
-        expect(h.providerHeaders!({ ...route, sessionId: 'test-session', purpose })).not.toHaveProperty(
-          'x-powercontext-scope-id')
+        expect(h.providerHeaders!({ ...route, sessionId: 'test-session', purpose })).toEqual({
+          'x-route': 'configured', 'x-powercontext-turn': 'internal',
+        })
       }
+      // A provider that DSH calls directly still gets the conversation header and no internal marker.
+      expect(h.providerHeaders!({ ...route, provider: 'direct-provider', sessionId: 'test-session' })).toEqual({
+        'x-route': 'configured', 'x-powercontext-conversation-id': 'test-session',
+      })
       expect(gatewayDiagnostics(h)).toEqual([{
         component: 'powercontext.dsh', event: 'gateway_scope', outcome: 'skipped', reason: 'scope_unresolved',
       }])
@@ -661,9 +667,36 @@ describe('registered automatic path', () => {
         'x-powercontext-scope-id', 'scope-test')
       unavailable = true
       await h.run()
-      expect(h.providerHeaders!({ ...route, sessionId: 'test-session' })).not.toHaveProperty('x-powercontext-scope-id')
-      expect(h.providerHeaders!({ ...route })).not.toHaveProperty('x-powercontext-scope-id')
-      expect(gatewayDiagnostics(h)).toHaveLength(2)
+      expect(h.providerHeaders!({ ...route, sessionId: 'test-session' })).toEqual({
+        'x-route': 'configured', 'x-powercontext-turn': 'internal',
+      })
+      expect(gatewayDiagnostics(h)).toEqual([
+        { component: 'powercontext.dsh', event: 'gateway_scope', outcome: 'skipped', reason: 'scope_unresolved' },
+      ])
+    })
+
+    it('marks a gateway request internal when it cannot be matched to a prompt', async () => {
+      const h = await fixture(successfulRequest, { promptRecall: false, gatewayProvider: GATEWAY })
+      // No prompt of the session has started its pre-step yet.
+      expect(h.providerHeaders!({ ...route, sessionId: 'test-session' })).toEqual({
+        'x-route': 'configured', 'x-powercontext-turn': 'internal',
+      })
+      await h.run()
+      // A request without a session ID cannot be matched to the prompt that resolved the Scope.
+      for (const sessionId of [undefined, '']) {
+        expect(h.providerHeaders!({ ...route, sessionId })).toEqual({
+          'x-route': 'configured', 'x-powercontext-turn': 'internal',
+        })
+      }
+      expect(h.providerHeaders!({ ...route, sessionId: 'test-session' })).toEqual({
+        'x-route': 'configured',
+        'x-powercontext-conversation-id': 'test-session',
+        'x-powercontext-scope-id': 'scope-test',
+      })
+      expect(gatewayDiagnostics(h)).toEqual([
+        { component: 'powercontext.dsh', event: 'gateway_scope', outcome: 'skipped', reason: 'scope_unresolved' },
+        { component: 'powercontext.dsh', event: 'gateway_scope', outcome: 'skipped', reason: 'scope_unresolved' },
+      ])
     })
 
     describe('keeps the pre-step\'s result for the rest of the prompt', () => {
@@ -676,11 +709,12 @@ describe('registered automatic path', () => {
         const h = await fixture(path => path === SCOPE && resolutions++ === 0 ? failure(503) : successfulRequest(path),
           { promptRecall: false, gatewayProvider: GATEWAY })
         await h.run()
-        expect(scopeHeader(h)).toBeUndefined()
+        const unresolved = h.providerHeaders!({ ...route, sessionId: 'test-session' })
+        expect(unresolved['x-powercontext-scope-id']).toBeUndefined()
         // The MCP policy resolves the session's Scope again, and this time it succeeds.
         expect(await h.search()).toEqual({ kind: 'allow' })
         expect(h.requests.filter(({ path }) => path === SCOPE)).toHaveLength(2)
-        expect(scopeHeader(h)).toBeUndefined()
+        expect(h.providerHeaders!({ ...route, sessionId: 'test-session' })).toEqual(unresolved)
         expect(h.providerHeaders!({ ...route, sessionId: 'test-session', purpose: 'compaction' })).not.toHaveProperty(
           'x-powercontext-scope-id')
         // The next prompt's pre-step takes the Scope it resolves.
@@ -727,12 +761,12 @@ describe('registered automatic path', () => {
       ['non-ASCII Latin-1 text', 'café'],
       ['non-Latin-1 text', '团队'],
       ['more than 256 characters', 'x'.repeat(257)],
-    ])('sends no Scope header for a Scope ID with %s and reports it once per prompt', async (_, scopeId) => {
+    ])('marks the gateway requests internal for a Scope ID with %s and reports it once per prompt', async (_, scopeId) => {
       const h = await fixture(path => path === SCOPE ? response({ scope_id: scopeId }) : successfulRequest(path),
         { promptRecall: false, gatewayProvider: GATEWAY })
       await h.run()
       expect(h.providerHeaders!({ ...route, sessionId: 'test-session' })).toEqual({
-        'x-route': 'configured', 'x-powercontext-conversation-id': 'test-session',
+        'x-route': 'configured', 'x-powercontext-turn': 'internal',
       })
       expect(h.providerHeaders!({ ...route, sessionId: 'test-session', purpose: 'session-title' })).toEqual({
         'x-route': 'configured', 'x-powercontext-turn': 'internal',
@@ -741,7 +775,7 @@ describe('registered automatic path', () => {
         component: 'powercontext.dsh', event: 'gateway_scope', outcome: 'skipped', reason: 'scope_id_unsupported',
       }])
       expect(JSON.stringify(h.diagnostics())).not.toContain(scopeId)
-      // Only the gateway header is skipped; capture still uses the resolved Scope.
+      // Only the gateway request changes; the plugin's own capture still uses the resolved Scope.
       expect(h.requests.find(({ path }) => path === CAPTURE)?.body).toMatchObject({ scope_id: scopeId })
       await h.run()
       h.providerHeaders!({ ...route, sessionId: 'test-session' })

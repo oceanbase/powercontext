@@ -781,10 +781,18 @@ provider sets `cacheRetention: "none"`.
 prints, as `X-PowerContext-Scope-ID` on every request to that provider, compaction, session-title, and auto-review
 requests included. The gateway then prepares and captures turns in that Scope instead of `PC_GATEWAY_DEFAULT_SCOPE`,
 and Core checks each request in it. Requests to any other provider carry no Scope header. The plugin resolves the
-Scope once per prompt, so a changed binding applies from the next prompt. The request carries no Scope header, and
-the gateway uses `PC_GATEWAY_DEFAULT_SCOPE`, when the variable is unset, when the session's latest prompt resolved no
-Scope, or when the header cannot carry the Scope's ID, which can happen with a Scope from an early release. In the
-last two cases the plugin logs one `gateway_scope` diagnostic for that prompt, with `reason: scope_unresolved` or
+Scope once per prompt, before the prompt's first model request, so a changed binding applies from the next prompt.
+Every request of the prompt uses that result, even when an MCP tool call resolves the Scope again later in the prompt.
+While the variable is unset, requests carry no Scope header, and the gateway uses `PC_GATEWAY_DEFAULT_SCOPE`.
+
+The plugin sends a request to the gateway provider with `X-PowerContext-Turn: internal` and no Scope or conversation
+header when the session's latest prompt resolved no Scope, when it resolved a Scope whose ID the header cannot carry,
+which can happen with a Scope from an early release, or when the request cannot be matched to a resolved prompt: it
+has no session ID, or no prompt of its session has resolved the Scope yet.
+The gateway neither prepares, injects nor captures an internal request, so it gives such a turn no recall and does
+not capture it, instead of preparing and capturing it in `PC_GATEWAY_DEFAULT_SCOPE`. Core still checks the request
+before the gateway sends it and before the gateway releases the response, in `PC_GATEWAY_DEFAULT_SCOPE`. The plugin
+logs one `gateway_scope` diagnostic for such a prompt, with `reason: scope_unresolved` or
 `reason: scope_id_unsupported`. For a Scope whose ID the header cannot carry, the plugin's own prompt capture and MCP
 tools still use that Scope. See [Gateway request Scope](../operate/deploy-server.md#gateway-request-scope) for the IDs
 the header can carry.
@@ -877,7 +885,7 @@ with `--dsh-command /path/to/Desktop/resources/runtime/cli/bin/dsh` (`dsh.cmd` o
 | `POWERCONTEXT_DSH_SCOPE_ID` | unset | Explicit existing Scope before workspace binding and Server default |
 | `POWERCONTEXT_DSH_AUTHORIZATION` | unset | Complete `Bearer <token>` header for MCP and lifecycle HTTP requests |
 | `POWERCONTEXT_DSH_PROMPT_RECALL` | `true` | Prepare and add context before each model step and provide the companion memory service; `false` leaves prompt-time context to the gateway and sends the gateway conversation and internal-turn headers |
-| `POWERCONTEXT_DSH_GATEWAY_PROVIDER` | unset | `llm-pi-ai` provider that routes through the gateway; while prompt recall is off, only its requests carry the session's Scope as `X-PowerContext-Scope-ID` |
+| `POWERCONTEXT_DSH_GATEWAY_PROVIDER` | unset | `llm-pi-ai` provider that routes through the gateway; while prompt recall is off, only its requests carry the prompt's Scope as `X-PowerContext-Scope-ID`, or `X-PowerContext-Turn: internal` when the prompt has no usable Scope |
 | `POWERCONTEXT_DSH_CAPTURE_PROMPTS` | `true` | Capture user prompts as Source evidence |
 | `POWERCONTEXT_DSH_FLUSH_ON_CAPTURE` | `false` | Wait for Source processing after capture |
 

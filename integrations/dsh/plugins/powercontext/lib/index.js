@@ -5930,30 +5930,36 @@ const GATEWAY_SCOPE_ID = /^[\x21-\x2b\x2d-\x7e]{1,256}$/;
 * Name the gateway conversation on each model request of a session's agent loop. DSH marks its other model
 * requests, such as compaction, session titles and auto review, with a `purpose`; they are not turns of the
 * conversation, so they are marked internal instead. Requests to the configured gateway provider, internal ones
-* included, also carry the Scope that the session's latest prompt resolved, when the gateway accepts its ID. The hook
-* is synchronous and must not throw.
+* included, also carry the Scope that the session's latest prompt resolved in its pre-step. When that prompt resolved
+* no Scope, resolved one whose ID the gateway does not accept, or cannot be identified, the request is marked internal
+* instead, so the gateway neither prepares nor captures it in its default Scope. The hook is synchronous and must not
+* throw.
 */
 function registerGatewayHeaders(ctx, runtime, sessionScope) {
 	const reported = /* @__PURE__ */ new Map();
 	ctx.on("llm-pi-ai/request-headers", ((request$2, _headers, next) => {
 		const result = next();
 		const conversation = request$2.sessionId;
+		let internal = request$2.purpose !== void 0;
 		const provider = runtime.config.gatewayProvider;
 		if (provider !== void 0 && request$2.provider === provider) {
 			const sessionId = typeof conversation === "string" ? conversation : "";
 			const resolved = sessionScope(sessionId);
 			if (resolved.scopeId !== void 0 && GATEWAY_SCOPE_ID.test(resolved.scopeId)) result.set(SCOPE_HEADER, resolved.scopeId);
-			else if (reported.get(sessionId) !== resolved.attempt) {
-				reported.set(sessionId, resolved.attempt);
-				const reason = resolved.scopeId === void 0 ? "scope_unresolved" : "scope_id_unsupported";
-				logSafely(runtime.log, {
-					event: "gateway_scope",
-					outcome: "skipped",
-					reason
-				});
+			else {
+				internal = true;
+				if (reported.get(sessionId) !== resolved.attempt) {
+					reported.set(sessionId, resolved.attempt);
+					const reason = resolved.scopeId === void 0 ? "scope_unresolved" : "scope_id_unsupported";
+					logSafely(runtime.log, {
+						event: "gateway_scope",
+						outcome: "skipped",
+						reason
+					});
+				}
 			}
 		}
-		if (request$2.purpose !== void 0) result.set(TURN_HEADER, "internal");
+		if (internal) result.set(TURN_HEADER, "internal");
 		else if (typeof conversation === "string" && CONVERSATION_ID.test(conversation)) result.set(CONVERSATION_HEADER, conversation);
 		return result;
 	}));

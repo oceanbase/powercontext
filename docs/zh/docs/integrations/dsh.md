@@ -675,12 +675,18 @@ DSH 会把这些请求头发给处理该请求的任何 provider，包括它直�
 关闭召回后，插件会把它为会话 workspace 解析的 Scope（即 `/pc` 打印的 Scope）作为 `X-PowerContext-Scope-ID`，
 发送到这个 provider 的每个请求上，压缩、会话标题和 auto review 请求也包括在内。
 gateway 随后在这个 Scope 而不是 `PC_GATEWAY_DEFAULT_SCOPE` 中准备和采集各轮，Core 也在这个 Scope 中检查每个请求。
-发给其他 provider 的请求不带 Scope 请求头。插件每条提示词解析一次 Scope，因此 binding 改变后，从下一条提示词起生效。
-未设置这个变量、会话最近一条提示词没有解析出 Scope，
-或请求头无法携带该 Scope 的 ID（早期版本的 Scope 可能如此）时，
-请求不带 Scope 请求头，gateway 使用 `PC_GATEWAY_DEFAULT_SCOPE`。
-在后两种情况下，插件为这条提示词记录一条 `gateway_scope` 诊断，
-`reason` 为 `scope_unresolved` 或 `scope_id_unsupported`。
+发给其他 provider 的请求不带 Scope 请求头。插件在每条提示词的第一个模型请求之前解析一次 Scope，
+因此 binding 改变后，从下一条提示词起生效。
+这条提示词的每个请求都使用这次的结果，即使 MCP 工具调用在这条提示词中再次解析了 Scope。
+未设置这个变量时，请求不带 Scope 请求头，gateway 使用 `PC_GATEWAY_DEFAULT_SCOPE`。
+
+会话最近一条提示词没有解析出 Scope、解析出的 Scope 的 ID 无法由请求头携带（早期版本的 Scope 可能如此），
+或请求无法与已解析的提示词对应（请求没有会话 ID，或它所在会话还没有提示词解析过 Scope）时，
+插件发给 gateway provider 的请求带 `X-PowerContext-Turn: internal`，不带 Scope 请求头和会话请求头。
+gateway 不为 internal 请求准备或注入上下文，也不采集它。
+这样的一轮因此既没有召回，也不会被采集；gateway 不会改在 `PC_GATEWAY_DEFAULT_SCOPE` 中准备和采集它。
+gateway 发送请求之前和放行响应之前，Core 仍会在 `PC_GATEWAY_DEFAULT_SCOPE` 中检查这个请求。
+插件为这样的提示词记录一条 `gateway_scope` 诊断，`reason` 为 `scope_unresolved` 或 `scope_id_unsupported`。
 对于请求头无法携带其 ID 的 Scope，插件自己的提示词采集和 MCP 工具仍使用该 Scope。
 请求头能携带哪些 ID，见[Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。
 
@@ -769,7 +775,7 @@ powercontext setup dsh --remove --profile desktop
 | `POWERCONTEXT_DSH_SCOPE_ID` | 未设置 | 在 workspace binding 和 Server 默认值之前显式选择已有 Scope |
 | `POWERCONTEXT_DSH_AUTHORIZATION` | 未设置 | MCP 与生命周期 HTTP 请求使用的完整 `Bearer <token>` header |
 | `POWERCONTEXT_DSH_PROMPT_RECALL` | `true` | 每次模型调用前准备并添加上下文，并提供桌宠记忆服务；`false` 把提示词时上下文交给 gateway，并发送 gateway 会话请求头和 internal 轮次请求头 |
-| `POWERCONTEXT_DSH_GATEWAY_PROVIDER` | 未设置 | 经由 gateway 的 `llm-pi-ai` provider；关闭提示词召回时，只有它的请求以 `X-PowerContext-Scope-ID` 携带会话的 Scope |
+| `POWERCONTEXT_DSH_GATEWAY_PROVIDER` | 未设置 | 经由 gateway 的 `llm-pi-ai` provider；关闭提示词召回时，只有它的请求以 `X-PowerContext-Scope-ID` 携带提示词的 Scope，提示词没有可用的 Scope 时带 `X-PowerContext-Turn: internal` |
 | `POWERCONTEXT_DSH_CAPTURE_PROMPTS` | `true` | 把用户提示词采集为 Source 证据 |
 | `POWERCONTEXT_DSH_FLUSH_ON_CAPTURE` | `false` | 采集后等待 Source 处理 |
 

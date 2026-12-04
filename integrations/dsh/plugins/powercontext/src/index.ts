@@ -247,8 +247,10 @@ const GATEWAY_SCOPE_ID = /^[\x21-\x2b\x2d-\x7e]{1,256}$/
  * Name the gateway conversation on each model request of a session's agent loop. DSH marks its other model
  * requests, such as compaction, session titles and auto review, with a `purpose`; they are not turns of the
  * conversation, so they are marked internal instead. Requests to the configured gateway provider, internal ones
- * included, also carry the Scope that the session's latest prompt resolved, when the gateway accepts its ID. The hook
- * is synchronous and must not throw.
+ * included, also carry the Scope that the session's latest prompt resolved in its pre-step. When that prompt resolved
+ * no Scope, resolved one whose ID the gateway does not accept, or cannot be identified, the request is marked internal
+ * instead, so the gateway neither prepares nor captures it in its default Scope. The hook is synchronous and must not
+ * throw.
  */
 function registerGatewayHeaders(
   ctx: Context,
@@ -263,6 +265,7 @@ function registerGatewayHeaders(
   ) => {
     const result = next()
     const conversation = request.sessionId
+    let internal = request.purpose !== undefined
     // Only the gateway reads the Scope, so a provider that DSH calls directly does not receive it.
     const provider = runtime.config.gatewayProvider
     if (provider !== undefined && request.provider === provider) {
@@ -270,14 +273,18 @@ function registerGatewayHeaders(
       const resolved = sessionScope(sessionId)
       if (resolved.scopeId !== undefined && GATEWAY_SCOPE_ID.test(resolved.scopeId)) {
         result.set(SCOPE_HEADER, resolved.scopeId)
-      } else if (reported.get(sessionId) !== resolved.attempt) {
-        // Without the header the gateway uses its default Scope; the request itself still proceeds.
-        reported.set(sessionId, resolved.attempt)
-        const reason = resolved.scopeId === undefined ? 'scope_unresolved' : 'scope_id_unsupported'
-        logSafely(runtime.log, { event: 'gateway_scope', outcome: 'skipped', reason })
+      } else {
+        // Without the header the gateway would prepare and capture the turn in its default Scope, not the
+        // workspace's. An internal request is still checked by Core, but is neither prepared nor captured.
+        internal = true
+        if (reported.get(sessionId) !== resolved.attempt) {
+          reported.set(sessionId, resolved.attempt)
+          const reason = resolved.scopeId === undefined ? 'scope_unresolved' : 'scope_id_unsupported'
+          logSafely(runtime.log, { event: 'gateway_scope', outcome: 'skipped', reason })
+        }
       }
     }
-    if (request.purpose !== undefined) {
+    if (internal) {
       result.set(TURN_HEADER, 'internal')
     } else if (typeof conversation === 'string' && CONVERSATION_ID.test(conversation)) {
       result.set(CONVERSATION_HEADER, conversation)
