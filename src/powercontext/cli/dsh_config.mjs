@@ -39,6 +39,18 @@ function read(location, action) {
 }
 function isExpression(value) { return value && typeof value === 'object' && '__jsExpr' in value }
 
+async function resolveProfileTemplate(profile, boot, bootPath, anchorRequire) {
+  if (boot.PROFILE_TEMPLATES !== undefined) return boot.PROFILE_TEMPLATES?.[profile]
+  for (const resolver of [anchorRequire, createRequire(bootPath)]) {
+    let officialBundlesPath
+    try { officialBundlesPath = resolver.resolve('@deepseek-ai/dsh-official-bundles') }
+    catch { continue }
+    const officialBundles = await import(pathToFileURL(officialBundlesPath).href)
+    return officialBundles.PROFILE_TEMPLATES?.[profile]
+  }
+  return undefined
+}
+
 function installation(executable) {
   const real = realpathSync(executable)
   // npm/pnpm Windows shims live beside node_modules; Unix bins are symlinks
@@ -89,7 +101,7 @@ async function inspect(executable, home, profile, prospective, desktopAnchor, re
   const manifest = existsSync(manifestPath)
     ? read(manifestPath, () => boot.readProfileManifest('powercontext', dir))
     : undefined
-  const template = boot.PROFILE_TEMPLATES?.[profile]
+  const template = manifest ? undefined : await resolveProfileTemplate(profile, boot, bootPath, require)
   const bundles = manifest?.dsh?.profile?.bundles ?? (manifest ? [] : template?.bundles ?? template)
   if (!Array.isArray(bundles) || bundles.some(name => typeof name !== 'string')) {
     fail('Cannot determine the DSH profile bundle list', manifestPath)

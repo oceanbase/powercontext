@@ -1080,3 +1080,43 @@ def test_explicit_web_doctor_does_not_read_desktop_environment_profile(
     assert host["ok"] is True
     assert host["checks"]["plugin_memory_protocol"]["status"] == "ok"
     assert host["checks"]["plugin_memory_protocol"]["checks"]["memory_protocol"] == "atomic-artifact-v1"
+
+
+@pytest.mark.parametrize("location", ["host", "boot"])
+def test_first_setup_with_home_patch_resolves_official_bundles_profile_templates(
+    dsh_native_api_profile, dsh_config_boot, tmp_path, location
+):
+    profile = dsh_native_api_profile
+    (profile / "package.json").unlink()
+    (tmp_path / "dsh/cordis.patch.yml").write_text("[]\n", encoding="utf-8")
+
+    boot = tmp_path / "carrier/node_modules/@deepseek-ai/dsh-app-boot"
+    (boot / "package.json").write_text(json.dumps({"type": "module", "main": "index.js"}))
+    (boot / "index.js").write_text(
+        "export {\n"
+        "  readProfileManifest,\n"
+        "  resolveBundleDir,\n"
+        "  loadOverlayPatches,\n"
+        "  composeEntries,\n"
+        "  readProfileVersionExemptions,\n"
+        "  evaluatePluginCompatibility,\n"
+        "  bundlePatchPaths,\n"
+        f"}} from {json.dumps(dsh_config_boot.as_uri())};\n",
+        encoding="utf-8",
+    )
+
+    bundles_root = (
+        tmp_path / "carrier/node_modules/@deepseek-ai/dsh-official-bundles"
+        if location == "host"
+        else boot / "node_modules/@deepseek-ai/dsh-official-bundles"
+    )
+    bundles_root.mkdir(parents=True)
+    (bundles_root / "package.json").write_text(
+        json.dumps({"name": "@deepseek-ai/dsh-official-bundles", "type": "module", "main": "index.js"})
+    )
+    (bundles_root / "index.js").write_text(
+        "export const PROFILE_TEMPLATES = { web: { bundles: [] } };\n",
+        encoding="utf-8",
+    )
+
+    assert read_dsh_settings(prospective=True) == {}
