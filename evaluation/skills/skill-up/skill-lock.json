@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "source_path": "integrations/agent-plugin/powercontext/skills/powercontext-project-context",
-  "source_commit": "de49b4d1b9efefa2a76331ec716506f14a8307b2",
+  "source_commit": "151f3552202d2cb1d19f225398fc08ee8031df98",
   "files": {
     "SKILL.md": "2fca38e121338a24b85581bc24acb9089640ecd8c634642ee24b7b3055c36676",
     "agents/openai.yaml": "2500c7e1d329158214626d203c70e7e9975f6ce7273be7fd4e758cbe4320bdbb",
