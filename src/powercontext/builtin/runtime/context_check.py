@@ -139,6 +139,7 @@ class ContextCheckResult(_CheckModel):
     valid_until: datetime
     correlate_until: datetime | None = None
     binding: str | None = None
+    early_release: bool | None = None
     target_endpoint: str | None = None
     target_protocol: str | None = None
 
@@ -489,6 +490,8 @@ async def check_context(
         valid_until=deadline,
         correlate_until=correlate_until,
         binding=binding,
+        # Only the mode that inspects no response may let the executor forward one before it is complete.
+        early_release=True if request.phase == "before_send" and config.mode == "disabled" else None,
         target_endpoint=target.endpoint if resolve_target and target is not None else None,
         target_protocol=target.protocol if resolve_target and target is not None else None,
     )
