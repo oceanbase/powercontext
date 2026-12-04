@@ -20,7 +20,7 @@ This is a proposal for community review. It accompanies
 [Discussion #2922](https://github.com/oceanbase/powercontext/discussions/2922)
 and RFC [#2919](https://github.com/oceanbase/powercontext/pull/2919), but it is
 not an approved product change. The default `triage.mode` is `observe`, so a
-fresh installation responses to nothing and writes nothing.
+fresh installation responds to nothing and writes nothing.
 
 ## Boundaries
 
@@ -506,24 +506,276 @@ holds. The local branch survives unless `--delete-branch` is given.
 `doctor` checks the configured binaries, the GitHub App credentials when
 `writeMode: approved`, the Feishu CLI and writable state.
 
-## Verification status
+## Testing and troubleshooting
 
-Local Linux, Rust `1.95.0`: 195 unit tests and 6 CLI tests pass.
+### Automated gates
 
-```text
-cargo test --locked --manifest-path pc-mate/Cargo.toml
-cargo fmt --manifest-path pc-mate/Cargo.toml --all --check
-cargo clippy --locked --manifest-path pc-mate/Cargo.toml --all-targets -- -D warnings
+Run these from `pc-mate/`. They are the same commands the hosted
+`pc-mate-validation / check` job runs on Linux with Rust `1.95.0`:
+
+```bash
+cargo fmt --all --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+cargo build --locked
 ```
 
-On Windows, 191 tests pass and one fails:
-`channels::github::tests::polling_a_changed_issue_keeps_unseen_human_comments_across_pages`
-cannot open its loopback listener in this environment; the same test fails on
-the PR's base commit, so it is not caused by this change. The hosted
-`pc-mate-validation / check` job runs the Linux tests, formatting, clippy and
-build.
+The workflow is `.github/workflows/pc-mate.yml`. `cargo test --locked` builds
+every target under `pc-mate/tests/`, so adding a test file needs no workflow
+change.
 
-Not verified in this environment: a real GitHub App installation token, real
-GitHub issue/comment/label writes, real Feishu delivery, real PowerContext
-Scope/Principal enforcement, and real model runs. See
-[`docs/rfc-conformance.md`](docs/rfc-conformance.md) for the remaining gaps.
+A green job means these held on that runner:
+
+- `tests/settings_example.rs` parses `settings.example.yaml` with the real
+  `Settings` type. An unknown key, a removed field or a mode spelling that
+  exists only in the docs fails before a user copies the example.
+- `tests/command_smoke.rs` runs the built binary: `init` writes
+  `settings.yaml`, `state.db`, the readable mirrors and the schema, and
+  `status --json` reports empty collections instead of failing.
+- Unit tests cover message parsing and dedupe, the four-way intent parse
+  (including a fenced verdict), authority and mode gating, single delivery
+  from the mailbox, the outcome-file parser, and worktree
+  create/commit/patch/push/remove against throwaway local repositories.
+
+They do not cover a real Feishu group, a real model, a real PowerContext
+Server, a real GitHub App token or a push to a real remote. Those stay manual,
+and the rest of this section is the playbook.
+
+On Windows one test is expected to fail in a restricted network:
+
+```text
+channels::github::tests::polling_a_changed_issue_keeps_unseen_human_comments_across_pages
+```
+
+It cannot open its loopback listener (`os error 10060`) because the local
+firewall blocks the connection. The same test fails on the base commit. Run it
+on Linux, allow loopback for the test process, or accept the single known
+failure; do not weaken the test to make a Windows run green.
+
+With that exception, this Windows checkout reports 215 passed: 208 of 209
+library tests, all 6 CLI tests and the example-settings test. The Linux CI job
+is the authoritative gate.
+
+### Manual end-to-end test
+
+Test against a disposable repository, never against the repository being
+maintained. The sandbox has three parts: a normal checkout, a bare remote the
+push can reach, and a state directory outside both.
+
+```bash
+mkdir -p ~/pc-mate-sandbox && cd ~/pc-mate-sandbox
+git init repo
+git -C repo config user.email mate@example.com
+git -C repo config user.name "pc-mate test"
+printf '# sandbox\n' > repo/README.md
+git -C repo add README.md
+git -C repo commit -m "test: seed sandbox"
+git init --bare remote.git
+git -C repo remote add origin ../remote.git
+git -C repo push -u origin HEAD
+```
+
+Use a test-only settings file. The important parts are the absolute paths, the
+reply mode, one listed tester, and a short quiet window:
+
+```yaml
+stateDir: /home/you/pc-mate-sandbox/state
+checkout: /home/you/pc-mate-sandbox/repo
+
+agent:
+  kind: codex
+  # Windows only: without this every exec_command is rejected.
+  extraArgs: ["-c", 'windows.sandbox="unelevated"']
+
+triage:
+  mode: response
+
+feishu:
+  enabled: true
+  chats:
+    - chatId: oc_xxxxxxxxxxxxxxxx
+      name: sandbox
+  allowed: [ou_xxxxxxxxxxxxxxxx]     # the tester; response mode serves only listed people
+  maintainers: [ou_xxxxxxxxxxxxxxxx]
+  botName: ClawBot
+
+powercontext:
+  enabled: true
+  baseUrl: http://127.0.0.1:8000
+  scopeId: pc_xxxxxxxxxxxxxxxx
+  tokenEnv: POWERCONTEXT_TOKEN
+
+operator:
+  enabled: true
+  push: true
+
+supervisor:
+  enabled: true
+  batchWindowSeconds: 10             # test speed only; the default is 45
+
+git:
+  remote: origin
+```
+
+Set `powercontext.enabled: false` to exercise the keynotes fallback without a
+Server. Bind `lark-cli` to the app first and confirm the bot identity:
+
+```bash
+lark-cli auth status              # identities.bot.status must be "ready"
+export LARK_APP_ID=...
+export LARK_APP_SECRET=...
+```
+
+`pc-mate` starts `lark-cli event consume im.message.receive_v1 --as bot` and
+sends replies as the bot. It passes only `LARK_*` and `FEISHU_*` from the
+environment to the CLI, so the app credentials are the only Feishu secrets it
+needs. Do not run `auth login` for the bot.
+
+Start one poller and watch it:
+
+```bash
+./target/release/pc-mate doctor --settings ~/pc-mate-sandbox/settings.yaml
+./target/release/pc-mate poll --settings ~/pc-mate-sandbox/settings.yaml
+```
+
+The binary holds `stateDir/poll.lock` for its whole lifetime, so exactly one
+poller may run. Stop the previous one before starting a new build.
+
+Send the matrix below from the listed tester. In `response` mode a message
+that names the bot is an explicit request and may reach the write stage; a
+message that does not name it is inferred and is only answered.
+
+| Intent | Message | Expected result |
+| --- | --- | --- |
+| `question` | `@ClawBot how does the retry path work?` | A prose answer in the group. No worktree and no branch. |
+| `bug_report` | `@ClawBot the parser rejects a fenced verdict` | A read-only answer, then a worktree write, one commit on the case branch, a saved patch, a push, and cleanup. |
+| `feature_request` | `@ClawBot add a --dry-run flag to the poll command` | Same write path as a bug report. |
+| `other` | `@ClawBot thanks, that helps` | A conversational answer; no work item. |
+| burst | Two messages about one problem, less than `batchWindowSeconds` apart | One assessment and one reply. `supervisor/threads/` has one entry for the person in the chat. |
+| follow-up | An outcome with `followupAfterSeconds: 60` | A new delegation about a minute later; the branch is based on the pushed head. |
+
+After each run, inspect the same evidence the controller used:
+
+```bash
+./target/release/pc-mate status --json
+./target/release/pc-mate logs
+./target/release/pc-mate logs <work-item-id> --tail 40
+./target/release/pc-mate worktree list
+
+git -C ~/pc-mate-sandbox/repo status --porcelain
+git -C ~/pc-mate-sandbox/repo branch --list 'pc-mate/*'
+git --git-dir ~/pc-mate-sandbox/remote.git log --oneline
+ls ~/pc-mate-sandbox/state/cases/<case-id>/worktree.patch
+```
+
+The write path is complete when all of these are true:
+
+- `worktree list` is empty and the local `pc-mate/*` branch is gone.
+- The checkout's `git status --porcelain` is empty; the agent never wrote
+  there.
+- The bare remote has the case branch and its commits.
+- `worktree.patch` exists under the case directory.
+- `logs/main.log` and the work item log show one commit, one push and one
+  cleanup, in that order.
+
+The write stage reports with `.pc-mate/outcome.json` in its worktree. The
+minimum object is:
+
+```json
+{
+  "summary": "Added the flag and a test.",
+  "state": "ready",
+  "changedFiles": ["src/main.rs"],
+  "verification": "cargo test --locked: 12 passed",
+  "followupAfterSeconds": 0
+}
+```
+
+A fenced JSON block is accepted. If the file is missing or malformed, the
+controller falls back to the run's last prose paragraph, so the structured
+fields — `changedFiles`, `question`, `lesson`, `followupAfterSeconds` — are
+lost even though the commit may still happen. Check the work item log for
+`implementation agent` lines before trusting a report.
+
+### Pitfalls and how to avoid them
+
+- **The agent says it can read the web but not the repository (Windows).**
+  The Codex CLI is running under the managed sandbox with approval `never`.
+  Add `-c 'windows.sandbox="unelevated"'` to `agent.extraArgs`. This applies to
+  both the read-only and the write stage.
+- **`triage.mode: reply` does not parse.** The public values are `observe`,
+  `response` and `auto`. `reply` was an internal name in an older build; use
+  `response` and confirm with `pc-mate triage` or `status --json`.
+- **A listed person gets an answer but no branch.** In `response` mode an
+  inferred request is only answered. To reach the write stage the tester must
+  address the bot (`@ClawBot ...`), `operator.enabled` must be true, and the
+  message must be a bug or feature request.
+- **The bot ignores a group message.** Check four things in order: the chat is
+  in `feishu.chats`; the sender is in `feishu.allowed` (a non-empty list drops
+  everyone else); the event arrived (`state/supervisor/triggers/` and
+  `logs/main.log`); and the mention is recognizable — a structured bot mention,
+  or an exact `@<feishu.botName>` when the transport flattened `mentions`.
+  `@ClawBotHelper` is not a mention of `ClawBot`.
+- **Every message in a group becomes its own conversation.** This was a defect
+  in an earlier build. On the current head the conversation is the person in
+  the chat, so a burst produces one thread and one assessment. Verify with
+  `state/supervisor/threads/` rather than the visible chat alone.
+- **The same reply is sent again and again.** This was a mailbox defect in an
+  earlier build: every round re-sent the whole history. The current head marks
+  a response delivered once. If it recurs, keep `state/supervisor/mailbox/` and
+  the matching `logs/main.log` before restarting, because a restart can hide
+  the evidence.
+- **Triage takes two to three minutes and later messages seem ignored.** The
+  round is serial: the model call for one burst delays intake for the next.
+  This is expected, not a hang. Use `batchWindowSeconds: 30`-`60`, watch for
+  the round to end in `logs/main.log`, and do not judge the bot from the first
+  minute.
+- **`doctor` rejects the example file.** `checkout` is
+  `/absolute/path/to/powercontext` in the example and must exist.
+  `Settings::load` validates it, and the CI test therefore parses the example
+  directly instead of loading it.
+- **"another poller is running" or events stop after a restart.** A previous
+  process still holds `stateDir/poll.lock`. Stop it first; the lock is held for
+  the process lifetime, not per round.
+- **The push fails and the worktree remains.** That is the designed order:
+  patch, push, remove worktree, delete branch. Nothing is deleted after a
+  failed push. Fix the remote name or credentials in the daemon's environment,
+  then run `worktree remove <case-id>` or let the next round retry. A local bare
+  remote avoids credential setup entirely.
+- **PowerContext memory writes fail with 503.** Check the Server's provider
+  quota: a chat call can return 402 and an embedding call 1008 when the
+  subscription is exhausted. The run can still finish, but the lesson is not
+  recorded. Top up and repeat the run if the memory write is part of the test.
+- **The model returns prose where JSON was requested.** The controller keeps
+  the prose and loses the structured fields. Ask for the outcome file
+  explicitly in the task, keep the change small, and inspect the work item log
+  after the first run rather than assuming `changedFiles` or `followup` were
+  read.
+- **A Feishu reply looks wrong although the raw text is right.** Feishu renders
+  Markdown, and `_` starts italics, so `bug_report` can lose its underscore on
+  screen. Read the raw response in `state/supervisor/mailbox/` or wrap
+  identifiers in backticks in the reply.
+
+### CI coverage and manual-only checks
+
+| Check | CI | Manual |
+| --- | --- | --- |
+| Format, clippy, build, unit and CLI tests | Yes | — |
+| `settings.example.yaml` matches `Settings` | Yes | — |
+| Worktree, patch and push against a local bare remote | Yes | — |
+| Real Feishu event and reply | No | Yes |
+| Real model run and PowerContext memory | No | Yes |
+| Real GitHub App token, pending action and approval | No | Yes |
+| Windows Codex sandbox and firewall behavior | No | Yes |
+
+### Known limitations
+
+- The readable work item starts and stays at `triaged` in this build, and the
+  delegation's `stage` field is not persisted. Follow a run through
+  `work_items/<id>/log.md`, `cases/<case>/worktree.json` and `logs/main.log`
+  instead of expecting the state file to advance.
+- The pipeline performs one model round at a time. A long triage delays the
+  next message; the quiet window limits the number of rounds but does not make
+  them concurrent.
+- The M2 GitHub write path and the approval chat are not exercised by CI. See
+  [`docs/rfc-conformance.md`](docs/rfc-conformance.md) for the remaining gaps.
