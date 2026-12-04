@@ -425,7 +425,9 @@ See `settings.example.yaml`. The important switches are:
   as an explicit `@` mention. The fallback is used only when the transport sent
   no structured mention at all, and the name has to stand alone: `@ClawBotHelper`
   is not a mention of `ClawBot`, and a structured mention of another user is
-  never read as a mention of the bot.
+  never read as a mention of the bot. When the transport does send structured
+  mentions, `bot_id` and `app_id` decide which mention is the bot's, so they
+  have to be the bot's own ids.
 - `feishu.approvalChat`: the private chat that receives exact write requests.
   Its messages are accepted without an `@` mention, so the approval command is
   not lost when the group does not address the bot.
