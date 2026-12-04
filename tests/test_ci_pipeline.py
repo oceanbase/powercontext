@@ -375,19 +375,20 @@ def test_preflight_uses_one_runner_and_keeps_all_admission_checks_mandatory():
     assert checkouts[0]["with"]["fetch-depth"] == 0
     selection = next(step for step in steps if step.get("id") == "select")
     license_check = next(step for step in steps if step.get("uses") == "./.github/actions/check-license")
-    quality = next(step for step in steps if step.get("run") == "make check")
+    upgrade_policy = next(step for step in steps if step.get("run") == "make upgrade-policy-check")
+    quality = next(step for step in steps if step.get("run") == "make check-quality")
     contract = next(step for step in steps if step.get("run") == "make contract-test")
     assert selection["env"]["CI_BASELINE_WORKFLOW"] == "master.yml"
     assert license_check["with"] == {"config": ".licenserc.yaml", "mode": "check"}
     assert license_check["env"]["INSTALL_DIR"] == "${{ runner.temp }}"
     assert license_check["env"]["PATH"].startswith("${{ runner.temp }}:")
-    for step in (selection, license_check, quality, contract):
+    for step in (selection, license_check, upgrade_policy, quality, contract):
         assert not step.get("continue-on-error")
         assert "if" not in step  # A preceding failure prevents further admission work.
     for output in ("suites", "test-matrix", "required-jobs"):
         assert preflight["outputs"][output] == "${{ steps.select.outputs." + output + " }}"
     for name, job in jobs.items():
-        if name not in {"quality", "upgrade-release-gate", "ci-result"}:
+        if name not in {"quality", "ci-result"}:
             assert "quality" in job["needs"]
             assert "needs.quality.result == 'success'" in job["if"]
 
@@ -395,6 +396,29 @@ def test_preflight_uses_one_runner_and_keeps_all_admission_checks_mandatory():
 def test_website_build_uses_the_standard_internal_runner():
     runs_on = workflow("master.yml")["jobs"]["check-website"]["runs-on"]
     assert "powercontext-ci-standard" in runs_on
+
+
+def test_website_browser_regressions_require_the_export_and_preserve_evidence():
+    job = workflow("master.yml")["jobs"]["check-website"]
+    steps = job["steps"]
+    python = next(step for step in steps if step.get("uses") == "./.github/actions/setup-python-env")
+    assert python["with"]["sync-args"] == "--group website-tests"
+    build = next(step for step in steps if step.get("run") == "make docs-test")
+    browser = next(step for step in steps if step.get("uses") == "./.github/actions/setup-playwright")
+    regressions = next(step for step in steps if "test_homepage_browser.py" in step.get("run", ""))
+    assert steps.index(build) < steps.index(browser) < steps.index(regressions)
+    assert regressions["env"]["POWERCONTEXT_TEST_HOMEPAGE_BROWSER"] == "1"
+    assert "uv run --no-sync pytest" in regressions["run"]
+    assert "--junitxml" in regressions["run"]
+    for step in (build, browser, regressions):
+        assert "if" not in step
+        assert not step.get("continue-on-error")
+    report = next(step for step in steps if step.get("id") == "homepage-browser-evidence")
+    assert report["if"] == "!cancelled() && steps.homepage-browser.outcome != 'skipped'"
+    assert report["uses"] == "./.github/actions/upload-ci-diagnostics"
+    assert {"trace.zip", "homepage.png", "homepage-browser.xml"} <= {
+        Path(path).name for path in report["with"]["path"].splitlines()
+    }
 
 
 def test_all_end_to_end_suites_have_extended_timeout():

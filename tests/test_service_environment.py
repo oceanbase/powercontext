@@ -26,14 +26,22 @@ import pytest
 
 import powercontext.service.environment as service_environment
 from powercontext.service import launcher as service_launcher
+from powercontext.service import probe as service_probe
 from powercontext.service._windows_command import run_windows_command
 from powercontext.service.adapters.base import definition_state
-from powercontext.service.environment import ProtectedEnvironmentFileError, load_protected_environment_file
+from powercontext.service.environment import (
+    ProtectedEnvironmentFileError,
+    environment_identity_is_current,
+    load_protected_environment_file,
+    read_protected_file,
+)
 from powercontext.service.model import (
     DEFINITION_VERSION,
     OWNERSHIP_MARKER,
     DefinitionState,
     EnvironmentFileIdentity,
+    ProbeResult,
+    ProbeState,
     ServiceDefinition,
 )
 
@@ -372,3 +380,115 @@ def test_launcher_rejects_env_drift_without_starting_server(
 
     assert exit_code == 1
     runner.assert_not_called()
+
+
+def _with_stat_device(status: os.stat_result, device: int) -> Any:
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        st_dev=device,
+        st_ino=status.st_ino,
+        st_size=status.st_size,
+        st_mtime_ns=status.st_mtime_ns,
+        st_uid=status.st_uid,
+        st_mode=status.st_mode,
+    )
+
+
+def test_service_definition_keeps_writing_device_while_accepting_omitted_device(tmp_path: Path) -> None:
+    environment = _environment_file(tmp_path)
+    expected_device = environment.stat().st_dev
+    definition = _definition(tmp_path, environment)
+
+    assert definition.env_file is not None
+    assert definition.env_file.device == expected_device
+    metadata = definition.as_dict()["env_file"]
+    assert isinstance(metadata, dict)
+    assert metadata["device"] == expected_device
+    arguments = definition.launcher_arguments()
+    device_flag_index = arguments.index("--env-file-device")
+    assert arguments[device_flag_index + 1] == str(expected_device)
+
+    omitted_payload = definition.as_dict()
+    assert isinstance(omitted_payload["env_file"], dict)
+    omitted_payload["env_file"].pop("device")
+    omitted_definition = ServiceDefinition.from_dict(omitted_payload)
+    assert omitted_definition == definition
+    assert omitted_definition.env_file is not None
+    assert omitted_definition.env_file.device is None
+    assert "device" not in omitted_definition.as_dict()["env_file"]
+    assert "--env-file-device" not in omitted_definition.launcher_arguments()
+
+
+def test_env_identity_ignores_cross_reboot_device_number_drift(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    environment = _environment_file(tmp_path)
+    current_definition = _definition(tmp_path, environment)
+    assert current_definition.env_file is not None
+    assert current_definition.env_file.device == environment.stat().st_dev
+    assert "--env-file-device" in current_definition.launcher_arguments()
+
+    omitted_payload = current_definition.as_dict()
+    assert isinstance(omitted_payload["env_file"], dict)
+    omitted_payload["env_file"].pop("device")
+    omitted_definition = ServiceDefinition.from_dict(omitted_payload)
+    assert omitted_definition.env_file is not None
+    assert omitted_definition.env_file.device is None
+    assert "--env-file-device" not in omitted_definition.launcher_arguments()
+
+    real_fstat = service_environment.os.fstat
+    monkeypatch.setattr(
+        service_environment.os,
+        "fstat",
+        lambda fd: _with_stat_device(real_fstat(fd), real_fstat(fd).st_dev + 7),
+    )
+    monkeypatch.setattr(
+        service_probe,
+        "probe_server",
+        lambda _endpoint: ProbeResult(ProbeState.UNREACHABLE, "not listening"),
+    )
+    runner = Mock()
+    monkeypatch.setattr("powercontext.server.cli._run_configured_server", runner)
+
+    for candidate in (current_definition, omitted_definition):
+        assert candidate.env_file is not None
+        loaded = load_protected_environment_file(environment, expected=candidate.env_file)
+        assert loaded.values == {"POWERCONTEXT_SERVER_HTTP_PORT": "8123"}
+        assert environment_identity_is_current(candidate.env_file) is True
+        assert (
+            definition_state(
+                candidate,
+                package_version=candidate.package_version,
+                python_executable=candidate.python_executable,
+            )
+            is DefinitionState.CURRENT
+        )
+        assert service_launcher.main(candidate.launcher_arguments()[3:]) == 0
+
+    assert runner.call_count == 2
+
+
+def test_env_loader_and_protected_reader_preserve_in_process_device_toctou_check(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if os.name == "nt":
+        pytest.skip("POSIX st_dev TOCTOU simulation")
+    environment = _environment_file(tmp_path)
+    real_fstat = service_environment.os.fstat
+    calls = 0
+
+    def fstat_with_device_shift(fd: int) -> os.stat_result:
+        nonlocal calls
+        calls += 1
+        status = real_fstat(fd)
+        return _with_stat_device(status, status.st_dev + 1) if calls % 2 == 0 else status
+
+    monkeypatch.setattr(service_environment.os, "fstat", fstat_with_device_shift)
+
+    with pytest.raises(ProtectedEnvironmentFileError, match="changed while"):
+        load_protected_environment_file(environment)
+    with pytest.raises(ProtectedEnvironmentFileError, match="changed while"):
+        read_protected_file(environment)

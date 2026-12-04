@@ -18,6 +18,12 @@ Native tests cover the official npm CLI `@minimax-ai/code` versions 0.6.9 and 0.
 
 The verified official 0.7.2 installation flow keeps the private `powercontext` MCP entry created by setup enabled together with the complete plugin. This provides MCP tools through the private connection and retains the plugin Skill. Removing or disabling the private entry in the official npm versions relies on the unqualified plugin-only path. Setup preserves an existing disabled preference; explicitly enable that private entry in `mcp.json` if you choose to use this verified path, then run `powercontext config agent minimax` and restart MiniMax.
 
+## Use the plugin marketplace
+
+PowerContext is also available in the MiniMax plugin marketplace. Start a compatible PowerContext Server, enable PowerContext in the marketplace, then select it with `@` in a MiniMax Code message. Ask it to save a project decision and return the saved reference, then search for that decision in a new session. The default plugin endpoint is `http://127.0.0.1:8000/mcp`; the plugin does not start the Server. The [MiniMax walkthrough](https://powercontext.oceanbase.io/en/blog/building-durable-project-context/) illustrates these steps.
+
+Marketplace availability does not extend the version or platform qualification above. In particular, the verified official CLI 0.7.2 path keeps the private MCP connection enabled alongside the plugin. For a protected or remote Server, follow the connection section below and verify a real tool result. Keep an existing marketplace installation distinct from a managed local installation; follow the upgrade and recovery section before replacing an existing local package.
+
 ## Install and select a target
 
 ```bash

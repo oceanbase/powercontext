@@ -157,6 +157,43 @@ the Server default/workspace binding, or set it to an existing Scope intentional
 Environment overrides take precedence over plugin patch values, which take precedence over defaults. They must be
 present in the process launching DSH; changing another terminal's environment does not update a running host.
 
+## Use a custom Responses API provider
+
+The plugin registers the Server's MCP tools with DSH, and DSH sends their definitions with every model request. A
+custom `llm-pi-ai` provider that declares `api: openai-responses` sends function tools without a `strict` field
+unless it sets `compat.supportsStrictMode`. The OpenAI Responses API applies strict mode to a function tool that
+omits the field, and it fails a request that carries the PowerContext tool definitions in that mode. The stream ends
+with `server_error`, and DSH reports:
+
+```text
+dsh: PI_AI_ERROR: An error occurred while processing your request.
+```
+
+Set the switch on the provider in the profile's `cordis.patch.yml`:
+
+```yaml
+- id: llm-pi-ai
+  config:
+    providers:
+      my-openai:
+        displayName: OpenAI
+        api: openai-responses
+        baseURL: https://api.openai.com/v1
+        apiKeyEnv: OPENAI_API_KEY
+        compat:
+          supportsStrictMode: true
+        models:
+          - id: gpt-4.1-mini
+            contextWindow: 400000
+            maxTokens: 8000
+```
+
+With the switch, DSH sends every function tool with `strict: false` and leaves its JSON Schema unchanged. A model
+entry accepts the same `compat` block when only some models of the provider need it. Models that DSH serves from its
+installed catalog, such as those of the built-in `openai` provider, already send `strict: false`, and providers that
+use `api: openai-completions` are not affected. The provider for the
+[PowerContext gateway](#point-dsh-at-the-gateway) is a custom Responses provider and needs the switch.
+
 ## Optional long-term memory for dsh-pet
 
 Pet chat in DSH Web and Desktop can recall older preferences from a dedicated PowerContext Scope while keeping the pet's
@@ -667,6 +704,8 @@ gateway's `/gateway/v1` to `llm-pi-ai` with `api: openai-responses`, and select 
         api: openai-responses
         baseURL: http://127.0.0.1:8787/gateway/v1
         apiKeyEnv: PC_GATEWAY_KEY
+        compat:
+          supportsStrictMode: true
         models:
           - id: approved-model
             contextWindow: 400000
@@ -679,6 +718,10 @@ gateway's `/gateway/v1` to `llm-pi-ai` with `api: openai-responses`, and select 
 
 If the profile already configures `llm-pi-ai` providers, add `powercontext-gateway` to that `providers` map instead of
 adding a second entry. Export the gateway's `PC_GATEWAY_API_KEY` value as `PC_GATEWAY_KEY` where DSH starts.
+
+`compat.supportsStrictMode` makes DSH send its tool definitions, including the PowerContext MCP tools, with
+`strict: false`. The gateway forwards tool definitions as DSH sends them, so without the switch the upstream fails as
+described in [Use a custom Responses API provider](#use-a-custom-responses-api-provider).
 
 Use the Responses API. DSH always streams. On the Responses route, the gateway calls the model without streaming and
 replays the checked response to DSH as a stream, so the turn completes and is captured. On the Chat Completions route

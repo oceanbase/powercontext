@@ -25,7 +25,12 @@ ignore = [
 
 knowledge_base = ["evaluation/knowledge_base/**", "frontend/knowledge-base/**", "plugins/knowledge-base/**", "tests/knowledge_base/**", "tests/e2e/test_knowledge_base*.py"]
 
-gateway = ["gateway/**", ".github/workflows/gateway.yml", "tests/e2e/gateway_tck.py", "tests/e2e/test_gateway_authentication.py", "tests/e2e/test_gateway_http1_lifecycle.py"]
+gateway = [
+  "gateway/**", ".github/workflows/gateway.yml", "tests/e2e/gateway_tck.py",
+  "tests/e2e/test_gateway_authentication.py", "tests/e2e/test_gateway_http1_lifecycle.py",
+  "tests/e2e/gateway_core_process.py", "tests/e2e/gateway_process_fixture.py",
+  "tests/e2e/test_gateway_process_fixture.py",
+]
 
 # PC-Mate is an independent Rust workspace inside this repository; it is not built by the Python
 # package, the Gateway, or the Desktop workspaces.
@@ -116,7 +121,7 @@ claude_code = [
 opendal = ["integrations/opendal/**"]
 website = [
   "docs/**", "website/**", "assets/**", "README*.md", "scripts/generate_integration_manifest_docs.py",
-  "tests/e2e/test_blog_site.py",
+  "tests/e2e/test_blog_site.py", "tests/e2e/test_homepage_browser.py",
 ]
 # Root tests assert exact sentences in published docs, so documentation edits must
 # exercise them without paying for the complete tests matrix.
@@ -258,6 +263,10 @@ suites = ["tests", "desktop", "website", "dsh", "cindy", "pi", "opencode", "open
 [shared.docs_deploy]
 patterns = [".github/workflows/deploy-docs.yml"]
 suites = ["website"]
+
+[shared.browser_setup]
+patterns = [".github/actions/setup-playwright/**"]
+suites = ["website", "knowledge_base"]
 
 [shared.release_verify]
 patterns = [".github/workflows/release-verify.yml"]
