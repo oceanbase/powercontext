@@ -3576,6 +3576,9 @@ tracing-tests = [
     { name = "langfuse" },
     { name = "powercontext", extra = ["tracing-otlp"] },
 ]
+website-tests = [
+    { name = "playwright" },
+]
 
 [package.metadata]
 requires-dist = [
@@ -3819,6 +3822,7 @@ tracing-tests = [
     { name = "langfuse", specifier = "==5.0.2" },
     { name = "powercontext", extras = ["tracing-otlp"] },
 ]
+website-tests = [{ name = "playwright", specifier = ">=1.64,<2" }]
 
 [[package]]
 name = "powercontext-connector-opendal"

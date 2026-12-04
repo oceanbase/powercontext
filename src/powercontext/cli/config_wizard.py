@@ -871,6 +871,12 @@ def _advanced(state: Wizard) -> None:
 def _agents(state: Wizard) -> None:
     ui = state.ui
     ui.section("7. Agent connection files", "7. Agent 连接文件")
+    if dedicated_steps := _dedicated_agent_steps(state):
+        ui.say(
+            'Choose "Finish Agent configuration" to complete Server configuration for an Agent listed below.',
+            "如需接入下列 Agent，请选择“结束 Agent 配置”，先完成 Server 配置。",
+        )
+        typer.echo("\n".join(dedicated_steps))
     if not state.client:
         port = state.values.get(f"{SERVER}HTTP_PORT", "8000")
         state.client[f"{CLIENT}SERVER_URL"] = state.values.get(f"{CLIENT}SERVER_URL", f"http://127.0.0.1:{port}")
@@ -1368,6 +1374,7 @@ def _next_steps(state: Wizard, output: Path, client_file: Path) -> str:
             "",
         ]
     lines += _agent_installation_steps(state)
+    lines += _dedicated_agent_steps(state)
     if "profile" in state.features:
         lines += _profile_policy_steps(state)
     lines += ["## " + ui.text("Checks and pending steps", "验收与待完成项"), ""]
@@ -1519,6 +1526,30 @@ def _profile_policy_script(address: str, scope_name: str, authorization_name: st
             sys.exit("Could not confirm the Profile policy update; check connectivity and rerun this command.")
         print("Profile generation enabled with review_required for Scope " + scope_id)
         """).splitlines()
+
+
+def _dedicated_agent_steps(state: Wizard) -> list[str]:
+    from powercontext.cli.installation import installers
+
+    hosts = [host for host in installers() if host not in AGENT_SPEC_BY_ID]
+    if not hosts:
+        return []
+    return [
+        state.ui.text(
+            "Additional supported Agents use dedicated setup. After finishing Server configuration, follow each "
+            "dedicated integration guide for authentication, Scope, and capture requirements. "
+            "This wizard does not generate their host settings:",
+            "以下受支持的 Agent 需单独接入。完成 Server 配置后，请按各自的专用接入指南设置认证、Scope 和采集。"
+            "本向导不会生成这些 Agent 的宿主配置：",
+        ),
+        "",
+        *[
+            f"- {host}: https://powercontext.oceanbase.io/{state.ui.language}/docs/integrations/{host}/ "
+            f"(`powercontext setup {host} --help`)"
+            for host in hosts
+        ],
+        "",
+    ]
 
 
 def _agent_installation_steps(state: Wizard) -> list[str]:
