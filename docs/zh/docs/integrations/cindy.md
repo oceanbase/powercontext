@@ -1,7 +1,7 @@
 ---
 title: Cindy
 description: 在 Cindy 0.1.115 中使用统一 Scope 的召回与自动采集，并通过原生 MCP 接入完整工具目录。
-icon: Ghost
+icon: cindy
 ---
 
 # Cindy
