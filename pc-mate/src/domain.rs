@@ -451,10 +451,16 @@ pub enum IntentMode {
 }
 
 impl IntentMode {
+    /// The name the configuration reads and the records write.
+    ///
+    /// The name is the mode's own spelling in every place: the configuration reads
+    /// `response`, the triage record writes `response`, and the authority gate labels a policy
+    /// `response`. A second spelling here would drift from the configuration without anything
+    /// failing, so the test below holds the three together.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Observe => "observe",
-            Self::Response => "reply",
+            Self::Response => "response",
             Self::Auto => "auto",
         }
     }
@@ -574,6 +580,19 @@ pub struct WorkItemSummary {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_mode_is_spelled_the_same_way_in_the_configuration_and_in_the_records() {
+        for mode in [IntentMode::Observe, IntentMode::Response, IntentMode::Auto] {
+            let spelled = mode.as_str();
+            // The configuration reads the mode by this name.
+            let parsed: IntentMode = serde_yaml::from_str(spelled).expect("the mode is read back");
+            assert_eq!(parsed, mode);
+            // The records write it by the same name.
+            let written = serde_json::to_string(&mode).expect("the mode is written");
+            assert_eq!(written, format!("\"{spelled}\""));
+        }
+    }
 
     fn verdict(confidence: f64, evidence: Evidence) -> IntentVerdict {
         IntentVerdict {
