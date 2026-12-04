@@ -437,6 +437,10 @@ See `settings.example.yaml`. The important switches are:
 - `triage.autoLabel`: kept so an existing settings file still loads. The supervisor no longer
   queues a label, so this switch no longer has an effect.
 - `github.writeMode`: `off` for M1; `approved` for M2.
+- `github.allowed`: the GitHub logins whose reports are taken in. An empty list takes every
+  issue in; a non-empty one drops everything that comes from outside it.
+- `feishu.allowed`: the Feishu `open_id` values whose messages are taken in, and whose
+  request is an explicit one.
 - `github.maintainers`: GitHub logins allowed to resolve a case.
 - `feishu.maintainers`: Feishu `open_id` values allowed to resolve or approve.
 - `feishu.botName`: the bot display name, for example `ClawBot`. Some event
@@ -472,6 +476,22 @@ See `settings.example.yaml`. The important switches are:
 - `supervisor.enabled`: when false nothing is assessed on its own.
   `supervisor.batchWindowSeconds` (45 by default) is the quiet period before
   one thread's queued messages are assessed together.
+
+### Who may start work
+
+`allowed` and `maintainers` answer different questions. `allowed` says whose
+message may start work: a message from someone outside the list is dropped
+before it is read, and a message from someone inside it carries an explicit
+request. `maintainers` says who may resolve a case or approve a public write,
+so a maintainer may approve a write they did not ask for.
+
+The list is empty by default, and an empty list is not the same as an open
+door. An empty list takes every message in, but it also leaves the list of
+people with an explicit request empty, so every request is only inferred. An
+inferred request is accepted in `triage.mode: auto` alone: in `response` mode
+it is read, assessed, and then dropped without an answer. A reply mode that
+serves a group therefore needs the people it serves on `allowed`, or it answers
+nobody.
 
 `pc-mate worktree list` shows every case worktree, and
 `pc-mate worktree remove <case-id>` removes one after saving whatever only it
