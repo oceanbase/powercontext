@@ -657,6 +657,7 @@ fn a_question_waits_for_a_person_and_their_answer_resumes_the_work_item() {
                 &DelegationReport {
                     state: RunState::Progress,
                     summary: "I need to know which config file is used.".to_string(),
+                    reply_text: None,
                     question: Some("Which config file does the service read?".to_string()),
                     asked_by: Some("feishu:om_1".to_string()),
                     answers: None,
@@ -700,6 +701,7 @@ fn a_question_waits_for_a_person_and_their_answer_resumes_the_work_item() {
                 &DelegationReport {
                     state: RunState::Ready,
                     summary: "Fixed the config guard.".to_string(),
+                    reply_text: None,
                     question: None,
                     asked_by: None,
                     answers: Some("feishu:om_2".to_string()),

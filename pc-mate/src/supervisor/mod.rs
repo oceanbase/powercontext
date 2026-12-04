@@ -735,6 +735,15 @@ impl Supervisor {
                     } else {
                         "The analysis could not be completed.".to_string()
                     },
+                    // The person gets the whole analysis: the evidence that follows the opening
+                    // sentence is the answer, and the summary alone keeps only that sentence.
+                    reply_text: if result.ok {
+                        let answer =
+                            truncate_chars(text.trim(), self.settings.triage.max_reply_chars);
+                        (!answer.is_empty()).then_some(answer)
+                    } else {
+                        None
+                    },
                     question: None,
                     asked_by: None,
                     // The answer to an open question is this stage's own answer.
@@ -755,6 +764,7 @@ impl Supervisor {
                 DelegationReport {
                     state: RunState::Failed,
                     summary: "The analysis could not be completed.".to_string(),
+                    reply_text: None,
                     question: None,
                     asked_by: None,
                     answers: None,
@@ -786,6 +796,7 @@ impl Supervisor {
                     DelegationReport {
                         state: RunState::Failed,
                         summary: "The implementation stage could not start.".to_string(),
+                        reply_text: None,
                         question: None,
                         asked_by: None,
                         answers: None,
@@ -1037,6 +1048,7 @@ impl Supervisor {
     ) -> Result<()> {
         let question = report.question.clone();
         let summary = report.summary.clone();
+        let reply_text = report.reply_text.clone();
         let state = report.state;
         let work_item_id = work_item.id.clone();
         {
@@ -1069,7 +1081,8 @@ impl Supervisor {
                 work_item_id: Some(work_item_id),
                 trigger_id: None,
                 question: None,
-                text: summary,
+                // The whole answer reaches the person; the summary is what the record keeps.
+                text: reply_text.unwrap_or(summary),
             };
             let mut pipeline = self.pipeline();
             let _ = pipeline.reply(&request);
@@ -1407,6 +1420,7 @@ fn report_of(outcome: &ReviewResult, answers: Option<String>) -> DelegationRepor
         } else {
             outcome.summary.clone()
         },
+        reply_text: None,
         question: outcome.question.clone(),
         asked_by: None,
         answers,
@@ -1509,6 +1523,50 @@ mod tests {
             .output()
             .map(|output| output.status.success())
             .unwrap_or(false)
+    }
+
+    /// A runner whose read stage answers with an opening sentence and the evidence below it.
+    struct AnsweringRunner {
+        calls: AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl AgentRunner for AnsweringRunner {
+        fn name(&self) -> &'static str {
+            "answering"
+        }
+
+        async fn available(&self) -> bool {
+            true
+        }
+
+        async fn run(
+            &self,
+            run: crate::agent_cli::AgentRun,
+            _agent: &crate::config::AgentConfig,
+        ) -> anyhow::Result<AgentResult> {
+            match self.calls.fetch_add(1, Ordering::SeqCst) {
+                0 => Ok(AgentResult {
+                    ok: true,
+                    exit_code: Some(0),
+                    final_text: TRIAGE_VERDICT.to_string(),
+                    ..AgentResult::default()
+                }),
+                _ if run.read_only => Ok(AgentResult {
+                    ok: true,
+                    exit_code: Some(0),
+                    final_text: "最新已发布版本是 v1.6.1。\n\n- 发布于 2026-12-01\n- 来源：仓库自身的发布记录"
+                        .to_string(),
+                    ..AgentResult::default()
+                }),
+                _ => Ok(AgentResult {
+                    ok: true,
+                    exit_code: Some(0),
+                    final_text: String::new(),
+                    ..AgentResult::default()
+                }),
+            }
+        }
     }
 
     /// A runner that asks a question in the implementation stage and finishes once it is answered.
@@ -1807,6 +1865,50 @@ mod tests {
                 .any(|message| message.text.contains("The flag is read before")),
             "the answer is prose: {pending:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn the_read_stage_answers_with_the_evidence_below_the_opening_sentence() {
+        if !git_available() {
+            return;
+        }
+        let (temp, repo, _remote) = seed_repository();
+        let mut settings = settings_for(&repo, &temp.path().join("state"));
+        settings.operator.enabled = false;
+        let supervisor = supervisor_with_runner(
+            settings,
+            Arc::new(AnsweringRunner {
+                calls: AtomicUsize::new(0),
+            }),
+        );
+
+        supervisor
+            .receive(bug_trigger())
+            .expect("the message is taken in");
+        supervisor.tick().await.expect("the round runs");
+        settle(&supervisor).await;
+
+        let pending = supervisor.pending_replies();
+        let answer = pending
+            .iter()
+            .find(|message| message.text.contains("最新已发布版本"))
+            .unwrap_or_else(|| panic!("the person is answered: {pending:?}"));
+        assert!(
+            answer.text.contains("来源：仓库自身的发布记录"),
+            "the evidence below the opening sentence reaches the person: {answer:?}"
+        );
+
+        // The record keeps the summary: the opening sentence alone.
+        let work_item_id = answer
+            .work_item_id
+            .clone()
+            .unwrap_or_else(|| panic!("the answer names its work_item: {answer:?}"));
+        let work_item = supervisor.work_item(&work_item_id).expect("the work_item");
+        let summary = work_item
+            .latest_report()
+            .map(|report| report.summary.clone())
+            .unwrap_or_default();
+        assert_eq!(summary, "最新已发布版本是 v1.6.1。");
     }
 
     #[tokio::test]
