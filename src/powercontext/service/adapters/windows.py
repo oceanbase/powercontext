@@ -203,7 +203,8 @@ class WindowsTaskSchedulerAdapter:
             ("Hidden", "true"),
             ("ExecutionTimeLimit", "PT0S"),
             ("UseUnifiedSchedulingEngine", "true"),
-            ("Priority", "7"),
+            # Desktop waits for this service. Use normal CPU and I/O scheduling.
+            ("Priority", "6"),
         ):
             ET.SubElement(settings, _tag(name)).text = value
         restart = ET.SubElement(settings, _tag("RestartOnFailure"))
