@@ -1468,7 +1468,10 @@ mod tests {
         settings.github.enabled = true;
         settings.github.allowed = vec!["bob".to_string()];
         settings.triage.mode = IntentMode::Response;
-        settings.triage.categories = Some(vec![crate::domain::IntentCategory::Question]);
+        settings
+            .triage
+            .intents
+            .retain(|intent| matches!(intent.name.as_str(), "question" | "other"));
         // Approved writes make an unfiltered reply queue a real action, so this test fails if the
         // category policy is not applied before the reply path.
         settings.github.write_mode = crate::config::GithubWriteMode::Approved;
@@ -1500,7 +1503,7 @@ mod tests {
         assert!(processed, "the message is taken in");
         app.supervisor_tick().await.unwrap();
 
-        assert_eq!(calls.load(Ordering::SeqCst), 1, "the four-way analysis ran");
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "the intent analysis ran");
         assert!(
             app.supervisor.pending_replies().is_empty(),
             "a category this installation does not act on is not answered"

@@ -89,12 +89,11 @@ github:
   # action that waits for a maintainer.
   pullRequest:
     enabled: false
-    # The account the pull request is opened as. It must differ from the reviewer: GitHub does
-    # not accept a review request from the author of a pull request. Without a token of its own
-    # the pull request is the App bot's, so the submitter then has to be `botLogin`.
+    # The GitHub login expected to open the pull request. It must differ from the reviewer.
     submitter: ""
-    # The environment variable holding a token for the submitter account. Empty uses the GitHub
-    # App installation token, which needs `pull_requests: write` on the installation.
+    # Optional name of an environment variable holding the submitter's GitHub API token.
+    # Leave empty to use the GitHub App installation token and set submitter to botLogin.
+    # The API credential needs pull_requests: write on the target repository.
     submitterTokenEnv: ""
     # The account that is asked to review the pull request. Empty opens the pull request without
     # asking anyone.
@@ -166,10 +165,6 @@ triage:
       description: a general usage, setup, configuration, or documentation question that should be answered from the repository and official materials
     - name: other
       description: chatter, praise, off-topic remarks, spam, or noise
-  # Kept so an existing configuration file still loads. It used to name the intents this
-  # installation acted on; when it is set, it narrows the intents above to the kinds that are
-  # acted on. Leave it out to act on every intent above except `other`.
-  # categories: [bug_report, feature_request]
   # Kept so an existing configuration file still loads. The supervisor no longer queues a
   # label, so this switch has no effect.
   autoLabel: false

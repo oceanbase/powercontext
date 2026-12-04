@@ -327,12 +327,6 @@ pub struct TriageConfig {
     /// yet is treated like `other`, so a new entry is safe to add before the code that handles
     /// it exists.
     pub intents: Vec<IntentSpec>,
-    /// Kept so an existing configuration file still loads.
-    ///
-    /// It used to name the intents the installation acted on. The list of intents is
-    /// `intents` now, and this field only narrows it: when it is set, an intent that is not in
-    /// it is not acted on either.
-    pub categories: Option<Vec<IntentCategory>>,
     /// Kept for compatibility. The supervisor replaced the pipeline that queued the label, so
     /// this switch no longer has an effect.
     pub auto_label: bool,
@@ -353,7 +347,6 @@ impl Default for TriageConfig {
             enabled: true,
             mode: IntentMode::Observe,
             intents: IntentSpec::defaults(),
-            categories: None,
             auto_label: false,
             allow_community: true,
             max_reply_chars: 4000,
@@ -413,29 +406,15 @@ impl TriageConfig {
 
     /// Whether this installation acts on a kind of intent.
     ///
-    /// A kind is acted on when the classifier may name it and the legacy `categories` filter
-    /// does not narrow it away. `other` is never acted on: it is the answer for noise.
+    /// `other` is never acted on: it is the answer for noise.
     pub fn handles(&self, category: IntentCategory) -> bool {
-        if matches!(category, IntentCategory::Other) {
-            return false;
-        }
-        if !self
-            .intents
-            .iter()
-            .any(|intent| intent.name.trim() == category.as_str())
-        {
-            return false;
-        }
-        match &self.categories {
-            Some(categories) => categories.contains(&category),
-            None => true,
-        }
+        category != IntentCategory::Other && self.knows_intent(category.as_str())
     }
 
-    /// Whether the configuration names an intent this build does not know.
+    /// Whether an intent name is in the configured vocabulary.
     pub fn knows_intent(&self, name: &str) -> bool {
         let name = name.trim();
-        !name.is_empty() && self.intent_names().contains(&name)
+        !name.is_empty() && self.intents.iter().any(|intent| intent.name.trim() == name)
     }
 }
 
@@ -945,8 +924,8 @@ github:
   # switch and the submitter account are the authorization.
   pullRequest:
     enabled: false
-    submitter: ""              # the account the pull request is opened as
-    submitterTokenEnv: ""      # a token for that account; empty uses the App installation token
+    submitter: ""              # the GitHub login expected to open the pull request
+    submitterTokenEnv: ""      # optional token variable for that login; empty uses the App token
     reviewer: ""               # the account asked to review the pull request
     maxReviewRounds: 3
     reviewPollSeconds: 300
