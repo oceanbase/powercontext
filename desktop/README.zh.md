@@ -88,7 +88,7 @@ pnpm --dir desktop desktop:dev
 
 工程边界：
 
-- OpenAPI 自动派生的 TypeScript schema 和十三项 operation 映射，包含契约摘要及漂移检查。
+- OpenAPI 自动派生的 TypeScript schema 和十四项 operation 映射，包含契约摘要及漂移检查。
 - `desktop/openapitools.json` 固定 OpenAPI Generator CLI 版本，Rust 模板位于 `desktop/scripts/openapi-generator/rust/`。修改 OpenAPI 合同或模板后，在仓库根目录执行 `pnpm --dir desktop generate`，不要手动编辑生成的 `src-tauri/src/transport/wire.rs`；CI 通过 `pnpm --dir desktop generate:check` 检查生成结果是否漂移。
 - Rust 自动派生的 IPC 类型与安全错误；凭据只写请求必须显式选择持久化或仅会话，成功回执只含存储模式，不含秘密或凭据标识。
 - Windows Credential Manager、macOS Keychain 和 Linux Secret Service 原生适配器；保存失败直接报错，只有显式选择才采用仅会话内存，绝不把秘密降级写入连接配置。秘密类型不支持序列化，不实现 Debug。
@@ -107,7 +107,7 @@ pnpm --dir desktop desktop:dev
 
 ## 保存、搜索和阅读记忆
 
-在「记忆」中点击「录入记忆」，确认目标服务和空间后保存。输入关键词可搜索当前空间，服务每次最多返回十条结果。打开结果可读取对应的精确版本。点击「复制内容」可复制原文，「记忆来源」会列出关联的来源。展开「版本详情」并点击「复制引用」，可将制品类型、标识和版本以 JSON 格式复制。如果保存结果未知，先在原空间搜索确认是否已经写入，再决定是否重试。
+打开「记忆」即可浏览当前空间。使用「状态」筛选，并通过「加载更多记忆」继续查看。关键词搜索最多返回十条使用中的记忆。打开任一列表项可读取精确版本，点击「复制内容」可复制原文，展开「版本详情」可复制引用。「记忆来源」会列出关联的来源。要保存一条记忆，点击「录入记忆」并确认服务和空间。如果保存结果未知，先在原空间搜索再决定是否重试。
 
 ## 当前范围的存量与用量
 
