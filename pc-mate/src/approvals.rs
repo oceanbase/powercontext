@@ -43,7 +43,7 @@ pub fn approval_token(content: &str) -> String {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum OutboxError {
+pub enum MailboxError {
     StaleApproval { approved: String, observed: String },
     StaleVersion { proposed: u64, current: u64 },
     IllegalTransition { from: String, to: String },
@@ -51,7 +51,7 @@ pub enum OutboxError {
     UnknownAction,
 }
 
-impl OutboxError {
+impl MailboxError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::StaleApproval { .. } => "stale_approval",
@@ -63,7 +63,7 @@ impl OutboxError {
     }
 }
 
-impl fmt::Display for OutboxError {
+impl fmt::Display for MailboxError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::StaleApproval { approved, observed } => write!(
@@ -83,7 +83,7 @@ impl fmt::Display for OutboxError {
     }
 }
 
-impl std::error::Error for OutboxError {}
+impl std::error::Error for MailboxError {}
 
 /// Where a side effect goes. Values are plain data so the record survives a restart.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -245,20 +245,20 @@ impl PendingAction {
         expected_token: &str,
         current_case_version: u64,
         now: DateTime<Utc>,
-    ) -> Result<(), OutboxError> {
+    ) -> Result<(), MailboxError> {
         if current_case_version != self.case_version {
-            return Err(OutboxError::StaleVersion {
+            return Err(MailboxError::StaleVersion {
                 proposed: self.case_version,
                 current: current_case_version,
             });
         }
         if approver.trim().is_empty() {
-            return Err(OutboxError::MissingEvidence {
+            return Err(MailboxError::MissingEvidence {
                 field: "approver".to_string(),
             });
         }
         if !self.token().eq_ignore_ascii_case(expected_token.trim()) {
-            return Err(OutboxError::StaleApproval {
+            return Err(MailboxError::StaleApproval {
                 approved: expected_token.trim().to_string(),
                 observed: self.token(),
             });
@@ -269,7 +269,7 @@ impl PendingAction {
             self.status,
             ActionStatus::Pending | ActionStatus::Failed | ActionStatus::Approved
         ) {
-            return Err(OutboxError::IllegalTransition {
+            return Err(MailboxError::IllegalTransition {
                 from: self.status.as_str().to_string(),
                 to: ActionStatus::Approved.as_str().to_string(),
             });
@@ -287,11 +287,11 @@ impl PendingAction {
     /// Only an action that never left the process can be retired: `Sent` has a remote id to keep, and
     /// `Unknown` may or may not have been created, so calling either "cancelled" would assert
     /// something this service cannot know.
-    pub fn cancel(&mut self, now: DateTime<Utc>) -> Result<(), OutboxError> {
+    pub fn cancel(&mut self, now: DateTime<Utc>) -> Result<(), MailboxError> {
         match self.status {
             ActionStatus::Pending | ActionStatus::Approved | ActionStatus::Failed => {}
             other => {
-                return Err(OutboxError::IllegalTransition {
+                return Err(MailboxError::IllegalTransition {
                     from: other.as_str().to_string(),
                     to: ActionStatus::Cancelled.as_str().to_string(),
                 });
@@ -303,11 +303,11 @@ impl PendingAction {
     }
 
     /// Check the action may still go out: approved, unchanged, and not already in an unknown state.
-    pub fn ready_to_send(&self) -> Result<(), OutboxError> {
+    pub fn ready_to_send(&self) -> Result<(), MailboxError> {
         match self.status {
             ActionStatus::Approved => {}
             other => {
-                return Err(OutboxError::IllegalTransition {
+                return Err(MailboxError::IllegalTransition {
                     from: other.as_str().to_string(),
                     to: ActionStatus::Sent.as_str().to_string(),
                 });
@@ -316,10 +316,10 @@ impl PendingAction {
         let approved = self.approved_hash.clone().unwrap_or_default();
         let observed = self.approval_digest();
         if approved != observed {
-            return Err(OutboxError::StaleApproval { approved, observed });
+            return Err(MailboxError::StaleApproval { approved, observed });
         }
         if self.approved_case_version != Some(self.case_version) {
-            return Err(OutboxError::StaleVersion {
+            return Err(MailboxError::StaleVersion {
                 proposed: self.case_version,
                 current: self.approved_case_version.unwrap_or_default(),
             });
@@ -340,9 +340,9 @@ impl PendingAction {
     /// This closes the restart window where GitHub accepted a write but the process died before
     /// `mark_sent`: after this point a second approval is an illegal transition, so recovery reports
     /// the action for reconciliation instead of duplicating the public write.
-    pub fn mark_sending(&mut self, now: DateTime<Utc>) -> Result<(), OutboxError> {
+    pub fn mark_sending(&mut self, now: DateTime<Utc>) -> Result<(), MailboxError> {
         if self.status != ActionStatus::Approved {
-            return Err(OutboxError::IllegalTransition {
+            return Err(MailboxError::IllegalTransition {
                 from: self.status.as_str().to_string(),
                 to: ActionStatus::Sending.as_str().to_string(),
             });

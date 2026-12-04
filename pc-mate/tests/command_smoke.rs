@@ -48,7 +48,7 @@ fn init_creates_settings_and_readable_state() {
         String::from_utf8_lossy(&output.stderr)
     );
     let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(value["tickets"], 0);
+    assert_eq!(value["workItems"], 0);
     assert_eq!(value["triageRecords"], 0);
     // The case and action records are part of the readable state from the first run, so an operator
     // never has to guess whether the database was created.
@@ -100,4 +100,57 @@ fn init_refuses_to_overwrite_without_force() {
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("--force"));
     assert!(Path::new(&temp.path().join("settings.yaml")).is_file());
+}
+
+#[test]
+fn the_worktree_command_reports_an_installation_without_worktrees() {
+    let temp = tempfile::tempdir().unwrap();
+    assert!(binary()
+        .arg("init")
+        .arg(temp.path())
+        .output()
+        .unwrap()
+        .status
+        .success());
+    let settings = temp.path().join("settings.yaml");
+    let output = binary()
+        .args([
+            "worktree",
+            "list",
+            "--settings",
+            settings.to_string_lossy().as_ref(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "worktree list failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("no worktrees"));
+}
+
+#[test]
+fn removing_an_unknown_worktree_fails_instead_of_pretending() {
+    let temp = tempfile::tempdir().unwrap();
+    assert!(binary()
+        .arg("init")
+        .arg(temp.path())
+        .output()
+        .unwrap()
+        .status
+        .success());
+    let settings = temp.path().join("settings.yaml");
+    let output = binary()
+        .args([
+            "worktree",
+            "remove",
+            "CASE-does-not-exist",
+            "--settings",
+            settings.to_string_lossy().as_ref(),
+        ])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("no worktree record"));
 }
