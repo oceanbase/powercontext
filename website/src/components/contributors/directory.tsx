@@ -22,6 +22,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { Card } from './card';
 import { ThemedCardFace } from './card-face';
 import {
+  CONTRIBUTOR_ROLES,
   evidenceLabel,
   evidenceUrl,
   profilePath,
@@ -103,7 +104,7 @@ function pose(mode: Mode, d: number, width: number): Pose {
   }
   return result;
 }
-const ROLES = ['All', 'Maintainer', 'Contributor'] as const;
+const ROLES = ['All', ...CONTRIBUTOR_ROLES] as const;
 type Role = (typeof ROLES)[number];
 
 const calm = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -557,7 +558,7 @@ export function Directory({ people, lang }: { people: Contributor[]; lang: Langu
                     <small>No. {p.serial}</small>
                     <strong>{p.login}</strong>
                   </div>
-                  {p.role === 'Maintainer' && <em>Maintainer</em>}
+                  {p.role !== 'Contributor' && <em>{p.role}</em>}
                 </header>
                 <p className={styles.title}>{p.nickname[lang]}</p>
                 <ul>

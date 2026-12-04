@@ -406,6 +406,26 @@ writes `keynotes.md`. The scheduled keynotes prune only rewrites state under the
 state directory; running `keynotes prune` without `--dry-run` is the explicit
 manual promotion into `checkout/promoteTo`.
 
+### Windows
+
+On Windows the Codex CLI needs the unelevated sandbox selected explicitly.
+Without the override the agent runs under the managed permission profile with
+approval `never`, and every `exec_command` is rejected when the process is
+created. The agent still reads the injected `AGENTS.md` and the web, but it
+cannot read the repository, so it cannot answer a question about the code or
+finish a task that needs an edit. Pass the override through `agent.extraArgs`:
+
+```yaml
+agent:
+  kind: codex
+  extraArgs:
+    - "-c"
+    - 'windows.sandbox="unelevated"'
+```
+
+The same override applies when the agent runs with write access inside a case
+worktree.
+
 ## Settings
 
 See `settings.example.yaml`. The important switches are:
@@ -413,7 +433,7 @@ See `settings.example.yaml`. The important switches are:
 - `agent.kind`: `claude` or `codex`. `opencode` is only usable for the manual
   `run --write` command: the unattended paths either run read-only or run with
   write access in a worktree, and this runner cannot restrict its own tools.
-- `triage.mode`: `observe`, `reply`, or `auto`.
+- `triage.mode`: `observe`, `response`, or `auto`.
 - `triage.autoLabel`: kept so an existing settings file still loads. The supervisor no longer
   queues a label, so this switch no longer has an effect.
 - `github.writeMode`: `off` for M1; `approved` for M2.
