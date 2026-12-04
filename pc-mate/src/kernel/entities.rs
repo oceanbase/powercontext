@@ -65,8 +65,8 @@ impl ConversationRef {
 
     /// The thread a channel belongs to.
     ///
-    /// A GitHub issue is its own thread; a Feishu group message belongs to the thread it responses
-    /// in, and a direct message to the chat itself.
+    /// A GitHub issue is its own thread; a Feishu group message belongs to the conversation of the
+    /// person who wrote it, and a direct message to the chat itself.
     pub fn for_channel(channel: &Channel) -> Self {
         match channel.source {
             Source::Github => Self {
@@ -79,6 +79,14 @@ impl ConversationRef {
             },
             Source::Feishu => {
                 let chat = channel.chat_id.as_deref().unwrap_or("unknown");
+                // The source says who the conversation is; a thread root only says where a reply
+                // was written.
+                if let Some(conversation) = channel.conversation_id.as_deref() {
+                    return Self {
+                        source: Source::Feishu.as_str().to_string(),
+                        id: conversation.to_string(),
+                    };
+                }
                 let thread = channel
                     .thread_id
                     .as_deref()
@@ -1002,12 +1010,13 @@ mod tests {
     }
 
     #[test]
-    fn a_feishu_reply_belongs_to_the_thread_it_replies_in() {
+    fn a_feishu_message_belongs_to_the_conversation_of_its_author() {
         let channel = Channel {
+            conversation_id: Some("oc_1#alice".into()),
             thread_id: Some("om_7".into()),
             ..Channel::feishu("oc_1", "om_9", false)
         };
-        assert_eq!(ConversationRef::for_channel(&channel).id, "oc_1#om_7");
+        assert_eq!(ConversationRef::for_channel(&channel).id, "oc_1#alice");
         // A direct message has no thread, so the chat is the conversation.
         let direct = Channel::feishu("oc_2", "om_8", true);
         assert_eq!(ConversationRef::for_channel(&direct).id, "oc_2");

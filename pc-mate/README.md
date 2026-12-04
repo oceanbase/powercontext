@@ -2,9 +2,9 @@
 
 An always-on maintainer agent for a GitHub repository and Feishu conversations.
 It runs a supervisor over an agent: the supervisor takes messages in, waits
-for a thread to go quiet, assesses the burst, and hands accepted work to an
-agent that works inside its own Git worktree. The agent's report comes back
-as a reply in the conversation it came from. A GitHub issue or comment is
+for a conversation to go quiet, assesses the burst, and hands accepted work to
+an agent that works inside its own Git worktree. The agent's report comes
+back as a reply in the conversation it came from. A GitHub issue or comment is
 still written only after a configured maintainer approves the exact text.
 
 This is an independent Rust sub-program at the repository root. It does not
@@ -76,9 +76,12 @@ fresh installation responses to nothing and writes nothing.
 2. Skip self/bot messages, disallowed chats, ignored labels, and seen events.
 3. Take the message in. The supervisor stores it once and queues it for its
    thread. A message is never answered twice.
-4. Wait for the thread to go quiet. Consecutive messages about one problem are
-   one problem, so they are assessed together after
-   `supervisor.batchWindowSeconds` of quiet (45 seconds by default).
+4. Wait for the conversation to go quiet. Consecutive messages about one
+   problem are one problem, so they are assessed together after
+   `supervisor.batchWindowSeconds` of quiet (45 seconds by default). On GitHub
+   the conversation is the issue; on Feishu it is the person talking in the
+   chat, so their follow-up messages — and the answer to a question the bot
+   asked them — belong to the same one.
 5. Assess the burst. The first step is still pc-mate's own four-way intent
    analysis — `bug_report`, `feature_request`, `question`, or `other` — run
    read-only in the checkout with `AGENTS.md`, repository docs, PowerContext
@@ -114,8 +117,8 @@ fresh installation responses to nothing and writes nothing.
     that finds nothing new produces no second history and its next push is a
     fast-forward.
 13. Advance the case the message belongs to (`open → investigating →
-    waiting_reporter → resolved`). A case is keyed by the thread, so a follow-up
-    continues it instead of opening a second one.
+    waiting_reporter → resolved`). A case is keyed by the conversation, so a
+    follow-up continues it instead of opening a second one.
 14. On GitHub, a reply or filing becomes a pending action at the current case
     version. The maintainer chat receives the exact bounded text and a plain
     `确认写入 <action-id> <token>` line.
@@ -321,7 +324,7 @@ Three things are pc-mate's own and stay that way:
   local keynotes file is only the offline fallback.
 - **Sources and approvals** stay on pc-mate's contract: GitHub writes are
   pending actions confirmed in `feishu.approvalChat`, and every message is
-  keyed by its thread and case.
+  keyed by its conversation and case.
 
 The **agent runs in a Git worktree**, so the code it changes is never the
 shared checkout's. The worktree is the sandbox boundary.
@@ -333,8 +336,10 @@ The authority decides what a work item may do:
   person, a report from anyone, a message from an unlisted person when
   `triage.allowCommunity` is on.
 
-An explicit authority may write; an inferred one may only implement when
-`triage.mode: auto` is on, and may only answer otherwise.
+An explicit authority may write in every mode but `observe`: the reply mode
+carries out the request of a listed person who named the agent. An inferred
+one may only implement when `triage.mode: auto` is on, and may only answer
+otherwise.
 
 ## State layout
 
@@ -475,7 +480,7 @@ See `settings.example.yaml`. The important switches are:
   a fast-forward.
 - `supervisor.enabled`: when false nothing is assessed on its own.
   `supervisor.batchWindowSeconds` (45 by default) is the quiet period before
-  one thread's queued messages are assessed together.
+  one conversation's queued messages are assessed together.
 
 ### Who may start work
 
@@ -489,9 +494,10 @@ The list is empty by default, and an empty list is not the same as an open
 door. An empty list takes every message in, but it also leaves the list of
 people with an explicit request empty, so every request is only inferred. An
 inferred request is accepted in `triage.mode: auto` alone: in `response` mode
-it is read, assessed, and then dropped without an answer. A reply mode that
-serves a group therefore needs the people it serves on `allowed`, or it answers
-nobody.
+it is read, assessed, answered in the conversation, and no branch is created
+for it. A request that named the agent is carried out in every mode but
+`observe`. A reply mode that serves a group therefore needs the people it
+serves on `allowed`, or it answers nobody.
 
 `pc-mate worktree list` shows every case worktree, and
 `pc-mate worktree remove <case-id>` removes one after saving whatever only it

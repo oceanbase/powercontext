@@ -100,8 +100,10 @@ feishu:
   # message from someone outside this list is dropped before it is read. An
   # empty list takes every message in, but then every request is only inferred,
   # and an inferred request is accepted in `triage.mode: auto` alone: in
-  # `response` mode it is read and then dropped without an answer. A reply
-  # mode that serves a group therefore needs the people it serves listed here.
+  # `response` mode it is read, answered in the conversation, and no branch is
+  # created for it. A request that named the bot is carried out in every mode
+  # but `observe`. A reply mode that serves a group therefore needs the people
+  # it serves listed here.
   allowed: []
   # Who may resolve a case or approve a public write. This is a different
   # question from `allowed`: a maintainer may approve a write they did not ask
@@ -155,7 +157,8 @@ proposal:
 
 # The code-execution stage. An accepted bug/feature runs the agent with write access inside its own
 # Git worktree under `stateDir/work/<case>`; the shared checkout stays read-only. The controller
-# commits the result. Only `triage.mode: auto` reaches this stage.
+# commits the result. This stage is reached by a request that named the agent, and by an inferred
+# request in `triage.mode: auto`.
 operator:
   enabled: true
   branchPrefix: pc-mate/

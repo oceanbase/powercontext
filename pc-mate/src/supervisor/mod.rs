@@ -44,7 +44,9 @@ use crate::intent::{compose_triage_prompt, parse_triage_verdict, TriageContext};
 use crate::kernel::contracts::{DeliveryMessage, ReviewOutcome};
 use crate::kernel::contracts::{Operator as _, Storage as _};
 use crate::kernel::delegations::DelegationReport;
-use crate::kernel::entities::{Delegation, DelegationStage, InboundEvent, RunState, WorkItem};
+use crate::kernel::entities::{
+    AuthorityLevel, Delegation, DelegationStage, InboundEvent, RunState, WorkItem,
+};
 use crate::kernel::ingress::ReceiveResult;
 use crate::kernel::judgements;
 use crate::kernel::pipeline::Pipeline;
@@ -240,7 +242,7 @@ impl Supervisor {
             trigger.text = batch_text(&candidate.triggers);
             let (outcome, verdict) = match self.triage(&trigger).await {
                 Ok(verdict) => {
-                    let outcome = self.outcome_of(&verdict, &trigger);
+                    let outcome = self.outcome_of(&verdict, &trigger, candidate.strength);
                     (outcome, Some(verdict))
                 }
                 Err(error) => {
@@ -495,7 +497,12 @@ impl Supervisor {
     }
 
     /// What the four-way analysis means for the work.
-    fn outcome_of(&self, verdict: &IntentVerdict, trigger: &InboundEvent) -> ReviewOutcome {
+    fn outcome_of(
+        &self,
+        verdict: &IntentVerdict,
+        trigger: &InboundEvent,
+        strength: AuthorityLevel,
+    ) -> ReviewOutcome {
         let audit = Some(serde_json::json!({
             "category": verdict.category.as_str(),
             "decision": verdict.decision.as_str(),
@@ -535,9 +542,12 @@ impl Supervisor {
             };
         }
         match verdict.decision {
-            // Only the auto mode turns a triage into work on the repository; the other modes
-            // answer and stop there.
-            IntentDecision::Implement if self.settings.triage.mode == IntentMode::Auto => {
+            // An explicit request may write; an inferred one may only implement when the auto
+            // mode is on. The reply mode answers and stops there for everything else.
+            IntentDecision::Implement
+                if self.settings.triage.mode == IntentMode::Auto
+                    || strength == AuthorityLevel::Explicit =>
+            {
                 ReviewOutcome::Accept {
                     title: verdict.title.clone(),
                     scope: SCOPE_IMPLEMENT.to_string(),
@@ -581,10 +591,10 @@ impl Supervisor {
                 reason: format!("Triage needs more information: {}", reason),
                 audit,
             },
-            // The reply mode answers but never changes the repository.
             IntentDecision::Implement => ReviewOutcome::Ignore {
                 reason: format!(
-                    "Response mode: triage {} -> implement",
+                    "Response mode: triage {} -> implement, and only an explicit request may start \
+                     work here",
                     verdict.category.as_str()
                 ),
                 audit,
@@ -1759,6 +1769,38 @@ mod tests {
         )
     }
 
+    /// A Feishu message from a listed person, addressed to the bot or not.
+    fn feishu_trigger(actor: &str, addressed: bool) -> InboundEvent {
+        InboundEvent::feishu(
+            "oc_chat",
+            "om_1",
+            actor,
+            "fix the startup crash",
+            Utc::now(),
+            false,
+            addressed,
+            None,
+            None,
+            None,
+        )
+    }
+
+    /// A Feishu message with its own message id, so a follow-up is not the first message again.
+    fn feishu_message(message_id: &str, actor: &str, text: &str, addressed: bool) -> InboundEvent {
+        InboundEvent::feishu(
+            "oc_chat",
+            message_id,
+            actor,
+            text,
+            Utc::now(),
+            false,
+            addressed,
+            None,
+            None,
+            None,
+        )
+    }
+
     /// Wait until the background worker has reported.
     ///
     /// The acknowledgement the work_item carries when it opens is not the result; the result is the
@@ -1864,6 +1906,62 @@ mod tests {
                 .iter()
                 .any(|message| message.text.contains("The flag is read before")),
             "the answer is prose: {pending:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_explicit_request_starts_work_in_the_reply_mode() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut settings = settings_for(&temp.path().join("repo"), &temp.path().join("state"));
+        // The reply mode answers and stops there for an inferred request.
+        settings.triage.mode = IntentMode::Response;
+        settings.operator.enabled = false;
+        settings.feishu.enabled = true;
+        settings.feishu.allowed = vec!["alice".to_string()];
+        let supervisor = supervisor_with(settings);
+
+        supervisor
+            .receive(feishu_trigger("alice", true))
+            .expect("the message is taken in");
+        supervisor.tick().await.expect("the round runs");
+        settle(&supervisor).await;
+
+        let work_items = supervisor.repo.work_item_list().expect("work items");
+        assert_eq!(
+            work_items.len(),
+            1,
+            "an explicit request opens a work item in the reply mode too"
+        );
+        let pending = supervisor.pending_replies();
+        assert!(
+            pending
+                .iter()
+                .any(|message| message.text.contains("The flag is read before")),
+            "the request is answered by the worker that reads the repository: {pending:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_inferred_request_does_not_start_work_in_the_reply_mode() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut settings = settings_for(&temp.path().join("repo"), &temp.path().join("state"));
+        settings.triage.mode = IntentMode::Response;
+        settings.operator.enabled = false;
+        settings.feishu.enabled = true;
+        settings.feishu.allowed = vec!["alice".to_string()];
+        let supervisor = supervisor_with(settings);
+
+        // The same listed person, but the message did not address the bot.
+        supervisor
+            .receive(feishu_trigger("alice", false))
+            .expect("the message is taken in");
+        supervisor.tick().await.expect("the round runs");
+        settle(&supervisor).await;
+
+        let work_items = supervisor.repo.work_item_list().expect("work items");
+        assert!(
+            work_items.is_empty(),
+            "an inferred request is answered, not worked on: {work_items:?}"
         );
     }
 
@@ -2014,6 +2112,108 @@ mod tests {
         assert!(
             supervisor.pending_replies().is_empty(),
             "nothing is answered before the batch is due"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_messages_of_one_person_in_a_group_are_one_assessment() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut settings = settings_for(&temp.path().join("repo"), &temp.path().join("state"));
+        settings.feishu.enabled = true;
+        settings.feishu.allowed = vec!["alice".to_string()];
+        settings.github.enabled = false;
+        let supervisor = supervisor_with(settings);
+
+        // The person writes the request in two messages, the way people write in a chat.
+        supervisor
+            .receive(feishu_message("om_1", "alice", "the service crashes", true))
+            .expect("the first message is taken in");
+        supervisor
+            .receive(feishu_message(
+                "om_2",
+                "alice",
+                "it happens right after it reads the config",
+                true,
+            ))
+            .expect("the second message is taken in");
+        supervisor.tick().await.expect("the round runs");
+
+        let threads = supervisor.repo.thread_list().expect("threads");
+        assert_eq!(
+            threads.len(),
+            1,
+            "the two messages are one conversation: {threads:?}"
+        );
+        let work_items = supervisor.repo.work_item_list().expect("work items");
+        assert_eq!(
+            work_items.len(),
+            1,
+            "the two messages are one assessment: {work_items:?}"
+        );
+        let work_item = work_items.first().expect("the work item");
+        assert_eq!(
+            work_item.origin.trigger_ids.len(),
+            2,
+            "both messages are read by the same work: {work_item:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_answer_in_a_group_reaches_the_work_that_asked() {
+        if !git_available() {
+            return;
+        }
+        let (temp, repo, _remote) = seed_repository();
+        let mut settings = settings_for(&repo, &temp.path().join("state"));
+        settings.feishu.enabled = true;
+        settings.feishu.allowed = vec!["alice".to_string()];
+        settings.github.enabled = false;
+        let supervisor = supervisor_with_runner(
+            settings,
+            Arc::new(QuestioningRunner {
+                calls: AtomicUsize::new(0),
+                implementations: AtomicUsize::new(0),
+            }),
+        );
+
+        supervisor
+            .receive(feishu_message("om_1", "alice", "the service crashes", true))
+            .expect("the request is taken in");
+        supervisor.tick().await.expect("the round runs");
+
+        // The agent stops and asks.
+        assert!(
+            wait_for_text(&supervisor, "Which config file does the service read?").await,
+            "the question reaches the requester: {:?}",
+            supervisor.pending_replies()
+        );
+
+        // The requester answers in the chat, without naming the bot again.
+        supervisor
+            .receive(feishu_message(
+                "om_2",
+                "alice",
+                "it reads /etc/pc-mate.yaml",
+                false,
+            ))
+            .expect("the answer is taken in");
+        supervisor.tick().await.expect("the round runs");
+
+        assert!(
+            wait_for_text(&supervisor, "Fixed the startup crash.").await,
+            "the work finishes after the answer: {:?}",
+            supervisor.pending_replies()
+        );
+        let work_items = supervisor.repo.work_item_list().expect("work items");
+        let work_item = work_items.first().expect("the work item");
+        assert!(
+            work_item.pending_question.is_none(),
+            "the question is answered: {work_item:?}"
+        );
+        assert!(
+            work_item.answers.iter().any(|id| id.contains("om_2")),
+            "the answer is recorded: {:?}",
+            work_item.answers
         );
     }
 

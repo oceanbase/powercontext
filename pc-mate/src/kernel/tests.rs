@@ -340,11 +340,10 @@ fn message(id: &str, text: &str, addressed: bool) -> InboundEvent {
     message_in(id, text, addressed, None)
 }
 
-/// A Feishu message that belongs to a named thread.
+/// A Feishu message that belongs to a named conversation.
 ///
-/// A message that starts a conversation is its own thread; a reply in a chain
-/// belongs to the chain. The tests that need several messages in one thread
-/// name it, so the batching they check is the one the source would produce.
+/// The source puts the messages of one person in one conversation; a test that needs a
+/// conversation of its own names it.
 fn message_in(id: &str, text: &str, addressed: bool, thread: Option<&str>) -> InboundEvent {
     let mut trigger = InboundEvent::feishu(
         "oc_chat",
@@ -413,15 +412,10 @@ fn consecutive_messages_on_one_thread_are_assessed_together_after_the_quiet_peri
     {
         let mut pipeline = harness.pipeline();
         pipeline
-            .receive(message_in(
-                "om_1",
-                "the server crashes",
-                true,
-                Some("oc_chat#t1"),
-            ))
+            .receive(message_in("om_1", "the server crashes", true, None))
             .unwrap();
         pipeline
-            .receive(message_in("om_2", "on startup", true, Some("oc_chat#t1")))
+            .receive(message_in("om_2", "on startup", true, None))
             .unwrap();
         // The window has not passed, so no judgement has started.
         pipeline.judge_due(ChronoDuration::seconds(45)).unwrap();
@@ -566,7 +560,7 @@ fn an_accepted_request_creates_a_work_item_that_owns_its_thread() {
     );
     let thread = harness
         .repo
-        .thread_get("feishu:oc_chat#om_1")
+        .thread_get("feishu:oc_chat#yuyu")
         .unwrap()
         .expect("the thread exists");
     assert_eq!(thread.subscriptions, vec![work_item_id]);
@@ -600,12 +594,7 @@ fn a_follow_up_on_the_thread_reaches_the_work_item_instead_of_a_new_judgement() 
     {
         let mut pipeline = harness.pipeline();
         pipeline
-            .receive(message_in(
-                "om_2",
-                "also the logs are red",
-                true,
-                Some("oc_chat#om_1"),
-            ))
+            .receive(message_in("om_2", "also the logs are red", true, None))
             .unwrap();
         pipeline.judge_due(ChronoDuration::zero()).unwrap();
     }
@@ -676,12 +665,7 @@ fn a_question_waits_for_a_person_and_their_answer_resumes_the_work_item() {
     {
         let mut pipeline = harness.pipeline();
         pipeline
-            .receive(message_in(
-                "om_2",
-                "it reads /etc/pc-mate.yaml",
-                true,
-                Some("oc_chat#om_1"),
-            ))
+            .receive(message_in("om_2", "it reads /etc/pc-mate.yaml", true, None))
             .unwrap();
     }
     let work_item = harness.repo.work_item_get(&work_item_id).unwrap().unwrap();
@@ -847,12 +831,7 @@ fn a_handback_returns_the_message_to_the_reviewer() {
     {
         let mut pipeline = harness.pipeline();
         pipeline
-            .receive(message_in(
-                "om_2",
-                "also deploy it",
-                true,
-                Some("oc_chat#om_1"),
-            ))
+            .receive(message_in("om_2", "also deploy it", true, None))
             .unwrap();
     }
     let handed_back = {
@@ -864,7 +843,7 @@ fn a_handback_returns_the_message_to_the_reviewer() {
     assert!(handed_back, "the message goes back to the reviewer");
     let thread = harness
         .repo
-        .thread_get("feishu:oc_chat#om_1")
+        .thread_get("feishu:oc_chat#yuyu")
         .unwrap()
         .unwrap();
     assert!(
@@ -881,8 +860,8 @@ fn the_actor_and_the_thread_of_a_trigger_come_from_its_source() {
     assert_eq!(trigger.threads.len(), 1);
     assert_eq!(
         crate::kernel::entities::thread_key(&trigger.threads[0]),
-        "feishu:oc_chat#om_1",
-        "a message that starts a conversation is its own thread"
+        "feishu:oc_chat#yuyu",
+        "the conversation is the person who wrote the message"
     );
     assert_eq!(
         trigger.addressed_kind(),
