@@ -55,6 +55,15 @@ const plan: OpsPlanApproval = {
     startOnLogin: false,
   },
   effects: { mayStart: true, preservesData: true },
+  installation: {
+    classification: "missing",
+    resources: "missing",
+    database: "new",
+    spaceRequired: 1,
+    verifyRunning: false,
+    preserveStopped: false,
+    registrationPresent: false,
+  },
 };
 
 const reference = {

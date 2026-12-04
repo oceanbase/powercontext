@@ -36,6 +36,7 @@ import type {
   OpsOptions,
   OpsPlanApproval,
   OpsPreflightInput,
+  OpsPreflightReply,
   OpsServicePhase,
 } from "../generated/ipc";
 import { opsApi, subscribeOpsProgress } from "../shared/ops";
@@ -304,18 +305,21 @@ export function LocalServiceDeploymentDialog({
     setPhase({ kind: "operation_error", code });
   }
 
-  async function prepare(input: OpsPreflightInput) {
-    const reply = await opsApi.preflight(input);
+  function showPlan(reply: OpsPreflightReply, resume = false) {
     if (!mounted.current) return;
     if (reply.outcome === "succeeded" && reply.approval) {
       setPhase({
         kind: "review",
         plan: reply.approval,
-        resume: !!input.resume,
+        resume,
       });
     } else {
       fail(outcomeCode(reply));
     }
+  }
+
+  async function prepare(input: OpsPreflightInput) {
+    showPlan(await opsApi.preflight(input), !!input.resume);
   }
 
   async function verify(expectedGeneration: number | undefined) {
@@ -388,6 +392,23 @@ export function LocalServiceDeploymentDialog({
         });
         return;
       }
+      const installRequest: OpsPreflightInput = {
+        operation: "install",
+        options: { httpPort: Number(port) },
+      };
+      // An install plan already identifies a fresh target. Read detailed
+      // service state only when reconnecting or recovering an installation.
+      const initialPlan = latest
+        ? undefined
+        : await opsApi.preflight(installRequest);
+      if (!mounted.current) return;
+      if (
+        initialPlan?.approval?.installation?.classification === "missing" ||
+        initialPlan?.bridgeError
+      ) {
+        showPlan(initialPlan);
+        return;
+      }
       const inspected = await opsApi.inspect();
       if (!mounted.current) return;
       const service = inspected.components;
@@ -419,11 +440,10 @@ export function LocalServiceDeploymentDialog({
         service.configuration === "valid"
       ) {
         await prepare({ operation: "register", options: {} });
+      } else if (initialPlan) {
+        showPlan(initialPlan);
       } else {
-        await prepare({
-          operation: "install",
-          options: { httpPort: Number(port) },
-        });
+        await prepare(installRequest);
       }
     } catch (error) {
       if (mounted.current) fail(errorCode(error));
