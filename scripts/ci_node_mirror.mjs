@@ -88,7 +88,14 @@ function downloadFailure(manager, output) {
   }
   const codes = [...plain.matchAll(/\b(ERR_PNPM_[A-Z_0-9]+)\b/g)]
   if (codes.length) {
-    return /^ERR_PNPM_(?:FETCH_\d+|META_FETCH_FAIL|BROKEN_METADATA_JSON|TARBALL_INTEGRITY|NO_MATCHING_VERSION)$/.test(codes.at(-1)[1])
+    const last = codes.at(-1)
+    if (last[1] === 'ERR_PNPM_BROKEN_METADATA_JSON') {
+      // pnpm wraps response-body timeouts in its JSON error. Match the final
+      // error's message, not an earlier timeout warning or malformed JSON body.
+      const message = plain.slice(last.index + last[0].length)
+      return /^\]?[^\S\r\n]+The operation was aborted due to timeout\.?(?:\r?\n|$)/.test(message)
+    }
+    return /^ERR_PNPM_(?:FETCH_\d+|META_FETCH_FAIL|TARBALL_INTEGRITY|NO_MATCHING_VERSION)$/.test(last[1])
   }
   // pnpm's tarball downloader can expose native fetch failures without a PNPM error code.
   return /^\s*(?:\[ERROR\]|ERROR)\s+fetch failed\s*$/m.test(plain) && /^\s*TypeError: fetch failed\s*$/m.test(plain)

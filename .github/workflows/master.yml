@@ -63,7 +63,8 @@ jobs:
           TMPDIR: ${{ runner.temp }}/am-seekdb
         run: |
           mkdir -p "$TMPDIR"
-          uv run --locked --extra seekdb --extra server python scripts/run_atomic_memory_clean_migration.py \
+          python3 scripts/ci_python_mirror.py run --locked --extra seekdb --extra server --with pylibseekdb==1.4.1.post2 -- \
+            python scripts/run_atomic_memory_clean_migration.py \
             seekdb --test-timeout 360 --output "$MIGRATION_REPORTS" --tests \
             tests/e2e/test_managed_startup_read_consistency.py
           test "$(wc -l < "$MIGRATION_REPORTS/nodes.txt")" -eq 3
@@ -639,7 +640,8 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p .powercontext/database-bootstrap-ci
-          uv run --locked --extra seekdb --extra code python -m pytest \
+          python3 scripts/ci_python_mirror.py run --locked --extra seekdb --extra code --with pylibseekdb==1.4.1.post2 -- \
+            python -m pytest \
             tests/e2e/test_database_bootstrap.py -k seekdb -vv -rs \
             -o faulthandler_timeout=0 --durations=20 \
             --junitxml=.powercontext/database-bootstrap-ci/seekdb.xml \
