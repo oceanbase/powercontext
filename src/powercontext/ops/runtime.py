@@ -31,7 +31,6 @@ from sqlalchemy.exc import ArgumentError
 from powercontext.ops import protocol
 from powercontext.ops.protocol import OpsError
 from powercontext.ops.storage import OperationStore
-from powercontext.server.configuration import ServerConfigurationError, server_settings_context
 from powercontext.service.controller import ServiceController
 from powercontext.service.environment import (
     load_protected_environment_file,
@@ -203,6 +202,8 @@ class Ops:
     def _configuration(self, snapshot: dict[str, Any]) -> dict[str, str]:
         path = self._configuration_path(snapshot)
         loaded = load_protected_environment_file(path)
+        from powercontext.server.configuration import ServerConfigurationError, server_settings_context
+
         try:
             with server_settings_context(environment=loaded.values) as settings:
                 if settings.http.uds is not None:
@@ -717,6 +718,8 @@ class Ops:
         }
 
     def _prepare_configuration(self, plan: dict[str, Any]) -> dict[str, Any]:
+        from powercontext.server.configuration import server_settings_context
+
         snapshot = self.controller.operation_snapshot()
         values = self._configuration(snapshot)
         options = plan["options"]
