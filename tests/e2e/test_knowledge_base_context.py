@@ -161,3 +161,66 @@ def test_document_context_keeps_all_matched_chunks_and_current_versions(tmp_path
             assert len(prepared["receipt"]["selected"]) == 1
 
     asyncio.run(scenario())
+
+
+def test_html_context_keeps_the_block_kind_without_the_node_path(tmp_path):
+    plugins = tmp_path / "plugins"
+    shutil.copytree(PLUGIN, plugins / "knowledge-base")
+    entry = plugins / "knowledge-base" / "plugin.py"
+    entry.write_text(entry.read_text() + FIXTURE_EMBEDDING)
+
+    async def scenario():
+        async with running_server(
+            tmp_path, plugins, extra_env={"POWERCONTEXT_KB_DATA_DIR": str(tmp_path / "data")}
+        ) as client:
+
+            async def call(method, path, **kwargs):
+                response = await client.request(method, path, **kwargs)
+                assert response.is_success, response.text
+                return response.json()
+
+            space = await call("GET", P + "/me/default-space")
+            kb = await call(
+                "POST",
+                P + "/knowledge-bases",
+                json={"title": "Html", "space_scope_id": space["space_scope_id"], "idempotency_key": "kb"},
+            )
+            scope = kb["scope_id"]
+            base = P + "/scopes/" + scope
+            receipt = await call(
+                "POST",
+                base + "/uploads",
+                params={"relative_path": "restart.html", "idempotency_key": "restart"},
+                content=(
+                    b"<html><body><article>"
+                    b"<p>Restart requires BACKUP_APPROVED.</p>"
+                    b"<p>Restart the service afterwards.</p>"
+                    b"</article></body></html>"
+                ),
+            )
+            status = await wait_for(
+                lambda: call("GET", base + "/imports/" + receipt["request_id"]),
+                lambda r: r["state"] in {"completed", "failed"},
+                log=tmp_path / "server.log",
+            )
+            assert status["state"] == "completed", status
+
+            hits = (await call("POST", base + "/retrieve", json={"query": "Restart", "mode": "fts"}))["hits"]
+            assert hits
+            assert all(hit["source_locator"]["path"].startswith("/doc/main/") for hit in hits)
+
+            prepared = await call(
+                "POST",
+                "/v1/context/prepare",
+                json={
+                    "scope_id": scope,
+                    "query": "Restart",
+                    "max_bytes": 16000,
+                    "assembly": {"sections": [{"family": "document", "limit": 8, "search": {"mode": "fts"}}]},
+                },
+            )
+            assert '"kind":"markup"' in prepared["content"]
+            assert '"block":"paragraph"' in prepared["content"]
+            assert "/doc/main/" not in prepared["content"]
+
+    asyncio.run(scenario())

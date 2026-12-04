@@ -21,7 +21,6 @@ import io
 import json
 import os
 import re
-from collections import Counter
 from copy import deepcopy
 from importlib.metadata import version
 from inspect import getsource
@@ -238,7 +237,6 @@ def parse_markdown(data):
         raise ContentError("Markdown must be UTF-8") from error  # noqa: TRY003
 
 
-_BLOCK_CONTAINERS = {"item", "list", "quote"}
 _BLOCK_SEPARATORS = {
     "cell": " ",
     "head": "\n",
@@ -260,6 +258,9 @@ def _heading_level(element):
     return 1
 
 
+_PREFORMATTED_TOKEN = re.compile(r"pckbpre([0-9]{1,9})pckbend")
+
+
 def _append_inline(parts, tail, collapse):
     if not tail:
         return
@@ -269,31 +270,53 @@ def _append_inline(parts, tail, collapse):
         parts.append(tail)
 
 
-def _preformatted_key(element):
-    return "".join(element.itertext()).strip()
+def mask_preformatted(data):
+    """Replace each `<pre>` body with an indexed token before extraction.
 
-
-def preformatted_texts(data):
-    """Count the text of every source-level `<pre>` element.
-
-    Extraction drops the wrapper, so a one-line `<pre><code>` becomes indistinguishable from inline
-    code. The original document is the only place that still records the distinction.
+    Extraction flattens the `<pre>` wrapper, so a short block becomes indistinguishable from
+    inline code. The token keeps the identity with the node that survives extraction: the code
+    that reaches the output still carries its own index, while a `<pre>` outside the extracted
+    content contributes nothing. That association is what a text comparison cannot provide — a
+    page footer can repeat an inline command without it becoming a code block.
     """
     root = etree.fromstring(data, etree.HTMLParser(recover=True, no_network=True))
     if root is None:
-        return Counter()
-    return Counter(_preformatted_key(element) for element in root.iter("pre"))
+        return data, ()
+    markers = list(root.iter("pre"))
+    if not markers:
+        return data, ()
+    texts = ["".join(map(str, element.itertext())) for element in markers]
+    for index, element in enumerate(markers):
+        for child in list(element):
+            element.remove(child)
+        element.text = f"pckbpre{index}pckbend"
+    return etree.tostring(root, encoding="utf-8", method="html"), tuple(texts)
 
 
-def _preformatted(element, known):
-    """Preformatted when the source marked this text as `<pre>`, or the text is multi-line."""
-    key = _preformatted_key(element)
-    if known.get(key, 0) > 0:
-        # One source `<pre>` explains one extracted block; consume it so a separate inline
-        # `<code>` with the same text is not fenced by accident.
-        known[key] -= 1
-        return True
-    return "\n" in "".join(element.itertext()) or element.find(".//lb") is not None
+def unmask_preformatted(text, texts):
+    """Restore every token as the fenced block it stands for."""
+
+    def restore(match):
+        index = int(match.group(1))
+        if index >= len(texts):
+            return match.group(0)
+        return f"\x00{_fenced_code(texts[index].strip(chr(10)), '')}\x00"
+
+    # A fenced block starts its own line, but a token that already begins the block does not need
+    # a preceding break. Splitting on the slot keeps the surrounding prose and its spacing intact.
+    restored = ""
+    for position, piece in enumerate(_PREFORMATTED_TOKEN.sub(restore, text).split("\x00")):
+        if position % 2:
+            if restored and not restored.endswith("\n"):
+                restored += "\n"
+            restored += piece
+            continue
+        prose = piece.strip(" \t\n")
+        if prose:
+            if restored and not restored.endswith("\n"):
+                restored += "\n"
+            restored += prose
+    return restored.strip()
 
 
 def _fenced_code(text, language):
@@ -303,14 +326,9 @@ def _fenced_code(text, language):
     return f"{fence}{language.strip()}\n{text}\n{fence}"
 
 
-def _render(element, collapse, known):
-    """Render element text, keeping block-level boundaries and explicit line breaks."""
-    return _render_with_flag(element, collapse, known)[0]
-
-
-def _render_with_flag(element, collapse, known):  # noqa: C901
+def _render(element, collapse):
+    """Render element text, keeping block boundaries and explicit line breaks."""
     parts = []
-    literal = False
     if element.text:
         parts.append(re.sub(r"\s+", " ", element.text) if collapse else element.text)
     for child in element:
@@ -323,46 +341,29 @@ def _render_with_flag(element, collapse, known):  # noqa: C901
             parts.append("\n")
             _append_inline(parts, child.tail, collapse)
             continue
-        if tag == "code" and element.tag in _BLOCK_CONTAINERS and _preformatted(child, known):
-            # Only the containing element distinguishes a preformatted block from inline code.
-            literal = True
-            if parts:
-                parts.append("\n")
-            code = _render_with_flag(child, False, known)[0].strip("\n")
-            parts.append(_fenced_code(code, child.get("rend") or ""))
-            if child.tail and child.tail.strip():
-                parts.append("\n")
-                parts.append(re.sub(r"\s+", " ", child.tail) if collapse else child.tail)
-            continue
         separated = _BLOCK_SEPARATORS.get(tag)
         if separated is not None and parts:
             parts.append(separated)
         if tag == "table":
-            parts.append(_table_text(child, known)[0])
+            parts.append(_table_text(child)[0])
         else:
-            text, child_literal = _render_with_flag(child, collapse, known)
-            # Preformatted whitespace must survive every enclosing container, not just its parent.
-            literal = literal or child_literal
-            parts.append(text)
+            parts.append(_render(child, collapse))
         if separated is None:
             _append_inline(parts, child.tail, collapse)
         elif child.tail and child.tail.strip():
             parts.append(separated)
             parts.append(re.sub(r"\s+", " ", child.tail) if collapse else child.tail)
     text = "".join(parts)
-    if literal or not collapse:
-        return text, literal
-    # Block separators already mark those boundaries; indentation whitespace around them is noise.
-    return re.sub(r" *\n *", "\n", text), False
+    return re.sub(r" *\n *", "\n", text) if collapse else text
 
 
-def _table_text(element, known):
+def _table_text(element):
     rows = []
     width = 0
     for row in element:
         if row.tag != "row":
             continue
-        cells = [" ".join(_render(cell, True, known).split()) for cell in row if cell.tag == "cell"]
+        cells = [" ".join(_render(cell, True).split()) for cell in row if cell.tag == "cell"]
         # `cols` describes the source table, so empty cells still count towards its width.
         width = max(width, len(cells))
         # Keep empty cells in place so every value stays associated with its column.
@@ -372,14 +373,14 @@ def _table_text(element, known):
     return "\n".join(rows), len(rows), width
 
 
-def _block_for(element, headings, tree, known):  # noqa: C901
+def _block_for(element, headings, tree):  # noqa: C901
     tag = element.tag
     if not isinstance(tag, str):
         return None
     path = tree.getpath(element)
     if tag == "head":
         # Render line breaks before normalizing so `<h1>Restart<br>Checklist</h1>` keeps both words.
-        text = " ".join(_render(element, True, known).split())
+        text = " ".join(_render(element, True).split())
         if not text:
             return None
         level = _heading_level(element)
@@ -388,22 +389,22 @@ def _block_for(element, headings, tree, known):  # noqa: C901
         headings.append((level, text))
         return ParsedBlock(text=text, locator=MarkupLocator(path=path, block="heading"))
     if tag == "p":
-        text = _render(element, True, known).strip()
+        text = _render(element, True).strip()
         if not text:
             return None
         return ParsedBlock(text=text, locator=MarkupLocator(path=path, block="paragraph"))
     if tag == "list":
-        text = _render(element, True, known).strip()
+        text = _render(element, True).strip()
         if not text:
             return None
         return ParsedBlock(text=text, locator=MarkupLocator(path=path, block="list"))
     if tag == "table":
-        text, rows, columns = _table_text(element, known)
+        text, rows, columns = _table_text(element)
         if not text.strip():
             return None
         return ParsedBlock(text=text, locator=MarkupLocator(path=path, block="table", rows=rows, columns=columns))
     if tag == "code":
-        text = _render(element, False, known).strip("\n")
+        text = _render(element, False).strip("\n")
         if not text.strip():
             return None
         language = (element.get("rend") or "").strip() or None
@@ -412,14 +413,14 @@ def _block_for(element, headings, tree, known):  # noqa: C901
             locator=MarkupLocator(path=path, block="code", language=language),
         )
     if tag == "quote":
-        text = _render(element, True, known).strip()
+        text = _render(element, True).strip()
         if not text:
             return None
         return ParsedBlock(text=text, locator=MarkupLocator(path=path, block="quote"))
     return None
 
 
-def html_blocks(xml_text, known):
+def html_blocks(xml_text, preformatted=()):
     root = etree.fromstring(xml_text.encode("utf-8"))
     main = root.find("main")
     if main is None:
@@ -431,9 +432,15 @@ def html_blocks(xml_text, known):
     for element in main.iter():
         if any(ancestor in covered for ancestor in element.iterancestors()):
             continue
-        block = _block_for(element, headings, tree, known)
+        block = _block_for(element, headings, tree)
         if block is None or not block.text.strip():
             continue
+        if preformatted and _PREFORMATTED_TOKEN.search(block.text):
+            block = block.model_copy(update={"text": unmask_preformatted(block.text, preformatted)})
+            if not block.text:
+                continue
+            if block.locator.block == "quote":
+                block = block.model_copy(update={"locator": block.locator.model_copy(update={"block": "code"})})
         blocks.append(block.model_copy(update={"heading_path": tuple(title for _, title in headings)}))
         covered.add(element)
     return tuple(blocks)
@@ -441,8 +448,9 @@ def html_blocks(xml_text, known):
 
 def parse_html(data):
     try:
+        source, preformatted = mask_preformatted(data)
         xml = extract(
-            data,
+            source,
             output_format="xml",
             config=EXTRACT_CONFIG,
             include_tables=True,
@@ -459,7 +467,7 @@ def parse_html(data):
     if not xml:
         raise ContentError("HTML contains no extractable main content")  # noqa: TRY003
     try:
-        blocks = html_blocks(xml, preformatted_texts(data))
+        blocks = html_blocks(xml, preformatted)
     except (XMLSyntaxError, TypeError, ValueError) as error:
         raise ContentError("HTML mapping failed") from error  # noqa: TRY003
     if not blocks:
@@ -519,7 +527,7 @@ def html_profile() -> ParserProfile:
         config_digest=identity(
             extract_config_snapshot(),
             _HTML_ADAPTER_SOURCE,
-            sorted(_BLOCK_CONTAINERS),
+            _PREFORMATTED_TOKEN.pattern,
             sorted(_BLOCK_SEPARATORS.items()),
         ),
     )
@@ -587,11 +595,10 @@ _HTML_ADAPTER_SOURCE = tuple(
             parse_html,
             html_blocks,
             _block_for,
-            _render_with_flag,
             _render,
             _table_text,
-            _preformatted,
-            preformatted_texts,
+            mask_preformatted,
+            unmask_preformatted,
             _fenced_code,
             _heading_level,
             _append_inline,

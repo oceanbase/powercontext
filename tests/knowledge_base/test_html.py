@@ -17,20 +17,19 @@
 from __future__ import annotations
 
 import sys
-from collections import Counter
 from pathlib import Path
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "plugins" / "knowledge-base"))
 import pc_knowledge_base.content as content
-from pc_knowledge_base.content import ContentError, html_blocks, parse, parser_profile, relative_path
+from pc_knowledge_base.content import ContentError, html_blocks, parse, parse_html, parser_profile, relative_path
 from pc_knowledge_base.parser_contract import MarkupLocator, ParsedBlock, can_reuse_parse, parsed_result_id
 
 
 def map_tree(xml):
-    """Map an extracted tree that carries no source-level preformatted text set."""
-    return html_blocks(xml, Counter())
+    """Map an extracted tree without a source-level preformatted body set."""
+    return html_blocks(xml)
 
 
 def test_headings_build_paths_and_do_not_rewrite_earlier_blocks():
@@ -145,10 +144,10 @@ def test_table_columns_count_empty_cells():
     assert blocks[0].locator.columns == 3
 
 
-def test_list_items_separate_preformatted_code_but_keep_inline_code():
-    blocks = map_tree(
-        "<doc><main><list><item>Use <code>make build</code> locally.</item>"
-        "<item>Run this:<code>make test\nmake lint</code></item></list></main></doc>"
+def test_list_items_separate_preformatted_code_from_inline_code():
+    blocks = parse_html(
+        b"<html><body><article><ul><li>Use <code>make build</code> locally.</li>"
+        b"<li>Run this:<pre><code>make test\nmake lint</code></pre></li></ul></article></body></html>"
     )
     assert blocks[0].text == "Use make build locally.\nRun this:\n```\nmake test\nmake lint\n```"
 
@@ -164,12 +163,18 @@ def test_code_fence_outgrows_backtick_runs_in_the_content():
 
 
 def test_preformatted_code_keeps_indentation_inside_a_quote():
-    blocks = map_tree("<doc><main><quote><p>Example</p><code>def f():\n    return 1</code></quote></main></doc>")
+    blocks = parse_html(
+        b"<html><body><article><blockquote><p>Example</p>"
+        b"<pre><code>def f():\n    return 1</code></pre></blockquote></article></body></html>"
+    )
     assert blocks[0].text == "Example\n```\ndef f():\n    return 1\n```"
 
 
 def test_preformatted_code_keeps_indentation_through_enclosing_containers():
-    blocks = map_tree("<doc><main><list><item>Run this:<code>def f():\n    return 1</code></item></list></main></doc>")
+    blocks = parse_html(
+        b"<html><body><article><ul><li>Run this:<pre><code>def f():\n    return 1</code></pre>"
+        b"</li></ul></article></body></html>"
+    )
     assert blocks[0].text == "Run this:\n```\ndef f():\n    return 1\n```"
 
 
@@ -227,9 +232,27 @@ def test_html_list_code_keeps_indentation_after_extraction():
     assert "def f():\n    return 1" in chunks[0]["text"]
 
 
+def test_preformatted_body_outside_the_extracted_content_does_not_fence_inline_code():
+    blocks = parse_html(
+        b"<html><body><article><ul><li>Run <code>make test</code> locally.</li></ul></article>"
+        b"<footer><pre>make test</pre></footer></body></html>"
+    )
+    assert blocks[0].text == "Run make test locally."
+
+
+def test_inline_code_before_an_equal_preformatted_block_stays_inline():
+    blocks = parse_html(
+        b"<html><body><article><h1>G</h1><p>Run <code>make test</code> now.</p>"
+        b"<pre><code>make test</code></pre></article></body></html>"
+    )
+    assert blocks[1].text == "Run make test now."
+    assert blocks[2].text == "```\nmake test\n```"
+
+
 def test_preformatted_code_does_not_leave_a_blank_line_before_the_next_item():
-    blocks = map_tree(
-        "<doc><main><list><item><code>make test\nmake lint\n</code></item><item>Then verify.</item></list></main></doc>"
+    blocks = parse_html(
+        b"<html><body><article><ul><li><pre><code>make test\nmake lint\n</code></pre></li>"
+        b"<li>Then verify.</li></ul></article></body></html>"
     )
     assert blocks[0].text == "```\nmake test\nmake lint\n```\nThen verify."
 

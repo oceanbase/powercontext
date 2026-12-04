@@ -81,7 +81,7 @@ Dashboard 支持选择／拖拽上传，以及明确指定 Server 目录文件�
 HTML 由 trafilatura 抽取正文并清理导航、广告和页脚，按标题、段落、列表、表格、代码和引用生成结构化块，
 并保留每个块所映射到的正文节点路径。
 HTML 块在 `locator` 旁发布 `source_locator`：`kind` 为 `markup`，`path` 是该块映射到的正文节点，`block` 表示块的类型；
-`language`、`rows`、`columns` 仅在该 chunk 仍对应单个节点时描述整块，合并后不再成立时会被清空。HTML 不发布源文档字符区间：
+`block`、`language`、`rows`、`columns` 仅在该 chunk 仍对应单个节点时描述整块，合并后不再成立时会被清空。HTML 不发布源文档字符区间：
 `block_char_start`、`block_char_end` 是相对接口返回的 chunk 文本的偏移。节点路径可重放，因为解析结果与记录的
 `parser_profile` 绑定，该 profile 概括了 trafilatura 版本、抽取输出设置和映射实现；任一项变化都需要显式重新处理，文档才会重新发布。
 Prepared Context 只携带块类型。Markdown 保留指向存档文件的 `line_start`、`line_end`，Prepared Context 会把它们投影为

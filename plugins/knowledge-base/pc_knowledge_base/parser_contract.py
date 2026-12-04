@@ -21,7 +21,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Annotated, Literal
 
-from pydantic import ConfigDict, Field, FiniteFloat, PositiveInt, model_validator
+from pydantic import ConfigDict, Field, FiniteFloat, PositiveInt, TypeAdapter, model_validator
 
 from pc_knowledge_base.models import Model, canonical, identity
 
@@ -233,6 +233,15 @@ Locator = Annotated[
     | MarkupLocator,
     Field(discriminator="kind"),
 ]
+
+
+_LOCATOR = TypeAdapter(Locator)
+
+
+def parse_locator(value: object) -> Locator:
+    """Validate a stored locator payload against the discriminated union."""
+
+    return _LOCATOR.validate_python(value)
 
 
 def context_locator(locator: Locator) -> dict[str, object]:
