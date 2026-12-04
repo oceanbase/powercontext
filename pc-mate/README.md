@@ -563,16 +563,10 @@ ends at a pull request instead:
   one API call. The head names the account the branch lives under when that is
   another account than the repository's, so a branch pushed to a fork opens a
   pull request from that fork.
-- GitHub sets the pull request author from the credential used for the API
-  call. To open the pull request as the GitHub App, set `submitter` to
-  `github.botLogin` and leave `submitterTokenEnv` empty. pc-mate obtains an
-  installation token from the configured App. Use `github.writeMode: approved`
-  and grant the installation `pull_requests: write`.
-- To open the pull request as a GitHub user, set `submitter` to that login and
-  set `submitterTokenEnv` to the name of an environment variable containing a
-  token for that user with permission to create pull requests on the target
-  repository. pc-mate reads the token from its environment and also uses it to
-  request review. Authentication for the earlier Git push comes from Git.
+- The pull request is written with the submitter's own token when
+  `github.pullRequest.submitterTokenEnv` names one, and with the GitHub App
+  installation token otherwise. Without a token of its own, the pull request is
+  the App bot's, so `submitter` has to be `github.botLogin`.
 - `github.pullRequest.reviewer` is asked to review the pull request. It has to
   be another account than the submitter: GitHub refuses a review request from
   the author of a pull request, and a reviewer that is the author is no review

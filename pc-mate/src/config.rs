@@ -924,8 +924,8 @@ github:
   # switch and the submitter account are the authorization.
   pullRequest:
     enabled: false
-    submitter: ""              # the GitHub login expected to open the pull request
-    submitterTokenEnv: ""      # optional token variable for that login; empty uses the App token
+    submitter: ""              # the account the pull request is opened as
+    submitterTokenEnv: ""      # a token for that account; empty uses the App installation token
     reviewer: ""               # the account asked to review the pull request
     maxReviewRounds: 3
     reviewPollSeconds: 300
