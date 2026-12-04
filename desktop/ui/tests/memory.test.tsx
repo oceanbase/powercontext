@@ -473,7 +473,7 @@ test("filters memories immediately while typing", async () => {
     screen.getByRole("textbox", { name: "Search memories" }),
     "React",
   );
-  expect(screen.getByText("1 memories")).toBeTruthy();
+  expect(screen.getByText("1 memory")).toBeTruthy();
   expect(
     screen.getByRole("button", {
       name: /PowerContext Desktop is built with React\s*, TypeScript, and Tauri/,

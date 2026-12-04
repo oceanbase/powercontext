@@ -244,7 +244,7 @@ const copy = {
     created: "Recently created",
     used: "Recently used",
     recalls: "Most recalled",
-    result: (count: number) => `${count} memories`,
+    result: (count: number) => (count === 1 ? "1 memory" : `${count} memories`),
     results: (count: number) => `${count} results`,
     recallCount: (count: number) => `${count} recalls`,
     lastUsed: "Last used",
