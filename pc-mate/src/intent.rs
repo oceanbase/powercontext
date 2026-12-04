@@ -124,6 +124,8 @@ pub fn compose_triage_prompt(context: TriageContext<'_>) -> String {
         String::new(),
         "Print exactly one JSON object and nothing else:".to_string(),
         String::new(),
+        "- Write the text of a value without double quotes inside it; a quote inside the text breaks the object.".to_string(),
+        String::new(),
         "```json".to_string(),
         "{".to_string(),
         "  \"category\": \"bug_report\" | \"feature_request\" | \"question\" | \"other\",".to_string(),
@@ -149,20 +151,131 @@ pub fn compose_triage_prompt(context: TriageContext<'_>) -> String {
     lines.join("\n")
 }
 
-pub fn extract_json_object(text: &str) -> Result<&str> {
-    if let Some(start) = text.find("```") {
-        let after = &text[start + 3..];
-        let after = after.strip_prefix("json").unwrap_or(after);
-        let after = after.strip_prefix('\n').unwrap_or(after);
-        if let Some(end) = after.find("```") {
-            if let Some(candidate) = balanced_object(after[..end].trim()) {
-                if serde_json::from_str::<serde_json::Value>(candidate).is_ok() {
-                    return Ok(candidate);
-                }
-            }
+/// The JSON object a model printed.
+///
+/// A verdict carries long free text, and a model that quotes a word inside that text leaves the
+/// quote unescaped. The strict read then fails and the whole verdict is lost, so the reader also
+/// repairs the common malformations before it gives up.
+pub fn extract_json_value(text: &str) -> Result<serde_json::Value> {
+    let mut strict_error = None;
+    for candidate in json_candidates(text) {
+        match serde_json::from_str::<serde_json::Value>(candidate) {
+            Ok(value) => return Ok(value),
+            Err(error) => strict_error = Some(error),
         }
     }
-    balanced_object(text).ok_or_else(|| anyhow!("triage response did not contain a JSON object"))
+    if let Some(repaired) = repair_json_object(text) {
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&repaired) {
+            return Ok(value);
+        }
+    }
+    match strict_error {
+        // The output itself is not in the message: the reason is kept in the record, and the
+        // output belongs in the log.
+        Some(error) => Err(anyhow!("the model output is not a JSON object: {error}")),
+        None => Err(anyhow!("the model output did not contain a JSON object")),
+    }
+}
+
+/// The JSON objects the text may hold, in the order they are worth reading.
+fn json_candidates(text: &str) -> Vec<&str> {
+    let mut candidates = Vec::new();
+    if let Some(block) = fenced_block(text) {
+        if let Some(candidate) = balanced_object(block) {
+            candidates.push(candidate);
+        }
+    }
+    if let Some(candidate) = balanced_object(text) {
+        candidates.push(candidate);
+    }
+    candidates
+}
+
+/// The content of the first fenced block.
+fn fenced_block(text: &str) -> Option<&str> {
+    let start = text.find("```")?;
+    let after = &text[start + 3..];
+    let after = after.strip_prefix("json").unwrap_or(after);
+    let after = after.strip_prefix('\n').unwrap_or(after);
+    let end = after.find("```")?;
+    Some(after[..end].trim())
+}
+
+/// Rebuild the JSON object in the text, repairing what a model most often prints wrongly.
+///
+/// A quote inside a value's text is escaped, a raw control character is written as its escape,
+/// and a comma before a closing bracket is dropped. The object ends where its braces balance.
+fn repair_json_object(text: &str) -> Option<String> {
+    let region = fenced_block(text).unwrap_or(text);
+    let chars: Vec<char> = region.chars().collect();
+    let start = chars.iter().position(|ch| *ch == '{')?;
+    let mut out = String::new();
+    let mut depth = 0i32;
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut index = start;
+    while index < chars.len() {
+        let ch = chars[index];
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                // A value ends where the JSON continues; a quote inside the text does not.
+                let mut next = index + 1;
+                while next < chars.len() && chars[next].is_whitespace() {
+                    next += 1;
+                }
+                match chars.get(next) {
+                    None | Some(',') | Some('}') | Some(']') | Some(':') => in_string = false,
+                    Some(_) => {
+                        out.push('\\');
+                    }
+                }
+            } else if (ch as u32) < 0x20 {
+                match ch {
+                    '\n' => out.push_str("\\n"),
+                    '\r' => out.push_str("\\r"),
+                    '\t' => out.push_str("\\t"),
+                    _ => out.push_str(&format!("\\u{:04x}", ch as u32)),
+                }
+                index += 1;
+                continue;
+            }
+            out.push(ch);
+            index += 1;
+            continue;
+        }
+        match ch {
+            '"' => in_string = true,
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                out.push(ch);
+                index += 1;
+                if depth == 0 {
+                    return Some(out);
+                }
+                continue;
+            }
+            ',' => {
+                // A comma before a closing bracket is a leftover, not a separator.
+                let mut next = index + 1;
+                while next < chars.len() && chars[next].is_whitespace() {
+                    next += 1;
+                }
+                if matches!(chars.get(next), Some('}') | Some(']')) {
+                    index += 1;
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        out.push(ch);
+        index += 1;
+    }
+    None
 }
 
 fn balanced_object(text: &str) -> Option<&str> {
@@ -199,8 +312,8 @@ fn balanced_object(text: &str) -> Option<&str> {
 }
 
 pub fn parse_triage_verdict(text: &str, max_reply_chars: usize) -> Result<IntentVerdict> {
-    let json = extract_json_object(text)?;
-    let mut verdict: IntentVerdict = serde_json::from_str(json)?;
+    let value = extract_json_value(text)?;
+    let mut verdict: IntentVerdict = serde_json::from_value(value)?;
     verdict.confidence = verdict.confidence.clamp(0.0, 1.0);
 
     if matches!(verdict.category, IntentCategory::Other) {
@@ -300,10 +413,40 @@ mod tests {
     #[test]
     fn extracts_fenced_json() {
         let text = "Here it is:\n```json\n{\"category\":\"other\",\"decision\":\"ignore\"}\n```\n";
-        assert_eq!(
-            extract_json_object(text).unwrap(),
-            "{\"category\":\"other\",\"decision\":\"ignore\"}"
-        );
+        let value = extract_json_value(text).unwrap();
+        assert_eq!(value["category"], "other");
+        assert_eq!(value["decision"], "ignore");
+    }
+
+    #[test]
+    fn a_quote_inside_a_value_is_read_rather_than_lost() {
+        // The model quoted a word inside the analysis and left the quote unescaped.
+        let text = r#"```json
+{
+  "category": "question",
+  "decision": "answer",
+  "analysis": "README.md names the release as "Fewer tokens" and gives the count.",
+  "reply": "It cuts token use."
+}
+```"#;
+        let parsed = parse_triage_verdict(text, 4000).unwrap();
+        assert_eq!(parsed.category, IntentCategory::Question);
+        assert_eq!(parsed.decision, IntentDecision::Answer);
+        assert!(parsed.analysis.contains("Fewer tokens"));
+    }
+
+    #[test]
+    fn a_leftover_comma_is_dropped() {
+        let text = r#"{"category":"question","decision":"answer","labels":["question",],}"#;
+        let parsed = parse_triage_verdict(text, 4000).unwrap();
+        assert_eq!(parsed.decision, IntentDecision::Answer);
+    }
+
+    #[test]
+    fn an_unreadable_output_is_reported_without_its_content() {
+        let error = extract_json_value("there is no object here").unwrap_err();
+        assert!(error.to_string().contains("JSON object"));
+        assert!(!error.to_string().contains("there is no object here"));
     }
 
     #[test]

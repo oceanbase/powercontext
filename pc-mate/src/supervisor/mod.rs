@@ -401,7 +401,19 @@ impl Supervisor {
             .run(run, &self.settings.agent)
             .await
             .context("run the triage")?;
-        parse_triage_verdict(result.text(), self.settings.triage.max_reply_chars)
+        let text = result.text();
+        match parse_triage_verdict(text, self.settings.triage.max_reply_chars) {
+            Ok(verdict) => Ok(verdict),
+            Err(error) => {
+                // The output is written to the log and kept out of the record: the record holds
+                // the reason, and the output is the model's own text.
+                let _ = self.state.append_main_log(&format!(
+                    "the triage output could not be read: {error:#}; output: {}",
+                    truncate_chars(text.trim(), 2000)
+                ));
+                Err(error)
+            }
+        }
     }
 
     /// The evidence the public Scope holds for this message.
