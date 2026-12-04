@@ -1,15 +1,38 @@
 ---
 title: 快速开始
-description: 通过配置向导安装完整记忆能力，接入 Codex，并验收 Source、Topic Memory 与跨会话召回。
+description: 自己通过向导安装 PowerContext，或让 Coding Agent 帮你安装、配置和验收。
 ---
 
 # 快速开始
+
+选择一种方式安装 PowerContext：
+
+| 方式 | 你需要做什么 | 从这里开始 |
+| --- | --- | --- |
+| 手动安装 | 自己运行安装器和配置向导，再接入 Codex 并验收记忆。 | [按本页步骤操作](#手动安装) |
+| 让 Agent 安装 | 把指令发给 Coding Agent，回答它的问题，并自行填写密钥。 | [复制安装指令](#让-agent-安装) |
+
+## 让 Agent 安装
+
+把下面这段话发给你正在使用的 Coding Agent，例如 Codex、OpenCode、Claude Code 等：
+
+```text
+按照 https://powercontext.oceanbase.io/zh/llms.mdx/docs/get-started/agent-install/content.md 在这台机器上安装 PowerContext。需要我决定的事先问我，不要猜；不要读取或显示我的任何密钥。
+```
+
+Agent 会先检测环境，再问你几个问题，然后安装、配置并带你完成验收。
+需要密钥时，Agent 会告诉你填写哪个文件的哪项设置，由你自己填写，不要把密钥发到对话中。
+[Agent 安装指南](agent-install.md)包含 Agent 执行安装时遵循的步骤。
+
+## 手动安装
+
+这条路径使用配置向导。如果你希望自己编写配置、不使用向导，并在前台运行 Server，请看[手动启动 PowerContext](manual-start.md)。
 
 本页从安装开始，带你完成一次真实的记忆体验：在 Codex 中讨论项目，看到原始输入进入 Source、主题记忆生成并演进，再在新会话中找回决策。安装脚本默认选择最新稳定版，后续插件命令会使用与已安装版本匹配的 tag。
 
 需要 macOS、Linux 或 Windows、Git 和已安装的 Codex CLI；安装脚本会在需要时安装 Python 和 uv。完整记忆还需要可用的 Generation 和 Embedding 模型 API；准备好各自的地址、模型名和 API key。已有的 Codex、Claude Code 等订阅可以代替 Generation API 生成 Memory、Experience 和 Profile，但不支持本指南用到的 Topic Memory；见[使用已有订阅](configure-models.md#使用已有订阅)。只有 Agent 登录、没有模型 API 时，仍可选择基础记忆，验收显式保存与召回，但不能据此期待自动 Topic Memory。
 
-## 1. 安装并进入配置向导
+### 1. 安装并进入配置向导
 
 ```bash tab="macOS / Linux"
 curl -fsSL https://powercontext.oceanbase.io/install.sh | bash
@@ -55,7 +78,7 @@ powercontext config init --language zh --output .env
 
 向导会打印 Dashboard 地址和所选 SSH 转发命令。启用认证时，还会显示一次新生成的 Server Token，以后可在 `.env` 中查看 `POWERCONTEXT_SERVER_AUTH_TOKEN`。文件可能包含凭据，不要提交到 Git。若 seekdb 仍在安装，向导会在当前界面显示活动进度并等待；安装失败时先按提示完成依赖安装。保存配置或装好依赖，都不代表 Server 已经启动。
 
-## 2. 启动 Server
+### 2. 启动 Server
 
 注册个人服务，让 Server 在关闭终端后继续运行。Linux 需要可用的 `systemd --user` 管理器；Windows 会询问是否在下次登录时自动启动。三个平台均可使用以下命令：
 
@@ -89,7 +112,7 @@ powercontext capabilities
 
 确认服务就绪且所选处理能力可用；`degraded` 表示部分依赖仍有问题，不能算完整记忆验收通过。`config validate` 只检查配置，在线结果以启动后的检查为准。
 
-## 3. 创建 Scope 并安装 Codex 插件
+### 3. 创建 Scope 并安装 Codex 插件
 
 打开 `.env.next-steps.md`，执行其中“创建计划中的独立 Scope”的请求。在 PowerShell 中，也可以通过同一 Server 的 CLI 创建：
 
@@ -139,11 +162,11 @@ codex
 
 完整能力中的 Profile 还需要为这个真实 Scope 启用生成策略。按[Profile 策略步骤](configure-models.md#为-scope-启用-profile-策略) 读取当前版本并更新；只生成配置文件不会自动完成它。
 
-## 4. 按所选模式验收记忆
+### 4. 按所选模式验收记忆
 
 Hook 启用后，两种模式都可以采集 Source。基础记忆无需独立的 Server 模型 API；Agent 仍使用自己的模型。按实际配置选择下面的验收路径。
 
-### 基础记忆：显式保存与检索
+#### 基础记忆：显式保存与检索
 
 在绑定 Scope 的 Codex 会话中发送：
 
@@ -159,7 +182,7 @@ Hook 启用后，两种模式都可以采集 Source。基础记忆无需独立�
 
 核对已保存内容与引用。对话中的“记住了”不能证明写入成功；这条路径验证显式保存与检索，不验证自动提取或 Topic Memory 生成。
 
-### 完整记忆：Source 处理与 Topic Memory
+#### 完整记忆：Source 处理与 Topic Memory
 
 在刚启动的 Codex 会话中发送一条包含具体决策的普通输入，例如：
 
@@ -188,7 +211,7 @@ Hook 启用后，两种模式都可以采集 Source。基础记忆无需独立�
 | 自动处理 | 相关 Topic Memory 及其 Source 依据；检查更新，不假设固定完成时间 |
 | 跨会话检索 | 同一 Server 和 Scope 下返回正确内容及 citation |
 
-## 5. 选择下一项工作流
+### 5. 选择下一项工作流
 
 七类 Artifact 的输入和消费路径不同。Source 是证据，Tag 是元数据，两者都不是 Artifact family。下面的例句是请求示例，不是保证生效的关键词触发器。以当前连接实际提供的工具为准；没有专用 MCP 工具的操作，按链接进入 HTTP/CLI 工作流。概念区别见[Artifact 速览](faq.md#artifact-速览)。
 
@@ -204,7 +227,7 @@ Hook 启用后，两种模式都可以采集 Source。基础记忆无需独立�
 | [Source](../workflows/sources.md)：原始证据 | 发送含独特项目名的普通消息；显式材料可使用 `capture_content_source`。 | Hook 采集无需生成模型。核对真实 Source；采集不能证明 Memory 已生成，也不代表所有 Agent 回复都被采集。 |
 | [Tag](../workflows/manage-artifact-tags.md)：整理已保存制品 | 按 Python Client 或 HTTP 工作流，为精确制品设置标签并查询。 | 无需模型；使用已有 Artifact ID、对应权限和标签 ETag，核对保存及查询结果。没有专用 MCP 标签管理工具。 |
 
-### 插件引导 Skill 与受管 Skill
+#### 插件引导 Skill 与受管 Skill
 
 插件自带的 `powercontext-project-context` 将请求路由到对应工作流，和保存在 PowerContext 的 Managed Skill 是两个对象。宿主目录中找不到引导 Skill 时，先检查插件安装；自然语言示例不会增加缺失工具，也不会授予权限。
 

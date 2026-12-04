@@ -163,6 +163,7 @@ def _generate_models(
     transport_data["paths"] = {}
     components = _JSON_OBJECT_ADAPTER.validate_python(transport_data["components"])
     transport_schemas = _JSON_OBJECT_ADAPTER.validate_python(components["schemas"])
+    _normalize_nullable_references(transport_schemas)
     _inline_artifact_read_family(contract_schemas, transport_schemas)
     for name in exclusive_schemas:
         schema_data = _JSON_OBJECT_ADAPTER.validate_python(transport_schemas[name])
@@ -193,11 +194,36 @@ def _generate_models(
     evidence_models = _candidate_evidence_models(contract_schemas)
     source = _with_nested_model_defaults(f"{result.rstrip()}\n")
     source = _with_code_validation(source, contract_schemas)
-    source = _with_source_locator_validation(source, contract_schemas)
+    source = _with_wire_compatible_defaults(source, contract_schemas)
     source = _with_exclusive_fields(source, exclusive_schemas)
     source = _with_artifact_search_validation(source, contract_schemas)
     source = _with_family_dispatch(source, contract_schemas)
     return _with_candidate_evidence_limits(source, evidence_models)
+
+
+def _normalize_nullable_references(schemas: dict[str, JsonValue]) -> None:
+    """Generate Python T | None for a reference union with an explicit null-only schema.
+
+    The model generator otherwise wraps JSON null in a RootModel instead of returning None.
+    Keep the published OpenAPI schema intact.
+    """
+    null_schema = {"type": "string", "nullable": True, "enum": [None]}
+    for schema in schemas.values():
+        properties = schema.get("properties") if isinstance(schema, dict) else None
+        if not isinstance(properties, dict):
+            continue
+        for name, field in properties.items():
+            if not isinstance(field, dict):
+                continue
+            branches = field.get("anyOf")
+            if not isinstance(branches, list) or len(branches) != 2 or null_schema not in branches:
+                continue
+            other = branches[1] if branches[0] == null_schema else branches[0]
+            if isinstance(other, dict) and set(other) == {"$ref"} and isinstance(other["$ref"], str):
+                normalized = {key: value for key, value in field.items() if key != "anyOf"}
+                normalized["$ref"] = other["$ref"]
+                normalized["nullable"] = True
+                properties[name] = normalized
 
 
 def _inline_artifact_read_family(
@@ -389,15 +415,20 @@ def _with_code_validation(source: str, schemas: dict[str, Schema | Reference]) -
     return source
 
 
-def _with_source_locator_validation(source: str, schemas: dict[str, Schema | Reference]) -> str:
-    """Keep Source positions bounded and absent locators byte-compatible with old references."""
+def _with_wire_compatible_defaults(source: str, schemas: dict[str, Schema | Reference]) -> str:
+    """Omit absent extension fields for older readers and validate Source line ranges."""
 
     for name, schema in schemas.items():
         if not isinstance(schema, Schema):
             continue
         is_range = (schema.model_extra or {}).get("x-powercontext-source-line-range")
-        field = "heading_path" if is_range else "locator"
-        if not is_range and name not in {"SourceReference", "SourceTypeReference", "DreamSourceReference"}:
+        if is_range:
+            field = "heading_path"
+        elif name in {"SourceReference", "SourceTypeReference", "DreamSourceReference"}:
+            field = "locator"
+        elif name == "Candidate":
+            field = "auto_approved_by"
+        else:
             continue
         header = f"class {name}(BaseModel):"
         start = source.find(header)
