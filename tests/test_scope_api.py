@@ -489,7 +489,7 @@ def _initialize_managed_database(settings: ServerSettings) -> None:
     runner.apply(plan_id=plan.plan_id, accepted=True, maintenance_confirmed=True)
 
 
-def _run_scope_descriptors_maintenance(db_path: Path, env_file: Path) -> None:
+def _run_scope_descriptors_maintenance(db_path: Path, env_file: Path, *, extra_env: str = "") -> None:
     import json
 
     from typer.testing import CliRunner
@@ -497,7 +497,7 @@ def _run_scope_descriptors_maintenance(db_path: Path, env_file: Path) -> None:
     from powercontext.server.database_migration import app as db_migrate_app
 
     env_file.write_text(
-        f"POWERCONTEXT_SERVER_DATABASE_KIND=sqlite\nPOWERCONTEXT_SERVER_DATABASE_URL=sqlite+aiosqlite:///{db_path}\n",
+        f"POWERCONTEXT_SERVER_DATABASE_KIND=sqlite\nPOWERCONTEXT_SERVER_DATABASE_URL=sqlite+aiosqlite:///{db_path}\n{extra_env}",
         encoding="utf-8",
     )
     cli = CliRunner()
@@ -722,6 +722,73 @@ def test_scope_descriptors_repair_handles_unicode_and_control_whitespace(tmp_pat
                 (sid,),
             ).fetchone()
             assert row == (sid, sid, sid, sid, sid)
+
+
+def test_scope_descriptors_repair_preserves_registered_vector_profile(tmp_path) -> None:
+    from typer.testing import CliRunner
+
+    from powercontext.builtin.persistence.migrations.vector_profile import read_embedding_profile
+    from powercontext.builtin.runtime.config import InferenceConfig
+    from powercontext.server.database_migration import app as db_migrate_app
+
+    db_path = tmp_path / "vector_scope_repair.db"
+    settings = ServerSettings(
+        database=SQLiteConfig(url=f"sqlite+aiosqlite:///{db_path}"),
+        inference=InferenceConfig(
+            embedding_model="openai:test-vector-1024",
+            embedding_profile_id="test-vector-1024-unit",
+            embedding_dimension=1024,
+            embedding_normalization="unit",
+        ),
+        mcp=McpConfig(enabled=False),
+    )
+    _initialize_managed_database(settings)
+
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "INSERT INTO pc_scopes (scope_id, title, summary, scope_id_search, title_search, summary_search, version) "
+            "VALUES ('scp_vec_blank', '', '', 'scp_vec_blank', '', '', 1)"
+        )
+
+    # Omitting embedding config on a vector database must still fail admission cleanly.
+    omitted_env = tmp_path / "omitted.env"
+    omitted_env.write_text(
+        f"POWERCONTEXT_SERVER_DATABASE_KIND=sqlite\nPOWERCONTEXT_SERVER_DATABASE_URL=sqlite+aiosqlite:///{db_path}\n",
+        encoding="utf-8",
+    )
+    omitted_res = CliRunner().invoke(
+        db_migrate_app,
+        ["plan", "--bundle", "scope-descriptors", "--env-file", str(omitted_env)],
+    )
+    assert omitted_res.exit_code != 0
+
+    vector_env = (
+        "POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_MODEL=openai:test-vector-1024\n"
+        "POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_PROFILE_ID=test-vector-1024-unit\n"
+        "POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_DIMENSION=1024\n"
+        "POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_NORMALIZATION=unit\n"
+    )
+    _run_scope_descriptors_maintenance(db_path, tmp_path / "vector.env", extra_env=vector_env)
+
+    with sqlite3.connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT title, summary, scope_id_search, title_search, summary_search "
+            "FROM pc_scopes WHERE scope_id = 'scp_vec_blank'",
+        ).fetchone()
+        assert row == ("scp_vec_blank", "scp_vec_blank", "scp_vec_blank", "scp_vec_blank", "scp_vec_blank")
+
+    from sqlalchemy import create_engine
+
+    engine = create_engine(f"sqlite:///{db_path}")
+    try:
+        with engine.connect() as sa_conn:
+            stored = read_embedding_profile(sa_conn)
+            assert stored is not None
+            assert stored.profile_id == "test-vector-1024-unit"
+            assert stored.dimension == 1024
+    finally:
+        engine.dispose()
+
 
 
 

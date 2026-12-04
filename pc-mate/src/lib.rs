@@ -12,19 +12,23 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+pub mod agent_cli;
 pub mod app;
+pub mod approvals;
 pub mod case;
-pub mod cli;
+pub mod casework;
+pub mod channels;
 pub mod config;
+pub mod domain;
+pub mod entrypoint;
+pub mod intent;
+pub mod kernel;
 pub mod keynotes;
-pub mod model;
-pub mod outbox;
 pub mod powercontext;
-pub mod runner;
+pub mod run_result;
+pub mod runtime_state;
 pub mod site;
-pub mod sources;
-pub mod state;
 pub mod store;
-pub mod triage;
+pub mod supervisor;
 pub mod util;
-pub mod workflow;
+pub mod worktree;

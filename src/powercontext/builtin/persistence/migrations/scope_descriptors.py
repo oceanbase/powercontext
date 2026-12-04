@@ -41,6 +41,7 @@ class ScopeDescriptorsMigrationRunner(ManagedMaintenanceRunner):
 
     operation = "scope_descriptors"
     affected_objects: tuple[str, ...] = ("pc_scopes",)
+    supports_vector_profile: bool = True
 
     def __init__(self, *args, **kwargs):
         checksum = hashlib.sha256(

@@ -14,7 +14,7 @@
 
 //! The deterministic case state machine.
 //!
-//! RFC 2919 separates a *delivery* from a *case*. A ticket says "this message was triaged"; a case
+//! RFC 2919 separates a *delivery* from a *case*. A work_item says "this message was triaged"; a case
 //! says "this problem is still open, and here is why". Two rules follow from the RFC and drive this
 //! module:
 //!
@@ -32,7 +32,7 @@ use std::fmt;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::model::{short_hash, Channel, Source};
+use crate::domain::{short_hash, Channel, Source};
 use crate::util::strip_leading_mention;
 
 /// The identity of the conversation a case follows.
@@ -648,7 +648,7 @@ fn next_key_start(text: &str, keys: &[&str]) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Channel;
+    use crate::domain::Channel;
 
     fn case() -> Case {
         Case::new("feishu:oc_1", Utc::now())
