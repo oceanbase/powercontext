@@ -15,17 +15,137 @@
 """Emit existing pytest failure reports from the controller without changing tests."""
 
 import datetime
+import gc
 import json
 import os
 import shutil
+from contextlib import contextmanager, suppress
 from pathlib import Path
+from time import monotonic, process_time, thread_time
 
 import pytest
 
 
 def pytest_configure(config):
+    timing = _PhaseTimingProbe()
+    config.pluginmanager.register(timing, "ci-phase-timing-probe")
+    config.add_cleanup(timing.close)
     if not hasattr(config, "workerinput"):
         config.pluginmanager.register(_FailureProbe(config), "ci-immediate-failure-probe")
+
+
+class _PhaseTimingProbe:
+    """Keep only scalar timings; never retain test exceptions or their frames."""
+
+    def __init__(self):
+        self._active = False
+        self._gc_start = None
+        self._collections = []
+        self._timing = None
+        self._capture_error = None
+        self._callback = self._observe_gc
+        gc.callbacks.append(self._callback)
+
+    def close(self):
+        with suppress(ValueError):
+            gc.callbacks.remove(self._callback)
+
+    def _observe_gc(self, phase, info):
+        if not self._active or info["generation"] != 2:
+            return
+        try:
+            if phase == "start":
+                self._gc_start = monotonic(), thread_time()
+            elif self._gc_start is not None:
+                start, cpu_start = self._gc_start
+                self._collections.append((
+                    start,
+                    monotonic(),
+                    thread_time() - cpu_start,
+                    info["collected"],
+                    info["uncollectable"],
+                ))
+                self._gc_start = None
+        except Exception as error:
+            self._capture_error = type(error).__name__
+            self._gc_start = None
+
+    @contextmanager
+    def _measure(self, phase):
+        self._timing = None
+        self._collections = []
+        self._capture_error = None
+        started = None
+        try:
+            # Imported functions remain real clocks when a test patches time.*.
+            started = monotonic(), process_time()
+            self._active = True
+        except Exception as error:
+            self._capture_error = type(error).__name__
+        try:
+            yield
+        finally:
+            self._active = False
+            self._gc_start = None
+            try:
+                self._timing = (
+                    phase,
+                    started,
+                    (monotonic(), process_time()),
+                    self._collections,
+                    self._capture_error,
+                )
+            except Exception as error:
+                self._timing = phase, None, None, [], type(error).__name__
+
+    @pytest.hookimpl(wrapper=True, tryfirst=True)
+    def pytest_runtest_setup(self):
+        with self._measure("setup"):
+            return (yield)
+
+    @pytest.hookimpl(wrapper=True, tryfirst=True)
+    def pytest_runtest_call(self):
+        with self._measure("call"):
+            return (yield)
+
+    @pytest.hookimpl(wrapper=True, tryfirst=True)
+    def pytest_runtest_teardown(self):
+        with self._measure("teardown"):
+            return (yield)
+
+    @pytest.hookimpl(wrapper=True)
+    def pytest_runtest_makereport(self):
+        report = yield
+        if report.failed and self._timing is not None:
+            # Formatting diagnostics must not replace the original test result.
+            with suppress(Exception):
+                phase, started, ended, collections, capture_error = self._timing
+                timing = {"phase": phase}
+                if started is not None and ended is not None:
+                    start, cpu_start = started
+                    end, cpu_end = ended
+                    timing.update({
+                        "monotonic_start": start,
+                        "monotonic_end": end,
+                        "wall_seconds": end - start,
+                        "process_cpu_seconds": cpu_end - cpu_start,
+                        "collections": [
+                            {
+                                "generation": 2,
+                                "monotonic_start": gc_start,
+                                "monotonic_end": gc_end,
+                                "wall_seconds": gc_end - gc_start,
+                                "thread_cpu_seconds": cpu_seconds,
+                                "collected": collected,
+                                "uncollectable": uncollectable,
+                            }
+                            for gc_start, gc_end, cpu_seconds, collected, uncollectable in collections
+                        ],
+                    })
+                if capture_error is not None:
+                    timing["capture_error"] = capture_error
+                report.sections.append(("CI phase and GC timing", json.dumps(timing)))
+        return report
 
 
 class _FailureProbe:
@@ -58,8 +178,12 @@ class _FailureProbe:
 
 _CAPTURED_LOG_FIELDS = (
     "event",
+    "operation",
+    "unit",
     "error_code",
     "error_category",
+    "reason",
+    "status_code",
     "stage",
     "binding",
     "duration_ms",

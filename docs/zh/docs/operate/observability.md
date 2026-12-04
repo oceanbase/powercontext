@@ -90,6 +90,12 @@ Code 专用诊断字段仅在 `code.*` events 中输出。
 已登记的完整性原因以 `WARNING` 输出；可预期的历史缺口保持 `INFO` 或 `DEBUG`。`manifest_conflict` 这类完整性原因
 可告警，并与“从未声明”区分开。
 
+`dashboard.processing.failed` 警告说明处理状态片段的读取失败，不记录请求或响应内容。
+`reason` 区分 `deadline_expired`（片段的三秒读取期限确实到期）、`api_error`（内部 API 返回读取失败）
+和 `unexpected_timeout`（发生 `TimeoutError`，但该期限并未到期）。`duration_ms` 记录片段操作耗时；
+`status_code`、`error_code` 和 `error_category` 保留映射后的结果。片段仍返回原有的空正文、不可缓存的错误响应。
+仅凭这个事件不能确定期限到期的原因。
+
 Server role 为 `all`（API 与 supervisor）、`api` 或 `background`，child process 使用 `worker`。
 显式配置 logging 但没有指定 deployment role 时使用 `server`。JSON identity 字段对应 trace resource attributes：
 `service.name`、`service.version`、`service.instance.id` 和 `powercontext.service.role`。

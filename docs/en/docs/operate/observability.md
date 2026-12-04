@@ -92,6 +92,13 @@ declaration bodies, or requested content. Its `unit` is the retained fact (`sour
 `evidence_mismatch`. Integrity causes are emitted at `WARNING`; expected historical gaps stay at `INFO` or `DEBUG`.
 Integrity causes such as `manifest_conflict` are alertable and distinct from an absent declaration.
 
+The `dashboard.processing.failed` warning explains an unsuccessful processing-inspection fragment without logging
+its request or response content. Its `reason` distinguishes `deadline_expired` (the fragment's three-second read
+deadline actually expired), `api_error` (the internal API returned a read failure), and `unexpected_timeout`
+(a `TimeoutError` occurred without that deadline expiring). `duration_ms` measures the fragment operation;
+`status_code`, `error_code`, and `error_category` retain its mapped outcome. The fragment still returns its original
+empty, non-cacheable error response. This event does not by itself identify why a deadline expired.
+
 Server roles are `all` (API and supervisor), `api`, and `background`; child processes use `worker`. Explicit logging
 configuration without a deployment role uses `server`. JSON identity fields correspond to trace resource attributes
 `service.name`, `service.version`, `service.instance.id`, and `powercontext.service.role`. `service_version` is absent
