@@ -17,8 +17,10 @@
 import type { Language } from './i18n';
 export type LanguageKey = Language;
 export type Evidence = { id: string; kind: 'issue' | 'pull' | 'commit'; title: string; date: string };
+export const CONTRIBUTOR_ROLES = ['PMC', 'Maintainer', 'Active Committer', 'Contributor'] as const;
+export type ContributorRole = (typeof CONTRIBUTOR_ROLES)[number];
 export type Contributor = {
-  login: string; serial: string; nickname: Record<LanguageKey, string>; role: string;
+  login: string; serial: string; nickname: Record<LanguageKey, string>; role: ContributorRole;
   github: boolean; since: string; motif: string; aliases: string[];
   /** Seed of the card seal: `commit:<sha>` of the first commit, else the first `issue:<id>` / `pull:<id>`; `:<login>` is appended when shared. */
   seal: string;
