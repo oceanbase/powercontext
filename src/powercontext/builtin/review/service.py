@@ -140,6 +140,7 @@ class ReviewService:
         self._prompt_registry = prompt_registry
         self._authorization_context = authorization_context
         self._bound_connection = connection
+        self.approve_generated: Callable[[AsyncConnection, Candidate[Any]], Awaitable[Candidate[Any]]] | None = None
         self.authorize_action: Callable[[str, str, Candidate[Any]], Awaitable[None]] | None = None
 
     def configure_authorization(self, authorize: EvidenceAuthorizer, context: AuthorizationContext) -> None:
@@ -392,6 +393,8 @@ class ReviewService:
         candidate = (await self._candidates.create_many(connection, self._scope_id, (candidate,)))[0]
         if on_commit is not None:
             await on_commit(connection, candidate)
+        if self.approve_generated is not None:
+            candidate = await self.approve_generated(connection, candidate)
         return _reviewed_candidate(candidate)
 
     async def _prepare_proposal(
@@ -452,7 +455,7 @@ class ReviewService:
         from powercontext.builtin.persistence.tables import CANDIDATE_VERSIONS_TABLE as versions
 
         async with self._connection() as connection:
-            await self._candidates.get(connection, self._scope_id, candidate_id)
+            head = await self._candidates.get(connection, self._scope_id, candidate_id)
             rows = (
                 await connection.execute(
                     select(versions)
@@ -461,7 +464,9 @@ class ReviewService:
                 )
             ).mappings()
             return tuple(
-                self._candidates.decode_candidate({
+                head
+                if head.auto_approved_by is not None and head.version == row["version"]
+                else self._candidates.decode_candidate({
                     **row,
                     "status": "pending",
                     "result_family": None,
@@ -479,7 +484,7 @@ class ReviewService:
             candidate = await self._candidates.get(connection, self._scope_id, candidate_id, current=current)
         return _reviewed_candidate(candidate)
 
-    async def history_summary(self, candidate_id, *, connection=None):
+    async def history_summary(self, candidate, *, connection=None):
         from sqlalchemy import select
 
         from powercontext.builtin.persistence.tables import CANDIDATE_VERSIONS_TABLE as versions
@@ -490,11 +495,21 @@ class ReviewService:
             rows = (
                 await connection.execute(
                     select(versions.c.version, versions.c.reason)
-                    .where(versions.c.scope_id == self._scope_id, versions.c.candidate_id == candidate_id)
+                    .where(versions.c.scope_id == self._scope_id, versions.c.candidate_id == candidate.candidate_id)
                     .order_by(versions.c.version)
                 )
             ).mappings()
-            return tuple({**row, "status": "pending", "decision_reason": None} for row in rows)
+            return tuple(
+                {
+                    **row,
+                    "status": "approved"
+                    if candidate.auto_approved_by and candidate.version == row["version"]
+                    else "pending",
+                    "decision_reason": None,
+                    "auto_approved_by": candidate.auto_approved_by if candidate.version == row["version"] else None,
+                }
+                for row in rows
+            )
 
     async def inspect_evidence(self, candidate_id: str, expected_version: int) -> CandidateEvidenceView:
         async with self._connection() as connection:

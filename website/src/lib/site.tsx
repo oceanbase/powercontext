@@ -27,11 +27,13 @@ const labels = {
   en: {
     docs: 'Docs',
     blog: 'Blog',
+    contributors: 'Contributors',
     benchmarks: 'Benchmarks',
   },
   zh: {
     docs: '文档',
     blog: '博客',
+    contributors: '贡献者',
     benchmarks: '基准测试',
   },
 } as const;
@@ -51,6 +53,7 @@ export function baseOptions(lang: Language): BaseLayoutProps {
       { text: label.docs, url: `/${lang}/docs`, active: 'nested-url' },
       { text: label.benchmarks, url: `/${lang}/benchmarks`, active: 'nested-url' },
       { text: label.blog, url: `/${lang}/blog`, active: 'nested-url' },
+      { text: label.contributors, url: `/${lang}/contributor`, active: 'nested-url' },
       {
         type: 'custom',
         secondary: true,
