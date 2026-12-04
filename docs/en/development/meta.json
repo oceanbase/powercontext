@@ -3,6 +3,7 @@
   "collapsible": true,
   "defaultOpen": false,
   "pages": [
+    "issue-pr-policy",
     "releasing",
     "ci-scope",
     "managed-resource-production",
@@ -16,6 +17,7 @@
     "remote-access-implementation",
     "dashboard",
     "desktop-delivery-plan",
+    "desktop-interface",
     "desktop-session-observations",
     "website-seo"
   ]

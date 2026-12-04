@@ -22,6 +22,7 @@ import signal
 import sys
 import time
 from contextlib import suppress
+from dataclasses import replace
 from importlib.metadata import version
 from pathlib import Path
 
@@ -194,3 +195,12 @@ def test_configured_vector_profile_is_compared_with_stored_declaration(tmp_path)
     rejected = admit_database(summary, version("powercontext"), python_executable=Path(sys.executable))
     assert not rejected.allowed_to_start and rejected.reason == "database_configuration_mismatch"
     assert summary.database_path.read_bytes() == before
+
+
+def test_target_admission_ignores_shifted_or_omitted_env_file_device(database):
+    assert database.identity is not None and database.identity.device is not None
+    for override in (database.identity.device + 99, None):
+        candidate = replace(database, identity=replace(database.identity, device=override))
+        result = admit_database(candidate, version("powercontext"), python_executable=Path(sys.executable))
+        assert result.allowed_to_start, result
+        assert result.classification == "existing_ready"

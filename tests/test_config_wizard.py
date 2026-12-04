@@ -352,6 +352,37 @@ def test_base_wizard_writes_private_environment_without_models(tmp_path: Path) -
     assert CliRunner().invoke(app, ["validate", "--env-file", str(output)]).exit_code == 0
 
 
+@pytest.mark.parametrize(
+    ("language", "route"),
+    [
+        ("en", "Finish Agent configuration"),
+        ("zh", "结束 Agent 配置"),
+    ],
+)
+def test_wizard_exposes_native_hosts_with_dedicated_setup(tmp_path: Path, language: str, route: str) -> None:
+    output = tmp_path / "server.env"
+    result = CliRunner().invoke(
+        app,
+        ["init", "--language", language, "--output", str(output)],
+        input=f"sqlite\n{tmp_path / 'context.db'}\nlocal\nbase\nn\n\nnone\ny\ny\n",
+    )
+
+    assert result.exit_code == 0, result.output
+    steps = output.with_name("server.env.next-steps.md").read_text()
+    assert route in result.output
+    for host in ("minimax", "kimi-code", "zcode"):
+        guide = f"https://powercontext.oceanbase.io/{language}/docs/integrations/{host}/"
+        assert guide in result.output
+        assert guide in steps
+        assert f"powercontext setup {host} --help" in steps
+    values = parse_environment(output.read_text())
+    assert values["POWERCONTEXT_SERVER_DATABASE_KIND"] == "sqlite"
+    assert not any(
+        key.startswith(("POWERCONTEXT_MINIMAX_", "POWERCONTEXT_KIMI_", "POWERCONTEXT_ZCODE_")) for key in values
+    )
+    assert not any("CAPTURE" in key for key in values)
+
+
 def test_cancel_in_chinese_does_not_write_files(tmp_path: Path) -> None:
     output = tmp_path / "server.env"
     result = CliRunner().invoke(

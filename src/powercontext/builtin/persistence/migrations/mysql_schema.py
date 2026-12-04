@@ -282,10 +282,8 @@ class MySQLSchema:
             operation = runpy.run_path(str(self.bundle.snapshot_directory / resource))["execute"]
             operation(connection, "@" + name, configuration)
         else:
-            connection.exec_driver_sql(
-                self._constraint_name(connection, self._column_encoding(statement, revision), revision),
-                execution_options={"no_parameters": True},
-            )
+            statement = self._constraint_name(connection, self._column_encoding(statement, revision), revision)
+            execute_registered_ddl(connection, statement)
 
     def _constraint_name(self, connection: Connection, statement: str, revision: str) -> str:
         """Resolve semantic CHECK matches to the name required by native DDL."""
@@ -372,7 +370,6 @@ class MySQLSchema:
         tables = dict(_parse_table(sql) for sql in definitions.values())
         atomic_name = "pc_atomic_memory_current"
         atomic = tables.pop(atomic_name)
-        self._extend_alias_vectors(atomic["columns"]["embedding"], profile.profile.dimension)
         source, target, *later = self.revisions
         for revision in self.revisions:
             for state in [*self._prefixes[revision], self._schemas[revision]]:
@@ -404,22 +401,6 @@ class MySQLSchema:
             for state in [*self._prefixes[revision], self._schemas[revision]]:
                 state["tables"][declaration_name] = copy.deepcopy(declaration)
         self.affected_objects = tuple(dict.fromkeys([*self.affected_objects, *tables, declaration_name]))
-
-    def _extend_alias_vectors(self, embedding_column: dict[str, Any], dimension: int) -> None:
-        alias_name = "pc_atomic_memory_alias"
-        # Alias vectors share the deployment's exact native embedding type.
-        # Keep the released profile resource unchanged; only revisions which
-        # introduce the alias relation receive this specialization.
-        for revision in self.revisions:
-            for state in [*self._prefixes[revision], self._schemas[revision]]:
-                if alias_name in state["tables"]:
-                    state["tables"][alias_name]["columns"]["embedding"] = copy.deepcopy(embedding_column)
-            self._statements[revision] = tuple(
-                re.sub(r"\bembedding BLOB\b", f"embedding VECTOR({dimension})", sql)
-                if sql.startswith(f"CREATE TABLE {alias_name} (")
-                else sql
-                for sql in self._statements[revision]
-            )
 
     def _matches(self, inventory: dict[str, Any], expected: dict[str, Any]) -> bool:
         actual = {**inventory, "tables": dict(inventory["tables"])}
@@ -559,6 +540,51 @@ def _business_inventory(inventory: dict[str, Any]) -> dict[str, Any]:
 
 def _quote(identifier: str) -> str:
     return "`" + identifier.replace("`", "``") + "`"
+
+
+# SHOW CREATE in the released baselines records physical defaults on both tables
+# and indexes. Match only these captured defaults, outside identifiers and literals.
+_TABLE_DEFAULT = re.compile(
+    r"\s+(?:ORGANIZATION\s+INDEX|ROW_FORMAT\s*=\s*DYNAMIC|COMPRESSION\s*=\s*'zstd_1\.3\.8'"
+    r"|BLOCK_SIZE\s*=\s*16384|TABLET_SIZE\s*=\s*134217728|PCTFREE\s*=\s*0)(?=\s|;|$)",
+    re.IGNORECASE,
+)
+_INDEX_DEFAULT = re.compile(
+    r"\s+(?:WITH\s+PARSER\s+SPACE(?:\s+PARSER_PROPERTIES=\(min_token_size=3,max_token_size=84\))?"
+    r"(?=\s+BLOCK_SIZE|\s*[,);]|\s*$)|BLOCK_SIZE\s+16384(?:\s+LOCAL)?(?=\s*[,);]|\s*$))",
+    re.IGNORECASE,
+)
+
+
+def execute_registered_ddl(connection: Connection, statement: str) -> None:
+    """Run portable DDL while retaining the declared semantics for historical recovery."""
+    connection.exec_driver_sql(
+        _without_native_defaults(statement),
+        execution_options={"no_parameters": True, "pc_registered_ddl": statement},
+    )
+
+
+def _without_native_defaults(statement: str) -> str:
+    table = statement.upper().startswith("CREATE TABLE ")
+    if not table and not statement.upper().startswith(("CREATE FULLTEXT INDEX ", "ALTER TABLE ")):
+        return statement
+    pieces = []
+    start = depth = 0
+    for token in _LEXEME.finditer(statement):
+        if token.start() < start:
+            continue
+        lexeme = token.group()
+        if lexeme == "(":
+            depth += 1
+        elif lexeme == ")":
+            depth -= 1
+        elif lexeme.isspace() and depth in (0, 1):
+            pattern = _TABLE_DEFAULT if table and depth == 0 else _INDEX_DEFAULT
+            option = pattern.match(statement, token.start())
+            if option:
+                pieces.append(statement[start : token.start()])
+                start = option.end()
+    return "".join([*pieces, statement[start:]])
 
 
 def _tokens(statement: str) -> list[str]:

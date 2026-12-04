@@ -63,7 +63,8 @@ jobs:
           TMPDIR: ${{ runner.temp }}/am-seekdb
         run: |
           mkdir -p "$TMPDIR"
-          uv run --locked --extra seekdb --extra server python scripts/run_atomic_memory_clean_migration.py \
+          python3 scripts/ci_python_mirror.py run --locked --extra seekdb --extra server --with pylibseekdb==1.4.1.post2 -- \
+            python scripts/run_atomic_memory_clean_migration.py \
             seekdb --test-timeout 360 --output "$MIGRATION_REPORTS" --tests \
             tests/e2e/test_managed_startup_read_consistency.py
           test "$(wc -l < "$MIGRATION_REPORTS/nodes.txt")" -eq 3
@@ -97,22 +98,20 @@ jobs:
     uses: ./.github/workflows/upgrade-release.yml
     with:
       selection: ${{ github.event_name == 'workflow_dispatch' && inputs.upgrade_selection || github.event_name == 'schedule' && 'full' || 'sqlite' }}
-      internal_runner: true
 
   upgrade-release-gate:
     name: Upgrade release gate
     needs: [quality, upgrade-acceptance]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    if: ${{ !cancelled() && needs.quality.result == 'success' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: powercontext-ci-light
     timeout-minutes: 5
     steps:
       - name: Require the selected parallel acceptance workflow
         env:
-          SCOPE_RESULT: ${{ needs.quality.result }}
           UPGRADE_SELECTED: ${{ fromJSON(needs.quality.outputs.suites || '{}').upgrade }}
           UPGRADE_RESULT: ${{ needs.upgrade-acceptance.result }}
         run: |
-          if [ "$SCOPE_RESULT" = success ] && [ "$UPGRADE_SELECTED" = false ]; then
+          if [ "$UPGRADE_SELECTED" = false ]; then
             test "$UPGRADE_RESULT" = skipped
             echo "Upgrade acceptance is not required by this change."
           else
@@ -193,6 +192,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+          # Retain every commit/tag; materialize historical file contents on demand.
+          filter: blob:none
           persist-credentials: false
 
       - name: Select checks
@@ -234,6 +235,9 @@ jobs:
           path: ${{ steps.python-env.outputs.cache-path }}
           key: ${{ steps.python-env.outputs.cache-key }}
 
+      - name: Check upgrade policy and persistence digest
+        run: make upgrade-policy-check
+
       - name: Resolve Python version and hook cache directory
         id: python
         run: |
@@ -257,8 +261,8 @@ jobs:
           path: ${{ env.PREK_HOME }}
           key: ${{ steps.prek-cache.outputs.cache-primary-key }}
 
-      - name: Run checks
-        run: make check
+      - name: Run repository quality checks
+        run: make check-quality
 
       - name: Validate cumulative migration against the PR base
         if: github.event_name == 'pull_request'
@@ -638,7 +642,8 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p .powercontext/database-bootstrap-ci
-          uv run --locked --extra seekdb --extra code python -m pytest \
+          python3 scripts/ci_python_mirror.py run --locked --extra seekdb --extra code --with pylibseekdb==1.4.1.post2 -- \
+            python -m pytest \
             tests/e2e/test_database_bootstrap.py -k seekdb -vv -rs \
             -o faulthandler_timeout=0 --durations=20 \
             --junitxml=.powercontext/database-bootstrap-ci/seekdb.xml \
@@ -1470,8 +1475,8 @@ jobs:
     needs: [quality, tests]
     if: ${{ !cancelled() && needs.quality.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.tests.result) && (fromJSON(needs.quality.outputs.suites || '{}').claude_code) }}
     timeout-minutes: 20
-    # Claude Code ships no baseline x64 build, and some light runners lack the AVX2 its binary needs.
-    runs-on: ubuntu-24.04
+    # Keep the binary capability assertion below when runner hardware changes.
+    runs-on: powercontext-ci-light
     env:
       CLAUDE_CODE_VERSION: '2.1.277'
     steps:
@@ -1723,6 +1728,7 @@ jobs:
             website/python/pyproject.toml
             website/python/uv.lock
             website/pnpm-lock.yaml
+          sync-args: --group website-tests
 
       - name: Set up website tools
         uses: ./.github/actions/setup-mise
@@ -1735,6 +1741,31 @@ jobs:
 
       - name: Check website
         run: make docs-test
+
+      - name: Set up homepage browser
+        uses: ./.github/actions/setup-playwright
+
+      - name: Check homepage interactions
+        id: homepage-browser
+        env:
+          POWERCONTEXT_TEST_HOMEPAGE_BROWSER: "1"
+        run: |
+          uv run --no-sync pytest tests/e2e/test_homepage_browser.py -q \
+            --basetemp "$RUNNER_TEMP/homepage-browser" \
+            --junitxml "$RUNNER_TEMP/homepage-browser.xml"
+
+      - name: Upload homepage browser evidence
+        id: homepage-browser-evidence
+        if: "!cancelled() && steps.homepage-browser.outcome != 'skipped'"
+        uses: ./.github/actions/upload-ci-diagnostics
+        with:
+          name: homepage-browser-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/homepage-browser.xml
+            ${{ runner.temp }}/homepage-browser/**/trace.zip
+            ${{ runner.temp }}/homepage-browser/**/homepage.png
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Check bilingual blog exports
         env:
@@ -1761,6 +1792,16 @@ jobs:
           contains(fromJSON('["success","skipped"]'), needs.tests.result) &&
           (fromJSON(needs.quality.outputs.suites || '{}').gateway) }}
     uses: ./.github/workflows/gateway.yml
+    with:
+      suites: ${{ needs.quality.outputs.suites }}
+
+  pc-mate-validation:
+    needs: [quality, tests]
+    if: >-
+      ${{ !cancelled() && needs.quality.result == 'success' &&
+          contains(fromJSON('["success","skipped"]'), needs.tests.result) &&
+          (fromJSON(needs.quality.outputs.suites || '{}')['pc-mate']) }}
+    uses: ./.github/workflows/pc-mate.yml
     with:
       suites: ${{ needs.quality.outputs.suites }}
 
@@ -1882,6 +1923,21 @@ jobs:
     with:
       suites: ${{ needs.quality.outputs.suites }}
 
+  knowledge-base-evaluation:
+    needs: [quality, tests]
+    if: ${{ !cancelled() && needs.quality.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.tests.result) && (fromJSON(needs.quality.outputs.suites || '{}').knowledge_base) }}
+    runs-on: powercontext-ci-light
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-python-env
+        with:
+          python-version: '3.12.14'
+          sync-args: --no-default-groups --extra knowledge-base --extra knowledge-base-formats
+      - name: Verify the knowledge-base evaluation baseline
+        run: uv run --no-sync python -m evaluation.knowledge_base dry-run
+
   knowledge-base:
     needs: [quality, tests]
     if: ${{ !cancelled() && needs.quality.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.tests.result) && (fromJSON(needs.quality.outputs.suites || '{}').knowledge_base) }}
@@ -1925,38 +1981,8 @@ jobs:
           git diff --exit-code -- plugins/knowledge-base/ui
       - name: Check plugin types with its optional dependencies
         run: uv run --no-sync ty check --no-force-exclude plugins/knowledge-base
-      - name: Identify the Playwright browser cache
-        id: browser-key
-        run: |
-          echo "PLAYWRIGHT_BROWSERS_PATH=$RUNNER_TEMP/playwright-browsers" >> "$GITHUB_ENV"
-          PYTHONPATH="$PWD/scripts" uv run --no-sync python - <<'PY'
-          from importlib.metadata import version
-          from ci_cache import platform_key, write_command_file
-
-          write_command_file("GITHUB_OUTPUT", {"key": f"playwright-v1-{platform_key()}-{version('playwright')}"})
-          PY
-      - uses: ./.github/actions/cache-restore
-        id: browser-cache
-        with:
-          path: ${{ env.PLAYWRIGHT_BROWSERS_PATH }}
-          key: ${{ steps.browser-key.outputs.key }}
-      - name: Install browser for plugin navigation regressions
-        run: |
-          sources=/etc/apt/sources.list.d/ubuntu.sources
-          backup="$RUNNER_TEMP/ubuntu.sources.before-playwright"
-          cp "$sources" "$backup"
-          sudo sed -E -i '/^URIs:/ s#https?://(archive|security)\.ubuntu\.com/ubuntu/?([[:space:]]|$)#https://mirrors.aliyun.com/ubuntu/\2#g' "$sources"
-          if ! uv run --no-sync playwright install-deps chromium; then
-            sudo cp "$backup" "$sources"
-            uv run --no-sync playwright install-deps chromium
-          fi
-          uv run --no-sync playwright install chromium
-      - name: Save Playwright browser downloads
-        if: steps.browser-cache.outputs.cache-hit != 'true'
-        uses: ./.github/actions/cache-save
-        with:
-          path: ${{ env.PLAYWRIGHT_BROWSERS_PATH }}
-          key: ${{ steps.browser-key.outputs.key }}
+      - name: Set up browser for plugin navigation regressions
+        uses: ./.github/actions/setup-playwright
       - name: Exercise Server, Worker, revision lifecycle and real OCR
         run: |
           uv run --no-sync pytest --basetemp "$RUNNER_TEMP/knowledge-base-e2e" \
@@ -1975,6 +2001,7 @@ jobs:
   ci-result:
     name: CI result
     needs:
+      - knowledge-base-evaluation
       - seekdb-managed-startup
       - upgrade-acceptance
       - upgrade-release-gate
@@ -2005,6 +2032,7 @@ jobs:
       - check-website
       - harness-validation
       - gateway-validation
+      - pc-mate-validation
       - desktop-validation
       - managed-resource-candidates
       - helm

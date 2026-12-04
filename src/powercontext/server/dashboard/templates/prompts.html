@@ -272,6 +272,7 @@ limitations under the License.
 {% endmacro %}
 {{ page_heading(t.prompts,t.prompts_subtitle) }}
 {% if scope_descriptor %}<p class="text-secondary small">{{ scope_descriptor.title }} &middot; <code>{{ scope }}</code></p>{% endif %}
+{% with processing_family='prompt' %}{% include 'components/artifact-processing.html' %}{% endwith %}
 {% if errors.get('prompts') %}{{ read_error(errors.prompts,t.prompts) }}{% endif %}
 {% set has_scope_draft = prompt_draft and prompt_draft.scope == scope %}
 {% if not data.prompts and not errors.get('prompts') and not has_scope_draft %}<div class="quiet-empty"><h2>{{ t.prompt_empty }}</h2><p>{{ t.prompt_empty_body }}</p></div>{% endif %}

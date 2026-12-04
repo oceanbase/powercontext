@@ -1,0 +1,26 @@
+# Ordinary Linux jobs use these existing runner pools. See the CI guide before
+# adding a platform exception; an existing hosted label is not justification.
+repository = "oceanbase/powercontext"
+internal_runners = ["powercontext-ci-light", "powercontext-ci-python", "powercontext-ci-standard"]
+
+[[hosted_exceptions]]
+workflow = ".github/workflows/release.yml"
+job = "npm-publish"
+runner = "ubuntu-24.04"
+reason = "npm trusted publishing requires a supported hosted runner; self-hosted runners are not supported. Only the publishing job needs this exception."
+evidence = "https://docs.npmjs.com/trusted-publishers/"
+
+[[hosted_exceptions]]
+workflow = ".github/workflows/gateway-distribution.yml"
+job = "native"
+runner = "ubuntu-22.04-arm"
+matrix = { target = "aarch64-unknown-linux-gnu" }
+reason = "This job executes the ARM64 distribution and its glibc baseline natively. The internal runner pools currently provide only x86_64 workers."
+evidence = "docs/en/development/ci-scope.md#hosted-linux-exceptions"
+
+[[hosted_exceptions]]
+workflow = ".github/workflows/native-service.yml"
+job = "linux-systemd-user"
+runner = "ubuntu-24.04"
+reason = "The native lifecycle acceptance exercises logind and loginctl linger through the system bus. Runner Pods lack a systemd PID 1 and system bus; the candidate helper exposes only a user bus and does not provide this host lifecycle."
+evidence = "tests/native/test_personal_service_lifecycle.py"
