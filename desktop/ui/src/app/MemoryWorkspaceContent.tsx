@@ -19,9 +19,11 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import {
   ArrowDown,
@@ -73,6 +75,19 @@ import type {
   AtomicMemoryDetail,
   DesktopState,
 } from "../generated/ipc";
+
+// Keep aligned with the compact list-detail layout in style.css.
+const compactMemoryQuery = "(max-width: 900px)";
+
+function subscribeToCompactLayout(onChange: () => void) {
+  const media = window.matchMedia?.(compactMemoryQuery);
+  media?.addEventListener("change", onChange);
+  return () => media?.removeEventListener("change", onChange);
+}
+
+function isCompactLayout() {
+  return window.matchMedia?.(compactMemoryQuery).matches ?? false;
+}
 
 type MemoryState = "active" | "stopped";
 type MemorySource = "automatic" | "manual";
@@ -795,7 +810,19 @@ export function MemoryWorkspaceContent({
   const workspaceRef = useRef<HTMLDivElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const selectedTriggerRef = useRef<HTMLButtonElement | null>(null);
-  const detailScrollRef = useRef<HTMLElement | null>(null);
+  const restoreDetailFocus = useRef(false);
+  const listRef = useRef<HTMLElement>(null);
+  const detailPanelRef = useRef<HTMLElement>(null);
+  const detailHeadingRef = useRef<HTMLHeadingElement>(null);
+  const detailToggleRef = useRef<HTMLButtonElement>(null);
+  const suppressToggleTooltip = useRef(false);
+  const detailBodyRef = useRef<HTMLDivElement>(null);
+  const detailMainRef = useRef<HTMLDivElement>(null);
+  const detailPropertiesRef = useRef<HTMLElement>(null);
+  const compactLayout = useSyncExternalStore(
+    subscribeToCompactLayout,
+    isCompactLayout,
+  );
 
   const clearPrivateResults = useCallback(() => {
     readAccessVersion.current++;
@@ -974,6 +1001,49 @@ export function MemoryWorkspaceContent({
   const selectedIndex = visible.findIndex((item) => item.id === selectedId);
   const currentDetail =
     canRead && detail?.item === selected ? detail : undefined;
+  const detailOpen = !!selected;
+  const standaloneDetails = detailOpen && (compactLayout || detailsExpanded);
+  const splitScroll = detailsExpanded && !compactLayout;
+
+  useLayoutEffect(() => {
+    if (!standaloneDetails || adding) return;
+    detailPanelRef.current?.scrollIntoView({ block: "nearest" });
+    const focused = document.activeElement;
+    if (focused === document.body || listRef.current?.contains(focused))
+      detailHeadingRef.current?.focus({ preventScroll: true });
+  }, [adding, standaloneDetails]);
+
+  useLayoutEffect(() => {
+    const focused = document.activeElement;
+    const body = detailBodyRef.current;
+    const main = detailMainRef.current;
+    const properties = detailPropertiesRef.current;
+    if (!focused || !body?.contains(focused)) return;
+
+    if (splitScroll && focused === body) {
+      main?.focus({ preventScroll: true });
+    } else if (!splitScroll && (focused === main || focused === properties)) {
+      body.focus({ preventScroll: true });
+    } else {
+      focused.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+  }, [splitScroll]);
+
+  useLayoutEffect(() => {
+    if (detailOpen) return;
+    const trigger = selectedTriggerRef.current;
+    selectedTriggerRef.current = null;
+    if (!restoreDetailFocus.current) return;
+    restoreDetailFocus.current = false;
+    if (trigger?.isConnected && !trigger.disabled) trigger.focus();
+    else headingRef.current?.focus();
+  }, [detailOpen]);
+
+  useLayoutEffect(() => {
+    for (const region of [detailBodyRef, detailMainRef, detailPropertiesRef]) {
+      if (region.current) region.current.scrollTop = 0;
+    }
+  }, [selectedId]);
 
   useEffect(() => {
     setDetail(undefined);
@@ -1009,40 +1079,58 @@ export function MemoryWorkspaceContent({
     }
   }, [selectedId, selectedIndex]);
 
+  const closeDetails = useCallback(() => {
+    restoreDetailFocus.current = true;
+    setSelectedId(null);
+    setDetailsExpanded(false);
+  }, []);
+
+  const focusDetailToggle = useCallback(() => {
+    const button = detailToggleRef.current;
+    if (!button || document.activeElement === button) return;
+    suppressToggleTooltip.current = true;
+    try {
+      button.focus({ preventScroll: true });
+    } finally {
+      suppressToggleTooltip.current = false;
+    }
+  }, []);
+
   useEffect(() => {
-    if (!selectedId) return;
+    if (!detailOpen || adding) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || event.defaultPrevented) return;
       event.preventDefault();
-      if (detailsExpanded) {
+      if (detailsExpanded && !compactLayout) {
         setDetailsExpanded(false);
+        focusDetailToggle();
       } else {
-        setSelectedId(null);
-        window.requestAnimationFrame(() => selectedTriggerRef.current?.focus());
+        closeDetails();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [detailsExpanded, selectedId]);
+  }, [
+    adding,
+    closeDetails,
+    compactLayout,
+    detailOpen,
+    detailsExpanded,
+    focusDetailToggle,
+  ]);
 
   function selectMemory(id: string, trigger?: HTMLButtonElement) {
     if (trigger) selectedTriggerRef.current = trigger;
     setSelectedId(id);
-    window.requestAnimationFrame(() =>
-      detailScrollRef.current?.scrollTo?.(0, 0),
-    );
   }
 
   function selectRelative(offset: -1 | 1) {
-    const next = visible[selectedIndex + offset];
+    const nextIndex = selectedIndex + offset;
+    const next = visible[nextIndex];
     if (!next) return;
+    // The current navigation button becomes disabled at the end of the list.
+    if (!visible[nextIndex + offset]) focusDetailToggle();
     selectMemory(next.id);
-  }
-
-  function closeDetails() {
-    setSelectedId(null);
-    setDetailsExpanded(false);
-    window.requestAnimationFrame(() => selectedTriggerRef.current?.focus());
   }
 
   function toggleState(item: MemoryItem) {
@@ -1241,10 +1329,15 @@ export function MemoryWorkspaceContent({
 
       <div
         className="memory-workspace-content"
-        data-detail-open={!!selected}
+        data-detail-open={detailOpen}
         data-detail-expanded={detailsExpanded}
       >
-        <section className="memory-list" aria-label={t.title}>
+        <section
+          ref={listRef}
+          className="memory-list"
+          aria-label={t.title}
+          inert={standaloneDetails}
+        >
           {readAccessError != null ? (
             <ErrorFeedback error={readAccessError} language={language} />
           ) : native &&
@@ -1308,13 +1401,15 @@ export function MemoryWorkspaceContent({
 
         {selected && (
           <aside
-            ref={detailScrollRef}
+            ref={detailPanelRef}
             className="memory-detail"
             aria-label={t.details}
           >
             <header className="memory-detail-header">
               <div className="memory-detail-heading">
-                <h3>{t.details}</h3>
+                <h3 ref={detailHeadingRef} tabIndex={-1}>
+                  {t.details}
+                </h3>
               </div>
               <div className="memory-detail-actions">
                 {detailsExpanded && (
@@ -1360,46 +1455,38 @@ export function MemoryWorkspaceContent({
                     </Tooltip>
                   </>
                 )}
-                {!detailsExpanded && (
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-sm"
-                        className="memory-detail-icon-button"
-                        aria-label={t.expand}
-                        onClick={() => setDetailsExpanded(true)}
-                      >
-                        <Maximize2
-                          className="memory-detail-expand-icon"
-                          aria-hidden="true"
-                        />
-                      </Button>
-                    </TooltipTrigger>
-                    <TooltipContent>{t.expand}</TooltipContent>
-                  </Tooltip>
-                )}
-                {detailsExpanded && (
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-sm"
-                        className="memory-detail-icon-button"
-                        aria-label={t.collapse}
-                        onClick={() => setDetailsExpanded(false)}
-                      >
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      ref={detailToggleRef}
+                      type="button"
+                      variant="ghost"
+                      size="icon-sm"
+                      className="memory-detail-icon-button"
+                      aria-label={detailsExpanded ? t.collapse : t.expand}
+                      onFocus={(event) => {
+                        if (suppressToggleTooltip.current)
+                          event.preventDefault();
+                      }}
+                      onClick={() => setDetailsExpanded(!detailsExpanded)}
+                    >
+                      {detailsExpanded ? (
                         <Minimize2
                           className="memory-detail-collapse-icon"
                           aria-hidden="true"
                         />
-                      </Button>
-                    </TooltipTrigger>
-                    <TooltipContent>{t.collapse}</TooltipContent>
-                  </Tooltip>
-                )}
+                      ) : (
+                        <Maximize2
+                          className="memory-detail-expand-icon"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent>
+                    {detailsExpanded ? t.collapse : t.expand}
+                  </TooltipContent>
+                </Tooltip>
                 <Tooltip>
                   <TooltipTrigger asChild>
                     <Button
@@ -1419,10 +1506,17 @@ export function MemoryWorkspaceContent({
             </header>
 
             <div
+              ref={detailBodyRef}
               className="memory-detail-body"
               data-preview-details={!!previewSelection}
+              // Keep focus until the layout effect can move it to the active scroller.
+              tabIndex={splitScroll ? -1 : 0}
             >
-              <div className="memory-detail-main memory-detail-scroll-region">
+              <div
+                ref={detailMainRef}
+                className="memory-detail-main memory-detail-scroll-region"
+                tabIndex={splitScroll ? 0 : -1}
+              >
                 {currentDetail && "entry" in currentDetail ? (
                   <NativeMemoryDetail
                     entry={currentDetail.entry}
@@ -1461,7 +1555,11 @@ export function MemoryWorkspaceContent({
               </div>
 
               {previewSelection && (
-                <aside className="memory-detail-properties memory-detail-scroll-region">
+                <aside
+                  ref={detailPropertiesRef}
+                  className="memory-detail-properties memory-detail-scroll-region"
+                  tabIndex={splitScroll ? 0 : -1}
+                >
                   <h4>{t.basicInfo}</h4>
                   <dl>
                     <div>
