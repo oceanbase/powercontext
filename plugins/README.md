@@ -1,9 +1,12 @@
 # First-party Server plugins
 
-Each subdirectory is the source root of one first-party PowerContext Server plugin. A plugin with a separately built
-Dashboard keeps its frontend sources under `frontend/` and the installable files under `runtime/`; only the contents of
-`runtime/` are copied into `<configured-plugins-dir>/<plugin-name>/`, so `plugin.py` is directly inside the named
-directory. For example, the knowledge-base runtime is installed at `<configured-plugins-dir>/knowledge-base/`.
+Each subdirectory holds the source of one first-party PowerContext Server plugin. Follow each plugin's README for its
+layout, build and installation steps, and the plugin development guide for general conventions.
 
-- [Knowledge-base plugin](knowledge-base/README.md)
+## Plugins
+
+- [Knowledge-base](knowledge-base/README.md)
+
+## Guides
+
 - [Write a plugin](../docs/en/docs/develop/plugins.md) · [编写插件](../docs/zh/docs/develop/plugins.md)
