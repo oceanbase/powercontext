@@ -1,0 +1,3 @@
+# Released wheels retain their original metadata. Keep their Server environment
+# compatible with FastAPI 0.165.1, which calls the pre-1.46 logger API positionally.
+opentelemetry-api<1.46
