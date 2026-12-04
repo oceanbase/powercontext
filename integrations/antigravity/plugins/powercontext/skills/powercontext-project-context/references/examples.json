@@ -1,6 +1,6 @@
 {
   "resolve_scope_binding": {
-    "allow_default": true
+    "allow_default": false
   },
   "search_memory": {
     "scope_id": "example-scope",

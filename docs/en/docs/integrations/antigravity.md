@@ -24,4 +24,4 @@ Use `powercontext config agent antigravity --server-url <url>` to change the end
 
 If the PowerContext Gateway handles the host’s model requests, launch Antigravity with `POWERCONTEXT_ANTIGRAVITY_PROMPT_RECALL=false` and keep prompt capture disabled so the Gateway owns both operations during the turn.
 
-The bundled `powercontext-project-context` Skill uses the plugin's MCP tools for explicit memory and handoff operations. See the [Antigravity hook contract](https://antigravity.google/docs/hooks) for the native event payloads.
+The bundled `powercontext-project-context` Skill uses the plugin's MCP tools for explicit memory and handoff operations. At `PreToolUse`, the plugin supplies the current conversation and workspace binding keys to the Scope resolver, even when bootstrap or recall returns no context. If there is no applicable binding, the Skill stops instead of selecting the Server default. See the [Antigravity hook contract](https://antigravity.google/docs/hooks) for the native event payloads.

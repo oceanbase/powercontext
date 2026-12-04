@@ -38,7 +38,8 @@ _MCP = "mcp_config.json"
 _SETTINGS = "powercontext.json"
 _HOOKS = "hooks.json"
 _SCRIPT = "scripts/lifecycle.py"
-_EVENTS = ("SessionStart", "PreInvocation")
+_EVENTS = ("SessionStart", "PreInvocation", "PreToolUse")
+_SCOPE_MATCHER = "call_mcp_tool|mcp_powercontext_memory_resolve_scope_binding"
 
 
 def _plugin_dir() -> Path:
@@ -63,6 +64,17 @@ def _check(detail: str, valid: bool) -> Diagnostic:
     return Diagnostic(DiagnosticStatus.OK if valid else DiagnosticStatus.FAILED, detail)
 
 
+def _handlers(group: dict[str, Any], event: str) -> list[dict[str, Any]]:
+    if event == "PreToolUse":
+        return [
+            hook
+            for registration in group[event]
+            if registration.get("matcher") == _SCOPE_MATCHER
+            for hook in registration["hooks"]
+        ]
+    return group[event]
+
+
 class AntigravityInstaller:
     """Manage the self-contained plugin in Antigravity's global plugin directory."""
 
@@ -80,7 +92,7 @@ class AntigravityInstaller:
             hooks = _read(staged / _HOOKS)
             python = subprocess.list2cmdline([sys.executable]) if os.name == "nt" else shlex.quote(sys.executable)
             for event in _EVENTS:
-                hooks["powercontext"][event][0]["command"] = f"{python} ./{_SCRIPT} {event}"
+                _handlers(hooks["powercontext"], event)[0]["command"] = f"{python} ./{_SCRIPT} {event}"
             write_json(staged / _HOOKS, hooks)
             for name in (_MCP, _SETTINGS):
                 if (target / name).is_file():
@@ -134,7 +146,7 @@ class AntigravityInstaller:
             hooks_ok = group.get("enabled", True) is True and all(
                 any(
                     hook.get("type") == "command" and hook.get("command", "").endswith(f" ./{_SCRIPT} {event}")
-                    for hook in group[event]
+                    for hook in _handlers(group, event)
                 )
                 for event in _EVENTS
             )

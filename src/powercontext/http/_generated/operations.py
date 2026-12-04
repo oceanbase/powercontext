@@ -27,6 +27,7 @@ from powercontext.http._generated.models import (
     ArtifactGovernanceResponse,
     ArtifactHandleBinding,
     ArtifactPage,
+    ArtifactProcessingStatusResponse,
     ArtifactPublication,
     ArtifactRendering,
     ArtifactRestorationResult,
@@ -93,6 +94,7 @@ from powercontext.http._generated.models import (
     GenerateExperienceRequest,
     GeneratePromptDemonstrationsRequest,
     GenerateSkillRequest,
+    GetArtifactProcessingStatusRequest,
     GetArtifactRenderingRequest,
     GetCandidateRequest,
     GetConnectorCheckpointRequest,
@@ -246,7 +248,7 @@ from powercontext.http._generated.models import (
 OPENAPI_VERSION = "3.0.3"
 API_TITLE = "PowerContext API"
 API_DESCRIPTION = "Remote PowerContext transport. Runtime behavior is reported by /v1/capabilities."
-API_VERSION = "1.6.0"
+API_VERSION = "1.6.1"
 FEATURE_CONTRACTS: dict[str, dict[str, JsonValue]] = {
     "connection.identity": {"version": {"major": 1, "minor": 0}, "operations": ["get_connection_identity"]},
     "access.principal": {"version": {"major": 1, "minor": 0}, "operations": ["get_access_principal"]},
@@ -2449,6 +2451,37 @@ LIST_MEMORY_CHANGES = Operation[ListMemoryChangesRequest, ListMemoryChangesRespo
     access=AccessRequirement(action="scope.read", resource="scope", scope_id_field="scope_id", resolver="request"),
 )
 
+GET_ARTIFACT_PROCESSING_STATUS = Operation[GetArtifactProcessingStatusRequest, ArtifactProcessingStatusResponse](
+    method="GET",
+    path="/v1/scopes/{scope_id}/processing-status",
+    operation_id="get_artifact_processing_status",
+    request_type=GetArtifactProcessingStatusRequest,
+    request_location="query",
+    path_parameters=("scope_id",),
+    response_type=ArtifactProcessingStatusResponse,
+    success_status=200,
+    summary="Inspect existing artifact processing evidence",
+    tags=("processing",),
+    scope_mode="current",
+    responses={
+        200: {
+            "description": "Existing processing evidence; unsupported families are explicitly unavailable.",
+            "headers": {
+                "X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"},
+                "Cache-Control": {"description": "Always no-store.", "schema": {"type": "string"}},
+            },
+        },
+        400: {"$ref": "#/components/responses/BadRequest"},
+        401: {"$ref": "#/components/responses/Unauthorized"},
+        403: {"$ref": "#/components/responses/Forbidden"},
+        404: {"$ref": "#/components/responses/NotFound"},
+        422: {"$ref": "#/components/responses/InvalidRequest"},
+        503: {"$ref": "#/components/responses/Unavailable"},
+        500: {"$ref": "#/components/responses/InternalError"},
+    },
+    access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="path_scope_read_access"),
+)
+
 LIST_DREAM_RUNS = Operation[ListDreamRunsRequest, DreamRunPage](
     method="GET",
     path="/v1/scopes/{scope_id}/dream",
@@ -2587,7 +2620,7 @@ GENERATE_EXPERIENCE = Operation[GenerateExperienceRequest, GeneratedCandidateRes
     scope_mode="current",
     responses={
         200: {
-            "description": "A pending Candidate or an explicit semantic no-op.",
+            "description": "A pending or automatically approved Candidate, or an explicit semantic no-op.",
             "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
         },
         409: {"$ref": "#/components/responses/Conflict"},
@@ -2670,7 +2703,7 @@ GENERATE_SKILL = Operation[GenerateSkillRequest, GeneratedCandidateResponse](
     scope_mode="current",
     responses={
         200: {
-            "description": "A pending Candidate or an explicit semantic no-op.",
+            "description": "A pending or automatically approved Candidate, or an explicit semantic no-op.",
             "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
         },
         409: {"$ref": "#/components/responses/Conflict"},

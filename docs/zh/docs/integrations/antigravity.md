@@ -24,4 +24,4 @@ Setup 会将插件包复制到 `~/.gemini/config/plugins/powercontext/` 并配�
 
 如果 PowerContext Gateway 处理宿主的模型请求，请使用 `POWERCONTEXT_ANTIGRAVITY_PROMPT_RECALL=false` 启动 Antigravity，并保持 Prompt 捕获关闭，让 Gateway 在轮次中负责这两项操作。
 
-随附的 `powercontext-project-context` Skill 使用插件的 MCP 工具显式执行记忆和交接操作。原生事件载荷请参见 [Antigravity Hook 契约](https://antigravity.google/docs/hooks)。
+随附的 `powercontext-project-context` Skill 使用插件的 MCP 工具显式执行记忆和交接操作。在 `PreToolUse` 时，插件会为 Scope 解析器提供当前对话和工作区的绑定键，即使启动或召回没有返回上下文。如果没有适用的绑定，Skill 会停止，而不会选择 Server 的默认 Scope。原生事件载荷请参见 [Antigravity Hook 契约](https://antigravity.google/docs/hooks)。

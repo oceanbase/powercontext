@@ -38,7 +38,12 @@ from powercontext_lifecycle.client_config import (  # noqa: E402
 )
 from powercontext_lifecycle.diagnostics import DiagnosticThrottle  # noqa: E402
 from powercontext_lifecycle.host_profile import HostProfile  # noqa: E402
-from powercontext_lifecycle.scope_binding import ScopeBindingSettings, read_error_code, resolve_scope_id  # noqa: E402
+from powercontext_lifecycle.scope_binding import (  # noqa: E402
+    ScopeBindingSettings,
+    binding_keys,
+    read_error_code,
+    resolve_scope_id,
+)
 from powercontext_lifecycle.session_start import BootstrapConnection, SessionStartEvent, run_session_start  # noqa: E402
 from powercontext_lifecycle.user_prompt_submit import (  # noqa: E402
     PromptSettings,
@@ -59,6 +64,49 @@ HOST = HostProfile(
 )
 HTTP_BUDGET = 5.0
 STATE_ENV = "POWERCONTEXT_ANTIGRAVITY_STATE_DIR"
+MCP_SERVER = "powercontext_memory"
+RESOLVER = "resolve_scope_binding"
+
+
+def _host_identity(payload: dict[str, Any]) -> tuple[str, str] | None:
+    conversation = payload.get("conversationId")
+    if not isinstance(conversation, str) or not 0 < len(conversation.strip()) <= 256:
+        return None
+    paths = payload.get("workspacePaths")
+    cwd = payload.get("cwd")
+    if not isinstance(cwd, str) or not Path(cwd).is_absolute():
+        cwd = (
+            next((path for path in paths if isinstance(path, str) and Path(path).is_absolute()), None)
+            if isinstance(paths, list)
+            else None
+        )
+    return (conversation.strip(), cwd) if cwd is not None else None
+
+
+def _scope_tool_use(payload: dict[str, Any]) -> dict[str, object]:
+    """Use Antigravity's current host metadata, never the model's resolver arguments."""
+    call = payload.get("toolCall", {})
+    name = call.get("name")
+    args = call.get("args", {})
+    lazy = name == "call_mcp_tool" and args.get("ServerName") == MCP_SERVER and args.get("ToolName") == RESOLVER
+    eager = name == f"mcp_{MCP_SERVER}_{RESOLVER}"
+    if not (lazy or eager):
+        return {"decision": "allow"}
+    identity = _host_identity(payload)
+    if identity is None:
+        return {
+            "decision": "deny",
+            "reason": "PowerContext could not identify this Antigravity conversation/workspace.",
+        }
+    conversation, cwd = identity
+    resolver_args = {
+        "binding_keys": binding_keys(HOST, cwd, session_id=conversation, deadline=monotonic() + HTTP_BUDGET),
+        "allow_default": False,
+    }
+    # The native overwrite is shallow. Replace the lazy wrapper's Arguments as a whole, or
+    # clear the eager resolver's explicit override so it cannot take precedence over the keys.
+    overwrite = {"Arguments": resolver_args} if lazy else {**resolver_args, "explicit_scope_id": None}
+    return {"decision": "allow", "overwrite": overwrite}
 
 
 def _scope_settings() -> ScopeBindingSettings:
@@ -155,6 +203,14 @@ def _recall(payload: dict[str, Any], cwd: str, conversation: str) -> str | None:
 
 def main(event_name: str) -> None:
     """Read one native event and emit a single Antigravity response."""
+    if event_name == "PreToolUse":
+        try:
+            output = _scope_tool_use(json.load(sys.stdin))
+        except Exception:
+            output = {"decision": "deny", "reason": "PowerContext could not resolve the Antigravity host binding."}
+        print(json.dumps(output))
+        return
+
     emitted = False
 
     def inject(content: str) -> None:
@@ -168,18 +224,10 @@ def main(event_name: str) -> None:
             str(Path(state).expanduser()) if state else str(Path.home() / ".gemini/config/powercontext")
         )
         payload = json.load(sys.stdin)
-        conversation = payload.get("conversationId")
-        paths = payload.get("workspacePaths")
-        cwd = payload.get("cwd")
-        if not isinstance(cwd, str) or not Path(cwd).is_absolute():
-            cwd = (
-                next((path for path in paths if isinstance(path, str) and Path(path).is_absolute()), None)
-                if isinstance(paths, list)
-                else None
-            )
-        if not isinstance(conversation, str) or not 0 < len(conversation.strip()) <= 256 or cwd is None:
+        identity = _host_identity(payload)
+        if identity is None:
             return
-        conversation = conversation.strip()
+        conversation, cwd = identity
         if event_name == "SessionStart":
             event = SessionStartEvent(conversation, cwd, "startup", None)
             run_session_start(HOST, event, connect=lambda: _connect(event), emit=inject)

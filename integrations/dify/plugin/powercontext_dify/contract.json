@@ -1,5 +1,5 @@
 {
-  "api_version": "1.6.0",
+  "api_version": "1.6.1",
   "operations": {
     "list_atomic_memories": {
       "method": "POST",
@@ -1376,6 +1376,17 @@
           "decision_reason"
         ],
         "properties": {
+          "auto_approved_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "description": "Identity that automatically approved this version under its Scope and family configuration."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "audit": {
             "anyOf": [
               {
@@ -1773,7 +1784,7 @@
               "minLength": 1,
               "maxLength": 64
             },
-            "maxItems": 32
+            "maxItems": 256
           },
           "after_tags": {
             "type": "array",
@@ -1782,7 +1793,7 @@
               "minLength": 1,
               "maxLength": 64
             },
-            "maxItems": 32
+            "maxItems": 256
           }
         }
       },
@@ -1811,7 +1822,7 @@
               "minLength": 1,
               "maxLength": 64
             },
-            "maxItems": 32
+            "maxItems": 256
           },
           "tag_digest": {
             "type": "string",
@@ -2340,6 +2351,7 @@
         "type": "string",
         "enum": [
           "pending",
+          "approved",
           "no_op"
         ]
       },
@@ -3005,7 +3017,7 @@
               "type": "string",
               "minLength": 1
             },
-            "maxItems": 16
+            "maxItems": 64
           },
           "tag_match": {
             "$ref": "#/components/schemas/TagMatch"
@@ -5179,11 +5191,12 @@
         "required": [
           "tags"
         ],
+        "description": "Exact label filter. The deployment's configured query-label limit, 16 by default, applies.",
         "properties": {
           "tags": {
             "type": "array",
             "minItems": 1,
-            "maxItems": 16,
+            "maxItems": 64,
             "items": {
               "type": "string",
               "minLength": 1,

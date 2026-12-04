@@ -31,8 +31,8 @@ remain in the separate Server plugin entrypoint.
 
 Each Session resolves an explicit Scope, its durable Session or workspace binding, or the Server default. Set
 `POWERCONTEXT_OPENCODE_SCOPE_ID` only to force an existing Scope. Other configuration uses the same prefix with `BASE_URL`,
-`AUTHORIZATION`, `PROMPT_RECALL`, `CAPTURE_PROMPTS`, `FLUSH_ON_CAPTURE`, `REQUEST_TIMEOUT_MS`, `HTTP_BUDGET_MS`, `MAX_BYTES`, and
-`FLUSH_MAX_CALLS`.
+`AUTHORIZATION`, `PROMPT_RECALL`, `GATEWAY_PROVIDER`, `CAPTURE_PROMPTS`, `FLUSH_ON_CAPTURE`, `REQUEST_TIMEOUT_MS`,
+`HTTP_BUDGET_MS`, `MAX_BYTES`, and `FLUSH_MAX_CALLS`.
 
 Remote HTTP is rejected by default. Explicitly allow it with `POWERCONTEXT_OPENCODE_ALLOW_INSECURE_HTTP=true`,
 or use `POWERCONTEXT_CLIENT_ALLOW_INSECURE_HTTP=true` as the common fallback. A host flag of `false` overrides
@@ -44,8 +44,18 @@ Setup-saved URLs and endpoint-specific consent are read from `~/.config/powercon
 `POWERCONTEXT_CLIENT_SERVER_URL`, override the saved URL and loopback default. Changing the endpoint does not
 reuse saved HTTP consent.
 
+For a Server with bearer authentication, run setup with the token in `POWERCONTEXT_OPENCODE_AUTHORIZATION` (complete
+header) or `POWERCONTEXT_CLIENT_API_TOKEN`. Setup saves it for the configured Server URL in
+`$OPENCODE_CONFIG_DIR/powercontext/credentials.json` (default `~/.config/opencode/powercontext/credentials.json`), and
+the plugin sends it only to that Server. The plugin ignores a credential saved for another URL, a malformed file, or a
+file that group or other users can access. A `POWERCONTEXT_OPENCODE_AUTHORIZATION` header in the host's environment
+overrides the saved credential.
+
 Prompt-time recall is enabled by default. Set `POWERCONTEXT_OPENCODE_PROMPT_RECALL=false` when OpenCode's model
 traffic goes through the PowerContext gateway, which prepares and injects context for each turn; the plugin then sends
-no preparation request, adds no context, and does not offer the `pc_prepare_context` tool.
+no preparation request, adds no context, and does not offer the `pc_prepare_context` tool. Also set
+`POWERCONTEXT_OPENCODE_GATEWAY_PROVIDER` to the OpenCode provider that points at the gateway; while recall is off, its
+model requests carry the Session's Scope as `X-PowerContext-Scope-ID`, and requests to other providers carry none. A
+Scope whose ID the header cannot carry is left out with a warning, so the gateway uses its default Scope.
 
 OpenCode 1.18.21 or newer in the 1.x line is required. Server failures are fail-open and never block normal work.

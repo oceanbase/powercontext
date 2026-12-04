@@ -14,6 +14,18 @@
         "command": "python3 ./scripts/lifecycle.py PreInvocation",
         "timeout": 10
       }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "call_mcp_tool|mcp_powercontext_memory_resolve_scope_binding",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ./scripts/lifecycle.py PreToolUse",
+            "timeout": 10
+          }
+        ]
+      }
     ]
   }
 }

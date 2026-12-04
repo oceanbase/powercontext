@@ -15,10 +15,10 @@ The design follows [RFC #1771](https://github.com/oceanbase/powercontext/pull/17
 `powercontext server db-migrate status/plan/apply/verify` default to `--bundle server` and use the configured persistent SQLite, embedded seekDB, or OceanBase MySQL database. Explicit environment files are authoritative; arbitrary bundle paths are not accepted.
 
 The full Server framework uses two normalization checkpoints before its shared migration chain for the PowerContext
-1.6.0 target (stored compatibility IDs shown below):
+1.6.1 target (stored compatibility IDs shown below):
 
-- **1.3.0:** `s1300 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0 → 000`.
-- **1.4.0:** `r1400 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0 → 000` through a separate frozen source bridge.
+- **1.3.0:** `s1300 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0`.
+- **1.4.0:** `r1400 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0` through a separate frozen source bridge.
 
 Application release numbers and schema revisions are distinct. The 1.4.0 release is not the `s1400` checkpoint:
 its existing Candidate schema is current, but its Topic attempt storage still needs the registered bridge.
@@ -149,7 +149,7 @@ read-only no-op. See [Migrate to Atomic Memory](atomic-memory-migration.md).
 
 ## Migration names and software versions
 
-The target release is **PowerContext 1.6.0**. Schema changes for the next release accumulate
+The target release is **PowerContext 1.6.1**. Schema changes for the next release accumulate
 in the shared unpublished revision `000`. A release PR freezes that draft as `v<major>_<minor>_<patch>`;
 there is no PR number or step suffix. Execution follows `down_revision`, not name sorting.
 Without a schema change, a release keeps the previous database head and adds no revision.
@@ -175,13 +175,12 @@ literal mutable draft ID `000`. The registered revisions are:
 | `v1_5_0_005` | 1.5.0 | 5 | `v1_5_0_005` | Remove previous plugin-framework storage and add nullable Artifact metadata |
 | `v1_5_0_006` | 1.5.0 | 6 | `v1_5_0_006` | Source collection runner and target tables; remove the write plugin registry |
 | `v1_6_0` | 1.6.0 | — | `v1_6_0` | Independent prepare diagnostics |
-| `000` | — | — | `000` | Disposable historical Atomic Memory alias projection |
 
-Both registered source paths reach `000` after `v1_6_0`; only 1.3.0 is selected for CI upgrade acceptance:
+Both registered source paths reach `v1_6_0` after `v1_5_0_006`; only 1.3.0 is selected for CI upgrade acceptance:
 
 ```text
-1.3.0: v1_3_0_000 -> v1_4_1_001 -> v1_4_1_002 -> v1_4_1_003 -> v1_4_1_004 -> v1_4_1_005 -> v1_4_1_006 -> v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_0_006 -> v1_6_0 -> 000
-1.4.0: v1_4_0_000 -> v1_4_1_001 -> v1_4_1_002 -> v1_4_1_003 -> v1_4_1_004 -> v1_4_1_005 -> v1_4_1_006 -> v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_0_006 -> v1_6_0 -> 000
+1.3.0: v1_3_0_000 -> v1_4_1_001 -> v1_4_1_002 -> v1_4_1_003 -> v1_4_1_004 -> v1_4_1_005 -> v1_4_1_006 -> v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_0_006 -> v1_6_0
+1.4.0: v1_4_0_000 -> v1_4_1_001 -> v1_4_1_002 -> v1_4_1_003 -> v1_4_1_004 -> v1_4_1_005 -> v1_4_1_006 -> v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_0_006 -> v1_6_0
 ```
 
 `status` and `plan` show `source_migration`, `target_migration` and `pending_migrations`
@@ -441,11 +440,6 @@ database before adding Topic tables; it does not treat the maintenance output as
 objects, unexpected business tables and retained Atomic evidence are rejected before writes. This continuation is
 specific to the registered SQLite layout and does not register additional OceanBase or seekDB baselines.
 
-The Topic recovery bundle checksum covers the relative paths and exact contents of two resource files:
-`schema.json` and `atomic_maintenance_sqlite_v2.json`. Changes to either file invalidate reviewed plans.
-Documentation files such as `README.md` are excluded. Keep the original journal checksum for recovery.
-The compatibility rules for released schema-only checksums are described below.
-
 The conversion revokes every old processing lease once by advancing its generation, expiring it in UTC, and assigning
 the maintenance-window holder. Repeating an interrupted conversion does not advance that holder again. This follows
 the existing processing-maintenance fence transition and requires all workflows sharing those leases to be stopped.
@@ -508,6 +502,13 @@ MySQL-mode user tenant; these commands do not create a cluster, tenant, or datab
 OceanBase maintenance must be able to read the tenant ID, cluster ID, and tenant creation metadata through
 `effective_tenant_id()`, `oceanbase.GV$OB_PARAMETERS`, and `oceanbase.DBA_OB_TENANTS`. Unavailable permissions or incomplete
 identity return `target_identity_unavailable`; a proxy hostname is not used as a substitute database identity.
+
+### Embedded seekdb storage format
+
+When replaying historical DDL, new tables and indexes use the engine defaults for physical storage and the default SPACE full-text configuration.
+The native migration checks still verify tokenization, index definitions and vector parameters. Embedded seekdb 1.4.0 and 1.4.1 use different
+on-disk formats. To move an existing database between them, export it with the matching engine
+and restore it into a fresh directory with the target engine. For a new deployment, start with an empty directory.
 
 ### Standalone seekdb server
 
@@ -603,8 +604,6 @@ powercontext server db-migrate apply --env-file oceanbase.env --backup manual \
 powercontext server db-migrate verify --env-file oceanbase.env \
   --evidence-dir /var/lib/powercontext/migration-state --lock-coordination single-host
 ```
-
-Topic recovery checksums cover `schema.json` and `atomic_maintenance_sqlite_v2.json`, excluding `README.md`. Journals using the released schema-only checksum remain resumable only with the exact frozen schema. Recovery preserves the original journal and backup checksum identities; configuration and backup validation still apply.
 
 Replace `PLAN_ID` with the returned plan ID. Do not move evidence to an empty directory to bypass a recovery error.
 Missing or inconsistent evidence for an interrupted migration returns `recovery_required`; selecting manual backup or

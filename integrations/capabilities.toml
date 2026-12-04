@@ -274,6 +274,9 @@ capabilities = ["context_injection", "persistent_scope_binding"]
 [[toolsets.tools]]
 id = "antigravity:PreInvocation"
 capabilities = ["source_capture", "context_injection"]
+[[toolsets.tools]]
+id = "antigravity:PreToolUse"
+capabilities = ["persistent_scope_binding"]
 
 [[toolsets]]
 id = "zcode-prompt-hook"

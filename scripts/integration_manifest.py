@@ -827,11 +827,17 @@ def _antigravity_hook_ids(root: Path) -> set[str]:
     group = json.loads(config.read_text(encoding="utf-8"))["powercontext"]
     if group.get("enabled") is not True:
         return set()
+    registrations = {event: hooks for event, hooks in group.items() if isinstance(hooks, list)}
+    registrations["PreToolUse"] = [
+        hook
+        for registration in registrations.get("PreToolUse", ())
+        if registration.get("matcher") == "call_mcp_tool|mcp_powercontext_memory_resolve_scope_binding"
+        for hook in registration["hooks"]
+    ]
     return {
         f"antigravity:{event}"
-        for event, hooks in group.items()
-        if isinstance(hooks, list)
-        and any(
+        for event, hooks in registrations.items()
+        if any(
             hook.get("type") == "command" and hook.get("command") == f"python3 ./scripts/lifecycle.py {event}"
             for hook in hooks
         )
