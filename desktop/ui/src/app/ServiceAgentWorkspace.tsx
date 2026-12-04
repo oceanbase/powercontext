@@ -1256,3 +1256,1803 @@ export function ServiceAgentWorkspace({
     </div>
   );
 }
+
+function useManagedLocalService(enabled: boolean, revision: number) {
+  const [snapshot, setSnapshot] = useState<{
+    service?: OpsComponents;
+    loginStartChoice: boolean;
+    current: boolean;
+  }>({ loginStartChoice: false, current: false });
+
+  useEffect(() => {
+    if (!enabled) return;
+    let disposed = false;
+    let checking = false;
+    let loginStartChoice: boolean | undefined;
+    async function check() {
+      if (checking) return;
+      checking = true;
+      try {
+        const reply = await opsApi.inspect();
+        if (disposed) return;
+        if (reply.outcome !== "succeeded") {
+          setSnapshot((previous) => ({ ...previous, current: false }));
+          return;
+        }
+        const candidate = reply.components;
+        if (candidate?.installationObservation) {
+          setSnapshot((previous) => ({ ...previous, current: false }));
+          return;
+        }
+        const service =
+          candidate?.resourceId && candidate.installationId
+            ? candidate
+            : undefined;
+        if (service && loginStartChoice === undefined) {
+          loginStartChoice = await opsApi.references().then(
+            (refs) => refs.loginStartChoice,
+            () => false,
+          );
+        }
+        if (!disposed)
+          setSnapshot({
+            service,
+            current: true,
+            loginStartChoice: loginStartChoice ?? false,
+          });
+      } catch {
+        if (!disposed)
+          setSnapshot((previous) => ({ ...previous, current: false }));
+      } finally {
+        checking = false;
+      }
+    }
+    setSnapshot((previous) => ({ ...previous, current: false }));
+    void check();
+    const timer = window.setInterval(() => void check(), 30_000);
+    window.addEventListener("focus", check);
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", check);
+    };
+  }, [enabled, revision]);
+
+  return snapshot;
+}
+
+const managedCopy = {
+  zh: {
+    title: "本机服务",
+    type: "托管本机服务",
+    setup: "安装服务",
+    setupDescription: "在此电脑上安装 PowerContext 服务。",
+    connect: "连接本机服务",
+    repair: "修复服务",
+    register: "注册服务",
+    removeRegistration: "移除服务注册",
+    enableLogin: "开启登录时启动",
+    disableLogin: "关闭登录时启动",
+    unavailable: "状态无法确认",
+    unregistered: "尚未注册",
+  },
+  en: {
+    title: "Local service",
+    type: "Managed local service",
+    setup: "Install service",
+    setupDescription: "Install the PowerContext service on this computer.",
+    connect: "Connect to local service",
+    repair: "Repair service",
+    register: "Register service",
+    removeRegistration: "Remove service registration",
+    enableLogin: "Enable start at login",
+    disableLogin: "Disable start at login",
+    unavailable: "Status unavailable",
+    unregistered: "Unregistered",
+  },
+} as const;
+
+function managedStatus(
+  service: OpsComponents,
+  current: boolean,
+  language: Language,
+) {
+  const t = copy[language];
+  if (!current) return managedCopy[language].unavailable;
+  if (service.registration === "not_installed")
+    return managedCopy[language].unregistered;
+  if (
+    service.managerOwnership === "owned" &&
+    service.manager === "active" &&
+    service.liveness === "live"
+  )
+    return t.running;
+  if (service.manager === "inactive") return t.stopped;
+  return t.attention;
+}
+
+function managedStatusTone(service: OpsComponents, current: boolean) {
+  if (!current) return "danger";
+  if (
+    service.managerOwnership === "owned" &&
+    service.manager === "active" &&
+    service.liveness === "live"
+  )
+    return "success";
+  if (service.manager === "failed" || service.managerOwnership === "foreign")
+    return "danger";
+  return "neutral";
+}
+
+type ManagedActionsProps = {
+  service: OpsComponents;
+  current: boolean;
+  loginStartChoice: boolean;
+  onOperation: (action: LocalServiceAction) => void;
+};
+
+function canManageService(service: OpsComponents, current: boolean) {
+  return (
+    current &&
+    service.support === "supported" &&
+    service.registration === "installed" &&
+    (service.managerOwnership === "owned" ||
+      service.managerOwnership === "not_loaded")
+  );
+}
+
+function canRegisterService(service: OpsComponents, current: boolean) {
+  return (
+    current &&
+    service.support === "supported" &&
+    service.registration === "not_installed" &&
+    service.managerOwnership === "not_loaded" &&
+    service.resources === "present" &&
+    service.configuration === "valid"
+  );
+}
+
+function ManagedLocalServiceActions({
+  language,
+  service,
+  current,
+  loginStartChoice,
+  onOperation,
+}: ManagedActionsProps & { language: Language }) {
+  const t = copy[language];
+  const managed = managedCopy[language];
+  if (canRegisterService(service, current)) {
+    return (
+      <DropdownMenuItem onSelect={() => onOperation({ kind: "setup" })}>
+        {managed.register}
+      </DropdownMenuItem>
+    );
+  }
+  if (!canManageService(service, current)) return null;
+  const startable =
+    service.definition === "current" &&
+    service.configuration === "valid" &&
+    service.resources === "present";
+  const running = service.manager === "active";
+  return (
+    <>
+      {startable && (
+        <DropdownMenuItem
+          onSelect={() =>
+            onOperation({
+              kind: "operation",
+              operation: running ? "restart" : "start",
+            })
+          }
+        >
+          {running ? t.restartService : t.startService}
+        </DropdownMenuItem>
+      )}
+      {running && service.managerOwnership === "owned" && (
+        <DropdownMenuItem
+          onSelect={() => onOperation({ kind: "operation", operation: "stop" })}
+        >
+          {t.stopService}
+        </DropdownMenuItem>
+      )}
+      {service.resources === "missing_executable" && (
+        <DropdownMenuItem
+          onSelect={() =>
+            onOperation({ kind: "operation", operation: "repair" })
+          }
+        >
+          {managed.repair}
+        </DropdownMenuItem>
+      )}
+      {startable &&
+        loginStartChoice &&
+        ([true, false] as const).map((enabled) => (
+          <DropdownMenuItem
+            key={String(enabled)}
+            onSelect={() =>
+              onOperation({
+                kind: "operation",
+                operation: "config_apply",
+                options: { startOnLogin: enabled, restart: true },
+              })
+            }
+          >
+            {enabled ? managed.enableLogin : managed.disableLogin}
+          </DropdownMenuItem>
+        ))}
+      <DropdownMenuItem
+        destructive
+        onSelect={() =>
+          onOperation({ kind: "operation", operation: "remove_registration" })
+        }
+      >
+        {managed.removeRegistration}
+      </DropdownMenuItem>
+    </>
+  );
+}
+
+function ManagedLocalService({
+  language,
+  service,
+  current,
+  loginStartChoice,
+  onSetup,
+  onOperation,
+}: {
+  language: Language;
+  service: OpsComponents | undefined;
+  current: boolean;
+  loginStartChoice: boolean;
+  onSetup: () => void;
+  onOperation?: (action: LocalServiceAction) => void;
+}) {
+  const t = copy[language];
+  const managed = managedCopy[language];
+  return (
+    <section className="service-connection" aria-label={managed.title}>
+      <ServiceHeader
+        name={managed.title}
+        actions={
+          service &&
+          canManageService(service, current) &&
+          onOperation && (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  size="icon-sm"
+                  variant="outline"
+                  aria-label={t.moreActions}
+                >
+                  <Ellipsis aria-hidden="true" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <ManagedLocalServiceActions
+                  language={language}
+                  service={service}
+                  current={current}
+                  loginStartChoice={loginStartChoice}
+                  onOperation={onOperation}
+                />
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )
+        }
+      />
+      {service && (
+        <ServiceMetadataCard
+          type={managed.type}
+          status={managedStatus(service, current, language)}
+          statusTone={managedStatusTone(service, current)}
+          address={service.endpoint ?? "—"}
+          labels={{
+            type: t.serviceType,
+            status: t.serviceStatus,
+            address: t.serviceAddressLabel,
+          }}
+        />
+      )}
+      {(!service ||
+        (current &&
+          (service.registration === "not_installed" ||
+            service.liveness === "live"))) && (
+        <section className="service-accordion-panel local-empty-panel">
+          <div className="service-agent-empty">
+            {!service && <p>{managed.setupDescription}</p>}
+            <Button size="sm" onClick={onSetup}>
+              {!service
+                ? managed.setup
+                : service.registration === "not_installed"
+                  ? managed.register
+                  : managed.connect}
+            </Button>
+          </div>
+        </section>
+      )}
+    </section>
+  );
+}
+
+function ServiceHeader({
+  name,
+  actions,
+}: {
+  name: string;
+  actions?: ReactNode;
+}) {
+  return (
+    <div className="service-accordion-header">
+      <span className="service-header-copy">
+        <span className="service-header-title-row">
+          <strong>{name}</strong>
+        </span>
+      </span>
+      {actions}
+    </div>
+  );
+}
+
+function ServiceMetadataCard({
+  type,
+  status,
+  address,
+  statusTone = "neutral",
+  labels,
+}: {
+  type: string;
+  status: string;
+  address: string;
+  statusTone?: "success" | "danger" | "neutral";
+  labels: { type: string; status: string; address: string };
+}) {
+  return (
+    <section className="service-metadata-card" aria-label={type}>
+      <dl>
+        <div>
+          <dt>{labels.type}</dt>
+          <dd>{type}</dd>
+        </div>
+        <div>
+          <dt>{labels.status}</dt>
+          <dd className="service-status-indicator">
+            <span
+              className={`service-status-dot service-status-dot-${statusTone}`}
+              aria-hidden="true"
+            />
+            {status}
+          </dd>
+        </div>
+        <div>
+          <dt>{labels.address}</dt>
+          <dd title={address}>{address}</dd>
+        </div>
+      </dl>
+    </section>
+  );
+}
+
+function SavedService({
+  profile,
+  kind,
+  state,
+  language,
+  agents,
+  simulated,
+  activationPending,
+  managed,
+  onActivate,
+  onConnectAgent,
+  onState,
+  onDeleted,
+  onAgentDeleted,
+  onCaptureSaved,
+  onCreateSpace,
+}: {
+  profile: ProfileView;
+  kind: "local" | "remote";
+  state: DesktopState | null;
+  language: Language;
+  agents: ServiceAgent[];
+  simulated: boolean;
+  activationPending: boolean;
+  managed?: ManagedActionsProps;
+  onActivate?: () => void;
+  onConnectAgent: () => void;
+  onState: (state: DesktopState) => boolean | void;
+  onDeleted: () => void;
+  onAgentDeleted: () => void;
+  onCaptureSaved: (agentName: string, enabled: boolean) => void;
+  onCreateSpace?: (trigger: HTMLElement) => void;
+}) {
+  const t = copy[language];
+  const { confirm, confirmation } = useConfirmation(language);
+  const [busy, setBusy] = useState<"check" | "delete" | null>(null);
+  const [checkResult, setCheckResult] = useState<
+    "idle" | "checking" | "passed" | "failed"
+  >("idle");
+  const [editOpen, setEditOpen] = useState(false);
+  const [actionError, setActionError] = useState<unknown>(null);
+  const [displayName, setDisplayName] = useState(profile.name);
+  const [hiddenAgentIds, setHiddenAgentIds] = useState<string[]>([]);
+  const [agentIdsNotCapturing, setAgentIdsNotCapturing] = useState<string[]>(
+    [],
+  );
+  const report = connectionCheckReport(state, profile.id);
+  const verified = connectionVerified(report);
+  const hasError = !!report && !verified;
+  const status = hasError ? t.attention : verified ? t.ready : t.unchecked;
+  const statusTone = hasError ? "danger" : verified ? "success" : "neutral";
+  useEffect(() => setDisplayName(profile.name), [profile.name]);
+
+  async function checkConnection() {
+    if (busy) return;
+    setBusy("check");
+    setCheckResult("checking");
+    try {
+      if (simulated) {
+        await new Promise((resolve) => window.setTimeout(resolve, 450));
+        setCheckResult("passed");
+        return;
+      }
+      const next = await desktopApi.check(profile.id, false);
+      onState(next);
+      setCheckResult(
+        connectionVerified(connectionCheckReport(next, profile.id))
+          ? "passed"
+          : "failed",
+      );
+    } catch {
+      setCheckResult("failed");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function deleteConnection() {
+    if (
+      busy ||
+      !(await confirm({
+        title: t.confirmDeleteConnection,
+        message: t.deleteConfirmation,
+        confirmLabel: t.confirmDelete,
+        primaryMessage: true,
+        destructive: true,
+      }))
+    )
+      return;
+    if (simulated) {
+      onDeleted();
+      return;
+    }
+    setBusy("delete");
+    setActionError(null);
+    try {
+      onState(await desktopApi.remove(profile.id, profile.revision));
+      onDeleted();
+    } catch (error) {
+      setActionError(error);
+    } finally {
+      setBusy(null);
+    }
+  }
+  return (
+    <>
+      {confirmation}
+      <section className="service-connection remote-service-item">
+        <ServiceHeader
+          name={displayName}
+          actions={
+            <div className="service-header-actions">
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    size="icon-sm"
+                    variant="outline"
+                    aria-label={t.moreActions}
+                  >
+                    <Ellipsis aria-hidden="true" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  {onActivate &&
+                    (state?.active?.connectionId !== profile.id ||
+                      !state.active.scope) && (
+                      <DropdownMenuItem
+                        disabled={!!busy || activationPending}
+                        onSelect={onActivate}
+                      >
+                        {t.useConnection}
+                      </DropdownMenuItem>
+                    )}
+                  {onCreateSpace && (
+                    <>
+                      <DropdownMenuItem
+                        onSelect={(event) => {
+                          if (event.currentTarget instanceof HTMLElement)
+                            onCreateSpace?.(event.currentTarget);
+                        }}
+                      >
+                        {language === "zh"
+                          ? "创建记忆空间"
+                          : "Create memory space"}
+                      </DropdownMenuItem>
+                      <DropdownMenuSeparator className="service-menu-separator" />
+                    </>
+                  )}
+                  <DropdownMenuItem onSelect={() => setEditOpen(true)}>
+                    {t.editConnection}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    disabled={!!busy}
+                    onSelect={() => void checkConnection()}
+                  >
+                    {t.checkConnection}
+                  </DropdownMenuItem>
+                  {managed &&
+                    (canManageService(managed.service, managed.current) ||
+                      canRegisterService(managed.service, managed.current)) && (
+                      <>
+                        <DropdownMenuSeparator className="service-menu-separator" />
+                        <ManagedLocalServiceActions
+                          language={language}
+                          {...managed}
+                        />
+                      </>
+                    )}
+                  <DropdownMenuSeparator className="service-menu-separator" />
+                  <DropdownMenuItem
+                    destructive
+                    disabled={!!busy}
+                    onSelect={() => void deleteConnection()}
+                  >
+                    {t.deleteConnection}
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
+          }
+        />
+        <ServiceMetadataCard
+          type={kind === "local" ? t.localType : t.remote}
+          status={
+            managed
+              ? managedStatus(managed.service, managed.current, language)
+              : status
+          }
+          address={profile.endpoint}
+          statusTone={
+            managed
+              ? managedStatusTone(managed.service, managed.current)
+              : statusTone
+          }
+          labels={{
+            type: t.serviceType,
+            status: t.serviceStatus,
+            address: t.serviceAddressLabel,
+          }}
+        />
+        {actionError != null && (
+          <ErrorFeedback error={actionError} language={language} />
+        )}
+        {simulated && (
+          <section className="service-accordion-panel remote">
+            <header className="service-agent-list-heading">
+              <p className="service-agent-list-description">
+                {t.agentListDescription}
+              </p>
+              <Button size="sm" variant="outline" onClick={onConnectAgent}>
+                {t.connectLocalAgent}
+              </Button>
+            </header>
+            <section className="service-agent-list-section">
+              {agents.some((agent) => !hiddenAgentIds.includes(agent.id)) ? (
+                <ul className="connected-agent-list service-connected-agent-list">
+                  {agents
+                    .filter((agent) => !hiddenAgentIds.includes(agent.id))
+                    .map((agent) => (
+                      <li key={agent.id}>
+                        <span className="connected-agent-identity">
+                          <span className="connected-agent-name">
+                            <span className="connected-agent-name-line">
+                              <strong>{agent.name}</strong>
+                              <span className="connected-agent-status connected-agent-detail">
+                                <span className="status-dot success" />
+                                {language === "zh" ? "已连接" : "Connected"}
+                                {agentIdsNotCapturing.includes(agent.id) &&
+                                  (language === "zh"
+                                    ? " | 未采集消息"
+                                    : " | Messages not captured")}
+                              </span>
+                            </span>
+                            <span className="connected-agent-project connected-agent-detail">
+                              {language === "zh" ? "项目" : "Project"}：
+                              {agent.project}
+                            </span>
+                          </span>
+                        </span>
+                        <span className="connected-agent-basic-info">
+                          <span className="connected-agent-space connected-agent-detail">
+                            {agent.space}
+                          </span>
+                          <span className="connected-agent-time connected-agent-detail">
+                            {agent.lastWrite}
+                          </span>
+                        </span>
+                        <AgentConnectionMenu
+                          agent={agent.name}
+                          language={language}
+                          onChangeBinding={onConnectAgent}
+                          onDelete={() =>
+                            setHiddenAgentIds((current) => [
+                              ...current,
+                              agent.id,
+                            ])
+                          }
+                          onDeleted={onAgentDeleted}
+                          onCaptureChange={(enabled) =>
+                            setAgentIdsNotCapturing((current) =>
+                              enabled
+                                ? current.filter((id) => id !== agent.id)
+                                : [...new Set([...current, agent.id])],
+                            )
+                          }
+                          onCaptureSaved={(enabled) =>
+                            onCaptureSaved(agent.name, enabled)
+                          }
+                        />
+                      </li>
+                    ))}
+                </ul>
+              ) : (
+                <div className="service-agent-list-empty">
+                  {t.noLocalAgents}
+                </div>
+              )}
+            </section>
+          </section>
+        )}
+      </section>
+      {editOpen && (
+        <EditConnectionDialog
+          profile={{ ...profile, name: displayName }}
+          language={language}
+          simulated={simulated}
+          lockIdentity={kind === "local"}
+          onState={onState}
+          onPreviewSave={({ name }) => setDisplayName(name)}
+          onClose={() => setEditOpen(false)}
+        />
+      )}
+      {checkResult !== "idle" && (
+        <ConnectionCheckDialog
+          result={checkResult}
+          language={language}
+          serviceType={kind}
+          onClose={() => setCheckResult("idle")}
+        />
+      )}
+    </>
+  );
+}
+
+function ModelEditDialog({
+  language,
+  target,
+  generationModelName,
+  onSave,
+  onClose,
+}: {
+  language: Language;
+  target: "generation" | "embedding";
+  generationModelName: string;
+  onSave: (generationModelName?: string) => void;
+  onClose: () => void;
+}) {
+  const zh = language === "zh";
+  const generation = target === "generation";
+  const [modelName, setModelName] = useState(generationModelName);
+  const [endpoint, setEndpoint] = useState("https://api.example.com/v1");
+  const [apiKey, setApiKey] = useState("");
+  const [submitted, setSubmitted] = useState(false);
+  const [saveAttempted, setSaveAttempted] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [connected, setConnected] = useState(false);
+  const [connectivityError, setConnectivityError] = useState<string | null>(
+    null,
+  );
+  const [modelValidationError, setModelValidationError] = useState(false);
+  const [connectivityAttempts, setConnectivityAttempts] = useState(0);
+  const fieldErrors = {
+    modelName: submitted && generation && connected && !modelName.trim(),
+    endpoint: submitted && !endpoint.trim(),
+    apiKey: submitted && !apiKey.trim(),
+  };
+  const connectivityRequired =
+    generation &&
+    saveAttempted &&
+    Boolean(endpoint.trim()) &&
+    Boolean(apiKey.trim()) &&
+    !connected;
+  const title = generation
+    ? zh
+      ? "修改生成模型"
+      : "Edit generation model"
+    : zh
+      ? "修改嵌入模型"
+      : "Edit embedding model";
+
+  async function save() {
+    if (checking) return;
+    setSubmitted(true);
+    setSaveAttempted(true);
+    setConnectivityError(null);
+    setModelValidationError(false);
+    if (!endpoint.trim() || !apiKey.trim()) return;
+    if (generation && !connected) return;
+    if (generation && !modelName.trim()) return;
+
+    setChecking(true);
+    if (generation && !(await validateModelName(modelName.trim()))) {
+      setModelValidationError(true);
+      setChecking(false);
+      return;
+    }
+    await new Promise((resolve) => globalThis.setTimeout(resolve, 420));
+    if (!generation && connectivityAttempts === 0) {
+      setConnectivityAttempts(1);
+      setConnectivityError(
+        zh
+          ? "无法连接到模型服务，请检查服务地址、网络或 API Key 后重试。"
+          : "Could not connect to the model service. Check the endpoint, network, or API key and try again.",
+      );
+      setChecking(false);
+      return;
+    }
+    onSave(generation ? modelName.trim() : undefined);
+  }
+
+  async function checkGenerationConnectivity() {
+    if (checking) return;
+    setSubmitted(true);
+    setSaveAttempted(false);
+    setConnectivityError(null);
+    setConnected(false);
+    if (!endpoint.trim() || !apiKey.trim()) return;
+
+    let modelEndpoint: URL;
+    try {
+      modelEndpoint = new URL(endpoint.trim());
+      if (!["http:", "https:"].includes(modelEndpoint.protocol)) throw null;
+    } catch {
+      setConnectivityError(
+        zh
+          ? "无法连接到模型服务，请检查服务地址后重试。"
+          : "Could not connect to the model service. Check the endpoint and try again.",
+      );
+      return;
+    }
+
+    setChecking(true);
+    await new Promise((resolve) => globalThis.setTimeout(resolve, 420));
+    if (/^(unreachable|invalid)(\.|$)/i.test(modelEndpoint.hostname)) {
+      setConnectivityError(
+        zh
+          ? "无法连接到模型服务，请检查服务地址、网络或 API Key 后重试。"
+          : "Could not connect to the model service. Check the endpoint, network, or API key and try again.",
+      );
+      setChecking(false);
+      return;
+    }
+    setModelName((current) =>
+      generationModelOptions.includes(current) ? current : "",
+    );
+    setConnected(true);
+    setSubmitted(false);
+    setChecking(false);
+  }
+
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent>
+        <form
+          className="model-edit-dialog contents"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void save();
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>{title}</DialogTitle>
+            <DialogCloseButton label={zh ? "关闭弹窗" : "Close dialog"} />
+          </DialogHeader>
+          <DialogBody>
+            {connectivityError && (
+              <Alert variant="destructive">
+                <CircleX
+                  aria-hidden="true"
+                  color="var(--destructive)"
+                  size={16}
+                  strokeWidth={1.75}
+                />
+                <AlertTitle>
+                  {zh ? "连通性校验失败" : "Connectivity check failed"}
+                </AlertTitle>
+                <AlertDescription>{connectivityError}</AlertDescription>
+              </Alert>
+            )}
+            <fieldset
+              disabled={checking}
+              className="manual-model-configuration"
+            >
+              <div className="form-field">
+                <label htmlFor={`edit-${target}-endpoint`}>
+                  {zh ? "服务地址" : "Endpoint"}
+                </label>
+                <Input
+                  id={`edit-${target}-endpoint`}
+                  value={endpoint}
+                  aria-invalid={fieldErrors.endpoint || undefined}
+                  aria-describedby={
+                    fieldErrors.endpoint
+                      ? `edit-${target}-endpoint-error`
+                      : undefined
+                  }
+                  onChange={(event) => {
+                    setEndpoint(event.target.value);
+                    setConnected(false);
+                    setSaveAttempted(false);
+                    setConnectivityError(null);
+                    setModelValidationError(false);
+                  }}
+                />
+                {fieldErrors.endpoint && (
+                  <FieldError id={`edit-${target}-endpoint-error`}>
+                    {zh ? "请输入服务地址" : "Enter an endpoint"}
+                  </FieldError>
+                )}
+              </div>
+              <div className="form-field">
+                {generation ? (
+                  <div className="model-api-key-heading">
+                    <label htmlFor={`edit-${target}-api-key`}>
+                      {zh
+                        ? "API Key（仅保存在 Desktop）"
+                        : "API key (stored only in Desktop)"}
+                    </label>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      type="button"
+                      disabled={checking}
+                      onClick={() => void checkGenerationConnectivity()}
+                    >
+                      {checking
+                        ? zh
+                          ? "正在校验…"
+                          : "Checking…"
+                        : connected
+                          ? zh
+                            ? "已通过连通性校验"
+                            : "Connection verified"
+                          : zh
+                            ? "校验连通性"
+                            : "Check connection"}
+                    </Button>
+                  </div>
+                ) : (
+                  <label htmlFor={`edit-${target}-api-key`}>
+                    {zh
+                      ? "API Key（仅保存在 Desktop）"
+                      : "API key (stored only in Desktop)"}
+                  </label>
+                )}
+                <Input
+                  id={`edit-${target}-api-key`}
+                  type="password"
+                  value={apiKey}
+                  autoComplete="new-password"
+                  aria-invalid={fieldErrors.apiKey || undefined}
+                  aria-describedby={
+                    fieldErrors.apiKey || connectivityRequired
+                      ? `edit-${target}-api-key-error`
+                      : undefined
+                  }
+                  onChange={(event) => {
+                    setApiKey(event.target.value);
+                    if (generation) setConnected(false);
+                    setSaveAttempted(false);
+                    setConnectivityError(null);
+                    setModelValidationError(false);
+                  }}
+                />
+                {fieldErrors.apiKey && (
+                  <FieldError id={`edit-${target}-api-key-error`}>
+                    {zh ? "请输入 API Key" : "Enter an API key"}
+                  </FieldError>
+                )}
+                {connectivityRequired && (
+                  <FieldError id={`edit-${target}-api-key-error`}>
+                    {zh
+                      ? "请先校验 API Key 的连通性"
+                      : "Check the API key connection first"}
+                  </FieldError>
+                )}
+                {generation && connected && (
+                  <span className="model-connectivity-success" role="status">
+                    <CircleCheck aria-hidden="true" />
+                    {zh ? "已获取可用模型" : "Available models loaded"}
+                  </span>
+                )}
+              </div>
+              {generation && (
+                <div className="form-field">
+                  <label htmlFor="edit-generation-model">
+                    {zh ? "生成模型" : "Generation model"}
+                  </label>
+                  <ModelNameCombobox
+                    id="edit-generation-model"
+                    value={modelName}
+                    disabled={!connected}
+                    options={generationModelOptions}
+                    invalid={fieldErrors.modelName || modelValidationError}
+                    describedBy="edit-generation-model-error"
+                    menuLabel={zh ? "显示可用模型" : "Show available models"}
+                    placeholder={
+                      connected
+                        ? zh
+                          ? "选择或输入生成模型"
+                          : "Select or enter a model"
+                        : zh
+                          ? "请先校验 API Key 的连通性"
+                          : "Check the API key connection first"
+                    }
+                    onChange={(value) => {
+                      setModelName(value);
+                      setModelValidationError(false);
+                    }}
+                  />
+                  {fieldErrors.modelName && (
+                    <FieldError id="edit-generation-model-error">
+                      {zh ? "请选择生成模型" : "Select a generation model"}
+                    </FieldError>
+                  )}
+                  {modelValidationError && (
+                    <FieldError id="edit-generation-model-error">
+                      {zh
+                        ? "该模型当前不可用，请检查名称或选择其他模型"
+                        : "This model is unavailable. Check the name or choose another model."}
+                    </FieldError>
+                  )}
+                </div>
+              )}
+              {!generation && (
+                <div className="form-field">
+                  <label htmlFor="embedding-model-type">
+                    {zh ? "模型类型（不可修改）" : "Model type (locked)"}
+                  </label>
+                  <Input
+                    id="embedding-model-type"
+                    value="text-embedding-v3"
+                    readOnly
+                    disabled
+                  />
+                </div>
+              )}
+              <p className="model-apply-note">
+                {zh
+                  ? "保存后自动应用，并在需要时重启本机服务。"
+                  : "Desktop applies the change and restarts the local service when needed."}
+              </p>
+            </fieldset>
+          </DialogBody>
+          <DialogFooter>
+            <Button size="sm" variant="outline" type="button" onClick={onClose}>
+              {zh ? "取消" : "Cancel"}
+            </Button>
+            <Button type="submit" disabled={checking}>
+              {checking
+                ? zh
+                  ? "正在校验…"
+                  : "Checking…"
+                : zh
+                  ? "保存并应用"
+                  : "Save and apply"}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function ModelConfigurationDialog({
+  language,
+  target,
+  configured,
+  connectedAgents,
+  onApply,
+  onClose,
+}: {
+  language: Language;
+  target: "generation" | "embedding";
+  configured: { generation: boolean; embedding: boolean };
+  connectedAgents: string[];
+  onApply: (next: { generation: boolean; embedding: boolean }) => void;
+  onClose: () => void;
+}) {
+  const zh = language === "zh";
+  const [method, setMethod] = useState<"agent" | "manual">("agent");
+  const generation = target === "generation";
+  const embedding = target === "embedding";
+  const [generationModel, setGenerationModel] = useState("");
+  const [embeddingModel, setEmbeddingModel] = useState("");
+  const [endpoint, setEndpoint] = useState("");
+  const [apiKey, setApiKey] = useState("");
+  const [targetAgent, setTargetAgent] = useState(connectedAgents[0] ?? "");
+  const [submitted, setSubmitted] = useState(false);
+  const [manualSaveAttempted, setManualSaveAttempted] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [manualConnected, setManualConnected] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [connectivityError, setConnectivityError] = useState<string | null>(
+    null,
+  );
+  const [modelValidationError, setModelValidationError] = useState(false);
+  const fieldErrors = {
+    targetAgent: submitted && method === "agent" && !targetAgent,
+    generationModel:
+      submitted &&
+      method === "manual" &&
+      manualConnected &&
+      generation &&
+      !generationModel.trim(),
+    embeddingModel:
+      submitted &&
+      method === "manual" &&
+      manualConnected &&
+      embedding &&
+      !embeddingModel.trim(),
+    endpoint: submitted && method === "manual" && !endpoint.trim(),
+    apiKey: submitted && method === "manual" && !apiKey.trim(),
+  };
+  const manualConnectivityRequired =
+    method === "manual" &&
+    manualSaveAttempted &&
+    Boolean(endpoint.trim()) &&
+    Boolean(apiKey.trim()) &&
+    !manualConnected;
+  const capability = generation
+    ? zh
+      ? "生成模型"
+      : "generation model"
+    : zh
+      ? "嵌入模型"
+      : "embedding model";
+  const prompt = zh
+    ? `请检查当前 PowerContext 模型设置，并为${targetAgent || "所选 Agent"}配置${capability}。请只将非敏感配置写入 Desktop 可读取的本机暂存区，不要在对话、命令或回执中包含 API Key、Token 或其他凭据。完成后告诉我可以回到 Desktop 检查配置。`
+    : `Review the current PowerContext model settings and configure the ${capability} for ${targetAgent || "the selected Agent"}. Write only non-sensitive settings to the local staging area read by Desktop. Do not include API keys, tokens, or other credentials in chat, commands, or receipts. Tell me when Desktop can check the configuration.`;
+
+  async function copyPrompt() {
+    await navigator.clipboard?.writeText(prompt);
+    setCopied(true);
+    globalThis.setTimeout(() => setCopied(false), 1600);
+  }
+
+  async function checkAgentConfiguration() {
+    if (checking) return;
+    setSubmitted(true);
+    setConnectivityError(null);
+    if (!targetAgent) return;
+    setChecking(true);
+    await new Promise((resolve) => globalThis.setTimeout(resolve, 420));
+    onApply({
+      generation: configured.generation || generation,
+      embedding: configured.embedding || embedding,
+    });
+  }
+
+  async function saveManualConfiguration() {
+    if (checking) return;
+    setSubmitted(true);
+    setManualSaveAttempted(true);
+    setConnectivityError(null);
+    setModelValidationError(false);
+    if (!endpoint.trim() || !apiKey.trim()) return;
+    if (!manualConnected) return;
+    if (
+      (generation && !generationModel.trim()) ||
+      (embedding && !embeddingModel.trim())
+    )
+      return;
+
+    const modelName = generation
+      ? generationModel.trim()
+      : embeddingModel.trim();
+    setChecking(true);
+    if (!(await validateModelName(modelName))) {
+      setModelValidationError(true);
+      setChecking(false);
+      return;
+    }
+    onApply({
+      generation: configured.generation || generation,
+      embedding: configured.embedding || embedding,
+    });
+  }
+
+  async function checkManualConnectivity() {
+    if (checking) return;
+    setSubmitted(true);
+    setManualSaveAttempted(false);
+    setConnectivityError(null);
+    setManualConnected(false);
+    if (!endpoint.trim() || !apiKey.trim()) return;
+
+    let modelEndpoint: URL;
+    try {
+      modelEndpoint = new URL(endpoint.trim());
+      if (!["http:", "https:"].includes(modelEndpoint.protocol)) throw null;
+    } catch {
+      setConnectivityError(
+        zh
+          ? "无法连接到模型服务，请检查服务地址后重试。"
+          : "Could not connect to the model service. Check the endpoint and try again.",
+      );
+      return;
+    }
+
+    setChecking(true);
+    await new Promise((resolve) => globalThis.setTimeout(resolve, 420));
+    if (/^(unreachable|invalid)(\.|$)/i.test(modelEndpoint.hostname)) {
+      setChecking(false);
+      setConnectivityError(
+        zh
+          ? "模型服务连通性校验失败，请检查服务地址、网络或 API Key。"
+          : "Model connectivity check failed. Check the endpoint, network, or API key.",
+      );
+      return;
+    }
+    setGenerationModel((current) =>
+      generationModelOptions.includes(current)
+        ? current
+        : generationModelOptions[0],
+    );
+    setEmbeddingModel((current) =>
+      embeddingModelOptions.includes(current)
+        ? current
+        : embeddingModelOptions[0],
+    );
+    setManualConnected(true);
+    setSubmitted(false);
+    setChecking(false);
+  }
+
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent>
+        <form
+          className="model-config-dialog contents"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (method === "manual") void saveManualConfiguration();
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>
+              {zh ? `配置${capability}` : `Configure ${capability}`}
+            </DialogTitle>
+            <DialogCloseButton label={zh ? "关闭弹窗" : "Close dialog"} />
+          </DialogHeader>
+
+          <DialogBody>
+            <ButtonGroup role="tablist">
+              <Button
+                className="model-config-method"
+                size="sm"
+                type="button"
+                variant="segmented"
+                role="tab"
+                aria-selected={method === "agent"}
+                onClick={() => {
+                  setMethod("agent");
+                  setSubmitted(false);
+                  setConnectivityError(null);
+                }}
+              >
+                {zh ? "Agent 协助" : "Agent-assisted"}
+              </Button>
+              <Button
+                className="model-config-method"
+                size="sm"
+                type="button"
+                variant="segmented"
+                role="tab"
+                aria-selected={method === "manual"}
+                onClick={() => {
+                  setMethod("manual");
+                  setSubmitted(false);
+                  setConnectivityError(null);
+                }}
+              >
+                {zh ? "手动配置" : "Manual"}
+              </Button>
+            </ButtonGroup>
+
+            {connectivityError && (
+              <Alert variant="destructive">
+                <CircleX
+                  aria-hidden="true"
+                  color="var(--destructive)"
+                  size={16}
+                  strokeWidth={1.75}
+                />
+                <AlertTitle>
+                  {zh ? "配置校验失败" : "Configuration validation failed"}
+                </AlertTitle>
+                <AlertDescription>{connectivityError}</AlertDescription>
+              </Alert>
+            )}
+
+            {method === "agent" ? (
+              <div className="agent-model-configuration">
+                <div className="form-field">
+                  <label htmlFor="model-target-agent">
+                    {zh ? "目标 Agent" : "Target Agent"}
+                  </label>
+                  <Select
+                    value={targetAgent}
+                    onValueChange={(value) => {
+                      setTargetAgent(value);
+                      setConnectivityError(null);
+                    }}
+                  >
+                    <SelectTrigger
+                      id="model-target-agent"
+                      aria-invalid={fieldErrors.targetAgent || undefined}
+                      aria-describedby={
+                        fieldErrors.targetAgent
+                          ? "model-target-agent-error"
+                          : undefined
+                      }
+                    >
+                      <SelectValue
+                        placeholder={
+                          zh
+                            ? "请选择已连接的 Agent"
+                            : "Select a connected Agent"
+                        }
+                      />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {connectedAgents.map((agent) => (
+                        <SelectItem key={agent} value={agent}>
+                          {agent}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  {fieldErrors.targetAgent && (
+                    <FieldError id="model-target-agent-error">
+                      {zh
+                        ? "请选择当前服务下已连接的本地 Agent"
+                        : "Select a local Agent connected to this service"}
+                    </FieldError>
+                  )}
+                </div>
+                <div className="model-prompt-block">
+                  <strong>{zh ? "复制提示词" : "Copy prompt"}</strong>
+                  <p>
+                    {zh
+                      ? "提示词不包含 API Key 或 Token。Agent 完成后，Desktop 会自动读取、保存、应用并按需重启服务。"
+                      : "The prompt contains no API key or token. Desktop reads, saves, applies, and restarts as needed after the Agent finishes."}
+                  </p>
+                  <pre>{prompt}</pre>
+                  <Button
+                    size="sm"
+                    type="button"
+                    variant="outline"
+                    disabled={!targetAgent}
+                    onClick={() => void copyPrompt()}
+                  >
+                    <Copy aria-hidden="true" />
+                    {copied
+                      ? zh
+                        ? "已复制"
+                        : "Copied"
+                      : zh
+                        ? "复制提示词"
+                        : "Copy prompt"}
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <div className="manual-model-configuration">
+                <div className="form-field">
+                  <label htmlFor="model-endpoint">
+                    {zh ? "服务地址" : "Endpoint"}
+                  </label>
+                  <Input
+                    id="model-endpoint"
+                    value={endpoint}
+                    placeholder="https://api.example.com/v1"
+                    aria-invalid={fieldErrors.endpoint || undefined}
+                    aria-describedby={
+                      fieldErrors.endpoint ? "model-endpoint-error" : undefined
+                    }
+                    onChange={(event) => {
+                      setEndpoint(event.target.value);
+                      setManualConnected(false);
+                      setManualSaveAttempted(false);
+                      setConnectivityError(null);
+                    }}
+                  />
+                  {fieldErrors.endpoint && (
+                    <FieldError id="model-endpoint-error">
+                      {zh
+                        ? "请输入模型服务地址"
+                        : "Enter the model service endpoint"}
+                    </FieldError>
+                  )}
+                </div>
+                <div className="form-field">
+                  <div className="model-api-key-heading">
+                    <label htmlFor="model-api-key">
+                      {zh
+                        ? "API Key（仅保存在 Desktop）"
+                        : "API key (stored only in Desktop)"}
+                    </label>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      type="button"
+                      disabled={checking}
+                      onClick={() => void checkManualConnectivity()}
+                    >
+                      {checking
+                        ? zh
+                          ? "正在校验…"
+                          : "Checking…"
+                        : manualConnected
+                          ? zh
+                            ? "已通过连通性校验"
+                            : "Connection verified"
+                          : zh
+                            ? "校验连通性"
+                            : "Check connection"}
+                    </Button>
+                  </div>
+                  <Input
+                    id="model-api-key"
+                    type="password"
+                    value={apiKey}
+                    autoComplete="new-password"
+                    aria-invalid={fieldErrors.apiKey || undefined}
+                    aria-describedby={
+                      fieldErrors.apiKey || manualConnectivityRequired
+                        ? "model-api-key-error"
+                        : undefined
+                    }
+                    onChange={(event) => {
+                      setApiKey(event.target.value);
+                      setManualConnected(false);
+                      setManualSaveAttempted(false);
+                      setConnectivityError(null);
+                    }}
+                  />
+                  {fieldErrors.apiKey && (
+                    <FieldError id="model-api-key-error">
+                      {zh ? "请输入 API Key" : "Enter an API key"}
+                    </FieldError>
+                  )}
+                  {manualConnectivityRequired && (
+                    <FieldError id="model-api-key-error">
+                      {zh
+                        ? "请先校验 API Key 的连通性"
+                        : "Check the API key connection first"}
+                    </FieldError>
+                  )}
+                  {manualConnected && (
+                    <span className="model-connectivity-success" role="status">
+                      <CircleCheck aria-hidden="true" />
+                      {zh ? "已获取可用模型" : "Available models loaded"}
+                    </span>
+                  )}
+                </div>
+                {generation && (
+                  <div className="form-field">
+                    <label htmlFor="generation-model-name">
+                      {zh ? "生成模型" : "Generation model"}
+                    </label>
+                    <ModelNameCombobox
+                      id="generation-model-name"
+                      value={generationModel}
+                      disabled={!manualConnected}
+                      options={generationModelOptions}
+                      invalid={
+                        fieldErrors.generationModel || modelValidationError
+                      }
+                      describedBy="generation-model-name-error"
+                      menuLabel={zh ? "显示可用模型" : "Show available models"}
+                      placeholder={
+                        manualConnected
+                          ? zh
+                            ? "选择或输入生成模型"
+                            : "Select or enter a model"
+                          : zh
+                            ? "请先校验 API Key 的连通性"
+                            : "Check the API key connection first"
+                      }
+                      onChange={(value) => {
+                        setGenerationModel(value);
+                        setModelValidationError(false);
+                      }}
+                    />
+                    {fieldErrors.generationModel && (
+                      <FieldError id="generation-model-name-error">
+                        {zh ? "请选择生成模型" : "Select a generation model"}
+                      </FieldError>
+                    )}
+                    {modelValidationError && (
+                      <FieldError id="generation-model-name-error">
+                        {zh
+                          ? "该模型当前不可用，请检查名称或选择其他模型"
+                          : "This model is unavailable. Check the name or choose another model."}
+                      </FieldError>
+                    )}
+                  </div>
+                )}
+                {embedding && (
+                  <div className="form-field">
+                    <label htmlFor="embedding-model-name">
+                      {zh ? "嵌入模型" : "Embedding model"}
+                    </label>
+                    <ModelNameCombobox
+                      id="embedding-model-name"
+                      value={embeddingModel}
+                      disabled={!manualConnected}
+                      options={embeddingModelOptions}
+                      invalid={
+                        fieldErrors.embeddingModel || modelValidationError
+                      }
+                      describedBy="embedding-model-name-error"
+                      menuLabel={zh ? "显示可用模型" : "Show available models"}
+                      placeholder={
+                        manualConnected
+                          ? zh
+                            ? "选择或输入嵌入模型"
+                            : "Select or enter a model"
+                          : zh
+                            ? "请先校验 API Key 的连通性"
+                            : "Check the API key connection first"
+                      }
+                      onChange={(value) => {
+                        setEmbeddingModel(value);
+                        setModelValidationError(false);
+                      }}
+                    />
+                    {fieldErrors.embeddingModel && (
+                      <FieldError id="embedding-model-name-error">
+                        {zh ? "请选择嵌入模型" : "Select an embedding model"}
+                      </FieldError>
+                    )}
+                    {modelValidationError && (
+                      <FieldError id="embedding-model-name-error">
+                        {zh
+                          ? "该模型当前不可用，请检查名称或选择其他模型"
+                          : "This model is unavailable. Check the name or choose another model."}
+                      </FieldError>
+                    )}
+                  </div>
+                )}
+                <p className="model-apply-note">
+                  {zh
+                    ? "保存后自动应用配置，并在需要时重启本机服务。"
+                    : "Desktop applies the settings and restarts the local service when needed."}
+                </p>
+              </div>
+            )}
+          </DialogBody>
+
+          <DialogFooter>
+            <Button variant="outline" type="button" onClick={onClose}>
+              {zh ? "取消" : "Cancel"}
+            </Button>
+            {method === "agent" ? (
+              <Button
+                type="button"
+                disabled={checking}
+                onClick={() => void checkAgentConfiguration()}
+              >
+                {checking
+                  ? zh
+                    ? "正在检查…"
+                    : "Checking…"
+                  : zh
+                    ? "Agent 已完成，检查配置"
+                    : "Agent finished, check configuration"}
+              </Button>
+            ) : (
+              <Button type="submit" disabled={checking}>
+                {checking
+                  ? zh
+                    ? "正在校验…"
+                    : "Checking…"
+                  : zh
+                    ? "保存并应用"
+                    : "Save and apply"}
+              </Button>
+            )}
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function ConnectionCheckDialog({
+  result,
+  language,
+  serviceType = "remote",
+  onClose,
+}: {
+  result: "checking" | "passed" | "failed";
+  language: Language;
+  serviceType?: "local" | "remote";
+  onClose: () => void;
+}) {
+  const t = copy[language];
+  const isLocal = serviceType === "local";
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>{t.checkConnection}</DialogTitle>
+        </DialogHeader>
+        <DialogBody className="agent-verification-result" aria-live="polite">
+          {result === "checking" ? (
+            <p>{isLocal ? t.checkingLocalConnection : t.checkingConnection}</p>
+          ) : result === "failed" ? (
+            <>
+              <div className="agent-verification-block">
+                <strong className="agent-verification-error">
+                  {t.connectionIssueFound}
+                </strong>
+                <p>{isLocal ? t.localConnectionIssue : t.connectionIssue}</p>
+              </div>
+              <div className="agent-verification-block">
+                <strong className="agent-verification-suggestion">
+                  {t.suggestion}
+                </strong>
+                <p>{t.connectionSuggestion}</p>
+              </div>
+            </>
+          ) : (
+            <div className="agent-verification-block">
+              <strong className="agent-verification-success">
+                <CircleCheck aria-hidden="true" />
+                {t.connectionChecked}
+              </strong>
+              <p>
+                {isLocal
+                  ? t.localConnectionCheckedHint
+                  : t.connectionCheckedHint}
+              </p>
+            </div>
+          )}
+        </DialogBody>
+        <DialogFooter>
+          <Button
+            variant="outline"
+            disabled={result === "checking"}
+            onClick={onClose}
+          >
+            {t.done}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function EditConnectionDialog({
+  profile,
+  language,
+  simulated,
+  lockIdentity = false,
+  onState,
+  onPreviewSave,
+  onClose,
+}: {
+  profile: ProfileView;
+  language: Language;
+  simulated: boolean;
+  lockIdentity?: boolean;
+  onState: (state: DesktopState) => boolean | void;
+  onPreviewSave?: (value: {
+    name: string;
+    endpoint: string;
+    credential: string;
+  }) => void;
+  onClose: () => void;
+}) {
+  const t = copy[language];
+  const [name, setName] = useState(profile.name);
+  const [endpoint, setEndpoint] = useState(profile.endpoint);
+  const [credential, setCredential] = useState("");
+  const [credentialVisible, setCredentialVisible] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const savedEndpoint = lockIdentity ? endpoint.trim() : profile.endpoint;
+  const addressChanged =
+    savedEndpoint.replace(/\/+$/, "") !== profile.endpoint.replace(/\/+$/, "");
+  const needsCredential =
+    !simulated && addressChanged && profile.authentication === "bearer";
+
+  async function save() {
+    const savedName = lockIdentity ? profile.name : name.trim();
+    if (busy || !savedName || !savedEndpoint) return;
+    if (needsCredential && !credential.trim()) {
+      setError({ code: "invalid_credential" });
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      if (!simulated) {
+        const next = await desktopApi.save({
+          id: profile.id,
+          revision: profile.revision,
+          name: savedName,
+          endpoint: savedEndpoint,
+          authentication: profile.authentication,
+          caPem: profile.caPem,
+          compatibility: profile.compatibility,
+          keepCredential:
+            !credential &&
+            !addressChanged &&
+            (profile.credentialState === "stored" ||
+              profile.credentialState === "session_only"),
+          credential: credential
+            ? {
+                secret: credential,
+                storage:
+                  profile.credentialState === "stored"
+                    ? "persistent"
+                    : "session_only",
+              }
+            : null,
+        });
+        onState(next);
+      } else {
+        onPreviewSave?.({
+          name: savedName,
+          endpoint: savedEndpoint,
+          credential,
+        });
+      }
+      onClose();
+    } catch (cause) {
+      setError(cause);
+      if (!simulated) await refreshConnectionState(onState);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent>
+        <form
+          className="quick-connect-form contents"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void save();
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>{t.editTitle}</DialogTitle>
+            <DialogCloseButton label={t.closeDialog} />
+          </DialogHeader>
+          <DialogBody>
+            {error != null && (
+              <ErrorFeedback
+                error={error}
+                language={language}
+                title={t.saveFailed}
+              />
+            )}
+            <fieldset disabled={busy} className="form-fields">
+              <div className="form-field">
+                <label>
+                  {t.connectionName}
+                  <Input
+                    autoFocus={!lockIdentity}
+                    value={name}
+                    readOnly={lockIdentity}
+                    onChange={
+                      lockIdentity
+                        ? undefined
+                        : (event) => setName(event.target.value)
+                    }
+                  />
+                </label>
+              </div>
+              <div className="form-field">
+                <label>
+                  {t.serviceAddress}
+                  <Input
+                    autoFocus={lockIdentity}
+                    value={endpoint}
+                    readOnly={!lockIdentity}
+                    onChange={
+                      lockIdentity
+                        ? (event) => setEndpoint(event.target.value)
+                        : undefined
+                    }
+                  />
+                </label>
+              </div>
+              {((simulated && lockIdentity) ||
+                profile.authentication !== "unauthenticated_loopback") && (
+                <div className="form-field">
+                  <label>
+                    {t.credential}
+                    <span className="password-field">
+                      <Input
+                        adornment="trailing"
+                        type={credentialVisible ? "text" : "password"}
+                        value={credential}
+                        maxLength={2048}
+                        autoComplete="new-password"
+                        onChange={(event) => setCredential(event.target.value)}
+                        aria-describedby="edit-connection-credential-hint"
+                      />
+                      <Button
+                        variant="field-icon"
+                        size="icon-sm"
+                        type="button"
+                        className="password-toggle"
+                        aria-label={
+                          credentialVisible
+                            ? t.hideCredential
+                            : t.showCredential
+                        }
+                        aria-pressed={credentialVisible}
+                        onClick={() =>
+                          setCredentialVisible((visible) => !visible)
+                        }
+                      >
+                        {credentialVisible ? (
+                          <Eye aria-hidden="true" />
+                        ) : (
+                          <EyeOff aria-hidden="true" />
+                        )}
+                      </Button>
+                    </span>
+                  </label>
+                  <span
+                    className="form-hint"
+                    id="edit-connection-credential-hint"
+                  >
+                    {needsCredential
+                      ? t.credentialForNewAddress
+                      : t.credentialHint}
+                  </span>
+                </div>
+              )}
+            </fieldset>
+          </DialogBody>
+          <DialogFooter>
+            <Button type="button" variant="outline" size="sm" onClick={onClose}>
+              {t.cancel}
+            </Button>
+            <Button type="submit" size="sm" disabled={busy}>
+              {busy ? t.saving : t.save}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}

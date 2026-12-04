@@ -198,3 +198,6 @@ This is a design and interaction description. The development preview illustrate
 Native connection management supports checking, editing, and removing saved local and remote connections. A connection check verifies reachability, identity, and compatibility. Readiness requires a separate probe. Managed Server installation and service controls require a trusted [Ops provision](../docs/operate/local-server-ops.md#desktop-native-bridge) and supported platform. Opening the default Space additionally requires an exact [Server resource qualification](desktop-product-resources.md). A build without managed resources can still connect to an existing Server.
 
 Open Desktop at login on Windows and macOS reads and changes the operating system registration for Desktop. This setting controls the Desktop application.
+
+After a temporary outage, **Retry read** on Home verifies the original service identity and reopens the same space before loading statistics. To activate a saved service from its action menu, choose **Use this connection** to check it and enter its default space. **Check connection status** leaves the current service and space selection unchanged.
+When changing the address of a Bearer connection, enter the credential for the new address. Desktop keeps the credential's existing storage mode.
