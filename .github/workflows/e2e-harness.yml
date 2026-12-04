@@ -430,12 +430,12 @@ jobs:
             tests/e2e/test_scope_search_migration.py
 
       - name: Test background listener lifecycle without skips
-        # Full Server DDL was still progressing at 277s in CI, before listener verification.
-        # One 600s lifecycle, 180s collection and process termination grace fit within 15m.
+        # Initialization 420s, listener/assertions 120s, cleanup 60s, per-case collection 60s.
+        # The shared 60s cold-start deadline is independent of full Server DDL and DROP DATABASE.
         timeout-minutes: 15
         run: |
           uv run --locked --extra server python scripts/run_atomic_memory_clean_migration.py \
-            oceanbase --test-timeout 600 --shard "${{ matrix.shard }}/6" --durations .github/oceanbase-migration-durations.json --output "$MIGRATION_REPORTS/background-metrics" --tests \
+            oceanbase --initialization-timeout 420 --test-timeout 120 --cleanup-timeout 60 --shard "${{ matrix.shard }}/6" --durations .github/oceanbase-migration-durations.json --output "$MIGRATION_REPORTS/background-metrics" --tests \
             tests/e2e/test_background_metrics.py
 
       - name: Run clean migration evidence and vectors without skips
@@ -455,12 +455,12 @@ jobs:
             tests/e2e/test_atomic_memory_grant_migration.py
 
       - name: Test concurrent managed startup without skips
-        # Full Server migration was still building indexes at the old 300s process deadline.
-        # Use the same complete-lifecycle budget as background Server acceptance.
+        # Preserve the 600s lifecycle budget: initialization 420s, execution 120s, cleanup 60s.
+        # At most one case per shard; collection has its own 60s window.
         timeout-minutes: 15
         run: |
           uv run --locked --extra server python scripts/run_atomic_memory_clean_migration.py \
-            oceanbase --test-timeout 600 --shard "${{ matrix.shard }}/6" --durations .github/oceanbase-migration-durations.json --output "$MIGRATION_REPORTS/startup-snapshot" --tests \
+            oceanbase --initialization-timeout 420 --test-timeout 120 --cleanup-timeout 60 --shard "${{ matrix.shard }}/6" --durations .github/oceanbase-migration-durations.json --output "$MIGRATION_REPORTS/startup-snapshot" --tests \
             tests/e2e/test_managed_startup_read_consistency.py
           test "$(wc -l < "$MIGRATION_REPORTS/startup-snapshot/nodes.txt")" -eq 3
 
@@ -730,6 +730,8 @@ jobs:
         if: matrix.native
         env:
           OCEANBASE_CONTAINER: ${{ steps.oceanbase_setup.outputs.container_id }}
+          OCEANBASE_CI_CONTAINER: ${{ steps.oceanbase_setup.outputs.container_id }}
+          MIGRATION_REPORTS: ${{ runner.temp }}/oceanbase-acceptance/inner-phases
         run: |
           native_deadline=$((SECONDS + 3450))
           test -n "$OCEANBASE_CONTAINER"
