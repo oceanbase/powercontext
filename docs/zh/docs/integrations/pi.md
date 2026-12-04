@@ -216,7 +216,15 @@ pi
 workspace 解析的 Scope（即 `/pc` 打印的 Scope）作为 `X-PowerContext-Scope-ID`，发送到这个 provider 的每个请求上，
 摘要请求也包括在内。gateway 随后在这个 Scope 而不是 `PC_GATEWAY_DEFAULT_SCOPE` 中准备和采集各轮，
 Core 也在这个 Scope 中检查每个请求。
-发给其他 provider 的请求不带 Scope 请求头。package 为每条提示词重新解析 Scope，
+发给其他 provider 的请求不带 Scope 请求头。
+package 通过它在这个 provider 上注册的一个内部请求头识别这些请求，并在每个请求发出前删除这个请求头。
+Pi 只把这个请求头加到它用该 provider 配置准备的请求上，因此 Scope 跟随 Pi 为每个请求所用的 provider 配置，
+运行中会话切换模型时也是如此。
+扩展为同一个 provider 后注册的请求头会替换先注册的。
+如果另一个 Pi 扩展在 package 之后为这个 provider 注册请求头，package 就不再能识别这个 provider 的请求，
+这些请求不带 Scope 请求头，gateway 使用 `PC_GATEWAY_DEFAULT_SCOPE`。
+如果那个扩展先注册，package 的注册会替换那个扩展的请求头。
+package 为每条提示词重新解析 Scope，
 Pi 工作期间排队的 steer 或 follow-up 消息也包括在内，同一条提示词的工具循环中的每个请求都沿用这个 Scope，
 因此 binding 改变后，从下一条提示词起生效。
 未设置这个变量、package 无法解析 Scope，

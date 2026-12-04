@@ -233,9 +233,16 @@ provider serves the request.
 the package sends the Scope it resolves for the workspace, the one `/pc` prints, as `X-PowerContext-Scope-ID` on every
 request to that provider, summaries included. The gateway then prepares and captures turns in that Scope instead of
 `PC_GATEWAY_DEFAULT_SCOPE`, and Core checks each request in it. Requests to any other provider carry no Scope header.
-The package resolves the Scope again for every prompt, including a steer or follow-up message queued while Pi works,
-and keeps it for every request of that prompt's tool loop, so a changed binding applies from the next prompt. When the
-variable is unset, the package cannot resolve the Scope, or the Scope ID does not meet the header syntax in
+The package recognizes the provider's requests by an internal header that it registers on that provider and removes
+before each request is sent. Pi adds that header only to the requests it prepares with that provider's configuration, so
+the Scope follows the provider whose configuration Pi uses for each request, also when the session's model changes
+during a run. A later extension registration of a provider's headers replaces the earlier one. If another Pi extension
+registers headers for the same provider after the package, the package no longer recognizes that provider's requests, so
+they carry no Scope header and the gateway uses `PC_GATEWAY_DEFAULT_SCOPE`. If the other extension registers first, the
+package's registration replaces that extension's headers. The package resolves the Scope again for every prompt,
+including a steer or follow-up message queued while Pi works, and keeps it for every request of that prompt's tool loop,
+so a changed binding applies from the next prompt. When the variable is unset, the package cannot resolve the Scope, or
+the Scope ID does not meet the header syntax in
 [Gateway request Scope](../operate/deploy-server.md#gateway-request-scope), the request carries no Scope header and the
 gateway uses `PC_GATEWAY_DEFAULT_SCOPE`. Such an ID is reported as the diagnostic `gateway_scope` with the reason
 `scope_id_unsupported`, without the ID.
