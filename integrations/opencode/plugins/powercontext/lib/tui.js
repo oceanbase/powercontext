@@ -2992,11 +2992,81 @@ const PowerContextTuiPlugin = async (api) => {
 		} }
 	});
 };
+const PowerContextTuiV2Plugin = async (context) => {
+	let config;
+	try {
+		config = resolveConfig();
+	} catch (error) {
+		context.ui.toast.show({
+			variant: "error",
+			title: "PowerContext",
+			message: `configuration rejected: ${String(error)}`
+		});
+		return;
+	}
+	const runtime = {
+		config,
+		client: new PowerContextClient({
+			baseUrl: config.baseUrl,
+			allowInsecureHttp: config.allowInsecureHttp,
+			authorization: config.authorization,
+			requestTimeoutMs: config.requestTimeoutMs
+		})
+	};
+	const run = async (rawInput) => {
+		try {
+			const sessionID = context.ui.router.current()?.sessionID;
+			const cwd = (context.location ?? context.data.location.default())?.directory;
+			if (!cwd && !runtime.config.scopeId) {
+				context.ui.toast.show({
+					variant: "error",
+					title: "PowerContext error",
+					message: "PowerContext could not resolve the current OpenCode project directory."
+				});
+				return;
+			}
+			const result = await handlePcCommand(rawInput, runtime, await resolveScopeId(runtime.client, {
+				cwd,
+				sessionID,
+				configuredScopeId: runtime.config.scopeId
+			}));
+			context.ui.toast.show({
+				variant: result.kind === "success" ? "info" : "error",
+				title: result.kind === "success" ? "PowerContext" : "PowerContext error",
+				message: result.text
+			});
+		} catch {
+			context.ui.toast.show({
+				variant: "error",
+				title: "PowerContext error",
+				message: "PowerContext is unavailable; continue normal work."
+			});
+		}
+	};
+	context.keymap.layer(() => ({ commands: [{
+		id: COMMAND_NAME,
+		title: "PowerContext command",
+		group: "PowerContext",
+		palette: true,
+		slash: {
+			name: "pc",
+			aliases: ["powercontext"]
+		},
+		run: async () => {
+			const value = await context.ui.dialog.prompt({
+				title: "PowerContext /pc",
+				placeholder: PC_COMMAND_USAGE
+			});
+			if (value !== void 0) await run(value);
+		}
+	}] }));
+};
 const plugin = {
 	id: `${PLUGIN_NAME}-tui`,
-	tui: PowerContextTuiPlugin
+	tui: PowerContextTuiPlugin,
+	setup: PowerContextTuiV2Plugin
 };
 var tui_default = plugin;
 
 //#endregion
-export { PowerContextTuiPlugin, tui_default as default, failureLabel, formatPowerContextStatus, loadStatuslineStatus, withTimeout };
+export { PowerContextTuiPlugin, PowerContextTuiV2Plugin, tui_default as default, failureLabel, formatPowerContextStatus, loadStatuslineStatus, withTimeout };

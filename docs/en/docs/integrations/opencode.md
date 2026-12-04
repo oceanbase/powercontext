@@ -10,15 +10,18 @@ status: community
 
 ## Install or refresh the plugin
 
-OpenCode 1.18.21 or newer in the 1.x line is required. Install the plugin from the same PowerContext Git ref as the
-Server and CLI:
+OpenCode 1.18.21 or newer in the 1.x line, or 2.4.1 or newer in the 2.x line, is required. Install the plugin from
+the same PowerContext Git ref as the Server and CLI:
 
 ```bash
 powercontext setup opencode
 ```
 
 The setup command registers the native plugin globally and installs its owned `powercontext-project-context` Skill under the
-OpenCode config directory. It refuses to replace an existing same-name Skill that is not owned by PowerContext. A
+OpenCode config directory. OpenCode 1 keeps the `plugins/powercontext-opencode.js` file and its `tui.json` or
+`tui.jsonc` entry. OpenCode 2 installs the `plugins/powercontext-opencode/` package directory, whose server and TUI
+parts share the same `pc_*` tools, and removes PowerContext's entries from `tui.json` or `tui.jsonc` and `cli.json` or
+`cli.jsonc`. The setup command refuses to replace an existing same-name Skill that is not owned by PowerContext. A
 local checkout is also supported:
 
 ```bash
@@ -52,9 +55,22 @@ matches it, such as `"*": "allow"` in `permission` or in an agent's `permission`
 the operation as its pattern, so `"permission": {"powercontext": {"remember_memory": "allow"}}` saves memories
 without asking while other writes still ask. Answering "Allow always" approves only that call.
 
+In OpenCode 2, permissions are an ordered `permissions` list and the last matching rule wins. Add a broad `ask` rule
+before any narrower exception so durable PowerContext writes still require confirmation:
+
+```jsonc
+{
+  "permissions": [
+    { "action": "powercontext", "resource": "*", "effect": "ask" },
+    { "action": "powercontext", "resource": "remember_memory", "effect": "allow" }
+  ]
+}
+```
+
 In `opencode run`, OpenCode rejects each permission request and ends the turn, so a non-interactive run stops at its
 first PowerContext write. Allow the operations such a run needs, for example with
-`"permission": {"powercontext": "allow"}`, rather than approving every permission for the run.
+`"permission": {"powercontext": "allow"}` in OpenCode 1 or a matching `permissions` rule in OpenCode 2, rather than
+approving every permission for the run.
 
 ## Configure the connection
 
@@ -64,6 +80,15 @@ Set variables before starting OpenCode:
 export POWERCONTEXT_OPENCODE_BASE_URL=http://127.0.0.1:8000
 export POWERCONTEXT_OPENCODE_CAPTURE_PROMPTS=true
 opencode
+```
+
+In OpenCode 2, the server part runs in a background service with its own environment. When you configure the plugin
+with environment variables instead of the saved connection, set the same variables for that service and restart it:
+
+```bash
+opencode service set env POWERCONTEXT_OPENCODE_BASE_URL http://127.0.0.1:8000
+opencode service set env POWERCONTEXT_OPENCODE_ALLOW_INSECURE_HTTP true
+opencode service restart
 ```
 
 Each OpenCode session resolves an explicit `POWERCONTEXT_OPENCODE_SCOPE_ID`, its durable Session binding, its
@@ -195,8 +220,9 @@ powercontext setup opencode --remove
 ```
 
 This deletes the plugin and Skill that setup installed in the OpenCode configuration directory, the PowerContext entries
-in `tui.json` or `tui.jsonc`, any source checkout that setup cloned, the stored credential, and the saved OpenCode
-connection. Other entries and comments in that file stay. A checkout that anything else still links to stays: another
+in `tui.json` or `tui.jsonc` and `cli.json` or `cli.jsonc`, any source checkout that setup cloned, the stored credential,
+and the saved OpenCode connection. This covers both the OpenCode 1 plugin file and the OpenCode 2 package directory.
+Other entries and comments in those files stay. A checkout that anything else still links to stays: another
 entry in that file, a package in a DSH profile, or a Codex or Claude Code marketplace set up with `--source` pointing
 into it. So does any checkout while another agent's configuration can't be read, and the result names what kept it.
 Without the OpenCode CLI on `PATH`, removal cannot find the configuration directory; it still deletes the stored

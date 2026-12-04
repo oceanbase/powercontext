@@ -665,3 +665,112 @@ def test_doctor_opencode_probes_activation_when_plugin_is_configured(
     assert [command[1] for command in launches] == ["serve"]
     assert checks["plugin"]["status"] == "ok"
     assert checks["plugin"]["detail"] == "powercontext-opencode is configured and active"
+
+
+def test_setup_opencode_supports_opencode_2_and_uses_the_versioned_layout(
+    tmp_path: Path, monkeypatch, installed_agent_checks
+) -> None:
+    import powercontext.cli.opencode as opencode_cli
+
+    checkout = tmp_path / "checkout"
+    plugin = _write_plugin(checkout)
+    config = tmp_path / "config"
+    plugins = config / "plugins"
+    plugins.mkdir(parents=True)
+    stale_tui = plugins / "powercontext-opencode-tui.js"
+    stale_tui.write_text("export default {}\n", encoding="utf-8")
+    stale_plugin = plugins / "powercontext-opencode.js"
+    stale_plugin.write_text("export default {}\n", encoding="utf-8")
+    (plugins / ".powercontext-opencode.json").write_text(
+        json.dumps({"schema": 1, "owner": "powercontext", "integration": "opencode-plugin"}), encoding="utf-8"
+    )
+    (config / "tui.json").write_text(
+        json.dumps({"$schema": "https://opencode.ai/tui.json", "plugin": ["@mem9/opencode", str(stale_tui)]}),
+        encoding="utf-8",
+    )
+    (config / "cli.json").write_text(
+        json.dumps({"$schema": "https://opencode.ai/cli.json", "plugins": ["@mem9/opencode", str(stale_tui)]}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("POWERCONTEXT_HOME", str(tmp_path / "data"))
+    monkeypatch.setattr(opencode_cli, "which", lambda _name: "/usr/bin/opencode")
+    monkeypatch.setattr(
+        opencode_cli,
+        "_run_opencode",
+        lambda *arguments, env=None: (
+            "opencode v2.4.1\n"
+            if arguments == ("--version",)
+            else f"config     {config}\n"
+            if arguments == ("debug", "paths")
+            else pytest.fail(f"unexpected OpenCode command: {arguments}")
+        ),
+    )
+    monkeypatch.setattr(
+        opencode_cli,
+        "_run_opencode_probe",
+        lambda _command, env: Path(env["POWERCONTEXT_OPENCODE_ACTIVATION_PROBE_PATH"]).write_text(
+            env["POWERCONTEXT_OPENCODE_ACTIVATION_PROBE_NONCE"], encoding="utf-8"
+        ),
+    )
+
+    result = CliRunner().invoke(create_cli([setup_app]), ["setup", "opencode", "--source", str(checkout)])
+
+    target = plugins / "powercontext-opencode"
+    assert result.exit_code == 0
+    assert "opencode: ok" in result.output
+    assert (target / "package.json").read_bytes() == (plugin / "package.json").read_bytes()
+    assert (target / "lib" / "index.js").read_bytes() == (plugin / "lib" / "index.js").read_bytes()
+    assert (target / "lib" / "tui.js").read_bytes() == (plugin / "lib" / "tui.js").read_bytes()
+    assert not stale_plugin.exists()
+    assert not stale_tui.exists()
+    assert json.loads((config / "tui.json").read_text(encoding="utf-8"))["plugin"] == ["@mem9/opencode"]
+    assert json.loads((config / "cli.json").read_text(encoding="utf-8"))["plugins"] == ["@mem9/opencode"]
+
+
+def _patch_opencode_2(tmp_path: Path, monkeypatch, config: Path) -> None:
+    import powercontext.cli.opencode as opencode_cli
+
+    monkeypatch.setenv("POWERCONTEXT_HOME", str(tmp_path / "data"))
+    monkeypatch.setattr(opencode_cli, "which", lambda _name: "/usr/bin/opencode")
+
+    def run(*arguments: str, env: dict[str, str] | None = None) -> str:
+        del env
+        if arguments == ("--version",):
+            return "opencode v2.4.1\n"
+        if arguments == ("debug", "paths"):
+            return f"config     {config}\n"
+        raise AssertionError(arguments)
+
+    monkeypatch.setattr(opencode_cli, "_run_opencode", run)
+    monkeypatch.setattr(
+        opencode_cli,
+        "_run_opencode_probe",
+        lambda _command, env: Path(env["POWERCONTEXT_OPENCODE_ACTIVATION_PROBE_PATH"]).write_text(
+            env["POWERCONTEXT_OPENCODE_ACTIVATION_PROBE_NONCE"], encoding="utf-8"
+        ),
+    )
+
+
+def test_doctor_and_remove_handle_the_opencode_2_layout(tmp_path: Path, monkeypatch, server_checks) -> None:
+    from powercontext.cli.installation import remove
+
+    plugin = _write_plugin(tmp_path / "checkout")
+    config = tmp_path / "config"
+    config.mkdir()
+    _patch_opencode_2(tmp_path, monkeypatch, config)
+    install_plugin("opencode", source=str(plugin))
+    target = config / "plugins" / "powercontext-opencode"
+    assert target.is_dir()
+
+    doctor = CliRunner().invoke(create_cli([doctor_app]), ["doctor", "opencode", "--json"])
+
+    assert doctor.exit_code == 0
+    checks = json.loads(doctor.output)["hosts"]["opencode"]["checks"]
+    assert checks["plugin"]["status"] == "ok"
+    assert checks["plugin"]["detail"] == "powercontext-opencode is configured and active"
+
+    removed = remove("opencode")
+
+    assert removed["removal"] == "removed"
+    assert not target.exists()
+    assert not (config / "plugins" / ".powercontext-opencode.json").exists()

@@ -78,9 +78,11 @@ declare function failureLabel(outcome: FailureOutcome): string;
 declare function withTimeout<Value>(promise: Promise<Value>, timeoutMs: number): Promise<Value>;
 declare function loadStatuslineStatus(runtime: PcCommandRuntime, sessionID: string, cwd: string | undefined, signal?: AbortSignal): Promise<StatuslineState>;
 declare const PowerContextTuiPlugin: TuiPlugin;
+declare const PowerContextTuiV2Plugin: (context: any) => Promise<void>;
 declare const plugin: {
   id: string;
   tui: TuiPlugin;
+  setup: (context: any) => Promise<void>;
 };
 //#endregion
-export { FailureOutcome, PowerContextTuiPlugin, plugin as default, failureLabel, formatPowerContextStatus, loadStatuslineStatus, withTimeout };
+export { FailureOutcome, PowerContextTuiPlugin, PowerContextTuiV2Plugin, plugin as default, failureLabel, formatPowerContextStatus, loadStatuslineStatus, withTimeout };

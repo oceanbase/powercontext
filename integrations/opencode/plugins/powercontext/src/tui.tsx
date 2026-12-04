@@ -374,5 +374,81 @@ export const PowerContextTuiPlugin: TuiPlugin = async (api) => {
   })
 }
 
-const plugin = { id: `${PLUGIN_NAME}-tui`, tui: PowerContextTuiPlugin } satisfies TuiPluginModule
+export const PowerContextTuiV2Plugin = async (context: any) => {
+  let config
+  try {
+    config = resolveConfig()
+  } catch (error) {
+    context.ui.toast.show({
+      variant: 'error',
+      title: 'PowerContext',
+      message: `configuration rejected: ${String(error)}`,
+    })
+    return
+  }
+  const runtime: PcCommandRuntime = {
+    config,
+    client: new PowerContextClient({
+      baseUrl: config.baseUrl,
+      allowInsecureHttp: config.allowInsecureHttp,
+      authorization: config.authorization,
+      requestTimeoutMs: config.requestTimeoutMs,
+    }),
+  }
+  const run = async (rawInput: string) => {
+    try {
+      const route = context.ui.router.current()
+      const sessionID = route?.sessionID
+      const location = context.location ?? context.data.location.default()
+      const cwd = location?.directory
+      if (!cwd && !runtime.config.scopeId) {
+        context.ui.toast.show({
+          variant: 'error',
+          title: 'PowerContext error',
+          message: 'PowerContext could not resolve the current OpenCode project directory.',
+        })
+        return
+      }
+      const scopeId = await resolveScopeId(runtime.client, {
+        cwd,
+        sessionID,
+        configuredScopeId: runtime.config.scopeId,
+      })
+      const result = await handlePcCommand(rawInput, runtime, scopeId)
+      context.ui.toast.show({
+        variant: result.kind === 'success' ? 'info' : 'error',
+        title: result.kind === 'success' ? 'PowerContext' : 'PowerContext error',
+        message: result.text,
+      })
+    } catch {
+      context.ui.toast.show({
+        variant: 'error',
+        title: 'PowerContext error',
+        message: 'PowerContext is unavailable; continue normal work.',
+      })
+    }
+  }
+  context.keymap.layer(() => ({
+    commands: [{
+      id: COMMAND_NAME,
+      title: 'PowerContext command',
+      group: 'PowerContext',
+      palette: true,
+      slash: { name: 'pc', aliases: ['powercontext'] },
+      run: async () => {
+        const value = await context.ui.dialog.prompt({
+          title: 'PowerContext /pc',
+          placeholder: PC_COMMAND_USAGE,
+        })
+        if (value !== undefined) await run(value)
+      },
+    }],
+  }))
+}
+
+const plugin = {
+  id: `${PLUGIN_NAME}-tui`,
+  tui: PowerContextTuiPlugin,
+  setup: PowerContextTuiV2Plugin,
+} satisfies TuiPluginModule & { setup: typeof PowerContextTuiV2Plugin }
 export default plugin

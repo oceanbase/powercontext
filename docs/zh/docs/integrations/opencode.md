@@ -10,13 +10,16 @@ status: community
 
 ## 安装或刷新插件
 
-插件要求 OpenCode 1.18.21 或更新的 1.x 版本。插件应与 PowerContext Server、CLI 使用同一 Git ref：
+插件要求 OpenCode 1.18.21 或更新的 1.x 版本，或 2.4.1 或更新的 2.x 版本。插件应与 PowerContext Server、CLI 使用同一 Git ref：
 
 ```bash
 powercontext setup opencode
 ```
 
 该命令会全局注册原生插件，并把属于 PowerContext 的 `powercontext-project-context` Skill 安装到 OpenCode 配置目录。
+OpenCode 1 继续使用 `plugins/powercontext-opencode.js` 文件和它的 `tui.json` 或 `tui.jsonc` 条目。
+OpenCode 2 安装 `plugins/powercontext-opencode/` 包目录，其中的 server 和 TUI 部分共用同一组 `pc_*` 工具，
+并从 `tui.json` 或 `tui.jsonc` 以及 `cli.json` 或 `cli.jsonc` 中删除 PowerContext 条目。
 如果同名 Skill 不是 PowerContext 安装的，命令会停止并保留原文件。本地 checkout 同样可以使用：
 
 ```bash
@@ -47,8 +50,21 @@ agent 的 `permission` 中的 `"*": "allow"`。每次请求以操作名作为模
 `"permission": {"powercontext": {"remember_memory": "allow"}}` 会让保存 Memory 时不再询问，其他写入仍会询问。
 选择 “Allow always” 只批准当前这一次调用。
 
+OpenCode 2 使用有序的 `permissions` 列表，最后匹配的规则生效。请在更具体的例外之前添加宽泛的 `ask` 规则，
+让持久化 PowerContext 写入仍然需要确认：
+
+```jsonc
+{
+  "permissions": [
+    { "action": "powercontext", "resource": "*", "effect": "ask" },
+    { "action": "powercontext", "resource": "remember_memory", "effect": "allow" }
+  ]
+}
+```
+
 在 `opencode run` 中，OpenCode 会拒绝每个权限请求并结束当前回合，因此非交互运行会停在第一次 PowerContext 写入。
-请为这类运行允许它需要的操作，例如 `"permission": {"powercontext": "allow"}`，而不是批准这次运行的所有权限。
+请为这类运行允许它需要的操作，例如 OpenCode 1 中的 `"permission": {"powercontext": "allow"}`，或 OpenCode 2
+中的匹配 `permissions` 规则，而不是批准这次运行的所有权限。
 
 ## 配置连接
 
@@ -58,6 +74,15 @@ agent 的 `permission` 中的 `"*": "allow"`。每次请求以操作名作为模
 export POWERCONTEXT_OPENCODE_BASE_URL=http://127.0.0.1:8000
 export POWERCONTEXT_OPENCODE_CAPTURE_PROMPTS=true
 opencode
+```
+
+在 OpenCode 2 中，server 部分运行在拥有独立环境的后台 service 中。如果通过环境变量而不是已保存的连接配置插件，
+请为这个 service 设置同样的变量并重启它：
+
+```bash
+opencode service set env POWERCONTEXT_OPENCODE_BASE_URL http://127.0.0.1:8000
+opencode service set env POWERCONTEXT_OPENCODE_ALLOW_INSECURE_HTTP true
+opencode service restart
 ```
 
 每个 OpenCode session 按显式的 `POWERCONTEXT_OPENCODE_SCOPE_ID`、持久 Session binding、workspace binding、
@@ -179,8 +204,9 @@ doctor 单独检查；Server 不可用不会阻止 OpenCode 正常工作。
 powercontext setup opencode --remove
 ```
 
-该命令删除 setup 安装在 OpenCode 配置目录中的插件和 Skill、`tui.json` 或 `tui.jsonc` 中的 PowerContext 条目、
-setup 克隆的源码 checkout，以及已保存的凭据和 OpenCode 连接。该文件中的其他条目和注释会保留。
+该命令删除 setup 安装在 OpenCode 配置目录中的插件和 Skill、`tui.json` 或 `tui.jsonc` 以及 `cli.json` 或
+`cli.jsonc` 中的 PowerContext 条目、setup 克隆的源码 checkout，以及已保存的凭据和 OpenCode 连接。
+这同时覆盖 OpenCode 1 插件文件和 OpenCode 2 包目录。这些文件中的其他条目和注释会保留。
 其他链接仍指向的 checkout 会保留：该文件中的其他条目、DSH profile 中的 package，
 或用 `--source` 指向它的 Codex、Claude Code marketplace。
 无法读取其他 Agent 的配置时，checkout 也会保留，结果会说明保留的原因。
