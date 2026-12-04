@@ -651,10 +651,28 @@ async def test_managed_scope_archive_requires_same_organization_and_owner(tmp_pa
     settings = ServerSettings(database=config, access=AccessControlConfig(mode="enforced"))
     await _seed_organization_admin(settings)
     async with _replica(settings, Accounts()) as client:
-        admin, _ = await _bootstrap_admin(client, _headers("admin"))
+        operator = _headers("admin")
+        admin, _ = await _bootstrap_admin(client, operator)
+        parent = await client.post(
+            "/v1/scopes",
+            headers=operator,
+            json={"title": "Independent", "summary": "Standalone Scope", "idempotency_key": "independent"},
+        )
+        assert parent.status_code == 201, parent.text
         created = await client.post("/v1/orgs/example/projects", headers=admin, json={"name": "Search"})
         assert created.status_code == 201, created.text
         scope_id = created.json()["scope_id"]
+        rejected = await client.put(
+            f"/v1/scopes/{scope_id}",
+            headers=admin,
+            json={
+                "expected_version": 1,
+                "title": "Search",
+                "summary": "Updated project summary",
+                "parent_scope_id": parent.json()["scope_id"],
+            },
+        )
+        assert rejected.status_code == 422, rejected.text
         edited = await client.put(
             f"/v1/scopes/{scope_id}",
             headers=admin,

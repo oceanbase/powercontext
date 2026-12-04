@@ -29,11 +29,12 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from powercontext.builtin.persistence.cursor_codec import Clock, SignedCursorCodec
 from powercontext.builtin.persistence.database import AsyncDatabase
-from powercontext.builtin.persistence.scope_ownership import ORGANIZATION_SCOPE_REFERENCE
+from powercontext.builtin.persistence.scope_ownership import ORGANIZATION_SCOPE_REFERENCE, read_managed_scope_ids
 from powercontext.builtin.scope.errors import (
     ScopeBindingNotFoundError,
     ScopeBindingTargetMissingError,
     ScopeIdempotencyConflictError,
+    ScopeManagedParentError,
     ScopeNotFoundError,
     ScopeRelationshipError,
     ScopeReservedReferenceError,
@@ -117,6 +118,8 @@ class ScopeApplication:
         if any(reference.kind == ORGANIZATION_SCOPE_REFERENCE for reference in draft.external_references):
             raise ScopeReservedReferenceError
         if organization_managed:
+            if draft.parent_scope_id is not None:
+                raise ScopeManagedParentError
             marker = ScopeExternalReference(kind=ORGANIZATION_SCOPE_REFERENCE, value="managed")
             draft = draft.model_copy(update={"external_references": (*draft.external_references, marker)})
         digest = _draft_digest(draft)
@@ -242,13 +245,17 @@ class ScopeApplication:
             current = await self._required(connection, scope_id)
             if current.version != mutation.expected_version:
                 raise ScopeVersionConflictError(scope_id, mutation.expected_version, current.version)
+            managed = tuple(ref for ref in current.external_references if ref.kind == ORGANIZATION_SCOPE_REFERENCE)
+            if mutation.parent_scope_id is not None and (
+                managed or await read_managed_scope_ids(connection, (scope_id,))
+            ):
+                raise ScopeManagedParentError
             await self._validate_relationships(
                 connection,
                 scope_id=scope_id,
                 parent_scope_id=mutation.parent_scope_id,
                 context_references=mutation.context_references,
             )
-            managed = tuple(ref for ref in current.external_references if ref.kind == ORGANIZATION_SCOPE_REFERENCE)
             if any(
                 ref.kind == ORGANIZATION_SCOPE_REFERENCE and ref not in managed for ref in mutation.external_references
             ):
