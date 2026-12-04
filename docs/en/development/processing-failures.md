@@ -150,9 +150,10 @@ establish input context overflow.
 
 The built-in Worker and Supervisor carry the same safe evidence for one invocation. The Supervisor
 limits repeated `artifact_processing.failed` logs to 16 per rolling second per controlled error
-code and reason in its process. Dream attempt logs use the same limit per family, operation, code,
-and reason. Limiting these logs does not suppress cancellation or change processing state, attempt
-counts, or retry behavior.
+code and reason in its process, except for scope discovery (`scope_discovery`) failures, which are
+logged on every failed pass at the scheduler's retry cadence. Dream attempt logs use the same limit
+per family, operation, code, and reason. Limiting these logs does not suppress cancellation or
+change processing state, attempt counts, or retry behavior.
 
 ## Model usage accounting
 

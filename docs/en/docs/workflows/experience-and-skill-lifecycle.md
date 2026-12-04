@@ -6,8 +6,7 @@ description: Learn how evidence becomes reviewed Experience and managed Skill Ar
 # Experience and Skill lifecycle
 
 Experience and managed Skill content passes through the same review boundary. Evidence supports a proposal, a reviewer
-inspects one exact Candidate version, and approval creates an immutable Artifact Revision. Generation returns pending
-content; approval requires a separate operation. The reviewer may be an authorized Agent, including the proposer.
+inspects one exact Candidate version, and approval creates an immutable Artifact Revision. Generation defaults to pending. Administrators can enable automatic approval for standard generation in selected Scopes. See [Configuration](../operate/configuration.md). The reviewer may be an authorized Agent, including the proposer.
 For human review, [separate submission and review permissions](review-candidates.md#separate-agent-submission-from-review).
 
 ## Evidence comes first
@@ -41,7 +40,7 @@ A Candidate is not an Artifact Revision:
 
 An Experience contains a situation, action, observed outcome, and reusable lesson. Model-backed generation requires
 configured generation inference. A human or integration with complete typed content can use the HTTP or Python
-`propose_experience` operation without a model. Both paths stop at a pending Candidate.
+`propose_experience` operation without a model. Manual proposals always enter the Review Inbox.
 
 After approval, the current Experience head becomes eligible for recall in `PreparedContext` within the same scope.
 Recall still depends on the query and shared output budget. Pending and rejected Candidates, along with historical

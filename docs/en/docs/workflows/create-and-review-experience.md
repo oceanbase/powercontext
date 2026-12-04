@@ -40,10 +40,11 @@ powercontext experience generate \
 
 Repeat `--source-ref` or `--artifact-ref` when the proposal needs more evidence. The response is one of:
 
+- `status: approved`, with the new revision published under the Scope configuration;
 - `status: pending`, with a Candidate to review;
 - `status: no_op`, with no Candidate because the model found nothing to propose.
 
-Generation does not approve or recall the proposal.
+Pending proposals become eligible for recall upon approval.
 
 ## 2. Inspect and review the Candidate
 
@@ -106,7 +107,6 @@ powercontext server run
 The job processes bounded Content Source windows and considers only Sources whose metadata contains
 `"kind": "task-outcome"`. Each activation inspects at most 32 Sources. Ordinary prompt Sources are ignored.
 
-Scheduled incubation stops after creating pending Experience Candidates. It never approves them or puts pending
-content into `PreparedContext`. Use the Review Inbox to make each decision.
+Scheduled incubation follows the same Scope setting for automatic Experience approval. By default, candidates enter the Review Inbox.
 
 For configuration defaults and provider settings, see [Configuration](../operate/configuration.md).
