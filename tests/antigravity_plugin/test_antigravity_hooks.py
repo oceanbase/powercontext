@@ -1609,3 +1609,83 @@ def test_configure_replaces_case_insensitive_authorization_headers_and_doctor_de
         server.shutdown()
         thread.join()
         server.server_close()
+
+
+def test_wakeup_does_not_recapture_prompt_with_trailing_blank_lines(tmp_path: Path) -> None:
+    plugin_copy = tmp_path / "plugin"
+    shutil.copytree(_PLUGIN_ROOT, plugin_copy, ignore=shutil.ignore_patterns(".venv", "__pycache__", "tests"))
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    transcript = tmp_path / "transcript.jsonl"
+    wrapped_prompt = "<USER_REQUEST>\n归档项目\n\n\n清理旧记忆\n\n\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nt=1\n</ADDITIONAL_METADATA>"
+    host_last_user_input = "归档项目\n\n\n清理旧记忆"
+    transcript.write_text(
+        json.dumps({"step_index": 0, "type": "USER_INPUT", "source": "USER_EXPLICIT", "content": wrapped_prompt})
+        + "\n",
+        encoding="utf-8",
+    )
+
+    requests: list[tuple[str, dict[str, object]]] = []
+    server, thread = _start_scripted_server(requests)
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(("POWERCONTEXT_", "PYTHONPATH", "VIRTUAL_ENV"))
+    }
+    env.update({
+        "HOME": str(tmp_path),
+        "PLUGIN_DATA": str(tmp_path / "plugin-data"),
+        "POWERCONTEXT_ANTIGRAVITY_SERVER_URL": f"http://127.0.0.1:{server.server_port}",
+        "POWERCONTEXT_ANTIGRAVITY_CAPTURE_PROMPTS": "true",
+    })
+    try:
+        first = subprocess.run(
+            [sys.executable, "-S", str(plugin_copy / "hooks/hook.py"), "pre-invocation"],
+            input=json.dumps({
+                "conversationId": "c-trailing-nl",
+                "invocationNum": 0,
+                "initialNumSteps": 1,
+                "lastUserInput": host_last_user_input,
+                "workspacePaths": [workspace.as_uri()],
+                "transcriptPath": str(transcript),
+            }),
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd=plugin_copy,
+            check=True,
+            timeout=15,
+        )
+        assert "Retained server trust policy" in first.stdout
+
+        # Model responds and starts a background task; later reactive wakeup arrives with no new user prompt.
+        with transcript.open("a", encoding="utf-8") as fh:
+            fh.write(
+                json.dumps({"step_index": 1, "type": "PLANNER_RESPONSE", "source": "MODEL", "content": "working"})
+                + "\n"
+            )
+
+        wakeup = subprocess.run(
+            [sys.executable, "-S", str(plugin_copy / "hooks/hook.py"), "pre-invocation"],
+            input=json.dumps({
+                "conversationId": "c-trailing-nl",
+                "invocationNum": 0,
+                "initialNumSteps": 2,
+                "lastUserInput": host_last_user_input,
+                "workspacePaths": [workspace.as_uri()],
+                "transcriptPath": str(transcript),
+            }),
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd=plugin_copy,
+            check=True,
+            timeout=15,
+        )
+        assert json.loads(wakeup.stdout) == {}
+        captured_contents = [body["content"] for path, body in requests if path == "/v1/sources/content"]
+        assert captured_contents == ["归档项目\n\n\n清理旧记忆"]
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()

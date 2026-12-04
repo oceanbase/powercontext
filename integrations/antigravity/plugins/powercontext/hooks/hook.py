@@ -59,7 +59,7 @@ def _state_dir() -> Path:
 def _unwrap_user_request(text: object) -> str:
     cleaned = _INJECTED_RE.sub("", str(text or ""))
     matched = _USER_REQUEST_RE.match(cleaned)
-    return matched.group(1) if matched else cleaned.strip("\r\n")
+    return matched.group(1).strip("\r\n") if matched else cleaned.strip("\r\n")
 
 
 def _transcript_path(raw_path: object) -> Path | None:
