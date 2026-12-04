@@ -35,6 +35,9 @@ mod types;
 mod wire;
 pub use types::*;
 
+#[cfg(windows)]
+pub use trust::install_windows_ops;
+
 const APPROVAL_TTL: Duration = Duration::from_secs(600);
 const MAX_APPROVALS: usize = 32;
 pub const PROGRESS_EVENT: &str = "ops-progress";
