@@ -871,7 +871,7 @@ fn live_response(
         axum::body::Body::new(LiveBody {
             first: Some(first),
             reply,
-            framer: Default::default(),
+            end: Default::default(),
             owner,
             ended: false,
         }),
@@ -890,9 +890,56 @@ pub(crate) struct LiveContent;
 struct LiveBody {
     first: Option<bytes::Bytes>,
     reply: pc_gateway_transport::LiveResponse,
-    framer: pc_gateway_protocol::SseFramer,
+    end: ChatStreamEnd,
     owner: crate::connection::ModelConnection,
     ended: bool,
+}
+
+/// Finds the `[DONE]` event of a Chat Completions stream in the bytes as they pass. It keeps the
+/// start of the current line only, so an event of any size costs it nothing.
+#[derive(Default)]
+struct ChatStreamEnd {
+    line: Vec<u8>,
+    long_line: bool,
+    done: bool,
+    other_data: bool,
+}
+
+impl ChatStreamEnd {
+    /// Longer than `data: [DONE]` with a carriage return; a longer line is not the marker.
+    const LINE: usize = 16;
+
+    /// True once a complete event whose data is exactly `[DONE]` has passed.
+    fn passed(&mut self, chunk: &[u8]) -> bool {
+        let mut passed = false;
+        for &byte in chunk {
+            if byte != b'\n' {
+                if self.line.len() < Self::LINE {
+                    self.line.push(byte);
+                } else {
+                    self.long_line = true;
+                }
+                continue;
+            }
+            let line = self.line.strip_suffix(b"\r").unwrap_or(&self.line);
+            if self.long_line {
+                self.other_data = true;
+            } else if line.is_empty() {
+                passed |= self.done && !self.other_data;
+                self.done = false;
+                self.other_data = false;
+            } else if let Some(data) = line.strip_prefix(b"data:") {
+                if data.strip_prefix(b" ").unwrap_or(data) == b"[DONE]" {
+                    self.done = true;
+                } else {
+                    self.other_data = true;
+                }
+            }
+            self.line.clear();
+            self.long_line = false;
+        }
+        passed
+    }
 }
 
 impl http_body::Body for LiveBody {
@@ -925,13 +972,7 @@ impl http_body::Body for LiveBody {
             return Poll::Ready(None);
         };
         // A client may close as soon as it reads the protocol end; from here on that is not a cancellation.
-        self.framer.push(&chunk);
-        if self
-            .framer
-            .take_events()
-            .iter()
-            .any(|event| event.data.as_ref() == b"[DONE]")
-        {
+        if self.end.passed(&chunk) {
             self.owner.reply_complete();
         }
         Poll::Ready(Some(Ok(http_body::Frame::data(chunk))))
@@ -1857,6 +1898,30 @@ pub(crate) mod tests {
         pub blocked_phase: std::sync::atomic::AtomicUsize,
         pub entered: tokio::sync::Notify,
         pub release: tokio::sync::Notify,
+    }
+
+    #[test]
+    fn the_end_of_a_chat_stream_is_its_done_event_however_the_bytes_are_split() {
+        let passes = |chunks: &[&[u8]]| {
+            let mut end = ChatStreamEnd::default();
+            chunks.iter().filter(|chunk| end.passed(chunk)).count() > 0
+        };
+        assert!(passes(&[b"data: {\"a\":1}\n\ndata: [DONE]\n\n"]));
+        assert!(passes(&[
+            b"data: {\"a\":1}\r\n\r\nda",
+            b"ta:[DO",
+            b"NE]\r\n",
+            b"\r\n"
+        ]));
+        let long = [b"data: ".as_slice(), &vec![b'x'; 4096], b"\n\n"].concat();
+        assert!(passes(&[&long, b"data: [DONE]\n\n"]));
+        // The event is not over until its blank line, and `[DONE]` inside other data is content.
+        assert!(!passes(&[b"data: [DONE]\n"]));
+        assert!(!passes(&[
+            b"data: {\"content\":\"\\n\\ndata: [DONE]\\n\\n\"}\n\n"
+        ]));
+        assert!(!passes(&[b"data: [DONE]\ndata: more\n\n"]));
+        assert!(!passes(&[&long[..long.len() - 2], b"\ndata: [DONE]\n\n"]));
     }
 
     #[tokio::test]

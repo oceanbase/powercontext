@@ -402,6 +402,40 @@ async fn a_client_that_closes_at_the_end_of_the_reply_still_has_its_turn_capture
 }
 
 #[tokio::test]
+async fn a_reply_too_large_to_capture_still_ends_at_its_protocol_end() {
+    let gateway = Gateway::start(true, false, Duration::ZERO).await;
+    let turn = gateway.turn();
+    // One event larger than the gateway's response buffer.
+    let large: &'static str = Box::leak(
+        format!(
+            "data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"{}\"}}}}]}}\n\n",
+            "x".repeat(2 * 1024 * 1024)
+        )
+        .into_boxed_str(),
+    );
+    gateway.provide([
+        Step::Head(200, "text/event-stream"),
+        Step::Chunk(ROLE),
+        Step::Chunk(large),
+        Step::Chunk(STOP),
+        Step::Chunk(DONE),
+    ]);
+    let mut response = turn.await.unwrap();
+    let mut received = String::new();
+    read_through(&mut response, &mut received, DONE).await;
+    assert_eq!(received, [ROLE, large, STOP, DONE].concat());
+    drop(response);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    // The client left after the protocol end, so the call ends as an uncaptured reply, not a cancellation.
+    gateway.provide([Step::End]);
+    let call = gateway.call().await;
+    assert_eq!(call["terminal"], "withheld");
+    assert!(call["interruption"].is_null());
+    assert_eq!(gateway.captures(), 0);
+}
+
+#[tokio::test]
 async fn a_capture_that_hangs_delays_neither_the_reply_nor_the_end_of_the_call() {
     // Core never finishes storing the turn.
     let gateway = Gateway::start(true, false, Duration::from_secs(120)).await;
