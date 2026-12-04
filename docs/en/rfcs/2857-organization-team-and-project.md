@@ -135,8 +135,9 @@ Signup and invitation handling follow these rules:
   unrevoked, and within its 7-day lifetime. A new account inherits the invited email assigned by the administrator. Once
   the database has an organization, issuing or first redeeming an unassociated bootstrap code is rejected.
 - **Atomic commit and idempotency.** The account, credential digest, organization record if created, consumed code,
-  active membership, personal Scope, and Access binding commit in one transaction. While the credential digest has not
-  been rotated, retrying with the same code and digest returns the original signup result.
+  active membership, personal Scope, and Access binding commit in one transaction. While the organization and the
+  original membership remain active and the credential digest has not been rotated, retrying with the same code
+  and digest returns the current organization slug and the existing personal Scope ID.
 - **Inviting existing accounts.** Existing accounts may only accept or reject pending invitations addressed to them.
   Acceptance activates membership and allocates a personal Scope; rejection marks the record `rejected`. Retries and
   concurrent acceptance must not create duplicate members or personal Scopes. If an account is provisioned externally
@@ -326,9 +327,10 @@ Account
 In a self-hosted initial setup, the same person can hold both deployment and organization administrator roles; inviting
 another organization administrator grants only the organization role. An organization supports multiple administrators:
 an administrator can invite a new administrator directly or promote an existing member via member role editing, and
-hand off administration by having the new administrator demote or remove the previous one (administrators cannot edit
-or remove themselves). Accounts created with invitation codes authenticate against their credential digest in the
-shared database. See [Server configuration](../docs/operate/configuration.md).
+hand off organization administration by having the new administrator demote or remove the previous one
+(administrators cannot edit or remove themselves). Before the handoff, use Access to grant the new administrator
+`scope.admin` on each Scope they will manage. Accounts created with invitation codes authenticate against their
+credential digest in the shared database. See [Server configuration](../docs/operate/configuration.md).
 
 ### Organization operations and Scope authorization
 
