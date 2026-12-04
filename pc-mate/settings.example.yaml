@@ -67,6 +67,10 @@ github:
   enabled: true
   repository: owner/name
   pollSeconds: 60
+  # Whose reports are taken in. An empty list takes every issue in; a non-empty
+  # one drops everything that comes from outside it. Whoever is on the list
+  # also has an explicit request, and an explicit request is accepted in every
+  # triage mode. See the note under `feishu.allowed` for the whole rule.
   allowed: []
   ignoreLabels: [wontfix, duplicate, invalid]
   baselineOnFirstRun: true
@@ -92,7 +96,16 @@ feishu:
   appId: ""
   botName: ""                # bot display name; used only when the event source drops `mentions`,
                              # and only for an exact `@<botName>` mention
+  # Whose messages are taken in, and whose request is an explicit one. A
+  # message from someone outside this list is dropped before it is read. An
+  # empty list takes every message in, but then every request is only inferred,
+  # and an inferred request is accepted in `triage.mode: auto` alone: in
+  # `response` mode it is read and then dropped without an answer. A reply
+  # mode that serves a group therefore needs the people it serves listed here.
   allowed: []
+  # Who may resolve a case or approve a public write. This is a different
+  # question from `allowed`: a maintainer may approve a write they did not ask
+  # for, while their own message stays inferred unless they are also allowed.
   maintainers: []              # Feishu open_id values allowed to resolve or approve
   # M2 uses this private chat for approval requests. It carries the exact write text and the
   # approval token, so it must not be a public community group. Commands in this chat are accepted
