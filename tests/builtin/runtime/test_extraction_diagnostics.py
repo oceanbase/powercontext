@@ -176,15 +176,21 @@ def test_discovery_failure_preserves_leadership_and_identifies_control_stage(tmp
                     ),
                 ),
                 lease_mode="single-process",
+                oceanbase_tick_seconds=0.05,
             ) as supervisor:
-                snapshot = diagnostics.snapshot(ArtifactProcessingSupervisors((supervisor,)))
+                supervisors = ArtifactProcessingSupervisors((supervisor,))
+                snapshot = diagnostics.snapshot(supervisors)
                 assert snapshot.background.role == "leader"
-                assert snapshot.background.state == "degraded"
+                assert snapshot.background.state == "running"
                 assert snapshot.observation.status == "observed"
                 assert snapshot.observation.last_failure is not None
                 assert snapshot.observation.last_failure.code == "scope_discovery_failed"
                 assert snapshot.observation.last_failure.stage == "scope_discovery"
                 assert snapshot.observation.last_success_at is None
                 assert "secret-database-endpoint" not in snapshot.model_dump_json()
+                async with asyncio.timeout(3):
+                    while diagnostics.snapshot(supervisors).background.state != "degraded":  # noqa: ASYNC110
+                        await asyncio.sleep(0.005)
+                assert diagnostics.snapshot(supervisors).background.role == "leader"
 
     asyncio.run(scenario())

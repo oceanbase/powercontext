@@ -124,6 +124,42 @@ Web 和 Desktop 共用已保存的 `hosts.dsh` 连接设置及 `$DSH_HOME/powerc
 已有界面和模型 patch 可以保留。setup 会检查合成后的 PowerContext 连接设置；冲突处理和动态配置限制见
 [远程连接配置](../operate/connect-remote-server.md)。原生 include 文件必须存在，循环引用、不支持的文件类型或无法验证的动态结构会在保存前报错。
 
+## 使用自定义的 Responses API provider
+
+插件把 Server 的 MCP 工具注册到 DSH，DSH 在每次模型请求中都会带上这些工具的定义。
+自定义的 `llm-pi-ai` provider 如果声明了 `api: openai-responses`，又没有设置 `compat.supportsStrictMode`，
+发出的函数工具就不带 `strict` 字段。OpenAI Responses API 会对缺少该字段的函数工具启用 strict 模式，
+而带有 PowerContext 工具定义的请求在这种模式下会失败：响应流以 `server_error` 结束，DSH 报告：
+
+```text
+dsh: PI_AI_ERROR: An error occurred while processing your request.
+```
+
+请在 profile 的 `cordis.patch.yml` 中为该 provider 打开这个开关：
+
+```yaml
+- id: llm-pi-ai
+  config:
+    providers:
+      my-openai:
+        displayName: OpenAI
+        api: openai-responses
+        baseURL: https://api.openai.com/v1
+        apiKeyEnv: OPENAI_API_KEY
+        compat:
+          supportsStrictMode: true
+        models:
+          - id: gpt-4.1-mini
+            contextWindow: 400000
+            maxTokens: 8000
+```
+
+打开后，DSH 发出的每个函数工具都带 `strict: false`，JSON Schema 保持不变。
+如果只有部分模型需要，也可以把同样的 `compat` 写在模型条目上。
+DSH 从自带模型目录提供的模型（例如内置 `openai` provider 的模型）本来就发送 `strict: false`；
+使用 `api: openai-completions` 的 provider 不受影响。
+[PowerContext gateway](#让-dsh-指向-gateway) 的 provider 属于自定义的 Responses provider，需要打开这个开关。
+
 ## 可选：为 dsh-pet 开启长期记忆
 
 DSH Web 和 Desktop 的桌宠聊天可以从独立的 PowerContext Scope 查找旧偏好，原有的人设、近期窗口和本地聊天记录照常使用。
@@ -569,6 +605,8 @@ DSH 会把密钥作为 bearer token 发送：
         api: openai-responses
         baseURL: http://127.0.0.1:8787/gateway/v1
         apiKeyEnv: PC_GATEWAY_KEY
+        compat:
+          supportsStrictMode: true
         models:
           - id: approved-model
             contextWindow: 400000
@@ -581,6 +619,10 @@ DSH 会把密钥作为 bearer token 发送：
 
 如果 profile 已经配置了 `llm-pi-ai` 的 provider，请把 `powercontext-gateway` 加到已有的 `providers` 中，
 不要再添加一个条目。在启动 DSH 的环境中，把 gateway 的 `PC_GATEWAY_API_KEY` 的值导出为 `PC_GATEWAY_KEY`。
+
+`compat.supportsStrictMode` 让 DSH 发出的工具定义（包括 PowerContext 的 MCP 工具）带上 `strict: false`。
+gateway 按 DSH 发来的内容转发工具定义，缺少这个开关时，上游会像
+[使用自定义的 Responses API provider](#使用自定义的-responses-api-provider)所述那样失败。
 
 请使用 Responses API。DSH 总是流式请求。在 Responses 路由上，gateway 以非流式方式调用模型，
 再把检查通过的响应以流的形式重放给 DSH，因此这一轮能够完成并被采集。
@@ -693,6 +735,30 @@ powercontext doctor dsh
 ```
 
 `doctor` 检查已安装的包和 Server。`doctor dsh` 检查 DeepSeek Harness CLI，以及 dump-config 是否包含插件 id `powercontext-dsh`。
+
+## 移除插件
+
+```bash
+powercontext setup dsh --remove
+powercontext setup dsh --remove --profile desktop
+```
+
+移除作用于已保存的 profile，或 `--profile` 指定的 profile。
+它用 `dsh plugin --profile <profile> remove` 注销 `powercontext-dsh`；如果注册了 `powercontext-dsh-pet`，也会一并注销。
+随后删除 package 链接，以及 setup 克隆的源码 checkout。
+其他链接仍指向的 checkout 会保留：任一 DSH profile（包括当前 profile）中的其他 package、OpenCode TUI 配置中的条目，
+或用 `--source` 指向它的 Codex、Claude Code marketplace。
+无法读取其他 Agent 的配置时，checkout 也会保留，结果会说明保留的原因。
+该 profile 的 `cordis.patch.yml` 和 dsh-pet 记忆状态会保留。
+从 Desktop profile 移除插件前，请完全退出 DSH Desktop。
+
+只要还有其他 profile 注册了插件，共享的 Skill、已保存的凭据和连接就会保留，结果会列出这些 profile 和移除它们的命令。
+其他 profile 的 manifest 无法读取时，这些内容也会保留；
+结果会列出该 manifest，修复或删除该 profile 后再次移除即可。
+该 profile 的 DSH 命令不可用时，移除仍会删除 PowerContext 的文件和共享状态，并给出之后要运行的 `dsh plugin` 命令。
+对于 Desktop profile，请用 Desktop 安装的 dsh 运行这些命令，
+或带上 `--dsh-command /path/to/Desktop/resources/runtime/cli/bin/dsh`（Windows 上为 `dsh.cmd`）再次移除。
+移除会保留哪些内容见 [CLI](../develop/interfaces.md#cli)。
 
 ## 环境变量
 
