@@ -336,10 +336,14 @@ class ManagedInstaller:
         registering = pending is not None and pending.get("stage") in {"registering", "registration_dispatching"}
         verify_running = registering and snapshot["manager"] == "active" and snapshot["maintenance"] is None
         maintenance = snapshot["maintenance"]
+        # A failed first start belongs to the pending install and must be retried.
         preserve_stopped = (
             definition is not None
             and isinstance(maintenance, dict)
-            and maintenance.get("phase") in {"manual_stopped", "start_failed"}
+            and (
+                maintenance.get("phase") == "manual_stopped"
+                or (installation is not None and maintenance.get("phase") == "start_failed")
+            )
         )
         if operation == "install" and not current and not preserve_stopped and not verify_running:
             if database.classification == "new":

@@ -443,6 +443,9 @@ class ServiceController:
             self._adapter.suspend(self.maintenance_path)
             self._adapter.stop()
             self._require_stopped(registration.definition)
+            # Preserve the recovery information carried by migration failures.
+            if record == {"phase": "start_failed"}:
+                self._write_maintenance_record({"phase": "manual_stopped"})
         return self.status()
 
     def restart(self) -> ServiceStatus:

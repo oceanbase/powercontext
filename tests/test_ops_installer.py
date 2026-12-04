@@ -353,6 +353,25 @@ def test_first_registration_failure_can_resume(managed, monkeypatch, failure):
     assert adapter.manager == ManagerState.ACTIVE
 
 
+def test_resuming_first_install_starts_the_previously_registered_server(managed):
+    ops, adapter, _installer = managed
+    port = _free_port()
+    adapter.fail_start = True
+    failed = ops.handle(_apply_request(_plan(ops, "install", http_port=port), "install"))
+    assert failed["outcome"] == "partial_failure", failed
+    assert adapter.manager == ManagerState.INACTIVE
+
+    adapter.fail_start = False
+    result = ops.handle({
+        **_apply_request(_plan(ops, "install", http_port=port), "install"),
+        "action": "resume",
+        "expected_attempt": 1,
+    })
+    assert result["outcome"] == "succeeded", result
+    assert result["result"]["components"]["liveness"] == "live"
+    assert result["result"]["components"]["readiness"] == "verified_during_operation"
+
+
 @pytest.mark.parametrize("resume", [True, False])
 def test_corrupt_owned_staging_can_be_prepared_again(managed, resume):
     ops, adapter, installer = managed
