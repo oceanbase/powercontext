@@ -1488,6 +1488,78 @@ impl InventoryStatistics {
 
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
+pub struct ListAtomicMemoryRequest {
+    #[serde(rename = "scope_id")]
+    pub scope_id: String,
+    #[ts(optional)]
+    #[serde(rename = "states", skip_serializing_if = "Option::is_none")]
+    pub states: Option<Vec<AtomicMemoryState>>,
+    #[ts(optional)]
+    #[ts(type = "string | null")]
+    #[serde(
+        rename = "kind",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub kind: Option<Option<String>>,
+    #[ts(optional)]
+    #[serde(rename = "tags", skip_serializing_if = "Option::is_none")]
+    pub tags: Option<Vec<String>>,
+    #[ts(optional)]
+    #[serde(rename = "tag_match", skip_serializing_if = "Option::is_none")]
+    pub tag_match: Option<TagMatch>,
+    #[ts(optional)]
+    #[serde(rename = "limit", skip_serializing_if = "Option::is_none")]
+    pub limit: Option<i64>,
+    #[ts(optional)]
+    #[ts(type = "string | null")]
+    #[serde(
+        rename = "cursor",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cursor: Option<Option<String>>,
+}
+
+impl ListAtomicMemoryRequest {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(scope_id: String) -> ListAtomicMemoryRequest {
+        ListAtomicMemoryRequest {
+            scope_id,
+            states: None,
+            kind: None,
+            tags: None,
+            tag_match: None,
+            limit: None,
+            cursor: None,
+        }
+    }
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ListAtomicMemoryResponse {
+    #[serde(rename = "items")]
+    pub items: Vec<AtomicMemoryRecord>,
+    #[ts(type = "string | null")]
+    #[serde(rename = "next_cursor", deserialize_with = "Option::deserialize")]
+    pub next_cursor: Option<String>,
+}
+
+impl ListAtomicMemoryResponse {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        items: Vec<AtomicMemoryRecord>,
+        next_cursor: Option<String>,
+    ) -> ListAtomicMemoryResponse {
+        ListAtomicMemoryResponse { items, next_cursor }
+    }
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
 pub struct MemoryEntryInventoryStatistics {
     #[serde(rename = "total")]
     pub total: i64,
@@ -3022,6 +3094,8 @@ pub fn declarations(config: &ts_rs::Config) -> Vec<String> {
         <GetStatsRequest as ts_rs::TS>::decl(config),
         <HealthResponse as ts_rs::TS>::decl(config),
         <InventoryStatistics as ts_rs::TS>::decl(config),
+        <ListAtomicMemoryRequest as ts_rs::TS>::decl(config),
+        <ListAtomicMemoryResponse as ts_rs::TS>::decl(config),
         <Location as ts_rs::TS>::decl(config),
         <MatchedBy as ts_rs::TS>::decl(config),
         <MemoryEntryInventoryStatistics as ts_rs::TS>::decl(config),

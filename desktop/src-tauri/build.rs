@@ -51,6 +51,7 @@ fn main() {
             "ops_cancel",
             "ops_resume",
             "remember_memory",
+            "list_atomic_memories",
             "search_memory",
             "atomic_memory_entry",
             "cancel_memory_reads",

@@ -238,6 +238,7 @@ pub struct ConnectionManager {
     probes: tokio::sync::Semaphore,
     readiness_probes: tokio::sync::Semaphore,
     writes: tokio::sync::Semaphore,
+    inventory_reads: watch::Sender<u32>,
     memory_reads: watch::Sender<u32>,
     stats_reads: watch::Sender<u32>,
     runtime_reads: watch::Sender<u32>,
@@ -287,6 +288,7 @@ impl ConnectionManager {
             probes: tokio::sync::Semaphore::new(1),
             readiness_probes: tokio::sync::Semaphore::new(1),
             writes: tokio::sync::Semaphore::new(1),
+            inventory_reads: watch::channel(0).0,
             memory_reads: watch::channel(0).0,
             stats_reads: watch::channel(0).0,
             runtime_reads: watch::channel(0).0,
@@ -1143,21 +1145,23 @@ impl ConnectionManager {
             },
         ))
     }
-    fn begin_memory_read(&self, generation: u32) -> Result<watch::Receiver<u32>, SafeError> {
+    fn begin_memory_read(
+        &self,
+        generation: u32,
+        reads: &watch::Sender<u32>,
+    ) -> Result<watch::Receiver<u32>, SafeError> {
         let inner = self.lock()?;
         if inner.generation != generation {
             return Err(SafeError::StaleContext);
         }
-        let next = self
-            .memory_reads
-            .borrow()
-            .checked_add(1)
-            .ok_or(SafeError::Storage)?;
-        self.memory_reads.send_replace(next);
-        Ok(self.memory_reads.subscribe())
+        let next = reads.borrow().checked_add(1).ok_or(SafeError::Storage)?;
+        reads.send_replace(next);
+        Ok(reads.subscribe())
     }
     pub fn cancel_memory_reads(&self, generation: u32) -> Result<(), SafeError> {
-        self.begin_memory_read(generation).map(|_| ())
+        self.begin_memory_read(generation, &self.inventory_reads)?;
+        self.begin_memory_read(generation, &self.memory_reads)?;
+        Ok(())
     }
     fn begin_stats_read(&self, generation: u32) -> Result<watch::Receiver<u32>, SafeError> {
         let inner = self.lock()?;
@@ -1207,6 +1211,42 @@ impl ConnectionManager {
             })
             .await
     }
+    pub async fn list_atomic_memories(
+        &self,
+        generation: u32,
+        lifecycle: Option<crate::transport::wire::AtomicMemoryState>,
+        cursor: Option<&str>,
+    ) -> Result<crate::transport::wire::ListAtomicMemoryResponse, ApiFailure> {
+        self.observations
+            .user_operation(ObservedOperation::ListAtomicMemories, async {
+                let (
+                    ReadSnapshot {
+                        api,
+                        server_id,
+                        identity,
+                        mut cancelled,
+                    },
+                    context,
+                ) = self.memory_snapshot(generation, "list_atomic_memories")?;
+                let mut query_cancelled =
+                    self.begin_memory_read(generation, &self.inventory_reads)?;
+                Self::cancellable(
+                    &mut cancelled,
+                    Self::cancellable(&mut query_cancelled, async {
+                        self.identity_unchanged(&api, &identity, server_id.as_deref(), generation)
+                            .await?;
+                        let result = api
+                            .list_atomic_memories(&context.scope_id, lifecycle, cursor)
+                            .await;
+                        self.identity_unchanged(&api, &identity, server_id.as_deref(), generation)
+                            .await?;
+                        result
+                    }),
+                )
+                .await
+            })
+            .await
+    }
     pub async fn search_memory(
         &self,
         generation: u32,
@@ -1223,7 +1263,7 @@ impl ConnectionManager {
                     },
                     context,
                 ) = self.memory_snapshot(generation, "search_memory")?;
-                let mut query_cancelled = self.begin_memory_read(generation)?;
+                let mut query_cancelled = self.begin_memory_read(generation, &self.memory_reads)?;
                 Self::cancellable(
                     &mut cancelled,
                     Self::cancellable(&mut query_cancelled, async {
@@ -1255,7 +1295,7 @@ impl ConnectionManager {
                     },
                     context,
                 ) = self.memory_snapshot(generation, "get_artifact_revision")?;
-                let mut query_cancelled = self.begin_memory_read(generation)?;
+                let mut query_cancelled = self.begin_memory_read(generation, &self.memory_reads)?;
                 Self::cancellable(
                     &mut cancelled,
                     Self::cancellable(&mut query_cancelled, async {

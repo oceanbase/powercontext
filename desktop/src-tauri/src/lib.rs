@@ -70,6 +70,7 @@ pub fn run() {
             commands::ops_cancel,
             commands::ops_resume,
             commands::remember_memory,
+            commands::list_atomic_memories,
             commands::search_memory,
             commands::atomic_memory_entry,
             commands::cancel_memory_reads,
