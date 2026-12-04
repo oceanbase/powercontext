@@ -1,0 +1,32 @@
+tests/test_metrics_merge.py
+  s_2ef0feea0a110d::t_7ee1f53d50a3b2 188
+tests/test_docker_contract.py
+  s_2ef0feea0a110d::t_7ee1f53d50a3b2 51-52
+tests/test_docs_remote_access_contract.py
+  s_2ef0feea0a110d::t_7ee1f53d50a3b2 113-114
+tests/test_background_metrics.py
+  s_2ef0feea0a110d::t_7ee1f53d50a3b2 209
+src/powercontext/server/cli.py
+  s_2ef0feea0a110d::t_5f37c44a7ec98f 897-900,989-996
+tests/test_cli.py
+  s_2ef0feea0a110d::t_7ee1f53d50a3b2 868-869,908-909,999-1000,1175-1176,1201-1202,1225-1226,1245-1246
+  s_2ef0feea0a110d::t_fe70ce62388634 800-812,814-819
+tests/builtin/runtime/test_artifact_processing_config.py
+  s_2ef0feea0a110d::t_7ee1f53d50a3b2 199-200,225
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "650701de6c3fbd5f6ac0bc1c010abb6867bce74e",
+  "prompts": {},
+  "sessions": {
+    "s_2ef0feea0a110d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1a9cf-a4e7-7f63-9c51-1284f7c332e8",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "frf12 <rongfeng.frf@antgroup.com>"
+    }
+  }
+}
