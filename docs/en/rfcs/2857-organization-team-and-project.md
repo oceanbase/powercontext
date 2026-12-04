@@ -96,9 +96,13 @@ PowerContext Server
       +-- Mei ----------------> Personal Scope
 ```
 
+In the first version, each member belongs to at most one team (0 or 1 team); cross-team collaboration is modeled by
+participating in multiple projects.
+
 Dedicated Scopes for teams, projects, and active members are newly allocated through the existing Scope creation flow.
-The first version does not claim existing standalone Scopes, and a Scope can belong to only one entity. A Scope is
-published together with its ownership record; a Scope whose creation is incomplete stays out of all discovery endpoints.
+The first version does not claim existing standalone Scopes, and a Scope can belong to only one entity. An
+organization-managed Scope cannot set `parent_scope_id`. A Scope is published together with its ownership record; a
+Scope whose creation is incomplete stays out of all discovery endpoints.
 
 ## Registration, invitations, and credential rotation
 
@@ -320,9 +324,11 @@ Account
 | Organization member `collaborator` | Participates as an active member and accesses memory according to Scope Access grants. |
 
 In a self-hosted initial setup, the same person can hold both deployment and organization administrator roles; inviting
-another organization administrator grants only the organization role. Accounts created with invitation codes
-authenticate against their credential digest in the shared database. See
-[Server configuration](../docs/operate/configuration.md).
+another organization administrator grants only the organization role. An organization supports multiple administrators:
+an administrator can invite a new administrator directly or promote an existing member via member role editing, and
+hand off administration by having the new administrator demote or remove the previous one (administrators cannot edit
+or remove themselves). Accounts created with invitation codes authenticate against their credential digest in the
+shared database. See [Server configuration](../docs/operate/configuration.md).
 
 ### Organization operations and Scope authorization
 
@@ -397,13 +403,23 @@ already evaluates operation permissions on Scope resources.
 
 # Unresolved questions
 
-- Lifecycle rules for claiming existing standalone Scopes and handling retained personal Scopes after a member leaves
-  the organization.
-- Whether moving teams should proactively clean up old team Scope bindings, and whether demoting an administrator to a
-  collaborator should revoke existing `scope.admin` bindings on managed Scopes.
-- Whether team-scoped management roles beyond organization administrators are needed.
-- Account recovery after complete Bearer token loss, as well as organization session resolution and Scope selection UX
-  for non-Dashboard clients (CLI, Desktop, agent plugins, MCP, and Gateway).
+- **Converting existing standalone Scopes and handling retained personal Scopes.** The first version does not convert
+  existing standalone Scopes into managed Scopes. Conversion requires users to understand existing Scope relationships
+  and introduces parent-child constraints (for example, a child Scope cannot become a top-level managed Scope on its
+  own, or requires its parent Scope to be converted first), which adds substantial complexity. That lifecycle, together
+  with handling retained personal Scopes after a member leaves, is deferred.
+- **Using a managed Scope as a parent of other Scopes.** The first version forbids setting `parent_scope_id` on a
+  managed Scope, while whether other Scopes may reference a managed Scope as their `parent_scope_id`—and how
+  organization ownership and inheritance constraints apply to child Scopes—remains open for follow-up evaluation.
+- **Multi-team membership and team-scoped management roles.** The first version limits each member to 0 or 1 team;
+  supporting multiple teams per member and adding team-scoped management roles beyond organization administrators are
+  left to future work.
+- **Cleanup of residual bindings on team move and demotion.** Whether moving teams should proactively clean up old team
+  Scope bindings, and whether demoting an administrator to a collaborator should revoke existing `scope.admin` bindings
+  on managed Scopes, needs to be settled when refining those flows.
+- **Account-and-password sign-in and non-Dashboard client UX.** A convenient account-and-password authentication system,
+  recovery after complete Bearer token loss, and organization session resolution and default Scope selection for
+  non-Dashboard clients (CLI, Desktop, agent plugins, MCP, and Gateway) are left to future work.
 
 # Future possibilities
 
