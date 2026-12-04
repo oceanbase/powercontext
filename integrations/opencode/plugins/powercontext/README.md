@@ -1,7 +1,7 @@
 # PowerContext for OpenCode
 
-This package is a thin OpenCode 1.x plugin for a running PowerContext Server. It does not embed storage or start the
-Server.
+This package is a thin OpenCode 1.x and 2.x plugin for a running PowerContext Server. It does not embed storage or start
+the Server.
 
 Install it from the matching PowerContext checkout:
 
@@ -15,8 +15,8 @@ For each normal user turn, the plugin recalls bounded project context and indepe
 evidence. Recalled content is inserted transiently before model dispatch and is labelled as untrusted history. It is
 not persisted into the OpenCode transcript. Curated `pc_*` tools expose Memory, Handoff, Experience, Skill, and
 read-only Candidate operations. OpenCode asks before a named durable mutation: the plugin sets OpenCode's
-`powercontext` permission to `ask`, and a `permission` rule you configure that matches it, including `*`, takes
-precedence.
+`powercontext` permission to `ask`, and a rule you configure that matches it, including `*`, takes precedence. In
+OpenCode 1 that rule lives in `permission`; in OpenCode 2 it is an entry of the ordered `permissions` list.
 
 The package also installs a TUI plugin. Run `/pc` in interactive OpenCode to open the PowerContext command prompt,
 then use the same subcommands as the DSH plugin: `doctor`, `search`, `remember`, `flush`, `review`, `stats`,
@@ -56,6 +56,10 @@ traffic goes through the PowerContext gateway, which prepares and injects contex
 no preparation request, adds no context, and does not offer the `pc_prepare_context` tool. Also set
 `POWERCONTEXT_OPENCODE_GATEWAY_PROVIDER` to the OpenCode provider that points at the gateway; while recall is off, its
 model requests carry the Session's Scope as `X-PowerContext-Scope-ID`, and requests to other providers carry none. A
-Scope whose ID the header cannot carry is left out with a warning, so the gateway uses its default Scope.
+Scope whose ID the header cannot carry is left out, so the gateway uses its default Scope; under OpenCode 1 the plugin
+logs a warning once per Session.
 
-OpenCode 1.18.21 or newer in the 1.x line is required. Server failures are fail-open and never block normal work.
+OpenCode 1.18.21 or newer in the 1.x line, or OpenCode 2.4.1 or newer in the 2.x line, is required. OpenCode 2 runs
+the server entrypoint in its background service, so set the same variables for the service with
+`opencode service set env NAME VALUE` and stop the service to apply them. Server failures are fail-open and never
+block normal work.

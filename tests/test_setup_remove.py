@@ -511,6 +511,110 @@ def test_opencode_remove_keeps_user_tui_entries_and_deletes_its_checkout(
     assert "opencode" not in _saved_hosts(client_config)
 
 
+def _migrate_to_opencode_2(config: Path) -> str:
+    """Copy the tui.json plugin entries into cli.json, as OpenCode 2's first start does."""
+    import powercontext.cli.opencode as opencode_cli
+
+    entries = json.loads(opencode_cli._strip_jsonc((config / "tui.json").read_text(encoding="utf-8")))["plugin"]
+    text = f'{{\n  // migrated by OpenCode\n  "plugins": {json.dumps(["@mem9/opencode", *entries])},\n}}\n'
+    (config / "cli.json").write_text(text, encoding="utf-8")
+    return text
+
+
+def test_opencode_2_setup_and_removal_leave_no_checkout_or_tui_entry(
+    tmp_path: Path, monkeypatch, client_config: Path
+) -> None:
+    import powercontext.cli.opencode as opencode_cli
+
+    config = tmp_path / "config"
+    config.mkdir()
+    monkeypatch.setattr(git_source, "clone_github_source", lambda _source, _ref, target: write_opencode_plugin(target))
+    _patch_opencode_runtime(tmp_path, monkeypatch, tmp_path / "unused", config, "1.19.6")
+    first = install_plugin("opencode", source="oceanbase/powercontext", ref="master")
+    old_checkout = git_source.linked_checkout(Path(first["plugin_path"]))
+    assert old_checkout is not None
+    assert old_checkout.is_dir()
+    _migrate_to_opencode_2(config)
+
+    _patch_opencode_runtime(tmp_path, monkeypatch, tmp_path / "unused", config, "2.4.1")
+    install_plugin("opencode", source="oceanbase/powercontext", ref="master")
+
+    # The copies in the plugin directory are all OpenCode 2 loads, so no checkout stays behind.
+    assert not old_checkout.exists()
+    assert list((tmp_path / "data" / "checkouts").iterdir()) == []
+    assert (config / "plugins" / "powercontext-opencode" / "tui.js").is_file()
+    assert json.loads(opencode_cli._strip_jsonc((config / "cli.json").read_text(encoding="utf-8"))) == {
+        "plugins": ["@mem9/opencode"]
+    }
+    assert "plugin" not in json.loads((config / "tui.json").read_text(encoding="utf-8"))
+
+    code, payload = _remove("opencode")
+
+    assert code == 0
+    assert payload["hosts"]["opencode"]["removal"] == "removed"
+    assert list((config / "plugins").iterdir()) == []
+    assert not (config / "skills" / "powercontext-project-context").exists()
+    assert "// migrated by OpenCode" in (config / "cli.json").read_text(encoding="utf-8")
+    assert "opencode" not in _saved_hosts(client_config)
+
+
+def test_opencode_2_setup_reports_a_checkout_it_keeps_for_another_agent(
+    tmp_path: Path, monkeypatch, client_config: Path, server_checks
+) -> None:
+    config = tmp_path / "config"
+    config.mkdir()
+    monkeypatch.setattr(git_source, "clone_github_source", lambda _source, _ref, target: write_opencode_plugin(target))
+    _patch_opencode_runtime(tmp_path, monkeypatch, tmp_path / "unused", config, "1.19.6")
+    first = install_plugin("opencode", source="oceanbase/powercontext", ref="master")
+    checkout = git_source.linked_checkout(Path(first["plugin_path"]))
+    assert checkout is not None
+    # DSH was set up with --source pointing into OpenCode 1's checkout.
+    plugin = checkout / "integrations" / "dsh" / "plugins" / "powercontext"
+    plugin.mkdir(parents=True)
+    _dsh_profiles(monkeypatch, tmp_path / "dsh", {"web": {"powercontext-dsh": plugin}})
+    _patch_opencode_runtime(tmp_path, monkeypatch, tmp_path / "unused", config, "2.4.1")
+
+    result = CliRunner().invoke(
+        create_cli([setup_app]), ["setup", "opencode", "--source", "oceanbase/powercontext", "--ref", "master"]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert plugin.is_dir()
+    assert (
+        f"  note: Kept the source checkout {checkout} because it is still linked from DSH profile web."
+        in result.output.splitlines()
+    )
+
+
+def test_opencode_removal_after_an_upgrade_to_opencode_2_drops_migrated_entries(
+    tmp_path: Path, monkeypatch, client_config: Path
+) -> None:
+    import powercontext.cli.opencode as opencode_cli
+
+    config = tmp_path / "config"
+    config.mkdir()
+    monkeypatch.setattr(git_source, "clone_github_source", lambda _source, _ref, target: write_opencode_plugin(target))
+    _patch_opencode_runtime(tmp_path, monkeypatch, tmp_path / "unused", config, "1.19.6")
+    result = install_plugin("opencode", source="oceanbase/powercontext", ref="master")
+    checkout = git_source.linked_checkout(Path(result["plugin_path"]))
+    assert checkout is not None
+    _migrate_to_opencode_2(config)
+    _patch_opencode_runtime(tmp_path, monkeypatch, tmp_path / "unused", config, "2.4.1")
+
+    code, payload = _remove("opencode")
+
+    assert code == 0
+    assert payload["hosts"]["opencode"]["removal"] == "removed"
+    removed = payload["hosts"]["opencode"]["result"]["removed"]
+    assert f"{config / 'tui.json'} plugin" in removed
+    assert f"{config / 'cli.json'} plugins" in removed
+    assert not (config / "plugins" / "powercontext-opencode.js").exists()
+    text = (config / "cli.json").read_text(encoding="utf-8")
+    assert "// migrated by OpenCode" in text
+    assert json.loads(opencode_cli._strip_jsonc(text)) == {"plugins": ["@mem9/opencode"]}
+    assert not checkout.exists()
+
+
 class _FakeClaude:
     """Model the plugin state that the Claude Code CLI keeps, failing like it does on missing entries."""
 
