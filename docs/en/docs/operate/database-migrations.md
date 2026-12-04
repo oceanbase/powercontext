@@ -504,6 +504,13 @@ OceanBase maintenance must be able to read the tenant ID, cluster ID, and tenant
 `effective_tenant_id()`, `oceanbase.GV$OB_PARAMETERS`, and `oceanbase.DBA_OB_TENANTS`. Unavailable permissions or incomplete
 identity return `target_identity_unavailable`; a proxy hostname is not used as a substitute database identity.
 
+### Embedded seekdb storage format
+
+When replaying historical DDL, new tables and indexes use the engine defaults for physical storage and the default SPACE full-text configuration.
+The native migration checks still verify tokenization, index definitions and vector parameters. Embedded seekdb 1.4.0 and 1.4.1 use different
+on-disk formats. To move an existing database between them, export it with the matching engine
+and restore it into a fresh directory with the target engine. For a new deployment, start with an empty directory.
+
 ### Standalone seekdb server
 
 A standalone seekdb server is not a new storage kind. It connects through the existing `oceanbase` kind with a

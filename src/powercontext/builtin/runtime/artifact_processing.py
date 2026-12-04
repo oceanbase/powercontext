@@ -105,6 +105,8 @@ _RETRY_STATE_LIMIT = 1000
 _CHANNEL_QUEUE_LIMIT = _DISCOVERY_PAGE_SIZE // 2
 _DISCOVERY_PAGE_DELAY_SECONDS = 0.01
 _DISCOVERY_TIMEOUT_SECONDS = 2.0
+_DISCOVERY_DEGRADE_THRESHOLD = 3
+_DISCOVERY_RECOVER_THRESHOLD = 2
 _SPAWN_SIGTERM_GRACE_SECONDS = 1.0
 _WORKER_SHUTDOWN_TIMEOUT_SECONDS = 5.0
 ProcessingKey = tuple[str, str]
@@ -497,6 +499,8 @@ class _FamilyState:
     overflow_not_before: float = 0.0
     blocked_rescan_at: float | None = None
     degraded: bool = False
+    discovery_consecutive_failures: int = 0
+    discovery_consecutive_successes: int = 0
     completed: int = 0
     failed: int = 0
     timeouts: int = 0
@@ -887,41 +891,58 @@ class ArtifactProcessingSupervisor:
                 state.discovery_pending = True
             # Reserve fresh admission before retries can occupy a newly freed
             # Worker. FIFO ready order then shares execution between channels.
-            discoverable = (
-                len(state.running) < state.binding.max_workers
-                and self._fresh_capacity(state) > 0
-                and now >= max(state.next_discovery_at, state.overflow_not_before)
-            )
-            if discoverable:
-                discovery_outcome = "success"
-                try:
-                    async with asyncio.timeout(_DISCOVERY_TIMEOUT_SECONDS):
-                        await self._discover(state)
-                    state.degraded = False
-                    state.discovered_at = time.time()
-                except ArtifactProcessingLeadershipLostError:
-                    discovery_outcome = "leadership_lost"
-                    raise
-                except asyncio.CancelledError:
-                    discovery_outcome = "cancelled"
-                    raise
-                except Exception as error:
-                    discovery_outcome = "failure"
-                    state.degraded = True
-                    state.next_discovery_at = now + self._tick
-                    self._record_failure(state, error, "scope_discovery")
-                    self._log_failure(state, None, error, "scope_discovery")
-                finally:
-                    state.discovery_seconds = asyncio.get_running_loop().time() - now
-                    with suppress(Exception):
-                        state.discovery_durations.record(discovery_outcome, state.discovery_seconds)
+            discovery_deadline = self._discovery_deadline(state)
+            discovery_succeeded = False
+            if discovery_deadline is not None and now >= discovery_deadline:
+                discovery_succeeded = await self._discover_with_health(state, now)
             await self._observe_pending_requests(state)
             await self._activate_retries(state)
             await self._dispatch(state)
+            if state.degraded and state.discovery_consecutive_successes > 0:
+                if not self._has_discovery_capacity(state):
+                    state.degraded = False
+                    state.discovery_consecutive_successes = 0
+                elif discovery_succeeded:
+                    state.next_discovery_at = max(state.next_discovery_at, now + self._tick)
             retained = state.queued | state.running.keys() | state.retries.keys()
             state.pending_observed = {
                 key: observed for key, observed in state.pending_observed.items() if key in retained
             }
+
+    async def _discover_with_health(self, state: _FamilyState, started_at: float) -> bool:
+        outcome = "success"
+        try:
+            async with asyncio.timeout(_DISCOVERY_TIMEOUT_SECONDS):
+                await self._discover(state)
+        except ArtifactProcessingLeadershipLostError:
+            outcome = "leadership_lost"
+            raise
+        except asyncio.CancelledError:
+            outcome = "cancelled"
+            raise
+        except Exception as error:
+            outcome = "failure"
+            state.discovery_consecutive_failures += 1
+            state.discovery_consecutive_successes = 0
+            if state.discovery_consecutive_failures >= _DISCOVERY_DEGRADE_THRESHOLD:
+                state.degraded = True
+            state.next_discovery_at = started_at + self._tick
+            self._record_failure(state, error, "scope_discovery")
+            self._log_failure(state, None, error, "scope_discovery")
+            return False
+        else:
+            state.discovery_consecutive_failures = 0
+            if state.degraded:
+                state.discovery_consecutive_successes += 1
+                if state.discovery_consecutive_successes >= _DISCOVERY_RECOVER_THRESHOLD:
+                    state.degraded = False
+                    state.discovery_consecutive_successes = 0
+            state.discovered_at = time.time()
+            return True
+        finally:
+            state.discovery_seconds = asyncio.get_running_loop().time() - started_at
+            with suppress(Exception):
+                state.discovery_durations.record(outcome, state.discovery_seconds)
 
     async def _observe_pending_requests(self, state: _FamilyState) -> None:
         # Independent of worker capacity: a stalled worker must not freeze the
@@ -1761,6 +1782,10 @@ class ArtifactProcessingSupervisor:
             state.requested_after = state.scan_after = state.scan_generation = 0
             state.scan_in_progress = False
             state.discovery_pending = True
+            state.next_discovery_at = 0
+            state.degraded = False
+            state.discovery_consecutive_failures = 0
+            state.discovery_consecutive_successes = 0
 
     async def _reap_unconfirmed_exits(self) -> None:
         for handle in tuple(self._unreaped):
@@ -1775,6 +1800,26 @@ class ArtifactProcessingSupervisor:
         if self._fence is None or self._lease_lost:
             raise ArtifactProcessingLeadershipLostError(self._supervisor_group, self.holder_id, 0)
         return self._fence
+
+    def _has_discovery_capacity(self, state: _FamilyState) -> bool:
+        return len(state.running) < state.binding.max_workers and self._fresh_capacity(state) > 0
+
+    def _discovery_deadline(self, state: _FamilyState) -> float | None:
+        if not self._has_discovery_capacity(state):
+            return None
+        gate = max(state.next_discovery_at, state.overflow_not_before)
+        if (
+            self._lease_mode == "oceanbase"
+            or state.discovery_pending
+            or state.scan_in_progress
+            or not state.reconcile_complete
+            or state.discovery_consecutive_failures > 0
+            or state.degraded
+        ):
+            return gate
+        if state.next_schedule_at is not None:
+            return max(gate, state.next_schedule_at)
+        return None
 
     def _next_wake_seconds(self) -> float | None:
         if self._fence is None or self._lease_mode == "oceanbase":
@@ -1792,13 +1837,8 @@ class ArtifactProcessingSupervisor:
             )
             if state.blocked_rescan_at is not None:
                 deadlines.append(state.blocked_rescan_at)
-            if state.overflow_not_before > now:
-                deadlines.append(state.overflow_not_before)
-                continue
-            if state.next_schedule_at is not None:
-                deadlines.append(state.next_schedule_at)
-            if state.discovery_pending or state.scan_in_progress or not state.reconcile_complete or state.degraded:
-                deadlines.append(max(now, state.next_discovery_at))
+            if (discovery_deadline := self._discovery_deadline(state)) is not None:
+                deadlines.append(discovery_deadline)
         return None if not deadlines else max(0.001, min(deadlines) - now)
 
     def _record_failure(
@@ -1832,11 +1872,16 @@ class ArtifactProcessingSupervisor:
             else safe_classify_processing_error(error)
         )
         with suppress(Exception):
-            if not cancelled and not allow_processing_failure_log(
-                "",
-                "artifact_processing.failed",
-                _worker_error_code(error),
-                None if diagnostics is None else diagnostics.reason,
+            # Discovery is already paced by the scheduler; report every failed pass.
+            if (
+                not cancelled
+                and stage != "scope_discovery"
+                and not allow_processing_failure_log(
+                    "",
+                    "artifact_processing.failed",
+                    _worker_error_code(error),
+                    None if diagnostics is None else diagnostics.reason,
+                )
             ):
                 return
         log_safely(
