@@ -1742,7 +1742,10 @@ function SavedService({
   return (
     <>
       {confirmation}
-      <section className="service-connection remote-service-item">
+      <section
+        className="service-connection remote-service-item"
+        aria-label={displayName}
+      >
         <ServiceHeader
           name={displayName}
           actions={
