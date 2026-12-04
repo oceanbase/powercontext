@@ -125,6 +125,7 @@ pub fn compose_triage_prompt(context: TriageContext<'_>) -> String {
         "Print exactly one JSON object and nothing else:".to_string(),
         String::new(),
         "- Write the text of a value without double quotes inside it; a quote inside the text breaks the object.".to_string(),
+        "- Write an identifier that contains an underscore inside backticks, so the chat shows it as written.".to_string(),
         String::new(),
         "```json".to_string(),
         "{".to_string(),
