@@ -1,0 +1,118 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The messages that wait to go out.
+//!
+//! A message is queued before it is sent and stays queued until it is, so a delivery that failed is
+//! retried by the next round instead of being lost. The queue is on disk for the same reason the
+//! domain is: a process that restarts still owes the answer.
+
+use std::path::{Path, PathBuf};
+
+use crate::kernel::contracts::{DeliveryMessage, DeliveryStatus, Mailbox};
+use crate::kernel::failure::{CoreError, CoreResult};
+use crate::kernel::keys::key;
+
+/// The mailbox of one installation.
+pub struct FileMailbox {
+    root: PathBuf,
+}
+
+impl FileMailbox {
+    pub fn new(state_dir: &Path) -> Self {
+        let supervisor = state_dir.join("supervisor");
+        let current = supervisor.join("mailbox");
+        Self { root: current }
+    }
+
+    fn pending_dir(&self) -> PathBuf {
+        self.root.join("pending")
+    }
+
+    fn sent_dir(&self) -> PathBuf {
+        self.root.join("sent")
+    }
+
+    fn file(&self, dir: PathBuf, id: &str) -> PathBuf {
+        dir.join(format!("{}.json", key(&["mailbox", id])))
+    }
+
+    /// The messages that wait to go out, oldest first.
+    pub fn pending(&self) -> CoreResult<Vec<DeliveryMessage>> {
+        let dir = self.pending_dir();
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => {
+                return Err(CoreError::new("mailbox_read").with("error", error.to_string()))
+            }
+        };
+        let mut messages = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|value| value.to_str()) != Some("json") {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            if let Ok(message) = serde_json::from_str::<DeliveryMessage>(&text) {
+                messages.push(message);
+            }
+        }
+        messages.sort_by(|left, right| left.id.cmp(&right.id));
+        Ok(messages)
+    }
+
+    /// Record that a message went out, so it is not sent again.
+    pub fn mark_sent(&self, id: &str) -> CoreResult<()> {
+        let dir = self.sent_dir();
+        std::fs::create_dir_all(&dir)
+            .map_err(|error| CoreError::new("mailbox_write").with("error", error.to_string()))?;
+        crate::runtime_state::atomic_write(&self.file(dir, id), id.as_bytes())
+            .map_err(|error| CoreError::new("mailbox_write").with("error", error.to_string()))
+    }
+}
+
+impl Mailbox for FileMailbox {
+    fn send(&self, message: DeliveryMessage) {
+        let dir = self.pending_dir();
+        if std::fs::create_dir_all(&dir).is_err() {
+            return;
+        }
+        let path = self.file(dir, &message.id);
+        if path.exists() {
+            return;
+        }
+        let Ok(bytes) = serde_json::to_vec_pretty(&message) else {
+            return;
+        };
+        let _ = crate::runtime_state::atomic_write(&path, &bytes);
+    }
+
+    fn status(&self, id: &str) -> Option<DeliveryStatus> {
+        if self.file(self.pending_dir(), id).exists() {
+            return Some(DeliveryStatus::Pending);
+        }
+        if self.file(self.sent_dir(), id).exists() {
+            return Some(DeliveryStatus::Sent);
+        }
+        None
+    }
+
+    fn withdraw(&self, id: &str) {
+        let path = self.file(self.pending_dir(), id);
+        let _ = std::fs::remove_file(path);
+    }
+}
