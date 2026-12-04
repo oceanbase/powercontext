@@ -184,35 +184,45 @@ pub async fn prepare(
     }
 
     let branch = branch_name(branch_prefix, title, case_id);
-    if branch_exists(checkout, &branch).await? {
-        bail!(
-            "branch {branch} already exists but has no pc-mate worktree record; refusing to reuse it"
-        );
+    // The branch name carries a hash of the case id, so it names this case alone. A removal that
+    // kept the branch leaves it behind, and the case continues on it rather than being blocked.
+    let reuse_branch = branch_exists(checkout, &branch).await?;
+    if reuse_branch && branch_checked_out(checkout, &branch).await? {
+        bail!("branch {branch} is checked out in another worktree; refusing to reuse it");
     }
-    // A branch this installation pushed before belongs to the same work_item: a re-check of that
-    // work_item continues from what it pushed, so the next push is a fast-forward and not a second
-    // history of the same work.
-    let base = match remote_head(checkout, remote, &branch).await? {
-        Some(head) => head,
-        None => resolve_base(checkout, base_branch).await?,
+    let base = if reuse_branch {
+        branch_tip(checkout, &branch).await?
+    } else {
+        // A branch this installation pushed before belongs to the same work_item: a re-check of that
+        // work_item continues from what it pushed, so the next push is a fast-forward and not a
+        // second history of the same work.
+        match remote_head(checkout, remote, &branch).await? {
+            Some(head) => head,
+            None => resolve_base(checkout, base_branch).await?,
+        }
     };
 
     if let Some(parent) = directory.parent() {
         std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
     }
-    git_checked(
-        checkout,
-        &[
+    let add = if reuse_branch {
+        vec![
+            "worktree".to_string(),
+            "add".to_string(),
+            directory.to_string_lossy().into_owned(),
+            branch.clone(),
+        ]
+    } else {
+        vec![
             "worktree".to_string(),
             "add".to_string(),
             "-b".to_string(),
             branch.clone(),
             directory.to_string_lossy().into_owned(),
             base.clone(),
-        ],
-    )
-    .await
-    .inspect_err(|_| {
+        ]
+    };
+    git_checked(checkout, &add).await.inspect_err(|_| {
         // A failed `worktree add` can leave a registration behind; prune it so a retry starts clean.
         let _ = std::process::Command::new("git")
             .arg("-C")
@@ -381,21 +391,37 @@ pub async fn cleanup(
 ) -> Result<CleanupOutcome> {
     let record =
         load(state_dir, case_id)?.with_context(|| format!("no worktree record for {case_id}"))?;
-    let directory = std::fs::canonicalize(&record.directory)
-        .with_context(|| format!("resolve worktree {}", record.directory.display()))?;
+    let recorded = record.directory.clone();
+    // A worktree whose directory was deleted by hand must still be removable: the documented
+    // recovery (`pc-mate worktree remove <case>`) is the way to clear such a record, so failing
+    // here would leave the case blocked with no way out. Canonicalization of a missing directory
+    // fails, so the containment check falls back to the recorded path.
+    let directory_missing = !recorded.exists();
+    let canonical_directory = std::fs::canonicalize(&recorded).ok();
     let checkout_canonical = std::fs::canonicalize(checkout)
         .with_context(|| format!("resolve checkout {}", checkout.display()))?;
-    let root = std::fs::canonicalize(work_root(state_dir))
-        .with_context(|| format!("resolve {}", work_root(state_dir).display()))?;
-    if directory == checkout_canonical || !directory.starts_with(&root) {
+    let work_root_path = work_root(state_dir);
+    let canonical_root = std::fs::canonicalize(&work_root_path).ok();
+    let inside_work_root = match (&canonical_root, &canonical_directory) {
+        (Some(root), Some(directory)) => directory.starts_with(root),
+        _ => recorded.starts_with(&work_root_path),
+    };
+    let is_checkout = canonical_directory.as_deref() == Some(checkout_canonical.as_path())
+        || recorded == checkout;
+    if is_checkout || !inside_work_root {
         bail!(
             "refusing to remove {}: it is not under {}",
-            record.directory.display(),
-            work_root(state_dir).display()
+            recorded.display(),
+            work_root_path.display()
         );
     }
 
-    let saved_uncommitted_patch = save_uncommitted(&record, state_dir).await?;
+    let saved_uncommitted_patch = if directory_missing {
+        // There is no directory left to hold uncommitted work.
+        None
+    } else {
+        save_uncommitted(&record, state_dir).await?
+    };
     let pushed = if options.push {
         push_branch(
             checkout,
@@ -408,16 +434,20 @@ pub async fn cleanup(
     } else {
         false
     };
-    git_checked(
-        checkout,
-        &[
-            "worktree".to_string(),
-            "remove".to_string(),
-            "--force".to_string(),
-            record.directory.to_string_lossy().into_owned(),
-        ],
-    )
-    .await?;
+    if !directory_missing {
+        git_checked(
+            checkout,
+            &[
+                "worktree".to_string(),
+                "remove".to_string(),
+                "--force".to_string(),
+                recorded.to_string_lossy().into_owned(),
+            ],
+        )
+        .await?;
+    }
+    // A directory that is gone leaves a registration behind; pruning it lets the case be
+    // prepared again.
     git_checked(checkout, &["worktree".to_string(), "prune".to_string()]).await?;
 
     let mut deleted_branch = false;
@@ -506,6 +536,31 @@ async fn branch_exists(checkout: &Path, branch: &str) -> Result<bool> {
     .await
     .context("check local branch")?;
     Ok(output.success())
+}
+
+/// The commit a local branch points at.
+async fn branch_tip(checkout: &Path, branch: &str) -> Result<String> {
+    let output = git_checked(
+        checkout,
+        &["rev-parse".to_string(), format!("refs/heads/{branch}")],
+    )
+    .await?;
+    Ok(output.trim().to_string())
+}
+
+/// Whether one of the repository's worktrees holds this branch.
+async fn branch_checked_out(checkout: &Path, branch: &str) -> Result<bool> {
+    let output = git_checked(
+        checkout,
+        &[
+            "worktree".to_string(),
+            "list".to_string(),
+            "--porcelain".to_string(),
+        ],
+    )
+    .await?;
+    let expected = format!("branch refs/heads/{branch}");
+    Ok(output.lines().any(|line| line.trim() == expected))
 }
 
 /// The commit a remote branch points at, when it has one.
@@ -975,6 +1030,80 @@ mod tests {
         let error = remove(&repo, &state, "CASE-aaa", false)
             .await
             .expect_err("the checkout is not cleanup's to remove");
+        assert!(
+            format!("{error:#}").contains("refusing to remove"),
+            "{error:#}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_worktree_whose_directory_was_deleted_can_be_removed_and_prepared_again() {
+        if !git_available() {
+            return;
+        }
+        let (temp, repo) = seed_repository();
+        let state = temp.path().join("state");
+        let record = prepare(
+            &repo,
+            &state,
+            "CASE-aaa",
+            "Fix startup",
+            "pc-mate/",
+            None,
+            "origin",
+        )
+        .await
+        .unwrap();
+
+        // The directory is gone, but the registration and the record are not.
+        std::fs::remove_dir_all(&record.directory).unwrap();
+
+        let outcome = remove(&repo, &state, "CASE-aaa", false).await.unwrap();
+        assert!(outcome.saved_uncommitted_patch.is_none());
+        assert!(load(&state, "CASE-aaa").unwrap().is_none());
+
+        // The case is not blocked any more: it can be prepared again on its own branch.
+        let again = prepare(
+            &repo,
+            &state,
+            "CASE-aaa",
+            "Fix startup",
+            "pc-mate/",
+            None,
+            "origin",
+        )
+        .await
+        .unwrap();
+        assert_eq!(again.branch, record.branch);
+        assert!(again.directory.is_dir());
+        assert_eq!(stripped_status(&repo), "");
+    }
+
+    #[tokio::test]
+    async fn a_missing_directory_outside_the_installation_work_directory_is_still_refused() {
+        if !git_available() {
+            return;
+        }
+        let (temp, repo) = seed_repository();
+        let state = temp.path().join("state");
+        let record = prepare(
+            &repo,
+            &state,
+            "CASE-aaa",
+            "Fix startup",
+            "pc-mate/",
+            None,
+            "origin",
+        )
+        .await
+        .unwrap();
+        let mut forged = record.clone();
+        forged.directory = state.join("somewhere-else");
+        write_record(&state, &forged).unwrap();
+
+        let error = remove(&repo, &state, "CASE-aaa", false)
+            .await
+            .expect_err("a path outside the work directory is not cleanup's to remove");
         assert!(
             format!("{error:#}").contains("refusing to remove"),
             "{error:#}"

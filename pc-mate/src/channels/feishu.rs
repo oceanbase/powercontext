@@ -392,14 +392,17 @@ pub fn parse_event(value: &Value, config: &FeishuConfig) -> Option<InboundEvent>
             (!config.bot_id.is_empty() && id.eq_ignore_ascii_case(&config.bot_id))
                 || (!config.app_id.is_empty() && id.eq_ignore_ascii_case(&config.app_id))
         });
-    // Some event transports (notably `lark-cli event consume`) flatten the callback and drop the
-    // structured `mentions` array. Fall back to the configured display name in the rendered text;
-    // it is still an explicit @-address, so this does not widen ingestion to unaddressed messages.
-    let addressed_by_display_name = bot_identity
-        && !config.bot_name.trim().is_empty()
-        && raw
-            .to_ascii_lowercase()
-            .contains(&format!("@{}", config.bot_name.trim().to_ascii_lowercase()));
+    // Structured mention metadata is authoritative when the transport sends it: a mention that
+    // identifies another user means the message was addressed to that user, not to this bot. Some
+    // transports (notably `lark-cli event consume`) flatten the callback and drop the `mentions`
+    // array, and only for those is the configured display name the evidence. The name must stand
+    // alone in the text, so `@ClawBotHelper` is not read as a mention of `ClawBot`.
+    let display_mention = if mentions.is_empty() {
+        find_exact_mention(&raw, config.bot_name.trim())
+    } else {
+        None
+    };
+    let addressed_by_display_name = bot_identity && display_mention.is_some();
     // RFC 2919 L92 excludes full group ingestion. There is no switch to widen this: an unaddressed
     // message in a group is not a trigger, and the only ways in are a mention or a direct message.
     if !direct && !mentioned && !addressed_by_display_name && !approval_chat {
@@ -432,12 +435,11 @@ pub fn parse_event(value: &Value, config: &FeishuConfig) -> Option<InboundEvent>
         }
         text
     });
-    // Flattened events have no structured mention to strip, so remove the leading @Name here.
-    let command = if addressed_by_display_name && !mentioned {
-        command
-            .replacen(&format!("@{}", config.bot_name.trim()), "", 1)
-            .trim_start()
-            .to_string()
+    // Flattened events have no structured mention to strip, so the exact text mention goes here.
+    let command = if let Some((start, end)) = display_mention {
+        let mut text = command.to_string();
+        text.replace_range(start..end, "");
+        text.trim_start().to_string()
     } else {
         command
     };
@@ -462,15 +464,18 @@ pub fn parse_event(value: &Value, config: &FeishuConfig) -> Option<InboundEvent>
         return None;
     }
     if !direct {
-        let lower = text.to_ascii_lowercase();
+        // A mention that carries no id cannot be resolved to a user, so its name is the only
+        // evidence available; a mention that identifies another user is evidence against.
         let addressed_by_mention_name = bot_identity
             && mentions.iter().any(|mention| {
+                if is_bot_mention(mention, config, bot_identity) || mention_id(mention).is_some() {
+                    return false;
+                }
                 mention
                     .get("name")
                     .and_then(Value::as_str)
                     .map(|name| {
-                        let name = name.to_ascii_lowercase();
-                        lower.contains(&format!("@{name}"))
+                        !name.trim().is_empty() && find_exact_mention(&text, name).is_some()
                     })
                     .unwrap_or(false)
             });
@@ -527,6 +532,57 @@ fn is_bot_mention(mention: &Value, config: &FeishuConfig, bot_identity: bool) ->
     let id = mention_id(mention).unwrap_or("");
     (!config.bot_id.is_empty() && id.eq_ignore_ascii_case(&config.bot_id))
         || (!config.app_id.is_empty() && id.eq_ignore_ascii_case(&config.app_id))
+}
+
+/// The byte range of an exact `@name` mention in the text.
+///
+/// The name has to stand alone: a longer word that starts with the name (`@ClawBotHelper`) is not
+/// a mention of `ClawBot`, and a name inside a word (`mail@ClawBot`) is not a mention either.
+fn find_exact_mention(text: &str, name: &str) -> Option<(usize, usize)> {
+    let name = name.trim();
+    if name.is_empty() {
+        return None;
+    }
+    let expected: Vec<char> = name.chars().flat_map(char::to_lowercase).collect();
+    let name_length = name.chars().count();
+    if expected.is_empty() {
+        return None;
+    }
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    for (index, (offset, ch)) in chars.iter().enumerate() {
+        if *ch != '@' {
+            continue;
+        }
+        if index > 0 && is_name_char(chars[index - 1].1) {
+            continue;
+        }
+        let rest: Vec<char> = chars[index + 1..]
+            .iter()
+            .flat_map(|(_, ch)| ch.to_lowercase())
+            .collect();
+        if rest.len() < expected.len() || rest[..expected.len()] != expected[..] {
+            continue;
+        }
+        let after = index + 1 + name_length;
+        if chars
+            .get(after)
+            .map(|(_, ch)| is_name_char(*ch))
+            .unwrap_or(false)
+        {
+            continue;
+        }
+        let end = chars
+            .get(after)
+            .map(|(offset, _)| *offset)
+            .unwrap_or(text.len());
+        return Some((*offset, end));
+    }
+    None
+}
+
+/// Whether a character can continue a name.
+fn is_name_char(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || ch == '_' || ch == '-'
 }
 
 fn mention_id(mention: &Value) -> Option<&str> {
@@ -597,6 +653,47 @@ mod tests {
         let trigger = parse_event(&event, &config).unwrap();
         assert_eq!(trigger.command_text(), "hello");
         assert!(trigger.addressed);
+    }
+
+    #[test]
+    fn a_display_name_that_continues_into_another_word_is_not_a_mention() {
+        let mut config = config();
+        config.bot_name = "ClawBot".into();
+        let event = serde_json::json!({
+            "type": "im.message.receive_v1",
+            "chat_id": "oc_team",
+            "chat_type": "group",
+            "message_type": "text",
+            "message_id": "om_prefix",
+            "sender_id": "ou_alice",
+            "content": "@ClawBotHelper hello",
+            "create_time": "1790000000000"
+        });
+        assert!(
+            parse_event(&event, &config).is_none(),
+            "a longer name that starts with the bot name is not a mention of it"
+        );
+    }
+
+    #[test]
+    fn a_structured_mention_of_another_user_is_not_a_mention_of_the_bot() {
+        let mut config = config();
+        config.bot_name = "ClawBot".into();
+        let event = serde_json::json!({
+            "type": "im.message.receive_v1",
+            "chat_id": "oc_team",
+            "chat_type": "group",
+            "message_type": "text",
+            "message_id": "om_other",
+            "sender_id": "ou_alice",
+            "content": "@ClawBot hello",
+            "mentions": [{"id": "ou_other", "name": "ClawBot"}],
+            "create_time": "1790000000000"
+        });
+        assert!(
+            parse_event(&event, &config).is_none(),
+            "structured mention metadata that names another user wins over the display name"
+        );
     }
 
     #[test]

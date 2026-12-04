@@ -422,7 +422,10 @@ See `settings.example.yaml`. The important switches are:
 - `feishu.botName`: the bot display name, for example `ClawBot`. Some event
   transports flatten the callback and drop the structured `mentions` array. When
   this is set, a group message that addresses the bot by name is still accepted
-  as an explicit `@` mention.
+  as an explicit `@` mention. The fallback is used only when the transport sent
+  no structured mention at all, and the name has to stand alone: `@ClawBotHelper`
+  is not a mention of `ClawBot`, and a structured mention of another user is
+  never read as a mention of the bot.
 - `feishu.approvalChat`: the private chat that receives exact write requests.
   Its messages are accepted without an `@` mention, so the approval command is
   not lost when the group does not address the bot.
@@ -457,7 +460,7 @@ holds. The local branch survives unless `--delete-branch` is given.
 
 ## Verification status
 
-Local Linux, Rust `1.95.0`: 191 unit tests and 6 CLI tests pass.
+Local Linux, Rust `1.95.0`: 195 unit tests and 6 CLI tests pass.
 
 ```text
 cargo test --locked --manifest-path pc-mate/Cargo.toml
@@ -465,7 +468,7 @@ cargo fmt --manifest-path pc-mate/Cargo.toml --all --check
 cargo clippy --locked --manifest-path pc-mate/Cargo.toml --all-targets -- -D warnings
 ```
 
-On Windows, 187 tests pass and one fails:
+On Windows, 191 tests pass and one fails:
 `channels::github::tests::polling_a_changed_issue_keeps_unseen_human_comments_across_pages`
 cannot open its loopback listener in this environment; the same test fails on
 the PR's base commit, so it is not caused by this change. The hosted

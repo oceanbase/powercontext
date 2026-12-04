@@ -265,7 +265,10 @@ impl PowerContextClient {
             "scope_id": self.memory_scope_id,
             "query": fit_bytes(query, MEMORY_TEXT_MAX_BYTES),
             "limit": limit.clamp(1, 50),
-            "mode": "text",
+            // The Server accepts `auto`, `fts`, `vector` and `hybrid`. A lesson is a short rule, so
+            // lexical matching is the mode that finds it; `text` is not a mode and the request is
+            // rejected with 422, which would turn every search into an empty result.
+            "mode": "fts",
         })
     }
 }
@@ -446,7 +449,8 @@ mod tests {
         assert_eq!(body["scope_id"], "scope-memory");
         assert_eq!(body["query"], "startup flag");
         assert_eq!(body["limit"], 50);
-        assert_eq!(body["mode"], "text");
+        // `text` is not a search mode the Server accepts; `fts` is the lexical one.
+        assert_eq!(body["mode"], "fts");
         std::env::remove_var("PC_MATE_TEST_MEMORY_SEARCH");
     }
 
