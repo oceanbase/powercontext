@@ -582,10 +582,13 @@ export function ServiceAgentWorkspace({
     !model.simulated && !!onServiceOperation,
     localServiceRevision,
   );
-  const managedProfiles = managedService?.endpoint
+  const managedEndpoint = managedService?.endpoint
+    ? canonicalEndpoint(managedService.endpoint)
+    : undefined;
+  const managedProfiles = managedEndpoint
     ? profiles.filter(
         (profile) =>
-          profile.endpoint === managedService.endpoint &&
+          canonicalEndpoint(profile.endpoint) === managedEndpoint &&
           profile.authentication === "unauthenticated_loopback" &&
           profile.caPem === null,
       )
