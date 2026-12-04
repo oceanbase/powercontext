@@ -47,11 +47,12 @@ RUN groupadd --gid 10001 powercontext \
 
 WORKDIR /app
 
+# A whole-object default lets both JSON and nested database settings select another backend.
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     POWERCONTEXT_HOME=/data \
-    POWERCONTEXT_SERVER_DATABASE_KIND=seekdb \
+    POWERCONTEXT_SERVER_DATABASE='{"kind":"seekdb"}' \
     POWERCONTEXT_SERVER_HTTP_HOST=0.0.0.0 \
     POWERCONTEXT_SERVER_HTTP_PORT=8000
 

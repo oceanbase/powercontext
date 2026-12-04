@@ -148,8 +148,7 @@ def save_diagnostics(container: str, output: Path) -> None:
         (output / "seekdb-native-logs-error.txt").write_text(str(error) + "\n")
 
 
-def start(image: str, container: str, volume: str, backend: str) -> str:
-    environment = ["--env", "POWERCONTEXT_SERVER_DATABASE_KIND=sqlite"] if backend == "sqlite" else []
+def start(image: str, container: str, volume: str, backend: str, environment: dict[str, str]) -> str:
     docker(
         "run",
         "--detach",
@@ -159,7 +158,7 @@ def start(image: str, container: str, volume: str, backend: str) -> str:
         "127.0.0.1::8000",
         "--volume",
         f"{volume}:/data",
-        *environment,
+        *(argument for key, value in environment.items() for argument in ("--env", f"{key}={value}")),
         image,
     )
     endpoint = docker("port", container, "8000/tcp").stdout.strip()
@@ -179,19 +178,22 @@ def start(image: str, container: str, volume: str, backend: str) -> str:
     )
     require(configuration["uid"] != 0, "Server image must run as a non-root user")
     require(configuration["database"]["kind"] == backend, f"Unexpected database: {configuration['database']}")
+    if database_json := environment.get("POWERCONTEXT_SERVER_DATABASE"):
+        for key, value in json.loads(database_json).items():
+            require(configuration["database"][key] == value, f"Database JSON override was not preserved for {key}")
     if backend == "seekdb":
         require(configuration["database"]["path"] == "/data/seekdb", "Default seekdb data must be on the /data volume")
     return base_url
 
 
-def exercise(image: str, backend: str, output: Path) -> None:
-    identity = f"powercontext-smoke-{backend}-{uuid4().hex}"
+def exercise(image: str, backend: str, environment: dict[str, str], output: Path) -> None:
+    identity = f"powercontext-smoke-{output.name}-{uuid4().hex}"
     container = identity
     volume = f"{identity}-data"
     phase = "first-start"
     docker("volume", "create", volume)
     try:
-        base_url = start(image, container, volume, backend)
+        base_url = start(image, container, volume, backend, environment)
         scope = request(
             base_url,
             "/v1/scopes",
@@ -214,12 +216,12 @@ def exercise(image: str, backend: str, output: Path) -> None:
         docker("rm", container)
 
         phase = "replacement"
-        base_url = start(image, container, volume, backend)
+        base_url = start(image, container, volume, backend, environment)
         restored_scope = request(base_url, scope_path)
         require(restored_scope["summary"] == identity, "Scope did not survive container replacement")
         restored = request(base_url, artifact_path)
         require(restored == before, "Artifact identity, revision or content changed after container replacement")
-        print(f"{backend}: non-root startup, readiness, HTTP write/read and volume persistence passed", flush=True)
+        print(f"{output.name}: non-root startup, readiness, HTTP write/read and volume persistence passed", flush=True)
     finally:
         try:
             save_diagnostics(container, output / phase)
@@ -233,8 +235,22 @@ def main() -> None:
     parser.add_argument("--image", required=True)
     parser.add_argument("--output", type=Path, default=Path("docker-smoke"))
     arguments = parser.parse_args()
-    for backend in ("seekdb", "sqlite"):
-        exercise(arguments.image, backend, arguments.output / backend)
+    cases = (
+        ("seekdb", "seekdb", {}),
+        ("sqlite", "sqlite", {"POWERCONTEXT_SERVER_DATABASE_KIND": "sqlite"}),
+        (
+            "sqlite-json",
+            "sqlite",
+            {
+                "POWERCONTEXT_SERVER_DATABASE": json.dumps({
+                    "kind": "sqlite",
+                    "url": "sqlite+aiosqlite:////data/sqlite-json.db",
+                }),
+            },
+        ),
+    )
+    for name, backend, environment in cases:
+        exercise(arguments.image, backend, environment, arguments.output / name)
 
 
 if __name__ == "__main__":

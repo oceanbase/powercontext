@@ -23,8 +23,10 @@ so a Dockerfile that drops the opt-in fails here instead of only in a Compose fi
 
 from __future__ import annotations
 
+import json
 import os
 import re
+import shlex
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -42,7 +44,10 @@ _SERVER_ENV_PATTERN = re.compile(r"(POWERCONTEXT_SERVER_[A-Z0-9_]+)=([^\s\\]+)")
 def _dockerfile_server_environment() -> dict[str, str]:
     """Extract the image's ``POWERCONTEXT_SERVER_*`` ENV assignments from the Dockerfile."""
 
-    return dict(_SERVER_ENV_PATTERN.findall(_DOCKERFILE.read_text(encoding="utf-8")))
+    return {
+        name: shlex.split(value)[0]
+        for name, value in _SERVER_ENV_PATTERN.findall(_DOCKERFILE.read_text(encoding="utf-8"))
+    }
 
 
 @pytest.mark.parametrize("override", [None, "sqlite"])
@@ -65,6 +70,31 @@ def test_container_database_default_and_sqlite_override(monkeypatch: pytest.Monk
         assert database.path == Path("/data/seekdb")
     else:
         assert database.url == "sqlite+aiosqlite:////data/powercontext.db"
+
+
+@pytest.mark.parametrize(
+    ("backend", "url"),
+    [
+        ("sqlite", "sqlite+aiosqlite:////data/custom.db"),
+        ("oceanbase", "mysql+aoceanbase://test:test@localhost:2881/powercontext?charset=utf8mb4"),
+    ],
+)
+def test_container_preserves_json_database_override(monkeypatch: pytest.MonkeyPatch, backend: str, url: str) -> None:
+    for name in list(os.environ):
+        if name.startswith("POWERCONTEXT_SERVER_"):
+            monkeypatch.delenv(name, raising=False)
+    for name, value in _dockerfile_server_environment().items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("POWERCONTEXT_SERVER_DATABASE", json.dumps({"kind": backend, "url": url}))
+
+    database = ServerSettings().database
+
+    assert database.kind == backend
+    if database.kind == "oceanbase":
+        assert database.url.get_secret_value() == url
+    else:
+        assert database.kind == "sqlite"
+        assert database.url == url
 
 
 def test_documented_container_invocation_starts_out_of_the_box(monkeypatch: pytest.MonkeyPatch) -> None:
