@@ -201,6 +201,10 @@ def test_product_staging_preserves_ops_and_pins_the_download(
     assert provision["catalog_sha256"] == digest(output / "server/catalog.json")
     catalog = json.loads((output / "server/catalog.json").read_bytes())
     assert catalog["resources"][0]["qualification_ref"] == "qualified"
+    assert catalog["resources"][0]["source_refs"] == [
+        "git+https://github.com/oceanbase/powercontext@" + "a" * 40,
+        "wheel-sha256:" + "b" * 64,
+    ]
     assert catalog["resources"][0]["url"] == "https://downloads.powercontext.org/server.tar.gz"
     config = json.loads((output / "tauri.product.conf.json").read_bytes())
     assert config["version"] == "1.2.3"

@@ -142,7 +142,13 @@ def prepare(
         "expected durable distribution URL",
     )
     updated = spec.model_dump(mode="json")
-    updated.update(url=server_url, allowed_origins=origins, qualification_ref=qualification)
+    wheel_reference = f"wheel-sha256:{binding['server_wheel_sha256']}"
+    updated.update(
+        url=server_url,
+        allowed_origins=origins,
+        qualification_ref=qualification,
+        source_refs=tuple(dict.fromkeys((*spec.source_refs, wheel_reference))),
+    )
     product = ResourceSpec.model_validate(updated)
     require(not output.exists() and not output.is_symlink(), "output already exists; use a fresh staging directory")
     output.parent.mkdir(parents=True, exist_ok=True)
