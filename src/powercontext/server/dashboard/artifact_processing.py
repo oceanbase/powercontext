@@ -36,9 +36,16 @@ async def artifact_processing_status(request: Request, scope: str, family: str) 
     api = DashboardAPI(request)
     started = monotonic()
     deadline = asyncio.timeout(3)
+    read_started = read_finished = None
     try:
         async with deadline:
-            value = await api.read(f"/v1/scopes/{segment(scope)}/processing-status?" + urlencode({"family": family}))
+            read_started = monotonic()
+            try:
+                value = await api.read(
+                    f"/v1/scopes/{segment(scope)}/processing-status?" + urlencode({"family": family})
+                )
+            finally:
+                read_finished = monotonic()
         ctx = presentation(request)
 
         def destination(page, **params):
@@ -69,6 +76,8 @@ async def artifact_processing_status(request: Request, scope: str, family: str) 
                 if deadline.expired()
                 else ("api_error" if isinstance(error, ReadError) else "unexpected_timeout"),
                 "duration_ms": max(monotonic() - started, 0) * 1000,
+                "read_started_monotonic": read_started,
+                "read_finished_monotonic": read_finished,
                 "status_code": status,
                 "error_code": code,
                 "error_category": error_category(code, status_code=status),

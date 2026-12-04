@@ -187,6 +187,8 @@ _CAPTURED_LOG_FIELDS = (
     "stage",
     "binding",
     "duration_ms",
+    "read_started_monotonic",
+    "read_finished_monotonic",
     "outcome",
     "error_type",
     "exception_type",

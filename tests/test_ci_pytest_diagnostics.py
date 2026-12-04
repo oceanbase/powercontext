@@ -40,6 +40,7 @@ def test_xdist_failure_is_retained_with_its_existing_error_classification(pytest
                 extra={"error_code": "fixture_timeout", "exception_type": "TimeoutError",
                        "reason": "deadline_expired", "status_code": 503,
                        "operation": "inspect_artifact_processing", "unit": "dashboard",
+                       "read_started_monotonic": 100.25, "read_finished_monotonic": 103.5,
                        "unlisted_detail": "do-not-copy-this-field"},
             )
             assert False, "controlled test failure"
@@ -63,6 +64,8 @@ def test_xdist_failure_is_retained_with_its_existing_error_classification(pytest
     assert records[0]["status_code"] == 503
     assert records[0]["operation"] == "inspect_artifact_processing"
     assert records[0]["unit"] == "dashboard"
+    assert records[0]["read_started_monotonic"] == 100.25
+    assert records[0]["read_finished_monotonic"] == 103.5
     assert "unlisted_detail" not in records[0]
     assert "do-not-copy-this-field" not in section
 

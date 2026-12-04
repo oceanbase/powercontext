@@ -776,6 +776,7 @@ def test_status_failure_is_isolated_from_saved_content(dashboard, monkeypatch, c
     )
     assert diagnostics["status_code"] == 503
     assert diagnostics["duration_ms"] >= 0
+    assert 0 < diagnostics["read_started_monotonic"] <= diagnostics["read_finished_monotonic"]
     assert diagnostics["error_category"] == ("dependency" if failure == "unavailable" else "timeout")
     assert record.exc_info is None
     assert "private timeout detail" not in caplog.text
