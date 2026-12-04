@@ -1,0 +1,22 @@
+tests/test_ci_node_mirror.py
+  s_2ef0feea0a110d::t_ccb5b7e4720fa4 128
+  s_2ef0feea0a110d::t_21736a997d80ef 97-98,109-116,118,122-127,129-141
+scripts/ci_node_mirror.mjs
+  s_2ef0feea0a110d::t_1ea7fcde8996eb 91-98
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "8faaffe2270fe206833391c548d1088655de7fb8",
+  "prompts": {},
+  "sessions": {
+    "s_2ef0feea0a110d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1a9cf-a4e7-7f63-9c51-1284f7c332e8",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "frf12 <rongfeng.frf@antgroup.com>"
+    }
+  }
+}
