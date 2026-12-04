@@ -925,7 +925,7 @@ github:
   pullRequest:
     enabled: false
     submitter: ""              # the account the pull request is opened as
-    submitterTokenEnv: ""      # a token for that account; empty uses the App installation token
+    submitterTokenEnv: ""      # the environment variable holding that account's API token
     reviewer: ""               # the account asked to review the pull request
     maxReviewRounds: 3
     reviewPollSeconds: 300

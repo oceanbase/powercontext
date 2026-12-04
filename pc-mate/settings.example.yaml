@@ -90,11 +90,14 @@ github:
   pullRequest:
     enabled: false
     # The account the pull request is opened as. It must differ from the reviewer: GitHub does
-    # not accept a review request from the author of a pull request. Without a token of its own
-    # the pull request is the App bot's, so the submitter then has to be `botLogin`.
+    # not accept a review request from the author of a pull request.
     submitter: ""
-    # The environment variable holding a token for the submitter account. Empty uses the GitHub
-    # App installation token, which needs `pull_requests: write` on the installation.
+    # The name of the environment variable that holds the submitter's GitHub API token. This is
+    # the name, not the token. GitHub takes the pull request author from the credential the API
+    # call is made with, so a token of the submitter's own is what makes the pull request the
+    # submitter's. Leave it empty to use the GitHub App installation token: then the pull
+    # request is the App bot's, `submitter` has to be `botLogin`, and the installation needs
+    # `pull_requests: write`.
     submitterTokenEnv: ""
     # The account that is asked to review the pull request. Empty opens the pull request without
     # asking anyone.

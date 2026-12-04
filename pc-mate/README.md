@@ -491,9 +491,10 @@ See `settings.example.yaml`. The important switches are:
 - `github.maintainers`: GitHub logins allowed to resolve a case.
 - `github.pullRequest.enabled`: when true a finished implementation opens a pull
   request of its own. `github.pullRequest.submitter` names the account that
-  opens it, `github.pullRequest.reviewer` the account that is asked to review
-  it, and `github.pullRequest.maxReviewRounds` how many times the
-  implementation may run again for the findings of one review.
+  opens it, `github.pullRequest.submitterTokenEnv` the environment variable that
+  holds that account's API token, `github.pullRequest.reviewer` the account that
+  is asked to review it, and `github.pullRequest.maxReviewRounds` how many
+  times the implementation may run again for the findings of one review.
 - `feishu.maintainers`: Feishu `open_id` values allowed to resolve or approve.
 - `feishu.botName`: the bot display name, for example `ClawBot`. Some event
   transports flatten the callback and drop the structured `mentions` array. When
@@ -563,15 +564,25 @@ ends at a pull request instead:
   one API call. The head names the account the branch lives under when that is
   another account than the repository's, so a branch pushed to a fork opens a
   pull request from that fork.
-- The pull request is written with the submitter's own token when
-  `github.pullRequest.submitterTokenEnv` names one, and with the GitHub App
-  installation token otherwise. Without a token of its own, the pull request is
-  the App bot's, so `submitter` has to be `github.botLogin`.
+- GitHub takes the pull request author from the credential the API call is made
+  with, so the submitter needs a credential of its own to be the author.
+  `github.pullRequest.submitterTokenEnv` is the name of the environment
+  variable that holds that token, not the token itself. Leave it empty to use
+  the GitHub App installation token: then the pull request is the App bot's,
+  `submitter` has to be `github.botLogin`, and the installation needs
+  `pull_requests: write`.
+- To open the pull request as a GitHub user instead, set `submitter` to that
+  login and point `submitterTokenEnv` at an environment variable that holds the
+  user's token with permission to create pull requests on the target
+  repository. pc-mate reads the token from its own environment. The earlier
+  Git push is authenticated by Git, not by this token.
 - `github.pullRequest.reviewer` is asked to review the pull request. It has to
   be another account than the submitter: GitHub refuses a review request from
   the author of a pull request, and a reviewer that is the author is no review
   at all. An installation that names the same account twice is refused when the
   settings are loaded.
+- The same credential asks the reviewer. `POST /pulls/{n}/requested_reviewers`
+  has to come from the pull request author or from somebody with write access.
 - Every `github.pullRequest.reviewPollSeconds` the supervisor reads the reviews
   of the pull requests that wait for one. A review that asks for changes is a
   task: the implementation runs again with the findings in its prompt, on the
