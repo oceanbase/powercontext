@@ -2,6 +2,7 @@
 title: Pydantic AI
 description: Review the current Pydantic AI adapter API and its installation status.
 status: community
+icon: pydantic-ai
 ---
 
 # Pydantic AI

@@ -18,7 +18,8 @@ description: 用一个目录和 plugin.py 扩展 PowerContext：生成、展示�
 | 提供 Dashboard 页面 | 随插件提供静态页面，在 Dashboard 中以沙箱 iframe 展示 |
 | 使用专属存储和模型 | 在 core 分配的独立存储中保存自己的数据，调用 Server 配置的 embedding 和生成模型 |
 
-插件代码在 Server 的 Python 环境中运行，被当作可信代码，权限与部署者相同。只加载你信任的插件。
+> [!WARNING]
+> 插件代码在 Server 的 Python 环境中运行，拥有与部署者相同的系统权限。请仅加载你信任的插件。
 
 ## 启用插件目录
 
@@ -129,9 +130,9 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/jso
 | `pages` | Dashboard 页面，见"Dashboard 页面" |
 | `setup` | 工厂函数，必须是 async 函数 |
 
-Server 在一个独立的子进程中导入 `plugin.py` 并检查声明，导入失败或声明不合法时插件为 `failed`，不影响 Server 和其他插件。
-宿主进程调用 `setup` 之后检查必须实现的方法：缺少 `render_artifact`，或者声明了 `schedule`、`on_sources` 却缺少
-`generate`，插件同样为 `failed`。
+Server 在独立子进程中导入 `plugin.py` 并校验声明；导入失败或声明不合法时，插件标记为 `failed`，不影响 Server 和其他插件。
+
+宿主进程调用 `setup` 后会检查必需方法：缺少 `render_artifact`，或声明了 `schedule` / `on_sources` 却缺少 `generate` 时，插件同样标记为 `failed`。
 
 插件对象上的方法：
 
@@ -158,10 +159,7 @@ Server 在一个独立的子进程中导入 `plugin.py` 并检查声明，导入
   所以重复交付不会写出重复的版本。`writer.stable_id(...)` 按输入生成稳定的 ID，便于同一条 Source 总是写到同一个 Artifact。
 - 事务外用 `writer.get` 等方法读过的 Artifact，写入时 core 会核对它之后有没有变化：内容被修改过，或者被遗忘、恢复、合并过，
   这次写入都会冲突，整批 Source 稍后再次交付，插件基于新状态重新决定。插件不需要自己比较。
-- 还可以用 `tx.set_lifecycle`、`tx.merge`、`tx.revert`、`tx.set_tags` 等方法，以及 `writer.get`、`writer.list`、
-  `writer.by_source` 读取当前状态。
-  `tx.revert` 和 `tx.set_lifecycle` 返回 `ArtifactChange`：`result.artifact` 是目标快照，
-  `result.restored` 和 `result.retired` 列出同一次变更影响的其他 Artifact。
+- **生命周期与读写辅助**：支持 `tx.set_lifecycle`、`tx.merge`、`tx.revert`、`tx.set_tags`，以及 `writer.get`、`writer.list`、`writer.by_source`。`tx.revert` 和 `tx.set_lifecycle` 返回 `ArtifactChange`，其中 `result.artifact` 为目标快照，`result.restored` 与 `result.retired` 列出同次变更影响的其他 Artifact。
 - core 在每个版本上记录写入它的插件名和插件代码的内容摘要，多个 Server 加载了不同版本的插件时可以据此追溯。
 
 生成的 Artifact 与内置 Artifact 一样，可以通过 `/v1/scopes/{scope_id}/artifacts/{family}` 系列接口读取、打标签。
@@ -184,7 +182,7 @@ curl -H "Authorization: Bearer $TOKEN" \
 `filters`、`fusion` 等调用方发送的全部字段；`include_scores` 由 core 处理，不转交），用插件自己的索引检索，返回 `SearchResult(hits=[SearchHit(ref=..., text=...,
 score=...)])`：
 
-- 不支持的字段请抛出 `InvalidContent`，接口返回 422，而不是静默忽略。
+- 遇到不支持的字段时请抛出 `InvalidContent`，让接口返回 422，避免静默忽略。
 - core 只保留调用者有权读取、仍是当前版本且处于 active 状态的命中，保持插件给出的顺序和分数。
 - `text` 是放进智能体上下文的片段，可以是内容的一部分，也可以是展示文本。
 - 插件没有实现 `search_artifacts` 时，通用检索接口和 Prepared Context 对该 family 返回 422。
@@ -306,8 +304,8 @@ plugin = ArtifactPlugin(
 
   `generate` 中按 `source.ref.source_type` 区分。
 
-不生成 Artifact、只提供 Source 类型，或者需要从外部系统持续采集时，`plugin.py` 改为赋值一个 `SourcePlugin`，见
-[Source 插件](../workflows/source-plugins.md)。Source 插件同样可以声明 `api`、`pages` 和 `upgrade`。
+> [!TIP]
+> 若插件不生成 Artifact、只提供 Source 类型，或需从外部系统持续采集，请改用 `SourcePlugin`（详见[Source 插件](../workflows/source-plugins.md)）。`SourcePlugin` 同样支持声明 `api`、`pages` 和 `upgrade`。
 
 ## 提供接口
 
@@ -348,18 +346,10 @@ plugin = ArtifactPlugin(
 - `access` 决定 core 在调用前做的检查：
   - `authenticated`：只要求已登录；
   - `scope.read` / `scope.contribute`：要求调用者对 `scope_param` 指定的路径参数中的 Scope 具备该权限。
-- 处理函数里用 `ctx.require(action, scope_id)` 检查其他权限，不具备时接口返回 403；`ctx.allowed(...)` 只返回真假。
-  接口只是接受请求、之后由 `generate` 修改已有 Artifact 时，先用
-  `ctx.require("artifact.write", scope_id, artifact_id=...)` 检查调用者对这个 Artifact 的写权限：后台写入时没有调用者身份。
-  这项检查只针对本插件 family 的 Artifact。
-- 读写核心数据：`ctx.reads(scope_id)` 按调用者权限读取；`ctx.writer(scope_id)` 和 `ctx.sources.submit(...)` 只能用于本次
-  请求中已经确认 `scope.contribute` 的 Scope（路由声明了该权限，或处理函数先调用了 `ctx.require`）。修改已有 Artifact
-  （包括标签、handle 和生命周期）还需要调用者对该 Artifact 有 `artifact.write` 权限，与通用接口相同；没有权限时接口返回 403。
-- 接口中的写入不会自动记录"谁做了什么"。需要这类出处时，像上面的例子一样把操作作为 Source 提交，由 `generate` 写入新版本并
-  引用它。
-- 需要创建 Scope 时用 `ctx.scopes.create(title=..., summary=..., idempotency_key=...)`，要求调用者具备 `server.admin`。
-  `ctx.scopes.list()` 返回本插件创建、且调用者可读的 Scope。`ctx.scopes.update(scope_id, expected_version=..., title=...,
-  summary=...)` 修改本插件创建的 Scope，同样要求 `server.admin`；Scope 不存在时接口返回 404，不是本插件创建的返回 403。
+- **细粒度权限校验**：处理函数内用 `ctx.require(action, scope_id)` 检查权限（不足返回 403），`ctx.allowed(...)` 返回布尔值。若接口仅接收请求并交由后台 `generate` 修改已有 Artifact，需先用 `ctx.require("artifact.write", scope_id, artifact_id=...)` 校验调用者对本插件 family 下该 Artifact 的写权限。
+- **读写核心数据**：`ctx.reads(scope_id)` 按调用者权限读取；`ctx.writer(scope_id)` 和 `ctx.sources.submit(...)` 仅限已确认 `scope.contribute` 的 Scope。修改已有 Artifact（含标签、handle 和生命周期）另需 `artifact.write`，否则返回 403。
+- **操作出处**：接口中的直接写入不自动记录“谁做了什么”。需要出处时，可像上例一样将操作提交为 Source，再由 `generate` 写入新版本并引用。
+- **管理插件专属 Scope**：调用 `ctx.scopes.create(...)` 和 `ctx.scopes.update(scope_id, expected_version=..., ...)` 需具备 `server.admin`（更新不存在的 Scope 返回 404，非本插件创建返回 403）；`ctx.scopes.list()` 返回本插件创建且调用者可读的 Scope。
 - 插件创建的 Scope 只通过插件使用：`GET /v1/scopes` 的列表不包含它们，所以 Dashboard 的 Scope 选择器、桌面端和 Agent 的
   `list_scopes` 都看不到，插件卸载后也一样。带上 `external_reference_kind=powercontext.plugin` 时列出的就是这些 Scope。这只
   影响列表：按 ID 读取 Scope、访问其中的数据和权限判定都不变。
@@ -373,16 +363,18 @@ plugin = ArtifactPlugin(
 - 路由声明 `mcp=True`（需要填写 `description`，请求体只能是 JSON 或没有）时，同时作为 Server MCP 端点上的工具，工具名为
   `<插件名>__<handler>`，参数由路径参数、`query` 和 `body` 组成。调用工具等同于以 MCP 会话的身份调用该路由；`GET` 且
   `access` 为 `scope.read` 或 `authenticated` 的路由标为只读工具。
-  - 工具名取自 handler，作为不同工具暴露的路由要使用不同的 handler。多个路由共用一个 handler 时，只给其中一个声明
+  - 工具名取自 handler，作为不同 MCP 工具提供的路由要使用不同的 handler。多个路由共用一个 handler 时，只给其中一个声明
     `mcp=True` 作为工具入口；两个都声明时插件检查失败。
   - `query` 和 `body` 是查询参数和请求体的保留参数名。MCP 路由的路径参数使用 `{document_id}`、`{scope_id}` 这类业务名称；
     路径参数名为 `query` 或 `body` 的 MCP 路由（例如 `/documents/{body}`）插件检查失败。
 - `GET /v1/plugins/<插件名>/openapi.json` 返回 core 根据路由声明生成的 OpenAPI 文档。接口的兼容性由插件自己负责，需要不兼容
   的变更时可以在路径中带上版本，例如 `/v2/notes`。
 
-接口、展示、检索和用户修改方法在宿主进程中执行。每个插件有自己的一组宿主进程，不与其他插件共用：插件加载后启动第一个并
-一直保留；所有进程都忙、且有请求排队时再启动一个，直到 `host_processes`；多出的进程空闲 5 分钟后停止。工厂 `setup(ctx)`
-在每个宿主进程中执行一次，插件对象服务该进程收到的所有请求，所以不要假设所有请求都在同一个进程中。
+### 宿主进程与并发模型
+
+接口、展示、检索和用户修改方法在插件专属的宿主进程组中运行，不与其他插件共用。加载后启动首个常驻进程；所有进程繁忙且有排队请求时按需扩容（上限 `host_processes`），多余进程空闲 5 分钟后回收。
+
+`setup(ctx)` 在每个宿主进程中各执行一次，不要假设所有请求都落在同一个进程中。
 
 - 一个宿主进程同时处理多个请求，都在同一个事件循环上。调用超过时限时，core 只取消这个请求（写事务随之回滚）并返回 504，
   同一进程中的其他请求不受影响。
@@ -405,10 +397,7 @@ async def setup(ctx):
     return Notes(ctx)
 ```
 
-- `ctx.storage.engine()` 返回一个 SQLAlchemy 异步引擎，只指向本插件的存储，使用 Server 的数据库后端和连接配置：SQLite
-  部署是数据目录下的 `plugins/<插件名>.sqlite3`；OceanBase 和 seekdb 部署是同一个租户或实例上名为
-  `powercontext_plugin_<插件名>` 的库（`-` 换成 `_`）。`ctx.storage.backend` 给出后端（`sqlite`、`oceanbase` 或 `seekdb`），
-  插件据此选择建表语句和索引。表结构和迁移由插件自己管理，core 不读取、不备份这块存储。
+- **异步引擎与后端映射**：`ctx.storage.engine()` 返回指向本插件专属存储的 SQLAlchemy 异步引擎（SQLite 为数据目录下的 `plugins/<插件名>.sqlite3`，OceanBase / seekdb 为同实例下的 `powercontext_plugin_<插件名>`，`-` 替换为 `_`）。可通过 `ctx.storage.backend` 判断后端类型（`sqlite`、`oceanbase`、`seekdb`），表结构与迁移由插件自行管理。
 - OceanBase 和 seekdb 上的库在插件加载时由 core 创建，已存在则直接使用。Server 的数据库登录没有建库权限时，由部署者
   事先建好并授权。库不存在又无法创建，或者库名超过 64 个字符（插件名超过 44 个字符）时，插件照常加载，调用
   `ctx.storage.engine()` 时报错并说明原因。
@@ -445,10 +434,7 @@ plugin = ArtifactPlugin(..., pages=PluginPages(directory="ui", entry="index.html
   family 的通用 Artifact 接口。
 - `client.request(method, path, options)` 的 `options` 可以有 `json`、`body`（例如文件的 `ArrayBuffer`）、`contentType` 和
   `query`；返回 `status`、`ok`、`json`、`blob`、`filename`。
-- `client.artifacts(method, path, options)` 调用本插件 family 的通用 Artifact 接口，不需要声明路由。`path` 接在
-  `/v1/scopes/{scope_id}/artifacts/{family}` 之后：空字符串是列表（`GET`）或新建（`POST`），`/{artifact_id}` 是读取或编辑，
-  `/{artifact_id}/forget` 是遗忘，依此类推。`options` 另有 `scopeId`（默认是页面当前的 Scope）和 `ifMatch`；返回值另有
-  `etag` 和 `location`。权限、版本校验和出处记录与直接调用通用接口相同，页面不能指定其他 family。
+- **调用通用 Artifact 接口**：`client.artifacts(method, path, options)` 直接调用本插件 family 的通用接口（无需声明路由）。`path` 拼接在 `/v1/scopes/{scope_id}/artifacts/{family}` 后（如 `""` 对应列表/新建、`/{artifact_id}` 对应读写、`/{artifact_id}/forget` 对应遗忘）；`options` 支持 `scopeId` 和 `ifMatch`，返回值额外包含 `etag` 和 `location`。页面无法访问其他 family。
 - 页面要做成单页应用：页面跳转后 Dashboard 会停止转发，提示用户重新打开。沙箱中不能使用 `alert`、`confirm` 等浏览器对话框。
 - 只提供静态文件（HTML、JavaScript、CSS、图片、字体），单个文件不超过 5 MiB；脚本只能来自插件自己的目录和
   `/dashboard/plugins/_client.js`。
@@ -458,17 +444,9 @@ plugin = ArtifactPlugin(..., pages=PluginPages(directory="ui", entry="index.html
 每个 Server 进程每隔 `POWERCONTEXT_SERVER_PLUGINS_RESCAN_SECONDS`（默认 60 秒，0 关闭）扫描一次插件目录，按文件内容判断
 插件是否变化：
 
-- 目录内容连续两次扫描都相同、且与正在使用的版本不同时，Server 把它复制成数据目录下的只读快照，检查通过后切换到新版本。
-  所以修改最晚在两个扫描间隔之后生效，写到一半的目录不会被加载。新增的目录同样处理；删除的目录连续两次扫描都不存在时才
-  卸载，用改名替换目录时的中间状态不会让插件下线。插件目录可以是符号链接，每次扫描都重新解析，切换链接指向即可发布新版本。
-  插件目录内部的符号链接按链接到的内容复制进快照，之后修改链接目标不影响已加载的版本；指向插件目录之外的链接会让检查
-  失败。
-- 插件代码只从快照导入。新版本的宿主进程就绪后，新请求才发往新版本；旧版本的宿主进程完成手头的请求后停止，已经开始的
-  后台生成用旧版本完成。
-- 新版本检查失败、`upgrade` 失败、注册失败（例如 Source 定义改了结构却没改版本号）或任何启动阶段超时，都继续使用旧版本，
-  `GET /v1/plugins/<插件名>` 的 `last_check_failure` 给出失败分类；`version_digest` 和 `activated_at` 是正在使用的版本及其
-  生效时间。失败的版本在 5 分钟后重新检查，之后每次失败等待时间翻倍，最长 1 小时；修改目录会立即重新检查。因为插件族已被
-  其他插件占用而失败的插件，在占用它的插件卸载或换了插件族后的下一次扫描重新检查。
+- **双次确认与快照切换**：目录内容连续两次扫描一致且有变更时，Server 复制为只读快照并在检查通过后切换（变更最晚在两个扫描间隔后生效；删除目录需连续两次缺失才卸载）。支持将插件目录设为符号链接并切换指向发布；目录内部符号链接按目标内容复制，指向目录外的链接会导致检查失败。
+- **平滑过渡**：插件代码仅从快照导入。新版本宿主进程就绪后承接新请求；旧版本宿主进程处理完在途请求后退出，已开始的后台 `generate` 由旧版本完成。
+- **失败保护与退避重试**：检查、`upgrade`、注册失败或启动超时时均保持旧版本运行，并在 `GET /v1/plugins/<插件名>` 的 `last_check_failure` 记录原因（同时保留 `version_digest` 与 `activated_at`）。失败版本 5 分钟后重试并指数退避（最长 1 小时），修改目录立即触发重检；因 family 冲突失败的插件在冲突解除后下次扫描重检。
 - 宿主进程的启动分三个阶段，各自计时，超时的阶段写进 `last_check_failure`：core 启动和导入插件（60 秒，`start_timeout`）、
   `upgrade`（`upgrade_timeout_seconds`，`upgrade_timeout`）、`setup`（`setup_timeout_seconds`，`setup_timeout`）。
   依赖很重的插件把耗时的导入放进 `setup`，并按需调大 `setup_timeout_seconds`。
@@ -491,10 +469,7 @@ plugin = ArtifactPlugin(family="notes", setup=setup, upgrade=upgrade)
 - 每个加载新版本的 Server 实例都会执行，必须可以重复执行，也可以在多个实例上同时执行；需要互斥时在专属存储中自己加锁。
 - 只做快速的变更，例如专属存储的 schema 变更。大量数据的格式变化在读取时惰性迁移，或者提供单独的迁移脚本由部署者在
   升级前执行。
-- `ctx.reads(scope_id)` 和 `ctx.writer(scope_id)` 以插件自身的身份执行，一次 `upgrade` 最多开启一个写事务块；
-  `ctx.caller`、`ctx.require`、`ctx.sources`、`ctx.scopes` 不可用。启用权限控制时，插件自身的身份就是
-  `POWERCONTEXT_SERVER_ACCESS_BACKGROUND_PRINCIPAL_ID` 指定的后台身份，需要在写入的 Scope 上有 `scope.contribute`；
-  没有配置这个身份时，`upgrade` 仍然可以修改专属存储，但写 Artifact 会失败。
+- **权限与事务边界**：`ctx.reads(scope_id)` 与 `ctx.writer(scope_id)` 以插件身份运行，单次 `upgrade` 最多开启一个写事务块，`ctx.caller`、`ctx.require`、`ctx.sources`、`ctx.scopes` 不可用。启用权限控制时，插件使用 `POWERCONTEXT_SERVER_ACCESS_BACKGROUND_PRINCIPAL_ID` 指定的后台身份（需对目标 Scope 具备 `scope.contribute`）；未配置时仍可修改专属存储，但写 Artifact 会失败。
 - 升级期间旧版本可能仍在其他实例上运行，先做新旧版本都能使用的变更，等旧版本不再运行后再在后续版本中清理。core 不支持
   降级，旧代码读不了新数据由插件负责。
 
@@ -512,4 +487,4 @@ plugin = ArtifactPlugin(family="notes", setup=setup, upgrade=upgrade)
 ## 当前限制
 
 - 插件依赖由部署者手动安装到 Server 环境。
-- 插件代码与 Server 有相同的权限，宿主进程和 Worker 隔离的是故障，不是不可信代码。
+- 插件代码拥有与 Server 相同的系统权限；宿主进程和 Worker 仅用于故障隔离，无法隔离不可信代码。
