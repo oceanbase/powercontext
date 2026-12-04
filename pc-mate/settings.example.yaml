@@ -112,7 +112,7 @@ triage:
   # The operator's brake: false stops the model call and everything it leads to (labels, replies,
   # queued actions). Typed confirmations and approvals still work, because they are commands.
   enabled: true
-  mode: observe              # observe | reply | auto
+  mode: observe              # observe | response | auto
   categories: [bug_report, feature_request, question]
   # Kept so an existing configuration file still loads. The supervisor no longer queues a
   # label, so this switch has no effect.

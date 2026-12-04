@@ -413,7 +413,7 @@ See `settings.example.yaml`. The important switches are:
 - `agent.kind`: `claude` or `codex`. `opencode` is only usable for the manual
   `run --write` command: the unattended paths either run read-only or run with
   write access in a worktree, and this runner cannot restrict its own tools.
-- `triage.mode`: `observe`, `reply`, or `auto`.
+- `triage.mode`: `observe`, `response`, or `auto`.
 - `triage.autoLabel`: kept so an existing settings file still loads. The supervisor no longer
   queues a label, so this switch no longer has an effect.
 - `github.writeMode`: `off` for M1; `approved` for M2.
