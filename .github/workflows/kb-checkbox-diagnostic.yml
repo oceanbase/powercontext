@@ -57,15 +57,24 @@ jobs:
               'browsers': json.loads((driver / 'browsers.json').read_text()),
           }, indent=2))
           PY
-      - name: Diagnose the unchanged checkbox scenario
+      - name: Diagnose the original knowledge-base suite order
         run: >-
           uv run --no-sync python .github/scripts/kb_click_diagnostic.py
-          --output "$RUNNER_TEMP/kb-click-diagnostic/runs" --repetitions 6
+          --output "$RUNNER_TEMP/kb-click-diagnostic/runs"
+          --repetitions 1 --modes baseline --full-suite
       - name: Preserve all diagnostic outcomes
         if: always()
         uses: ./.github/actions/upload-ci-diagnostics
         with:
           name: kb-click-diagnostic-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/kb-click-diagnostic/
+          path: |
+            ${{ runner.temp }}/kb-click-diagnostic/runtime.json
+            ${{ runner.temp }}/kb-click-diagnostic/runs/summary.json
+            ${{ runner.temp }}/kb-click-diagnostic/runs/**/junit.xml
+            ${{ runner.temp }}/kb-click-diagnostic/runs/**/pytest.log
+            ${{ runner.temp }}/kb-click-diagnostic/runs/**/events.jsonl
+            ${{ runner.temp }}/kb-click-diagnostic/runs/**/trace.zip
+            ${{ runner.temp }}/kb-click-diagnostic/runs/**/dashboard.png
+            ${{ runner.temp }}/kb-click-diagnostic/runs/**/server.log
           if-no-files-found: error
           retention-days: 14

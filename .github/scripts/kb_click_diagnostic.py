@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Capture the original KB case and a parent-scroll-only diagnostic comparison."""
+"""Capture the original KB case or full suite, with an optional parent-scroll comparison."""
 
 from __future__ import annotations
 
@@ -39,6 +39,19 @@ SOURCE_MERGE = "fc7c0ee5cab83a47fbdb651d52f42a76e3626209"
 FIXTURE_SHA256 = "c1292285bc7eb9ade9b737aa85dbf42ba04c85496fe8e5aad99d6afa1e6ab51a"
 CASE_SHA256 = "6c34d1c5d69002b63808a6e93ae7250e11d41b7d5a92cd399764ff47c07ab58b"
 MODES = ("baseline", "parent-auto-scroll")
+
+
+def test_arguments(full_suite: bool) -> list[str]:
+    if full_suite:
+        return [
+            "tests/knowledge_base",
+            *(
+                path.relative_to(ROOT).as_posix()
+                for path in sorted((ROOT / "tests/e2e").glob("test_knowledge_base*.py"))
+            ),
+            "tests/e2e/test_plugin_pages.py",
+        ]
+    return [CASE]
 
 
 def timestamp() -> str:
@@ -86,7 +99,17 @@ def junit_counts(path: Path) -> dict[str, object]:
         cases = list(ElementTree.parse(path).getroot().iter("testcase"))  # noqa: S314 - This run's own pytest output.
     except ElementTree.ParseError as error:
         return {"status": "invalid", "error": str(error)}
-    skipped = sum(case.find("skipped") is not None for case in cases)
+    skipped_cases = [
+        {
+            "name": case.get("name", ""),
+            "classname": case.get("classname", ""),
+            "reason": skip.get("message") or skip.text or "",
+            "details": skip.text or "",
+        }
+        for case in cases
+        if (skip := case.find("skipped")) is not None
+    ]
+    skipped = len(skipped_cases)
     failures = sum(case.find("failure") is not None for case in cases)
     errors = sum(case.find("error") is not None for case in cases)
     return {
@@ -94,12 +117,13 @@ def junit_counts(path: Path) -> dict[str, object]:
         "total": len(cases),
         "passed": len(cases) - skipped - failures - errors,
         "skipped": skipped,
+        "skipped_cases": skipped_cases,
         "failures": failures,
         "errors": errors,
     }
 
 
-def run_attempt(output: Path, mode: str, repetition: int) -> dict[str, object]:
+def run_attempt(output: Path, mode: str, repetition: int, *, full_suite: bool = False) -> dict[str, object]:
     directory = output / f"{repetition:02d}-{mode}"
     directory.mkdir()
     junit = directory / "junit.xml"
@@ -115,7 +139,7 @@ def run_attempt(output: Path, mode: str, repetition: int) -> dict[str, object]:
         str(directory / "pytest"),
         "--junitxml",
         str(junit),
-        CASE,
+        *test_arguments(full_suite),
     ]
     environment = {
         **os.environ,
@@ -155,13 +179,21 @@ def run_attempt(output: Path, mode: str, repetition: int) -> dict[str, object]:
                     process.wait()
             raise
     counts = junit_counts(junit)
-    test_passed = code == 0 and counts.get("total") == 1 and counts.get("passed") == 1
+    passed = counts.get("passed")
+    expected_coverage = (
+        isinstance(passed, int) and passed > 0 if full_suite else counts.get("total") == 1 and passed == 1
+    )
+    test_passed = code == 0 and expected_coverage and counts.get("failures") == 0 and counts.get("errors") == 0
     evidence = {
         name: [str(path.relative_to(output)) for path in sorted(directory.rglob(name))]
         for name in ("events.jsonl", "trace.zip", "dashboard.png")
     }
-    diagnostics_complete = bool(evidence["trace.zip"]) and any(
-        (output / path).stat().st_size for path in evidence["events.jsonl"]
+    event_paths = [output / path for path in evidence["events.jsonl"]]
+    diagnostics_complete = bool(event_paths) and all(
+        path.stat().st_size > 0
+        and path.with_name("trace.zip").is_file()
+        and path.with_name("trace.zip").stat().st_size > 0
+        for path in event_paths
     )
     result = {
         "mode": mode,
@@ -197,6 +229,7 @@ def main() -> int:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--repetitions", type=int, default=6)
     parser.add_argument("--modes", nargs="+", choices=MODES, default=list(MODES))
+    parser.add_argument("--full-suite", action="store_true", help="Run the original knowledge-base job's full test set")
     args = parser.parse_args()
     modes = list(dict.fromkeys(args.modes))
     if args.repetitions < 1:
@@ -226,6 +259,8 @@ def main() -> int:
         "source_sha256": source_hashes,
         "instrumented_fixture_sha256": hashlib.sha256(patched).hexdigest(),
         "case": CASE,
+        "full_suite": args.full_suite,
+        "test_arguments": test_arguments(args.full_suite),
         "repetitions_per_mode": args.repetitions,
         "modes": modes,
         "fixture_restored": False,
@@ -243,7 +278,7 @@ def main() -> int:
         FIXTURE.write_bytes(patched)
         for repetition in range(1, args.repetitions + 1):
             for mode in modes:
-                report["attempts"].append(run_attempt(output, mode, repetition))
+                report["attempts"].append(run_attempt(output, mode, repetition, full_suite=args.full_suite))
                 save_report(output, report)
         report["status"] = "passed" if all(item["status"] == "passed" for item in report["attempts"]) else "failed"
         exit_code = 0 if report["status"] == "passed" else 1
