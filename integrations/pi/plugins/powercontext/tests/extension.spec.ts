@@ -32,14 +32,33 @@ function bestEffortCase(id: string): { input: Record<string, any>; expected: Rec
   return value
 }
 
-function installExtension(): Map<string, Handler> {
+type ProviderHeaders = Map<string, Record<string, string>>
+
+/** Installs the extension; `providers` receives the headers it registers per Pi provider. */
+function installExtension(providers: ProviderHeaders = new Map()): Map<string, Handler> {
   const handlers = new Map<string, Handler>()
   powercontextPi({
     on: (event: string, handler: Handler) => handlers.set(event, handler),
     registerCommand: vi.fn(),
     registerTool: vi.fn(),
+    // Like Pi, a registration's headers replace those of an earlier registration of the same provider.
+    registerProvider: (name: string, config: { headers?: Record<string, string> }) => {
+      if (config.headers) providers.set(name, config.headers)
+    },
   } as never)
   return handlers
+}
+
+/** Pi starts a request's headers from the configured headers of the request model's provider. */
+function requestHeaders(providers: ProviderHeaders, provider: string): Record<string, string | null> {
+  return { ...providers.get(provider) }
+}
+
+/** The headers Pi sends after the headers hook: a null value deletes a header. */
+function onWire(headers: Record<string, string | null>): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(headers).filter((entry): entry is [string, string] => entry[1] !== null),
+  )
 }
 
 function scopeAwareFetch(
@@ -791,42 +810,41 @@ describe('PowerContext Pi extension', () => {
     expect(await sent()).toEqual(turn)
   })
 
-  it('sends the workspace Scope only to the gateway provider while prompt recall is off', async () => {
+  it('sends the workspace Scope only on requests to the gateway provider while prompt recall is off', async () => {
     const fetch = scopeAwareFetch(async (url: string) => {
       throw new Error(`unexpected request: ${url}`)
     }, 'scp_workspace')
     vi.stubGlobal('fetch', fetch)
-    const context = (provider: string) => ({
+    const context = {
       cwd: '/workspace/repo',
-      model: { provider, id: 'approved-model' },
       sessionManager: { getSessionId: () => 'session-42', getBranch: () => [] },
-    })
-    const sent = async (handlers: Map<string, Handler>, provider: string) => {
-      const headers: Record<string, string | null> = {}
-      await handlers.get('before_provider_headers')?.({ headers }, context(provider))
-      return headers
     }
-    // Pi fixes a turn's model before turn_start and sends the turn's requests to it.
-    const turn = async (handlers: Map<string, Handler>, provider: string) => {
-      await handlers.get('turn_start')?.({}, context(provider))
-      return sent(handlers, provider)
+    const providers: ProviderHeaders = new Map()
+    const sent = async (handlers: Map<string, Handler>, provider: string, registered = providers) => {
+      const headers = requestHeaders(registered, provider)
+      await handlers.get('before_provider_headers')?.({ headers }, context)
+      return onWire(headers)
     }
     const resolutions = () => fetch.mock.calls.filter(([url]) => String(url).endsWith('/v1/scope-bindings/resolve'))
 
+    // While prompt recall is on, the package neither marks the gateway provider nor handles headers.
     vi.stubEnv('POWERCONTEXT_PI_GATEWAY_PROVIDER', 'powercontext-gateway')
-    expect(installExtension().has('before_provider_headers')).toBe(false)
+    expect(installExtension(providers).has('before_provider_headers')).toBe(false)
+    expect(providers.size).toBe(0)
 
     vi.stubEnv('POWERCONTEXT_PI_PROMPT_RECALL', 'false')
     vi.stubEnv('POWERCONTEXT_PI_CAPTURE_PROMPTS', 'false')
-    const handlers = installExtension()
-    expect(await turn(handlers, 'powercontext-gateway')).toEqual({
+    const handlers = installExtension(providers)
+    expect([...providers.keys()]).toEqual(['powercontext-gateway'])
+    await handlers.get('turn_start')?.({}, context)
+    expect(await sent(handlers, 'powercontext-gateway')).toEqual({
       'X-PowerContext-Scope-ID': 'scp_workspace',
       'X-PowerContext-Conversation-ID': 'session-42',
     })
     // A provider that Pi calls directly gets no Scope.
-    expect(await turn(handlers, 'openai')).toEqual({ 'X-PowerContext-Conversation-ID': 'session-42' })
+    expect(await sent(handlers, 'openai')).toEqual({ 'X-PowerContext-Conversation-ID': 'session-42' })
     // A summary is checked in the same Scope, but is not a turn.
-    await handlers.get('session_before_compact')?.({ signal: new AbortController().signal }, context('powercontext-gateway'))
+    await handlers.get('session_before_compact')?.({ signal: new AbortController().signal }, context)
     expect(await sent(handlers, 'powercontext-gateway')).toEqual({
       'X-PowerContext-Scope-ID': 'scp_workspace',
       'X-PowerContext-Turn': 'internal',
@@ -834,17 +852,19 @@ describe('PowerContext Pi extension', () => {
     expect(resolutions()).toHaveLength(1)
 
     // The next prompt resolves the Scope again, so a changed binding applies to it.
-    await handlers.get('turn_start')?.({}, context('powercontext-gateway'))
-    await handlers.get('message_start')?.({ message: { role: 'user', content: 'next' } }, context('powercontext-gateway'))
+    await handlers.get('turn_start')?.({}, context)
+    await handlers.get('message_start')?.({ message: { role: 'user', content: 'next' } }, context)
     await sent(handlers, 'powercontext-gateway')
     await sent(handlers, 'powercontext-gateway')
     expect(resolutions()).toHaveLength(2)
 
-    // Without the setting, no request carries a Scope and none is resolved.
+    // Without the setting, no provider is marked, no request carries a Scope and none is resolved.
     vi.stubEnv('POWERCONTEXT_PI_GATEWAY_PROVIDER', '')
-    expect(await turn(installExtension(), 'powercontext-gateway')).toEqual({
+    const unmarked: ProviderHeaders = new Map()
+    expect(await sent(installExtension(unmarked), 'powercontext-gateway', unmarked)).toEqual({
       'X-PowerContext-Conversation-ID': 'session-42',
     })
+    expect(unmarked.size).toBe(0)
     expect(resolutions()).toHaveLength(2)
   })
 
@@ -859,14 +879,14 @@ describe('PowerContext Pi extension', () => {
       return new Response(JSON.stringify({ scope_id: bindings.shift() }))
     })
     vi.stubGlobal('fetch', fetch)
-    const handlers = installExtension()
+    const providers: ProviderHeaders = new Map()
+    const handlers = installExtension(providers)
     const context = {
       cwd: '/workspace/repo',
-      model: { provider: 'powercontext-gateway', id: 'approved-model' },
       sessionManager: { getSessionId: () => 'session-42', getBranch: () => [] },
     }
     const scope = async () => {
-      const headers: Record<string, string | null> = {}
+      const headers = requestHeaders(providers, 'powercontext-gateway')
       await handlers.get('before_provider_headers')?.({ headers }, context)
       return headers['X-PowerContext-Scope-ID']
     }
@@ -895,15 +915,16 @@ describe('PowerContext Pi extension', () => {
     expect(fetch).toHaveBeenCalledTimes(3)
   })
 
-  it('sends the Scope according to the provider Pi fixed for the request, not the current selection', async () => {
+  it('sends the Scope according to the provider of the request, whatever model the session selects meanwhile', async () => {
     vi.stubEnv('POWERCONTEXT_PI_PROMPT_RECALL', 'false')
     vi.stubEnv('POWERCONTEXT_PI_CAPTURE_PROMPTS', 'false')
     vi.stubEnv('POWERCONTEXT_PI_GATEWAY_PROVIDER', 'powercontext-gateway')
     vi.stubGlobal('fetch', scopeAwareFetch(async (url: string) => {
       throw new Error(`unexpected request: ${url}`)
     }, 'scp_workspace'))
-    const handlers = installExtension()
-    // The session's model selection, which an extension or the user can change while a request is under way.
+    const providers: ProviderHeaders = new Map()
+    const handlers = installExtension(providers)
+    // The session's model selection, which another extension or the user can change while a request is under way.
     let selected = 'powercontext-gateway'
     const context = {
       cwd: '/workspace/repo',
@@ -912,33 +933,56 @@ describe('PowerContext Pi extension', () => {
       },
       sessionManager: { getSessionId: () => 'session-42' },
     }
-    const scope = async () => {
-      const headers: Record<string, string | null> = {}
+    const sent = async (provider: string) => {
+      const headers = requestHeaders(providers, provider)
       await handlers.get('before_provider_headers')?.({ headers }, context)
-      return headers['X-PowerContext-Scope-ID']
+      return onWire(headers)
     }
-    // Pi fixes the request's model where the plugin records it, then the selection changes before the headers hook.
-    const request = async (fixed: string, current: string, fix: () => Promise<unknown> | undefined) => {
-      selected = fixed
-      await fix()
-      selected = current
-      return scope()
+    const turn = { 'X-PowerContext-Conversation-ID': 'session-42' }
+    const summary = { 'X-PowerContext-Turn': 'internal' }
+    const scope = { 'X-PowerContext-Scope-ID': 'scp_workspace' }
+
+    // Pi fixes a run's first model before agent_start; another extension's agent_start handler then selects a
+    // different model, before turn_start and the prompt's message_start.
+    const run = async (requestModel: string, switchedTo: string) => {
+      selected = requestModel
+      selected = switchedTo
+      await handlers.get('turn_start')?.({}, context)
+      await handlers.get('message_start')?.({ message: { role: 'user', content: 'next' } }, context)
+      return sent(requestModel)
     }
+    expect(await run('powercontext-gateway', 'direct')).toEqual({ ...scope, ...turn })
+    expect(await run('direct', 'powercontext-gateway')).toEqual(turn)
 
-    // Before any turn or summary, no provider is known and no Scope is sent.
-    expect(await scope()).toBeUndefined()
+    // A selection changed in an awaited hook after Pi fixed a summary's model leaves the summary's request as it is.
+    const compaction = async (requestModel: string, switchedTo: string) => {
+      selected = requestModel
+      await handlers.get('session_before_compact')?.({ signal: new AbortController().signal }, context)
+      selected = switchedTo
+      const headers = await sent(requestModel)
+      await handlers.get('session_compact')?.({}, context)
+      return headers
+    }
+    expect(await compaction('powercontext-gateway', 'direct')).toEqual({ ...scope, ...summary })
+    expect(await compaction('direct', 'powercontext-gateway')).toEqual(summary)
 
-    const turn = () => handlers.get('turn_start')?.({}, context)
-    expect(await request('powercontext-gateway', 'direct', turn)).toBe('scp_workspace')
-    expect(await request('direct', 'powercontext-gateway', turn)).toBeUndefined()
+    const branchSummary = async (requestModel: string, switchedTo: string) => {
+      selected = requestModel
+      await handlers.get('session_before_tree')?.({}, context)
+      selected = switchedTo
+      const headers = await sent(requestModel)
+      await handlers.get('session_tree')?.({}, context)
+      return headers
+    }
+    expect(await branchSummary('powercontext-gateway', 'direct')).toEqual({ ...scope, ...summary })
+    expect(await branchSummary('direct', 'powercontext-gateway')).toEqual(summary)
 
-    const compaction = () => handlers.get('session_before_compact')?.({ signal: new AbortController().signal }, context)
-    expect(await request('powercontext-gateway', 'direct', compaction)).toBe('scp_workspace')
-    expect(await request('direct', 'powercontext-gateway', compaction)).toBeUndefined()
-
-    const branchSummary = () => handlers.get('session_before_tree')?.({}, context)
-    expect(await request('powercontext-gateway', 'direct', branchSummary)).toBe('scp_workspace')
-    expect(await request('direct', 'powercontext-gateway', branchSummary)).toBeUndefined()
+    // The marker is recognized in any letter case and is never sent.
+    const recased = Object.fromEntries(
+      Object.entries(requestHeaders(providers, 'powercontext-gateway')).map(([name, value]) => [name.toUpperCase(), value]),
+    )
+    await handlers.get('before_provider_headers')?.({ headers: recased }, context)
+    expect(onWire(recased)).toEqual({ ...scope, ...turn })
   })
 
   it('leaves the gateway default Scope in place when the workspace Scope cannot be resolved', async () => {
@@ -950,18 +994,18 @@ describe('PowerContext Pi extension', () => {
       { status: 404 },
     )))
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-    const headers: Record<string, string | null> = {}
-    const handlers = installExtension()
+    const providers: ProviderHeaders = new Map()
+    const handlers = installExtension(providers)
+    const headers = requestHeaders(providers, 'powercontext-gateway')
     const context = {
       cwd: '/workspace/repo',
-      model: { provider: 'powercontext-gateway', id: 'approved-model' },
       sessionManager: { getSessionId: () => 'session-42' },
     }
 
     await handlers.get('turn_start')?.({}, context)
     await handlers.get('before_provider_headers')?.({ headers }, context)
 
-    expect(headers).toEqual({ 'X-PowerContext-Conversation-ID': 'session-42' })
+    expect(onWire(headers)).toEqual({ 'X-PowerContext-Conversation-ID': 'session-42' })
     expect(warning).toHaveBeenCalledWith(
       '{"component":"powercontext.pi","event":"gateway_scope","outcome":"invalid_response","http_status":404,"error_code":"scope_not_found"}',
     )
@@ -976,16 +1020,16 @@ describe('PowerContext Pi extension', () => {
     vi.stubEnv('POWERCONTEXT_PI_DIAGNOSTICS', 'stderr')
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ scope_id: scopeId }))))
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-    const handlers = installExtension()
+    const providers: ProviderHeaders = new Map()
+    const handlers = installExtension(providers)
     const context = {
       cwd: '/workspace/repo',
-      model: { provider: 'powercontext-gateway', id: 'approved-model' },
       sessionManager: { getSessionId: () => 'session-42' },
     }
     const request = async () => {
-      const headers: Record<string, string | null> = {}
+      const headers = requestHeaders(providers, 'powercontext-gateway')
       await handlers.get('before_provider_headers')?.({ headers }, context)
-      return headers
+      return onWire(headers)
     }
 
     // Two requests of one tool loop, then a branch summary, all with the same resolution.
@@ -1007,11 +1051,11 @@ describe('PowerContext Pi extension', () => {
     const scopeId = `!team~${'a'.repeat(250)}`
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ scope_id: scopeId }))))
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-    const headers: Record<string, string | null> = {}
-    const handlers = installExtension()
+    const providers: ProviderHeaders = new Map()
+    const handlers = installExtension(providers)
+    const headers = requestHeaders(providers, 'powercontext-gateway')
     const context = {
       cwd: '/workspace/repo',
-      model: { provider: 'powercontext-gateway', id: 'approved-model' },
       sessionManager: { getSessionId: () => 'session-42' },
     }
 
@@ -1019,7 +1063,10 @@ describe('PowerContext Pi extension', () => {
     await handlers.get('before_provider_headers')?.({ headers }, context)
 
     expect(scopeId).toHaveLength(256)
-    expect(headers).toEqual({ 'X-PowerContext-Scope-ID': scopeId, 'X-PowerContext-Conversation-ID': 'session-42' })
+    expect(onWire(headers)).toEqual({
+      'X-PowerContext-Scope-ID': scopeId,
+      'X-PowerContext-Conversation-ID': 'session-42',
+    })
     expect(warning).not.toHaveBeenCalled()
   })
 

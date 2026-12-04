@@ -35,6 +35,12 @@ const TURN_HEADER = 'X-PowerContext-Turn'
 const SCOPE_HEADER = 'X-PowerContext-Scope-ID'
 // The gateway rejects a Scope header outside 1-256 visible ASCII characters or with a comma, so such an ID is not sent.
 const GATEWAY_SCOPE_ID = /^[\x21-\x2b\x2d-\x7e]{1,256}$/
+/**
+ * Registered as a configured header of the gateway provider. Pi adds a provider's configured headers only to the
+ * requests it prepares with that provider's configuration, so the header marks such a request whatever model the
+ * session selects meanwhile, which the headers hook cannot tell. The hook removes it, so it is never sent.
+ */
+const GATEWAY_REQUEST_MARKER = 'x-powercontext-pi-gateway-request'
 
 function createRuntime(): PluginRuntime {
   const config = resolveConfig()
@@ -90,10 +96,6 @@ export default function powercontextPi(pi: ExtensionAPI): void {
   // The workspace Scope sent to the gateway provider, resolved once per user message so a changed binding applies to
   // the next prompt and every request of one prompt's tool loop uses the same Scope.
   let gatewayScope: { cwd: string; scopeId: Promise<string | undefined> } | undefined
-  // The provider of the model that Pi fixed for the coming requests. The headers hook sees only the session's current
-  // selection, which can change while a request is under way. Pi fixes a turn's model before turn_start and a summary's
-  // after the session_before_compact or session_before_tree handlers, so the provider is recorded there.
-  let requestProvider: string | undefined
 
   pi.on('before_agent_start', async (event, ctx) => {
     summarizing = false
@@ -115,6 +117,11 @@ export default function powercontextPi(pi: ExtensionAPI): void {
   // conversation, so a provider that Pi calls directly does not receive it as a header.
   if (runtime && !runtime.config.promptRecall) {
     const active = runtime
+    const gatewayProvider = active.config.gatewayProvider
+    if (gatewayProvider !== undefined) {
+      // A headers-only registration keeps the provider's models, address, credentials and models.json headers.
+      pi.registerProvider(gatewayProvider, { headers: { [GATEWAY_REQUEST_MARKER]: '1' } })
+    }
     const workspaceScope = (cwd: string): Promise<string | undefined> => {
       if (gatewayScope?.cwd !== cwd) {
         // Without the header the gateway uses its default Scope; the request itself still proceeds. Diagnostics are best
@@ -149,8 +156,13 @@ export default function powercontextPi(pi: ExtensionAPI): void {
     }
     pi.on('before_provider_headers', async (event, ctx) => {
       // Only the gateway reads the Scope, so a provider that Pi calls directly does not receive it.
-      const provider = active.config.gatewayProvider
-      if (provider !== undefined && requestProvider === provider) {
+      let toGateway = false
+      for (const name of Object.keys(event.headers)) {
+        if (name.toLowerCase() !== GATEWAY_REQUEST_MARKER) continue
+        toGateway = true
+        event.headers[name] = null
+      }
+      if (toGateway) {
         const scopeId = await workspaceScope(ctx.cwd)
         if (scopeId !== undefined) event.headers[SCOPE_HEADER] = scopeId
       }
@@ -166,16 +178,14 @@ export default function powercontextPi(pi: ExtensionAPI): void {
     pi.on('message_start', (event) => {
       if (event.message.role === 'user') gatewayScope = undefined
     })
-    pi.on('turn_start', (_event, ctx) => {
+    pi.on('turn_start', () => {
       summarizing = false
-      requestProvider = ctx.model?.provider
     })
     pi.on('session_compact', () => {
       summarizing = false
     })
-    pi.on('session_before_tree', (_event, ctx) => {
+    pi.on('session_before_tree', () => {
       summarizing = true
-      requestProvider = ctx.model?.provider
     })
     pi.on('session_tree', () => {
       summarizing = false
@@ -186,11 +196,9 @@ export default function powercontextPi(pi: ExtensionAPI): void {
     void runtime?.flushPending?.('agent_end', ctx.signal)
   })
 
-  pi.on('session_before_compact', async (event, ctx) => {
+  pi.on('session_before_compact', async (event, _ctx) => {
     summarizing = true
     await runtime?.flushPending?.('session_before_compact', event.signal)
-    // Pi reads the compaction model after this handler, so a model change during the flush still applies.
-    requestProvider = ctx.model?.provider
   })
 
   pi.on('session_before_switch', async (_event, ctx) => {
