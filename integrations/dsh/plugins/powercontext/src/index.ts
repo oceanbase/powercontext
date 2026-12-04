@@ -91,21 +91,23 @@ function createRuntime(ctx: Context, config: PluginConfig): PluginRuntime {
 
 type SessionScopeResolver = (request: McpScopeResolutionRequest) => Promise<string | undefined>
 
-/** The Scope a session's latest prompt resolved, and which resolution produced it. */
-interface ResolvedSessionScope {
+/** The Scope a session's latest prompt resolved in its pre-step, and which prompt that was. */
+interface PromptScope {
   scopeId: string | undefined
   attempt: number
 }
 
 function createSessionScopeResolver(runtime: PluginRuntime): {
-  forPreStep: SessionScopeResolver
+  forPrompt: (sessionId: string) => SessionScopeResolver
   forTool: SessionScopeResolver
   current: (sessionId: string, cwd: string | undefined) => string | undefined
-  forGateway: (sessionId: string) => ResolvedSessionScope
+  forGateway: (sessionId: string) => PromptScope
 } {
   const cache = new Map<string, { cwd?: string; scopeId: string }>()
-  // Counts each prompt's resolution, so a missing Scope is reported once per prompt, not once per request.
-  const attempts = new Map<string, number>()
+  // Gateway routing reads only what each prompt's pre-step resolved, an unresolved result included. Recall replay,
+  // Core's checks and capture all follow the Scope header, so a tool resolution that succeeds after a failed
+  // pre-step, uses another cwd or fails must not move the prompt's remaining model requests to another Scope.
+  const promptScopes = new Map<string, PromptScope>()
   const keyFor = (sessionId: string | undefined, cwd: string | undefined) => (
     sessionId ? `session:${sessionId}` : `cwd:${cwd ?? ''}`
   )
@@ -113,7 +115,6 @@ function createSessionScopeResolver(runtime: PluginRuntime): {
     const key = keyFor(request.sessionId, request.cwd)
     const cached = cache.get(key)
     if (!refresh && cached && cached.cwd === request.cwd) return cached.scopeId
-    if (refresh) attempts.set(key, (attempts.get(key) ?? 0) + 1)
     // A failed refresh must not leave a previous turn's Scope available to MCP calls.
     cache.delete(key)
     const scopeId = await runtime.resolveScope(request.cwd, request.signal)
@@ -121,13 +122,22 @@ function createSessionScopeResolver(runtime: PluginRuntime): {
     return scopeId
   }
   return {
-    forPreStep: request => resolve(request, true),
+    // DSH runs the pre-step before every step of the agent loop, but only a step that brings the prompt's messages
+    // resolves the Scope. That resolution starts the prompt's snapshot as unresolved and fills it; a later step of
+    // the same prompt, such as a tool continuation, leaves it as it is.
+    forPrompt: (sessionId) => async (request) => {
+      const attempt = (promptScopes.get(sessionId)?.attempt ?? 0) + 1
+      promptScopes.set(sessionId, { scopeId: undefined, attempt })
+      const scopeId = await resolve(request, true)
+      // A later prompt of the session owns the snapshot once its resolution has started.
+      if (promptScopes.get(sessionId)?.attempt === attempt) promptScopes.set(sessionId, { scopeId, attempt })
+      return scopeId
+    },
     forTool: request => resolve(request, false),
     forGateway: (sessionId) => {
       // A request without a session ID cannot be matched to a prompt's resolution.
       if (!sessionId) return { scopeId: undefined, attempt: 0 }
-      const key = keyFor(sessionId, undefined)
-      return { scopeId: cache.get(key)?.scopeId, attempt: attempts.get(key) ?? 0 }
+      return promptScopes.get(sessionId) ?? { scopeId: undefined, attempt: 0 }
     },
     // Reads what the session's latest resolution left, without contacting the Server.
     current: (sessionId, cwd) => {
@@ -178,7 +188,7 @@ function registerRecall(
   ctx: Context,
   runtime: PluginRuntime,
   createUserMessage: CreateUserMessage,
-  resolveSessionScope: SessionScopeResolver,
+  resolvePromptScope: (sessionId: string) => SessionScopeResolver,
 ): void {
   ctx.on('agent/pre-step', (async (payload: {
     agent: { session: { header: { id: string; cwd?: string } } }
@@ -186,6 +196,7 @@ function registerRecall(
     turn: number
     signal: AbortSignal
   }, next: () => Promise<{ kind: string; messages?: unknown[] }>) => {
+    const resolveSessionScope = resolvePromptScope(payload.agent.session.header.id)
     return runRecallPreStep({
       messages: payload.messages,
       next,
@@ -242,7 +253,7 @@ const GATEWAY_SCOPE_ID = /^[\x21-\x2b\x2d-\x7e]{1,256}$/
 function registerGatewayHeaders(
   ctx: Context,
   runtime: PluginRuntime,
-  sessionScope: (sessionId: string) => ResolvedSessionScope,
+  sessionScope: (sessionId: string) => PromptScope,
 ): void {
   const reported = new Map<string, number>()
   ctx.on('llm-pi-ai/request-headers', ((
@@ -296,7 +307,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   registerMcpPolicy(ctx, sessionScope.forTool, runtime.config.authorization)
   registerSkill(ctx)
   registerGuidance(ctx)
-  registerRecall(ctx, runtime, llmMod.createUserMessage, sessionScope.forPreStep)
+  registerRecall(ctx, runtime, llmMod.createUserMessage, sessionScope.forPrompt)
   // Prompt recall is off when the gateway injects context. Only then are the gateway headers sent, so a
   // provider that DSH calls directly while recall is on does not receive them, and only then does the Scope
   // routing move from the step's messages to the runtime context.

@@ -5801,13 +5801,12 @@ function createRuntime(ctx, config) {
 }
 function createSessionScopeResolver(runtime) {
 	const cache = /* @__PURE__ */ new Map();
-	const attempts = /* @__PURE__ */ new Map();
+	const promptScopes = /* @__PURE__ */ new Map();
 	const keyFor = (sessionId, cwd) => sessionId ? `session:${sessionId}` : `cwd:${cwd ?? ""}`;
 	const resolve$1 = async (request$2, refresh) => {
 		const key$1 = keyFor(request$2.sessionId, request$2.cwd);
 		const cached = cache.get(key$1);
 		if (!refresh && cached && cached.cwd === request$2.cwd) return cached.scopeId;
-		if (refresh) attempts.set(key$1, (attempts.get(key$1) ?? 0) + 1);
 		cache.delete(key$1);
 		const scopeId = await runtime.resolveScope(request$2.cwd, request$2.signal);
 		if (scopeId) cache.set(key$1, {
@@ -5817,17 +5816,28 @@ function createSessionScopeResolver(runtime) {
 		return scopeId;
 	};
 	return {
-		forPreStep: (request$2) => resolve$1(request$2, true),
+		forPrompt: (sessionId) => async (request$2) => {
+			const attempt = (promptScopes.get(sessionId)?.attempt ?? 0) + 1;
+			promptScopes.set(sessionId, {
+				scopeId: void 0,
+				attempt
+			});
+			const scopeId = await resolve$1(request$2, true);
+			if (promptScopes.get(sessionId)?.attempt === attempt) promptScopes.set(sessionId, {
+				scopeId,
+				attempt
+			});
+			return scopeId;
+		},
 		forTool: (request$2) => resolve$1(request$2, false),
 		forGateway: (sessionId) => {
 			if (!sessionId) return {
 				scopeId: void 0,
 				attempt: 0
 			};
-			const key$1 = keyFor(sessionId, void 0);
-			return {
-				scopeId: cache.get(key$1)?.scopeId,
-				attempt: attempts.get(key$1) ?? 0
+			return promptScopes.get(sessionId) ?? {
+				scopeId: void 0,
+				attempt: 0
 			};
 		},
 		current: (sessionId, cwd) => {
@@ -5858,8 +5868,9 @@ function registerScopeRoutingContext(ctx, currentScope) {
 		}
 	});
 }
-function registerRecall(ctx, runtime, createUserMessage, resolveSessionScope) {
+function registerRecall(ctx, runtime, createUserMessage, resolvePromptScope) {
 	ctx.on("agent/pre-step", (async (payload, next) => {
+		const resolveSessionScope = resolvePromptScope(payload.agent.session.header.id);
 		return runRecallPreStep({
 			messages: payload.messages,
 			next,
@@ -5970,7 +5981,7 @@ async function apply(ctx, config) {
 	registerMcpPolicy(ctx, sessionScope.forTool, runtime.config.authorization);
 	registerSkill(ctx);
 	registerGuidance(ctx);
-	registerRecall(ctx, runtime, llmMod.createUserMessage, sessionScope.forPreStep);
+	registerRecall(ctx, runtime, llmMod.createUserMessage, sessionScope.forPrompt);
 	if (!runtime.config.promptRecall) {
 		registerGatewayHeaders(ctx, runtime, sessionScope.forGateway);
 		registerScopeRoutingContext(ctx, sessionScope.current);

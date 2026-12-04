@@ -112,11 +112,11 @@ async function fixture(
     }, options.next ?? (async () => ({ kind: 'enter', messages })))
   }
   if (!toolHook) throw new Error('MCP policy hook was not registered')
-  const search = () => toolHook!({
+  const search = (options: { cwd?: string } = {}) => toolHook!({
     name: 'mcp__powercontext__search_memory',
     arguments: { scope_id: 'scope-test', query: 'Aurora' },
     signal: new AbortController().signal,
-    agent: { session: { header: { id: 'test-session' } } },
+    agent: { session: { header: { id: 'test-session', cwd: options.cwd } } },
   }, async () => ({ kind: 'allow' }))
   // Mirrors how llm-pi-ai runs the waterfall: the route's headers in, the final request headers out.
   const providerHeaders = headerHook && ((request: Record<string, unknown>) => {
@@ -664,6 +664,61 @@ describe('registered automatic path', () => {
       expect(h.providerHeaders!({ ...route, sessionId: 'test-session' })).not.toHaveProperty('x-powercontext-scope-id')
       expect(h.providerHeaders!({ ...route })).not.toHaveProperty('x-powercontext-scope-id')
       expect(gatewayDiagnostics(h)).toHaveLength(2)
+    })
+
+    describe('keeps the pre-step\'s result for the rest of the prompt', () => {
+      const scopeHeader = (h: Awaited<ReturnType<typeof fixture>>) => (
+        h.providerHeaders!({ ...route, sessionId: 'test-session' })['x-powercontext-scope-id']
+      )
+
+      it('when an MCP call resolves the Scope after the pre-step failed', async () => {
+        let resolutions = 0
+        const h = await fixture(path => path === SCOPE && resolutions++ === 0 ? failure(503) : successfulRequest(path),
+          { promptRecall: false, gatewayProvider: GATEWAY })
+        await h.run()
+        expect(scopeHeader(h)).toBeUndefined()
+        // The MCP policy resolves the session's Scope again, and this time it succeeds.
+        expect(await h.search()).toEqual({ kind: 'allow' })
+        expect(h.requests.filter(({ path }) => path === SCOPE)).toHaveLength(2)
+        expect(scopeHeader(h)).toBeUndefined()
+        expect(h.providerHeaders!({ ...route, sessionId: 'test-session', purpose: 'compaction' })).not.toHaveProperty(
+          'x-powercontext-scope-id')
+        // The next prompt's pre-step takes the Scope it resolves.
+        await h.run()
+        expect(scopeHeader(h)).toBe('scope-test')
+      })
+
+      it('across the agent loop\'s later steps, which bring no new messages', async () => {
+        const h = await fixture(successfulRequest, { promptRecall: false, gatewayProvider: GATEWAY })
+        await h.run()
+        // DSH runs the pre-step again before the step that continues after a tool call.
+        await h.run({ messages: [] })
+        expect(h.requests.filter(({ path }) => path === SCOPE)).toHaveLength(1)
+        expect(scopeHeader(h)).toBe('scope-test')
+        expect(gatewayDiagnostics(h)).toEqual([])
+      })
+
+      it('when an MCP call from another cwd resolves another Scope', async () => {
+        let resolutions = 0
+        const h = await fixture(path => path === SCOPE
+          ? response({ scope_id: resolutions++ === 0 ? 'scope-test' : 'scope-other' })
+          : successfulRequest(path), { promptRecall: false, gatewayProvider: GATEWAY })
+        await h.run({ cwd: '/work/api' })
+        await h.search({ cwd: '/work/other' })
+        expect(h.requests.filter(({ path }) => path === SCOPE)).toHaveLength(2)
+        expect(scopeHeader(h)).toBe('scope-test')
+      })
+
+      it('when an MCP call from another cwd fails to resolve', async () => {
+        let resolutions = 0
+        const h = await fixture(path => path === SCOPE && resolutions++ > 0 ? failure(503) : successfulRequest(path),
+          { promptRecall: false, gatewayProvider: GATEWAY })
+        await h.run({ cwd: '/work/api' })
+        await h.search({ cwd: '/work/other' })
+        expect(h.requests.filter(({ path }) => path === SCOPE)).toHaveLength(2)
+        expect(scopeHeader(h)).toBe('scope-test')
+        expect(gatewayDiagnostics(h)).toEqual([])
+      })
     })
 
     it.each([
