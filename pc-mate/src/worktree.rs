@@ -506,6 +506,54 @@ async fn save_uncommitted(record: &WorktreeRecord, state_dir: &Path) -> Result<O
     Ok(Some(path))
 }
 
+/// The account a remote belongs to, when its URL names one.
+///
+/// A pull request names the account its branch lives under, so the branch that was pushed to
+/// a fork has to say so. A remote that does not name an account has none.
+pub async fn remote_owner(checkout: &Path, remote: &str) -> Option<String> {
+    let output = run_command(
+        "git",
+        &[
+            "remote".to_string(),
+            "get-url".to_string(),
+            remote.to_string(),
+        ],
+        checkout,
+        None,
+        None,
+        GIT_TIMEOUT,
+    )
+    .await
+    .ok()?;
+    if !output.success() {
+        return None;
+    }
+    owner_from_url(output.stdout.trim())
+}
+
+/// The account in a git remote URL.
+///
+/// Both shapes are read: `https://github.com/owner/repo` and `git@github.com:owner/repo`.
+pub fn owner_from_url(url: &str) -> Option<String> {
+    let url = url.trim().trim_end_matches('/');
+    let url = url.strip_suffix(".git").unwrap_or(url);
+    let path = if let Some((_, rest)) = url.split_once("://") {
+        // https://host/owner/repo or ssh://git@host/owner/repo
+        let rest = rest.split_once('@').map(|(_, rest)| rest).unwrap_or(rest);
+        rest.split_once('/').map(|(_, path)| path)?
+    } else if let Some((account, rest)) = url.split_once(':') {
+        // The ssh form carries the account before the colon: `git@host:owner/repo`. A local
+        // path has a colon and no account, and names no owner.
+        if !account.contains('@') {
+            return None;
+        }
+        rest
+    } else {
+        return None;
+    };
+    let owner = path.split('/').next()?.trim();
+    (!owner.is_empty()).then(|| owner.to_string())
+}
 async fn resolve_base(checkout: &Path, base_branch: Option<&str>) -> Result<String> {
     let reference = match base_branch.map(str::trim).filter(|value| !value.is_empty()) {
         Some(branch) => format!("{branch}^{{commit}}"),
@@ -1118,5 +1166,23 @@ mod tests {
             .output()
             .unwrap();
         String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+    #[test]
+    fn the_owner_of_a_remote_url_is_read_in_both_shapes() {
+        assert_eq!(
+            owner_from_url("https://github.com/oceanbase/powercontext.git"),
+            Some("oceanbase".to_string())
+        );
+        assert_eq!(
+            owner_from_url("git@github.com:oceanbase/powercontext.git"),
+            Some("oceanbase".to_string())
+        );
+        assert_eq!(
+            owner_from_url("ssh://git@github.com/oceanbase/powercontext"),
+            Some("oceanbase".to_string())
+        );
+        // A local path names no account.
+        assert_eq!(owner_from_url("/tmp/remote.git"), None);
+        assert_eq!(owner_from_url(r"C:\temp\remote.git"), None);
     }
 }

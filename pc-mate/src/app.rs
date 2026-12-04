@@ -1464,7 +1464,7 @@ mod tests {
         settings.github.enabled = true;
         settings.github.allowed = vec!["bob".to_string()];
         settings.triage.mode = IntentMode::Response;
-        settings.triage.categories = vec![crate::domain::IntentCategory::Question];
+        settings.triage.categories = Some(vec![crate::domain::IntentCategory::Question]);
         // Approved writes make an unfiltered reply queue a real action, so this test fails if the
         // category policy is not applied before the reply path.
         settings.github.write_mode = crate::config::GithubWriteMode::Approved;

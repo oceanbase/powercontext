@@ -49,7 +49,11 @@ fresh installation responds to nothing and writes nothing.
   stage implements it inside the case's own Git worktree. The agent never
   writes to the shared checkout. The controller commits the result and, when
   `operator.push` is on, pushes the branch to `git.remote` before the worktree
-  is removed. It never opens a pull request and never merges.
+  is removed. It never merges.
+- A pull request is opened only when `github.pullRequest.enabled` is on and
+  the submitter account is named. The switch and the account are the
+  authorization; the pull request is not a pending action. pc-mate never merges
+  and never approves its own pull request.
 - The bot only pushes a branch that carries an accepted, implemented task. The
   push is the last step before the worktree goes away, so a push that fails
   leaves the work on disk.
@@ -58,7 +62,9 @@ fresh installation responds to nothing and writes nothing.
   issue or a release is progress and resolves nothing.
 - M2 GitHub writes use a per-repository GitHub App installation token. The
   service validates one repository, `issues: write`, `metadata: read`, and a
-  token lifetime of at most one hour.
+  token lifetime of at most one hour. A pull request additionally needs
+  `pull_requests: write` on the installation, or a token of the submitter's
+  own.
 - Every GitHub issue, comment and label write is stored as a pending action
   whose approval binds the target, the exact text and the case version. The
   approval request is sent only to `feishu.approvalChat`.
@@ -82,13 +88,16 @@ fresh installation responds to nothing and writes nothing.
    the conversation is the issue; on Feishu it is the person talking in the
    chat, so their follow-up messages — and the answer to a question the bot
    asked them — belong to the same one.
-5. Assess the burst. The first step is still pc-mate's own four-way intent
-   analysis — `bug_report`, `feature_request`, `question`, or `other` — run
+5. Assess the burst. The first step is still pc-mate's own intent analysis —
+   a bug report, a feature request, a question, or something else — run
    read-only in the checkout with `AGENTS.md`, repository docs, PowerContext
    memory, a prepared evidence extract, and a cached extract of
-   `https://powercontext.oceanbase.io/`. The assessment also decides the
-   *authority*: a listed person who addressed the agent makes an explicit
-   request, everything else worth assessing is inferred.
+   `https://powercontext.oceanbase.io/`. The vocabulary is configuration:
+   `triage.intents` names the categories the classifier may answer with, and
+   an intent this build cannot act on yet is answered like `other`. The
+   assessment also decides the *authority*: a listed person who addressed the
+   agent makes an explicit request, everything else worth assessing is
+   inferred.
 6. Observe, answer in the conversation, or open a work item according to
    `triage.mode`. A decision that needs no work is answered where it was
    asked; a decision that needs work opens a work item and a case.
@@ -132,6 +141,21 @@ fresh installation responds to nothing and writes nothing.
     sent — the latest GitHub comment, or the Feishu message with its mention
     stripped — not from the title-and-body context the model sees, and
     `triage.mode: observe` declines both commands instead of applying them.
+17. When `github.pullRequest.enabled` is on and the submitter account is named,
+    the finished implementation opens a pull request of its own for the branch
+    it just pushed, and asks the reviewer account to look at it. The pull
+    request is not a pending action: the switch and the account are the
+    authorization, because a pull request that waits for a second person is not
+    the automation this is.
+18. Every `github.pullRequest.reviewPollSeconds` the supervisor reads the
+    reviews of the pull requests that wait for one. A review that asks for
+    changes is a task: the implementation runs again with the findings, on the
+    same branch, so the push updates the pull request. The loop runs until the
+    review is satisfied or `github.pullRequest.maxReviewRounds` is spent, and
+    the requester is told what the review said.
+19. The submitter and the reviewer are two accounts. GitHub refuses a review
+    request from the author of a pull request, so an installation that names
+    the same account twice is refused when the settings are loaded.
 
 ## Architecture
 
@@ -171,11 +195,16 @@ flowchart TD
         WT["8. Write stage<br/>stateDir/work/case"]
         IMPL["9. Implementation run<br/>.pc-mate/outcome.json"]
         LIFE["11. commit → save patch → push branch<br/>→ remove worktree → delete local branch"]
+        PR["17. pull request<br/>branch → pull request"]
+        REV["18. review read<br/>findings → another round"]
         WD -->|"7. no write"| RO
         WD -->|"8. write"| WT --> IMPL
         RO -->|"6, 10. answer"| OUT
         IMPL -->|"9-10. summary / question"| OUT
         IMPL -->|"11. commit"| LIFE
+        LIFE -->|"11. pushed branch"| PR
+        PR -->|"17. ask the reviewer"| REV
+        REV -->|"18. run again with the findings"| IMPL
     end
 
     GH -->|"1. poll"| IN
@@ -255,6 +284,8 @@ flowchart LR
         PA["GitHub pending action"]
         AP["approval chat"]
         GW["post once"]
+        PR["9. pull request<br/>github.pullRequest.enabled"]
+        RV["10. review findings<br/>→ another round"]
         CMD["8. resolve / approval command<br/>no model call"]
     end
 
@@ -269,6 +300,9 @@ flowchart LR
     REP -->|"6. save patch"| PATCH
     BR -->|"6. push"| REM
     BR -->|"6. after push"| CLN
+    BR -->|"6. pushed branch"| PR
+    PR -->|"9. ask the reviewer"| RV
+    RV -->|"10. run again with the findings"| WT
     REP -->|"8. reply"| OB
     REP -->|"8. advance case"| CASE
     OB -->|"8. Feishu"| FE
@@ -298,6 +332,8 @@ flowchart LR
 | 6 | 11 | Commit, save patch, push, remove worktree, delete local branch, lesson to PowerContext |
 | 7 | 12 | `followupAfterSeconds` schedules a new delegation |
 | 8 | 13-16 | Response, advance the case, GitHub pending action, approval chat, post once, resolve command |
+| 9 | 17 | Pull request opened for the pushed branch, reviewer asked |
+| 10 | 18-19 | Review read, another implementation round with the findings, the requester told |
 
 The domain lives under `pc-mate/src/kernel/` (`entities`, `pipeline`, `ingress`,
 `judgements`, `workitems`, `delegations`, `responses`, `rationale`, `contracts`).
@@ -439,6 +475,12 @@ See `settings.example.yaml`. The important switches are:
   `run --write` command: the unattended paths either run read-only or run with
   write access in a worktree, and this runner cannot restrict its own tools.
 - `triage.mode`: `observe`, `response`, or `auto`.
+- `triage.intents`: the categories the classifier may answer with, each with the
+  description the prompt shows the model. The vocabulary is configuration, so an
+  operator adds an intent here without a code change. An intent this build
+  cannot act on yet is answered like `other`: the message is read and nothing
+  else happens, and the record says which name the model used. `other` has to be
+  in the list, because it is the answer for noise.
 - `triage.autoLabel`: kept so an existing settings file still loads. The supervisor no longer
   queues a label, so this switch no longer has an effect.
 - `github.writeMode`: `off` for M1; `approved` for M2.
@@ -447,6 +489,11 @@ See `settings.example.yaml`. The important switches are:
 - `feishu.allowed`: the Feishu `open_id` values whose messages are taken in, and whose
   request is an explicit one.
 - `github.maintainers`: GitHub logins allowed to resolve a case.
+- `github.pullRequest.enabled`: when true a finished implementation opens a pull
+  request of its own. `github.pullRequest.submitter` names the account that
+  opens it, `github.pullRequest.reviewer` the account that is asked to review
+  it, and `github.pullRequest.maxReviewRounds` how many times the
+  implementation may run again for the findings of one review.
 - `feishu.maintainers`: Feishu `open_id` values allowed to resolve or approve.
 - `feishu.botName`: the bot display name, for example `ClawBot`. Some event
   transports flatten the callback and drop the structured `mentions` array. When
@@ -505,6 +552,35 @@ holds. The local branch survives unless `--delete-branch` is given.
 
 `doctor` checks the configured binaries, the GitHub App credentials when
 `writeMode: approved`, the Feishu CLI and writable state.
+
+### The pull request and the review loop
+
+A finished implementation ends at a pushed branch by default. With
+`github.pullRequest.enabled` on and `github.pullRequest.submitter` named, it
+ends at a pull request instead:
+
+- The branch was pushed before its worktree went away, so the pull request is
+  one API call. The head names the account the branch lives under when that is
+  another account than the repository's, so a branch pushed to a fork opens a
+  pull request from that fork.
+- The pull request is written with the submitter's own token when
+  `github.pullRequest.submitterTokenEnv` names one, and with the GitHub App
+  installation token otherwise. Without a token of its own, the pull request is
+  the App bot's, so `submitter` has to be `github.botLogin`.
+- `github.pullRequest.reviewer` is asked to review the pull request. It has to
+  be another account than the submitter: GitHub refuses a review request from
+  the author of a pull request, and a reviewer that is the author is no review
+  at all. An installation that names the same account twice is refused when the
+  settings are loaded.
+- Every `github.pullRequest.reviewPollSeconds` the supervisor reads the reviews
+  of the pull requests that wait for one. A review that asks for changes is a
+  task: the implementation runs again with the findings in its prompt, on the
+  same branch, so the push updates the pull request. The loop ends when the
+  review is satisfied, when the round budget is spent, or when the requester
+  is told what is left to do.
+- The pull request is not a pending action. The issue and comment writes wait
+  for a maintainer in `feishu.approvalChat`; the pull request does not, because
+  the switch and the account are the authorization.
 
 ## Testing and troubleshooting
 

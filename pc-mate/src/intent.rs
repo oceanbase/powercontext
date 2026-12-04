@@ -14,7 +14,7 @@
 
 use anyhow::{anyhow, Result};
 
-use crate::config::Settings;
+use crate::config::{Settings, TriageConfig};
 use crate::domain::{InboundEvent, IntentCategory, IntentDecision, IntentMode, IntentVerdict};
 use crate::util::{quote_untrusted, truncate_chars};
 
@@ -55,10 +55,22 @@ pub fn compose_triage_prompt(context: TriageContext<'_>) -> String {
         String::new(),
         "## Classification".to_string(),
         String::new(),
-        "- `bug_report`: broken behavior, crash, regression, wrong output, error log, or an unexpected edge case in this project.".to_string(),
-        "- `feature_request`: a new capability, enhancement, configuration option, integration, or ergonomics improvement.".to_string(),
-        "- `question`: a general usage, setup, configuration, or documentation question that should be answered from the repository and official materials.".to_string(),
-        "- `other`: chatter, praise, off-topic remarks, spam, or noise.".to_string(),
+    ]);
+    // The vocabulary is the configuration's: an intent an operator added is offered here, and an
+    // intent this build cannot act on yet is answered like `other`.
+    for intent in &settings.triage.intents {
+        let name = intent.name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        lines.push(format!(
+            "- `{name}`: {}.",
+            intent.description.trim().trim_end_matches('.')
+        ));
+    }
+    lines.extend([
+        String::new(),
+        "- Use only the categories listed above. A message that fits none of them is `other`.".to_string(),
         String::new(),
         "## Ruling".to_string(),
         String::new(),
@@ -149,7 +161,16 @@ pub fn compose_triage_prompt(context: TriageContext<'_>) -> String {
         String::new(),
         "```json".to_string(),
         "{".to_string(),
-        "  \"category\": \"bug_report\" | \"feature_request\" | \"question\" | \"other\",".to_string(),
+        format!(
+            "  \"category\": {},",
+            settings
+                .triage
+                .intent_names()
+                .iter()
+                .map(|name| format!("\"{name}\""))
+                .collect::<Vec<_>>()
+                .join(" | ")
+        ),
         "  \"decision\": \"implement\" | \"answer\" | \"decline\" | \"needs_info\" | \"duplicate\" | \"ignore\",".to_string(),
         "  \"title\": \"<short imperative title <= 80 chars>\",".to_string(),
         "  \"priority\": \"high\" | \"medium\" | \"low\",".to_string(),
@@ -332,10 +353,31 @@ fn balanced_object(text: &str) -> Option<&str> {
     None
 }
 
-pub fn parse_triage_verdict(text: &str, max_reply_chars: usize) -> Result<IntentVerdict> {
+pub fn parse_triage_verdict(text: &str, config: &TriageConfig) -> Result<IntentVerdict> {
     let value = extract_json_value(text)?;
+    let raw_category = value
+        .get("category")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .to_string();
     let mut verdict: IntentVerdict = serde_json::from_value(value)?;
     verdict.confidence = verdict.confidence.clamp(0.0, 1.0);
+
+    // An intent this build does not act on is answered like `other`. The reason keeps the name
+    // the model used, so a new intent and a name nobody configured stay apart in the record.
+    if !raw_category.is_empty() && raw_category != verdict.category.as_str() {
+        let note = if config.knows_intent(&raw_category) {
+            format!("the intent `{raw_category}` is not handled yet and was treated as `other`")
+        } else {
+            format!("`{raw_category}` is not a configured intent and was treated as `other`")
+        };
+        verdict.reason = if verdict.reason.trim().is_empty() {
+            note
+        } else {
+            format!("{} ({note})", verdict.reason.trim())
+        };
+    }
 
     if matches!(verdict.category, IntentCategory::Other) {
         verdict.decision = IntentDecision::Ignore;
@@ -379,7 +421,7 @@ pub fn parse_triage_verdict(text: &str, max_reply_chars: usize) -> Result<Intent
         verdict.reply = fallback;
     }
 
-    verdict.reply = truncate_chars(verdict.reply.trim(), max_reply_chars);
+    verdict.reply = truncate_chars(verdict.reply.trim(), config.max_reply_chars);
     let mut labels = std::collections::BTreeSet::new();
     for label in verdict.labels.drain(..) {
         let label = label.trim().to_string();
@@ -431,6 +473,14 @@ pub fn format_reply(verdict: &IntentVerdict, max_chars: usize) -> String {
 mod tests {
     use super::*;
 
+    /// A triage configuration with the given reply limit.
+    fn config(max_reply_chars: usize) -> TriageConfig {
+        TriageConfig {
+            max_reply_chars,
+            ..TriageConfig::default()
+        }
+    }
+
     #[test]
     fn extracts_fenced_json() {
         let text = "Here it is:\n```json\n{\"category\":\"other\",\"decision\":\"ignore\"}\n```\n";
@@ -450,7 +500,7 @@ mod tests {
   "reply": "It cuts token use."
 }
 ```"#;
-        let parsed = parse_triage_verdict(text, 4000).unwrap();
+        let parsed = parse_triage_verdict(text, &TriageConfig::default()).unwrap();
         assert_eq!(parsed.category, IntentCategory::Question);
         assert_eq!(parsed.decision, IntentDecision::Answer);
         assert!(parsed.analysis.contains("Fewer tokens"));
@@ -459,7 +509,7 @@ mod tests {
     #[test]
     fn a_leftover_comma_is_dropped() {
         let text = r#"{"category":"question","decision":"answer","labels":["question",],}"#;
-        let parsed = parse_triage_verdict(text, 4000).unwrap();
+        let parsed = parse_triage_verdict(text, &TriageConfig::default()).unwrap();
         assert_eq!(parsed.decision, IntentDecision::Answer);
     }
 
@@ -474,7 +524,7 @@ mod tests {
     fn other_is_always_ignored() {
         let parsed = parse_triage_verdict(
             r#"{"category":"other","decision":"implement","reply":"noise"}"#,
-            4000,
+            &config(4000),
         )
         .unwrap();
         assert_eq!(parsed.decision, IntentDecision::Ignore);
@@ -485,7 +535,7 @@ mod tests {
     fn question_cannot_implement() {
         let parsed = parse_triage_verdict(
             r#"{"category":"question","decision":"implement","reply":"answer"}"#,
-            4000,
+            &config(4000),
         )
         .unwrap();
         assert_eq!(parsed.decision, IntentDecision::Answer);
@@ -495,7 +545,7 @@ mod tests {
     fn implement_without_plan_becomes_needs_info() {
         let parsed = parse_triage_verdict(
             r#"{"category":"bug_report","decision":"implement","reply":"we will fix it"}"#,
-            4000,
+            &config(4000),
         )
         .unwrap();
         assert_eq!(parsed.decision, IntentDecision::NeedsInfo);
@@ -505,7 +555,7 @@ mod tests {
     fn empty_reply_gets_a_fallback() {
         let parsed = parse_triage_verdict(
             r#"{"category":"bug_report","decision":"decline","analysis":"not in scope"}"#,
-            4000,
+            &config(4000),
         )
         .unwrap();
         assert_eq!(parsed.reply, "not in scope");
@@ -516,7 +566,7 @@ mod tests {
     fn reply_is_truncated_at_a_character_boundary() {
         let parsed = parse_triage_verdict(
             r#"{"category":"question","decision":"answer","reply":"一二三四五"}"#,
-            4,
+            &config(4),
         )
         .unwrap();
         assert_eq!(parsed.reply, "一二三…");
@@ -526,11 +576,76 @@ mod tests {
     fn default_labels_are_derived() {
         let parsed = parse_triage_verdict(
             r#"{"category":"feature_request","decision":"duplicate","reply":"see #1"}"#,
-            4000,
+            &config(4000),
         )
         .unwrap();
         assert!(parsed.labels.iter().any(|label| label == "enhancement"));
         assert!(parsed.labels.iter().any(|label| label == "duplicate"));
+    }
+
+    #[test]
+    fn an_intent_the_build_does_not_know_is_answered_like_other() {
+        // The vocabulary is configuration, so a name this build cannot act on arrives here.
+        // It is `other`: the message is read and nothing else happens.
+        let parsed = parse_triage_verdict(
+            r#"{"category":"performance_regression","decision":"implement","reply":"we will speed it up"}"#,
+            &config(4000),
+        )
+        .unwrap();
+        assert_eq!(parsed.category, IntentCategory::Other);
+        assert_eq!(parsed.decision, IntentDecision::Ignore);
+        assert!(parsed.reply.is_empty());
+        assert!(
+            parsed.reason.contains("performance_regression"),
+            "the record names the intent the model used: {}",
+            parsed.reason
+        );
+    }
+
+    #[test]
+    fn a_configured_intent_the_build_does_not_handle_still_names_itself() {
+        let mut config = config(4000);
+        config.intents.push(crate::config::IntentSpec {
+            name: "performance_regression".into(),
+            description: "a change that made something slower".into(),
+        });
+        let parsed = parse_triage_verdict(
+            r#"{"category":"performance_regression","decision":"implement","reply":"we will speed it up"}"#,
+            &config,
+        )
+        .unwrap();
+        assert_eq!(parsed.category, IntentCategory::Other);
+        assert_eq!(parsed.decision, IntentDecision::Ignore);
+        assert!(
+            parsed.reason.contains("not handled yet"),
+            "a configured intent says it is not handled yet: {}",
+            parsed.reason
+        );
+    }
+
+    #[test]
+    fn the_prompt_offers_the_configured_intents() {
+        let trigger = trigger();
+        let mut settings = Settings::default();
+        settings.triage.intents.push(crate::config::IntentSpec {
+            name: "performance_regression".into(),
+            description: "a change that made something slower".into(),
+        });
+        let prompt = compose_triage_prompt(TriageContext {
+            trigger: &trigger,
+            settings: &settings,
+            memory: &[],
+            site_context: None,
+            powercontext: None,
+        });
+        assert!(
+            prompt.contains("- `performance_regression`: a change that made something slower."),
+            "the prompt offers the configured intent: {prompt}"
+        );
+        assert!(
+            prompt.contains("\"category\": \"bug_report\" | \"feature_request\" | \"question\" | \"other\" | \"performance_regression\""),
+            "the output format names the configured intents: {prompt}"
+        );
     }
 
     fn trigger() -> InboundEvent {

@@ -272,7 +272,7 @@ pub fn is_human_login(login: &str) -> bool {
     !login.ends_with("[bot]") && !login.is_empty()
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IntentCategory {
     BugReport,
@@ -290,6 +290,30 @@ impl IntentCategory {
             Self::Question => "question",
             Self::Other => "other",
         }
+    }
+
+    /// The kind a name stands for.
+    ///
+    /// A name this build does not know is not an error. The vocabulary is configuration, so a
+    /// model may answer with an intent the configuration added and this build cannot act on
+    /// yet; such an intent is `other`, which is what an unknown name is worth here.
+    pub fn from_name(name: &str) -> Self {
+        match name.trim() {
+            "bug_report" => Self::BugReport,
+            "feature_request" => Self::FeatureRequest,
+            "question" => Self::Question,
+            _ => Self::Other,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for IntentCategory {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        Ok(Self::from_name(&raw))
     }
 }
 

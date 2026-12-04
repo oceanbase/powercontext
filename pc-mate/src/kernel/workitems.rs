@@ -106,6 +106,7 @@ pub fn create(
         report: None,
         reply: None,
         followup_at: None,
+        pull_request: None,
     };
     let delegation = new_delegation(&mut work_item);
     ctx.repo.work_item_save(&work_item)?;

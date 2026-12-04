@@ -69,6 +69,50 @@ pub enum WriteOutcome {
     Unknown { error: String },
 }
 
+/// A pull request the installation opened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenedPullRequest {
+    /// The number GitHub gave the pull request.
+    pub number: u64,
+    /// Where the pull request lives.
+    pub url: String,
+}
+
+/// What the reviews of a pull request say.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReviewFindings {
+    /// The state of the latest review: `approved`, `changes_requested`, `commented` and so on.
+    /// Empty when nobody has reviewed the pull request yet.
+    pub state: String,
+    /// What the reviewer asked for, one entry per finding.
+    pub findings: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PullRequestPayload {
+    number: u64,
+    #[serde(default)]
+    html_url: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ReviewPayload {
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    body: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ReviewCommentPayload {
+    #[serde(default)]
+    body: Option<String>,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    line: Option<u64>,
+}
+
 #[derive(Debug, Deserialize)]
 struct Issue {
     number: u64,
@@ -518,6 +562,132 @@ impl GithubSource {
         classify_write(response, "add labels").await
     }
 
+    /// Open a pull request for a branch that is already on the remote.
+    ///
+    /// The token is the submitter's own when the operator named one, and the installation
+    /// token otherwise; either way the pull request carries the identity of that token.
+    pub async fn create_pull_request(
+        &self,
+        head: &str,
+        base: &str,
+        title: &str,
+        body: &str,
+    ) -> Result<OpenedPullRequest> {
+        let token = self.pull_request_token().await?;
+        let repository = self.config.repository.trim();
+        let response = self
+            .client
+            .post(format!("{}/repos/{repository}/pulls", self.api_base))
+            .bearer_auth(token)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .json(&serde_json::json!({
+                "title": truncate_chars(title.trim(), 120),
+                "head": head,
+                "base": base,
+                "body": body,
+            }))
+            .send()
+            .await
+            .context("create pull request")?;
+        let status = response.status();
+        let text = response.text().await.unwrap_or_default();
+        if !status.is_success() {
+            bail!(
+                "creating the pull request returned {}: {}",
+                status.as_u16(),
+                text.chars().take(512).collect::<String>()
+            );
+        }
+        let payload: PullRequestPayload =
+            serde_json::from_str(&text).context("parse pull request response")?;
+        Ok(OpenedPullRequest {
+            number: payload.number,
+            url: payload.html_url.unwrap_or_default(),
+        })
+    }
+
+    /// Ask an account to review the pull request.
+    ///
+    /// GitHub does not accept a review request from the author of the pull request, so the
+    /// account asked here has to be another one.
+    pub async fn request_reviewers(&self, number: u64, reviewers: &[String]) -> Result<()> {
+        if reviewers.is_empty() {
+            return Ok(());
+        }
+        let token = self.pull_request_token().await?;
+        let repository = self.config.repository.trim();
+        let response = self
+            .client
+            .post(format!(
+                "{}/repos/{repository}/pulls/{number}/requested_reviewers",
+                self.api_base
+            ))
+            .bearer_auth(token)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .json(&serde_json::json!({
+                "reviewers": reviewers,
+                "team_reviewers": [],
+            }))
+            .send()
+            .await
+            .context("request reviewers")?;
+        let status = response.status();
+        let text = response.text().await.unwrap_or_default();
+        if !status.is_success() {
+            bail!(
+                "requesting the review returned {}: {}",
+                status.as_u16(),
+                text.chars().take(512).collect::<String>()
+            );
+        }
+        Ok(())
+    }
+
+    /// What the reviews of a pull request say.
+    pub async fn pull_request_findings(&self, number: u64) -> Result<ReviewFindings> {
+        let repository = self.config.repository.trim();
+        let reviews: Vec<ReviewPayload> = self
+            .get_json(&format!("/repos/{repository}/pulls/{number}/reviews"))
+            .await
+            .with_context(|| format!("read the reviews of pull request #{number}"))?;
+        let comments: Vec<ReviewCommentPayload> = self
+            .get_json(&format!("/repos/{repository}/pulls/{number}/comments"))
+            .await
+            .with_context(|| format!("read the review comments of pull request #{number}"))?;
+        Ok(findings_from_reviews(&reviews, &comments))
+    }
+
+    /// The branch a pull request is opened against.
+    pub async fn default_branch(&self) -> Result<String> {
+        #[derive(Deserialize)]
+        struct RepositoryPayload {
+            default_branch: String,
+        }
+        let repository = self.config.repository.trim();
+        let payload: RepositoryPayload = self
+            .get_json(&format!("/repos/{repository}"))
+            .await
+            .with_context(|| format!("read the default branch of {repository}"))?;
+        Ok(payload.default_branch)
+    }
+
+    /// The token a pull request is written with.
+    ///
+    /// The submitter's own token when the operator named one, and the installation token
+    /// otherwise. The installation token speaks for the App bot, so the pull request is the
+    /// bot's; a token of its own lets the pull request be the submitter's.
+    async fn pull_request_token(&self) -> Result<String> {
+        let variable = self.config.pull_request.submitter_token_env.trim();
+        if !variable.is_empty() {
+            let token = std::env::var(variable).with_context(|| format!("read {variable}"))?;
+            anyhow::ensure!(!token.trim().is_empty(), "{variable} is empty");
+            return Ok(token.trim().to_string());
+        }
+        self.write_token().await
+    }
+
     async fn get_json<T: for<'de> Deserialize<'de>>(&self, path: &str) -> Result<T> {
         if let Some(until) = *self.read_after.lock().await {
             anyhow::ensure!(Utc::now() >= until, "GitHub read budget resets at {until}");
@@ -659,6 +829,19 @@ impl GithubSource {
             parsed.repositories = inventory.repositories;
         }
         validate_installation(&parsed, self.config.repository.trim(), Utc::now())?;
+        if self.config.pull_request.enabled
+            && self
+                .config
+                .pull_request
+                .submitter_token_env
+                .trim()
+                .is_empty()
+        {
+            anyhow::ensure!(
+                parsed.permissions.get("pull_requests").map(String::as_str) == Some("write"),
+                "the installation token must have pull_requests: write to open a pull request"
+            );
+        }
         let expires_at = parsed.expires_at;
         let cached = CachedToken {
             value: parsed.token.clone(),
@@ -683,7 +866,7 @@ fn validate_installation(
         bail!("installation token lifetime exceeds one hour");
     }
     for permission in token.permissions.keys() {
-        if !matches!(permission.as_str(), "issues" | "metadata") {
+        if !matches!(permission.as_str(), "issues" | "metadata" | "pull_requests") {
             bail!("installation token has unexpected permission {permission:?}");
         }
     }
@@ -706,6 +889,53 @@ fn validate_installation(
         );
     }
     Ok(())
+}
+
+/// What the reviews of a pull request ask for.
+///
+/// The state is the latest review's state, and the findings are the comments the reviewer
+/// left on the code and the body of a review that asks for changes. A review that approves
+/// says what it thinks in its own words, and those words are not a task.
+fn findings_from_reviews(
+    reviews: &[ReviewPayload],
+    comments: &[ReviewCommentPayload],
+) -> ReviewFindings {
+    let mut findings = Vec::new();
+    for comment in comments {
+        let body = comment.body.as_deref().unwrap_or_default().trim();
+        if body.is_empty() {
+            continue;
+        }
+        let finding = match (comment.path.as_deref(), comment.line) {
+            (Some(path), Some(line)) => format!("{path}:{line}: {body}"),
+            (Some(path), None) => format!("{path}: {body}"),
+            (None, _) => body.to_string(),
+        };
+        findings.push(finding);
+    }
+    let state = reviews
+        .iter()
+        .rev()
+        .find_map(|review| {
+            let state = review.state.trim().to_ascii_lowercase();
+            (!state.is_empty()).then_some(state)
+        })
+        .unwrap_or_default();
+    // A review that asks for changes says why in its body; that is a finding of its own.
+    for review in reviews.iter().rev() {
+        if !review
+            .state
+            .trim()
+            .eq_ignore_ascii_case("changes_requested")
+        {
+            continue;
+        }
+        let body = review.body.as_deref().unwrap_or_default().trim();
+        if !body.is_empty() {
+            findings.insert(0, body.to_string());
+        }
+    }
+    ReviewFindings { state, findings }
 }
 
 async fn classify_write(
@@ -1019,6 +1249,47 @@ mod tests {
             )
             .is_none(),
             "a bot comment must not become a maintainer-authored command"
+        );
+    }
+    #[test]
+    fn the_findings_of_a_review_are_the_comments_and_the_changes_requested() {
+        let reviews = vec![
+            ReviewPayload {
+                state: "COMMENTED".into(),
+                body: Some("looks fine so far".into()),
+            },
+            ReviewPayload {
+                state: "CHANGES_REQUESTED".into(),
+                body: Some("the flag is read twice".into()),
+            },
+        ];
+        let comments = vec![ReviewCommentPayload {
+            body: Some("this line is dead".into()),
+            path: Some("src/lib.rs".into()),
+            line: Some(12),
+        }];
+        let findings = findings_from_reviews(&reviews, &comments);
+        assert_eq!(findings.state, "changes_requested");
+        assert_eq!(
+            findings.findings,
+            vec![
+                "the flag is read twice".to_string(),
+                "src/lib.rs:12: this line is dead".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_approval_has_no_findings() {
+        let reviews = vec![ReviewPayload {
+            state: "APPROVED".into(),
+            body: Some("thank you".into()),
+        }];
+        let findings = findings_from_reviews(&reviews, &[]);
+        assert_eq!(findings.state, "approved");
+        assert!(
+            findings.findings.is_empty(),
+            "an approval is a verdict and not a task: {findings:?}"
         );
     }
 }

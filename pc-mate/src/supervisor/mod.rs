@@ -28,6 +28,7 @@ pub mod authority;
 pub mod evidence;
 pub mod mailbox;
 pub mod operator;
+pub mod pull_request;
 pub mod reviewer;
 pub mod storage;
 
@@ -45,7 +46,7 @@ use crate::kernel::contracts::{DeliveryMessage, ReviewOutcome};
 use crate::kernel::contracts::{Operator as _, Storage as _};
 use crate::kernel::delegations::DelegationReport;
 use crate::kernel::entities::{
-    AuthorityLevel, Delegation, DelegationStage, InboundEvent, RunState, WorkItem,
+    AuthorityLevel, Delegation, DelegationStage, InboundEvent, PullRequestState, RunState, WorkItem,
 };
 use crate::kernel::ingress::ReceiveResult;
 use crate::kernel::judgements;
@@ -64,6 +65,7 @@ use authority::{AuthorityGate, SCOPE_ANSWER, SCOPE_IMPLEMENT, TRIAGE_RULE};
 use evidence::PcMateEvidence;
 use mailbox::FileMailbox;
 use operator::{stage_of, WorktreeOperator};
+use pull_request::{GithubPullRequests, PullRequestChannel};
 use reviewer::IntentReviewer;
 use storage::FileStorage;
 
@@ -76,6 +78,8 @@ pub struct TickSummary {
     pub ran: usize,
     /// How many work_items were asked to look at themselves again.
     pub followed_up: usize,
+    /// How many pull requests were looked at for a review.
+    pub reviewed: usize,
 }
 
 /// What a dry run of the four-way analysis found.
@@ -101,6 +105,7 @@ pub struct Supervisor {
     reviewer: IntentReviewer,
     operator: WorktreeOperator,
     mailbox: FileMailbox,
+    pull_requests: Arc<dyn PullRequestChannel>,
 }
 
 impl Supervisor {
@@ -119,12 +124,21 @@ impl Supervisor {
             reviewer: IntentReviewer::default(),
             operator: WorktreeOperator::default(),
             mailbox: FileMailbox::new(state.root()),
+            pull_requests: Arc::new(GithubPullRequests::new(settings.github.clone())),
             store,
             settings,
             state,
             keynotes,
             runner,
         }
+    }
+
+    /// Use another pull request channel.
+    ///
+    /// The loop around a review is tested without a network, so the channel is a seam.
+    pub fn with_pull_request_channel(mut self, channel: Arc<dyn PullRequestChannel>) -> Self {
+        self.pull_requests = channel;
+        self
     }
 
     /// The pipeline, with the contracts it drives.
@@ -205,6 +219,7 @@ impl Supervisor {
         summary.assessed = self.assess().await?;
         summary.ran = self.run().await?;
         summary.followed_up = self.follow_up().await?;
+        summary.reviewed = self.check_reviews().await?;
         Ok(summary)
     }
 
@@ -287,7 +302,7 @@ impl Supervisor {
         verdict: &IntentVerdict,
     ) -> Result<()> {
         if verdict.category == IntentCategory::Other
-            || !self.settings.triage.categories.contains(&verdict.category)
+            || !self.settings.triage.handles(verdict.category)
             || self.settings.triage.mode == IntentMode::Observe
             || matches!(verdict.decision, IntentDecision::Ignore)
         {
@@ -404,7 +419,7 @@ impl Supervisor {
             .await
             .context("run the triage")?;
         let text = result.text();
-        match parse_triage_verdict(text, self.settings.triage.max_reply_chars) {
+        match parse_triage_verdict(text, &self.settings.triage) {
             Ok(verdict) => Ok(verdict),
             Err(error) => {
                 // The output is written to the log and kept out of the record: the record holds
@@ -515,7 +530,7 @@ impl Supervisor {
         // A category this installation does not act on is not answered at all: the message was
         // read, and nothing else happened.
         if verdict.category == IntentCategory::Other
-            || !self.settings.triage.categories.contains(&verdict.category)
+            || !self.settings.triage.handles(verdict.category)
         {
             return ReviewOutcome::Ignore {
                 reason: format!(
@@ -693,6 +708,10 @@ impl Supervisor {
                     &format!("the report could not be recorded: {error:#}"),
                 );
             }
+            // The kernel ends a work item as soon as a run reports that it is done. A pull
+            // request whose review is still to be read is after that point, so the work item
+            // stays open until the review is in.
+            this.keep_open_for_pending_work(&work_item_id);
         });
     }
 
@@ -964,7 +983,20 @@ impl Supervisor {
             (crate::run_result::CompletionState::Ready, None) => self.answer_of(work_item),
             _ => None,
         };
-        (report_of(&outcome, answers), outcome)
+        let mut report = report_of(&outcome, answers);
+        // The branch is on the remote now, so the pull request of this work can be opened.
+        if outcome.state == crate::run_result::CompletionState::Ready {
+            if let Some(pull_request) = self
+                .publish_pull_request(work_item, &record.branch, &outcome)
+                .await
+            {
+                report.reply_text = Some(format!(
+                    "{}\n\nThe pull request is open: {}",
+                    report.summary, pull_request.url
+                ));
+            }
+        }
+        (report, outcome)
     }
 
     /// Keep what the run taught the installation.
@@ -1177,6 +1209,328 @@ impl Supervisor {
         Ok(followed)
     }
 
+    /// Keep a work item open while something is still to come.
+    ///
+    /// The kernel ends a work item as soon as a run reports that the work is done. A pull
+    /// request whose review is still to be read, and a re-check the run asked for, are both
+    /// after that point, so the work item stays open until they are. A work item that a person
+    /// ended stays ended.
+    fn keep_open_for_pending_work(&self, work_item_id: &str) {
+        let Ok(Some(mut work_item)) = self.repo.work_item_get(work_item_id) else {
+            return;
+        };
+        if work_item.ended.is_none() {
+            return;
+        }
+        if !matches!(
+            work_item.ended.as_ref().map(|ended| ended.by),
+            Some(crate::kernel::entities::WorkItemEndBy::Operator)
+        ) {
+            return;
+        }
+        let review_pending = work_item
+            .pull_request
+            .as_ref()
+            .map(|pull_request| pull_request.review.as_deref() != Some("approved"))
+            .unwrap_or(false);
+        if !review_pending && work_item.followup_at.is_none() {
+            return;
+        }
+        work_item.ended = None;
+        if let Err(error) = self.repo.work_item_save(&work_item) {
+            let _ = self.state.append_work_item_log(
+                work_item_id,
+                &format!("the work item could not be kept open: {error:#}"),
+            );
+        }
+    }
+
+    // ---- The pull request and the review around it
+
+    /// Whether a finished implementation opens a pull request of its own.
+    fn pull_request_enabled(&self) -> bool {
+        self.settings.github.pull_request.enabled
+    }
+
+    /// Open the pull request of a finished implementation, and ask the reviewer to look at it.
+    ///
+    /// The branch is already on the remote: the implementation pushed it before its worktree
+    /// went away, so the pull request is one API call and the review request another. A work
+    /// item that already has a pull request keeps it, because the new commit updated it.
+    async fn publish_pull_request(
+        &self,
+        work_item: &WorkItem,
+        branch: &str,
+        outcome: &ReviewResult,
+    ) -> Option<PullRequestState> {
+        let config = &self.settings.github.pull_request;
+        if !config.enabled {
+            return None;
+        }
+        if let Some(existing) = work_item.pull_request.clone() {
+            // Another round on the same pull request: the findings are worked on, and the
+            // review of the new commit is read again later.
+            let mut updated = existing;
+            updated.findings.clear();
+            updated.next_check_at = Some(self.next_review_check());
+            if let Err(error) = self.save_pull_request(&work_item.id, updated.clone()) {
+                let _ = self.state.append_work_item_log(
+                    &work_item.id,
+                    &format!("the pull request could not be recorded: {error:#}"),
+                );
+            }
+            return Some(updated);
+        }
+        let head = self.pull_request_head(branch).await;
+        let base = match self.pull_request_base().await {
+            Ok(base) => base,
+            Err(error) => {
+                let _ = self.state.append_work_item_log(
+                    &work_item.id,
+                    &format!("the base of the pull request is unknown: {error:#}"),
+                );
+                return None;
+            }
+        };
+        let title = format!("pc-mate: {}", work_item.title.trim());
+        let body = pull_request_body(outcome);
+        match self.pull_requests.open(&head, &base, &title, &body).await {
+            Ok(opened) => {
+                let reviewer = config.reviewer.trim();
+                if !reviewer.is_empty() {
+                    if let Err(error) = self
+                        .pull_requests
+                        .request_review(opened.number, &[reviewer.to_string()])
+                        .await
+                    {
+                        let _ = self.state.append_work_item_log(
+                            &work_item.id,
+                            &format!("the reviewer could not be asked: {error:#}"),
+                        );
+                    }
+                }
+                let state = PullRequestState {
+                    number: opened.number,
+                    url: opened.url,
+                    branch: branch.to_string(),
+                    round: 1,
+                    findings: Vec::new(),
+                    review: None,
+                    next_check_at: Some(self.next_review_check()),
+                };
+                if let Err(error) = self.save_pull_request(&work_item.id, state.clone()) {
+                    let _ = self.state.append_work_item_log(
+                        &work_item.id,
+                        &format!("the pull request could not be recorded: {error:#}"),
+                    );
+                }
+                Some(state)
+            }
+            Err(error) => {
+                let _ = self.state.append_work_item_log(
+                    &work_item.id,
+                    &format!("the pull request could not be opened: {error:#}"),
+                );
+                None
+            }
+        }
+    }
+
+    /// The head of the pull request: the branch, and the account it lives under when that is
+    /// another account than the repository's.
+    async fn pull_request_head(&self, branch: &str) -> String {
+        let owner =
+            crate::worktree::remote_owner(&self.settings.checkout, &self.settings.git.remote).await;
+        let repository_owner = self
+            .settings
+            .github
+            .repository
+            .trim()
+            .split('/')
+            .next()
+            .unwrap_or_default()
+            .to_string();
+        match owner {
+            Some(owner)
+                if !owner.is_empty() && !owner.eq_ignore_ascii_case(repository_owner.trim()) =>
+            {
+                format!("{owner}:{branch}")
+            }
+            _ => branch.to_string(),
+        }
+    }
+
+    /// The branch the pull request is opened against.
+    async fn pull_request_base(&self) -> Result<String> {
+        let configured = self
+            .settings
+            .git
+            .base_branch
+            .as_deref()
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if !configured.is_empty() {
+            return Ok(configured);
+        }
+        self.pull_requests.default_branch().await
+    }
+
+    /// When the review of a pull request is looked at again.
+    fn next_review_check(&self) -> DateTime<Utc> {
+        let seconds = self
+            .settings
+            .github
+            .pull_request
+            .review_poll_seconds
+            .max(30);
+        Utc::now() + ChronoDuration::seconds(seconds as i64)
+    }
+
+    /// Record the pull request of a work item.
+    fn save_pull_request(&self, work_item_id: &str, state: PullRequestState) -> Result<()> {
+        let Some(mut work_item) = self.repo.work_item_get(work_item_id)? else {
+            return Ok(());
+        };
+        work_item.pull_request = Some(state);
+        self.repo.work_item_save(&work_item)?;
+        Ok(())
+    }
+
+    /// Read the reviews of the pull requests that wait for one.
+    async fn check_reviews(self: &Arc<Self>) -> Result<usize> {
+        if !self.pull_request_enabled() {
+            return Ok(0);
+        }
+        let now = Utc::now();
+        let due: Vec<WorkItem> = self
+            .repo
+            .work_item_list()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|work_item| work_item.is_live())
+            .filter(|work_item| {
+                work_item
+                    .pull_request
+                    .as_ref()
+                    .map(|pull_request| {
+                        pull_request
+                            .next_check_at
+                            .map(|at| at <= now)
+                            .unwrap_or(true)
+                    })
+                    .unwrap_or(false)
+            })
+            .collect();
+        let mut checked = 0;
+        for work_item in due {
+            let Some(pull_request) = work_item.pull_request.clone() else {
+                continue;
+            };
+            checked += 1;
+            match self.pull_requests.findings(pull_request.number).await {
+                Ok(findings) => self.handle_review(&work_item, pull_request, findings)?,
+                Err(error) => {
+                    let _ = self.state.append_work_item_log(
+                        &work_item.id,
+                        &format!("the review could not be read: {error:#}"),
+                    );
+                    let mut next = pull_request;
+                    next.next_check_at = Some(self.next_review_check());
+                    let _ = self.save_pull_request(&work_item.id, next);
+                }
+            }
+        }
+        Ok(checked)
+    }
+
+    /// What the supervisor does with a review.
+    ///
+    /// A review without findings is a verdict: the work is done and the requester is told. A
+    /// review with findings is a task: the implementation runs again with them, as long as the
+    /// round budget and the authority of the work item allow it.
+    fn handle_review(
+        &self,
+        work_item: &WorkItem,
+        mut pull_request: PullRequestState,
+        findings: crate::channels::github::ReviewFindings,
+    ) -> Result<()> {
+        let config = &self.settings.github.pull_request;
+        pull_request.review = Some(findings.state.clone());
+        if findings.findings.is_empty() {
+            pull_request.findings.clear();
+            let approved = findings.state.eq_ignore_ascii_case("approved");
+            self.save_pull_request(&work_item.id, pull_request.clone())?;
+            if approved {
+                self.answer_requester(
+                    work_item,
+                    format!("The review of {} approved the change.", pull_request.url),
+                );
+            }
+            return Ok(());
+        }
+        if pull_request.round >= config.max_review_rounds {
+            // The budget is spent, so the findings are the requester's to act on.
+            let mut next = pull_request;
+            next.findings = findings.findings.clone();
+            self.save_pull_request(&work_item.id, next.clone())?;
+            self.answer_requester(
+                work_item,
+                format!(
+                    "The review of {} asked for changes, and the round budget is spent:\n\n{}",
+                    next.url,
+                    bullet_list(&next.findings)
+                ),
+            );
+            return Ok(());
+        }
+        if !matches!(
+            stage_of(work_item, self.settings.operator.enabled),
+            DelegationStage::Implement
+        ) {
+            // The work item may not write, so the findings are not this installation's to fix.
+            let mut next = pull_request;
+            next.findings = findings.findings.clone();
+            self.save_pull_request(&work_item.id, next.clone())?;
+            self.answer_requester(
+                work_item,
+                format!(
+                    "The review of {} asked for changes:\n\n{}",
+                    next.url,
+                    bullet_list(&next.findings)
+                ),
+            );
+            return Ok(());
+        }
+        // Another round: the implementation runs again with the findings.
+        let mut next = pull_request;
+        next.round += 1;
+        next.findings = findings.findings.clone();
+        next.next_check_at = Some(self.next_review_check());
+        self.save_pull_request(&work_item.id, next.clone())?;
+        let mut updated = self
+            .repo
+            .work_item_get(&work_item.id)?
+            .unwrap_or_else(|| work_item.clone());
+        updated.pull_request = Some(next);
+        let delegation = crate::kernel::workitems::new_delegation(&mut updated);
+        self.repo.work_item_save(&updated)?;
+        self.operator.start(&updated, &delegation);
+        Ok(())
+    }
+
+    /// Answer the person who asked for the work.
+    fn answer_requester(&self, work_item: &WorkItem, text: String) {
+        let request = ResponseRequest {
+            purpose: ResponsePurpose::Result,
+            work_item_id: Some(work_item.id.clone()),
+            trigger_id: None,
+            question: None,
+            text,
+        };
+        let mut pipeline = self.pipeline();
+        let _ = pipeline.reply(&request);
+    }
     // ---- The prompts
 
     /// The messages that reached the work_item after the one it started from, oldest first.
@@ -1340,6 +1694,7 @@ worktree; the shared checkout is not yours to write to.
 {analysis}
 
 {conversation}
+{review}
 ## Operational memory
 
 {memory}
@@ -1378,6 +1733,7 @@ The file is how your report reaches the requester, so it must be written before 
             text = crate::util::quote_untrusted(&trigger.text, 12_000),
             analysis = work_item.verdict.analysis,
             conversation = self.conversation_of(work_item),
+            review = review_section(work_item),
             memory = memory_section(memory),
             powercontext = powercontext_section(prepared),
             outcome_file = crate::run_result::OUTCOME_FILE,
@@ -1421,6 +1777,59 @@ fn powercontext_section(prepared: Option<&str>) -> String {
     }
 }
 
+/// The findings of the review of the pull request, for the implementation prompt.
+///
+/// An empty section means the run is not a reply to a review, and the prompt says nothing
+/// about one.
+fn review_section(work_item: &WorkItem) -> String {
+    let Some(pull_request) = work_item.pull_request.as_ref() else {
+        return String::new();
+    };
+    if pull_request.findings.is_empty() {
+        return String::new();
+    }
+    format!(
+        "## What the review asked for\n\nThe review of {} asked for the following. Work on these\nfindings, keep the change scoped to them, and say in your report what you did about each\none.\n\n{}\n\n",
+        pull_request.url,
+        bullet_list(&pull_request.findings)
+    )
+}
+/// The body of the pull request: what the run did, and how it checked itself.
+fn pull_request_body(outcome: &ReviewResult) -> String {
+    let mut body = String::new();
+    if !outcome.summary.trim().is_empty() {
+        body.push_str("## What the agent did\n\n");
+        body.push_str(outcome.summary.trim());
+        body.push_str("\n\n");
+    }
+    if !outcome.details.trim().is_empty() {
+        body.push_str(outcome.details.trim());
+        body.push_str("\n\n");
+    }
+    if !outcome.verification.trim().is_empty() {
+        body.push_str("## Verification\n\n");
+        body.push_str(outcome.verification.trim());
+        body.push_str("\n\n");
+    }
+    if !outcome.changed_files.is_empty() {
+        body.push_str("## Files changed\n\n");
+        for file in &outcome.changed_files {
+            body.push_str(&format!("- {file}\n"));
+        }
+        body.push('\n');
+    }
+    body.push_str("---\nOpened by pc-mate.");
+    body
+}
+
+/// The findings of a review, one per line.
+fn bullet_list(findings: &[String]) -> String {
+    findings
+        .iter()
+        .map(|finding| format!("- {finding}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
 /// The report an outcome asks for.
 fn report_of(outcome: &ReviewResult, answers: Option<String>) -> DelegationReport {
     DelegationReport {
@@ -1456,6 +1865,7 @@ pub fn follow_up_at(now: DateTime<Utc>, seconds: u64) -> DateTime<Utc> {
 mod tests {
     use super::*;
     use crate::agent_cli::AgentResult;
+    use crate::channels::github::{OpenedPullRequest, ReviewFindings};
     use crate::config::SupervisorConfig;
     use crate::kernel::entities::InboundEvent;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -2263,6 +2673,7 @@ mod tests {
             report: None,
             reply: None,
             followup_at: None,
+            pull_request: None,
         };
         supervisor
             .repo
@@ -2287,6 +2698,334 @@ mod tests {
         assert!(
             !work_item.delegations.is_empty(),
             "a re-check is a new delegation"
+        );
+    }
+    /// A pull request channel that answers from a script instead of from GitHub.
+    struct ScriptedPullRequests {
+        opened: std::sync::Mutex<Vec<(String, String)>>,
+        requested: std::sync::Mutex<Vec<(u64, Vec<String>)>>,
+        findings: std::sync::Mutex<Vec<ReviewFindings>>,
+    }
+
+    impl ScriptedPullRequests {
+        fn new(findings: Vec<ReviewFindings>) -> Self {
+            Self {
+                opened: std::sync::Mutex::new(Vec::new()),
+                requested: std::sync::Mutex::new(Vec::new()),
+                findings: std::sync::Mutex::new(findings),
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl PullRequestChannel for ScriptedPullRequests {
+        async fn open(
+            &self,
+            head: &str,
+            base: &str,
+            _title: &str,
+            _body: &str,
+        ) -> anyhow::Result<OpenedPullRequest> {
+            self.opened
+                .lock()
+                .unwrap()
+                .push((head.to_string(), base.to_string()));
+            Ok(OpenedPullRequest {
+                number: 7,
+                url: "https://github.com/oceanbase/powercontext/pull/7".into(),
+            })
+        }
+
+        async fn request_review(&self, number: u64, reviewers: &[String]) -> anyhow::Result<()> {
+            self.requested
+                .lock()
+                .unwrap()
+                .push((number, reviewers.to_vec()));
+            Ok(())
+        }
+
+        async fn findings(&self, _number: u64) -> anyhow::Result<ReviewFindings> {
+            let mut findings = self.findings.lock().unwrap();
+            if findings.is_empty() {
+                return Ok(ReviewFindings::default());
+            }
+            Ok(findings.remove(0))
+        }
+
+        async fn default_branch(&self) -> anyhow::Result<String> {
+            Ok("main".into())
+        }
+    }
+
+    fn pull_request_settings(settings: &mut Settings) {
+        settings.github.pull_request = crate::config::PullRequestConfig {
+            enabled: true,
+            submitter: "pc-mate[bot]".into(),
+            reviewer: "reviewer-bot".into(),
+            max_review_rounds: 3,
+            review_poll_seconds: 60,
+            ..crate::config::PullRequestConfig::default()
+        };
+    }
+
+    fn supervisor_with_pull_requests(
+        settings: Settings,
+        channel: Arc<dyn PullRequestChannel>,
+    ) -> Arc<Supervisor> {
+        let settings = Arc::new(settings);
+        let state =
+            Arc::new(crate::runtime_state::StateStore::open(settings.state_path()).expect("state"));
+        let store = Arc::new(
+            crate::store::Store::open(&settings.state_path().join("state.db")).expect("store"),
+        );
+        let keynotes = Arc::new(crate::keynotes::KeynotesManager::from_settings(&settings));
+        Arc::new(
+            Supervisor::new(
+                settings,
+                state,
+                store,
+                keynotes,
+                Arc::new(ScriptedRunner {
+                    calls: AtomicUsize::new(0),
+                }),
+            )
+            .with_pull_request_channel(channel),
+        )
+    }
+
+    #[tokio::test]
+    async fn a_finished_implementation_opens_a_pull_request_and_asks_the_reviewer() {
+        if !git_available() {
+            return;
+        }
+        let (temp, repo, _remote) = seed_repository();
+        let mut settings = settings_for(&repo, &temp.path().join("state"));
+        pull_request_settings(&mut settings);
+        let channel = Arc::new(ScriptedPullRequests::new(Vec::new()));
+        let supervisor = supervisor_with_pull_requests(settings, channel.clone());
+
+        supervisor
+            .receive(bug_trigger())
+            .expect("the message is taken in");
+        supervisor.tick().await.expect("the round runs");
+        settle(&supervisor).await;
+
+        // The pull request is opened for the branch the implementation pushed.
+        let opened = channel.opened.lock().unwrap().clone();
+        assert_eq!(opened.len(), 1, "the implementation opened a pull request");
+        assert!(
+            opened[0].0.starts_with("pc-mate/"),
+            "the pull request carries the pushed branch: {opened:?}"
+        );
+        assert_eq!(
+            opened[0].1, "main",
+            "the pull request is opened against main"
+        );
+
+        // The reviewer is asked, by another account than the submitter.
+        let requested = channel.requested.lock().unwrap().clone();
+        assert_eq!(
+            requested,
+            vec![(7, vec!["reviewer-bot".to_string()])],
+            "the reviewer is asked once"
+        );
+
+        // The requester hears about the pull request.
+        let pending = supervisor.pending_replies();
+        assert!(
+            pending
+                .iter()
+                .any(|message| message.text.contains("pull request is open")),
+            "the person is told about the pull request: {pending:?}"
+        );
+
+        // The work item carries the pull request, so the review can be read later.
+        let work_item = supervisor
+            .repo
+            .work_item_list()
+            .expect("work items")
+            .pop()
+            .expect("a work item");
+        let pull_request = work_item
+            .pull_request
+            .expect("the pull request is recorded");
+        assert_eq!(pull_request.number, 7);
+        assert_eq!(pull_request.round, 1);
+    }
+
+    #[tokio::test]
+    async fn a_review_that_asks_for_changes_runs_the_implementation_again() {
+        if !git_available() {
+            return;
+        }
+        let (temp, repo, _remote) = seed_repository();
+        let mut settings = settings_for(&repo, &temp.path().join("state"));
+        pull_request_settings(&mut settings);
+        let channel = Arc::new(ScriptedPullRequests::new(vec![ReviewFindings {
+            state: "changes_requested".into(),
+            findings: vec!["src/lib.rs:12: the flag is read twice".into()],
+        }]));
+        let supervisor = supervisor_with_pull_requests(settings, channel.clone());
+
+        supervisor
+            .receive(bug_trigger())
+            .expect("the message is taken in");
+        supervisor.tick().await.expect("the round runs");
+        settle(&supervisor).await;
+
+        // Make the review due, and let the supervisor read it.
+        let mut work_item = supervisor
+            .repo
+            .work_item_list()
+            .expect("work items")
+            .pop()
+            .expect("a work item");
+        if let Some(pull_request) = work_item.pull_request.as_mut() {
+            pull_request.next_check_at = Some(Utc::now() - ChronoDuration::seconds(1));
+        }
+        supervisor
+            .repo
+            .work_item_save(&work_item)
+            .expect("the work item is stored");
+
+        let checked = supervisor
+            .check_reviews()
+            .await
+            .expect("the review is read");
+        assert_eq!(checked, 1, "the review was read");
+
+        let work_item = supervisor
+            .repo
+            .work_item_list()
+            .expect("work items")
+            .pop()
+            .expect("a work item");
+        let pull_request = work_item
+            .pull_request
+            .expect("the pull request is recorded");
+        assert_eq!(
+            pull_request.round, 2,
+            "the implementation runs a second time"
+        );
+        assert_eq!(
+            pull_request.findings,
+            vec!["src/lib.rs:12: the flag is read twice".to_string()],
+            "the findings wait for the next run"
+        );
+        assert!(
+            work_item.delegations.len() >= 2,
+            "the findings start a new delegation: {:?}",
+            work_item.delegations.len()
+        );
+    }
+
+    #[tokio::test]
+    async fn an_approved_review_answers_the_requester() {
+        if !git_available() {
+            return;
+        }
+        let (temp, repo, _remote) = seed_repository();
+        let mut settings = settings_for(&repo, &temp.path().join("state"));
+        pull_request_settings(&mut settings);
+        let channel = Arc::new(ScriptedPullRequests::new(vec![ReviewFindings {
+            state: "approved".into(),
+            findings: Vec::new(),
+        }]));
+        let supervisor = supervisor_with_pull_requests(settings, channel.clone());
+
+        supervisor
+            .receive(bug_trigger())
+            .expect("the message is taken in");
+        supervisor.tick().await.expect("the round runs");
+        settle(&supervisor).await;
+
+        let mut work_item = supervisor
+            .repo
+            .work_item_list()
+            .expect("work items")
+            .pop()
+            .expect("a work item");
+        if let Some(pull_request) = work_item.pull_request.as_mut() {
+            pull_request.next_check_at = Some(Utc::now() - ChronoDuration::seconds(1));
+        }
+        supervisor
+            .repo
+            .work_item_save(&work_item)
+            .expect("the work item is stored");
+
+        supervisor
+            .check_reviews()
+            .await
+            .expect("the review is read");
+
+        let pending = supervisor.pending_replies();
+        assert!(
+            pending
+                .iter()
+                .any(|message| message.text.contains("approved the change")),
+            "the person hears that the review passed: {pending:?}"
+        );
+    }
+
+    #[test]
+    fn the_prompt_carries_the_findings_of_the_review() {
+        let work_item = crate::kernel::entities::WorkItem {
+            id: "work_item-1".to_string(),
+            title: "Fix startup".to_string(),
+            decision_id: "decision-1".to_string(),
+            authority: crate::kernel::entities::Authority {
+                strength: crate::kernel::entities::AuthorityLevel::Inferred,
+                policy_version: "test".to_string(),
+                basis: crate::kernel::entities::AuthorityBasis::Contact {
+                    slot: crate::kernel::entities::ContactSlot::ListedQuiet,
+                    addressed: None,
+                    observation: None,
+                    rules: vec![],
+                },
+                actor: crate::kernel::entities::SenderRef::new("github", "alice"),
+                scope: SCOPE_ANSWER.to_string(),
+            },
+            channels: Vec::new(),
+            ended: None,
+            pending_question: None,
+            delegations: Vec::new(),
+            inputs: Vec::new(),
+            undelivered: Vec::new(),
+            follows: Vec::new(),
+            answers: Vec::new(),
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            origin: crate::kernel::entities::WorkItemOrigin {
+                trigger_id: "trigger-1".to_string(),
+                trigger_ids: vec!["trigger-1".to_string()],
+            },
+            execution: None,
+            delivery: None,
+            case_id: "case-1".to_string(),
+            trigger: bug_trigger(),
+            verdict: crate::domain::IntentVerdict::default(),
+            state: crate::domain::WorkItemState::Triaged,
+            report: None,
+            reply: None,
+            followup_at: None,
+            pull_request: Some(crate::kernel::entities::PullRequestState {
+                number: 7,
+                url: "https://github.com/oceanbase/powercontext/pull/7".into(),
+                branch: "pc-mate/fix-startup".into(),
+                round: 1,
+                findings: vec!["src/lib.rs:12: the flag is read twice".into()],
+                review: Some("changes_requested".into()),
+                next_check_at: None,
+            }),
+        };
+        let section = review_section(&work_item);
+        assert!(
+            section.contains("## What the review asked for"),
+            "{section}"
+        );
+        assert!(
+            section.contains("src/lib.rs:12: the flag is read twice"),
+            "{section}"
         );
     }
 }

@@ -152,6 +152,8 @@ pub struct GithubConfig {
     pub write_mode: GithubWriteMode,
     /// Actors allowed to resolve a case or approve a public write.
     pub maintainers: Vec<String>,
+    /// The pull request a finished implementation opens, and the review loop around it.
+    pub pull_request: PullRequestConfig,
 }
 
 impl Default for GithubConfig {
@@ -172,6 +174,7 @@ impl Default for GithubConfig {
             bot_login: String::new(),
             write_mode: GithubWriteMode::Off,
             maintainers: Vec::new(),
+            pull_request: PullRequestConfig::default(),
         }
     }
 }
@@ -183,6 +186,52 @@ pub enum GithubWriteMode {
     Off,
     /// M2: every GitHub write is an approved pending action.
     Approved,
+}
+
+/// The pull request a finished implementation opens, and the review loop around it.
+///
+/// The switch is the operator's: without it an implementation ends at a pushed branch, and
+/// with it the implementation opens a pull request of its own and asks a reviewer to look at
+/// it. The pull request is not an approved pending action like the issue and comment writes:
+/// the switch and the submitter account are the authorization, because a pull request that
+/// waits for a second person is not the automation this is.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct PullRequestConfig {
+    /// When true a finished implementation opens a pull request.
+    pub enabled: bool,
+    /// The account the pull request is opened as.
+    ///
+    /// It must be an account that can open one, and it must not be the reviewer: GitHub does
+    /// not accept a review request from the author of the pull request.
+    pub submitter: String,
+    /// The environment variable holding a token for the submitter account.
+    ///
+    /// Empty uses the GitHub App installation token, which speaks for the App bot; then
+    /// `submitter` has to be `github.botLogin`.
+    pub submitter_token_env: String,
+    /// The account that is asked to review the pull request.
+    ///
+    /// Empty opens the pull request without asking anyone, and the review loop has nobody to
+    /// read.
+    pub reviewer: String,
+    /// How many times the implementation may run again for the findings of one review.
+    pub max_review_rounds: u32,
+    /// How long until the review is looked at again, in seconds.
+    pub review_poll_seconds: u64,
+}
+
+impl Default for PullRequestConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            submitter: String::new(),
+            submitter_token_env: String::new(),
+            reviewer: String::new(),
+            max_review_rounds: 3,
+            review_poll_seconds: 300,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -271,7 +320,19 @@ pub struct TriageConfig {
     /// work because they are commands, not triage.
     pub enabled: bool,
     pub mode: IntentMode,
-    pub categories: Vec<IntentCategory>,
+    /// The intents the classifier may answer with.
+    ///
+    /// The vocabulary is configuration, not code: an operator adds an intent here and the
+    /// prompt offers it, without a line of Rust changing. An intent this build cannot act on
+    /// yet is treated like `other`, so a new entry is safe to add before the code that handles
+    /// it exists.
+    pub intents: Vec<IntentSpec>,
+    /// Kept so an existing configuration file still loads.
+    ///
+    /// It used to name the intents the installation acted on. The list of intents is
+    /// `intents` now, and this field only narrows it: when it is set, an intent that is not in
+    /// it is not acted on either.
+    pub categories: Option<Vec<IntentCategory>>,
     /// Kept for compatibility. The supervisor replaced the pipeline that queued the label, so
     /// this switch no longer has an effect.
     pub auto_label: bool,
@@ -291,11 +352,8 @@ impl Default for TriageConfig {
         Self {
             enabled: true,
             mode: IntentMode::Observe,
-            categories: vec![
-                IntentCategory::BugReport,
-                IntentCategory::FeatureRequest,
-                IntentCategory::Question,
-            ],
+            intents: IntentSpec::defaults(),
+            categories: None,
             auto_label: false,
             allow_community: true,
             max_reply_chars: 4000,
@@ -305,6 +363,79 @@ impl Default for TriageConfig {
             website_max_chars: 20_000,
             keynotes_summary_entries: 20,
         }
+    }
+}
+
+/// One intent the classifier may answer with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IntentSpec {
+    /// The name the model writes, for example `bug_report`.
+    pub name: String,
+    /// What the intent covers. The prompt shows this text to the model, so it is the whole
+    /// definition of the intent.
+    pub description: String,
+}
+
+impl IntentSpec {
+    /// The intents every installation starts with.
+    pub fn defaults() -> Vec<IntentSpec> {
+        vec![
+            IntentSpec {
+                name: "bug_report".into(),
+                description: "broken behavior, crash, regression, wrong output, error log, or an unexpected edge case in this project".into(),
+            },
+            IntentSpec {
+                name: "feature_request".into(),
+                description: "a new capability, enhancement, configuration option, integration, or ergonomics improvement".into(),
+            },
+            IntentSpec {
+                name: "question".into(),
+                description: "a general usage, setup, configuration, or documentation question that should be answered from the repository and official materials".into(),
+            },
+            IntentSpec {
+                name: "other".into(),
+                description: "chatter, praise, off-topic remarks, spam, or noise".into(),
+            },
+        ]
+    }
+}
+
+impl TriageConfig {
+    /// The intent names the classifier may use, in the order the prompt lists them.
+    pub fn intent_names(&self) -> Vec<&str> {
+        self.intents
+            .iter()
+            .map(|intent| intent.name.trim())
+            .filter(|name| !name.is_empty())
+            .collect()
+    }
+
+    /// Whether this installation acts on a kind of intent.
+    ///
+    /// A kind is acted on when the classifier may name it and the legacy `categories` filter
+    /// does not narrow it away. `other` is never acted on: it is the answer for noise.
+    pub fn handles(&self, category: IntentCategory) -> bool {
+        if matches!(category, IntentCategory::Other) {
+            return false;
+        }
+        if !self
+            .intents
+            .iter()
+            .any(|intent| intent.name.trim() == category.as_str())
+        {
+            return false;
+        }
+        match &self.categories {
+            Some(categories) => categories.contains(&category),
+            None => true,
+        }
+    }
+
+    /// Whether the configuration names an intent this build does not know.
+    pub fn knows_intent(&self, name: &str) -> bool {
+        let name = name.trim();
+        !name.is_empty() && self.intent_names().contains(&name)
     }
 }
 
@@ -566,6 +697,7 @@ impl Settings {
             if self.github.maintainers.is_empty() {
                 bail!("github.maintainers must name who may resolve a case");
             }
+            self.validate_pull_request()?;
         }
         if self.feishu.enabled && self.feishu.chats.is_empty() && !self.feishu.direct_messages {
             bail!("feishu is enabled but neither chats nor directMessages is configured");
@@ -582,6 +714,7 @@ impl Settings {
         if self.triage.max_reply_chars < 200 {
             bail!("triage.maxReplyChars must be at least 200");
         }
+        self.validate_intents()?;
         // The prefix becomes a real branch name, so it has to satisfy the rules git applies to one.
         if self.operator.branch_prefix.trim().is_empty() {
             bail!("operator.branchPrefix must not be empty");
@@ -614,8 +747,85 @@ impl Settings {
         Ok(())
     }
 
+    /// The intent vocabulary has to be usable by a model and by the records.
+    fn validate_intents(&self) -> Result<()> {
+        if self.triage.intents.is_empty() {
+            bail!("triage.intents must name at least one intent");
+        }
+        let mut seen: Vec<&str> = Vec::new();
+        for intent in &self.triage.intents {
+            let name = intent.name.trim();
+            if name.is_empty() {
+                bail!("triage.intents: every intent needs a name");
+            }
+            if !name
+                .chars()
+                .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_')
+                || name.starts_with(|ch: char| ch.is_ascii_digit())
+            {
+                bail!(
+                    "triage.intents: {name:?} is not a usable intent name; \
+                     use lower-case letters, digits and underscores"
+                );
+            }
+            if seen.contains(&name) {
+                bail!("triage.intents: {name:?} is listed twice");
+            }
+            seen.push(name);
+            if intent.description.trim().is_empty() {
+                bail!("triage.intents: {name:?} needs a description; it is the whole definition");
+            }
+        }
+        // Without it the model has no way to say that a message is noise.
+        if !seen.contains(&"other") {
+            bail!("triage.intents must include `other`; it is the answer for noise");
+        }
+        Ok(())
+    }
+
     pub fn state_path(&self) -> PathBuf {
         self.state_dir.clone()
+    }
+
+    /// The pull request settings have to name accounts that can act.
+    fn validate_pull_request(&self) -> Result<()> {
+        let pull_request = &self.github.pull_request;
+        if !pull_request.enabled {
+            return Ok(());
+        }
+        let submitter = pull_request.submitter.trim();
+        if submitter.is_empty() {
+            bail!(
+                "github.pullRequest.submitter must name the account the pull request is opened as"
+            );
+        }
+        let reviewer = pull_request.reviewer.trim();
+        if !reviewer.is_empty() && reviewer.eq_ignore_ascii_case(submitter) {
+            // GitHub refuses a review request from the author of the pull request, and a
+            // reviewer that is the author is no review at all.
+            bail!("github.pullRequest.reviewer must be a different account than the submitter");
+        }
+        let token_env = pull_request.submitter_token_env.trim();
+        if token_env.is_empty() {
+            // Without a token of its own the installation token speaks for the App bot, so the
+            // pull request would be the App's and nobody else's.
+            let bot_login = self.github.bot_login.trim();
+            if !submitter.eq_ignore_ascii_case(bot_login) {
+                bail!(
+                    "github.pullRequest.submitter is {submitter:?}, but the pull request would be opened as the App bot {bot_login:?}; give the submitter its own token or name the bot"
+                );
+            }
+            if !matches!(self.github.write_mode, GithubWriteMode::Approved) {
+                bail!("github.pullRequest needs github.writeMode: approved, or a token of its own");
+            }
+        }
+        if pull_request.max_review_rounds == 0 {
+            bail!("github.pullRequest.maxReviewRounds must be at least 1");
+        }
+        if pull_request.review_poll_seconds < 30 {
+            bail!("github.pullRequest.reviewPollSeconds must be at least 30");
+        }
+        Ok(())
     }
 
     pub fn work_dir(&self) -> PathBuf {
@@ -731,6 +941,15 @@ github:
   botLogin: ""
   writeMode: off               # off | approved
   maintainers: []
+  # The pull request a finished implementation opens, and the review loop around it. The
+  # switch and the submitter account are the authorization.
+  pullRequest:
+    enabled: false
+    submitter: ""              # the account the pull request is opened as
+    submitterTokenEnv: ""      # a token for that account; empty uses the App installation token
+    reviewer: ""               # the account asked to review the pull request
+    maxReviewRounds: 3
+    reviewPollSeconds: 300
 
 # M2 GitHub writes are requested here. This chat holds the exact text and the approval token,
 # so it must be a private maintainer channel, not a public community group.
@@ -758,7 +977,17 @@ powercontext:
 triage:
   enabled: true
   mode: observe              # observe | response | auto
-  categories: [bug_report, feature_request, question]
+  # The intents the classifier may answer with. An intent this build cannot act on yet is
+  # answered like `other`, so a new entry is safe to add before the code that handles it exists.
+  intents:
+    - name: bug_report
+      description: broken behavior, crash, regression, wrong output, error log, or an unexpected edge case in this project
+    - name: feature_request
+      description: a new capability, enhancement, configuration option, integration, or ergonomics improvement
+    - name: question
+      description: a general usage, setup, configuration, or documentation question that should be answered from the repository and official materials
+    - name: other
+      description: chatter, praise, off-topic remarks, spam, or noise
   autoLabel: false
   allowCommunity: true
   maxReplyChars: 4000
@@ -909,5 +1138,123 @@ mod tests {
         assert!(!agent.passes_allowlist("AWS_SECRET_ACCESS_KEY"));
         assert!(!agent.passes_allowlist("SOME_UNLISTED_TOKEN"));
         assert!(!agent.passes_allowlist("LD_PRELOAD"));
+    }
+    #[test]
+    fn the_intent_vocabulary_has_to_be_usable() {
+        let dir = tempfile::tempdir().unwrap();
+        let checkout = dir.path().join("checkout");
+        std::fs::create_dir_all(&checkout).unwrap();
+        let mut settings = Settings {
+            checkout,
+            state_dir: dir.path().join("state"),
+            ..Settings::default()
+        };
+
+        // An intent without a description is not a definition.
+        settings.triage.intents.push(crate::config::IntentSpec {
+            name: "performance_regression".into(),
+            description: "  ".into(),
+        });
+        let error = settings
+            .validate()
+            .expect_err("an intent without a description is unusable");
+        assert!(format!("{error:#}").contains("description"), "{error:#}");
+
+        // The same name twice is a mistake the operator has to see.
+        settings.triage.intents.pop();
+        settings.triage.intents.push(crate::config::IntentSpec {
+            name: "question".into(),
+            description: "a question".into(),
+        });
+        let error = settings
+            .validate()
+            .expect_err("the same intent twice is a mistake");
+        assert!(format!("{error:#}").contains("twice"), "{error:#}");
+
+        // A name the model cannot write is not a name.
+        settings.triage.intents.pop();
+        settings.triage.intents.push(crate::config::IntentSpec {
+            name: "Performance Regression".into(),
+            description: "a regression".into(),
+        });
+        let error = settings
+            .validate()
+            .expect_err("a name with spaces is not writable");
+        assert!(format!("{error:#}").contains("intent name"), "{error:#}");
+
+        // Without `other` the model cannot say that a message is noise.
+        settings.triage.intents.pop();
+        settings
+            .triage
+            .intents
+            .retain(|intent| intent.name != "other");
+        let error = settings
+            .validate()
+            .expect_err("the vocabulary needs the noise answer");
+        assert!(format!("{error:#}").contains("other"), "{error:#}");
+    }
+
+    #[test]
+    fn a_new_intent_is_offered_and_not_yet_handled() {
+        let mut settings = Settings::default();
+        settings.triage.intents.push(crate::config::IntentSpec {
+            name: "performance_regression".into(),
+            description: "a change that made something slower".into(),
+        });
+        assert!(settings.triage.knows_intent("performance_regression"));
+        // The kinds this build acts on did not change.
+        assert!(settings.triage.handles(IntentCategory::BugReport));
+        assert!(settings.triage.handles(IntentCategory::FeatureRequest));
+        assert!(settings.triage.handles(IntentCategory::Question));
+        assert!(!settings.triage.handles(IntentCategory::Other));
+    }
+
+    #[test]
+    fn the_pull_request_settings_have_to_name_accounts_that_can_act() {
+        let dir = tempfile::tempdir().unwrap();
+        let checkout = dir.path().join("checkout");
+        std::fs::create_dir_all(&checkout).unwrap();
+        let mut settings = Settings {
+            checkout,
+            state_dir: dir.path().join("state"),
+            ..Settings::default()
+        };
+        settings.github.enabled = true;
+        settings.github.repository = "oceanbase/powercontext".into();
+        settings.github.bot_login = "pc-mate[bot]".into();
+        settings.github.maintainers = vec!["alice".into()];
+        settings.github.pull_request.enabled = true;
+
+        // The switch alone opens nothing.
+        let error = settings
+            .validate()
+            .expect_err("a pull request needs the account that opens it");
+        assert!(format!("{error:#}").contains("submitter"), "{error:#}");
+
+        // The reviewer may not be the author: GitHub refuses such a review request.
+        settings.github.pull_request.submitter = "pc-mate[bot]".into();
+        settings.github.pull_request.reviewer = "pc-mate[bot]".into();
+        let error = settings
+            .validate()
+            .expect_err("the reviewer may not be the author");
+        assert!(
+            format!("{error:#}").contains("different account"),
+            "{error:#}"
+        );
+
+        // Without a token of its own the pull request is the App bot's.
+        settings.github.pull_request.reviewer = "reviewer-bot".into();
+        settings.github.pull_request.submitter = "someone-else".into();
+        let error = settings
+            .validate()
+            .expect_err("the pull request would be the bot's, not the submitter's");
+        assert!(format!("{error:#}").contains("App bot"), "{error:#}");
+
+        // The submitter's own token makes the pull request the submitter's.
+        settings.github.pull_request.submitter = "someone-else".into();
+        settings.github.pull_request.submitter_token_env = "PC_MATE_GITHUB_TOKEN".into();
+        settings
+            .validate()
+            .expect("the submitter's own token is enough");
     }
 }

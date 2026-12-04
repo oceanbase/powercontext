@@ -743,6 +743,28 @@ pub struct SendFailure {
     pub at: DateTime<Utc>,
 }
 
+/// The pull request a work_item opened, and the review loop around it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PullRequestState {
+    /// The number GitHub gave the pull request.
+    pub number: u64,
+    /// Where the pull request lives.
+    pub url: String,
+    /// The branch the pull request carries.
+    pub branch: String,
+    /// How many implementation rounds the pull request has seen.
+    pub round: u32,
+    /// What the latest review asked for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub findings: Vec<String>,
+    /// The state of the latest review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<String>,
+    /// When the review is looked at again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_check_at: Option<DateTime<Utc>>,
+}
+
 /// The work_item aggregate: an authorized work item with its delegations, channels and inputs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkItem {
@@ -799,6 +821,9 @@ pub struct WorkItem {
     /// When the work_item should look at itself again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub followup_at: Option<DateTime<Utc>>,
+    /// The pull request this work_item opened, when it opened one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull_request: Option<PullRequestState>,
 }
 
 impl WorkItem {

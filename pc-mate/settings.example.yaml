@@ -84,6 +84,25 @@ github:
   botLogin: ""
   writeMode: off               # off | approved
   maintainers: []              # GitHub logins allowed to resolve a case
+  # The pull request a finished implementation opens, and the review loop around it. The
+  # switch and the submitter account are the authorization: the pull request is not a pending
+  # action that waits for a maintainer.
+  pullRequest:
+    enabled: false
+    # The account the pull request is opened as. It must differ from the reviewer: GitHub does
+    # not accept a review request from the author of a pull request. Without a token of its own
+    # the pull request is the App bot's, so the submitter then has to be `botLogin`.
+    submitter: ""
+    # The environment variable holding a token for the submitter account. Empty uses the GitHub
+    # App installation token, which needs `pull_requests: write` on the installation.
+    submitterTokenEnv: ""
+    # The account that is asked to review the pull request. Empty opens the pull request without
+    # asking anyone.
+    reviewer: ""
+    # How many times the implementation may run again for the findings of one review.
+    maxReviewRounds: 3
+    # How long until the review of a pull request is looked at again, in seconds.
+    reviewPollSeconds: 300
 
 feishu:
   enabled: false
@@ -134,7 +153,23 @@ triage:
   # queued actions). Typed confirmations and approvals still work, because they are commands.
   enabled: true
   mode: observe              # observe | response | auto
-  categories: [bug_report, feature_request, question]
+  # The intents the classifier may answer with. The vocabulary is configuration: an operator adds
+  # an intent here and the prompt offers it, without a code change. An intent this build cannot
+  # act on yet is answered like `other`, so a new entry is safe to add before the code that
+  # handles it exists. `other` is required: it is the answer for noise.
+  intents:
+    - name: bug_report
+      description: broken behavior, crash, regression, wrong output, error log, or an unexpected edge case in this project
+    - name: feature_request
+      description: a new capability, enhancement, configuration option, integration, or ergonomics improvement
+    - name: question
+      description: a general usage, setup, configuration, or documentation question that should be answered from the repository and official materials
+    - name: other
+      description: chatter, praise, off-topic remarks, spam, or noise
+  # Kept so an existing configuration file still loads. It used to name the intents this
+  # installation acted on; when it is set, it narrows the intents above to the kinds that are
+  # acted on. Leave it out to act on every intent above except `other`.
+  # categories: [bug_report, feature_request]
   # Kept so an existing configuration file still loads. The supervisor no longer queues a
   # label, so this switch has no effect.
   autoLabel: false
