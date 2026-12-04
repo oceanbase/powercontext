@@ -30,8 +30,8 @@ Scope 选择项目上下文边界。其不透明 ID 用于标识数据，不负�
 ## 启用访问控制
 
 共享或远程使用时，按[部署认证](../operate/deploy-server.md)设置 `POWERCONTEXT_SERVER_ACCESS_MODE=enforced`。
-内置静态 Bearer token 代表一个管理员 Principal，不能区分各个用户。
-多用户部署需要注入 Authentication Provider 和相应的 AccessControlService，见[配置](../operate/configuration.md)。
+静态 Bearer Token 代表部署管理员。组织账号各自持有 Token，并对应独立的主体。
+嵌入式部署也可以配置 Authentication Provider 和 AccessControlService，见[配置](../operate/configuration.md)。
 
 通过 `GET /v1/access/me` 检查当前身份和 Provider 能力。Role 与 Binding 控制 Server、Scope 和 Artifact 操作。
 创建 Scope 需要 `server.admin`；修改 Prompt 需要当前 `scope.admin` 权限。
@@ -47,8 +47,10 @@ Scope 选择项目上下文边界。其不透明 ID 用于标识数据，不负�
 
 ## 团队使用入口
 
-团队通过 API、MCP 或宿主集成使用各自的身份与权限。Dashboard 仅用于个人和演示部署，可选用静态 token 鉴权，
-不作为 RBAC 团队入口；团队部署保持 `POWERCONTEXT_SERVER_DASHBOARD_ENABLED=false`。
+团队通过 API、MCP 或宿主集成使用各自的身份与权限。使用浏览器流程时，在 Access 强制模式下设置
+`POWERCONTEXT_SERVER_DASHBOARD_ENABLED=true`。成员可查看所属团队、可读项目及可读 Scope。
+组织管理员可管理邀请、调整团队归属、移出成员和管理项目授权。创建项目时，创建者可选择自己的记忆访问权限，
+并为已加入组织的成员授权。具有读取权限的成员可在项目页复制项目 Scope ID，交给已连接的 Agent 使用。
 
 ## 启用组织并接纳成员
 
@@ -64,13 +66,17 @@ POWERCONTEXT_SERVER_AUTH_TOKEN=<deployment-administrator-token>
 后续由组织管理员通过 `POST /v1/orgs/{slug}/members/invite` 为该组织签发邀请码。已有账号通过
 `POST /v1/my/org-membership-requests/{slug}/accept` 接受待处理邀请。
 
+组织管理员可在 Dashboard 的**邀请**页复制新账号的加入链接，转交给受邀者。打开链接，查看邀请信息并保存生成的访问令牌后，
+即可加入组织。也可以在登录页选择**使用邀请码注册**。若响应丢失，使用原邀请和已保存的令牌重试。
+已有账号用当前凭据登录，在**我的组织**中接受待处理邀请。
+
 Python 客户端的 `register_organization_account` 生成随机 Bearer Token，并在发出 `POST /v1/org-registration`
 之前调用传入的 `save_token` 保存凭据。请求携带邀请码和 Token 的 SHA-256 摘要。重试时通过 `token`
 参数传入已保存的 Token。客户端随后用该 Token 发起 Bearer 请求。Server 将账号和摘要存入共享数据库。
 首次会话显式选择返回的 `personal_scope_id`。
 
-Server 副本使用相同的 Access 部署 ID 和游标签名密钥。嵌入式部署可向 `create_server_app` 传入已有账号目录，
-接纳在 PowerContext 之外配置的认证账号。
+Server 副本使用相同的 Access 部署 ID 和游标签名密钥。嵌入式部署可提供带账号目录的 Authentication Provider，
+接纳在 PowerContext 之外配置的账号。
 
 要在受管 Scope 上运行后台处理，请在该 Scope 上为 `POWERCONTEXT_SERVER_ACCESS_BACKGROUND_PRINCIPAL_ID`
 配置的服务身份授予 `scope.contributor`。后台执行时校验当前 Access 授权和 Scope 归属。同一服务身份直接发起

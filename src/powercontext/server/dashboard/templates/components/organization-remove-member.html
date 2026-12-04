@@ -1,0 +1,51 @@
+<!--
+Copyright (c) 2026 OceanBase.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
+<div class="modal modal-blur" tabindex="-1" id="remove-organization-member" aria-labelledby="remove-member-title" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <form class="modal-content" method="post" action="{{ link('organization-members') }}" hx-boost="false">
+      <div class="modal-header">
+        <h2 class="modal-title" id="remove-member-title"></h2>
+        <button class="btn-close" type="button" data-bs-dismiss="modal" aria-label="{{ t.dialog_close }}"></button>
+      </div>
+      <div class="modal-body">
+        <p data-removal-effect></p>
+        <p class="text-secondary mb-0">{{ t.organization_member_remove_project_only }}</p>
+      </div>
+      <div class="modal-footer">
+        <input name="member" type="hidden">
+        <button class="btn" type="button" data-bs-dismiss="modal">{{ t.dialog_cancel }}</button>
+        <button class="btn btn-danger" name="action" value="remove-member" type="submit">{{ t.organization_member_remove }}</button>
+      </div>
+    </form>
+  </div>
+  <script>
+    me().run(modal => {
+      const title = {{ t.organization_member_remove_title.replace('{organization}', membership.org_name)|tojson }};
+      const effect = {{ t.organization_member_remove_effect|tojson }};
+      modal.on('show.bs.modal', event => {
+        const member = event.relatedTarget?.dataset;
+        if (!member?.memberId) {
+          event.preventDefault();
+          return;
+        }
+        modal.querySelector('input[name="member"]').value = member.memberId;
+        modal.querySelector('#remove-member-title').textContent = title.replace('{name}', () => member.memberName);
+        modal.querySelector('[data-removal-effect]').textContent = effect.replace('{name}', () => member.memberName);
+      });
+    });
+  </script>
+</div>

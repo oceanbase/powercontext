@@ -39,6 +39,8 @@ from powercontext.server.dashboard.navigation import (
     request_reading_return,
     with_language,
 )
+from powercontext.server.dashboard.organization import PAGES as ORGANIZATION_PAGES
+from powercontext.server.dashboard.organization import change_organization, load_identity, load_page, organization_form
 from powercontext.server.dashboard.page import load_builtin_page
 from powercontext.server.dashboard.pagination import PAGE_SIZE
 from powercontext.server.dashboard.plugin_pages import plugin_pages
@@ -85,6 +87,7 @@ PAGES = {
     "context-diagnostic-detail",
     "entry",
     "scopes",
+    *ORGANIZATION_PAGES,
     *RECORDS,
 }
 ENV = Environment(
@@ -355,8 +358,25 @@ def initial_context(request: Request, page: str) -> dict[str, Any]:
         "record_only": False,
         "parent_scope": None,
         "scope_navigation": None,
+        "membership": None,
+        "deployment_navigation": request.app.state.access_mode == "disabled",
+        "organization_settings": False,
+        "own_team": None,
+        "members": [],
+        "team": None,
+        "teams": [],
+        "team_names": [],
+        "project": None,
+        "project_access": None,
+        "projects": [],
+        "project_bindings": None,
+        "bindings_cursor": None,
+        "readable_scopes": set(),
+        "invitation_issued": False,
+        "invitation_code": None,
         "errors": {},
         "page_error": None,
+        "access_recovery": False,
         "status": 200,
         "stats": None,
         "inventory": None,
@@ -691,7 +711,7 @@ async def load_scope_browser(api, request, ctx):
     if len(query) > 256 or (parent and len(parent) > 256) or (cursor and len(cursor) > 4096):
         raise ReadError(422, "invalid_request")
     requested = request.query_params.get("from_page")
-    non_content = {"entry", "scopes", "runtime", "observability", "handoff-download"}
+    non_content = {"entry", "scopes", "runtime", "observability", "handoff-download", *ORGANIZATION_PAGES}
     origin = PARENTS.get(requested, requested) if requested in PAGES - non_content else "home"
     record_type = request.query_params.get("from_record_type")
     kind = request.query_params.get("from_kind")
@@ -987,11 +1007,21 @@ def _profile_prompt_saved_url(
 
 
 @router.get("/{page}")
-async def screen(request: Request, page: str) -> HTMLResponse:  # noqa: C901 -- Keep page loading, recovery and final rendering explicit.
+async def screen(request: Request, page: str) -> Response:  # noqa: C901 -- Keep page loading, recovery and final rendering explicit.
     ctx = initial_context(request, page if page in PAGES else "home")
     api = DashboardAPI(request)
     try:
         validate_selection(page, ctx)
+        await load_identity(api, ctx)
+        if page in ORGANIZATION_PAGES:
+            await load_page(api, ctx)
+            return render(request, ctx)
+        if page not in {"scopes", "entry", "runtime", "observability"} and ctx["scope"] is None and ctx["membership"]:
+            if ctx["membership"]["state"] == "active":
+                personal = await api.read("/v1/my/org-session")
+                ctx["scope"] = personal["personal_scope_id"]
+            elif ctx["membership"]["state"] == "invited":
+                return RedirectResponse(ctx["link"]("my-organization"), status_code=303)
         if page == "scopes":
             await load_scope_browser(api, request, ctx)
         elif page == "entry":
@@ -1035,6 +1065,53 @@ async def screen(request: Request, page: str) -> HTMLResponse:  # noqa: C901 -- 
             and not ctx["record_only"]
         ):
             await load_entry_scopes(api, request, ctx)
+    except ReadError as error:
+        if error.status == 401:
+            return login_response(request=request)
+        denied_memory = (
+            error.status == 403
+            and ctx["scope"]
+            and page not in ORGANIZATION_PAGES | {"entry", "scopes", "runtime", "observability"}
+        )
+        if (
+            ctx["membership"]
+            and ctx["membership"]["state"] == "active"
+            and (denied_memory or error.code == "project_unavailable")
+        ):
+            # Every navigation and preference link must leave the inaccessible selection behind.
+            clean_request = Request({**request.scope, "query_string": urlencode({"lang": ctx["language"]}).encode()})
+            clean = initial_context(clean_request, page)
+            clean.update(
+                membership=ctx["membership"],
+                deployment_navigation=ctx["deployment_navigation"],
+                access_recovery=True,
+                page_title=ctx["t"][
+                    "organization_memory_unavailable" if denied_memory else "organization_project_unavailable"
+                ],
+            )
+            ctx = clean
+        ctx.update(page_error=error, status=error.status)
+    finally:
+        await api.client.aclose()
+    return render(request, ctx)
+
+
+@router.post("/{page}")
+async def organization_change(request: Request, page: str) -> Response:
+    if page not in ORGANIZATION_PAGES:
+        ctx = initial_context(request, "home")
+        ctx.update(page_error=ReadError(404, "not_found"), status=404)
+        return render(request, ctx)
+    ctx = initial_context(request, page)
+    api = DashboardAPI(request)
+    try:
+        form = await organization_form(request)
+        await load_identity(api, ctx)
+        if page == "organization-projects" and form.get("action") in {"grant", "revoke"}:
+            await load_page(api, ctx)
+        destination = await change_organization(api, ctx, form)
+        if destination is not None:
+            return RedirectResponse(destination, status_code=303, headers={"Cache-Control": "no-store"})
     except ReadError as error:
         if error.status == 401:
             return login_response(request=request)

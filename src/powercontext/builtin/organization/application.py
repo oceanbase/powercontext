@@ -34,7 +34,7 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from powercontext.builtin.authz.errors import AccessDeniedError
 from powercontext.builtin.authz.models import AccessAction, AccessRole, PrincipalRef, ResourceRef
-from powercontext.builtin.authz.service import AccessAuditContext, AccessControlService
+from powercontext.builtin.authz.service import AccessAuditContext, AccessControlService, CreateBinding
 from powercontext.builtin.organization.identity import (
     OrganizationAccount,
     OrganizationAccountDirectory,
@@ -309,32 +309,61 @@ class OrganizationApplication:
                 code = await self._issue_invitation(connection, email, "admin", org_name=name, org_slug=slug)
             return {"org_slug": slug, "invitation_code": code}
 
+    async def invitation_link_code(self, slug: str, principal: PrincipalRef, member_id: str) -> tuple[str, str]:
+        async with self.database.transaction(consistent_snapshot=True) as connection:
+            org, _ = await self._require_membership(connection, slug, principal, admin=True)
+            invitation = await _one(
+                connection, INVITATIONS, _unused_invitation(org["org_id"]), INVITATIONS.c.member_id == member_id
+            )
+            if invitation is None or datetime.now(UTC) >= _expires(invitation):
+                raise _invalid_invitation()
+            await self._pending_registration_member(connection, org, invitation)
+            return self._code(invitation["invitation_id"], org_id=org["org_id"]), invitation["email"]
+
+    async def invitation_preview(self, code: str) -> dict[str, str]:
+        async with self.database.transaction(consistent_snapshot=True) as connection:
+            invitation, org = await self._registration_invitation(connection, code)
+            if invitation["org_id"] is None or invitation["used_at"] is not None:
+                raise _invalid_invitation()
+            org = self._invitation_organization(org, invitation)
+            member = await self._pending_registration_member(connection, org, invitation)
+            return {"org_name": org["name"], "email": invitation["email"], "member_kind": member["kind"]}
+
+    async def _registration_invitation(self, connection: AsyncConnection, code: str) -> tuple[Row, Row | None]:
+        invitation = await _one(connection, INVITATIONS, INVITATIONS.c.code == _code_hash(code))
+        if invitation is None or invitation["deleted_at"] is not None:
+            raise _invalid_invitation()
+        if invitation["org_id"] is None and not compare_digest(
+            code, self._code(invitation["invitation_id"], org_id=None)
+        ):
+            raise _configuration_mismatch()
+        org = await _one(connection, ORGANIZATIONS)
+        self._require_configuration(org)
+        if invitation["used_at"] is None and datetime.now(UTC) >= _expires(invitation):
+            raise _invalid_invitation()
+        return invitation, org
+
+    async def _pending_registration_member(self, connection: AsyncConnection, org: Row, invitation: Row) -> Row:
+        member = await self._invitation_member(connection, org, invitation)
+        if member["account_id"] is not None or member["state"] != "invited":
+            raise _invalid_invitation()
+        return member
+
     async def register(
         self, code: str, token_digest: str, *, name: str | None, context: AccessAuditContext
     ) -> dict[str, str]:
         _validate_token_digest(token_digest)
         display_name = None if name is None else _label(name)
         async with self._write() as connection:
-            invitation = await _one(connection, INVITATIONS, INVITATIONS.c.code == _code_hash(code))
-            if invitation is None or invitation["deleted_at"] is not None:
-                raise _invalid_invitation()
-            unassociated = invitation["org_id"] is None
-            if unassociated and not compare_digest(code, self._code(invitation["invitation_id"], org_id=None)):
-                raise _configuration_mismatch()
-            org = await _one(connection, ORGANIZATIONS)
-            self._require_configuration(org)
+            invitation, org = await self._registration_invitation(connection, code)
             if invitation["used_at"] is not None:
                 return await self._registered_session(connection, org, invitation, token_digest)
-            if datetime.now(UTC) >= _expires(invitation):
-                raise _invalid_invitation()
-            if unassociated:
+            if invitation["org_id"] is None:
                 if org is not None:
                     raise _already_initialized()
                 return await self._register_creator(connection, invitation, display_name, token_digest, context)
             org = self._invitation_organization(org, invitation)
-            member = await self._invitation_member(connection, org, invitation)
-            if member["account_id"] is not None or member["state"] != "invited":
-                raise _invalid_invitation()
+            member = await self._pending_registration_member(connection, org, invitation)
             account = await self._create_account(connection, invitation["email"], display_name, token_digest)
             scope_id = await self._consume_invitation(connection, invitation, member, account, context)
             return {"org_slug": org["slug"], "personal_scope_id": scope_id}
@@ -778,10 +807,13 @@ class OrganizationApplication:
         member_id: str,
         *,
         context: AccessAuditContext,
+        pending_only: bool = False,
     ) -> None:
         async with self._write() as connection:
             org, caller = await self._require_membership(connection, slug, principal, admin=True)
             member = await self._target(connection, org["org_id"], member_id)
+            if pending_only and member["state"] != "invited":
+                raise OrganizationError(409, "invitation_not_pending", "The invitation is no longer pending.")
             if member_id == caller["member_id"]:
                 raise AccessDeniedError
             if member["account_id"] is not None:
@@ -816,6 +848,7 @@ class OrganizationApplication:
         name: str,
         *,
         context: AccessAuditContext,
+        project_access: Mapping[str, str] | None = None,
     ) -> dict[str, str]:
         table = TEAMS if kind == "team" else PROJECTS
         name = _label(name)
@@ -825,6 +858,21 @@ class OrganizationApplication:
             scope_id = await self._allocate(connection, org["org_id"], kind, entity_id, name, principal, context)
             values = {f"{kind}_id": entity_id, "name": name, "scope_id": scope_id}
             await connection.execute(insert(table).values(org_id=org["org_id"], **values))
+            if project_access:
+                access = self.access.with_connection(connection)
+                for account_id, role in project_access.items():
+                    if kind != "project" or role not in {AccessRole.SCOPE_VIEWER, AccessRole.SCOPE_CONTRIBUTOR}:
+                        raise OrganizationError(400, "invalid_project_access", "Select a project memory role.")
+                    await access.create_binding(
+                        principal,
+                        CreateBinding(
+                            subject=PrincipalRef(type="user", id=account_id),
+                            resource=ResourceRef.scope(scope_id),
+                            role=AccessRole(role),
+                            idempotency_key=str(uuid4()),
+                        ),
+                        context=context,
+                    )
         return values
 
     async def entities(
