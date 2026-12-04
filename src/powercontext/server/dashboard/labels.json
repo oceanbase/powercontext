@@ -1146,5 +1146,16 @@
   "topic_processing_last_error": "此阻塞保留的最后错误代码",
   "topic_processing_observed_at": "首次观察到阻塞的时间（并非失败时间）",
   "topic_processing_block_target": "观察到阻塞时的目标位置",
-  "topic_processing_no_block": "没有适用的保留阻塞诊断。这不能证明执行正常；此页面不会补建缺失的旧数据诊断。"
+  "topic_processing_no_block": "没有适用的保留阻塞诊断。这不能证明执行正常；此页面不会补建缺失的旧数据诊断。",
+  "scopes": "浏览范围",
+  "scope_details": "详情",
+  "scope_overview": "概览",
+  "scope_back": "返回内容页",
+  "scope_search": "搜索可读范围",
+  "scope_path": "浏览路径",
+  "scope_roots": "可读入口",
+  "scope_switch": "切换",
+  "scope_children": "浏览下级范围",
+  "scope_current": "当前范围",
+  "scope_next": "下一页"
 }

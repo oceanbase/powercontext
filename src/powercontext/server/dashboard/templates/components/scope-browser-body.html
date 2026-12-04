@@ -1,0 +1,66 @@
+<!--
+Copyright (c) 2026 OceanBase.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
+{% from 'components/page-heading.html' import page_heading %}
+{{ page_heading(t.scopes) }}
+<div class="d-flex flex-wrap gap-3 align-items-center mb-3">
+  <a href="{{ scope_return_link() }}">{{ t.scope_back }}</a>
+  {% if scope_navigation.current %}<span class="text-secondary">{{ t.scope_label }} · {{ scope_navigation.current.title }}</span>{% endif %}
+</div>
+<form action="/dashboard/scopes" method="get" class="row g-2 mb-3" role="search">
+  <input type="hidden" name="scope" value="{{ scope or '' }}">
+  {% for key, value in scope_browser_params.items() %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+  <input type="hidden" name="period" value="{{ period }}">
+  <input type="hidden" name="lang" value="{{ language }}">
+  <div class="col"><label for="scope-query" class="visually-hidden">{{ t.scope_search }}</label><input id="scope-query" name="query" type="search" maxlength="256" value="{{ scope_query }}" placeholder="{{ t.scope_search }}" class="form-control"></div>
+  <div class="col-auto"><button class="btn btn-primary" type="submit">{{ t.search }}</button></div>
+</form>
+{% if scope_navigation.branch %}
+<nav class="d-flex flex-wrap gap-2 mb-3" aria-label="{{ t.scope_path }}">
+  <a href="{{ scope_browser_link() }}">{{ t.scope_roots }}</a>
+  {% set ancestry = scope_navigation.branch_path[:-1] %}
+  {% if ancestry|length > 3 %}
+    <details><summary>{{ t.scope_path }}</summary>
+      {% for ancestor in ancestry[:-2] %}<a class="d-block" href="{{ scope_browser_link(branch=ancestor.scope_id) }}">{{ ancestor.title }}</a>{% endfor %}
+    </details>
+    {% set ancestry = ancestry[-2:] %}
+  {% endif %}
+  {% for ancestor in ancestry %}<a href="{{ scope_browser_link(branch=ancestor.scope_id) }}">{{ ancestor.title }}</a>{% endfor %}
+  <strong aria-current="location">{{ scope_navigation.branch.title }}</strong>
+  <a href="{{ scope_return_link(scope=scope_navigation.branch.scope_id) }}">{{ t.scope_switch }}</a>
+</nav>
+{% elif scope_query %}
+  <a class="d-inline-block mb-3" href="{{ scope_browser_link() }}">{{ t.scope_roots }}</a>
+{% endif %}
+<section class="card" aria-label="{{ t.child_scope if scope_branch else t.scopes }}">
+  <div class="list-group list-group-flush">
+    {% for item in scope_navigation['items'] %}
+      <div class="list-group-item d-flex flex-wrap justify-content-between gap-2 align-items-center">
+        <div><strong>{{ item.title }}</strong>{% if item.display_title != item.title %}<div class="text-secondary small">{{ item.display_title }}</div>{% endif %}</div>
+        <div class="d-flex flex-wrap gap-2">
+          <a class="btn btn-sm" href="{{ scope_browser_link(branch=item.scope_id) }}">{{ t.scope_children }}</a>
+          {% if item.scope_id != scope %}<a class="btn btn-sm" href="{{ scope_return_link(scope=item.scope_id) }}">{{ t.scope_switch }}</a>
+          {% else %}<span class="text-secondary align-self-center">{{ t.scope_current }}</span>{% endif %}
+        </div>
+      </div>
+    {% else %}
+      <div class="list-group-item text-secondary">{{ t.scope_no_match }}</div>
+    {% endfor %}
+  </div>
+</section>
+{% if scope_navigation.next_cursor %}
+  <a class="btn mt-3" href="{{ scope_browser_link(branch=scope_branch, query=scope_query or none, cursor=scope_navigation.next_cursor) }}">{{ t.scope_next }}</a>
+{% endif %}

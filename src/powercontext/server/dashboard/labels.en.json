@@ -1146,5 +1146,16 @@
   "topic_processing_last_error": "Last error code retained with this block",
   "topic_processing_observed_at": "Block first observed at (not failure time)",
   "topic_processing_block_target": "Target when the block was observed",
-  "topic_processing_no_block": "No applicable retained block diagnostic is available. This does not establish healthy execution; this page does not create missing legacy diagnostics."
+  "topic_processing_no_block": "No applicable retained block diagnostic is available. This does not establish healthy execution; this page does not create missing legacy diagnostics.",
+  "scopes": "Browse scopes",
+  "scope_details": "Details",
+  "scope_overview": "Overview",
+  "scope_back": "Return to content",
+  "scope_search": "Search readable scopes",
+  "scope_path": "Scope path",
+  "scope_roots": "Accessible entry points",
+  "scope_switch": "Switch",
+  "scope_children": "Browse child scopes",
+  "scope_current": "Current scope",
+  "scope_next": "Next page"
 }
