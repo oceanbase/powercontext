@@ -312,7 +312,8 @@ async fn main() {
             eprintln!("PC_GATEWAY_LISTEN could not be bound: {:?}", error.kind());
             std::process::exit(2);
         });
-    tracing::info!("pc-gateway listening");
+    let addr = listener.local_addr().expect("bound listener address");
+    tracing::info!(%addr, "pc-gateway listening (port takeover mode)");
     let serving = connection::serve(listener, app, async {
         let deadlines = shutdown.signalled().await;
         if let Some(refresh) = &refresh {
