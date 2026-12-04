@@ -17,10 +17,14 @@
   const prefix = "PC_KB_CLICK_EVENT ";
   const messageType = "pc-kb-click-diagnostic-geometry";
   const isTop = window === window.top;
+  const nodeIds = new WeakMap();
+  let nextNodeId = 1;
 
   function describe(node) {
     if (!(node instanceof Element)) return { tag: node === window ? "window" : "document" };
+    if (!nodeIds.has(node)) nodeIds.set(node, nextNodeId++);
     return {
+      nodeId: nodeIds.get(node),
       tag: node.tagName,
       class: typeof node.className === "string" ? node.className : "",
       type: node.getAttribute("type"),
@@ -58,7 +62,9 @@
         scale: viewport.scale,
       } : null,
       active: describe(document.activeElement),
-      frames: isTop ? [...document.querySelectorAll("iframe")].map((node, index) => ({ index, rect: rect(node) })) : [],
+      frames: isTop ? [...document.querySelectorAll("iframe")].map((node, index) => ({
+        index, rect: rect(node), clientLeft: node.clientLeft, clientTop: node.clientTop,
+      })) : [],
       dialogs: [...document.querySelectorAll('[role="dialog"]')].map((node) => ({
         ...describe(node),
         rect: rect(node),
@@ -68,7 +74,7 @@
     };
   }
 
-  function emit(kind, fields = {}) {
+  function emit(kind, fields = {}, includeGeometry = true) {
     // Diagnostics must not interrupt the event or change application state.
     try {
       const sample = {
@@ -77,11 +83,11 @@
         frame: isTop ? "top" : "child",
         time: performance.now(),
         wallTime: performance.timeOrigin + performance.now(),
-        ...geometry(),
+        ...(includeGeometry ? geometry() : {}),
         ...fields,
       };
       console.debug(prefix + JSON.stringify(sample));
-      if (!isTop) window.parent.postMessage({ type: messageType, sample }, "*");
+      if (!isTop && includeGeometry) window.parent.postMessage({ type: messageType, sample }, "*");
     } catch (_) {
       // A sandboxed frame may not expose its parent or a node may be detached.
     }
@@ -96,9 +102,29 @@
       targetRect: rect(event.target),
       targetChecked: event.target instanceof HTMLInputElement ? event.target.checked : null,
       targetConnected: event.target instanceof Node ? event.target.isConnected : null,
+      trusted: event.isTrusted,
+      defaultPrevented: event.defaultPrevented,
       hit: typeof event.clientX === "number" ? describe(document.elementFromPoint(event.clientX, event.clientY)) : null,
       ...coordinates,
     });
+    if (event.target instanceof HTMLInputElement && event.target.type === "checkbox"
+        && ["click", "input", "change"].includes(event.type)) {
+      const node = event.target;
+      const sample = (stage) => emit("checkbox-after-event", {
+        after: event.type,
+        stage,
+        target: describe(node),
+        targetChecked: node.checked,
+        targetConnected: node.isConnected,
+        labelClass: node.closest("label")?.className ?? null,
+        defaultPrevented: event.defaultPrevented,
+      }, false);
+      queueMicrotask(() => sample("microtask"));
+      requestAnimationFrame(() => {
+        sample("animation-frame-1");
+        requestAnimationFrame(() => sample("animation-frame-2"));
+      });
+    }
   }
 
   for (const type of [
@@ -119,7 +145,9 @@
       if (index < 0) return;
       emit("child-event-received", {
         child: event.data.sample,
-        sourceFrame: { index, rect: rect(frames[index]) },
+        sourceFrame: {
+          index, rect: rect(frames[index]), clientLeft: frames[index].clientLeft, clientTop: frames[index].clientTop,
+        },
       });
     });
   }

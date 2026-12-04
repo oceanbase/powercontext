@@ -57,11 +57,11 @@ jobs:
               'browsers': json.loads((driver / 'browsers.json').read_text()),
           }, indent=2))
           PY
-      - name: Diagnose the original knowledge-base suite order
+      - name: Probe the target checkbox transition window
         run: >-
           uv run --no-sync python .github/scripts/kb_click_diagnostic.py
           --output "$RUNNER_TEMP/kb-click-diagnostic/runs"
-          --repetitions 1 --modes baseline --full-suite
+          --repetitions 1 --modes baseline delay-150ms delay-250ms delay-350ms
       - name: Preserve all diagnostic outcomes
         if: always()
         uses: ./.github/actions/upload-ci-diagnostics

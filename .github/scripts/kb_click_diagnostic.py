@@ -38,7 +38,8 @@ CASE = (
 SOURCE_MERGE = "fc7c0ee5cab83a47fbdb651d52f42a76e3626209"
 FIXTURE_SHA256 = "c1292285bc7eb9ade9b737aa85dbf42ba04c85496fe8e5aad99d6afa1e6ab51a"
 CASE_SHA256 = "6c34d1c5d69002b63808a6e93ae7250e11d41b7d5a92cd399764ff47c07ab58b"
-MODES = ("baseline", "parent-auto-scroll")
+CHECK_DELAYS = {"delay-150ms": 150, "delay-250ms": 250, "delay-350ms": 350}
+MODES = ("baseline", "parent-auto-scroll", *CHECK_DELAYS)
 
 
 def test_arguments(full_suite: bool) -> list[str]:
@@ -89,6 +90,33 @@ def instrument_fixture(original: bytes) -> bytes:
         raise RuntimeError(message)
     patched = source.replace(before, after).replace(trace_before, trace_after)
     compile(patched, str(FIXTURE), "exec")
+    return patched.encode("utf-8")
+
+
+def instrument_case(original: bytes, mode: str) -> bytes:
+    """Target the failed check's start relative to the third modal-open completion."""
+    delay = CHECK_DELAYS.get(mode)
+    if delay is None:
+        return original
+    source = original.decode("utf-8")
+    opening = '            await frame.get_by_role("button", name="批量重新解析", exact=True).click()\n'
+    assertion = (
+        '            await expect(dialog.get_by_role("checkbox", name="允许覆盖所选文档的人工修改"))'
+        ".not_to_be_checked()\n"
+    )
+    before = opening + assertion
+    if source.count(before) != 1:
+        message = "The original target-check insertion point is ambiguous."
+        raise RuntimeError(message)
+    intervention = (
+        opening
+        + '            diagnostic_open_completed = __import__("time").perf_counter()\n'
+        + assertion
+        + '            diagnostic_elapsed_ms = (__import__("time").perf_counter() - diagnostic_open_completed) * 1000\n'
+        + f"            await page.wait_for_timeout(max(0, {delay} - diagnostic_elapsed_ms))\n"
+    )
+    patched = source.replace(before, intervention)
+    compile(patched, str(CASE_FILE), "exec")
     return patched.encode("utf-8")
 
 
@@ -197,6 +225,7 @@ def run_attempt(output: Path, mode: str, repetition: int, *, full_suite: bool = 
     )
     result = {
         "mode": mode,
+        "artificial_target_ms_after_third_open": CHECK_DELAYS.get(mode),
         "repetition": repetition,
         "started_at": started,
         "completed_at": timestamp(),
@@ -214,34 +243,43 @@ def run_attempt(output: Path, mode: str, repetition: int, *, full_suite: bool = 
     return result
 
 
-def restore_fixture(original: bytes, patched: bytes, output: Path) -> str | None:
-    current = FIXTURE.read_bytes()
+def restore_source(path: Path, original: bytes, patched: bytes, output: Path) -> str | None:
+    current = path.read_bytes()
     if current == patched:
-        FIXTURE.write_bytes(original)
+        path.write_bytes(original)
     elif current != original:
-        (output / "original-dashboard-fixture.py").write_bytes(original)
-        return "Fixture changed during the run; original retained without overwriting new edits."
+        (output / f"original-{path.name}").write_bytes(original)
+        return f"{path.name} changed during the run; original retained without overwriting new edits."
     return None
 
 
-def main() -> int:
+def parse_arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--repetitions", type=int, default=6)
-    parser.add_argument("--modes", nargs="+", choices=MODES, default=list(MODES))
+    parser.add_argument("--modes", nargs="+", choices=MODES, default=["baseline", "parent-auto-scroll"])
     parser.add_argument("--full-suite", action="store_true", help="Run the original knowledge-base job's full test set")
     args = parser.parse_args()
-    modes = list(dict.fromkeys(args.modes))
     if args.repetitions < 1:
         parser.error("--repetitions must be positive")
-    output = args.output.resolve()
-    output.mkdir(parents=True, exist_ok=True)
-    if any(output.iterdir()):
+    if args.full_suite and any(mode in CHECK_DELAYS for mode in args.modes):
+        parser.error("Artificial timing interventions are scoped to the single target case")
+    args.output = args.output.resolve()
+    args.output.mkdir(parents=True, exist_ok=True)
+    if any(args.output.iterdir()):
         parser.error("--output must be empty; existing diagnostic evidence is never overwritten")
+    return args
+
+
+def main() -> int:
+    args = parse_arguments()
+    modes = list(dict.fromkeys(args.modes))
+    output = args.output
     original = FIXTURE.read_bytes()
+    original_case = CASE_FILE.read_bytes()
     source_hashes = {
         str(FIXTURE.relative_to(ROOT)): hashlib.sha256(original).hexdigest(),
-        str(CASE_FILE.relative_to(ROOT)): hashlib.sha256(CASE_FILE.read_bytes()).hexdigest(),
+        str(CASE_FILE.relative_to(ROOT)): hashlib.sha256(original_case).hexdigest(),
     }
     if list(source_hashes.values()) != [FIXTURE_SHA256, CASE_SHA256]:
         message = "The fixture or case differs from the pinned failed merge; refusing to change it."
@@ -264,6 +302,8 @@ def main() -> int:
         "repetitions_per_mode": args.repetitions,
         "modes": modes,
         "fixture_restored": False,
+        "case_restored": False,
+        "timing_interventions_are_not_natural_reproductions": True,
         "attempts": [],
     }
     save_report(output, report)
@@ -274,10 +314,13 @@ def main() -> int:
 
     old_term = signal.signal(signal.SIGTERM, interrupted)
     exit_code = 1
+    patched_case = original_case
     try:
         FIXTURE.write_bytes(patched)
         for repetition in range(1, args.repetitions + 1):
             for mode in modes:
+                patched_case = instrument_case(original_case, mode)
+                CASE_FILE.write_bytes(patched_case)
                 report["attempts"].append(run_attempt(output, mode, repetition, full_suite=args.full_suite))
                 save_report(output, report)
         report["status"] = "passed" if all(item["status"] == "passed" for item in report["attempts"]) else "failed"
@@ -291,10 +334,12 @@ def main() -> int:
         report["error"] = f"{type(error).__name__}: {error}"
     finally:
         signal.signal(signal.SIGTERM, old_term)
-        restoration_error = restore_fixture(original, patched, output)
+        restoration_error = restore_source(FIXTURE, original, patched, output)
         report["fixture_restored"] = restoration_error is None
-        if restoration_error:
-            report["restoration_error"] = restoration_error
+        case_restoration_error = restore_source(CASE_FILE, original_case, patched_case, output)
+        report["case_restored"] = case_restoration_error is None
+        if restoration_error or case_restoration_error:
+            report["restoration_error"] = restoration_error or case_restoration_error
             report["status"] = "error"
             exit_code = 1
         report["completed_at"] = timestamp()
