@@ -1,0 +1,7 @@
+# Contributor records
+
+This directory contains a reviewed snapshot of public oceanbase/powercontext activity through December 2, 2026. It includes issue reporters, PR authors, Git authors and co-authors. A shared commit can appear in more than one profile. An authored PR does not imply that it merged.
+
+Each row in records.jsonl identifies a GitHub issue, pull request or commit. Each row in people.jsonl references its records and one representative contribution supporting its bilingual nickname. Keep serial numbers stable when adding records or resolving aliases. Preserve unlinked Git signatures until an account association can be verified. These entries use an initial instead of another person's avatar.
+
+For an update, verify authorship, titles and dates against the linked GitHub records. Update both nickname translations and the corresponding illustration when changing a representative contribution. Record the verified numeric GitHub user ID in avatarId. The build fetches its thumbnail from GitHub, caches it locally and generates same-origin assets for the page and PNG export. The build renders the personalized illustrations using the pinned Lucide dependency and the drawing parameters in each record. Run the website tests and build to check the snapshot and regenerate share images. The public profile includes the full recorded history. The card back shows up to four highlights.

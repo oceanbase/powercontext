@@ -1376,6 +1376,17 @@
           "decision_reason"
         ],
         "properties": {
+          "auto_approved_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "description": "Identity that automatically approved this version under its Scope and family configuration."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "audit": {
             "anyOf": [
               {
@@ -2340,6 +2351,7 @@
         "type": "string",
         "enum": [
           "pending",
+          "approved",
           "no_op"
         ]
       },
