@@ -237,10 +237,14 @@ impl App {
     /// starts the re-checks that are due, and sends the responses that were queued.
     async fn supervisor_tick(&mut self) -> Result<()> {
         let summary = self.supervisor.tick().await?;
-        if summary.assessed > 0 || summary.ran > 0 || summary.followed_up > 0 {
+        if summary.assessed > 0
+            || summary.ran > 0
+            || summary.followed_up > 0
+            || summary.reviewed > 0
+        {
             self.state.append_main_log(&format!(
-                "supervisor: assessed={} ran={} followed_up={}",
-                summary.assessed, summary.ran, summary.followed_up
+                "supervisor: assessed={} ran={} followed_up={} reviewed={}",
+                summary.assessed, summary.ran, summary.followed_up, summary.reviewed
             ))?;
         }
         self.deliver_pending().await?;
