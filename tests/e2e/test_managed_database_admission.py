@@ -240,7 +240,7 @@ def test_start_revalidates_database_configuration_evidence_and_target(managed_da
         path = Path(f"{summary.database_path}.pc-migration-state/maintenance.json")
         path.write_text(path.read_text() + "\n")
     else:
-        (installer.directory / "LICENSE").write_bytes(b"changed")
+        Path(ops.target.python_executable).unlink()
     before = list(adapter.events)
     result = ops.handle(_apply_request(plan, "stale"))
     assert result["outcome"] == "rejected", result
