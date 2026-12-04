@@ -101,15 +101,27 @@ curl -fsSL https://powercontext.oceanbase.io/install.sh | bash -s -- --gateway
 
 执行安装器最后打印的 `export PATH=...` 命令。
 
-使用 seekdb 时，还需安装可选依赖。将 `<version>` 替换为刚安装的 `powercontext --version` 报告的准确版本，保持与 Gateway 一致：
+### 安装 seekdb 依赖
+
+新建 seekdb 部署时，在基础安装器完成后、运行配置向导或启动 Server 前完成本步骤。插件路径和团队单机路径也使用本步骤；使用 SQLite 或 OceanBase 时跳过。
+
+查看 `powercontext --version`，保留该 PowerContext 版本。**PowerContext 1.6.1** 需要显式安装已验证的 binding：
+
+```bash
+uv tool install --force --with "pylibseekdb==1.4.0.post2" "powercontext[cli,server,seekdb]==1.6.1"
+```
+
+1.6.1 发布包的 extra 允许 `pylibseekdb>=1.4.0.post2,<2`，可能选中 [#2985](https://github.com/oceanbase/powercontext/issues/2985) 报告的 1.4.1.post2 失败组合。安装 1.6.1 时必须保留 `--with`；`master` 上的修复或版本固定不会改变已发布的包。先安装 binding，再打开 1.6.1 配置向导，让它复用已安装的依赖。
+
+**其他 PowerContext 发行版**先核对该版本的兼容性说明。只有发布包的依赖约束会选中受支持的 binding 时，才能使用下面的命令；宽泛的 extra 范围本身不能证明兼容。必要时，使用该发行版已验证的准确版本追加 `--with "pylibseekdb==<binding-version>"`。无法确认兼容组合时，先停止并查明。将 `<version>` 替换为已安装的准确 PowerContext 版本，不要为了套用 1.6.1 示例而更改它：
 
 ```bash
 uv tool install --force "powercontext[cli,server,seekdb]==<version>"
 ```
 
-平台不支持 seekdb 时跳过此命令，使用 SQLite。依赖安装失败时按执行规则停止并报告原因。
+依赖安装失败时按执行规则停止并报告原因。已有部署应保持存储与 binding 兼容，不要降级 binding 后用 1.4.0 打开 1.4.1 创建的数据目录。需要切换引擎时，按[数据库迁移](../operate/database-migrations.md)操作。
 
-**检查**：`powercontext --version` 和 `pc-gateway --version` 报告相同的版本。
+**检查**：`powercontext --version` 保持不变。安装了 Gateway 时，`pc-gateway --version` 报告相同的发行版本。
 
 ### 已经装有插件时
 
@@ -305,7 +317,8 @@ exec opencode "$@"
 适用于其他 Agent，或者不使用网关的情况。直接按[手动安装步骤](https://powercontext.oceanbase.io/zh/llms.mdx/docs/get-started/quickstart/content.md#手动安装)执行，不要回到“让 Agent 安装”的入口，并注意：
 
 - 使用其中对应 macOS/Linux 或 Windows 的安装器，匹配目标操作系统和 Shell。
-- **配置向导是交互界面，Agent 无法代为操作**。请用户在自己的终端运行 `powercontext config init --language zh --output .env`。在 Claude Code 和 Codex 中，用户可以输入 `! powercontext config init --language zh --output .env` 直接运行。新建部署时，明确告诉用户将存储选为 **seekdb**，并同意向导后台安装缺失依赖；不要直接接受向导的 SQLite 默认选项。只有第 1 步或向导确认平台没有兼容的 seekdb wheel 时才选 SQLite；安装或下载失败时停止并排查。已有部署保留原存储配置。使用场景选"只在当前机器"，记忆能力按第 3 题选择"完整记忆能力"或"基础记忆"。
+- 新建 seekdb 部署时，在基础安装器完成后、运行 `powercontext config init` **之前**[安装 seekdb 依赖](#安装-seekdb-依赖)。PowerContext 1.6.1 必须使用带 `--with "pylibseekdb==1.4.0.post2"` 的命令，不依赖该版本的向导来选择 binding。
+- **配置向导是交互界面，Agent 无法代为操作**。请用户在自己的终端运行 `powercontext config init --language zh --output .env`。在 Claude Code 和 Codex 中，用户可以输入 `! powercontext config init --language zh --output .env` 直接运行。新建部署时，明确告诉用户将存储选为 **seekdb**，复用上一步安装的依赖；不要直接接受向导的 SQLite 默认选项。如果仍提示安装缺失依赖，先停止并核对向导是否运行在同一份 PowerContext 安装中。只有第 1 步或向导确认平台没有兼容的 seekdb wheel 时才选 SQLite；安装或下载失败时停止并排查。已有部署保留原存储配置。使用场景选"只在当前机器"，记忆能力按第 3 题选择"完整记忆能力"或"基础记忆"。
 - 在 Agent 连接步骤中，只有向导提供了该宿主选项时才选择它。MiniMax、Kimi Code、ZCode 或其他没有连接文件选项的宿主，选择**结束 Agent 配置**，确认不生成 Agent 配置并继续，保存 Server 配置。向导缺少选项不等于没有集成。
 - 快速开始用 `powercontext service install` 注册个人服务，Server 会在登录后自动启动。
 - Server 就绪后，按第 1 步所选宿主的指南安装、配置并诊断连接。使用表中的 setup 目标，并与 Server 使用相同的发布 tag 或源码检出。保留宿主特有的 URL、认证、Scope 绑定和重启步骤，不要把快速开始中所有命令的 `codex` 机械替换成宿主名。
@@ -352,13 +365,7 @@ curl -fsSL https://powercontext.oceanbase.io/install.sh | bash -s -- --gateway
 
 不部署网关时去掉 `-s -- --gateway`。执行安装器最后打印的 `export PATH=...` 命令。
 
-选择嵌入式 seekdb 时，安装可选依赖。将 `<version>` 替换为刚安装的 `powercontext --version` 报告的准确版本；使用 SQLite 或 OceanBase 时跳过：
-
-```bash
-uv tool install --force "powercontext[cli,server,seekdb]==<version>"
-```
-
-依赖安装失败时停止并报告原因，不要自动改用 SQLite。部署了网关时，再确认 `powercontext --version` 和 `pc-gateway --version` 一致。
+新建嵌入式 seekdb 部署时，在配置 Server 前[安装 seekdb 依赖](#安装-seekdb-依赖)。PowerContext 1.6.1 必须使用带 `--with "pylibseekdb==1.4.0.post2"` 的命令；使用 SQLite 或 OceanBase 时跳过。依赖安装失败时停止并报告原因，不要自动改用 SQLite。部署了网关时，再确认 `powercontext --version` 和 `pc-gateway --version` 一致。
 
 ### 写入 Server 配置
 

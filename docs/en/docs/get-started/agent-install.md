@@ -101,15 +101,27 @@ curl -fsSL https://powercontext.oceanbase.io/install.sh | bash -s -- --gateway
 
 Run the `export PATH=...` command that the installer prints at the end.
 
-For seekdb, also install the optional dependencies. Replace `<version>` with the exact version reported by the newly installed `powercontext --version`, keeping it aligned with the Gateway:
+### Install seekdb dependencies
+
+For a new seekdb deployment, complete this step after the base installer and before running the configuration wizard or starting the Server. The plugin and single-host team paths use this step too. Skip it for SQLite or OceanBase.
+
+Read `powercontext --version` and keep that PowerContext version. **For PowerContext 1.6.1**, explicitly install the verified binding:
+
+```bash
+uv tool install --force --with "pylibseekdb==1.4.0.post2" "powercontext[cli,server,seekdb]==1.6.1"
+```
+
+The published 1.6.1 extra allows `pylibseekdb>=1.4.0.post2,<2`, which can select the failing 1.4.1.post2 combination reported in [#2985](https://github.com/oceanbase/powercontext/issues/2985). Keep `--with` for 1.6.1; fixes or pins on `master` do not change its published package. Install the binding before opening the 1.6.1 wizard so that it reuses the installed dependency.
+
+**For other PowerContext releases**, first check that release's compatibility guidance. Use the command below only when its published dependency constraints select a supported binding; a broad extra range alone does not establish compatibility. If needed, add `--with "pylibseekdb==<binding-version>"` using an exact version verified for that release. If no compatible combination is established, stop and investigate. Replace `<version>` with the exact installed PowerContext version; do not change it just to use the 1.6.1 example:
 
 ```bash
 uv tool install --force "powercontext[cli,server,seekdb]==<version>"
 ```
 
-Skip this command and use SQLite when the platform does not support seekdb. If dependency installation fails, stop and report the cause as required by the rules above.
+If dependency installation fails, stop and report the cause as required by the rules above. Preserve existing deployments' storage and binding compatibility: do not downgrade the binding and open a directory created by 1.4.1 with 1.4.0. Follow [database migrations](../operate/database-migrations.md) for an intentional engine change.
 
-**Check:** `powercontext --version` and `pc-gateway --version` report the same version.
+**Check:** `powercontext --version` is unchanged. When the Gateway is installed, `pc-gateway --version` reports the same release.
 
 ### When the plugin is already installed
 
@@ -305,7 +317,8 @@ exec opencode "$@"
 Use this for other Agents, or when the Gateway is not used. Follow the [manual installation steps](https://powercontext.oceanbase.io/en/llms.mdx/docs/get-started/quickstart/content.md#install-manually), without returning to the Agent installation option, with these notes:
 
 - Use the macOS/Linux or Windows installer from those steps, matching the target operating system and shell.
-- **The setup wizard is interactive, and an Agent cannot operate it**. Ask the user to run `powercontext config init --language en --output .env` in their own terminal. In Claude Code and Codex, the user can type `! powercontext config init --language en --output .env` to run it directly. For a new deployment, explicitly tell the user to choose **seekdb** for storage and allow the wizard to install missing dependencies in the background; do not simply accept the wizard's SQLite default. Choose SQLite only when step 1 or the wizard confirms that the platform has no compatible seekdb wheel; stop and investigate installation or download failures. Preserve existing deployments' storage configuration. Choose "Only on this machine" for the usage scenario, and full memory capabilities or basic memory according to question 3.
+- For a new seekdb deployment, [install seekdb dependencies](#install-seekdb-dependencies) after the base installer and **before** `powercontext config init`. PowerContext 1.6.1 must use the command with `--with "pylibseekdb==1.4.0.post2"`; do not rely on its wizard to select the binding.
+- **The setup wizard is interactive, and an Agent cannot operate it**. Ask the user to run `powercontext config init --language en --output .env` in their own terminal. In Claude Code and Codex, the user can type `! powercontext config init --language en --output .env` to run it directly. For a new deployment, explicitly tell the user to choose **seekdb** for storage and reuse the dependency installed above; do not simply accept the wizard's SQLite default. If it still asks to install a missing dependency, stop and check that the wizard is running the same PowerContext installation. Choose SQLite only when step 1 or the wizard confirms that the platform has no compatible seekdb wheel; stop and investigate installation or download failures. Preserve existing deployments' storage configuration. Choose "Only on this machine" for the usage scenario, and full memory capabilities or basic memory according to question 3.
 - In the Agent connection step, choose the host only if the wizard offers it. For MiniMax, Kimi Code, ZCode, or another host without a connection-file option, choose **Finish Agent configuration**, confirm continuing without generated Agent configuration, and save the Server configuration. A missing wizard option does not mean a missing integration.
 - The Quickstart registers the personal service with `powercontext service install`, so the Server starts at login.
 - After the Server is ready, follow the selected host's guide in step 1 to install, configure, and diagnose its connection. Use the setup target in the table and the same release tag or checkout as the Server. Preserve the host-specific URL, authentication, Scope binding, and restart steps; do not mechanically replace `codex` in every Quickstart command.
@@ -352,13 +365,7 @@ curl -fsSL https://powercontext.oceanbase.io/install.sh | bash -s -- --gateway
 
 Without the Gateway, drop `-s -- --gateway`. Run the `export PATH=...` command that the installer prints at the end.
 
-For embedded seekdb, install the optional dependencies. Replace `<version>` with the exact version reported by the newly installed `powercontext --version`; skip this for SQLite or OceanBase:
-
-```bash
-uv tool install --force "powercontext[cli,server,seekdb]==<version>"
-```
-
-Stop and report any dependency installation failure rather than automatically switching to SQLite. When the Gateway is deployed, recheck that `powercontext --version` and `pc-gateway --version` match.
+For a new embedded seekdb deployment, [install seekdb dependencies](#install-seekdb-dependencies) before configuring the Server. PowerContext 1.6.1 must use the command with `--with "pylibseekdb==1.4.0.post2"`. Skip this for SQLite or OceanBase. Stop and report any dependency installation failure rather than automatically switching to SQLite. When the Gateway is deployed, recheck that `powercontext --version` and `pc-gateway --version` match.
 
 ### Write the Server configuration
 
