@@ -1,0 +1,286 @@
+# Copyright (c) 2026 OceanBase.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Capture the original KB case and a parent-scroll-only diagnostic comparison."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from datetime import UTC, datetime
+from pathlib import Path
+from xml.etree import ElementTree
+
+ROOT = Path(__file__).resolve().parents[2]
+FIXTURE = ROOT / "tests/e2e/test_knowledge_base_dashboard.py"
+CASE_FILE = ROOT / "tests/e2e/test_knowledge_base_dashboard_batch.py"
+CASE = (
+    "tests/e2e/test_knowledge_base_dashboard_batch.py::"
+    "test_dashboard_batch_reprocess_requires_explicit_edit_replacement_and_current_revision"
+)
+SOURCE_MERGE = "fc7c0ee5cab83a47fbdb651d52f42a76e3626209"
+FIXTURE_SHA256 = "c1292285bc7eb9ade9b737aa85dbf42ba04c85496fe8e5aad99d6afa1e6ab51a"
+CASE_SHA256 = "6c34d1c5d69002b63808a6e93ae7250e11d41b7d5a92cd399764ff47c07ab58b"
+MODES = ("baseline", "parent-auto-scroll")
+
+
+def timestamp() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def save_report(output: Path, report: dict[str, object]) -> None:
+    (output / "summary.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def instrument_fixture(original: bytes) -> bytes:
+    source = original.decode("utf-8")
+    before = "            page = await context.new_page()\n"
+    after = """            await context.add_init_script(
+                script=Path(os.environ["PC_KB_CLICK_SCRIPT"]).read_text(encoding="utf-8").replace(
+                    '"__PC_KB_CLICK_MODE__"', '"' + os.environ["PC_KB_CLICK_MODE"] + '"'
+                )
+            )
+            page = await context.new_page()
+            diagnostic_events = tmp_path / "events.jsonl"
+            diagnostic_events.write_text("", encoding="utf-8")
+
+            def record_diagnostic(message):
+                prefix = "PC_KB_CLICK_EVENT "
+                if message.text.startswith(prefix):
+                    with diagnostic_events.open("a", encoding="utf-8") as stream:
+                        stream.write(message.text[len(prefix):] + "\\n")
+
+            page.on("console", record_diagnostic)
+"""
+    trace_before = "                await context.tracing.stop()\n"
+    trace_after = '                await context.tracing.stop(path=tmp_path / "trace.zip")\n'
+    if source.count(before) != 1 or source.count(trace_before) != 1:
+        message = "The pinned dashboard fixture does not match the diagnostic insertion points."
+        raise RuntimeError(message)
+    patched = source.replace(before, after).replace(trace_before, trace_after)
+    compile(patched, str(FIXTURE), "exec")
+    return patched.encode("utf-8")
+
+
+def junit_counts(path: Path) -> dict[str, object]:
+    if not path.is_file():
+        return {"status": "missing"}
+    try:
+        cases = list(ElementTree.parse(path).getroot().iter("testcase"))  # noqa: S314 - This run's own pytest output.
+    except ElementTree.ParseError as error:
+        return {"status": "invalid", "error": str(error)}
+    skipped = sum(case.find("skipped") is not None for case in cases)
+    failures = sum(case.find("failure") is not None for case in cases)
+    errors = sum(case.find("error") is not None for case in cases)
+    return {
+        "status": "parsed",
+        "total": len(cases),
+        "passed": len(cases) - skipped - failures - errors,
+        "skipped": skipped,
+        "failures": failures,
+        "errors": errors,
+    }
+
+
+def run_attempt(output: Path, mode: str, repetition: int) -> dict[str, object]:
+    directory = output / f"{repetition:02d}-{mode}"
+    directory.mkdir()
+    junit = directory / "junit.xml"
+    command = [
+        "uv",
+        "run",
+        "--no-sync",
+        "pytest",
+        "-q",
+        "-ra",
+        "-s",
+        "--basetemp",
+        str(directory / "pytest"),
+        "--junitxml",
+        str(junit),
+        CASE,
+    ]
+    environment = {
+        **os.environ,
+        "PYTHONUNBUFFERED": "1",
+        "PC_KB_CLICK_SCRIPT": str(Path(__file__).with_name("kb_click_events.js")),
+        "PC_KB_CLICK_MODE": mode,
+    }
+    started = timestamp()
+    clock = time.monotonic()
+    print(f"[{started}] START repetition={repetition} mode={mode}", flush=True)
+    with (directory / "pytest.log").open("w", encoding="utf-8") as log:
+        process = subprocess.Popen(  # noqa: S603 - Fixed test command; output paths are separate argv entries.
+            command,
+            cwd=ROOT,
+            env=environment,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            start_new_session=True,
+        )
+        try:
+            assert process.stdout is not None  # noqa: S101 - stdout=PIPE guarantees this handle.
+            for line in process.stdout:
+                log.write(line)
+                log.flush()
+                print(line, end="", flush=True)
+            code = process.wait()
+        except BaseException:
+            if process.poll() is None:
+                os.killpg(process.pid, signal.SIGTERM)
+                try:
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    os.killpg(process.pid, signal.SIGKILL)
+                    process.wait()
+            raise
+    counts = junit_counts(junit)
+    test_passed = code == 0 and counts.get("total") == 1 and counts.get("passed") == 1
+    evidence = {
+        name: [str(path.relative_to(output)) for path in sorted(directory.rglob(name))]
+        for name in ("events.jsonl", "trace.zip", "dashboard.png")
+    }
+    diagnostics_complete = bool(evidence["trace.zip"]) and any(
+        (output / path).stat().st_size for path in evidence["events.jsonl"]
+    )
+    result = {
+        "mode": mode,
+        "repetition": repetition,
+        "started_at": started,
+        "completed_at": timestamp(),
+        "duration_seconds": time.monotonic() - clock,
+        "exit_code": code,
+        "test_status": "passed" if test_passed else "failed_or_incomplete",
+        "diagnostics_complete": diagnostics_complete,
+        "status": "passed" if test_passed and diagnostics_complete else "failed_or_incomplete",
+        "command": command,
+        "junit": counts,
+        "log": str((directory / "pytest.log").relative_to(output)),
+        "evidence": evidence,
+    }
+    print(f"[{timestamp()}] END repetition={repetition} mode={mode} exit={code} counts={counts}", flush=True)
+    return result
+
+
+def restore_fixture(original: bytes, patched: bytes, output: Path) -> str | None:
+    current = FIXTURE.read_bytes()
+    if current == patched:
+        FIXTURE.write_bytes(original)
+    elif current != original:
+        (output / "original-dashboard-fixture.py").write_bytes(original)
+        return "Fixture changed during the run; original retained without overwriting new edits."
+    return None
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--repetitions", type=int, default=6)
+    parser.add_argument("--modes", nargs="+", choices=MODES, default=list(MODES))
+    args = parser.parse_args()
+    modes = list(dict.fromkeys(args.modes))
+    if args.repetitions < 1:
+        parser.error("--repetitions must be positive")
+    output = args.output.resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    if any(output.iterdir()):
+        parser.error("--output must be empty; existing diagnostic evidence is never overwritten")
+    original = FIXTURE.read_bytes()
+    source_hashes = {
+        str(FIXTURE.relative_to(ROOT)): hashlib.sha256(original).hexdigest(),
+        str(CASE_FILE.relative_to(ROOT)): hashlib.sha256(CASE_FILE.read_bytes()).hexdigest(),
+    }
+    if list(source_hashes.values()) != [FIXTURE_SHA256, CASE_SHA256]:
+        message = "The fixture or case differs from the pinned failed merge; refusing to change it."
+        raise RuntimeError(message)
+    patched = instrument_fixture(original)
+    report = {
+        "started_at": timestamp(),
+        "status": "running",
+        "source_merge": SOURCE_MERGE,
+        "diagnostic_commit": subprocess.check_output(
+            ["git", "rev-parse", "HEAD"],  # noqa: S607 - Use the same Git as the CI checkout.
+            cwd=ROOT,
+            text=True,
+        ).strip(),
+        "source_sha256": source_hashes,
+        "instrumented_fixture_sha256": hashlib.sha256(patched).hexdigest(),
+        "case": CASE,
+        "repetitions_per_mode": args.repetitions,
+        "modes": modes,
+        "fixture_restored": False,
+        "attempts": [],
+    }
+    save_report(output, report)
+
+    def interrupted(signum, _frame):
+        message = f"Received signal {signum}"
+        raise KeyboardInterrupt(message)
+
+    old_term = signal.signal(signal.SIGTERM, interrupted)
+    exit_code = 1
+    try:
+        FIXTURE.write_bytes(patched)
+        for repetition in range(1, args.repetitions + 1):
+            for mode in modes:
+                report["attempts"].append(run_attempt(output, mode, repetition))
+                save_report(output, report)
+        report["status"] = "passed" if all(item["status"] == "passed" for item in report["attempts"]) else "failed"
+        exit_code = 0 if report["status"] == "passed" else 1
+    except KeyboardInterrupt as error:
+        report["status"] = "interrupted"
+        report["error"] = str(error)
+        exit_code = 130
+    except Exception as error:
+        report["status"] = "error"
+        report["error"] = f"{type(error).__name__}: {error}"
+    finally:
+        signal.signal(signal.SIGTERM, old_term)
+        restoration_error = restore_fixture(original, patched, output)
+        report["fixture_restored"] = restoration_error is None
+        if restoration_error:
+            report["restoration_error"] = restoration_error
+            report["status"] = "error"
+            exit_code = 1
+        report["completed_at"] = timestamp()
+        report["exit_code"] = exit_code
+        report["mode_results"] = {
+            mode: {
+                "attempts": sum(item["mode"] == mode for item in report["attempts"]),
+                "passed": sum(item["mode"] == mode and item["status"] == "passed" for item in report["attempts"]),
+                "failed_or_incomplete": sum(
+                    item["mode"] == mode and item["status"] != "passed" for item in report["attempts"]
+                ),
+            }
+            for mode in modes
+        }
+        save_report(output, report)
+    print(
+        json.dumps({"status": report["status"], "mode_results": report["mode_results"], "output": str(output)}),
+        flush=True,
+    )
+    return exit_code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

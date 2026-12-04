@@ -1,0 +1,71 @@
+name: KB checkbox interaction diagnostic
+
+on:
+  push:
+    branches: [codex/diagnose-kb-click-3012]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  diagnose:
+    runs-on: powercontext-ci-standard
+    timeout-minutes: 25
+    steps:
+      - name: Check out the pinned diagnostic source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Set up the original Python dependencies
+        id: python-env
+        uses: ./.github/actions/setup-python-env
+        with:
+          python-version: '3.12.16'
+          sync-args: '--extra knowledge-base --group knowledge-base-tests'
+          save-cache: 'false'
+      - name: Save dependency downloads
+        if: steps.python-env.outputs.cache-hit != 'true'
+        uses: ./.github/actions/cache-save
+        with:
+          path: ${{ steps.python-env.outputs.cache-path }}
+          key: ${{ steps.python-env.outputs.cache-key }}
+      - name: Match the original Node version
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22.19.0'
+          package-manager-cache: false
+      - name: Set up the locked Chromium build
+        uses: ./.github/actions/setup-playwright
+      - name: Record runtime identity
+        run: |
+          mkdir -p "$RUNNER_TEMP/kb-click-diagnostic"
+          uv run --no-sync python - <<'PY' > "$RUNNER_TEMP/kb-click-diagnostic/runtime.json"
+          import importlib.metadata
+          import json
+          import platform
+          import sys
+          from pathlib import Path
+          import playwright
+
+          driver = Path(playwright.__file__).parent / 'driver' / 'package'
+          print(json.dumps({
+              'python': sys.version,
+              'platform': platform.platform(),
+              'playwright_distribution': importlib.metadata.version('playwright'),
+              'driver': json.loads((driver / 'package.json').read_text())['version'],
+              'browsers': json.loads((driver / 'browsers.json').read_text()),
+          }, indent=2))
+          PY
+      - name: Diagnose the unchanged checkbox scenario
+        run: >-
+          uv run --no-sync python .github/scripts/kb_click_diagnostic.py
+          --output "$RUNNER_TEMP/kb-click-diagnostic/runs" --repetitions 6
+      - name: Preserve all diagnostic outcomes
+        if: always()
+        uses: ./.github/actions/upload-ci-diagnostics
+        with:
+          name: kb-click-diagnostic-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/kb-click-diagnostic/
+          if-no-files-found: error
+          retention-days: 14
