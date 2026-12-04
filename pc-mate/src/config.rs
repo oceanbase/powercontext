@@ -757,7 +757,7 @@ powercontext:
 
 triage:
   enabled: true
-  mode: observe              # observe | reply | auto
+  mode: observe              # observe | response | auto
   categories: [bug_report, feature_request, question]
   autoLabel: false
   allowCommunity: true
