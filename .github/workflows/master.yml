@@ -1966,9 +1966,9 @@ jobs:
       - uses: ./.github/actions/cache-npm
         id: dashboard-npm-cache
         with:
-          cache-dependency-glob: frontend/knowledge-base/package-lock.json
+          cache-dependency-glob: plugins/knowledge-base/frontend/package-lock.json
       - name: Install Dashboard dependencies
-        run: node "$PC_CI_NODE_INSTALLER" npm ci --prefix frontend/knowledge-base --no-audit --no-fund
+        run: node "$PC_CI_NODE_INSTALLER" npm ci --prefix plugins/knowledge-base/frontend --no-audit --no-fund
       - name: Save Dashboard npm downloads
         if: steps.dashboard-npm-cache.outputs.cache-hit != 'true'
         uses: ./.github/actions/cache-save
@@ -1977,7 +1977,7 @@ jobs:
           key: ${{ steps.dashboard-npm-cache.outputs.cache-key }}
       - name: Build and verify plugin Dashboard assets
         run: |
-          npm run build --prefix frontend/knowledge-base
+          npm run build --prefix plugins/knowledge-base/frontend
           git diff --exit-code -- plugins/knowledge-base/ui
       - name: Check plugin types with its optional dependencies
         run: uv run --no-sync ty check --no-force-exclude plugins/knowledge-base
