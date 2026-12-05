@@ -98,6 +98,23 @@ def server_schema() -> MySQLSchema:
     return MySQLSchema(server_bundle())
 
 
+@pytest.mark.parametrize("source_release", [None, "1.4.0"])
+def test_collection_completion_reflection_preserves_initialization_upgrade_and_ddl_recovery(source_release) -> None:
+    schema = MySQLSchema(server_bundle(source_release=source_release))
+    reflected = schema.required("000")
+    # Both native engines reflect BOOL as TINYINT(1), rather than the DDL spelling.
+    reflected["tables"]["pc_source_collect_targets"]["columns"]["completion_reported"]["type"] = [
+        "tinyint",
+        ["1"],
+    ]
+    assert schema.identify(reflected) == "000"
+    schema.verify(reflected, "000")
+    pending = schema.recovery(schema.required("v1_6_0"), "v1_6_0")
+    assert pending.revision == "000" and pending.pending_statements == schema.statements("000")
+    completed = schema.recovery(reflected, "v1_6_0")
+    assert completed.revision == "000" and completed.pending_statements == ()
+
+
 def test_server_schema_accepts_compatible_extensions_without_changing_evidence(server_schema: MySQLSchema) -> None:
     revision = server_schema.bundle.revisions[0]
     inventory = server_schema.required(revision)
