@@ -247,8 +247,16 @@ execution-mode, backend, lease and grace semantics.
 Deployment backlog is read from durable state: oldest pending age, pending/retry/quarantined counts per binding, and
 outbox publication lag. These are shared totals and must not be summed per replica. Each worker also exposes its
 node-local running/owned count and worker budget. Existing local-mode queue metrics, schedules, timeouts and Worker
-limits keep their meanings. A deployment-wide concurrency limit is enforced by ownership claims; node-local limits
-remain node-local and are documented as such.
+limits keep their meanings.
+
+The initial distributed mode keeps **node-local capacity limits only**: each worker enforces its configured per-Family
+`max_workers`/Worker budget over the keys it has claimed. Per-key ownership prevents two valid owners for the same
+`(binding_name, scope_id)`; it does not bound the number of distinct keys claimed across nodes. Two workers may each
+claim a different Scope even when a deployment-wide limit would be one. A deployment-wide cap therefore requires a
+separate atomic admission/accounting rule at claim time—for example a durable counter or capacity lease checked in the
+claim transaction and released on completion or expiry—and is not part of the initial distributed mode. This dispatch
+capacity is also distinct from any hard quota on in-flight model calls; no claim protocol can enforce a provider-side
+quota, and the design continues to treat external calls as at-least-once.
 
 ### Migration and rollout
 

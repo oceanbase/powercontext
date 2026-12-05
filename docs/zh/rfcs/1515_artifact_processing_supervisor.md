@@ -216,8 +216,14 @@ POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_EXECUTION_MODE=local
 
 部署级 backlog 从持久化状态读取：最老 pending 时长、每种 binding 的 pending/retry/quarantined 数量、outbox
 发布延迟。这些是共享总量，不能按副本相加。每个 worker 另外暴露节点本地 running/owned 数量和 Worker 额度。
-local 模式现有队列指标、周期、超时和 Worker 限额保持原义。部署级并发上限由 ownership claim 保证；
-节点本地限额仍是节点本地，并在文档中明确。
+local 模式现有队列指标、周期、超时和 Worker 限额保持原义。
+
+最初的 distributed 模式**只有节点本地容量限额**：每个 worker 对自己 claim 的键执行配置的每种制品
+`max_workers`/Worker 额度。按处理键的 ownership 只保证同一 `(binding_name, scope_id)` 不会有两个有效 owner，
+并不限制跨节点 claim 的不同键总数；两个 worker 可以各自 claim 一个不同 Scope，即使部署级上限本应为一。因此
+部署级并发上限需要 claim 时单独的原子准入/记账规则，例如在 claim 事务中检查持久化计数器或容量租约，并在完成
+或过期时释放；它不属于最初的 distributed 模式。该派发容量也不同于在途 model call 的硬配额：任何 claim 协议都
+无法强制执行 provider 侧配额，本设计仍将外部调用视为 at-least-once。
 
 ### 迁移和滚动升级
 
