@@ -191,6 +191,8 @@ powercontext doctor codex
 
 ## 生态
 
+原生集成 · [Antigravity](https://powercontext.oceanbase.io/zh/docs/integrations/antigravity/)
+
 <!-- Add integrations using an original logo asset, a product name, and a documentation link. -->
 <table width="100%">
   <tr>
@@ -221,6 +223,16 @@ Codex 为官方维护；其余 Agent 和 Python 框架集成为社区维护；Bu
 [其他集成与能力对照 →](https://powercontext.oceanbase.io/zh/docs/integrations/capabilities/)
 
 **应用与团队** — [Python / HTTP / MCP](https://powercontext.oceanbase.io/zh/docs/develop/interfaces/) · [记忆与任务交接](https://powercontext.oceanbase.io/zh/docs/workflows/memory-and-handoff/) · [部署与访问控制](https://powercontext.oceanbase.io/zh/docs/workflows/scopes-and-access/)
+
+## 维护者 Agent
+
+`pc-mate` 是面向飞书会话和 GitHub Issue 的常驻维护者 Agent。supervisor
+负责接收并去重消息、等待一轮对话安静下来、执行项目自己的四类意图判断
+（`question`、`bug_report`、`feature_request`、`other`），再把获准的工作交给
+运行在独立 Git worktree 里的 agent。证据与经验都通过 PowerContext 读写，
+所有 GitHub 写入仍需维护者确认。
+
+[pc-mate：架构、配置与测试手册 →](pc-mate/README.md)
 
 ## 最新动态
 

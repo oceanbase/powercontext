@@ -407,6 +407,8 @@ such a window pays for one extra first step; upgrade the gateway together with t
 
 ## Run with Docker
 
+The image includes `pylibseekdb==1.4.0.post2` and defaults to embedded seekdb. The dependency is pinned to this exact version, so rebuilding the image does not automatically pick up a newer seekdb release. This default applies to Docker; a regular Python installation still defaults to SQLite.
+
 Build the image from the repository root:
 
 ```bash
@@ -428,7 +430,22 @@ docker run --rm \
   powercontext-server:local
 ```
 
-The image listens on `0.0.0.0:8000` inside the container, so the host-side address in `--publish` is important. The named volume persists the SQLite database and scheduler state after the container stops.
+The image listens on `0.0.0.0:8000` inside the container, so the host-side address in `--publish` is important. With the image's default `POWERCONTEXT_HOME=/data`, embedded seekdb stores its data in `/data/seekdb`. The named volume persists the database and scheduler state after the container stops or is replaced.
+
+### Keep an existing SQLite database
+
+When upgrading a deployment that uses SQLite, explicitly set `POWERCONTEXT_SERVER_DATABASE_KIND=sqlite` and reuse its data volume and any existing `POWERCONTEXT_SERVER_DATABASE_URL` override:
+
+```bash
+docker run --rm \
+  --name powercontext-server \
+  --publish 127.0.0.1:8000:8000 \
+  --volume powercontext-data:/data \
+  --env POWERCONTEXT_SERVER_DATABASE_KIND=sqlite \
+  powercontext-server:local
+```
+
+Without a URL override, this uses `/data/powercontext.db`. Selecting seekdb opens a separate database and does not migrate existing SQLite records. To use embedded seekdb, remove any `POWERCONTEXT_SERVER_DATABASE_URL` setting; SQLAlchemy URLs are not valid for this backend. See [database setup](../get-started/install-and-run.md) for other backend settings.
 
 ## Enable authentication
 
@@ -515,5 +532,6 @@ See [HTTP API](../develop/http-api.md) for request examples and [Configuration](
 
 - Back up the directory selected by `POWERCONTEXT_HOME`, or the Docker volume mounted at `/data`.
 - Stop writes or stop the Server while taking a filesystem-level SQLite backup.
+- Stop the Server before taking a filesystem-level backup of embedded seekdb, including the default Docker deployment.
 - Keep database backups and bearer tokens out of the repository.
 - Test restoration before relying on a backup procedure.

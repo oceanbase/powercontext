@@ -40,6 +40,7 @@ Gateway 的[请求 Scope](../operate/deploy-server.md#gateway-请求-scope) 与�
 | --- | --- | --- | --- |
 | [Codex](codex.md) | `official` | Prompt Hook + MCP + Skill | `master_only` |
 | [Claude Code](claude-code.md) | `community` | Prompt Hook + MCP + Skill | `master_only` |
+| [Antigravity](antigravity.md) | `community` | Prompt Hook + MCP + Skill | `master_only` |
 | [DeepSeek Harness](dsh.md) | `community` | HTTP plugin + pc_* + /pc | `master_only` |
 | [Hermes](hermes.md) | `community` | MemoryProvider + /pc | `master_only` |
 | [Kimi Code](kimi-code.md) | `community` | Prompt Hook + MCP + Skill | `experimental` |
