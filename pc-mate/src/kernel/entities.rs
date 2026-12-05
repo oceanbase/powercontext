@@ -27,7 +27,8 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 pub use crate::domain::{
-    AgentReport, Channel, InboundEvent, IntentVerdict, ResponseRecord, Source, WorkItemState,
+    AgentReport, Channel, InboundEvent, IntentVerdict, ResponseRecord, SeenReviews, Source,
+    WorkItemState,
 };
 
 /// Actor identity in the source's own vocabulary.
@@ -757,9 +758,15 @@ pub struct PullRequestState {
     /// What the latest review asked for.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub findings: Vec<String>,
-    /// The state of the latest review.
+    /// The state of the latest review that was read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<String>,
+    /// The reviews and the review comments that were read already.
+    ///
+    /// GitHub reports every review of a pull request again and again, so the loop has to keep
+    /// track of the ones it has seen. The findings of a round are the findings of that round.
+    #[serde(default, skip_serializing_if = "SeenReviews::is_empty")]
+    pub seen: SeenReviews,
     /// When the review is looked at again.
     ///
     /// `None` means the review settled the change, so it is not looked at again.

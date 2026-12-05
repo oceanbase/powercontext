@@ -152,7 +152,10 @@ fresh installation responds to nothing and writes nothing.
     changes is a task: the implementation runs again with the findings, on the
     same branch, so the push updates the pull request. The loop runs until the
     review is satisfied or `github.pullRequest.maxReviewRounds` is spent, and
-    the requester is told what the review said.
+    the requester is told what the review said. GitHub reports every review
+    again and again, so the loop remembers the ones it has read: only a review
+    that came after the last round is a task, and the findings of a round are
+    not handed to the implementation of the next one.
 19. The submitter and the reviewer are two accounts. GitHub refuses a review
     request from the author of a pull request, so an installation that names
     the same account twice is refused when the settings are loaded.
@@ -589,6 +592,12 @@ ends at a pull request instead:
   same branch, so the push updates the pull request. The loop ends when the
   review is satisfied, when the round budget is spent, or when the requester
   is told what is left to do.
+- GitHub reports every review of a pull request again and again, so the loop
+  remembers the ids of the reviews and the review comments it has read. Only a
+  review that came after the last round is a task: without that, the findings
+  of the first round would be handed to the implementation of the second round,
+  the second round would change nothing the reviewer asked about, and the loop
+  would spend its round budget without ever settling.
 - The pull request is not a pending action. The issue and comment writes wait
   for a maintainer in `feishu.approvalChat`; the pull request does not, because
   the switch and the account are the authorization.

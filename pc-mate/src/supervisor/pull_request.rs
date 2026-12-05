@@ -26,6 +26,7 @@ use anyhow::Result;
 use async_trait::async_trait;
 
 use crate::channels::github::{GithubSource, OpenedPullRequest, ReviewFindings};
+use crate::domain::SeenReviews;
 
 /// What the supervisor needs from GitHub to open a pull request and read its review.
 #[async_trait]
@@ -40,8 +41,12 @@ pub trait PullRequestChannel: Send + Sync {
     ) -> Result<OpenedPullRequest>;
     /// Ask an account to review the pull request.
     async fn request_review(&self, number: u64, reviewers: &[String]) -> Result<()>;
-    /// What the reviews of the pull request say.
-    async fn findings(&self, number: u64) -> Result<ReviewFindings>;
+    /// What the reviews of the pull request say that was not read yet.
+    ///
+    /// The channel reports every review of a pull request again and again, so it is told which
+    /// ones were read already. The answer carries only what is new, together with the ids of
+    /// everything this reading covered.
+    async fn findings(&self, number: u64, seen: &SeenReviews) -> Result<ReviewFindings>;
     /// The branch a pull request is opened against.
     async fn default_branch(&self) -> Result<String>;
 }
@@ -77,8 +82,8 @@ impl PullRequestChannel for GithubPullRequests {
         self.source.request_reviewers(number, reviewers).await
     }
 
-    async fn findings(&self, number: u64) -> Result<ReviewFindings> {
-        self.source.pull_request_findings(number).await
+    async fn findings(&self, number: u64, seen: &SeenReviews) -> Result<ReviewFindings> {
+        self.source.pull_request_findings(number, seen).await
     }
 
     async fn default_branch(&self) -> Result<String> {

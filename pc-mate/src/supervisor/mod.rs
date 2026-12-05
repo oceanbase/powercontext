@@ -40,7 +40,7 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use crate::agent_cli::{AgentRun, AgentRunner};
 use crate::case::case_key;
 use crate::config::Settings;
-use crate::domain::{IntentCategory, IntentDecision, IntentMode, IntentVerdict};
+use crate::domain::{IntentCategory, IntentDecision, IntentMode, IntentVerdict, SeenReviews};
 use crate::intent::{compose_triage_prompt, parse_triage_verdict, TriageContext};
 use crate::kernel::contracts::{DeliveryMessage, ReviewOutcome};
 use crate::kernel::contracts::{Operator as _, Storage as _};
@@ -1316,6 +1316,7 @@ impl Supervisor {
                     round: 1,
                     findings: Vec::new(),
                     review: None,
+                    seen: SeenReviews::default(),
                     next_check_at: Some(self.next_review_check()),
                 };
                 if let Err(error) = self.save_pull_request(&work_item.id, state.clone()) {
@@ -1428,7 +1429,11 @@ impl Supervisor {
                 continue;
             };
             checked += 1;
-            match self.pull_requests.findings(pull_request.number).await {
+            match self
+                .pull_requests
+                .findings(pull_request.number, &pull_request.seen)
+                .await
+            {
                 Ok(findings) => self.handle_review(&work_item, pull_request, findings)?,
                 Err(error) => {
                     let _ = self.state.append_work_item_log(
@@ -1449,6 +1454,10 @@ impl Supervisor {
     /// A review without findings is a verdict: the work is done and the requester is told. A
     /// review with findings is a task: the implementation runs again with them, as long as the
     /// round budget and the authority of the work item allow it.
+    ///
+    /// Only the reviews that were not read yet are findings. GitHub reports every review of a
+    /// pull request again and again, and the findings of a round that was handled already would
+    /// send the implementation of the next round after the same work.
     fn handle_review(
         &self,
         work_item: &WorkItem,
@@ -1456,15 +1465,20 @@ impl Supervisor {
         findings: crate::channels::github::ReviewFindings,
     ) -> Result<()> {
         let config = &self.settings.github.pull_request;
-        pull_request.review = Some(findings.state.clone());
+        pull_request.seen.merge(&findings.seen);
+        if !findings.state.is_empty() {
+            pull_request.review = Some(findings.state.clone());
+        }
         if findings.findings.is_empty() {
-            pull_request.findings.clear();
             let approved = findings.state.eq_ignore_ascii_case("approved");
             if approved {
+                pull_request.findings.clear();
                 // The review settled the change, so it is not looked at again.
                 pull_request.next_check_at = None;
             } else {
-                // No verdict yet: the review is looked at again after the poll interval.
+                // No verdict yet: the review is looked at again after the poll interval. The
+                // findings of the last round stay, because the implementation of that round may
+                // not have run yet.
                 pull_request.next_check_at = Some(self.next_review_check());
             }
             self.save_pull_request(&work_item.id, pull_request.clone())?;
@@ -1874,8 +1888,12 @@ pub fn follow_up_at(now: DateTime<Utc>, seconds: u64) -> DateTime<Utc> {
 mod tests {
     use super::*;
     use crate::agent_cli::AgentResult;
-    use crate::channels::github::{OpenedPullRequest, ReviewFindings};
+    use crate::channels::github::{
+        findings_from_reviews, OpenedPullRequest, ReviewCommentPayload, ReviewFindings,
+        ReviewPayload,
+    };
     use crate::config::SupervisorConfig;
+    use crate::domain::SeenReviews;
     use crate::kernel::entities::InboundEvent;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -2710,18 +2728,38 @@ mod tests {
         );
     }
     /// A pull request channel that answers from a script instead of from GitHub.
+    ///
+    /// It answers the way GitHub does: it reports every review of the pull request, again and
+    /// again, so the loop is the one that has to tell the new reviews apart.
     struct ScriptedPullRequests {
         opened: std::sync::Mutex<Vec<(String, String)>>,
         requested: std::sync::Mutex<Vec<(u64, Vec<String>)>>,
-        findings: std::sync::Mutex<Vec<ReviewFindings>>,
+        reviews: std::sync::Mutex<Vec<ReviewPayload>>,
+        comments: std::sync::Mutex<Vec<ReviewCommentPayload>>,
     }
 
     impl ScriptedPullRequests {
-        fn new(findings: Vec<ReviewFindings>) -> Self {
+        fn new(reviews: Vec<ReviewPayload>) -> Self {
             Self {
                 opened: std::sync::Mutex::new(Vec::new()),
                 requested: std::sync::Mutex::new(Vec::new()),
-                findings: std::sync::Mutex::new(findings),
+                reviews: std::sync::Mutex::new(reviews),
+                comments: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+
+        /// The comments the reviewers left on the code of the pull request.
+        fn with_comments(mut self, comments: Vec<ReviewCommentPayload>) -> Self {
+            self.comments = std::sync::Mutex::new(comments);
+            self
+        }
+
+        /// The review that asks for changes, with the findings it carries.
+        fn changes_requested(id: u64) -> ReviewPayload {
+            ReviewPayload {
+                id: Some(id),
+                state: "changes_requested".into(),
+                body: None,
             }
         }
     }
@@ -2753,12 +2791,14 @@ mod tests {
             Ok(())
         }
 
-        async fn findings(&self, _number: u64) -> anyhow::Result<ReviewFindings> {
-            let mut findings = self.findings.lock().unwrap();
-            if findings.is_empty() {
-                return Ok(ReviewFindings::default());
-            }
-            Ok(findings.remove(0))
+        async fn findings(
+            &self,
+            _number: u64,
+            seen: &SeenReviews,
+        ) -> anyhow::Result<ReviewFindings> {
+            let reviews = self.reviews.lock().unwrap().clone();
+            let comments = self.comments.lock().unwrap().clone();
+            Ok(findings_from_reviews(&reviews, &comments, seen))
         }
 
         async fn default_branch(&self) -> anyhow::Result<String> {
@@ -2825,9 +2865,18 @@ mod tests {
                 round: 1,
                 findings: Vec::new(),
                 review: None,
+                seen: SeenReviews::default(),
                 next_check_at: Some(Utc::now() - ChronoDuration::seconds(1)),
             }),
         }
+    }
+
+    /// A work item whose pull request waits for a review that is due, and that may write.
+    fn work_item_waiting_for_a_review_that_may_write() -> crate::kernel::entities::WorkItem {
+        let mut work_item = work_item_waiting_for_a_review();
+        work_item.authority.strength = crate::kernel::entities::AuthorityLevel::Explicit;
+        work_item.authority.scope = crate::kernel::entities::SCOPE_TRIAGE_IMPLEMENT.to_string();
+        work_item
     }
 
     fn supervisor_with_pull_requests(
@@ -2923,10 +2972,15 @@ mod tests {
         let (temp, repo, _remote) = seed_repository();
         let mut settings = settings_for(&repo, &temp.path().join("state"));
         pull_request_settings(&mut settings);
-        let channel = Arc::new(ScriptedPullRequests::new(vec![ReviewFindings {
-            state: "changes_requested".into(),
-            findings: vec!["src/lib.rs:12: the flag is read twice".into()],
-        }]));
+        let channel = Arc::new(
+            ScriptedPullRequests::new(vec![ScriptedPullRequests::changes_requested(1)])
+                .with_comments(vec![ReviewCommentPayload {
+                    id: Some(10),
+                    body: Some("the flag is read twice".into()),
+                    path: Some("src/lib.rs".into()),
+                    line: Some(12),
+                }]),
+        );
         let supervisor = supervisor_with_pull_requests(settings, channel.clone());
 
         supervisor
@@ -2989,9 +3043,10 @@ mod tests {
         let (temp, repo, _remote) = seed_repository();
         let mut settings = settings_for(&repo, &temp.path().join("state"));
         pull_request_settings(&mut settings);
-        let channel = Arc::new(ScriptedPullRequests::new(vec![ReviewFindings {
+        let channel = Arc::new(ScriptedPullRequests::new(vec![ReviewPayload {
+            id: Some(1),
             state: "approved".into(),
-            findings: Vec::new(),
+            body: None,
         }]));
         let supervisor = supervisor_with_pull_requests(settings, channel.clone());
 
@@ -3034,9 +3089,10 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let mut settings = settings_for(&temp.path().join("checkout"), &temp.path().join("state"));
         pull_request_settings(&mut settings);
-        let channel = Arc::new(ScriptedPullRequests::new(vec![ReviewFindings {
+        let channel = Arc::new(ScriptedPullRequests::new(vec![ReviewPayload {
+            id: Some(1),
             state: "commented".into(),
-            findings: Vec::new(),
+            body: None,
         }]));
         let supervisor = supervisor_with_pull_requests(settings, channel.clone());
         let work_item = work_item_waiting_for_a_review();
@@ -3080,9 +3136,10 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let mut settings = settings_for(&temp.path().join("checkout"), &temp.path().join("state"));
         pull_request_settings(&mut settings);
-        let channel = Arc::new(ScriptedPullRequests::new(vec![ReviewFindings {
+        let channel = Arc::new(ScriptedPullRequests::new(vec![ReviewPayload {
+            id: Some(1),
             state: "approved".into(),
-            findings: Vec::new(),
+            body: None,
         }]));
         let supervisor = supervisor_with_pull_requests(settings, channel.clone());
         let work_item = work_item_waiting_for_a_review();
@@ -3117,6 +3174,183 @@ mod tests {
                 .expect("the review is not read again"),
             0,
             "the pull request is left alone"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_findings_of_a_round_are_not_handed_to_the_next_round() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut settings = settings_for(&temp.path().join("checkout"), &temp.path().join("state"));
+        pull_request_settings(&mut settings);
+        let channel = Arc::new(
+            ScriptedPullRequests::new(vec![ScriptedPullRequests::changes_requested(1)])
+                .with_comments(vec![ReviewCommentPayload {
+                    id: Some(10),
+                    body: Some("the flag is read twice".into()),
+                    path: Some("src/lib.rs".into()),
+                    line: Some(12),
+                }]),
+        );
+        let supervisor = supervisor_with_pull_requests(settings, channel.clone());
+        let work_item = work_item_waiting_for_a_review_that_may_write();
+        supervisor
+            .repo
+            .work_item_save(&work_item)
+            .expect("the work item is stored");
+
+        assert_eq!(
+            supervisor
+                .check_reviews()
+                .await
+                .expect("the review is read"),
+            1,
+            "the review was read"
+        );
+
+        let stored = supervisor
+            .repo
+            .work_item_get(&work_item.id)
+            .expect("the work item is stored")
+            .expect("a work item");
+        let pull_request = stored.pull_request.expect("the pull request is recorded");
+        assert_eq!(
+            pull_request.round, 2,
+            "the findings of the review run the implementation again"
+        );
+        assert_eq!(
+            pull_request.findings,
+            vec!["src/lib.rs:12: the flag is read twice".to_string()],
+            "the findings wait for the next run"
+        );
+        assert_eq!(
+            pull_request.seen.review_ids,
+            vec![1],
+            "the review that was read is remembered: {:?}",
+            pull_request.seen
+        );
+        assert_eq!(
+            pull_request.seen.comment_ids,
+            vec![10],
+            "the comment that was read is remembered: {:?}",
+            pull_request.seen
+        );
+        let delegations = stored.delegations.len();
+
+        // GitHub reports the same review again. It is not a new task, so the implementation
+        // does not run a third time for the findings of the first round.
+        let mut stored = supervisor
+            .repo
+            .work_item_get(&work_item.id)
+            .expect("the work item is stored")
+            .expect("a work item");
+        if let Some(pull_request) = stored.pull_request.as_mut() {
+            pull_request.next_check_at = Some(Utc::now() - ChronoDuration::seconds(1));
+        }
+        supervisor
+            .repo
+            .work_item_save(&stored)
+            .expect("the work item is stored");
+
+        assert_eq!(
+            supervisor
+                .check_reviews()
+                .await
+                .expect("the review is read again"),
+            1,
+            "the pull request is read again"
+        );
+
+        let stored = supervisor
+            .repo
+            .work_item_get(&work_item.id)
+            .expect("the work item is stored")
+            .expect("a work item");
+        let pull_request = stored.pull_request.expect("the pull request is recorded");
+        assert_eq!(
+            pull_request.round, 2,
+            "the findings of the round that was handled do not run the implementation again"
+        );
+        assert_eq!(
+            stored.delegations.len(),
+            delegations,
+            "no new delegation is started for the same findings"
+        );
+        assert_eq!(
+            pull_request.review.as_deref(),
+            Some("changes_requested"),
+            "the review that was read is still the latest one"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_review_that_comes_after_a_round_runs_the_implementation_again() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut settings = settings_for(&temp.path().join("checkout"), &temp.path().join("state"));
+        pull_request_settings(&mut settings);
+        let channel = Arc::new(
+            ScriptedPullRequests::new(vec![ScriptedPullRequests::changes_requested(1)])
+                .with_comments(vec![ReviewCommentPayload {
+                    id: Some(10),
+                    body: Some("the flag is read twice".into()),
+                    path: Some("src/lib.rs".into()),
+                    line: Some(12),
+                }]),
+        );
+        let supervisor = supervisor_with_pull_requests(settings, channel.clone());
+        let work_item = work_item_waiting_for_a_review_that_may_write();
+        supervisor
+            .repo
+            .work_item_save(&work_item)
+            .expect("the work item is stored");
+
+        supervisor
+            .check_reviews()
+            .await
+            .expect("the review is read");
+
+        // The reviewer comes back with a review of its own.
+        channel.reviews.lock().unwrap().push(ReviewPayload {
+            id: Some(2),
+            state: "changes_requested".into(),
+            body: Some("the error is swallowed".into()),
+        });
+
+        let mut stored = supervisor
+            .repo
+            .work_item_get(&work_item.id)
+            .expect("the work item is stored")
+            .expect("a work item");
+        if let Some(pull_request) = stored.pull_request.as_mut() {
+            pull_request.next_check_at = Some(Utc::now() - ChronoDuration::seconds(1));
+        }
+        supervisor
+            .repo
+            .work_item_save(&stored)
+            .expect("the work item is stored");
+
+        assert_eq!(
+            supervisor
+                .check_reviews()
+                .await
+                .expect("the review is read"),
+            1,
+            "the pull request is read again"
+        );
+
+        let stored = supervisor
+            .repo
+            .work_item_get(&work_item.id)
+            .expect("the work item is stored")
+            .expect("a work item");
+        let pull_request = stored.pull_request.expect("the pull request is recorded");
+        assert_eq!(
+            pull_request.round, 3,
+            "the findings of the new review run the implementation again"
+        );
+        assert_eq!(
+            pull_request.findings,
+            vec!["the error is swallowed".to_string()],
+            "only the findings of the new review are handed to the run"
         );
     }
 
@@ -3168,6 +3402,7 @@ mod tests {
                 round: 1,
                 findings: vec!["src/lib.rs:12: the flag is read twice".into()],
                 review: Some("changes_requested".into()),
+                seen: SeenReviews::default(),
                 next_check_at: None,
             }),
         };
