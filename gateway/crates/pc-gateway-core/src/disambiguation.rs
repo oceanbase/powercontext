@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use pc_gateway_protocol::{CanonicalMessage, CanonicalRequest, Role};
+use pc_gateway_protocol::{CanonicalMessage, CanonicalRequest, Role, RESPONSES_LIST_KEY};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -36,6 +36,33 @@ const INSTRUCTION: &str = concat!(
 pub(crate) enum RecallDecision {
     Search(String),
     Skip,
+}
+
+pub(crate) fn references_provider_history(request: &CanonicalRequest, list_key: &str) -> bool {
+    if request.previous_response_id.is_some() || request.conversation.is_some() {
+        return true;
+    }
+    list_key == RESPONSES_LIST_KEY
+        && request.messages.iter().any(|message| {
+            // Ingress preserves native Responses items as single Tool content objects.
+            if message.role != Role::Tool {
+                return false;
+            }
+            let [Value::Object(item)] = message.content.as_slice() else {
+                return false;
+            };
+            if !item.get("id").is_some_and(Value::is_string) {
+                return false;
+            }
+            match item.get("type") {
+                Some(Value::String(kind)) => kind == "item_reference",
+                // The discriminator is optional and nullable; full messages can also have IDs.
+                None | Some(Value::Null) => {
+                    item.keys().all(|key| matches!(key.as_str(), "id" | "type"))
+                }
+                _ => false,
+            }
+        })
 }
 
 pub(crate) fn auxiliary_request(request: &CanonicalRequest, list_key: &str) -> CanonicalRequest {

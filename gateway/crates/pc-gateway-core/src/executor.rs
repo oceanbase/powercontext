@@ -28,7 +28,9 @@
 //!                   └── 降级时用此原始请求（不含注入）重新渲染
 //! ```
 
-use crate::disambiguation::{auxiliary_request, parse_decision, RecallDecision};
+use crate::disambiguation::{
+    auxiliary_request, parse_decision, references_provider_history, RecallDecision,
+};
 use crate::evidence::CallRecorder;
 use crate::lifecycle::Execution;
 use crate::prefix_store::{PrefixEntry, PrefixOutput, PrefixStore};
@@ -1045,8 +1047,7 @@ where
                     && policy.kind == TurnKind::UserTurn
                     && !call.internal
                     && !original.trim().is_empty()
-                    && call.request.previous_response_id.is_none()
-                    && call.request.conversation.is_none()
+                    && !references_provider_history(&call.request, renderer.message_list_key())
                 {
                     self.disambiguate(call, renderer, recording.sink(), execution)
                         .await

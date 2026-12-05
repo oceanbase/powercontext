@@ -14,9 +14,11 @@
 
 四类案例各六条。模糊追问需要用前文补齐任务。明确任务用当前对话就可以执行。切换任务时要跟上新主题。工具返回结果时，Agent 继续已有任务。每条事先标注应不应该查、该找到哪条记忆。评测查看 Gateway 是否实际发起查询，以及最终交给主模型的内容。需要记忆时，应只传入指定记忆。无需记忆时，应跳过查询并且不传入记忆。[标注样本](../../../gateway/crates/pc-gateway-app/tests/fixtures/context_disambiguation.json) · [逐次结果](results.json)
 
+这组开关对照来自早期实现。结果随初版报告发布，记录未注明评测所用 Gateway 二进制的精确提交。当前实现调整了辅助响应校验和输出上限，尚未用同一批样本重跑完整的按量对照。下文的召回、缓存、时延和费用数字描述当时的运行。[初版报告](https://github.com/oceanbase/powercontext/blob/1f0805a3b/tests/e2e/gateway_recall/REPORT.md)
+
 ### 单独验证模型返回的判断能不能读
 
-辅助模型要返回一个简短的判断，例如 `{"recall":true,"query":"登录超时的兼容规则"}`。其中 `recall` 表示要不要查，`query` 是检索词。如果模型在答案之后继续写说明，Gateway 可能无法读出判断，只能回到原来的最后一句话。我们固定同一份两步指令，24 条样本各跑两次。一组只在指令里要求 JSON，另一组还通过 DeepSeek Chat 的 API 参数要求返回一个 JSON 对象。这项功能叫 **JSON 模式**。[评测入口](evaluate.py) · [JSON 模式实测记录](follow-up-results.json)
+辅助模型要返回一个简短的判断，例如 `{"recall":true,"query":"登录超时的兼容规则"}`。其中 `recall` 表示要不要查，`query` 是检索词。如果模型在答案之后继续写说明，Gateway 可能无法读出判断，只能回到原来的最后一句话。另一次实验固定同一份两步指令，每组对会触发辅助调用的 18 条样本各跑两次。一组只在指令里要求 JSON，另一组还通过 DeepSeek Chat 的 API 参数要求返回一个 JSON 对象。这项功能叫 **JSON 模式**。[JSON 模式实测记录](follow-up-results.json)
 
 ### 验证上一轮的主请求能不能帮助下一轮消歧
 
@@ -35,10 +37,24 @@
 | 需要记忆，且只把标注的记忆交给主模型 | 21/36（58.3%） | 31/36（86.1%） |
 | 无需记忆，且跳过查询、没有添加记忆 | 18/36（50.0%） | 32/36（88.9%） |
 | 合计符合标注 | 39/72（54.2%） | 63/72（87.5%） |
+| 注入了标注之外的记忆 | 3/72 | 4/72 |
+| 同一条记忆被重复注入 | 0/72 | 0/72 |
+| 至少命中一个缓存 token 的上游调用 | 48/72（66.7%） | 102/126（81.0%） |
+| 缓存 token 占全部输入 token 的比例 | 66,816/112,299（59.5%） | 141,184/200,245（70.5%） |
+| 端到端中位时延（P50） | 0.73 秒 | 1.36 秒 |
 | 95% 的请求在该时间内完成（P95） | 1.19 秒 | 2.44 秒 |
 | 72 次请求的估算模型费用 | $0.00804 | $0.01107（+37.6%） |
 
-合计多了 **24 次符合标注的请求**。其中 10 次是多拿到正确记忆，14 次是避免了多余查询。也有变差的例子。一次从 HTTP 客户端设置切到登录超时后，检索词还带着旧主题，结果漏掉了目标规则。费用按 DeepSeek 报告的输入和输出量估算，包含辅助调用。[逐次结果](results.json)
+合计多了 **24 次符合标注的请求**。其中 10 次是多拿到正确记忆，14 次是避免了多余查询。实验组的上游调用包含 72 次主调用和 54 次辅助调用，缓存和费用统计均包含这两类调用。按样本和重复序号配对，主模型收到的记忆有 4 次变差。1 次从整体达标变为不达标，另外 3 次两组均已发起多余查询，实验组还新增了无关记忆。[逐次结果](results.json)
+
+| 样本与重复序号 | 开启消歧后实际发给 Core 的 query | 注入变化 |
+| --- | --- | --- |
+| `task-switch-login-timeout`，第 2 次 | `HTTP client settings login timeout compatibility rule agreed to follow` | 基线注入 `login-timeout`。实验 query 带入旧任务主题，未注入目标记忆。 |
+| `specified-backup-restore`，第 1 次 | `restore command in the backup restore runbook` | 基线无注入。实验注入了无需召回的 `backup-restore`。 |
+| `specified-scope-routing`，第 3 次 | `scope routing repository routing test file location` | 基线无注入。实验注入了无需召回的 `scope-routing`。 |
+| `specified-release-build`，第 2 次 | `local build log location and latest release build log inspection results` | 基线无注入。实验注入了无需召回的 `release-build`。 |
+
+初版报告记录了对 54 个辅助输出的人工检查。47 个可以解析，其中 45 个保留了事实归属，2 个带入旧任务对象。检查未发现独立的无依据事实，另外 7 个不可解析的输出均回退到原 query。逐次结果保留了实际检索词和注入记忆，未保留完整辅助输出，因此无法独立复核这次人工评分。当前实现的事实归属和无依据事实验收仍待完成。[初版人工评分](https://github.com/oceanbase/powercontext/blob/1f0805a3b/tests/e2e/gateway_recall/REPORT.md#L105)
 
 ### JSON 模式让更多判断能被用上
 

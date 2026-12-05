@@ -397,6 +397,40 @@ def test_opencode_resumed_session_keeps_its_scope(opencode_stack: OpenCodeStack)
     opencode_stack.wait_for_sources(["Fresh synthetic orchid prompt."], second_scope)
 
 
+def test_opencode_sends_the_session_scope_only_to_the_gateway_provider(opencode_stack: OpenCodeStack) -> None:
+    """With recall off, model requests to the named gateway provider select the Session's Scope.
+
+    The model fixture stands in for the gateway, so this establishes what OpenCode sends; no gateway runs.
+    """
+    session_scope = _create_scope(opencode_stack.server, "OpenCode gateway Session")
+    opencode_stack.bind_workspace(session_scope)
+    settings = {
+        "POWERCONTEXT_OPENCODE_SCOPE_ID": None,
+        "POWERCONTEXT_OPENCODE_PROMPT_RECALL": "false",
+        "POWERCONTEXT_OPENCODE_CAPTURE_PROMPTS": "false",
+    }
+    headers = opencode_stack.model.request_headers
+    with opencode_stack.open(**settings, POWERCONTEXT_OPENCODE_GATEWAY_PROVIDER="fixture") as host:
+        session = host.session("Gateway")["id"]
+        start = len(headers)
+        host.prompt(session, QUESTION)
+        gateway = headers[start:]
+        # A later workspace binding does not move the Session to another Scope.
+        opencode_stack.bind_workspace(opencode_stack.scope_id)
+        start = len(headers)
+        host.prompt(session, "Continue the synthetic orchid release notes.")
+        resumed = headers[start:]
+
+    with opencode_stack.open(**settings, POWERCONTEXT_OPENCODE_GATEWAY_PROVIDER="another-provider") as host:
+        start = len(headers)
+        host.prompt(host.session("Direct")["id"], QUESTION)
+        direct = headers[start:]
+
+    assert gateway and resumed and direct
+    assert {request.get("x-powercontext-scope-id") for request in gateway + resumed} == {session_scope}
+    assert all("x-powercontext-scope-id" not in request for request in direct)
+
+
 def test_opencode_linked_worktree_falls_back_to_its_checkout_binding(
     opencode_stack: OpenCodeStack, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

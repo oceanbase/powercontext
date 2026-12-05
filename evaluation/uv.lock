@@ -1929,7 +1929,7 @@ requires-dist = [
     { name = "pydantic-settings", marker = "extra == 'ops'", specifier = ">=2.7,<3" },
     { name = "pydantic-settings", marker = "extra == 'seekdb'", specifier = ">=2.7,<3" },
     { name = "pydantic-settings", marker = "extra == 'server'", specifier = ">=2.7,<3" },
-    { name = "pylibseekdb", marker = "(sys_platform == 'darwin' and extra == 'seekdb') or (sys_platform == 'linux' and extra == 'seekdb')", specifier = ">=1.4.0.post2,<2" },
+    { name = "pylibseekdb", marker = "(sys_platform == 'darwin' and extra == 'seekdb') or (sys_platform == 'linux' and extra == 'seekdb')", specifier = "==1.4.0.post2" },
     { name = "pymysql", marker = "extra == 'builtin'", specifier = ">=1.2,<1.2.1" },
     { name = "pymysql", marker = "extra == 'cli'", specifier = ">=1.2,<1.2.1" },
     { name = "pymysql", marker = "extra == 'ops'", specifier = ">=1.2,<1.2.1" },
@@ -2052,6 +2052,7 @@ tracing-tests = [
     { name = "langfuse", specifier = "==5.0.2" },
     { name = "powercontext", extras = ["tracing-otlp"] },
 ]
+website-tests = [{ name = "playwright", specifier = ">=1.64,<2" }]
 
 [[package]]
 name = "powercontext-eval"

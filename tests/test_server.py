@@ -19,6 +19,8 @@ import re
 import shlex
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
+from typing import NoReturn
 
 import httpx
 import httpx2
@@ -34,12 +36,18 @@ import powercontext.builtin.runtime.composition as runtime_composition
 from powercontext.builtin.artifacts.experience import ExperienceCandidateInput
 from powercontext.builtin.artifacts.memory import EmbeddingProfile
 from powercontext.builtin.authz import AccessControlService
-from powercontext.builtin.inference import EmbeddingResult, InferenceConfigurationError
+from powercontext.builtin.inference import EmbeddingResult, InferenceConfigurationError, InferenceUsage
+from powercontext.builtin.inference.errors import InvalidInferenceOutputError
 from powercontext.builtin.inference.pydantic_ai import PydanticAIConfigurationError
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.oceanbase import OceanBaseConfig
 from powercontext.builtin.persistence.seekdb import SeekDBConfig
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
+from powercontext.builtin.processing_diagnostics import (
+    ProcessingDiagnostics,
+    ProcessingFailureReason,
+    attach_diagnostics,
+)
 from powercontext.builtin.runtime import (
     InferenceConfig,
     MemoryExtractionProfile,
@@ -1338,6 +1346,57 @@ def test_application_failure_log_uses_operation_context(caplog) -> None:
     assert record.unit == "application"
     assert record.error_code == "internal_error"
     assert record.exc_info is not None
+
+
+@pytest.mark.parametrize(
+    ("path", "reason"),
+    [
+        ("/v1/memory/flush", ProcessingFailureReason.SCHEMA_INVALID),
+        ("/v1/memory/flush", ProcessingFailureReason.OUTPUT_TRUNCATED),
+        ("/v1/handoff/prepare", None),
+    ],
+)
+def test_invalid_inference_output_returns_redacted_503(
+    caplog, path: str, reason: ProcessingFailureReason | None
+) -> None:
+    async def fail(*args, **kwargs) -> NoReturn:
+        error = InvalidInferenceOutputError("generation", "private-inference-output")
+        if reason is None:
+            raise error
+        error.usage = InferenceUsage(requests=1, target_model="private-inference-model")
+        diagnostics = ProcessingDiagnostics(
+            reason=reason,
+            provider_request_id="private-inference-provider-id",
+            finish_reason="private-inference-finish-reason",
+        )
+        raise attach_diagnostics(error, diagnostics) from RuntimeError("private-inference-cause")
+
+    scoped = SimpleNamespace(flush=fail, prepare=fail)
+    family = SimpleNamespace(for_scope=lambda _scope_id: scoped)
+    app = create_app(application=SimpleNamespace(atomic_memory=family, handoff=family))
+    payload: dict[str, object] = {"scope_id": "scope-a"}
+    if path == "/v1/handoff/prepare":
+        payload.update(
+            objective="Continue the work",
+            evidence=[{"kind": "source", "source_ref": {"name": "content", "source_id": "source-a"}}],
+        )
+
+    with caplog.at_level(logging.ERROR, logger="powercontext.server.app"), TestClient(app) as client:
+        response = client.post(path, json=payload)
+
+    assert response.status_code == 503
+    assert response.json() == {
+        "error": {"code": "invalid_model_output", "message": "Model output failed validation.", "details": None}
+    }
+    assert response.headers["X-PowerContext-Request-ID"]
+    record = next(
+        record for record in caplog.records if getattr(record, "event", None) == "application.operation.completed"
+    )
+    assert record.outcome == "failure"
+    assert record.error_code == "invalid_model_output"
+    assert record.exc_info is None
+    assert "private-inference-" not in caplog.text
+    assert "private-inference-" not in str(vars(record))
 
 
 def test_logging_failure_does_not_change_the_response(monkeypatch) -> None:

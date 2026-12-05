@@ -78,7 +78,7 @@ builtin = [
 ]
 seekdb = [
     "powercontext[builtin]",
-    "pylibseekdb>=1.4.0.post2,<2; sys_platform == 'linux' or sys_platform == 'darwin'",
+    "pylibseekdb==1.4.0.post2; sys_platform == 'linux' or sys_platform == 'darwin'",
 ]
 client = [
     "httpx[socks]>=0.28,<1",
@@ -199,6 +199,7 @@ notebooks = [
     "playwright>=1.64,<2",
 ]
 knowledge-base-tests = ["playwright>=1.64,<2"]
+website-tests = ["playwright>=1.64,<2"]
 dev = [
     "powercontext[source-images]",
     "powercontext[code]",
