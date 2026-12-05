@@ -1213,6 +1213,40 @@ async fn gate_unavailable_degrades_when_allowed() {
 }
 
 #[tokio::test]
+async fn disambiguation_stays_gated_when_main_call_allows_passthrough() {
+    let (executor, renderer, transport, gate) = harness(
+        vec![
+            Err(GateError::GateUnavailable("temporarily unavailable".into())),
+            Ok(result(CheckPhase::BeforeSend, CheckDecision::Allow, &[])),
+            Ok(result(CheckPhase::BeforeRelease, CheckDecision::Allow, &[])),
+        ],
+        vec![raw_response()],
+        2,
+    );
+    let mut request = call(DegradePolicy::PassthroughWithoutMemory);
+    request.inject_context = true;
+    let outcome = executor
+        .with_context_disambiguation(true)
+        .run(
+            request_control(),
+            request,
+            &RendererRef(renderer.clone()),
+            &NoopEvidenceSink,
+        )
+        .await;
+    assert!(matches!(
+        outcome,
+        ManagedOutcome::Released { status: 200, .. }
+    ));
+    assert_eq!(*gate.prepare_queries.lock().unwrap(), ["hello"]);
+    let sends = transport.sends.lock().unwrap();
+    assert_eq!(sends.len(), 1);
+    let body: serde_json::Value = serde_json::from_slice(&sends[0]).unwrap();
+    assert_eq!(body["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(body["messages"][0]["content"], "hello");
+}
+
+#[tokio::test]
 async fn block_does_not_degrade() {
     let (executor, renderer, transport, _g) = harness(
         vec![Ok(result(
