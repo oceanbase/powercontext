@@ -168,6 +168,49 @@ pub fn truncate_chars(text: &str, max: usize) -> String {
     output
 }
 
+/// The first prose paragraph of a text.
+///
+/// Headings, list items and fenced code are structure, not prose, so they are passed over: an
+/// answer that opens with `## Answer` still carries its answer in the lines below the heading.
+/// The paragraph ends at the first blank line, and the result is truncated for a summary.
+pub fn first_prose_paragraph(text: &str) -> Option<String> {
+    let mut paragraph: Vec<&str> = Vec::new();
+    let mut fenced = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("```") {
+            fenced = !fenced;
+            continue;
+        }
+        if fenced {
+            continue;
+        }
+        if trimmed.is_empty() {
+            if !paragraph.is_empty() {
+                break;
+            }
+            continue;
+        }
+        if trimmed.starts_with('#') || is_list_item(trimmed) {
+            continue;
+        }
+        paragraph.push(trimmed);
+    }
+    if paragraph.is_empty() {
+        return None;
+    }
+    Some(truncate_chars(&paragraph.join("\n"), 400))
+}
+
+/// Whether a line is a list item rather than prose.
+fn is_list_item(line: &str) -> bool {
+    if let Some(rest) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
+        return !rest.trim().is_empty();
+    }
+    let digits: String = line.chars().take_while(char::is_ascii_digit).collect();
+    !digits.is_empty() && line[digits.len()..].starts_with(". ")
+}
+
 pub fn quote_untrusted(text: &str, max_chars: usize) -> String {
     let text = truncate_chars(text.trim(), max_chars);
     if text.is_empty() {

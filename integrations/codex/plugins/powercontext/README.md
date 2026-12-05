@@ -12,7 +12,9 @@ The integration uses each public surface for the job it fits:
 - Streamable HTTP MCP at `http://127.0.0.1:8000/mcp` gives Codex the curated
   Memory, work-continuity, Experience, managed Skill, candidate review, and external Skill tools for the full profile.
 
-Generation and import create pending candidates. Approval, installation and execution remain separate operations.
+Generation returns `pending`, `approved`, or `no_op`. A Scope can enable automatic approval for new Experience
+and for new Skills derived from approved Experience. Manual proposals and external Skill imports enter review
+as pending candidates. Skill installation and execution require separate actions.
 External Skills are scanned from configured roots on the Server host; a remote Server cannot read the Codex
 workstation's directories. See [Codex configuration](../../../../docs/en/docs/integrations/codex.md) for tool names,
 model requirements, and access control.

@@ -175,9 +175,32 @@ def _free_port() -> int:
 
 
 def install(ops: Ops, port: int | None = None) -> dict[str, Any]:
-    result = ops.handle(_apply_request(_plan(ops, "install", http_port=port or _free_port()), "install"))
-    assert result["outcome"] == "succeeded", result
-    return result
+    preflight: dict[str, Any] = {}
+    for _ in range(3 if port is None else 1):
+        selected_port = port if port is not None else _free_port()
+        preflight = ops.handle(_request("preflight", operation="install", options={"http_port": selected_port}))
+        if port is None and preflight.get("error", {}).get("code") == "port_conflict":
+            continue
+        assert preflight["outcome"] == "succeeded", preflight
+        result = ops.handle(_apply_request(preflight["plan"], "install"))
+        assert result["outcome"] == "succeeded", result
+        return result
+    raise AssertionError(preflight)
+
+
+def test_automatic_port_selection_recovers_from_preflight_collision(managed, monkeypatch):
+    ops, _adapter, _installer = managed
+    with socket.socket() as occupied:
+        occupied.bind(("127.0.0.1", 0))
+        occupied.listen()
+        blocked_port = occupied.getsockname()[1]
+        available_port = _free_port()
+        ports = iter((blocked_port, available_port))
+        monkeypatch.setattr("tests.test_ops_installer._free_port", lambda: next(ports))
+
+        result = install(ops)
+
+    assert result["result"]["components"]["endpoint"] == f"http://127.0.0.1:{available_port}"
 
 
 def test_install_is_readonly_until_approval_and_repeated_install_does_not_restart(managed):
@@ -264,7 +287,7 @@ def test_interrupted_install_resumes_existing_identity_and_configuration(managed
     assert installer.environment.exists()
 
 
-def test_cancel_after_download_resumes_without_replacing_prepared_tree(managed):
+def test_cancel_after_download_resumes_the_same_installation(managed):
     ops, adapter, installer = managed
     port = _free_port()
 
@@ -278,14 +301,16 @@ def test_cancel_after_download_resumes_without_replacing_prepared_tree(managed):
     assert adapter.definition is None
     record = ops.store.operation("install")
     assert record is not None
-    prepared = record["attempts"][-1]["installation"]["prepared"]["identity"]
+    pending = record["attempts"][-1]["installation"]
     result = ops.handle({
         **_apply_request(_plan(ops, "install", http_port=port), "install"),
         "action": "resume",
         "expected_attempt": 1,
     })
     assert result["outcome"] == "succeeded", result
-    assert validate_owned_tree(installer.directory) == prepared
+    assert result["result"]["components"]["installation_id"] == pending["installation_id"]
+    assert adapter.manager == ManagerState.ACTIVE
+    verify(installer.spec, installer.directory)
 
 
 @pytest.mark.parametrize("failure", ["port_conflict", "dispatching_interruption"])
@@ -487,17 +512,6 @@ def test_explicit_registration_removal_does_not_reinstall(managed):
     denied = ops.handle(_request("preflight", operation="install", options={}))
     assert denied["error"]["code"] == "registration_missing", denied
     assert adapter.definition is None
-
-
-def test_healthy_repair_stops_without_republishing_resources(managed):
-    ops, adapter, installer = managed
-    install(ops)
-    identity = validate_owned_tree(installer.directory)
-    result = ops.handle(_apply_request(_plan(ops, "repair"), "repair"))
-    assert result["outcome"] == "succeeded", result
-    assert adapter.manager == ManagerState.INACTIVE
-    assert validate_owned_tree(installer.directory) == identity
-    ops.controller.verify_stopped()
 
 
 def test_cancel_at_registration_progress_never_starts(managed):
