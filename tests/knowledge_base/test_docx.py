@@ -19,6 +19,8 @@ from pathlib import Path
 
 import pytest
 
+pytest.importorskip("defusedxml")
+
 from evaluation.knowledge_base.__main__ import score_parse
 from evaluation.knowledge_base.fixtures import generate, office
 
