@@ -155,6 +155,10 @@ impl App {
 
     pub async fn poll_once(&mut self) -> Result<PollSummary> {
         let _lock = self.state.lock()?;
+        if let Err(error) = self.supervisor.recover_after_restart().await {
+            self.state
+                .append_main_log(&format!("startup recovery failed: {error:#}"))?;
+        }
         if let Err(error) = self.report_recovery() {
             self.state
                 .append_main_log(&format!("recovery report failed: {error:#}"))?;
@@ -381,6 +385,10 @@ impl App {
             ));
         }
         let _lock = self.state.lock()?;
+        if let Err(error) = self.supervisor.recover_after_restart().await {
+            self.state
+                .append_main_log(&format!("startup recovery failed: {error:#}"))?;
+        }
         if let Err(error) = self.report_recovery() {
             self.state
                 .append_main_log(&format!("recovery report failed: {error:#}"))?;

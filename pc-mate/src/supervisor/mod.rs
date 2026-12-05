@@ -34,6 +34,7 @@ pub mod storage;
 pub mod verification;
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
@@ -50,8 +51,8 @@ use crate::kernel::contracts::{DeliveryMessage, ReviewOutcome};
 use crate::kernel::contracts::{Operator as _, Storage as _};
 use crate::kernel::delegations::DelegationReport;
 use crate::kernel::entities::{
-    AuthorityLevel, CommunityVerification, Delegation, DelegationStage, InboundEvent,
-    PullRequestState, RunState, WorkItem, WorkItemOutcome,
+    AuthorityLevel, CommunityVerification, Delegation, DelegationStage, DelegationState,
+    InboundEvent, PullRequestState, RunState, WorkItem, WorkItemOutcome,
 };
 use crate::kernel::ingress::ReceiveResult;
 use crate::kernel::judgements;
@@ -120,6 +121,8 @@ pub struct Supervisor {
     mailbox: FileMailbox,
     pull_requests: Arc<dyn PullRequestChannel>,
     review_verifications: tokio::sync::Mutex<BTreeMap<String, ReviewVerification>>,
+    /// Whether this process has already rebuilt the state a restart loses.
+    recovered: AtomicBool,
 }
 
 impl Supervisor {
@@ -140,6 +143,7 @@ impl Supervisor {
             mailbox: FileMailbox::new(state.root()),
             pull_requests: Arc::new(GithubPullRequests::new(settings.github.clone())),
             review_verifications: tokio::sync::Mutex::default(),
+            recovered: AtomicBool::new(false),
             store,
             settings,
             state,
@@ -255,6 +259,151 @@ impl Supervisor {
     /// A delivery needs the work_item to know which case the reply belongs to.
     pub fn work_item(&self, work_item_id: &str) -> Option<WorkItem> {
         self.repo.work_item_get(work_item_id).ok().flatten()
+    }
+
+    /// Rebuild the state a process death leaves behind.
+    ///
+    /// The operator's queue and its running set are in memory, so the work_items that were queued
+    /// or running when the process stopped are still marked that way on disk. A live work_item
+    /// with a running delegation goes through the kernel's restart path: the interrupted
+    /// delegation ends, the inputs it never took stay queued, and a replacement delegation is
+    /// started against the same worktree. A delegation that was still pending is queued again.
+    ///
+    /// A worktree whose work_item has ended is cleaned up in the normal order (save what is
+    /// uncommitted, push when configured, remove the worktree, delete the branch). A worktree
+    /// with no work_item belongs to `pc-mate run --write`, which a person removes by hand, so it
+    /// is reported and left alone.
+    ///
+    /// Runs once per process; a second call is a no-op.
+    pub async fn recover_after_restart(&self) -> Result<()> {
+        if self.recovered.swap(true, Ordering::SeqCst) {
+            return Ok(());
+        }
+        let work_items = self
+            .repo
+            .work_item_list()
+            .map_err(|error| anyhow::anyhow!("read the work_items: {error:?}"))?;
+        let mut restarted = 0;
+        let mut queued = 0;
+        for work_item in &work_items {
+            if !work_item.is_live() {
+                continue;
+            }
+            if let Some(running) = work_item.running_delegation() {
+                let delegation_id = running.id.clone();
+                let before = work_item.delegations.len();
+                let mut pipeline = self.pipeline();
+                if let Err(error) = pipeline.delegation_interrupted(&work_item.id, &delegation_id) {
+                    let _ = self.state.append_work_item_log(
+                        &work_item.id,
+                        &format!(
+                            "the interrupted delegation {delegation_id} could not be restarted: {error:?}"
+                        ),
+                    );
+                    continue;
+                }
+                let added = self
+                    .repo
+                    .work_item_get(&work_item.id)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|current| current.delegations.len() > before);
+                if added {
+                    restarted += 1;
+                    let _ = self.state.append_work_item_log(
+                        &work_item.id,
+                        &format!(
+                            "delegation {delegation_id} was running when the process stopped; queued a replacement"
+                        ),
+                    );
+                }
+                continue;
+            }
+            let Some(latest) = work_item.latest_delegation() else {
+                continue;
+            };
+            if latest.state == DelegationState::Pending && !work_item.waits_for_person() {
+                self.operator.start(work_item, latest);
+                queued += 1;
+                let _ = self.state.append_work_item_log(
+                    &work_item.id,
+                    &format!(
+                        "delegation {} was still queued when the process stopped; queued it again",
+                        latest.id
+                    ),
+                );
+            }
+        }
+
+        let mut removed = 0;
+        let mut kept = 0;
+        let mut failed = 0;
+        let records = crate::worktree::list(self.state.root())?;
+        for record in records {
+            let work_item = match self.repo.work_item_get(&record.case_id) {
+                Ok(work_item) => work_item,
+                Err(error) => {
+                    failed += 1;
+                    let _ = self.state.append_main_log(&format!(
+                        "recovery: the work_item for worktree {} is unreadable: {error:?}",
+                        record.case_id
+                    ));
+                    continue;
+                }
+            };
+            match work_item {
+                Some(item) if item.is_live() => {}
+                None => {
+                    kept += 1;
+                    let _ = self.state.append_main_log(&format!(
+                        "recovery: worktree {} has no work_item; left in place (a manual run's \
+                         worktree is removed with `pc-mate worktree remove {}`)",
+                        record.directory.display(),
+                        record.case_id
+                    ));
+                }
+                Some(_) => {
+                    let env = self.settings.agent.environment();
+                    match crate::worktree::cleanup(
+                        &self.settings.checkout,
+                        self.state.root(),
+                        &record.case_id,
+                        &CleanupOptions {
+                            delete_branch: true,
+                            push: self.settings.operator.push,
+                            remote: &self.settings.git.remote,
+                            env: Some(&env),
+                        },
+                    )
+                    .await
+                    {
+                        Ok(outcome) => {
+                            removed += 1;
+                            let _ = self.state.append_main_log(&format!(
+                                "recovery: removed the finished worktree {} (pushed={} \
+                                 branch_deleted={})",
+                                record.case_id, outcome.pushed, outcome.deleted_branch
+                            ));
+                        }
+                        Err(error) => {
+                            failed += 1;
+                            let _ = self.state.append_main_log(&format!(
+                                "recovery: the finished worktree {} could not be removed: {error:#}",
+                                record.case_id
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
+        if restarted + queued + removed + kept + failed > 0 {
+            self.state.append_main_log(&format!(
+                "recovery: restarted={restarted} queued={queued} worktrees_removed={removed} \
+                 worktrees_left={kept} failures={failed}"
+            ))?;
+        }
+        Ok(())
     }
 
     // ---- The assessment
@@ -2629,6 +2778,54 @@ mod tests {
         )
     }
 
+    /// A live work_item with the delegations a test gives it.
+    fn stored_work_item_with(
+        id: &str,
+        delegations: Vec<Delegation>,
+    ) -> crate::kernel::entities::WorkItem {
+        crate::kernel::entities::WorkItem {
+            id: id.to_string(),
+            title: "Fix startup".to_string(),
+            decision_id: "decision-1".to_string(),
+            authority: crate::kernel::entities::Authority {
+                strength: crate::kernel::entities::AuthorityLevel::Inferred,
+                policy_version: "test".to_string(),
+                basis: crate::kernel::entities::AuthorityBasis::Contact {
+                    slot: crate::kernel::entities::ContactSlot::ListedQuiet,
+                    addressed: None,
+                    observation: None,
+                    rules: vec![],
+                },
+                actor: crate::kernel::entities::SenderRef::new("github", "alice"),
+                scope: SCOPE_ANSWER.to_string(),
+            },
+            channels: Vec::new(),
+            ended: None,
+            pending_question: None,
+            delegations,
+            inputs: Vec::new(),
+            undelivered: Vec::new(),
+            follows: Vec::new(),
+            answers: Vec::new(),
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            origin: crate::kernel::entities::WorkItemOrigin {
+                trigger_id: "trigger-1".to_string(),
+                trigger_ids: vec!["trigger-1".to_string()],
+            },
+            execution: None,
+            delivery: None,
+            case_id: "case-1".to_string(),
+            trigger: bug_trigger(),
+            verdict: crate::domain::IntentVerdict::default(),
+            state: crate::domain::WorkItemState::Triaged,
+            report: None,
+            reply: None,
+            followup_at: None,
+            pull_request: None,
+        }
+    }
+
     /// Wait until the background worker has reported.
     ///
     /// The acknowledgement the work_item carries when it opens is not the result; the result is the
@@ -3118,6 +3315,147 @@ mod tests {
             "a re-check is a new delegation"
         );
     }
+
+    #[tokio::test]
+    async fn a_delegation_that_was_running_when_the_process_stopped_is_restarted() {
+        let temp = tempfile::tempdir().unwrap();
+        let settings = settings_for(&temp.path().join("repo"), &temp.path().join("state"));
+        let supervisor = supervisor_with(settings);
+        let running = Delegation {
+            id: "delegation-1".to_string(),
+            state: DelegationState::Running,
+            created_at: Utc::now(),
+            started_at: Some(Utc::now()),
+            ended_at: None,
+            ended_reason: None,
+            report: None,
+            delivered_at: None,
+            idle_at: None,
+            stage: None,
+        };
+        supervisor
+            .repo
+            .work_item_save(&stored_work_item_with("work_item-1", vec![running]))
+            .expect("the work_item is stored");
+
+        supervisor
+            .recover_after_restart()
+            .await
+            .expect("the recovery runs");
+
+        let work_item = supervisor.work_item("work_item-1").expect("the work_item");
+        assert_eq!(work_item.delegations.len(), 2);
+        assert_eq!(work_item.delegations[0].state, DelegationState::Ended);
+        assert_eq!(
+            work_item.delegations[0].ended_reason.as_deref(),
+            Some("host_restarted")
+        );
+        assert_eq!(work_item.delegations[1].state, DelegationState::Pending);
+        assert!(
+            supervisor.operator.has_work_for("work_item-1"),
+            "the replacement delegation is queued for this process"
+        );
+
+        // The queue belongs to the process, so recovery must not rebuild it twice.
+        supervisor.recover_after_restart().await.unwrap();
+        assert_eq!(
+            supervisor
+                .work_item("work_item-1")
+                .expect("the work_item")
+                .delegations
+                .len(),
+            2
+        );
+    }
+
+    #[tokio::test]
+    async fn a_worktree_left_by_a_finished_work_item_is_removed_at_startup() {
+        if !git_available() {
+            return;
+        }
+        let (temp, repo, _remote) = seed_repository();
+        let state = temp.path().join("state");
+        let mut settings = settings_for(&repo, &state);
+        settings.operator.push = false;
+        let supervisor = supervisor_with(settings);
+
+        let finished = crate::worktree::prepare(
+            &repo,
+            &state,
+            "work_item-1",
+            "Fix startup",
+            "pc-mate/",
+            None,
+            "origin",
+        )
+        .await
+        .expect("the finished worktree is created");
+        let mut finished_item = stored_work_item_with("work_item-1", Vec::new());
+        finished_item.ended = Some(crate::kernel::entities::WorkItemEnd {
+            at: Utc::now(),
+            by: crate::kernel::entities::WorkItemEndBy::Operator,
+            outcome: WorkItemOutcome::Completed,
+            reason: None,
+        });
+        supervisor
+            .repo
+            .work_item_save(&finished_item)
+            .expect("the finished work_item is stored");
+
+        let live = crate::worktree::prepare(
+            &repo,
+            &state,
+            "work_item-2",
+            "Still running",
+            "pc-mate/",
+            None,
+            "origin",
+        )
+        .await
+        .expect("the live worktree is created");
+        supervisor
+            .repo
+            .work_item_save(&stored_work_item_with("work_item-2", Vec::new()))
+            .expect("the live work_item is stored");
+
+        // `pc-mate run --write` records a worktree but no work_item; it is a person's to remove.
+        let manual = crate::worktree::prepare(
+            &repo,
+            &state,
+            "manual-abc",
+            "manual run",
+            "pc-mate/",
+            None,
+            "origin",
+        )
+        .await
+        .expect("the manual worktree is created");
+
+        supervisor
+            .recover_after_restart()
+            .await
+            .expect("the recovery runs");
+
+        assert!(!finished.directory.exists());
+        assert!(crate::worktree::load(&state, "work_item-1")
+            .expect("the records are readable")
+            .is_none());
+        assert!(
+            live.directory.is_dir(),
+            "a live work_item keeps its worktree"
+        );
+        assert!(crate::worktree::load(&state, "work_item-2")
+            .expect("the records are readable")
+            .is_some());
+        assert!(
+            manual.directory.is_dir(),
+            "a manual run's worktree has no work_item and is left alone"
+        );
+        assert!(crate::worktree::load(&state, "manual-abc")
+            .expect("the records are readable")
+            .is_some());
+    }
+
     /// A pull request channel that answers from a script instead of from GitHub.
     ///
     struct ScriptedPullRequests {

@@ -659,7 +659,7 @@ and the rest of this section is the playbook.
 On Windows the tests that talk to a local HTTP server fail in a restricted
 network: they cannot open their loopback listener (`os error 10060`) because
 the firewall blocks the connection, and the test that fetches a commit that
-exists only on the remote needs the proxy. This checkout reports 239 of 249
+exists only on the remote needs the proxy. This checkout reports 242 of 252
 library tests passing on Windows, with these ten failing:
 
 ```text
@@ -677,7 +677,7 @@ worktree::tests::review_snapshot_fetches_a_commit_present_only_on_the_remote
 
 They fail on the base commit as well. Run the suite on Linux, allow loopback
 for the test process, or accept the known failures; do not weaken the tests to
-make a Windows run green. On Linux the same head reports 252 library tests, 6
+make a Windows run green. On Linux the same head reports 255 library tests, 6
 CLI tests and the example-settings test, all passing. The Linux CI job is the
 authoritative gate.
 
@@ -876,8 +876,22 @@ lost even though the commit may still happen. Check the work item log for
 - **The push fails and the worktree remains.** That is the designed order:
   patch, push, remove worktree, delete branch. Nothing is deleted after a
   failed push. Fix the remote name or credentials in the daemon's environment,
-  then run `worktree remove <case-id>` or let the next round retry. A local bare
-  remote avoids credential setup entirely.
+  then run `worktree remove <case-id>`. If the work item already finished, the
+  next startup retries the whole cleanup; a live work item retries on its next
+  run. A local bare remote avoids credential setup entirely.
+- **A process was killed and a work item still says it is running.** The
+  operator's queue lives in memory, so startup rebuilds it: a delegation that
+  was running is ended as `host_restarted`, its untaken inputs stay queued, and
+  a replacement delegation starts against the same worktree. A delegation that
+  was still pending is queued again. Look for `recovery:` in `logs/main.log`
+  and for `was running when the process stopped` in the work item log.
+- **A killed process left a worktree behind.** On startup, a worktree whose
+  work item has ended goes through the normal cleanup order (save the patch,
+  push when `operator.push` is on, remove the worktree, delete the branch). A
+  worktree with no work item belongs to `pc-mate run --write` and is reported
+  and left in place; remove it with `pc-mate worktree remove <case-id>`. A
+  worktree of a live work item is kept, because the restarted delegation
+  continues in it.
 - **PowerContext memory writes fail with 503.** Check the Server's provider
   quota: a chat call can return 402 and an embedding call 1008 when the
   subscription is exhausted. The run can still finish, but the lesson is not
@@ -927,6 +941,9 @@ lost even though the commit may still happen. Check the work item log for
 
 ### Known limitations
 
+- A process death is repaired on the next start, not by a watchdog: until a
+  pc-mate process starts again, the worktree and the `running` delegation stay
+  as they were.
 - The readable work item starts and stays at `triaged` in this build, and the
   delegation's `stage` field is not persisted. Follow a run through
   `work_items/<id>/log.md`, `cases/<case>/worktree.json` and `logs/main.log`

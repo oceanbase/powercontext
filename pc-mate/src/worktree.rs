@@ -62,6 +62,9 @@ pub struct CommitOutcome {
     pub head: String,
     pub changed_files: Vec<String>,
     pub diffstat: String,
+    /// The case's saved patch. It is left in place when a run produced no change, so a re-check
+    /// never erases the patch an earlier round saved; it may not exist when the case never
+    /// produced a change.
     pub patch: PathBuf,
 }
 
@@ -376,8 +379,12 @@ pub async fn commit_all(
     .await?;
 
     let patch_file = patch_path(state_dir, &record.case_id);
-    atomic_write(&patch_file, patch.as_bytes())
-        .with_context(|| format!("write {}", patch_file.display()))?;
+    // A re-check that changed nothing must not erase the patch an earlier round saved: the file
+    // records what the case changed, not the latest run's (possibly empty) diff.
+    if !patch.trim().is_empty() {
+        atomic_write(&patch_file, patch.as_bytes())
+            .with_context(|| format!("write {}", patch_file.display()))?;
+    }
 
     let mut changed_files = Vec::new();
     for line in changed.lines() {
@@ -1139,6 +1146,47 @@ mod tests {
         // The checkout never received the agent's file.
         assert!(!repo.join("src.txt").exists());
         assert_eq!(stripped_status(&repo), "");
+    }
+
+    #[tokio::test]
+    async fn a_run_that_changes_nothing_keeps_the_patch_an_earlier_round_saved() {
+        if !git_available() {
+            return;
+        }
+        let (temp, repo) = seed_repository();
+        let state = temp.path().join("state");
+        let mut record = prepare(
+            &repo,
+            &state,
+            "CASE-aaa",
+            "Fix startup",
+            "pc-mate/",
+            None,
+            "origin",
+        )
+        .await
+        .unwrap();
+
+        std::fs::write(record.directory.join("src.txt"), "fixed\n").unwrap();
+        let first = commit_all(&mut record, &state, "pc-mate: fix startup")
+            .await
+            .unwrap();
+        assert!(first.committed);
+        let saved = std::fs::read_to_string(&first.patch).unwrap();
+        assert!(saved.contains("src.txt"));
+
+        // The scheduled re-check ran and left the tree as it was.
+        let again = commit_all(&mut record, &state, "pc-mate: check again")
+            .await
+            .unwrap();
+        assert!(!again.committed);
+        assert_eq!(again.head, first.head);
+        assert!(
+            std::fs::read_to_string(&again.patch)
+                .unwrap()
+                .contains("src.txt"),
+            "an empty diff must not overwrite the saved patch"
+        );
     }
 
     #[tokio::test]
