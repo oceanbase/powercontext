@@ -23,7 +23,8 @@ import { PLUGIN_NAME } from './errors.ts'
 import { invokeOperation, operationMutates } from './invoke.ts'
 import type { JsonObject } from './client.ts'
 import type { OperationId } from './operations.generated.ts'
-import { boundedRecallQuery, validatePreparedContext } from './prepared-context.ts'
+import { validatePreparedContext } from './prepared-context.ts'
+import { boundedRecallQuery } from './recall-query.ts'
 import { resolveScopeId } from './scope.ts'
 import { containsSecret, scrubSecrets } from './prompt-privacy.ts'
 
@@ -44,6 +45,11 @@ Memory correction requires the requested change, exact current Atomic Memory art
 Use powercontext-project-context for a relevant detailed workflow if that Skill is available; no Skill detour is needed before every response.`
 
 const CONTEXT_PREFIX = 'PowerContext host-supplied context.'
+/** Selects the Scope in which the gateway prepares, checks and captures a request, instead of its default Scope. */
+const SCOPE_HEADER = 'X-PowerContext-Scope-ID'
+// The gateway takes the header only as one ID of 1–256 visible ASCII characters without a comma. A Scope from an early
+// release can have an ID outside that syntax, which the gateway would reject with HTTP 400.
+const GATEWAY_SCOPE_ID = /^[\x21-\x2b\x2d-\x7e]{1,256}$/
 const PERMISSION = 'powercontext'
 // OpenCode matches permission names against rule keys as wildcards, where `?` stands for one character. A copy of the
 // permission with one letter replaced by `?` matches no other permission, yet differs from the `powercontext` key a
@@ -77,7 +83,9 @@ interface Runtime {
   resolveSessionContext: (sessionID: string) => Promise<SessionContext>
   sessionContexts: Map<string, Promise<SessionContext>>
   turns: Map<string, CachedTurn>
-  log: (event: Record<string, unknown>) => Promise<void>
+  /** Sessions whose Scope ID the gateway header cannot carry and that have already logged it. */
+  unsupportedGatewayScopes: Set<string>
+  log: (event: Record<string, unknown>, level?: 'warn' | 'debug') => Promise<void>
 }
 
 function promptText(parts: readonly MessagePart[], transportEncoded: boolean): string {
@@ -278,12 +286,13 @@ function createRuntime(input: PluginInput, config: ResolvedConfig): Runtime {
       return context
     },
     turns: new Map(),
-    async log(event) {
+    unsupportedGatewayScopes: new Set(),
+    async log(event, level) {
       try {
         await input.client.app.log({
           body: {
             service: PLUGIN_NAME,
-            level: event.outcome === 'failed' ? 'warn' : 'debug',
+            level: level ?? (event.outcome === 'failed' ? 'warn' : 'debug'),
             message: JSON.stringify(event),
           },
         })
@@ -606,8 +615,7 @@ function createTools(runtime: Runtime) {
     pc_experience_generate: operationTool(runtime, {
       description:
         'Generate a proposed PowerContext Experience from exact evidence only when the user requests ' +
-        'generation. The result is a candidate for human review, not an approved, published, or ' +
-        'executable artifact. Inspect and report its actual status; never approve it automatically. ' +
+        'generation. Report the returned status. The Scope policy can approve a new Experience. ' +
         'Review mutations are not exposed as model tools in this host.',
       args: {
         source_refs: z.array(jsonObject()),
@@ -630,9 +638,8 @@ function createTools(runtime: Runtime) {
     }),
     pc_skill_generate: operationTool(runtime, {
       description:
-        'Generate a proposed PowerContext Skill from exact evidence only when requested. The returned ' +
-        'candidate requires human review; generation does not approve, install, publish, or execute the ' +
-        'Skill. Report the actual candidate status and preserve the current host approval boundary. ' +
+        'Generate a Skill from exact evidence when requested. Report the returned status. The Scope policy ' +
+        'can approve a new Skill derived from Experience. Host installation and execution remain explicit. ' +
         'Review mutations are not exposed as model tools in this host.',
       args: {
         origin: z.enum(['experience', 'source', 'usage']),
@@ -741,6 +748,30 @@ export const PowerContextPlugin: Plugin = async (input) => {
     'experimental.chat.system.transform': async (_event, output) => {
       output.system.push(GUIDANCE)
     },
+    'chat.headers': async (event, output) => {
+      // The gateway owns prompt-time context only while recall is off, and only the gateway reads the Scope, so a
+      // provider that OpenCode calls directly does not receive it.
+      const provider = runtime.config.gatewayProvider
+      if (runtime.config.promptRecall || provider === undefined || event.model.providerID !== provider) return
+      // Without the header the gateway uses its default Scope; the request itself still proceeds.
+      let scopeId: string
+      try {
+        scopeId = (await runtime.resolveSessionContext(event.sessionID)).scopeId
+      } catch {
+        await runtime.log({ event: 'gateway_scope', outcome: 'failed' })
+        return
+      }
+      if (GATEWAY_SCOPE_ID.test(scopeId)) {
+        output.headers[SCOPE_HEADER] = scopeId
+        return
+      }
+      // The Session keeps this Scope, so one warning per Session is enough.
+      const warned = runtime.unsupportedGatewayScopes
+      if (warned.has(event.sessionID)) return
+      warned.add(event.sessionID)
+      while (warned.size > MAX_SESSION_CACHE) warned.delete(warned.values().next().value!)
+      await runtime.log({ event: 'gateway_scope', outcome: 'skipped', reason: 'scope_id_unsupported' }, 'warn')
+    },
     event: async ({ event }) => {
       const value = event as unknown as {
         type?: string
@@ -756,6 +787,7 @@ export const PowerContextPlugin: Plugin = async (input) => {
       if (sessionID) {
         runtime.sessionContexts.delete(sessionID)
         runtime.turns.delete(sessionID)
+        runtime.unsupportedGatewayScopes.delete(sessionID)
       }
     },
   }

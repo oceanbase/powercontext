@@ -2620,7 +2620,7 @@ GENERATE_EXPERIENCE = Operation[GenerateExperienceRequest, GeneratedCandidateRes
     scope_mode="current",
     responses={
         200: {
-            "description": "A pending Candidate or an explicit semantic no-op.",
+            "description": "A pending or automatically approved Candidate, or an explicit semantic no-op.",
             "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
         },
         409: {"$ref": "#/components/responses/Conflict"},
@@ -2703,7 +2703,7 @@ GENERATE_SKILL = Operation[GenerateSkillRequest, GeneratedCandidateResponse](
     scope_mode="current",
     responses={
         200: {
-            "description": "A pending Candidate or an explicit semantic no-op.",
+            "description": "A pending or automatically approved Candidate, or an explicit semantic no-op.",
             "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
         },
         409: {"$ref": "#/components/responses/Conflict"},
@@ -3741,6 +3741,7 @@ REPLACE_ARTIFACT = Operation[ReplaceArtifactRequest, ArtifactRevision](
         401: {"$ref": "#/components/responses/Unauthorized"},
         403: {"$ref": "#/components/responses/Forbidden"},
         404: {"$ref": "#/components/responses/NotFound"},
+        409: {"$ref": "#/components/responses/Conflict"},
         412: {"$ref": "#/components/responses/PreconditionFailed"},
         422: {"$ref": "#/components/responses/InvalidRequest"},
         428: {"$ref": "#/components/responses/PreconditionRequired"},

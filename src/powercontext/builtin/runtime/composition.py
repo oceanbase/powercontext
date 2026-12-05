@@ -245,6 +245,7 @@ if TYPE_CHECKING:
     from pydantic_ai.providers import Provider
     from pydantic_ai.settings import ModelSettings
 
+    from powercontext.builtin.authz.worker import WorkerSecurity
     from powercontext.builtin.inference.models import ConversationReply, ConversationTurn
     from powercontext.builtin.inference.pydantic_ai import InferenceLimits
 
@@ -561,6 +562,7 @@ async def open_builtin_runtime(  # noqa: C901
     topic_memory_search_observer: Callable[[str, bool], None] | None = None,
     tracing: RuntimeTracing | None = None,
     artifact_processing_bindings: Sequence[ArtifactProcessingBinding] = (),
+    auto_approval_security: WorkerSecurity | None = None,
     worker_security: dict[str, Any] | None = None,
     processing_observer: Callable[[str, str, float], None] | None = None,
     worker_initializer: Callable[[], None] | WorkerInitializerPreparation | None = None,
@@ -747,6 +749,9 @@ async def open_builtin_runtime(  # noqa: C901
                 handoff_verification_keys=handoff_verification_keys,
             )
         )
+        contexts.experience_auto_approve_scopes = config.runtime.experience_auto_approve_scopes
+        contexts.skill_auto_approve_scopes = config.runtime.skill_auto_approve_scopes
+        contexts.approval_security = auto_approval_security
         contexts.profiles.generator = generated_profile if profile_generator is None else profile_generator
         contexts.profiles.max_sources = config.runtime.profile_max_sources_per_window
         if scheduled_profile_runner is not None:
@@ -1095,6 +1100,8 @@ def _artifact_processing_bindings(  # noqa: C901 - validate and assemble one reg
             )
         else:
             entrypoint = partial(run_family_worker, FamilyWorkerSpec(config=config, worker_security=worker_security))
+            if family == "experience" and config.runtime.experience_auto_approve_scopes and worker_security is None:
+                contexts.unsecured_experience_worker_auto_approval = True
         interval = None if family == "profile" else automatic[family]
         binding = canonical[family]
         configured.append(

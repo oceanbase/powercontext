@@ -14,6 +14,9 @@
  * limitations under the License.
  */
 
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { useEffect, useState } from "react";
+import { desktopApi } from "../shared/ipc";
 import type { Language } from "./messages";
 
 export type DesktopTheme = "light" | "dark" | "system";
@@ -111,4 +114,72 @@ export function saveDesktopPreferences(
       // The current UI state remains valid when persistence is unavailable.
     }
   }
+}
+
+export function supportsNativeDesktopPreferences() {
+  return isTauri() && /Windows|Macintosh/.test(navigator.userAgent);
+}
+
+export function useServiceNotifications(
+  generation: number | undefined,
+  language: Language,
+) {
+  const [enabled, setEnabled] = useState(
+    () =>
+      readValue(resolveStorage(), "native-service-notifications") === "true",
+  );
+
+  function updateEnabled(value: boolean) {
+    setEnabled(value);
+    try {
+      resolveStorage()?.setItem("native-service-notifications", String(value));
+    } catch {
+      // The preference still applies to the current window.
+    }
+  }
+
+  useEffect(() => {
+    if (generation === undefined || !enabled) return;
+    const currentGeneration = generation;
+    let active = true;
+    let pending = false;
+    let wasReachable = false;
+
+    async function check() {
+      if (pending) return;
+      pending = true;
+      try {
+        const { fact } =
+          await desktopApi.observeRuntimeLiveness(currentGeneration);
+        if (!active) return;
+        if (fact.value != null) {
+          wasReachable = true;
+        } else if (
+          wasReachable &&
+          (fact.error?.code === "network" ||
+            fact.error?.code === "timeout" ||
+            fact.error?.code === "server" ||
+            fact.error?.code === "runtime_not_ready")
+        ) {
+          wasReachable = false;
+          await invoke("notify_connection_lost", { language });
+        }
+      } catch {
+        // A replaced context or a busy observation cannot establish an outage.
+      } finally {
+        pending = false;
+      }
+    }
+
+    void check();
+    const timer = globalThis.setInterval(check, 30_000);
+    globalThis.addEventListener("focus", check);
+    return () => {
+      active = false;
+      globalThis.clearInterval(timer);
+      globalThis.removeEventListener("focus", check);
+    };
+  }, [enabled, generation, language]);
+
+  return { enabled, updateEnabled };
 }
