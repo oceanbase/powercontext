@@ -132,6 +132,146 @@ On OceanBase, a logical Supervisor may have multiple candidate instances, but on
 uses one Runtime host process; `dedicated` organizes multiple Supervisors within that process without adding support
 for multiprocess SQLite deployments.
 
+## Distributed consumption and ownership handoff
+
+Distributed consumption is optional. The default `all`/`global` or `dedicated` Runtime keeps a single process, local
+in-memory queues and no external broker. A deployment may explicitly run independently scalable background worker
+nodes that share durable storage and consume the same configured Families. Each worker still owns a normal local
+Worker budget; distribution changes discovery and delivery, not processor business rules.
+
+### Durable handoff
+
+`pc_artifact_processing_intents` remains the authority for accepted work. The transaction that advances
+`requested_generation` also inserts a row into `pc_artifact_processing_outbox`:
+
+| Column | Meaning |
+|---|---|
+| `task_id` | Stable UUID for one notification attempt lineage; consumers deduplicate on it |
+| `binding_name`, `scope_id` | Existing processing key; no business input is placed in the message |
+| `request_generation` | Generation that was accepted; never inferred from the broker |
+| `state`, `available_at`, `attempts`, `lease_expires_at` | Relay/visibility state for publication retry |
+| `published_at`, `last_error_code` | Publication evidence outside the business transaction |
+
+The outbox relay publishes a versioned envelope containing `task_id`, `(binding_name, scope_id)`,
+`request_generation` and envelope version. It marks `published_at` only after the adapter accepts the publish. A crash
+before publish leaves the row pending; a crash after broker acceptance but before `published_at` republishes the same
+`task_id`; a broker outage becomes visible outbox backlog. Publication never makes a second accepted invocation and is
+never part of the processor's business transaction.
+
+A delivery is a hint. On claim, a worker re-reads the intent and executes only when
+`requested_generation > handled_generation`; duplicate, stale or older-generation messages are no-ops. A broker
+redelivery therefore cannot skip pending work, regress a cursor or acknowledge a newer invocation.
+
+### Per-key ownership and fencing
+
+The existing Supervisor Lease fences discovery. Execution ownership is separate and keyed by
+`(binding_name, scope_id)`, because different Scopes of one Family must execute on different nodes while each key has at
+most one valid owner:
+
+| Column | Meaning |
+|---|---|
+| `binding_name`, `scope_id` | Processing key, primary key |
+| `holder_id` | Random worker/process identity |
+| `ownership_generation` | Monotonic generation; increments on every successful claim, not on renewal |
+| `request_generation` | The invocation generation this owner claimed |
+| `lease_expires_at`, `updated_at` | Database-time lease and last renewal |
+
+A worker claims in one database transaction using database time: insert when absent, or update when the lease has
+expired plus a handoff grace, or when `holder_id` matches its own renewal. The grace covers clock skew and heartbeat
+jitter. A successful claim increments `ownership_generation`; renewal does not.
+
+The processor receives `(binding_name, scope_id, ownership_generation, claimed_request_generation)`. Every durable
+processor transaction that advances a cursor, records progress, publishes an Artifact or completes the intent validates
+the ownership row with the same holder and generation in that transaction. The check and write must share the
+transaction; a read-then-write in a separate transaction is insufficient. A stale worker cannot advance a cursor,
+publish, or acknowledge a newer invocation regardless of whether it still holds an old broker message.
+
+### Handoff while a model call is in flight
+
+A worker that misses a heartbeat is not presumed stopped. Another worker may claim only after the database lease and
+handoff grace have both expired. The old worker may finish its model call, but its subsequent fence check fails, so it
+cannot commit, publish or acknowledge. If it resumes after a new owner has completed the invocation, it verifies
+`handled_generation >= claimed_request_generation` and may acknowledge idempotently; it never writes the newer
+generation.
+
+The new owner may repeat a model call only when the invocation/step has no durable completion. If the old worker
+committed the step before takeover, the new owner observes that progress and skips the call. If the old commit arrives
+after the new claim, the ownership fence rejects it. External model calls are at-least-once: an in-flight call may be
+repeated and may incur duplicate provider cost or side effects. Processors must checkpoint durable step results and
+must not perform non-idempotent external publication inside the call path. The design does not claim exactly-once model
+calls merely because database writes are fenced.
+
+### Acknowledgment and recovery
+
+Completion order is: business commit and intent `handled_generation` update with the ownership fence, then outbox or
+broker acknowledgment. Acknowledging first is forbidden.
+
+| Failure | Recovery |
+|---|---|
+| Worker stops before execution | Lease expires; another worker claims and executes |
+| Worker stops during processing | No durable completion; new owner resumes from processor progress |
+| Business commit succeeds, ack is lost | Intent already shows `handled_generation >= claimed_request_generation`; the new owner sees completion and acknowledges without republishing |
+| Duplicate or stale delivery | Generation comparison makes it a no-op; no cursor regression or duplicate publication |
+| Broker disconnect | Outbox remains pending; relay retries with bounded backoff; accepted intent is not lost |
+| Poison invocation | Bounded retry/backoff, then quarantine with the intent still pending and observable; unrelated Scopes continue |
+
+A processor that commits in multiple short transactions must expose its own progress so a new owner can continue
+without replaying a completed step; the scheduling layer cannot infer domain progress from message delivery.
+
+### Adapters and configuration
+
+One broker-neutral contract defines envelope versions and the operations `publish`, `claim`/visibility, `heartbeat`,
+`ack`, `nack`/retry and ownership-loss notification. Adapters normalize transport semantics without promising identical
+ordering, partition ownership or visibility. The local adapter is the in-process mailbox and imports no MQ SDK. The
+distributed mode is explicit configuration, for example:
+
+~~~dotenv
+POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_EXECUTION_MODE=local
+# distributed:
+# POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_EXECUTION_MODE=distributed
+# POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE_BACKEND=redis-streams
+# POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE_URL=...
+# POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_OWNERSHIP_LEASE_SECONDS=60
+# POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_HANDOFF_GRACE_SECONDS=15
+~~~
+
+The initial external pair for the design is Redis Streams and NATS JetStream; the first implementation PR may ship the
+contract, local adapter and one external adapter, with the second adapter completing the two-backend acceptance. A
+different concrete pair may be selected during implementation review without changing the envelope or ownership
+contract.
+The configuration names above are the proposed surface; implementation review may rename them while keeping the
+execution-mode, backend, lease and grace semantics.
+
+### Observability and limits
+
+Deployment backlog is read from durable state: oldest pending age, pending/retry/quarantined counts per binding, and
+outbox publication lag. These are shared totals and must not be summed per replica. Each worker also exposes its
+node-local running/owned count and worker budget. Existing local-mode queue metrics, schedules, timeouts and Worker
+limits keep their meanings.
+
+The initial distributed mode keeps **node-local capacity limits only**: each worker enforces its configured per-Family
+`max_workers`/Worker budget over the keys it has claimed. Per-key ownership prevents two valid owners for the same
+`(binding_name, scope_id)`; it does not bound the number of distinct keys claimed across nodes. Two workers may each
+claim a different Scope even when a deployment-wide limit would be one. A deployment-wide cap therefore requires a
+separate atomic admission/accounting rule at claim time—for example a durable counter or capacity lease checked in the
+claim transaction and released on completion or expiry—and is not part of the initial distributed mode. This dispatch
+capacity is also distinct from any hard quota on in-flight model calls; no claim protocol can enforce a provider-side
+quota, and the design continues to treat external calls as at-least-once.
+
+### Migration and rollout
+
+The outbox and ownership tables are additive. Existing intents, pending work, cursors, generations, schedules and local
+mode must remain valid without backfill. The implementation must register the new tables in the supported migration
+chain and refresh the managed persistence digest. Distributed mode requires every background worker to run the same
+distributed contract; local mode remains unchanged. Mixed-mode operation between local and distributed workers on one
+deployment is not supported for the first release. A mode change follows the coordinated shutdown rules in §9, keeps
+accepted work and processor progress, and does not reset generations or schedules.
+
+Acceptance must include two real worker nodes processing different Scopes of the same Family against shared OceanBase,
+ownership takeover with a late old worker, commit-before-ack, broker publication failure and disconnect, poison retry,
+and deployment backlog versus node-local counts. In-process fakes and mocked acknowledgments do not establish real
+multi-node or broker acceptance.
+
 ## Artifact type first, then Scope
 
 Each scheduling check follows this sequence:
