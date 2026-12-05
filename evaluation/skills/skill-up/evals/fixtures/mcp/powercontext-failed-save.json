@@ -82,6 +82,9 @@
     "get_candidate_history": {
       "error": "unexpected"
     },
+    "get_connection_identity": {
+      "error": "unexpected"
+    },
     "get_dream_run": {
       "error": "unexpected"
     },
