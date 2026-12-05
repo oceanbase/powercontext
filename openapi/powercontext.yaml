@@ -538,10 +538,17 @@ paths:
       security: []
       tags: [health]
       summary: Get deployment readiness
+      description: >-
+        The Runtime, database, and enabled authentication and access providers must be ready for API traffic.
+        When these checks pass, a failed configured inference check or a degraded local Artifact Processing
+        Supervisor yields HTTP 200 with status degraded. Each artifact_processing.<family> check reports
+        local processing details. Among the processing checks, only artifact_processing_supervisor affects readiness.
+        HTTP admission can reject a request before readiness is evaluated, returning a server_overloaded error
+        without readiness checks.
       operationId: get_readiness
       responses:
         "200":
-          description: Required Server bindings are ready; optional capabilities may be degraded.
+          description: The Server can accept traffic. The status is ready or degraded.
           headers:
             X-PowerContext-Request-ID:
               $ref: "#/components/headers/RequestId"
@@ -550,7 +557,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ReadinessResponse"
         "503":
-          description: Required Server bindings are not ready.
+          description: A required check failed. The status is not_ready.
           headers:
             X-PowerContext-Request-ID:
               $ref: "#/components/headers/RequestId"

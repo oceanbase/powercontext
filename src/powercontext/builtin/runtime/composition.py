@@ -944,6 +944,7 @@ async def open_builtin_runtime(  # noqa: C901
                 decision_model=configured_decision,
                 publication_application=contexts.publications,
                 scope_application=contexts.scopes,
+                supervisor_required=config.runtime.artifact_processing_role == "background",
                 readiness=RuntimeReadinessChecks(
                     readiness_probes,
                     disabled_dependencies=(name for name, probe in inference_readiness if probe is None),

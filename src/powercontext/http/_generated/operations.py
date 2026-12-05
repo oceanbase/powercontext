@@ -653,11 +653,11 @@ GET_READINESS = Operation[None, ReadinessResponse](
     scope_mode="none",
     responses={
         200: {
-            "description": "Required Server bindings are ready; optional capabilities may be degraded.",
+            "description": "The Server can accept traffic. The status is ready or degraded.",
             "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
         },
         503: {
-            "description": "Required Server bindings are not ready.",
+            "description": "A required check failed. The status is not_ready.",
             "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
         },
     },

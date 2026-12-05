@@ -14,9 +14,17 @@
 
 from __future__ import annotations
 
+import logging
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
+from powercontext.builtin.runtime.artifact_processing import ArtifactProcessingSupervisorStatus
+from powercontext.http import ReadinessResponse, ReadinessStatus
+from powercontext.server.authentication import ProviderReadiness
 from powercontext.server.factory import create_background_metrics_app, create_server_app
 from powercontext.server.metrics import ServerMetrics
 from powercontext.server.settings import AccessControlConfig, BearerAuthConfig
@@ -61,7 +69,8 @@ def test_readiness_metrics_expose_access_and_authentication_provider_states():
     assert 'state="not_ready"} 0.0' in disabled
 
 
-def test_readiness_metric_matches_health_endpoint_when_access_provider_fails(tmp_path):
+@pytest.mark.parametrize("raises", [False, True])
+def test_readiness_metric_matches_health_endpoint_when_access_provider_fails(tmp_path, raises):
     app = create_server_app(settings=_settings(tmp_path / "access-readiness.db"))
     with TestClient(app) as client:
 
@@ -72,6 +81,8 @@ def test_readiness_metric_matches_health_endpoint_when_access_provider_fails(tmp
                 return None
 
             async def readiness(self):
+                if raises:
+                    raise OSError("private dependency failure")  # noqa: TRY003
                 return False
 
         app.state.access_control = _UnavailableAccess()
@@ -79,11 +90,76 @@ def test_readiness_metric_matches_health_endpoint_when_access_provider_fails(tmp
         assert ready.status_code == 503
         assert ready.json()["status"] == "not_ready"
         assert ready.json()["checks"]["access_provider"] == "not_ready"
+        assert ready.json()["checks"]["database"] == "ready"
         metrics = client.get("/metrics")
         assert metrics.status_code == 200
         assert 'powercontext_server_readiness_state{state="not_ready"} 1.0' in metrics.text
         assert 'dependency="access_provider",state="not_ready"} 1.0' in metrics.text
         assert 'powercontext_server_readiness_state{state="ready"} 1.0' not in metrics.text
+
+
+@pytest.mark.parametrize(
+    ("failed_provider", "supervisor_degraded"),
+    [("authentication_provider", False), ("authentication_provider", True), ("access_provider", True)],
+)
+def test_security_failure_uses_one_evaluation_for_http_metrics_and_logs(
+    tmp_path, monkeypatch, caplog, failed_provider, supervisor_degraded
+):
+    settings = _settings(tmp_path / "auth-readiness.db").model_copy(
+        update={
+            "access": AccessControlConfig(mode="enforced"),
+            "auth": BearerAuthConfig(token=SecretStr("local-test-token")),
+        }
+    )
+    app = create_server_app(settings=settings)
+    with (
+        caplog.at_level(logging.INFO, logger="powercontext.server.factory"),
+        TestClient(app) as client,
+        monkeypatch.context() as failing,
+    ):
+        if supervisor_degraded:
+            supervisor = SimpleNamespace(
+                status=ArtifactProcessingSupervisorStatus.DEGRADED,
+                family_status={"topic-memory": {"status": "degraded"}},
+            )
+            failing.setattr(app.state.application, "artifact_processing_supervisor", supervisor)
+        authentication = AsyncMock(return_value=ProviderReadiness(ready=failed_provider != "authentication_provider"))
+        access = AsyncMock(return_value=failed_provider != "access_provider")
+        failing.setattr(app.state.authentication_provider, "readiness", authentication)
+        failing.setattr(app.state.access_control, "readiness", access)
+        caplog.clear()
+        response = client.get("/health/ready")
+        assert response.status_code == 503
+        assert response.json()["status"] == "not_ready"
+        checks = response.json()["checks"]
+        for provider in ("authentication_provider", "access_provider"):
+            assert checks[provider] == ("not_ready" if provider == failed_provider else "ready")
+        if supervisor_degraded:
+            assert checks["artifact_processing_supervisor"] == checks["artifact_processing.topic-memory"] == "degraded"
+        authentication.assert_awaited_once()
+        access.assert_awaited_once()
+        assert any(getattr(record, "event", None) == "server.not_ready" for record in caplog.records)
+        metrics = client.get("/metrics", headers={"Authorization": "Bearer local-test-token"})
+        assert metrics.status_code == 200
+        assert 'powercontext_server_readiness_state{state="not_ready"} 1.0' in metrics.text
+        assert "powercontext_server_runtime_ready 1.0" in metrics.text
+
+
+def test_replacing_the_builtin_probe_preserves_required_security_checks(tmp_path, monkeypatch):
+    settings = _settings(tmp_path / "replace-probe.db").model_copy(
+        update={"access": AccessControlConfig(mode="enforced"), "auth": BearerAuthConfig(token=SecretStr("test"))}
+    )
+    app = create_server_app(settings=settings)
+    with TestClient(app) as client:
+        monkeypatch.setattr(
+            app.state.authentication_provider, "readiness", AsyncMock(return_value=ProviderReadiness(False))
+        )
+        custom = AsyncMock(return_value=ReadinessResponse(status=ReadinessStatus.READY, checks={"database": "ready"}))
+        for probe in (custom, None):
+            monkeypatch.setattr(app.state, "readiness_probe", probe)
+            response = client.get("/health/ready")
+            assert response.status_code == 503
+            assert response.json()["checks"]["authentication_provider"] == "not_ready"
 
 
 def test_processing_snapshot_failure_keeps_metrics_scrapeable_and_counts_once(tmp_path):
@@ -196,7 +272,6 @@ def test_processing_freshness_survives_scrape_without_refreshing_observations():
 
 
 def test_background_listener_applies_non_loopback_auth_policy():
-    import pytest
     from pydantic import ValidationError
 
     from powercontext.builtin.persistence.oceanbase import OceanBaseConfig
