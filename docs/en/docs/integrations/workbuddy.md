@@ -75,6 +75,7 @@ cp "$PLUGIN"/hooks/workbuddy_powercontext_hook.py \
    "$PLUGIN"/hooks/powercontext_client_config.py \
    "$PLUGIN"/hooks/prepared_context.py \
    "$PLUGIN"/hooks/prompt_privacy.py \
+   "$PLUGIN"/hooks/git_worktree.py \
    "$WORKBUDDY_HOOKS_DIR"/
 cp "$PLUGIN/scripts/workspace_scope.py" \
    "$WORKBUDDY_HOOKS_DIR/powercontext_scope_binding.py"
@@ -251,6 +252,10 @@ Later WorkBuddy sessions in the same workspace reuse that Scope. The `powerconte
 operation persists the workspace binding in PowerContext. The workspace path is hashed only as an external binding
 key; the plugin never derives a Scope ID from it.
 
+The workspace is the Git root. A linked Git worktree that has no workspace binding of its own uses its main checkout's
+binding, so a checkout's binding also covers its linked worktrees. Bind inside the worktree to give it a separate
+Scope; binding and clearing there change only the worktree's own binding.
+
 ## Connect to an authenticated local Server
 
 Load one token from your local secret manager, then start the Server with
@@ -312,7 +317,17 @@ citation, response body, or authorization value.
 During each prompt you should see the hook's `Syncing PowerContext` status
 message. Verify the whole installation with `powercontext doctor`.
 
-## Uninstall
+## Remove the integration
+
+```bash
+powercontext setup workbuddy --remove
+```
+
+This removes the PowerContext entries from `~/.workbuddy/settings.json` and `~/.workbuddy/mcp.json`. It also deletes the
+hook files, scope resolver, and Skill that setup installed, the stored credential, and the saved WorkBuddy connection.
+Other hooks, MCP servers, and settings stay. See [CLI](../develop/interfaces.md#cli) for what removal keeps.
+
+To undo a manual installation:
 
 1. Remove the `UserPromptSubmit` PowerContext entry from `~/.workbuddy/settings.json`.
 2. Remove the `powercontext` entry from `~/.workbuddy/mcp.json`.

@@ -47,12 +47,12 @@ curl -fsSL https://powercontext.oceanbase.io/install.sh | bash -s -- --gateway
 
 ## 下载与校验
 
-以下以 1.6.0 为例，请选择与 Core 相同的发布版本。无需 Rust 编译器或仓库源码。
+以下以 1.6.1 为例，请选择与 Core 相同的发布版本。无需 Rust 编译器或仓库源码。
 从选定的 Release 下载压缩包及校验文件，在解压或安装之前完成校验：
 
 ```bash
 set -eu
-version=1.6.0
+version=1.6.1
 case "$(uname -s)/$(uname -m)" in
   Linux/x86_64) target=x86_64-unknown-linux-gnu ;;
   Linux/aarch64|Linux/arm64) target=aarch64-unknown-linux-gnu ;;
@@ -84,6 +84,8 @@ Release 提供覆盖四个平台的 `powercontext-gateway-SHA256SUMS` 和 `power
 校验和用于发现字节变化，不是代码签名。若 shell 尚未包含 `$HOME/.local/bin`，请将它加入 PATH。
 
 ## 连接 Core
+
+Core HTTP RPC 直接连接 Core，忽略 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY` 及其小写形式，避免 Core 凭据和判定经过环境代理。模型 HTTP 请求仍使用环境代理设置。
 
 先按 [Server 部署](deploy-server.md) 启动 Core。独立 Gateway 通过 HTTP 连接 Core 时，
 配置可访问的 Scope 和匹配的已批准上游 profile，然后运行：

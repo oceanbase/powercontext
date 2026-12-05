@@ -49,12 +49,12 @@ curl -fsSL https://powercontext.oceanbase.io/install.sh | bash -s -- --gateway
 
 ## Download and verify
 
-The example selects 1.6.0. Use the same release version as Core. No Rust compiler or repository checkout is needed.
+The example selects 1.6.1. Use the same release version as Core. No Rust compiler or repository checkout is needed.
 Download the archive and its checksum from the selected release, then verify before extracting or installing:
 
 ```bash
 set -eu
-version=1.6.0
+version=1.6.1
 case "$(uname -s)/$(uname -m)" in
   Linux/x86_64) target=x86_64-unknown-linux-gnu ;;
   Linux/aarch64|Linux/arm64) target=aarch64-unknown-linux-gnu ;;
@@ -87,6 +87,8 @@ Gateway documentation. The Release provides `powercontext-gateway-SHA256SUMS` an
 Add `$HOME/.local/bin` to your shell's PATH if it is not already present.
 
 ## Connect to Core
+
+Core HTTP RPCs connect directly and ignore `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and their lowercase variants, so Core credentials and verdicts do not pass through an ambient proxy. Model HTTP requests still use environment proxy settings.
 
 Start Core first using [Server deployment](deploy-server.md). For a standalone Gateway connected to Core over HTTP,
 configure an accessible Scope and a matching approved upstream profile, then run:

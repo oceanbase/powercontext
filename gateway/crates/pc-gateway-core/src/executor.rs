@@ -1067,12 +1067,15 @@ where
                             policy.rewritten_query = Some(query);
                         }
                         let query = policy.rewritten_query.clone().unwrap_or(original);
-                        let Some(prepared) =
+                        let Some((mut prepared, expires_at)) =
                             self.prepare_turn(call, query, recording, execution).await
                         else {
                             return;
                         };
-                        prepared
+                        if let Some(block) = &mut prepared {
+                            block.rewritten_query = policy.rewritten_query.clone();
+                        }
+                        (prepared, expires_at)
                     }
                 };
                 match replay {
@@ -1094,9 +1097,15 @@ where
                 }
             }
         };
-        let Some(PreparedBlock { block, binding }) = prepared else {
+        let Some(PreparedBlock {
+            block,
+            binding,
+            rewritten_query,
+        }) = prepared
+        else {
             return;
         };
+        policy.rewritten_query = rewritten_query;
         self.inject(call, &block, &binding, renderer.message_list_key());
     }
 
@@ -1185,6 +1194,7 @@ where
             (Some(content), Some(binding)) if !content.is_empty() => Some(PreparedBlock {
                 block: content.to_owned(),
                 binding: binding.to_owned(),
+                rewritten_query: None,
             }),
             _ => None,
         };

@@ -390,7 +390,9 @@ The plugin reaches the same PowerContext Server through two paths:
 
 The Hook selects a Scope through `POWERCONTEXT_ZCODE_SCOPE_ID`, then current session binding, workspace binding, and
 finally the Server default. A canonical Git-root or workspace path is hashed into an external binding key; the path
-itself is not a Scope ID. For a remote workspace, set `POWERCONTEXT_ZCODE_REMOTE_WORKSPACE=true` and an existing
+itself is not a Scope ID. A linked Git worktree that has no workspace binding of its own uses its main checkout's
+binding, so a checkout's binding also covers its linked worktrees. Bind inside the worktree to give it a separate
+Scope; `bind` and `unbind` there change only the worktree's own binding. For a remote workspace, set `POWERCONTEXT_ZCODE_REMOTE_WORKSPACE=true` and an existing
 `POWERCONTEXT_ZCODE_SCOPE_ID` before launching ZCode, so the Hook skips local path inference. MCP tools still need
 the correct Scope when called.
 
@@ -464,11 +466,16 @@ Setup saves the Server URL, non-loopback plaintext HTTP consent, and default cap
 Rerun setup and restart ZCode after changing them. `POWERCONTEXT_ZCODE_SERVER_URL` is only a Hook fallback when no
 Server URL was saved; it cannot change the MCP endpoint in a normal installation.
 
-## Uninstall
+## Remove the plugin
 
-Remove only the PowerContext path from `plugins.dirs` in `~/.zcode/cli/config.json`. Delete
-`~/.zcode/cli/plugins/powercontext` only after confirming it contains `.powercontext-owned`. Fully quit and reopen
-ZCode. Uninstalling the plugin does not remove Server data or ZCode model configuration.
+```bash
+powercontext setup zcode --remove
+```
+
+This removes the PowerContext path from `plugins.dirs` in `~/.zcode/cli/config.json`, deletes the plugin directory that
+setup installed, which also holds your capture and boundary choices, and deletes the saved ZCode connection. Server data
+and ZCode model configuration stay. Fully quit and reopen ZCode afterwards. See [CLI](../develop/interfaces.md#cli) for
+what removal keeps.
 
 ## Automatic input privacy
 

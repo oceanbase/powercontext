@@ -43,7 +43,7 @@ flowchart TD
 
 内部 Linux 资源池可按需求扩容，并统一复用缓存和镜像，减少托管并发额度和重复外网下载对吞吐的影响。浏览器和服务测试本身不要求 GitHub 托管环境，而 macOS/Windows 原生行为需要在对应 OS 验证。
 
-已有的 `ubuntu-*` 配置是历史状态，不是例外理由。`knowledge-base` 等仍使用 hosted 标签的 Linux 任务属于待修的迁移缺口；这份约定不表示它们已经完成迁移。也要检查可复用工作流内部的 `runs-on`：`workflow_call` 不会继承调用方的 runner，只有被调用工作流明确声明时，才能使用对应的 runner 输入。OS 矩阵只调整 Linux 项，保留原生 macOS/Windows 项。
+已有的 `ubuntu-*` 配置是历史状态，不是例外理由。仍使用 hosted 标签、却没有记录具体平台要求的 Linux 任务属于迁移缺口。`knowledge-base` 使用内部 standard 池，并通过共享缓存 helper 恢复 Python、npm 和浏览器下载；每个新 runner 仍会检查并安装浏览器系统依赖。托管资源候选构建的 `linux-x86_64` 目标也使用内部 standard 池，Windows 和 macOS 目标保留原有托管 runner。Ubuntu 软件包使用阿里云镜像，保留原有 Ubuntu 签名密钥、发行版和组件；依赖安装失败时恢复官方源重试。也要检查可复用工作流内部的 `runs-on`：`workflow_call` 不会继承调用方的 runner，只有被调用工作流明确声明时，才能使用对应的 runner 输入。OS 矩阵只调整 Linux 项，保留原生 macOS/Windows 项。
 
 复用 `setup-python-env`、`setup-uv`、`cache-npm`、`cache-pnpm` 等共用 action，以及完整的恢复、安装和保存步骤。只改标签或单独调用 `setup-uv`、缓存 helper，不会包装后续安装命令：普通 Python 安装使用 `setup-python-env`，npm/pnpm 安装使用 `PC_CI_NODE_INSTALLER` 提供的安装器。保留共用的 Python 阿里云镜像、npm/pnpm npmmirror 镜像、镜像直连、内部缓存和官方源回退，不改变锁定版本和哈希。不能假设这些 helper 会重定向或缓存所有工具 URL、浏览器下载和安装后脚本的网络请求；此类路径应分别验证。
 
@@ -155,11 +155,15 @@ Harbor 任务容器有独立的文件系统；在 runner 中恢复依赖快照�
 
 缓存步骤执行前，后端 helper 读取 Pod 继承的环境变量，通过 `backend` 输出 `s3` 或 `github`。配置了内部地址但缺少必填项时，配置校验会失败。未配置地址时，共用 action 继续使用 GitHub 缓存。Windows、macOS 和 GitHub 托管任务保持原缓存后端，包括托管任务的 Docker 构建缓存。Artifact 的上传和下载也仍使用 GitHub。
 
-内部缓存通过 `runs-on/cache` 存储依赖与工具快照。已迁移任务中的 Python、pnpm、npm、pip、Cargo、Go、mise、OpenAPI generator 和 pre-commit 缓存使用共用 action。依赖安装和 pre-commit 环境准备完成后会在检查开始前保存快照；Rust 缓存也会在普通测试失败后保存。恢复 Rust 快照后会保留第三方依赖的编译结果，并重新构建工作区 crate，避免工作区之外的嵌入输入变化后仍使用旧二进制。取消任务或终止 runner 可能导致保存无法完成。GitHub 上已有的缓存对象不会自动复制；内部缓存和 runner 镜像都没有的软件包仍需从软件包源下载，命中缓存时则从内部服务传输内容。
+内部缓存通过 `runs-on/cache` 存储依赖与工具快照。已迁移任务中的 Python、pnpm、npm、pip、Cargo、Go、mise、OpenAPI generator 和 pre-commit 缓存使用共用 action。依赖安装和 pre-commit 环境准备完成后会在检查开始前保存快照；Rust 缓存也会在普通测试失败后保存。恢复 Rust 快照后会保留第三方依赖的编译结果，并重新构建工作区 crate，避免工作区之外的嵌入输入变化后仍使用旧二进制。恢复过程通过失效工作区编译指纹和构建脚本输出实现重建，不解析 registry 依赖，因此不完整的 registry 索引或稍后才配置的镜像不会阻断缓存恢复。取消任务或终止 runner 可能导致保存无法完成。GitHub 上已有的缓存对象不会自动复制；内部缓存和 runner 镜像都没有的软件包仍需从软件包源下载，命中缓存时则从内部服务传输内容。
 
 npm helper 根据实际 Node/npm 版本及依赖文件或固定软件包版本生成内容下载缓存键，不恢复已安装的软件包。Bundle 构建根据 Python/pip 版本及导出的依赖清单缓存 pip HTTP 响应，本地构建的 wheel 不进入共享快照。Gateway TCK 任务还会缓存固定提交的上游源码。准备步骤在测试前填充这些缓存；原有的依赖安装、源码版本检查、构建和测试仍会执行。
 
 Bundle 准备过程在隔离环境中安装固定版本的打包工具，并单独缓存其原始 wheel。依赖缓存使用原始依赖清单、工具版本清单及构建环境实际的 Python/pip 版本生成标识。优先使用兼容的锁定 wheel；没有兼容 wheel 时，先校验锁定源码归档，再使用这些工具离线构建。源码构建不限制包名或版本白名单，缺少后端时直接失败，不安装额外工具。每份 bundle 都保留原始依赖清单和源码到 wheel 的来源记录；生成产物的包身份与已校验输入一致后，安装清单才记录最终 wheel 的哈希。重新构建 wheel 不会改变下载缓存标识，也不会将该 wheel 发布到共享下载缓存。
+
+Linux 托管资源候选构建分别缓存构建宿主的 Python 下载、按摘要寻址的原始输入文件，以及 Cargo 依赖和第三方编译结果。输入快照包含平台、目标、原始锁文件和解释器/构建工具版本清单，每份恢复的输入仍会重新校验哈希。软件包服务为固定解释器及 Python 文件、Ubuntu 仓库和 Rust 分发路径提供缓存，并保留镜像与官方源回退。版本匹配的预装 Rust 工具链会直接复用。恢复 Cargo 快照后，独立的锁定下载步骤使用 rsproxy sparse 索引，下载失败时回退原有 crates.io 配置；原生测试沿用选中的配置，不重试失败的测试。临时镜像配置位于 Cargo 缓存目录之外。准备阶段仍从当前 Git 源码和源码发行包进行构建，验收仍离线按哈希锁定安装两份全新候选、比较其字节并运行真实原生 Ops bundle。准备完成的输入、已安装环境和候选产物不进入共享缓存。候选产物与诊断继续保存在 GitHub，供贡献者查看。
+
+Linux 候选验收需要真实的 systemd 用户管理器。`ci_native_user_manager.py` 通过 runner Pod 已有的 Docker daemon 启动管理器，使用 runner 环境变量 `PC_CI_NATIVE_MANAGER_IMAGE` 提供的固定摘要 runner 镜像。管理器使用独立的 PID、cgroup 命名空间，共享 Pod 网络和工作目录。其 `dbus-user-session` 安装使用现有 Ubuntu 缓存或镜像，并保留官方源回退。内层管理器和外层原生依赖安装均明确指定 APT 直连缓存或镜像主机，因为 Docker 自动注入的代理设置可能仅包含 APT 无法识别的 CIDR 绕过规则；其他仓库仍沿用原代理。外侧测试获得属于当前用户的真实私有 runtime 目录，其中仅暴露实际 session bus，不暴露跨命名空间的管理器私有 socket。原 Python 和 Rust 检查仍在 runner 中执行，原生支持断言保持不变。启动失败时 helper 清理自己的资源；诊断完成后，无论任务成功与否，清理步骤都会删除记录的容器及 runtime 目录。该环境不修改 worker 宿主服务，也不增加资源限制。
 
 内部 Linux 镜像可以在 `/opt/powercontext-ci-tools` 下预装固定版本的 `license-eye` 可执行文件和 `skill-up`。工作流复用匹配的已安装工具，工具不存在时保留原有下载或构建路径。Helm 同样复用符合要求的已安装版本。
 
@@ -183,9 +187,9 @@ Docker 镜像缓存与依赖快照分开配置。Runner 可以通过 `PC_CI_OCEA
 | OceanBase 干净迁移分片 | 按可用 runner 调度 | 保留全部分片与完整性检查 |
 | Candidate replay | 按可用 runner 调度 | 保留所有后端结果 |
 | 历史 schema 捕获 | 按可用 runner 调度 | 保留所有配置结果 |
-| 托管资源候选构建 | Main：最多 2 个 Windows/macOS 任务加 1 个独立 Linux 任务；单独运行矩阵：最多 2 个 | 保留所有选中目标；独立 Linux 结果不阻断 Main 的必需门禁 |
+| 托管资源候选构建 | Linux 按可用 runner 独立调度；独立的 Windows/macOS 矩阵最多 2 个 | 保留所有选中目标；独立 Linux 结果不阻断 Main 的必需门禁 |
 
-内部 Linux 任务应使用可用 runner 资源，不随意增加 `max-parallel` 限制。上表记录当前工作流配置，混合平台候选构建的上限不是新增内部 Linux 任务的默认值。内部 runner 各自运行在独立 Pod 中，按完整的 Pod 资源声明调度，不超卖。Pending 需求驱动 worker 扩容，直至配置的资源池容量上限。使用 hosted runner 的例外任务和独立 fork 仓库的 hosted fallback，仍受 GitHub 托管额度约束。提高 `max-parallel` 不会增加任务或 worker 容量。
+内部 Linux 任务应使用可用 runner 资源，不随意增加 `max-parallel` 限制。上表记录当前工作流配置，托管候选构建的上限不约束独立的 Linux 任务。内部 runner 各自运行在独立 Pod 中，按完整的 Pod 资源声明调度，不超卖。Pending 需求驱动 worker 扩容，直至配置的资源池容量上限。使用 hosted runner 的例外任务和独立 fork 仓库的 hosted fallback，仍受 GitHub 托管额度约束。提高 `max-parallel` 不会增加任务或 worker 容量。
 
 不要为了“保守”增加 `maxRunners`、写死测试 worker 数或预留固定容量，让可用资源闲置。任务确需限制时，应有正确性要求或实测资源约束作为依据。检查要覆盖工作流、runner 资源池配置和测试命令，按观测结果配置资源。正确性依赖、取消过时运行、明确采用的 fail-fast 有各自的用途，应保留，不能与随意限流混为一谈。
 

@@ -16,6 +16,8 @@ use pc_gateway_protocol::{CanonicalMessage, CanonicalRequest, Role};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+const AUXILIARY_MAX_OUTPUT_TOKENS: u32 = 512;
+
 const INSTRUCTION: &str = concat!(
     "You are a memory recall assistant. Read the conversation above to understand the latest user request. ",
     "Your job is to decide whether to retrieve persistent memory and, if needed, produce a search query.\n\n",
@@ -49,7 +51,14 @@ pub(crate) fn auxiliary_request(request: &CanonicalRequest, list_key: &str) -> C
     request.stream = false;
     // Chat can request a JSON object while the gateway still validates the decision.
     request.response_format = (list_key == "messages").then(|| json!({"type": "json_object"}));
-    request.output_limits.max_output_tokens = Some(512);
+    // Raising a caller's limit can make Core withhold an otherwise admissible request.
+    request.output_limits.max_output_tokens = Some(
+        request
+            .output_limits
+            .max_output_tokens
+            .unwrap_or(AUXILIARY_MAX_OUTPUT_TOKENS)
+            .min(AUXILIARY_MAX_OUTPUT_TOKENS),
+    );
     if list_key == "messages" && request.token_limit_field.is_none() {
         request.token_limit_field = Some("max_completion_tokens".into());
     }
@@ -99,9 +108,8 @@ pub(crate) fn parse_decision(body: &[u8], list_key: &str) -> Option<RecallDecisi
             || message["role"] != "assistant"
             || !message["refusal"].is_null()
             || !message["function_call"].is_null()
-            || message["tool_calls"]
-                .as_array()
-                .is_some_and(|calls| !calls.is_empty())
+            || !(message["tool_calls"].is_null()
+                || message["tool_calls"].as_array().is_some_and(Vec::is_empty))
         {
             return None;
         }
@@ -110,19 +118,25 @@ pub(crate) fn parse_decision(body: &[u8], list_key: &str) -> Option<RecallDecisi
         if response["status"] != "completed" {
             return None;
         }
+        let mut messages = response
+            .get("output")?
+            .as_array()?
+            .iter()
+            .filter(|item| item["type"] != "reasoning");
+        let item = messages.next()?;
+        if messages.next().is_some()
+            || item["type"] != "message"
+            || item["role"] != "assistant"
+            || item["status"] != "completed"
+        {
+            return None;
+        }
         let mut text = String::new();
-        for item in response.get("output")?.as_array()? {
-            match item["type"].as_str()? {
-                "reasoning" => continue,
-                "message" if item["role"] == "assistant" && item["status"] == "completed" => {}
-                _ => return None,
+        for part in item.get("content")?.as_array()? {
+            if part["type"] != "output_text" {
+                return None;
             }
-            for part in item.get("content")?.as_array()? {
-                if part["type"] != "output_text" {
-                    return None;
-                }
-                text.push_str(part.get("text")?.as_str()?);
-            }
+            text.push_str(part.get("text")?.as_str()?);
         }
         text
     };
