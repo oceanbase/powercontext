@@ -57,7 +57,7 @@ While disconnected, this module owns installation and connection. The page says 
 
 - Local path: explain the install location and startup behavior. After completion, create the default space and return to Home.
 - Existing-service path: collect the service address and authentication details. After the check succeeds, activate the connection and enter the default space.
-- Progress and failure stay inside the dialog that started the operation.
+- Show progress and errors in the dialog while it is open. After submitting an existing-service connection, you can close the dialog while verification continues. Desktop reports the result without reopening the dialog.
 
 ![Disconnected Services and Agents explaining that none are available, with install and connect actions](../../assets/desktop-interface/disconnected-services.png)
 
