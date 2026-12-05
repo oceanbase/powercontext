@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import sqlite3
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -478,3 +479,310 @@ def test_data_plane_rejects_an_unknown_scope(tmp_path) -> None:
 
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "scope_not_found"
+
+
+def _initialize_managed_database(settings: ServerSettings) -> None:
+    from powercontext.builtin.persistence.migrations.deployment import deployment_runner
+
+    runner = deployment_runner(settings)
+    plan = runner.plan()
+    runner.apply(plan_id=plan.plan_id, accepted=True, maintenance_confirmed=True)
+
+
+def _run_scope_descriptors_maintenance(db_path: Path, env_file: Path, *, extra_env: str = "") -> None:
+    import json
+
+    from typer.testing import CliRunner
+
+    from powercontext.server.database_migration import app as db_migrate_app
+
+    env_file.write_text(
+        f"POWERCONTEXT_SERVER_DATABASE_KIND=sqlite\nPOWERCONTEXT_SERVER_DATABASE_URL=sqlite+aiosqlite:///{db_path}\n{extra_env}",
+        encoding="utf-8",
+    )
+    cli = CliRunner()
+
+    plan_res = cli.invoke(db_migrate_app, ["plan", "--bundle", "scope-descriptors", "--env-file", str(env_file)])
+    assert plan_res.exit_code == 0, plan_res.output
+    plan_payload = json.loads(plan_res.stdout)
+    assert plan_payload["state"] == "migration_required"
+
+    apply_res = cli.invoke(
+        db_migrate_app,
+        [
+            "apply",
+            "--bundle",
+            "scope-descriptors",
+            "--env-file",
+            str(env_file),
+            "--backup",
+            "auto",
+            "--plan-id",
+            plan_payload["plan_id"],
+            "--yes",
+            "--maintenance-confirmed",
+        ],
+    )
+    assert apply_res.exit_code == 0, apply_res.output
+    apply_payload = json.loads(apply_res.stdout)
+    assert apply_payload["changed"] is True
+
+    verify_res = cli.invoke(db_migrate_app, ["verify", "--bundle", "scope-descriptors", "--env-file", str(env_file)])
+    assert verify_res.exit_code == 0, verify_res.output
+    verify_payload = json.loads(verify_res.stdout)
+    assert verify_payload["state"] == "ready"
+
+
+def test_historical_scope_backfill_upgrades_without_422(tmp_path) -> None:
+    db_path = tmp_path / "historical_upgrade.db"
+    settings = ServerSettings(
+        database=SQLiteConfig(url=f"sqlite+aiosqlite:///{db_path}"),
+        mcp=McpConfig(enabled=False),
+    )
+    _initialize_managed_database(settings)
+
+    with TestClient(create_server_app(settings=settings)) as client:
+        valid = client.post(
+            "/v1/scopes",
+            json={"title": "Valid Scope", "summary": "Valid Metadata", "idempotency_key": "valid-1"},
+        )
+        assert valid.status_code == 201
+        valid_id = valid.json()["scope_id"]
+
+    # Historical state: a source carries a scope ID before Scope was stored as separate entity
+    historical_scope_id = "scp_historical_legacy"
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "INSERT INTO pc_sources (scope_id, source_type, source_id, payload, journal_position) "
+            "VALUES (?, 'message', 'msg-1', ?, 1)",
+            (historical_scope_id, b'{"text":"Legacy content"}'),
+        )
+        conn.execute("DELETE FROM pc_scopes WHERE scope_id = ?", (historical_scope_id,))
+
+    # Upgrade through supported db-migrate maintenance
+    _run_scope_descriptors_maintenance(db_path, tmp_path / "historical.env")
+
+    # Calling unfiltered GET /v1/scopes must return 200 with both scopes
+    with TestClient(create_server_app(settings=settings)) as client:
+        response = client.get("/v1/scopes", params={"limit": 50})
+        assert response.status_code == 200
+        items = {item["scope_id"]: item for item in response.json()["items"]}
+
+        assert valid_id in items
+        assert items[valid_id]["title"] == "Valid Scope"
+        assert items[valid_id]["summary"] == "Valid Metadata"
+
+        assert historical_scope_id in items
+        assert items[historical_scope_id]["title"] == historical_scope_id
+        assert items[historical_scope_id]["summary"] == historical_scope_id
+
+
+def test_ready_database_repairs_invalid_descriptors(tmp_path) -> None:
+    db_path = tmp_path / "ready_repair.db"
+    settings = ServerSettings(
+        database=SQLiteConfig(url=f"sqlite+aiosqlite:///{db_path}"),
+        mcp=McpConfig(enabled=False),
+    )
+    _initialize_managed_database(settings)
+
+    with TestClient(create_server_app(settings=settings)) as client:
+        valid = client.post(
+            "/v1/scopes",
+            json={"title": "Keep Valid", "summary": "Keep Summary", "idempotency_key": "valid-2"},
+        )
+        assert valid.status_code == 201
+        valid_id = valid.json()["scope_id"]
+
+    # Inject an invalid descriptor with empty strings into a ready database
+    invalid_id = "scp_needs_repair"
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "INSERT INTO pc_scopes (scope_id, title, summary, scope_id_search, title_search, summary_search, version) "
+            "VALUES (?, '', '', ?, '', '', 1)",
+            (invalid_id, invalid_id),
+        )
+
+    # Server restarts against the ready database; read fallback recovers the descriptor while startup stays read-only
+    with TestClient(create_server_app(settings=settings)) as client:
+        response = client.get("/v1/scopes", params={"limit": 50})
+        assert response.status_code == 200
+        items = {item["scope_id"]: item for item in response.json()["items"]}
+
+        assert valid_id in items
+        assert items[valid_id]["title"] == "Keep Valid"
+        assert items[valid_id]["summary"] == "Keep Summary"
+
+        assert invalid_id in items
+        assert items[invalid_id]["title"] == invalid_id
+        assert items[invalid_id]["summary"] == invalid_id
+
+    # Managed startup did not write to the database (persistent repair belongs to explicit maintenance)
+    with sqlite3.connect(db_path) as conn:
+        row = conn.execute("SELECT title, summary FROM pc_scopes WHERE scope_id = ?", (invalid_id,)).fetchone()
+        assert row == ("", "")
+
+    # Explicit managed maintenance persistently repairs the stored descriptor
+    _run_scope_descriptors_maintenance(db_path, tmp_path / "ready.env")
+
+    with sqlite3.connect(db_path) as conn:
+        repaired = conn.execute("SELECT title, summary FROM pc_scopes WHERE scope_id = ?", (invalid_id,)).fetchone()
+        assert repaired == (invalid_id, invalid_id)
+
+
+def test_managed_startup_succeeds_under_concurrent_database_write(tmp_path) -> None:
+    db_path = tmp_path / "concurrent_write.db"
+    settings = ServerSettings(
+        database=SQLiteConfig(url=f"sqlite+aiosqlite:///{db_path}"),
+        mcp=McpConfig(enabled=False),
+    )
+
+    with TestClient(create_server_app(settings=settings)) as client:
+        res = client.post(
+            "/v1/scopes",
+            json={"title": "Primary Scope", "summary": "Primary Summary", "idempotency_key": "c-1"},
+        )
+        assert res.status_code == 201
+
+    # Simulate an active write transaction
+    with sqlite3.connect(db_path, timeout=1.0) as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        writer.execute(
+            "INSERT INTO pc_scopes (scope_id, title, summary, scope_id_search, title_search, summary_search, version) "
+            "VALUES ('scp_concurrent', 'Concurrent', 'Summary', 'scp_concurrent', 'Concurrent', 'Summary', 1)"
+        )
+
+        # Managed startup remains read-only and succeeds without write-lock collisions
+        with TestClient(create_server_app(settings=settings)) as client:
+            response = client.get("/v1/scopes", params={"limit": 50})
+            assert response.status_code == 200
+
+        writer.execute("COMMIT")
+
+
+def test_scope_descriptors_backfill_ignores_access_audit(tmp_path) -> None:
+    db_path = tmp_path / "audit_probe.db"
+    settings = ServerSettings(
+        database=SQLiteConfig(url=f"sqlite+aiosqlite:///{db_path}"),
+        mcp=McpConfig(enabled=False),
+    )
+    _initialize_managed_database(settings)
+
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "INSERT INTO pc_access_audit ("
+            "event_id, occurred_at, transport, operation, principal_type, principal_id, "
+            "action, resource_type, scope_id, allowed, reason_code"
+            ") VALUES ("
+            "'evt-1', '2026-12-01T00:00:00Z', 'http', 'access.check', 'user', 'u-1', "
+            "'scope.read', 'scope', 'scp_denied_probe_only', 0, 'no-matching-binding'"
+            ")"
+        )
+        # Also insert an invalid pc_scopes row so maintenance has work to apply
+        conn.execute(
+            "INSERT INTO pc_scopes (scope_id, title, summary, scope_id_search, title_search, summary_search, version) "
+            "VALUES ('scp_blank', '', '', 'scp_blank', '', '', 1)"
+        )
+
+    _run_scope_descriptors_maintenance(db_path, tmp_path / "audit.env")
+
+    with sqlite3.connect(db_path) as conn:
+        probe_row = conn.execute("SELECT scope_id FROM pc_scopes WHERE scope_id = 'scp_denied_probe_only'").fetchone()
+        assert probe_row is None
+
+
+def test_scope_descriptors_repair_handles_unicode_and_control_whitespace(tmp_path) -> None:
+    db_path = tmp_path / "whitespace.db"
+    settings = ServerSettings(
+        database=SQLiteConfig(url=f"sqlite+aiosqlite:///{db_path}"),
+        mcp=McpConfig(enabled=False),
+    )
+    _initialize_managed_database(settings)
+
+    with sqlite3.connect(db_path) as conn:
+        for sid, blank in (
+            ("scp_empty", ""),
+            ("scp_ctrl_ws", "\t\n"),
+            ("scp_ideographic_ws", "\u3000"),
+        ):
+            conn.execute(
+                "INSERT INTO pc_scopes (scope_id, title, summary, scope_id_search, title_search, summary_search, version) "
+                "VALUES (?, ?, ?, ?, ?, ?, 1)",
+                (sid, blank, blank, blank, blank, blank),
+            )
+
+    _run_scope_descriptors_maintenance(db_path, tmp_path / "ws.env")
+
+    with sqlite3.connect(db_path) as conn:
+        for sid in ("scp_empty", "scp_ctrl_ws", "scp_ideographic_ws"):
+            row = conn.execute(
+                "SELECT title, summary, scope_id_search, title_search, summary_search "
+                "FROM pc_scopes WHERE scope_id = ?",
+                (sid,),
+            ).fetchone()
+            assert row == (sid, sid, sid, sid, sid)
+
+
+def test_scope_descriptors_repair_preserves_registered_vector_profile(tmp_path) -> None:
+    from typer.testing import CliRunner
+
+    from powercontext.builtin.persistence.migrations.vector_profile import read_embedding_profile
+    from powercontext.builtin.runtime.config import InferenceConfig
+    from powercontext.server.database_migration import app as db_migrate_app
+
+    db_path = tmp_path / "vector_scope_repair.db"
+    settings = ServerSettings(
+        database=SQLiteConfig(url=f"sqlite+aiosqlite:///{db_path}"),
+        inference=InferenceConfig(
+            embedding_model="openai:test-vector-1024",
+            embedding_profile_id="test-vector-1024-unit",
+            embedding_dimension=1024,
+            embedding_normalization="unit",
+        ),
+        mcp=McpConfig(enabled=False),
+    )
+    _initialize_managed_database(settings)
+
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "INSERT INTO pc_scopes (scope_id, title, summary, scope_id_search, title_search, summary_search, version) "
+            "VALUES ('scp_vec_blank', '', '', 'scp_vec_blank', '', '', 1)"
+        )
+
+    # Omitting embedding config on a vector database must still fail admission cleanly.
+    omitted_env = tmp_path / "omitted.env"
+    omitted_env.write_text(
+        f"POWERCONTEXT_SERVER_DATABASE_KIND=sqlite\nPOWERCONTEXT_SERVER_DATABASE_URL=sqlite+aiosqlite:///{db_path}\n",
+        encoding="utf-8",
+    )
+    omitted_res = CliRunner().invoke(
+        db_migrate_app,
+        ["plan", "--bundle", "scope-descriptors", "--env-file", str(omitted_env)],
+    )
+    assert omitted_res.exit_code != 0
+
+    vector_env = (
+        "POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_MODEL=openai:test-vector-1024\n"
+        "POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_PROFILE_ID=test-vector-1024-unit\n"
+        "POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_DIMENSION=1024\n"
+        "POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_NORMALIZATION=unit\n"
+    )
+    _run_scope_descriptors_maintenance(db_path, tmp_path / "vector.env", extra_env=vector_env)
+
+    with sqlite3.connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT title, summary, scope_id_search, title_search, summary_search "
+            "FROM pc_scopes WHERE scope_id = 'scp_vec_blank'",
+        ).fetchone()
+        assert row == ("scp_vec_blank", "scp_vec_blank", "scp_vec_blank", "scp_vec_blank", "scp_vec_blank")
+
+    from sqlalchemy import create_engine
+
+    engine = create_engine(f"sqlite:///{db_path}")
+    try:
+        with engine.connect() as sa_conn:
+            stored = read_embedding_profile(sa_conn)
+            assert stored is not None
+            assert stored.profile_id == "test-vector-1024-unit"
+            assert stored.dimension == 1024
+    finally:
+        engine.dispose()
