@@ -122,7 +122,9 @@ def deployment_runner(  # noqa: C901 -- Ordered backend admission checks.
     evidence_dir: Path | None = None,
     lock_coordination: Literal["single-host"] | None = None,
     acknowledge_previous_run: str | None = None,
-    bundle: Literal["server", "artifacts", "topic-memory-recovery", "processing", "atomic-projection", "scope-descriptors"] = "server",
+    bundle: Literal[
+        "server", "artifacts", "topic-memory-recovery", "processing", "atomic-projection", "scope-descriptors"
+    ] = "server",
     migration_id: str = "rfc1515",
     batch_size: int = 100,
     embedding_profile: EmbeddingProfile | None = None,

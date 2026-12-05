@@ -686,9 +686,7 @@ def test_scope_descriptors_backfill_ignores_access_audit(tmp_path) -> None:
     _run_scope_descriptors_maintenance(db_path, tmp_path / "audit.env")
 
     with sqlite3.connect(db_path) as conn:
-        probe_row = conn.execute(
-            "SELECT scope_id FROM pc_scopes WHERE scope_id = 'scp_denied_probe_only'"
-        ).fetchone()
+        probe_row = conn.execute("SELECT scope_id FROM pc_scopes WHERE scope_id = 'scp_denied_probe_only'").fetchone()
         assert probe_row is None
 
 
@@ -788,7 +786,3 @@ def test_scope_descriptors_repair_preserves_registered_vector_profile(tmp_path) 
             assert stored.dimension == 1024
     finally:
         engine.dispose()
-
-
-
-

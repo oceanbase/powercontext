@@ -247,7 +247,9 @@ def _inspect(
     evidence_dir: Path | None,
     lock_coordination: Literal["single-host"] | None,
     verify: bool,
-    bundle: Literal["server", "artifacts", "topic-memory-recovery", "processing", "atomic-projection", "scope-descriptors"] = "server",
+    bundle: Literal[
+        "server", "artifacts", "topic-memory-recovery", "processing", "atomic-projection", "scope-descriptors"
+    ] = "server",
     migration_id: str = "rfc1515",
     batch_size: int = 100,
 ) -> None:

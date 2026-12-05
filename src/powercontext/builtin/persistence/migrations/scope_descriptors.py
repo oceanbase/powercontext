@@ -44,9 +44,7 @@ class ScopeDescriptorsMigrationRunner(ManagedMaintenanceRunner):
     supports_vector_profile: bool = True
 
     def __init__(self, *args, **kwargs):
-        checksum = hashlib.sha256(
-            Path(__file__).read_bytes() + _FROZEN_MODULE_PATH.read_bytes()
-        ).hexdigest()
+        checksum = hashlib.sha256(Path(__file__).read_bytes() + _FROZEN_MODULE_PATH.read_bytes()).hexdigest()
         super().__init__(
             *args,
             implementation_checksum=checksum,

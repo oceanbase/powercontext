@@ -100,10 +100,7 @@ def _is_blank(value: object) -> bool:
 def count_invalid_scope_descriptors(connection: Connection) -> int:
     """Return the count of pc_scopes rows or referenced scopes needing descriptor repair."""
     rows = connection.execute(
-        text(
-            "SELECT title, summary, scope_id_search, title_search, summary_search "
-            "FROM pc_scopes"
-        )
+        text("SELECT title, summary, scope_id_search, title_search, summary_search FROM pc_scopes")
     ).tuples()
     blank_count = sum(1 for row in rows if any(_is_blank(val) for val in row))
     return blank_count + len(_missing_scope_ids(connection))
@@ -121,10 +118,7 @@ def repair_scope_descriptors(connection: Connection) -> None:
             {"scope": scope_id},
         )
     rows = connection.execute(
-        text(
-            "SELECT scope_id, title, summary, scope_id_search, title_search, summary_search "
-            "FROM pc_scopes"
-        )
+        text("SELECT scope_id, title, summary, scope_id_search, title_search, summary_search FROM pc_scopes")
     ).mappings()
     for row in rows:
         scope_id = str(row["scope_id"])
