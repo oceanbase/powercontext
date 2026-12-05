@@ -299,6 +299,8 @@ Agent 自己的目标和账号。请求保留工具、`prompt_cache_key`、推�
 
 ## 使用 Docker 运行
 
+镜像内置 `pylibseekdb==1.4.0.post2`，默认使用嵌入式 seekdb。依赖固定为该精确版本，重新构建镜像不会自动选用更新的 seekdb 版本。这一默认值仅适用于 Docker；常规 Python 安装仍默认使用 SQLite。
+
 在仓库根目录构建镜像：
 
 ```bash
@@ -320,7 +322,22 @@ docker run --rm \
   powercontext-server:local
 ```
 
-镜像内部监听 `0.0.0.0:8000`，所以 `--publish` 中的宿主机地址非常重要。容器停止后，named volume 仍会保留 SQLite 数据库和 scheduler 状态。
+镜像内部监听 `0.0.0.0:8000`，所以 `--publish` 中的宿主机地址非常重要。镜像默认设置 `POWERCONTEXT_HOME=/data`，嵌入式 seekdb 的数据存放在 `/data/seekdb`。容器停止或替换后，named volume 仍会保留数据库和 scheduler 状态。
+
+### 继续使用已有 SQLite 数据库
+
+升级使用 SQLite 的部署时，应显式设置 `POWERCONTEXT_SERVER_DATABASE_KIND=sqlite`，复用原数据卷，并保留已有的 `POWERCONTEXT_SERVER_DATABASE_URL` 自定义配置：
+
+```bash
+docker run --rm \
+  --name powercontext-server \
+  --publish 127.0.0.1:8000:8000 \
+  --volume powercontext-data:/data \
+  --env POWERCONTEXT_SERVER_DATABASE_KIND=sqlite \
+  powercontext-server:local
+```
+
+未自定义 URL 时，上述命令使用 `/data/powercontext.db`。选择 seekdb 会打开另一个数据库，不会自动迁移已有 SQLite 记录。使用嵌入式 seekdb 时，应移除 `POWERCONTEXT_SERVER_DATABASE_URL` 配置；该后端不接受 SQLAlchemy URL。其他后端配置参见[数据库设置](../get-started/install-and-run.md)。
 
 ## 启用鉴权
 
@@ -407,5 +424,6 @@ curl --fail \
 
 - 备份 `POWERCONTEXT_HOME` 指向的目录，或挂载到 `/data` 的 Docker volume。
 - 执行文件系统级 SQLite 备份时，应先停止写入或停止 Server。
+- 对嵌入式 seekdb 执行文件系统级备份前，应先停止 Server；Docker 的默认部署也适用。
 - 不要把数据库备份或 Bearer token 放进仓库。
 - 在依赖备份流程前先验证恢复操作。

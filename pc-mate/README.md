@@ -1,14 +1,17 @@
 # pc-mate
 
 An always-on maintainer agent for a GitHub repository and Feishu conversations.
-It triages incoming feedback read-only, answers from a public PowerContext
-Scope, follows each reported problem as a case, and can create a GitHub issue or
-comment only after a configured maintainer approves the exact text.
+It runs a supervisor over an agent: the supervisor takes messages in, waits
+for a thread to go quiet, assesses the burst, and hands accepted work to an
+agent that works inside its own Git worktree. The agent's report comes back
+as a reply in the conversation it came from. A GitHub issue or comment is
+still written only after a configured maintainer approves the exact text.
 
 This is an independent Rust sub-program at the repository root. It does not
 import the Python package, does not connect to PowerContext tables, and is not an
-`integrations/` entry. Durable state is SQLite (`stateDir/state.db`) as the
-recovery source, mirrored as readable JSON and Markdown under `stateDir`.
+`integrations/` entry. It uses the public PowerContext HTTP API for evidence and
+memory. Durable state is SQLite (`stateDir/state.db`) as the recovery source,
+mirrored as readable JSON and Markdown under `stateDir`.
 
 ## Status
 
@@ -17,13 +20,18 @@ This is a proposal for community review. It accompanies
 [Discussion #2922](https://github.com/oceanbase/powercontext/discussions/2922)
 and RFC [#2919](https://github.com/oceanbase/powercontext/pull/2919), but it is
 not an approved product change. The default `triage.mode` is `observe`, so a
-fresh installation replies to nothing and writes nothing.
+fresh installation responses to nothing and writes nothing.
 
 ## Boundaries
 
-- M1 is read-only. It reads one public PowerContext Scope through
-  `POST /v1/context/prepare` and GitHub issues through the public API. It never
-  creates, comments on or updates a GitHub issue, PR or label.
+- Evidence is read from one public PowerContext Scope through
+  `POST /v1/context/prepare`; GitHub issues are read through the public API.
+  pc-mate never creates, comments on or updates a GitHub issue, PR or label.
+- pc-mate keeps its own memory in PowerContext, not in a file of its own. A
+  lesson from an implementation is written with `POST /v1/memory/remember`, and
+  the prompts read it back with `POST /v1/memory/search`. The memory Scope is
+  `powercontext.memoryScopeId` (it falls back to `scopeId`); its principal
+  needs `scope.contribute`, while the evidence Scope stays read-only.
 - The agent runs read-only and is isolated from MCP servers: Claude is started
   with an empty MCP config and `mcp__*` disallowed, and Codex ignores the user
   config. OpenCode has no way to remove its write and shell tools for a single
@@ -33,8 +41,18 @@ fresh installation replies to nothing and writes nothing.
   `git status --porcelain` with the pre-run state and treats any change as a
   failed run, so "never mutates the repository" is observed rather than only
   requested from the CLI.
-- An accepted bug/feature becomes a read-only implementation proposal. The bot
-  never edits code, commits, pushes, opens a pull request or merges.
+- Write access exists only inside a case's own Git worktree. The agent's working
+  directory is that worktree, and the shared checkout is never a write target —
+  not by the pipeline, not by `pc-mate run --write`.
+- An accepted bug/feature becomes a work item. Its read-only stage reads the
+  repository and answers in prose; when `operator.enabled` is on, the write
+  stage implements it inside the case's own Git worktree. The agent never
+  writes to the shared checkout. The controller commits the result and, when
+  `operator.push` is on, pushes the branch to `git.remote` before the worktree
+  is removed. It never opens a pull request and never merges.
+- The bot only pushes a branch that carries an accepted, implemented task. The
+  push is the last step before the worktree goes away, so a push that fails
+  leaves the work on disk.
 - A problem is resolved only by an explicit confirmation carrying a version, an
   environment, an observation and an evidence reference. A merged PR, a closed
   issue or a release is progress and resolves nothing.
@@ -44,43 +62,279 @@ fresh installation replies to nothing and writes nothing.
 - Every GitHub issue, comment and label write is stored as a pending action
   whose approval binds the target, the exact text and the case version. The
   approval request is sent only to `feishu.approvalChat`.
-- Public proposal text never contains an approval token. The command is shown
+- Public reply text never contains an approval token. The command is shown
   only in the private approval chat.
 - Credentials stay in the process environment. The controller passes only an
   allowlisted environment to the agent and never writes secrets to state.
-- PowerContext remains the evidence service. `pc-mate` does not add domain rules
-  to it and does not call its content write APIs.
+- PowerContext is both the evidence service and pc-mate's memory service.
+  `pc-mate` does not add domain rules to it; it only records the lessons its
+  own runs produced, as `lesson` Atomic Memory entries.
 
 ## Flow
 
 1. Poll open GitHub issues or consume Feishu `im.message.receive_v1` events.
 2. Skip self/bot messages, disallowed chats, ignored labels, and seen events.
-3. Read prepared evidence from the configured public PowerContext Scope. An
-   empty result is reported as insufficient evidence; the model is told not to
-   guess.
-4. Run a read-only agent in the checkout with `AGENTS.md`, keynotes, repository
-   docs, and a cached extract of `https://powercontext.oceanbase.io/`.
-5. Parse one JSON triage verdict into `bug_report`, `feature_request`,
-   `question`, or `other`.
-6. Observe, reply, or run the accepted path according to `triage.mode`.
-7. For an accepted bug/feature, run a second read-only analysis that names the
-   files to touch, the change and the risks, plus a durable lesson when found.
-8. Advance the case the message belongs to (`open → investigating →
-   waiting_reporter → resolved`). A case is keyed by the thread, so a follow-up
-   continues it instead of opening a second one.
-9. On GitHub, a reply or filing becomes a pending action at the current case
-   version. The maintainer chat receives the exact bounded text and a plain
-   `确认写入 <action-id> <token>` line.
-10. A configured maintainer approves; the service rechecks the token, the text
+3. Take the message in. The supervisor stores it once and queues it for its
+   thread. A message is never answered twice.
+4. Wait for the thread to go quiet. Consecutive messages about one problem are
+   one problem, so they are assessed together after
+   `supervisor.batchWindowSeconds` of quiet (45 seconds by default).
+5. Assess the burst. The first step is still pc-mate's own four-way intent
+   analysis — `bug_report`, `feature_request`, `question`, or `other` — run
+   read-only in the checkout with `AGENTS.md`, repository docs, PowerContext
+   memory, a prepared evidence extract, and a cached extract of
+   `https://powercontext.oceanbase.io/`. The assessment also decides the
+   *authority*: a listed person who addressed the agent makes an explicit
+   request, everything else worth assessing is inferred.
+6. Observe, answer in the conversation, or open a work item according to
+   `triage.mode`. A decision that needs no work is answered where it was
+   asked; a decision that needs work opens a work item and a case.
+7. Run the read-only stage of the work item. The agent reads the repository and
+   answers in prose — this answer is the reply for a question.
+8. When the work item may write, give it its own Git worktree under
+   `stateDir/work/<case>` and a branch off `git.baseBranch` (the checkout's
+   HEAD when it is unset), then run the agent there with write access. The
+   shared checkout stays read-only.
+9. Read the report. The read stage answers in prose; the write stage reports in
+   a structured file, `.pc-mate/outcome.json`, in the worktree: the summary,
+   the state, the files it changed, the commands it ran, the lesson it learned,
+   the one question it needs answered, and when it wants to look at itself
+   again. The outcome file is removed before the commit, so it never reaches
+   the branch.
+10. A question in the report is asked in the conversation, and the work item waits
+    for the answer. The worktree is kept, the answer is put in the prompt of
+    the next run, and the agent continues in the same directory.
+11. The controller commits the result, writes the run's lesson to PowerContext
+    memory with `/v1/memory/remember`, and ends the worktree in a fixed order:
+    save the patch, push the branch, remove the worktree, delete the local
+    branch. A failure anywhere above leaves the worktree and the branch in
+    place.
+12. When the outcome asks for it, `followupAfterSeconds` schedules a fresh
+    delegation. The re-check starts from the branch just pushed, so a re-check
+    that finds nothing new produces no second history and its next push is a
+    fast-forward.
+13. Advance the case the message belongs to (`open → investigating →
+    waiting_reporter → resolved`). A case is keyed by the thread, so a follow-up
+    continues it instead of opening a second one.
+14. On GitHub, a reply or filing becomes a pending action at the current case
+    version. The maintainer chat receives the exact bounded text and a plain
+    `确认写入 <action-id> <token>` line.
+15. A configured maintainer approves; the service rechecks the token, the text
     hash and the case version, persists `sending`, then sends once. A 4xx is a
     definite failure; a timeout or 5xx is `unknown`, and an interrupted `sending`
     action is never re-approved automatically.
-11. `确认解决 版本=… 环境=… 结果=… 证据=…` and the approval command are applied
+16. `确认解决 版本=… 环境=… 结果=… 证据=…` and the approval command are applied
     without a model call. A model deciding whether a problem is resolved is
     exactly what the RFC excludes. A command is read from the message the actor
     sent — the latest GitHub comment, or the Feishu message with its mention
     stripped — not from the title-and-body context the model sees, and
     `triage.mode: observe` declines both commands instead of applying them.
+
+## Architecture
+
+The loop is a **supervisor** over an **agent**: the supervisor decides what
+should happen and the agent does it. The supervisor never edits code, and the
+agent never decides what to work on.
+
+```mermaid
+flowchart TD
+    subgraph src["Channels"]
+        GH["GitHub issues / comments"]
+        FS["Feishu group messages"]
+    end
+
+    subgraph sup["Supervisor — decides; never edits code"]
+        IN["3. Ingress + dedupe"]
+        Q["3. Per-thread queue"]
+        AS["5. Assessment<br/>four-way intent + authority"]
+        OUT["6, 10. Response mailbox"]
+        TK["6. WorkItem + case"]
+        ASG["6, 12. Delegation"]
+        WD{"8. operator.enabled?"}
+        CASE["13. Case state<br/>open → investigating<br/>→ waiting_reporter → resolved"]
+        IN -->|"2. skip seen / disallowed"| Q -->|"4. quiet window<br/>batchWindowSeconds"| AS
+        AS -->|"6. question / other"| OUT
+        AS -->|"6. bug / feature accepted"| TK --> ASG --> WD
+    end
+
+    subgraph pc["PowerContext"]
+        EV["5, 7, 8. POST /v1/context/prepare<br/>prepared evidence"]
+        MR["5, 7, 8. POST /v1/memory/search<br/>operational memory"]
+        MW["11. POST /v1/memory/remember<br/>lesson"]
+    end
+
+    subgraph ag["Agent — read-only, or writable only inside its worktree"]
+        RO["7. Read stage<br/>repository + docs → prose answer"]
+        WT["8. Write stage<br/>stateDir/work/case"]
+        IMPL["9. Implementation run<br/>.pc-mate/outcome.json"]
+        LIFE["11. commit → save patch → push branch<br/>→ remove worktree → delete local branch"]
+        WD -->|"7. no write"| RO
+        WD -->|"8. write"| WT --> IMPL
+        RO -->|"6, 10. answer"| OUT
+        IMPL -->|"9-10. summary / question"| OUT
+        IMPL -->|"11. commit"| LIFE
+    end
+
+    GH -->|"1. poll"| IN
+    FS -->|"1. receive"| IN
+    AS -.->|"5. evidence"| EV
+    AS -.->|"5. memory"| MR
+    RO -.->|"7. evidence"| EV
+    RO -.->|"7. memory"| MR
+    IMPL -.->|"8. evidence"| EV
+    IMPL -.->|"8. memory"| MR
+    IMPL -.->|"11. lesson"| MW
+    LIFE -.->|"12. followupAfterSeconds<br/>new delegation"| ASG
+    OUT -->|"6, 10. reply"| FS
+    OUT -->|"13. advance case"| CASE
+    OUT -->|"14. pending action"| PA["14. GitHub pending action"]
+    PA -->|"14. approval request"| APR["15. Maintainer confirms in<br/>feishu.approvalChat"]
+    APR -->|"15. approved"| GW["15. Post once to GitHub"]
+    CMD["16. 确认解决 / 确认写入<br/>no model call"]
+    CMD -->|"16. resolve"| CASE
+    CMD -->|"16. approve"| PA
+```
+
+The numbers on this diagram are the step numbers of [Flow](#flow), so a number
+in a box or on an arrow can be read in the flow list above.
+
+### Module view
+
+The same loop as the sample: two big modules, the numbered phases, and the
+artifacts each phase leaves behind.
+
+```mermaid
+flowchart LR
+    subgraph src["Channels"]
+        GH["GitHub issues / comments"]
+        FS["Feishu group messages"]
+    end
+
+    subgraph sup["Supervisor — decides; never edits code"]
+        IN["1. receive + dedupe + queue"]
+        AS["1. quiet window + assess<br/>four-way intent + authority"]
+        TK["2. Work item + delegation + case"]
+        CASE["8. case state<br/>open → investigating<br/>→ waiting_reporter → resolved"]
+        REP["5. controller report"]
+        OB["8. reply mailbox"]
+        LEARN["6. lesson + 7. follow-up"]
+        DB[("stateDir/state.db")]
+        IN --> AS --> TK
+        IN -.-> DB
+        TK -.-> DB
+        REP -.-> DB
+    end
+
+    subgraph ag["Agent — read-only, or its own worktree"]
+        RO["3. read-only stage<br/>shared checkout"]
+        WT["4. worktree write stage<br/>stateDir/work/case"]
+        OUT["5. report<br/>.pc-mate/outcome.json"]
+        RO --> OUT
+        WT --> OUT
+    end
+
+    subgraph repo["Storage"]
+        SH["shared checkout<br/>read-only"]
+        BR["case branch"]
+        PATCH["stateDir/cases/case/worktree.patch"]
+        REM["git.remote"]
+        CLN["6. remove worktree<br/>delete local branch"]
+    end
+
+    subgraph pc["PowerContext"]
+        EV["context/prepare<br/>evidence"]
+        SE["memory/search<br/>memory"]
+        RE["memory/remember<br/>lesson"]
+    end
+
+    subgraph conv["Conversation / GitHub"]
+        FE["Feishu reply"]
+        PA["GitHub pending action"]
+        AP["approval chat"]
+        GW["post once"]
+        CMD["8. resolve / approval command<br/>no model call"]
+    end
+
+    GH -->|"1. poll"| IN
+    FS -->|"1. receive"| IN
+    TK -->|"2. hand off"| RO
+    TK -->|"2. hand off"| WT
+    RO -->|"3. read"| SH
+    WT -->|"4. write"| BR
+    OUT -->|"5. report"| REP
+    REP -->|"6. commit"| BR
+    REP -->|"6. save patch"| PATCH
+    BR -->|"6. push"| REM
+    BR -->|"6. after push"| CLN
+    REP -->|"8. reply"| OB
+    REP -->|"8. advance case"| CASE
+    OB -->|"8. Feishu"| FE
+    OB -->|"8. pending action"| PA
+    PA -->|"8. request"| AP
+    AP -->|"8. approved"| GW
+    CMD -->|"8. resolve"| CASE
+    CMD -->|"8. approve"| PA
+    REP -->|"6. lesson"| LEARN
+    LEARN --> RE
+    LEARN -.->|"7. followupAfterSeconds"| TK
+    AS -.-> EV
+    AS -.-> SE
+    RO -.-> EV
+    RO -.-> SE
+    WT -.-> EV
+    WT -.-> SE
+```
+
+| Phase | Flow steps | Module |
+| --- | --- | --- |
+| 1 | 1-5 | Sources into the supervisor; dedupe, queue, quiet window, four-way intent and authority |
+| 2 | 6 | WorkItem and delegation handed to the agent |
+| 3 | 7 | Read-only stage in the shared checkout |
+| 4 | 8 | Write stage in the case's own worktree |
+| 5 | 9-10 | `.pc-mate/outcome.json` read by the controller; question waits for an answer |
+| 6 | 11 | Commit, save patch, push, remove worktree, delete local branch, lesson to PowerContext |
+| 7 | 12 | `followupAfterSeconds` schedules a new delegation |
+| 8 | 13-16 | Response, advance the case, GitHub pending action, approval chat, post once, resolve command |
+
+The domain lives under `pc-mate/src/kernel/` (`entities`, `pipeline`, `ingress`,
+`judgements`, `workitems`, `delegations`, `responses`, `rationale`, `contracts`).
+The pc-mate implementations of its contracts live under `pc-mate/src/supervisor/`
+(`authority`, `reviewer`, `operator`, `mailbox`, `storage`, `evidence`). The
+kernel is adapted, not vendored: pc-mate fills the contracts with its own
+channels, authority rules and approval rules.
+
+PowerContext serves the two data needs of every run:
+
+| Purpose | Call | Scope and token |
+| --- | --- | --- |
+| Evidence | `POST /v1/context/prepare` | `powercontext.scopeId` / `tokenEnv`, read-only |
+| Memory read | `POST /v1/memory/search` | `powercontext.memoryScopeId` / `memoryTokenEnv`, falling back to the evidence Scope |
+| Memory write | `POST /v1/memory/remember` (`kind: lesson`) | the same memory Scope; its Principal needs `scope.contribute` |
+
+Three things are pc-mate's own and stay that way:
+
+- The **first step of the assessment** is the project's own four-way intent
+  analysis: a question, a bug report, a feature request, or something else. No
+  generic classifier replaces it.
+- **Memory** is PowerContext's, read with `/v1/memory/search` and written with
+  `/v1/memory/remember`. pc-mate keeps no separate memory layer of its own; the
+  local keynotes file is only the offline fallback.
+- **Sources and approvals** stay on pc-mate's contract: GitHub writes are
+  pending actions confirmed in `feishu.approvalChat`, and every message is
+  keyed by its thread and case.
+
+The **agent runs in a Git worktree**, so the code it changes is never the
+shared checkout's. The worktree is the sandbox boundary.
+
+The authority decides what a work item may do:
+
+- **Explicit** — a listed person who addressed the agent by name.
+- **Inferred** — everything else worth assessing: a remark from a listed
+  person, a report from anyone, a message from an unlisted person when
+  `triage.allowCommunity` is on.
+
+An explicit authority may write; an inferred one may only implement when
+`triage.mode: auto` is on, and may only answer otherwise.
 
 ## State layout
 
@@ -88,15 +342,25 @@ fresh installation replies to nothing and writes nothing.
 stateDir/
 ├── state.db                 # SQLite: events, audit, cases, confirmations,
 │                            #         linked facts, pending actions
-├── triage/<hash>.json       # verdict, reply id, mode, ticket id
-├── tickets/<id>/ticket.json # ticket, proposal, reply
-├── tickets/<id>/log.md      # human-readable transition log
+├── triage/<hash>.json       # verdict, reply id, mode, work item id
+├── triage/<hash>.log.md     # the assessment's own log
+├── work_items/<id>/log.md   # human-readable transition log
+├── cases/<case>/worktree.json # branch, base, head, worktree directory
+├── cases/<case>/worktree.patch # the committed change as a binary patch
+├── work/<case>/             # the case's Git worktree (the agent's own directory)
 ├── meta/seen.json           # recent event dedupe keys
 ├── logs/main.log            # controller log (one previous file kept at 8 MiB)
-├── keynotes.md              # active operational lessons
-├── keynotes/history.jsonl   # add/bump/prune/no-lesson history
-├── keynotes/archive.md      # stale or over-budget entries
-└── site-cache/              # readable official-site extracts
+├── keynotes.md              # offline fallback only; PowerContext holds the memory
+├── keynotes/history.jsonl   # fallback lesson history
+├── keynotes/archive.md      # fallback stale or over-budget entries
+├── site-cache/              # readable official-site extracts
+└── supervisor/              # the supervisor's own records
+    ├── triggers/            # every message taken in, by id
+    ├── dispositions/        # what was done with a thread's messages
+    ├── threads/             # one entry per conversation
+    ├── work_items/             # one entry per unit of work
+    ├── decisions/           # what the assessment decided
+    └── mailbox/              # responses waiting to go out, and the ones that went
 ```
 
 `ls` and `cat` are enough to inspect the service, but the files are a mirror.
@@ -123,51 +387,115 @@ Useful inspection commands:
 ```bash
 ./pc-mate/target/release/pc-mate status
 ./pc-mate/target/release/pc-mate status --json
-./pc-mate/target/release/pc-mate keynotes stats
+./pc-mate/target/release/pc-mate keynotes stats      # offline fallback only
 ./pc-mate/target/release/pc-mate keynotes prune --dry-run
 ./pc-mate/target/release/pc-mate logs
-./pc-mate/target/release/pc-mate logs <ticket-id> --tail 40
+./pc-mate/target/release/pc-mate logs <work_item-id> --tail 40
+./pc-mate/target/release/pc-mate worktree list
+./pc-mate/target/release/pc-mate worktree remove <case-id>
 ```
 
-Manual `triage` keeps its records under `stateDir/manual` and does not send messages or queue external writes. It defaults to `reply` mode. `--mode auto` additionally asks for an
-implementation proposal; it still changes nothing in the repository.
+Manual `triage` is the dry run of the first step: it runs the four-way intent
+analysis on one message and prints the verdict. It opens no work item, sends no
+message, queues no external write and changes nothing in the repository.
 
-The scheduled keynotes prune only rewrites state under the state directory. It does
-not promote rules into `checkout/promoteTo`; running `keynotes prune` without
-`--dry-run` is the explicit manual promotion.
+The keynotes file is only the offline fallback for an installation without
+PowerContext. When `powercontext.enabled` is true, lessons are written with
+`/v1/memory/remember` and read with `/v1/memory/search`, and nothing reads or
+writes `keynotes.md`. The scheduled keynotes prune only rewrites state under the
+state directory; running `keynotes prune` without `--dry-run` is the explicit
+manual promotion into `checkout/promoteTo`.
+
+### Windows
+
+On Windows the Codex CLI needs the unelevated sandbox selected explicitly.
+Without the override the agent runs under the managed permission profile with
+approval `never`, and every `exec_command` is rejected when the process is
+created. The agent still reads the injected `AGENTS.md` and the web, but it
+cannot read the repository, so it cannot answer a question about the code or
+finish a task that needs an edit. Pass the override through `agent.extraArgs`:
+
+```yaml
+agent:
+  kind: codex
+  extraArgs:
+    - "-c"
+    - 'windows.sandbox="unelevated"'
+```
+
+The same override applies when the agent runs with write access inside a case
+worktree.
 
 ## Settings
 
 See `settings.example.yaml`. The important switches are:
 
 - `agent.kind`: `claude` or `codex`. `opencode` is only usable for the manual
-  `run --write` command: every pipeline path is read-only, and this runner
-  cannot restrict its own tools.
-- `triage.mode`: `observe`, `reply`, or `auto`.
-- `triage.autoLabel`: when false, no label action is queued.
+  `run --write` command: the unattended paths either run read-only or run with
+  write access in a worktree, and this runner cannot restrict its own tools.
+- `triage.mode`: `observe`, `response`, or `auto`.
+- `triage.autoLabel`: kept so an existing settings file still loads. The supervisor no longer
+  queues a label, so this switch no longer has an effect.
 - `github.writeMode`: `off` for M1; `approved` for M2.
 - `github.maintainers`: GitHub logins allowed to resolve a case.
 - `feishu.maintainers`: Feishu `open_id` values allowed to resolve or approve.
+- `feishu.botName`: the bot display name, for example `ClawBot`. Some event
+  transports flatten the callback and drop the structured `mentions` array. When
+  this is set, a group message that addresses the bot by name is still accepted
+  as an explicit `@` mention. The fallback is used only when the transport sent
+  no structured mention at all, and the name has to stand alone: `@ClawBotHelper`
+  is not a mention of `ClawBot`, and a structured mention of another user is
+  never read as a mention of the bot. When the transport does send structured
+  mentions, `bot_id` and `app_id` decide which mention is the bot's, so they
+  have to be the bot's own ids.
 - `feishu.approvalChat`: the private chat that receives exact write requests.
   Its messages are accepted without an `@` mention, so the approval command is
   not lost when the group does not address the bot.
-- `powercontext.scopeId`, `powercontext.tokenEnv`: the public read-only Scope
+- `powercontext.scopeId`, `powercontext.tokenEnv`: the public read-only evidence Scope
   and the Principal token environment variable. Document search uses the knowledge-base plugin. Set
   `powercontext.includeDocuments: false` on installations that only provide built-in artifact families.
-- `proposal.enabled`: when false the bot stops after triage.
+- `powercontext.memoryScopeId`, `powercontext.memoryTokenEnv`: the Scope pc-mate
+  keeps its own memory in and the Principal that may contribute to it. Both are
+  optional; when empty they reuse `scopeId` and `tokenEnv`, and that Principal
+  then needs `scope.contribute` on the Scope.
+- `proposal.enabled`: kept so an existing settings file still loads. The supervisor replaced
+  the proposal stage, so this switch no longer has an effect; `operator.enabled` is the switch
+  that stops the work before the write stage.
+- `operator.enabled`: when true an accepted task is implemented in its own Git
+  worktree instead of stopping at the read-only stage. `operator.branchPrefix` names
+  the branch (`pc-mate/` by default) and `git.baseBranch` the commit the
+  worktree branches from; `null` uses the checkout's current HEAD.
+  `operator.push` (on by default) pushes the branch to `git.remote` before the
+  worktree and the local branch are removed. A re-check of a work item that was
+  pushed before branches from that work item's remote head, so its next push is
+  a fast-forward.
+- `supervisor.enabled`: when false nothing is assessed on its own.
+  `supervisor.batchWindowSeconds` (45 by default) is the quiet period before
+  one thread's queued messages are assessed together.
+
+`pc-mate worktree list` shows every case worktree, and
+`pc-mate worktree remove <case-id>` removes one after saving whatever only it
+holds. The local branch survives unless `--delete-branch` is given.
 
 `doctor` checks the configured binaries, the GitHub App credentials when
 `writeMode: approved`, the Feishu CLI and writable state.
 
 ## Verification status
 
-Local:
+Local Linux, Rust `1.95.0`: 195 unit tests and 6 CLI tests pass.
 
 ```text
 cargo test --locked --manifest-path pc-mate/Cargo.toml
 cargo fmt --manifest-path pc-mate/Cargo.toml --all --check
 cargo clippy --locked --manifest-path pc-mate/Cargo.toml --all-targets -- -D warnings
 ```
+
+On Windows, 191 tests pass and one fails:
+`channels::github::tests::polling_a_changed_issue_keeps_unseen_human_comments_across_pages`
+cannot open its loopback listener in this environment; the same test fails on
+the PR's base commit, so it is not caused by this change. The hosted
+`pc-mate-validation / check` job runs the Linux tests, formatting, clippy and
+build.
 
 Not verified in this environment: a real GitHub App installation token, real
 GitHub issue/comment/label writes, real Feishu delivery, real PowerContext
