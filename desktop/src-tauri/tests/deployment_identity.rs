@@ -1518,6 +1518,38 @@ async fn local_handoff_fences_default_and_exact_scope_reads_with_the_observed_de
 }
 
 #[tokio::test]
+async fn not_ready_local_service_does_not_replace_a_verified_context() {
+    let current = Fixture::new(false).await;
+    let generation = current.select().await;
+    let local = Fixture::new(false).await;
+    local.state.lock().unwrap().readiness_status = 503;
+    let endpoint = local.manager.state().unwrap().profiles[0].endpoint.clone();
+
+    let result = current
+        .manager
+        .connect_local(
+            generation,
+            endpoint,
+            common::PROFILE_ID.into(),
+            "synthetic".into(),
+        )
+        .await;
+    assert_eq!(result.err().unwrap().code, SafeError::RuntimeNotReady);
+    let state = current.manager.state().unwrap();
+    let active = state.active.unwrap();
+    assert_eq!(active.connection_id, current.id);
+    assert_eq!(active.generation, state.generation);
+    assert_eq!(active.scope.unwrap().scope_id, "scope-a");
+    let local_requests = &local.state.lock().unwrap().requests;
+    assert!(local_requests.iter().any(|path| path == "/health/ready"));
+    assert!(
+        !local_requests
+            .iter()
+            .any(|path| path.starts_with("/v1/scopes"))
+    );
+}
+
+#[tokio::test]
 async fn local_scope_retention_requires_the_same_deployment_and_rechecks_it_after_the_exact_read() {
     for replace_during_read in [false, true] {
         let fixture = Fixture::new(false).await;

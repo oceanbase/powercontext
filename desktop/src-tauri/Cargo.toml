@@ -48,6 +48,9 @@ tauri-plugin-single-instance = "=2.4.2"
 tauri-plugin-opener = "=2.5.5"
 
 [target.'cfg(windows)'.dependencies]
+dirs = "=6.0.0"
+flate2 = "=1.1.10"
+tar = { version = "=0.4.46", default-features = false }
 windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Threading", "Win32_System_Pipes"] }
 keyring = { version = "=3.6.3", default-features = false, features = ["windows-native"] }
 tauri-plugin-autostart = "=2.5.1"

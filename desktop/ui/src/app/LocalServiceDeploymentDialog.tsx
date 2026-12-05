@@ -18,162 +18,724 @@ import { useEffect, useRef, useState } from "react";
 import { LoaderCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { PageFeedback } from "@/components/ui/feedback";
+import { Input } from "@/components/ui/input";
 import {
   Dialog,
   DialogBody,
   DialogCloseButton,
   DialogContent,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import type {
+  OpsOperation,
+  OpsOperationReference,
+  OpsOperationReply,
+  OpsOptions,
+  OpsPlanApproval,
+  OpsPreflightInput,
+  OpsPreflightReply,
+  OpsServicePhase,
+} from "../generated/ipc";
+import { opsApi, subscribeOpsProgress } from "../shared/ops";
+import { ErrorFeedback } from "./ErrorFeedback";
 import type { Language } from "./messages";
 
-const RETRY_WINDOW_MS = 3 * 60 * 1000;
-const RETRY_INTERVAL_MS = 1500;
+export type LocalServiceAction =
+  | { kind: "setup" }
+  | { kind: "operation"; operation: OpsOperation; options?: OpsOptions };
+
+type RestoreScope = () => Promise<void>;
+
+type Recovery = {
+  reference: Required<
+    Pick<OpsOperationReference, "operation" | "options" | "operationId">
+  >;
+  reply: OpsOperationReply;
+  restoreScope?: RestoreScope;
+};
+
+type Phase =
+  | { kind: "intro" }
+  | { kind: "checking" }
+  | { kind: "review"; plan: OpsPlanApproval; resume: boolean }
+  | { kind: "running"; stage?: OpsServicePhase }
+  | { kind: "connecting" }
+  | { kind: "restoring" }
+  | { kind: "connect" }
+  | { kind: "connect_error"; error: unknown }
+  | { kind: "operation_error"; code: string }
+  | { kind: "recover"; recovery: Recovery }
+  | { kind: "complete"; restoreFailed?: boolean };
 
 const copy = {
   zh: {
-    title: "安装 PowerContext 服务",
-    description:
-      "PowerContext 将安装到系统默认位置，并自动启动服务、创建默认记忆空间和建立连接。",
+    intro:
+      "在此电脑上安装并运行 PowerContext。服务就绪后，Desktop 会打开默认记忆空间。",
+    review: "查看计划",
+    checking: "正在检查本机服务…",
+    running: "正在应用服务计划…",
+    connecting: "正在验证服务和默认记忆空间…",
+    connect: "验证并打开默认空间",
+    retryConnect: "重试连接",
+    close: "关闭",
+    closeDialog: "关闭弹窗",
+    background: "在后台继续",
+    readyToConnect: "服务正在运行。验证后打开默认记忆空间。",
     cancel: "取消",
-    deploy: "安装服务",
-    deploying: "正在安装…",
-    failed: "安装本机服务失败",
-    failedHint: "已自动重试 3 分钟。请处理以下问题后重试。",
-    retry: "重新安装",
-    close: "关闭弹窗",
+    success: "服务操作已完成",
+    restoring: "正在重新打开原记忆空间…",
+    restoreFailed: "原记忆空间暂未恢复。",
+    failure: "无法完成本机服务操作",
+    verifyFailure: "无法打开默认记忆空间",
+    recovery: "请先查看上次操作的结果，再决定是否继续。",
+    pending: "服务操作可能仍在进行。再次检查可查看当前结果。",
+    status: "检查操作状态",
+    resume: "查看恢复计划",
+    port: "服务端口",
+    portConflict: "该端口已被占用。请选择其他端口，或释放该端口后重试。",
+    unavailable: "当前版本或系统环境无法使用托管服务。你仍可连接已有服务。",
+    independent:
+      "检测到独立服务或有归属冲突的配置。请使用已有服务的地址建立连接。",
+    changed: "本机服务状态已变化。请重新查看计划。",
+    target: "服务地址",
+    version: "Server 版本",
+    data: "数据目录",
+    runtime: "运行时",
+    configuration: "配置文件",
+    login: "登录时启动",
+    enabled: "开启",
+    disabled: "关闭",
+    starts: "此操作可能启动服务。",
+    keepsData: "此操作会保留配置和记忆数据。",
+    removesRegistration:
+      "此操作将停止服务并移除系统注册。安装文件、配置和记忆数据会保留。",
+    startupChange: "更改登录启动设置时，正在运行的服务可能短暂中断。",
+    operation: {
+      install: "安装 PowerContext 服务",
+      start: "启动服务",
+      stop: "停止服务",
+      restart: "重启服务",
+      register: "注册本机服务",
+      remove_registration: "移除服务注册",
+      config_apply: "更改登录启动设置",
+      repair: "修复本机服务",
+    },
+    stage: {
+      accepted: "已接受服务计划…",
+      preparing: "正在下载并校验 Server 资源…",
+      prepared: "Server 资源已校验…",
+      publishing: "正在安装运行时…",
+      resources_published: "运行时已安装…",
+      configuration_prepared: "正在准备服务配置…",
+      configured: "服务配置已写入…",
+      registering: "正在注册系统服务…",
+      registration_dispatching: "正在等待系统服务管理器…",
+      service: "正在等待系统服务管理器…",
+      complete: "正在确认服务操作结果…",
+    },
   },
   en: {
-    title: "Install PowerContext service",
-    description:
-      "PowerContext will install in the system default location, start the service, create a default memory space, and connect it.",
+    intro:
+      "Install and run PowerContext on this computer. When the service is ready, Desktop opens the default memory space.",
+    review: "Review plan",
+    checking: "Checking the local service…",
+    running: "Applying the service plan…",
+    connecting: "Verifying the service and default memory space…",
+    connect: "Verify and open default space",
+    retryConnect: "Retry connection",
+    close: "Close",
+    closeDialog: "Close dialog",
+    background: "Continue in background",
+    readyToConnect:
+      "The service is running. Verify it to open the default memory space.",
     cancel: "Cancel",
-    deploy: "Install service",
-    deploying: "Installing…",
-    failed: "Could not deploy the local service",
-    failedHint:
-      "Automatic retries continued for 3 minutes. Resolve the issue below, then try again.",
-    retry: "Install again",
-    close: "Close dialog",
+    success: "Service operation complete",
+    restoring: "Reopening the previous memory space…",
+    restoreFailed: "Could not reopen the previous memory space.",
+    failure: "Could not complete the local service operation",
+    verifyFailure: "Could not open the default memory space",
+    recovery: "Check the result of the previous operation before continuing.",
+    pending:
+      "The service operation may still be running. Check again for its current status.",
+    status: "Check operation status",
+    resume: "Review recovery plan",
+    port: "Service port",
+    portConflict:
+      "This port is in use. Choose a different port or free the port and try again.",
+    unavailable:
+      "Managed service setup is unavailable in this build or system environment. You can connect to an existing service.",
+    independent:
+      "An independent service or conflicting configuration was found. Connect using the existing service address.",
+    changed: "The local service state changed. Review a fresh plan.",
+    target: "Service address",
+    version: "Server version",
+    data: "Data directory",
+    runtime: "Runtime",
+    configuration: "Configuration file",
+    login: "Start at login",
+    enabled: "On",
+    disabled: "Off",
+    starts: "This operation may start the service.",
+    keepsData: "This operation preserves configuration and memory data.",
+    removesRegistration:
+      "This stops the service and removes its system registration. The installed files, configuration and memory data are retained.",
+    startupChange:
+      "Changing the login startup setting may briefly interrupt a running service.",
+    operation: {
+      install: "Install PowerContext service",
+      start: "Start service",
+      stop: "Stop service",
+      restart: "Restart service",
+      register: "Register local service",
+      remove_registration: "Remove service registration",
+      config_apply: "Change login startup",
+      repair: "Repair local service",
+    },
+    stage: {
+      accepted: "Service plan accepted…",
+      preparing: "Downloading and verifying Server resources…",
+      prepared: "Server resources verified…",
+      publishing: "Installing the runtime…",
+      resources_published: "Runtime installed…",
+      configuration_prepared: "Preparing service configuration…",
+      configured: "Service configuration written…",
+      registering: "Registering the system service…",
+      registration_dispatching: "Waiting for the system service manager…",
+      service: "Waiting for the system service manager…",
+      complete: "Confirming the service operation result…",
+    },
   },
 } as const;
 
+function errorCode(error: unknown): string {
+  return typeof error === "string" && /^[a-z_]+$/.test(error)
+    ? error
+    : "operation_failed";
+}
+
+function outcomeCode(reply: {
+  error?: string;
+  bridgeError?: string;
+  outcome: string;
+}) {
+  return reply.error ?? reply.bridgeError ?? reply.outcome;
+}
+
+function canResume(reply: OpsOperationReply) {
+  return (
+    reply.status?.recoveryActions.includes("preflight") &&
+    ["interrupted", "finished"].includes(reply.status.executionState)
+  );
+}
+
 export function LocalServiceDeploymentDialog({
   language,
-  available,
-  run,
+  action,
+  open,
+  preview,
+  connectionPending,
+  getGeneration,
+  captureRestartRecovery,
+  connect,
+  onVerified,
+  returnFocus,
+  onServiceChanged,
   onClose,
-  onComplete,
+  onPreviewComplete,
 }: {
   language: Language;
-  available: boolean;
-  run: (signal: AbortSignal) => Promise<void>;
-  onClose: () => void;
-  onComplete: () => void;
+  action: LocalServiceAction;
+  open: boolean;
+  preview: boolean;
+  connectionPending: boolean;
+  getGeneration: () => number | undefined;
+  captureRestartRecovery?: (endpoint: string) => RestoreScope | undefined;
+  connect: (
+    generation: number,
+    installationOperationId?: string,
+  ) => Promise<void>;
+  onVerified: () => void;
+  returnFocus?: () => HTMLElement | null;
+  onServiceChanged: () => void;
+  onClose: (pending: boolean) => void;
+  onPreviewComplete: () => void;
 }) {
   const t = copy[language];
-  const [phase, setPhase] = useState<"idle" | "running" | "failed">("idle");
-  const [reason, setReason] = useState("");
-  const controllerRef = useRef<AbortController | null>(null);
-  const retryTimerRef = useRef<number | null>(null);
+  const setup = action.kind === "setup";
+  const [phase, setPhase] = useState<Phase>({ kind: "intro" });
+  const [port, setPort] = useState("8000");
+  const mounted = useRef(false);
+  const visible = useRef(open);
+  const statusRef = useRef<HTMLParagraphElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
+  const wasBusy = useRef(false);
+  const canContinueInBackground =
+    phase.kind === "running" ||
+    phase.kind === "connecting" ||
+    phase.kind === "restoring";
+  const busy = phase.kind === "checking" || canContinueInBackground;
+  const progress =
+    phase.kind === "checking"
+      ? t.checking
+      : phase.kind === "connecting"
+        ? t.connecting
+        : phase.kind === "restoring"
+          ? t.restoring
+          : phase.kind === "running"
+            ? phase.stage
+              ? t.stage[phase.stage]
+              : t.running
+            : null;
 
-  function clearAttempt() {
-    controllerRef.current?.abort();
-    controllerRef.current = null;
-    if (retryTimerRef.current !== null) {
-      window.clearTimeout(retryTimerRef.current);
-      retryTimerRef.current = null;
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    visible.current = open;
+    if (open && busy) statusRef.current?.focus();
+    else if (open && wasBusy.current) closeRef.current?.focus();
+    wasBusy.current = busy;
+  }, [open, busy]);
+
+  function fail(code: string) {
+    setPhase({ kind: "operation_error", code });
+  }
+
+  function showPlan(reply: OpsPreflightReply, resume = false) {
+    if (!mounted.current) return;
+    if (reply.outcome === "succeeded" && reply.approval) {
+      setPhase({
+        kind: "review",
+        plan: reply.approval,
+        resume,
+      });
+    } else {
+      fail(outcomeCode(reply));
     }
   }
 
-  useEffect(() => clearAttempt, []);
-
-  function close() {
-    clearAttempt();
-    onClose();
+  async function prepare(input: OpsPreflightInput) {
+    showPlan(await opsApi.preflight(input), !!input.resume);
   }
 
-  function start() {
-    if (!available) return;
-    clearAttempt();
-    const controller = new AbortController();
-    controllerRef.current = controller;
-    const deadline = Date.now() + RETRY_WINDOW_MS;
-    setPhase("running");
-    setReason("");
+  async function verify(
+    expectedGeneration: number | undefined,
+    installationOperationId?: string,
+  ) {
+    if (expectedGeneration === undefined) {
+      setPhase({ kind: "connect_error", error: { code: "stale_context" } });
+      return;
+    }
+    setPhase({ kind: "connecting" });
+    try {
+      await connect(expectedGeneration, installationOperationId);
+      if (!mounted.current) return;
+      if (visible.current) onVerified();
+      else setPhase({ kind: "complete" });
+    } catch (error) {
+      if (mounted.current) setPhase({ kind: "connect_error", error });
+    }
+  }
 
-    const attempt = async () => {
-      try {
-        await run(controller.signal);
-        if (controller.signal.aborted) return;
-        clearAttempt();
-        onComplete();
-      } catch (error) {
-        if (controller.signal.aborted) return;
-        const message =
-          error instanceof Error && error.message.trim()
-            ? error.message
-            : language === "zh"
-              ? "无法完成本机服务安装。"
-              : "The local service installation could not be completed.";
-        if (Date.now() < deadline) {
-          retryTimerRef.current = window.setTimeout(
-            () => void attempt(),
-            RETRY_INTERVAL_MS,
-          );
-          return;
-        }
-        controllerRef.current = null;
-        setReason(message);
-        setPhase("failed");
+  async function checkPrevious(
+    reference: Recovery["reference"],
+    restoreScope?: RestoreScope,
+  ) {
+    const reply = await opsApi.operationStatus({
+      operationId: reference.operationId,
+    });
+    if (!mounted.current) return "closed";
+    if (reply.outcome === "succeeded") return "succeeded";
+    if (reply.error === "operation_missing") return "missing";
+    setPhase({ kind: "recover", recovery: { reference, reply, restoreScope } });
+    return "unresolved";
+  }
+
+  async function review() {
+    if (preview) {
+      onPreviewComplete();
+      return;
+    }
+    setPhase({ kind: "checking" });
+    try {
+      const refs = await opsApi.references();
+      if (!mounted.current) return;
+      if (!refs.bindingAvailable) {
+        fail("unavailable");
+        return;
       }
-    };
+      const latest = refs.operations
+        .filter((entry) => entry.bindingStatus === "current")
+        .at(-1);
+      if (
+        latest?.operation &&
+        latest.options &&
+        (setup
+          ? ["install", "register", "start", "repair"].includes(
+              latest.operation,
+            )
+          : latest.operation === action.operation)
+      ) {
+        const result = await checkPrevious({
+          ...latest,
+          operation: latest.operation,
+          options: latest.options,
+        });
+        if (result === "unresolved") return;
+      }
+      if (!mounted.current) return;
+      if (!setup) {
+        await prepare({
+          operation: action.operation,
+          options: action.options ?? {},
+        });
+        return;
+      }
+      const installRequest: OpsPreflightInput = {
+        operation: "install",
+        options: { httpPort: Number(port) },
+      };
+      // An install plan already identifies a fresh target. Read detailed
+      // service state only when reconnecting or recovering an installation.
+      const initialPlan = latest
+        ? undefined
+        : await opsApi.preflight(installRequest);
+      if (!mounted.current) return;
+      if (
+        initialPlan?.approval?.installation?.classification === "missing" ||
+        initialPlan?.bridgeError
+      ) {
+        showPlan(initialPlan);
+        return;
+      }
+      const inspected = await opsApi.inspect();
+      if (!mounted.current) return;
+      const service = inspected.components;
+      if (inspected.outcome !== "succeeded" || !service) {
+        fail(outcomeCode(inspected));
+        return;
+      }
+      if (
+        service.support !== "supported" ||
+        !service.resourceId ||
+        service.installationObservation
+      ) {
+        fail("unavailable");
+        return;
+      }
+      if (service.installationId && service.registration === "installed") {
+        if (
+          service.managerOwnership === "owned" &&
+          service.manager === "active" &&
+          service.liveness === "live"
+        ) {
+          setPhase({ kind: "connect" });
+        } else {
+          await prepare({ operation: "start", options: {} });
+        }
+      } else if (
+        service.installationId &&
+        service.resources === "present" &&
+        service.configuration === "valid"
+      ) {
+        await prepare({ operation: "register", options: {} });
+      } else if (initialPlan) {
+        showPlan(initialPlan);
+      } else {
+        await prepare(installRequest);
+      }
+    } catch (error) {
+      if (mounted.current) fail(errorCode(error));
+    }
+  }
 
-    void attempt();
+  async function recover(recovery: Recovery, resume: boolean) {
+    setPhase({ kind: "checking" });
+    try {
+      const { reference, reply } = recovery;
+      if (resume && canResume(reply) && reply.status) {
+        await prepare({
+          operation: reference.operation,
+          options: reference.options,
+          resume: {
+            operationId: reference.operationId,
+            expectedAttempt: reply.status.attempt,
+          },
+        });
+      } else {
+        const result = await checkPrevious(reference, recovery.restoreScope);
+        if (!mounted.current || result === "unresolved") return;
+        onServiceChanged();
+        if (result === "succeeded" && !setup) {
+          await completeOperation(recovery.restoreScope);
+        } else {
+          setPhase({ kind: result === "missing" ? "intro" : "connect" });
+        }
+      }
+    } catch (error) {
+      if (mounted.current) fail(errorCode(error));
+    }
+  }
+
+  async function completeOperation(restoreScope?: RestoreScope) {
+    let restoreFailed = false;
+    if (restoreScope) {
+      setPhase({ kind: "restoring" });
+      try {
+        await restoreScope();
+      } catch {
+        restoreFailed = true;
+      }
+    }
+    if (mounted.current) setPhase({ kind: "complete", restoreFailed });
+  }
+
+  async function apply(plan: OpsPlanApproval, resume: boolean) {
+    const generation = getGeneration();
+    const restoreScope =
+      plan.operation === "restart" && plan.target.endpoint
+        ? captureRestartRecovery?.(plan.target.endpoint)
+        : undefined;
+    setPhase({ kind: "running" });
+    let unlisten: (() => void) | undefined;
+    try {
+      unlisten = await subscribeOpsProgress((event) => {
+        if (mounted.current && event.approvalId === plan.approvalId) {
+          setPhase((current) =>
+            current.kind === "running"
+              ? { kind: "running", stage: event.phase ?? undefined }
+              : current,
+          );
+        }
+      });
+      if (!mounted.current) return;
+      const input = { approvalId: plan.approvalId, planId: plan.planId };
+      const reply = await (resume ? opsApi.resume(input) : opsApi.apply(input));
+      if (!mounted.current) return;
+      onServiceChanged();
+      if (reply.outcome === "succeeded") {
+        if (!setup) await completeOperation(restoreScope);
+        else if (visible.current)
+          await verify(
+            generation,
+            plan.operation === "install" ? reply.operationId : undefined,
+          );
+        else setPhase({ kind: "connect" });
+      } else if (reply.outcome === "rejected") {
+        fail(outcomeCode(reply));
+      } else {
+        setPhase({
+          kind: "recover",
+          recovery: {
+            reference: {
+              operationId: reply.operationId,
+              operation: plan.operation,
+              options: plan.options,
+            },
+            reply,
+            restoreScope,
+          },
+        });
+      }
+    } catch (error) {
+      if (mounted.current) fail(errorCode(error));
+    } finally {
+      unlisten?.();
+    }
+  }
+
+  const plan = phase.kind === "review" ? phase.plan : null;
+  const operation = plan?.operation ?? (setup ? "install" : action.operation);
+  const title = t.operation[setup ? "install" : action.operation];
+  const failureCode = phase.kind === "operation_error" ? phase.code : null;
+  const failureHint =
+    failureCode === "port_conflict"
+      ? t.portConflict
+      : failureCode === "unavailable" ||
+          failureCode === "unsupported_platform" ||
+          failureCode === "managed_installation_unavailable"
+        ? t.unavailable
+        : failureCode === "existing_independent" ||
+            failureCode === "ownership_conflict"
+          ? t.independent
+          : failureCode === "stale_approval" || failureCode === "plan_stale"
+            ? t.changed
+            : null;
+  const reviewButton =
+    phase.kind === "intro" || phase.kind === "operation_error";
+  const validPort =
+    /^\d+$/.test(port) && Number(port) > 0 && Number(port) <= 65535;
+  const disabledByConnection = setup && connectionPending;
+  function close() {
+    visible.current = false;
+    onClose(canContinueInBackground);
   }
 
   return (
-    <Dialog open onOpenChange={(open) => !open && close()}>
-      <DialogContent aria-label={t.title}>
+    <Dialog open={open} onOpenChange={(next) => !next && close()}>
+      <DialogContent aria-describedby={undefined} returnFocus={returnFocus}>
         <DialogHeader>
-          <DialogTitle>{t.title}</DialogTitle>
-          <DialogCloseButton label={t.close} />
+          <DialogTitle>{title}</DialogTitle>
+          <DialogCloseButton label={t.closeDialog} />
         </DialogHeader>
         <DialogBody className="local-deployment-content">
-          {!available ? (
-            <p>
-              {language === "zh"
-                ? "当前版本暂不支持从 Desktop 安装本机服务。"
-                : "Installing a local service from Desktop is unavailable in this build."}
+          {setup && phase.kind === "intro" && (
+            <DialogDescription>{t.intro}</DialogDescription>
+          )}
+          {reviewButton &&
+            setup &&
+            !preview &&
+            (phase.kind === "intro" || failureCode === "port_conflict") && (
+              <label className="grid gap-1">
+                {t.port}
+                <Input
+                  type="number"
+                  value={port}
+                  min={1}
+                  max={65535}
+                  onChange={(event) => setPort(event.target.value)}
+                />
+              </label>
+            )}
+          {plan && (
+            <>
+              <dl className="grid gap-2">
+                {[
+                  [t.version, plan.target.packageVersion],
+                  [t.target, plan.target.endpoint],
+                  [t.data, plan.target.dataDir],
+                  [t.runtime, plan.target.pythonExecutable],
+                  [t.configuration, plan.target.envFile],
+                  [t.login, plan.target.startOnLogin ? t.enabled : t.disabled],
+                ].map(
+                  ([label, value]) =>
+                    value && (
+                      <div key={label} className="grid gap-1">
+                        <dt className="text-muted-foreground">{label}</dt>
+                        <dd className="break-all">{value}</dd>
+                      </div>
+                    ),
+                )}
+              </dl>
+              <p>
+                {operation === "remove_registration"
+                  ? t.removesRegistration
+                  : operation === "config_apply"
+                    ? t.startupChange
+                    : plan.effects.mayStart
+                      ? t.starts
+                      : t.keepsData}
+              </p>
+            </>
+          )}
+          {progress && (
+            <p
+              role="status"
+              ref={statusRef}
+              tabIndex={-1}
+              className="flex items-center gap-2"
+            >
+              <LoaderCircle
+                className="size-4 motion-safe:animate-spin"
+                aria-hidden="true"
+              />
+              {progress}
             </p>
-          ) : phase === "failed" ? (
-            <PageFeedback compact kind="error" title={t.failed}>
-              <p>{t.failedHint}</p>
-              <p>{reason}</p>
+          )}
+          {phase.kind === "connect" && <p>{t.readyToConnect}</p>}
+          {phase.kind === "complete" && (
+            <>
+              <p role="status">{t.success}</p>
+              {phase.restoreFailed && (
+                <PageFeedback compact kind="warning" title={t.restoreFailed} />
+              )}
+            </>
+          )}
+          {phase.kind === "connect_error" && (
+            <ErrorFeedback
+              error={phase.error}
+              title={t.verifyFailure}
+              language={language}
+            />
+          )}
+          {failureCode && (
+            <PageFeedback compact kind="error" title={t.failure}>
+              {failureHint && <p>{failureHint}</p>}
+              <p>{failureCode}</p>
             </PageFeedback>
-          ) : (
-            <p>{t.description}</p>
+          )}
+          {phase.kind === "recover" && (
+            <PageFeedback compact kind="error" title={t.recovery}>
+              <p>
+                {phase.recovery.reply.status?.executionState === "unknown"
+                  ? t.pending
+                  : outcomeCode(phase.recovery.reply)}
+              </p>
+            </PageFeedback>
           )}
         </DialogBody>
         <DialogFooter>
-          <Button variant="outline" onClick={close}>
-            {t.cancel}
+          <Button ref={closeRef} variant="outline" onClick={close}>
+            {canContinueInBackground
+              ? t.background
+              : phase.kind === "intro" || phase.kind === "checking" || plan
+                ? t.cancel
+                : t.close}
           </Button>
-          <Button disabled={!available || phase === "running"} onClick={start}>
-            {phase === "running" && (
-              <LoaderCircle
-                className="motion-safe:animate-spin motion-reduce:animate-none"
-                aria-hidden="true"
-              />
-            )}
-            {phase === "running"
-              ? t.deploying
-              : phase === "failed"
-                ? t.retry
-                : t.deploy}
-          </Button>
+          {reviewButton && (
+            <Button
+              disabled={disabledByConnection || !validPort}
+              onClick={() => void review()}
+            >
+              {preview ? title : t.review}
+            </Button>
+          )}
+          {plan && (
+            <Button
+              variant={
+                operation === "remove_registration" ? "destructive" : "default"
+              }
+              disabled={disabledByConnection}
+              onClick={() =>
+                void apply(plan, phase.kind === "review" && phase.resume)
+              }
+            >
+              {t.operation[operation]}
+            </Button>
+          )}
+          {(phase.kind === "connect" || phase.kind === "connect_error") && (
+            <Button
+              disabled={disabledByConnection}
+              onClick={() => void verify(getGeneration())}
+            >
+              {phase.kind === "connect" ? t.connect : t.retryConnect}
+            </Button>
+          )}
+          {phase.kind === "recover" && (
+            <>
+              <Button
+                variant="outline"
+                onClick={() => void recover(phase.recovery, false)}
+              >
+                {t.status}
+              </Button>
+              {canResume(phase.recovery.reply) && (
+                <Button
+                  disabled={disabledByConnection}
+                  onClick={() => void recover(phase.recovery, true)}
+                >
+                  {t.resume}
+                </Button>
+              )}
+            </>
+          )}
         </DialogFooter>
       </DialogContent>
     </Dialog>

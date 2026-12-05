@@ -31,7 +31,7 @@ from tests.test_ops_resources import _archive, _spec
 _ROOT = Path(__file__).resolve().parents[1]
 
 
-def fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, str, Path]:
+def fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, platform: str = "macos") -> tuple[Path, str, Path]:
     root = tmp_path / "producer"
     (root / "server").mkdir(parents=True)
     (root / "ops/runtime").mkdir(parents=True)
@@ -45,7 +45,7 @@ def fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, str,
         "format_version": 1,
         "python_version": "3.13.0",
         "requirements_sha256": "d" * 64,
-        "platform": "win32",
+        "platform": "win32" if platform == "windows" else "darwin",
         "architecture": "amd64",
         "python_relative": "runtime/python.exe",
         "arguments": ["-I", "-S", "-B", "entry.py"],
@@ -55,7 +55,7 @@ def fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, str,
     (root / "ops/bundle.json").write_bytes(json_bytes(manifest))
     archive = _archive()
     (root / "server/server.tar.gz").write_bytes(archive)
-    spec = _spec(archive, source_refs=["git+https://github.com/oceanbase/powercontext@" + "a" * 40])
+    spec = _spec(archive, platform=platform, source_refs=["git+https://github.com/oceanbase/powercontext@" + "a" * 40])
     (root / "server/catalog.json").write_bytes(
         json_bytes({"format_version": 1, "resources": [spec.model_dump(mode="json")]})
     )
@@ -70,6 +70,11 @@ def fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, str,
             "ops_bundle_manifest_sha256": digest(root / "ops/bundle.json"),
         },
     }
+    if platform == "windows":
+        ops_archive = root / "ops.tar.gz"
+        ops_files = {f["path"]: (root / "ops" / f["path"]).read_bytes() for f in inventory(root / "ops")}
+        ops_archive.write_bytes(_archive(ops_files, archive_format="tar.gz"))
+        candidate["binding"]["ops_archive_sha256"] = digest(ops_archive)
     (root / "candidate.json").write_bytes(json_bytes(candidate))
     repo = tmp_path / "repository"
     for folder in ("connections", "transport"):
@@ -185,34 +190,50 @@ def test_tauri_cli_bundles_the_complete_helper_inventory(tmp_path: Path, monkeyp
     assert (bundle / "server/catalog.json").read_bytes() == (output / "server/catalog.json").read_bytes()
 
 
-def test_product_staging_preserves_ops_and_pins_the_download(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    inputs = fixture(tmp_path, monkeypatch)
+@pytest.mark.parametrize("platform", ["macos", "windows"])
+def test_product_staging_preserves_ops_and_pins_the_download(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, platform: str
+) -> None:
+    inputs = fixture(tmp_path, monkeypatch, platform=platform)
     run(inputs)
     root, _, output = inputs
-    assert inventory(output / "ops") == inventory(root / "ops")
     provision = json.loads((output / "ops-provision.json").read_bytes())
     assert provision["catalog_sha256"] == digest(output / "server/catalog.json")
     catalog = json.loads((output / "server/catalog.json").read_bytes())
     assert catalog["resources"][0]["qualification_ref"] == "qualified"
+    assert catalog["resources"][0]["source_refs"] == [
+        "git+https://github.com/oceanbase/powercontext@" + "a" * 40,
+        "wheel-sha256:" + "b" * 64,
+    ]
     assert catalog["resources"][0]["url"] == "https://downloads.powercontext.org/server.tar.gz"
     config = json.loads((output / "tauri.product.conf.json").read_bytes())
     assert config["version"] == "1.2.3"
     assert config["identifier"] == "com.powercontext.desktop"
-    assert config["bundle"]["resources"][str(output / "ops")] == "ops/"
+    if platform == "windows":
+        assert provision["bundle_archive_sha256"] == digest(root / "ops.tar.gz") == digest(output / "ops.tar.gz")
+        assert config["bundle"]["resources"][str(output / "ops.tar.gz")] == "ops.tar.gz"
+        assert config["bundle"]["windows"]["nsis"]["installerHooks"].endswith("managed-ops.nsh")
+        assert not (output / "ops").exists()
+    else:
+        assert inventory(output / "ops") == inventory(root / "ops")
+        assert config["bundle"]["resources"][str(output / "ops")] == "ops/"
     with pytest.raises(ValueError, match="output already exists"):
         run(inputs)
-    assert inventory(output / "ops") == inventory(root / "ops")
 
 
-@pytest.mark.parametrize("damage", ["ops", "archive", "catalog", "qualification", "url", "link"])
+@pytest.mark.parametrize("damage", ["ops", "ops_archive", "archive", "catalog", "qualification", "url", "link"])
 def test_product_staging_rejects_invalid_inputs_without_publishing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damage: str
 ) -> None:
-    inputs = fixture(tmp_path, monkeypatch)
+    inputs = fixture(tmp_path, monkeypatch, platform="windows" if damage == "ops_archive" else "macos")
     root, _, output = inputs
     changes = {}
+    message = None
     if damage == "ops":
         (root / "ops/entry.py").write_text("changed")
+    elif damage == "ops_archive":
+        (root / "ops.tar.gz").write_bytes(b"changed")
+        message = "Ops archive digest mismatch"
     elif damage == "archive":
         (root / "server/server.tar.gz").write_bytes(b"changed")
     elif damage == "catalog":
@@ -226,7 +247,7 @@ def test_product_staging_rejects_invalid_inputs_without_publishing(
             (root / "ops/alias").symlink_to("entry.py")
         except OSError:
             pytest.skip("symlink creation unavailable on this host")
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=message):
         run(inputs, **changes)
     assert not output.exists()
 

@@ -34,7 +34,6 @@ from uuid import UUID, uuid4
 
 from powercontext.env_file import environment_context
 from powercontext.paths import POWERCONTEXT_HOME_ENV, powercontext_data_dir
-from powercontext.server.configuration import ServerConfigurationError, server_settings_context
 from powercontext.service.adapters import NativeServiceAdapter, native_service_adapter
 from powercontext.service.adapters.base import atomic_write, definition_state, service_python_executable
 from powercontext.service.environment import (
@@ -444,6 +443,9 @@ class ServiceController:
             self._adapter.suspend(self.maintenance_path)
             self._adapter.stop()
             self._require_stopped(registration.definition)
+            # Preserve the recovery information carried by migration failures.
+            if record == {"phase": "start_failed"}:
+                self._write_maintenance_record({"phase": "manual_stopped"})
         return self.status()
 
     def restart(self) -> ServiceStatus:
@@ -1003,6 +1005,8 @@ class ServiceController:
         self, env_file: Path | None = None, *, start_on_login: bool = True, observability: bool = False
     ) -> ServiceDefinition:
         """Validate and describe the target definition without writing or starting it."""
+        from powercontext.server.configuration import ServerConfigurationError, server_settings_context
+
         try:
             loaded_env = load_protected_environment_file(env_file) if env_file is not None else None
         except ProtectedEnvironmentFileError as error:

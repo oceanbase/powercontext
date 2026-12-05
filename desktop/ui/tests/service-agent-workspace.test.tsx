@@ -33,6 +33,7 @@ import {
 } from "../src/app/preview-data";
 import { buildServiceAgentWorkspaceModel } from "../src/app/service-agent-model";
 import { desktopApi } from "../src/shared/ipc";
+import { opsApi } from "../src/shared/ops";
 
 afterEach(cleanup);
 
@@ -184,35 +185,86 @@ test("shows onboarding in the disconnected development preview", () => {
   expect(screen.queryByText("暂无本机服务")).toBeNull();
 });
 
-test("explains unavailable native local service installation from onboarding", async () => {
+test("opens the local setup from native onboarding", async () => {
   const user = userEvent.setup();
+  const openSetup = vi.fn();
   render(
     <ServiceAgentWorkspace
       state={{ ...state, profiles: [] }}
       language="zh"
       onState={vi.fn()}
+      onDeployLocal={openSetup}
       onOpenExistingServer={vi.fn()}
     />,
   );
 
-  expect(
-    screen.getByRole("heading", { name: "暂无可用的服务与 Agent" }),
-  ).toBeTruthy();
-  expect(screen.queryByText("运行中")).toBeNull();
-
   await user.click(screen.getByRole("button", { name: "安装服务" }));
+  expect(openSetup).toHaveBeenCalledOnce();
+  expect(screen.queryByText("运行中")).toBeNull();
+});
 
-  const deployDialog = screen.getByRole("dialog", {
-    name: "安装 PowerContext 服务",
+test("keeps local installation and native process actions separate from a remote connection", async () => {
+  const user = userEvent.setup();
+  const inspect = vi.spyOn(opsApi, "inspect").mockResolvedValue({
+    outcome: "succeeded",
+    components: {
+      resourceId: "managed-runtime",
+      registration: "not_installed",
+    },
   });
-  expect(
-    within(deployDialog).getByText(/暂不支持从 Desktop 安装本机服务/),
-  ).toBeTruthy();
-  expect(
-    within(deployDialog)
-      .getByRole("button", { name: "安装服务" })
-      .hasAttribute("disabled"),
-  ).toBe(true);
+  const references = vi.spyOn(opsApi, "references").mockResolvedValue({
+    bindingAvailable: true,
+    loginStartChoice: false,
+    operations: [],
+  });
+  const openSetup = vi.fn();
+  const onServiceOperation = vi.fn();
+  const props = {
+    state,
+    language: "en" as const,
+    onState: vi.fn(),
+    onDeployLocal: openSetup,
+    onOpenExistingServer: vi.fn(),
+    onServiceOperation,
+  };
+  const workspace = render(<ServiceAgentWorkspace {...props} />);
+  await user.click(screen.getByRole("button", { name: "More actions" }));
+  expect(screen.queryByRole("menuitem", { name: "Stop service" })).toBeNull();
+  await user.keyboard("{Escape}");
+  await user.click(screen.getByRole("button", { name: "Install service" }));
+  expect(openSetup).toHaveBeenCalledOnce();
+
+  inspect.mockResolvedValue({
+    outcome: "succeeded",
+    components: {
+      resourceId: "managed-runtime",
+      installationId: "managed-installation",
+      support: "supported",
+      registration: "installed",
+      definition: "current",
+      managerOwnership: "owned",
+      manager: "active",
+      liveness: "live",
+      configuration: "valid",
+      resources: "present",
+      endpoint: "http://127.0.0.1:8000",
+    },
+  });
+  workspace.rerender(
+    <ServiceAgentWorkspace {...props} localServiceRevision={1} />,
+  );
+  const localCard = screen.getByRole("region", { name: "Local service" });
+  expect(await within(localCard).findByText("Running")).toBeTruthy();
+  await user.click(
+    within(localCard).getByRole("button", { name: "More actions" }),
+  );
+  await user.click(screen.getByRole("menuitem", { name: "Stop service" }));
+  expect(onServiceOperation).toHaveBeenCalledExactlyOnceWith({
+    kind: "operation",
+    operation: "stop",
+  });
+  inspect.mockRestore();
+  references.mockRestore();
 });
 
 test("keeps all service content visible without collapse controls", async () => {

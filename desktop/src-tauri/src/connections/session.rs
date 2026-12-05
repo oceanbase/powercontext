@@ -537,7 +537,12 @@ impl ConnectionManager {
             };
             // A failed recheck must not expose a previously verified report.
             inner.reports.remove(id);
-            if use_as_active {
+            let local_handoff_keeps_other_context = local_version.is_some()
+                && inner
+                    .active
+                    .as_ref()
+                    .is_some_and(|active| active.view.connection_id != id);
+            if use_as_active && !local_handoff_keeps_other_context {
                 inner.active = None;
                 self.invalidate(&mut inner)?;
             }
@@ -718,15 +723,20 @@ impl ConnectionManager {
                 Self::cancellable(&mut cancelled, async {
                     self.identity_unchanged(&api, &identity, Some(server_id.as_str()), generation)
                         .await?;
-                    report.readiness = api.readiness().await.into();
+                    let readiness = api.readiness().await;
+                    self.identity_unchanged(&api, &identity, Some(server_id.as_str()), generation)
+                        .await?;
+                    let readiness = readiness?;
+                    if readiness.status == ReadinessStatus::NotReady {
+                        return Err(SafeError::RuntimeNotReady.into());
+                    }
+                    report.readiness = Ok(readiness).into();
                     report.readiness_checked_at = Some(
                         std::time::SystemTime::now()
                             .duration_since(std::time::UNIX_EPOCH)
                             .unwrap_or_default()
                             .as_secs(),
                     );
-                    self.identity_unchanged(&api, &identity, Some(server_id.as_str()), generation)
-                        .await?;
                     let default = api.default_scope().await?;
                     self.identity_unchanged(&api, &identity, Some(server_id.as_str()), generation)
                         .await?;
