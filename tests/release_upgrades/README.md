@@ -96,7 +96,10 @@ owned-descendant cleanup remain unchanged. Wall time depends on the slowest case
 not the sum of twelve cases. This increases concurrent runner use and does not promise a fixed speedup.
 
 The runner creates separate source/target environments, installs the exact published source package and the built
-target wheel, pins both seekDB environments to the `pylibseekdb` version in the checkout's `uv.lock`, verifies their versions, then executes the reviewed suite in an isolated working directory. Repository
+target wheel. Historical source environments apply `compatibility-constraints.txt` for known upstream dependency
+incompatibilities that cannot be corrected in already-published wheel metadata; the source artifact and hash remain
+unchanged. The current Server wheel declares its compatible dependency range in package metadata. The runner
+pins both seekDB environments to the `pylibseekdb` version in the checkout's `uv.lock`, verifies their versions, then executes the reviewed suite in an isolated working directory. Repository
 pytest configuration and deployment environment variables are excluded. The suite must exercise those installed
 processes, not import the current checkout's runtime in place of either version. Use `-I` when invoking their Python.
 

@@ -15,14 +15,17 @@
 from __future__ import annotations
 
 import asyncio
+import multiprocessing
 import os
 import signal
+import socket
 import sys
 import threading
 import time
 from contextlib import suppress
 from pathlib import Path
 from typing import Any, cast
+from unittest.mock import Mock
 
 import pytest
 
@@ -41,12 +44,14 @@ from powercontext.builtin.runtime.artifact_processing import (
     ArtifactProcessingWorkerOutcome,
     SpawnArtifactProcessingWorkerLauncher,
 )
+from powercontext.builtin.runtime.processing_contracts import WorkerEntrypoint
 
 BINDING = "topic-memory-source-window"
 SPAWN_STARTUP_TIMEOUT_SECONDS = 60.0
 # Completion includes cold imports and natural exit, before any ready-state fault boundary.
 SPAWN_COMPLETION_TIMEOUT_SECONDS = 60.0
 SPAWN_TEST_TIMEOUT_SECONDS = 10.0
+_LARGE_REPORT = ArtifactProcessingWorkerCompletion(held_count=1, hold_codes=("x" * (1024 * 1024),))
 
 
 async def _request(database: AsyncDatabase, scope_id: str) -> None:
@@ -55,8 +60,8 @@ async def _request(database: AsyncDatabase, scope_id: str) -> None:
 
 
 class _CapturingSpawnLauncher:
-    def __init__(self) -> None:
-        self._launcher = SpawnArtifactProcessingWorkerLauncher(_ignore_sigterm)
+    def __init__(self, entrypoint: WorkerEntrypoint | None = None) -> None:
+        self._launcher = SpawnArtifactProcessingWorkerLauncher(entrypoint or _ignore_sigterm)
         self.assignment: ArtifactProcessingWorkAssignment | None = None
         self.process_pid: int | None = None
         self.started = asyncio.Event()
@@ -71,6 +76,14 @@ class _CapturingSpawnLauncher:
 
 def _spawn_success(_assignment: ArtifactProcessingWorkAssignment) -> ArtifactProcessingWorkerCompletion:
     return ArtifactProcessingWorkerCompletion(ArtifactProcessingWorkerOutcome.SUCCEEDED)
+
+
+def _spawn_large_report(_assignment: ArtifactProcessingWorkAssignment) -> ArtifactProcessingWorkerCompletion:
+    return _LARGE_REPORT
+
+
+def _spawn_crash(_assignment: ArtifactProcessingWorkAssignment) -> ArtifactProcessingWorkerCompletion:
+    os._exit(1)
 
 
 def _ignore_sigterm(assignment: ArtifactProcessingWorkAssignment) -> ArtifactProcessingWorkerCompletion:
@@ -177,7 +190,15 @@ async def _wait_until(predicate, *, timeout_seconds: float = 3.0) -> None:
             await asyncio.sleep(0.01)
 
 
-def test_spawn_launcher_runs_a_real_child_process() -> None:
+@pytest.mark.parametrize(
+    "entrypoint, expected",
+    [
+        (_spawn_success, ArtifactProcessingWorkerCompletion()),
+        (_spawn_large_report, _LARGE_REPORT),
+    ],
+    ids=["success", "report-larger-than-pipe"],
+)
+def test_spawn_launcher_runs_a_real_child_process(entrypoint, expected) -> None:
     async def scenario() -> None:
         assignment = ArtifactProcessingWorkAssignment(
             binding_name=BINDING,
@@ -192,14 +213,242 @@ def test_spawn_launcher_runs_a_real_child_process() -> None:
             ),
             worker_id="00000000-0000-4000-8000-000000000001",
         )
-        handle = await SpawnArtifactProcessingWorkerLauncher(_spawn_success).start(assignment)
+        handle = await SpawnArtifactProcessingWorkerLauncher(entrypoint).start(assignment)
+        child_pid = cast(Any, handle)._process.pid
+        assert child_pid is not None
         try:
-            assert (
-                await asyncio.wait_for(handle.wait(), timeout=SPAWN_COMPLETION_TIMEOUT_SECONDS)
-                == ArtifactProcessingWorkerCompletion()
-            )
+            async with asyncio.timeout(SPAWN_COMPLETION_TIMEOUT_SECONDS):
+                assert await handle.wait() == expected
+            _assert_child_reaped(child_pid)
         finally:
             await handle.terminate()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("finished_frame", [False, True], ids=["incomplete", "buffered-completion"])
+def test_wait_drains_only_briefly_after_child_exit(monkeypatch, finished_frame) -> None:
+    async def scenario() -> None:
+        joined = asyncio.Event()
+        decode_threads = []
+        loop = asyncio.get_running_loop()
+        process = Mock(name="process")
+        process.name = "worker-result-test"
+        process.join.side_effect = lambda: loop.call_soon_threadsafe(joined.set)
+        receiver = Mock(spec=socket.socket)
+        frame = asyncio.Event()
+        completion = ArtifactProcessingWorkerCompletion()
+
+        async def read_result(channel) -> bytearray:
+            assert channel is receiver
+            await frame.wait()
+            return bytearray(b"report")
+
+        def decode_result(payload: bytearray) -> ArtifactProcessingWorkerCompletion:
+            assert payload == b"report"
+            decode_threads.append(threading.current_thread())
+            return completion
+
+        monkeypatch.setattr(artifact_processing_module, "_read_worker_result", read_result)
+        monkeypatch.setattr(artifact_processing_module, "_decode_worker_result", decode_result)
+        monkeypatch.setattr(artifact_processing_module, "_POST_EXIT_RESULT_DRAIN_SECONDS", 0.2)
+        handle = artifact_processing_module._SpawnedWorkerHandle(process, receiver)
+        waiter = asyncio.create_task(handle.wait())
+        try:
+            await asyncio.wait_for(joined.wait(), timeout=SPAWN_TEST_TIMEOUT_SECONDS)
+            if finished_frame:
+                await asyncio.shield(handle._start_join())
+                frame.set()
+                assert await asyncio.wait_for(waiter, timeout=SPAWN_TEST_TIMEOUT_SECONDS) == completion
+                assert len(decode_threads) == 1
+                assert decode_threads[0] is not threading.current_thread()
+            else:
+                with pytest.raises(artifact_processing_module._WorkerExecutionError) as raised:
+                    await asyncio.wait_for(waiter, timeout=SPAWN_TEST_TIMEOUT_SECONDS)
+                assert raised.value.failure.error_code == "worker_crash"
+                assert not decode_threads
+                assert handle._result_future is not None and handle._result_future.cancelled()
+            receiver.close.assert_called_once()
+            process.close.assert_called_once()
+        finally:
+            if not waiter.done():
+                waiter.cancel()
+                with suppress(asyncio.CancelledError):
+                    await waiter
+            process.is_alive.return_value = False
+            await handle.terminate()
+
+    asyncio.run(scenario())
+
+
+def test_worker_socket_pair_verifies_both_endpoints() -> None:
+    receiver, sender = Mock(spec=socket.socket), Mock(spec=socket.socket)
+    receiver.getsockname.return_value = sender.getpeername.return_value = ("127.0.0.1", 12001)
+    sender.getsockname.return_value = receiver.getpeername.return_value = ("127.0.0.1", 12002)
+    artifact_processing_module._verify_worker_socket_pair(receiver, sender)
+
+    sender.getpeername.return_value = ("127.0.0.1", 12003)
+    with pytest.raises(ConnectionError, match="peers do not match"):
+        artifact_processing_module._verify_worker_socket_pair(receiver, sender)
+
+
+def test_worker_result_size_limit() -> None:
+    limit = artifact_processing_module._MAX_RESULT_BYTES
+    artifact_processing_module._check_worker_result_size(limit)
+    for size in (0, limit + 1):
+        with pytest.raises(artifact_processing_module._InvalidWorkerResultSize):
+            artifact_processing_module._check_worker_result_size(size)
+
+
+@pytest.mark.parametrize("partial", [False, True], ids=["no-report", "partial-report"])
+def test_terminate_stops_result_read_even_with_live_writer(monkeypatch, partial) -> None:
+    async def scenario() -> None:
+        reader, held_writer = socket.socketpair()
+        reader.setblocking(False)
+        process = multiprocessing.get_context("spawn").Process(
+            target=time.sleep, args=(60,), name="retained-writer-worker"
+        )
+        process.start()
+        child_pid = process.pid
+        assert child_pid is not None
+        handle = artifact_processing_module._SpawnedWorkerHandle(process, reader)
+        loop = asyncio.get_running_loop()
+        recv = loop.sock_recv
+        blocked = asyncio.Event()
+        received_bytes = 0
+        partial_frame = artifact_processing_module._RESULT_LENGTH.pack(100) + b"abc" if partial else b""
+
+        async def observed_receive(channel, size):
+            nonlocal received_bytes
+            if channel is reader and received_bytes == len(partial_frame):
+                blocked.set()
+            chunk = await recv(channel, size)
+            if channel is reader:
+                received_bytes += len(chunk)
+            return chunk
+
+        monkeypatch.setattr(loop, "sock_recv", observed_receive)
+        if partial:
+            held_writer.sendall(partial_frame)
+
+        waiter = asyncio.create_task(handle.wait())
+        try:
+            await asyncio.wait_for(blocked.wait(), timeout=SPAWN_TEST_TIMEOUT_SECONDS)
+            waiter.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await waiter
+            await asyncio.wait_for(handle.terminate(), timeout=SPAWN_TEST_TIMEOUT_SECONDS)
+            assert reader.fileno() == -1
+            assert held_writer.fileno() != -1
+            assert handle._result_future is not None and handle._result_future.cancelled()
+            _assert_child_reaped(child_pid)
+        finally:
+            held_writer.close()
+            waiter.cancel()
+            with suppress(asyncio.CancelledError):
+                await waiter
+            await handle.terminate()
+
+    asyncio.run(scenario())
+
+
+def _pause_during_unpickle(ready_file: Path) -> WorkerEntrypoint:
+    ready_file.touch()
+    time.sleep(60)
+    return _spawn_success
+
+
+class _EarlySpawnPause:
+    def __init__(self, ready_file: Path) -> None:
+        self._ready_file = ready_file
+
+    def __call__(self, assignment: ArtifactProcessingWorkAssignment) -> ArtifactProcessingWorkerCompletion:
+        return _spawn_success(assignment)
+
+    def __reduce__(self):
+        return _pause_during_unpickle, (self._ready_file,)
+
+
+def test_stop_worker_before_result_endpoint_is_restored(tmp_path) -> None:
+    async def scenario() -> None:
+        assignment = ArtifactProcessingWorkAssignment(
+            binding_name=BINDING,
+            scope_id="scope-a",
+            artifact_family="topic-memory",
+            claimed_request_generation=1,
+            fence=ArtifactProcessingFence(
+                supervisor_group="global",
+                holder_id="holder-a",
+                supervisor_generation=1,
+                lease_mode="single-process",
+            ),
+            worker_id="00000000-0000-4000-8000-000000000001",
+        )
+        ready = tmp_path / "unpickle-paused"
+        handle = await SpawnArtifactProcessingWorkerLauncher(_EarlySpawnPause(ready)).start(assignment)
+        child_pid = cast(Any, handle)._process.pid
+        assert child_pid is not None
+        waiter = asyncio.create_task(handle.wait())
+
+        async def child_is_paused() -> bool:
+            assert cast(Any, handle)._process.exitcode is None
+            return ready.exists()
+
+        try:
+            await _wait_until(child_is_paused, timeout_seconds=SPAWN_STARTUP_TIMEOUT_SECONDS)
+            waiter.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await waiter
+            await asyncio.wait_for(handle.terminate(), timeout=SPAWN_TEST_TIMEOUT_SECONDS)
+            _assert_child_reaped(child_pid)
+        finally:
+            waiter.cancel()
+            with suppress(asyncio.CancelledError):
+                await waiter
+            await handle.terminate()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("reset_on_eof", [False, True], ids=["native", "reset"])
+def test_supervisor_reaps_crashed_worker_and_releases_slot(tmp_path, monkeypatch, reset_on_eof) -> None:
+    async def scenario() -> None:
+        if reset_on_eof:
+            loop = asyncio.get_running_loop()
+            native_recv = loop.sock_recv
+
+            async def recv_with_reset(channel: socket.socket, size: int) -> bytes:
+                data = await native_recv(channel, size)
+                if not data:
+                    # Windows may report a reset instead of EOF after os._exit().
+                    raise ConnectionResetError
+                return data
+
+            monkeypatch.setattr(loop, "sock_recv", recv_with_reset)
+
+        config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'spawn-crash.db'}")
+        async with SQLiteProfile.open(config, tables=SHARED_TABLES) as profile:
+            await _request(profile.database, "scope-a")
+            launcher = _CapturingSpawnLauncher(_spawn_crash)
+            async with ArtifactProcessingSupervisor(
+                database=profile.database,
+                bindings=(ArtifactProcessingBinding(BINDING, "topic-memory", launcher, max_workers=1),),
+                lease_mode="single-process",
+                retry_base_seconds=60,
+            ) as supervisor:
+
+                async def worker_failed() -> bool:
+                    return supervisor.family_status["topic-memory"]["failed"] == 1
+
+                await _wait_until(worker_failed, timeout_seconds=SPAWN_COMPLETION_TIMEOUT_SECONDS)
+                status = supervisor.family_status["topic-memory"]
+                assert status["last_error"] == "worker_crash"
+                assert status["used_workers"] == 0
+                assert launcher.process_pid is not None
+                _assert_child_reaped(launcher.process_pid)
+                async with profile.database.transaction() as connection:
+                    intent = await ArtifactProcessingIntentRepository().load(connection, "scope-a", BINDING)
+                assert intent is not None and intent.requested_generation > intent.handled_generation
 
     asyncio.run(scenario())
 
@@ -450,15 +699,14 @@ def test_supervisor_close_waits_for_cleanup_after_worker_start_timeout(tmp_path,
         spawned = threading.Event()
         release_start = threading.Event()
         child_pid: int | None = None
-        tracked_pipes = []
-        spawn_context = artifact_processing_module.multiprocessing.get_context("spawn")
-        real_pipe = type(spawn_context).Pipe
+        tracked_sockets = []
+        real_socketpair = socket.socketpair
         real_launch = _real_spawn_launch()
 
-        def tracking_pipe(context, duplex=True):
-            connections = real_pipe(context, duplex=duplex)
-            tracked_pipes.extend(connections)
-            return connections
+        def tracking_socketpair():
+            channels = real_socketpair()
+            tracked_sockets.extend(channels)
+            return channels
 
         def stalled_launch(popen, process):
             nonlocal child_pid
@@ -471,7 +719,7 @@ def test_supervisor_close_waits_for_cleanup_after_worker_start_timeout(tmp_path,
             spawned.set()
             release_start.wait(timeout=5)
 
-        monkeypatch.setattr(type(spawn_context), "Pipe", tracking_pipe)
+        monkeypatch.setattr(socket, "socketpair", tracking_socketpair)
         monkeypatch.setattr(artifact_processing_module._OwnedSpawnPopen, _SPAWN_LAUNCH_SEAM, stalled_launch)
         async with SQLiteProfile.open(config, tables=SHARED_TABLES) as profile:
             await _request(profile.database, str(ready))
@@ -510,7 +758,7 @@ def test_supervisor_close_waits_for_cleanup_after_worker_start_timeout(tmp_path,
             await asyncio.wait_for(close_task, timeout=SPAWN_TEST_TIMEOUT_SECONDS)
 
             assert not closed_before_handoff
-            assert all(connection.closed for connection in tracked_pipes)
+            assert len(tracked_sockets) == 2 and all(channel.fileno() == -1 for channel in tracked_sockets)
             assert not [
                 task
                 for task in asyncio.all_tasks()
