@@ -33,7 +33,7 @@ from lxml.etree import XMLSyntaxError
 from markdown_it import MarkdownIt
 from PIL import Image
 from pydantic import Field, FiniteFloat, TypeAdapter
-from trafilatura import extract
+from trafilatura import extract, load_html
 from trafilatura.settings import DEFAULT_CONFIG
 
 from pc_knowledge_base.models import identity
@@ -258,9 +258,6 @@ def _heading_level(element):
     return 1
 
 
-_PREFORMATTED_TOKEN = re.compile(r"pckbpre([0-9]{1,9})pckbend")
-
-
 def _append_inline(parts, tail, collapse):
     if not tail:
         return
@@ -278,22 +275,31 @@ def mask_preformatted(data):
     that reaches the output still carries its own index, while a `<pre>` outside the extracted
     content contributes nothing. That association is what a text comparison cannot provide — a
     page footer can repeat an inline command without it becoming a code block.
+
+    Decoding goes through the extractor's own loader so a document without a charset declaration
+    keeps its detected encoding. The prefix is chosen absent from the source, so literal text that
+    looks like a token can never be restored as code.
     """
-    root = etree.fromstring(data, etree.HTMLParser(recover=True, no_network=True))
+    root = load_html(data)
     if root is None:
-        return data, ()
+        return data, (), None
     markers = list(root.iter("pre"))
     if not markers:
-        return data, ()
+        return data, (), None
     texts = ["".join(map(str, element.itertext())) for element in markers]
+    source = etree.tostring(root, encoding="unicode", method="html")
+    prefix = "pckbpre"
+    while prefix in source:
+        prefix += "_"
     for index, element in enumerate(markers):
         for child in list(element):
             element.remove(child)
-        element.text = f"pckbpre{index}pckbend"
-    return etree.tostring(root, encoding="utf-8", method="html"), tuple(texts)
+        element.text = f"{prefix}{index}pckbend"
+    pattern = re.compile(rf"{re.escape(prefix)}([0-9]{{1,9}})pckbend")
+    return etree.tostring(root, encoding="unicode", method="html"), tuple(texts), pattern
 
 
-def unmask_preformatted(text, texts):
+def unmask_preformatted(text, texts, pattern):
     """Restore every token as the fenced block it stands for."""
 
     def restore(match):
@@ -305,7 +311,7 @@ def unmask_preformatted(text, texts):
     # A fenced block starts its own line, but a token that already begins the block does not need
     # a preceding break. Splitting on the slot keeps the surrounding prose and its spacing intact.
     restored = ""
-    for position, piece in enumerate(_PREFORMATTED_TOKEN.sub(restore, text).split("\x00")):
+    for position, piece in enumerate(pattern.sub(restore, text).split("\x00")):
         if position % 2:
             if restored and not restored.endswith("\n"):
                 restored += "\n"
@@ -420,7 +426,7 @@ def _block_for(element, headings, tree):  # noqa: C901
     return None
 
 
-def html_blocks(xml_text, preformatted=()):
+def html_blocks(xml_text, preformatted=(), pattern=None):
     root = etree.fromstring(xml_text.encode("utf-8"))
     main = root.find("main")
     if main is None:
@@ -435,8 +441,8 @@ def html_blocks(xml_text, preformatted=()):
         block = _block_for(element, headings, tree)
         if block is None or not block.text.strip():
             continue
-        if preformatted and _PREFORMATTED_TOKEN.search(block.text):
-            block = block.model_copy(update={"text": unmask_preformatted(block.text, preformatted)})
+        if preformatted and pattern is not None and pattern.search(block.text):
+            block = block.model_copy(update={"text": unmask_preformatted(block.text, preformatted, pattern)})
             if not block.text:
                 continue
             if block.locator.block == "quote":
@@ -448,7 +454,7 @@ def html_blocks(xml_text, preformatted=()):
 
 def parse_html(data):
     try:
-        source, preformatted = mask_preformatted(data)
+        source, preformatted, pattern = mask_preformatted(data)
         xml = extract(
             source,
             output_format="xml",
@@ -467,7 +473,7 @@ def parse_html(data):
     if not xml:
         raise ContentError("HTML contains no extractable main content")  # noqa: TRY003
     try:
-        blocks = html_blocks(xml, preformatted)
+        blocks = html_blocks(xml, preformatted, pattern)
     except (XMLSyntaxError, TypeError, ValueError) as error:
         raise ContentError("HTML mapping failed") from error  # noqa: TRY003
     if not blocks:
@@ -527,7 +533,6 @@ def html_profile() -> ParserProfile:
         config_digest=identity(
             extract_config_snapshot(),
             _HTML_ADAPTER_SOURCE,
-            _PREFORMATTED_TOKEN.pattern,
             sorted(_BLOCK_SEPARATORS.items()),
         ),
     )

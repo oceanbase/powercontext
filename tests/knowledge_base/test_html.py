@@ -257,6 +257,30 @@ def test_preformatted_code_does_not_leave_a_blank_line_before_the_next_item():
     assert blocks[0].text == "```\nmake test\nmake lint\n```\nThen verify."
 
 
+def test_utf8_without_charset_keeps_heading_and_code_text():
+    blocks = parse_html(
+        '<html><body><article><h1>安装说明</h1><pre>print("你好")</pre></article></body></html>'.encode()
+    )
+    assert blocks[0].text == "安装说明"
+    assert blocks[1].text == '```\nprint("你好")\n```'
+
+
+def test_literal_text_resembling_a_masking_token_is_not_replaced():
+    blocks = parse_html(
+        b"<html><body><article><p>The literal protocol token pckbpre0pckbend must be sent unchanged.</p>"
+        b"<pre>actual command</pre></article></body></html>"
+    )
+    assert blocks[0].text == "The literal protocol token pckbpre0pckbend must be sent unchanged."
+    assert blocks[1].text == "```\nactual command\n```"
+
+
+def test_masking_prefix_avoids_every_literal_candidate():
+    blocks = parse_html(
+        b"<html><body><article><p>pckbpre0pckbend pckbpre_0pckbend stay.</p><pre>code</pre></article></body></html>"
+    )
+    assert "pckbpre0pckbend pckbpre_0pckbend" in blocks[0].text
+
+
 def test_unknown_heading_rend_is_a_top_level_heading():
     blocks = map_tree('<doc><main><head rend="bold">Top</head><head rend="h2">Child</head><p>body</p></main></doc>')
     assert blocks[-1].heading_path == ("Top", "Child")
