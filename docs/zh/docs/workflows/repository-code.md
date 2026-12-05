@@ -69,7 +69,7 @@ POWERCONTEXT_SERVER_DATABASE='{"kind":"seekdb","path":"/srv/powercontext/seekdb"
 在节点搜索字段上建立原生全文索引。源码快照、解析 facts、诊断及原子切换的当前版本指针仍保存在
 `cache_dir`。数据库与缓存需要位于同一主机；仅共享数据库不能让其他服务实例使用此代码索引。
 
-`seekdb` extra 要求 `pylibseekdb>=1.4.0.post1`。CLI 和 Server 可以在本机打开同一嵌入式数据库目录，
+`seekdb` extra 固定使用 `pylibseekdb==1.4.0.post2`。CLI 和 Server 可以在本机打开同一嵌入式数据库目录，
 因此服务运行期间也可以执行下述命令；两者必须使用相同的环境文件和缓存路径。操作先释放数据库连接，
 再关闭嵌入式句柄。切换后端或数据库路径会使用独立的缓存绑定，需要重新构建索引，不迁移已有 SQLite 文件。
 

@@ -34,6 +34,10 @@ const RECOVERY_NOTE: &str = "The host restarted during this work_item. Inspect t
 pub struct DelegationReport {
     pub state: RunState,
     pub summary: String,
+    /// The answer as the person receives it: the whole text, bounded. The summary is what the
+    /// record keeps, and a summary alone drops the evidence that follows the opening sentence.
+    /// `None` falls back to the summary.
+    pub reply_text: Option<String>,
     /// An open question for a person. `None` keeps the current one, and an
     /// empty question clears it.
     pub question: Option<String>,
@@ -48,6 +52,7 @@ impl Default for DelegationReport {
         Self {
             state: RunState::Ready,
             summary: String::new(),
+            reply_text: None,
             question: None,
             asked_by: None,
             answers: None,

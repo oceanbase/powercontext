@@ -340,11 +340,10 @@ fn message(id: &str, text: &str, addressed: bool) -> InboundEvent {
     message_in(id, text, addressed, None)
 }
 
-/// A Feishu message that belongs to a named thread.
+/// A Feishu message that belongs to a named conversation.
 ///
-/// A message that starts a conversation is its own thread; a reply in a chain
-/// belongs to the chain. The tests that need several messages in one thread
-/// name it, so the batching they check is the one the source would produce.
+/// The source puts the messages of one person in one conversation; a test that needs a
+/// conversation of its own names it.
 fn message_in(id: &str, text: &str, addressed: bool, thread: Option<&str>) -> InboundEvent {
     let mut trigger = InboundEvent::feishu(
         "oc_chat",
@@ -413,15 +412,10 @@ fn consecutive_messages_on_one_thread_are_assessed_together_after_the_quiet_peri
     {
         let mut pipeline = harness.pipeline();
         pipeline
-            .receive(message_in(
-                "om_1",
-                "the server crashes",
-                true,
-                Some("oc_chat#t1"),
-            ))
+            .receive(message_in("om_1", "the server crashes", true, None))
             .unwrap();
         pipeline
-            .receive(message_in("om_2", "on startup", true, Some("oc_chat#t1")))
+            .receive(message_in("om_2", "on startup", true, None))
             .unwrap();
         // The window has not passed, so no judgement has started.
         pipeline.judge_due(ChronoDuration::seconds(45)).unwrap();
@@ -566,7 +560,7 @@ fn an_accepted_request_creates_a_work_item_that_owns_its_thread() {
     );
     let thread = harness
         .repo
-        .thread_get("feishu:oc_chat#om_1")
+        .thread_get("feishu:oc_chat#yuyu")
         .unwrap()
         .expect("the thread exists");
     assert_eq!(thread.subscriptions, vec![work_item_id]);
@@ -600,12 +594,7 @@ fn a_follow_up_on_the_thread_reaches_the_work_item_instead_of_a_new_judgement() 
     {
         let mut pipeline = harness.pipeline();
         pipeline
-            .receive(message_in(
-                "om_2",
-                "also the logs are red",
-                true,
-                Some("oc_chat#om_1"),
-            ))
+            .receive(message_in("om_2", "also the logs are red", true, None))
             .unwrap();
         pipeline.judge_due(ChronoDuration::zero()).unwrap();
     }
@@ -657,6 +646,7 @@ fn a_question_waits_for_a_person_and_their_answer_resumes_the_work_item() {
                 &DelegationReport {
                     state: RunState::Progress,
                     summary: "I need to know which config file is used.".to_string(),
+                    reply_text: None,
                     question: Some("Which config file does the service read?".to_string()),
                     asked_by: Some("feishu:om_1".to_string()),
                     answers: None,
@@ -675,12 +665,7 @@ fn a_question_waits_for_a_person_and_their_answer_resumes_the_work_item() {
     {
         let mut pipeline = harness.pipeline();
         pipeline
-            .receive(message_in(
-                "om_2",
-                "it reads /etc/pc-mate.yaml",
-                true,
-                Some("oc_chat#om_1"),
-            ))
+            .receive(message_in("om_2", "it reads /etc/pc-mate.yaml", true, None))
             .unwrap();
     }
     let work_item = harness.repo.work_item_get(&work_item_id).unwrap().unwrap();
@@ -700,6 +685,7 @@ fn a_question_waits_for_a_person_and_their_answer_resumes_the_work_item() {
                 &DelegationReport {
                     state: RunState::Ready,
                     summary: "Fixed the config guard.".to_string(),
+                    reply_text: None,
                     question: None,
                     asked_by: None,
                     answers: Some("feishu:om_2".to_string()),
@@ -755,6 +741,84 @@ fn a_person_stops_a_work_item() {
     assert_eq!(
         ended.outcome,
         crate::kernel::entities::WorkItemOutcome::Stopped
+    );
+}
+
+#[test]
+fn a_message_after_a_finished_work_item_is_assessed_on_its_own() {
+    let mut harness = Harness::new();
+    {
+        let mut pipeline = harness.pipeline();
+        pipeline
+            .receive(message("om_1", "please fix the crash", true))
+            .unwrap();
+        pipeline.judge_due(ChronoDuration::zero()).unwrap();
+    }
+    let candidate = harness.reviewer.last().unwrap();
+    let decision = {
+        let mut pipeline = harness.pipeline();
+        pipeline
+            .decide(
+                "feishu:om_1",
+                judgements::ReviewResult {
+                    judgement_id: Some(candidate.judgement_id.clone()),
+                    kind: accept(),
+                },
+            )
+            .unwrap()
+    };
+    let work_item_id = decision.work_item_id.unwrap();
+    {
+        let mut pipeline = harness.pipeline();
+        pipeline
+            .report(
+                &work_item_id,
+                &DelegationReport {
+                    state: RunState::Ready,
+                    summary: "Fixed the crash.".to_string(),
+                    reply_text: None,
+                    question: None,
+                    asked_by: None,
+                    answers: None,
+                },
+            )
+            .unwrap();
+    }
+    assert!(
+        harness
+            .repo
+            .work_item_get(&work_item_id)
+            .unwrap()
+            .unwrap()
+            .ended
+            .is_some(),
+        "a ready result ends the work_item"
+    );
+
+    {
+        let mut pipeline = harness.pipeline();
+        pipeline
+            .receive(message("om_2", "thanks, that helped", true))
+            .unwrap();
+        pipeline.judge_due(ChronoDuration::zero()).unwrap();
+    }
+    assert_eq!(
+        harness.reviewer.count(),
+        2,
+        "the message after the finished work is assessed on its own"
+    );
+    let work_item = harness.repo.work_item_get(&work_item_id).unwrap().unwrap();
+    assert_eq!(
+        work_item.delegations.len(),
+        1,
+        "a finished work_item is not resumed by the next message"
+    );
+    assert!(
+        !work_item
+            .inputs
+            .iter()
+            .any(|input| input.trigger_id() == Some("feishu:om_2")),
+        "the finished work_item does not take the next message"
     );
 }
 
@@ -845,12 +909,7 @@ fn a_handback_returns_the_message_to_the_reviewer() {
     {
         let mut pipeline = harness.pipeline();
         pipeline
-            .receive(message_in(
-                "om_2",
-                "also deploy it",
-                true,
-                Some("oc_chat#om_1"),
-            ))
+            .receive(message_in("om_2", "also deploy it", true, None))
             .unwrap();
     }
     let handed_back = {
@@ -862,7 +921,7 @@ fn a_handback_returns_the_message_to_the_reviewer() {
     assert!(handed_back, "the message goes back to the reviewer");
     let thread = harness
         .repo
-        .thread_get("feishu:oc_chat#om_1")
+        .thread_get("feishu:oc_chat#yuyu")
         .unwrap()
         .unwrap();
     assert!(
@@ -879,8 +938,8 @@ fn the_actor_and_the_thread_of_a_trigger_come_from_its_source() {
     assert_eq!(trigger.threads.len(), 1);
     assert_eq!(
         crate::kernel::entities::thread_key(&trigger.threads[0]),
-        "feishu:oc_chat#om_1",
-        "a message that starts a conversation is its own thread"
+        "feishu:oc_chat#yuyu",
+        "the conversation is the person who wrote the message"
     );
     assert_eq!(
         trigger.addressed_kind(),
