@@ -65,7 +65,7 @@ export default async function Page({ params }: Props) {
           <div>
             <p className={styles.eyebrow}>
               No. {p.serial}
-              {p.role === 'Maintainer' && <span className={styles.tag}>Maintainer</span>}
+              {p.role !== 'Contributor' && <span className={styles.tag}>{p.role}</span>}
             </p>
             <h1>{p.login}</h1>
           </div>

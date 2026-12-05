@@ -139,10 +139,8 @@ async function enterMemory(
   await user.click(
     await screen.findByRole("button", { name: "Record memory" }),
   );
-  await user.type(
-    screen.getByRole("textbox", { name: "Memory content" }),
-    text,
-  );
+  await user.click(screen.getByRole("textbox", { name: "Memory content" }));
+  await user.paste(text);
   return screen.getByRole("button", {
     name: "Save to current space",
   }) as HTMLButtonElement;
@@ -218,7 +216,8 @@ test.each(["stale_context", "forbidden"] as const)(
     await user.click(panel.getByRole("button", { name: "Revision details" }));
     expect(panel.getByText(reference.artifact_id)).toBeTruthy();
 
-    fireEvent.change(search, { target: { value: "check access" } });
+    await user.click(search);
+    await user.paste("check access");
     if (code === "forbidden") {
       expect(
         await screen.findByText(/this identity cannot perform/i),

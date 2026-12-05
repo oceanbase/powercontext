@@ -74,6 +74,7 @@ Code 专用诊断字段仅在 `code.*` events 中输出。
 | `receipt_id` | 成功生成的单次可选 PreparedContext Receipt 的不透明 UUID；通过已绑定 `request_id` 关联日志，不记录查询或证据正文 |
 | `worker_id`、`family`、`binding`、`request_generation`、`supervisor_group`、`supervisor_generation` | 一次 worker attempt 及其已接受的工作和 fence，用于关联 child 与 supervisor logs |
 | `duration_ms`、`error_code`、`error_category` | 毫秒耗时、诊断 code 和有限取值的 operational error category |
+| `read_started_monotonic`、`read_finished_monotonic` | Dashboard 处理状态读取 await 的起止时间，单位为日志进程时钟的单调秒；用于与同一时钟域的暂停对应，不能当作日历时间或与其他主机直接比较 |
 | `stage`、`processing_stage`、`failure_reason`、`input_item_count`、`estimated_input_tokens`、`token_estimator_id`、`effective_budget`、`provider_request_id`、`finish_reason`、`failure_location`、`cause_exception_type` | 处理失败 stage/reason 与安全计数字段；`stage` 表示发出失败的位置或领域位置（Worker/supervisor stage、领域 block 名称或 `worker` 兜底），`processing_stage` 表示有界的领域阶段。详见 [处理失败诊断](../../development/processing-failures.md) |
 | `queue_wait_ms` | Processing 的观察边界，以及从本地入队到派发的非负毫秒数；无法取得排队耗时时省略该值 |
 | `last_error_code`、`last_error_stage`、`last_error_at` | 进入规则阻止前最近一次 failed attempt 的诊断 code、stage 和 ISO-8601 UTC 时间；没有前置失败时省略 |
@@ -93,6 +94,12 @@ Code 专用诊断字段仅在 `code.*` events 中输出。
 `atomic_memory.idempotency.cleanup_failed` 事件表示带键的 `remember_memory` 创建已提交，但随后对过期重试键的
 有界清理失败。创建结果与响应不受影响，之后的带键创建会再次清理。该事件以 `WARNING` 输出，`operation` 为
 `remember_memory`，`unit` 为 `atomic-memory`，`outcome` 为 `failure`，并带 `exception_type`；不携带键、主体或记忆内容。
+
+`dashboard.processing.failed` 警告说明处理状态片段的读取失败，不记录请求或响应内容。
+`reason` 区分 `deadline_expired`（片段的三秒读取期限确实到期）、`api_error`（内部 API 返回读取失败）
+和 `unexpected_timeout`（发生 `TimeoutError`，但该期限并未到期）。`duration_ms` 记录片段操作耗时；
+`status_code`、`error_code` 和 `error_category` 保留映射后的结果。片段仍返回原有的空正文、不可缓存的错误响应。
+仅凭这个事件不能确定期限到期的原因。
 
 Server role 为 `all`（API 与 supervisor）、`api` 或 `background`，child process 使用 `worker`。
 显式配置 logging 但没有指定 deployment role 时使用 `server`。JSON identity 字段对应 trace resource attributes：
