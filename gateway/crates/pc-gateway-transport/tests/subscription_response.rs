@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use pc_gateway_transport::{AdmittedSend, ReqwestTransport, SendOutcome, Transport};
+use pc_gateway_transport::{ModelSend, ReqwestTransport, SendOutcome, Transport};
 use serde_json::json;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -54,9 +54,9 @@ async fn send(body: String, content_type: Option<&str>) -> SendOutcome {
     });
     let result = ReqwestTransport::default()
         .with_subscription_responses_sse(true)
-        .send(AdmittedSend {
+        .send(ModelSend {
             live: None,
-            binding: "admission".into(),
+
             payload: bytes::Bytes::from_static(b"{}"),
             target_url: format!("http://{address}/responses"),
             headers: vec![],

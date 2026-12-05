@@ -119,8 +119,8 @@ gateway does not carry that traffic.
 You can continue an existing OpenCode session. OpenCode discards the context added to a user message by prompt-time
 recall and keeps `pc_prepare_context` tool results in the session history. When a replayed tool result carries
 a complete PowerContext prepared-context block, the gateway replaces that result's text with
-`PowerContext plugin prepared context omitted by the gateway.` and keeps its tool call ID. The request and response
-still go through Core's normal checks.
+`PowerContext plugin prepared context omitted by the gateway.` and keeps its tool call ID. The configured privacy mode
+still applies.
 
 With recall off, prompt-time context comes only from the gateway. `POWERCONTEXT_OPENCODE_GATEWAY_PROVIDER` names the
 OpenCode provider that points at the gateway, by its key under `provider` in the OpenCode configuration. While recall
@@ -154,19 +154,13 @@ the Core over UDS therefore prepares and injects each OpenCode turn by default; 
 `PC_GATEWAY_INJECTION=on`. See [Gateway context injection](../operate/deploy-server.md#gateway-context-injection).
 
 OpenCode always streams. Configure the OpenCode provider that points at the gateway's `/gateway/v1` with
-`@ai-sdk/openai`, which uses the Responses route. The gateway requests a Responses result from the upstream model
-without streaming and replays the released result as a stream, so streaming does not stop these turns or their
-capture in any Core [privacy mode](../operate/inference-protection.md#configure-a-supported-target). An enforcing
-Core still applies its other request and response rules. `@ai-sdk/openai-compatible` uses the Chat Completions route.
-An enforcing Core withholds streamed Chat Completions responses, and the gateway returns HTTP 400. With a
-non-enforcing Core, including the default `disabled` mode, the gateway releases the stream unchanged. With
-`PC_GATEWAY_SEDIMENT=on`, it also assembles the assistant's text from a terminal stream and captures the completed turn.
+`@ai-sdk/openai`, which uses the Responses route. In `disabled` mode the Gateway forwards supported streams as they
+arrive. In `shadow` and `advisory` modes it can forward native Chat Completions streams live and buffers Responses
+for replay. In `enforcing` mode the Gateway checks complete output before delivery.
 
-Core also needs a target for the profile that `PC_GATEWAY_UPSTREAM_PROFILE` names (`default` unless set), in every
-privacy mode, including `disabled`. Without one, Core withholds each request with `target_unsupported`, and the gateway
-returns HTTP 400 for every turn on either route, not only for streamed Chat Completions turns. The `reason_codes` field
-of the gateway's response body names the reason and tells the two cases apart. See
-[Configure a supported target](../operate/inference-protection.md#configure-a-supported-target).
+Set the upstream URL and credentials on the Gateway. Core checks Scope access during recall. Its [privacy
+mode](../operate/context-protection.md) controls content scans. Restart the Gateway after changing the mode. For
+Responses, `enforcing` requires `store: false`.
 
 ## Verify the installation
 

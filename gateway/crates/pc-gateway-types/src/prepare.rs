@@ -12,17 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! prepare 契约（PR #2264），字段形状对照真实响应校准。
+//! Plain prepared context and conversation capture contracts.
 
 use serde::{Deserialize, Serialize};
 
 /// 注入块的标准包裹标记（与 PC 的 `_MARKERS` 对齐）：
-/// check 会扫描载荷中所有字符串，含标记的字节必须被 prepared_contexts 区间覆盖。
+/// Gateway injects the returned content verbatim. The markers carry no authorization.
 pub const PREPARED_CONTEXT_MARKER_BEGIN: &str = "BEGIN_POWERCONTEXT_PREPARED_CONTEXT_V1";
 pub const PREPARED_CONTEXT_MARKER_END: &str = "END_POWERCONTEXT_PREPARED_CONTEXT_V1";
 
 pub const PREPARED_CONTEXT_SCHEMA: &str = "powercontext.prepared-context.v1";
-pub const PREPARED_CONTEXT_WITH_REUSE_SCHEMA: &str = "powercontext.prepared-context-with-reuse.v1";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PrepareContextRequest {
@@ -30,13 +29,10 @@ pub struct PrepareContextRequest {
     pub query: String,
     #[serde(default = "default_max_bytes")]
     pub max_bytes: u32,
-    #[serde(default)]
-    pub include_reuse: bool,
-    /// 同时召回代码证据（Core `include_code`）。复用证明记录被引用文件的摘要，check 时逐个复核。
+    /// Include code evidence when preparing new context.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub include_code: bool,
-    /// #2313 契约：限定召回家族。reuse 只支持 atomic-memory；
-    /// 不指定 assembly 时 Core 默认召回 Experience/Topic → check 阶段拒绝。
+    /// Requested recall families and limits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assembly: Option<ContextAssembly>,
 }
@@ -54,7 +50,7 @@ pub struct AssemblySection {
 }
 
 impl ContextAssembly {
-    /// memory-only assembly（只召回 Atomic Memory）：#2313 支持的唯一 reuse 家族。
+    /// Preserve the Gateway's existing Atomic Memory recall selection.
     /// limit 可通过 PC_GATEWAY_ASSEMBLY_LIMIT 环境变量配置（默认 8，
     /// 不超过 Server 的 context_assembly_max_entries）。
     pub fn memory_only() -> Self {
@@ -76,17 +72,8 @@ fn default_max_bytes() -> u32 {
     8192
 }
 
-/// prepare 响应：普通 PreparedContext 或带复用信封的 WithReuse（按 schema 判别）。
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum PrepareContextResult {
-    WithReuse {
-        schema: String,
-        context: PreparedContext,
-        reuse: ContextReuse,
-    },
-    Plain(PreparedContext),
-}
+/// Plain prepared result; no reuse token or validity deadline.
+pub type PrepareContextResult = PreparedContext;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PreparedContext {
@@ -97,50 +84,14 @@ pub struct PreparedContext {
     pub content_bytes: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ContextReuse {
-    pub schema: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub constraints: Option<ReuseConstraints>,
-    /// RFC3339。
-    pub expires_at: String,
-    pub binding: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ReuseConstraints {
-    #[serde(default)]
-    pub preserve: Vec<String>,
-    #[serde(default)]
-    pub refresh_on: Vec<String>,
-}
-
-impl PrepareContextResult {
+impl PreparedContext {
     pub fn content(&self) -> Option<&str> {
-        match self {
-            PrepareContextResult::WithReuse { context, .. } => context.content.as_deref(),
-            PrepareContextResult::Plain(c) => c.content.as_deref(),
-        }
-    }
-
-    pub fn binding(&self) -> Option<&str> {
-        match self {
-            PrepareContextResult::WithReuse { reuse, .. } => Some(&reuse.binding),
-            PrepareContextResult::Plain(_) => None,
-        }
-    }
-
-    /// 复用绑定的到期时间（RFC3339）；无复用元数据时为 None。
-    pub fn expires_at(&self) -> Option<&str> {
-        match self {
-            PrepareContextResult::WithReuse { reuse, .. } => Some(&reuse.expires_at),
-            PrepareContextResult::Plain(_) => None,
-        }
+        self.content.as_deref()
     }
 }
 
 /// 标准注入块：与 PC 的 `_MARKERS`/摘要校验对齐。
-/// check 会核验区间内字节与 binding 签发内容一致，不得增删一字节。
+/// The wrapper is part of the final block checked by Core before it is returned.
 pub fn wrap_prepared_block(content: &str) -> String {
     format!("{PREPARED_CONTEXT_MARKER_BEGIN}\n{content}\n{PREPARED_CONTEXT_MARKER_END}")
 }
@@ -157,9 +108,9 @@ pub struct CaptureContentSourcesRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CaptureContentSource {
-    /// Stable source identity for idempotent submission of a completed turn.
+    /// Stable Source ID from the existing execution/session/turn identity and normalized content.
     pub source_id: String,
-    /// 原始整合内容（≤200000 字符）。仅沉淀过检放行的内容。
+    /// 原始整合内容（≤200000 字符）。仅沉淀按部署模式可交付的内容。
     pub content: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub metadata: Option<serde_json::Value>,

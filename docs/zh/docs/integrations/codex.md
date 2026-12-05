@@ -178,33 +178,19 @@ codex
 
 ## 把提示词时上下文交给 gateway
 
-当 Codex 的模型请求经过 PowerContext gateway 时，由 gateway 为每一轮准备并注入上下文；设置 `PC_GATEWAY_SEDIMENT=on` 后，gateway 也会自动采集完成轮次。Codex 会将此前插件注入的上下文保留在 `developer` 消息中随历史重发，gateway 在准备模型请求前会自动剔除这些插件块。受管路由保留 Core 检查。启动时由 Core 确认独立执行后，gateway 仅因记忆操作访问 Core，免去逐请求检查。
+网关为每个用户回合准备一次上下文，后续工具调用沿用相同内容。设置 `PC_GATEWAY_SEDIMENT=on` 后，网关也会采集已完成的回合。Codex 会将插件注入的上下文留在 `developer` 消息中随历史重发。网关在准备模型请求前移除完整、可识别的 PowerContext Hook 块。其他内容按配置的隐私模式处理。
 
 如果 Codex 直连模型、请求不经过 gateway，请保留插件默认值。使用 ChatGPT 订阅时，可通过 [OAuth 订阅](../operate/deploy-server.md#网关-oauth-订阅)（`PC_GATEWAY_SUBSCRIPTION=codex`）让 gateway 复用 Codex CLI 登录。
 
 使用独立订阅路由时，客户端沿用原有 HTTP 配置。渲染后的历史前缀、上轮输出和请求设置都匹配时，gateway 可以通过上游 WebSocket 只向 Codex 发送新增的工具结果。连接断开后，下一次请求会发送完整历史。模型消息写入后若交付不明，gateway 不会自动重发。详见[网关 OAuth 订阅](../operate/deploy-server.md#网关-oauth-订阅)。
 
-### 1. 让 Core 运行在非 enforcing 模式
+### 1. 选择隐私模式
 
-> [!WARNING]
-> Codex 不发送输出上限（`max_output_tokens`），在 `enforcing` 模式下 Core 会以 `output_limit_required` 拦截请求（gateway 返回 HTTP 400）。
-
-请将 Core 推理保护设为 `disabled`、`shadow` 或 `advisory` 模式，并为 `PC_GATEWAY_UPSTREAM_PROFILE`（默认 `default`）配置目标（变更模式后需重启 gateway）：
+在网关设置上游地址与凭据。Core 在召回时检查 Scope 权限，按[隐私模式](../operate/context-protection.md)检查内容。修改模式后请重启网关。Responses 请求在 `enforcing` 模式下需要 `store: false`。
 
 ```bash
-export POWERCONTEXT_SERVER_INFERENCE_PROTECTION='{
-  "mode": "advisory",
-  "targets": {
-    "default": {
-      "endpoint": "https://models.example/v1/responses",
-      "model": "approved-model",
-      "protocol": "openai-responses"
-    }
-  }
-}'
+export POWERCONTEXT_SERVER_INFERENCE_PROTECTION='{"mode":"advisory"}'
 ```
-
-Codex 每个请求都会携带 `prompt_cache_key`；在非 enforcing 模式下，可按需决定是否在目标 `allowed_cache_retention` 中配置 `provider-default`。选型前请阅读[上下文复用与最终准入](../operate/context-protection.md)和[推理隐私保护](../operate/inference-protection.md)。
 
 ### 2. 让 Codex 指向 gateway
 
@@ -244,13 +230,13 @@ codex
 
 以组合部署（`PC_GATEWAY_CORE_UDS`）启动 gateway（默认自动为带有会话 ID 的请求注入上下文）并配置以下参数：
 
-- `PC_GATEWAY_UPSTREAM_URL_RESPONSES` 与 `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES`：设为目标 `endpoint` 与供应商密钥（未配置 URL 时 Responses 路由返回 HTTP 501 `responses_route_disabled`）。
+- `PC_GATEWAY_UPSTREAM_URL_RESPONSES` 与 `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES`：设为供应商的 Responses 端点 与供应商密钥（未配置 URL 时 Responses 路由返回 HTTP 501 `responses_route_disabled`）。
 - `PC_GATEWAY_API_KEY`：设为 Codex 通过 `PC_GATEWAY_KEY` 发送的密钥（监听非环回地址时必填）。
 - `PC_GATEWAY_CORE_TOKEN`：Core 启用鉴权时配置对应服务身份。
 - `PC_GATEWAY_SEDIMENT=on`：由 gateway 将完成轮次采集为 Source。
 - `PC_GATEWAY_DEFAULT_SCOPE`：设为默认 Scope（如需使用插件为当前工作区解析的 Scope，按[一句话交接当前工作](#一句话交接当前工作)不带 `--bind-scope` 运行 `scope_binding.py` 即可查看）。
 
-gateway 在启动时读取上述配置，详细鉴权与单请求 1 MiB 上限见[部署 Server](../operate/deploy-server.md#网关认证边界)与[Gateway 字节容量](../operate/deploy-server.md#gateway-字节容量)。注意关闭插件召回后：
+gateway 在启动时读取上述配置，开启隐私检查后，单个请求最多 1 MiB。`disabled` 模式下，输入上限取决于可用内存或 `PC_GATEWAY_MAX_BODY_BYTES`。鉴权和容量设置见[部署 Server](../operate/deploy-server.md#网关认证边界)与[Gateway 字节容量](../operate/deploy-server.md#gateway-字节容量)。注意关闭插件召回后：
 
 - gateway 使用 `X-PowerContext-Scope-ID` 指定的 Scope（未携带时使用该默认 Scope），独立于插件自身的 Session/workspace binding，见 [Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。
 - gateway 不读取启动上下文的 delivery receipt，因此[启动上下文](#选择启用-session-启动上下文)已注入的 Memory 仍可能在 gateway 上下文中出现。

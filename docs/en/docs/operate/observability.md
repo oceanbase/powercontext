@@ -491,14 +491,14 @@ handler. The [reference stack](reference-observability-stack.md) can scrape the 
 The `powercontext_gateway_` prefix identifies these metric families. The `route` label uses `chat_completions`
 or `responses`.
 
-- `calls_total` groups managed model calls by route, turn kind, execution terminal, and send outcome.
+- `calls_total` groups model calls by route, turn kind, execution terminal, and send outcome.
   Turn kinds are `user_turn`, `tool_continuation`, `assistant_only`, and `empty`. The `outcome` label uses
   `no_send` (no send attempted), `definitely_not_sent` (confirmed unsent), `possibly_sent` (possibly sent without
   a complete response), `upstream_error` (response with HTTP status 400 or higher), or `response_received`
   (other complete upstream responses). Invalid ingress and extraction requests are outside this counter.
   `attempts_total` counts executor handoffs by route and attempt outcome.
 - `in_flight` covers model ingress through framework body observation when available. `admitted_in_flight` counts
-  the subset with a validated Core send admission. These process gauges do not establish delivery to the client.
+  calls from the first handoff to the transport, including those without recalled context. Neither gauge confirms client delivery.
 - `tokens_total` sums known and reconciled usage by completeness at call completion.
   `tokens_missing_total` counts missing usage at that same boundary. For upstream activity, use
   `attempt_tokens_total{direction}` for the token sum and
@@ -509,16 +509,17 @@ or `responses`.
   as `missing`.
   Input includes cache reads when reported under the OpenAI contract. Cache writes can remain unknown.
 - `call_duration_ms`, `attempt_duration_ms`, `response_first_byte_ms`, `release_decision_ms`,
-  `release_authorized_ms`, `prepare_duration_ms`, and both `check_before_*_duration_ms` are histograms in
+  `response_ready_ms`, `prepare_duration_ms`, and both `check_before_*_duration_ms` are histograms in
   milliseconds. Their largest finite bucket is 180,000 ms. Response first byte measures from transport start
-  to the first nonempty HTTP body chunk or converted WebSocket event, which can carry protocol metadata. Release milestones are elapsed
-  from request-control creation.
+  to the first nonempty HTTP body chunk or converted WebSocket event, which can carry protocol metadata. Both release milestones are measured from request-control creation.
+  `release_decision_ms` records the enforcing output scan decision. `response_ready_ms` records when the response
+  is ready for delivery. The `released` terminal records that same boundary.
 - `request_body_bytes` measures the final HTTP body or serialized WebSocket model message handed to the
   transport per attempt. It excludes framing and headers. The [attempt record](gateway-evidence.md) distinguishes
   a full message from a continuation and a local write from a received model event.
   `response_complete_ms` measures the time from HTTP send start to body EOF. Both histograms are unlabelled.
 - `upstream_events_total` counts attempts numbered two or higher (`retry`), observed HTTP headers
-  (`http_response`), and blocked, withheld, expired or Core-rejected calls with zero attempts (`pre_send_block`).
+  (`http_response`), and blocked, withheld or Core-rejected calls with zero attempts (`pre_send_block`).
   At attempt observation, `upstream_http_responses_total{route,status_class}` counts attempts with observed
   HTTP response headers. The classes are `1xx`, `2xx`, `3xx`, `4xx`, `5xx`, and `other`.
   `upstream_http_rate_limited_total{route}` counts HTTP 429 responses, a subset of `4xx`. An attempt can
@@ -548,7 +549,7 @@ or `responses`.
 - `context_disambiguation_enabled` reports effective process configuration (1 on, 0 off).
   `main_call_duration_ms{route}` measures completed main pipeline duration in milliseconds, including tool continuations.
   `recall_queries_total{route,path}` counts each eligible user turn once by initial path.
-  `rewritten_prepare_total{route,result}` counts recorded results for changed queries, including refreshes.
+  `rewritten_prepare_total{route,result}` counts recorded preparation results for changed queries.
   `recall_rewrite_total{route,result}` counts auxiliary recall decisions.
   `recall_aux_calls_total{route,terminal}`, `recall_aux_attempts_total{route,status}`,
   `recall_aux_cache_tokens_total{route,direction}` and `recall_aux_cache_responses_total{route,usage}`
@@ -557,15 +558,13 @@ or `responses`.
   `rewritten_context_bytes{route}` records reusable context size in UTF-8 bytes for changed queries.
   On sampled traces, `recall_path`, `recall_rewrite`, `prepare_prepared`, `prepare_empty`, and `prepare_failed`
   support search by observed path, decision and outcomes. `before_send_result`, `context_handoff` and
-  `model_send_outcome` describe gate and transport observations. The `phases_truncated` flag marks traces where the bounded phase buffer filled.
+  `model_send_outcome` describe content checks and transport handoffs. The `phases_truncated` flag marks traces where the bounded phase buffer filled.
 - `prepare_total` counts preparation decisions as `hit_replay`, `prepared`, `skipped`, `failed`, or `empty`.
-  `injected_bytes_total` and `injected_contexts_total` count UTF-8 bytes and declared blocks at send admission.
-  `context_refresh_total` counts recovery after a stale prepared-context binding.
+  `injected_bytes_total` and `injected_contexts_total` count UTF-8 bytes and blocks of recalled context injected into model requests.
 - `blocked_total` groups blocks and Core request-level rejections by `local`, `core_send`, or `core_release`.
-  `withheld_total` groups withholds
-  by retryability. `degraded_total`, `send_indeterminate_total`, `evidence_dropped_total`, and
-  `evidence_write_failed_total` count degraded calls, calls possibly sent without a complete response, stdout
-  evidence queue drops, and stdout evidence write failures respectively.
+  `withheld_total` groups withheld results by retryability. `send_indeterminate_total` counts calls that may
+  have been sent without receiving a complete response. `evidence_dropped_total` and `evidence_write_failed_total`
+  count stdout evidence queue drops and write failures respectively.
 - `otlp_enabled{signal}` is `1` when the signal exporter is active and `0` otherwise.
   `otlp_queued_events{signal}` measures events waiting for export. `otlp_queue_dropped_total{signal}`
   counts events rejected at queue admission. `otlp_exported_events_total{signal,result}` counts individual

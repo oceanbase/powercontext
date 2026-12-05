@@ -126,7 +126,7 @@
       "parameters": [],
       "responses": {
         "200": {
-          "$ref": "#/components/schemas/PreparedContext"
+          "$ref": "#/components/schemas/PrepareContextResult"
         }
       }
     },
@@ -3290,11 +3290,6 @@
             "default": false,
             "description": "Opt into current-Scope native code evidence. No index is built during preparation."
           },
-          "include_reuse": {
-            "type": "boolean",
-            "default": false,
-            "description": "Return a versioned context and reuse envelope. Supported for single-Scope Atomic Memory with complete bounded dependencies; unsupported selected families, code, or references are rejected explicitly."
-          },
           "include_receipt": {
             "anyOf": [
               {
@@ -3318,6 +3313,9 @@
             "description": "Optional exact receipt for the last successfully injected bootstrap package. Only fully delivered Atomic Memory revisions from an injected same-Scope receipt are removed before candidate limiting and sufficiency assessment; Artifacts whose bootstrap bodies were truncated remain eligible."
           }
         }
+      },
+      "PrepareContextResult": {
+        "$ref": "#/components/schemas/PreparedContext"
       },
       "PrepareHandoffRequest": {
         "type": "object",

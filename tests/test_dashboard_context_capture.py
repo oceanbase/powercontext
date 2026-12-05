@@ -52,8 +52,7 @@ def prepare(client, scope, **kwargs):
     return client.post("/v1/context/prepare", json={"scope_id": scope, "query": "budget", **kwargs})
 
 
-@pytest.mark.parametrize("reuse", [False, True])
-def test_real_prepare_capture_preserves_wire_and_reads_without_replay(dashboard, monkeypatch, reuse):
+def test_real_prepare_capture_preserves_wire_and_reads_without_replay(dashboard, monkeypatch):
     scope = create_scope(dashboard, "Captured recall")["scope_id"]
     assert (
         dashboard.post(
@@ -62,12 +61,12 @@ def test_real_prepare_capture_preserves_wire_and_reads_without_replay(dashboard,
         ).status_code
         == 200
     )
-    ordinary = prepare(dashboard, scope, include_reuse=reuse)
+    ordinary = prepare(dashboard, scope)
     assert ordinary.status_code == 200, ordinary.text
-    response = prepare(dashboard, scope, include_reuse=reuse)
+    response = prepare(dashboard, scope)
     assert response.status_code == 200, response.text
-    body = response.json()["context"] if reuse else response.json()
-    baseline = ordinary.json()["context"] if reuse else ordinary.json()
+    body = response.json()
+    baseline = ordinary.json()
     assert set(body) == {"schema", "status", "content", "content_bytes"}
     assert body == baseline
     summaries = records(dashboard, scope)

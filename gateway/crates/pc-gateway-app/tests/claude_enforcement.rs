@@ -38,10 +38,9 @@ async fn enforcing_or_unknown_core_never_starts_a_model_cli() {
         let base = format!("http://{}", listener.local_addr().unwrap());
         let app=Router::new().route("/v1/capabilities",get(move ||async move {
             Json(if enforcing.is_some() {json!({"context_protection": {
-                "check_versions":["powercontext.context-check.v1"],"payload_versions":["powercontext.model-json-payload.v1"],
-                "reuse_versions":[],"reuse_families":[],"enforcing":true,
-                "limits":{"payload_bytes":1048576,"binding_bytes":8192,"prepared_contexts":16,
-                    "dependencies":256,"send_seconds":60,"correlate_seconds":300}
+                "check_versions":["powercontext.context-check.v2"],"payload_versions":["powercontext.model-json-payload.v1"],
+                "mode":"enforcing","enforcing":true,
+                "limits":{"payload_bytes":1048576}
             }})} else {json!({})})
         }));
         let peer = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });

@@ -38,6 +38,7 @@ from powercontext.builtin.inference.model_payload import (
     json_unsigned_integer,
     nested_json_text,
     parse_json_evidence,
+    rendered_text_evidence,
     responses_output_text,
     tool_arguments,
 )
@@ -55,7 +56,6 @@ class UpstreamProfile(BaseModel):
     model: str = Field(min_length=1, max_length=256)
     protocol: PrivacyProtocol
     allow_streaming: bool = False
-    require_prepared_contexts: bool = False
     response_models: tuple[str, ...] = Field(default=(), max_length=16)
     allowed_cache_retention: tuple[Literal["provider-default", "in_memory", "24h", "5m", "1h", "30m"], ...] = ()
     context_window_tokens: int | None = Field(default=None, ge=1)
@@ -349,7 +349,42 @@ class PrivacyPolicy:
             return self.decision("before_send", "withhold", "json_duplicate_key")
         return self.decision("before_send", "allow", "content_checked")
 
-    def inspect_json(  # noqa: C901 - every branch returns a distinct admission failure
+    def inspect_text(self, text: str) -> PrivacyDecision:
+        """Inspect a complete rendered context, including JSON carried in its lines."""
+        phase = "before_send"
+        if self.config.mode == "disabled":
+            return self.decision(phase, "allow", "protection_disabled")
+        try:
+            if len(text.encode("utf-8")) > self.config.max_payload_bytes:
+                return self.decision(phase, "withhold", "payload_too_large")
+            if self.forbidden((text,)):
+                return self.decision(phase, "block", "forbidden_content", complete=True)
+            strings, duplicate = rendered_text_evidence(text, self.config.max_json_depth)
+            if self.forbidden(strings):
+                return self.decision(phase, "block", "forbidden_content", complete=True)
+            if duplicate:
+                return self.decision(phase, "withhold", "json_duplicate_key")
+        except (ValueError, RecursionError, UnicodeError):
+            return self.decision(phase, "withhold", "json_invalid_or_too_deep")
+        return self.decision(phase, "allow", complete=True)
+
+    def inspect_content(
+        self,
+        body: bytes,
+        *,
+        phase: PrivacyPhase,
+        protocol: PrivacyProtocol,
+        headers: Mapping[str, str] | None = None,
+        completion: Literal["complete", "incomplete", "unknown"] = "complete",
+    ) -> PrivacyDecision:
+        """Scan protocol content without approving a target, model or inference budget."""
+        if self.config.mode == "disabled":
+            return self.decision(phase, "allow", "protection_disabled")
+        if self.enforcing and protocol == "claude-cli-prompt":
+            return self.decision(phase, "withhold", "cli_http_unobservable")
+        return self._inspect_json(body, phase=phase, protocol=protocol, headers=headers, completion=completion)
+
+    def inspect_json(
         self,
         body: bytes,
         *,
@@ -359,6 +394,7 @@ class PrivacyPolicy:
         endpoint: str | None = None,
         completion: Literal["complete", "incomplete", "unknown"] = "complete",
     ) -> PrivacyDecision:
+        """Protect Core-owned inference, including its destination and spending limits."""
         if self.config.mode == "disabled":
             return self.decision(phase, "allow", "protection_disabled")
         profile = self.config.targets.get(target_profile)
@@ -368,6 +404,20 @@ class PrivacyPolicy:
             return self.decision(phase, "withhold", "cli_http_unobservable")
         if endpoint is not None and endpoint != profile.endpoint:
             return self.decision(phase, "withhold", "target_mismatch")
+        return self._inspect_json(
+            body, phase=phase, protocol=profile.protocol, headers=headers, completion=completion, profile=profile
+        )
+
+    def _inspect_json(  # noqa: C901 - each branch reports a distinct coverage or admission failure
+        self,
+        body: bytes,
+        *,
+        phase: PrivacyPhase,
+        protocol: PrivacyProtocol,
+        headers: Mapping[str, str] | None,
+        completion: Literal["complete", "incomplete", "unknown"],
+        profile: UpstreamProfile | None = None,
+    ) -> PrivacyDecision:
         limit = self.config.max_payload_bytes if phase == "before_send" else self.config.max_response_bytes
         if len(body) > limit:
             return self.decision(phase, "withhold", "payload_too_large")
@@ -390,9 +440,9 @@ class PrivacyPolicy:
             return self.decision(phase, "block", "forbidden_content", complete=True)
         try:
             value, strings, duplicate = parse_json_evidence(text, self.config.max_json_depth)
-            if phase == "before_release" and profile.protocol == "openai-responses":
+            if phase == "before_release" and protocol == "openai-responses":
                 strings += (responses_output_text(value),)
-            if profile.protocol in {"google-codeassist", "google-codeassist-chat"}:
+            if protocol in {"google-codeassist", "google-codeassist-chat"}:
                 from powercontext.builtin.inference.codeassist_payload import joined_text
 
                 strings += joined_text(value)
@@ -406,9 +456,8 @@ class PrivacyPolicy:
             return self.decision(phase, "withhold", "json_duplicate_key")
         carrier_protocol = (
             "openai-chat"
-            if profile.protocol == "claude-cli-prompt"
-            or (phase == "before_release" and profile.protocol == "google-codeassist-chat")
-            else profile.protocol
+            if protocol == "claude-cli-prompt" or (phase == "before_release" and protocol == "google-codeassist-chat")
+            else protocol
         )
         if contains_opaque_content(value, protocol=carrier_protocol):
             return self.decision(phase, "withhold", "content_unsupported")
@@ -418,32 +467,33 @@ class PrivacyPolicy:
         ):
             return self.decision(phase, "withhold", "tool_arguments_incomplete")
         if phase == "before_send":
-            if value.get("model") != profile.model:
+            if profile is not None and value.get("model") != profile.model:
                 return self.decision(phase, "withhold", "model_mismatch")
-            if set(value) - _REQUEST_FIELDS[profile.protocol]:
+            if set(value) - _REQUEST_FIELDS[protocol]:
                 return self.decision(phase, "withhold", "content_field_unsupported")
             if value.get("stream") is True and (
-                not profile.allow_streaming or profile.protocol not in {"openai-chat", "openai-responses"}
+                (profile is not None and not profile.allow_streaming)
+                or protocol not in {"openai-chat", "openai-responses"}
             ):
                 return self.decision(phase, "withhold", "streaming_unsupported")
             if (
                 "extra_body" in value
                 or value.get("store") is True
-                or (profile.protocol == "openai-responses" and value.get("store") is not False)
+                or (protocol == "openai-responses" and value.get("store") is not False)
                 or value.get("truncation") == "auto"
             ):
                 return self.decision(phase, "withhold", "provider_state_unsupported")
             if "n" in value and json_unsigned_integer(value["n"]) != 1:
                 return self.decision(phase, "withhold", "multiple_choices_unsupported")
-            if profile.protocol in {"openai-embeddings", "minimax-embeddings"}:
+            if protocol in {"openai-embeddings", "minimax-embeddings"}:
                 inputs = value.get("input", value.get("texts"))
                 if not isinstance(inputs, str) and not (
                     isinstance(inputs, list) and all(isinstance(item, str) for item in inputs)
                 ):
                     return self.decision(phase, "withhold", "embedding_content_unsupported")
-            if not _cache_constraints(value, profile):
+            if profile is not None and not _cache_constraints(value, profile):
                 return self.decision(phase, "withhold", "cache_retention_unapproved")
-            if profile.protocol in {"google-codeassist", "google-codeassist-chat"}:
+            if protocol in {"google-codeassist", "google-codeassist-chat"}:
                 from powercontext.builtin.inference.codeassist_payload import output_limit, request_reason
 
                 reason = request_reason(value)
@@ -452,11 +502,15 @@ class PrivacyPolicy:
                 budget_value = {**value, "max_output_tokens": output_limit(value)}
             else:
                 budget_value = value
-            budget = self._budget(budget_value, body, strings, profile)
+            budget = self._budget(budget_value, body, strings, profile) if profile is not None else None
             if budget is not None:
                 return self.decision(phase, "withhold", budget)
         else:
-            if "model" in value and value["model"] not in (profile.model, *profile.response_models):
+            if (
+                profile is not None
+                and "model" in value
+                and value["model"] not in (profile.model, *profile.response_models)
+            ):
                 return self.decision(phase, "withhold", "response_model_mismatch")
             if completion != "complete" or not complete_response(value, carrier_protocol):
                 return self.decision(phase, "withhold", "response_incomplete")

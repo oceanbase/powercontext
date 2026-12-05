@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use pc_gateway_transport::{AdmittedSend, ReqwestTransport, Transport};
+use pc_gateway_transport::{ModelSend, ReqwestTransport, Transport};
 use std::{process::Command, time::Duration};
 use tokio::net::TcpListener;
 
@@ -85,9 +85,9 @@ fn proxy_probe_child() {
             }
             _ => ReqwestTransport::new(Duration::from_secs(2)),
         };
-        let send = AdmittedSend {
+        let send = ModelSend {
             live: None,
-            binding: "approved-binding".into(),
+
             payload: bytes::Bytes::from_static(br#"{"model":"approved","messages":[]}"#),
             target_url: "http://approved-model.invalid/v1/chat/completions".into(),
             headers: vec![("authorization".into(), "Bearer private-provider-key".into())],

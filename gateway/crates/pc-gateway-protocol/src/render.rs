@@ -29,12 +29,20 @@ pub enum RenderError {
 /// 线格式渲染器。OpenAI 系实现共享同一份 chat-completions 渲染
 /// （借鉴 TensorZero 的 chat_completions 共享模块模式）。
 ///
-/// v1 strict 语义：完整渲染最终字节交给 input/check；
-/// 缓存渲染计划（withhold 附带）只允许合并计划里显式列出的顶层字段。
+/// Finish provider rendering before the configured original-input scan.
+/// Recalled context is subsequently inserted without another provider transformation.
 pub trait WireRenderer: Send + Sync {
     fn name(&self) -> &'static str;
+    /// Actual provider carrier understood by Core's stateless content scanner.
+    fn check_protocol(&self) -> &'static str {
+        if self.message_list_key() == "input" {
+            "openai-responses"
+        } else {
+            "openai-chat"
+        }
+    }
     /// 渲染后请求体中消息列表的顶层键：Chat 为 `messages`，Responses 为 `input`。
-    /// 注入位置声明（JSON 指针）以它为根，否则 Core 检查的是错误的字节。
+    /// The Gateway injects the recalled block into this already rendered carrier.
     fn message_list_key(&self) -> &'static str {
         "messages"
     }
@@ -58,8 +66,8 @@ pub trait WireRenderer: Send + Sync {
 /// OpenAI 兼容 chat-completions 渲染器。
 ///
 /// 不依赖厂商 SDK，直接序列化线格式（对齐 RFC：高层包装无法证明
-/// 覆盖最终序列化、内部重试与原始错误）。strict v1 固定 `stream: false`，
-/// 上游以完整单元返回，SSE 分帧在 output/check 之后由网关侧完成。
+/// 覆盖最终序列化、内部重试与原始错误）。上游响应完整缓冲，
+/// enforcing 模式在交付前执行内容检查。
 #[derive(Debug, Default, Clone, Copy)]
 pub struct OpenAiChatRenderer;
 

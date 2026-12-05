@@ -91,7 +91,7 @@ opencode
 > 若只关闭召回而保留 `POWERCONTEXT_OPENCODE_CAPTURE_PROMPTS=true`，插件仍会采集提示词；直连模型时请保持默认开启。
 
 > [!NOTE]
-> 你可以继续复用已有 OpenCode 会话。若历史消息中仍留有此前 `pc_prepare_context` 返回的完整 `prepared-context` 块，gateway 会将其文本替换为 `PowerContext plugin prepared context omitted by the gateway.`（保留工具调用 ID），确保通过 Core 校验。
+> 你可以继续复用已有 OpenCode 会话。若历史消息中仍留有此前 `pc_prepare_context` 返回的完整 `prepared-context` 块，gateway 会将其文本替换为 `PowerContext plugin prepared context omitted by the gateway.`（保留工具调用 ID）。请求仍遵循配置的隐私模式。
 
 ### 让 gateway 使用 Session 的 Scope
 
@@ -109,8 +109,8 @@ Core 启用鉴权时，把 `PC_GATEWAY_CORE_TOKEN` 设为经过认证的服务�
 
 - **会话识别**：OpenCode 会在每个模型请求的 `x-opencode-session-id` 头中发送会话 ID，因此通过 UDS 连接 Core 的 gateway 默认会自动为每轮准备并注入上下文；独立部署的 gateway 须设置 `PC_GATEWAY_INJECTION=on` 才会注入。见[网关上下文注入](../operate/deploy-server.md#网关上下文注入)。
 - **Scope 选择**：gateway 在 `X-PowerContext-Scope-ID` 指定的 Scope 中准备和采集，未携带时使用 `PC_GATEWAY_DEFAULT_SCOPE`。插件按[上一节](#让-gateway-使用-session-的-scope)自动发送该请求头。
-- **Provider 选择**：OpenCode 始终发送流式请求。指向 gateway `/gateway/v1` 时请使用走 Responses 路由的 `@ai-sdk/openai`：gateway 会以非流式向模型发起请求并重放流式结果，在 Core 的任何[隐私模式](../operate/inference-protection.md#配置受支持的目标)下都能正常完成并采集（enforcing 模式仍会校验其余规则）。若使用走 Chat Completions 路由的 `@ai-sdk/openai-compatible`，enforcing 模式的 Core 会拦截流式响应并返回 HTTP 400；非 enforcing 模式（包括默认的 `disabled`）会原样放行并在 `PC_GATEWAY_SEDIMENT=on` 时拼接助手文本完成采集。
-- **目标配置**：无论处于何种隐私模式（包括 `disabled`），Core 均须为 `PC_GATEWAY_UPSTREAM_PROFILE`（默认 `default`）配置受支持目标；缺失目标时 Core 以 `target_unsupported` 拒绝请求，两条路由均返回 HTTP 400（可通过响应体 `reason_codes` 字段区分原因）。见[配置受支持的目标](../operate/inference-protection.md#配置受支持的目标)。
+- **Provider 选择**。OpenCode 始终发送流式请求。请配置 `@ai-sdk/openai`，指向网关的 `/gateway/v1` 以使用 Responses 路由。在 `disabled` 模式下，网关实时转发受支持的流式响应。在 `shadow` 和 `advisory` 模式下，原生 Chat Completions 流可实时转发，Responses 会缓冲后重放。在 `enforcing` 模式下，网关完成输出检查后再交付。
+- **上游与隐私模式**。在网关设置上游地址与凭据。Core 在召回时检查 Scope 权限，按[隐私模式](../operate/context-protection.md)检查内容。修改模式后请重启网关。Responses 请求在 `enforcing` 模式下需要 `store: false`。
 
 ## 验证安装
 

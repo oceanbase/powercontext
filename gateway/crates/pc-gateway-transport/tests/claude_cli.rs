@@ -15,7 +15,7 @@
 
 use pc_gateway_evidence::{UsageEvidence, UsageMapping};
 use pc_gateway_transport::{
-    AdmittedSend, GatewayTransport, ReqwestTransport, SendOutcome, Transport, TransportObservation,
+    GatewayTransport, ModelSend, ReqwestTransport, SendOutcome, Transport, TransportObservation,
 };
 use serde_json::{json, Value};
 use std::{os::unix::fs::PermissionsExt, path::Path};
@@ -31,8 +31,8 @@ fn script(directory: &Path, body: &str) -> std::path::PathBuf {
     path
 }
 
-fn admitted() -> AdmittedSend {
-    AdmittedSend {live:None,binding:"approved-prompt".into(),payload:serde_json::to_vec(&json!({
+fn admitted() -> ModelSend {
+    ModelSend {live:None,payload:serde_json::to_vec(&json!({
         "model":"sonnet","messages":[{"role":"user","content":"ordinary request"}],"stream":false
     })).unwrap().into(),target_url:"claude-cli://execute".into(),headers:vec![],stream:false}
 }

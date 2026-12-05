@@ -14,7 +14,7 @@
 
 use crate::response::{Budget, EventStream, GrokEvents, MemoryPool};
 use crate::sender::{
-    AdmittedSend, NotSentReason, RawResponse, SendIndeterminateReason, SendOutcome, Transport,
+    ModelSend, NotSentReason, RawResponse, SendIndeterminateReason, SendOutcome, Transport,
     TransportObservation,
 };
 use crate::TransportProgress;
@@ -32,7 +32,7 @@ const BUFFERED_BYTES_PER_WIRE_BYTE: usize = 4;
 /// - 连接失败/请求构造失败 → 确定性 NotSent（可重试）；
 /// - 发送后连接丢失、超时、解码中断 → Indeterminate（不自动重发）；
 /// - 流式接收：逐块读入（计量首字节延迟、字节数受 `max_buffer_bytes` 上限），
-///   strict 语义不变——完整缓冲后仍需过 before_release 才释放；
+///   强制隐私模式下，完整缓冲后再检查输出；
 /// - 独立调用的流式响应按事件提取终态与用量，原始 SSE 只转发一次。
 #[derive(Debug, Clone)]
 pub struct ReqwestTransport {
@@ -91,7 +91,7 @@ impl ReqwestTransport {
         let client = builder
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
-            // Prevent hyper from replaying a stale pooled connection outside admission.
+            // Prevent hyper from replaying a stale pooled connection outside the Gateway retry policy.
             .http1_only()
             .pool_max_idle_per_host(0)
             .connect_timeout(timeout)
@@ -117,7 +117,7 @@ impl ReqwestTransport {
         self
     }
 
-    /// Installed only after Core has explicitly authorized independent egress.
+    /// Use the independent delivery path when privacy checks are disabled.
     pub fn with_independent(mut self, enabled: bool) -> Self {
         self.independent = enabled;
         self
@@ -246,14 +246,14 @@ impl Drop for BufferedBody<'_> {
 }
 
 impl Transport for ReqwestTransport {
-    async fn send(&self, send: AdmittedSend) -> SendOutcome {
+    async fn send(&self, send: ModelSend) -> SendOutcome {
         self.send_observed(send, &mut TransportObservation::default())
             .await
     }
 
     fn send_observed<'a>(
         &'a self,
-        send: AdmittedSend,
+        send: ModelSend,
         observation: &'a mut TransportObservation,
     ) -> impl Future<Output = SendOutcome> + Send + 'a {
         Box::pin(async move {
@@ -578,7 +578,7 @@ impl Transport for ReqwestTransport {
             if subscription_stream && (!self.independent || sse) && (200..300).contains(&status) {
                 // These subscription routes explicitly request SSE. Like the upstream SDK,
                 // decode that protocol even when a peer omits Content-Type; a complete
-                // terminal response is still mandatory before Core can check release.
+                // terminal response is still mandatory for buffered delivery.
                 let terminal = pc_gateway_protocol::buffered_subscription_response(&body);
                 match terminal {
                     Some(terminal) => {
@@ -649,7 +649,7 @@ impl Transport for ReqwestTransport {
         })
     }
 
-    fn cancel<'a>(&'a self, _send: &'a AdmittedSend) -> impl Future<Output = ()> + Send + 'a {
+    fn cancel<'a>(&'a self, _send: &'a ModelSend) -> impl Future<Output = ()> + Send + 'a {
         // 非流式/全量缓冲调用在响应完整返回后已无进行中的上游工作；
         // 放弃响应体即断开连接（连接池按目标隔离）。
         std::future::ready(())

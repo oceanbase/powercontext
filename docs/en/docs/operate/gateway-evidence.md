@@ -66,10 +66,10 @@ framework observations. Do not sum the three units or count delivery events as a
 
 | Evidence facts | Top-level operational `outcome` |
 | --- | --- |
-| Call `release_authorized` or `degraded`, observed upstream status < 400 | `success` |
+| Call `released`, observed upstream status < 400 | `success` |
 | Same terminals with observed upstream status >= 400 | `failure` |
 | Same terminals with missing upstream status | null |
-| Call `blocked`, `withheld`, `admission_expired`, `gate_rejected` | `blocked` |
+| Call `blocked`, `withheld`, `gate_rejected` | `blocked` |
 | Call `send_indeterminate`, `not_sent`, `gate_paused`, or a confirmed `stopped` cause | `failure` |
 | Call `abandoned`, regardless of observed interruption intent/deadline | null |
 | Attempt `delivered` | `success` |
@@ -80,7 +80,7 @@ framework observations. Do not sum the three units or count delivery events as a
 Null is unavailable classification, not `success` or `noop`. In particular, destruction-time cancellation intent
 is not a confirmed cancellation cause and is not projected as `cancelled`. Keep the nested terminal, sending,
 interruption and attempt outcome fields: the common outcome does not replace them. `success` here does not prove
-strict release authorization for degraded output, client receipt, task adoption or task success.
+client receipt, task adoption or task success.
 Top-level `duration_ms` copies call/attempt duration; it is null for delivery, whose `elapsed_ms` has a different origin.
 
 Set `PC_GATEWAY_OTLP_LOGS=on` to also send evidence through OTLP/HTTP JSON. Use
@@ -110,9 +110,9 @@ Source projection coverage. No task association is available unless the embeddin
 
 Coverage starts when `Executor::run` is polled. Authentication, invalid-body, middleware rejection and other ingress
 failures before execution are outside this stream. A complete model response does not imply successful release.
-`attempts` counts actual transport handoffs, including a degraded send; an expired admission has zero attempts.
-Retries keep one `call_id` and increment attempt numbers only after fresh admission. An uncertain attempt is never
-retried. The legacy demo-only `record_not_sent(0, ...)` diagnostics for preparation/capture/degradation are not
+`attempts` counts actual transport handoffs. A blocked input has zero attempts.
+Retries keep one `call_id` and increment attempt numbers at each handoff. An uncertain attempt is never
+retried. The legacy demo-only `record_not_sent(0, ...)` diagnostics for preparation/capture are not
 exported and are not model-send facts.
 
 ## Turn classification
@@ -159,8 +159,8 @@ the model checks and bypass preparation, injection, replay and capture. The auxi
 check with HTTP 400 or 422, or answered it with HTTP 401 or 403 carrying Core's error envelope. When present they carry
 the HTTP status, Core's error code and its bounded reason code, never request content. A 401/403 rejection remains a
 retryable `gate_paused` terminal, but its `core_*` fields and one gateway log line still identify the credential or
-access failure. Terminal values are `release_authorized`, `blocked`, `withheld`, `send_indeterminate`,
-`not_sent`, `gate_paused`, `gate_rejected`, `degraded`, `admission_expired`, and `abandoned`.
+access failure. Terminal values are `released`, `blocked`, `withheld`, `send_indeterminate`,
+`not_sent`, `gate_paused`, `gate_rejected`, and `abandoned`.
 `gate_rejected` is Core's non-retryable 400/422 request rejection with a request-level reason code; it is classified as
 `blocked`, not as a retryable pause. A 400/422 with only an access-layer error code stays `gate_paused`.
 A known lifecycle stop is encoded as `{"stopped":"deadline_exceeded"}`, `{"stopped":"gateway_shutdown"}`,
@@ -183,13 +183,10 @@ counts. Missing counts stay unknown.
 (see [Streamed replies](deploy-server.md#streamed-replies)). Buffered delivery sets it to `false`.
 Check the `delivery` records to see how far the HTTP response progressed.
 
-- On a managed route, Core can permit early forwarding. The subsequent `before_release` check and optional
-  capture run after forwarding starts. A terminal other than `release_authorized` means capture did not
-  complete. The client may already have received output.
-- On an independent route, the gateway skips the per-request `before_release` check. A live stream can report
-  `early_release=true` and `terminal=release_authorized` with both `release_decision_ms` and
-  `release_authorized_ms` set to `null`. This terminal records the execution outcome. Delivery can still be
-  interrupted, and background capture can finish separately.
+Independent routes forward live output without a `before_release` scan. For these calls
+`release_decision_ms` is null. The `released` terminal and `response_ready_ms` describe local execution.
+Delivery can still be interrupted, and background capture can finish separately. Enforcing routes
+buffer the response and check it before any client delivery.
 
 Each `attempt` contains `attempt`, `outcome`, `started_ms`, `duration_ms`, `upstream_status`, normalized `usage`,
 `response_first_byte_ms`, and `response_complete_ms`. Outcomes are `possibly_sent` (interrupted pending send),
@@ -210,7 +207,7 @@ Known usage survives decoding and release failures.
 
 A response-buffer overflow records one `buffer_limit_exceeded` attempt. Observed status, first-byte timing
 and any usage already recovered from complete events remain available. Buffered delivery withholds the reply
-without retrying, including during degraded passthrough. With `early_release`, forwarding can finish even
+without retrying. With `early_release`, forwarding can finish even
 when the gateway cannot retain the reply for capture and the release record. A capacity failure does not
 determine whether the provider charged for the request.
 
@@ -295,19 +292,18 @@ All durations are monotonic milliseconds, truncated to integers. Null means unav
 | `response_first_byte_ms` | Transport start to the first nonempty HTTP body chunk or converted WebSocket event |
 | `response_complete_ms` | Transport start to HTTP body EOF or the end of the converted WebSocket stream. CLI attempts can report execution duration. |
 | `upstream_ttft_ms` | Always null: HTTP JSON/SSE bytes do not establish a model's first token |
-| `release_decision_ms` | Request-control creation to the `before_release` result, including error/refusal. Independent routes report `null`. |
-| `release_authorized_ms` | Request-control creation to validated, unexpired release after optional capture. Independent routes report `null`. |
+| `release_decision_ms` | Request-control creation to the `before_release` result, including error/refusal. Only enforcing mode records a decision. |
+| `response_ready_ms` | Request-control creation to local response readiness, including required output checks and any synchronous capture. |
 | Delivery `elapsed_ms` | Request-control creation to the named framework observation |
 
 The executor handoff and the transport's own send start are separate origins. Their exact offset is not recorded;
 `started_ms + response_first_byte_ms` or `started_ms + response_complete_ms` is not an exact call-relative timestamp.
 
-A `delivery` record reports `framework_handoff` when the released/degraded body is placed in the HTTP response,
+A `delivery` record reports `framework_handoff` when the released body is placed in the HTTP response,
 `first_body_frame` when the framework first polls a nonempty data frame, `first_model_content` when it polls
 the frame containing the first encoded byte of recognized model output, `body_completed` when the wrapped body
-reports completion, or `body_dropped` if dropped before observed completion. On managed routes, strict release
-authorization precedes framework handoff and both first-frame and first-content observations. With early
-forwarding, the release check runs later. Independent and degraded responses have no release authorization timestamp.
+reports completion, or `body_dropped` if dropped before observed completion. Enforcing routes must complete the output
+scan before framework handoff. Independent streams can begin delivery before the execution has finished.
 
 The content boundary recognizes nonempty assistant text, refusal strings, and function-call names/arguments in
 OpenAI Chat/Responses JSON and their supported SSE output, including Responses replay. It skips role-only, usage,
