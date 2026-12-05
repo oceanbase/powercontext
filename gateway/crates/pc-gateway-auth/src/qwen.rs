@@ -84,7 +84,7 @@ impl Qwen {
         let token = authorize_device(
             &self.oauth,
             &http,
-            "chat.qwen.ai",
+            &["chat.qwen.ai"],
             &["model:invoke", "profile:read"],
             present,
         )

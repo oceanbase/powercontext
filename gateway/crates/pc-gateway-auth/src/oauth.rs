@@ -26,7 +26,7 @@ pub(super) type DeviceClient =
 pub(super) async fn authorize_device(
     client: &DeviceClient,
     http: &TokenHttp,
-    verification_host: &str,
+    verification_hosts: &[&str],
     scopes: &[&str],
     present: impl FnOnce(&str, &str),
 ) -> Result<BasicTokenResponse, AuthError> {
@@ -42,14 +42,16 @@ pub(super) async fn authorize_device(
         return Err(AuthError::Refresh);
     }
     // The server may supply a complete URI with a user code, but it cannot redirect the
-    // operator to another origin. Device codes and secrets never enter operational logs.
+    // operator to an unapproved origin. Device codes and secrets never enter operational logs.
     let uri = details
         .verification_uri_complete()
         .map(|v| v.secret().as_str())
         .unwrap_or(details.verification_uri().as_str());
     let parsed = reqwest::Url::parse(uri).map_err(|_| AuthError::Target)?;
     if parsed.scheme() != "https"
-        || parsed.host_str() != Some(verification_host)
+        || !parsed
+            .host_str()
+            .is_some_and(|host| verification_hosts.contains(&host))
         || !parsed.username().is_empty()
         || parsed.password().is_some()
         || parsed.port().is_some_and(|p| p != 443)
