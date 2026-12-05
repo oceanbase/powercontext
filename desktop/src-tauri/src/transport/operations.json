@@ -1,5 +1,5 @@
 {
-  "contractSha256": "72650c82272bf04fed94885723f6b5076801d09d2c74ce86636b61110b5666e1",
+  "contractSha256": "3907142de65c2e4454fcdeeb0bf7ebaebdceb99297a133dff9474907f1999874",
   "operations": {
     "get_liveness": {
       "method": "GET",
@@ -70,6 +70,10 @@
         "minor": 0
       },
       "memory.explicit": {
+        "major": 1,
+        "minor": 0
+      },
+      "gateway.bound-execution": {
         "major": 1,
         "minor": 0
       }

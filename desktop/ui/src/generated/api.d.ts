@@ -2761,6 +2761,39 @@ export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
         /** @enum {string} */
+        GatewayReadyStatus: "ready";
+        /** @enum {string} */
+        GatewayNotReadyStatus: "not_ready";
+        /** @enum {string} */
+        GatewayScopeNotCheckedStatus: "not_checked";
+        /** @enum {string} */
+        GatewayReadinessReason: "model_disabled" | "core_unavailable" | "core_identity_rejected" | "core_permission_denied" | "core_contract_incompatible";
+        /** @enum {string} */
+        GatewayScopeReadinessReason: "scope_not_found" | "core_unavailable" | "core_identity_rejected" | "core_permission_denied" | "core_contract_incompatible";
+        GatewayReady: {
+            status: components["schemas"]["GatewayReadyStatus"];
+            /** @enum {boolean} */
+            restart_required: false;
+            default_scope: components["schemas"]["GatewayDefaultScopeReady"] | components["schemas"]["GatewayDefaultScopeNotReady"];
+        };
+        GatewayNotReady: {
+            status: components["schemas"]["GatewayNotReadyStatus"];
+            reason: components["schemas"]["GatewayReadinessReason"];
+            /** @description True only when model routes were disabled or a required startup probe failed. */
+            restart_required: boolean;
+            default_scope: components["schemas"]["GatewayDefaultScopeNotChecked"];
+        };
+        GatewayDefaultScopeReady: {
+            status: components["schemas"]["GatewayReadyStatus"];
+        };
+        GatewayDefaultScopeNotReady: {
+            status: components["schemas"]["GatewayNotReadyStatus"];
+            reason: components["schemas"]["GatewayScopeReadinessReason"];
+        };
+        GatewayDefaultScopeNotChecked: {
+            status: components["schemas"]["GatewayScopeNotCheckedStatus"];
+        };
+        /** @enum {string} */
         GatewayLifecycleDecision: "deadline_exceeded" | "gateway_shutdown" | "request_cancelled";
         /**
          * @description Sending facts known at the stop boundary. Possibly sent never means safe to resend; response received does not authorize release or establish client receipt.
@@ -4333,6 +4366,7 @@ export interface components {
             } | null;
         };
         CaptureContentSourcesRequest: {
+            expected_gateway_identity?: components["schemas"]["ExpectedGatewayIdentity"];
             scope_id: string;
             /** @description Sources in journal order. Each source_id appears once. */
             sources: components["schemas"]["CaptureContentSourceItem"][];
@@ -4743,6 +4777,7 @@ export interface components {
             location: components["schemas"]["ModelJsonTextLocation"];
         };
         CheckContextBeforeSend: {
+            expected_gateway_identity?: components["schemas"]["ExpectedGatewayIdentity"];
             scope_id: string;
             /**
              * @description discriminator enum property added by openapi-typescript
@@ -4754,6 +4789,7 @@ export interface components {
             prepared_contexts: components["schemas"]["PreparedContextLocation"][];
         };
         CheckContextBeforeRelease: {
+            expected_gateway_identity?: components["schemas"]["ExpectedGatewayIdentity"];
             scope_id: string;
             /**
              * @description discriminator enum property added by openapi-typescript
@@ -5563,6 +5599,7 @@ export interface components {
         };
         CodeQueryResponse: components["schemas"]["CodeQueryResult"] | components["schemas"]["CodeStatus"];
         PrepareContextRequest: {
+            expected_gateway_identity?: components["schemas"]["ExpectedGatewayIdentity"];
             scope_id: string;
             query: string;
             /** @default 8000 */
@@ -6305,6 +6342,17 @@ export interface components {
             type: "user" | "service";
             id: string;
             description?: string | null;
+        };
+        GatewayServicePrincipal: {
+            type: components["schemas"]["GatewayServicePrincipalType"];
+            id: string;
+        };
+        /** @enum {string} */
+        GatewayServicePrincipalType: "service";
+        /** @description Optional Gateway RPC precondition, not a permission grant. When provided, Core verifies the Server deployment and authenticated service Principal in enforced access mode before Scope authorization, returning 403 gateway_identity_mismatch if they differ. This identity is not part of retrieval, model payloads, bindings, or Source data. */
+        ExpectedGatewayIdentity: {
+            server_id: string;
+            principal: components["schemas"]["GatewayServicePrincipal"];
         };
         AccessGroup: {
             /**

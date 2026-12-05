@@ -21,10 +21,14 @@
 //! 池有上限；connect/read 均有超时，防止对端假死导致请求悬挂。
 //! 认证与 TCP 形态一致（UDS 不替代 bearer 认证）。
 
-use crate::{GateClient, GateError};
+use crate::gate_client::{
+    encode_gateway_rpc, read_rejection_body, require_bound_discovery, scope_resolution_rejection,
+    EXPECTED_GATEWAY_IDENTITY_HEADER, GATEWAY_IDENTITY_BOUND_HEADER, MAX_SCOPE_REJECTION_BYTES,
+};
+use crate::{CoreDiscovery, GateClient, GateError};
 use pc_gateway_types::{
-    CaptureContentSourcesRequest, ContextCheckRequest, ContextCheckResult, PrepareContextRequest,
-    PrepareContextResult,
+    CaptureContentSourcesRequest, ContextCheckRequest, ContextCheckResult, ExpectedGatewayIdentity,
+    PrepareContextRequest, PrepareContextResult,
 };
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -42,6 +46,7 @@ const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
 pub struct UdsGateClient {
     socket: PathBuf,
     token: Option<String>,
+    identity: Option<ExpectedGatewayIdentity>,
     pool: Arc<Mutex<Vec<UnixStream>>>,
 }
 
@@ -64,8 +69,41 @@ impl UdsGateClient {
         Self {
             socket: socket.into(),
             token: token.filter(|t| !t.is_empty()),
+            identity: None,
             pool: Arc::new(Mutex::new(Vec::new())),
         }
+    }
+
+    pub fn bind_identity(mut self, identity: ExpectedGatewayIdentity) -> Self {
+        self.identity = Some(identity);
+        self
+    }
+
+    pub async fn discover(
+        &self,
+        operation: CoreDiscovery<'_>,
+    ) -> Result<serde_json::Value, GateError> {
+        let path = operation.path();
+        let request_body = operation.body();
+        let method = if request_body.is_some() {
+            "POST"
+        } else {
+            "GET"
+        };
+        let identity = operation.identity_header(self.identity.as_ref())?;
+        let (status, body) = self
+            .request(
+                method,
+                path,
+                request_body.as_deref(),
+                true,
+                identity.as_deref(),
+            )
+            .await?;
+        if !(200..300).contains(&status) {
+            return Err(scope_resolution_rejection(&body));
+        }
+        serde_json::from_slice(&body).map_err(|_| GateError::Malformed(format!("decode {path}")))
     }
 
     fn take_idle(&self) -> Option<UnixStream> {
@@ -88,6 +126,7 @@ impl UdsGateClient {
         path: &str,
         body: Option<&[u8]>,
         replay_safe: bool,
+        discovery_identity: Option<&str>,
     ) -> Result<(u16, Vec<u8>), GateError> {
         tokio::time::timeout(READ_TIMEOUT, async {
             for attempt in 0..2 {
@@ -96,7 +135,10 @@ impl UdsGateClient {
                     // when the failed socket completed synchronously in this poll.
                     tokio::task::yield_now().await;
                 }
-                match self.request_once(method, path, body, attempt == 0).await {
+                match self
+                    .request_once(method, path, body, attempt == 0, discovery_identity)
+                    .await
+                {
                     Ok(response) => return Ok(response),
                     Err(failure) => {
                         if attempt == 0
@@ -121,7 +163,16 @@ impl UdsGateClient {
         path: &str,
         body: Option<&[u8]>,
         prefer_pool: bool,
+        discovery_identity: Option<&str>,
     ) -> Result<(u16, Vec<u8>), RpcFailure> {
+        if self.token.as_ref().is_some_and(|token| {
+            reqwest::header::HeaderValue::from_str(&format!("Bearer {token}")).is_err()
+        }) {
+            return Err(RpcFailure {
+                error: GateError::Malformed("invalid Core bearer token".into()),
+                handed_off: false,
+            });
+        }
         let mut leased = LeasedConnection::new(self.clone());
         let stream = leased.acquire(prefer_pool).await.map_err(|e| RpcFailure {
             error: GateError::GateUnavailable(format!("uds connect: {}", e.kind())),
@@ -135,6 +186,11 @@ impl UdsGateClient {
              x-powercontext-scope-mode: current\r\nContent-Length: {}\r\n",
             body.len()
         );
+        if let Some(identity) = discovery_identity {
+            head.push_str(&format!(
+                "{EXPECTED_GATEWAY_IDENTITY_HEADER}: {identity}\r\n"
+            ));
+        }
         if let Some(t) = &self.token {
             head.push_str(&format!("Authorization: Bearer {t}\r\n"));
         }
@@ -157,8 +213,9 @@ impl UdsGateClient {
                 }
             }
         }
-        let (status, body, reusable) =
-            read_response(&mut rd).await.map_err(|error| RpcFailure {
+        let (status, body, reusable) = read_response(&mut rd, path, discovery_identity.is_some())
+            .await
+            .map_err(|error| RpcFailure {
                 error,
                 handed_off: true,
             })?;
@@ -217,7 +274,11 @@ impl LeasedConnection {
 }
 
 /// 读取完整 HTTP/1.1 响应。返回 (status, body, 连接是否可复用)。
-async fn read_response(rd: &mut ReadHalf<UnixStream>) -> Result<(u16, Vec<u8>, bool), GateError> {
+async fn read_response(
+    rd: &mut ReadHalf<UnixStream>,
+    path: &str,
+    bound_discovery: bool,
+) -> Result<(u16, Vec<u8>, bool), GateError> {
     let mut buf: Vec<u8> = Vec::with_capacity(8 * 1024);
     let header_end = loop {
         if let Some(pos) = find_terminator(&buf) {
@@ -243,9 +304,55 @@ async fn read_response(rd: &mut ReadHalf<UnixStream>) -> Result<(u16, Vec<u8>, b
         .and_then(|s| s.parse().ok())
         .ok_or_else(|| GateError::Malformed(format!("bad status line: {status_line}")))?;
 
-    if !(200..300).contains(&status) {
+    let rejected = !(200..300).contains(&status);
+    let reads_rejection = read_rejection_body(path, status);
+    if bound_discovery {
+        let mut confirmations = lines.clone().filter_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case(GATEWAY_IDENTITY_BOUND_HEADER)
+                .then(|| value.trim())
+        });
+        let confirmation = confirmations.next();
+        if confirmations.next().is_some() {
+            return Err(GateError::Malformed(
+                "ambiguous Core discovery identity".into(),
+            ));
+        }
+        require_bound_discovery(status, confirmation, !rejected || reads_rejection)?;
+    }
+    if rejected && !reads_rejection {
         return Err(GateError::GateRejected(status));
     }
+    let body_limit = if reads_rejection {
+        MAX_SCOPE_REJECTION_BYTES
+    } else {
+        MAX_BODY_BYTES
+    };
+    let (body, reusable) = read_response_body(
+        rd,
+        buf.split_off(header_end + 4),
+        lines,
+        body_limit,
+        reads_rejection,
+    )
+    .await
+    .map_err(|error| {
+        if rejected && matches!(error, GateError::GateUnavailable(_)) {
+            GateError::Malformed("incomplete Scope resolution rejection".into())
+        } else {
+            error
+        }
+    })?;
+    Ok((status, body, reusable))
+}
+
+async fn read_response_body(
+    rd: &mut ReadHalf<UnixStream>,
+    mut rest: Vec<u8>,
+    lines: std::str::Lines<'_>,
+    body_limit: usize,
+    read_close_delimited: bool,
+) -> Result<(Vec<u8>, bool), GateError> {
     let mut content_length: Option<usize> = None;
     let mut chunked = false;
     let mut keep_alive = true; // HTTP/1.1 默认 keep-alive
@@ -256,6 +363,12 @@ async fn read_response(rd: &mut ReadHalf<UnixStream>) -> Result<(u16, Vec<u8>, b
         let k = k.trim().to_ascii_lowercase();
         let v = v.trim();
         match k.as_str() {
+            "content-length" if read_close_delimited => {
+                content_length =
+                    Some(v.parse().map_err(|_| {
+                        GateError::Malformed("invalid Scope rejection length".into())
+                    })?);
+            }
             "content-length" => content_length = v.parse().ok(),
             "transfer-encoding" if v.to_ascii_lowercase().contains("chunked") => chunked = true,
             "connection" if v.to_ascii_lowercase().contains("close") => keep_alive = false,
@@ -263,19 +376,28 @@ async fn read_response(rd: &mut ReadHalf<UnixStream>) -> Result<(u16, Vec<u8>, b
         }
     }
 
-    let mut rest = buf.split_off(header_end + 4);
     let body = if chunked {
         // chunked：读完 0-chunk 后必须消费 trailer（至少终止空行），
         // 否则残留字节会污染复用连接上的下一个响应。
-        let (decoded, trailer_clean) = read_chunked(rd, &mut rest).await?;
+        let (decoded, trailer_clean) = read_chunked(rd, &mut rest, body_limit).await?;
         if !trailer_clean {
             keep_alive = false; // trailer 未完整消费，连接不可复用
         }
         decoded
+    } else if read_close_delimited && content_length.is_none() {
+        keep_alive = false;
+        loop {
+            let remaining = body_limit
+                .checked_sub(rest.len())
+                .ok_or_else(|| GateError::Malformed("uds body too large".into()))?;
+            if read_with_timeout(rd, &mut rest, (remaining + 1).min(8192)).await? == 0 {
+                break rest;
+            }
+        }
     } else {
         let len = content_length.unwrap_or(rest.len());
         // P2 review：Content-Length 声明值超预算时立即拒绝，不读完再拒。
-        if len > MAX_BODY_BYTES {
+        if len > body_limit {
             return Err(GateError::Malformed("uds body too large".into()));
         }
         if rest.len() < len {
@@ -291,10 +413,10 @@ async fn read_response(rd: &mut ReadHalf<UnixStream>) -> Result<(u16, Vec<u8>, b
             rest
         }
     };
-    if body.len() > MAX_BODY_BYTES {
+    if body.len() > body_limit {
         return Err(GateError::Malformed("uds body too large".into()));
     }
-    Ok((status, body, keep_alive))
+    Ok((body, keep_alive))
 }
 
 async fn read_more(
@@ -315,6 +437,7 @@ async fn read_more(
 async fn read_chunked(
     rd: &mut ReadHalf<UnixStream>,
     buf: &mut Vec<u8>,
+    body_limit: usize,
 ) -> Result<(Vec<u8>, bool), GateError> {
     let mut out = Vec::new();
     loop {
@@ -322,6 +445,9 @@ async fn read_chunked(
         let line_end = loop {
             if let Some(pos) = buf.windows(2).position(|w| w == b"\r\n") {
                 break pos;
+            }
+            if buf.len() > MAX_HEADER_BYTES {
+                return Err(GateError::Malformed("uds chunk header too large".into()));
             }
             let n = read_with_timeout(rd, buf, 4096).await?;
             if n == 0 {
@@ -333,9 +459,9 @@ async fn read_chunked(
         let size = usize::from_str_radix(size_str.trim().split(';').next().unwrap_or("0"), 16)
             .map_err(|_| GateError::Malformed(format!("bad chunk size: {size_str}")))?;
         // P2 review：对端可控的 size 必须在算术前验预算（防溢出 panic）。
-        if size > MAX_BODY_BYTES {
+        if size > body_limit {
             return Err(GateError::Malformed(format!(
-                "chunk size {size:#x} exceeds body budget {MAX_BODY_BYTES}"
+                "chunk size {size:#x} exceeds body budget {body_limit}"
             )));
         }
         if size == 0 {
@@ -349,13 +475,16 @@ async fn read_chunked(
                     }
                     continue; // trailer 头部行
                 }
+                if buf.len() > MAX_HEADER_BYTES {
+                    return Err(GateError::Malformed("uds chunk trailer too large".into()));
+                }
                 if read_with_timeout(rd, buf, 1024).await? == 0 {
                     return Err(GateError::GateUnavailable("uds closed mid-trailer".into()));
                 }
             }
         }
         // 累计预算：在读取 chunk 数据之前检查（不在读完 64 MiB 后才拒绝）。
-        if out.len() + size > MAX_BODY_BYTES {
+        if out.len() + size > body_limit {
             return Err(GateError::Malformed("uds body too large".into()));
         }
         let needed = size + 2; // 数据 + CRLF
@@ -396,11 +525,11 @@ fn find_terminator(buf: &[u8]) -> Option<usize> {
 
 impl GateClient for UdsGateClient {
     async fn check(&self, request: ContextCheckRequest) -> Result<ContextCheckResult, GateError> {
-        let body = serde_json::to_vec(&request).expect("serialize gate request");
+        let body = encode_gateway_rpc(&request, self.identity.as_ref())?;
         let this = self.clone();
         {
             let (status, body) = this
-                .request("POST", "/v1/context/check", Some(&body), true)
+                .request("POST", "/v1/context/check", Some(&body), true, None)
                 .await?;
             if !(200..300).contains(&status) {
                 return Err(GateError::GateRejected(status));
@@ -411,26 +540,18 @@ impl GateClient for UdsGateClient {
     }
 
     async fn capabilities(&self) -> Result<serde_json::Value, GateError> {
-        let this = self.clone();
-        {
-            let (status, body) = this.request("GET", "/v1/capabilities", None, true).await?;
-            if !(200..300).contains(&status) {
-                return Err(GateError::GateRejected(status));
-            }
-            serde_json::from_slice(&body)
-                .map_err(|e| GateError::Malformed(format!("decode capabilities: {e}")))
-        }
+        self.discover(CoreDiscovery::Capabilities).await
     }
 
     async fn prepare(
         &self,
         request: PrepareContextRequest,
     ) -> Result<PrepareContextResult, GateError> {
-        let body = serde_json::to_vec(&request).expect("serialize gate request");
+        let body = encode_gateway_rpc(&request, self.identity.as_ref())?;
         let this = self.clone();
         {
             let (status, body) = this
-                .request("POST", "/v1/context/prepare", Some(&body), false)
+                .request("POST", "/v1/context/prepare", Some(&body), false, None)
                 .await?;
             if !(200..300).contains(&status) {
                 return Err(GateError::GateRejected(status));
@@ -444,11 +565,11 @@ impl GateClient for UdsGateClient {
         &self,
         request: CaptureContentSourcesRequest,
     ) -> Result<serde_json::Value, GateError> {
-        let body = serde_json::to_vec(&request).expect("serialize gate request");
+        let body = encode_gateway_rpc(&request, self.identity.as_ref())?;
         let this = self.clone();
         {
             let (status, body) = this
-                .request("POST", "/v1/sources/content/batch", Some(&body), true)
+                .request("POST", "/v1/sources/content/batch", Some(&body), true, None)
                 .await?;
             if !(200..300).contains(&status) {
                 return Err(GateError::GateRejected(status));

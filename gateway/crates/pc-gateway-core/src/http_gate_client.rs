@@ -12,22 +12,36 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{GateClient, GateError};
+use crate::gate_client::{
+    encode_gateway_rpc, read_rejection_body, require_bound_discovery, scope_resolution_rejection,
+    EXPECTED_GATEWAY_IDENTITY_HEADER, GATEWAY_IDENTITY_BOUND_HEADER, MAX_SCOPE_REJECTION_BYTES,
+};
+use crate::{CoreDiscovery, GateClient, GateError};
 use pc_gateway_types::{
-    CaptureContentSourcesRequest, ContextCheckRequest, ContextCheckResult, PrepareContextRequest,
-    PrepareContextResult,
+    CaptureContentSourcesRequest, ContextCheckRequest, ContextCheckResult, ExpectedGatewayIdentity,
+    PrepareContextRequest, PrepareContextResult,
 };
 use serde::de::DeserializeOwned;
 use std::time::Duration;
+use url::Host;
 
 /// 独立部署形态：HTTPS/TCP 直连 PowerContext Server 的公开契约。
 /// 同机组合部署用 `UdsGateClient`（HTTP over Unix Domain Socket）。
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct HttpGateClient {
     base_url: String,
     client: reqwest::Client,
     /// Server 认证令牌（POWERCONTEXT_SERVER_AUTH_TOKEN）；None 时不带认证头。
     token: Option<String>,
+    identity: Option<ExpectedGatewayIdentity>,
+}
+
+impl std::fmt::Debug for HttpGateClient {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("HttpGateClient")
+            .finish_non_exhaustive()
+    }
 }
 
 impl HttpGateClient {
@@ -51,7 +65,28 @@ impl HttpGateClient {
                 .build()
                 .expect("reqwest client build"),
             token: token.filter(|t| !t.is_empty()),
+            identity: None,
         }
+    }
+
+    pub fn bind_identity(mut self, identity: ExpectedGatewayIdentity) -> Self {
+        self.identity = Some(identity);
+        self
+    }
+
+    pub async fn discover(
+        &self,
+        operation: CoreDiscovery<'_>,
+    ) -> Result<serde_json::Value, GateError> {
+        let body = operation.body();
+        let method = if body.is_some() {
+            reqwest::Method::POST
+        } else {
+            reqwest::Method::GET
+        };
+        let identity = operation.identity_header(self.identity.as_ref())?;
+        self.request(method, operation.path(), body, true, identity.as_deref())
+            .await
     }
 
     /// Serialize once before entering recovery. The operation budget includes both
@@ -62,6 +97,7 @@ impl HttpGateClient {
         path: &str,
         body: Option<Vec<u8>>,
         replay_safe: bool,
+        discovery_identity: Option<&str>,
     ) -> Result<R, GateError> {
         let url = format!("{}{}", self.base_url, path);
         tokio::time::timeout(Duration::from_secs(10), async {
@@ -76,6 +112,9 @@ impl HttpGateClient {
                     .request(method.clone(), &url)
                     .header("x-powercontext-scope-mode", "current")
                     .bearer_auth(self.token.clone().unwrap_or_default());
+                if let Some(identity) = discovery_identity {
+                    request = request.header(EXPECTED_GATEWAY_IDENTITY_HEADER, identity);
+                }
                 if let Some(body) = &body {
                     request = request
                         .header("content-type", "application/json")
@@ -98,8 +137,30 @@ impl HttpGateClient {
                         return Err(GateError::GateUnavailable("http request failed".into()));
                     }
                 };
-                if !response.status().is_success() {
-                    return Err(GateError::GateRejected(response.status().as_u16()));
+                let status = response.status();
+                let reads_rejection = read_rejection_body(path, status.as_u16());
+                if discovery_identity.is_some() {
+                    let headers = response.headers().get_all(GATEWAY_IDENTITY_BOUND_HEADER);
+                    let mut confirmations = headers.iter();
+                    let confirmation = confirmations.next().and_then(|header| header.to_str().ok());
+                    if confirmations.next().is_some() {
+                        return Err(GateError::Malformed(
+                            "ambiguous Core discovery identity".into(),
+                        ));
+                    }
+                    require_bound_discovery(
+                        status.as_u16(),
+                        confirmation,
+                        status.is_success() || reads_rejection,
+                    )?;
+                }
+                if reads_rejection {
+                    return Err(scope_resolution_rejection(
+                        &read_scope_rejection(response).await?,
+                    ));
+                }
+                if !status.is_success() {
+                    return Err(GateError::GateRejected(status.as_u16()));
                 }
                 let bytes = match response.bytes().await {
                     Ok(bytes) => bytes,
@@ -123,20 +184,42 @@ impl HttpGateClient {
     }
 }
 
+async fn read_scope_rejection(mut response: reqwest::Response) -> Result<Vec<u8>, GateError> {
+    let oversized = || GateError::Malformed("Scope resolution rejection is too large".into());
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_SCOPE_REJECTION_BYTES as u64)
+    {
+        return Err(oversized());
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| GateError::Malformed("incomplete Scope resolution rejection".into()))?
+    {
+        if chunk.len() > MAX_SCOPE_REJECTION_BYTES - body.len() {
+            return Err(oversized());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
 impl GateClient for HttpGateClient {
     async fn check(&self, request: ContextCheckRequest) -> Result<ContextCheckResult, GateError> {
         self.request(
             reqwest::Method::POST,
             "/v1/context/check",
-            Some(serde_json::to_vec(&request).expect("serialize check")),
+            Some(encode_gateway_rpc(&request, self.identity.as_ref())?),
             true,
+            None,
         )
         .await
     }
 
     async fn capabilities(&self) -> Result<serde_json::Value, GateError> {
-        self.request(reqwest::Method::GET, "/v1/capabilities", None, true)
-            .await
+        self.discover(CoreDiscovery::Capabilities).await
     }
 
     async fn prepare(
@@ -146,8 +229,9 @@ impl GateClient for HttpGateClient {
         self.request(
             reqwest::Method::POST,
             "/v1/context/prepare",
-            Some(serde_json::to_vec(&request).expect("serialize prepare")),
+            Some(encode_gateway_rpc(&request, self.identity.as_ref())?),
             false,
+            None,
         )
         .await
     }
@@ -159,11 +243,22 @@ impl GateClient for HttpGateClient {
         self.request(
             reqwest::Method::POST,
             "/v1/sources/content/batch",
-            Some(serde_json::to_vec(&request).expect("serialize capture")),
+            Some(encode_gateway_rpc(&request, self.identity.as_ref())?),
             true,
+            None,
         )
         .await
     }
+}
+
+pub fn trusted_core_transport(url: &reqwest::Url) -> bool {
+    url.scheme() == "https"
+        || (url.scheme() == "http"
+            && match url.host() {
+                Some(Host::Ipv4(host)) => host.is_loopback(),
+                Some(Host::Ipv6(host)) => host.is_loopback(),
+                _ => false,
+            })
 }
 
 // Use typed protocol evidence, never an error-string heuristic for replay decisions.

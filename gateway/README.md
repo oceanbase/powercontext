@@ -16,13 +16,13 @@ Blocked calls return HTTP 403. Withheld calls return HTTP 400 unless the executo
 
 ## Memory
 
-In a combined UDS deployment, recall injection is enabled by default. The Gateway prepares context on a user turn and reuses that turn's prepared block for the requests that follow, without querying again. A tool continuation without a conversation ID has nothing to reuse and is sent without recall. Core verifies the injected text and its binding. Empty or failed preparation leaves the request uninjected.
+In a combined UDS deployment, recall injection is enabled by default. The Gateway prepares context on a user turn and reuses that turn's prepared block for the requests that follow, without querying again. A tool continuation without a conversation ID has nothing to reuse and is sent without recall. Core verifies the injected text and its binding. Empty or failed preparation leaves the request uninjected and subject to the send check, except that a Core authentication or authorization rejection stops the request.
 
 Use `X-PowerContext-Conversation-ID` to identify a conversation. The Gateway also recognizes client session headers from OpenCode, Codex and translated Claude Code traffic. A host that sends non-conversation model requests, such as a compaction or branch summary, can mark one with `X-PowerContext-Turn: internal`; the gateway then skips preparation, injection, replay, steering and capture for that request while still running the before-send check, and does not forward the header upstream. Only a single, case-insensitive `internal` is accepted; an empty, repeated or other value is rejected with `400 invalid_turn_header`. Without a valid header, eligible full-history requests get a process-local identity for preparation replay from their opening messages. See [context injection settings](../docs/en/docs/operate/deploy-server.md#gateway-context-injection) for header precedence and fallback behavior. Standalone deployments require `PC_GATEWAY_INJECTION=on` to enable injection.
 
 The Gateway classifies each request tail as `user_turn`, `tool_continuation`, `assistant_only` or `empty`, and records it in call evidence and debug logs. Responses items are classified by their own role and type rather than the verbatim carrier. Every kind other than `user_turn` reuses the turn's prepared block when a replay entry exists and otherwise skips preparation and replay.
 
-Send `X-PowerContext-Scope-ID` on Chat or Responses requests to select the Scope for recall, both Core checks, and capture. Requests without the header use `PC_GATEWAY_DEFAULT_SCOPE`. Core applies its access rules using the Gateway's Core credentials. See [request Scope settings](../docs/en/docs/operate/deploy-server.md#gateway-request-scope).
+Send `X-PowerContext-Scope-ID` on Chat or Responses requests to select the Scope for recall, both Core checks, and capture. Only requests without the header use `PC_GATEWAY_DEFAULT_SCOPE` (defaults to `gateway:default`). Core applies its access rules using the Gateway's fixed service principal; denial does not fall back to the default. Prepared context replay and extraction callbacks reuse only data from the selected Scope. One instance can serve multiple authorized Scopes, but a Gateway key does not isolate users. See [request Scope settings](../docs/en/docs/operate/deploy-server.md#gateway-request-scope).
 
 Set `PC_GATEWAY_SEDIMENT=on` to capture completed user turns as Sources for later extraction. Capture excludes injected context and provider reasoning ciphertext. Tool continuations remain open until the final response. Long turns are split into Sources, and Core stores all parts in one batch. With a trusted conversation ID, captures share a turn digest and include a digest of the ordered normalized Source parts in their Source IDs. Distinct terminal records are stored independently; identical normalized parts are idempotent even when provider response IDs or usage change. Existing Sources remain unchanged, and a repeated capture under the former turn-only ID creates a new Source. Capture requires a Core that supports batch capture. Capture failure does not prevent response delivery. Blocked and degraded turns are not captured.
 
@@ -59,11 +59,26 @@ If the selected Release has no Gateway archive, build from its source tag. From 
 cargo build --locked --manifest-path gateway/Cargo.toml --release
 ```
 
-For a combined deployment, start Core on a private Unix socket and configure an approved upstream profile and an accessible Scope:
+The Gateway accepts the configured upstream URL variables and sends model requests directly to the provider; the profile
+name remains the label carried in Core checks and does not resolve a target. Configure `PC_GATEWAY_DEGRADE=passthrough`
+only when a non-enforcing Core deployment permits degraded sends.
+
+The Gateway checks its Core identity, the `gateway.bound-execution` 1.0 contract, and protection capabilities at startup.
+Required discovery failure pauses model routes until restart. Core verifies the frozen Server ID and service principal on
+each discovery, prepare, check and capture call. Gateway replay is process-local and bound to the deployment generation
+and request Scope. The generation changes only when the Gateway restarts.
+
+Use `/healthz` for liveness and `/readyz` for the latest instance and default Scope diagnostics. The default Scope check
+does not grant permissions or gate traffic to other Scopes. Neither endpoint checks providers or capture eligibility.
+Combined deployments still forward Core's `/health/live` and `/health/ready`. See [Gateway health probes](../docs/en/docs/operate/deploy-server.md#gateway-health-probes)
+for response and recovery details.
+
+For a combined deployment, start Core on a private Unix socket and configure an upstream provider and an accessible Scope:
 
 ```bash
 PC_GATEWAY_CORE_UDS=/path/to/core.sock \
 PC_GATEWAY_CORE_TOKEN="$POWERCONTEXT_DEPLOYMENT_TOKEN" \
+PC_GATEWAY_API_KEY="$GATEWAY_CLIENT_TOKEN" \
 PC_GATEWAY_UPSTREAM_PROFILE=approved-provider \
 PC_GATEWAY_DEFAULT_SCOPE=your-scope \
 PC_GATEWAY_UPSTREAM_URL_CHAT=https://provider.example/v1/chat/completions \
@@ -73,7 +88,7 @@ PC_GATEWAY_UPSTREAM_API_KEY_CHAT="$PROVIDER_API_KEY" \
 
 The Rust process owns the public listener and forwards other routes to Core over UDS. For a standalone Gateway, set `PC_GATEWAY_CORE_BASE` to the Core HTTP URL instead; standalone mode does not reverse-proxy Core routes.
 
-`PC_GATEWAY_API_KEY` authenticates the two model routes and is required on a non-loopback listener. Forwarded Core API, MCP and Dashboard requests retain the client's credentials. `PC_GATEWAY_CORE_TOKEN` authenticates Gateway-initiated Core calls. See [deployment authentication](../docs/en/docs/operate/deploy-server.md#gateway-authentication-boundaries) before exposing the service.
+`PC_GATEWAY_API_KEY` authenticates the two model routes and is required on every listener, including loopback. It must differ from `PC_GATEWAY_CORE_TOKEN`, which authenticates Gateway-initiated Core calls. Forwarded Core API, MCP and Dashboard requests retain the client's credentials. See [deployment authentication](../docs/en/docs/operate/deploy-server.md#gateway-authentication-boundaries) before exposing the service.
 
 Request size, response buffering and concurrency have separate limits. The effective input limit includes Core's advertised capacity and the parser ceiling; increasing a deployment setting cannot bypass either. See [byte capacity](../docs/en/docs/operate/deploy-server.md#gateway-byte-capacity) for limits and failure statuses. Operational JSONL omits request and response bodies; its configuration is in [Gateway evidence](../docs/en/docs/operate/gateway-evidence.md).
 
@@ -105,6 +120,17 @@ cargo test --locked --manifest-path gateway/Cargo.toml --workspace -- --skip liv
 ```
 
 These tests use local HTTP peers, synthetic credentials and subprocess fixtures. They cover admission, release, protocol conversion, credential rotation and cancellation. [OAuth fixtures](../tests/fixtures/oauth/README.md) and [protocol fixture notes](crates/pc-gateway-app/tests/fixtures/republic/README.md) record their sources and scope.
+
+For readiness and G1 acceptance with the real Gateway binary and Core HTTP stack, run:
+
+```bash
+uv run pytest tests/e2e/test_gateway_authentication.py tests/e2e/test_gateway_identity_real_process.py
+```
+
+The pytest fixture builds the Gateway and launches the executable reported by Cargo, including when `CARGO_TARGET_DIR`
+is set. These tests exercise spawned Core over UDS, the real Core ASGI app over TCP, and local recording providers. The legacy
+contract case uses a scripted Core; the Rust `readiness` tests use a scripted Core and a controlled clock. These are not
+tests of a live provider or a host integration.
 
 For live subscription acceptance, run from the repository root with an existing Codex CLI login and GitHub CLI authentication:
 
@@ -149,4 +175,4 @@ Already handed-off calls may finish response checks, capture, and local delivery
 
 At drain expiry, the service ends remaining connections, cancels managed tasks, and joins their actual owners. Hyper, inline request/body work, and pending output are destroyed before connection-held permits and controls are released. Owner joins and Tokio runtime destruction must finish before the same signal's 30-second total exit deadline. The watchdog remains armed after the owner set empties. If cleanup cannot finish, it invokes Unix `_exit(1)` without further logging, destructors, atexit hooks, or joins. This covers non-yielding request work and already-running `spawn_blocking` tasks; Tokio cannot preempt them. As with any process deadline, OS scheduling has a finite measurement tolerance.
 
-Abnormal process exit is not proof of per-request cleanup, provider rollback, or client receipt. Known or uncertain remote operations retain their meaning. This executable does not start a Python supervisor, close the Python Core database, or implement restart generations. The RFC 2199 parent must own those responsibilities and confirm the old Rust PID has exited before restart. The Rust embedding API still leaves service signals and process lifetime to its host.
+Abnormal process exit is not proof of per-request cleanup, provider rollback, or client receipt. Known or uncertain remote operations retain their meaning. This executable does not start a Python supervisor, close the Python Core database, or coordinate restart generations with Core over private IPC. The RFC 2199 parent must own those responsibilities and confirm the old Rust PID has exited before restart. The Rust embedding API still leaves service signals and process lifetime to its host.

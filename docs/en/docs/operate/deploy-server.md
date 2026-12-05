@@ -155,9 +155,56 @@ Install a [prebuilt Gateway](install-gateway.md) to use the Rust executable with
 
 ### Gateway authentication boundaries
 
-`PC_GATEWAY_API_KEY` applies only to `/gateway/v1/chat/completions` and `/gateway/v1/responses`. A non-loopback Gateway listener requires a valid, nonempty key; that startup check does not authenticate other routes. In a combined deployment (`PC_GATEWAY_CORE_UDS`), requests forwarded to Core retain the client's credentials. Core API, MCP and Dashboard requests follow Core's existing authentication and access-control rules. The Gateway key does not grant Core API access, and UDS does not replace Core authentication.
+`PC_GATEWAY_API_KEY` applies only to `/gateway/v1/chat/completions` and `/gateway/v1/responses`.
+All Gateway model listeners require a valid, nonempty key; that startup check does not authenticate other routes.
+In a combined deployment (`PC_GATEWAY_CORE_UDS`), requests forwarded to Core retain the client's credentials.
+Core API, MCP and Dashboard requests follow Core's existing authentication and access-control rules.
+The Gateway key does not grant Core API access, and UDS does not replace Core authentication.
 
-Before exposing a combined deployment, set `POWERCONTEXT_SERVER_ACCESS_MODE=enforced` and configure valid Core authentication credentials, as in the UDS example above. Clients of protected Core routes must use Core credentials. `PC_GATEWAY_CORE_TOKEN` authenticates Gateway-initiated Core calls; the reverse proxy does not substitute it for client credentials.
+Every Gateway deployment, including standalone TCP and combined UDS, requires Core access control in `enforced` mode
+and a valid authentication credential for the Gateway service identity, even when inference privacy protection is
+`disabled`, `shadow`, or `advisory`. Configure `POWERCONTEXT_SERVER_ACCESS_MODE=enforced` and a supported authentication
+provider before starting the Gateway. `PC_GATEWAY_CORE_TOKEN` authenticates Gateway-initiated Core calls and must differ
+from `PC_GATEWAY_API_KEY`. Clients of protected Core routes must use their own Core credentials; the reverse proxy does
+not substitute the Gateway's Core token for client credentials.
+
+For TCP Core calls (`PC_GATEWAY_CORE_BASE`), use HTTPS or an explicit loopback IP over HTTP, such as
+`http://127.0.0.1:8000` or `http://[::1]:8000`. Plain HTTP hostnames, including `http://localhost:8000`, are rejected;
+DNS resolution does not establish loopback trust. All TCP Core calls bypass ambient HTTP proxies, so the Core address
+must be directly reachable. Alternatively, use `PC_GATEWAY_CORE_UDS`.
+
+### Gateway service permissions
+
+Every dedicated Gateway service principal needs `gateway.user` (`gateway.invoke`) on every Scope that clients select
+with `X-PowerContext-Scope-ID`, not only `PC_GATEWAY_DEFAULT_SCOPE`, and `server.observer` (`server.observe`) on the
+Server resource for that deployment. With capture off, grant `scope.viewer` (`scope.read`) for preparation. If
+`PC_GATEWAY_SEDIMENT=on`, grant `scope.contributor` instead; it includes both `scope.read` and `scope.contribute` for
+preparation and Source capture.
+
+The Server token generated during bootstrap is mapped to the built-in administrator and receives static Scope roles.
+In the single-token setup, grant it `gateway.user` on every Scope clients select; administrator authority covers the
+Server observer check and its static Scope preset includes viewer/contributor roles. Prefer a dedicated, least-privilege
+service identity in managed deployments. With the built-in writable Access Provider, identify the Gateway Principal
+using its token, then use an Access administrator's credential to create the required bindings:
+
+```bash
+curl --fail "$CORE_URL/v1/access/me" -H "Authorization: Bearer $PC_GATEWAY_CORE_TOKEN"
+curl --fail "$CORE_URL/v1/access/bindings/create" -H "Authorization: Bearer $ACCESS_ADMIN_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"subject":{"type":"service","id":"server-token"},"resource":{"type":"scope","scope_id":"<scope_id>"},"role":"gateway.user","idempotency_key":"gateway-user-<scope_id>"}'
+curl --fail "$CORE_URL/v1/access/bindings/create" -H "Authorization: Bearer $ACCESS_ADMIN_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"subject":{"type":"service","id":"server-token"},"resource":{"type":"server","deployment_id":"powercontext"},"role":"server.observer","idempotency_key":"gateway-observer-powercontext"}'
+curl --fail "$CORE_URL/v1/access/bindings/create" -H "Authorization: Bearer $ACCESS_ADMIN_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"subject":{"type":"service","id":"server-token"},"resource":{"type":"scope","scope_id":"<scope_id>"},"role":"scope.contributor","idempotency_key":"gateway-contributor-<scope_id>"}'
+```
+
+Replace `server-token` with the returned `service` identity and `<scope_id>` with each allowed Scope. The Server resource's
+deployment ID comes from `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID` (default `powercontext`). Replace it if different.
+Use `scope.viewer` instead of `scope.contributor` when capture is off. The bootstrap Server token does not need the
+dedicated identity's observer or Scope reader bindings. For other Access Providers, use their corresponding role-binding
+mechanism.
 
 ### Gateway OAuth subscriptions
 
@@ -171,6 +218,7 @@ install -d -m 700 /path/to/private/oauth
 
 PC_GATEWAY_CORE_UDS=/path/to/core.sock \
 PC_GATEWAY_CORE_TOKEN="$POWERCONTEXT_DEPLOYMENT_TOKEN" \
+PC_GATEWAY_API_KEY="$GATEWAY_CLIENT_TOKEN" \
 PC_GATEWAY_SUBSCRIPTION=qwen \
 PC_GATEWAY_SUBSCRIPTION_CREDENTIALS=/path/to/private/oauth/qwen.json \
 PC_GATEWAY_UPSTREAM_PROFILE=approved-qwen \
@@ -185,7 +233,7 @@ Do not route Core's own generation through automatic Gateway recall or capture w
 
 ### Gateway request Scope
 
-Send `X-PowerContext-Scope-ID` on `/gateway/v1/chat/completions` or `/gateway/v1/responses` to select the Scope for recall, both Core checks, and turn capture. Send one Scope ID of 1–256 visible ASCII characters, excluding commas. An invalid or repeated value returns HTTP 400 with `invalid_scope_id`. When the header is absent, the Gateway uses `PC_GATEWAY_DEFAULT_SCOPE` (defaults to `gateway:default`). Clients should send the same Scope on every request in a conversation. The Gateway partitions prepared context replay by Scope and conversation ID.
+Send `X-PowerContext-Scope-ID` on `/gateway/v1/chat/completions` or `/gateway/v1/responses` to select the Scope for recall, both Core checks, and turn capture. Send one Scope ID of 1–256 visible ASCII characters, excluding commas. An invalid or repeated value returns HTTP 400 with `invalid_scope_id`. `PC_GATEWAY_DEFAULT_SCOPE` (defaults to `gateway:default`) only applies when the header is absent. Core authorizes the selected Scope using the Gateway service principal; a denied request never falls back to the default. Grant that principal the required permissions on each allowed Scope. One Gateway can serve those Scopes without a separate instance or a Gateway allowlist, but one Gateway key does not isolate different users. Clients should send the same Scope on every request in a conversation. Prepared context replay and extraction callbacks reuse only data from the selected Scope.
 
 Use a Gateway with clients trusted to select the Scopes available to its Core credential. Core checks access under that credential according to its configured access mode. A client or a trusted proxy can set the header on each request.
 
@@ -208,7 +256,7 @@ When none of these headers supplies an ID, the gateway can identify a full-histo
 
 A request that carries `X-PowerContext-Turn: internal` is not a conversation turn: the gateway does not infer an ID, prepare, inject or replay context, does not add steering guidance, and does not capture the response as a turn. The before-send check still runs, and the gateway does not forward the header upstream. Only a single, case-insensitive `internal` is accepted; an empty, repeated or other value is rejected with `400 invalid_turn_header` instead of silently treating the request as a turn.
 
-The combined deployment default skips injection if no explicit or inferred ID is available and logs `context injection skipped: no conversation identity`. With `PC_GATEWAY_INJECTION=on`, requests with no ID prepare individually when they have a usable user message. `PC_GATEWAY_INJECTION=off` disables injection and `PC_GATEWAY_INJECTION_RESPONSES=off` disables it for Responses only. Standalone gateways (`PC_GATEWAY_CORE_BASE`) require `PC_GATEWAY_INJECTION=on`. An empty or failed preparation sends the request without injection. Only a user turn queries Core for context; later requests in the same turn reuse the prepared block instead of querying again, and a non-user tail with no replay identity is sent without recall. The gateway classifies every request tail for evidence and logs; see [Gateway call evidence](gateway-evidence.md#turn-classification).
+The combined deployment default skips injection if no explicit or inferred ID is available and logs `context injection skipped: no conversation identity`. With `PC_GATEWAY_INJECTION=on`, requests with no ID prepare individually when they have a usable user message. `PC_GATEWAY_INJECTION=off` disables injection and `PC_GATEWAY_INJECTION_RESPONSES=off` disables it for Responses only. Standalone gateways (`PC_GATEWAY_CORE_BASE`) require `PC_GATEWAY_INJECTION=on`. An empty or failed preparation leaves the request uninjected and subject to the send check, except that a Core authentication or authorization rejection during preparation stops the request. Only a user turn queries Core for context; later requests in the same turn reuse the prepared block instead of querying again, and a non-user tail with no replay identity is sent without recall. The gateway classifies every request tail for evidence and logs; see [Gateway call evidence](gateway-evidence.md#turn-classification).
 
 Set `PC_GATEWAY_INJECTION_CODE=on` to include code evidence from the Scope's code index in the prepared context; it is off by default and requires a configured repository for the Scope. When a replayed value no longer passes the check because a cited source changed (for example, the agent edited a cited file), the gateway discards that conversation's replay and prepares once more for the request instead of returning the withhold.
 
@@ -220,9 +268,47 @@ The gateway adds a built-in cost-guidance instruction (S) to every request on th
 
 On Responses, the text becomes the first content block of the developer message that follows the client's first developer message, which is where Codex places its own `developer_instructions`. Without such a message, the gateway inserts a new developer message after the client's first developer message, or before the first user message when the request has no developer message. On Chat, the gateway appends the guidance to the first system message, or inserts a system message before the first user message. The text is identical on every request, so it stays part of the cached prefix. Core checks it as part of the final request like any other request text. It is independent of context injection, capture, and replay.
 
-### Gateway byte capacity
+### Gateway health probes
 
-The Rust gateway discovers `context_protection` once at startup through `/v1/capabilities`. Model routes require the complete `ContextProtectionCapabilities` DTO defined by OpenAPI: `check_versions`, `payload_versions`, `reuse_versions`, `reuse_families`, `enforcing`, and `limits` with `payload_bytes`, `binding_bytes`, `prepared_contexts`, `dependencies`, `send_seconds`, and `correlate_seconds`. Missing or mistyped required fields pause admission even when the input capacity is present. The check/payload versions must include v1, and `limits.payload_bytes` must be a positive integer. A failed query, incompatible version, incomplete DTO, or invalid capacity pauses both model routes with HTTP 503; `/healthz` and configured Core/MCP forwarding remain available. Restore the Core contract and restart this gateway to rediscover capacity. Every model send and response release still requires its own Core check. If Core lowers a limit before the gateway restarts, that check can reject the call; increasing a Core limit does not enlarge this gateway's startup allowance until restart. Startup diagnostics distinguish transport failure, query rejection, malformed/incomplete responses, unsupported versions, and invalid capacity using fixed messages without Core error values.
+At startup, the Gateway authenticates with its Core token and fixes the Core server ID and authenticated service principal for its lifetime. Core must confirm that identity on each discovery call and advertise `gateway.bound-execution` compatible with version `1.0` in `/v1/server-info`, with `prepare_context` and `check_context`. The Gateway also queries `/v1/capabilities` with `server.observe`. Model routes require the complete `ContextProtectionCapabilities` DTO defined by OpenAPI: `check_versions`, `payload_versions`, `reuse_versions`, `reuse_families`, `enforcing`, and `limits` with `payload_bytes`, `binding_bytes`, `prepared_contexts`, `dependencies`, `send_seconds`, and `correlate_seconds`. The check/payload versions must include v1, and all six listed limits must be positive. Batch capture additionally requires the contract to list `capture_content_sources` and Core to advertise a positive batch limit.
+
+If required discovery fails, both model routes return HTTP 503 until the Gateway restarts; Gateway health probes and configured Core/MCP forwarding remain available. Core checks the fixed identity again on prepare, send, release, and capture, before authorizing the selected Scope. If the token is reassigned to another principal, restart the Gateway to accept the change. Every model send and response release still requires its own Core check. A lower Core limit can cause rejection before restart; a higher limit does not enlarge the Gateway's startup allowance until restart. Startup diagnostics do not expose Core error values.
+
+Both Gateway probes are unauthenticated and exempt from the model and fallback concurrency limits. Use `GET /healthz`
+only for process liveness and `GET /readyz` for model instance readiness. In combined UDS deployments the Gateway still
+forwards Core's `/health/live` and `/health/ready` unchanged; Gateway readiness does not call either endpoint.
+
+`GET /readyz` returns HTTP 200 with `status: ready` when the required instance checks pass. It returns HTTP 503 with
+`status: not_ready` and a `reason` otherwise:
+
+| `reason` | Meaning |
+| --- | --- |
+| `model_disabled` | `PC_GATEWAY_MAX_BODY_BYTES=0` explicitly disables model traffic. |
+| `core_unavailable` | Core is unavailable, timed out, or the diagnostic snapshot is stale. |
+| `core_identity_rejected` | Core rejected authentication or did not confirm the fixed deployment and service Principal. |
+| `core_permission_denied` | Core denied a required permission such as `server.observe`. |
+| `core_contract_incompatible` | Core did not advertise the required compatible contract and capabilities. |
+
+If `restart_required` is true, model traffic was disabled or a required startup check failed. Correct the configuration
+or Core condition and restart the Gateway; restoring Core alone does not resume a failed startup. Invalid local
+configuration exits before listening and is reported only at startup. After successful startup, a temporary diagnostic
+failure can clear on a later refresh if the same Core identity and required conditions are restored. Refresh does not
+change the frozen identity or the limits adopted at startup. `restart_required: false` does not mean that the Gateway
+can adopt a different identity without restarting.
+
+The `default_scope` diagnostic is separate: `ready`, `not_ready` with a reason, or `not_checked` when the instance is not
+ready. The Gateway resolves the configured Scope explicitly and checks both `scope.read` and `gateway.invoke` without
+creating bindings or applying static presets. An explicitly missing Scope reports `scope_not_found`; denied Scope
+permissions report `core_permission_denied`. This can appear alongside HTTP 200 and does not prevent a request from
+explicitly selecting another authorized Scope.
+
+Startup and each refresh have a shared ten-second budget across all Core calls in that round. The single refresh task
+starts rounds at least 30 seconds apart. Polling `/readyz` only reads a finished snapshot and makes no Core calls;
+snapshots expire 50 seconds after completion. This TTL is the 30-second refresh interval plus twice the ten-second probe
+budget, leaving headroom for a slow refresh. Neither probe validates profiles, contacts a provider, or checks capture
+eligibility. A ready instance does not authorize a model request or guarantee that it can be sent or released.
+
+### Gateway byte capacity
 
 `PC_GATEWAY_MAX_BODY_BYTES` defaults to 16 MiB (1 MiB = 1,048,576 bytes). The effective model input limit is the minimum of that setting, the advertised input capacity, and the current 1 MiB complete-body parser ceiling. A zero deployment limit disables model input with HTTP 503 and `input_capacity_disabled`; it does not indicate a Core discovery failure. Both Content-Length and consumed chunked request bytes are limited. The executor also measures the final UTF-8 JSON body after prepared-context injection/replay, steering instructions and protocol rendering. For both Chat and Responses, steering instructions count toward the effective input limit. A client body that fits before injection can exceed that limit after steering is added. Initial-body overflow returns HTTP 413; final-body overflow returns HTTP 403 with `request_payload_too_large`, before any model send. Enlarging configuration cannot bypass the parser ceiling.
 
@@ -230,7 +316,7 @@ Provider response buffering defaults to at most 1 MiB for both fixed-length and 
 
 A response buffer overflow discards the response and returns HTTP 400 with `response_buffer_limit_exceeded`. No provider content is released and the call is not retried. The execution observation retains `PossiblySent` and a `Withheld` terminal: the provider may already have charged for the call. This is not proof of a complete response or of zero cost. This observation is process-local; this stage does not export a readable call record with attempts and terminal/sending facts. The G5-A requirement to expose possible billing in call evidence remains pending integration and an exported-record regression with [#2506](https://github.com/oceanbase/powercontext/pull/2506). Smaller, completely received responses still pass `before_release` before release.
 
-Transparent Core/MCP forwarding retains the deployment body limit rather than consuming the model input allowance. `PC_GATEWAY_MAX_CONCURRENT` (default 64) applies independently to model calls and fallback calls, so an active fallback SSE connection cannot exhaust the model semaphore. The combined ceiling is therefore up to twice the configured value, excluding exempt health probes; this setting is not a process-wide concurrency ceiling. Model permits stay with the actual HTTP/1 connection owner through local response delivery and the end of related request work, including writes still buffered after body EOF/drop. Model responses declare `Connection: close`; normal connection completion establishes local completion, without proving client receipt. The original 180-second monotonic deadline covers intake, execution, and local delivery. Expiration ends the connection without an extra delivery/cleanup window; a response may be truncated and error JSON is best effort. Framework-observed disconnects stop local work with `request_cancelled`; unobserved network loss is bounded by the deadline. A delivery interruption preserves completed execution and model-send facts, including `ReleaseAuthorized` and `ResponseReceived`. Cancellation does not prove provider rollback or safe resend. The process-local `ExecutionSnapshot::local_delivery` reports model content delivery as `NotStarted`, `InProgress`, `Completed`, or `Interrupted(reason)`; rejection and lifecycle-error responses do not start model content delivery. It is independent of the execution terminal and does not retain response bytes or permits. Fallback permits remain attached to their response body until drop. Fallback retains authentication, keep-alive and streaming behavior without the model deadline or forced connection closure. Provider sends and HTTP Core RPCs use fresh HTTP/1 connections with idle pooling disabled; the UDS Core client retains its bounded idle pool. Gateway shutdown allows up to 25 seconds to drain and bounds process exit to 30 seconds from the first shutdown signal. `/healthz` is exempt from both semaphores. A fallback request with a known oversized Content-Length returns 413 before forwarding. Unknown-length overflow produces a body error: a prefix may already have reached Core, and the proxy returns 502 if forwarding fails. It is not successful truncation, and the gateway does not buffer an entire MCP stream to force a uniform error status.
+Transparent Core/MCP forwarding retains the deployment body limit rather than consuming the model input allowance. `PC_GATEWAY_MAX_CONCURRENT` (default 64) applies independently to model calls and fallback calls, so an active fallback SSE connection cannot exhaust the model semaphore. The combined ceiling is therefore up to twice the configured value, excluding exempt health probes; this setting is not a process-wide concurrency ceiling. Model permits stay with the actual HTTP/1 connection owner through local response delivery and the end of related request work, including writes still buffered after body EOF/drop. Model responses declare `Connection: close`; normal connection completion establishes local completion, without proving client receipt. The original 180-second monotonic deadline covers intake, execution, and local delivery. Expiration ends the connection without an extra delivery/cleanup window; a response may be truncated and error JSON is best effort. Framework-observed disconnects stop local work with `request_cancelled`; unobserved network loss is bounded by the deadline. A delivery interruption preserves completed execution and model-send facts, including `ReleaseAuthorized` and `ResponseReceived`. Cancellation does not prove provider rollback or safe resend. The process-local `ExecutionSnapshot::local_delivery` reports model content delivery as `NotStarted`, `InProgress`, `Completed`, or `Interrupted(reason)`; rejection and lifecycle-error responses do not start model content delivery. It is independent of the execution terminal and does not retain response bytes or permits. Fallback permits remain attached to their response body until drop. Fallback retains authentication, keep-alive and streaming behavior without the model deadline or forced connection closure. Provider sends and HTTP Core RPCs use fresh HTTP/1 connections with idle pooling disabled; the UDS Core client retains its bounded idle pool. Gateway shutdown allows up to 25 seconds to drain and bounds process exit to 30 seconds from the first shutdown signal. `/healthz` and `/readyz` are exempt from both semaphores. A fallback request with a known oversized Content-Length returns 413 before forwarding. Unknown-length overflow produces a body error: a prefix may already have reached Core, and the proxy returns 502 if forwarding fails. It is not successful truncation, and the gateway does not buffer an entire MCP stream to force a uniform error status.
 
 These are per-body and per-class concurrency limits. They do not measure retained bytes or establish a process RSS ceiling. Process-wide retained-byte accounting and output-capacity discovery belong to the remaining [G5-B work in #2464](https://github.com/oceanbase/powercontext/issues/2464).
 

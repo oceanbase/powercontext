@@ -91,11 +91,12 @@ Add `$HOME/.local/bin` to your shell's PATH if it is not already present.
 Core HTTP RPCs connect directly and ignore `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and their lowercase variants, so Core credentials and verdicts do not pass through an ambient proxy. Model HTTP requests still use environment proxy settings.
 
 Start Core first using [Server deployment](deploy-server.md). For a standalone Gateway connected to Core over HTTP,
-configure an accessible Scope and a matching approved upstream profile, then run:
+configure an accessible Scope and an upstream provider, then run:
 
 ```bash
 PC_GATEWAY_CORE_BASE=http://127.0.0.1:8000 \
 PC_GATEWAY_CORE_TOKEN="$POWERCONTEXT_DEPLOYMENT_TOKEN" \
+PC_GATEWAY_API_KEY="$GATEWAY_CLIENT_TOKEN" \
 PC_GATEWAY_DEFAULT_SCOPE=your-scope \
 PC_GATEWAY_UPSTREAM_PROFILE=approved-provider \
 PC_GATEWAY_UPSTREAM_URL_CHAT=https://provider.example/v1/chat/completions \
@@ -105,12 +106,29 @@ pc-gateway
 
 The default Gateway listener is loopback. For a combined deployment, replace `PC_GATEWAY_CORE_BASE` with
 `PC_GATEWAY_CORE_UDS=/path/to/core.sock`; Core must already be listening on that private socket.
-`PC_GATEWAY_API_KEY` protects model routes and is required for a non-loopback listener. It does not replace Core's
+`PC_GATEWAY_API_KEY` protects model routes and is required for every listener, including loopback. It must differ from
+`PC_GATEWAY_CORE_TOKEN` and does not replace Core's
 credentials for forwarded API, MCP or Dashboard routes. See [authentication boundaries](deploy-server.md#gateway-authentication-boundaries).
 
-`curl --fail http://127.0.0.1:8787/healthz` checks the Gateway listener only. In a combined UDS deployment, an authenticated
-request to `/v1/server-info` through the Gateway should return the same Server identity as Core. Standalone HTTP mode
-does not forward Core routes. Provider/model acceptance remains separate from startup and connection checks.
+The Gateway accepts the configured upstream URL variables (`PC_GATEWAY_UPSTREAM_URL_CHAT`,
+`PC_GATEWAY_UPSTREAM_URL_RESPONSES`, or the legacy `PC_GATEWAY_UPSTREAM_URL`) and sends them directly to the
+provider. `PC_GATEWAY_UPSTREAM_PROFILE` remains the profile label included in Core checks; it does not resolve or
+replace the provider URL. `PC_GATEWAY_DEGRADE=passthrough` requests degraded sends only when Core confirms a
+non-enforcing deployment.
+
+Use a matching Core release that advertises `gateway.bound-execution` compatible with version `1.0` and confirms the
+authenticated identity on each discovery call. The Gateway fixes the service principal and Server ID at startup;
+required discovery failure pauses model routes until restart. `PC_GATEWAY_DEFAULT_SCOPE` (defaults to
+`gateway:default`) supplies the Scope only when `X-PowerContext-Scope-ID` is absent. A single Gateway can serve
+multiple authorized Scopes; one Gateway key is not a multi-user isolation boundary.
+
+`curl --fail http://127.0.0.1:8787/healthz` checks Gateway process liveness. Use
+`curl -sS -w '\nHTTP %{http_code}\n' http://127.0.0.1:8787/readyz` to show the HTTP status and separate default Scope
+diagnostic, including on HTTP 503. If `restart_required` is true, correct the configuration or Core condition and
+restart the Gateway. A false value does not allow a running Gateway to adopt a new Core identity.
+In a combined UDS deployment, Core's `/health/live` and `/health/ready` are forwarded unchanged. Standalone HTTP mode
+does not forward Core routes. See [Gateway health probes](deploy-server.md#gateway-health-probes) for failure reasons
+and recovery. Provider/model acceptance remains separate from readiness.
 
 For an upgrade, stop the Gateway, download and verify the matching release, replace the executable, then restart with
 the existing configuration. Follow the Server's database maintenance requirements separately. Keep the previous binary

@@ -15,7 +15,7 @@
 //! UDS 连接池正确性回归：keep-alive 连接上的连续响应必须逐次正确解析。
 //! 覆盖三个场景：content-length 精确、chunked（含 trailer）、content-length 超读截断。
 
-use pc_gateway_core::{GateClient, UdsGateClient};
+use pc_gateway_core::{GateClient, GateError, UdsGateClient};
 use pc_gateway_types::{CheckDecision, CheckPhase, ContextCheckRequest, ModelJsonPayload};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -38,6 +38,18 @@ fn check_request() -> ContextCheckRequest {
         payload: ModelJsonPayload::new(BTreeMap::new(), "{}".into()),
         prepared_contexts: Vec::new(),
     }
+}
+
+#[tokio::test]
+async fn rejects_invalid_core_bearer_before_connecting() {
+    let socket = std::env::temp_dir().join(format!("pc-invalid-token-{}.sock", std::process::id()));
+    let client = UdsGateClient::with_token(socket, Some("core-token\r\nx-injected: true".into()));
+
+    let error = client.check(check_request()).await.unwrap_err();
+    assert!(matches!(
+        error,
+        GateError::Malformed(message) if message == "invalid Core bearer token"
+    ));
 }
 
 /// 读一行请求头直到空行（忽略 body 细节，够用即可）。

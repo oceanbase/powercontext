@@ -88,11 +88,12 @@ Release 提供覆盖四个平台的 `powercontext-gateway-SHA256SUMS` 和 `power
 Core HTTP RPC 直接连接 Core，忽略 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY` 及其小写形式，避免 Core 凭据和判定经过环境代理。模型 HTTP 请求仍使用环境代理设置。
 
 先按 [Server 部署](deploy-server.md) 启动 Core。独立 Gateway 通过 HTTP 连接 Core 时，
-配置可访问的 Scope 和匹配的已批准上游 profile，然后运行：
+配置可访问的 Scope 和上游服务商，然后运行：
 
 ```bash
 PC_GATEWAY_CORE_BASE=http://127.0.0.1:8000 \
 PC_GATEWAY_CORE_TOKEN="$POWERCONTEXT_DEPLOYMENT_TOKEN" \
+PC_GATEWAY_API_KEY="$GATEWAY_CLIENT_TOKEN" \
 PC_GATEWAY_DEFAULT_SCOPE=your-scope \
 PC_GATEWAY_UPSTREAM_PROFILE=approved-provider \
 PC_GATEWAY_UPSTREAM_URL_CHAT=https://provider.example/v1/chat/completions \
@@ -102,12 +103,25 @@ pc-gateway
 
 Gateway 默认监听回环地址。同机组合部署时，将 `PC_GATEWAY_CORE_BASE` 替换为
 `PC_GATEWAY_CORE_UDS=/path/to/core.sock`；Core 必须已经监听该私有 socket。
-`PC_GATEWAY_API_KEY` 保护模型路由，监听非回环地址时必须配置；它不替代转发 API、MCP 和 Dashboard 路由所需的
+`PC_GATEWAY_API_KEY` 保护模型路由，所有监听（包括回环地址）都必须配置，且不能与 `PC_GATEWAY_CORE_TOKEN` 相同；
+它不替代转发 API、MCP 和 Dashboard 路由所需的
 Core 凭据。详见[认证边界](deploy-server.md#网关认证边界)。
 
-`curl --fail http://127.0.0.1:8787/healthz` 只检查 Gateway 监听状态。同机 UDS 部署时，通过 Gateway
-携带认证请求 `/v1/server-info` 应返回与 Core 相同的 Server 身份。独立 HTTP 模式不转发 Core 路由。
-供应商和模型验收与启动、连接检查相互独立。
+Gateway 接受配置的上游 URL（`PC_GATEWAY_UPSTREAM_URL_CHAT`、`PC_GATEWAY_UPSTREAM_URL_RESPONSES`，或旧的
+`PC_GATEWAY_UPSTREAM_URL`），并直接将请求发送到服务商。`PC_GATEWAY_UPSTREAM_PROFILE` 仍是 Core 检查中携带的
+profile 标签，不负责解析或替换服务商 URL。`PC_GATEWAY_DEGRADE=passthrough` 只有在 Core 确认部署为非 enforcing 时才会请求降级发送。
+
+请使用匹配的 Core 版本：该版本须声明兼容 `1.0` 版本的 `gateway.bound-execution`，并在每次探测调用中确认已认证身份。
+Gateway 在启动时固定服务主体和 Server ID；必需探测失败会暂停模型路由，直到重启。`PC_GATEWAY_DEFAULT_SCOPE`
+（默认值为 `gateway:default`）仅在未发送 `X-PowerContext-Scope-ID` 时提供 Scope。单个 Gateway 可以服务多个已授权的
+Scope；一把 Gateway key 不构成多用户隔离边界。
+
+`curl --fail http://127.0.0.1:8787/healthz` 检查 Gateway 进程存活。使用
+`curl -sS -w '\nHTTP %{http_code}\n' http://127.0.0.1:8787/readyz` 查看 HTTP 状态和独立的默认 Scope 诊断，HTTP 503
+也会显示。若 `restart_required` 为 true，请修正配置或恢复 Core 条件后重启 Gateway。该值为 false 不代表运行中的 Gateway
+可以采用新的 Core 身份。同机 UDS 部署会原样转发 Core 的
+`/health/live` 和 `/health/ready`。独立 HTTP 模式不转发 Core 路由。故障原因和恢复方式见
+[Gateway 健康探测](deploy-server.md#gateway-健康探测)。供应商和模型验收与实例就绪相互独立。
 
 升级时先停止 Gateway，下载并校验匹配版本，替换可执行文件后使用原配置重启。
 Server 的数据库维护要求需要单独遵循。保留旧二进制以便回退程序；替换 Gateway 二进制不会回退 Core 数据库。

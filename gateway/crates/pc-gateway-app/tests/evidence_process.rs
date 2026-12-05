@@ -19,6 +19,9 @@ use axum::{
     Json, Router,
 };
 use serde_json::{json, Value};
+
+#[path = "support/core_discovery.rs"]
+mod core_discovery;
 use std::io::BufRead;
 use std::process::{Child, Command, Stdio};
 use std::sync::{
@@ -43,7 +46,7 @@ impl Drop for Gateway {
 }
 
 async fn evidence_fixture() -> (String, tokio::task::JoinHandle<()>) {
-    let fixture = Router::new()
+    let fixture = core_discovery::discovery(Router::new())
         .route("/v1/capabilities", get(|| async { Json(json!({"context_protection": {
             "check_versions": ["powercontext.context-check.v1"], "payload_versions": ["powercontext.model-json-payload.v1"], "enforcing":true,
             "reuse_versions": [], "reuse_families": [],
@@ -64,10 +67,11 @@ async fn evidence_fixture() -> (String, tokio::task::JoinHandle<()>) {
                     "usage":{"prompt_tokens":101, "completion_tokens":13, "prompt_tokens_details":{"cached_tokens":61}}
                 })).into_response()
             }
-        }));
+        }))
+        .layer(axum::middleware::from_fn(core_discovery::acknowledge));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!(
-        "http://SYNTHETIC_CORE_USER:SYNTHETIC_CORE_PASSWORD@{}/SYNTHETIC_PRIVATE_PATH",
+        "http://{}/SYNTHETIC_PRIVATE_PATH",
         listener.local_addr().unwrap()
     );
     let fixture = Router::new().nest("/SYNTHETIC_PRIVATE_PATH", fixture);
@@ -91,13 +95,14 @@ async fn production_jsonl_and_explicit_noop_keep_real_requests_usable() {
         }
         command
             .env("PC_GATEWAY_CORE_BASE", &base)
+            .env("PC_GATEWAY_CORE_TOKEN", "SYNTHETIC_CORE_TOKEN")
             .env(
                 "PC_GATEWAY_UPSTREAM_URL",
                 format!("{base}/v1/chat/completions"),
             )
             .env("PC_GATEWAY_API_KEY", "SYNTHETIC_GATEWAY_KEY")
             .env("PC_GATEWAY_UPSTREAM_API_KEY", "SYNTHETIC_PROVIDER_KEY")
-            .env("PC_GATEWAY_INJECTION", "SYNTHETIC_INVALID_INJECTION_VALUE")
+            .env("PC_GATEWAY_INJECTION", "off")
             .env("RUST_LOG", "info")
             .stdout(Stdio::piped());
         if disabled {
@@ -228,6 +233,8 @@ fn rejected_startup_does_not_expose_uds_or_steering_paths() {
         .join(format!("SYNTHETIC_PRIVATE_STEERING_{}", std::process::id()))
         .join("missing.txt");
     let output = command
+        .env("PC_GATEWAY_API_KEY", "synthetic-gateway-token")
+        .env("PC_GATEWAY_CORE_TOKEN", "synthetic-core-token")
         .env("PC_GATEWAY_CORE_UDS", "/SYNTHETIC_PRIVATE_SOCKET/core.sock")
         .env("PC_GATEWAY_STEERING_FILE", missing)
         .env("RUST_LOG", "info")
@@ -236,8 +243,6 @@ fn rejected_startup_does_not_expose_uds_or_steering_paths() {
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
     let errors = String::from_utf8(output.stderr).unwrap();
-    assert!(errors.contains("core link: UDS"));
-    assert!(errors.contains("proxy: forwarding"));
     assert!(errors.contains("file cannot be read"));
     assert!(!errors.contains("SYNTHETIC_"));
 }
@@ -252,6 +257,8 @@ async fn total_evidence_loss_is_reported_on_stderr_without_blocking_requests() {
         command
             .env_clear()
             .env("PC_GATEWAY_CORE_BASE", &base)
+            .env("PC_GATEWAY_API_KEY", "synthetic-gateway-token")
+            .env("PC_GATEWAY_CORE_TOKEN", "synthetic-core-token")
             .env(
                 "PC_GATEWAY_UPSTREAM_URL",
                 format!("{base}/v1/chat/completions"),
@@ -288,6 +295,7 @@ async fn total_evidence_loss_is_reported_on_stderr_without_blocking_requests() {
         for _ in 0..count {
             let response = tokio::time::timeout(Duration::from_secs(3),
                 client.post(format!("{url}/gateway/v1/chat/completions"))
+                    .bearer_auth("synthetic-gateway-token")
                     .json(&json!({"model":"SYNTHETIC_MODEL", "messages":[{"role":"user", "content":"SYNTHETIC_PROMPT_SECRET"}]}))
                     .send()).await.unwrap().unwrap();
             assert_eq!(response.status(), 200);
@@ -373,6 +381,7 @@ async fn total_evidence_loss_is_reported_on_stderr_without_blocking_requests() {
                 Duration::from_secs(3),
                 client
                     .post(format!("{url}/gateway/v1/chat/completions"))
+                    .bearer_auth("synthetic-gateway-token")
                     .json(&json!({"model":"test", "messages":[{"role":"user", "content":"hello"}]}))
                     .send(),
             )
