@@ -11,23 +11,23 @@ says so. Platform behavior that was not exercised is labeled unverified rather t
 
 - `pc-mate/` is a repository-root Rust sub-program with its own `Cargo.toml`; it is not an
   `integrations/` entry and does not depend on the Python package.
-- Evidence reads are read-only: one public PowerContext Scope through
-  `POST /v1/context/prepare`, GitHub issue reads through the public API, and no GitHub issue,
-  comment, label or PR write.
+- Evidence comes from the public PowerContext Scope through `POST /v1/context/prepare`
+  and from GitHub through the REST API.
 - pc-mate's own memory lives in PowerContext, not in a local file: lessons are written with
   `POST /v1/memory/remember` (`kind: lesson`) and read back with `POST /v1/memory/search` in
   `powercontext.memoryScopeId`. The local keynotes file is only the offline fallback for an
   installation without PowerContext.
-- M2 adds GitHub writes through a per-repository GitHub App installation token, only after a
+- GitHub issue and comment writes use a per-repository GitHub App installation token after a
   configured maintainer approves the exact stored text at the current case version.
 - PC content writes outside pc-mate's own lesson memory, private Memory, group-message Source
-  capture, knowledge ingestion and publishing to GitHub remain out of scope.
+  capture and knowledge ingestion remain out of scope.
 - The implementation stage runs the agent with write access inside a per-case Git worktree
   (`stateDir/work/<case>`), never in the shared checkout. The controller commits the result on a
   local branch and, when `operator.push` is on, pushes that branch to `git.remote` before the
-  worktree is removed. Opening a pull request and merging stay with a person.
+  worktree is removed. `github.pullRequest.enabled` authorizes opening a pull request for
+  the pushed branch and running the review loop. People control merging.
 - The pipeline is a supervisor over an agent. The supervisor decides what should happen; the agent
-  does it. The first step of the assessment is still pc-mate's own four-way intent analysis.
+  does it. The first step classifies the message using `triage.intents`.
 
 ## Enforced by code
 
@@ -55,10 +55,10 @@ says so. Platform behavior that was not exercised is labeled unverified rather t
 | An assessment that could not run answers nobody | a failed assessment becomes `Unavailable` and is logged; it is not turned into a reply | `a_failed_assessment_answers_nobody` |
 | Unhandled intents end triage | `other` and custom intent names follow the ignore path | `a_category_outside_the_configured_set_has_no_side_effects` |
 | The intent vocabulary is configuration | `triage.intents` names the categories the prompt offers, and a name this build cannot act on is answered like `other` | `an_intent_the_build_does_not_know_is_answered_like_other`, `a_configured_intent_the_build_does_not_handle_still_names_itself`, `the_prompt_offers_the_configured_intents` |
-| A finished implementation opens a pull request and asks the reviewer | `github.pullRequest.enabled` with a named submitter opens the pull request for the branch that was pushed and asks the reviewer, who has to be another account than the submitter | `a_finished_implementation_opens_a_pull_request_and_asks_the_reviewer`, `the_pull_request_settings_have_to_name_accounts_that_can_act` |
+| A finished implementation opens a pull request and invites reviewers | `github.pullRequest.enabled` with a named submitter opens a pull request for the pushed branch and invites the accounts in `github.pullRequest.reviewers`. Each invitation names an account other than the submitter | `a_finished_implementation_opens_a_pull_request_and_asks_the_reviewer`, `the_pull_request_settings_have_to_name_accounts_that_can_act` |
 | A review that asks for changes runs the implementation again | the findings of a `changes_requested` review go into the next implementation prompt, until the round budget is spent | `a_review_that_asks_for_changes_runs_the_implementation_again`, `the_prompt_carries_the_findings_of_the_review`, `an_approved_review_answers_the_requester` |
-| Pull request polling ends on a terminal result | the supervisor polls on `github.pullRequest.reviewPollSeconds` and stops on approval, closure, merge, an absent review request with no current decision, or the review deadline | `a_pull_request_whose_review_is_read_waits_for_the_next_poll`, `terminal_pull_request_states_stop_polling_and_finish_the_work_item`, `an_installation_without_a_reviewer_opens_a_pull_request_without_polling` |
-| Only the current PR decision drives another round | the configured reviewer's latest decisive review for the current commit supplies findings if it requests changes. Approval ends the loop even with inline comments. A failed implementation can retry on the same commit within the round budget | `the_first_poll_uses_approval_without_fetching_inline_findings`, `a_change_request_is_retried_on_the_same_head_after_the_worker_fails` |
+| Pull request polling ends on a terminal result | the supervisor polls on `github.pullRequest.reviewPollSeconds` and stops on approval, closure, merge, or the review deadline. Polling also runs with an empty invitation list | `a_pull_request_whose_review_is_read_waits_for_the_next_poll`, `terminal_pull_request_states_stop_polling_and_finish_the_work_item`, `an_empty_reviewer_list_still_polls_for_unsolicited_reviews` |
+| Current reviews drive another round | effective feedback on the current commit takes precedence over approval, including feedback from uninvited reviewers. Approval waits for every configured reviewer, or any reviewer with an empty list. A failed implementation can retry on the same commit within the round budget | `an_uninvited_reviewers_inline_comment_takes_precedence_over_approval`, `current_approval_discards_superseded_findings_and_keeps_advisory_comments`, `automatic_approval_requires_every_invited_account`, `a_change_request_is_retried_on_the_same_head_after_the_worker_fails` |
 | A flattened group event still requires an explicit address | `parse_event` accepts a group message only when a structured mention matches the bot id/app id, or when the transport sent no structured mention at all, `feishu.botName` is set, and the rendered text holds an exact `@<botName>` mention; a name that continues into another word (`@ClawBotHelper`) is not a mention, and a structured mention of another user wins over the display name, so RFC 2919 L92 full group ingestion stays excluded | `flattened_group_event_with_display_name_only_is_accepted`, `a_display_name_that_continues_into_another_word_is_not_a_mention`, `a_structured_mention_of_another_user_is_not_a_mention_of_the_bot`, `a_group_mention_without_a_bot_identity_is_ignored` |
 | A typed command is read from the message, not the assembled context | `InboundEvent::message` keeps the latest GitHub comment or the Feishu message; `InboundEvent::command_text` strips a leading bot mention; `App::handle_command` parses only that | `a_command_is_read_from_the_message_not_the_assembled_context`, `a_mention_is_stripped_before_a_strict_command_match` |
 | `observe` refuses commands as well as triage | `App::handle_command` logs and returns before `confirm`/`approve`, so a resolution or an approval changes nothing | `observe_mode_declines_a_typed_approval` |

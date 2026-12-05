@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -202,20 +202,17 @@ pub struct PullRequestConfig {
     pub enabled: bool,
     /// The account the pull request is opened as.
     ///
-    /// It must be an account that can open one, and it must not be the reviewer: GitHub does
-    /// not accept a review request from the author of the pull request.
+    /// GitHub requires the submitter and the invited reviewers to be different accounts.
     pub submitter: String,
     /// The environment variable holding a token for the submitter account.
     ///
     /// Empty uses the GitHub App installation token, which speaks for the App bot; then
     /// `submitter` has to be `github.botLogin`.
     pub submitter_token_env: String,
-    /// The account that is asked to review the pull request.
-    ///
-    /// Empty opens the pull request without asking anyone, and the review loop has nobody to
-    /// read.
-    pub reviewer: String,
-    /// How many times the implementation may run again for the findings of one review.
+    /// Accounts invited to review the pull request.
+    #[serde(alias = "reviewer", deserialize_with = "deserialize_reviewers")]
+    pub reviewers: Vec<String>,
+    /// Total implementation rounds, including the initial run.
     pub max_review_rounds: u32,
     /// How long until the review is looked at again, in seconds.
     pub review_poll_seconds: u64,
@@ -227,11 +224,27 @@ impl Default for PullRequestConfig {
             enabled: false,
             submitter: String::new(),
             submitter_token_env: String::new(),
-            reviewer: String::new(),
+            reviewers: Vec::new(),
             max_review_rounds: 3,
             review_poll_seconds: 300,
         }
     }
+}
+
+fn deserialize_reviewers<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Reviewers {
+        List(Vec<String>),
+        Login(String),
+    }
+    Ok(match Reviewers::deserialize(deserializer)? {
+        Reviewers::List(logins) => logins,
+        Reviewers::Login(login) if login.trim().is_empty() => Vec::new(),
+        Reviewers::Login(login) => vec![login],
+    })
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -778,11 +791,18 @@ impl Settings {
                 "github.pullRequest.submitter must name the account the pull request is opened as"
             );
         }
-        let reviewer = pull_request.reviewer.trim();
-        if !reviewer.is_empty() && reviewer.eq_ignore_ascii_case(submitter) {
-            // GitHub refuses a review request from the author of the pull request, and a
-            // reviewer that is the author is no review at all.
-            bail!("github.pullRequest.reviewer must be a different account than the submitter");
+        let mut seen = BTreeSet::new();
+        for reviewer in &pull_request.reviewers {
+            let reviewer = reviewer.trim();
+            if reviewer.is_empty() {
+                bail!("github.pullRequest.reviewers must contain non-empty GitHub logins");
+            }
+            if reviewer.eq_ignore_ascii_case(submitter) {
+                bail!("each github.pullRequest.reviewers entry must be a different account than the submitter");
+            }
+            if !seen.insert(reviewer.to_ascii_lowercase()) {
+                bail!("github.pullRequest.reviewers contains duplicate login {reviewer:?}");
+            }
         }
         let token_env = pull_request.submitter_token_env.trim();
         if token_env.is_empty() {
@@ -926,7 +946,7 @@ github:
     enabled: false
     submitter: ""              # the account the pull request is opened as
     submitterTokenEnv: ""      # the environment variable holding that account's API token
-    reviewer: ""               # empty disables automatic PR review
+    reviewers: []              # GitHub logins to invite for review
     maxReviewRounds: 3
     reviewPollSeconds: 300     # polls stop after 24 hours awaiting a decision
 
@@ -1212,7 +1232,7 @@ mod tests {
 
         // The reviewer may not be the author: GitHub refuses such a review request.
         settings.github.pull_request.submitter = "pc-mate[bot]".into();
-        settings.github.pull_request.reviewer = "pc-mate[bot]".into();
+        settings.github.pull_request.reviewers = vec!["reviewer-bot".into(), "PC-MATE[bot]".into()];
         let error = settings
             .validate()
             .expect_err("the reviewer may not be the author");
@@ -1222,7 +1242,7 @@ mod tests {
         );
 
         // Without a token of its own the pull request is the App bot's.
-        settings.github.pull_request.reviewer = "reviewer-bot".into();
+        settings.github.pull_request.reviewers = vec!["reviewer-bot".into(), "maintainer".into()];
         settings.github.pull_request.submitter = "someone-else".into();
         let error = settings
             .validate()
@@ -1235,5 +1255,28 @@ mod tests {
         settings
             .validate()
             .expect("the submitter's own token is enough");
+        settings
+            .github
+            .pull_request
+            .reviewers
+            .push(" Maintainer ".into());
+        assert!(settings
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("duplicate login"));
+    }
+
+    #[test]
+    fn pull_request_reviewers_load_as_a_list_and_accept_an_existing_single_login() {
+        for (yaml, expected) in [
+            ("reviewers: [alice, bob]", vec!["alice", "bob"]),
+            ("reviewer: alice", vec!["alice"]),
+            ("reviewer: ''", vec![]),
+            ("{}", vec![]),
+        ] {
+            let config: PullRequestConfig = serde_yaml::from_str(yaml).unwrap();
+            assert_eq!(config.reviewers, expected);
+        }
     }
 }

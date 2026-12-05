@@ -97,9 +97,9 @@ github:
     # request is the App bot's, `submitter` has to be `botLogin`, and the installation needs
     # `pull_requests: write`.
     submitterTokenEnv: ""
-    # The account whose reviews drive the automatic review loop.
-    # Leave empty to open the pull request without automatic review.
-    reviewer: ""
+    # GitHub logins to invite, for example [alice, bob]. An empty list skips
+    # invitations. pc-mate also polls for reviews from people outside this list.
+    reviewers: []
     # Maximum total implementation rounds, including the initial run.
     maxReviewRounds: 3
     # Review poll interval in seconds. The supervisor waits up to 24 hours for a decision.

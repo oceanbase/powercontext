@@ -40,7 +40,7 @@ pub trait PullRequestChannel: Send + Sync {
     ) -> Result<OpenedPullRequest>;
     /// Ask an account to review the pull request.
     async fn request_review(&self, number: u64, reviewers: &[String]) -> Result<()>;
-    async fn review(&self, number: u64, reviewer: &str) -> Result<PullRequestReview>;
+    async fn review(&self, number: u64, reviewers: &[String]) -> Result<PullRequestReview>;
     /// The branch a pull request is opened against.
     async fn default_branch(&self) -> Result<String>;
 }
@@ -76,8 +76,8 @@ impl PullRequestChannel for GithubPullRequests {
         self.source.request_reviewers(number, reviewers).await
     }
 
-    async fn review(&self, number: u64, reviewer: &str) -> Result<PullRequestReview> {
-        self.source.pull_request_review(number, reviewer).await
+    async fn review(&self, number: u64, reviewers: &[String]) -> Result<PullRequestReview> {
+        self.source.pull_request_review(number, reviewers).await
     }
 
     async fn default_branch(&self) -> Result<String> {

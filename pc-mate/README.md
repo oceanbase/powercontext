@@ -141,18 +141,16 @@ fresh installation responds to nothing and writes nothing.
     `triage.mode: observe` declines both commands instead of applying them.
 17. When `github.pullRequest.enabled` is on and the submitter account is named,
     the finished implementation opens a pull request of its own for the branch
-    it just pushed, and asks the reviewer account to look at it. The pull
+    it just pushed, and invites the configured reviewer accounts. The pull
     request is not a pending action: the switch and the account are the
     authorization, because a pull request that waits for a second person is not
     the automation this is.
-18. Every `github.pullRequest.reviewPollSeconds` the supervisor checks the
-    configured reviewer's decision on the current PR commit. Approval ends
-    polling and notifies the requester. Requested changes can start another
-    implementation round on the same branch. A new push requests review of
-    the new commit.
-19. The submitter and the reviewer are two accounts. GitHub refuses a review
-    request from the author of a pull request, so an installation that names
-    the same account twice is refused when the settings are loaded.
+18. Every `github.pullRequest.reviewPollSeconds` the supervisor checks reviews
+    on the current PR commit. Effective feedback from invited and uninvited
+    reviewers can start another implementation round on the same branch. A new
+    push invites the configured reviewers to review the new commit.
+19. Once the approval condition is met and the current feedback is handled,
+    the supervisor ends polling and notifies the requester.
 
 ## Architecture
 
@@ -200,7 +198,7 @@ flowchart TD
         IMPL -->|"9-10. summary / question"| OUT
         IMPL -->|"11. commit"| LIFE
         LIFE -->|"11. pushed branch"| PR
-        PR -->|"17. ask the reviewer"| REV
+        PR -->|"17. invite reviewers"| REV
         REV -->|"18. run again with the findings"| IMPL
     end
 
@@ -298,7 +296,7 @@ flowchart LR
     BR -->|"6. push"| REM
     BR -->|"6. after push"| CLN
     BR -->|"6. pushed branch"| PR
-    PR -->|"9. ask the reviewer"| RV
+    PR -->|"9. invite reviewers"| RV
     RV -->|"10. run again with the findings"| WT
     REP -->|"8. reply"| OB
     REP -->|"8. advance case"| CASE
@@ -329,7 +327,7 @@ flowchart LR
 | 6 | 11 | Commit, save patch, push, remove worktree, delete local branch, lesson to PowerContext |
 | 7 | 12 | `followupAfterSeconds` schedules a new delegation |
 | 8 | 13-16 | Response, advance the case, GitHub pending action, approval chat, post once, resolve command |
-| 9 | 17 | Pull request opened for the pushed branch, reviewer asked |
+| 9 | 17 | Pull request opened for the pushed branch, configured reviewers invited |
 | 10 | 18-19 | Review read, another implementation round with the findings, the requester told |
 
 The domain lives under `pc-mate/src/kernel/` (`entities`, `pipeline`, `ingress`,
@@ -484,8 +482,8 @@ See `settings.example.yaml`. The important switches are:
 - `github.pullRequest.enabled`: when true a finished implementation opens a pull
   request of its own. `github.pullRequest.submitter` names the account that
   opens it, `github.pullRequest.submitterTokenEnv` the environment variable that
-  holds that account's API token, `github.pullRequest.reviewer` the account that
-  is asked to review it, and `github.pullRequest.maxReviewRounds` caps the
+  holds that account's API token, `github.pullRequest.reviewers` lists the
+  accounts to invite, and `github.pullRequest.maxReviewRounds` caps the
   total implementation rounds, including the initial run.
 - `feishu.maintainers`: Feishu `open_id` values allowed to resolve or approve.
 - `feishu.botName`: the bot display name, for example `ClawBot`. Some event
@@ -565,25 +563,27 @@ ends at a pull request instead:
   user's token with permission to create pull requests on the target
   repository. pc-mate reads the token from its own environment. The earlier
   Git push is authenticated by Git, not by this token.
-- `github.pullRequest.reviewer` is asked to review the pull request. It has to
-  be another account than the submitter: GitHub refuses a review request from
-  the author of a pull request, and a reviewer that is the author is no review
-  at all. An installation that names the same account twice is refused when the
-  settings are loaded.
-- The same credential asks the reviewer. `POST /pulls/{n}/requested_reviewers`
-  has to come from the pull request author or from somebody with write access.
-- The supervisor checks the configured reviewer's latest decision for the current
-  PR commit every `github.pullRequest.reviewPollSeconds`. An approving review
-  ends polling and notifies the requester. Inline comments on an approval are
-  advisory, as are reviews submitted with `COMMENTED`.
-- A current `CHANGES_REQUESTED` review supplies its body and inline comments for
-  the next implementation round on the same branch. A failed or no-change run
-  can retry those findings within `github.pullRequest.maxReviewRounds`. A new
-  push starts a new review request for the new commit.
-- With an empty reviewer setting the PR opens without automatic review. A
-  closed or merged PR, a missing review request with no current decision, or
-  24 hours without a decision stops polling. The requester receives the result
-  or the reason automatic review stopped.
+- Set `github.pullRequest.reviewers` to a YAML list of GitHub logins, for
+  example `[alice, bob]`. Each account must differ from the submitter.
+  Existing `reviewer: alice` settings load as a one-account list. pc-mate
+  uses the PR credential to send invitations with
+  `POST /pulls/{n}/requested_reviewers`.
+- Every `github.pullRequest.reviewPollSeconds`, pc-mate reads submitted reviews
+  on the current PR commit from anyone other than the PR author. It collects
+  the body of an effective `CHANGES_REQUESTED` review and the inline comments
+  on effective `CHANGES_REQUESTED` and `COMMENTED` reviews, including those
+  from outside the invitation list. A later approval or dismissal supersedes
+  that reviewer's earlier feedback. The agent verifies each finding against the
+  code and the work item's authorized scope.
+- Feedback takes precedence over approval. With an invitation list, each
+  configured account must approve the current commit. With an empty list,
+  pc-mate skips invitations and accepts an approval from any reviewer.
+  Inline comments attached to an approval are relayed as advice with the
+  approval notice.
+- Another implementation round uses the same branch. A new push invites the
+  configured reviewers again. A failed or no-change run can retry within
+  `github.pullRequest.maxReviewRounds`. Polling ends on approval, closure,
+  merge, exhaustion of the round budget, or the 24-hour review deadline.
 - The pull request is not a pending action. The issue and comment writes wait
   for a maintainer in `feishu.approvalChat`; the pull request does not, because
   the switch and the account are the authorization.

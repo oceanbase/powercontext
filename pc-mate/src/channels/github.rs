@@ -81,9 +81,8 @@ pub struct OpenedPullRequest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PullRequestReview {
     Pending { head: String },
-    Approved,
+    Approved { notes: Vec<String> },
     ChangesRequested { head: String, findings: Vec<String> },
-    NotRequested,
     Closed,
     Merged,
 }
@@ -107,6 +106,7 @@ struct ReviewPayload {
 
 #[derive(Debug, Deserialize)]
 struct ReviewCommentPayload {
+    pull_request_review_id: Option<u64>,
     body: Option<String>,
     path: Option<String>,
     line: Option<u64>,
@@ -117,7 +117,7 @@ struct PullRequestReviewPayload {
     state: String,
     merged: bool,
     head: PullRequestHead,
-    requested_reviewers: Vec<User>,
+    user: User,
 }
 
 #[derive(Deserialize)]
@@ -657,11 +657,11 @@ impl GithubSource {
         Ok(())
     }
 
-    /// Read the configured reviewer's decision for the current pull request head.
+    /// Collect effective reviews for the current pull request head.
     pub async fn pull_request_review(
         &self,
         number: u64,
-        reviewer: &str,
+        reviewers: &[String],
     ) -> Result<PullRequestReview> {
         let repository = self.config.repository.trim();
         let endpoint = format!("/repos/{repository}/pulls/{number}");
@@ -680,30 +680,67 @@ impl GithubSource {
             .await
             .with_context(|| format!("read the reviews of pull request #{number}"))?;
         let head = pull_request.head.sha;
-        let Some(review) = current_review(&reviews, reviewer, &head) else {
-            return Ok(
-                if pull_request
-                    .requested_reviewers
+        let current = current_reviews(&reviews, &pull_request.user.login, &head);
+        let feedback: Vec<_> = current
+            .iter()
+            .copied()
+            .filter(|review| matches!(review.state.as_str(), "CHANGES_REQUESTED" | "COMMENTED"))
+            .collect();
+        let approvals: BTreeSet<String> = current
+            .iter()
+            .filter(|review| review.state == "APPROVED")
+            .filter_map(|review| {
+                review
+                    .user
+                    .as_ref()
+                    .map(|user| user.login.to_ascii_lowercase())
+            })
+            .collect();
+        let approved = !approvals.is_empty()
+            && reviewers
+                .iter()
+                .all(|login| approvals.contains(&login.trim().to_ascii_lowercase()));
+        if !feedback.is_empty() || approved {
+            let comments: Vec<ReviewCommentPayload> = self
+                .pull_request_pages(&format!("{endpoint}/comments"))
+                .await
+                .with_context(|| format!("read the review comments of pull request #{number}"))?;
+            let mut comments_by_review = BTreeMap::<u64, Vec<_>>::new();
+            for comment in comments {
+                if let Some(id) = comment.pull_request_review_id {
+                    comments_by_review.entry(id).or_default().push(comment);
+                }
+            }
+            let findings: Vec<String> = feedback
+                .iter()
+                .flat_map(|review| {
+                    review_findings(
+                        review,
+                        comments_by_review
+                            .get(&review.id)
+                            .map_or(&[], Vec::as_slice),
+                    )
+                })
+                .collect();
+            if !findings.is_empty()
+                || feedback
                     .iter()
-                    .any(|user| user.login.eq_ignore_ascii_case(reviewer))
-                {
-                    PullRequestReview::Pending { head }
-                } else {
-                    PullRequestReview::NotRequested
-                },
-            );
-        };
-        if review.state.eq_ignore_ascii_case("approved") {
-            return Ok(PullRequestReview::Approved);
+                    .any(|review| review.state == "CHANGES_REQUESTED")
+            {
+                return Ok(PullRequestReview::ChangesRequested { head, findings });
+            }
+            if approved {
+                let notes = current
+                    .iter()
+                    .filter(|review| review.state == "APPROVED")
+                    .filter_map(|review| comments_by_review.get(&review.id))
+                    .flatten()
+                    .filter_map(format_review_comment)
+                    .collect();
+                return Ok(PullRequestReview::Approved { notes });
+            }
         }
-        let comments: Vec<ReviewCommentPayload> = self
-            .pull_request_pages(&format!("{endpoint}/reviews/{}/comments", review.id))
-            .await
-            .with_context(|| format!("read the review comments of pull request #{number}"))?;
-        Ok(PullRequestReview::ChangesRequested {
-            head,
-            findings: review_findings(review, &comments),
-        })
+        Ok(PullRequestReview::Pending { head })
     }
 
     async fn pull_request_pages<T: for<'de> Deserialize<'de>>(
@@ -956,27 +993,39 @@ fn validate_installation(
     Ok(())
 }
 
-fn current_review<'a>(
+fn current_reviews<'a>(
     reviews: &'a [ReviewPayload],
-    reviewer: &str,
+    submitter: &str,
     head: &str,
-) -> Option<&'a ReviewPayload> {
-    reviews
+) -> Vec<&'a ReviewPayload> {
+    let mut submitted: Vec<_> = reviews
         .iter()
-        .filter(|review| {
-            review.submitted_at.is_some()
+        .filter_map(|review| {
+            let user = review.user.as_ref()?;
+            (review.submitted_at.is_some()
                 && review.commit_id.as_deref() == Some(head)
-                && review
-                    .user
-                    .as_ref()
-                    .is_some_and(|user| user.login.eq_ignore_ascii_case(reviewer))
-                && matches!(
-                    review.state.as_str(),
-                    "APPROVED" | "CHANGES_REQUESTED" | "DISMISSED"
-                )
+                && !user.login.eq_ignore_ascii_case(submitter))
+            .then_some((user.login.to_ascii_lowercase(), review))
         })
-        .max_by_key(|review| (review.submitted_at, review.id))
-        .filter(|review| review.state != "DISMISSED")
+        .collect();
+    submitted.sort_unstable_by_key(|(_, review)| (review.submitted_at, review.id));
+
+    let mut by_reviewer = BTreeMap::<_, Vec<&ReviewPayload>>::new();
+    for (login, review) in submitted {
+        let current = by_reviewer.entry(login).or_default();
+        match review.state.as_str() {
+            "APPROVED" | "DISMISSED" => current.clear(),
+            "CHANGES_REQUESTED" => current.retain(|previous| previous.state == "COMMENTED"),
+            "COMMENTED" => {}
+            _ => continue,
+        }
+        if review.state != "DISMISSED" {
+            current.push(review);
+        }
+    }
+    let mut current: Vec<_> = by_reviewer.into_values().flatten().collect();
+    current.sort_unstable_by_key(|review| (review.submitted_at, review.id));
+    current
 }
 
 fn review_findings(review: &ReviewPayload, comments: &[ReviewCommentPayload]) -> Vec<String> {
@@ -984,23 +1033,24 @@ fn review_findings(review: &ReviewPayload, comments: &[ReviewCommentPayload]) ->
         .body
         .as_deref()
         .map(str::trim)
-        .filter(|body| !body.is_empty())
+        .filter(|body| review.state == "CHANGES_REQUESTED" && !body.is_empty())
         .map(str::to_string)
         .into_iter()
         .collect();
-    for comment in comments {
-        let body = comment.body.as_deref().unwrap_or_default().trim();
-        if body.is_empty() {
-            continue;
-        }
-        let finding = match (comment.path.as_deref(), comment.line) {
-            (Some(path), Some(line)) => format!("{path}:{line}: {body}"),
-            (Some(path), None) => format!("{path}: {body}"),
-            (None, _) => body.to_string(),
-        };
-        findings.push(finding);
-    }
+    findings.extend(comments.iter().filter_map(format_review_comment));
     findings
+}
+
+fn format_review_comment(comment: &ReviewCommentPayload) -> Option<String> {
+    let body = comment.body.as_deref()?.trim();
+    if body.is_empty() {
+        return None;
+    }
+    Some(match (comment.path.as_deref(), comment.line) {
+        (Some(path), Some(line)) => format!("{path}:{line}: {body}"),
+        (Some(path), None) => format!("{path}: {body}"),
+        (None, _) => body.to_string(),
+    })
 }
 
 async fn classify_write(
@@ -1344,20 +1394,23 @@ mod tests {
                 "reviewer",
                 "COMMENTED",
                 "current",
-                "2026-12-05T01:03:00Z",
+                "2026-12-05T01:00:00Z",
             ),
             review(
                 4,
-                "someone-else",
+                "submitter",
                 "CHANGES_REQUESTED",
                 "current",
                 "2026-12-05T01:04:00Z",
             ),
         ];
 
-        let selected = current_review(&reviews, "Reviewer", "current").unwrap();
-        assert_eq!(selected.state, "APPROVED");
-        assert!(current_review(&reviews, "reviewer", "next").is_none());
+        let selected = current_reviews(&reviews, "SUBMITTER", "current");
+        assert_eq!(
+            selected.iter().map(|review| review.id).collect::<Vec<_>>(),
+            [2]
+        );
+        assert!(current_reviews(&reviews, "submitter", "next").is_empty());
     }
 
     #[test]
@@ -1374,12 +1427,13 @@ mod tests {
             review(3, "reviewer", "APPROVED", "old", "2026-12-05T01:03:00Z"),
         ];
         let comments = [ReviewCommentPayload {
+            pull_request_review_id: Some(2),
             body: Some("the flag is read twice".into()),
             path: Some("src/lib.rs".into()),
             line: Some(12),
         }];
 
-        let selected = current_review(&reviews, "reviewer", "current").unwrap();
+        let selected = current_reviews(&reviews, "submitter", "current")[0];
         assert_eq!(selected.state, "CHANGES_REQUESTED");
         assert_eq!(
             review_findings(selected, &comments),
@@ -1387,34 +1441,30 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn the_first_poll_uses_approval_without_fetching_inline_findings() {
+    const OPEN_PULL_REQUEST: &str =
+        r#"{"state":"open","merged":false,"head":{"sha":"current"},"user":{"login":"submitter"}}"#;
+
+    async fn poll_review_fixture(
+        reviewers: &[String],
+        reviews: serde_json::Value,
+        comments: Option<serde_json::Value>,
+    ) -> PullRequestReview {
         use std::io::{BufRead, BufReader, Write};
         use std::net::TcpListener;
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let api_base = format!("http://{}", listener.local_addr().unwrap());
+        let mut responses = vec![
+            (
+                "/pulls/7 HTTP/",
+                serde_json::from_str(OPEN_PULL_REQUEST).unwrap(),
+            ),
+            ("/pulls/7/reviews?per_page=100&page=1 HTTP/", reviews),
+        ];
+        if let Some(comments) = comments {
+            responses.push(("/pulls/7/comments?per_page=100&page=1 HTTP/", comments));
+        }
         let server = std::thread::spawn(move || {
-            let responses = [
-                (
-                    "/pulls/7 HTTP/",
-                    serde_json::json!({
-                        "state": "open", "merged": false, "head": {"sha": "current"},
-                        "requested_reviewers": []
-                    }),
-                ),
-                (
-                    "/pulls/7/reviews?per_page=100&page=1 HTTP/",
-                    serde_json::json!([
-                        {"id": 2, "user": {"login": "reviewer"}, "state": "APPROVED",
-                         "commit_id": "current", "submitted_at": "2026-12-05T01:02:00Z",
-                         "body": "Fixed"},
-                        {"id": 1, "user": {"login": "reviewer"}, "state": "CHANGES_REQUESTED",
-                         "commit_id": "current", "submitted_at": "2026-12-05T01:01:00Z",
-                         "body": "Fix X"}
-                    ]),
-                ),
-            ];
             for (path, payload) in responses {
                 let (mut socket, _) = listener.accept().unwrap();
                 socket
@@ -1439,16 +1489,96 @@ mod tests {
                 .unwrap();
             }
         });
-
         let source = GithubSource::new(GithubConfig {
             api_base,
             repository: "oceanbase/powercontext".into(),
             ..GithubConfig::default()
         });
-        assert_eq!(
-            source.pull_request_review(7, "reviewer").await.unwrap(),
-            PullRequestReview::Approved
-        );
+        let result = source.pull_request_review(7, reviewers).await.unwrap();
         server.join().unwrap();
+        result
+    }
+
+    #[tokio::test]
+    async fn current_approval_discards_superseded_findings_and_keeps_advisory_comments() {
+        let reviews = serde_json::json!([
+            {"id": 2, "user": {"login": "reviewer"}, "state": "APPROVED",
+             "commit_id": "current", "submitted_at": "2026-12-05T01:02:00Z", "body": "Fixed"},
+            {"id": 1, "user": {"login": "reviewer"}, "state": "CHANGES_REQUESTED",
+             "commit_id": "current", "submitted_at": "2026-12-05T01:01:00Z", "body": "Fix X"}
+        ]);
+        let comments = serde_json::json!([
+            {"pull_request_review_id": 1, "body": "Superseded"},
+            {"pull_request_review_id": 2, "body": "Optional follow-up"}
+        ]);
+        assert_eq!(
+            poll_review_fixture(&["reviewer".into()], reviews, Some(comments)).await,
+            PullRequestReview::Approved {
+                notes: vec!["Optional follow-up".into()]
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn an_uninvited_reviewers_inline_comment_takes_precedence_over_approval() {
+        let reviews = serde_json::json!([
+            {"id": 1, "user": {"login": "reviewer"}, "state": "APPROVED",
+             "commit_id": "current", "submitted_at": "2026-12-05T01:01:00Z"},
+            {"id": 2, "user": {"login": "uninvited"}, "state": "COMMENTED",
+             "commit_id": "current", "submitted_at": "2026-12-05T01:02:00Z"},
+            {"id": 5, "user": {"login": "uninvited"}, "state": "COMMENTED",
+             "commit_id": "current", "submitted_at": "2026-12-05T01:02:01Z", "body": "Thanks"},
+            {"id": 3, "user": {"login": "another-reviewer"}, "state": "CHANGES_REQUESTED",
+             "commit_id": "current", "submitted_at": "2026-12-05T01:03:00Z", "body": "Check the error"},
+            {"id": 4, "user": {"login": "uninvited"}, "state": "CHANGES_REQUESTED",
+             "commit_id": "old", "submitted_at": "2026-12-05T01:00:00Z", "body": "Obsolete"}
+        ]);
+        let comments = serde_json::json!([
+            {"pull_request_review_id": 1, "body": "Optional note", "path": "src/lib.rs", "line": 7},
+            {"pull_request_review_id": 2, "body": "Handle the empty input", "path": "src/lib.rs", "line": 12},
+            {"pull_request_review_id": 4, "body": "Old comment", "path": "src/lib.rs", "line": 15}
+        ]);
+        for reviewers in [vec!["reviewer".into()], Vec::new()] {
+            assert_eq!(
+                poll_review_fixture(&reviewers, reviews.clone(), Some(comments.clone())).await,
+                PullRequestReview::ChangesRequested {
+                    head: "current".into(),
+                    findings: vec![
+                        "src/lib.rs:12: Handle the empty input".into(),
+                        "Check the error".into()
+                    ],
+                }
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn automatic_approval_requires_every_invited_account() {
+        let reviews = serde_json::json!([
+            {"id": 1, "user": {"login": "alice"}, "state": "APPROVED",
+             "commit_id": "current", "submitted_at": "2026-12-05T01:01:00Z"},
+            {"id": 2, "user": {"login": "outside"}, "state": "APPROVED",
+             "commit_id": "current", "submitted_at": "2026-12-05T01:02:00Z"}
+        ]);
+        for (reviewers, expected) in [
+            (
+                vec!["alice".into(), "bob".into()],
+                PullRequestReview::Pending {
+                    head: "current".into(),
+                },
+            ),
+            (
+                vec!["Alice".into(), "outside".into()],
+                PullRequestReview::Approved { notes: vec![] },
+            ),
+            (Vec::new(), PullRequestReview::Approved { notes: vec![] }),
+        ] {
+            let comments = matches!(expected, PullRequestReview::Approved { .. })
+                .then_some(serde_json::json!([]));
+            assert_eq!(
+                poll_review_fixture(&reviewers, reviews.clone(), comments).await,
+                expected
+            );
+        }
     }
 }
