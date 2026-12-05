@@ -193,7 +193,16 @@ test.each(["stale_context", "forbidden"] as const)(
       </TooltipProvider>,
     );
     await user.click(screen.getByRole("button", { name: "Memories" }));
-    await user.click(await enterMemory(user, "Private input"));
+    await user.click(
+      await screen.findByRole("button", { name: "Record memory" }),
+    );
+    // This regression exercises privacy invalidation, not per-keystroke editing.
+    fireEvent.change(screen.getByRole("textbox", { name: "Memory content" }), {
+      target: { value: "Private input" },
+    });
+    await user.click(
+      screen.getByRole("button", { name: "Save to current space" }),
+    );
     expect(await screen.findByText("Exact private detail")).toBeTruthy();
     expect(
       screen.getByRole("button", { name: "Cached private memory" }),

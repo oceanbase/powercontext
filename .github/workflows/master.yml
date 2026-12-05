@@ -338,6 +338,8 @@ jobs:
         if: matrix.suite == 'unit'
         env:
           PYTEST_ADDOPTS: --require-dsh-config-runtime --require-claude-code-python-floor
+          # Limit contention for tests that spawn subprocesses with fixed deadlines.
+          PYTEST_WORKERS: "8"
         run: |
           PYTHONPATH="$PWD/.github/scripts${PYTHONPATH:+:$PYTHONPATH}" \
             make unit-test PYTEST_ARGS="-p pytest_ci_diagnostics -o faulthandler_timeout=600 --junitxml=$RUNNER_TEMP/pytest-diagnostics/unit.xml"
@@ -369,6 +371,8 @@ jobs:
         if: matrix.suite == 'e2e'
         env:
           PYTEST_ADDOPTS: --ci-shard-index=${{ matrix.shard-index }} --ci-shard-count=${{ matrix.shard-count }}
+          # Keep deadline-sensitive SQLite and subprocess tests within the runner budget.
+          PYTEST_WORKERS: "8"
         run: |
           PYTHONPATH="$PWD/.github/scripts${PYTHONPATH:+:$PYTHONPATH}" \
             make e2e-test-parallel PYTEST_ARGS="-p pytest_ci_diagnostics -o faulthandler_timeout=600 --junitxml=$RUNNER_TEMP/pytest-diagnostics/e2e.xml"

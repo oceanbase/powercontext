@@ -93,6 +93,11 @@ declaration bodies, or requested content. Its `unit` is the retained fact (`sour
 `evidence_mismatch`. Integrity causes are emitted at `WARNING`; expected historical gaps stay at `INFO` or `DEBUG`.
 Integrity causes such as `manifest_conflict` are alertable and distinct from an absent declaration.
 
+The `atomic_memory.idempotency.cleanup_failed` event reports that a keyed `remember_memory` creation committed but
+the bounded removal of expired retry keys that follows it failed. The creation and its response are unaffected, and a
+later keyed creation retries the removal. It is emitted at `WARNING` with `operation` `remember_memory`, `unit`
+`atomic-memory`, `outcome` `failure`, and `exception_type`; it never carries keys, principals, or memory content.
+
 The `dashboard.processing.failed` warning explains an unsuccessful processing-inspection fragment without logging
 its request or response content. Its `reason` distinguishes `deadline_expired` (the fragment's three-second read
 deadline actually expired), `api_error` (the internal API returned a read failure), and `unexpected_timeout`
