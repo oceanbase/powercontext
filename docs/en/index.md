@@ -8,7 +8,7 @@ home:
       - for your {agents} agents.
     lead: PowerContext is a local context service that stores your project's decisions, constraints, verified checks, and task progress. Switch between Claude Code, Codex, or teammates and pick up directly from the latest state.
     action:
-      label: Install and get started
+      label: Quickstart
       href: en/docs/get-started/quickstart/
     learn_more:
       label: How it works
