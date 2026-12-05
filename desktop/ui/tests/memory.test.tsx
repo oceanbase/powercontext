@@ -16,6 +16,7 @@
 
 import { afterEach, expect, test, vi } from "vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -27,15 +28,23 @@ import { invoke } from "@tauri-apps/api/core";
 
 import { MemoryWorkspace } from "../src/app/MemoryWorkspace";
 import { MemoryWorkspaceContent } from "../src/app/MemoryWorkspaceContent";
+import {
+  MemoryWriteRecovery,
+  useMemorySubmissions,
+} from "../src/app/memory-submissions";
 import { TooltipProvider } from "../src/components/ui/tooltip";
-import type { AtomicMemoryDetail, DesktopState } from "../src/generated/ipc";
+import type {
+  AtomicMemoryDetail,
+  DesktopState,
+  MemorySearchResponse,
+} from "../src/generated/ipc";
 import { desktopApi } from "../src/shared/ipc";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
 afterEach(() => {
   cleanup();
-  vi.clearAllMocks();
+  vi.resetAllMocks();
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
@@ -69,27 +78,17 @@ const connectedState: DesktopState = {
       capabilities: emptyFact,
       compatibilityVerified: true,
       anonymousAccess: true,
-      supportedOperations: ["search_memory"],
+      supportedOperations: [
+        "search_memory",
+        "get_artifact_revision",
+        "remember_memory",
+      ],
     },
   },
 };
 
 test("searches, saves and reads exact records in the active native space", async () => {
   const active = connectedState.active!;
-  const state: DesktopState = {
-    ...connectedState,
-    active: {
-      ...active,
-      report: {
-        ...active.report,
-        supportedOperations: [
-          "search_memory",
-          "get_artifact_revision",
-          "remember_memory",
-        ],
-      },
-    },
-  };
   const original = {
     family: "atomic-memory",
     artifact_id: "existing",
@@ -153,7 +152,7 @@ test("searches, saves and reads exact records in the active native space", async
   const user = userEvent.setup();
   render(
     <TooltipProvider>
-      <MemoryWorkspace state={state} language="en" />
+      <MemoryWorkspace state={connectedState} language="en" />
     </TooltipProvider>,
   );
 
@@ -180,6 +179,9 @@ test("searches, saves and reads exact records in the active native space", async
     screen.getByRole("button", { name: "Save to current space" }),
   );
   expect(await screen.findByText("Exact saved text")).toBeTruthy();
+  expect(
+    await screen.findByText("Saved 1 memory to the current space"),
+  ).toBeTruthy();
   expect(desktopApi.remember).toHaveBeenCalledWith(
     active.generation,
     "New memory",
@@ -367,6 +369,611 @@ test("copies exact native Memory content and citation", async () => {
   expect(screen.queryByText("讨论 1", { exact: false })).toBeNull();
   expect(screen.queryByRole("button", { name: "复制引用" })).toBeNull();
 });
+
+test("keeps a confirmed write receipt when its automatic detail read is forbidden", async () => {
+  const artifact = {
+    family: "atomic-memory",
+    artifact_id: "recorded",
+    revision: 1,
+  };
+  vi.spyOn(desktopApi, "remember").mockResolvedValueOnce({
+    record: {
+      operationId: "write",
+      context: {
+        connectionId: "connection-a",
+        endpoint: "http://127.0.0.1:8000",
+        serverId: null,
+        principal: null,
+        generation: 1,
+        scopeId: "scope-a",
+      },
+      status: "succeeded",
+      references: [artifact],
+      error: null,
+    },
+    result: {
+      changed: true,
+      records: [
+        {
+          artifact,
+          kind: "note",
+          text: "Private saved result",
+          state: "active",
+          state_version: 1,
+          merged_into_id: null,
+        },
+      ],
+    },
+  });
+  let deny!: (error: unknown) => void;
+  vi.spyOn(desktopApi, "atomicEntry").mockReturnValueOnce(
+    new Promise((_, reject) => {
+      deny = reject;
+    }),
+  );
+  const user = userEvent.setup();
+  const { rerender } = render(
+    <TooltipProvider>
+      <MemoryWorkspace state={connectedState} language="en" />
+    </TooltipProvider>,
+  );
+  await user.click(screen.getByRole("button", { name: "Record memory" }));
+  await user.type(screen.getByLabelText("Memory content"), "New memory");
+  await user.click(
+    screen.getByRole("button", { name: "Save to current space" }),
+  );
+
+  const receipt = "Saved 1 memory to the current space";
+  expect(await screen.findByText(receipt)).toBeTruthy();
+  expect(await screen.findByText("Reading memory…")).toBeTruthy();
+  expect(
+    screen.getByRole("button", { name: "Private saved result" }),
+  ).toBeTruthy();
+
+  await act(async () => deny({ code: "forbidden" }));
+  expect(screen.getByRole("alert").textContent).toContain(
+    "This identity cannot perform this operation.",
+  );
+  expect(screen.getByText(receipt)).toBeTruthy();
+  expect(screen.queryByText("Private saved result")).toBeNull();
+  expect(
+    screen.queryByRole("complementary", { name: "Memory details" }),
+  ).toBeNull();
+
+  const active = connectedState.active!;
+  rerender(
+    <TooltipProvider>
+      <MemoryWorkspace
+        state={{
+          ...connectedState,
+          generation: 2,
+          active: {
+            ...active,
+            generation: 2,
+            scope: { ...active.scope!, scope_id: "scope-b" },
+          },
+        }}
+        language="en"
+      />
+    </TooltipProvider>,
+  );
+  expect(screen.queryByText(receipt)).toBeNull();
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test.each([
+  [false, 0],
+  [false, 1],
+  [true, 0],
+] as const)(
+  "shows a no-new-memory receipt when changed is %s and %d records are returned",
+  async (changed, recordCount) => {
+    const artifact = {
+      family: "atomic-memory",
+      artifact_id: "existing",
+      revision: 2,
+    };
+    vi.spyOn(desktopApi, "remember").mockResolvedValueOnce({
+      record: {
+        operationId: "write-noop",
+        context: {
+          connectionId: "connection-a",
+          endpoint: "http://127.0.0.1:8000",
+          serverId: null,
+          principal: null,
+          generation: 1,
+          scopeId: "scope-a",
+        },
+        status: "succeeded",
+        references: recordCount ? [artifact] : [],
+        error: null,
+      },
+      result: {
+        changed,
+        records: recordCount
+          ? [
+              {
+                artifact,
+                kind: "note",
+                text: "Previously recorded memory",
+                state: "active",
+                state_version: 1,
+                merged_into_id: null,
+              },
+            ]
+          : [],
+      },
+    });
+    const user = userEvent.setup();
+    render(
+      <TooltipProvider>
+        <MemoryWorkspace state={connectedState} language="en" />
+      </TooltipProvider>,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Record memory" }));
+    await user.type(screen.getByLabelText("Memory content"), "Remember this");
+    await user.click(
+      screen.getByRole("button", { name: "Save to current space" }),
+    );
+    expect(
+      await screen.findByText("Save completed without creating a new memory"),
+    ).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByText("Previously recorded memory")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Record memory" }));
+    expect(
+      screen.getByLabelText<HTMLTextAreaElement>("Memory content").value,
+    ).toBe("");
+  },
+);
+
+test.each(["Escape", "Close memory entry", "Cancel"] as const)(
+  "preserves an unsent memory draft when dismissed via %s",
+  async (dismissal) => {
+    const remember = vi.spyOn(desktopApi, "remember");
+    const user = userEvent.setup();
+    render(
+      <TooltipProvider>
+        <MemoryWorkspace state={connectedState} language="en" />
+      </TooltipProvider>,
+    );
+    const trigger = screen.getByRole("button", { name: "Record memory" });
+    const dismiss =
+      dismissal === "Escape"
+        ? () => user.keyboard("{Escape}")
+        : () => user.click(screen.getByRole("button", { name: dismissal }));
+
+    await user.click(trigger);
+    await dismiss();
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    await user.click(trigger);
+    await user.type(
+      screen.getByLabelText("Memory content"),
+      "  An unsent draft  ",
+    );
+    await dismiss();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(remember).not.toHaveBeenCalled();
+
+    await user.click(trigger);
+    expect(
+      screen.getByLabelText<HTMLTextAreaElement>("Memory content").value,
+    ).toBe("  An unsent draft  ");
+  },
+);
+
+test("waits for fresh results when a cleared keyword is entered again", async () => {
+  vi.useFakeTimers();
+  let respond!: (result: MemorySearchResponse) => void;
+  const fresh = new Promise<MemorySearchResponse>((resolve) => {
+    respond = resolve;
+  });
+  const hit = {
+    artifact: { family: "atomic-memory", artifact_id: "alpha", revision: 1 },
+    text: "Original private result",
+    score: 1,
+    matched_by: ["fts"],
+  };
+  const search = vi
+    .spyOn(desktopApi, "search")
+    .mockResolvedValueOnce({ hits: [hit] })
+    .mockReturnValueOnce(fresh);
+  render(
+    <TooltipProvider>
+      <MemoryWorkspace state={connectedState} language="en" />
+    </TooltipProvider>,
+  );
+  const input = screen.getByRole("textbox", { name: "Search memories" });
+  fireEvent.change(input, { target: { value: "alpha" } });
+  await act(() => vi.advanceTimersByTimeAsync(250));
+  expect(screen.getByRole("button", { name: hit.text })).toBeTruthy();
+  fireEvent.change(input, { target: { value: "" } });
+  expect(screen.queryByRole("button", { name: hit.text })).toBeNull();
+
+  fireEvent.change(input, { target: { value: "alpha" } });
+  expect(screen.getByText("Searching memories…")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: hit.text })).toBeNull();
+  await act(() => vi.advanceTimersByTimeAsync(250));
+  expect(search).toHaveBeenLastCalledWith(1, "alpha");
+  expect(screen.getByText("Searching memories…")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: hit.text })).toBeNull();
+
+  await act(async () => respond({ hits: [{ ...hit, text: "Fresh result" }] }));
+  expect(screen.getByRole("button", { name: "Fresh result" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: hit.text })).toBeNull();
+});
+
+test.each(["beta", "alpha"])(
+  "shows loading for a new %s search after a denied alpha search",
+  async (keyword) => {
+    vi.useFakeTimers();
+    let respond!: (result: MemorySearchResponse) => void;
+    vi.spyOn(desktopApi, "search")
+      .mockRejectedValueOnce({ code: "forbidden" })
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          respond = resolve;
+        }),
+      );
+    render(
+      <TooltipProvider>
+        <MemoryWorkspace state={connectedState} language="en" />
+      </TooltipProvider>,
+    );
+    const input = screen.getByRole("textbox", { name: "Search memories" });
+    fireEvent.change(input, { target: { value: "alpha" } });
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    expect(screen.getByRole("alert").textContent).toContain(
+      "This identity cannot perform this operation.",
+    );
+    if (keyword === "alpha") {
+      fireEvent.change(input, { target: { value: "" } });
+    }
+
+    fireEvent.change(input, { target: { value: keyword } });
+    expect(screen.getByRole("status").textContent).toContain(
+      "Searching memories…",
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    expect(screen.getByRole("status").textContent).toContain(
+      "Searching memories…",
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    await act(async () =>
+      respond({
+        hits: [
+          {
+            artifact: {
+              family: "atomic-memory",
+              artifact_id: keyword,
+              revision: 1,
+            },
+            text: "Fresh result",
+            score: 1,
+            matched_by: ["fts"],
+          },
+        ],
+      }),
+    );
+    expect(screen.getByRole("button", { name: "Fresh result" })).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+  },
+);
+
+test("keeps a new search pending when an older detail read is denied", async () => {
+  vi.useFakeTimers();
+  const originalHit = {
+    artifact: { family: "atomic-memory", artifact_id: "original", revision: 1 },
+    text: "Original private result",
+    score: 1,
+    matched_by: ["fts"],
+  };
+  let denyDetail!: (error: unknown) => void;
+  vi.spyOn(desktopApi, "atomicEntry").mockReturnValueOnce(
+    new Promise((_, reject) => {
+      denyDetail = reject;
+    }),
+  );
+  let respondBeforeDenial!: (result: MemorySearchResponse) => void;
+  vi.spyOn(desktopApi, "search")
+    .mockResolvedValueOnce({ hits: [originalHit] })
+    .mockReturnValueOnce(
+      new Promise((resolve) => {
+        respondBeforeDenial = resolve;
+      }),
+    )
+    .mockResolvedValueOnce({
+      hits: [{ ...originalHit, text: "Fresh result" }],
+    });
+  render(
+    <TooltipProvider>
+      <MemoryWorkspace state={connectedState} language="en" />
+    </TooltipProvider>,
+  );
+  const input = screen.getByRole("textbox", { name: "Search memories" });
+  fireEvent.change(input, { target: { value: "prior" } });
+  await act(() => vi.advanceTimersByTimeAsync(250));
+  fireEvent.click(screen.getByRole("button", { name: originalHit.text }));
+  expect(screen.getByText("Reading memory…")).toBeTruthy();
+
+  fireEvent.change(input, { target: { value: "replacement" } });
+  await act(() => vi.advanceTimersByTimeAsync(250));
+  await act(async () => denyDetail({ code: "forbidden" }));
+  expect(screen.getByRole("status").textContent).toContain(
+    "Searching memories…",
+  );
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.queryByText(originalHit.text)).toBeNull();
+
+  await act(async () =>
+    respondBeforeDenial({
+      hits: [{ ...originalHit, text: "Result requested before denial" }],
+    }),
+  );
+  expect(screen.queryByText("Result requested before denial")).toBeNull();
+  expect(screen.getByRole("status").textContent).toContain(
+    "Searching memories…",
+  );
+
+  await act(() => vi.advanceTimersByTimeAsync(250));
+  expect(screen.getByRole("button", { name: "Fresh result" })).toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test.each([
+  ["connection-b", "scope-a"],
+  ["connection-a", "scope-b"],
+] as const)(
+  "can submit the same text to %s / %s while the original save needs checking",
+  async (connectionId, scopeId) => {
+    const originalTarget = {
+      connectionId: "connection-a",
+      endpoint: "http://127.0.0.1:8000",
+      serverId: null,
+      principal: null,
+      generation: 1,
+      scopeId: "scope-a",
+    };
+    const uncertain = {
+      operationId: "write-a",
+      context: originalTarget,
+      status: "unknown" as const,
+      references: [],
+      error: null,
+    };
+    const remember = vi
+      .spyOn(desktopApi, "remember")
+      .mockResolvedValueOnce({ record: uncertain, result: null })
+      .mockResolvedValueOnce({
+        record: {
+          ...uncertain,
+          operationId: "write-b",
+          context: { ...originalTarget, connectionId, scopeId, generation: 3 },
+          status: "succeeded",
+        },
+        result: { changed: false, records: [] },
+      });
+    function Workspace({ state }: { state: DesktopState }) {
+      const submissions = useMemorySubmissions();
+      return (
+        <TooltipProvider>
+          <MemoryWriteRecovery submissions={submissions} language="en" />
+          <MemoryWorkspace
+            state={state}
+            submissions={submissions}
+            language="en"
+          />
+        </TooltipProvider>
+      );
+    }
+    const user = userEvent.setup();
+    const { rerender } = render(<Workspace state={connectedState} />);
+    async function submitMemory() {
+      await user.click(screen.getByRole("button", { name: "Record memory" }));
+      await user.type(
+        screen.getByLabelText("Memory content"),
+        "Shared wording",
+      );
+      await user.click(
+        screen.getByRole("button", { name: "Save to current space" }),
+      );
+    }
+    await submitMemory();
+    await screen.findByText(/review the original submission/);
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    rerender(
+      <Workspace state={{ ...connectedState, generation: 2, active: null }} />,
+    );
+    expect(
+      screen.getByRole("heading", { name: "No accessible memory spaces" }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("textbox", { name: "Recover a memory submission" }),
+    ).toBeTruthy();
+
+    const active = connectedState.active!;
+    rerender(
+      <Workspace
+        state={{
+          ...connectedState,
+          generation: 3,
+          active: {
+            ...active,
+            connectionId,
+            generation: 3,
+            scope: { ...active.scope!, scope_id: scopeId },
+          },
+        }}
+      />,
+    );
+    expect(
+      screen.getByText("Original space: Test scope (scope-a)"),
+    ).toBeTruthy();
+    await submitMemory();
+    expect(remember).toHaveBeenCalledWith(3, "Shared wording");
+    expect(
+      await screen.findByText("Save completed without creating a new memory"),
+    ).toBeTruthy();
+    expect(
+      screen.getAllByRole("region", { name: "Recover a memory submission" }),
+    ).toHaveLength(1);
+  },
+);
+
+test.each([false, true])(
+  "binds the uncertain-write retry guard to deployment identity across replacement deployments and profile aliases (discarded=%s)",
+  async (discardBeforeCheck) => {
+    const endpoint = "http://127.0.0.1:8000";
+    function deploymentState(
+      connectionId: string,
+      generation: number,
+      serverId: string,
+    ): DesktopState {
+      const active = connectedState.active!;
+      return {
+        ...connectedState,
+        generation,
+        profiles: [
+          {
+            id: connectionId,
+            revision: 1,
+            name: connectionId,
+            endpoint,
+            authentication: "unauthenticated_loopback",
+            caPem: null,
+            compatibility: "v1",
+            credentialState: "not_required",
+          },
+        ],
+        active: {
+          ...active,
+          connectionId,
+          generation,
+          report: {
+            ...active.report,
+            connectionId,
+            connectionIdentity: {
+              value: {
+                server_id: serverId,
+                authentication: "disabled",
+                access_mode: "disabled",
+                principal: null,
+              },
+              error: null,
+            },
+          },
+        },
+      };
+    }
+
+    const originalTarget = {
+      connectionId: "connection-a",
+      endpoint,
+      serverId: "server-a",
+      principal: null,
+      generation: 1,
+      scopeId: "scope-a",
+    };
+    const remember = vi
+      .spyOn(desktopApi, "remember")
+      .mockResolvedValueOnce({
+        record: {
+          operationId: "write-a",
+          context: originalTarget,
+          status: "unknown",
+          references: [],
+          error: null,
+        },
+        result: null,
+      })
+      .mockResolvedValueOnce({
+        record: {
+          operationId: "write-b",
+          context: { ...originalTarget, serverId: "server-b", generation: 3 },
+          status: "succeeded",
+          references: [],
+          error: null,
+        },
+        result: { changed: false, records: [] },
+      });
+
+    function Workspace({ state }: { state: DesktopState }) {
+      const submissions = useMemorySubmissions();
+      return (
+        <TooltipProvider>
+          <MemoryWriteRecovery submissions={submissions} language="en" />
+          <MemoryWorkspace
+            state={state}
+            submissions={submissions}
+            language="en"
+          />
+        </TooltipProvider>
+      );
+    }
+
+    const user = userEvent.setup();
+    const { rerender } = render(
+      <Workspace state={deploymentState("connection-a", 1, "server-a")} />,
+    );
+    await user.click(screen.getByRole("button", { name: "Record memory" }));
+    await user.type(screen.getByLabelText("Memory content"), "Shared wording");
+    await user.click(
+      screen.getByRole("button", { name: "Save to current space" }),
+    );
+    await screen.findByText(/review the original submission/);
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+
+    if (discardBeforeCheck) {
+      const discardButton = screen.getByRole("button", {
+        name: "Discard recovery copy",
+      });
+      discardButton.focus();
+      await user.keyboard("{Enter}");
+      const recoveryRegion = screen.getByRole("region", {
+        name: "Recover a memory submission",
+      });
+      expect(document.activeElement).toBe(recoveryRegion);
+      expect(
+        screen.getByRole("button", {
+          name: "I checked. Allow another submission",
+        }),
+      ).toBeTruthy();
+    }
+
+    // Another saved profile pointing to the same deployment stays blocked.
+    rerender(
+      <Workspace state={deploymentState("connection-alias", 2, "server-a")} />,
+    );
+    await user.click(screen.getByRole("button", { name: "Record memory" }));
+    await user.type(screen.getByLabelText("Memory content"), "Shared wording");
+    expect(
+      (
+        screen.getByRole("button", {
+          name: "Save to current space",
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+    expect(remember).toHaveBeenCalledTimes(1);
+
+    // The original saved profile reconnected to a replacement deployment is unblocked.
+    rerender(
+      <Workspace state={deploymentState("connection-a", 3, "server-b")} />,
+    );
+    await user.click(screen.getByRole("button", { name: "Record memory" }));
+    await user.type(screen.getByLabelText("Memory content"), "Shared wording");
+    const saveOnReplacement = screen.getByRole("button", {
+      name: "Save to current space",
+    }) as HTMLButtonElement;
+    expect(saveOnReplacement.disabled).toBe(false);
+    await user.click(saveOnReplacement);
+    expect(remember).toHaveBeenCalledTimes(2);
+    expect(remember).toHaveBeenLastCalledWith(3, "Shared wording");
+  },
+);
 
 test("offers a keyboard-accessible return to the top after scrolling", async () => {
   const user = userEvent.setup();
