@@ -737,6 +737,14 @@ class InferenceConfig(BaseModel):
             raise ValueError("embedding normalization must be 'none' or 'unit'")  # noqa: TRY003
         return normalized
 
+    @field_validator("embedding_model_settings")
+    @classmethod
+    def validate_embedding_input(cls, value: dict[str, JsonValue]) -> dict[str, JsonValue]:
+        extra_body = value.get("extra_body")
+        if isinstance(extra_body, dict) and "input" in extra_body:
+            raise ValueError("embedding extra_body must not override input")  # noqa: TRY003
+        return value
+
     @field_validator(
         "generation_headers",
         "embedding_headers",

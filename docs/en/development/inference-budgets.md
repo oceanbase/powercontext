@@ -84,6 +84,12 @@ Topic's initial selection allowance and complete input including retry history h
 stage reservations cover structured retries. Final admission uses that authority without reserving an entire stage again
 for each request. Exhausted work allowances cannot be reset by request admission.
 
+Topic fit checks, evidence batches, planning fallbacks, and reduction use each stage's narrowed input allowance.
+A small `topic_memory.global` allowance can therefore select a planner that has enough capacity; it does not narrow
+the other stages. Reduction summaries also respect the allowance of an evolve stage that must consume them.
+Live intermediates retain the shared working ceiling. The reduce allowance bounds actual reduction batches; it does
+not force reduction or block a direct path when the intermediate results already fit.
+
 Failure recovery belongs to #2128 and user-visible blocked status to #2130. Admission provides precise pre-send facts and
 does not add a generic recovery state machine.
 
@@ -93,6 +99,11 @@ Both embedding adapters check per-text tokens, per-batch tokens, and per-batch i
 unbounded; generation context settings do not protect embeddings. Existing contiguous `embedding_batch_size` batching is
 retained. All planned batches are checked before the first send. Oversized batches are rejected; individual texts are not
 split and vector count, order, and profile stay unchanged. This is not token-adaptive batching.
+
+Embedding `extra_body.input` overrides are unsupported, including null or empty values. Configuration rejects them,
+and injected Pydantic AI embedders check their effective model and Embedder settings before the first batch is sent,
+even without an explicit token limit. Other extension fields remain available. The vectors must correspond to the
+original ordered texts, so input replacement is not a way to supply different evidence.
 
 Typed inference failures retain known usage from completed earlier batches for the existing reporter. Missing usage stays
 unknown.

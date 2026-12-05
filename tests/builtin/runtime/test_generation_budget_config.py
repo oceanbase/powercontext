@@ -303,3 +303,15 @@ def test_null_output_reserve_is_treated_as_unset() -> None:
     )
     budget = config.generation_budget("atomic_memory.extract")
     assert budget.provenance.output_reserve == "default"
+
+
+@pytest.mark.parametrize("input_override", [None, "", [], "X" * 900], ids=["null", "empty", "empty-list", "text"])
+def test_embedding_configuration_rejects_input_overrides(input_override) -> None:
+    message = _rejected(
+        embedding_model="openai:text-embedding-3-small",
+        embedding_profile_id="test",
+        embedding_dimension=3,
+        embedding_model_settings={"extra_body": {"input": input_override}},
+    )
+    assert "must not override input" in message
+    assert "X" * 900 not in message

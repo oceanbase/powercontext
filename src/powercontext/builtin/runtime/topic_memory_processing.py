@@ -222,20 +222,26 @@ class TopicMemoryStageSet:
     reducer: StructuredGenerator[TopicMemoryReductionInput, TopicMemoryReductionOutput] | None = None
     max_requests: int = 2
     transcript_reserve: int | None = None
+    stage_input_tokens_limits: Mapping[str, int] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if (
             self.input_tokens_limit < 1
             or self.max_requests < 1
             or (self.transcript_reserve is not None and self.transcript_reserve < 1)
+            or any(limit < 1 for limit in self.stage_input_tokens_limits.values())
         ):
             raise ValueError("Topic Memory input token limit must be positive")  # noqa: TRY003
 
+    def input_limit(self, stage: str) -> int:
+        """Intersect the shared selection ceiling with the executing stage's allowance."""
+
+        return min(self.input_tokens_limit, self.stage_input_tokens_limits.get(stage, self.input_tokens_limit))
+
     def fits(self, value: BaseModel, stage: str = "") -> bool:
         fixed = self.fixed_prompts.get(stage, stage)
-        return (
-            self.estimator.estimate(f"{fixed}\n{value.model_dump_json(exclude_none=False)}") <= self.input_tokens_limit
-        )
+        estimated = self.estimator.estimate(f"{fixed}\n{value.model_dump_json(exclude_none=False)}")
+        return estimated <= self.input_limit(stage)
 
 
 class TopicMemoryWorkerSpec(BaseModel):
@@ -625,9 +631,10 @@ class TopicMemoryProcessor:
         # Reserve every structured retry's entire input + output/transcript
         # capacity, even if the provider returns no usage or fails mid-call.
         reserve = self._stages.transcript_reserve
-        capacity = self._stages.input_tokens_limit + (
-            max(1, self._stages.input_tokens_limit // 4) if reserve is None else reserve
-        )
+        if reserve is None:
+            reserve = max(1, self._stages.input_tokens_limit // 4)
+        limit = self._stages.input_limit(stage)
+        capacity = limit + reserve
         await self._reserve(requests=self._stages.max_requests, tokens=self._stages.max_requests * capacity)
 
     def _estimate_stage_input(self, value: BaseModel, stage: str) -> int:
@@ -660,7 +667,7 @@ class TopicMemoryProcessor:
                 input_item_count=input_item_count,
                 estimated_input_tokens=estimate,
                 token_estimator_id=self._token_estimator_id(),
-                effective_budget=self._stages.input_tokens_limit,
+                effective_budget=self._stages.input_limit(stage),
                 failure_location=stage,
             ),
         )
@@ -801,10 +808,13 @@ class TopicMemoryProcessor:
     def _reduction_input(
         self, items: Sequence[TopicMemoryProbe | TopicMemoryProposal], *, temporary: bool
     ) -> TopicMemoryReductionInput:
+        limit = self._stages.input_limit("reduce")
+        if temporary:
+            limit = min(limit, self._stages.input_limit("evolve"))
         return TopicMemoryReductionInput(
             probes=() if temporary else cast(tuple[TopicMemoryProbe, ...], tuple(items)),
             temporary=cast(tuple[TopicMemoryProposal, ...], tuple(items)) if temporary else (),
-            max_result_tokens=max(1, self._stages.input_tokens_limit // 8),
+            max_result_tokens=max(1, limit // 8),
         )
 
     def _reduction_input_error(
@@ -839,7 +849,12 @@ class TopicMemoryProcessor:
         items = list(values)
         for _ in range(2 * len(items) + 1):
             if len(items) <= MAX_TOPIC_MEMORY_STAGE_ITEMS:
-                fits = self._stages.fits(self._reduction_input(items, temporary=temporary), "reduce")
+                # Keep live intermediates within the shared working ceiling. The
+                # optional reducer's allowance only bounds requests we need to send.
+                fits = (
+                    self._estimate_stage_input(self._reduction_input(items, temporary=temporary), "reduce")
+                    <= self._stages.input_tokens_limit
+                )
                 if temporary:
                     fits = fits and self._stages.fits(
                         TopicMemoryEvolveInput(
@@ -1948,6 +1963,7 @@ async def _open_topic_memory_processor(spec: TopicMemoryWorkerSpec, scope_id: st
             await resources.enter_async_context(contexts.prompts.bind(scope_id, f"topic_memory.{stage_name}"))
 
         fixed_prompts: dict[str, str] = {}
+        stage_input_tokens_limits: dict[str, int] = {}
         prompt_refs: dict[str, ArtifactRef] = {}
 
         def stage(
@@ -1963,6 +1979,7 @@ async def _open_topic_memory_processor(spec: TopicMemoryWorkerSpec, scope_id: st
                 stage_budget = narrow_stage_budget(budget, stage_allowance)
             except TopicMemoryGenerationError as error:
                 raise BuiltinConfigurationError(f"topic-memory-{stage_name}-budget") from error
+            stage_input_tokens_limits[stage_name] = stage_budget.input_tokens_limit
             operation_limits = inference.generation_limits(prompt_key)
             stage_limits = InferenceLimits(
                 timeout_seconds=operation_limits.timeout_seconds,
@@ -2053,6 +2070,7 @@ async def _open_topic_memory_processor(spec: TopicMemoryWorkerSpec, scope_id: st
             fixed_prompts=fixed_prompts,
             max_requests=budget.max_requests,
             transcript_reserve=budget.transcript_reserve,
+            stage_input_tokens_limits=stage_input_tokens_limits,
         )
 
         from powercontext.builtin.runtime.topic_memory_scope import TopicMemoryScopeProcessor

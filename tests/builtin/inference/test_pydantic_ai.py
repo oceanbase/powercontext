@@ -1602,3 +1602,113 @@ def test_conversation_turns_share_one_request_prefix_and_correct_a_rejected_repl
         assert second.output.transcript[5:] == ("reply 3",)
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("settings_source", ["model", "embedder"])
+@pytest.mark.parametrize("query", [False, True])
+def test_embedding_rejects_input_overrides_before_any_sdk_request(settings_source, query) -> None:
+    from openai import AsyncOpenAI
+    from pydantic_ai.embeddings.openai import OpenAIEmbeddingModel
+
+    from powercontext.builtin.inference.budget import EmbeddingBudget
+
+    requests = []
+
+    def respond(request):
+        requests.append(json.loads(request.content))
+        return httpx2.Response(
+            200,
+            json={
+                "object": "list",
+                "model": "embedding-fixture",
+                "data": [{"object": "embedding", "index": 0, "embedding": [1.0, 0.0, 0.0]}],
+                "usage": {"prompt_tokens": 1, "total_tokens": 1},
+            },
+        )
+
+    async def scenario():
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as client:
+            sdk = AsyncOpenAI(api_key="synthetic", http_client=client)
+            settings: EmbeddingSettings = {"extra_body": {"input": "X" * 900}}
+            model = OpenAIEmbeddingModel(
+                "embedding-fixture",
+                provider=OpenAIProvider(openai_client=sdk),
+                settings=settings if settings_source == "model" else None,
+            )
+            adapter = PydanticAIEmbeddingModel(
+                embedder=Embedder(model, settings=settings if settings_source == "embedder" else None),
+                profile=TEST_PROFILE,
+                batch_size=1,
+                budget=EmbeddingBudget(max_input_tokens_per_text=4, max_input_tokens_per_batch=4),
+            )
+            with pytest.raises(PydanticAIConfigurationError) as rejected:
+                await (adapter.embed_query(("ok", "ok")) if query else adapter.embed(("ok", "ok")))
+            assert rejected.value.code == "embedding-input-override"
+            assert "X" * 900 not in str(rejected.value)
+
+    asyncio.run(scenario())
+    assert requests == []
+
+
+@pytest.mark.parametrize("oversized_later_batch", [False, True])
+def test_embedding_sdk_keeps_effective_inputs_and_preflights_all_batches(oversized_later_batch) -> None:
+    from openai import AsyncOpenAI
+    from pydantic_ai.embeddings.openai import OpenAIEmbeddingModel
+
+    from powercontext.builtin.inference.budget import EmbeddingBudget
+    from powercontext.builtin.inference.errors import InferenceBudgetExceededError
+
+    requests = []
+
+    def respond(request):
+        body = json.loads(request.content)
+        requests.append(body)
+        return httpx2.Response(
+            200,
+            json={
+                "object": "list",
+                "model": "embedding-fixture",
+                "data": [{"object": "embedding", "index": 0, "embedding": [1.0, 0.0, 0.0]}],
+                "usage": {"prompt_tokens": 1, "total_tokens": 1},
+            },
+        )
+
+    async def scenario():
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as client:
+            sdk = AsyncOpenAI(api_key="synthetic", http_client=client)
+            model = OpenAIEmbeddingModel(
+                "embedding-fixture",
+                provider=OpenAIProvider(openai_client=sdk),
+                settings={"extra_body": {"input": "X" * 900}},
+            )
+            # Embedder settings replace the whole model-level extra_body, just as in the SDK.
+            adapter = PydanticAIEmbeddingModel(
+                embedder=Embedder(model, settings={"extra_body": {"fixture_extension": "preserved"}}),
+                profile=TEST_PROFILE,
+                batch_size=1,
+                budget=EmbeddingBudget(max_input_tokens_per_text=4, max_input_tokens_per_batch=4),
+            )
+            if oversized_later_batch:
+                with pytest.raises(InferenceBudgetExceededError):
+                    await adapter.embed(("ok", "X" * 900))
+            else:
+                result = await adapter.embed(("ok", "also ok"))
+                assert len(result.vectors) == 2
+
+    asyncio.run(scenario())
+    assert [body["input"] for body in requests] == ([] if oversized_later_batch else [["ok"], ["also ok"]])
+    assert all(body["fixture_extension"] == "preserved" for body in requests)
+
+
+@pytest.mark.parametrize("input_override", [None, "", []], ids=["null", "empty", "empty-list"])
+def test_embedding_rejects_even_empty_input_overrides_without_a_budget(input_override) -> None:
+    async def scenario():
+        adapter = PydanticAIEmbeddingModel(
+            embedder=Embedder(RecordingEmbeddingModel(), settings={"extra_body": {"input": input_override}}),
+            profile=TEST_PROFILE,
+        )
+        with pytest.raises(PydanticAIConfigurationError) as rejected:
+            await adapter.embed(("ok",))
+        assert rejected.value.code == "embedding-input-override"
+
+    asyncio.run(scenario())

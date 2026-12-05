@@ -508,7 +508,6 @@ def test_topic_provider_disables_sdk_transport_retries(provider_name, with_heade
     "workload,key,value",
     [
         ("generation", "extra_body", {"max_completion_tokens": 999_999_999}),
-        ("embedding", "extra_body", {"input": "hidden"}),
         ("embedding", "extra_body", {"chat_template_kwargs": {"enable_thinking": False}}),
         ("generation", "extra_body", None),
         ("generation", "extra_body", []),

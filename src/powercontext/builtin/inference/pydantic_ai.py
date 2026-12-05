@@ -19,7 +19,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from collections.abc import Awaitable, Callable, Iterator, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import AsyncExitStack, contextmanager, nullcontext, suppress
 from contextvars import ContextVar
 from copy import copy
@@ -90,6 +90,7 @@ class PydanticAIConfigurationError(InferenceConfigurationError):
             "embedder-instance": "embedder must contain an already constructed Pydantic AI embedding model",
             "embedding-model": "embedder does not contain a Pydantic AI embedding model",
             "embedding-batch-size": "embedding batch size must be positive",
+            "embedding-input-override": "embedding extra_body must not override input",
             "dimension-positive": "embedding profile dimension must be positive",
             "profile-identifiers": "embedding profile identifiers must not be empty",
             "provider-rejected": "provider rejected the configured Pydantic AI request",
@@ -106,6 +107,7 @@ try:
     from pydantic import PydanticSchemaGenerationError, PydanticUserError, TypeAdapter, ValidationError
     from pydantic_ai import Agent, Embedder, ModelRetry, PromptedOutput, RunContext
     from pydantic_ai.embeddings import EmbeddingModel as PydanticAIEmbeddingModelBase
+    from pydantic_ai.embeddings import merge_embedding_settings
     from pydantic_ai.exceptions import (
         ConcurrencyLimitExceeded,
         ModelAPIError,
@@ -777,6 +779,11 @@ class PydanticAIEmbeddingModel:
     async def _embed_batches(
         self, texts: tuple[str, ...], *, input_type: Literal["document", "query"]
     ) -> EmbeddingResult:
+        # The pinned Embedder stores its defaults privately; use its own merge rule, including an active model override.
+        settings = merge_embedding_settings(self._embedder._get_model().settings, self._embedder._settings)
+        extra_body = (settings or {}).get("extra_body")
+        if isinstance(extra_body, Mapping) and "input" in extra_body:
+            raise PydanticAIConfigurationError("embedding-input-override")
         if self._budget is not None and self._budget.has_limits:
             validate_embedding_batches(self._budget, texts, self._batch_size)
         vectors: list[tuple[float, ...]] = []
