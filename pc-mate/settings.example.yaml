@@ -97,10 +97,12 @@ github:
     # request is the App bot's, `submitter` has to be `botLogin`, and the installation needs
     # `pull_requests: write`.
     # pc-mate also uses this credential to poll PR metadata, reviews and inline comments.
+    # When set, this environment variable must hold a non-empty value at startup.
     submitterTokenEnv: ""
     # GitHub logins to invite, for example [alice, bob]. An empty list skips
     # invitations. pc-mate checks feedback from people outside this list in a
     # read-only worktree before it can trigger another implementation round.
+    # Each PR has three community-verification attempts, including failures.
     reviewers: []
     # Maximum total implementation rounds, including the initial run.
     maxReviewRounds: 3

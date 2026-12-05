@@ -231,6 +231,21 @@ impl Default for PullRequestConfig {
     }
 }
 
+impl PullRequestConfig {
+    pub(crate) fn submitter_token(&self) -> Result<Option<String>> {
+        let variable = self.submitter_token_env.trim();
+        if variable.is_empty() {
+            return Ok(None);
+        }
+        let token = std::env::var(variable)
+            .with_context(|| format!("github.pullRequest.submitterTokenEnv requires {variable}"))?;
+        if token.trim().is_empty() {
+            bail!("github.pullRequest.submitterTokenEnv variable {variable} is empty");
+        }
+        Ok(Some(token.trim().to_string()))
+    }
+}
+
 fn deserialize_reviewers<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> std::result::Result<Vec<String>, D::Error> {
@@ -689,8 +704,8 @@ impl Settings {
             if self.github.maintainers.is_empty() {
                 bail!("github.maintainers must name who may resolve a case");
             }
-            self.validate_pull_request()?;
         }
+        self.validate_pull_request()?;
         if self.feishu.enabled && self.feishu.chats.is_empty() && !self.feishu.direct_messages {
             bail!("feishu is enabled but neither chats nor directMessages is configured");
         }
@@ -817,6 +832,8 @@ impl Settings {
             if !matches!(self.github.write_mode, GithubWriteMode::Approved) {
                 bail!("github.pullRequest needs github.writeMode: approved, or a token of its own");
             }
+        } else {
+            pull_request.submitter_token()?;
         }
         if pull_request.max_review_rounds == 0 {
             bail!("github.pullRequest.maxReviewRounds must be at least 1");
@@ -1251,10 +1268,25 @@ mod tests {
 
         // The submitter's own token makes the pull request the submitter's.
         settings.github.pull_request.submitter = "someone-else".into();
-        settings.github.pull_request.submitter_token_env = "PC_MATE_GITHUB_TOKEN".into();
+        let token_env = "PC_MATE_TEST_SETTINGS_SUBMITTER_TOKEN";
+        settings.github.pull_request.submitter_token_env = token_env.into();
+        std::env::remove_var(token_env);
+        assert!(settings
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains(token_env));
+        std::env::set_var(token_env, "   ");
+        assert!(settings
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains(token_env));
+        std::env::set_var(token_env, "test-token");
         settings
             .validate()
             .expect("the submitter's own token is enough");
+        std::env::remove_var(token_env);
         settings
             .github
             .pull_request

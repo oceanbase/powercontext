@@ -475,6 +475,10 @@ See `settings.example.yaml`. The important switches are:
   classifier. Include `other` for messages outside the vocabulary. Custom
   intents retain their classified name in the record and follow `other`
   handling, which ends triage without a reply or a work item.
+  When upgrading a configuration that uses `triage.categories`, remove that
+  key and define the desired intents by name and description in
+  `triage.intents`. Omitting both keys uses the four defaults. A settings
+  file that still contains `triage.categories` fails to load.
 - `triage.autoLabel`: kept so an existing settings file still loads. The supervisor no longer
   queues a label, so this switch no longer has an effect.
 - `github.writeMode`: `off` for M1; `approved` for M2.
@@ -565,6 +569,7 @@ ends at a pull request instead:
   user's token with permission to create pull requests on the target
   repository. pc-mate reads the token from its own environment and uses it for
   PR metadata, review and inline-comment reads, including with `writeMode: off`.
+  Settings validation requires a non-empty value when this variable is named.
   When the PR is opened as the App bot, those reads use the installation token.
   GitHub.com generally allows 5,000 REST requests per hour for an authenticated
   user, shared with that user's other API clients. When a response gives a
@@ -581,11 +586,22 @@ ends at a pull request instead:
   on effective `CHANGES_REQUESTED` and `COMMENTED` reviews, including those
   from outside the invitation list. A later approval or dismissal supersedes
   that reviewer's earlier feedback. The next successful poll drops findings
-  that are no longer active, even when the PR head stays the same.
+  that are no longer active, even when the PR head stays the same. pc-mate
+  checks GitHub's review-thread resolution state and skips comments and replies
+  on resolved threads. A separate review body still follows its review state.
 - A background read-only agent checks feedback from outside the invitation
   list against the reviewed commit and the original task. Verified findings
   can start implementation within the existing work item's authority and
-  round budget. The supervisor waits for verification before applying approval.
+  round budget. When the reviewed commit is missing locally, pc-mate fetches
+  the PR branch from `git.remote` and verifies the exact reviewed SHA.
+  Each PR has at most **three** community-verification attempts, including
+  failed attempts. The budget survives restarts and pushes. pc-mate reuses
+  results for the same commit and feedback, including empty results. It waits
+  for a human answer before spending another attempt and skips verification
+  when the work item cannot write or has used all its implementation rounds.
+  When automatic verification is unavailable, the supervisor can still apply
+  the review decision based on the other reviews. An approval notice points
+  back to unverified feedback on GitHub.
   With an invitation list, each configured account must approve the current
   commit. With an empty list,
   pc-mate skips invitations and accepts an approval from any reviewer.

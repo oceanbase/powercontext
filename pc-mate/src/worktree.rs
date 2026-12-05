@@ -149,6 +149,7 @@ pub(crate) async fn inspect_commit<T, F>(
     checkout: &Path,
     state_dir: &Path,
     case_id: &str,
+    remote_branch: (&str, &str),
     head: &str,
     inspect: impl FnOnce(PathBuf) -> F,
 ) -> Result<T>
@@ -160,6 +161,29 @@ where
         matches!(head.len(), 40 | 64) && head.bytes().all(|byte| byte.is_ascii_hexdigit()),
         "invalid reviewed commit"
     );
+    let verify = ["cat-file".into(), "-t".into(), head.into()];
+    let kind = match git_checked(checkout, &verify).await {
+        Ok(kind) => kind,
+        Err(_) => {
+            let (remote, branch) = remote_branch;
+            git_checked(
+                checkout,
+                &[
+                    "fetch".into(),
+                    "--no-tags".into(),
+                    "--no-recurse-submodules".into(),
+                    "--no-write-fetch-head".into(),
+                    "--refmap=".into(),
+                    "--".into(),
+                    remote.into(),
+                    format!("refs/heads/{branch}"),
+                ],
+            )
+            .await?;
+            git_checked(checkout, &verify).await?
+        }
+    };
+    anyhow::ensure!(kind.trim() == "commit", "reviewed object is not a commit");
     let root = state_dir.join("review");
     std::fs::create_dir_all(&root).context("create the review snapshot directory")?;
     let directory = root.join(format!(
@@ -974,6 +998,60 @@ mod tests {
         // A non-Latin title still gets a usable branch name.
         let chinese = branch_name("pc-mate/", "中文标题", "CASE-ccc");
         assert!(chinese.starts_with("pc-mate/task-"));
+    }
+
+    #[tokio::test]
+    async fn review_snapshot_fetches_a_commit_present_only_on_the_remote() {
+        let (temp, repo) = seed_repository();
+        let publisher = temp.path().join("publisher");
+        run_git(temp.path(), &["clone", "--quiet", "repo", "publisher"]);
+        std::fs::write(publisher.join("README.md"), "reviewed change\n").unwrap();
+        run_git(
+            &publisher,
+            &[
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "-am",
+                "update from another checkout",
+            ],
+        );
+        run_git(&publisher, &["branch", "reviewed-branch"]);
+        run_git(
+            &repo,
+            &["remote", "add", "origin", publisher.to_str().unwrap()],
+        );
+        let head = git_checked(&publisher, &["rev-parse".into(), "HEAD".into()])
+            .await
+            .unwrap();
+        let head = head.trim();
+        assert!(
+            git_checked(&repo, &["cat-file".into(), "-t".into(), head.into()])
+                .await
+                .is_err()
+        );
+        let state = temp.path().join("state");
+        let reviewed = inspect_commit(
+            &repo,
+            &state,
+            "CASE-remote",
+            ("origin", "reviewed-branch"),
+            head,
+            |cwd| async move { Ok(std::fs::read_to_string(cwd.join("README.md"))?) },
+        )
+        .await
+        .unwrap();
+        assert_eq!(reviewed, "reviewed change\n");
+        assert_eq!(
+            std::fs::read_to_string(repo.join("README.md")).unwrap(),
+            "seed\n"
+        );
+        assert!(std::fs::read_dir(state.join("review"))
+            .unwrap()
+            .next()
+            .is_none());
     }
 
     #[tokio::test]

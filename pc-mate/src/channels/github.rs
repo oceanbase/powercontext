@@ -119,6 +119,9 @@ struct ReviewPayload {
 
 #[derive(Debug, Deserialize)]
 struct ReviewCommentPayload {
+    id: Option<u64>,
+    node_id: Option<String>,
+    in_reply_to_id: Option<u64>,
     pull_request_review_id: Option<u64>,
     body: Option<String>,
     path: Option<String>,
@@ -718,8 +721,36 @@ impl GithubSource {
                 .pull_request_pages(&format!("{endpoint}/comments"))
                 .await
                 .with_context(|| format!("read the review comments of pull request #{number}"))?;
+            let active_reviews: BTreeSet<_> = current.iter().map(|review| review.id).collect();
+            let resolved_roots: BTreeSet<_> = if comments.iter().any(|comment| {
+                comment.node_id.is_some()
+                    && comment
+                        .pull_request_review_id
+                        .is_some_and(|id| active_reviews.contains(&id))
+            }) {
+                let resolved = self.resolved_review_threads(number).await?;
+                comments
+                    .iter()
+                    .filter(|comment| {
+                        comment
+                            .node_id
+                            .as_ref()
+                            .is_some_and(|id| resolved.contains(id))
+                    })
+                    .filter_map(|comment| comment.id)
+                    .collect()
+            } else {
+                BTreeSet::new()
+            };
             let mut comments_by_review = BTreeMap::<u64, Vec<_>>::new();
             for comment in comments {
+                if comment
+                    .in_reply_to_id
+                    .or(comment.id)
+                    .is_some_and(|id| resolved_roots.contains(&id))
+                {
+                    continue;
+                }
                 if let Some(id) = comment.pull_request_review_id {
                     comments_by_review.entry(id).or_default().push(comment);
                 }
@@ -796,6 +827,99 @@ impl GithubSource {
         Ok(items)
     }
 
+    async fn resolved_review_threads(&self, number: u64) -> Result<BTreeSet<String>> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct PageInfo {
+            has_next_page: bool,
+            end_cursor: Option<String>,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Thread {
+            is_resolved: bool,
+            comments: Nodes<CommentId>,
+        }
+        #[derive(Deserialize)]
+        struct CommentId {
+            id: String,
+        }
+        #[derive(Deserialize)]
+        struct Nodes<T> {
+            nodes: Vec<T>,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Threads {
+            nodes: Vec<Thread>,
+            page_info: PageInfo,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct PullRequest {
+            review_threads: Threads,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Repository {
+            pull_request: PullRequest,
+        }
+        #[derive(Deserialize)]
+        struct Data {
+            repository: Repository,
+        }
+        #[derive(Deserialize)]
+        struct Response {
+            data: Option<Data>,
+            #[serde(default)]
+            errors: Vec<serde_json::Value>,
+        }
+        let (owner, name) = self
+            .config
+            .repository
+            .trim()
+            .split_once('/')
+            .context("GitHub repository must be owner/name")?;
+        let token = self.pull_request_token().await?;
+        let mut cursor = None;
+        let mut resolved = BTreeSet::new();
+        loop {
+            let request = self.client
+                .post(format!("{}/graphql", self.api_base))
+                .bearer_auth(&token)
+                .json(&serde_json::json!({
+                    "query": "query($owner:String!,$name:String!,$number:Int!,$cursor:String) { repository(owner:$owner,name:$name) { pullRequest(number:$number) { reviewThreads(first:100,after:$cursor) { nodes { isResolved comments(first:1) { nodes { id } } } pageInfo { hasNextPage endCursor } } } } }",
+                    "variables": {"owner":owner,"name":name,"number":number,"cursor":cursor},
+                }));
+            let response: Response = self.read_response(request).await?;
+            anyhow::ensure!(
+                response.errors.is_empty(),
+                "GitHub could not read PR #{number} review threads"
+            );
+            let page = response
+                .data
+                .context("missing GitHub review threads")?
+                .repository
+                .pull_request
+                .review_threads;
+            for thread in page.nodes.into_iter().filter(|thread| thread.is_resolved) {
+                resolved.extend(thread.comments.nodes.into_iter().map(|comment| comment.id));
+            }
+            if !page.page_info.has_next_page {
+                return Ok(resolved);
+            }
+            let next = page
+                .page_info
+                .end_cursor
+                .context("missing review thread cursor")?;
+            anyhow::ensure!(
+                cursor.as_ref() != Some(&next),
+                "repeated review thread cursor"
+            );
+            cursor = Some(next);
+        }
+    }
+
     /// The branch a pull request is opened against.
     pub async fn default_branch(&self) -> Result<String> {
         #[derive(Deserialize)]
@@ -816,11 +940,8 @@ impl GithubSource {
     /// otherwise. The installation token speaks for the App bot, so the pull request is the
     /// bot's; a token of its own lets the pull request be the submitter's.
     async fn pull_request_token(&self) -> Result<String> {
-        let variable = self.config.pull_request.submitter_token_env.trim();
-        if !variable.is_empty() {
-            let token = std::env::var(variable).with_context(|| format!("read {variable}"))?;
-            anyhow::ensure!(!token.trim().is_empty(), "{variable} is empty");
-            return Ok(token.trim().to_string());
+        if let Some(token) = self.config.pull_request.submitter_token()? {
+            return Ok(token);
         }
         self.write_token().await
     }
@@ -838,9 +959,6 @@ impl GithubSource {
         path: &str,
         pull_request: bool,
     ) -> Result<T> {
-        if let Some(until) = *self.read_after.lock().await {
-            anyhow::ensure!(Utc::now() >= until, "GitHub read budget resets at {until}");
-        }
         let mut request = self
             .client
             .get(format!("{}{path}", self.api_base))
@@ -858,6 +976,16 @@ impl GithubSource {
         } else if matches!(self.config.write_mode, GithubWriteMode::Approved) {
             let token = self.installation_token().await?;
             request = request.bearer_auth(token);
+        }
+        self.read_response(request).await
+    }
+
+    async fn read_response<T: for<'de> Deserialize<'de>>(
+        &self,
+        request: reqwest::RequestBuilder,
+    ) -> Result<T> {
+        if let Some(until) = *self.read_after.lock().await {
+            anyhow::ensure!(Utc::now() >= until, "GitHub read budget resets at {until}");
         }
         let response = request.send().await.context("send GitHub read request")?;
         let status = response.status();
@@ -1483,6 +1611,9 @@ mod tests {
             review(3, "reviewer", "APPROVED", "old", "2026-12-05T01:03:00Z"),
         ];
         let comments = [ReviewCommentPayload {
+            id: None,
+            node_id: None,
+            in_reply_to_id: None,
             pull_request_review_id: Some(2),
             body: Some("the flag is read twice".into()),
             path: Some("src/lib.rs".into()),
@@ -1504,13 +1635,14 @@ mod tests {
         reviewers: &[String],
         reviews: serde_json::Value,
         comments: Option<serde_json::Value>,
-        authenticated: bool,
+        token_env: Option<&str>,
     ) -> PullRequestReview {
         use std::io::{BufRead, BufReader, Write};
         use std::net::TcpListener;
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let api_base = format!("http://{}", listener.local_addr().unwrap());
+        let authenticated = token_env.is_some();
         let mut responses = vec![
             (
                 "/pulls/7 HTTP/",
@@ -1519,7 +1651,20 @@ mod tests {
             ("/pulls/7/reviews?per_page=100&page=1 HTTP/", reviews),
         ];
         if let Some(comments) = comments {
+            let with_threads = comments
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|comment| comment.get("node_id").is_some());
             responses.push(("/pulls/7/comments?per_page=100&page=1 HTTP/", comments));
+            if with_threads {
+                responses.push(("/graphql HTTP/", serde_json::json!({
+                    "data": {"repository": {"pullRequest": {"reviewThreads": {
+                        "nodes": [{"isResolved": true, "comments": {"nodes": [{"id": "resolved-root"}]}}],
+                        "pageInfo": {"hasNextPage": false, "endCursor": null}
+                    }}}}
+                })));
+            }
         }
         let server = std::thread::spawn(move || {
             for (path, payload) in responses {
@@ -1555,11 +1700,7 @@ mod tests {
             api_base,
             repository: "oceanbase/powercontext".into(),
             pull_request: crate::config::PullRequestConfig {
-                submitter_token_env: if authenticated {
-                    "PC_MATE_TEST_REVIEW_TOKEN".into()
-                } else {
-                    String::new()
-                },
+                submitter_token_env: token_env.unwrap_or_default().into(),
                 ..crate::config::PullRequestConfig::default()
             },
             ..GithubConfig::default()
@@ -1581,7 +1722,7 @@ mod tests {
             &["reviewer".into()],
             reviews,
             Some(serde_json::json!([])),
-            true,
+            Some(token_env),
         )
         .await;
         std::env::remove_var(token_env);
@@ -1607,10 +1748,42 @@ mod tests {
             {"pull_request_review_id": 2, "body": "Optional follow-up"}
         ]);
         assert_eq!(
-            poll_review_fixture(&["reviewer".into()], reviews, Some(comments), false).await,
+            poll_review_fixture(&["reviewer".into()], reviews, Some(comments), None).await,
             PullRequestReview::Approved {
                 head: "current".into(),
                 notes: vec!["Optional follow-up".into()]
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn resolved_inline_threads_do_not_block_approval() {
+        let reviews = serde_json::json!([
+            {"id": 1, "user": {"login": "reviewer"}, "state": "APPROVED",
+             "commit_id": "current", "submitted_at": "2026-12-05T01:01:00Z"},
+            {"id": 2, "user": {"login": "outsider"}, "state": "COMMENTED",
+             "commit_id": "current", "submitted_at": "2026-12-05T01:02:00Z"}
+        ]);
+        let comments = serde_json::json!([
+            {"id": 31, "node_id": "resolved-root", "pull_request_review_id": 2, "body": "Already handled"},
+            {"id": 32, "node_id": "resolved-reply", "in_reply_to_id": 31,
+             "pull_request_review_id": 2, "body": "Follow-up on the same thread"}
+        ]);
+        let token_env = "PC_MATE_TEST_RESOLVED_THREAD_TOKEN";
+        std::env::set_var(token_env, "test-token");
+        let result = poll_review_fixture(
+            &["reviewer".into()],
+            reviews,
+            Some(comments),
+            Some(token_env),
+        )
+        .await;
+        std::env::remove_var(token_env);
+        assert_eq!(
+            result,
+            PullRequestReview::Approved {
+                head: "current".into(),
+                notes: vec![]
             }
         );
     }
@@ -1636,7 +1809,7 @@ mod tests {
         ]);
         for reviewers in [vec!["reviewer".into()], Vec::new()] {
             assert_eq!(
-                poll_review_fixture(&reviewers, reviews.clone(), Some(comments.clone()), false)
+                poll_review_fixture(&reviewers, reviews.clone(), Some(comments.clone()), None)
                     .await,
                 PullRequestReview::CommunityFeedback {
                     head: "current".into(),
@@ -1686,7 +1859,7 @@ mod tests {
             let comments = matches!(expected, PullRequestReview::Approved { .. })
                 .then_some(serde_json::json!([]));
             assert_eq!(
-                poll_review_fixture(&reviewers, reviews.clone(), comments, false).await,
+                poll_review_fixture(&reviewers, reviews.clone(), comments, None).await,
                 expected
             );
         }

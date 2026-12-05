@@ -49,8 +49,8 @@ use crate::kernel::contracts::{DeliveryMessage, ReviewOutcome};
 use crate::kernel::contracts::{Operator as _, Storage as _};
 use crate::kernel::delegations::DelegationReport;
 use crate::kernel::entities::{
-    AuthorityLevel, Delegation, DelegationStage, InboundEvent, PullRequestState, RunState,
-    WorkItem, WorkItemOutcome,
+    AuthorityLevel, CommunityVerification, Delegation, DelegationStage, InboundEvent,
+    PullRequestState, RunState, WorkItem, WorkItemOutcome,
 };
 use crate::kernel::ingress::ReceiveResult;
 use crate::kernel::judgements;
@@ -99,6 +99,8 @@ struct ReviewVerification {
     fingerprint: String,
     task: tokio::task::JoinHandle<Result<Vec<String>>>,
 }
+
+const MAX_COMMUNITY_VERIFICATIONS: usize = 3;
 
 /// The supervisor of one installation.
 pub struct Supervisor {
@@ -1346,7 +1348,6 @@ impl Supervisor {
             updated.findings.clear();
             updated.review = None;
             updated.review_head = None;
-            updated.dismissed_community_feedback = None;
             self.request_pull_request_review(&work_item.id, &mut updated)
                 .await;
             if let Err(error) = self.save_pull_request(&work_item.id, updated.clone()) {
@@ -1384,7 +1385,7 @@ impl Supervisor {
                     review: None,
                     review_head: None,
                     review_deadline: None,
-                    dismissed_community_feedback: None,
+                    community_verifications: Vec::new(),
                     next_check_at: None,
                 };
                 self.request_pull_request_review(&work_item.id, &mut state)
@@ -1563,10 +1564,7 @@ impl Supervisor {
                     )
                     .await
                 }
-                Ok(review) => {
-                    pull_request.dismissed_community_feedback = None;
-                    Ok(review)
-                }
+                Ok(review) => Ok(review),
                 Err(error) => Err(error),
             };
             match result {
@@ -1592,63 +1590,102 @@ impl Supervisor {
         otherwise: PullRequestReview,
     ) -> Result<PullRequestReview> {
         let fingerprint = hex::encode(Sha256::digest(serde_json::to_vec(&(&head, &findings))?));
-        if pull_request.dismissed_community_feedback.as_deref() == Some(&fingerprint) {
-            return Ok(otherwise);
-        }
         let remaining = pull_request
             .review_deadline
             .map(|deadline| (deadline - Utc::now()).to_std().unwrap_or_default());
-        if remaining.is_some_and(|time| time.is_zero()) {
-            return Ok(PullRequestReview::Pending { head });
+        if remaining.is_some_and(|time| time.is_zero())
+            || pull_request.round >= self.settings.github.pull_request.max_review_rounds
+            || stage_of(work_item, self.settings.operator.enabled) != DelegationStage::Implement
+        {
+            return Ok(with_unverified_feedback_notice(otherwise));
         }
         let mut verifications = self.review_verifications.lock().await;
         if verifications
             .get(&work_item.id)
-            .is_some_and(|verification| !verification.task.is_finished())
+            .is_some_and(|verification| verification.task.is_finished())
         {
+            let verification = verifications
+                .remove(&work_item.id)
+                .expect("finished verification");
+            match verification
+                .task
+                .await
+                .context("review verification task stopped")
+                .and_then(|result| result)
+            {
+                Ok(confirmed) => {
+                    if let Some(attempt) = pull_request
+                        .community_verifications
+                        .iter_mut()
+                        .rev()
+                        .find(|attempt| attempt.fingerprint == verification.fingerprint)
+                    {
+                        attempt.confirmed_findings = Some(confirmed);
+                    }
+                }
+                Err(error) => {
+                    let _ = self.state.append_work_item_log(
+                        &work_item.id,
+                        &format!("community review verification failed: {error:#}"),
+                    );
+                }
+            }
+        }
+        if let Some(confirmed) = pull_request
+            .community_verifications
+            .iter()
+            .filter(|attempt| attempt.fingerprint == fingerprint)
+            .find_map(|attempt| attempt.confirmed_findings.clone())
+        {
+            if confirmed.is_empty() {
+                return Ok(otherwise);
+            }
+            let mut findings = match otherwise {
+                PullRequestReview::ChangesRequested { findings, .. } => findings,
+                _ => Vec::new(),
+            };
+            findings.extend(confirmed);
+            return Ok(PullRequestReview::ChangesRequested { head, findings });
+        }
+        if verifications.contains_key(&work_item.id) {
             return Ok(PullRequestReview::Pending { head });
         }
-        let verification = verifications
-            .remove(&work_item.id)
-            .filter(|verification| verification.fingerprint == fingerprint);
-        let Some(verification) = verification else {
-            let supervisor = Arc::clone(self);
-            let work_item = work_item.clone();
-            let reviewed_head = head.clone();
-            let timeout = self.settings.agent_timeout_read_only();
-            let timeout = remaining.map_or(timeout, |time| time.min(timeout));
-            let id = work_item.id.clone();
-            let task = tokio::spawn(async move {
-                supervisor
-                    .verify_community_feedback(&work_item, &reviewed_head, &findings, timeout)
-                    .await
+        if pull_request.community_verifications.len() >= MAX_COMMUNITY_VERIFICATIONS {
+            return Ok(with_unverified_feedback_notice(otherwise));
+        }
+        if work_item.pending_question.is_some() {
+            return Ok(match otherwise {
+                changes @ PullRequestReview::ChangesRequested { .. } => changes,
+                _ => PullRequestReview::Pending { head },
             });
-            verifications.insert(id, ReviewVerification { fingerprint, task });
-            return Ok(PullRequestReview::Pending { head });
-        };
-        drop(verifications);
-        let mut confirmed = verification
-            .task
-            .await
-            .context("review verification task stopped")??;
-        if confirmed.is_empty() {
-            pull_request.dismissed_community_feedback = Some(fingerprint);
-            return Ok(otherwise);
         }
-        pull_request.dismissed_community_feedback = None;
-        if let PullRequestReview::ChangesRequested { mut findings, .. } = otherwise {
-            findings.append(&mut confirmed);
-            confirmed = findings;
-        }
-        Ok(PullRequestReview::ChangesRequested {
-            head,
-            findings: confirmed,
-        })
+        pull_request
+            .community_verifications
+            .push(CommunityVerification {
+                fingerprint: fingerprint.clone(),
+                confirmed_findings: None,
+            });
+        self.save_pull_request(&work_item.id, pull_request.clone())?;
+        let supervisor = Arc::clone(self);
+        let work_item = work_item.clone();
+        let branch = pull_request.branch.clone();
+        let reviewed_head = head.clone();
+        let timeout = self.settings.agent_timeout_read_only();
+        let timeout = remaining.map_or(timeout, |time| time.min(timeout));
+        let id = work_item.id.clone();
+        let task = tokio::spawn(async move {
+            supervisor
+                .verify_community_feedback(&work_item, &branch, &reviewed_head, &findings, timeout)
+                .await
+        });
+        verifications.insert(id, ReviewVerification { fingerprint, task });
+        Ok(PullRequestReview::Pending { head })
     }
 
     async fn verify_community_feedback(
         &self,
         work_item: &WorkItem,
+        branch: &str,
         head: &str,
         findings: &[String],
         timeout: std::time::Duration,
@@ -1670,6 +1707,7 @@ impl Supervisor {
             &self.settings.checkout,
             self.state.root(),
             &work_item.id,
+            (&self.settings.git.remote, branch),
             head,
             |cwd| async move {
                 let run = AgentRun {
@@ -1695,6 +1733,8 @@ impl Supervisor {
                     .confirmed_findings
                     .into_iter()
                     .filter(|finding| !finding.trim().is_empty())
+                    .take(32)
+                    .map(|finding| truncate_chars(finding.trim(), 1_000))
                     .collect::<Vec<_>>())
             },
         )
@@ -2109,6 +2149,13 @@ fn powercontext_section(prepared: Option<&str>) -> String {
 ///
 /// An empty section means the run is not a reply to a review, and the prompt says nothing
 /// about one.
+fn with_unverified_feedback_notice(mut review: PullRequestReview) -> PullRequestReview {
+    if let PullRequestReview::Approved { notes, .. } = &mut review {
+        notes.push("Some community feedback still needs manual verification on GitHub.".into());
+    }
+    review
+}
+
 fn review_section(work_item: &WorkItem) -> String {
     let Some(pull_request) = work_item.pull_request.as_ref() else {
         return String::new();
@@ -3193,7 +3240,7 @@ mod tests {
                 review: None,
                 review_head: None,
                 review_deadline: None,
-                dismissed_community_feedback: None,
+                community_verifications: Vec::new(),
                 next_check_at: Some(Utc::now() - ChronoDuration::seconds(1)),
             }),
         }
@@ -3643,6 +3690,47 @@ mod tests {
                 .unwrap();
             assert_eq!(stored.round, 1);
             assert!(supervisor.operator.is_empty());
+            if expected.is_some() {
+                let mut waiting = supervisor.work_item(&work_item.id).unwrap();
+                waiting.pending_question = Some(crate::kernel::entities::PendingQuestion {
+                    id: "pending-question".into(),
+                    question: "Which configuration should be fixed?".into(),
+                    trigger_id: None,
+                });
+                supervisor.repo.work_item_save(&waiting).unwrap();
+                tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                    loop {
+                        make_review_due(&supervisor, &work_item.id);
+                        supervisor.check_reviews().await.unwrap();
+                        let pull_request = supervisor
+                            .work_item(&work_item.id)
+                            .unwrap()
+                            .pull_request
+                            .unwrap();
+                        if !pull_request.findings.is_empty() {
+                            break;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .expect("the verified finding is stored while waiting for an answer");
+                for _ in 0..3 {
+                    make_review_due(&supervisor, &work_item.id);
+                    supervisor.check_reviews().await.unwrap();
+                    let stored = supervisor
+                        .work_item(&work_item.id)
+                        .unwrap()
+                        .pull_request
+                        .unwrap();
+                    assert_eq!(stored.community_verifications.len(), 1);
+                    assert_eq!(stored.round, 1);
+                    assert!(supervisor.operator.is_empty());
+                }
+                let mut answered = supervisor.work_item(&work_item.id).unwrap();
+                answered.pending_question = None;
+                supervisor.repo.work_item_save(&answered).unwrap();
+            }
             let stored = tokio::time::timeout(std::time::Duration::from_secs(5), async {
                 loop {
                     make_review_due(&supervisor, &work_item.id);
@@ -3673,6 +3761,126 @@ mod tests {
                 .unwrap()
                 .next()
                 .is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn community_verification_spends_a_persisted_budget_and_uses_prior_verdicts() {
+        let (temp, repo, _remote) = seed_repository();
+        let commit = std::process::Command::new("git")
+            .current_dir(&repo)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .unwrap();
+        assert!(commit.status.success());
+        let head = String::from_utf8(commit.stdout).unwrap().trim().to_string();
+        let feedback = |text: &str, approve: bool| PullRequestReview::CommunityFeedback {
+            head: head.clone(),
+            findings: vec![text.into()],
+            otherwise: Box::new(if approve {
+                PullRequestReview::Approved {
+                    head: head.clone(),
+                    notes: vec![],
+                }
+            } else {
+                PullRequestReview::Pending { head: head.clone() }
+            }),
+        };
+        let mut settings = settings_for(&repo, &temp.path().join("state"));
+        pull_request_settings(&mut settings);
+        let channel = Arc::new(ScriptedPullRequests::new(feedback("First", false)));
+        let mut supervisor = supervisor_with_pull_requests(settings.clone(), channel.clone());
+        Arc::get_mut(&mut supervisor).unwrap().runner = Arc::new(ReviewVerificationRunner {
+            verdict: r#"{"confirmedFindings":[]}"#,
+        });
+        let work_item = work_item_waiting_for_a_review_that_may_write();
+        supervisor.repo.work_item_save(&work_item).unwrap();
+        for (text, spent) in [("First", 1), ("Second", 2), ("First", 2), ("Third", 3)] {
+            *channel.review.lock().unwrap() = feedback(text, false);
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    make_review_due(&supervisor, &work_item.id);
+                    supervisor.check_reviews().await.unwrap();
+                    let state = supervisor
+                        .work_item(&work_item.id)
+                        .unwrap()
+                        .pull_request
+                        .unwrap();
+                    assert!(state.community_verifications.len() <= spent);
+                    if state.community_verifications.len() == spent
+                        && state
+                            .community_verifications
+                            .iter()
+                            .all(|attempt| attempt.confirmed_findings.is_some())
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("the feedback reaches a persisted disposition within the budget");
+        }
+        drop(supervisor);
+        let supervisor = supervisor_with_pull_requests(settings, channel.clone());
+        *channel.review.lock().unwrap() = feedback("Fourth", true);
+        make_review_due(&supervisor, &work_item.id);
+        supervisor.check_reviews().await.unwrap();
+        let state = supervisor
+            .work_item(&work_item.id)
+            .unwrap()
+            .pull_request
+            .unwrap();
+        assert_eq!(state.community_verifications.len(), 3);
+        assert_eq!(state.review.as_deref(), Some("approved"));
+        assert!(supervisor.operator.is_empty());
+    }
+
+    #[tokio::test]
+    async fn community_feedback_needs_write_authority_and_an_available_implementation_round() {
+        for (may_write, round, waiting) in [(false, 1, false), (true, 3, false), (true, 1, true)] {
+            let temp = tempfile::tempdir().unwrap();
+            let mut settings =
+                settings_for(&temp.path().join("checkout"), &temp.path().join("state"));
+            pull_request_settings(&mut settings);
+            let head = "current".to_string();
+            let channel = Arc::new(ScriptedPullRequests::new(
+                PullRequestReview::CommunityFeedback {
+                    head: head.clone(),
+                    findings: vec!["Feedback".into()],
+                    otherwise: Box::new(PullRequestReview::Approved {
+                        head,
+                        notes: vec![],
+                    }),
+                },
+            ));
+            let supervisor = supervisor_with_pull_requests(settings, channel);
+            let mut work_item = if may_write {
+                work_item_waiting_for_a_review_that_may_write()
+            } else {
+                work_item_waiting_for_a_review()
+            };
+            if waiting {
+                work_item.pending_question = Some(crate::kernel::entities::PendingQuestion {
+                    id: "question".into(),
+                    question: "Which configuration should be fixed?".into(),
+                    trigger_id: None,
+                });
+            }
+            work_item.pull_request.as_mut().unwrap().round = round;
+            supervisor.repo.work_item_save(&work_item).unwrap();
+            supervisor.check_reviews().await.unwrap();
+            let state = supervisor
+                .work_item(&work_item.id)
+                .unwrap()
+                .pull_request
+                .unwrap();
+            assert!(state.community_verifications.is_empty());
+            assert_eq!(
+                state.review.as_deref(),
+                if waiting { None } else { Some("approved") }
+            );
+            assert!(supervisor.operator.is_empty());
         }
     }
 
@@ -3910,7 +4118,7 @@ mod tests {
                 review: Some("changes_requested".into()),
                 review_head: None,
                 review_deadline: None,
-                dismissed_community_feedback: None,
+                community_verifications: Vec::new(),
                 next_check_at: None,
             }),
         };

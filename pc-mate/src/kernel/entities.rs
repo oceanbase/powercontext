@@ -745,6 +745,13 @@ pub struct SendFailure {
 
 /// The pull request a work_item opened, and the review loop around it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CommunityVerification {
+    pub fingerprint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmed_findings: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PullRequestState {
     /// The number GitHub gave the pull request.
     pub number: u64,
@@ -764,8 +771,8 @@ pub struct PullRequestState {
     pub review_head: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_deadline: Option<DateTime<Utc>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dismissed_community_feedback: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub community_verifications: Vec<CommunityVerification>,
     /// When the review is looked at again.
     ///
     /// `None` ends automatic review polling.
