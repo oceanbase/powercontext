@@ -150,7 +150,9 @@ gateway 会将该结果的文本替换为 `PowerContext plugin prepared context 
 关闭召回时，插件会把 Session 的 Scope（即 `pc_*` 工具使用的 Scope）作为 `X-PowerContext-Scope-ID`，
 发送到这个 provider 的每个模型请求上。
 gateway 随后在这个 Scope 而不是 `PC_GATEWAY_DEFAULT_SCOPE` 中准备、检查和采集每一轮。
-发给其他 provider 的请求不带 Scope 请求头。Session 始终使用它最初解析的 Scope，因此它的所有请求都选择同一个 Scope，
+发给其他 provider 的请求不带 Scope 请求头，因此只应填写指向 gateway 的 provider：
+关闭召回时，误填的 provider 会在这个请求头中收到 Session 的 Scope ID。
+Session 始终使用它最初解析的 Scope，因此它的所有请求都选择同一个 Scope，
 恢复会话后也是如此。
 即使召回和采集都已关闭，插件需要 Scope 而没有缓存结果时（例如重启后或解析失败后），也会解析 Scope。
 在 OpenCode 1 中，每当 OpenCode 报告 Session 已创建或已更新时，插件还会解析 Scope，这在一轮中可能发生多次。
