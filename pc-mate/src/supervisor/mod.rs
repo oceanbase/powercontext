@@ -31,6 +31,7 @@ pub mod operator;
 pub mod pull_request;
 pub mod reviewer;
 pub mod storage;
+pub mod verification;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -72,6 +73,7 @@ use operator::{stage_of, WorktreeOperator};
 use pull_request::{GithubPullRequests, PullRequestChannel};
 use reviewer::IntentReviewer;
 use storage::FileStorage;
+use verification::VerificationVerdict;
 
 /// What one round of the loop did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1722,12 +1724,7 @@ impl Supervisor {
                     .await
                     .context("read-only review worker stopped")??;
                 anyhow::ensure!(output.ok, "read-only review verification failed");
-                #[derive(serde::Deserialize)]
-                #[serde(rename_all = "camelCase", deny_unknown_fields)]
-                struct Verdict {
-                    confirmed_findings: Vec<String>,
-                }
-                let verdict: Verdict =
+                let verdict: VerificationVerdict =
                     serde_json::from_value(crate::intent::extract_json_value(output.text())?)?;
                 Ok(verdict
                     .confirmed_findings
