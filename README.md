@@ -191,6 +191,8 @@ Already subscribed to Codex, Claude Code, GitHub Copilot, Grok, Gemini, Qwen Cod
 
 ## Ecosystem
 
+Native integration · [Antigravity](https://powercontext.oceanbase.io/en/docs/integrations/antigravity/)
+
 <!-- Add integrations using an original logo asset, a product name, and a documentation link. -->
 <table width="100%">
   <tr>
@@ -221,6 +223,18 @@ Codex is officially maintained; other Agent and Python framework integrations ar
 [More integrations and capability comparison →](https://powercontext.oceanbase.io/en/docs/integrations/capabilities/)
 
 **Apps & teams** — [Python / HTTP / MCP](https://powercontext.oceanbase.io/en/docs/develop/interfaces/) · [Memory & Handoff](https://powercontext.oceanbase.io/en/docs/workflows/memory-and-handoff/) · [Deployment & access](https://powercontext.oceanbase.io/en/docs/workflows/scopes-and-access/)
+
+## Maintainer agent
+
+`pc-mate` is an always-on maintainer agent for Feishu conversations and GitHub
+issues. A supervisor receives and deduplicates messages, waits for a burst to
+go quiet, runs the project's own four-way intent analysis (`question`,
+`bug_report`, `feature_request`, `other`), and hands accepted work to an agent
+that runs inside its own Git worktree. Evidence and lessons are read and
+written through PowerContext, and every GitHub write still needs a
+maintainer's approval.
+
+[pc-mate: architecture, settings and test playbook →](pc-mate/README.md)
 
 ## News
 

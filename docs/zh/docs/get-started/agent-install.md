@@ -22,7 +22,7 @@ description: 供 Coding Agent 执行的环境检测、安装路径选择、Power
 ```bash
 uname -s; uname -m
 getconf GNU_LIBC_VERSION 2>/dev/null || sw_vers -productVersion 2>/dev/null
-for agent in codex opencode claude zcode kimi mcode pi openclaw hermes dsh; do command -v "$agent" >/dev/null && echo "agent: $agent"; done
+for agent in codex opencode claude agy zcode kimi mcode pi openclaw hermes dsh; do command -v "$agent" >/dev/null && echo "agent: $agent"; done
 pc_codex_home="${CODEX_HOME:-$HOME/.codex}"
 test -f "$pc_codex_home/auth.json" && echo "codex credentials file: present"
 command -v powercontext >/dev/null && powercontext --version
@@ -31,7 +31,7 @@ command -v powercontext >/dev/null && powercontext --version
 ```powershell
 [System.Environment]::OSVersion.VersionString
 $env:PROCESSOR_ARCHITECTURE
-foreach ($agentCommand in @("codex", "opencode", "claude", "zcode", "kimi", "mcode", "pi", "openclaw", "hermes", "dsh")) {
+foreach ($agentCommand in @("codex", "opencode", "claude", "agy", "zcode", "kimi", "mcode", "pi", "openclaw", "hermes", "dsh")) {
     if (Get-Command $agentCommand -ErrorAction SilentlyContinue) { "agent: $agentCommand" }
 }
 $pcCodexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $HOME ".codex" }
@@ -53,6 +53,7 @@ if (Get-Command powercontext -ErrorAction SilentlyContinue) { powercontext --ver
 | --- | --- | --- |
 | [Codex](../integrations/codex.md) | `codex` | `codex` |
 | [Claude Code](../integrations/claude-code.md) | `claude` | `claude-code` |
+| [Antigravity](../integrations/antigravity.md) | `agy` | `antigravity` |
 | [DeepSeek Harness](../integrations/dsh.md) | `dsh` | `dsh` |
 | [Hermes](../integrations/hermes.md) | `hermes` | `hermes` |
 | [Kimi Code](../integrations/kimi-code.md) | `kimi` | `kimi-code` |

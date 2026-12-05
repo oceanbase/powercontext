@@ -145,6 +145,71 @@ pub fn list(state_dir: &Path) -> Result<Vec<WorktreeRecord>> {
     Ok(records)
 }
 
+pub(crate) async fn inspect_commit<T, F>(
+    checkout: &Path,
+    state_dir: &Path,
+    case_id: &str,
+    remote_branch: (&str, &str),
+    head: &str,
+    inspect: impl FnOnce(PathBuf) -> F,
+) -> Result<T>
+where
+    F: std::future::Future<Output = Result<T>>,
+{
+    validate_case_id(case_id)?;
+    anyhow::ensure!(
+        matches!(head.len(), 40 | 64) && head.bytes().all(|byte| byte.is_ascii_hexdigit()),
+        "invalid reviewed commit"
+    );
+    let verify = ["cat-file".into(), "-t".into(), head.into()];
+    let kind = match git_checked(checkout, &verify).await {
+        Ok(kind) => kind,
+        Err(_) => {
+            let (remote, branch) = remote_branch;
+            git_checked(
+                checkout,
+                &[
+                    "fetch".into(),
+                    "--no-tags".into(),
+                    "--no-recurse-submodules".into(),
+                    "--no-write-fetch-head".into(),
+                    "--refmap=".into(),
+                    "--".into(),
+                    remote.into(),
+                    format!("refs/heads/{branch}"),
+                ],
+            )
+            .await?;
+            git_checked(checkout, &verify).await?
+        }
+    };
+    anyhow::ensure!(kind.trim() == "commit", "reviewed object is not a commit");
+    let root = state_dir.join("review");
+    std::fs::create_dir_all(&root).context("create the review snapshot directory")?;
+    let directory = root.join(format!(
+        "{case_id}-{}-{}",
+        std::process::id(),
+        Utc::now()
+            .timestamp_nanos_opt()
+            .context("read snapshot timestamp")?
+    ));
+    let path = directory.to_string_lossy().into_owned();
+    git_checked(
+        checkout,
+        &[
+            "worktree".into(),
+            "add".into(),
+            "--detach".into(),
+            path.clone(),
+            head.into(),
+        ],
+    )
+    .await?;
+    let result = inspect(directory).await;
+    git_checked(checkout, &["worktree".into(), "remove".into(), path]).await?;
+    result
+}
+
 /// Create or reuse the case's worktree.
 ///
 /// A record whose directory still exists is reused, so a redelivery continues on the same branch
@@ -506,6 +571,54 @@ async fn save_uncommitted(record: &WorktreeRecord, state_dir: &Path) -> Result<O
     Ok(Some(path))
 }
 
+/// The account a remote belongs to, when its URL names one.
+///
+/// A pull request names the account its branch lives under, so the branch that was pushed to
+/// a fork has to say so. A remote that does not name an account has none.
+pub async fn remote_owner(checkout: &Path, remote: &str) -> Option<String> {
+    let output = run_command(
+        "git",
+        &[
+            "remote".to_string(),
+            "get-url".to_string(),
+            remote.to_string(),
+        ],
+        checkout,
+        None,
+        None,
+        GIT_TIMEOUT,
+    )
+    .await
+    .ok()?;
+    if !output.success() {
+        return None;
+    }
+    owner_from_url(output.stdout.trim())
+}
+
+/// The account in a git remote URL.
+///
+/// Both shapes are read: `https://github.com/owner/repo` and `git@github.com:owner/repo`.
+pub fn owner_from_url(url: &str) -> Option<String> {
+    let url = url.trim().trim_end_matches('/');
+    let url = url.strip_suffix(".git").unwrap_or(url);
+    let path = if let Some((_, rest)) = url.split_once("://") {
+        // https://host/owner/repo or ssh://git@host/owner/repo
+        let rest = rest.split_once('@').map(|(_, rest)| rest).unwrap_or(rest);
+        rest.split_once('/').map(|(_, path)| path)?
+    } else if let Some((account, rest)) = url.split_once(':') {
+        // The ssh form carries the account before the colon: `git@host:owner/repo`. A local
+        // path has a colon and no account, and names no owner.
+        if !account.contains('@') {
+            return None;
+        }
+        rest
+    } else {
+        return None;
+    };
+    let owner = path.split('/').next()?.trim();
+    (!owner.is_empty()).then(|| owner.to_string())
+}
 async fn resolve_base(checkout: &Path, base_branch: Option<&str>) -> Result<String> {
     let reference = match base_branch.map(str::trim).filter(|value| !value.is_empty()) {
         Some(branch) => format!("{branch}^{{commit}}"),
@@ -888,6 +1001,60 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn review_snapshot_fetches_a_commit_present_only_on_the_remote() {
+        let (temp, repo) = seed_repository();
+        let publisher = temp.path().join("publisher");
+        run_git(temp.path(), &["clone", "--quiet", "repo", "publisher"]);
+        std::fs::write(publisher.join("README.md"), "reviewed change\n").unwrap();
+        run_git(
+            &publisher,
+            &[
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "-am",
+                "update from another checkout",
+            ],
+        );
+        run_git(&publisher, &["branch", "reviewed-branch"]);
+        run_git(
+            &repo,
+            &["remote", "add", "origin", publisher.to_str().unwrap()],
+        );
+        let head = git_checked(&publisher, &["rev-parse".into(), "HEAD".into()])
+            .await
+            .unwrap();
+        let head = head.trim();
+        assert!(
+            git_checked(&repo, &["cat-file".into(), "-t".into(), head.into()])
+                .await
+                .is_err()
+        );
+        let state = temp.path().join("state");
+        let reviewed = inspect_commit(
+            &repo,
+            &state,
+            "CASE-remote",
+            ("origin", "reviewed-branch"),
+            head,
+            |cwd| async move { Ok(std::fs::read_to_string(cwd.join("README.md"))?) },
+        )
+        .await
+        .unwrap();
+        assert_eq!(reviewed, "reviewed change\n");
+        assert_eq!(
+            std::fs::read_to_string(repo.join("README.md")).unwrap(),
+            "seed\n"
+        );
+        assert!(std::fs::read_dir(state.join("review"))
+            .unwrap()
+            .next()
+            .is_none());
+    }
+
+    #[tokio::test]
     async fn two_cases_get_distinct_worktrees_and_the_shared_checkout_stays_clean() {
         if !git_available() {
             return;
@@ -1118,5 +1285,23 @@ mod tests {
             .output()
             .unwrap();
         String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+    #[test]
+    fn the_owner_of_a_remote_url_is_read_in_both_shapes() {
+        assert_eq!(
+            owner_from_url("https://github.com/oceanbase/powercontext.git"),
+            Some("oceanbase".to_string())
+        );
+        assert_eq!(
+            owner_from_url("git@github.com:oceanbase/powercontext.git"),
+            Some("oceanbase".to_string())
+        );
+        assert_eq!(
+            owner_from_url("ssh://git@github.com/oceanbase/powercontext"),
+            Some("oceanbase".to_string())
+        );
+        // A local path names no account.
+        assert_eq!(owner_from_url("/tmp/remote.git"), None);
+        assert_eq!(owner_from_url(r"C:\temp\remote.git"), None);
     }
 }

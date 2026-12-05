@@ -265,7 +265,7 @@ fn reply_args(direct: bool, _actor: &str, message_id: &str, _key: &str) -> Vec<S
 
 fn reply_body(direct: bool, actor: &str, text: &str, key: &str) -> String {
     let content = serde_json::json!({
-        "zh_cn": {"content": [[{"tag": "md", "text": text}]]}
+        "zh_cn": {"content": [[{"tag": "md", "text": protect_identifiers(text)}]]}
     })
     .to_string();
     let mut body = serde_json::json!({
@@ -279,6 +279,99 @@ fn reply_body(direct: bool, actor: &str, text: &str, key: &str) -> String {
     // Group responses must land in the chat timeline. Feishu's reply_in_thread=true hides the
     // response in a side thread, which users experience as "the bot did not answer".
     body.to_string()
+}
+
+/// Write an identifier that contains an underscore as a code span.
+///
+/// Feishu renders the markdown of a `post` message itself, and its renderer reads an underscore
+/// inside a word as the start of an emphasis: `scope_id` arrives as "scope_" followed by "id",
+/// with the underscore gone. A code span is the one form that renderer keeps literal, so the
+/// identifier is written as one.
+///
+/// Only an underscore between two word characters is treated as part of an identifier. An
+/// underscore at the edge of a word is markdown emphasis, which the model may have meant, and
+/// text that is already code, a fenced block, a link label or part of a URL is left as it is.
+fn protect_identifiers(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut index = 0;
+    while index < chars.len() {
+        // Code is copied as it is: a fenced block and a code span both hold the text verbatim.
+        if chars[index] == '`' {
+            let fence = chars[index..].iter().take_while(|ch| **ch == '`').count();
+            let mut scan = index + fence;
+            let mut end = chars.len();
+            while scan < chars.len() {
+                if chars[scan] == '`' {
+                    let run = chars[scan..].iter().take_while(|ch| **ch == '`').count();
+                    if run >= fence {
+                        end = scan + fence;
+                        break;
+                    }
+                    scan += run;
+                    continue;
+                }
+                scan += 1;
+            }
+            out.extend(&chars[index..end]);
+            index = end;
+            continue;
+        }
+        if chars[index].is_alphanumeric() || chars[index] == '_' {
+            let start = index;
+            while index < chars.len() && is_identifier_char(chars[index]) {
+                index += 1;
+            }
+            // A trailing dot or dash belongs to the sentence, not to the identifier.
+            let mut core_end = index;
+            while core_end > start && (chars[core_end - 1] == '.' || chars[core_end - 1] == '-') {
+                core_end -= 1;
+            }
+            let core: String = chars[start..core_end].iter().collect();
+            let suffix: String = chars[core_end..index].iter().collect();
+            if has_intraword_underscore(&core) && !in_a_url(&out) && !is_link_label(&chars, index) {
+                out.push('`');
+                out.push_str(&core);
+                out.push('`');
+            } else {
+                out.push_str(&core);
+            }
+            out.push_str(&suffix);
+            continue;
+        }
+        out.push(chars[index]);
+        index += 1;
+    }
+    out
+}
+
+/// Whether a character can be part of an identifier.
+fn is_identifier_char(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_' || ch == '.' || ch == '-'
+}
+
+/// Whether the identifier carries an underscore between two word characters.
+fn has_intraword_underscore(core: &str) -> bool {
+    let chars: Vec<char> = core.chars().collect();
+    chars.iter().enumerate().any(|(index, ch)| {
+        *ch == '_'
+            && index > 0
+            && index + 1 < chars.len()
+            && chars[index - 1].is_alphanumeric()
+            && chars[index + 1].is_alphanumeric()
+    })
+}
+
+/// Whether the text written so far ends inside a URL.
+fn in_a_url(out: &str) -> bool {
+    out.rsplit(|ch: char| ch.is_whitespace())
+        .next()
+        .is_some_and(|token| token.contains("://"))
+}
+
+/// Whether the identifier is the label of a link, which the markdown owns.
+fn is_link_label(chars: &[char], index: usize) -> bool {
+    chars.get(index) == Some(&']') && chars.get(index + 1) == Some(&'(')
 }
 
 fn chat_args(_chat_id: &str) -> Vec<String> {
@@ -934,5 +1027,65 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(parsed["msg_type"], "post");
         assert!(parsed["reply_in_thread"].is_null());
+    }
+
+    #[test]
+    fn an_identifier_with_an_underscore_is_written_as_code() {
+        assert_eq!(
+            protect_identifiers("every operation carries a scope_id"),
+            "every operation carries a `scope_id`"
+        );
+        assert_eq!(
+            protect_identifiers("the reference is ARTIFACT_ID@REVISION"),
+            "the reference is `ARTIFACT_ID`@REVISION"
+        );
+        assert_eq!(
+            protect_identifiers("see README_CN.md for the Chinese page."),
+            "see `README_CN.md` for the Chinese page."
+        );
+    }
+
+    #[test]
+    fn an_underscore_that_may_be_emphasis_is_left_alone() {
+        assert_eq!(
+            protect_identifiers("this is _emphasis_"),
+            "this is _emphasis_"
+        );
+        assert_eq!(
+            protect_identifiers("this is __emphasis__"),
+            "this is __emphasis__"
+        );
+        assert_eq!(
+            protect_identifiers("this is **strong**"),
+            "this is **strong**"
+        );
+    }
+
+    #[test]
+    fn code_a_link_and_a_url_are_left_alone() {
+        assert_eq!(
+            protect_identifiers("the field `scope_id` is already code"),
+            "the field `scope_id` is already code"
+        );
+        assert_eq!(
+            protect_identifiers("```\nscope_id = 1\n```"),
+            "```\nscope_id = 1\n```"
+        );
+        assert_eq!(
+            protect_identifiers("[scope_id](https://example.com)"),
+            "[scope_id](https://example.com)"
+        );
+        assert_eq!(
+            protect_identifiers("https://example.com/a_b"),
+            "https://example.com/a_b"
+        );
+    }
+
+    #[test]
+    fn the_reply_carries_the_protected_identifier() {
+        let body = reply_body(false, "ou_alice", "use scope_id", "key");
+        let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let content = parsed["content"].as_str().unwrap();
+        assert!(content.contains("`scope_id`"), "content was {content}");
     }
 }
