@@ -237,6 +237,14 @@ def test_python_and_javascript_derive_the_same_workspace_identity(layout: GitLay
         )
 
 
+def _norm_locations(pairs: list[tuple[str, str | None]]) -> list[tuple[str, str | None]]:
+    # Git for Windows prints --show-toplevel with forward slashes while Path uses backslashes.
+    return [
+        (os.path.normpath(shared) if shared else "", os.path.normpath(host) if host is not None else None)
+        for shared, host in pairs
+    ]
+
+
 def test_home_directory_git_repository_does_not_collapse_subdirectories(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -257,9 +265,9 @@ def test_home_directory_git_repository_does_not_collapse_subdirectories(
         monkeypatch.setenv("USERPROFILE", str(other_home))
 
     # Subdirectories under a git-initialized $HOME fall back to the directory itself for shared identity.
-    assert workspace_locations(str(unrelated), git_root=False) == [(str(unrelated), str(unrelated))]
-    assert workspace_locations(str(unrelated), git_root=True) == [(str(unrelated), str(fake_home))]
-    assert workspace_locations(str(fake_home), git_root=True) == [(str(fake_home), str(fake_home))]
+    assert _norm_locations(workspace_locations(str(unrelated), git_root=False)) == [(str(unrelated), str(unrelated))]
+    assert _norm_locations(workspace_locations(str(unrelated), git_root=True)) == [(str(unrelated), str(fake_home))]
+    assert _norm_locations(workspace_locations(str(fake_home), git_root=True)) == [(str(fake_home), str(fake_home))]
 
     node = shutil.which("node")
     if node is not None:
@@ -331,11 +339,11 @@ def test_python_and_javascript_normalize_windows_drive_and_extended_prefixes() -
 
 
 def test_workspace_locations_pair_shared_roots_with_legacy_host_paths(layout: GitLayout) -> None:
-    assert workspace_locations(str(layout.worktree_sub), git_root=False) == [
+    assert _norm_locations(workspace_locations(str(layout.worktree_sub), git_root=False)) == [
         (str(layout.worktree), str(layout.worktree_sub)),
         (str(layout.checkout), str(layout.checkout_sub)),
     ]
-    assert workspace_locations(str(layout.checkout_sub), git_root=False) == [
+    assert _norm_locations(workspace_locations(str(layout.checkout_sub), git_root=False)) == [
         (str(layout.checkout), str(layout.checkout_sub)),
     ]
 
@@ -351,16 +359,19 @@ def test_home_guard_preserves_legacy_main_checkout_fallback_in_linked_worktree(
         monkeypatch.setenv("HOME", str(layout.worktree))
         monkeypatch.setenv("USERPROFILE", str(other_home))
 
-    assert workspace_locations(str(layout.worktree_sub), git_root=True) == [
+    assert _norm_locations(workspace_locations(str(layout.worktree_sub), git_root=True)) == [
         (str(layout.worktree_sub), str(layout.worktree)),
         ("", str(layout.checkout)),
     ]
-    assert workspace_locations(str(layout.worktree_sub), git_root=False) == [
+    assert _norm_locations(workspace_locations(str(layout.worktree_sub), git_root=False)) == [
         (str(layout.worktree_sub), str(layout.worktree_sub)),
         ("", str(layout.checkout_sub)),
     ]
-    assert workspace_paths(str(layout.worktree_sub), git_root=True) == [str(layout.worktree), str(layout.checkout)]
-    assert workspace_paths(str(layout.worktree_sub), git_root=False) == [
+    assert [os.path.normpath(p) for p in workspace_paths(str(layout.worktree_sub), git_root=True)] == [
+        str(layout.worktree),
+        str(layout.checkout),
+    ]
+    assert [os.path.normpath(p) for p in workspace_paths(str(layout.worktree_sub), git_root=False)] == [
         str(layout.worktree_sub),
         str(layout.checkout_sub),
     ]
