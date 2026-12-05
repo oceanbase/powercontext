@@ -28,16 +28,22 @@ const embedded = new Map<string, string>();
 for (const lang of ['en', 'zh'] as const) {
   await mkdir(path.join(folder, lang), { recursive: true });
   for (const person of contributors) {
-    let svg = renderToStaticMarkup(<CardFace person={person} lang={lang} />);
+    // Outside the page there are no font variables, so the card falls back to the named faces.
+    let svg = renderToStaticMarkup(<CardFace person={person} lang={lang} />).replace(
+      /var\(--font-(?:sans|mono), ([^)]*)\)/g,
+      '$1',
+    );
     for (const [, href] of svg.matchAll(/\bhref="([^"]+)"/g)) {
       if (!embedded.has(href)) {
         const asset = path.join('public', href.slice(basePath.length));
-        const mime = asset.endsWith('.svg')
-          ? 'image/svg+xml'
-          : asset.endsWith('.webp')
-            ? 'image/webp'
-            : 'image/png';
-        embedded.set(href, `data:${mime};base64,${(await readFile(asset)).toString('base64')}`);
+        // The rasterizer does not decode WebP inside an SVG, so photos are embedded as PNG. The backdrop
+        // only shows through a soft veil, so a small copy is enough and keeps every render fast.
+        const webp = asset.endsWith('.webp');
+        const mime = asset.endsWith('.svg') ? 'image/svg+xml' : 'image/png';
+        const data = webp
+          ? await sharp(asset).resize({ width: 480, withoutEnlargement: true }).png().toBuffer()
+          : await readFile(asset);
+        embedded.set(href, `data:${mime};base64,${data.toString('base64')}`);
       }
       svg = svg.replaceAll(`href="${href}"`, `href="${embedded.get(href)}"`);
     }

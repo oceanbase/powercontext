@@ -220,6 +220,7 @@ from powercontext.builtin.inference.errors import (
     InferencePrivacyError,
     InferenceTimeoutError,
     InferenceUnavailableError,
+    InvalidInferenceOutputError,
 )
 from powercontext.builtin.persistence.agent_skill_targets import RemoteAgentSkillTarget
 from powercontext.builtin.persistence.artifact_governance import (
@@ -3098,7 +3099,7 @@ async def flush_profile(
         if principal is None:
             raise AccessIdentityRequiredError
         bound = owner_write_access(access, connection)
-        if artifact is not None and await access.for_read(connection).artifact_owner(resource) is None:
+        if artifact is not None and await bound.artifact_owner(resource) is None:
             await bound.establish_artifact_owner(
                 resource,
                 principal,
@@ -7291,6 +7292,7 @@ def _sensitive_operation_error(error: Exception) -> bool:
         error,
         (
             InferencePrivacyError,
+            InvalidInferenceOutputError,
             AccessControlError,
             RemoteSkillDistributionError,
         ),
@@ -7945,6 +7947,8 @@ def _map_context_inference_error(error: Exception) -> tuple[int, str, str, dict[
         return status.HTTP_503_SERVICE_UNAVAILABLE, "inference_timeout", "Model inference timed out.", None
     if isinstance(error, InferenceUnavailableError):
         return status.HTTP_503_SERVICE_UNAVAILABLE, "inference_unavailable", "Model inference is unavailable.", None
+    if isinstance(error, InvalidInferenceOutputError):
+        return status.HTTP_503_SERVICE_UNAVAILABLE, "invalid_model_output", "Model output failed validation.", None
     return None
 
 

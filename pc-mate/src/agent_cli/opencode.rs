@@ -118,7 +118,7 @@ fn last_text(stdout: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runner::AgentRun;
+    use crate::agent_cli::AgentRun;
     use std::time::Duration;
 
     fn runner() -> OpencodeRunner {

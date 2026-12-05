@@ -639,7 +639,7 @@ def _scheduled_profile_runner(settings, access, *, enabled, legacy_static_princi
 
         async def on_commit(connection, artifact, candidate):
             bound = owner_write_access(access, connection)
-            if artifact is not None and await access.for_read(connection).artifact_owner(resource) is None:
+            if artifact is not None and await bound.artifact_owner(resource) is None:
                 await bound.establish_artifact_owner(
                     resource,
                     principal,

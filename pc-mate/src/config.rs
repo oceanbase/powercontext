@@ -19,8 +19,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::model::TriageCategory;
-use crate::model::TriageMode;
+use crate::domain::IntentCategory;
+use crate::domain::IntentMode;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -201,6 +201,9 @@ pub struct FeishuConfig {
     pub direct_messages: bool,
     pub bot_id: String,
     pub app_id: String,
+    /// Bot display name used to recognise a group mention when the event source
+    /// flattens the payload and drops Feishu's structured `mentions` array.
+    pub bot_name: String,
     pub allowed: Vec<String>,
     /// Feishu open_id values allowed to resolve cases and approve writes.
     pub maintainers: Vec<String>,
@@ -217,6 +220,7 @@ impl Default for FeishuConfig {
             direct_messages: true,
             bot_id: String::new(),
             app_id: String::new(),
+            bot_name: String::new(),
             allowed: Vec::new(),
             maintainers: Vec::new(),
             approval_chat: String::new(),
@@ -231,6 +235,11 @@ pub struct PowerContextConfig {
     pub base_url: String,
     pub scope_id: String,
     pub token_env: String,
+    /// The Scope pc-mate keeps its own operational memory in. Empty reuses `scope_id`.
+    pub memory_scope_id: String,
+    /// The environment variable holding the principal for the memory Scope. Empty reuses
+    /// `token_env`; that principal then needs `scope.contribute` on the memory Scope.
+    pub memory_token_env: String,
     pub max_bytes: usize,
     pub include_code: bool,
     pub include_documents: bool,
@@ -244,6 +253,8 @@ impl Default for PowerContextConfig {
             base_url: "http://127.0.0.1:8000".into(),
             scope_id: String::new(),
             token_env: "POWERCONTEXT_TOKEN".into(),
+            memory_scope_id: String::new(),
+            memory_token_env: String::new(),
             max_bytes: 8000,
             include_code: false,
             include_documents: true,
@@ -256,11 +267,13 @@ impl Default for PowerContextConfig {
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct TriageConfig {
     /// The operator's brake on automatic triage. `false` stops the model call and every side effect
-    /// it leads to (labels, replies, queued actions), while typed confirmations and approvals still
+    /// it leads to (labels, responses, queued actions), while typed confirmations and approvals still
     /// work because they are commands, not triage.
     pub enabled: bool,
-    pub mode: TriageMode,
-    pub categories: Vec<TriageCategory>,
+    pub mode: IntentMode,
+    pub categories: Vec<IntentCategory>,
+    /// Kept for compatibility. The supervisor replaced the pipeline that queued the label, so
+    /// this switch no longer has an effect.
     pub auto_label: bool,
     pub allow_community: bool,
     pub max_reply_chars: usize,
@@ -268,6 +281,8 @@ pub struct TriageConfig {
     pub website_urls: Vec<String>,
     pub website_refresh_hours: u64,
     pub website_max_chars: usize,
+    /// How many operational-memory entries the prompts read. The field name is historical; the
+    /// entries come from PowerContext when it is enabled.
     pub keynotes_summary_entries: usize,
 }
 
@@ -275,11 +290,11 @@ impl Default for TriageConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            mode: TriageMode::Observe,
+            mode: IntentMode::Observe,
             categories: vec![
-                TriageCategory::BugReport,
-                TriageCategory::FeatureRequest,
-                TriageCategory::Question,
+                IntentCategory::BugReport,
+                IntentCategory::FeatureRequest,
+                IntentCategory::Question,
             ],
             auto_label: false,
             allow_community: true,
@@ -293,14 +308,15 @@ impl Default for TriageConfig {
     }
 }
 
-/// Whether the bot produces an implementation proposal.
+/// The switch that used to stop the pipeline before any code was touched.
 ///
-/// RFC 2919 excludes automatic code changes, merging and pull requests, so there is nothing to
-/// configure beyond the switch itself: a proposal is handed to a person and the pipeline ends.
+/// The supervisor replaced the proposal stage: the work_item's read-only stage answers in prose and
+/// `operator.enabled` decides whether the write stage runs. The switch is kept so an existing
+/// configuration file still loads, but it no longer has an effect.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct ProposalConfig {
-    /// When false the bot stops after triage and no plan is requested.
+    /// Kept for compatibility; `operator.enabled` is the switch that matters now.
     pub enabled: bool,
 }
 
@@ -354,6 +370,59 @@ impl Default for GitConfig {
     }
 }
 
+/// The code-execution stage: the agent that implements an accepted task.
+///
+/// The agent runs with write access, so it needs a directory of its own. The controller gives every
+/// case a Git worktree under `stateDir/work` and a branch off the configured base, and the shared
+/// checkout stays read-only for the whole pipeline. The controller commits the result and keeps it
+/// local: pushing, opening a pull request and merging stay with a person.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct OperatorConfig {
+    /// When false an accepted task stops after the read-only proposal, as before.
+    pub enabled: bool,
+    /// Prefix of the branch the worktree is created on, for example `pc-mate/`.
+    pub branch_prefix: String,
+    /// Whether the branch is pushed to the remote before its worktree is removed.
+    ///
+    /// The work only exists in the worktree until it is pushed, so a cleanup that drops it loses
+    /// it. The push is what makes the removal safe.
+    pub push: bool,
+}
+
+impl Default for OperatorConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            branch_prefix: "pc-mate/".into(),
+            push: true,
+        }
+    }
+}
+
+/// The supervisor's own settings: how long a thread's messages wait before they are assessed
+/// together.
+///
+/// Consecutive messages about one problem are one problem. The window is the quiet period after
+/// which the burst is assumed to be over; a longer window reads better and answers slower.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct SupervisorConfig {
+    /// When false the supervisor does not assess anything on its own.
+    pub enabled: bool,
+    /// The quiet period, in seconds, before a thread's queued messages are assessed together.
+    pub batch_window_seconds: u64,
+}
+
+impl Default for SupervisorConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            batch_window_seconds: 45,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct Settings {
@@ -365,6 +434,9 @@ pub struct Settings {
     pub feishu: FeishuConfig,
     pub triage: TriageConfig,
     pub proposal: ProposalConfig,
+    #[serde(alias = "executor")]
+    pub operator: OperatorConfig,
+    pub supervisor: SupervisorConfig,
     pub keynotes: KeynotesConfig,
     pub git: GitConfig,
 }
@@ -380,6 +452,8 @@ impl Default for Settings {
             feishu: FeishuConfig::default(),
             triage: TriageConfig::default(),
             proposal: ProposalConfig::default(),
+            operator: OperatorConfig::default(),
+            supervisor: SupervisorConfig::default(),
             keynotes: KeynotesConfig::default(),
             git: GitConfig::default(),
         }
@@ -437,6 +511,14 @@ impl Settings {
             && self.agent.kind == AgentKind::Opencode
         {
             bail!("automatic triage requires a read-only runner; select claude or codex");
+        }
+        if self.operator.enabled
+            && self.triage.mode == IntentMode::Auto
+            && self.agent.kind == AgentKind::Opencode
+        {
+            // The implementation stage gives the agent write access. OpenCode cannot remove its
+            // shell tool, so an unattended run would be able to write outside the worktree.
+            bail!("the implementation stage requires a runner that confines its writes; select claude or codex");
         }
         if self.github.enabled {
             let repository = self.github.repository.trim();
@@ -499,6 +581,19 @@ impl Settings {
         }
         if self.triage.max_reply_chars < 200 {
             bail!("triage.maxReplyChars must be at least 200");
+        }
+        // The prefix becomes a real branch name, so it has to satisfy the rules git applies to one.
+        if self.operator.branch_prefix.trim().is_empty() {
+            bail!("operator.branchPrefix must not be empty");
+        }
+        if self.operator.branch_prefix.contains("..")
+            || self.operator.branch_prefix.starts_with('-')
+            || self.operator.branch_prefix.ends_with(".lock")
+            || self.operator.branch_prefix.chars().any(|ch| {
+                ch.is_whitespace() || matches!(ch, '~' | '^' | ':' | '?' | '*' | '[' | '\\' | '@')
+            })
+        {
+            bail!("operator.branchPrefix is not usable as a git branch prefix");
         }
         if self.powercontext.enabled {
             if self.powercontext.scope_id.trim().is_empty() {
@@ -662,7 +757,7 @@ powercontext:
 
 triage:
   enabled: true
-  mode: observe              # observe | reply | auto
+  mode: observe              # observe | response | auto
   categories: [bug_report, feature_request, question]
   autoLabel: false
   allowCommunity: true
@@ -676,6 +771,13 @@ triage:
 
 proposal:
   enabled: true
+
+operator:
+  # An accepted bug/feature runs the agent with write access inside its own Git worktree under
+  # `stateDir/work/<case>`, never in the shared checkout. The controller commits the result and
+  # keeps it local: push, pull request and merge stay manual. Only `triage.mode: auto` reaches it.
+  enabled: true
+  branchPrefix: pc-mate/
 
 keynotes:
   enabled: true
@@ -745,6 +847,51 @@ mod tests {
         assert_eq!(parsed.agent.binary, None);
     }
 
+    #[test]
+    fn a_branch_prefix_that_git_would_refuse_is_rejected_at_load_time() {
+        // The prefix becomes a branch name. A setting that only fails when a task runs is a
+        // setting the operator cannot see.
+        let dir = tempfile::tempdir().unwrap();
+        let checkout = dir.path().join("checkout");
+        std::fs::create_dir_all(&checkout).unwrap();
+        let mut settings = Settings {
+            checkout: checkout.clone(),
+            state_dir: dir.path().join("state"),
+            ..Settings::default()
+        };
+        settings.operator.branch_prefix = "pc mate/".into();
+        let error = settings
+            .validate()
+            .expect_err("a space is not a branch character");
+        assert!(format!("{error:#}").contains("branchPrefix"), "{error:#}");
+
+        settings.operator.branch_prefix = "pc-mate/".into();
+        settings.validate().expect("a normal prefix is accepted");
+    }
+
+    #[test]
+    fn an_unattended_implementation_refuses_a_runner_that_cannot_confine_its_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let checkout = dir.path().join("checkout");
+        std::fs::create_dir_all(&checkout).unwrap();
+        let mut settings = Settings {
+            checkout,
+            state_dir: dir.path().join("state"),
+            ..Settings::default()
+        };
+        settings.triage.mode = IntentMode::Auto;
+        settings.agent.kind = AgentKind::Opencode;
+        let error = settings
+            .validate()
+            .expect_err("an unattended implementation must not run opencode");
+        assert!(
+            format!("{error:#}").contains("confines its writes"),
+            "{error:#}"
+        );
+
+        settings.agent.kind = AgentKind::Codex;
+        settings.validate().expect("codex confines its writes");
+    }
     #[test]
     fn the_environment_is_an_allowlist_not_a_denylist() {
         let agent = AgentConfig::default();
