@@ -99,6 +99,16 @@ async def _collect(tmp_path: Path) -> None:
         + "\n",
         encoding="utf-8",
     )
+    oversized = session.with_name("oversized.jsonl")
+    oversized.write_text(
+        session.read_text(encoding="utf-8")
+        + json.dumps({
+            "type": "response_item",
+            "payload": {"type": "message", "role": "user", "content": "x" * 200_001},
+        })
+        + "\n",
+        encoding="utf-8",
+    )
     memories = home / "memories"
     memories.mkdir(parents=True)
     (memories / "MEMORY.md").write_text("A derived memory note.\n", encoding="utf-8")
@@ -132,6 +142,7 @@ async def _collect(tmp_path: Path) -> None:
         assert robot_grant.status_code == 201, robot_grant.text
         await run_agent(admin, plugins, home)  # Register the device runner before assigning targets.
         history_id = await add_target(admin, scope, "codex-history", {"session_file": "2026/rollout.jsonl"})
+        oversized_id = await add_target(admin, scope, "codex-history", {"session_file": "2026/oversized.jsonl"})
         bad_id = await add_target(admin, scope, "codex-memory-history", {"path": "/outside.md"})
         memory_id = await add_target(admin, scope, "codex-memory-history", {"path": "."})
         await run_agent(admin, plugins, home)
@@ -144,6 +155,11 @@ async def _collect(tmp_path: Path) -> None:
         response = await admin.get(f"/v1/scopes/{scope}/source-targets")
         targets = {item["target_id"]: item for item in response.json()["items"]}
         assert targets[history_id]["status"]["last_success_at"] is not None
+        rejected = targets[oversized_id]["status"]
+        assert rejected["last_error_code"] == "session_prompt_too_large", rejected
+        assert rejected["last_success_at"] is None
+        assert rejected["has_more"] is True
+        assert "200000" in rejected["last_error_message"]
         assert targets[memory_id]["status"]["last_success_at"] is not None
         assert targets[memory_id]["status"]["has_more"] is True
         assert targets[bad_id]["status"]["last_error_code"] == "invalid_memory_path"
@@ -155,6 +171,17 @@ async def _collect(tmp_path: Path) -> None:
         assert targets[memory_id]["status"]["last_success_at"] is not None
         assert targets[memory_id]["status"]["last_error_code"] is None
         assert targets[memory_id]["status"]["has_more"] is False
+        assert targets[oversized_id]["status"]["last_error_code"] == "session_prompt_too_large"
+        assert targets[oversized_id]["status"]["has_more"] is True
+
+        # Correcting the rejected input allows a later attempt to confirm completion.
+        oversized.write_text(session.read_text(encoding="utf-8"), encoding="utf-8")
+        await run_agent(admin, plugins, home)
+        response = await admin.get(f"/v1/scopes/{scope}/source-targets")
+        targets = {item["target_id"]: item for item in response.json()["items"]}
+        assert targets[oversized_id]["status"]["last_error_code"] is None
+        assert targets[oversized_id]["status"]["last_success_at"] is not None
+        assert targets[oversized_id]["status"]["has_more"] is False
         response = await admin.get(f"/v1/scopes/{scope}/sources", params={"limit": 100})
         assert response.status_code == 200, response.text
         assert sum(item["source_type"] == "codex-memory-snapshot" for item in response.json()["items"]) == 2

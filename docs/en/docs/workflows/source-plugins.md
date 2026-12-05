@@ -265,6 +265,10 @@ machine need the same plugins. Set `CODEX_HOME` on the collection process to tha
 
 The removed `powercontext import-sessions` command is replaced by these plugins and explicit Source targets.
 Existing local import checkpoints are not migrated; select the intended files and destination Scope again.
+A session with a user prompt exceeding 200,000 characters after redaction is rejected with
+`session_prompt_too_large`. No batch or checkpoint is committed for that target, and completion remains
+unconfirmed. Select a session whose prompts fit the limit before retrying; other targets continue independently.
+
 Previously collected Sources remain stored. Importing session history now creates `codex-session-prompt` Sources,
 so it may retain separate evidence for prompts already captured as live `content` Sources.
 

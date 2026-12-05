@@ -128,13 +128,20 @@ class CodexHistoryCollector:
             except (SessionImportError, OSError, ValueError) as error:
                 result.fail(target, code="session_unreadable", message=type(error).__name__)
                 continue
+            contents = [redact_known_secrets(prompt.content, secrets=secrets).strip() for prompt in prompts]
+            if any(len(content) > 200_000 for content in contents):
+                result.fail(
+                    target,
+                    code="session_prompt_too_large",
+                    message="A user prompt exceeds 200000 characters after redaction; select a session with supported prompt sizes",
+                )
+                continue
             checkpoint = _checkpoint_ids(target.checkpoint)
             items = []
             queued: set[str] = set()
             has_more = False
-            for prompt in prompts:
-                content = redact_known_secrets(prompt.content, secrets=secrets).strip()
-                if not content or len(content) > 200_000:
+            for prompt, content in zip(prompts, contents, strict=True):
+                if not content:
                     continue
                 # Hash the captured content: if redaction changes a prompt already stored by
                 # the live hook, retain both immutable records instead of conflicting writes.

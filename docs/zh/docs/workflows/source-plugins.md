@@ -233,6 +233,9 @@ PY
 需要重新选择文件和目标 Scope。此前采集的 Source 会继续保留。会话历史现在保存为 `codex-session-prompt` Source，
 因此已经实时采集为 `content` Source 的 Prompt 可能另行保留一份证据。
 
+如果会话中的用户消息在脱敏后超过 200,000 个字符，该目标将以 `session_prompt_too_large` 明确失败。
+该目标不会提交批次或检查点，完成状态保持未确认。重试前请选择消息长度符合限制的会话；其他目标仍独立执行。
+
 只选择用户打算导入的文件。会话目标路径相对于 `CODEX_HOME/sessions/`；已有 Memory 的 `path` 相对于
 `CODEX_HOME/memories/`：
 
