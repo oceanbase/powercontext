@@ -287,6 +287,101 @@ def test_interrupted_install_resumes_existing_identity_and_configuration(managed
     assert installer.environment.exists()
 
 
+def _renumber_device(monkeypatch: pytest.MonkeyPatch) -> None:
+    original = installer_module.validate_owned_tree
+
+    def renumbered(path: Path) -> dict[str, int]:
+        identity = original(path)
+        return {**identity, "device": identity["device"] + 1}
+
+    monkeypatch.setattr(installer_module, "validate_owned_tree", renumbered)
+
+
+@pytest.mark.parametrize("operation", ["start", "install", "repair"])
+def test_device_renumbering_preserves_owned_installation(managed, monkeypatch, operation):
+    ops, _adapter, installer = managed
+    port = _free_port()
+    installed = install(ops, port)
+    if operation == "start":
+        stopped = ops.handle(_apply_request(_plan(ops, "stop"), "stop"))
+        assert stopped["outcome"] == "succeeded", stopped
+    _renumber_device(monkeypatch)
+    options = {"http_port": port} if operation == "install" else {}
+    result = ops.handle(_request("preflight", operation=operation, options=options))
+    assert result["outcome"] == "succeeded", result
+    applied = ops.handle(_apply_request(result["plan"], f"{operation}-renumbered"))
+    assert applied["outcome"] == "succeeded", applied.get("error", applied)
+    assert applied["result"]["components"]["installation_id"] == installed["result"]["components"]["installation_id"]
+    verify(installer.spec, installer.directory)
+
+
+def test_device_renumbering_still_rejects_a_replaced_owned_tree(managed, monkeypatch):
+    ops, _adapter, _installer = managed
+    install(ops)
+    original = installer_module.validate_owned_tree
+
+    def replaced(path: Path) -> dict[str, int]:
+        identity = original(path)
+        return {**identity, "inode": identity["inode"] + 1}
+
+    monkeypatch.setattr(installer_module, "validate_owned_tree", replaced)
+    denied = ops.handle(_request("preflight", operation="repair", options={}))
+    assert denied["outcome"] == "rejected", denied
+    assert denied["error"]["code"] == "ownership_conflict", denied
+
+
+def test_interrupted_install_resumes_after_device_renumbering(managed, monkeypatch):
+    ops, adapter, installer = managed
+    port = _free_port()
+
+    def cancel(message):
+        if message.get("phase") == "prepared":
+            ops.handle(_request("cancel", operation_id="install", attempt=1))
+
+    first = ops.handle(_apply_request(_plan(ops, "install", http_port=port), "install"), emit=cancel)
+    assert first["outcome"] == "cancelled", first
+    _renumber_device(monkeypatch)
+    result = ops.handle({
+        **_apply_request(_plan(ops, "install", http_port=port), "install"),
+        "action": "resume",
+        "expected_attempt": 1,
+    })
+    assert result["outcome"] == "succeeded", result
+    assert adapter.manager == ManagerState.ACTIVE
+    verify(installer.spec, installer.directory)
+
+
+def test_interrupted_repair_resumes_after_device_renumbering(managed, monkeypatch):
+    import powercontext.ops.installer as module
+
+    ops, adapter, installer = managed
+    original = install(ops)
+    Path(ops.target.python_executable).unlink()
+    replace = module.os.replace
+    crashed = False
+
+    def interrupted(source, target):
+        nonlocal crashed
+        replace(source, target)
+        if Path(target) == installer.directory and not crashed:
+            crashed = True
+            raise SystemExit(99)
+
+    monkeypatch.setattr(module.os, "replace", interrupted)
+    with pytest.raises(SystemExit):
+        ops.handle(_apply_request(_plan(ops, "repair"), "repair"))
+    _renumber_device(monkeypatch)
+    result = ops.handle({
+        **_apply_request(_plan(ops, "repair"), "repair"),
+        "action": "resume",
+        "expected_attempt": 1,
+    })
+    assert result["outcome"] == "succeeded", result
+    assert result["result"]["components"]["installation_id"] == original["result"]["components"]["installation_id"]
+    assert adapter.manager == ManagerState.INACTIVE
+    verify(installer.spec, installer.directory)
+
+
 def test_cancel_after_download_resumes_without_replacing_prepared_tree(managed):
     ops, adapter, installer = managed
     port = _free_port()

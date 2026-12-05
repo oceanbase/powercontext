@@ -329,6 +329,24 @@ def validate_owned_tree(path: Path) -> dict[str, int]:
     return {"device": status.st_dev, "inode": status.st_ino}
 
 
+def _durable_identity(identity: object) -> tuple[int, ...] | None:
+    if not isinstance(identity, dict):
+        return None
+    inode = identity.get("inode")
+    return (inode,) if type(inode) is int else None
+
+
+def same_owned_identity(current: dict[str, int], persisted: object) -> bool:
+    """Compare ownership across boots; st_dev is only stable within one mount.
+
+    Live before/after checks in ``validate_owned_tree`` and ``verify`` keep
+    comparing ``st_dev``. Persisted ownership uses the durable inode, so a
+    volume renumbering does not revoke a tree that was not replaced.
+    """
+    durable = _durable_identity(current)
+    return durable is not None and durable == _durable_identity(persisted)
+
+
 def _file_hash(path: Path, cancelled: Callable[[], bool]) -> str:
     before = _regular(path)
     hashed = hashlib.sha256()
