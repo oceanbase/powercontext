@@ -1488,6 +1488,65 @@ async fn upstream_errors_keep_their_status_and_body_for_streaming_clients() {
 }
 
 #[tokio::test]
+async fn explicit_output_limit_rejection_is_recovered_after_readmission() {
+    for (format, route, field, case) in [
+        (
+            "chat",
+            "chat/completions",
+            "max_completion_tokens",
+            "fantasy_chat_simple",
+        ),
+        (
+            "responses",
+            "responses",
+            "max_output_tokens",
+            "fantasy_responses_simple",
+        ),
+    ] {
+        let rejection = Reply {
+            body: format!(
+                r#"{{"error":{{"message":"Invalid '{field}': integer above maximum value. Expected a value <= 32768, but got 128000 instead."}}}}"#
+            )
+            .into_bytes(),
+            content_type: "application/json",
+            status: 400,
+        };
+        let success = Reply::fixture(case, 0);
+        let success_body = success.body.clone();
+        let gateway = Gateway::start(vec![rejection, success], None).await;
+        let mut body = request(format, "simple", false);
+        body[field] = json!(128000);
+
+        let response = gateway.post(route, &body).await;
+        assert_eq!(response.status(), 200, "{format}");
+        assert_eq!(response.bytes().await.unwrap().as_ref(), success_body);
+
+        let sent = gateway.peers.sent.lock().unwrap();
+        assert_eq!(sent.len(), 2, "{format}");
+        let first: Value = serde_json::from_slice(&sent[0].1).unwrap();
+        let second: Value = serde_json::from_slice(&sent[1].1).unwrap();
+        assert_eq!(first[field], 128000, "{format}");
+        assert_eq!(second[field], 32768, "{format}");
+
+        let checks = gateway.peers.checks.lock().unwrap();
+        assert_eq!(checks.len(), 3, "{format}");
+        assert_eq!(checks[0]["phase"], "before_send");
+        assert_eq!(checks[1]["phase"], "before_send");
+        assert_eq!(checks[2]["phase"], "before_release");
+        assert_eq!(
+            checks[0]["payload"]["body"].as_str().unwrap().as_bytes(),
+            sent[0].1.as_ref(),
+            "{format}"
+        );
+        assert_eq!(
+            checks[1]["payload"]["body"].as_str().unwrap().as_bytes(),
+            sent[1].1.as_ref(),
+            "{format}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn responses_stream_delivers_reasoning_summaries_and_citations() {
     let bytes = std::fs::read(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/responses_rich.json"),
