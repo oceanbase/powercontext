@@ -745,6 +745,84 @@ fn a_person_stops_a_work_item() {
 }
 
 #[test]
+fn a_message_after_a_finished_work_item_is_assessed_on_its_own() {
+    let mut harness = Harness::new();
+    {
+        let mut pipeline = harness.pipeline();
+        pipeline
+            .receive(message("om_1", "please fix the crash", true))
+            .unwrap();
+        pipeline.judge_due(ChronoDuration::zero()).unwrap();
+    }
+    let candidate = harness.reviewer.last().unwrap();
+    let decision = {
+        let mut pipeline = harness.pipeline();
+        pipeline
+            .decide(
+                "feishu:om_1",
+                judgements::ReviewResult {
+                    judgement_id: Some(candidate.judgement_id.clone()),
+                    kind: accept(),
+                },
+            )
+            .unwrap()
+    };
+    let work_item_id = decision.work_item_id.unwrap();
+    {
+        let mut pipeline = harness.pipeline();
+        pipeline
+            .report(
+                &work_item_id,
+                &DelegationReport {
+                    state: RunState::Ready,
+                    summary: "Fixed the crash.".to_string(),
+                    reply_text: None,
+                    question: None,
+                    asked_by: None,
+                    answers: None,
+                },
+            )
+            .unwrap();
+    }
+    assert!(
+        harness
+            .repo
+            .work_item_get(&work_item_id)
+            .unwrap()
+            .unwrap()
+            .ended
+            .is_some(),
+        "a ready result ends the work_item"
+    );
+
+    {
+        let mut pipeline = harness.pipeline();
+        pipeline
+            .receive(message("om_2", "thanks, that helped", true))
+            .unwrap();
+        pipeline.judge_due(ChronoDuration::zero()).unwrap();
+    }
+    assert_eq!(
+        harness.reviewer.count(),
+        2,
+        "the message after the finished work is assessed on its own"
+    );
+    let work_item = harness.repo.work_item_get(&work_item_id).unwrap().unwrap();
+    assert_eq!(
+        work_item.delegations.len(),
+        1,
+        "a finished work_item is not resumed by the next message"
+    );
+    assert!(
+        !work_item
+            .inputs
+            .iter()
+            .any(|input| input.trigger_id() == Some("feishu:om_2")),
+        "the finished work_item does not take the next message"
+    );
+}
+
+#[test]
 fn a_work_that_reaches_nobody_is_ignored_with_a_reason() {
     let mut harness = Harness::new();
     {

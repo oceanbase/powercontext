@@ -912,6 +912,15 @@ impl WorkItem {
         })
     }
 
+    /// Whether the work_item asked a question that is still open.
+    ///
+    /// A finished work_item has nothing left to continue, so a person's next message belongs to a
+    /// new assessment. A work_item that asked a question is the exception: the answer continues
+    /// that work_item instead of starting another one.
+    pub fn awaits_answer(&self) -> bool {
+        self.pending_question.is_some()
+    }
+
     /// Whether the work_item may be retried.
     pub fn can_retry(&self) -> bool {
         self.is_live() && (self.waits_for_person() || self.delivery.is_some())

@@ -596,6 +596,11 @@ pub fn wake(ctx: &Ctx, work_item_id: &str) -> CoreResult<()> {
     if work_item.undelivered.is_empty() {
         return Ok(());
     }
+    // A work_item that finished its work has nothing to continue. Only one that asked a question
+    // is waiting for the answer that resumes it.
+    if !work_item.awaits_answer() {
+        return Ok(());
+    }
     if ctx.policy.paused() {
         return Ok(());
     }

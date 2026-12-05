@@ -659,7 +659,7 @@ and the rest of this section is the playbook.
 On Windows the tests that talk to a local HTTP server fail in a restricted
 network: they cannot open their loopback listener (`os error 10060`) because
 the firewall blocks the connection, and the test that fetches a commit that
-exists only on the remote needs the proxy. This checkout reports 238 of 248
+exists only on the remote needs the proxy. This checkout reports 239 of 249
 library tests passing on Windows, with these ten failing:
 
 ```text
@@ -677,7 +677,7 @@ worktree::tests::review_snapshot_fetches_a_commit_present_only_on_the_remote
 
 They fail on the base commit as well. Run the suite on Linux, allow loopback
 for the test process, or accept the known failures; do not weaken the tests to
-make a Windows run green. On Linux the same head reports 251 library tests, 6
+make a Windows run green. On Linux the same head reports 252 library tests, 6
 CLI tests and the example-settings test, all passing. The Linux CI job is the
 authoritative gate.
 
@@ -776,7 +776,7 @@ message that does not name it is inferred and is only answered.
 | `bug_report` | `@ClawBot the parser rejects a fenced verdict` | A read-only answer, then a worktree write, one commit on the case branch, a saved patch, a push, and cleanup. |
 | `feature_request` | `@ClawBot add a --dry-run flag to the poll command` | Same write path as a bug report. |
 | `other` | `@ClawBot thanks, that helps` | No reply at all: the intent is noise, the decision is `ignore` and the message stays unanswered. No work item. |
-| burst | Two messages about one problem, less than `batchWindowSeconds` apart | One assessment. `supervisor/threads/` has one entry for the person in the chat. |
+| burst | Two messages about one problem, less than `batchWindowSeconds` apart | One assessment and one reply. `supervisor/threads/` has one entry for the person in the chat. |
 | follow-up | An outcome with `followupAfterSeconds: 60` | A new delegation about a minute later; the branch is based on the pushed head. |
 
 A person who writes into the group without naming the bot is inferred, not
@@ -784,6 +784,11 @@ addressed: the request is answered but it never reaches the write stage. The
 same holds for the answer to a question the bot asked — the answer has to name
 the bot again, or the bot cannot tell it apart from the rest of the group
 traffic.
+
+A message that arrives after the work item of that conversation ended is a new
+request: the finished work item is not resumed, so the message is assessed on
+its own and gets its own work item, branch and answer. Only a work item that
+asked a question waits for the next message.
 
 After each run, inspect the same evidence the controller used:
 
@@ -907,12 +912,6 @@ lost even though the commit may still happen. Check the work item log for
   pull request keeps its `CHANGES_REQUESTED` state and pc-mate keeps
   re-checking it until the round budget or the 24-hour deadline is used up.
   A reviewer account that is allowed to approve is needed to close the loop.
-- **The same request gets two answers, and one of them names an old pull
-  request.** A follow-up in a conversation wakes a work item that has already
-  ended, and the new assessment opens a second work item for the same
-  message. Both then answer in the group, and the older one reports the pull
-  request it opened earlier. Compare `logs/main.log` with the work item files
-  under `state/supervisor/work_items/` before believing the second answer.
 
 ### CI coverage and manual-only checks
 
@@ -937,11 +936,6 @@ lost even though the commit may still happen. Check the work item log for
   them concurrent.
 - The M2 GitHub write path and the approval chat are not exercised by CI. See
   [`docs/rfc-conformance.md`](docs/rfc-conformance.md) for the remaining gaps.
-- A follow-up message in a conversation can wake a work item that already
-  ended while the same message also starts a new one, so the group sees two
-  answers and the older one reports the pull request of the earlier request.
-  The burst contract in this section holds for the first message of a
-  conversation, not for a follow-up after the work item ended.
 - An approval that a GitHub Actions workflow wants to give is refused by
   GitHub, so the review loop of a workflow-driven pull request ends on the
   round budget rather than on an approval.
