@@ -2063,6 +2063,14 @@ main.pc-home > footer {
   bottom: 0;
   z-index: 0;
   margin-top: 0;
+  /* Keep every link reachable below the shared h-14 navigation in short viewports. */
+  max-height: calc(100dvh - 3.5rem);
+  overflow-y: auto;
+}
+
+/* Keep focused links above the page sheet without moving pointer targets. */
+main.pc-home > footer:focus-within {
+  z-index: 11;
 }
 
 /* Reveal on scroll: plays once; see reveal.tsx ---------------------------- */
