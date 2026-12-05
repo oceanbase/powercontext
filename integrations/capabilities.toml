@@ -1115,7 +1115,7 @@ mode = "unsupported"
 [integrations.evidence]
 implementation = ["integrations/antigravity/plugins/powercontext/mcp_config.json", "integrations/antigravity/plugins/powercontext/hooks/hook.py", "integrations/antigravity/plugins/powercontext/hooks/bind_tools.py", "src/powercontext/cli/antigravity.py"]
 documentation = ["docs/en/docs/integrations/antigravity.md", "docs/zh/docs/integrations/antigravity.md"]
-tests = ["tests/antigravity_plugin/test_antigravity_hooks.py"]
+tests = ["tests/antigravity_plugin/test_antigravity_hooks.py", "tests/e2e/test_antigravity_service_chain.py"]
 
 [[integrations]]
 id = "deepagents"

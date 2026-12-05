@@ -21,7 +21,6 @@ All shared lifecycle flows (`SessionStart`, `UserPromptSubmit`, Scope binding, p
 - `POWERCONTEXT_ANTIGRAVITY_ALLOW_INSECURE_HTTP`
 - `POWERCONTEXT_ANTIGRAVITY_SCOPE_ID` (fallback: `POWERCONTEXT_SCOPE_ID`)
 - `POWERCONTEXT_ANTIGRAVITY_BOOTSTRAP_CONTEXT` (default `false`), `POWERCONTEXT_ANTIGRAVITY_BOOTSTRAP_MAX_BYTES` (default `4096`), `POWERCONTEXT_ANTIGRAVITY_BOOTSTRAP_HANDOFF`
-- `POWERCONTEXT_ANTIGRAVITY_PROMPT_RECALL` (default from `powercontext.json` `prompt_recall`, fallback `true`) — set `false` when model traffic goes through the PowerContext Gateway
 - `POWERCONTEXT_ANTIGRAVITY_CAPTURE_PROMPTS` (default from `powercontext.json` `capture_prompts`, fallback `true`)
 - `POWERCONTEXT_ANTIGRAVITY_INCLUDE_CODE` (default `false`), `POWERCONTEXT_ANTIGRAVITY_CONTEXT_ASSEMBLY`
 - `POWERCONTEXT_ANTIGRAVITY_FLUSH_ON_CAPTURE` (default `false`), `POWERCONTEXT_ANTIGRAVITY_FLUSH_MAX_CALLS` (default `4`)

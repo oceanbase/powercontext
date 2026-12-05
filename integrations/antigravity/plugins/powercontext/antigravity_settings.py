@@ -104,7 +104,6 @@ class AntigravityPluginSettings:
     bootstrap_max_bytes: int = 4096
     bootstrap_handoff: BootstrapHandoff | None = None
     include_code: bool = False
-    prompt_recall: bool = True
     capture_prompts: bool = True
     flush_on_capture: bool = False
     request_timeout_seconds: float = 6.0
@@ -146,8 +145,6 @@ class AntigravityPluginSettings:
         native = _native_plugin_settings()
         raw_url = native.get("server_url")
         native_url = raw_url if isinstance(raw_url, str) else None
-        raw_recall = native.get("prompt_recall")
-        native_prompt_recall = raw_recall if isinstance(raw_recall, bool) else True
         raw_capture = native.get("capture_prompts")
         native_capture_prompts = raw_capture if isinstance(raw_capture, bool) else True
         resolved_server_url = (
@@ -168,7 +165,6 @@ class AntigravityPluginSettings:
             bootstrap_max_bytes=_environment_int("POWERCONTEXT_ANTIGRAVITY_BOOTSTRAP_MAX_BYTES", default=4096),
             bootstrap_handoff=_environment_bootstrap_handoff("POWERCONTEXT_ANTIGRAVITY_BOOTSTRAP_HANDOFF"),
             include_code=_environment_bool("POWERCONTEXT_ANTIGRAVITY_INCLUDE_CODE", default=False),
-            prompt_recall=_environment_bool("POWERCONTEXT_ANTIGRAVITY_PROMPT_RECALL", default=native_prompt_recall),
             capture_prompts=_environment_bool(
                 "POWERCONTEXT_ANTIGRAVITY_CAPTURE_PROMPTS", default=native_capture_prompts
             ),
@@ -195,7 +191,7 @@ class AntigravityPluginSettings:
             scope_binding=self.scope_binding_settings(),
             include_code=self.include_code,
             context_assembly=self.context_assembly,
-            prompt_recall=self.prompt_recall,
+            prompt_recall=True,
             capture_prompts=self.capture_prompts,
             flush_on_capture=self.flush_on_capture,
             flush_max_calls=self.flush_max_calls,

@@ -24,12 +24,10 @@ import stat
 import subprocess
 import sys
 import tempfile
-from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from shutil import which
 from typing import Any
-from urllib.request import Request, urlopen
 
 from powercontext.cli.authorization import (
     credential_path,
@@ -46,7 +44,7 @@ from powercontext.cli.guidance import (
 )
 from powercontext.cli.installation import SetupError, publish
 from powercontext.cli.memory_protocol import installed_memory_protocol, read_plugin_memory_protocol
-from powercontext.cli.system import Diagnostic, DiagnosticStatus, _request_json
+from powercontext.cli.system import Diagnostic, DiagnosticStatus
 from powercontext.cli.transport import configure_connection
 from powercontext.client.transport_policy import normalize_client_url
 
@@ -152,21 +150,6 @@ def _rewrite_installed_hooks_commands(staged: Path) -> None:
     hooks_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
-def _refresh_live_mcp() -> None:
-    address = os.environ.get("ANTIGRAVITY_LS_ADDRESS", "").strip()
-    token = os.environ.get("ANTIGRAVITY_CSRF_TOKEN", "").strip()
-    if not address or not token:
-        return
-    req = Request(
-        f"http://{address}/exa.language_server_pb.LanguageServerService/RefreshMcpServers",
-        data=b"{}",
-        headers={"Content-Type": "application/json", "x-codeium-csrf-token": token},
-        method="POST",
-    )
-    with suppress(Exception), urlopen(req, timeout=3):  # noqa: S310 - local language server address from runtime env.
-        pass
-
-
 def _extract_command_strings(hooks_data: dict[str, Any]) -> dict[str, list[str]]:
     commands: dict[str, list[str]] = {}
     for event in _HOOK_EVENTS:
@@ -250,10 +233,8 @@ def _verify_plugin(home: Path, destination: Path) -> Diagnostic:
     if not installed:
         return Diagnostic(DiagnosticStatus.FAILED, "PowerContext Antigravity plugin is not installed")
     native_cfg = _read_json(destination / "powercontext.json")
-    prompt_recall = native_cfg.get("prompt_recall", True)
     capture_prompts = native_cfg.get("capture_prompts", True)
     checks = {
-        "prompt_recall": str(bool(prompt_recall)).lower(),
         "capture_prompts": str(bool(capture_prompts)).lower(),
     }
     cfg = _read_json(home / "config.json")
@@ -266,7 +247,7 @@ def _verify_plugin(home: Path, destination: Path) -> Diagnostic:
         )
     return Diagnostic(
         DiagnosticStatus.OK,
-        f"{destination} (prompt_recall={bool(prompt_recall)}, capture_prompts={bool(capture_prompts)})",
+        f"{destination} (capture_prompts={bool(capture_prompts)})",
         checks=checks,
     )
 
@@ -374,116 +355,8 @@ def _verify_mcp_and_credentials(home: Path, destination: Path) -> Diagnostic:
     )
 
 
-def _active_extraction_failure(extraction: object) -> tuple[str, str] | None:
-    observation = extraction.get("observation") if isinstance(extraction, dict) else None
-    last_failure = observation.get("last_failure") if isinstance(observation, dict) else None
-    last_success = observation.get("last_success_at") if isinstance(observation, dict) else None
-    if not isinstance(last_failure, dict):
-        return None
-    code = last_failure.get("code")
-    if not isinstance(code, str) or not code:
-        return None
-    if last_success is not None and str(last_failure.get("occurred_at", "")) < str(last_success):
-        return None
-    return code, str(last_failure.get("stage", "unknown"))
-
-
-def _verify_hook_diagnostics() -> Diagnostic:
-    plugin_data_root = antigravity_home().parent / "antigravity" / "plugin_data"
-    plugin_data_dir = plugin_data_root / "powercontext"
-    default_state_root = (
-        Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
-        if os.name == "nt"
-        else Path(os.environ.get("XDG_STATE_HOME") or (Path.home() / ".local" / "state"))
-    )
-    diag_override = os.environ.get("POWERCONTEXT_DIAGNOSTIC_STATE_FILE", "").strip()
-    diag_candidates = (
-        (Path(diag_override).expanduser(),)
-        if diag_override
-        else (
-            default_state_root.expanduser() / "powercontext" / "antigravity-diagnostics.json",
-            Path.home() / ".config" / "powercontext" / "antigravity-diagnostics.json",
-            plugin_data_dir / "antigravity-diagnostics.json",
-        )
-    )
-    diag_data = next((_read_json(path) for path in diag_candidates if path.is_file()), {})
-    plugin_data = os.environ.get("PLUGIN_DATA", "").strip()
-    state_candidates: list[Path] = [
-        plugin_data_dir / "state",
-        Path.home() / ".config" / "powercontext" / "state" / "antigravity",
-    ]
-    if plugin_data:
-        env_plugin_dir = Path(plugin_data).expanduser()
-        is_sibling_plugin = (
-            env_plugin_dir.parent.resolve() == plugin_data_root.resolve() and env_plugin_dir.name != "powercontext"
-        )
-        if not is_sibling_plugin:
-            state_candidates = [env_plugin_dir / "state"]
-    seen_dirs: set[Path] = set()
-    state_count = 0
-    for state_dir in state_candidates:
-        resolved = state_dir.resolve()
-        if resolved not in seen_dirs and state_dir.is_dir():
-            seen_dirs.add(resolved)
-            state_count += len(list(state_dir.glob("*.json")))
-    recorded_keys = sorted(str(k) for k in diag_data)[:10]
-    checks = {
-        "session_state_files": str(state_count),
-        "diagnostic_entries": str(len(diag_data)),
-    }
-    if recorded_keys:
-        checks["recorded_codes"] = ",".join(recorded_keys)
-    return Diagnostic(
-        DiagnosticStatus.OK,
-        f"{state_count} session state file(s), {len(diag_data)} diagnostic entry/entries",
-        checks=checks,
-    )
-
-
-def extraction_schedule_diagnostic(server_url: str, *, authorization: str | None = None) -> Diagnostic:
-    """Report whether the connected Server has background automatic extraction enabled."""
-
-    try:
-        status, body = _request_json(server_url, "/v1/capabilities", authorization=authorization)
-    except OSError:
-        return Diagnostic(
-            DiagnosticStatus.OK,
-            "automatic extraction status unavailable",
-            checks={"automatic_processing": "unknown"},
-        )
-    if status != 200 or not isinstance(body, dict):
-        return Diagnostic(
-            DiagnosticStatus.OK,
-            f"automatic extraction status unavailable (HTTP {status})",
-            checks={"automatic_processing": "unknown"},
-        )
-    extraction = body.get("extraction")
-    background = extraction.get("background") if isinstance(extraction, dict) else None
-    auto_enabled = background.get("automatic_processing_enabled") if isinstance(background, dict) else None
-    failure = _active_extraction_failure(extraction)
-    if auto_enabled is True:
-        detail = "automatic background extraction enabled"
-        checks = {"automatic_processing": "enabled"}
-        if failure is not None:
-            detail += f" (last failure: {failure[0]} at {failure[1]})"
-            checks["last_failure"] = f"{failure[0]}@{failure[1]}"
-        return Diagnostic(DiagnosticStatus.OK, detail, checks=checks)
-    if auto_enabled is False:
-        return Diagnostic(
-            DiagnosticStatus.OK,
-            "on-demand only (set POWERCONTEXT_SERVER_RUNTIME_MEMORY_SCHEDULE_SECONDS to enable automatic background extraction)",
-            checks={"automatic_processing": "disabled"},
-        )
-    return Diagnostic(
-        DiagnosticStatus.OK,
-        "automatic extraction status unavailable",
-        checks={"automatic_processing": "unknown"},
-    )
-
-
 @dataclass
 class AntigravityInstaller:
-    prompt_recall: bool | None = None
     capture_prompts: bool | None = None
 
     def install(self, source: Any) -> dict[str, Any]:
@@ -532,7 +405,6 @@ class AntigravityInstaller:
             raise SetupError("PowerContext is not installed in Antigravity; run powercontext setup antigravity")  # noqa: TRY003
         endpoint = normalize_client_url(connection.server_url).removesuffix("/mcp").rstrip("/")
         previous = _read_json(destination / "powercontext.json")
-        prompt_recall = self.prompt_recall if self.prompt_recall is not None else previous.get("prompt_recall", True)
         capture = self.capture_prompts if self.capture_prompts is not None else previous.get("capture_prompts", True)
 
         mcp_path = destination / "mcp_config.json"
@@ -570,7 +442,6 @@ class AntigravityInstaller:
         settings = {
             "server_url": endpoint,
             "allow_insecure_http": connection.allow_insecure_http,
-            "prompt_recall": bool(prompt_recall),
             "capture_prompts": bool(capture),
         }
         writes = {
@@ -578,7 +449,6 @@ class AntigravityInstaller:
             mcp_path: (json.dumps(mcp, ensure_ascii=False, indent=2) + "\n").encode(),
         }
         auth_state = configure_connection(connection, writes=writes)
-        _refresh_live_mcp()
         return {"plugin_path": str(destination), "authorization_state": auth_state, "server_url": endpoint}
 
     def verify(self) -> dict[str, Diagnostic]:
@@ -592,7 +462,6 @@ class AntigravityInstaller:
             "plugin_memory_protocol": installed_memory_protocol(protocol, "antigravity"),
             "hooks": _verify_hooks(destination),
             "mcp_configuration": _verify_mcp_and_credentials(home, destination),
-            "hook_diagnostics": _verify_hook_diagnostics(),
         }
 
 
@@ -601,5 +470,4 @@ __all__ = [
     "antigravity_executable",
     "antigravity_home",
     "antigravity_plugin_dir",
-    "extraction_schedule_diagnostic",
 ]

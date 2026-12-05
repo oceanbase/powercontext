@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import io
 import json
@@ -29,6 +30,11 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
+from fastmcp import Client
+
+from powercontext.http._generated import operations as generated_operations
+from powercontext.server.app import create_app
+from powercontext.server.mcp import create_mcp_server
 
 _PLUGIN_ROOT = Path(__file__).resolve().parents[2] / "integrations" / "antigravity" / "plugins" / "powercontext"
 _FIXTURES = Path(__file__).resolve().parent / "fixtures" / "recorded_antigravity_payloads.json"
@@ -122,13 +128,22 @@ def _isolated_antigravity_imports() -> Iterator[None]:
         )
 
 
-def _settings(
-    *, bootstrap_context: bool = False, prompt_recall: bool = True, capture_prompts: bool = True
-) -> AntigravityPluginSettings:
+def _operations_with_scope_mode(scope_mode: str) -> frozenset[str]:
+    return frozenset(
+        value.operation_id
+        for value in vars(generated_operations).values()
+        if isinstance(value, generated_operations.Operation) and value.scope_mode == scope_mode
+    )
+
+
+CURRENT_OPERATIONS = _operations_with_scope_mode("current")
+SELECTION_OPERATIONS = _operations_with_scope_mode("selection")
+
+
+def _settings(*, bootstrap_context: bool = False, capture_prompts: bool = True) -> AntigravityPluginSettings:
     return AntigravityPluginSettings(
         server_url="http://127.0.0.1:8000",
         bootstrap_context=bootstrap_context,
-        prompt_recall=prompt_recall,
         capture_prompts=capture_prompts,
     )
 
@@ -193,29 +208,30 @@ def test_resolve_cwd_prioritizes_workspace_paths_and_never_falls_back_to_getcwd(
     assert antigravity_host.resolve_cwd({}) is None
 
 
-def test_settings_defaults_bootstrap_false_and_native_prompt_recall(
+def test_settings_defaults_bootstrap_false_and_native_capture_prompts(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     native_cfg = tmp_path / "powercontext.json"
     native_cfg.write_text(
-        json.dumps({"server_url": "http://127.0.0.1:8000", "allow_insecure_http": False, "prompt_recall": False}),
+        json.dumps({"server_url": "http://127.0.0.1:8000", "allow_insecure_http": False, "capture_prompts": False}),
         encoding="utf-8",
     )
     monkeypatch.setattr("antigravity_settings._PLUGIN_SETTINGS_PATH", native_cfg)
     for var in (
         "POWERCONTEXT_ANTIGRAVITY_BOOTSTRAP_CONTEXT",
-        "POWERCONTEXT_ANTIGRAVITY_PROMPT_RECALL",
+        "POWERCONTEXT_ANTIGRAVITY_CAPTURE_PROMPTS",
         "POWERCONTEXT_ANTIGRAVITY_SERVER_URL",
     ):
         monkeypatch.delenv(var, raising=False)
 
     loaded = AntigravityPluginSettings.from_environment()
     assert loaded.bootstrap_context is False
-    assert loaded.prompt_recall is False
+    assert loaded.capture_prompts is False
+    assert loaded.prompt_settings().prompt_recall is True
 
-    monkeypatch.setenv("POWERCONTEXT_ANTIGRAVITY_PROMPT_RECALL", "true")
+    monkeypatch.setenv("POWERCONTEXT_ANTIGRAVITY_CAPTURE_PROMPTS", "true")
     overridden = AntigravityPluginSettings.from_environment()
-    assert overridden.prompt_recall is True
+    assert overridden.capture_prompts is True
 
 
 def test_session_start_emits_inject_steps_single_line_json(
@@ -301,11 +317,16 @@ def test_pre_invocation_dedup_wakeup_and_inject_steps(
     assert hook.main() == 0
     assert json.loads(capsys.readouterr().out) == {}
 
-    # 3. new lastUserInput differing from recorded step -> injects prepared context
+    # 3. new lastUserInput differing from recorded step -> injects agent_context (task-outcome guidance + context)
     monkeypatch.setattr(
         hook,
         "run_user_prompt_submit",
-        lambda *_a, **_kw: SimpleNamespace(scope_id="scp_1", context="Recalled decision", diagnostics=[]),
+        lambda *_a, **_kw: SimpleNamespace(
+            scope_id="scp_1",
+            context="Recalled decision",
+            agent_context="record_task_outcome guidance\n\nRecalled decision",
+            diagnostics=[],
+        ),
     )
     monkeypatch.setattr(
         sys,
@@ -426,8 +447,8 @@ def test_bind_tools_rewrites_lazy_and_eager_and_ignores_other_servers(
     assert "401" in denied["reason"]
 
 
-def test_stdlib_recorded_payloads_characterization_and_prompt_recall_switch(tmp_path: Path) -> None:
-    """Run copied plugin hooks with python -S (stdlib only) against recorded Antigravity payloads."""
+def test_stdlib_recorded_desktop_and_cli_payloads(tmp_path: Path) -> None:
+    """Run copied plugin hooks with python -S (stdlib only) against recorded Desktop and CLI Antigravity payloads."""
 
     plugin_copy = tmp_path / "plugin"
     shutil.copytree(_PLUGIN_ROOT, plugin_copy, ignore=shutil.ignore_patterns(".venv", "__pycache__", "tests"))
@@ -445,9 +466,27 @@ def test_stdlib_recorded_payloads_characterization_and_prompt_recall_switch(tmp_
         + "\n",
         encoding="utf-8",
     )
+    cli_transcript = tmp_path / "cli_transcript_full.jsonl"
+    cli_transcript.write_text(
+        json.dumps({
+            "step_index": 0,
+            "type": "USER_INPUT",
+            "source": "USER_EXPLICIT",
+            "status": "DONE",
+            "content": "Which service owns the retry budget?",
+        })
+        + "\n",
+        encoding="utf-8",
+    )
 
     recorded = json.loads(_FIXTURES.read_text(encoding="utf-8"))
-    replacements = {"$WORKSPACE_URI": workspace.as_uri(), "$TRANSCRIPT_PATH": str(transcript)}
+    replacements = {
+        "$WORKSPACE_URI": workspace.as_uri(),
+        "$WORKSPACE_PATH": str(workspace),
+        "$TRANSCRIPT_PATH": str(transcript),
+        "$CLI_TRANSCRIPT_FULL_PATH": str(cli_transcript),
+        "$ARTIFACT_DIR": str(tmp_path / "artifacts"),
+    }
 
     def _sub(node: object) -> object:
         if isinstance(node, str):
@@ -505,6 +544,7 @@ def test_stdlib_recorded_payloads_characterization_and_prompt_recall_switch(tmp_
         pi_out = json.loads(pi.stdout)
         msg = pi_out["injectSteps"][0]["systemMessage"]["systemMessage"]
         assert '<powercontext-context source="pre-invocation">' in msg
+        assert "record_task_outcome" in msg
         assert "Retained server trust policy and historical context." in msg
         assert [p for p, _ in requests] == ["/v1/scope-bindings/resolve", "/v1/context/prepare", "/v1/sources/content"]
 
@@ -539,26 +579,64 @@ def test_stdlib_recorded_payloads_characterization_and_prompt_recall_switch(tmp_
             "overwrite": {"Arguments": {"mode": "hybrid", "query": "retry budget owner", "scope_id": "scp_char_123"}},
         }
 
-        # 5. Gateway toggle: POWERCONTEXT_ANTIGRAVITY_PROMPT_RECALL=false disables /v1/context/prepare while preserving capture
+        # 5. CLI surface payloads (plain cwd/workspacePaths, unwrapped lastUserInput, transcript_full.jsonl)
         requests.clear()
-        raw_off = _sub(recorded["PreInvocationInitial"])
-        assert isinstance(raw_off, dict)
-        off_payload = {
-            **{str(k): v for k, v in raw_off.items()},
-            "conversationId": "66666666-7777-8888-9999-aaaaaaaaaaaa",
-        }
-        off_run = subprocess.run(
-            [sys.executable, "-S", str(plugin_copy / "hooks/hook.py"), "pre-invocation"],
-            input=json.dumps(off_payload),
+        cli_ss = subprocess.run(
+            [sys.executable, "-S", str(plugin_copy / "hooks/hook.py"), "session-start"],
+            input=json.dumps(_sub(recorded["CliSessionStart"])),
             capture_output=True,
             text=True,
-            env={**env, "POWERCONTEXT_ANTIGRAVITY_PROMPT_RECALL": "false"},
+            env=env,
             cwd=plugin_copy,
             check=True,
             timeout=15,
         )
-        assert json.loads(off_run.stdout) == {}
-        assert [p for p, _ in requests] == ["/v1/scope-bindings/resolve", "/v1/sources/content"]
+        assert json.loads(cli_ss.stdout) == {}
+
+        requests.clear()
+        cli_pi = subprocess.run(
+            [sys.executable, "-S", str(plugin_copy / "hooks/hook.py"), "pre-invocation"],
+            input=json.dumps(_sub(recorded["CliPreInvocationInitial"])),
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd=plugin_copy,
+            check=True,
+            timeout=15,
+        )
+        cli_msg = json.loads(cli_pi.stdout)["injectSteps"][0]["systemMessage"]["systemMessage"]
+        assert "record_task_outcome" in cli_msg
+        assert "Retained server trust policy and historical context." in cli_msg
+        assert [p for p, _ in requests] == ["/v1/scope-bindings/resolve", "/v1/context/prepare", "/v1/sources/content"]
+
+        requests.clear()
+        cli_loop = subprocess.run(
+            [sys.executable, "-S", str(plugin_copy / "hooks/hook.py"), "pre-invocation"],
+            input=json.dumps(_sub(recorded["CliPreInvocationToolLoop"])),
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd=plugin_copy,
+            check=True,
+            timeout=15,
+        )
+        assert json.loads(cli_loop.stdout) == {}
+        assert requests == []
+
+        cli_ptu = subprocess.run(
+            [sys.executable, "-S", str(plugin_copy / "hooks/bind_tools.py")],
+            input=json.dumps(_sub(recorded["CliPreToolUseEagerSearch"])),
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd=plugin_copy,
+            check=True,
+            timeout=15,
+        )
+        assert json.loads(cli_ptu.stdout) == {
+            "decision": "ask",
+            "overwrite": {"mode": "hybrid", "query": "retry budget owner", "scope_id": "scp_char_123"},
+        }
     finally:
         server.shutdown()
         thread.join()
@@ -629,17 +707,20 @@ def test_antigravity_cli_installer_configure_and_verify(monkeypatch: pytest.Monk
         json.loads((dest / "mcp_config.json").read_text())["mcpServers"]["powercontext"]["url"]
         == "http://127.0.0.1:8000/mcp/"
     )
-    assert json.loads((dest / "powercontext.json").read_text())["prompt_recall"] is True
+    saved_cfg = json.loads((dest / "powercontext.json").read_text())
+    assert saved_cfg["capture_prompts"] is True
+    assert "prompt_recall" not in saved_cfg
 
     checks = installer.verify()
     assert checks["plugin"].status is DiagnosticStatus.OK
     assert "bootstrap_context" not in (checks["plugin"].checks or {})
+    assert "prompt_recall" not in (checks["plugin"].checks or {})
     assert checks["plugin_runtime"].status is DiagnosticStatus.OK
     assert "stdlib" in checks["plugin_runtime"].detail
     assert checks["plugin_memory_protocol"].status is DiagnosticStatus.OK
     assert checks["hooks"].status is DiagnosticStatus.OK
     assert checks["mcp_configuration"].status is DiagnosticStatus.OK
-    assert checks["hook_diagnostics"].status is DiagnosticStatus.OK
+    assert "hook_diagnostics" not in checks
 
 
 def test_unwrap_user_request_strips_trailing_metadata_and_dedups_unindexed_prompts(
@@ -655,7 +736,7 @@ def test_unwrap_user_request_strips_trailing_metadata_and_dedups_unindexed_promp
 
     def _fake_submit(_host: object, event: Any, *_a: object, **_kw: object) -> object:
         seen_prompts.append(event.prompt)
-        return SimpleNamespace(scope_id="scp_1", context="ctx", diagnostics=[])
+        return SimpleNamespace(scope_id="scp_1", context="ctx", agent_context="ctx", diagnostics=[])
 
     monkeypatch.setattr(hook, "run_user_prompt_submit", _fake_submit)
     payload = {
@@ -747,15 +828,15 @@ def test_bind_tools_denies_403_and_native_transport_detects_url_drift(
 
     monkeypatch.setenv("ANTIGRAVITY_CONFIG_DIR", str(tmp_path / "agy-cfg"))
     monkeypatch.setenv("POWERCONTEXT_HOME", str(tmp_path / "pc-home"))
-    installer = AntigravityInstaller(prompt_recall=False, capture_prompts=False)
+    installer = AntigravityInstaller(capture_prompts=False)
     res = installer.install(PluginSource(str(Path(__file__).resolve().parents[2])))
     installer.configure(
         SetupTransport(host="antigravity", server_url="http://127.0.0.1:8000", allow_insecure_http=True)
     )
     dest = Path(res["plugin_path"])
     cfg = json.loads((dest / "powercontext.json").read_text(encoding="utf-8"))
-    assert cfg["prompt_recall"] is False
     assert cfg["capture_prompts"] is False
+    assert "prompt_recall" not in cfg
 
     mcp_path = dest / "mcp_config.json"
     mcp = json.loads(mcp_path.read_text(encoding="utf-8"))
@@ -809,61 +890,6 @@ def test_verify_flags_global_mcp_duplicate_bad_cred_perms_header_drift_and_broke
     assert installer.verify()["hooks"].status is DiagnosticStatus.FAILED
 
 
-def test_extraction_schedule_diagnostic_surfaces_last_failure(monkeypatch: pytest.MonkeyPatch) -> None:
-    from powercontext.cli import antigravity as agy_cli
-    from powercontext.cli.system import DiagnosticStatus
-
-    observation: dict[str, Any] = {
-        "last_success_at": None,
-        "last_failure": {
-            "code": "model_configuration_error",
-            "stage": "inference",
-            "occurred_at": "2026-11-27T06:35:46+00:00",
-        },
-    }
-    payload: dict[str, Any] = {
-        "extraction": {
-            "background": {"automatic_processing_enabled": True},
-            "observation": observation,
-        }
-    }
-    monkeypatch.setattr(agy_cli, "_request_json", lambda *_a, **_kw: (200, payload))
-    diag = agy_cli.extraction_schedule_diagnostic("http://127.0.0.1:8000")
-    assert diag.status is DiagnosticStatus.OK
-    assert diag.checks == {"automatic_processing": "enabled", "last_failure": "model_configuration_error@inference"}
-    assert "model_configuration_error at inference" in diag.detail
-
-    observation["last_success_at"] = "2026-11-27T06:40:00+00:00"
-    recovered = agy_cli.extraction_schedule_diagnostic("http://127.0.0.1:8000")
-    assert recovered.checks == {"automatic_processing": "enabled"}
-
-
-def test_verify_hook_diagnostics_ignores_sibling_plugin_data_env(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    from powercontext.cli import antigravity as agy_cli
-    from powercontext.cli.system import DiagnosticStatus
-
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setattr(agy_cli, "antigravity_home", lambda: tmp_path / ".gemini" / "config")
-
-    pc_state = tmp_path / ".gemini" / "antigravity" / "plugin_data" / "powercontext" / "state"
-    pc_state.mkdir(parents=True)
-    (pc_state / "ag-1.json").write_text("{}", encoding="utf-8")
-    (pc_state / "ag-2.json").write_text("{}", encoding="utf-8")
-
-    sibling = tmp_path / ".gemini" / "antigravity" / "plugin_data" / "antigravity-pulse"
-    (sibling / "state").mkdir(parents=True)
-    (sibling / "state" / "pulse.json").write_text("{}", encoding="utf-8")
-    monkeypatch.setenv("PLUGIN_DATA", str(sibling))
-
-    diag = agy_cli._verify_hook_diagnostics()
-    assert diag.status is DiagnosticStatus.OK
-    assert diag.checks is not None
-    assert diag.checks["session_state_files"] == "2"
-    assert "2 session state file(s)" in diag.detail
-
-
 def test_pre_invocation_re_recalls_when_prompt_edited_in_place_at_same_step_index(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
@@ -884,7 +910,12 @@ def test_pre_invocation_re_recalls_when_prompt_edited_in_place_at_same_step_inde
 
     def _record_submit(_host: object, event: Any, *_a: object, **_kw: object) -> object:
         calls.append(event.prompt)
-        return SimpleNamespace(scope_id="scp_1", context=f"ctx:{event.prompt}", diagnostics=[])
+        return SimpleNamespace(
+            scope_id="scp_1",
+            context=f"ctx:{event.prompt}",
+            agent_context=f"ctx:{event.prompt}",
+            diagnostics=[],
+        )
 
     monkeypatch.setattr(hook, "run_user_prompt_submit", _record_submit)
     monkeypatch.setattr(sys, "argv", ["hook.py", "pre-invocation"])
@@ -1088,10 +1119,112 @@ def test_custom_config_dir_credentials_and_installed_host_md_command(
         server.server_close()
 
 
-def test_plugin_version_inlined_and_codex_user_agent_unpolluted() -> None:
-    assert not (_PLUGIN_ROOT / "plugin_version.py").exists()
-    assert "plugin_version" not in sys.modules
-    assert antigravity_host.ANTIGRAVITY.user_agent == "powercontext-antigravity-plugin/0.1.0"
+@pytest.mark.parametrize("is_lazy", [False, True], ids=["eager", "lazy"])
+@pytest.mark.parametrize("tool_input", [{}, {"scope_id": "agent-selected"}], ids=["omitted", "supplied"])
+@pytest.mark.parametrize("operation", sorted(CURRENT_OPERATIONS))
+def test_pre_tool_hook_binds_every_current_scope_operation(
+    operation: str,
+    tool_input: dict[str, str],
+    is_lazy: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(bind_tools, "resolve_scope_id", lambda *_args, **_kwargs: "bound-scope")
+    monkeypatch.setattr(bind_tools, "_require_aligned_mcp_endpoint", lambda _loaded: None)
+    tool_call = (
+        {
+            "name": "call_mcp_tool",
+            "args": {"ServerName": "powercontext_powercontext", "ToolName": operation, "Arguments": tool_input},
+        }
+        if is_lazy
+        else {"name": f"mcp_powercontext_powercontext_{operation}", "args": tool_input}
+    )
+    monkeypatch.setattr(
+        sys,
+        "stdin",
+        io.StringIO(
+            json.dumps({"conversationId": "session-a", "workspacePaths": ["/workspace"], "toolCall": tool_call})
+        ),
+    )
+    output = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", output)
+
+    assert bind_tools.main(settings=_settings()) == 0
+    decision = json.loads(output.getvalue())
+    assert decision["decision"] == "ask"
+    updated = decision["overwrite"]["Arguments"] if is_lazy else decision["overwrite"]
+    assert updated["scope_id"] == "bound-scope"
+
+
+@pytest.mark.parametrize("operation", sorted(SELECTION_OPERATIONS))
+def test_pre_tool_hook_binds_every_selection_scope_operation(
+    operation: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(bind_tools, "resolve_scope_id", lambda *_args, **_kwargs: "bound-scope")
+    monkeypatch.setattr(bind_tools, "_require_aligned_mcp_endpoint", lambda _loaded: None)
+    monkeypatch.setattr(
+        sys,
+        "stdin",
+        io.StringIO(
+            json.dumps({
+                "conversationId": "session-a",
+                "workspacePaths": ["/workspace"],
+                "toolCall": {
+                    "name": f"mcp_powercontext_powercontext_{operation}",
+                    "args": {"selection": {"mode": "all"}},
+                },
+            })
+        ),
+    )
+    output = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", output)
+
+    assert bind_tools.main(settings=_settings()) == 0
+    decision = json.loads(output.getvalue())
+    assert decision["decision"] == "ask"
+    assert decision["overwrite"]["selection"] == {"mode": "exact", "scope_ids": ["bound-scope"]}
+
+
+def test_pre_tool_hook_binds_every_mcp_tool_that_takes_a_scope(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def list_tools() -> list[Any]:
+        async with Client(create_mcp_server(create_app())) as client:
+            return await client.list_tools()
+
+    explicit = bind_tools._HOST_OPERATIONS | bind_tools._CONTROL_OPERATIONS | bind_tools._RESOLVE_OPERATIONS
+    scoped = {
+        tool.name: set(tool.inputSchema.get("properties", {})) & {"scope_id", "selection"}
+        for tool in asyncio.run(list_tools())
+        if tool.name not in explicit
+    }
+    monkeypatch.setattr(bind_tools, "resolve_scope_id", lambda *_args, **_kwargs: "bound-scope")
+    monkeypatch.setattr(bind_tools, "_require_aligned_mcp_endpoint", lambda _loaded: None)
+    unbound = []
+    for name, fields in sorted(scoped.items()):
+        if not fields:
+            continue
+        tool_input = {"scope_id": "agent-selected"} if "scope_id" in fields else {"selection": {"mode": "all"}}
+        monkeypatch.setattr(
+            sys,
+            "stdin",
+            io.StringIO(
+                json.dumps({
+                    "conversationId": "session-a",
+                    "workspacePaths": ["/workspace"],
+                    "toolCall": {"name": f"mcp_powercontext_powercontext_{name}", "args": tool_input},
+                })
+            ),
+        )
+        output = io.StringIO()
+        monkeypatch.setattr(sys, "stdout", output)
+        assert bind_tools.main(settings=_settings()) == 0
+        updated = json.loads(output.getvalue() or "{}").get("overwrite", {})
+        if updated.get("scope_id") != "bound-scope" and updated.get("selection") != {
+            "mode": "exact",
+            "scope_ids": ["bound-scope"],
+        }:
+            unbound.append(name)
+
+    assert unbound == []
 
 
 def test_settings_endpoint_bound_insecure_http_consent_and_env_refusal(
@@ -1287,36 +1420,6 @@ def test_pre_invocation_preserves_significant_whitespace_in_prompt_dedup(tmp_pat
         server.server_close()
 
 
-def test_verify_hook_diagnostics_reads_default_user_state_directory(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    from powercontext.cli import antigravity as agy_cli
-    from powercontext.cli.system import DiagnosticStatus
-
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.delenv("POWERCONTEXT_DIAGNOSTIC_STATE_FILE", raising=False)
-    monkeypatch.delenv("XDG_STATE_HOME", raising=False)
-    monkeypatch.setattr(agy_cli, "antigravity_home", lambda: tmp_path / ".gemini" / "config")
-
-    state_root = (
-        Path(os.environ.get("LOCALAPPDATA") or (tmp_path / "AppData" / "Local"))
-        if os.name == "nt"
-        else (tmp_path / ".local" / "state")
-    )
-    state_file = state_root / "powercontext" / "antigravity-diagnostics.json"
-    state_file.parent.mkdir(parents=True, exist_ok=True)
-    state_file.write_text(
-        json.dumps({"invalid_response": 1700000000.0, "server_unavailable": 1700000001.0}),
-        encoding="utf-8",
-    )
-
-    diag = agy_cli._verify_hook_diagnostics()
-    assert diag.status is DiagnosticStatus.OK
-    assert diag.checks is not None
-    assert diag.checks["diagnostic_entries"] == "2"
-    assert diag.checks["recorded_codes"] == "invalid_response,server_unavailable"
-
-
 def test_pre_invocation_emits_diagnostics_in_user_only_metadata(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
@@ -1331,7 +1434,7 @@ def test_pre_invocation_emits_diagnostics_in_user_only_metadata(
     monkeypatch.setattr(
         hook,
         "run_user_prompt_submit",
-        lambda *_a, **_kw: SimpleNamespace(scope_id=None, context=None, diagnostics=[diag_item]),
+        lambda *_a, **_kw: SimpleNamespace(scope_id=None, context=None, agent_context=None, diagnostics=[diag_item]),
     )
     monkeypatch.setattr(
         sys,
@@ -1695,7 +1798,7 @@ def test_wakeup_does_not_recapture_prompt_with_trailing_blank_lines(tmp_path: Pa
         server.server_close()
 
 
-def test_replacing_recognized_dev_symlink_preserves_capture_and_recall_opt_outs(
+def test_replacing_recognized_dev_symlink_preserves_capture_opt_out(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     from powercontext.cli.antigravity import AntigravityInstaller, antigravity_plugin_dir
@@ -1712,7 +1815,6 @@ def test_replacing_recognized_dev_symlink_preserves_capture_and_recall_opt_outs(
         json.dumps({
             "server_url": "http://127.0.0.1:8000",
             "allow_insecure_http": True,
-            "prompt_recall": False,
             "capture_prompts": False,
         }),
         encoding="utf-8",
@@ -1733,8 +1835,8 @@ def test_replacing_recognized_dev_symlink_preserves_capture_and_recall_opt_outs(
         SetupTransport(host="antigravity", server_url="http://127.0.0.1:8000", allow_insecure_http=True)
     )
     saved = json.loads((destination / "powercontext.json").read_text(encoding="utf-8"))
-    assert saved["prompt_recall"] is False
     assert saved["capture_prompts"] is False
+    assert "prompt_recall" not in saved
 
 
 def test_unindexed_fallback_dedup_advances_across_turn_boundaries(tmp_path: Path) -> None:
@@ -1833,7 +1935,6 @@ def test_pre_tool_use_denies_when_installed_mcp_url_drifts_from_hook_url(tmp_pat
             json.dumps({
                 "server_url": f"http://127.0.0.1:{server.server_port}",
                 "allow_insecure_http": True,
-                "prompt_recall": True,
                 "capture_prompts": True,
             }),
             encoding="utf-8",

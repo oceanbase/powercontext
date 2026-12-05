@@ -81,7 +81,7 @@ powercontext setup
 
 | 宿主 | 自动输入边界 | 关闭捕获 |
 | --- | --- | --- |
-| Antigravity | `PreInvocation` 解包后的 `<USER_REQUEST>` 文本 | `POWERCONTEXT_ANTIGRAVITY_CAPTURE_PROMPTS=false` 或 setup `--no-capture-prompts` |
+| Antigravity | `PreInvocation` 的 `lastUserInput` 文本（含 `<USER_REQUEST>` 时解包） | `POWERCONTEXT_ANTIGRAVITY_CAPTURE_PROMPTS=false` 或 setup `--no-capture-prompts` |
 | Claude Code | `UserPromptSubmit` 文本 | `POWERCONTEXT_CLAUDE_CAPTURE_PROMPTS=false` 或 setup `--no-capture-prompts` |
 | Codex | `UserPromptSubmit` 文本 | `POWERCONTEXT_CODEX_CAPTURE_PROMPTS=false` |
 | DSH | 每轮模型调用前消息中的用户文本 | `POWERCONTEXT_DSH_CAPTURE_PROMPTS=false` |

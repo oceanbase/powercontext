@@ -44,9 +44,7 @@ from powercontext_lifecycle.session_start import (  # noqa: E402
 from powercontext_lifecycle.user_prompt_submit import UserPromptEvent, run_user_prompt_submit  # noqa: E402
 
 _USER_REQUEST_RE = re.compile(r"^\s*<USER_REQUEST>(?:\r?\n)?([\s\S]*?)(?:\r?\n)?</USER_REQUEST>")
-_INJECTED_RE = re.compile(
-    r"(?:^\s*)?<(?:powercontext|openviking)-context\b[^>]*>[\s\S]*?</(?:powercontext|openviking)-context>(?:\r?\n)*"
-)
+_INJECTED_RE = re.compile(r"(?:^\s*)?<powercontext-context\b[^>]*>[\s\S]*?</powercontext-context>(?:\r?\n)*")
 
 
 def _state_dir() -> Path:
@@ -316,7 +314,7 @@ def _handle_pre_invocation(payload: dict[str, Any], settings: AntigravityPluginS
         state.pop("last_unindexed_hash", None)
     _save_state(session_id, state)
 
-    ctx = submitted.context if submitted and submitted.context else None
+    ctx = submitted.agent_context if submitted and submitted.agent_context else None
     diag_msg = (
         "\n".join(json.dumps(item, ensure_ascii=False, separators=(",", ":")) for item in submitted.diagnostics)
         if submitted and submitted.diagnostics
