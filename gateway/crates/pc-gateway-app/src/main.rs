@@ -23,6 +23,8 @@
 //! PC_GATEWAY_API_KEY（网关密钥，替代服务商 key）、PC_GATEWAY_UPSTREAM_URL、
 //! PC_GATEWAY_UPSTREAM_API_KEY、PC_GATEWAY_UPSTREAM_PROFILE、
 //! PC_GATEWAY_POLICY_VERSION、PC_GATEWAY_MAX_ATTEMPTS、PC_GATEWAY_DEGRADE。
+//! Messages: PC_GATEWAY_UPSTREAM_URL_MESSAGES、PC_GATEWAY_UPSTREAM_PROFILE_MESSAGES、
+//! PC_GATEWAY_UPSTREAM_API_KEY_MESSAGES。
 
 mod authentication;
 mod codex_task_outcome_guidance;
@@ -46,6 +48,56 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
+struct MessagesUpstream {
+    target_url: String,
+    profile: String,
+    api_key: String,
+}
+
+impl MessagesUpstream {
+    fn configure(
+        endpoint: Option<&str>,
+        profile: Option<&str>,
+        key: Option<&str>,
+        client_key_configured: bool,
+    ) -> Result<Option<Self>, &'static str> {
+        let Some(endpoint) = endpoint.filter(|value| !value.is_empty()) else {
+            return Ok(None);
+        };
+        let url = reqwest::Url::parse(endpoint).map_err(|_| "invalid Messages upstream URL")?;
+        let local_http = url.scheme() == "http"
+            && url.host_str().is_some_and(|host| {
+                host.trim_matches(['[', ']'])
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback())
+            });
+        if !(url.scheme() == "https" || local_http)
+            || url.host().is_none()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.port() == Some(0)
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
+            return Err("Messages upstream must be HTTPS or loopback HTTP, without credentials, query, or fragment");
+        }
+        let profile = profile
+            .filter(|value| !value.trim().is_empty() && value.len() <= 128)
+            .ok_or("PC_GATEWAY_UPSTREAM_PROFILE_MESSAGES is required for Messages")?;
+        let key = key
+            .filter(|value| !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_graphic()))
+            .ok_or("PC_GATEWAY_UPSTREAM_API_KEY_MESSAGES is required for Messages")?;
+        if !client_key_configured {
+            return Err("PC_GATEWAY_API_KEY is required for Messages");
+        }
+        Ok(Some(Self {
+            target_url: url.into(),
+            profile: profile.into(),
+            api_key: key.into(),
+        }))
+    }
+}
+
 pub struct AppState {
     /// 单一执行器；线格式渲染器按请求格式传入（同格式进出）。
     pub executor: Arc<Executor<CoreLink, GatewayTransport>>,
@@ -57,6 +109,7 @@ pub struct AppState {
     pub upstream_responses: String,
     pub upstream_chat_api_key: String,
     pub upstream_responses_api_key: String,
+    messages_upstream: Option<MessagesUpstream>,
     pub subscription: Option<pc_gateway_auth::SubscriptionAuth>,
     pub api_key: Option<String>,
     pub degrade: pc_gateway_core::DegradePolicy,
@@ -69,7 +122,7 @@ pub struct AppState {
     pub inject_code: bool,
     /// 过检后同步沉淀对话（默认关）。
     pub sediment: bool,
-    /// 默认内置固定指令，插入 Responses 和 Chat 请求；文件可覆盖，`PC_GATEWAY_STEERING=off` 可关闭。
+    /// 默认内置固定指令，插入 Responses、Chat 和 Messages 请求；文件可覆盖，`PC_GATEWAY_STEERING=off` 可关闭。
     pub steering: Option<String>,
     /// 支持的上游默认保留记忆抽取前缀；`PC_GATEWAY_PREFIX_EXTRACTION=off` 可关闭（#2413）。
     pub prefix_extraction: bool,
@@ -145,6 +198,23 @@ async fn main() {
         std::process::exit(2);
     });
     let subscription_kind = subscription.as_ref().map(|auth| auth.kind());
+    let messages_upstream = if subscription.is_none() {
+        let configured_endpoint = std::env::var("PC_GATEWAY_UPSTREAM_URL_MESSAGES").ok();
+        let configured_profile = std::env::var("PC_GATEWAY_UPSTREAM_PROFILE_MESSAGES").ok();
+        let configured_key = std::env::var("PC_GATEWAY_UPSTREAM_API_KEY_MESSAGES").ok();
+        MessagesUpstream::configure(
+            configured_endpoint.as_deref(),
+            configured_profile.as_deref(),
+            configured_key.as_deref(),
+            api_key.is_some(),
+        )
+        .unwrap_or_else(|reason| {
+            eprintln!("{reason}");
+            std::process::exit(2);
+        })
+    } else {
+        None
+    };
     let (default_chat, default_responses) = subscription_kind
         .map(pc_gateway_auth::Subscription::default_targets)
         .unwrap_or(("http://127.0.0.1:9000/v1/chat/completions", ""));
@@ -313,6 +383,7 @@ async fn main() {
             .unwrap_or_else(|_| "default".into()),
         upstream_chat,
         upstream_responses,
+        messages_upstream,
         subscription,
         upstream_chat_api_key: std::env::var("PC_GATEWAY_UPSTREAM_API_KEY_CHAT")
             .or_else(|_| std::env::var("PC_GATEWAY_UPSTREAM_API_KEY"))
@@ -413,6 +484,7 @@ fn router(state: Arc<AppState>, proxy_state: proxy::ProxyState) -> Router {
             post(ingress::chat_completions),
         )
         .route("/gateway/v1/responses", post(ingress::responses))
+        .route("/gateway/v1/messages", post(ingress::messages))
         .route("/gateway/v1/extract", post(ingress::extract))
         .fallback(proxy::fallback)
         .with_state((state, proxy_state))
@@ -498,5 +570,40 @@ mod injection_default_tests {
     fn unknown_values_never_enable_injection() {
         assert_eq!(injection_mode(Some("true"), true), Injection::Off);
         assert_eq!(injection_mode(Some(""), true), Injection::Off);
+    }
+}
+
+#[cfg(test)]
+mod messages_upstream_tests {
+    use super::MessagesUpstream;
+
+    #[test]
+    fn messages_requires_an_explicit_protected_upstream() {
+        let configure =
+            |url| MessagesUpstream::configure(url, Some("messages"), Some("provider-key"), true);
+        assert!(configure(None).unwrap().is_none());
+        for url in [
+            "https://provider.example/v1/messages",
+            "http://127.0.0.1:9000/v1/messages",
+            "http://[::1]:9000/v1/messages",
+        ] {
+            let upstream = configure(Some(url)).unwrap().unwrap();
+            assert_eq!(upstream.target_url, url);
+            assert_eq!(upstream.profile, "messages");
+        }
+        for url in [
+            "http://provider.example/v1/messages",
+            "ftp://provider.example/v1/messages",
+            "https://user@provider.example/v1/messages",
+            "https://provider.example/v1/messages?key=x",
+            "https://provider.example/v1/messages#fragment",
+            "https://provider.example:0/v1/messages",
+        ] {
+            assert!(configure(Some(url)).is_err(), "{url}");
+        }
+        let url = Some("https://provider.example/v1/messages");
+        assert!(MessagesUpstream::configure(url, None, Some("key"), true).is_err());
+        assert!(MessagesUpstream::configure(url, Some("messages"), None, true).is_err());
+        assert!(MessagesUpstream::configure(url, Some("messages"), Some("key"), false).is_err());
     }
 }
