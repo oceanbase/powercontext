@@ -1,7 +1,7 @@
 # Knowledge-base Dashboard
 
 React and TypeScript sources for the knowledge-base plugin's sandboxed Dashboard page. The Server serves the
-checked-in assets in `plugins/knowledge-base/runtime/ui`; production does not require Node or an extra frontend server.
+checked-in assets in `plugins/knowledge-base/ui`; production does not require Node or an extra frontend server.
 
 From the repository root, with Node 22:
 
@@ -11,7 +11,7 @@ npm run build --prefix plugins/knowledge-base/frontend
 ```
 
 Commit the source, lockfile and rebuilt assets together. The knowledge-base CI job rebuilds and checks for drift.
-Keep `node_modules` under `frontend/` and install only the contents of `runtime/`: the framework hashes the installed plugin directory when loading it.
+Keep `node_modules` under `frontend/` and deploy from a clean checkout: the framework excludes `frontend/` from the plugin version via `.pluginignore`, but a plain copy still puts `node_modules` on disk.
 The build emits a classic script for the opaque-origin iframe, keeps third-party license notices, and checks the
 framework's 5 MiB per-asset limit.
 

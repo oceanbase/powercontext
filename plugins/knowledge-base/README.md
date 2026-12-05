@@ -8,21 +8,25 @@ A knowledge base is a core Scope; spaces and their membership/defaults live only
 - [Design RFC #2570](https://github.com/oceanbase/powercontext/pull/2570)
 
 All commands run from the repository root. Rebuild the Dashboard first only if you changed `frontend/`; the checked-in
-assets under `runtime/ui/` are normally used as-is:
+assets under `ui/` are normally used as-is:
 
 ```bash
 npm ci --prefix plugins/knowledge-base/frontend
 npm run build --prefix plugins/knowledge-base/frontend
 ```
 
-Then copy the **contents** of `runtime/` into a directory named `knowledge-base` in the configured Server plugin directory.
-Copying the `runtime` directory itself would give the plugin the wrong identity:
+Then copy the **whole plugin directory** to the configured Server plugin directory, keeping its name `knowledge-base`:
 
 ```bash
 : "${POWERCONTEXT_SERVER_PLUGINS_DIR:?Set this to the Server plugin directory}"
-mkdir -p "$POWERCONTEXT_SERVER_PLUGINS_DIR/knowledge-base"
-cp -R plugins/knowledge-base/runtime/. "$POWERCONTEXT_SERVER_PLUGINS_DIR/knowledge-base/"
+mkdir -p "$POWERCONTEXT_SERVER_PLUGINS_DIR"
+cp -R plugins/knowledge-base "$POWERCONTEXT_SERVER_PLUGINS_DIR/knowledge-base"
 ```
+
+`.pluginignore` keeps `frontend/` out of discovery, fingerprinting and the runtime snapshot. `cp -R` still copies those
+files to disk; deploy from a clean checkout, or exclude `node_modules` while copying (for example with
+`rsync -a --exclude node_modules`).
+
 Install `powercontext[server,knowledge-base]` into the same environment used by Server and Workers. The plugin is
 copy-installed rather than automatically enabled by installing the Python extra.
 

@@ -1978,9 +1978,9 @@ jobs:
       - name: Build and verify plugin Dashboard assets
         run: |
           npm run build --prefix plugins/knowledge-base/frontend
-          git diff --exit-code -- plugins/knowledge-base/runtime/ui
+          git diff --exit-code -- plugins/knowledge-base/ui
       - name: Check plugin types with its optional dependencies
-        run: uv run --no-sync ty check --no-force-exclude plugins/knowledge-base/runtime
+        run: uv run --no-sync ty check --no-force-exclude plugins/knowledge-base
       - name: Set up browser for plugin navigation regressions
         uses: ./.github/actions/setup-playwright
       - name: Exercise Server, Worker, revision lifecycle and real OCR

@@ -38,7 +38,7 @@ def main() -> int:
     import_root = next(
         (
             candidate
-            for candidate in (plugin_root / "runtime", plugin_root)
+            for candidate in (plugin_root, plugin_root / "runtime")
             if (candidate / "pc_knowledge_base").is_dir()
         ),
         None,
