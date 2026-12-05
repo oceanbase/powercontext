@@ -10143,9 +10143,36 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                         "nullable": True,
                     },
                     "target_source_through": {"type": "integer", "minimum": 0.0},
-                    "attempts": {"type": "integer", "minimum": 0.0},
-                    "requests": {"type": "integer", "minimum": 0.0},
-                    "tokens": {"type": "integer", "minimum": 0.0},
+                    "attempts": {
+                        "type": "integer",
+                        "minimum": 0.0,
+                        "description": "Recorded attempts, or null when this block does not record attempt usage.",
+                        "nullable": True,
+                    },
+                    "requests": {
+                        "type": "integer",
+                        "minimum": 0.0,
+                        "description": "Recorded "
+                        "model "
+                        "requests, "
+                        "or "
+                        "null "
+                        "when "
+                        "this "
+                        "block "
+                        "does "
+                        "not "
+                        "record "
+                        "request "
+                        "usage.",
+                        "nullable": True,
+                    },
+                    "tokens": {
+                        "type": "integer",
+                        "minimum": 0.0,
+                        "description": "Recorded model tokens, or null when this block does not record token usage.",
+                        "nullable": True,
+                    },
                     "block_id": {"type": "string", "nullable": True},
                     "blocked_at": {"type": "string", "format": "date-time", "nullable": True},
                     "persisted": {"type": "boolean"},

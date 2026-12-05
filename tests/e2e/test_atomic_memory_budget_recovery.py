@@ -658,6 +658,7 @@ def test_http_recovery_requires_scope_admin_and_reports_the_exact_block(tmp_path
     import httpx
 
     from powercontext.builtin.authz.composition import open_builtin_access_control
+    from powercontext.server.dashboard.routes import router as dashboard_router
     from powercontext.server.factory import create_server_app
     from powercontext.server.settings import AccessControlConfig, McpConfig, MetricsConfig, ServerSettings
     from tests.e2e.server_storage import prepare_server_database
@@ -684,6 +685,7 @@ def test_http_recovery_requires_scope_admin_and_reports_the_exact_block(tmp_path
                 access_control=access,
                 candidate_pipeline=atomic_memory_pipeline(_Extractor()),
             )
+            app.include_router(dashboard_router, prefix="/dashboard")
             async with (
                 app.router.lifespan_context(app),
                 httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client,
@@ -700,6 +702,39 @@ def test_http_recovery_requires_scope_admin_and_reports_the_exact_block(tmp_path
                 assert observed.status_code == 200, observed.text
                 block = observed.json()["block"]
                 assert block["estimated_input_tokens"] > block["effective_budget"] == 4000
+                for family in ("atomic-memory", "memory"):
+                    shared = await client.get(f"/v1/scopes/{scope}/processing-status", params={"family": family})
+                    assert shared.status_code == 200, shared.text
+                    status = shared.json()
+                    assert status["state"] == "blocked"
+                    assert status["block"]["block_id"] == block["block_id"]
+                    assert status["block"]["persisted"] is True
+                    assert {key: status["block"][key] for key in ("attempts", "requests", "tokens")} == {
+                        "attempts": None,
+                        "requests": None,
+                        "tokens": None,
+                    }
+                    assert status["availability"]["block"] == "available"
+                    evidence = status["evidence"]["block"]
+                    assert evidence["origin"] == "retained_block" and evidence["durability"] == "durable"
+                    assert evidence["scope_id"] == scope and evidence["binding"] == SOURCE_WINDOW_TRIGGER_NAME
+                    assert evidence["observed_at"] == block["blocked_at"]
+                    assert status["progress"]["source_cursor"] == 0
+                    assert "用户要求完整保留证据" not in shared.text
+                for language, usage in (
+                    ("en", "Recorded usage: Unavailable attempts; Unavailable requests; Unavailable tokens."),
+                    ("zh", "已记录用量：尝试 不可用；请求 不可用；token 不可用。"),  # noqa: RUF001 - localized punctuation
+                ):
+                    panel = await client.get(
+                        "/dashboard/artifact-processing-status",
+                        params={"scope": scope, "family": "atomic-memory", "lang": language},
+                    )
+                    assert panel.status_code == 200, panel.text
+                    assert usage in panel.text and "None" not in panel.text
+                    assert "用户要求完整保留证据" not in panel.text
+                assert (
+                    await client.post("/v1/atomic-memory/processing/status", json={"scope_id": scope})
+                ).json() == observed.json()
                 payload = {"scope_id": scope, "block_id": block["block_id"]}
                 for name, role in [
                     ("reader", "scope.viewer"),
@@ -741,6 +776,10 @@ def test_http_recovery_requires_scope_admin_and_reports_the_exact_block(tmp_path
                 assert (await client.post("/v1/atomic-memory/processing/status", json={"scope_id": scope})).json()[
                     "block"
                 ] is None
+                shared = await client.get(f"/v1/scopes/{scope}/processing-status", params={"family": "atomic-memory"})
+                assert shared.status_code == 200, shared.text
+                assert shared.json()["block"] is None and shared.json()["availability"]["block"] == "available"
+                assert "block" not in shared.json()["evidence"]
 
     asyncio.run(scenario())
 

@@ -76,8 +76,8 @@ PR and publication CI use the same reusable workflow, `upgrade-release.yml`:
    distribution snapshot can reach PyPI or GitHub Release assets. `upgrade-required` still blocks publication.
 
 Main and Release automatically require all 12 configurations, including embedded seekDB `full-server-code`
-and `full-server-vector-code`. The project requires `pylibseekdb>=1.4.0.post2,<2`, and `uv.lock` pins
-`1.4.0.post2`, which contains the recovered-transaction lock fix from seekdb#1499.
+and `full-server-vector-code`. The project requires exactly `pylibseekdb==1.4.0.post2`, and `uv.lock` pins
+the same version, which contains the recovered-transaction lock fix from seekdb#1499.
 Both `full` (the default) and `automatic` select the complete matrix.
 
 For focused diagnostics, Actions → Main → Run workflow still accepts `upgrade_selection=seekdb-code`

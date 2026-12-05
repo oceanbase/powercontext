@@ -1359,9 +1359,18 @@ class ArtifactProcessingBlock(BaseModel):
         Field(description="Inclusive end of the Source window used for budget accounting, when recorded.", ge=0),
     ]
     target_source_through: Annotated[StrictInt, Field(ge=0)]
-    attempts: Annotated[StrictInt, Field(ge=0)]
-    requests: Annotated[StrictInt, Field(ge=0)]
-    tokens: Annotated[StrictInt, Field(ge=0)]
+    attempts: Annotated[
+        StrictInt | None,
+        Field(description="Recorded attempts, or null when this block does not record attempt usage.", ge=0),
+    ]
+    requests: Annotated[
+        StrictInt | None,
+        Field(description="Recorded model requests, or null when this block does not record request usage.", ge=0),
+    ]
+    tokens: Annotated[
+        StrictInt | None,
+        Field(description="Recorded model tokens, or null when this block does not record token usage.", ge=0),
+    ]
     block_id: Annotated[StrictStr | None, Field(...)]
     blocked_at: Annotated[AwareDatetime | None, Field(...)]
     persisted: StrictBool

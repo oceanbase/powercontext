@@ -9180,12 +9180,18 @@ components:
         attempts:
           type: integer
           minimum: 0
+          nullable: true
+          description: Recorded attempts, or null when this block does not record attempt usage.
         requests:
           type: integer
           minimum: 0
+          nullable: true
+          description: Recorded model requests, or null when this block does not record request usage.
         tokens:
           type: integer
           minimum: 0
+          nullable: true
+          description: Recorded model tokens, or null when this block does not record token usage.
         block_id:
           type: string
           nullable: true

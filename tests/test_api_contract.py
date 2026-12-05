@@ -27,6 +27,7 @@ from powercontext.http import (
     ActivateHandoffRequest,
     ApproveCandidateRequest,
     ArtifactCreated,
+    ArtifactProcessingBlock,
     ArtifactReference,
     ArtifactRevision,
     BootstrapContext,
@@ -1228,3 +1229,27 @@ def test_gateway_lifecycle_error_keeps_stop_decision_separate_from_sending_facts
         GatewayLifecycleError.model_validate({"decision": "allow", "model_send": "no_send"})
     with pytest.raises(ValidationError):
         GatewayLifecycleError.model_validate({"decision": "deadline_exceeded"})
+
+
+@pytest.mark.parametrize("counters", [(None, None, None), (0, 0, 0), (3, 4, 120), (None, 0, 9)])
+def test_processing_block_counters_distinguish_unavailable_from_zero(counters):
+    payload = {
+        "reason": "input_budget_exceeded",
+        "stage": "generation",
+        "source_after": 0,
+        "source_through": 1,
+        "budget_source_through": None,
+        "target_source_through": 1,
+        **dict(zip(("attempts", "requests", "tokens"), counters, strict=True)),
+        "block_id": "block-1",
+        "blocked_at": "2026-01-01T00:00:00Z",
+        "persisted": True,
+    }
+    result = ArtifactProcessingBlock.model_validate(payload)
+    assert (result.attempts, result.requests, result.tokens) == counters
+    for field in ("attempts", "requests", "tokens"):
+        missing = {key: value for key, value in payload.items() if key != field}
+        with pytest.raises(ValidationError):
+            ArtifactProcessingBlock.model_validate(missing)
+        with pytest.raises(ValidationError):
+            ArtifactProcessingBlock.model_validate({**payload, field: -1})

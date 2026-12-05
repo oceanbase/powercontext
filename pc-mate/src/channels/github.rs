@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
 use crate::config::{GithubConfig, GithubWriteMode, Settings};
-use crate::model::{is_human_login, short_hash, Trigger};
+use crate::domain::{is_human_login, short_hash, InboundEvent};
 use crate::util::{parse_time, truncate_chars};
 
 #[derive(Clone)]
@@ -56,7 +56,7 @@ struct CachedToken {
 
 #[derive(Debug, Clone)]
 pub struct GithubPoll {
-    pub triggers: Vec<Trigger>,
+    pub triggers: Vec<InboundEvent>,
     pub own_login: String,
     pub cursors: BTreeMap<u64, CommentCursor>,
 }
@@ -167,7 +167,7 @@ fn trigger_from_issue(
     ignored: &BTreeSet<String>,
     allowed: &BTreeSet<String>,
     own_login: &str,
-) -> Option<Trigger> {
+) -> Option<InboundEvent> {
     if !issue_is_eligible(issue, ignored, allowed, own_login) {
         return None;
     }
@@ -233,7 +233,7 @@ fn trigger_from_issue(
         },
         |comment| comment.created_at.clone(),
     );
-    Some(Trigger::github(
+    Some(InboundEvent::github(
         repository,
         issue.number,
         &issue.title,
@@ -849,7 +849,7 @@ mod tests {
         assert_eq!(
             next.triggers
                 .iter()
-                .map(Trigger::command_text)
+                .map(InboundEvent::command_text)
                 .collect::<Vec<_>>(),
             ["confirm-resolved", "follow-up"]
         );
@@ -991,8 +991,8 @@ mod tests {
         assert_eq!(trigger.message.as_deref(), Some("确认写入 act_1 deadbeef"));
         assert_eq!(trigger.command_text(), "确认写入 act_1 deadbeef");
         // The assembled context still buries the command under a `Latest comment by` header.
-        assert!(crate::outbox::parse_approval(&trigger.text).is_none());
-        let approval = crate::outbox::parse_approval(trigger.command_text()).unwrap();
+        assert!(crate::approvals::parse_approval(&trigger.text).is_none());
+        let approval = crate::approvals::parse_approval(trigger.command_text()).unwrap();
         assert_eq!(approval.action_id, "act_1");
     }
 

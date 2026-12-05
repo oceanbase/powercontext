@@ -4069,9 +4069,12 @@ export interface components {
             /** @description Inclusive end of the Source window used for budget accounting, when recorded. */
             budget_source_through: number | null;
             target_source_through: number;
-            attempts: number;
-            requests: number;
-            tokens: number;
+            /** @description Recorded attempts, or null when this block does not record attempt usage. */
+            attempts: number | null;
+            /** @description Recorded model requests, or null when this block does not record request usage. */
+            requests: number | null;
+            /** @description Recorded model tokens, or null when this block does not record token usage. */
+            tokens: number | null;
             block_id: string | null;
             /** Format: date-time */
             blocked_at: string | null;
