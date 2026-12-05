@@ -373,7 +373,9 @@ def dsh_homes(tmp_path, monkeypatch, setup_boundary, server_checks):
     plugin, run, inspect = setup_boundary
     inspect.return_value = {"memoryProtocol": "atomic-artifact-v1"}
     monkeypatch.setattr(dsh_pet, "read_dsh_settings", inspect)
+    # The default home must stay under tmp_path; Windows resolves it from USERPROFILE and ignores HOME.
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.delenv("DSH_HOME")
 
     def manifest(profile: str) -> Path:

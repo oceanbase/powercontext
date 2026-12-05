@@ -64,7 +64,9 @@ def client_config(tmp_path: Path, monkeypatch) -> Path:
     monkeypatch.setenv("OPENCODE_CONFIG_DIR", str(tmp_path / "opencode"))
     monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "pi"))
     # A saved DSH record without a home belongs to the default ~/.dsh; tests use that home under tmp_path.
+    # Windows resolves the home from USERPROFILE and ignores HOME.
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     # Removal consults OpenCode whenever its CLI is on PATH; tests that use OpenCode fake the CLI themselves.
     monkeypatch.setattr("powercontext.cli.opencode.which", lambda _name: None)
     monkeypatch.chdir(tmp_path)
