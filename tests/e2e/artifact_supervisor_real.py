@@ -27,6 +27,7 @@ import json
 import logging
 import tempfile
 import time
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, Literal, cast
 from uuid import uuid4
@@ -90,9 +91,11 @@ class AcceptanceFailure(RuntimeError):
 
 
 class FailureCapture(logging.Handler):
-    def __init__(self):
+    def __init__(self, directory: Path, started: float):
         super().__init__()
         self.failures: list[dict[str, str]] = []
+        self.directory = directory
+        self.started = started
 
     def emit(self, record):
         if record.levelno >= logging.ERROR and "artifact_processing" in record.name:
@@ -104,6 +107,26 @@ class FailureCapture(logging.Handler):
                 "stage": str(getattr(record, "stage", "unknown")),
                 "family": str(getattr(record, "family", "unknown")),
             })
+            # Persist classification before a CLI timeout can discard the final report.
+            # The report retains its existing shape; the live file excludes tracebacks and messages.
+            _record_phase(
+                self.directory,
+                self.started,
+                "worker_failed",
+                **{key: value for key, value in self.failures[-1].items() if key != "traceback"},
+            )
+
+
+def _record_phase(directory: Path, started: float, phase: str, **details: Any) -> None:
+    """Keep content-free progress available when the invoking test kills the CLI."""
+    with suppress(OSError):
+        logs = directory / "logs"
+        logs.mkdir(parents=True, exist_ok=True)
+        with (logs / "supervisor-phases.jsonl").open("a", encoding="utf-8") as output:
+            output.write(
+                json.dumps({"phase": phase, "elapsed_seconds": round(time.monotonic() - started, 2), **details})
+            )
+            output.write("\n")
 
 
 def _database(config):
@@ -381,6 +404,8 @@ async def run_acceptance(  # noqa: C901 - one bounded end-to-end acceptance life
     """Recover accepted work after reopening, then acknowledge a fresh NOOP."""
 
     await asyncio.to_thread(directory.mkdir, parents=True, exist_ok=True)
+    progress_started = time.monotonic()
+    _record_phase(directory, progress_started, "preparing", resume=resume)
     inference = settings.inference
     if inference.generation_model is None or inference.generation_model == "test":
         raise AcceptanceFailure("real-generation-required")
@@ -422,11 +447,13 @@ async def run_acceptance(  # noqa: C901 - one bounded end-to-end acceptance life
     scope, initial_state = await _prepare_scope(
         database, config, resume=resume, custom_prompts=custom_prompts, automatic_profile=automatic_profile
     )
-    captured = FailureCapture()
+    _record_phase(directory, progress_started, "prepared")
+    captured = FailureCapture(directory, progress_started)
     logger = logging.getLogger("powercontext.builtin.runtime.artifact_processing")
     logger.addHandler(captured)
     started = time.monotonic()
     intent_states: dict[str, dict[str, int]] = {}
+    previous_intent_states: dict[str, dict[str, int]] | None = None
     automatic_evidence: dict[str, Any] = {}
     completed_scans: dict[int, str] = {}
     required_scan_generation = initial_state["profile_scan_generation"] + (2 if resume else 3)
@@ -442,6 +469,7 @@ async def run_acceptance(  # noqa: C901 - one bounded end-to-end acceptance life
         return error
 
     try:
+        _record_phase(directory, progress_started, "opening_runtime")
         async with open_builtin_runtime(config, worker_security=security) as runtime:
             contexts = cast(RelationalContexts, runtime._provider)
             supervisor = runtime.artifact_processing_supervisor
@@ -464,6 +492,9 @@ async def run_acceptance(  # noqa: C901 - one bounded end-to-end acceptance life
                     for family, row in zip(BINDINGS, rows, strict=True)
                     if row is not None
                 }
+                if intent_states != previous_intent_states:
+                    _record_phase(directory, progress_started, "waiting_for_work", intent_generations=intent_states)
+                    previous_intent_states = intent_states
                 scans_complete = True
                 if automatic_profile:
                     automatic_evidence = await _automatic_profile_state(contexts, supervisor)
@@ -478,6 +509,7 @@ async def run_acceptance(  # noqa: C901 - one bounded end-to-end acceptance life
                 if asyncio.get_running_loop().time() >= deadline:
                     raise failed("accepted-work-timeout")
                 await asyncio.sleep(0.25)
+            _record_phase(directory, progress_started, "validating_work")
             async with contexts.database.transaction() as connection:
                 artifact_rows = (
                     await connection.execute(
@@ -528,6 +560,7 @@ async def run_acceptance(  # noqa: C901 - one bounded end-to-end acceptance life
                 raise failed("domain-cursor-contract-failed")
             # Already pending Profile review is a successful invocation without
             # generating another Candidate or consuming its Source window.
+            _record_phase(directory, progress_started, "requesting_profile_noop")
             async with contexts.database.transaction() as connection:
                 request = await ArtifactProcessingIntentRepository().request(
                     connection, scope, PROFILE_SOURCE_WINDOW_BINDING
@@ -547,7 +580,9 @@ async def run_acceptance(  # noqa: C901 - one bounded end-to-end acceptance life
             # an independent best-effort write. Flush accepted records before
             # reading the evidence table so a loaded runner cannot report usage as
             # missing merely because the recorder has not completed its write yet.
+            _record_phase(directory, progress_started, "flushing_usage")
             await contexts.flush_model_usage()
+            _record_phase(directory, progress_started, "validating_evidence")
             async with contexts.database.transaction() as connection:
                 review_count = await connection.scalar(
                     select(func.count())
@@ -599,6 +634,7 @@ async def run_acceptance(  # noqa: C901 - one bounded end-to-end acceptance life
             ):
                 raise failed("real-model-usage-evidence-missing")
             prompt_evidence = await _custom_prompt_evidence(contexts, scope) if custom_prompts else {}
+            _record_phase(directory, progress_started, "searching_topics")
             search = await runtime.topic_memory.for_scope(scope).search(
                 SearchTopicMemoryRequest(query="strict configuration validation release engineering", limit=10)
             )
@@ -609,7 +645,7 @@ async def run_acceptance(  # noqa: C901 - one bounded end-to-end acceptance life
                 or any(hit.artifact_ref.artifact_id not in expected_ids for hit in search.hits)
             ):
                 raise failed("real-hybrid-vector-retrieval-failed")
-            return {
+            report = {
                 "status": "PASS",
                 "backend": backend,
                 "mode": mode,
@@ -643,6 +679,9 @@ async def run_acceptance(  # noqa: C901 - one bounded end-to-end acceptance life
                 "recovered_worker_failures": len(captured.failures),
                 "elapsed_seconds": round(time.monotonic() - started, 2),
             }
+            _record_phase(directory, progress_started, "closing_runtime")
+        _record_phase(directory, progress_started, "runtime_closed")
+        return report
     finally:
         logger.removeHandler(captured)
 
