@@ -163,10 +163,13 @@ uv run --frozen --quiet --project "$PLUGIN_ROOT" python "$PLUGIN_ROOT/scripts/sc
 
 `$PLUGIN_ROOT` is the installed Codex plugin root, the same value the hooks use. In an ordinary terminal, replace it
 with that directory, such as `powercontext/powercontext/<version>` in the plugin cache or
-`integrations/codex/plugins/powercontext` in this repository. The command stores a binding with
-`integration=codex` and `kind=workspace`. Its external id is the SHA-256 of the Git root path. It does not create a
-Scope, and it does not derive a `scope_id` from the path, remote, or branch. Run the script again without
-`--bind-scope` to print the Scope resolved for that directory. `--clear-scope` removes only that workspace binding.
+`integrations/codex/plugins/powercontext` in this repository. The command stores a cross-host workspace binding with
+`integration=shared` and `kind=workspace` (resolved ahead of any legacy `integration=codex` binding), so binding a
+checkout once applies across every PowerContext host on the machine. Its external id is the SHA-256 of the real Git
+root path. It does not create a Scope, and it does not derive a `scope_id` from the path, remote, or branch. Run the
+script again without `--bind-scope` to print the Scope resolved for that directory, or pass `--diagnose` to inspect
+which binding key matched. `--clear-scope` removes both the shared workspace binding and Codex's legacy workspace
+binding for that checkout.
 
 `POWERCONTEXT_CODEX_SCOPE_ID` still takes precedence. A Session that already started keeps the Session binding written
 at startup. A new Session in that Git root uses the workspace binding when no explicit variable and no earlier Session

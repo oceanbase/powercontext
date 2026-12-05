@@ -16,7 +16,7 @@
 
 import { parseArgs } from 'node:util'
 import { queryObservations } from '../shared/observations.mjs'
-import { resolveScope } from '../shared/scope.mjs'
+import { isScopeId, resolveScope } from '../shared/scope.mjs'
 import { loadSettings } from '../shared/settings.mjs'
 import { failureCode, HOOK_BUDGET_MS, request } from '../shared/transport.mjs'
 
@@ -43,8 +43,27 @@ try {
   let scope
   try {
     scope = await resolveScope(input, settings, signal)
+    let matchedKey = settings.explicitScopeId ? 'explicit' : 'default'
+    if (!settings.explicitScopeId && !settings.remoteWorkspace) {
+      for (const candidate of scope.keys) {
+        try {
+          const single = await request(settings, 'POST', '/v1/scope-bindings/resolve', {
+            explicit_scope_id: null, binding_keys: [candidate], allow_default: false,
+          }, signal)
+          if (single.status === 200 && isScopeId(single.body.scope_id)) {
+            matchedKey = `${candidate.integration}:${candidate.kind}`
+            break
+          }
+        } catch (error) {
+          if (error?.message === 'http_404') continue
+          matchedKey = undefined
+          break
+        }
+      }
+    }
     checks.scope_probe = { status: 'ok', code: 'resolved', scope_id: scope.scopeId,
-      session_key_used: scope.keys.some(key => key.kind === 'session') }
+      session_key_used: scope.keys.some(key => key.kind === 'session'),
+      ...(matchedKey ? { matched_key: matchedKey } : {}) }
   } catch (error) { checks.scope_probe = { status: 'failed', code: failureCode(error) } }
   if (values.prepare && scope) {
     try {

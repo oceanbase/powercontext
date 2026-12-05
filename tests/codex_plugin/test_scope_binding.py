@@ -35,7 +35,12 @@ from fastmcp import Client
 from powercontext.http._generated import operations as generated_operations
 from powercontext.server.app import create_app
 from powercontext.server.mcp import create_mcp_server
-from tests.git_worktree_support import ScopeBindings, check_worktree_fallback, make_git_layout
+from tests.git_worktree_support import (
+    ScopeBindings,
+    check_shared_workspace_precedence,
+    check_worktree_fallback,
+    make_git_layout,
+)
 
 
 def _operations_with_scope_mode(scope_mode: str) -> frozenset[str]:
@@ -646,7 +651,7 @@ def test_bind_scope_puts_the_codex_workspace_key(
 
     assert bound == "scp_project_a"
     assert requests == [("/v1/scope-bindings", {"key": key, "scope_id": "scp_project_a"}, "PUT")]
-    assert key["integration"] == "codex"
+    assert key["integration"] == "shared"
     assert key["kind"] == "workspace"
     assert key["external_id"] != str(tmp_path)
 
@@ -680,16 +685,29 @@ def test_a_linked_worktree_resolves_to_its_checkouts_binding_until_it_has_its_ow
         bind=lambda cwd, scope_id: scope_binding_client.bind_scope(host, str(cwd), scope_id, **options),
         clear=lambda cwd: scope_binding_client.clear_scope_binding(host, str(cwd), **options),
     )
-    # The first workspace key is still the hash of the resolved Git top level, so existing bindings keep matching.
+    worktree_id = hashlib.sha256(os.fsencode(layout.worktree)).hexdigest()
+    checkout_id = hashlib.sha256(os.fsencode(layout.checkout)).hexdigest()
     keys = scope_binding_client.binding_keys(host, str(layout.worktree_sub), session_id="session-a")
-    assert [key["external_id"] for key in keys] == [
-        "session-a",
-        hashlib.sha256(os.fsencode(layout.worktree)).hexdigest(),
-        hashlib.sha256(os.fsencode(layout.checkout)).hexdigest(),
+    assert keys == [
+        {"integration": host.integration, "kind": "session", "external_id": "session-a"},
+        {"integration": "shared", "kind": "workspace", "external_id": worktree_id},
+        {"integration": host.integration, "kind": "workspace", "external_id": worktree_id},
+        {"integration": "shared", "kind": "workspace", "external_id": checkout_id},
+        {"integration": host.integration, "kind": "workspace", "external_id": checkout_id},
     ]
     assert scope_binding_client.binding_keys(host, str(layout.checkout_sub), session_id=None) == [
-        {"integration": host.integration, "kind": "workspace", "external_id": keys[2]["external_id"]}
+        {"integration": "shared", "kind": "workspace", "external_id": checkout_id},
+        {"integration": host.integration, "kind": "workspace", "external_id": checkout_id},
     ]
+    bindings.scopes.clear()
+    check_shared_workspace_precedence(
+        bindings=bindings,
+        checkout=layout.checkout_sub,
+        legacy_key={"integration": host.integration, "kind": "workspace", "external_id": checkout_id},
+        resolve=lambda cwd: scope_binding_client.resolve_scope_id(host, str(cwd), session_id=None, **options),
+        bind=lambda cwd, scope_id: scope_binding_client.bind_scope(host, str(cwd), scope_id, **options),
+        clear=lambda cwd: scope_binding_client.clear_scope_binding(host, str(cwd), **options),
+    )
 
 
 def test_bind_scope_rejects_a_different_server_scope(
@@ -710,7 +728,7 @@ def test_bind_scope_rejects_a_different_server_scope(
         )
 
 
-def test_clear_scope_binding_removes_only_the_workspace_key(
+def test_clear_scope_binding_removes_shared_and_host_workspace_keys(
     scope_module: ModuleType,
     scope_binding_client: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
@@ -720,7 +738,7 @@ def test_clear_scope_binding_removes_only_the_workspace_key(
 
     def request(path, payload, *, host, settings, deadline, method="POST"):
         requests.append((path, payload))
-        return {"cleared": True}
+        return {"cleared": payload["key"]["integration"] == "codex"}
 
     monkeypatch.setattr(scope_binding_client, "_request_json", request)
     settings = scope_module.CodexPluginSettings().scope_binding_settings()
@@ -728,10 +746,44 @@ def test_clear_scope_binding_removes_only_the_workspace_key(
     cleared = scope_binding_client.clear_scope_binding(
         scope_module.CODEX, str(tmp_path), settings=settings, deadline=float("inf")
     )
-    key = scope_binding_client.workspace_binding_key(scope_module.CODEX, str(tmp_path))
+    shared_key = scope_binding_client.workspace_binding_key(scope_module.CODEX, str(tmp_path))
+    legacy_key = {"integration": "codex", "kind": "workspace", "external_id": shared_key["external_id"]}
 
     assert cleared is True
-    assert requests == [("/v1/scope-bindings/clear", {"key": key})]
+    assert requests == [
+        ("/v1/scope-bindings/clear", {"key": shared_key}),
+        ("/v1/scope-bindings/clear", {"key": legacy_key}),
+    ]
+
+
+def test_diagnose_scope_binding_identifies_the_matching_key(
+    scope_module: ModuleType,
+    scope_binding_client: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    shared_key = scope_binding_client.workspace_binding_key(scope_module.CODEX, str(tmp_path))
+    legacy_key = {"integration": "codex", "kind": "workspace", "external_id": shared_key["external_id"]}
+
+    def request(path, payload, *, host, settings, deadline, method="POST"):
+        keys = payload["binding_keys"]
+        if keys == [legacy_key]:
+            return {"scope_id": "scp_legacy"}
+        if not payload.get("allow_default", True):
+            raise scope_binding_client.ScopeBindingStatusError(404, path, "scope_not_found")
+        return {"scope_id": "scp_default"}
+
+    monkeypatch.setattr(scope_binding_client, "_request_json", request)
+    settings = scope_module.CodexPluginSettings().scope_binding_settings()
+
+    report = scope_binding_client.diagnose_scope_binding(
+        scope_module.CODEX, str(tmp_path), session_id=None, settings=settings, deadline=float("inf")
+    )
+    assert report == {
+        "scope_id": "scp_legacy",
+        "source": "binding",
+        "matched_key": legacy_key,
+    }
 
 
 def test_cli_bind_scope_prints_the_bound_scope_id(

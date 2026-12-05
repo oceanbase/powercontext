@@ -16,7 +16,7 @@
 import { createHash } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { tool } from "@opencode-ai/plugin";
-import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { execFile } from "node:child_process";
@@ -2497,6 +2497,7 @@ function boundedRecallQuery(prompt) {
 
 //#endregion
 //#region src/git-worktree.ts
+const SHARED_WORKSPACE_INTEGRATION = "shared";
 const GIT_ARGUMENTS = [
 	"rev-parse",
 	"--show-toplevel",
@@ -2523,28 +2524,89 @@ const runGit = promisify(execFile);
 * directory falls back to the parent of that directory, since Git records no other main worktree. A second path that
 * is the same directory as `directory` is left out. Both Git calls together stay within `timeout`.
 */
-async function workspacePaths(directory, gitRoot, timeout) {
+/** Normalize Windows extended-length prefixes and drive-letter casing so Python and Node.js hash identical paths. */
+function normalizeWindowsRealPath(value, win32) {
+	if (!(win32 === void 0 ? process.platform === "win32" : win32)) return value;
+	let resolved = value;
+	if (resolved.slice(0, 8).toUpperCase() === "\\\\?\\UNC\\") resolved = "\\\\" + resolved.slice(8);
+	else if (resolved.slice(0, 4) === "\\\\?\\" && /^[A-Za-z]:/u.test(resolved.slice(4, 6))) resolved = resolved.slice(4);
+	if (/^[a-z]:/u.test(resolved)) resolved = resolved.slice(0, 1).toUpperCase() + resolved.slice(1);
+	return resolved;
+}
+/** Return the OS-canonical real path of an existing `directory`, or `undefined` when unavailable. */
+function realWorkspacePath(directory) {
+	if (!directory) return void 0;
+	let expanded = directory;
+	if (expanded === "~" || expanded.startsWith("~/") || expanded.startsWith("~\\")) {
+		const home = homedir();
+		expanded = expanded === "~" ? home : join(home, expanded.slice(2));
+	}
+	const input = isAbsolute(expanded) ? expanded : process.cwd() + sep + expanded;
+	try {
+		const resolved = realpathSync.native(input);
+		if (!statSync(resolved).isDirectory()) return void 0;
+		return normalizeWindowsRealPath(resolved);
+	} catch {
+		return;
+	}
+}
+/** Return the lowercase hex SHA-256 of the UTF-8 canonical real path of an existing `directory`. */
+function workspaceIdentity(directory) {
+	const canonical = realWorkspacePath(directory);
+	if (canonical === void 0) return void 0;
+	if (/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(canonical)) return void 0;
+	return createHash("sha256").update(canonical, "utf8").digest("hex");
+}
+function guardedGitTop(directory, top) {
+	if (!top) return "";
+	const topReal = realWorkspacePath(top);
+	if (topReal === void 0) return "";
+	if (topReal !== realWorkspacePath(directory) && (dirname(topReal) === topReal || topReal === realWorkspacePath(homedir()))) return "";
+	return top;
+}
+/**
+* Return `[sharedRoot, hostPath]` pairs for `directory` and, in a linked worktree, its main checkout.
+*
+* `sharedRoot` is always the Git top level inside a work tree (unless guarded by home/filesystem-root rules), or
+* `directory` outside Git. When the shared guard blocks Git root climbing in a linked worktree, the main-checkout
+* fallback still preserves `hostPath` with an empty `sharedRoot`. `hostPath` preserves the host's legacy rule from
+* the same Git invocation, and is omitted when the main-checkout counterpart is unavailable or links back to
+* `directory`.
+*/
+async function workspaceLocations(directory, gitRoot, timeout) {
 	const deadline = Date.now() + timeout;
-	const [top = "", gitDir = "", common = ""] = gitPaths(await gitOutput([
-		"-C",
-		directory,
-		...GIT_ARGUMENTS
-	], timeout));
-	const first = gitRoot && top ? top : directory;
-	const main = mainPath(directory, top, gitDir, common, gitRoot);
-	if (main === void 0) return [first];
-	return (await gitOutput([
-		"-C",
-		directory,
+	const [rawTop = "", gitDir = "", common = ""] = gitPaths(await gitOutput(directory, GIT_ARGUMENTS, timeout));
+	const top = guardedGitTop(directory, rawTop);
+	const sharedOwn = top || directory;
+	const hostOwn = gitRoot ? rawTop || directory : directory;
+	if (!rawTop) return [[sharedOwn, hostOwn]];
+	const mainRoot = mainWorktreeRoot(rawTop, gitDir, common);
+	if (mainRoot === void 0) return [[sharedOwn, hostOwn]];
+	if ((await gitOutput(directory, [
 		"--git-dir",
 		common,
 		...BARE_ARGUMENTS
-	], deadline - Date.now())).trim() === "false" ? [first, main] : [first];
+	], deadline - Date.now())).trim() !== "false") return [[sharedOwn, hostOwn]];
+	const hostMain = gitRoot ? mainRoot : mainWorktreeSubdir(directory, rawTop, mainRoot);
+	if (!top) return hostMain === void 0 ? [[sharedOwn, hostOwn]] : [[sharedOwn, hostOwn], ["", hostMain]];
+	return hostMain === void 0 ? [[sharedOwn, hostOwn], [mainRoot]] : [[sharedOwn, hostOwn], [mainRoot, hostMain]];
 }
-async function gitOutput(args, timeout) {
-	if (timeout <= 0) return "";
+function existingDirectory(directory) {
+	if (!directory) return false;
 	try {
-		return (await runGit("git", args, {
+		return statSync(directory, { throwIfNoEntry: false })?.isDirectory() === true;
+	} catch {
+		return false;
+	}
+}
+async function gitOutput(directory, args, timeout) {
+	if (timeout <= 0 || !existingDirectory(directory)) return "";
+	try {
+		return (await runGit("git", [
+			"-C",
+			directory,
+			...args
+		], {
 			encoding: "utf8",
 			timeout,
 			windowsHide: true
@@ -2570,15 +2632,16 @@ function gitPaths(output) {
 		lines.slice(commonSplit + 1)
 	];
 }
-function mainPath(directory, top, gitDir, common, gitRoot) {
+function mainWorktreeRoot(top, gitDir, common) {
 	if (!top || !gitDir || !common || !isAbsolute(gitDir) || !isAbsolute(common)) return void 0;
 	const commonDirectory = realPath(common);
 	if (realPath(gitDir) === commonDirectory || basename(commonDirectory) !== ".git") return void 0;
 	const mainRoot = dirname(commonDirectory);
-	const worktreeRoot = realPath(top);
-	if (mainRoot === worktreeRoot) return void 0;
-	if (gitRoot) return mainRoot;
-	const position = relative(worktreeRoot, realPath(directory));
+	return mainRoot === realPath(top) ? void 0 : mainRoot;
+}
+function mainWorktreeSubdir(directory, top, mainRoot) {
+	if (!top) return void 0;
+	const position = relative(realPath(top), realPath(directory));
 	if (position === ".." || position.startsWith(".." + sep) || isAbsolute(position)) return void 0;
 	const main = join(mainRoot, position);
 	return realPath(main) === realPath(directory) ? void 0 : main;
@@ -2601,16 +2664,26 @@ function sessionBindingKey(sessionID) {
 		external_id: sessionID
 	};
 }
-function workspaceBindingKey(cwd) {
+function legacyWorkspaceBindingKey(cwd) {
 	return {
 		integration: "opencode",
 		kind: "workspace",
 		external_id: createHash("sha256").update(resolve(cwd)).digest("hex")
 	};
 }
-/** Return the workspace keys that resolution tries in order, with a linked worktree's main checkout after its own. */
+/** Return the workspace keys that resolution tries in order, shared before legacy at both checkout levels. */
 async function workspaceBindingKeys(cwd) {
-	return (await workspacePaths(cwd, false, GIT_TIMEOUT_MS)).map(workspaceBindingKey);
+	const keys = [];
+	for (const [sharedRoot = cwd, hostPath] of await workspaceLocations(cwd, false, GIT_TIMEOUT_MS)) {
+		const externalId = workspaceIdentity(sharedRoot);
+		if (externalId !== void 0) keys.push({
+			integration: SHARED_WORKSPACE_INTEGRATION,
+			kind: "workspace",
+			external_id: externalId
+		});
+		if (hostPath !== void 0) keys.push(legacyWorkspaceBindingKey(hostPath));
+	}
+	return keys;
 }
 async function resolveScopeId(client, input, signal) {
 	const sessionID = input.sessionID?.trim();

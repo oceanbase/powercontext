@@ -28,7 +28,11 @@ from typing import Any, Protocol
 from urllib.error import HTTPError
 from urllib.request import Request
 
-from .git_worktree import workspace_paths
+from .git_worktree import (
+    SHARED_WORKSPACE_INTEGRATION,
+    workspace_identity,
+    workspace_locations,
+)
 from .host_profile import HostProfile
 from .scope_binding_errors import (
     ScopeBindingError,
@@ -130,19 +134,84 @@ def clear_scope_binding(
     settings: ScopeBindingSettings,
     deadline: float,
 ) -> bool:
-    """Remove the durable workspace binding from the Scope service."""
+    """Remove the shared workspace binding and, when enabled, this host's legacy workspace binding."""
 
+    shared_root, host_path = workspace_locations(cwd, git_root=True, timeout=_git_timeout(deadline))[0]
+    keys: list[dict[str, str]] = []
+    shared_key = shared_workspace_key(shared_root)
+    if shared_key is not None:
+        keys.append(shared_key)
+    if host.legacy_workspace_binding and host_path is not None:
+        keys.append(_workspace_key(host, host_path))
+    cleared_any = False
+    for key in keys:
+        response = _request_json(
+            "/v1/scope-bindings/clear",
+            {"key": key},
+            host=host,
+            settings=settings,
+            deadline=deadline,
+        )
+        cleared = response.get("cleared")
+        if not isinstance(cleared, bool):
+            raise ScopeBindingError
+        cleared_any = cleared_any or cleared
+    return cleared_any
+
+
+def diagnose_scope_binding(
+    host: HostProfile,
+    cwd: str,
+    *,
+    session_id: str | None,
+    settings: ScopeBindingSettings,
+    deadline: float,
+) -> dict[str, Any]:
+    """Resolve the active Scope and identify which candidate binding key matched (for diagnostics, never hooks)."""
+
+    if settings.scope_id is not None:
+        scope_id = resolve_scope_id(host, cwd, session_id=session_id, settings=settings, deadline=deadline)
+        return {
+            "scope_id": scope_id,
+            "source": "explicit",
+            "matched_key": None,
+        }
+    for key in binding_keys(host, cwd, session_id=session_id, deadline=deadline):
+        try:
+            response = _request_json(
+                "/v1/scope-bindings/resolve",
+                {"explicit_scope_id": None, "binding_keys": [key], "allow_default": False},
+                host=host,
+                settings=settings,
+                deadline=deadline,
+            )
+        except ScopeBindingStatusError as error:
+            if error.status == 404 and error.code == "scope_not_found":
+                continue
+            raise
+        scope_id = response.get("scope_id")
+        if not isinstance(scope_id, str) or not scope_id.strip() or scope_id != scope_id.strip():
+            raise ScopeBindingError
+        return {
+            "scope_id": scope_id,
+            "source": "binding",
+            "matched_key": key,
+        }
     response = _request_json(
-        "/v1/scope-bindings/clear",
-        {"key": workspace_binding_key(host, cwd, deadline=deadline)},
+        "/v1/scope-bindings/resolve",
+        {"explicit_scope_id": None, "binding_keys": [], "allow_default": True},
         host=host,
         settings=settings,
         deadline=deadline,
     )
-    cleared = response.get("cleared")
-    if not isinstance(cleared, bool):
+    scope_id = response.get("scope_id")
+    if not isinstance(scope_id, str) or not scope_id.strip() or scope_id != scope_id.strip():
         raise ScopeBindingError
-    return cleared
+    return {
+        "scope_id": scope_id,
+        "source": "default",
+        "matched_key": None,
+    }
 
 
 def binding_keys(
@@ -154,15 +223,19 @@ def binding_keys(
 ) -> list[dict[str, str]]:
     """Return the keys that resolution tries in order.
 
-    They are the session's, the workspace's, and, in a linked worktree, its main checkout's.
+    At each checkout level (the current checkout first, then a linked worktree's main checkout), the shared workspace
+    key precedes this host's legacy workspace key.
     """
 
     keys: list[dict[str, str]] = []
     if session_id is not None:
         keys.append(session_binding_key(host, session_id))
-    keys.extend(
-        _workspace_key(host, path) for path in workspace_paths(cwd, git_root=True, timeout=_git_timeout(deadline))
-    )
+    for shared_root, host_path in workspace_locations(cwd, git_root=True, timeout=_git_timeout(deadline)):
+        shared_key = shared_workspace_key(shared_root)
+        if shared_key is not None:
+            keys.append(shared_key)
+        if host.legacy_workspace_binding and host_path is not None:
+            keys.append(_workspace_key(host, host_path))
     return keys
 
 
@@ -174,13 +247,25 @@ def session_binding_key(host: HostProfile, session_id: str) -> dict[str, str]:
 
 
 def workspace_binding_key(host: HostProfile, cwd: str, *, deadline: float | None = None) -> dict[str, str]:
-    """Return the key of the workspace's own Git top level, the only key that binding and clearing write."""
+    """Return the shared key of the workspace's own Git top level, the key that binding writes."""
 
-    return _workspace_key(host, workspace_paths(cwd, git_root=True, timeout=_git_timeout(deadline))[0])
+    del host
+    shared_root, _host_path = workspace_locations(cwd, git_root=True, timeout=_git_timeout(deadline))[0]
+    key = shared_workspace_key(shared_root)
+    if key is None:
+        raise ScopeBindingError
+    return key
+
+
+def shared_workspace_key(path: str) -> dict[str, str] | None:
+    identity = workspace_identity(path)
+    if identity is None:
+        return None
+    return {"integration": SHARED_WORKSPACE_INTEGRATION, "kind": "workspace", "external_id": identity}
 
 
 def _workspace_key(host: HostProfile, path: str) -> dict[str, str]:
-    external_id = sha256(os.fsencode(Path(path).resolve(strict=False))).hexdigest()
+    external_id = sha256(os.fsencode(Path(path).expanduser().resolve())).hexdigest()
     return {"integration": host.integration, "kind": "workspace", "external_id": external_id}
 
 

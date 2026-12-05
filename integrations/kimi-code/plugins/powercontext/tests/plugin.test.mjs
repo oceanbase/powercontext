@@ -82,6 +82,7 @@ async function fixture(t, overrides = {}, settings = {}, listenHost = '127.0.0.1
   const installed = join(root, 'plugin')
   const home = join(root, 'home')
   const workspace = join(root, 'workspace')
+  await mkdir(workspace, { recursive: true })
   await cp(plugin, installed, { recursive: true, filter: path => !path.includes('tests') })
   const captures = []
   const requests = []
@@ -591,34 +592,48 @@ async function gitLayout(parent) {
   await git('-C', checkout, 'worktree', 'add', '-q', worktree)
   await mkdir(join(checkout, 'sub'))
   await mkdir(join(worktree, 'sub'))
-  return { checkout: join(checkout, 'sub'), worktree: join(worktree, 'sub') }
+  return { checkoutRoot: checkout, worktreeRoot: worktree, checkout: join(checkout, 'sub'), worktree: join(worktree, 'sub') }
 }
 
 test('a linked Git worktree uses its checkout binding until it binds its own', async t => {
   const bindings = new Map()
+  const keyOf = key => `${key.integration}:${key.external_id}`
   function reply(res, value) { res.writeHead(200); res.end(JSON.stringify(value)) }
   const f = await fixture(t, {
-    '/v1/scope-bindings': (_req, res, body) => { bindings.set(body.key.external_id, body.scope_id); reply(res, body) },
-    '/v1/scope-bindings/clear': (_req, res, body) => reply(res, { cleared: bindings.delete(body.key.external_id) }),
-    '/v1/scope-bindings/resolve': (_req, res, body) => reply(res, { scope_id: body.explicit_scope_id ??
-      body.binding_keys.map(key => bindings.get(key.external_id)).find(Boolean) ?? 'scope-default' }),
+    '/v1/scope-bindings': (_req, res, body) => { bindings.set(keyOf(body.key), body.scope_id); reply(res, body) },
+    '/v1/scope-bindings/clear': (_req, res, body) => reply(res, { cleared: bindings.delete(keyOf(body.key)) }),
+    '/v1/scope-bindings/resolve': (_req, res, body) => {
+      const scopeId = body.explicit_scope_id ?? body.binding_keys.map(key => bindings.get(keyOf(key))).find(Boolean)
+      if (!scopeId && body.allow_default === false) { res.writeHead(404); res.end('{"error":{"code":"scope_not_found"}}'); return }
+      reply(res, { scope_id: scopeId ?? 'scope-default' })
+    },
   }, { scope_id: null })
-  const { checkout, worktree } = await gitLayout(join(f.workspace, '..', 'git'))
+  const { checkoutRoot, worktreeRoot, checkout, worktree } = await gitLayout(join(f.workspace, '..', 'git'))
   const hash = path => createHash('sha256').update(path).digest('hex')
+  bindings.set(`kimi-code:${hash(checkout)}`, 'legacy-checkout-scope')
+  assert.equal((await f.scope('resolve', undefined, worktree)).scope_id, 'legacy-checkout-scope')
+  assert.equal((await f.doctor(worktree)).checks.scope.checks.matched_key, 'kimi-code:workspace')
   assert.equal((await f.scope('bind', 'scope-checkout', checkout)).binding.status, 'saved')
   assert.equal((await f.scope('resolve', undefined, worktree)).scope_id, 'scope-checkout')
+  assert.equal((await f.doctor(worktree)).checks.scope.checks.matched_key, 'shared:workspace')
   const result = await f.invoke({ cwd: worktree, session_id: 'session-test', hook_event_name: 'UserPromptSubmit', prompt })
   assert.equal(result.stderr, '')
   assert.equal(f.captures.at(-1).scope_id, 'scope-checkout')
-  // The first key is still the hash of the real working directory, so bindings made before keep matching.
   const resolved = f.requests.filter(item => item.path === '/v1/scope-bindings/resolve').at(-1)
-  assert.deepEqual(resolved.body.binding_keys.map(key => key.external_id), [hash(worktree), hash(checkout)])
+  assert.deepEqual(resolved.body.binding_keys, [
+    { integration: 'shared', kind: 'workspace', external_id: hash(worktreeRoot) },
+    { integration: 'kimi-code', kind: 'workspace', external_id: hash(worktree) },
+    { integration: 'shared', kind: 'workspace', external_id: hash(checkoutRoot) },
+    { integration: 'kimi-code', kind: 'workspace', external_id: hash(checkout) },
+  ])
   assert.equal((await f.scope('bind', 'scope-worktree', worktree)).binding.status, 'saved')
   assert.equal((await f.scope('resolve', undefined, worktree)).scope_id, 'scope-worktree')
   assert.equal((await f.scope('resolve', undefined, checkout)).scope_id, 'scope-checkout')
   assert.equal((await f.scope('unbind', undefined, worktree)).binding.status, 'cleared')
   assert.equal((await f.scope('resolve', undefined, worktree)).scope_id, 'scope-checkout')
   assert.equal((await f.scope('resolve', undefined, checkout)).scope_id, 'scope-checkout')
+  assert.equal((await f.scope('unbind', undefined, checkout)).binding.status, 'cleared')
+  assert.equal((await f.scope('resolve', undefined, checkout)).scope_id, 'scope-default')
 })
 
 test('a confirmed binding survives later resolution failure and failed resolution never captures', async t => {

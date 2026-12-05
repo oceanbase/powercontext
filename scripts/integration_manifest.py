@@ -264,6 +264,13 @@ class IntegrationDeclaration(BaseModel):
     proposal: str | None = None
     rationale: str | None = None
 
+    @field_validator("id")
+    @classmethod
+    def reject_reserved_id(cls, value: str) -> str:
+        if value == "shared":
+            raise ValueError("'shared' is reserved for cross-host workspace Scope bindings")
+        return value
+
     @field_validator("capabilities", "profiles", "toolsets")
     @classmethod
     def validate_unique_values(cls, values: tuple[StrEnum | str, ...]) -> tuple[StrEnum | str, ...]:

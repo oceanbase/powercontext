@@ -158,7 +158,12 @@ from powercontext.http._generated.models import (
     TopicMemoryProcessingStatus,
     TopicMemoryProcessingStatusRequest,
 )
-from powercontext_integration_lifecycle.git_worktree import workspace_paths
+from powercontext_integration_lifecycle.git_worktree import (
+    SHARED_WORKSPACE_INTEGRATION,
+    real_workspace_path,
+    workspace_identity,
+    workspace_locations,
+)
 
 HELP_OPTION_NAMES = ("-h", "--help")
 _ClientResponse: TypeAlias = (
@@ -351,26 +356,118 @@ candidate_app.add_typer(candidate_revise_app, name="revise")
 _BINDING_KIND_SESSION = "session"
 _BINDING_KIND_WORKSPACE = "workspace"
 _DEFAULT_BINDING_INTEGRATION = "opencode"
+_GIT_ROOT_WORKSPACE_INTEGRATIONS = frozenset({"claude-code", "codex", "workbuddy", "zcode"})
+_REALPATH_CWD_WORKSPACE_INTEGRATIONS = frozenset({"bub", "hermes", "kimi-code"})
+_RESOLVED_CWD_WORKSPACE_INTEGRATIONS = frozenset({"dsh", "opencode", "pi"})
+_HOST_WORKSPACE_INTEGRATIONS = (
+    _GIT_ROOT_WORKSPACE_INTEGRATIONS | _REALPATH_CWD_WORKSPACE_INTEGRATIONS | _RESOLVED_CWD_WORKSPACE_INTEGRATIONS
+)
 
 
-def _workspace_binding_external_ids(cwd: Path, integration: str) -> list[str]:
-    """Return the workspace identities that the integration's plugin resolves, its own first.
+def _legacy_host_workspace_external_id(path: str, integration: str) -> str:
+    expanded = os.path.expanduser(path)
+    if integration in _RESOLVED_CWD_WORKSPACE_INTEGRATIONS:
+        return hashlib.sha256(os.path.abspath(expanded).encode("utf-8")).hexdigest()
+    if integration == "kimi-code":
+        existing = real_workspace_path(expanded)
+        target = existing if existing is not None else os.path.abspath(expanded)
+        return hashlib.sha256(target.encode("utf-8")).hexdigest()
+    if integration in {"bub", "zcode"}:
+        return hashlib.sha256(str(Path(expanded).resolve()).encode("utf-8")).hexdigest()
+    return hashlib.sha256(os.fsencode(Path(expanded).resolve())).hexdigest()
 
-    In a linked Git worktree, the identity of the main checkout follows, as the plugins send it.
-    """
 
-    if integration not in {"codex", "claude-code", "hermes", "kimi-code", "opencode", "pi"}:
+def _workspace_binding_keys(cwd: Path, integration: str) -> list[ScopeBindingKey]:
+    """Return the workspace keys that resolution tries in order, matching the host plugin's sequence."""
+
+    expanded = str(cwd.expanduser())
+    if integration == SHARED_WORKSPACE_INTEGRATION:
+        shared_keys: list[ScopeBindingKey] = []
+        for shared_root, _host_path in workspace_locations(expanded, git_root=True):
+            shared_id = workspace_identity(shared_root)
+            if shared_id is not None:
+                shared_keys.append(_binding_key(SHARED_WORKSPACE_INTEGRATION, _BINDING_KIND_WORKSPACE, shared_id))
+        return shared_keys
+    if integration not in _HOST_WORKSPACE_INTEGRATIONS:
         raise typer.BadParameter(  # noqa: TRY003 - user-facing CLI validation.
             "Unsupported workspace integration; use an explicit binding key instead.", param_hint="--integration"
         )
-    # Claude Code and Codex bind the Git top level, including when invoked from a subdirectory.
-    paths = workspace_paths(str(cwd), git_root=integration in {"codex", "claude-code"})
-    if integration in {"opencode", "pi"}:
-        # Node hosts use path.resolve without resolving symlinks.
-        identities = [os.path.abspath(path).encode("utf-8") for path in paths]
-    else:
-        identities = [os.fsencode(Path(path).resolve(strict=False)) for path in paths]
-    return [hashlib.sha256(identity).hexdigest() for identity in identities]
+    keys: list[ScopeBindingKey] = []
+    for shared_root, host_path in workspace_locations(
+        expanded, git_root=integration in _GIT_ROOT_WORKSPACE_INTEGRATIONS
+    ):
+        shared_id = workspace_identity(shared_root)
+        if shared_id is not None:
+            keys.append(_binding_key(SHARED_WORKSPACE_INTEGRATION, _BINDING_KIND_WORKSPACE, shared_id))
+        if host_path is not None:
+            keys.append(
+                _binding_key(
+                    integration,
+                    _BINDING_KIND_WORKSPACE,
+                    _legacy_host_workspace_external_id(host_path, integration),
+                )
+            )
+    return keys
+
+
+def _resolve_set_cwd_binding_target(cwd: Path, integration: str | None) -> list[ScopeBindingKey]:
+    if integration is not None and integration != SHARED_WORKSPACE_INTEGRATION:
+        raise typer.BadParameter(  # noqa: TRY003
+            "--cwd always writes the 'shared' workspace binding; omit --integration.",
+            param_hint="--integration",
+        )
+    expanded = str(cwd.expanduser())
+    if real_workspace_path(expanded) is None:
+        raise typer.BadParameter("Workspace directory does not exist.", param_hint="--cwd")  # noqa: TRY003
+    shared_root, _host_path = workspace_locations(expanded, git_root=True)[0]
+    shared_id = workspace_identity(shared_root)
+    if shared_id is None:
+        raise typer.BadParameter("Workspace path cannot be encoded as UTF-8.", param_hint="--cwd")  # noqa: TRY003
+    return [_binding_key(SHARED_WORKSPACE_INTEGRATION, _BINDING_KIND_WORKSPACE, shared_id)]
+
+
+def _resolve_clear_cwd_binding_target(cwd: Path, integration: str | None) -> list[ScopeBindingKey]:
+    target = integration or SHARED_WORKSPACE_INTEGRATION
+    if target != SHARED_WORKSPACE_INTEGRATION and target not in _HOST_WORKSPACE_INTEGRATIONS:
+        raise typer.BadParameter(  # noqa: TRY003
+            "Unsupported workspace integration; use --external-id instead.", param_hint="--integration"
+        )
+    expanded = str(cwd.expanduser())
+    if real_workspace_path(expanded) is None:
+        raise typer.BadParameter("Workspace directory does not exist.", param_hint="--cwd")  # noqa: TRY003
+    shared_root, host_path = workspace_locations(expanded, git_root=target in _GIT_ROOT_WORKSPACE_INTEGRATIONS)[0]
+    shared_id = workspace_identity(shared_root)
+    if shared_id is None:
+        raise typer.BadParameter("Workspace path cannot be encoded as UTF-8.", param_hint="--cwd")  # noqa: TRY003
+    keys = [_binding_key(SHARED_WORKSPACE_INTEGRATION, _BINDING_KIND_WORKSPACE, shared_id)]
+    if target != SHARED_WORKSPACE_INTEGRATION and host_path is not None:
+        keys.append(
+            _binding_key(target, _BINDING_KIND_WORKSPACE, _legacy_host_workspace_external_id(host_path, target))
+        )
+    return keys
+
+
+def _resolve_cli_binding_target(
+    *,
+    kind: str | None,
+    external_id: str | None,
+    cwd: Path | None,
+    integration: str | None,
+    for_clear: bool = False,
+) -> list[ScopeBindingKey]:
+    if cwd is not None and external_id is not None:
+        raise typer.BadParameter("--cwd and --external-id cannot be used together")  # noqa: TRY003
+    if cwd is not None:
+        if kind is not None and kind != _BINDING_KIND_WORKSPACE:
+            raise typer.BadParameter("--cwd only applies to --kind workspace")  # noqa: TRY003
+        if for_clear:
+            return _resolve_clear_cwd_binding_target(cwd, integration)
+        return _resolve_set_cwd_binding_target(cwd, integration)
+    if kind is None:
+        raise typer.BadParameter("Missing option '--kind' (or pass '--cwd' for a workspace binding).")  # noqa: TRY003
+    if external_id is None:
+        raise typer.BadParameter("Missing option '--external-id' (or pass '--cwd' for a workspace binding).")  # noqa: TRY003
+    return [_binding_key(integration or _DEFAULT_BINDING_INTEGRATION, kind, external_id)]
 
 
 def _binding_key(integration: str, kind: str, external_id: str) -> ScopeBindingKey:
@@ -503,12 +600,13 @@ def resolve_scope(
     binding_keys = []
     if scope_id is None:
         if session_id is not None and session_id.strip():
+            if integration == SHARED_WORKSPACE_INTEGRATION:
+                raise typer.BadParameter(  # noqa: TRY003
+                    "--session-id requires a host --integration rather than 'shared'.", param_hint="--integration"
+                )
             binding_keys.append(_binding_key(integration, _BINDING_KIND_SESSION, session_id.strip()))
         workspace = cwd if cwd is not None else Path.cwd()
-        binding_keys.extend(
-            _binding_key(integration, _BINDING_KIND_WORKSPACE, external_id)
-            for external_id in _workspace_binding_external_ids(workspace, integration)
-        )
+        binding_keys.extend(_workspace_binding_keys(workspace, integration))
     request = ResolveScopeBindingRequest(
         explicit_scope_id=scope_id,
         binding_keys=binding_keys,
@@ -521,29 +619,57 @@ def resolve_scope(
 def set_scope_binding(
     context: typer.Context,
     scope_id: Annotated[str, typer.Argument(help="Exact Scope ID to bind.")],
-    kind: Annotated[str, typer.Option(help="Binding kind, e.g. session or workspace.")],
-    external_id: Annotated[str, typer.Option(help="Integration-specific identity, e.g. a session or path hash.")],
-    integration: Annotated[str, typer.Option(help="Binding integration name.")] = _DEFAULT_BINDING_INTEGRATION,
+    kind: Annotated[str | None, typer.Option(help="Binding kind, e.g. session or workspace.")] = None,
+    external_id: Annotated[
+        str | None, typer.Option(help="Integration-specific identity, e.g. a session or path hash.")
+    ] = None,
+    cwd: Annotated[
+        Path | None, typer.Option(help="Workspace directory to bind using the shared checkout identity.")
+    ] = None,
+    integration: Annotated[
+        str | None,
+        typer.Option(help="Binding integration name (defaults to 'shared' with --cwd, else 'opencode')."),
+    ] = None,
 ) -> None:
-    """Bind one external integration identity to a Scope."""
+    """Bind one external integration identity or local workspace checkout to a Scope."""
 
-    request = SetScopeBindingRequest(
-        root=ScopeBinding(key=_binding_key(integration, kind, external_id), scope_id=scope_id)
-    )
+    keys = _resolve_cli_binding_target(kind=kind, external_id=external_id, cwd=cwd, integration=integration)
+    request = SetScopeBindingRequest(root=ScopeBinding(key=keys[0], scope_id=scope_id))
     asyncio.run(_execute(context, lambda client: client.set_scope_binding(request)))
 
 
 @scope_binding_app.command("clear")
 def clear_scope_binding(
     context: typer.Context,
-    kind: Annotated[str, typer.Option(help="Binding kind, e.g. session or workspace.")],
-    external_id: Annotated[str, typer.Option(help="Integration-specific identity, e.g. a session or path hash.")],
-    integration: Annotated[str, typer.Option(help="Binding integration name.")] = _DEFAULT_BINDING_INTEGRATION,
+    kind: Annotated[str | None, typer.Option(help="Binding kind, e.g. session or workspace.")] = None,
+    external_id: Annotated[
+        str | None, typer.Option(help="Integration-specific identity, e.g. a session or path hash.")
+    ] = None,
+    cwd: Annotated[
+        Path | None,
+        typer.Option(
+            help="Workspace directory to clear (clears 'shared', plus '<host>' when --integration <host> is given)."
+        ),
+    ] = None,
+    integration: Annotated[
+        str | None,
+        typer.Option(help="Binding integration name (defaults to 'shared' with --cwd, else 'opencode')."),
+    ] = None,
 ) -> None:
-    """Clear one external integration binding."""
+    """Clear one external integration or local workspace binding."""
 
-    request = ClearScopeBindingRequest(key=_binding_key(integration, kind, external_id))
-    asyncio.run(_execute(context, lambda client: client.clear_scope_binding(request)))
+    keys = _resolve_cli_binding_target(
+        kind=kind, external_id=external_id, cwd=cwd, integration=integration, for_clear=True
+    )
+
+    async def operation(client: PowerContextClient) -> ClearScopeBindingResponse:
+        cleared = False
+        for key in keys:
+            response = await client.clear_scope_binding(ClearScopeBindingRequest(key=key))
+            cleared = cleared or response.cleared
+        return ClearScopeBindingResponse(cleared=cleared)
+
+    asyncio.run(_execute(context, operation))
 
 
 @dataclass(frozen=True, slots=True)

@@ -45,11 +45,9 @@ Pi 开始 agent turn 前，package 会以默认 8000-byte 预算调用一次 `PO
 符合条件的用户提示词会被独立采集为 Content Source。package 不会同步完整 Pi transcript。Server 不可用、超时、
 重定向或响应不符合契约时，召回、采集和边界 flush 都会正常降级：Pi 的 prompt 不变，普通工作不会被阻塞。
 
-package 按 `POWERCONTEXT_PI_SCOPE_ID`、workspace 持久 binding、Server 默认 Scope 的顺序解析一个由 Server
+package 按 `POWERCONTEXT_PI_SCOPE_ID`、当前 checkout 的跨宿主 `shared` workspace 绑定（真实 Git 根路径，优先于 Pi 旧目录绑定）、Server 默认 Scope 的顺序解析一个由 Server
 管理的 Scope。workspace 路径只会哈希为外部 binding key，不会成为 Scope ID。仅在宿主必须固定到某个已有
-Scope 时设置显式变量。在没有自己 workspace binding 的 linked Git worktree 中，
-解析会使用主 checkout 中同一目录的绑定，所以 checkout 的绑定也覆盖它的 linked worktree。这个回退来自 Git 报告的真实路径，
-因此只有 checkout 的绑定建立时所用路径不含符号链接，才能匹配。
+Scope 时设置显式变量。通过 `powercontext scope binding set <SCOPE_ID> --cwd <DIR>` 或其他宿主脚本绑定一次 checkout，即可在 Pi 的各子目录与符号链接路径下生效；在没有自己 workspace binding 的 linked Git worktree 中，主 checkout 的绑定同样会自动回退生效。
 
 启用这些能力后，Pi 已满足仓库定义的 Full 核心接入 profile。
 

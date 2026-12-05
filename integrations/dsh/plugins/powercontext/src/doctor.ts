@@ -23,6 +23,7 @@ import { authenticationRejection, bodyFailureDetails, type BodyFailureDetails, I
 import type { PluginRuntime } from './invoke.ts'
 import { OPERATIONS, type OperationId } from './operations.generated.ts'
 import { PREPARED_CONTEXT_SCHEMA, validatePreparedContext } from './prepared-context.ts'
+import { sessionCwd, workspaceBindingKeys } from './scope.ts'
 
 export interface DoctorCheck extends BodyFailureDetails {
   state: 'ok' | 'failed' | 'degraded' | 'skipped'
@@ -36,6 +37,7 @@ export interface DoctorCheck extends BodyFailureDetails {
   dependencies?: Record<string, string>
   operations?: string[]
   tools?: string[]
+  matched_key?: string
 }
 
 const CORE_OPERATIONS: OperationId[] = [
@@ -361,9 +363,39 @@ export async function diagnoseServer(
   let scopeId: string | undefined
   checks.scope = await probe('resolve_scope_binding', async () => {
     scopeId = await runtime.resolveScope(cwd, signal)
-    return scopeId ? check('resolve_scope_binding', 'scope_resolved', 'The Server resolved the current session Scope.', undefined, 'ok')
-      : check('resolve_scope_binding', 'unscoped', 'Scope resolution returned no usable Scope.',
+    if (!scopeId) {
+      return check('resolve_scope_binding', 'unscoped', 'Scope resolution returned no usable Scope.',
         'Check the explicit Scope override, workspace binding and Server default Scope. Doctor does not create bindings.')
+    }
+    const workspace = sessionCwd(cwd)
+    let matchedKey: string | undefined = runtime.config.scopeId ? 'explicit' : 'default'
+    if (!runtime.config.scopeId && workspace) {
+      for (const candidate of await workspaceBindingKeys(workspace)) {
+        try {
+          const single = await runtime.client.request('resolve_scope_binding', {
+            explicit_scope_id: undefined,
+            allow_default: false,
+            binding_keys: [candidate],
+          }, signal)
+          const singleScope = record(single.value) && typeof single.value.scope_id === 'string'
+            ? single.value.scope_id.trim() : ''
+          if (singleScope) {
+            matchedKey = `${candidate.integration}:${candidate.kind}`
+            break
+          }
+        } catch (error) {
+          if (error instanceof ServerResponseError && error.statusCode === 404 && error.code === 'scope_not_found') {
+            continue
+          }
+          matchedKey = undefined
+          break
+        }
+      }
+    }
+    return {
+      ...check('resolve_scope_binding', 'scope_resolved', 'The Server resolved the current session Scope.', undefined, 'ok'),
+      ...(matchedKey ? { matched_key: matchedKey } : {}),
+    }
   })
   checks.prepare = scopeId ? await probe('prepare_context', async () => {
     const response = await runtime.client.request('prepare_context', {

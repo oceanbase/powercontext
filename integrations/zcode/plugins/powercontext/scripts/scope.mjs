@@ -17,7 +17,7 @@
 import { isAbsolute } from 'node:path'
 import { parseArgs } from 'node:util'
 import { loadSettings, nonempty } from '../shared/settings.mjs'
-import { isScopeId, resolveScope, sessionIdentity, workspaceKey } from '../shared/scope.mjs'
+import { isScopeId, legacyWorkspaceKey, resolveScope, sessionIdentity, workspaceKey } from '../shared/scope.mjs'
 import { failureCode, HOOK_BUDGET_MS, request, serverOrigin } from '../shared/transport.mjs'
 
 const schema = 'powercontext.zcode.scope-result.v1'
@@ -42,26 +42,40 @@ try {
   const signal = AbortSignal.timeout(HOOK_BUDGET_MS)
   if (action !== 'resolve') {
     if (settings.remoteWorkspace) throw new Error('remote_binding_disabled')
-    const key = workspaceKey(cwd)
+    const sharedKey = action === 'bind' ? workspaceKey(cwd) : (() => {
+      try { return workspaceKey(cwd) } catch { return undefined }
+    })()
+    const keys = action === 'bind' ? [sharedKey] : [
+      ...(sharedKey ? [sharedKey] : []),
+      legacyWorkspaceKey(cwd),
+    ]
     const target = args.values['scope-id']
     binding = { action, status: 'unknown' }
-    let response
-    try {
-      response = await request(settings, action === 'bind' ? 'PUT' : 'POST',
-        action === 'bind' ? '/v1/scope-bindings' : '/v1/scope-bindings/clear', {
-          key, ...(action === 'bind' ? { scope_id: target } : {}),
-        }, signal)
-    } catch (error) {
-      if (/^http_4\d\d$/u.test(error?.message ?? '')) binding.status = 'rejected'
-      throw error
+    let clearedAny = false
+    let completed = 0
+    let savedScopeId
+    for (const currentKey of keys) {
+      let response
+      try {
+        response = await request(settings, action === 'bind' ? 'PUT' : 'POST',
+          action === 'bind' ? '/v1/scope-bindings' : '/v1/scope-bindings/clear', {
+            key: currentKey, ...(action === 'bind' ? { scope_id: target } : {}),
+          }, signal)
+      } catch (error) {
+        if (completed === 0 && /^http_4\d\d$/u.test(error?.message ?? '')) binding.status = 'rejected'
+        throw error
+      }
+      if (response.status !== 200 || action === 'bind' && (response.body.scope_id !== target ||
+          !response.body.key || Object.entries(currentKey).some(([name, value]) => response.body.key[name] !== value)) ||
+          action === 'unbind' && typeof response.body.cleared !== 'boolean') {
+        throw new Error('binding_not_confirmed')
+      }
+      if (action === 'bind') savedScopeId = response.body.scope_id
+      else clearedAny = clearedAny || response.body.cleared
+      completed += 1
     }
-    if (response.status !== 200 || action === 'bind' && (response.body.scope_id !== target ||
-        !response.body.key || Object.entries(key).some(([name, value]) => response.body.key[name] !== value)) ||
-        action === 'unbind' && typeof response.body.cleared !== 'boolean') {
-      throw new Error('binding_not_confirmed')
-    }
-    binding = action === 'bind' ? { action, status: 'saved', scope_id: response.body.scope_id } : {
-      action, status: response.body.cleared ? 'cleared' : 'absent', cleared: response.body.cleared,
+    binding = action === 'bind' ? { action, status: 'saved', scope_id: savedScopeId } : {
+      action, status: clearedAny ? 'cleared' : 'absent', cleared: clearedAny,
     }
   }
   const { scopeId, keys } = await resolveScope(input, settings, signal)
