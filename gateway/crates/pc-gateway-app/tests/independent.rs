@@ -72,12 +72,12 @@ async fn capabilities(State(peer): State<Arc<Peer>>) -> Response {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
     Json(json!({"context_protection":{
-        "check_versions":["powercontext.context-check.v1","powercontext.gateway-independent.v1"],
+        "check_versions":["powercontext.context-check.v2"],
         "payload_versions":["powercontext.model-json-payload.v1"],
-        "reuse_versions":[],"reuse_families":[], "enforcing":false,
-        "limits":{"payload_bytes":1024,"binding_bytes":8192,"prepared_contexts":16,
-            "dependencies":256,"send_seconds":60,"correlate_seconds":300,"capture_batch_sources":128}
-    }})).into_response()
+        "mode":"disabled", "enforcing":false,
+        "limits":{"payload_bytes":1024,"capture_batch_sources":128}
+    }}))
+    .into_response()
 }
 
 struct Frames(mpsc::Receiver<Bytes>);

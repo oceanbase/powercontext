@@ -18,25 +18,20 @@ use pc_gateway_types::{
 };
 use std::future::Future;
 
-/// Core 检查的客户端抽象（PR #2199：单端点两阶段契约）。
+/// Core content scanning, preparation and capture client.
 /// 实现：TCP（独立部署形态）或 UDS（同机组合部署形态）；
 /// 嵌入式实现直接进程内调用等价算法。
 ///
-/// Managed routes require their per-call grant. Independent routes use the
-/// startup authorization and contact Core only for memory operations.
+/// Enforcing callers require complete scans. Observation modes never block on
+/// scanner failure; disabled mode does not invoke the scanner.
 pub trait GateClient: Send + Sync {
     fn check(
         &self,
         request: ContextCheckRequest,
     ) -> impl Future<Output = Result<ContextCheckResult, GateError>> + Send;
 
-    /// GET_CAPABILITIES 能力发现：获知支持的模式、必需规则等。
+    /// GET_CAPABILITIES 能力发现：获知部署模式、扫描合同及输入和沉淀容量。
     fn capabilities(&self) -> impl Future<Output = Result<serde_json::Value, GateError>> + Send;
-
-    /// GET_ACCESS_PRINCIPAL：读取 Core 的访问控制姿态（principal.type 与 mode），
-    /// 用于启动期目标绑定姿态推导。失败不改变运行时裁决——运行时仍按每请求 fail-closed。
-    fn access_principal(&self)
-        -> impl Future<Output = Result<serde_json::Value, GateError>> + Send;
 
     /// Optional discovery used only after a deterministic capture-size rejection.
     fn source_limits(&self) -> impl Future<Output = Result<serde_json::Value, GateError>> + Send {
@@ -50,8 +45,8 @@ pub trait GateClient: Send + Sync {
         request: PrepareContextRequest,
     ) -> impl Future<Output = Result<PrepareContextResult, GateError>> + Send;
 
-    /// CAPTURE_CONTENT_SOURCES：在一个事务内沉淀一轮过检对话的全部分段（同步落库；提取在 PC 后台）。
-    /// best-effort：失败只记证据，不影响已过检响应的交付语义。
+    /// CAPTURE_CONTENT_SOURCES：在一个事务内沉淀一轮可交付对话的全部分段（同步落库；提取在 PC 后台）。
+    /// best-effort：失败只记证据，不影响响应交付。
     fn capture(
         &self,
         request: CaptureContentSourcesRequest,
@@ -114,7 +109,7 @@ pub struct GateRejection {
     pub status: u16,
     /// Core's stable error code, for example `invalid_request`.
     pub code: Option<String>,
-    /// Core's bounded reason code from `error.details.reason`, for example `context-binding-required`.
+    /// Core's bounded reason code from `error.details.reason`, for example `context-payload-encoding`.
     pub reason: Option<String>,
     /// The body carried Core's standard `{"error": ...}` envelope, not a proxy page.
     pub core: bool,
@@ -211,16 +206,16 @@ mod tests {
     fn rejection_body_names_the_core_reason() {
         let rejection = gate_rejection(
             422,
-            br#"{"error":{"code":"invalid_request","message":"The request is invalid.","details":{"reason":"context-binding-required"}}}"#,
+            br#"{"error":{"code":"invalid_request","message":"The request is invalid.","details":{"reason":"context-payload-encoding"}}}"#,
         );
         assert_eq!(rejection.status, 422);
         assert!(rejection.core);
         assert_eq!(rejection.code.as_deref(), Some("invalid_request"));
         assert_eq!(
             rejection.reason.as_deref(),
-            Some("context-binding-required")
+            Some("context-payload-encoding")
         );
-        assert_eq!(rejection.reason_codes(), ["context-binding-required"]);
+        assert_eq!(rejection.reason_codes(), ["context-payload-encoding"]);
     }
 
     #[test]

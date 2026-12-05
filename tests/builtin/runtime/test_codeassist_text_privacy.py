@@ -15,13 +15,11 @@
 """Native Code Assist release checks cover visible text and thoughts separately."""
 
 import json
-from datetime import UTC, datetime
 
 import pytest
 from pydantic import SecretStr
 
 from powercontext.builtin.inference.privacy import InferenceProtectionConfig, UpstreamProfile
-from powercontext.builtin.runtime.context_bindings import BindingCodec
 from powercontext.builtin.runtime.context_check import (
     CheckContextBeforeRelease,
     CheckContextBeforeSend,
@@ -37,10 +35,6 @@ def anyio_backend():
 
 def _payload(value):
     return ModelJsonPayload(headers={"content-type": "application/json"}, body=json.dumps(value))
-
-
-async def _no_reuse(_binding):
-    pytest.fail("a request without prepared context must not validate context reuse")
 
 
 @pytest.mark.anyio
@@ -99,12 +93,10 @@ async def test_native_codeassist_release_checks_each_text_channel(parts, expecte
             )
         },
     )
-    codec = BindingCodec()
-    now = datetime(2026, 11, 22, tzinfo=UTC)
     admitted = await check_context(
         CheckContextBeforeSend(
             phase="before_send",
-            target_profile="test",
+            protocol="google-codeassist",
             payload=_payload({
                 "model": "test",
                 "project": "synthetic-project",
@@ -113,41 +105,25 @@ async def test_native_codeassist_release_checks_each_text_channel(parts, expecte
                     "generationConfig": {"maxOutputTokens": 64},
                 },
             }),
-            prepared_contexts=(),
         ),
-        scope_id="test:scope",
         config=config,
-        codec=codec,
-        binding_identity="user:alice",
-        now=now,
-        validate_reuse=_no_reuse,
     )
-    assert admitted.decision == "allow" and admitted.binding
+    assert admitted.decision == "allow"
     released = await check_context(
         CheckContextBeforeRelease(
             phase="before_release",
-            target_profile="test",
-            request_binding=admitted.binding,
+            protocol="google-codeassist",
             completion="complete",
             payload=_payload({
                 "response": {"candidates": [{"content": {"role": "model", "parts": parts}, "finishReason": "STOP"}]}
             }),
         ),
-        scope_id="test:scope",
         config=config,
-        codec=codec,
-        binding_identity="user:alice",
-        now=now,
-        validate_reuse=_no_reuse,
     )
     assert released.decision == expected
     assert released.coverage.complete is (expected != "withhold")
     if expected == "block":
         assert released.reason_codes == ("forbidden_content",)
-        assert released.binding is None
         assert "secret" not in released.model_dump_json()
     elif expected == "withhold":
         assert released.reason_codes == ("content_unsupported",)
-        assert released.binding is None
-    else:
-        assert released.binding

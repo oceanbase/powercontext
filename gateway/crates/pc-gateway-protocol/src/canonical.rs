@@ -30,7 +30,7 @@ pub struct CanonicalRequest {
     /// 显式输出限制（与输入预算分开；见 RFC「补充上下文字节与完整请求 token」）。
     pub output_limits: OutputLimits,
     /// 是否请求上游流式（SSE）。strict 语义不变：网关全量缓冲并过
-    /// before_release 后才向客户端释放；流式的是上游接收路径。
+    /// Buffered before client delivery; enforcing mode also scans the complete output.
     #[serde(default)]
     pub stream: bool,
     /// 结构化输出约束（response_format），原样透传。

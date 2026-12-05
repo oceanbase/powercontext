@@ -41,14 +41,15 @@ cargo clippy --locked --manifest-path gateway/Cargo.toml --all-targets -- -D war
 cargo test --locked --manifest-path gateway/Cargo.toml --workspace
 ```
 
-`gateway/README.md` is the authoritative description of the per-request pipeline, the crate layout, the environment contract, and the test boundaries. Read it before changing ingress, transport, or the two-phase gate.
+`gateway/README.md` is the authoritative description of the per-request pipeline, the crate layout, the environment contract, and the test boundaries. Read it before changing ingress, transport, or privacy content checks.
 
 The gateway owns the model traffic boundary and nothing else. These invariants are not implementation preferences:
 
-- **No policy in the gateway.** Core decides admission, privacy, and capacity; the gateway executes a verdict and never infers one. HTTP success from an upstream call is not approval, and an unknown or unparseable verdict never becomes allow.
-- **Two-phase gating with bound identities.** `check(before_send)` gates the bytes that leave and `check(before_release)` gates what the client sees; the release call must carry the binding the send phase returned. A block or withhold sends zero bytes, and a refuse releases nothing and cancels upstream.
+- **Clear ownership.** Gateway owns model routing, credentials, execution and delivery. Core owns recall permissions and configured privacy content scans. Core does not approve Gateway model targets or issue execution permits.
+- **Mode-specific content scans.** Disabled skips checks. Shadow and advisory observe input without blocking or output scans. Enforcing scans fully rendered non-recall input before recall and output before delivery. Core scans the final prepared block before returning it; Gateway injects it verbatim without a third combined-request scan. An unavailable required scan never becomes allow.
+- **Historical context has no credential lifetime.** Keep the first prepared result for the current Scope/conversation/user turn, including empty results. No reuse binding, send/release binding, fixed replay lifetime, renewal or historical dependency revalidation. Preserve existing cache capacity limits and isolation.
 - **Retries are deterministic-failure-only.** Connection-refused-class failures retry under a single owner. An indeterminate outcome after hand-off (timeout, truncated response) is surfaced as indeterminate and never re-sent, because a re-send may be billed twice.
-- **Injected context is byte-exact.** Prepared context is injected verbatim and its exact byte range declared; changing one byte invalidates Core's reuse binding. Injection stays tail-only so the client-owned history prefix remains byte-stable for upstream prefix caching.
+- **Injected context is byte-exact.** Complete the non-recall protocol rendering before privacy scanning, then inject the prepared text using fixed separators and lossless encoding. Injection stays tail-only so the client-owned history prefix remains byte-stable for upstream prefix caching.
 - **Credentials are server-side only.** They come from environment variables, are never read from request fields, and never enter a check payload. `PC_GATEWAY_API_KEY` protects only the two model routes and does not replace Core authentication.
 - **Evidence is body-free.** Never add request or response bodies, prompts, model output, vectors, credentials, or socket paths to evidence records or tracing.
 

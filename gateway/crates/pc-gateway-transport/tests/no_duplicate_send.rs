@@ -18,7 +18,7 @@
 //! 且结果归为 Indeterminate 而非可重试的 NotSent。
 
 use pc_gateway_transport::{
-    AdmittedSend, NotSentReason, ReqwestTransport, SendIndeterminateReason, SendOutcome, Transport,
+    ModelSend, NotSentReason, ReqwestTransport, SendIndeterminateReason, SendOutcome, Transport,
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -30,9 +30,9 @@ async fn closing_during_tls_handshake_is_distinct_from_refusing_tcp() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let transport = ReqwestTransport::new(std::time::Duration::from_secs(5)).with_proxy(None);
-    let send = AdmittedSend {
+    let send = ModelSend {
         live: None,
-        binding: String::new(),
+
         payload: "{}".into(),
         target_url: format!("https://{addr}/v1/chat/completions"),
         headers: vec![],
@@ -109,9 +109,9 @@ async fn upstream_closing_after_full_body_is_indeterminate_and_not_resent() {
     });
 
     let transport = ReqwestTransport::default();
-    let send = AdmittedSend {
+    let send = ModelSend {
         live: None,
-        binding: "b".into(),
+
         payload: bytes::Bytes::from_static(br#"{"model":"m","messages":[]}"#),
         target_url: format!("http://127.0.0.1:{port}/v1/chat/completions"),
         headers: vec![],

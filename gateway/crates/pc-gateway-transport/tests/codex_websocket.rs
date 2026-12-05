@@ -16,7 +16,7 @@
 
 use futures_util::{SinkExt, StreamExt};
 use pc_gateway_transport::{
-    AdmittedSend, Continuation, ReqwestTransport, SendOutcome, Transport, TransportObservation,
+    Continuation, ModelSend, ReqwestTransport, SendOutcome, Transport, TransportObservation,
 };
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -34,9 +34,8 @@ fn transport() -> ReqwestTransport {
         .with_codex_websocket(true)
 }
 
-fn request(listener: &TcpListener, turn: &str) -> AdmittedSend {
-    AdmittedSend {
-        binding: "admitted".into(),
+fn request(listener: &TcpListener, turn: &str) -> ModelSend {
+    ModelSend {
         payload: json!({"model":"m","store":false,"stream":true,"input":[
             {"role":"user","content":"hello"}
         ]})
@@ -61,7 +60,7 @@ fn request(listener: &TcpListener, turn: &str) -> AdmittedSend {
     }
 }
 
-fn continuation(listener: &TcpListener, turn: &str) -> AdmittedSend {
+fn continuation(listener: &TcpListener, turn: &str) -> ModelSend {
     let mut second = request(listener, turn);
     let mut body: Value = serde_json::from_slice(&second.payload).unwrap();
     let completed: Value = serde_json::from_str(END).unwrap();
@@ -73,13 +72,13 @@ fn continuation(listener: &TcpListener, turn: &str) -> AdmittedSend {
     second
 }
 
-async fn send(client: &ReqwestTransport, req: AdmittedSend, scope: &str) -> SendOutcome {
+async fn send(client: &ReqwestTransport, req: ModelSend, scope: &str) -> SendOutcome {
     observed(client, req, scope, &mut TransportObservation::default()).await
 }
 
 async fn observed(
     client: &ReqwestTransport,
-    req: AdmittedSend,
+    req: ModelSend,
     scope: &str,
     observation: &mut TransportObservation,
 ) -> SendOutcome {

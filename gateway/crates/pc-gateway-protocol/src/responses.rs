@@ -15,7 +15,7 @@
 use serde_json::{json, Value};
 
 /// Codex and Kimi share this Responses wire contract: only a complete terminal unit is releasable.
-/// The returned JSON must go through before_release, never straight to the client.
+/// Enforcing mode scans the returned JSON before delivery.
 pub fn buffered_subscription_response(bytes: &[u8]) -> Option<Vec<u8>> {
     std::str::from_utf8(bytes).ok()?;
     let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);

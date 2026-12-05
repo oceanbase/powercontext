@@ -21,7 +21,6 @@ HIDDEN_PARAMETERS = frozenset(
         "expected_revision",
         "max_bytes",
         "include_code",
-        "include_reuse",
         # Diagnostics stay off the model-facing surface: a Workflow routes `result.content`.
         "include_receipt",
         "assembly",

@@ -25,18 +25,17 @@ use tokio::net::{UnixListener, UnixStream};
 static CONN_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 fn result_json(decision: &str) -> String {
-    let schema = "powercontext.context-check.v1";
+    let schema = "powercontext.context-check.v2";
     format!(
-        r#"{{"schema":"{schema}","phase":"before_send","decision":"{decision}","reason_codes":[],"coverage":{{"profile":"text-and-tools.v1","complete":true}},"policy_version":"t","valid_until":"2999-01-01T00:00:00Z","binding":"b1"}}"#
+        r#"{{"schema":"{schema}","phase":"before_send","decision":"{decision}","reason_codes":[],"coverage":{{"profile":"text-and-tools.v1","complete":true}},"policy_version":"t","mode":"enforcing"}}"#
     )
 }
 
 fn check_request() -> ContextCheckRequest {
     ContextCheckRequest::BeforeSend {
         scope_id: "s".into(),
-        target_profile: "p".into(),
+        protocol: "openai-chat".into(),
         payload: ModelJsonPayload::new(BTreeMap::new(), "{}".into()),
-        prepared_contexts: Vec::new(),
     }
 }
 
@@ -70,26 +69,21 @@ async fn read_request_headers(conn: &mut UnixStream) -> String {
 }
 
 #[tokio::test]
-async fn resolve_target_header_only_on_before_send() {
+async fn content_scans_never_request_target_resolution() {
     let dir = std::env::temp_dir().join(format!("pc-uds-target-header-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let socket = dir.join("core.sock");
     let listener = UnixListener::bind(&socket).unwrap();
 
     let server = tokio::spawn(async move {
-        for (path, resolve_target, body) in [
-            ("/v1/capabilities", false, "{}".to_string()),
-            ("/v1/context/check", true, result_json("allow")),
+        for (path, body) in [
+            ("/v1/capabilities", "{}".to_string()),
+            ("/v1/context/check", result_json("allow")),
         ] {
             let (mut conn, _) = listener.accept().await.unwrap();
             let head = read_request_headers(&mut conn).await;
             assert!(head.contains(path));
-            assert_eq!(
-                head.lines()
-                    .any(|line| line == "x-powercontext-resolve-target: true"),
-                resolve_target
-            );
-            assert!(!head.contains("x-powercontext-resolve-target: false"));
+            assert!(!head.contains("x-powercontext-resolve-target:"));
             conn.write_all(
                 format!(
                     "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -102,7 +96,7 @@ async fn resolve_target_header_only_on_before_send() {
         }
     });
 
-    let client = UdsGateClient::with_token(&socket, None).with_target_resolution(true);
+    let client = UdsGateClient::with_token(&socket, None);
     client.capabilities().await.unwrap();
     assert_eq!(
         client.check(check_request()).await.unwrap().decision,
@@ -340,7 +334,7 @@ async fn prepare_recovers_after_core_closes_a_pooled_idle_connection() {
             scope_id: "test".into(),
             query: "hello".into(),
             max_bytes: 1024,
-            include_reuse: false,
+
             include_code: false,
             assembly: None,
         }),
@@ -381,7 +375,7 @@ async fn prepare_response_loss_is_not_replayed_after_handoff() {
             scope_id: "test".into(),
             query: "hello".into(),
             max_bytes: 1024,
-            include_reuse: false,
+
             include_code: false,
             assembly: None,
         })

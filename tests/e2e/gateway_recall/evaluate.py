@@ -133,16 +133,15 @@ def seed_memories(client, base, fixture):
         json={"title": "Recall evaluation", "summary": "Synthetic fixtures", "idempotency_key": "recall-evaluation"},
     )
     scope = response.raise_for_status().json()["scope_id"]
-    for role in ("scope.contributor", "gateway.user"):
-        client.post(
-            base + "/v1/access/bindings/create",
-            json={
-                "subject": {"type": "service", "id": "server-token"},
-                "resource": {"type": "scope", "scope_id": scope},
-                "role": role,
-                "idempotency_key": f"recall-evaluation-{role}",
-            },
-        ).raise_for_status()
+    client.post(
+        base + "/v1/access/bindings/create",
+        json={
+            "subject": {"type": "service", "id": "server-token"},
+            "resource": {"type": "scope", "scope_id": scope},
+            "role": "scope.contributor",
+            "idempotency_key": "recall-evaluation-scope.contributor",
+        },
+    ).raise_for_status()
     records = {}
     for memory in fixture["memories"]:
         response = client.post(

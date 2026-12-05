@@ -55,7 +55,6 @@ pytestmark = [
 
 REPOSITORY = Path(__file__).parents[2]
 GATEWAY_KEY = "synthetic-kimi-gateway-key"
-PROFILE = "kimi-gateway"
 MODEL = "kimi-fixture"
 MAX_OUTPUT = 4096
 FACT = "In the synthetic heron project, the release color is amber-264."
@@ -265,26 +264,8 @@ def kimi_gateway(tmp_path: Path, short_tmp_path: Path, monkeypatch: pytest.Monke
     with ExitStack() as stack:
         upstream = stack.enter_context(serve(model.app)) + "/v1/responses"
         server_environment = _environment(tmp_path) | {"POWERCONTEXT_SERVER_MCP_ENABLED": "true"}
-        # An enforcing Core admits Kimi's requests: Kimi sends max_output_tokens, and its prompt_cache_key is
-        # approved by the provider-default retention.
         server_environment["POWERCONTEXT_SERVER_INFERENCE"] = json.dumps({
-            "protection": {
-                "mode": "enforcing",
-                "policy_version": "kimi-gateway.v1",
-                "targets": {
-                    PROFILE: {
-                        "endpoint": upstream,
-                        "model": MODEL,
-                        "protocol": "openai-responses",
-                        # The UTF-8 bound counts a byte as a token; Kimi's system prompt and tools alone exceed a
-                        # small window under it.
-                        "context_window_tokens": 1_000_000,
-                        "max_output_tokens": MAX_OUTPUT,
-                        "validated_utf8_token_bound": True,
-                        "allowed_cache_retention": ["provider-default"],
-                    }
-                },
-            }
+            "protection": {"mode": "enforcing", "policy_version": "kimi-gateway.v1"}
         })
         _, core = stack.enter_context(_running_server(tmp_path, short_tmp_path / "core.sock", server_environment))
         created = core.post(
@@ -308,7 +289,6 @@ def kimi_gateway(tmp_path: Path, short_tmp_path: Path, monkeypatch: pytest.Monke
                     "PC_GATEWAY_CORE_TOKEN": _TOKEN,
                     "PC_GATEWAY_API_KEY": GATEWAY_KEY,
                     "PC_GATEWAY_UPSTREAM_API_KEY": "synthetic-provider-key",
-                    "PC_GATEWAY_UPSTREAM_PROFILE": PROFILE,
                     "PC_GATEWAY_UPSTREAM_URL_RESPONSES": upstream,
                     "PC_GATEWAY_SEDIMENT": "on",
                     # No PC_GATEWAY_INJECTION and no default Scope: the combined deployment infers Kimi's conversation,
@@ -428,7 +408,7 @@ def test_kimi_turns_take_context_and_capture_only_from_the_gateway(kimi_gateway:
     assert all(stage == {"state": "skipped", "reason": "disabled"} for stage in observed["stages"].values()), observed
 
 
-def test_a_session_that_ran_with_prompt_recall_cannot_move_behind_the_gateway(kimi_gateway: KimiGatewayStack) -> None:
+def test_resuming_with_plugin_history_keeps_it_as_input_behind_the_gateway(kimi_gateway: KimiGatewayStack) -> None:
     # Before the move: the plugin's recall is on and Kimi calls the model directly.
     session = _session_id(
         kimi_gateway.run(
@@ -438,23 +418,24 @@ def test_a_session_that_ran_with_prompt_recall_cannot_move_behind_the_gateway(ki
     direct = kimi_gateway.model.requests[-1]
     assert sum(json.dumps(direct).count(marker) for marker in PREPARED_MARKERS) == 1
     sent = len(kimi_gateway.model.requests)
-    # Kimi stores the hook result in the session and sends it again with every later turn, so Core rejects the
-    # resumed session behind the gateway even with the plugin's recall off, and the model is never called.
-    rejected = kimi_gateway.run("Repeat the heron release color.", "-S", session, "-m", "fixture", check=False)
-    assert FINAL_ANSWER not in rejected.stdout
-    assert len(kimi_gateway.model.requests) == sent
-    assert [status for status, _ in kimi_gateway.recorder.statuses] == [400]
-    body = json.loads(kimi_gateway.recorder.statuses[0][1])
-    assert body["decision"] == "gate_rejected", body
-    assert body["code"] == "invalid_request", body
-    assert body["reason_codes"] == ["context-binding-required"], body
-    # A new session behind the gateway works.
-    prompt = "Repeat the heron release color."
-    kimi_gateway.run(prompt)
+    # Kimi replays the plugin block in history. It is ordinary input, so enabling Gateway recall can duplicate it.
+    resumed = "Repeat the heron release color."
+    response = kimi_gateway.run(resumed, "-S", session, "-m", "fixture")
+    assert FINAL_ANSWER in response.stdout
     assert len(kimi_gateway.model.requests) == sent + 1
+    assert [status for status, _ in kimi_gateway.recorder.statuses] == [200]
+    replayed = kimi_gateway.model.requests[-1]
+    index = _prompt_index(replayed, resumed)
+    assert any(marker in json.dumps(replayed["input"][:index]) for marker in PREPARED_MARKERS)
+    assert FACT in json.dumps(replayed["input"][index])
+    # Starting a new session avoids carrying over the earlier block.
+    prompt = "What is the heron release color again?"
+    kimi_gateway.run(prompt)
+    assert len(kimi_gateway.model.requests) == sent + 2
     fresh = kimi_gateway.model.requests[-1]
+    assert sum(kimi_gateway.model.texts(fresh).count(marker) for marker in PREPARED_MARKERS) == 1
     assert FACT in json.dumps(fresh["input"][_prompt_index(fresh, prompt)])
     # A print-mode turn also ends with Kimi's permission-mode reminder; the gateway forwards it and captures the prompt.
     assert any("Auto permission mode" in reminder for reminder in _reminders_after(fresh, prompt))
     turns = [json.loads(item["content"]) for item in kimi_gateway.sources() if item["source_id"].startswith("gw-turn-")]
-    assert [item["user"] for item in turns] == [prompt]
+    assert [item["user"] for item in turns] == [resumed, prompt]

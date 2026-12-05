@@ -17,14 +17,13 @@
 from __future__ import annotations
 
 import asyncio
-import hmac
 import logging
 import warnings
 from collections.abc import AsyncIterator, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, nullcontext, suppress
 from functools import partial
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 from fastapi import FastAPI, Request, Response
 from prometheus_client.exposition import choose_encoder
@@ -70,14 +69,9 @@ from powercontext.builtin.runtime.composition import (
     open_builtin_runtime,
 )
 from powercontext.builtin.runtime.config import BuiltinConfig
-from powercontext.builtin.runtime.context_bindings import BindingCodec
 from powercontext.builtin.runtime.context_check import (
     MAX_CHECK_BODY_BYTES,
-    MAX_PREPARED_CONTEXTS,
-    RESPONSE_CORRELATION,
-    SEND_VALIDITY,
 )
-from powercontext.builtin.runtime.context_reuse import MAX_REUSE_DEPENDENCIES
 from powercontext.builtin.runtime.processing_registry import processing_capabilities
 from powercontext.builtin.sources import CONTENT_SOURCE_NAME
 from powercontext.http import (
@@ -352,7 +346,7 @@ def create_server_app(  # noqa: C901
                 await recovery.initialize()
                 app.state.owner_recovery = recovery
                 await resources.enter_async_context(recovery.monitor())
-            server_id = await _initialize_server_identity(runtime, cursor_secret)
+            server_id = await _initialize_server_identity(runtime)
             records = runtime._records()
             if not isinstance(records, RelationalRecordService):
                 raise TypeError("Plugins require relational record storage")  # noqa: TRY003
@@ -424,7 +418,7 @@ def create_server_app(  # noqa: C901
             app.state.dashboard_runtime = runtime
             app.state.access_control = active_access_control
             app.state.authentication_provider = configured_authentication
-            capabilities = await _server_capabilities(runtime, access_mode=resolved.access.mode)
+            capabilities = await _server_capabilities(runtime)
 
             def current_capabilities() -> Capabilities:
                 extraction = runtime.extraction_status()
@@ -574,16 +568,10 @@ async def _prepare_plugin_dispatch(config: BuiltinConfig, database: AsyncDatabas
     return True
 
 
-async def _initialize_server_identity(runtime: BuiltinRuntime, cursor_secret: bytes | None) -> str:
+async def _initialize_server_identity(runtime: BuiltinRuntime) -> str:
     identity_repository = ServerIdentityRepository(runtime.primary_database)
     await identity_repository.initialize()
     server_id = await identity_repository.load_or_create()
-    if cursor_secret is not None:
-        runtime.context_binding_codec = BindingCodec(
-            key=hmac.digest(cursor_secret, b"powercontext.context-bindings.v1", "sha256"),
-            key_id="server-v1",
-            deployment_id=server_id,
-        )
     return server_id
 
 
@@ -814,20 +802,8 @@ def _log_insecure_remote_http_warning() -> None:
     )
 
 
-async def _server_capabilities(
-    runtime: BuiltinRuntime,
-    *,
-    access_mode: Literal["disabled", "enforced"],
-) -> Capabilities:
+async def _server_capabilities(runtime: BuiltinRuntime) -> Capabilities:
     capabilities = await runtime.capabilities()
-    check_versions = ["powercontext.context-check.v1"]
-    if access_mode == "enforced" and runtime.inference_protection.targets:
-        check_versions.append("powercontext.context-target.v1")
-    # Even a static bearer can have Scope access revoked. Only a deployment
-    # without per-Scope authorization or inference checks can delegate local
-    # model calls and turn-local replay to a Gateway at startup.
-    if access_mode == "disabled" and runtime.inference_protection.mode == "disabled":
-        check_versions.append("powercontext.gateway-independent.v1")
     return Capabilities(
         source_types=[CONTENT_SOURCE_NAME],
         artifact_families=[
@@ -857,18 +833,12 @@ async def _server_capabilities(
         search_modes=[MemorySearchMode(mode) for mode in capabilities.memory_search_modes],
         context_versions=[PreparedContextSchema(version) for version in capabilities.context_versions],
         context_protection=ContextProtectionCapabilities.model_validate({
-            "check_versions": check_versions,
+            "check_versions": ["powercontext.context-check.v2"],
             "payload_versions": ["powercontext.model-json-payload.v1"],
-            "reuse_versions": list(capabilities.context_reuse_versions),
-            "reuse_families": list(capabilities.context_reuse_families),
+            "mode": runtime.inference_protection.mode,
             "enforcing": runtime.inference_protection.mode == "enforcing",
             "limits": {
                 "payload_bytes": min(runtime.inference_protection.max_payload_bytes, MAX_CHECK_BODY_BYTES),
-                "binding_bytes": runtime.context_binding_codec.max_token_bytes,
-                "prepared_contexts": MAX_PREPARED_CONTEXTS,
-                "dependencies": MAX_REUSE_DEPENDENCIES,
-                "send_seconds": int(SEND_VALIDITY.total_seconds()),
-                "correlate_seconds": int(RESPONSE_CORRELATION.total_seconds()),
                 "capture_batch_sources": MAX_CAPTURE_BATCH_SOURCES,
                 **(
                     {}

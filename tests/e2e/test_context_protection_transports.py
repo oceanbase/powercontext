@@ -27,7 +27,6 @@ import sys
 import time
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
-from hashlib import sha256
 from ipaddress import ip_address
 from pathlib import Path
 from typing import Any
@@ -43,11 +42,11 @@ from pydantic import SecretStr
 
 from powercontext.builtin.authz import PrincipalRef
 from powercontext.builtin.authz.composition import open_builtin_access_control
-from powercontext.builtin.inference.privacy import InferenceProtectionConfig, UpstreamProfile
+from powercontext.builtin.inference.privacy import InferenceProtectionConfig
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.builtin.runtime import InferenceConfig, RuntimeConfig
 from powercontext.client import PowerContextClient
-from powercontext.http._generated.models import CheckContextRequest, PrepareContextRequest, PreparedContextWithReuse
+from powercontext.http._generated.models import CheckContextRequest, PrepareContextRequest, PreparedContext
 from powercontext.server.authentication import (
     AuthenticationRejectedError,
     AuthenticationResult,
@@ -88,16 +87,6 @@ def _settings(directory: Path) -> ServerSettings:
             protection=InferenceProtectionConfig(
                 mode="enforcing",
                 forbidden_values=(SecretStr("synthetic-transport-secret"),),
-                targets={
-                    "model": UpstreamProfile(
-                        endpoint="https://model.example/v1/chat/completions",
-                        model="test",
-                        protocol="openai-chat",
-                        context_window_tokens=65536,
-                        max_output_tokens=64,
-                        validated_utf8_token_bound=True,
-                    )
-                },
             )
         ),
     )
@@ -256,51 +245,34 @@ async def _process_server(directory: Path, socket_path: Path, tls_port: int | No
                     await asyncio.to_thread(process.wait, timeout=5)
 
 
-def _send(scope_id: str, envelope: PreparedContextWithReuse) -> dict[str, Any]:
-    content = envelope.context.content
-    assert content is not None
-    prefix = "当前任务: 继续实现。\n"
-    body = (
-        json.dumps(
-            {
-                "model": "test",
-                "max_tokens": 64,
-                "messages": [{"role": "user", "content": prefix + content + "\n回答时保留端口。"}],
-            },
-            ensure_ascii=False,
-            indent=2,
-        )
-        + "\n"
-    )
+def _send(scope_id: str, prepared: PreparedContext) -> dict[str, Any]:
+    assert prepared.content is not None
     return {
         "scope_id": scope_id,
         "phase": "before_send",
-        "target_profile": "model",
+        "protocol": "openai-chat",
         "payload": {
             "schema": "powercontext.model-json-payload.v1",
             "headers": {"content-type": "application/json"},
-            "body": body,
-        },
-        "prepared_contexts": [
-            {
-                "binding": envelope.reuse.binding,
-                "location": {
-                    "schema": "powercontext.model-json-text-location.v1",
-                    "pointer": "/messages/0/content",
-                    "start_byte": len(prefix.encode()),
-                    "end_byte": len((prefix + content).encode()),
+            "body": json.dumps(
+                {
+                    "model": "test",
+                    "max_tokens": 64,
+                    "messages": [{"role": "user", "content": prepared.content + "\n回答时保留端口。"}],
                 },
-            }
-        ],
+                ensure_ascii=False,
+                indent=2,
+            )
+            + "\n",
+        },
     }
 
 
-def _release(scope_id: str, binding: str) -> dict[str, Any]:
+def _release(scope_id: str) -> dict[str, Any]:
     return {
         "scope_id": scope_id,
         "phase": "before_release",
-        "target_profile": "model",
-        "request_binding": binding,
+        "protocol": "openai-chat",
         "completion": "complete",
         "payload": {
             "schema": "powercontext.model-json-payload.v1",
@@ -337,7 +309,7 @@ async def _create_scope(http: httpx.AsyncClient, name: str) -> str:
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Requires a Unix domain socket and POSIX process shutdown")
 @pytest.mark.parametrize("transport_kind", ["uds", "https"])
-def test_prepare_check_preserve_bytes_and_authority_over_real_transport(tmp_path, short_tmp_path, transport_kind):
+def test_prepare_check_preserve_bytes_and_authorization_over_real_transport(tmp_path, short_tmp_path, transport_kind):
     tls_port = _tls_port(tmp_path) if transport_kind == "https" else None
 
     async def scenario():
@@ -360,18 +332,17 @@ def test_prepare_check_preserve_bytes_and_authority_over_real_transport(tmp_path
         ):
             scope_id = await _create_scope(http, "transport-scope")
             other_scope = await _create_scope(http, "other-scope")
-            for current_scope in (scope_id, other_scope):
-                for principal in (_ADMIN, _OTHER):
-                    granted = await http.post(
-                        "/v1/access/bindings/create",
-                        json={
-                            "subject": {"type": principal.type, "id": principal.id},
-                            "resource": {"type": "scope", "scope_id": current_scope},
-                            "role": "scope.contributor",
-                            "idempotency_key": f"{current_scope}-{principal.id}",
-                        },
-                    )
-                    assert granted.status_code == 201, granted.text
+            for current_scope, principal in ((scope_id, _ADMIN), (scope_id, _OTHER), (other_scope, _ADMIN)):
+                granted = await http.post(
+                    "/v1/access/bindings/create",
+                    json={
+                        "subject": {"type": principal.type, "id": principal.id},
+                        "resource": {"type": "scope", "scope_id": current_scope},
+                        "role": "scope.contributor",
+                        "idempotency_key": f"{current_scope}-{principal.id}",
+                    },
+                )
+                assert granted.status_code == 201, granted.text
             remembered = await http.post(
                 "/v1/memory/remember",
                 json={
@@ -384,87 +355,47 @@ def test_prepare_check_preserve_bytes_and_authority_over_real_transport(tmp_path
             prepare = PrepareContextRequest.model_validate({
                 "scope_id": scope_id,
                 "query": "alpha",
-                "include_reuse": True,
                 "assembly": {"sections": [{"family": "memory", "limit": 8}]},
             })
             client = PowerContextClient(str(http.base_url), token=_ADMIN.id, http_client=http)
-            envelope = await client.prepare_context(prepare)
-            assert isinstance(envelope, PreparedContextWithReuse)
-            send = _send(scope_id, envelope)
+            prepared = await client.prepare_context(prepare)
+            assert isinstance(prepared, PreparedContext)
+            assert "8123" in (prepared.content or "")
+            send = _send(scope_id, prepared)
             before_http = await client.check_context(CheckContextRequest.model_validate(send))
             assert before_http.decision == "allow" and before_http.coverage.complete
-            assert before_http.binding is not None
-            release = _release(scope_id, before_http.binding)
+            release = _release(scope_id)
             after_http = await client.check_context(CheckContextRequest.model_validate(release))
             assert after_http.decision == "allow"
-            codec = app.state.application.context_binding_codec
-            claims = codec.open(envelope.reuse.binding, purpose="context-reuse", now=datetime.now(UTC))
-            expired = codec.seal(claims, purpose="context-reuse", expires_at=datetime.now(UTC) - timedelta(seconds=1))
 
         async with _process_server(tmp_path, short_tmp_path / "context.sock", tls_port) as http:
             assert (await http.get("/v1/capabilities", headers={"Authorization": ""})).status_code == 401
             assert (await http.get("/v1/capabilities", headers={"Authorization": "Bearer invalid"})).status_code == 401
             client = PowerContextClient(str(http.base_url), token=_ADMIN.id, http_client=http)
-            remote_envelope = await client.prepare_context(prepare)
-            assert isinstance(remote_envelope, PreparedContextWithReuse)
-            assert remote_envelope.context == envelope.context
-            # Reuse the previous process's exact envelope, proving stable Server deployment/key binding.
+            assert await client.prepare_context(prepare) == prepared
+            # The same bytes remain scannable in another process without any local permit state.
             before_remote = await client.check_context(CheckContextRequest.model_validate(send))
-            assert before_remote.decision == before_http.decision == "allow"
-            assert before_remote.coverage == before_http.coverage
-            assert before_remote.policy_version == before_http.policy_version
-            assert before_remote.binding is not None
-            checked_claims = codec.open(
-                before_remote.binding,
-                purpose="context-check.before_send",
-                now=datetime.now(UTC),
-            )
-            canonical_headers = json.dumps(sorted(send["payload"]["headers"].items()), separators=(",", ":"))
-            expected_digest = sha256(canonical_headers.encode() + b"\0" + send["payload"]["body"].encode()).hexdigest()
-            assert checked_claims["payload_digest"] == expected_digest
-            block = envelope.context.content
-            assert block is not None
-            block_bytes = len(block.encode())
-            multi = json.loads(json.dumps(send))
-            multi_body = json.loads(multi["payload"]["body"])
-            multi_body["messages"][0]["content"] = block + "\n" + block
-            multi["payload"]["body"] = json.dumps(multi_body, ensure_ascii=False)
-            multi["prepared_contexts"] = [
-                {
-                    "binding": envelope.reuse.binding,
-                    "location": {
-                        "schema": "powercontext.model-json-text-location.v1",
-                        "pointer": "/messages/0/content",
-                        "start_byte": start,
-                        "end_byte": start + block_bytes,
-                    },
-                }
-                for start in (0, block_bytes + 1)
-            ]
-            allowed_multi = await http.post("/v1/context/check", json=multi)
-            assert allowed_multi.status_code == 200 and allowed_multi.json()["decision"] == "allow"
-            for locations in (multi["prepared_contexts"][:1], list(reversed(multi["prepared_contexts"]))):
-                rejected_multi = await http.post(
-                    "/v1/context/check",
-                    json=multi | {"prepared_contexts": locations},
+            assert before_remote == before_http
+            assert await client.check_context(CheckContextRequest.model_validate(release)) == after_http
+            for payload in (send, release):
+                shared = await http.post(
+                    "/v1/context/check", json=payload, headers={"Authorization": "Bearer transport-other"}
                 )
-                assert rejected_multi.status_code == 422, rejected_multi.text
-            after_remote = await client.check_context(CheckContextRequest.model_validate(release))
-            assert after_remote.decision == after_http.decision == "allow"
-            assert after_remote.coverage == after_http.coverage
-            for payload, headers in (
-                (send, {"Authorization": "Bearer transport-other"}),
-                (send | {"scope_id": other_scope}, None),
-                (release, {"Authorization": "Bearer transport-other"}),
-                (release | {"scope_id": other_scope}, None),
-                (send | {"prepared_contexts": [send["prepared_contexts"][0] | {"binding": expired}]}, None),
-            ):
-                refused = await http.post("/v1/context/check", json=payload, headers=headers)
-                assert refused.status_code == 200, refused.text
-                assert refused.json()["decision"] == "withhold"
-                assert "binding" not in refused.json()
-                assert refused.json()["reason_codes"] == ["context-refresh-required"]
-            missing = await http.post("/v1/context/check", json=send | {"prepared_contexts": []})
-            assert missing.status_code == 422, missing.text
+                assert shared.status_code == 200 and shared.json()["decision"] == "allow", shared.text
+                denied = await http.post(
+                    "/v1/context/check",
+                    json=payload | {"scope_id": other_scope},
+                    headers={"Authorization": "Bearer transport-other"},
+                )
+                assert denied.status_code == 403, denied.text
+                anonymous = await http.post("/v1/context/check", json=payload, headers={"Authorization": ""})
+                assert anonymous.status_code == 401, anonymous.text
+            blocked = json.loads(json.dumps(send))
+            body = json.loads(blocked["payload"]["body"])
+            body["messages"][0]["content"] += "synthetic-transport-secret"
+            blocked["payload"]["body"] = json.dumps(body)
+            result = await http.post("/v1/context/check", json=blocked)
+            assert result.status_code == 200 and result.json()["decision"] == "block", result.text
+            assert "synthetic-transport-secret" not in result.text
 
     asyncio.run(scenario())

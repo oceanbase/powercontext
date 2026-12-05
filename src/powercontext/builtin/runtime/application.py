@@ -160,7 +160,7 @@ from powercontext.builtin.inference import (
 )
 from powercontext.builtin.inference.errors import InferencePrivacyError
 from powercontext.builtin.inference.models import InferenceUsage
-from powercontext.builtin.inference.privacy import InferenceProtectionConfig
+from powercontext.builtin.inference.privacy import InferenceProtectionConfig, PrivacyPolicy
 from powercontext.builtin.inference.usage import bind_usage_reporter
 from powercontext.builtin.persistence.agent_skill_targets import RemoteAgentSkillTarget
 from powercontext.builtin.persistence.artifact_governance import (
@@ -203,8 +203,6 @@ from powercontext.builtin.runtime._source_capture import SourceCaptureCoalescer
 from powercontext.builtin.runtime.artifact_merge import ArtifactMergeApplication
 from powercontext.builtin.runtime.artifact_search import ArtifactSearchService
 from powercontext.builtin.runtime.atomic_memory import (
-    AtomicMemoryDependencySelection,
-    AtomicMemoryDependencySnapshot,
     AtomicMemorySearchHit,
     AtomicMemorySearchPage,
 )
@@ -213,14 +211,7 @@ from powercontext.builtin.runtime.bootstrap_context import (
     BootstrapCandidate,
     build_bootstrap_context,
 )
-from powercontext.builtin.runtime.context_bindings import BindingCodec
 from powercontext.builtin.runtime.context_check import CheckContextRequest, ContextCheckResult, check_context
-from powercontext.builtin.runtime.context_reuse import (
-    ContextReuseError,
-    ValidatedContextReuse,
-    prepare_reuse,
-    validate_reuse,
-)
 from powercontext.builtin.runtime.decision_model import DecisionModel
 from powercontext.builtin.runtime.diagnostic_text import (
     code_text,
@@ -262,7 +253,6 @@ from powercontext.builtin.runtime.models import (
     PrepareContextRequest,
     PrepareContextResult,
     PreparedContext,
-    PreparedContextWithReuse,
     ProposeExperienceRequest,
     ProposeSkillRequest,
     RecordBootstrapDeliveryRequest,
@@ -1222,7 +1212,6 @@ class ScopedContextApplication:
         *,
         authorize_scopes: Callable[[tuple[str, ...]], Awaitable[None]] | None = None,
         atomic_context: ArtifactSearchExecutionContext | None = None,
-        binding_identity: str = "local",
         diagnostic_sink: Callable[[dict[str, object]], Awaitable[None]] | None = None,
     ) -> PrepareContextResult:
         if (
@@ -1231,12 +1220,7 @@ class ScopedContextApplication:
         ):
             raise InvalidRuntimeRequestError("context-assembly-entry-limit")
         async with self._runtime._scope_operation(self.scope_id) as scope:
-            if (
-                request.assembly is not None
-                and not request.assembly.sections
-                and not request.include_code
-                and not request.include_reuse
-            ):
+            if request.assembly is not None and not request.assembly.sections and not request.include_code:
                 # Empty assembly deliberately reads no referenced Scope. Preserve
                 # that short circuit with and without diagnostic capture.
                 capture = PrepareDiagnosticCapture(request, self.scope_id, diagnostic_sink, (self.scope_id,))
@@ -1253,8 +1237,6 @@ class ScopedContextApplication:
 
             if authorize_scopes is not None:
                 await authorize_scopes((self.scope_id, *scope.context_references))
-            if request.include_reuse:
-                self._require_reuse_scope(scope)
             token = _PREPARE_ATOMIC_CONTEXT.set(atomic_context)
             capture = PrepareDiagnosticCapture(
                 request, self.scope_id, diagnostic_sink, (self.scope_id, *scope.context_references)
@@ -1265,7 +1247,7 @@ class ScopedContextApplication:
                 else None
             )
             try:
-                result = await self._prepare(request, scope, binding_identity=binding_identity, evidence=evidence)
+                result = await self._prepare(request, scope, evidence=evidence)
             except asyncio.CancelledError:
                 await capture.finish(None, evidence, status="cancelled")
                 raise
@@ -1273,75 +1255,23 @@ class ScopedContextApplication:
                 await capture.finish(None, evidence, status="failed", error=error)
                 raise
             else:
-                prepared = result.context if isinstance(result, PreparedContextWithReuse) else result
-                await capture.finish(prepared, evidence, status=prepared.status)
+                await capture.finish(result, evidence, status=result.status)
                 return result
             finally:
                 _PREPARE_ATOMIC_CONTEXT.reset(token)
-
-    def _require_reuse_scope(self, scope: ScopeDescriptor) -> None:
-        if scope.context_references:
-            raise ContextReuseError("context-reuse-cross-scope-unsupported")
-
-    async def validate_reuse(
-        self,
-        binding: str,
-        /,
-        *,
-        binding_identity: str = "local",
-        atomic_context: ArtifactSearchExecutionContext | None = None,
-        authorize_scopes: Callable[[tuple[str, ...]], Awaitable[None]] | None = None,
-    ) -> ValidatedContextReuse:
-        """Reauthorize exact retained evidence without recall or model calls."""
-        async with self._runtime._scope_operation(self.scope_id) as scope:
-            if authorize_scopes is not None:
-                await authorize_scopes((self.scope_id,))
-            self._require_reuse_scope(scope)
-            atomic = self._runtime.atomic_memory
-            return await validate_reuse(
-                None if atomic is None else atomic.for_scope(self.scope_id),
-                self.scope_id,
-                binding,
-                codec=self._runtime.context_binding_codec,
-                binding_identity=binding_identity,
-                now=self._runtime._clock(),
-                context=atomic_context,
-                code=self._runtime.code.for_scope(self.scope_id),
-            )
 
     async def check(
         self,
         request: CheckContextRequest,
         /,
         *,
-        binding_identity: str = "local",
-        atomic_context: ArtifactSearchExecutionContext | None = None,
         authorize_scopes: Callable[[tuple[str, ...]], Awaitable[None]] | None = None,
-        resolve_target: bool = False,
     ) -> ContextCheckResult:
-        """Admit final bytes without retrieving or changing the current context."""
+        """Scan complete protocol content without retrieving or reauthorizing context."""
         async with self._runtime._scope_operation(self.scope_id):
             if authorize_scopes is not None:
                 await authorize_scopes((self.scope_id,))
-
-            async def validate(binding: str) -> ValidatedContextReuse:
-                return await self.validate_reuse(
-                    binding,
-                    binding_identity=binding_identity,
-                    atomic_context=atomic_context,
-                    authorize_scopes=authorize_scopes,
-                )
-
-            return await check_context(
-                request,
-                scope_id=self.scope_id,
-                config=self._runtime.inference_protection,
-                codec=self._runtime.context_binding_codec,
-                binding_identity=binding_identity,
-                now=self._runtime._clock(),
-                validate_reuse=validate,
-                resolve_target=resolve_target,
-            )
+            return await check_context(request, config=self._runtime.inference_protection)
 
     async def _prepare(
         self,
@@ -1349,7 +1279,6 @@ class ScopedContextApplication:
         scope: ScopeDescriptor,
         /,
         *,
-        binding_identity: str = "local",
         evidence: ReceiptEvidence | None,
     ) -> PrepareContextResult:
         token = bind_receipt_evidence(evidence)
@@ -1380,7 +1309,7 @@ class ScopedContextApplication:
                         "error_type": type(error).__name__,
                     },
                 )
-        result = await self._prepared_result(request, build, binding_identity, evidence)
+        result = self._prepared_result(request, build, evidence)
         if self._runtime._offer_recall_tokens is not None:
             try:
                 self._runtime._offer_recall_tokens(self.scope_id, build, self._runtime._clock().astimezone(UTC).date())
@@ -1398,31 +1327,29 @@ class ScopedContextApplication:
                 )
         return result
 
-    async def _prepared_result(
+    def _prepared_result(
         self,
         request: PrepareContextRequest,
         build: PreparedContextBuild,
-        binding_identity: str,
         evidence: ReceiptEvidence | None,
-    ) -> PrepareContextResult:
-        """Expose only explicitly requested diagnostics and current reuse proof."""
-        context = self._attach_receipt(request, build, evidence)
-        if request.include_reuse:
+    ) -> PreparedContext:
+        """Check the final rendered block before exposing it to its caller."""
+        context = build.context
+        policy = PrivacyPolicy(self._runtime.inference_protection)
+        if context.content is not None and policy.config.mode != "disabled":
             if evidence is not None:
-                evidence.active_stage = "context.reuse"
-            atomic = self._runtime.atomic_memory
-            return await prepare_reuse(
-                None if atomic is None else atomic.for_scope(self.scope_id),
-                self.scope_id,
-                build,
-                context,
-                codec=self._runtime.context_binding_codec,
-                binding_identity=binding_identity,
-                now=self._runtime._clock(),
-                context=_PREPARE_ATOMIC_CONTEXT.get(),
-                code=self._runtime.code.for_scope(self.scope_id),
-            )
-        return context
+                evidence.active_stage = "context.privacy"
+            try:
+                decision = policy.inspect_text(context.content)
+            except Exception:
+                decision = policy.decision("before_send", "withhold", "inspection_failed")
+            if policy.enforcing and (decision.decision != "allow" or not decision.coverage.complete):
+                raise InferencePrivacyError(
+                    "before_send",
+                    decision.decision if decision.decision != "allow" else "withhold",
+                    decision.reason_codes,
+                )
+        return self._attach_receipt(request, build, evidence)
 
     def _attach_receipt(
         self, request: PrepareContextRequest, build: PreparedContextBuild, evidence: ReceiptEvidence | None
@@ -1682,7 +1609,6 @@ class ScopedContextApplication:
                     if hit.lineage is not None
                 ),
             )
-            build = self._bind_reuse_roots(request, build, memory_candidates)
             if recall_effort is not None:
                 recall_effort = replace(
                     recall_effort,
@@ -1715,43 +1641,6 @@ class ScopedContextApplication:
         # Round zero is the round that embeds: later expansion rounds reuse its vector when it
         # has one, so a cause observed here is the whole preparation's cause.
         return replace(build, degradation=round_zero.degradation), recall_effort
-
-    def _bind_reuse_roots(
-        self,
-        request: PrepareContextRequest,
-        build: PreparedContextBuild,
-        memory_candidates: Sequence[PreparedMemoryCandidates],
-    ) -> PreparedContextBuild:
-        """Bind final selected origins to their observed current lifecycle versions."""
-        if not request.include_reuse:
-            return build
-        # Final origins, not all recalled candidates, own the reuse proof.
-        selected_keys = {
-            (origin.scope_id, origin.artifact.family, origin.artifact.artifact_id, origin.artifact.revision)
-            if isinstance(origin, ArtifactAddress)
-            else (self.scope_id, origin.family, origin.artifact_id, origin.revision)
-            for origin in build.origins
-        }
-        return replace(
-            build,
-            reuse_roots=tuple(
-                AtomicMemoryDependencySelection(
-                    address=ArtifactAddress(scope_id=group.scope_id, artifact=hit.hit.artifact_ref),
-                    state_version=hit.hit.state_version,
-                    kind=hit.hit.kind,
-                    text_digest=sha256(hit.hit.text.encode("utf-8")).hexdigest(),
-                )
-                for group in memory_candidates
-                for hit in group.hits
-                if (
-                    group.scope_id,
-                    hit.hit.artifact_ref.family,
-                    hit.hit.artifact_ref.artifact_id,
-                    hit.hit.artifact_ref.revision,
-                )
-                in selected_keys
-            ),
-        )
 
     async def _prepare_profiles(
         self, scope_ids: Sequence[str], families: set[str], evidence: ReceiptEvidence | None
@@ -4383,17 +4272,6 @@ class ScopedAtomicMemoryApplication:
         async with self._runtime._scope_operation(self.scope_id):
             return await self._scoped.evidence(artifact_id, revision=revision, context=context)
 
-    async def read_dependency_snapshot(
-        self,
-        roots: tuple[ArtifactRef, ...],
-        *,
-        selected: tuple[AtomicMemoryDependencySelection, ...] | None = None,
-        context: ArtifactSearchExecutionContext | None = None,
-    ) -> AtomicMemoryDependencySnapshot:
-        """Read bounded, authorized provenance while retaining the Scope lease."""
-        async with self._runtime._scope_operation(self.scope_id):
-            return await self._scoped.read_dependency_snapshot(roots, selected=selected, context=context)
-
     async def _filter_current_candidates(self, candidates, *, context=None):
         async with self._runtime._scope_operation(self.scope_id):
             return await self._scoped._filter_current_candidates(candidates, context=context)
@@ -4813,7 +4691,6 @@ class BuiltinRuntime:
         dream_service: DreamService | None = None,
         generation_concurrency: int = 4,
         archive_service: PortableBundleService | None = None,
-        context_binding_codec: BindingCodec | None = None,
         inference_protection: InferenceProtectionConfig | None = None,
     ) -> None:
         if source_window_limit < 1:
@@ -4825,7 +4702,6 @@ class BuiltinRuntime:
         if scope_cache_size < 1:
             raise _RuntimeConfigurationError("scope_cache_size")
         self._provider = provider
-        self.context_binding_codec = context_binding_codec or BindingCodec()
         self.inference_protection = (
             InferenceProtectionConfig() if inference_protection is None else inference_protection
         )

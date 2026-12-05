@@ -44,11 +44,10 @@ use tokio::{
 
 fn capabilities(limit: Value) -> Value {
     json!({"context_protection": {
-        "check_versions": ["powercontext.context-check.v1"],
+        "check_versions": ["powercontext.context-check.v2"],
         "payload_versions": ["powercontext.model-json-payload.v1"],
-        "reuse_versions": [], "reuse_families": [], "enforcing": true,
-        "limits": {"payload_bytes": limit, "binding_bytes": 8192, "prepared_contexts": 16,
-            "dependencies": 256, "send_seconds": 60, "correlate_seconds": 300}
+        "mode": "enforcing", "enforcing": true,
+        "limits": {"payload_bytes": limit}
     }})
 }
 
@@ -57,6 +56,7 @@ struct Receiver {
     check_limit: AtomicUsize,
     sends: AtomicUsize,
     checked: Mutex<Vec<String>>,
+    sent: Mutex<Vec<String>>,
     response_bytes: AtomicUsize,
     chunked_response: bool,
     fallback_seen: Mutex<Vec<(usize, bool)>>,
@@ -79,9 +79,9 @@ async fn check(
     (
         StatusCode::OK,
         Json(json!({
-            "schema": "powercontext.context-check.v1", "phase": request["phase"],
+            "schema": "powercontext.context-check.v2", "phase": request["phase"],
             "decision": "allow", "reason_codes": [], "coverage": {"profile": "test", "complete": true},
-            "policy_version": "test", "valid_until": "2999-01-01T00:00:00Z", "binding": "test-binding"
+            "policy_version": "test", "mode": "enforcing"
         })),
     )
 }
@@ -100,12 +100,11 @@ impl http_body::Body for Chunks {
 
 async fn provider(State(state): State<Arc<Receiver>>, body: Bytes) -> axum::response::Response {
     state.sends.fetch_add(1, Ordering::SeqCst);
-    assert!(state
-        .checked
+    state
+        .sent
         .lock()
         .unwrap()
-        .iter()
-        .any(|checked| checked.as_bytes() == body));
+        .push(String::from_utf8(body.to_vec()).unwrap());
     let size = state.response_bytes.load(Ordering::SeqCst);
     let body = if size == 0 {
         b"{\"ok\":true}".to_vec()
@@ -224,24 +223,48 @@ impl Gateway {
             check_limit: AtomicUsize::new(CONTEXT_CHECK_BODY_LIMIT),
             sends: AtomicUsize::new(0),
             checked: Mutex::new(vec![]),
+            sent: Mutex::new(vec![]),
             response_bytes: AtomicUsize::new(0),
             chunked_response,
             fallback_seen: Mutex::new(vec![]),
         });
         let app = Router::new()
-            .route("/v1/capabilities", get(|State(s): State<Arc<Receiver>>| async move { (if s.caps.is_null() { StatusCode::SERVICE_UNAVAILABLE } else { StatusCode::OK }, Json(s.caps.clone())) }))
+            .route(
+                "/v1/capabilities",
+                get(|State(s): State<Arc<Receiver>>| async move {
+                    (
+                        if s.caps.is_null() {
+                            StatusCode::SERVICE_UNAVAILABLE
+                        } else {
+                            StatusCode::OK
+                        },
+                        Json(s.caps.clone()),
+                    )
+                }),
+            )
             .route("/v1/context/check", post(check))
-            .route("/v1/context/prepare", post(|| async { Json(json!({
-                "schema": "powercontext.prepared-context-with-reuse.v1",
-                "context": {"schema": "powercontext.prepared-context.v1", "status": "ready",
-                    "content": "准".repeat(128), "content_bytes": 384},
-                "reuse": {"schema": "powercontext.context-reuse.v1", "expires_at": "2999-01-01T00:00:00Z", "binding": "reuse"}
-            })) }))
+            .route(
+                "/v1/context/prepare",
+                post(|| async {
+                    Json(json!({
+                        "schema": "powercontext.prepared-context.v1", "status": "ready",
+                        "content": "准".repeat(128), "content_bytes": 384
+                    }))
+                }),
+            )
             .route("/metrics", get(|| async { "fixture_core_metric 1\n" }))
             .route("/echo", post(echo))
-            .route("/sse", get(|| async { axum::response::Response::builder()
-                .header("content-type", "text/event-stream").body(Body::new(OpenSse(false))).unwrap() }))
-            .route("/provider", post(provider)).with_state(state.clone());
+            .route(
+                "/sse",
+                get(|| async {
+                    axum::response::Response::builder()
+                        .header("content-type", "text/event-stream")
+                        .body(Body::new(OpenSse(false)))
+                        .unwrap()
+                }),
+            )
+            .route("/provider", post(provider))
+            .with_state(state.clone());
         let receiver = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let receiver_addr = receiver.local_addr().unwrap();
         let tcp_app = app.clone();
@@ -451,15 +474,15 @@ async fn capability_contract_and_positive_integer_capacity_are_required() {
     wrong_version["context_protection"]["check_versions"] = json!(["future.v2"]);
     invalid.push(wrong_version);
     let mut contradictory = capabilities(json!(1024));
-    contradictory["context_protection"]["check_versions"] = json!([
-        "powercontext.context-check.v1",
-        "powercontext.gateway-independent.v1"
-    ]);
+    contradictory["context_protection"]["mode"] = json!("disabled");
     contradictory["context_protection"]["enforcing"] = json!(true);
     invalid.push(contradictory);
     let mut wrong_payload = capabilities(json!(1024));
     wrong_payload["context_protection"]["payload_versions"] = json!([]);
     invalid.push(wrong_payload);
+    let mut unknown_mode = capabilities(json!(1024));
+    unknown_mode["context_protection"]["mode"] = json!("unknown");
+    invalid.push(unknown_mode);
     for caps in invalid {
         let gateway = Gateway::start(caps, 16 * 1024 * 1024, false, false, false, false).await;
         assert_eq!(gateway.request(CHAT, chat("hello"), false).await.0, 503);
@@ -469,12 +492,7 @@ async fn capability_contract_and_positive_integer_capacity_are_required() {
 
 #[tokio::test]
 async fn incomplete_capability_dto_pauses_even_when_capacity_fields_exist() {
-    for (section, field) in [
-        ("", "reuse_versions"),
-        ("", "reuse_families"),
-        ("", "enforcing"),
-        ("limits", "binding_bytes"),
-    ] {
+    for (section, field) in [("", "mode"), ("", "enforcing"), ("limits", "payload_bytes")] {
         let mut caps = capabilities(json!(1024));
         let cp = &mut caps["context_protection"];
         let object = if section.is_empty() {
@@ -565,9 +583,19 @@ async fn prepared_context_and_steering_cannot_bypass_final_capacity() {
         )
         .await;
         let (status, result) = gateway.request(route, body, false).await;
-        assert_eq!(status, 403, "{result}");
-        assert!(result.contains("request_payload_too_large"));
-        assert_eq!(gateway.state.sends.load(Ordering::SeqCst), 0);
+        if injection {
+            // Omit oversized optional context and send the checked input unchanged.
+            assert_eq!(status, 200, "{result}");
+            let sent = gateway.state.sent.lock().unwrap();
+            assert_eq!(sent.len(), 1);
+            assert_eq!(sent[0], gateway.state.checked.lock().unwrap()[0]);
+            assert!(sent[0].len() <= 256 && sent[0].contains("hello"));
+            assert!(!sent[0].contains('准'));
+        } else {
+            assert_eq!(status, 403, "{result}");
+            assert!(result.contains("request_payload_too_large"));
+            assert_eq!(gateway.state.sends.load(Ordering::SeqCst), 0);
+        }
     }
 }
 
@@ -589,7 +617,9 @@ async fn combined_default_injects_headerless_history_and_diagnoses_missing_ident
             .await;
         assert_eq!(status, 200, "{response}");
         let checked = gateway.state.checked.lock().unwrap();
-        assert_eq!(checked.last().unwrap().contains(&"准".repeat(128)), injected);
+        assert!(!checked.last().unwrap().contains(&"准".repeat(128)));
+        let sent = gateway.state.sent.lock().unwrap();
+        assert_eq!(sent.last().unwrap().contains(&"准".repeat(128)), injected);
     }
     gateway.process.kill().unwrap();
     gateway.process.wait().unwrap();
@@ -634,7 +664,7 @@ async fn increased_configuration_cannot_bypass_compatibility_ceiling() {
 }
 
 #[tokio::test]
-async fn lowered_core_limit_still_requires_a_new_send_verdict() {
+async fn lowered_core_limit_still_applies_to_each_enforcing_input_scan() {
     let gateway = Gateway::start(capabilities(json!(4096)), 4096, false, false, false, false).await;
     assert_eq!(gateway.request(CHAT, chat("hello"), false).await.0, 200);
     gateway.state.check_limit.store(32, Ordering::SeqCst);
@@ -1023,4 +1053,18 @@ async fn shutdown_bounds_an_indefinite_fallback_sse_with_minimal_exit_margin() {
             .is_err(),
         "an unfinished stream must not be reported as complete"
     );
+}
+
+#[tokio::test]
+async fn disabled_mode_uses_capacity_without_requiring_content_check_versions() {
+    let mut caps = capabilities(json!(4096));
+    caps["context_protection"]["mode"] = json!("disabled");
+    caps["context_protection"]["enforcing"] = json!(false);
+    caps["context_protection"]["check_versions"] = json!([]);
+    caps["context_protection"]["payload_versions"] = json!([]);
+    let gateway = Gateway::start(caps, 4096, false, false, false, false).await;
+    let (status, body) = gateway.request(CHAT, chat("hello"), false).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(gateway.state.sends.load(Ordering::SeqCst), 1);
+    assert!(gateway.state.checked.lock().unwrap().is_empty());
 }

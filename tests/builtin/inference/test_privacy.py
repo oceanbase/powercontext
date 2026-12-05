@@ -73,6 +73,7 @@ def body(content: Any, **extra: Any) -> bytes:
         SECRET,
         [{"type": "text", "text": "synthetic-forbidden-"}, {"type": "text", "text": "secret"}],
         '{"argument":"synthetic-forbidden-\\u0073ecret"}',
+        json.dumps({"content": [{"type": "text", "text": "synthetic-forbidden-"}, {"type": "text", "text": "secret"}]}),
     ],
 )
 def test_rule_checks_decoded_nested_and_adjacent_text(content: Any) -> None:

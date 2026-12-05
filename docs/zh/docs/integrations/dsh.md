@@ -372,43 +372,19 @@ dsh web
 
 ## 把提示词时上下文交给 gateway
 
-当 DSH 的模型请求经过 PowerContext gateway 时，由 gateway 为每一轮准备并注入上下文；设置 `PC_GATEWAY_SEDIMENT=on` 后，gateway 会自动采集完成轮次。
+网关为每个用户回合准备一次上下文，后续工具调用沿用相同内容。设置 `PC_GATEWAY_SEDIMENT=on` 后，网关也会采集已完成的回合。
 
-Core 在所有隐私模式下（含非 enforcing 模式）都会校验经 gateway 转发的请求，拒绝非 gateway 注入的 `prepared-context` 块：若开启插件召回，快照消息会留在会话历史中并随后续请求发送，导致 Core 返回 HTTP 422、gateway 返回不可重试的 HTTP 400 `gate_rejected`（`reason_codes` 为 `["context-binding-required"]`），该轮在请求发往模型前即失败。
-
-> [!WARNING]
-> 经过 gateway 时必须关闭插件召回。
+为避免重复注入和采集，请关闭插件的召回和采集。
 
 本节适用于通过自定义 `llm-pi-ai` provider 访问 gateway 的 DSH `0.2.2-rc.1+`；直连模型请保持默认配置。
 
-### 1. 选择 Core 目标
+### 1. 选择隐私模式
 
-无论处于何种隐私模式（包括 `disabled`），Core 均需为 `PC_GATEWAY_UPSTREAM_PROFILE`（默认 `default`）配置受支持目标（否则以 `target_unsupported` 拦截请求并返回 HTTP 400），见[配置受支持的目标](../operate/inference-protection.md#配置受支持的目标)。
-
-DSH 请求携带 `max_output_tokens`（取自模型 `maxTokens`）、`store: false` 以及（除非设置 `cacheRetention: "none"`）以会话 ID 作为 `prompt_cache_key`。在 `enforcing` 模式下，目标需满足：
-
-- 声明 `context_window_tokens`、不小于 DSH 模型 `maxTokens` 的 `max_output_tokens` 与 `validated_utf8_token_bound`（由于窗口检查按每 UTF-8 字节计作 1 token，而 DSH 首轮工具定义与系统提示词较大，请设置充足窗口以避免 `context_window_exceeded`）。
-- 在 `allowed_cache_retention` 中包含 `provider-default`（若使用 `cacheRetention: "long"` 还须包含 `24h`）。
-- 若上游返回的模型名与 `model` 不同，在 `response_models` 中列出对应名称。
+在网关设置上游地址与凭据。Core 在召回时检查 Scope 权限，按[隐私模式](../operate/context-protection.md)检查内容。修改模式后请重启网关。Responses 请求在 `enforcing` 模式下需要 `store: false`。
 
 ```bash
-export POWERCONTEXT_SERVER_INFERENCE_PROTECTION='{
-  "mode": "enforcing",
-  "targets": {
-    "default": {
-      "endpoint": "https://models.example/v1/responses",
-      "model": "approved-model",
-      "protocol": "openai-responses",
-      "context_window_tokens": 400000,
-      "max_output_tokens": 32000,
-      "validated_utf8_token_bound": true,
-      "allowed_cache_retention": ["provider-default"]
-    }
-  }
-}'
+export POWERCONTEXT_SERVER_INFERENCE_PROTECTION='{"mode":"advisory"}'
 ```
-
-请先核实模型上界再启用 `validated_utf8_token_bound`；gateway 在启动时读取 Core 模式，变更模式后需重启 gateway。选型前见[上下文复用与最终准入](../operate/context-protection.md)和[推理隐私保护](../operate/inference-protection.md)。
 
 ### 2. 让 DSH 指向 gateway
 
@@ -444,7 +420,7 @@ export POWERCONTEXT_SERVER_INFERENCE_PROTECTION='{
 gateway 按 DSH 发来的内容转发工具定义，缺少这个开关时，上游会像
 [使用自定义的 Responses API provider](#使用自定义的-responses-api-provider)所述那样失败。
 
-DSH 始终发起流式请求，建议走 Responses 路由（gateway 以非流式请求模型并重放流式结果；若使用 `api: openai-completions`，enforcing 模式拦截流式响应并返回 HTTP 400，非 enforcing 模式原样放行并在 `PC_GATEWAY_SEDIMENT=on` 时采集完成回合）。
+DSH 始终发起流式请求，建议使用 Responses API。在 `disabled` 模式下，网关实时转发受支持的流式响应。在 `shadow` 和 `advisory` 模式下，原生 Chat Completions 流可实时转发，Responses 会缓冲后重放。在 `enforcing` 模式下，网关完成输出检查后再交付。
 
 ### 3. 关闭插件的提示词召回和采集
 
@@ -460,17 +436,17 @@ dsh web
 关闭后的行为变化如下：
 
 - **插件侧**：不再发起准备请求，不添加快照消息，也不再注册[只读桌宠记忆服务](#只读桌宠记忆服务)。插件仍解析 Scope 并写入运行时上下文（`<system-reminder>` 仅在首轮及策略变更时发送）；MCP 工具、`/pc` 与侧栏诊断照常工作，`/pc` 中 `prepare` 与 `injection` 显示 `skipped: recall_disabled`。
-- **请求头透传**：在常规 agent 循环请求中发送 `X-PowerContext-Conversation-ID`（配合组合部署 `PC_GATEWAY_CORE_UDS` 实现跨重启连续性与前缀提取），并为压缩、会话标题和 auto review 标记 `X-PowerContext-Turn: internal`（gateway 跳过注入与采集，仅过 Core 检查；DSH 会将该头发送给所选任意 provider）。见[网关上下文注入](../operate/deploy-server.md#网关上下文注入)。
+- **请求头透传**：在常规 agent 循环请求中发送 `X-PowerContext-Conversation-ID`（配合组合部署 `PC_GATEWAY_CORE_UDS` 实现跨重启连续性与前缀提取），并为压缩、会话标题和 auto review 标记 `X-PowerContext-Turn: internal`（gateway 跳过注入与采集，仍按配置的隐私模式处理；DSH 会将该头发送给所选任意 provider）。见[网关上下文注入](../operate/deploy-server.md#网关上下文注入)。
 - **Gateway Provider**：`POWERCONTEXT_DSH_GATEWAY_PROVIDER` 以 `providers` 下的键指定指向 gateway 的 `llm-pi-ai` provider。关闭召回后，插件会为该 provider 的每个请求（含压缩、会话标题与 auto review 请求）附带 `X-PowerContext-Scope-ID`（在每条提示词首个模型请求前解析一次并沿用于整条提示词，binding 变更自下一条提示词生效）；其他 provider 不带该头（[模型路由](#按会话选择-gateway模型路由)除外）。若 Scope 未解析、ID 无法由请求头携带或请求无法匹配已解析的提示词，请求将改为附带 `X-PowerContext-Turn: internal`（不带 Scope/会话请求头），gateway 跳过准备、注入与采集（不落入 `PC_GATEWAY_DEFAULT_SCOPE`），仅由 Core 在 `PC_GATEWAY_DEFAULT_SCOPE` 中检查；插件会记录 `gateway_scope` 诊断（`scope_unresolved` 或 `scope_id_unsupported`），自身采集与 MCP 工具仍使用该 Scope。详见[Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。
 
-> [!IMPORTANT]
-> 修改设置后请重启 DSH 并开启新会话。旧会话留存的快照属于用户消息，gateway 仅从工具结果或 Responses `developer` 消息中剔除插件块，无法自动清除历史快照。
+> [!NOTE]
+> 修改设置后请重启 DSH。DSH 会重发历史用户消息中的快照，网关将其视为普通输入。可新建会话避免重复上下文。
 
 ### 4. 配置 gateway
 
 以组合部署（`PC_GATEWAY_CORE_UDS`）运行 gateway 并配置以下变量：
 
-- `PC_GATEWAY_UPSTREAM_URL_RESPONSES` 与 `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES`：设为目标 `endpoint` 与供应商密钥（未配置 URL 时 Responses 路由返回 HTTP 501 `responses_route_disabled`）。
+- `PC_GATEWAY_UPSTREAM_URL_RESPONSES` 与 `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES`：设为供应商的 Responses 端点 与供应商密钥（未配置 URL 时 Responses 路由返回 HTTP 501 `responses_route_disabled`）。
 - `PC_GATEWAY_API_KEY`：设为 DSH 通过 `apiKeyEnv` 发送的密钥（监听非环回地址时必填）。
 - `PC_GATEWAY_CORE_TOKEN`：Core 启用鉴权时设为服务身份，在 `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID`（默认 `powercontext`）对应 Server 资源上授予 `server.observer`，并在 `PC_GATEWAY_DEFAULT_SCOPE` 及每个通过 `X-PowerContext-Scope-ID` 选择的目标 Scope 上授予 `scope.contributor`（包含 `scope.read`；开启采集时须使用 `scope.contributor` 而非 `scope.viewer`）。
 - `PC_GATEWAY_SEDIMENT=on`：由 gateway 采集完成轮次。
