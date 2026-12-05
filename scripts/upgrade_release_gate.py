@@ -421,6 +421,8 @@ def run_case(root: Path, wheel: Path, case: dict[str, Any], output: Path) -> dic
             )
             python = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
             install = ["uv", "pip", "install", "--python", str(python), package, *engine_requirement]
+            if role == "source":
+                install.extend(["--constraint", str(root / "tests/release_upgrades/compatibility-constraints.txt")])
             if installer := environment.get("PC_CI_PYTHON_INSTALLER"):
                 install = [sys.executable, installer, "uv-pip", *install[2:]]
             run_owned(

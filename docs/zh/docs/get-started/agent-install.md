@@ -22,7 +22,7 @@ description: 供 Coding Agent 执行的环境检测、安装路径选择、Power
 ```bash
 uname -s; uname -m
 getconf GNU_LIBC_VERSION 2>/dev/null || sw_vers -productVersion 2>/dev/null
-for agent in codex opencode claude zcode kimi mcode pi openclaw hermes dsh; do command -v "$agent" >/dev/null && echo "agent: $agent"; done
+for agent in codex opencode claude agy zcode kimi mcode pi openclaw hermes dsh; do command -v "$agent" >/dev/null && echo "agent: $agent"; done
 pc_codex_home="${CODEX_HOME:-$HOME/.codex}"
 test -f "$pc_codex_home/auth.json" && echo "codex credentials file: present"
 command -v powercontext >/dev/null && powercontext --version
@@ -31,7 +31,7 @@ command -v powercontext >/dev/null && powercontext --version
 ```powershell
 [System.Environment]::OSVersion.VersionString
 $env:PROCESSOR_ARCHITECTURE
-foreach ($agentCommand in @("codex", "opencode", "claude", "zcode", "kimi", "mcode", "pi", "openclaw", "hermes", "dsh")) {
+foreach ($agentCommand in @("codex", "opencode", "claude", "agy", "zcode", "kimi", "mcode", "pi", "openclaw", "hermes", "dsh")) {
     if (Get-Command $agentCommand -ErrorAction SilentlyContinue) { "agent: $agentCommand" }
 }
 $pcCodexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $HOME ".codex" }
@@ -44,7 +44,8 @@ if (Get-Command powercontext -ErrorAction SilentlyContinue) { powercontext --ver
 - **网关运行位置**：原生包覆盖 Linux x86_64 或 arm64 且 glibc 2.28 以上，以及 macOS 15 以上的 Intel 或 Apple Silicon。原生 Windows 和 Alpine 等 musl 系统不能运行这些包。Windows 本机部署网关时，按 [WSL2 说明](../operate/install-gateway.md#windows)操作，Core 和提供方 CLI 也在该 Linux 环境中运行；分发 CI 尚未覆盖 WSL2 宿主集成。兼容的 Windows 客户端也可以连接远程网关，按宿主指南配置地址、Key 和协议。不使用网关时走[插件路径](#3b-插件路径)。
 - **已安装的 Agent**：把检测到的命令作为第 2 步的建议。用户已指定宿主时，即使它的 CLI 不在 `PATH` 中，也应按该宿主继续核对：它可能是桌面应用、使用自定义启动器，或运行在另一台机器上。缺少命令不表示宿主不受支持。只询问无法从环境确定的目标或启动器信息。
 - **Codex 凭据**：优先使用 `CODEX_HOME`，未设置时使用当前环境的用户主目录加 `.codex`。`auth.json` 存在只说明发现了凭据文件，不能证明订阅可用；Codex 也可以使用系统凭据库，因此缺少文件不代表未登录。下方的订阅路径要求 Core 和 Gateway 能访问文件凭据。请用户在该环境自己的终端用 `codex login status` 确认 ChatGPT 登录，只回报认证方式与是否成功，不粘贴原始输出。不要读取或复制凭据文件，也不要自动改变凭据存储方式。Windows 客户端的文件不能代表 WSL2 或远程网关的凭据。详见 [Codex 凭据存储](https://learn.chatgpt.com/docs/auth#credential-storage)。
-- **已有安装**：已经装有 PowerContext 时，先告诉用户版本，询问是升级还是保留，再继续。用户的 Agent 已经装有 PowerContext 插件时，记下来，第 3a 步要处理。
+- **默认存储**：新建本机部署默认使用嵌入式 seekdb。当前 `pylibseekdb` wheel 支持 Linux x86_64 或 arm64 且 glibc 2.28 以上，以及 macOS 15 以上的 Intel 或 Apple Silicon；还需与 Server 使用的 Python 兼容。原生 Windows、musl 系统、较旧的系统或其他没有兼容 wheel 的环境使用 SQLite，并向用户说明原因。WSL2 按其中的 Linux 环境判断，不按 Windows 宿主判断。网络、索引或下载失败不能视为平台不支持，也不能因此自动改用 SQLite。
+- **已有安装**：已经装有 PowerContext 时，先告诉用户版本，询问是升级还是保留，再继续。保留已有的存储后端、数据位置和数据库名称；默认选择只适用于新建部署，切换后端不会自动迁移数据。用户的 Agent 已经装有 PowerContext 插件时，记下来，第 3a 步要处理。
 
 按下表选择宿主指南和 setup 目标。启动命令与 setup 目标名称可能不同：
 
@@ -52,6 +53,7 @@ if (Get-Command powercontext -ErrorAction SilentlyContinue) { powercontext --ver
 | --- | --- | --- |
 | [Codex](../integrations/codex.md) | `codex` | `codex` |
 | [Claude Code](../integrations/claude-code.md) | `claude` | `claude-code` |
+| [Antigravity](../integrations/antigravity.md) | `agy` | `antigravity` |
 | [DeepSeek Harness](../integrations/dsh.md) | `dsh` | `dsh` |
 | [Hermes](../integrations/hermes.md) | `hermes` | `hermes` |
 | [Kimi Code](../integrations/kimi-code.md) | `kimi` | `kimi-code` |
@@ -100,13 +102,33 @@ curl -fsSL https://powercontext.oceanbase.io/install.sh | bash -s -- --gateway
 
 执行安装器最后打印的 `export PATH=...` 命令。
 
-**检查**：`powercontext --version` 和 `pc-gateway --version` 报告相同的版本。
+### 安装 seekdb 依赖
+
+新建 seekdb 部署时，在基础安装器完成后、运行配置向导或启动 Server 前完成本步骤。插件路径和团队单机路径也使用本步骤；使用 SQLite 或 OceanBase 时跳过。
+
+查看 `powercontext --version`，保留该 PowerContext 版本。**PowerContext 1.6.1** 需要显式安装已验证的 binding：
+
+```bash
+uv tool install --force --with "pylibseekdb==1.4.0.post2" "powercontext[cli,server,seekdb]==1.6.1"
+```
+
+1.6.1 发布包的 extra 允许 `pylibseekdb>=1.4.0.post2,<2`，可能选中 [#2985](https://github.com/oceanbase/powercontext/issues/2985) 报告的 1.4.1.post2 失败组合。安装 1.6.1 时必须保留 `--with`；`master` 上的修复或版本固定不会改变已发布的包。先安装 binding，再打开 1.6.1 配置向导，让它复用已安装的依赖。
+
+**其他 PowerContext 发行版**先核对该版本的兼容性说明。只有发布包的依赖约束会选中受支持的 binding 时，才能使用下面的命令；宽泛的 extra 范围本身不能证明兼容。必要时，使用该发行版已验证的准确版本追加 `--with "pylibseekdb==<binding-version>"`。无法确认兼容组合时，先停止并查明。将 `<version>` 替换为已安装的准确 PowerContext 版本，不要为了套用 1.6.1 示例而更改它：
+
+```bash
+uv tool install --force "powercontext[cli,server,seekdb]==<version>"
+```
+
+依赖安装失败时按执行规则停止并报告原因。已有部署应保持存储与 binding 兼容，不要降级 binding 后用 1.4.0 打开 1.4.1 创建的数据目录。需要切换引擎时，按[数据库迁移](../operate/database-migrations.md)操作。
+
+**检查**：`powercontext --version` 保持不变。安装了 Gateway 时，`pc-gateway --version` 报告相同的发行版本。
 
 ### 已经装有插件时
 
 网关路径由网关负责每一轮的上下文和采集。保留插件，但关闭它的提示词召回和采集，避免重复处理；下文的启动脚本会设置这两项。先向用户说明：
 
-- 插件工具仍通过已配置的 Server 连接使用，操作插件绑定的 Scope。网关按 `X-PowerContext-Scope-ID` 选择 Scope，没有该请求头时使用 `PC_GATEWAY_DEFAULT_SCOPE`。如果插件和网关需要使用同一份记忆，请对齐这些设置，见 [Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。
+- 插件工具仍通过已配置的 Server 连接使用，操作插件绑定的 Scope。网关按 `X-PowerContext-Scope-ID` 选择 Scope，没有该请求头时使用 `PC_GATEWAY_DEFAULT_SCOPE`。如果插件和网关需要使用同一份记忆，请对齐这些设置，见 [Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。下文的 OpenCode 启动脚本会为 OpenCode 对齐这些设置。
 - Codex：已有会话可以继续。网关在转发历史前，会从保留的 developer 消息中移除完整、可识别的插件 prepared-context 块。见 [Codex 指南](../integrations/codex.md#把提示词时上下文交给-gateway)。
 - OpenCode：已有会话可以继续，包括包含完整、成功的 `pc_prepare_context` 结果的会话。网关会把该结果替换为省略标记，并保留工具调用 ID。见 [OpenCode 指南](../integrations/opencode.md#把提示词时上下文交给-gateway)。
 
@@ -122,6 +144,7 @@ mkdir -p "$HOME/powercontext"
 
 ```dotenv
 POWERCONTEXT_SERVER_HTTP_PORT=17429
+POWERCONTEXT_SERVER_DATABASE_KIND=seekdb
 POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL=openai-codex:<model>
 CODEX_HOME='<CODEX_HOME>'
 POWERCONTEXT_SERVER_INFERENCE_PROTECTION='{"mode":"disabled","targets":{"approved-codex":{"endpoint":"https://chatgpt.com/backend-api/codex/responses","model":"<model>","protocol":"openai-responses","allow_streaming":true}}}'
@@ -133,6 +156,7 @@ POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_DIMENSION=<dimension>
 OPENAI_API_KEY=
 ```
 
+- 平台不支持 seekdb 时，将 `POWERCONTEXT_SERVER_DATABASE_KIND` 改为 `sqlite`。seekdb 使用用户数据目录下的 `seekdb` 子目录，SQLite 使用默认持久化数据库路径；已有部署保留原配置。seekdb 不接受 `POWERCONTEXT_SERVER_DATABASE_URL`，新建 seekdb 部署的环境文件和 Server 进程环境中均不能保留该变量。
 - 用户不配置嵌入模型时，删除最后四行。嵌入 API 不是 OpenAI 时，按[模型配置](configure-models.md)改写嵌入的几行。
 - `OPENAI_API_KEY=` 这一行留空，请用户自己在编辑器中填写。用户确认填好后再继续。
 - JSON 值必须用单引号包住，否则解析配置时会去掉其中的双引号。
@@ -286,15 +310,23 @@ exec codex --profile powercontext-gateway "$@"
 export OPENCODE_CONFIG="$HOME/powercontext/opencode-gateway.json"
 export POWERCONTEXT_OPENCODE_PROMPT_RECALL=false
 export POWERCONTEXT_OPENCODE_CAPTURE_PROMPTS=false
+export POWERCONTEXT_OPENCODE_GATEWAY_PROVIDER=powercontext-gateway
+export POWERCONTEXT_OPENCODE_SCOPE_ID=<scope_id>
+export POWERCONTEXT_OPENCODE_BASE_URL=http://127.0.0.1:17429
 exec opencode "$@"
 ```
+
+请把 `<scope_id>` 替换为上文创建的 Scope ID。`POWERCONTEXT_OPENCODE_*` 设置只在装有插件时起作用。
+
+设置 `POWERCONTEXT_OPENCODE_GATEWAY_PROVIDER` 后，插件会在 `X-PowerContext-Scope-ID` 请求头中把每个 Session 的 Scope 发给网关，网关在这个 Scope 中准备和采集每一轮。`POWERCONTEXT_OPENCODE_SCOPE_ID` 让每个 Session 都使用 `<scope_id>`，也就是网关的 `PC_GATEWAY_DEFAULT_SCOPE`，因此 OpenCode 的对话留在下文验收时查询的 Scope 中，插件的 `pc_*` 工具也使用同一个 Scope。不设置它时，每个 Session 使用插件为它解析的 Scope：它的 Session binding 或 workspace binding，或者 Server 的默认 Scope。显式指定的 Scope 优先于 Session binding 和 workspace binding，因此接入网关前开始的会话经 `opencode-pc` 继续时也使用 `<scope_id>`。`POWERCONTEXT_OPENCODE_BASE_URL` 让插件连接上文配置的 Server，`<scope_id>` 就在这个 Server 上。见[把提示词时上下文交给 gateway](../integrations/opencode.md#把提示词时上下文交给-gateway)。
 
 ## 3b. 插件路径
 
 适用于其他 Agent，或者不使用网关的情况。直接按[手动安装步骤](https://powercontext.oceanbase.io/zh/llms.mdx/docs/get-started/quickstart/content.md#手动安装)执行，不要回到“让 Agent 安装”的入口，并注意：
 
 - 使用其中对应 macOS/Linux 或 Windows 的安装器，匹配目标操作系统和 Shell。
-- **配置向导是交互界面，Agent 无法代为操作**。请用户在自己的终端运行 `powercontext config init --language zh --output .env`。在 Claude Code 和 Codex 中，用户可以输入 `! powercontext config init --language zh --output .env` 直接运行。告诉用户根据第 2 步的回答如何选择：存储选 SQLite，使用场景选"只在当前机器"，记忆能力按第 3 题选择"完整记忆能力"或"基础记忆"。
+- 新建 seekdb 部署时，在基础安装器完成后、运行 `powercontext config init` **之前**[安装 seekdb 依赖](#安装-seekdb-依赖)。PowerContext 1.6.1 必须使用带 `--with "pylibseekdb==1.4.0.post2"` 的命令，不依赖该版本的向导来选择 binding。
+- **配置向导是交互界面，Agent 无法代为操作**。请用户在自己的终端运行 `powercontext config init --language zh --output .env`。在 Claude Code 和 Codex 中，用户可以输入 `! powercontext config init --language zh --output .env` 直接运行。新建部署时，明确告诉用户将存储选为 **seekdb**，复用上一步安装的依赖；不要直接接受向导的 SQLite 默认选项。如果仍提示安装缺失依赖，先停止并核对向导是否运行在同一份 PowerContext 安装中。只有第 1 步或向导确认平台没有兼容的 seekdb wheel 时才选 SQLite；安装或下载失败时停止并排查。已有部署保留原存储配置。使用场景选"只在当前机器"，记忆能力按第 3 题选择"完整记忆能力"或"基础记忆"。
 - 在 Agent 连接步骤中，只有向导提供了该宿主选项时才选择它。MiniMax、Kimi Code、ZCode 或其他没有连接文件选项的宿主，选择**结束 Agent 配置**，确认不生成 Agent 配置并继续，保存 Server 配置。向导缺少选项不等于没有集成。
 - 快速开始用 `powercontext service install` 注册个人服务，Server 会在登录后自动启动。
 - Server 就绪后，按第 1 步所选宿主的指南安装、配置并诊断连接。使用表中的 setup 目标，并与 Server 使用相同的发布 tag 或源码检出。保留宿主特有的 URL、认证、Scope 绑定和重启步骤，不要把快速开始中所有命令的 `codex` 机械替换成宿主名。
@@ -317,7 +349,7 @@ exec opencode "$@"
 2. **开启认证吗**？默认开启。
    - 开启后，Server 生成一个 Token，所有成员共用这一个身份，权限和可见范围相同。要区分用户，需要在部署中注入 Authentication Provider。
    - 不开启只适合可信网络中的测试环境。之后再开启时，未开启期间写入的数据没有归属，需要管理员按[迁移认证开启前写入的数据](../operate/deploy-server.md#迁移认证开启前写入的数据)补齐后才能修改。
-3. **存储用什么**？单机试用默认 SQLite，数据保存在本机，由一个 `all` 模式的 Server 进程访问。需要多副本或拆分 API 与后台进程时，使用 OceanBase。确认已有 MySQL 兼容用户租户和数据库，请管理员把连接 URL 直接填入私有配置文件，不要粘贴到对话中。
+3. **存储用什么**？新建单机试用默认嵌入式 seekdb，平台不支持时使用 SQLite，数据保存在本机，由一个 `all` 模式的 Server 进程访问。已有部署保留原存储配置。需要多副本或拆分 API 与后台进程时，使用 OceanBase。确认已有 MySQL 兼容用户租户和数据库，请管理员把连接 URL 直接填入私有配置文件，不要粘贴到对话中。
 4. **生成模型和嵌入模型**？团队部署使用模型 API，不使用个人订阅。询问各自的服务商、Base URL（OpenAI 官方可省略）、模型名，以及嵌入模型的维度。
 5. **使用哪些功能**？逐项说明下表，由管理员决定：
 
@@ -340,6 +372,8 @@ curl -fsSL https://powercontext.oceanbase.io/install.sh | bash -s -- --gateway
 ```
 
 不部署网关时去掉 `-s -- --gateway`。执行安装器最后打印的 `export PATH=...` 命令。
+
+新建嵌入式 seekdb 部署时，在配置 Server 前[安装 seekdb 依赖](#安装-seekdb-依赖)。PowerContext 1.6.1 必须使用带 `--with "pylibseekdb==1.4.0.post2"` 的命令；使用 SQLite 或 OceanBase 时跳过。依赖安装失败时停止并报告原因，不要自动改用 SQLite。部署了网关时，再确认 `powercontext --version` 和 `pc-gateway --version` 一致。
 
 ### 写入 Server 配置
 
@@ -364,7 +398,16 @@ OPENAI_API_KEY=
 - 使用 OpenAI 兼容的其他服务时，增加 `POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL` 和 `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_BASE_URL`；协议不同的服务按[模型配置](configure-models.md)改写。
 - `OPENAI_API_KEY=` 留空，请管理员自己填写，确认填好后再继续。
 
-**新建 SQLite 部署时**追加下面的配置。把 `<HOME>` 换成主目录的绝对路径，保留绝对 Unix 路径前形成的四个斜杠：
+**新建嵌入式 seekdb 部署时**追加下面的配置，把 `<HOME>` 换成主目录的绝对路径：
+
+```dotenv
+POWERCONTEXT_SERVER_DATABASE_KIND=seekdb
+POWERCONTEXT_SERVER_DATABASE_PATH=<HOME>/powercontext/seekdb
+```
+
+实例保存在配置旁边的 `<HOME>/powercontext/seekdb`，默认数据库名称为 `powercontext`，由单个 `all` 模式的 Server 进程访问。seekdb 不接受 SQLAlchemy URL，环境文件和 Server 进程环境中均不能保留 `POWERCONTEXT_SERVER_DATABASE_URL`。已有部署保留原实例路径和数据库名称，不要用本例覆盖；详情见[使用嵌入式 seekDB](install-and-run.md#使用嵌入式-seekdb)。
+
+**平台不支持 seekdb、新建 SQLite 部署时**改为追加下面的配置。把 `<HOME>` 换成主目录的绝对路径，保留绝对 Unix 路径前形成的四个斜杠：
 
 ```dotenv
 POWERCONTEXT_SERVER_DATABASE_KIND=sqlite
@@ -416,7 +459,7 @@ POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_URL=http://127.0.0.1:878
 
 ### 启动 Server 前初始化 OceanBase
 
-新建 SQLite 数据库可跳过本节，由正常 Server 启动流程初始化。OceanBase 应在上面的模型配置完成后再生成维护计划。下面的流程用于刚创建的空应用数据库。所选数据库已有数据时，先按[数据库迁移](../operate/database-migrations.md)检查兼容性、停止全部写入并选择已验证的备份方式，再执行维护。不要把已有库当成空库，也不要自动改用 `--backup skip`。
+新建嵌入式 seekdb 或 SQLite 数据库可跳过本节，由正常 Server 启动流程初始化。OceanBase 应在上面的模型配置完成后再生成维护计划。下面的流程用于刚创建的空应用数据库。所选数据库已有数据时，先按[数据库迁移](../operate/database-migrations.md)检查兼容性、停止全部写入并选择已验证的备份方式，再执行维护。不要把已有库当成空库，也不要自动改用 `--backup skip`。
 
 全部维护命令使用同一台固定主机和同一个持久证据目录。初始化后保留该目录，后续对这个数据库的检查和维护继续使用它：
 

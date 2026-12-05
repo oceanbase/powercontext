@@ -41,12 +41,13 @@ and explicit authorization for its `plan_id`, as in the shared Ops protocol. To 
 `--target-file` mode and cannot override a managed installation. These commands require a qualified producer catalog;
 they do not discover a public release or produce one.
 
-Only the trusted producer selects resource URLs, executable layout, platform, architecture, package version, and file
-digests. The renderer cannot supply a command, download URL, or arbitrary installation path. Resources are downloaded
-to staging, checked against the fixed catalog, and verified before publication. A checksum supplied alongside an
-untrusted download does not establish trust. A cache hit must pass the same integrity checks as a download.
+Only the trusted producer selects resources and their digests. The renderer cannot supply commands, download URLs,
+or installation paths. Ops verifies the Server archive against the SHA-256
+pinned in the catalog, including when it comes from the download cache. During extraction, it checks paths, sizes,
+and the expected inventory. It publishes the private staging directory atomically. Ordinary startup checks the
+recorded directory identity and required launchers without reading the entire installed runtime.
 
-Repair uses the same fixed resource identity and version. It preserves the installation identity, existing
+Repair reinstalls the same fixed resource and version. It preserves the installation identity, existing
 configuration, and user data. It does not upgrade to `latest`, reset authentication or models, or delete an existing
 database. Repair stops the owned service before replacing resources and completes without restarting it. A stopped
 service stays stopped. Repeating installation for a verified current installation reports current
@@ -97,8 +98,7 @@ identity and target version, allows normal writes and WAL checkpointing during r
 with the service stopped. Replacing the database invalidates its repair plan.
 
 Operations that can start the managed service perform a separate admission check: `start`, `restart`, registration,
-and configuration changes that actually restart an active service. Ops verifies the owned target resource against its
-fixed manifest, then invokes that bundle's Server admission entry with isolated Python (`-I -B`). Windows uses the
+and configuration changes that actually restart an active service. Ops checks ownership and the required launchers, then invokes that bundle's Server admission entry with isolated Python (`-I -B`). Windows uses the
 manifest's console Python from the same bundle. The child checks its installed package version against the selected
 Server version. An older target without this entry remains unsupported; the Ops package version or a previous
 successful startup cannot replace target admission.
@@ -138,7 +138,7 @@ relax the approved database identity; other processes writing the same database 
 
 A local macOS arm64 / CPython 3.12.15 measurement with 2,000 public Memory records, 4,000 revisions and a 168.4 MiB
 SQLite main file took 3.78–3.86 seconds per admission across three runs; copying and hashing took 0.074–0.075 seconds.
-Source hashes remained unchanged. This measurement excludes resource-manifest verification and native service
+Source hashes remained unchanged. This measurement excludes runtime ownership checks and native service
 commands and does not qualify other machines, WAL sizes, or databases near the limit.
 
 Apply repeats admission and compares the approved plan's database, configuration, target-resource and recovery
@@ -163,9 +163,9 @@ removal persist a private removal identity before native changes; an older insta
 even when no registration existed yet. Pending records without this identity remain readable, but a legacy dispatch
 checkpoint without registration evidence requires inspection rather than automatic replay.
 
-A cancelled installation can reuse verified staging. If regular staged files are corrupt, resume or a new approved
-install operation verifies the recorded directory ownership, discards that exact staging tree and prepares the fixed
-resource again. Replaced directories, links and unsafe ownership are rejected and preserved.
+An interrupted installation re-extracts unpublished files from the verified archive cache. It discards only the
+recorded, owned staging directory. If the runtime was already published, recovery reuses its recorded identity.
+Replaced staging directories, links and unsafe ownership block cleanup.
 
 The installer returns its actual endpoint and installation/resource identities. These are not Server deployment or
 Principal identities. The connection layer must validate the actual endpoint and supported public identity and
