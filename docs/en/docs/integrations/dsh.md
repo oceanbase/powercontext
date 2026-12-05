@@ -80,7 +80,9 @@ not enable the plugin in other profiles.
 
 Profiles other than `desktop`, such as `tui` or a profile that another application creates, are set up the way Web
 is: through the npm/pnpm `dsh` on PATH, or the command that `--dsh-command` names. A profile name starts with a
-letter or digit and contains only letters, digits, `.`, `_`, and `-`.
+letter or digit and contains only letters, digits, `.`, `_`, and `-`. When the profile does not exist yet,
+`dsh plugin` creates it with the bundles of the DSH profile template of that name, or with DSH's default bundles for
+any other name; before that, setup checks those bundles together with the existing patches in the DSH home.
 
 Desktop requires its **Desktop-installed command**, not npm/pnpm dsh. Open Desktop once to initialize its
 profile, use **Manage dsh Command…** to install the command, open a new terminal, then fully quit Desktop

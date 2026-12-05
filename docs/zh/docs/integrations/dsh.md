@@ -120,6 +120,9 @@ Desktop 必须使用桌面版自带的 dsh 命令，npm/pnpm 版 dsh 无权管�
 例如 `tui` 或其他应用创建的 profile，按 Web 的方式安装：
 使用 PATH 上的 npm/pnpm 版 `dsh`，或 `--dsh-command` 指定的命令。
 profile 名称以字母或数字开头，只能包含字母、数字、`.`、`_` 和 `-`。
+profile 尚不存在时，`dsh plugin` 会用同名 DSH profile 模板的 bundle 创建它；
+没有同名模板时，使用 DSH 的默认 bundle。
+在此之前，setup 会把这些 bundle 与 DSH 主目录中已有的 patch 一起检查。
 
 同一 DSH 主目录下的各个 profile 共用已保存的 `hosts.dsh` 连接设置及 `$DSH_HOME/powercontext/credentials.json`。
 `DSH_HOME` 默认是 `~/.dsh`。使用 `powercontext setup dsh --json` 时，可从 `hosts.dsh.result.plugin_path`
