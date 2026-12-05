@@ -164,7 +164,17 @@ def diagnostics_cleanup(
         )
 
         async def cleanup():
-            async with open_builtin_contexts(BuiltinConfig(database=settings.database)) as contexts:
+            # Match the deployed runtime's retrieval shape; a default BuiltinConfig would validate a
+            # hybrid-ready database as fts-only and fail before cleanup inspects any rows.
+            config = BuiltinConfig(
+                code=settings.code,
+                runtime=settings.runtime,
+                database=settings.database,
+                handoff_report=settings.handoff_report,
+                inference=settings.inference,
+                external_skills=settings.external_skills,
+            )
+            async with open_builtin_contexts(config) as contexts:
                 return await PrepareDiagnosticsRetention(chunk_size).sweep(contexts.database, policy, dry_run=dry_run)
 
         report = asyncio.run(cleanup())
