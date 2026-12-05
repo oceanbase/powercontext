@@ -8042,6 +8042,7 @@ def _invalid_request_details(error: Exception) -> dict[str, Any] | None:
         reason = _WORKING_NOTE_EXPIRY_REASONS.get(error.code)
         if reason is not None:
             return {"field": "expires_at", "reason": reason}
+        return {"reason": error.code}
     return None
 
 

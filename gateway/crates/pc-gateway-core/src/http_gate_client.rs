@@ -12,13 +12,29 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{GateClient, GateError};
+use crate::{gate_rejection, GateClient, GateError};
 use pc_gateway_types::{
     CaptureContentSourcesRequest, ContextCheckRequest, ContextCheckResult, PrepareContextRequest,
     PrepareContextResult,
 };
 use serde::de::DeserializeOwned;
 use std::time::Duration;
+
+/// Cap how much of a rejected response body is retained for diagnostics.
+const MAX_GATE_ERROR_BODY: usize = 8 * 1024;
+const ERROR_BODY_TIMEOUT: Duration = Duration::from_secs(2);
+
+async fn bounded_error_body(mut response: reqwest::Response) -> Vec<u8> {
+    let mut body = Vec::new();
+    while body.len() < MAX_GATE_ERROR_BODY {
+        let Ok(Some(chunk)) = response.chunk().await else {
+            break;
+        };
+        let remaining = MAX_GATE_ERROR_BODY - body.len();
+        body.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+    }
+    body
+}
 
 /// 独立部署形态：HTTPS/TCP 直连 PowerContext Server 的公开契约。
 /// 同机组合部署用 `UdsGateClient`（HTTP over Unix Domain Socket）。
@@ -99,7 +115,12 @@ impl HttpGateClient {
                     }
                 };
                 if !response.status().is_success() {
-                    return Err(GateError::GateRejected(response.status().as_u16()));
+                    let status = response.status().as_u16();
+                    let body =
+                        tokio::time::timeout(ERROR_BODY_TIMEOUT, bounded_error_body(response))
+                            .await
+                            .unwrap_or_default();
+                    return Err(GateError::GateRejected(gate_rejection(status, &body)));
                 }
                 let bytes = match response.bytes().await {
                     Ok(bytes) => bytes,
