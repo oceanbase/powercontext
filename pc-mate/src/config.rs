@@ -797,7 +797,14 @@ impl Settings {
     /// The pull request settings have to name accounts that can act.
     fn validate_pull_request(&self) -> Result<()> {
         let pull_request = &self.github.pull_request;
+        let token_env = pull_request.submitter_token_env.trim();
         if !pull_request.enabled {
+            // A named token is a credential of this installation: the same credential reads the
+            // issues this installation polls, so a missing or empty variable is a startup
+            // mistake even when the pull request stage itself is off.
+            if !token_env.is_empty() {
+                pull_request.submitter_token()?;
+            }
             return Ok(());
         }
         let submitter = pull_request.submitter.trim();
@@ -819,7 +826,6 @@ impl Settings {
                 bail!("github.pullRequest.reviewers contains duplicate login {reviewer:?}");
             }
         }
-        let token_env = pull_request.submitter_token_env.trim();
         if token_env.is_empty() {
             // Without a token of its own the installation token speaks for the App bot, so the
             // pull request would be the App's and nobody else's.
@@ -833,6 +839,8 @@ impl Settings {
                 bail!("github.pullRequest needs github.writeMode: approved, or a token of its own");
             }
         } else {
+            // The token is the submitter's own credential, so it has to be there before the
+            // first pull request rather than at the moment one is opened.
             pull_request.submitter_token()?;
         }
         if pull_request.max_review_rounds == 0 {
@@ -1310,5 +1318,34 @@ mod tests {
             let config: PullRequestConfig = serde_yaml::from_str(yaml).unwrap();
             assert_eq!(config.reviewers, expected);
         }
+    }
+
+    #[test]
+    fn a_named_submitter_token_is_checked_even_when_the_pull_request_stage_is_off() {
+        let mut settings = Settings::default();
+        settings.github.enabled = true;
+        settings.github.repository = "oceanbase/powercontext".into();
+        settings.github.bot_login = "pc-mate[bot]".into();
+        settings.github.maintainers = vec!["maintainer".into()];
+        settings.github.pull_request.enabled = false;
+        let token_env = "PC_MATE_TEST_OFF_STAGE_SUBMITTER_TOKEN";
+        settings.github.pull_request.submitter_token_env = token_env.into();
+
+        // The credential reads the issues this installation polls, so it is checked at startup
+        // even when the pull request stage itself is off.
+        std::env::remove_var(token_env);
+        let error = settings
+            .validate()
+            .expect_err("the named token has to be present");
+        assert!(format!("{error:#}").contains(token_env), "{error:#}");
+        std::env::set_var(token_env, "   ");
+        assert!(settings
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains(token_env));
+        std::env::set_var(token_env, "test-token");
+        settings.validate().expect("the named token is present");
+        std::env::remove_var(token_env);
     }
 }

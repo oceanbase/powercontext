@@ -947,32 +947,24 @@ impl GithubSource {
     }
 
     async fn get_json<T: for<'de> Deserialize<'de>>(&self, path: &str) -> Result<T> {
-        self.read_json(path, false).await
+        self.read_json(path).await
     }
 
     async fn get_pull_request_json<T: for<'de> Deserialize<'de>>(&self, path: &str) -> Result<T> {
-        self.read_json(path, true).await
+        self.read_json(path).await
     }
 
-    async fn read_json<T: for<'de> Deserialize<'de>>(
-        &self,
-        path: &str,
-        pull_request: bool,
-    ) -> Result<T> {
+    async fn read_json<T: for<'de> Deserialize<'de>>(&self, path: &str) -> Result<T> {
         let mut request = self
             .client
             .get(format!("{}{path}", self.api_base))
             .header("Accept", "application/vnd.github+json")
             .header("X-GitHub-Api-Version", "2022-11-28");
-        if pull_request
-            && !self
-                .config
-                .pull_request
-                .submitter_token_env
-                .trim()
-                .is_empty()
-        {
-            request = request.bearer_auth(self.pull_request_token().await?);
+        // The token the operator named reads everything this installation reads from GitHub:
+        // the issues it polls and the pull request it watches. An anonymous read is limited to
+        // 60 requests an hour, which a poll every minute reaches on its own.
+        if let Some(token) = self.config.pull_request.submitter_token()? {
+            request = request.bearer_auth(token);
         } else if matches!(self.config.write_mode, GithubWriteMode::Approved) {
             let token = self.installation_token().await?;
             request = request.bearer_auth(token);
@@ -1733,6 +1725,58 @@ mod tests {
                 notes: vec![]
             }
         );
+    }
+
+    #[tokio::test]
+    async fn issue_polling_reads_with_the_submitter_token() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let api_base = format!("http://{}", listener.local_addr().unwrap());
+        let token_env = "PC_MATE_TEST_ISSUE_READ_TOKEN";
+        std::env::set_var(token_env, "test-token");
+        let (done, received) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(&socket);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert!(line.contains("/issues?"), "{line}");
+            let mut authorized = false;
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                    break;
+                }
+                authorized |= line
+                    .trim()
+                    .eq_ignore_ascii_case("authorization: Bearer test-token");
+            }
+            assert!(authorized, "the issue read is authenticated");
+            let body = "[]";
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+            done.send(()).unwrap();
+        });
+        let source = GithubSource::new(GithubConfig {
+            enabled: true,
+            api_base,
+            repository: "oceanbase/powercontext".into(),
+            bot_login: "maintainer[bot]".into(),
+            pull_request: crate::config::PullRequestConfig {
+                submitter_token_env: token_env.into(),
+                ..crate::config::PullRequestConfig::default()
+            },
+            ..GithubConfig::default()
+        });
+        let poll = source.poll().await.unwrap();
+        std::env::remove_var(token_env);
+        assert!(poll.triggers.is_empty());
+        received.recv_timeout(Duration::from_secs(2)).unwrap();
     }
 
     #[tokio::test]
