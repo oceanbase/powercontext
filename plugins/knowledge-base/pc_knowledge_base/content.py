@@ -288,9 +288,8 @@ def mask_preformatted(data):
         return data, (), None
     texts = ["".join(map(str, element.itertext())) for element in markers]
     source = etree.tostring(root, encoding="unicode", method="html")
-    prefix = "pckbpre"
-    while prefix in source:
-        prefix += "_"
+    runs = re.findall(r"pckbpre(_*)", source)
+    prefix = "pckbpre" + "_" * (max(map(len, runs), default=-1) + 1)
     for index, element in enumerate(markers):
         for child in list(element):
             element.remove(child)
