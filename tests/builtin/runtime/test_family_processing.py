@@ -485,12 +485,11 @@ def test_spawned_memory_worker_reconstructs_configured_write_gate(monkeypatch, t
         async with _open_sqlite(config, tables=BUILTIN_TABLES) as profile:
             yield RelationalContexts(database=profile.database)
 
-    async def fake_process_family_invocation(contexts, assignment, *, config, security=None, dream_generator=None):
+    async def fake_process_family_invocation(contexts, assignment, *, config, security=None, **_):
         assert contexts is not None
         assert assignment.artifact_family == "memory"
         assert config.runtime.memory_write_gate_enabled is True
         assert security is None
-        assert dream_generator is None
         return ArtifactProcessingWorkerCompletion()
 
     monkeypatch.setattr(composition, "_generation_pipelines", fake_generation_pipelines)
@@ -538,7 +537,7 @@ def test_memory_worker_completion_preserves_hold_details(tmp_path):
                 assignment,
                 config=config,
                 security=None,
-                dream_generator=None,
+                dream_generator_factory=None,
             )
 
         assert result.outcome == ArtifactProcessingWorkerOutcome.SUCCEEDED
@@ -592,6 +591,10 @@ def test_dream_yields_to_source_after_four_attempts_across_worker_instances(tmp_
         config = BuiltinConfig(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'fairness.db'}"))
         intents = ArtifactProcessingIntentRepository()
         generator = NoChangeGenerator()
+
+        async def generator_factory(_budget):
+            return generator
+
         async with _open_sqlite(config, tables=BUILTIN_TABLES) as profile:
             contexts, assignment = await prepare(profile, "profile")
             await process_family_invocation(contexts, assignment, config=config)
@@ -628,7 +631,9 @@ def test_dream_yields_to_source_after_four_attempts_across_worker_instances(tmp_
                     intent = await intents.load(connection, assignment.scope_id, assignment.binding_name)
                 assert intent is not None and intent.requested_generation > intent.handled_generation
                 work = replace(assignment, claimed_request_generation=intent.requested_generation)
-                await process_family_invocation(contexts, work, config=config, dream_generator=generator)
+                await process_family_invocation(
+                    contexts, work, config=config, dream_generator_factory=generator_factory
+                )
                 async with profile.database.transaction() as connection:
                     cursor = await SourceCursorRepository().load(connection, work.scope_id, work.binding_name)
                 assert cursor is not None and cursor.cursor.sequence == (1 if index < 4 else 2)

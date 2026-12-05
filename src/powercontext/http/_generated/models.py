@@ -27,6 +27,203 @@ from pydantic import (
 )
 
 
+class Organization(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    name: StrictStr
+    member_count: StrictInt
+    state: StrictStr
+    created_at: StrictStr
+    updated_at: StrictStr
+
+
+class OrganizationMember(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: StrictStr
+    account_id: Annotated[StrictStr | None, Field(...)]
+    account_name: StrictStr
+    account_email: StrictStr
+    account_avatar_url: StrictStr
+    org_slug: StrictStr
+    org_name: StrictStr
+    org_state: StrictStr
+    member_kind: StrictStr
+    state: StrictStr
+    team_id: Annotated[StrictStr | None, Field(...)]
+    created_at: StrictStr
+    updated_at: StrictStr
+
+
+class OrganizationMembershipRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    org_name: StrictStr
+    org_slug: StrictStr
+    account_id: StrictStr
+    state: StrictStr
+    created_at: StrictStr
+    updated_at: StrictStr
+
+
+class Value(StrEnum):
+    ADMIN = "admin"
+    COLLABORATOR = "collaborator"
+
+
+class OrganizationMemberKind(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    value: Value
+
+
+class OrganizationTeam(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    team_id: StrictStr
+    name: StrictStr
+    scope_id: StrictStr
+
+
+class OrganizationProject(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    project_id: StrictStr
+    name: StrictStr
+    scope_id: StrictStr
+
+
+class OrganizationSession(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    org_slug: StrictStr
+    personal_scope_id: StrictStr
+
+
+class OrganizationBootstrapRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    email: Annotated[StrictStr, Field(max_length=255, min_length=1)]
+    name: Annotated[StrictStr, Field(max_length=255, min_length=1)]
+    slug: Annotated[StrictStr, Field(max_length=128, min_length=1)]
+
+
+class OrganizationBootstrapResponse(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    org_slug: StrictStr
+    invitation_code: StrictStr
+
+
+class OrganizationRegistrationRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    invitation_code: Annotated[StrictStr, Field(max_length=256, min_length=1)]
+    token_digest: Annotated[
+        StrictStr, Field(description="SHA-256 digest of the client-generated Bearer token.", pattern="^[0-9a-f]{64}$")
+    ]
+    name: Annotated[StrictStr | None, Field(max_length=255, min_length=1)] = None
+
+
+class RotateOrganizationAccountTokenRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    token_digest: Annotated[
+        StrictStr,
+        Field(description="SHA-256 digest of the fresh client-generated Bearer token.", pattern="^[0-9a-f]{64}$"),
+    ]
+
+
+class EditOrganizationRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    name: Annotated[StrictStr | None, Field(max_length=255, min_length=1)] = None
+    slug: Annotated[StrictStr | None, Field(max_length=128, min_length=1)] = None
+
+
+class OrgMemberKind(StrEnum):
+    ADMIN = "admin"
+    COLLABORATOR = "collaborator"
+
+
+class InviteOrganizationMemberRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    email: Annotated[StrictStr, Field(max_length=255, min_length=1)]
+    org_member_kind: OrgMemberKind
+
+
+class InviteOrganizationMemberResponse(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    invitation_code: Annotated[
+        StrictStr | None,
+        Field(
+            description="The signup invitation code, or null when the existing account can accept in the organization API."
+        ),
+    ]
+
+
+class MemberKind(StrEnum):
+    ADMIN = "admin"
+    COLLABORATOR = "collaborator"
+
+
+class EditOrganizationMemberRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    member_kind: MemberKind
+
+
+class CreateOrganizationEntityRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    name: Annotated[StrictStr, Field(max_length=255, min_length=1)]
+
+
+class AssignOrganizationTeamRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    team_id: Annotated[StrictStr | None, Field(max_length=64, min_length=1)]
+
+
+class OrganizationMembers(RootModel[list[OrganizationMember]]):
+    root: list[OrganizationMember]
+
+
+class OrganizationMemberKinds(RootModel[list[OrganizationMemberKind]]):
+    root: list[OrganizationMemberKind]
+
+
+class OrganizationMembershipRequests(RootModel[list[OrganizationMembershipRequest]]):
+    root: list[OrganizationMembershipRequest]
+
+
+class OrganizationTeams(RootModel[list[OrganizationTeam]]):
+    root: list[OrganizationTeam]
+
+
+class OrganizationProjects(RootModel[list[OrganizationProject]]):
+    root: list[OrganizationProject]
+
+
 class GatewayLifecycleDecision(StrEnum):
     DEADLINE_EXCEEDED = "deadline_exceeded"
     GATEWAY_SHUTDOWN = "gateway_shutdown"

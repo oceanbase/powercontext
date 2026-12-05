@@ -80,7 +80,7 @@ from powercontext.server.ownership import (
     ownership_report,
     plan_ownership_migration,
 )
-from powercontext.server.processing_security import build_worker_security
+from powercontext.server.processing_security import build_worker_security, processing_lease_admission
 from powercontext.server.settings import (
     MissingAuthenticationProviderError,
     MissingBearerTokenError,
@@ -1001,6 +1001,15 @@ async def _run_background_async(settings: ServerSettings, tracing: Any) -> None:
     from powercontext.builtin.persistence.migrations.server_readiness import prepare_server_storage
 
     await asyncio.to_thread(prepare_server_storage, settings)
+    lease_admission = processing_lease_admission(settings)
+    if lease_admission is not None and isinstance(settings.database, OceanBaseConfig):
+        async with (
+            OceanBaseProfile.open_existing(settings.database, tables=()) as profile,
+            profile.database.transaction() as connection,
+        ):
+            if not await lease_admission(connection):
+                message = "Organization storage requires enforced Access with the matching deployment ID."
+                raise typer.BadParameter(message)
     metrics = ServerMetrics(role="background") if settings.metrics.enabled else None
     stopped = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -1039,6 +1048,7 @@ async def _run_background_async(settings: ServerSettings, tracing: Any) -> None:
                     instrumentation=tracing.instrumentation,
                     tracing=tracing,
                     worker_security=worker_security,
+                    lease_admission=lease_admission,
                     model_usage_observer=None if metrics is None else metrics.observe_model_usage,
                     worker_model_usage_observer=None if metrics is None else metrics.observe_worker_model_usage,
                     provider_observer=None if metrics is None else metrics.observe_provider,

@@ -50,6 +50,34 @@ Scope 选择项目上下文边界。其不透明 ID 用于标识数据，不负�
 团队通过 API、MCP 或宿主集成使用各自的身份与权限。Dashboard 仅用于个人和演示部署，可选用静态 token 鉴权，
 不作为 RBAC 团队入口；团队部署保持 `POWERCONTEXT_SERVER_DASHBOARD_ENABLED=false`。
 
+## 启用组织并接纳成员
+
+启动 Server 时启用 Access 强制模式，配置部署管理员 Token，并让 Scope 和 Access 共用持久化存储。
+
+```dotenv
+POWERCONTEXT_SERVER_ACCESS_MODE=enforced
+POWERCONTEXT_SERVER_AUTH_TOKEN=<deployment-administrator-token>
+```
+
+用部署管理员 Token 调用 `POST /v1/org-bootstrap`，提交组织 `name`、`slug` 和首位管理员的 `email`。
+邀请码尚未关联组织。把返回的 `invitation_code` 转交给对方。对方兑换时开立组织，成为首位活跃管理员。
+后续由组织管理员通过 `POST /v1/orgs/{slug}/members/invite` 为该组织签发邀请码。已有账号通过
+`POST /v1/my/org-membership-requests/{slug}/accept` 接受待处理邀请。
+
+Python 客户端的 `register_organization_account` 生成随机 Bearer Token，并在发出 `POST /v1/org-registration`
+之前调用传入的 `save_token` 保存凭据。请求携带邀请码和 Token 的 SHA-256 摘要。重试时通过 `token`
+参数传入已保存的 Token。客户端随后用该 Token 发起 Bearer 请求。Server 将账号和摘要存入共享数据库。
+首次会话显式选择返回的 `personal_scope_id`。
+
+Server 副本使用相同的 Access 部署 ID 和游标签名密钥。嵌入式部署可向 `create_server_app` 传入已有账号目录，
+接纳在 PowerContext 之外配置的认证账号。
+
+要在受管 Scope 上运行后台处理，请在该 Scope 上为 `POWERCONTEXT_SERVER_ACCESS_BACKGROUND_PRINCIPAL_ID`
+配置的服务身份授予 `scope.contributor`。后台执行时校验当前 Access 授权和 Scope 归属。同一服务身份直接发起
+HTTP 请求时，仍遵循常规组织资格检查。
+
+成员、团队和项目接口见 [RFC 2857](https://github.com/oceanbase/powercontext/pull/2857)。
+
 ## 恢复外部所有权写入
 
 `create_server_app` 将内置 Runtime 与业务事务之外的 relationship/audit store 组合时，

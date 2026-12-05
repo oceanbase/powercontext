@@ -21,7 +21,7 @@ import pytest
 from powercontext.builtin.artifacts.experience import ExperienceContent
 from powercontext.builtin.artifacts.skill import SkillContent
 from powercontext.builtin.authz import PrincipalRef
-from tests.test_dashboard import create_scope
+from tests.test_dashboard import authenticate_as, create_scope
 from tests.test_dashboard import dashboard as dashboard
 from tests.test_dashboard_scope_selection import _grant
 
@@ -153,7 +153,7 @@ def test_generation_rejects_cross_origin_and_viewer_write(dashboard, monkeypatch
     )
     reader = {"type": "user", "id": "generation-reader"}
     _grant(dashboard, reader, {"type": "scope", "scope_id": scope}, "scope.viewer")
-    monkeypatch.setattr(dashboard.app.state.authentication_provider, "_principal", PrincipalRef(**reader))
+    authenticate_as(monkeypatch, dashboard.app, PrincipalRef(**reader))
     assert submit(dashboard, scope, "experience", [ref]).status_code == 403
     assert generator.inputs == []
 
@@ -318,7 +318,7 @@ def test_profile_generation_rejects_foreign_origin_and_viewer(dashboard, monkeyp
     )
     reader = {"type": "user", "id": "profile-generation-reader"}
     _grant(dashboard, reader, {"type": "scope", "scope_id": scope}, "scope.viewer")
-    monkeypatch.setattr(dashboard.app.state.authentication_provider, "_principal", PrincipalRef(**reader))
+    authenticate_as(monkeypatch, dashboard.app, PrincipalRef(**reader))
     assert (
         dashboard.post(
             "/dashboard/profile/generate", data={"scope": scope}, headers={"Origin": "http://testserver"}
