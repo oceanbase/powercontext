@@ -3,6 +3,9 @@ title: RFC 2199：PowerContext Gateway 模型网关
 description: PowerContext Gateway 的设计提案，通过可选 Rust 模型网关执行 Core 隐私与复用规则，管理发送、重放和原生缓存。
 ---
 
+> **当前 Gateway 合同：**[#3047 设计](https://github.com/oceanbase/powercontext/blob/master/docs/zh/design/gateway-context-lifecycle-3047.md) 替代本 RFC 中 Gateway 执行批准和历史复用要求。普通模式没有发送或返回检查；隐私模式在召回前检查渲染后的非召回输入，由 Core 检查最终召回块，仅 enforcing 检查输出。不再执行组装后第三次扫描、模型目标准入、reuse/发送/返回凭据、固定回放期限或历史依赖重验。下文原提案保留设计背景，不构成恢复已删除机制的要求。Core 内部推理保护继续生效，实现请使用[当前 API 与迁移说明](../docs/operate/context-protection.md)。
+
+
 - Proposal Name: `powercontext_gateway`
 - Start Date: 2026-10-22
 - RFC PR: [oceanbase/powercontext#2199](https://github.com/oceanbase/powercontext/pull/2199)

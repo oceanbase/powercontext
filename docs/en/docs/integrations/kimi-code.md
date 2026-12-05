@@ -109,37 +109,24 @@ Use the current Scope for all operations and the actual native tool names in Kim
 
 ## Leave prompt-time context to the gateway
 
-The example below uses a managed route with an API-key upstream. If you use a Kimi subscription on an
+The example below uses an API-key upstream. If you use a Kimi subscription on an
 [independent route](../operate/deploy-server.md#startup-discovery-and-independent-model-traffic), the gateway forwards
 SSE as it arrives for both Chat Completions and Responses.
 
-When Kimi sends its model requests through the PowerContext gateway, the gateway prepares and injects context for each
-turn and, with `PC_GATEWAY_SEDIMENT=on`, captures the turn. On managed routes, Core checks every forwarded request
-and rejects any prepared-context block that the gateway did not inject. The plugin's hook result carries such a
-block, so Core rejects the request with HTTP 422, the gateway returns a non-retryable HTTP 400 `gate_rejected` with
-`reason_codes: ["context-binding-required"]`, and the turn fails before the model receives it. Keep the plugin
-defaults where Kimi calls its model directly.
+The Gateway prepares context once per user turn and reuses it for tool continuations. With `PC_GATEWAY_SEDIMENT=on`
+it also captures completed turns. To avoid duplication, turn off prompt recall and capture in the plugin. Keep the
+plugin defaults where Kimi calls its model directly.
 
 Kimi sends some reminders as separate user messages after the prompt: the date and this plugin's session-start Skill
 on the first turn of a session, and the permission-mode reminder on every `kimi -p` turn. The gateway skips these
 reminders when it selects the turn's prompt. It prepares context for the prompt, injects it there, and captures the
 prompt as the turn's text. It forwards the reminders to the model unchanged.
 
-### Choose the Core target
+### Choose a privacy mode
 
-Core needs a target for the profile that `PC_GATEWAY_UPSTREAM_PROFILE` names (`default` unless set), in every privacy
-mode. Without one, Core withholds each request with `target_unsupported` and the gateway returns HTTP 400. See
-[Configure a supported target](../operate/inference-protection.md#configure-a-supported-target).
-
-Kimi sends `max_output_tokens`, `store: false`, and its session ID as `prompt_cache_key`, so an enforcing Core admits
-its requests when the target declares `context_window_tokens`, `max_output_tokens`, and `validated_utf8_token_bound`,
-and lists `provider-default` in `allowed_cache_retention`. Kimi sends the model's `max_output_size` as
-`max_output_tokens`, so set it no higher than the target's `max_output_tokens`. When `max_output_size` is not set, Kimi
-2.1.1's source falls back to the model's `max_context_size`. The window check counts each UTF-8 byte of the request as a
-token, so leave room in `context_window_tokens` for Kimi's tool definitions, system prompt and conversation. Restart the
-gateway after changing Core's mode, because it discovers the mode at startup. See
-[Context reuse and final admission](../operate/context-protection.md) and
-[Inference privacy protection](../operate/inference-protection.md) before choosing a mode.
+Set the upstream URL and credentials on the Gateway. Core checks Scope access during recall. Its [privacy
+mode](../operate/context-protection.md) controls content scans. Restart the Gateway after changing the mode. For
+Responses, `enforcing` requires `store: false`.
 
 ### Point Kimi at the gateway
 
@@ -165,25 +152,20 @@ max_output_size = 32000
 capabilities = ["tool_use"]
 ```
 
-Use the Responses API. Kimi always streams. In this managed setup, the gateway calls the model without streaming and
-replays the checked response to Kimi as a stream, so the turn completes and is captured. On the Chat Completions route
-(`type = "openai"`), an enforcing Core withholds the streamed response and the turn fails.
+Kimi always streams. Use the Responses API. In `disabled` mode the Gateway forwards supported streams as they arrive.
+In `shadow` and `advisory` modes it can forward native Chat Completions streams live and buffers Responses for
+replay. In `enforcing` mode the Gateway checks complete output before delivery.
 
-The gateway accepts a model request of at most 1 MiB, measured after it injects context and adds its cost guidance,
-and configuration cannot raise this ceiling; see [Gateway byte capacity](../operate/deploy-server.md#gateway-byte-capacity).
-A request that arrives larger fails with HTTP 413, and one that grows past it through injection or cost guidance fails with
-HTTP 403 `request_payload_too_large`, before the model is called. The window check of an enforcing Core, which counts
-each byte as a token (see [Choose the Core target](#choose-the-core-target)), is tighter: with the example's
-`max_output_size` of 32000, a target with `context_window_tokens = 400000` withholds a request of more than about
-368,000 bytes with `context_window_exceeded`. Kimi sends the whole history on every request, so a long session reaches
-these limits unless Kimi compacts it first. Set `max_context_size` low enough that Kimi compacts well before a request
-reaches them.
+In `disabled` mode the input limit depends on available memory or `PC_GATEWAY_MAX_BODY_BYTES`. With privacy checks
+the complete request, including injected context and guidance, must fit the [Gateway byte
+limit](../operate/deploy-server.md#gateway-byte-capacity) of at most 1 MiB. Oversize input returns HTTP 413. A
+request that exceeds the limit after injection returns HTTP 403 `request_payload_too_large` before any model call.
+Kimi sends the whole history on every request. Set `max_context_size` low enough for Kimi to compact well before a
+long session reaches that limit.
 
-Kimi 2.1.1's compaction trigger was not recorded, so the example assumes that Kimi compacts only when the context
-reaches `max_context_size`. The example's `64000` then compacts at about 256 KB at four UTF-8 bytes per token, and
-leaves the rest of that target's limit for injected context, cost guidance, JSON overhead, and the tool results of one
-prompt. With a non-enforcing Core, only the 1 MiB ceiling applies, and `128000`, about 512 KB, fits. These values are
-derived from the limits; they were not measured against Kimi's compaction.
+Kimi 2.1.1's compaction trigger was not recorded. Assuming it compacts at `max_context_size`, the example's `64000`
+corresponds to about 256 KB at four UTF-8 bytes per token. This estimate excludes injected context, cost guidance,
+JSON overhead and further tool results.
 
 `X-PowerContext-Scope-ID` selects the Scope in which the gateway prepares, checks, and captures. The gateway uses the
 Scope that this header names, or `PC_GATEWAY_DEFAULT_SCOPE` without it (`gateway:default` when that is unset), not the
@@ -218,13 +200,12 @@ request for a prompt. The MCP tools and the Skill keep working; they return no p
 `skipped: disabled`. The hook's runtime observations record whether recall was on, so run the doctor and the status
 script with the same `POWERCONTEXT_KIMI_PROMPT_RECALL`; otherwise runtime status reports `configuration_mismatch`.
 
-Start a new session after the change. Kimi stores each hook result in the session and sends it again with every later
-turn, so a session that ran with recall on keeps the plugin's block, and Core rejects every later request of that
-session.
+Kimi stores hook results in the session and resends them with later turns. To avoid duplicating that historical
+context after enabling Gateway recall, start a new session.
 
 ### Configure the gateway
 
-- Set `PC_GATEWAY_UPSTREAM_URL_RESPONSES` and `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` to the target's `endpoint` and
+- Set `PC_GATEWAY_UPSTREAM_URL_RESPONSES` and `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` to the provider's Responses endpoint and
   the provider key. Without the URL, the Responses route returns HTTP 501 `responses_route_disabled`. Set
   `PC_GATEWAY_API_KEY` to the key in Kimi's provider (a non-loopback listener requires it), and set
   `PC_GATEWAY_SEDIMENT=on`.

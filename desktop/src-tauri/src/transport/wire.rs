@@ -38,8 +38,6 @@ pub enum AccessAction {
     ScopeDelegate,
     #[serde(rename = "scope.admin")]
     ScopeAdmin,
-    #[serde(rename = "gateway.invoke")]
-    GatewayInvoke,
     #[serde(rename = "artifact.read")]
     ArtifactRead,
     #[serde(rename = "artifact.write")]
@@ -64,7 +62,6 @@ impl std::fmt::Display for AccessAction {
             Self::ScopeReview => write!(f, "scope.review"),
             Self::ScopeDelegate => write!(f, "scope.delegate"),
             Self::ScopeAdmin => write!(f, "scope.admin"),
-            Self::GatewayInvoke => write!(f, "gateway.invoke"),
             Self::ArtifactRead => write!(f, "artifact.read"),
             Self::ArtifactWrite => write!(f, "artifact.write"),
             Self::ArtifactShare => write!(f, "artifact.share"),
@@ -254,8 +251,6 @@ pub enum AccessRole {
     ScopeDelegator,
     #[serde(rename = "scope.admin")]
     ScopeAdmin,
-    #[serde(rename = "gateway.user")]
-    GatewayUser,
     #[serde(rename = "server.observer")]
     ServerObserver,
     #[serde(rename = "server.admin")]
@@ -275,7 +270,6 @@ impl std::fmt::Display for AccessRole {
             Self::ScopeReviewer => write!(f, "scope.reviewer"),
             Self::ScopeDelegator => write!(f, "scope.delegator"),
             Self::ScopeAdmin => write!(f, "scope.admin"),
-            Self::GatewayUser => write!(f, "gateway.user"),
             Self::ServerObserver => write!(f, "server.observer"),
             Self::ServerAdmin => write!(f, "server.admin"),
         }
@@ -1239,10 +1233,8 @@ pub struct ContextProtectionCapabilities {
     pub check_versions: Vec<String>,
     #[serde(rename = "payload_versions")]
     pub payload_versions: Vec<String>,
-    #[serde(rename = "reuse_versions")]
-    pub reuse_versions: Vec<String>,
-    #[serde(rename = "reuse_families")]
-    pub reuse_families: Vec<String>,
+    #[serde(rename = "mode")]
+    pub mode: ContextProtectionCapabilitiesMode,
     #[serde(rename = "enforcing")]
     pub enforcing: bool,
     #[serde(rename = "limits")]
@@ -1254,20 +1246,32 @@ impl ContextProtectionCapabilities {
     pub fn new(
         check_versions: Vec<String>,
         payload_versions: Vec<String>,
-        reuse_versions: Vec<String>,
-        reuse_families: Vec<String>,
+        mode: ContextProtectionCapabilitiesMode,
         enforcing: bool,
         limits: ContextProtectionCapabilitiesLimits,
     ) -> ContextProtectionCapabilities {
         ContextProtectionCapabilities {
             check_versions,
             payload_versions,
-            reuse_versions,
-            reuse_families,
+            mode,
             enforcing,
             limits,
         }
     }
+}
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize, TS, Default,
+)]
+pub enum ContextProtectionCapabilitiesMode {
+    #[serde(rename = "disabled")]
+    #[default]
+    Disabled,
+    #[serde(rename = "shadow")]
+    Shadow,
+    #[serde(rename = "advisory")]
+    Advisory,
+    #[serde(rename = "enforcing")]
+    Enforcing,
 }
 
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
@@ -1275,16 +1279,6 @@ impl ContextProtectionCapabilities {
 pub struct ContextProtectionCapabilitiesLimits {
     #[serde(rename = "payload_bytes")]
     pub payload_bytes: i64,
-    #[serde(rename = "binding_bytes")]
-    pub binding_bytes: i64,
-    #[serde(rename = "prepared_contexts")]
-    pub prepared_contexts: i64,
-    #[serde(rename = "dependencies")]
-    pub dependencies: i64,
-    #[serde(rename = "send_seconds")]
-    pub send_seconds: i64,
-    #[serde(rename = "correlate_seconds")]
-    pub correlate_seconds: i64,
     /// The effective estimated-token limit of one Atomic Memory model input, including a deployment override. A gateway sizes each captured Source against it. Absent when the runtime does not report the limit.
     #[ts(optional)]
     #[serde(
@@ -1303,21 +1297,9 @@ pub struct ContextProtectionCapabilitiesLimits {
 
 impl ContextProtectionCapabilitiesLimits {
     #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        payload_bytes: i64,
-        binding_bytes: i64,
-        prepared_contexts: i64,
-        dependencies: i64,
-        send_seconds: i64,
-        correlate_seconds: i64,
-    ) -> ContextProtectionCapabilitiesLimits {
+    pub fn new(payload_bytes: i64) -> ContextProtectionCapabilitiesLimits {
         ContextProtectionCapabilitiesLimits {
             payload_bytes,
-            binding_bytes,
-            prepared_contexts,
-            dependencies,
-            send_seconds,
-            correlate_seconds,
             atomic_memory_input_tokens: None,
             capture_batch_sources: None,
         }
@@ -4460,6 +4442,7 @@ pub fn declarations(config: &ts_rs::Config) -> Vec<String> {
         <ConnectionIdentity as ts_rs::TS>::decl(config),
         <ContextProtectionCapabilities as ts_rs::TS>::decl(config),
         <ContextProtectionCapabilitiesLimits as ts_rs::TS>::decl(config),
+        <ContextProtectionCapabilitiesMode as ts_rs::TS>::decl(config),
         <ContractVersion as ts_rs::TS>::decl(config),
         <CreateScopeRequest as ts_rs::TS>::decl(config),
         <DreamOperation as ts_rs::TS>::decl(config),

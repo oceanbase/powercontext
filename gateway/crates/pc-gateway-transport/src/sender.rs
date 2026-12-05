@@ -26,7 +26,7 @@ const LIVE_CHUNKS: usize = 16;
 
 type ResponseIdentityObserver = dyn Fn(Option<&str>, Option<&str>) + Send + Sync;
 
-/// 独立路由或取得 Core 提前交付许可后，执行器将此出口放进 [`AdmittedSend`]。
+/// 允许实时输出的路由将此出口放进 [`ModelSend`]。
 /// 传输器只实时交付 200 SSE 响应。Grok 的命名空间工具在交付前恢复原名，其他事件保持原样。
 #[derive(Clone)]
 pub struct LiveOutput {
@@ -210,20 +210,18 @@ impl LiveResponse {
     }
 }
 
-/// 一次已获准的发送。
+/// One model transport attempt owned by Gateway.
 #[derive(Debug, Clone)]
-pub struct AdmittedSend {
-    /// before_send allow 返回的不透明绑定字符串；必须原样用于 before_release。
-    pub binding: String,
-    /// 最终获准字节（渲染产物，binding 绑定的就是这些字节）。
+pub struct ModelSend {
+    /// Final rendered bytes with any verbatim prepared block.
     pub payload: Bytes,
-    /// 获准目标 URL；不得静默重映射。
+    /// Provider URL selected by Gateway.
     pub target_url: String,
     /// 目标协议要求的头部（凭据由受控配置解析，不经请求字段）。
     pub headers: Vec<(String, String)>,
     /// 上游流式（SSE）接收：逐块读入并计量，strict 语义不变。
     pub stream: bool,
-    /// 独立路由或获准提前交付时的响应出口；`None` 时响应只整体返回。
+    /// 实时响应出口；`None` 时响应只整体返回。
     pub live: Option<LiveOutput>,
 }
 
@@ -382,13 +380,13 @@ pub struct TransportObservation {
     pub stream_projection: Option<Bytes>,
 }
 
-/// 传输器抽象；实现保证只发送 `AdmittedSend`（类型上无法构造未准入的发送）。
+/// The executor owns retries across transport attempts.
 pub trait Transport: Send + Sync {
-    fn send<'a>(&'a self, send: AdmittedSend) -> impl Future<Output = SendOutcome> + Send + 'a;
+    fn send<'a>(&'a self, send: ModelSend) -> impl Future<Output = SendOutcome> + Send + 'a;
 
     fn send_observed<'a>(
         &'a self,
-        send: AdmittedSend,
+        send: ModelSend,
         _observation: &'a mut TransportObservation,
     ) -> impl Future<Output = SendOutcome> + Send + 'a {
         self.send(send)
@@ -396,5 +394,5 @@ pub trait Transport: Send + Sync {
 
     /// 尽力取消上游（strict 检查失败/缓冲超限时必需）。
     /// RPITIT 声明以固化 Send 约束（trait 是公开 API）。
-    fn cancel<'a>(&'a self, send: &'a AdmittedSend) -> impl Future<Output = ()> + Send + 'a;
+    fn cancel<'a>(&'a self, send: &'a ModelSend) -> impl Future<Output = ()> + Send + 'a;
 }

@@ -116,9 +116,9 @@ hermes powercontext search "Python package manager"
 
 ## 把提示词时上下文交给 gateway
 
-当 Hermes 的模型请求经过 PowerContext gateway 时，由 gateway 为每次模型调用准备并注入上下文；设置 `PC_GATEWAY_SEDIMENT=on` 后，gateway 会自动采集完成轮次。
+网关为每个用户回合准备一次上下文，后续工具调用沿用相同内容。设置 `PC_GATEWAY_SEDIMENT=on` 后，网关也会采集已完成的回合。
 
-Core 在所有隐私模式下都会校验经 gateway 转发的请求，拒绝非 gateway 注入的 `prepared-context` 块（Core 返回 HTTP 422，gateway 返回不可重试的 HTTP 400 `gate_rejected`，`reason_codes` 为 `["context-binding-required"]`）。provider 召回在返回内容时会向该次提示词追加该块，因此 Scope 中尚无相关记忆时请求可以通过，召回命中后则会被拒绝。经 gateway 时请关闭召回；gateway 已接管轮次采集，turn 采集也请一并关闭；直连模型时保留默认值即可。
+为避免重复召回和采集，请关闭 provider 的这两项功能。Hermes 直连模型时保留默认值。
 
 ### 关闭 provider 的提示词时召回和 turn 采集
 
@@ -133,7 +133,7 @@ hermes
 关闭后，provider 不再发起准备请求、不注入上下文，也不注册 `powercontext_prepare_context` 工具；其余 `powercontext_*` 工具、`/pc` 命令与会话结束 flush 仍正常可用。请保持 `capture_pre_compress` 关闭，避免与 gateway 重复采集。
 
 > [!TIP]
-> 修改配置后请新建 Hermes 会话（`/new`），避免旧会话历史残留此前注入的上下文或 `powercontext_prepare_context` 结果而触发 Core 拦截。
+> Hermes 会随历史重发旧上下文和 `powercontext_prepare_context` 的结果。可新建会话（`/new`）避免重复上下文。
 
 ### 让 Hermes 指向 gateway
 
@@ -154,19 +154,11 @@ model:
 
 将 gateway 的 `PC_GATEWAY_API_KEY` 以 `PC_GATEWAY_KEY` 写入 `~/.hermes/.env`。
 
-在 Responses 路由上，gateway 以非流式调用上游模型，完成检查与采集后再以流式重放给 Hermes（若使用 `transport: chat_completions`，enforcing 模式会拦截流式响应并返回 HTTP 400，非 enforcing 模式原样放行并在 `PC_GATEWAY_SEDIMENT=on` 时采集完成回合）。
+在 `disabled` 模式下，网关实时转发受支持的流式响应。在 `shadow` 和 `advisory` 模式下，原生 Chat Completions 流可实时转发，Responses 会缓冲后重放。在 `enforcing` 模式下，网关完成输出检查后再交付。
 
-### 选择 Core 目标
+### 选择隐私模式
 
-无论处于何种隐私模式（包括 `disabled`），Core 均需为 `PC_GATEWAY_UPSTREAM_PROFILE`（默认 `default`）配置受支持目标，否则 Core 以 `target_unsupported` 拒绝请求（gateway 返回 HTTP 400），见[配置受支持的目标](../operate/inference-protection.md#配置受支持的目标)。
-
-Hermes 0.20.4 发往自定义端点的 Responses 请求默认带有 `store: false` 和 `prompt_cache_key`，并在配置 `model.max_tokens` 时携带 `max_output_tokens`。在 `enforcing` 模式下，目标需满足：
-
-- 配置了 `model.max_tokens`，且目标声明 `context_window_tokens`、不小于 `model.max_tokens` 的 `max_output_tokens` 与 `validated_utf8_token_bound`（否则以 `output_limit_required` 拦截）。
-- 目标的 `allowed_cache_retention` 包含 `provider-default`（否则以 `cache_retention_unapproved` 拦截）。
-- 若上游返回的模型名与 `model` 不同，在 `response_models` 中列出对应名称（否则以 `response_model_mismatch` 拦截）。
-
-窗口检查按每个 UTF-8 字节计作 1 个 token，请为 Hermes 的工具定义、系统提示词和对话历史留出充足余量；gateway 启动时读取 Core 模式，变更模式后需重启 gateway。选型前请阅读[上下文复用与最终准入](../operate/context-protection.md)和[推理隐私保护](../operate/inference-protection.md)。
+在网关设置上游地址与凭据。Core 在召回时检查 Scope 权限，按[隐私模式](../operate/context-protection.md)检查内容。修改模式后请重启网关。Responses 请求在 `enforcing` 模式下需要 `store: false`。
 
 ### 配置 gateway 与辅助请求标记
 
@@ -174,7 +166,7 @@ Hermes 0.20.4 发往自定义端点的 Responses 请求默认带有 `store: fals
 - **Core 鉴权**：Core 启用鉴权时，将 `PC_GATEWAY_CORE_TOKEN` 设为服务身份，在 `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID`（默认 `powercontext`）对应 Server 资源上授予 `server.observer`；启用采集时还须在 `PC_GATEWAY_DEFAULT_SCOPE` 及所有通过 `X-PowerContext-Scope-ID` 选择的 Scope 上授予 `scope.contributor`（包含 `scope.read`；仅读模式仅需 `scope.viewer`）。
 - **Scope 选择与请求头**：gateway 优先读取 `X-PowerContext-Scope-ID`，未携带时使用 `PC_GATEWAY_DEFAULT_SCOPE`。如果 gateway 仅服务 Hermes，直接将 `PC_GATEWAY_DEFAULT_SCOPE` 设为 `hermes powercontext status` 输出的 `scope_id` 即可；如需由 Hermes 主动传递该头，可加在 `providers.powercontext-gateway.extra_headers` 下（若加在全局 `model.extra_headers` 下，Hermes 会将其一并发送给其他 OpenAI 兼容端点；加在 provider 条目下时，Hermes 0.20.4 构建的标题/摘要辅助请求不会携带该头，会使用 `PC_GATEWAY_DEFAULT_SCOPE`）。由于静态头对所有会话相同，不要在 `extra_headers` 中设置固定 `X-PowerContext-Conversation-ID`。
 - **会话推导（组合部署）**：请以组合部署（`PC_GATEWAY_CORE_UDS`）运行 gateway（独立部署 `PC_GATEWAY_CORE_BASE` 需显式设置 `PC_GATEWAY_INJECTION=on`）。Hermes 0.20.4 不发送按会话区分的请求头，gateway 会从完整历史前缀（`instructions` + 首条用户消息）推导会话并在当前进程内重放工具循环的上下文（系统提示词与首条消息相同的会话会共享推导 ID，压缩重建系统提示词后会推导出新 ID；无会话头时不支持前缀提取和跨重启会话连续性）。
-- **屏蔽标题与压缩摘要辅助请求（Hermes 0.22.7+）**：在 Hermes 0.22.7 及以上版本中，可通过新增带 `X-PowerContext-Turn: internal` 的内部 provider 条目并将 `title_generation` 与 `compression` 指向它，让 gateway 跳过上下文准备、注入与采集（Core 仍执行常规检查）：
+- **屏蔽标题与压缩摘要辅助请求（Hermes 0.22.7+）**：在 Hermes 0.22.7 及以上版本中，可通过新增带 `X-PowerContext-Turn: internal` 的内部 provider 条目并将 `title_generation` 与 `compression` 指向它，让 gateway 跳过上下文准备、注入与采集（仍按配置的隐私模式处理）：
 
   ```yaml
   providers:

@@ -117,16 +117,11 @@ values; other failures are logged at debug level.
 
 ## Leave prompt-time context to the gateway
 
-When the agent sends its model requests through the PowerContext gateway, the gateway prepares and injects context for
-each model call and, with `PC_GATEWAY_SEDIMENT=on`, captures the turn. Core checks every request the gateway forwards
-and rejects a prepared-context block that the gateway did not inject, in every privacy mode: Core answers HTTP 422 and
-the Gateway returns a non-retryable HTTP 400 `gate_rejected` with `reason_codes: ["context-binding-required"]`. `create_powercontext_deep_agent` adds `PowerContextMiddleware` to the main
-agent, the built-in `general-purpose` subagent, and every declarative subagent, and the middleware adds such a block to
-a model call whenever recall returns content, so a request can pass while the Scope holds nothing relevant and fail once
-recall finds a match. The adapter has no option to leave recall out, so build an agent whose model goes through the
-gateway with Deep Agents' own `create_deep_agent`, and remove any `PowerContextMiddleware` from `middleware=` and from
-the subagent specifications. The middleware never stores recalled context in agent state, so an existing thread can
-continue behind the gateway.
+The Gateway prepares context once per user turn and reuses it for tool continuations. With `PC_GATEWAY_SEDIMENT=on`
+it also captures completed turns. To avoid duplicate context, use Deep Agents' native `create_deep_agent`. Remove
+`PowerContextMiddleware` from `middleware=` and every subagent specification. `create_powercontext_deep_agent`
+enables it for the main agent, the built-in general-purpose subagent and declarative subagents. The middleware never
+stores recalled context in agent state, so an existing thread can continue behind the Gateway.
 
 The application owns the model client. Point it at the gateway's Responses route, name the conversation in an
 `X-PowerContext-Conversation-ID` header, and select the Scope in an `X-PowerContext-Scope-ID` header:
@@ -184,20 +179,13 @@ points at the gateway needs the header as well. Without the header, the gateway 
 client that can call the gateway can select any Scope that the gateway's Core credential can access; see
 [Gateway request Scope](../operate/deploy-server.md#gateway-request-scope).
 
-Use the Responses route (`use_responses_api=True`). There the gateway calls the model without streaming, captures the
-checked response, and replays it as a stream to a client that streams. On the Chat Completions route, an enforcing Core
-withholds a streamed response and the gateway returns HTTP 400. With a non-enforcing Core, the gateway releases the
-stream unchanged and, with `PC_GATEWAY_SEDIMENT=on`, captures the completed turn from it.
+Use the Responses route (`use_responses_api=True`). In `disabled` mode the Gateway forwards supported streams as they
+arrive. In `shadow` and `advisory` modes it can forward native Chat Completions streams live and buffers Responses
+for replay. In `enforcing` mode the Gateway checks complete output before delivery.
 
 Configure Core and the gateway as well:
 
-- Run Core in a non-enforcing privacy mode (`disabled`, `shadow`, or `advisory`) unless every request meets the
-  enforcing rules: an enforcing Core withholds a Responses request without `store: false` or without an output limit
-  within the target's token budget, and the gateway returns HTTP 400. Restart the gateway after changing the mode,
-  because it discovers the mode at startup.
-- Core needs a target for the profile that `PC_GATEWAY_UPSTREAM_PROFILE` names (`default` unless set), in every privacy
-  mode, including `disabled`. Without one, Core withholds each request with `target_unsupported` and the gateway
-  returns HTTP 400. See [Configure a supported target](../operate/inference-protection.md#configure-a-supported-target).
+- Responses requests in `enforcing` mode require `store: false`. Restart the Gateway after changing the privacy mode.
 - Set `PC_GATEWAY_UPSTREAM_URL_RESPONSES` and `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` to the provider's Responses
   endpoint and key, and set `PC_GATEWAY_SEDIMENT=on`.
 - When Core enforces authentication, set `PC_GATEWAY_CORE_TOKEN` to an authenticated service identity. Grant it

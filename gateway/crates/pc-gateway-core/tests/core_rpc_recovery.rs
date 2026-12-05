@@ -64,9 +64,8 @@ async fn invoke(client: &impl GateClient, operation: &str) -> Result<Value, Gate
         "check" => client
             .check(ContextCheckRequest::BeforeSend {
                 scope_id: "scope".into(),
-                target_profile: "model".into(),
+                protocol: "openai-chat".into(),
                 payload: ModelJsonPayload::new(Default::default(), "{}".into()),
-                prepared_contexts: vec![],
             })
             .await
             .map(|v| serde_json::to_value(v).unwrap()),
@@ -76,7 +75,7 @@ async fn invoke(client: &impl GateClient, operation: &str) -> Result<Value, Gate
                 scope_id: "scope".into(),
                 query: "hello".into(),
                 max_bytes: 1024,
-                include_reuse: false,
+
                 include_code: false,
                 assembly: None,
             })
@@ -194,9 +193,9 @@ async fn scenario(uds: bool, operation: &str, failure: &[u8], retry: bool) {
             "recovery must replay identical bytes including full metadata"
         );
         let body = if operation_owned == "check" {
-            json!({"schema":"powercontext.context-check.v1", "phase":"before_send", "decision":"allow",
+            json!({"schema":"powercontext.context-check.v2", "phase":"before_send", "decision":"allow",
                 "reason_codes":[], "coverage":{"profile":"test", "complete":true},
-                "policy_version":"test", "binding":"received-binding", "valid_until":"2999-01-01T00:00:00Z"})
+                "policy_version":"test", "mode":"enforcing"})
         } else { json!({"record":"original", "journal_position":7}) }.to_string();
         second
             .write_all(
@@ -224,7 +223,7 @@ async fn scenario(uds: bool, operation: &str, failure: &[u8], retry: bool) {
     if retry {
         let result = result.unwrap();
         if operation == "check" {
-            assert_eq!(result["binding"], "received-binding");
+            assert_eq!(result["mode"], "enforcing");
         } else {
             assert_eq!(result["journal_position"], 7);
         }

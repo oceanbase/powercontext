@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::{
-    AdmittedSend, NotSentReason, ReqwestTransport, SendOutcome, Transport, TransportObservation,
+    ModelSend, NotSentReason, ReqwestTransport, SendOutcome, Transport, TransportObservation,
 };
 use std::ffi::OsString;
 
@@ -42,14 +42,14 @@ impl GatewayTransport {
 }
 
 impl Transport for GatewayTransport {
-    async fn send(&self, send: AdmittedSend) -> SendOutcome {
+    async fn send(&self, send: ModelSend) -> SendOutcome {
         self.send_observed(send, &mut TransportObservation::default())
             .await
     }
 
     async fn send_observed(
         &self,
-        send: AdmittedSend,
+        send: ModelSend,
         observation: &mut TransportObservation,
     ) -> SendOutcome {
         if send.target_url == "claude-cli://execute" {
@@ -62,7 +62,7 @@ impl Transport for GatewayTransport {
         }
     }
 
-    async fn cancel(&self, send: &AdmittedSend) {
+    async fn cancel(&self, send: &ModelSend) {
         self.http.cancel(send).await;
     }
 }

@@ -1256,12 +1256,12 @@ CHECK_CONTEXT = Operation[CheckContextRequest, ContextCheckResult](
     scope_mode="current",
     responses={
         200: {
-            "description": "A phase-specific allow, block, or withhold decision; HTTP success alone is not approval.",
+            "description": "A phase-specific scan result; enforcing requires allow with complete coverage.",
             "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
         },
         401: {"$ref": "#/components/responses/Unauthorized"},
         403: {"$ref": "#/components/responses/Forbidden"},
-        413: {"description": "The complete payload exceeds the configured admission limit."},
+        413: {"description": "The complete payload exceeds the configured content scan limit."},
         422: {"$ref": "#/components/responses/InvalidRequest"},
         503: {"$ref": "#/components/responses/Unavailable"},
         500: {"$ref": "#/components/responses/InternalError"},

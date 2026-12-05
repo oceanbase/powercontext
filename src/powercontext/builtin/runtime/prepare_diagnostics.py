@@ -67,6 +67,9 @@ class PrepareDiagnosticCapture:
         try:
             receipt = None if evidence is None else evidence.prepared_receipt
             request = self.request
+            # A privacy refusal may concern the query or any selected text. Its
+            # diagnostic keeps summaries, never content from the failed prepare.
+            privacy_rejected = isinstance(error, InferencePrivacyError)
             # Domain exception messages and arbitrary `code` values can contain content.
             # Only closed codes selected by exception class cross this boundary.
             safe_error = _failure_code(error) if status == "failed" else None
@@ -90,20 +93,22 @@ class PrepareDiagnosticCapture:
                 "principal_id": None,
                 "request_id": None,
                 "trace_id": None,
-                "query_text": request.query,
+                "query_text": None if privacy_rejected else request.query,
                 "query_digest": "sha256:" + sha256(normalize_query(request.query).encode("utf-8")).hexdigest(),
                 "requested_max_bytes": request.max_bytes,
                 "content_bytes": None if result is None else result.content_bytes,
                 "selected_count": None if evidence is None else evidence.selected_count,
                 "error_code": safe_error,
                 "receipt_payload": None if receipt is None else receipt.model_dump(mode="json", by_alias=True),
-                "prepared_content": None if result is None else result.content,
+                "prepared_content": None if privacy_rejected or result is None else result.content,
                 "diagnostics_payload": {
                     "schema": "powercontext.context-prepare-diagnostics.v1",
                     "scope_ids": list(self.scope_ids),
                     "searches": [] if evidence is None else evidence.search_results,
-                    "text_snapshots": [] if evidence is None else evidence.text_snapshots,
-                    "text_capture_complete": evidence is not None and evidence.text_capture_complete,
+                    "text_snapshots": [] if privacy_rejected or evidence is None else evidence.text_snapshots,
+                    "text_capture_complete": (
+                        not privacy_rejected and evidence is not None and evidence.text_capture_complete
+                    ),
                     "reranks": [] if evidence is None else evidence.rerank_results,
                     "stages": {} if evidence is None else evidence.stages,
                     "receipt_available": receipt is not None,
@@ -122,7 +127,6 @@ class PrepareDiagnosticCapture:
                         else ["atomic-memory", "experience", "topic-memory"]
                     ),
                     "include_code": request.include_code,
-                    "include_reuse": request.include_reuse,
                 },
             }
             # Bound a broken diagnostic backend, not capture lifetime or retention.

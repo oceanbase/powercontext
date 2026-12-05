@@ -3,6 +3,9 @@ title: "RFC 2199: PowerContext Gateway"
 description: A proposal for an optional Rust model gateway that applies Core privacy and reuse rules to controlled sends, replay, and native caching.
 ---
 
+> **Current Gateway contract:** [The #3047 design](https://github.com/oceanbase/powercontext/blob/master/docs/en/design/gateway-context-lifecycle-3047.md) supersedes this RFC's Gateway execution approval and historical reuse requirements. Ordinary mode has no send/release checks. Privacy modes check rendered non-recall input before recall; Core checks the final recall block; only enforcing checks output. There is no combined third scan, model-target approval, reuse/send/release credential, fixed replay lifetime or historical dependency revalidation. The original proposal below records the design context, not requirements to restore removed mechanisms. Core internal inference protection remains in force. Use the [current API and migration guide](../docs/operate/context-protection.md) for implementation.
+
+
 - Proposal Name: `powercontext_gateway`
 - Start Date: 2026-10-22
 - RFC PR: [oceanbase/powercontext#2199](https://github.com/oceanbase/powercontext/pull/2199)

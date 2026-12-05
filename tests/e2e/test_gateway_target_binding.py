@@ -12,282 +12,136 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""A Gateway can only receive a Core-approved target with a privileged identity."""
+"""Gateway content scanning requires Scope access but no model-target approval."""
 
-import json
-
-import httpx
 import pytest
 
-from powercontext.builtin.authz.composition import open_builtin_access_control
-from powercontext.builtin.inference.privacy import UpstreamProfile
 from powercontext.client import PowerContextClient
 from powercontext.http import CheckContextRequest
-from powercontext.server.factory import create_server_app
-from tests.e2e.server_storage import prepare_server_database
-from tests.e2e.test_context_protection_transports import _ADMIN, _OTHER, _app, _Authentication, _create_scope, _settings
+from tests.e2e.test_access_control_regressions import _grant, _scope, _server
+from tests.e2e.test_context_check_authorization import _inference, _release, _send
 
 
 @pytest.mark.anyio
-async def test_target_is_only_returned_to_privileged_service_on_allowed_before_send(tmp_path):
-    settings = _settings(tmp_path)
-    prepare_server_database(settings)
-    async with open_builtin_access_control(
-        settings.database,
-        bootstrap_administrators=(_ADMIN, _OTHER),
-        deployment_id="context-transports",
-    ):
-        pass
-    app = _app(tmp_path)
-    async with (
-        app.router.lifespan_context(app),
-        httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app),
-            base_url="http://localhost",
-            headers={"Authorization": "Bearer transport-admin"},
-        ) as client,
-    ):
-        scope = await _create_scope(client, "gateway-target")
-        gateway_grant = None
-        for principal in (_ADMIN, _OTHER):
-            granted = await client.post(
-                "/v1/access/bindings/create",
-                json={
-                    "subject": {"type": principal.type, "id": principal.id},
-                    "resource": {"type": "scope", "scope_id": scope},
-                    "role": "scope.viewer",
-                    "idempotency_key": f"gateway-target-{principal.id}",
-                },
+async def test_scope_viewer_scans_without_gateway_invoke_or_core_target_configuration(tmp_path):
+    async with _server(tmp_path, inference=_inference()) as (_, client, _):
+        scope = await _scope(client)
+        await _grant(client, scope, "alice", "scope.viewer")
+        sdk = PowerContextClient("http://localhost", token="alice", http_client=client)  # noqa: S106 - synthetic identity
+        for request in (_send(scope, "safe"), _release(scope, "safe")):
+            scanned = await sdk.check_context(CheckContextRequest.model_validate(request))
+            assert scanned.decision == "allow" and scanned.coverage.complete
+            assert not {"binding", "valid_until", "target_endpoint", "target_protocol"} & set(scanned.model_dump())
+            legacy_header = await client.post(
+                "/v1/context/check",
+                json=request,
+                headers={"Authorization": "Bearer alice", "X-PowerContext-Resolve-Target": "true"},
             )
-            assert granted.status_code == 201, granted.text
-        request = {
-            "scope_id": scope,
-            "phase": "before_send",
-            "target_profile": "model",
-            "payload": {
-                "schema": "powercontext.model-json-payload.v1",
-                "headers": {"content-type": "application/json"},
-                "body": '{"model":"test","max_tokens":64,"messages":[{"role":"user","content":"hello"}]}',
-            },
-            "prepared_contexts": [],
-        }
-        ordinary = await client.post("/v1/context/check", json=request)
-        assert ordinary.status_code == 200, ordinary.text
-        assert ordinary.json()["decision"] == "allow"
-        assert "target_endpoint" not in ordinary.json()
+            assert legacy_header.status_code == 200, legacy_header.text
+            assert not {"target_endpoint", "target_protocol"} & set(legacy_header.json())
 
-        # An administrator's deployment powers do not implicitly grant paid gateway invocation.
-        ungranted = await client.post(
-            "/v1/context/check", json=request, headers={"X-PowerContext-Resolve-Target": "true"}
-        )
-        assert ungranted.status_code == 403, ungranted.text
-        for principal in (_ADMIN, _OTHER):
-            granted = await client.post(
-                "/v1/access/bindings/create",
-                json={
-                    "subject": {"type": principal.type, "id": principal.id},
-                    "resource": {"type": "scope", "scope_id": scope},
-                    "role": "gateway.user",
-                    "idempotency_key": f"gateway-invoke-{principal.id}",
-                },
-            )
-            assert granted.status_code == 201, granted.text
-            if principal == _ADMIN:
-                gateway_grant = granted.json()
-        privileged = await client.post(
-            "/v1/context/check", json=request, headers={"X-PowerContext-Resolve-Target": "true"}
-        )
-        assert privileged.status_code == 200, privileged.text
-        assert privileged.json()["decision"] == "allow"
-        assert privileged.json()["target_endpoint"] == "https://model.example/v1/chat/completions"
-        assert privileged.json()["target_protocol"] == "openai-chat"
-        assert privileged.json()["binding"]
-        sdk = PowerContextClient("http://localhost", http_client=client)
-        sdk_result = await sdk.check_context(CheckContextRequest.model_validate(request), resolve_target=True)
-        assert sdk_result.target_endpoint == "https://model.example/v1/chat/completions"
-        assert sdk_result.target_protocol == "openai-chat"
 
-        other_scope = await _create_scope(client, "gateway-other-scope")
+@pytest.mark.anyio
+async def test_capabilities_report_trusted_mode_and_scan_resources_without_credentials(tmp_path):
+    async with _server(tmp_path, inference=_inference("shadow")) as (_, client, _):
+        response = await client.get("/v1/capabilities")
+        assert response.status_code == 200, response.text
+        protection = response.json()["context_protection"]
+        assert protection["check_versions"] == ["powercontext.context-check.v2"]
+        assert protection["mode"] == "shadow" and protection["enforcing"] is False
+        assert set(protection) == {"check_versions", "payload_versions", "mode", "enforcing", "limits"}
+        assert protection["limits"]["payload_bytes"] > 0
+        assert set(protection["limits"]) <= {"payload_bytes", "atomic_memory_input_tokens", "capture_batch_sources"}
+
+
+@pytest.mark.anyio
+async def test_removed_gateway_permissions_cannot_be_granted_or_checked(tmp_path):
+    async with _server(tmp_path, inference=_inference()) as (_, client, _):
+        scope = await _scope(client)
         granted = await client.post(
             "/v1/access/bindings/create",
             json={
-                "subject": {"type": _ADMIN.type, "id": _ADMIN.id},
-                "resource": {"type": "scope", "scope_id": other_scope},
-                "role": "scope.viewer",
-                "idempotency_key": "gateway-other-viewer",
+                "subject": {"type": "user", "id": "alice"},
+                "resource": {"type": "scope", "scope_id": scope},
+                "role": "gateway.user",
+                "idempotency_key": "old-gateway-role",
             },
         )
-        assert granted.status_code == 201, granted.text
-        other_target = await client.post(
-            "/v1/context/check",
-            json={**request, "scope_id": other_scope},
-            headers={"X-PowerContext-Resolve-Target": "true"},
-        )
-        assert other_target.status_code == 403, other_target.text
-
-        user = await client.post(
-            "/v1/context/check",
-            json=request,
-            headers={"Authorization": "Bearer transport-other", "X-PowerContext-Resolve-Target": "true"},
-        )
-        assert user.status_code == 403
-        blocked = await client.post(
-            "/v1/context/check",
+        assert granted.status_code == 422, granted.text
+        checked = await client.post(
+            "/v1/access/check",
             json={
-                **request,
-                "payload": {
-                    **request["payload"],
-                    "body": request["payload"]["body"].replace("hello", "synthetic-transport-secret"),
-                },
+                "match": "all",
+                "requirements": [{"action": "gateway.invoke", "resource": {"type": "scope", "scope_id": scope}}],
             },
-            headers={"X-PowerContext-Resolve-Target": "true"},
         )
-        assert blocked.status_code == 200
-        assert blocked.json()["decision"] == "block"
-        assert "target_endpoint" not in blocked.json()
+        assert checked.status_code == 422, checked.text
 
-        assert gateway_grant is not None
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("backend", ["builtin", "casbin"])
+async def test_retired_gateway_records_remain_readable_without_granting_scope_access(tmp_path, backend):
+    from sqlalchemy import text
+
+    async with _server(tmp_path, backend=backend, inference=_inference()) as (app, client, _):
+        scope = await _scope(client)
+        binding = await _grant(client, scope, "alice", "scope.viewer")
+        # Model records written by a previous release, without exercising a removed issuance path.
+        async with app.state.application.primary_database.transaction() as connection:
+            await connection.execute(
+                text("UPDATE pc_access_relationships SET role = 'gateway.user' WHERE binding_id = :id"),
+                {"id": binding["binding_id"]},
+            )
+            await connection.execute(
+                text(
+                    "UPDATE pc_access_audit SET action = 'gateway.invoke', role = 'gateway.user' WHERE binding_id = :id"
+                ),
+                {"id": binding["binding_id"]},
+            )
+        resource = {"type": "scope", "scope_id": scope}
+        listed = await client.post("/v1/access/bindings/list", json={"management_resource": resource})
+        assert listed.status_code == 200, listed.text
+        old = next(item for item in listed.json()["items"] if item["binding_id"] == binding["binding_id"])
+        assert old["role"] == "gateway.user"
+        audited = await client.post("/v1/access/audit/list", json={"resource": resource})
+        assert audited.status_code == 200, audited.text
+        assert any(
+            event["action"] == "gateway.invoke" and event["role"] == "gateway.user" for event in audited.json()["items"]
+        )
+        roles = await client.post("/v1/access/roles/list", json={"resource_type": "scope"})
+        assert roles.status_code == 200, roles.text
+        assert "gateway.user" not in {item["role"] for item in roles.json()["items"]}
+        denied = await client.post(
+            "/v1/context/check", json=_send(scope, "safe"), headers={"Authorization": "Bearer alice"}
+        )
+        assert denied.status_code == 403, denied.text
+        await _grant(
+            client, scope, "alice", "server.observer", resource={"type": "server", "deployment_id": "regressions"}
+        )
+        scopes = await client.get("/v1/scopes", headers={"Authorization": "Bearer alice"})
+        assert scopes.status_code == 200, scopes.text
+        assert scope in {item["scope_id"] for item in scopes.json()["items"]}
+        still_denied = await client.post(
+            "/v1/context/check", json=_send(scope, "safe"), headers={"Authorization": "Bearer alice"}
+        )
+        assert still_denied.status_code == 403, still_denied.text
+        replacement = await client.post(
+            "/v1/access/bindings/replace",
+            json={
+                "binding_id": binding["binding_id"],
+                "expected_version": binding["version"],
+                "replacement": {"subject": {"type": "user", "id": "bob"}},
+                "idempotency_key": "replace-retired",
+            },
+        )
+        assert replacement.status_code == 422, replacement.text
         revoked = await client.post(
             "/v1/access/bindings/revoke",
             json={
-                "binding_id": gateway_grant["binding_id"],
-                "expected_version": gateway_grant["version"],
-                "idempotency_key": "revoke-gateway-target-invocation",
+                "binding_id": binding["binding_id"],
+                "expected_version": binding["version"],
+                "idempotency_key": "revoke-retired",
             },
         )
         assert revoked.status_code == 200, revoked.text
-        denied_after_revoke = await client.post(
-            "/v1/context/check", json=request, headers={"X-PowerContext-Resolve-Target": "true"}
-        )
-        assert denied_after_revoke.status_code == 403
-        # Revocation denies the next admission; it does not retroactively invalidate the earlier allow.
-        ordinary_after_revoke = await client.post("/v1/context/check", json=request)
-        assert ordinary_after_revoke.status_code == 200
-        assert ordinary_after_revoke.json()["decision"] == "allow"
-        assert "target_endpoint" not in ordinary_after_revoke.json()
-
-
-@pytest.mark.anyio
-async def test_rerank_target_resolution_is_consumable_via_http_and_sdk(tmp_path):
-    settings = _settings(tmp_path)
-    settings.inference.protection.targets["model"] = UpstreamProfile(
-        endpoint="https://rerank.example/v1/rerank", model="rerank-v1", protocol="jev-rerank"
-    )
-    prepare_server_database(settings)
-    async with open_builtin_access_control(
-        settings.database, bootstrap_administrators=(_ADMIN,), deployment_id="context-transports"
-    ):
-        pass
-    app = create_server_app(settings=settings, authentication_provider=_Authentication())
-    async with (
-        app.router.lifespan_context(app),
-        httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app),
-            base_url="http://localhost",
-            headers={"Authorization": "Bearer transport-admin"},
-        ) as client,
-    ):
-        scope = await _create_scope(client, "rerank-target")
-        for role in ("scope.viewer", "gateway.user"):
-            granted = await client.post(
-                "/v1/access/bindings/create",
-                json={
-                    "subject": {"type": "service", "id": _ADMIN.id},
-                    "resource": {"type": "scope", "scope_id": scope},
-                    "role": role,
-                    "idempotency_key": f"rerank-target-{role}",
-                },
-            )
-            assert granted.status_code == 201, granted.text
-        request = {
-            "scope_id": scope,
-            "phase": "before_send",
-            "target_profile": "model",
-            "payload": {
-                "schema": "powercontext.model-json-payload.v1",
-                "headers": {"content-type": "application/json"},
-                "body": '{"model":"rerank-v1","state":"sample","questions":["hello"]}',
-            },
-            "prepared_contexts": [],
-        }
-        response = await client.post(
-            "/v1/context/check", json=request, headers={"X-PowerContext-Resolve-Target": "true"}
-        )
-        assert response.status_code == 200, response.text
-        assert response.json()["decision"] == "allow"
-        assert response.json()["target_endpoint"] == "https://rerank.example/v1/rerank"
-        assert response.json()["target_protocol"] == "jev-rerank"
-        sdk = PowerContextClient("http://localhost", http_client=client)
-        admitted = await sdk.check_context(CheckContextRequest.model_validate(request), resolve_target=True)
-        assert admitted.target_protocol == "jev-rerank"
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize("protocol", ["google-codeassist", "google-codeassist-chat", "claude-cli-prompt"])
-async def test_subscription_target_resolution_returns_public_http_contract(protocol, tmp_path):
-    settings = _settings(tmp_path)
-    profile = settings.inference.protection.targets["model"].model_copy(
-        update={
-            "protocol": protocol,
-            "endpoint": "claude-cli://execute"
-            if protocol == "claude-cli-prompt"
-            else "https://cloudcode-pa.googleapis.com/v1internal:generateContent",
-        }
-    )
-    settings.inference.protection = settings.inference.protection.model_copy(update={"targets": {"model": profile}})
-    if protocol == "claude-cli-prompt":
-        settings.inference.protection = settings.inference.protection.model_copy(update={"mode": "disabled"})
-    prepare_server_database(settings)
-    async with open_builtin_access_control(
-        settings.database, bootstrap_administrators=(_ADMIN,), deployment_id="context-transports"
-    ):
-        pass
-    app = create_server_app(settings=settings, authentication_provider=_Authentication())
-    async with (
-        app.router.lifespan_context(app),
-        httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app),
-            base_url="http://localhost",
-            headers={"Authorization": "Bearer transport-admin"},
-        ) as client,
-    ):
-        scope = await _create_scope(client, "codeassist-target")
-        for role in ("scope.viewer", "gateway.user"):
-            granted = await client.post(
-                "/v1/access/bindings/create",
-                json={
-                    "subject": {"type": _ADMIN.type, "id": _ADMIN.id},
-                    "resource": {"type": "scope", "scope_id": scope},
-                    "role": role,
-                    "idempotency_key": role,
-                },
-            )
-            assert granted.status_code == 201, granted.text
-        envelope = {
-            "model": "test",
-            "project": "project",
-            "request": {
-                "contents": [{"role": "user", "parts": [{"text": "safe"}]}],
-                "generationConfig": {"maxOutputTokens": 64},
-            },
-        }
-        if protocol == "claude-cli-prompt":
-            envelope = {"model": "test", "messages": [{"role": "user", "content": "safe"}], "max_tokens": 64}
-        result = await client.post(
-            "/v1/context/check",
-            headers={"X-PowerContext-Resolve-Target": "true"},
-            json={
-                "scope_id": scope,
-                "phase": "before_send",
-                "target_profile": "model",
-                "prepared_contexts": [],
-                "payload": {
-                    "schema": "powercontext.model-json-payload.v1",
-                    "headers": {"content-type": "application/json"},
-                    "body": json.dumps(envelope),
-                },
-            },
-        )
-        assert result.status_code == 200, result.text
-        assert result.json()["decision"] == "allow"
-        assert result.json()["target_protocol"] == protocol
+        assert revoked.json()["role"] == "gateway.user" and revoked.json()["state"] == "revoked"

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use pc_gateway_transport::{AdmittedSend, ReqwestTransport, SendOutcome, Transport};
+use pc_gateway_transport::{ModelSend, ReqwestTransport, SendOutcome, Transport};
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -38,9 +38,9 @@ async fn exchange(request: &Value, response: &Value, limit: usize) -> SendOutcom
     let result = ReqwestTransport::default()
         .with_codeassist_chat(true)
         .with_buffer_limit(limit)
-        .send(AdmittedSend {
+        .send(ModelSend {
             live: None,
-            binding: "approved-final-codeassist-envelope".into(),
+
             payload: payload.into(),
             target_url: format!("http://{address}/v1internal:generateContent"),
             headers: vec![],

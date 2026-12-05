@@ -1536,6 +1536,8 @@ class AccessControlService:
             if decision.allowed:
                 raise AccessBindingNotFoundError
             raise AccessDeniedError
+        if current.role is AccessRole.GATEWAY_USER:
+            raise AccessInvalidRequestError("binding-role")
         validate_binding_subject(current.resource, current.role, request.subject.type)
         if isinstance(request.subject, GroupRef) and not self.provider_capabilities.group_subjects:
             raise AccessInvalidRequestError("group-subjects-unavailable")
@@ -1870,7 +1872,6 @@ def _validate_resource_list_query(
             AccessAction.SCOPE_REVIEW,
             AccessAction.SCOPE_DELEGATE,
             AccessAction.SCOPE_ADMIN,
-            AccessAction.GATEWAY_INVOKE,
         },
     }
     if resource_type is not AccessResourceType.ARTIFACT:

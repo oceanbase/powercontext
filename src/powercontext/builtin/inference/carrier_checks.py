@@ -20,6 +20,7 @@ from collections import defaultdict
 from typing import cast
 
 from powercontext.builtin.inference.model_payload import (
+    PrivacyProtocol,
     complete_tool_arguments,
     contains_opaque_content,
     joined_content_text,
@@ -192,23 +193,20 @@ def _sse_events(text: str) -> list[str]:
     return events
 
 
-def inspect_upstream_response(  # noqa: C901 - JSON uses its native checker; SSE retains frame and fragment evidence
-    policy: PrivacyPolicy, body: bytes, headers: dict[str, str], profile_id: str
+def inspect_upstream_content(  # noqa: C901 - JSON scans its carrier; SSE retains frame and fragment evidence
+    policy: PrivacyPolicy, body: bytes, headers: dict[str, str], protocol: PrivacyProtocol
 ) -> PrivacyDecision:
-    """Inspect pre-conversion evidence without granting final response admission."""
+    """Inspect Gateway response evidence without target or model approval."""
     phase = "before_release"
-    profile = policy.config.targets[profile_id]
     media = headers["content-type"].split(";", 1)[0].strip()
     try:
         text = body.decode("utf-8", errors="strict")
         if policy.forbidden((text, *headers.values())):
             return policy.decision(phase, "block", "forbidden_content", complete=True)
         if media == "application/json":
-            if profile.protocol == "google-codeassist-chat":
-                native = profile.model_copy(update={"protocol": "google-codeassist"})
-                policy = PrivacyPolicy(policy.config.model_copy(update={"targets": {profile_id: native}}))
-            return policy.inspect_json(body, phase=phase, target_profile=profile_id, headers=headers)
-        elif media == "text/event-stream" and profile.protocol == "openai-responses":
+            native_protocol = "google-codeassist" if protocol == "google-codeassist-chat" else protocol
+            return policy.inspect_content(body, phase=phase, protocol=native_protocol, headers=headers)
+        elif media == "text/event-stream" and protocol == "openai-responses":
             events = _sse_events(text)
         else:
             return policy.decision(phase, "withhold", "carrier_unsupported")
