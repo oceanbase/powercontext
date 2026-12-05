@@ -95,18 +95,18 @@ struct Shared {
     // Nanoseconds since origin. MAX means no signal. Written inside the signal
     // handler, before any runtime scheduling or potentially blocking operation.
     first_signal: AtomicU64,
-    admission: ModelAdmission,
+    admissions: Vec<ModelAdmission>,
 }
 
 #[derive(Clone)]
 pub(crate) struct Shutdown(Arc<Shared>);
 
 impl Shutdown {
-    fn unarmed(admission: ModelAdmission) -> Self {
+    fn unarmed(admissions: Vec<ModelAdmission>) -> Self {
         Self(Arc::new(Shared {
             origin: Instant::now(),
             first_signal: AtomicU64::new(u64::MAX),
-            admission,
+            admissions,
         }))
     }
 
@@ -122,7 +122,9 @@ impl Shutdown {
             .as_nanos()
             .min(u128::from(u64::MAX - 1)) as u64;
         self.0.first_signal.fetch_min(elapsed, Ordering::SeqCst);
-        self.0.admission.close();
+        for admission in &self.0.admissions {
+            admission.close();
+        }
     }
 
     fn started(&self) -> Option<Instant> {
@@ -137,8 +139,8 @@ impl Shutdown {
         })
     }
 
-    pub(crate) fn install(admission: ModelAdmission) -> std::io::Result<Self> {
-        let shutdown = Self::unarmed(admission);
+    pub(crate) fn install(admissions: Vec<ModelAdmission>) -> std::io::Result<Self> {
+        let shutdown = Self::unarmed(admissions);
         for signal in [libc::SIGINT, libc::SIGTERM] {
             let handler = shutdown.clone();
             // SAFETY: record_signal only reads a monotonic clock and uses
@@ -194,7 +196,7 @@ mod tests {
 
     #[test]
     fn repeated_signals_keep_the_first_absolute_deadlines() {
-        let signal = Shutdown::unarmed(pc_gateway_core::ModelAdmission::default());
+        let signal = Shutdown::unarmed(vec![pc_gateway_core::ModelAdmission::default()]);
         signal.record_signal();
         let first = signal.deadlines().unwrap();
         std::thread::sleep(Duration::from_millis(5));
@@ -214,7 +216,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn delayed_first_handler_shortens_already_broadcast_deadlines() {
-        let signal = Shutdown::unarmed(pc_gateway_core::ModelAdmission::default());
+        let signal = Shutdown::unarmed(vec![pc_gateway_core::ModelAdmission::default()]);
         let first = signal.0.origin;
         // The later handler publishes first, while the first handler was
         // preempted after reading its clock. Connections already received it.
@@ -262,7 +264,7 @@ mod tests {
         let Ok(kind) = std::env::var("PC_TEST_SHUTDOWN_CHILD") else {
             return;
         };
-        let shutdown = Shutdown::install(pc_gateway_core::ModelAdmission::default()).unwrap();
+        let shutdown = Shutdown::install(vec![pc_gateway_core::ModelAdmission::default()]).unwrap();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         println!("LISTEN {}", listener.local_addr().unwrap());
