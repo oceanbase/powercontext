@@ -82,6 +82,7 @@ async fn redirect_target_receives_nothing_and_307_surfaces() {
 
     let transport = ReqwestTransport::default();
     let send = AdmittedSend {
+        live: None,
         binding: "b".into(),
         payload: bytes::Bytes::from_static(br#"{"model":"m","messages":[]}"#),
         target_url: format!("http://127.0.0.1:{approved_port}/v1/chat/completions"),

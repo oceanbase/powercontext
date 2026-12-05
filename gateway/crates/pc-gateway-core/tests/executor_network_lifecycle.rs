@@ -56,6 +56,7 @@ async fn check(State(state): State<Arc<Receiver>>, Json(request): Json<Value>) -
 
 fn call(base: &str) -> ManagedCall {
     ManagedCall {
+        live: None,
         scope_id: "test".into(),
         target_profile: "test".into(),
         request: CanonicalRequest {
