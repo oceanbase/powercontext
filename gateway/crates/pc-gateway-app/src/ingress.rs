@@ -922,19 +922,22 @@ impl ChatStreamEnd {
                 continue;
             }
             let line = self.line.strip_suffix(b"\r").unwrap_or(&self.line);
-            if self.long_line {
-                self.other_data = true;
-            } else if line.is_empty() {
+            if line.is_empty() && !self.long_line {
                 passed |= self.done && !self.other_data;
                 self.done = false;
                 self.other_data = false;
             } else if let Some(data) = line.strip_prefix(b"data:") {
-                if data.strip_prefix(b" ").unwrap_or(data) == b"[DONE]" {
+                // A second data line joins the first, so the event's data is no longer the marker alone.
+                let marker = data.strip_prefix(b" ").unwrap_or(data) == b"[DONE]";
+                if marker && !self.long_line && !self.done {
                     self.done = true;
                 } else {
                     self.other_data = true;
                 }
+            } else if line == b"data" {
+                self.other_data = true;
             }
+            // Comments and other fields, of any length, are not data.
             self.line.clear();
             self.long_line = false;
         }
@@ -1921,6 +1924,16 @@ pub(crate) mod tests {
             b"data: {\"content\":\"\\n\\ndata: [DONE]\\n\\n\"}\n\n"
         ]));
         assert!(!passes(&[b"data: [DONE]\ndata: more\n\n"]));
+        assert!(!passes(&[b"data: [DONE]\ndata: [DONE]\n\n"]));
+        assert!(!passes(&[b"data: [DONE]\ndata\n\n"]));
+        assert!(!passes(&[b"data: [DONE] and a long remainder\n\n"]));
+        // Comments and other fields of any length do not change the event's data.
+        assert!(passes(&[
+            b": a sufficiently long heartbeat comment\ndata: [DONE]\n\n"
+        ]));
+        assert!(passes(&[
+            b"event: done\nid: 0123456789abcdef0123\ndata: [DONE]\nretry: 1\n\n"
+        ]));
         assert!(!passes(&[&long[..long.len() - 2], b"\ndata: [DONE]\n\n"]));
     }
 

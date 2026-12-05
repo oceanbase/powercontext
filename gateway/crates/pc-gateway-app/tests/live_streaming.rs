@@ -382,6 +382,8 @@ async fn a_client_that_closes_at_the_end_of_the_reply_still_has_its_turn_capture
         Step::Chunk(ROLE),
         Step::Chunk(TEXT),
         Step::Chunk(STOP),
+        // The last event carries a comment line, as a proxy's keep-alive would add.
+        Step::Chunk(": keep-alive while the provider finishes\n"),
         Step::Chunk(DONE),
     ]);
     let mut response = turn.await.unwrap();
