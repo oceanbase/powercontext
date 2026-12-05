@@ -106,7 +106,7 @@ Run the `export PATH=...` command that the installer prints at the end.
 
 On the Gateway path, the Gateway owns each turn's context and capture. Keep the plugin installed, but turn off its prompt-time recall and capture to avoid duplicate handling; the launch scripts below set both. Tell the user first:
 
-- The plugin's tools remain available through their configured Server connection and use the Scope the plugin binds. The Gateway selects its Scope from `X-PowerContext-Scope-ID`, or `PC_GATEWAY_DEFAULT_SCOPE` when the header is absent. Align these settings if the plugin and Gateway should use the same memories; see [Gateway request Scope](../operate/deploy-server.md#gateway-request-scope).
+- The plugin's tools remain available through their configured Server connection and use the Scope the plugin binds. The Gateway selects its Scope from `X-PowerContext-Scope-ID`, or `PC_GATEWAY_DEFAULT_SCOPE` when the header is absent. Align these settings if the plugin and Gateway should use the same memories; see [Gateway request Scope](../operate/deploy-server.md#gateway-request-scope). The OpenCode launch script below aligns them for OpenCode.
 - Codex: existing threads can continue. The Gateway omits complete, recognizable plugin prepared-context blocks from retained developer messages before forwarding the history. See the [Codex guide](../integrations/codex.md#leave-prompt-time-context-to-the-gateway).
 - OpenCode: existing sessions can continue, including sessions with a complete, successful `pc_prepare_context` result. The Gateway replaces that result with an omission marker and keeps the tool call ID. See the [OpenCode guide](../integrations/opencode.md#leave-prompt-time-context-to-the-gateway).
 
@@ -286,8 +286,15 @@ After the user agrees, create the launch script `~/.local/bin/opencode-pc` and r
 export OPENCODE_CONFIG="$HOME/powercontext/opencode-gateway.json"
 export POWERCONTEXT_OPENCODE_PROMPT_RECALL=false
 export POWERCONTEXT_OPENCODE_CAPTURE_PROMPTS=false
+export POWERCONTEXT_OPENCODE_GATEWAY_PROVIDER=powercontext-gateway
+export POWERCONTEXT_OPENCODE_SCOPE_ID=<scope_id>
+export POWERCONTEXT_OPENCODE_BASE_URL=http://127.0.0.1:17429
 exec opencode "$@"
 ```
+
+Replace `<scope_id>` with the Scope ID created above. The `POWERCONTEXT_OPENCODE_*` settings matter only when the plugin is installed.
+
+With `POWERCONTEXT_OPENCODE_GATEWAY_PROVIDER`, the plugin sends each Session's Scope to the Gateway in the `X-PowerContext-Scope-ID` header, and the Gateway prepares and captures each turn in that Scope. `POWERCONTEXT_OPENCODE_SCOPE_ID` makes that Scope `<scope_id>`, the Gateway's `PC_GATEWAY_DEFAULT_SCOPE`, for every Session, so OpenCode's turns stay in the Scope that the acceptance check below searches, and the plugin's `pc_*` tools use the same Scope. Without it, each Session would use the Scope the plugin resolves for it: its Session or workspace binding, or the Server's default Scope. The explicit Scope takes precedence over Session and workspace bindings, so sessions started before the Gateway also use `<scope_id>` when they continue through `opencode-pc`. `POWERCONTEXT_OPENCODE_BASE_URL` points the plugin at the Server configured above, where `<scope_id>` exists. See [Leave prompt-time context to the gateway](../integrations/opencode.md#leave-prompt-time-context-to-the-gateway).
 
 ## 3b. Plugin path
 
