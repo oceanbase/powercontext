@@ -761,6 +761,8 @@ pub struct PullRequestState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<String>,
     /// When the review is looked at again.
+    ///
+    /// `None` means the review settled the change, so it is not looked at again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_check_at: Option<DateTime<Utc>>,
 }

@@ -1417,7 +1417,7 @@ impl Supervisor {
                         pull_request
                             .next_check_at
                             .map(|at| at <= now)
-                            .unwrap_or(true)
+                            .unwrap_or(false)
                     })
                     .unwrap_or(false)
             })
@@ -1460,6 +1460,13 @@ impl Supervisor {
         if findings.findings.is_empty() {
             pull_request.findings.clear();
             let approved = findings.state.eq_ignore_ascii_case("approved");
+            if approved {
+                // The review settled the change, so it is not looked at again.
+                pull_request.next_check_at = None;
+            } else {
+                // No verdict yet: the review is looked at again after the poll interval.
+                pull_request.next_check_at = Some(self.next_review_check());
+            }
             self.save_pull_request(&work_item.id, pull_request.clone())?;
             if approved {
                 self.answer_requester(
@@ -1473,6 +1480,7 @@ impl Supervisor {
             // The budget is spent, so the findings are the requester's to act on.
             let mut next = pull_request;
             next.findings = findings.findings.clone();
+            next.next_check_at = None;
             self.save_pull_request(&work_item.id, next.clone())?;
             self.answer_requester(
                 work_item,
@@ -1491,6 +1499,7 @@ impl Supervisor {
             // The work item may not write, so the findings are not this installation's to fix.
             let mut next = pull_request;
             next.findings = findings.findings.clone();
+            next.next_check_at = None;
             self.save_pull_request(&work_item.id, next.clone())?;
             self.answer_requester(
                 work_item,
@@ -2768,6 +2777,59 @@ mod tests {
         };
     }
 
+    /// A work item whose pull request waits for a review that is due.
+    fn work_item_waiting_for_a_review() -> crate::kernel::entities::WorkItem {
+        crate::kernel::entities::WorkItem {
+            id: "work_item-1".to_string(),
+            title: "Fix startup".to_string(),
+            decision_id: "decision-1".to_string(),
+            authority: crate::kernel::entities::Authority {
+                strength: crate::kernel::entities::AuthorityLevel::Inferred,
+                policy_version: "test".to_string(),
+                basis: crate::kernel::entities::AuthorityBasis::Contact {
+                    slot: crate::kernel::entities::ContactSlot::ListedQuiet,
+                    addressed: None,
+                    observation: None,
+                    rules: vec![],
+                },
+                actor: crate::kernel::entities::SenderRef::new("github", "alice"),
+                scope: SCOPE_ANSWER.to_string(),
+            },
+            channels: Vec::new(),
+            ended: None,
+            pending_question: None,
+            delegations: Vec::new(),
+            inputs: Vec::new(),
+            undelivered: Vec::new(),
+            follows: Vec::new(),
+            answers: Vec::new(),
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            origin: crate::kernel::entities::WorkItemOrigin {
+                trigger_id: "trigger-1".to_string(),
+                trigger_ids: vec!["trigger-1".to_string()],
+            },
+            execution: None,
+            delivery: None,
+            case_id: "case-1".to_string(),
+            trigger: bug_trigger(),
+            verdict: crate::domain::IntentVerdict::default(),
+            state: crate::domain::WorkItemState::Triaged,
+            report: None,
+            reply: None,
+            followup_at: None,
+            pull_request: Some(crate::kernel::entities::PullRequestState {
+                number: 7,
+                url: "https://github.com/oceanbase/powercontext/pull/7".into(),
+                branch: "pc-mate/fix-startup".into(),
+                round: 1,
+                findings: Vec::new(),
+                review: None,
+                next_check_at: Some(Utc::now() - ChronoDuration::seconds(1)),
+            }),
+        }
+    }
+
     fn supervisor_with_pull_requests(
         settings: Settings,
         channel: Arc<dyn PullRequestChannel>,
@@ -2964,6 +3026,97 @@ mod tests {
                 .iter()
                 .any(|message| message.text.contains("approved the change")),
             "the person hears that the review passed: {pending:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_pull_request_whose_review_is_read_waits_for_the_next_poll() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut settings = settings_for(&temp.path().join("checkout"), &temp.path().join("state"));
+        pull_request_settings(&mut settings);
+        let channel = Arc::new(ScriptedPullRequests::new(vec![ReviewFindings {
+            state: "commented".into(),
+            findings: Vec::new(),
+        }]));
+        let supervisor = supervisor_with_pull_requests(settings, channel.clone());
+        let work_item = work_item_waiting_for_a_review();
+        supervisor
+            .repo
+            .work_item_save(&work_item)
+            .expect("the work item is stored");
+
+        assert_eq!(
+            supervisor
+                .check_reviews()
+                .await
+                .expect("the review is read"),
+            1,
+            "the review was read"
+        );
+
+        let stored = supervisor
+            .repo
+            .work_item_get(&work_item.id)
+            .expect("the work item is stored")
+            .expect("a work item");
+        let pull_request = stored.pull_request.expect("the pull request is recorded");
+        assert!(
+            pull_request.next_check_at > Some(Utc::now()),
+            "the next poll is scheduled: {:?}",
+            pull_request.next_check_at
+        );
+        assert_eq!(
+            supervisor
+                .check_reviews()
+                .await
+                .expect("the review is not read again"),
+            0,
+            "the pull request waits for the poll interval"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_approved_pull_request_is_not_read_again() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut settings = settings_for(&temp.path().join("checkout"), &temp.path().join("state"));
+        pull_request_settings(&mut settings);
+        let channel = Arc::new(ScriptedPullRequests::new(vec![ReviewFindings {
+            state: "approved".into(),
+            findings: Vec::new(),
+        }]));
+        let supervisor = supervisor_with_pull_requests(settings, channel.clone());
+        let work_item = work_item_waiting_for_a_review();
+        supervisor
+            .repo
+            .work_item_save(&work_item)
+            .expect("the work item is stored");
+
+        assert_eq!(
+            supervisor
+                .check_reviews()
+                .await
+                .expect("the review is read"),
+            1,
+            "the review was read"
+        );
+
+        let stored = supervisor
+            .repo
+            .work_item_get(&work_item.id)
+            .expect("the work item is stored")
+            .expect("a work item");
+        let pull_request = stored.pull_request.expect("the pull request is recorded");
+        assert_eq!(
+            pull_request.next_check_at, None,
+            "an approved pull request is not polled again"
+        );
+        assert_eq!(
+            supervisor
+                .check_reviews()
+                .await
+                .expect("the review is not read again"),
+            0,
+            "the pull request is left alone"
         );
     }
 
