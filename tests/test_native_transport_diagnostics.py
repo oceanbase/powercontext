@@ -29,7 +29,15 @@ def isolated_native_settings(monkeypatch, tmp_path):
         if key.startswith(("POWERCONTEXT_", "CLAUDE_PLUGIN_OPTION_", "DSH_", "OPENCLAW_")):
             monkeypatch.delenv(key)
     monkeypatch.setenv("POWERCONTEXT_CLIENT_CONFIG_FILE", str(tmp_path / "clients.json"))
-    for name in ("CODEX_HOME", "CLAUDE_CONFIG_DIR", "HERMES_HOME", "WORKBUDDY_HOME", "DSH_HOME", "OPENCLAW_STATE_DIR"):
+    for name in (
+        "ANTIGRAVITY_CONFIG_DIR",
+        "CODEX_HOME",
+        "CLAUDE_CONFIG_DIR",
+        "HERMES_HOME",
+        "WORKBUDDY_HOME",
+        "DSH_HOME",
+        "OPENCLAW_STATE_DIR",
+    ):
         monkeypatch.setenv(name, str(tmp_path / name))
 
 
@@ -51,10 +59,16 @@ def _save_shared(tmp_path: Path, host: str, url: str, consent: bool) -> None:
     )
 
 
-@pytest.mark.parametrize("host", ["claude-code", "hermes", "openclaw"])
+@pytest.mark.parametrize("host", ["antigravity", "claude-code", "hermes", "openclaw"])
 def test_native_http_configuration_is_not_mistaken_for_loopback(host, tmp_path, monkeypatch):
     url = "http://memory.example:8000"
-    if host == "claude-code":
+    if host == "antigravity":
+        _write(
+            tmp_path / "ANTIGRAVITY_CONFIG_DIR/plugins/powercontext/powercontext.json",
+            {"server_url": url, "allow_insecure_http": True},
+        )
+        prefix, url_key = "ANTIGRAVITY", "SERVER_URL"
+    elif host == "claude-code":
         _write(
             tmp_path / "CLAUDE_CONFIG_DIR/settings.json",
             {
