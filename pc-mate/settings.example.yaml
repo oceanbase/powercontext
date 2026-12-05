@@ -87,8 +87,8 @@ github:
   # action that waits for a maintainer.
   pullRequest:
     enabled: false
-    # The account the pull request is opened as. It must differ from the reviewer: GitHub does
-    # not accept a review request from the author of a pull request.
+    # The account the pull request is opened as. It must differ from every invited reviewer:
+    # GitHub does not accept a review request from the author of a pull request.
     submitter: ""
     # The name of the environment variable that holds the submitter's GitHub API token. This is
     # the name, not the token. GitHub takes the pull request author from the credential the API
