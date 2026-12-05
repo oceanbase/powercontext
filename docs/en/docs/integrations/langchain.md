@@ -183,18 +183,62 @@ Configure Core and the gateway as well:
   enforcing rules: an enforcing Core withholds a Responses request without `store: false` or without an output limit
   within the target's token budget, and the gateway returns HTTP 400. Restart the gateway after changing the mode,
   because it discovers the mode at startup.
-- For this Responses route, set `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` to a Core target whose endpoint,
-  `openai-responses` protocol and model match the request. Without it, the route returns HTTP 501
-  `responses_route_disabled`. Set `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` to the provider key and
-  `PC_GATEWAY_SEDIMENT=on`. Do not set `PC_GATEWAY_UPSTREAM_URL*`; these legacy variables prevent startup.
-- Set a nonempty `PC_GATEWAY_API_KEY` even on loopback, and set `PC_GATEWAY_CORE_TOKEN` to an authenticated service
-  identity. Core access control must be `enforced`; grant it `gateway.user` on every Scope that requests select with
-  `X-PowerContext-Scope-ID`, not only on `PC_GATEWAY_DEFAULT_SCOPE`, and `server.observer` on the Server resource for
-  `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID` (default `powercontext`). Because this guide enables capture, grant
-  `scope.contributor` (which includes `scope.read`) on those Scopes rather than `scope.viewer`.
-  See [Gateway authentication and target requirements](../operate/deploy-server.md#gateway-model-destination).
+- Core needs a target for the profile that `PC_GATEWAY_UPSTREAM_PROFILE` names (`default` unless set), in every privacy
+  mode. Without one, Core withholds each request with `target_unsupported` and the gateway returns HTTP 400. See
+  [Configure a supported target](../operate/inference-protection.md#configure-a-supported-target).
+- Set `PC_GATEWAY_UPSTREAM_URL_RESPONSES` and `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` to the provider's Responses
+  endpoint and key, and set `PC_GATEWAY_SEDIMENT=on`.
+- When Core enforces authentication, set `PC_GATEWAY_CORE_TOKEN` to an authenticated service identity. Grant it
+  `server.observer` on the Server resource for `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID` (default `powercontext`),
+  and `scope.contributor` (which includes `scope.read`) on `PC_GATEWAY_DEFAULT_SCOPE` and on every Scope
+  that requests select with `X-PowerContext-Scope-ID`. Because this guide enables capture, use `scope.contributor`
+  rather than `scope.viewer`. See
+  [Gateway authentication boundaries](../operate/deploy-server.md#gateway-authentication-boundaries).
 - Set `PC_GATEWAY_DEFAULT_SCOPE` to the Scope for requests without `X-PowerContext-Scope-ID`. If the application does
   not send the header, set it to the Scope the middleware used, so that the gateway recalls the Memory captured before.
+
+## Bind the Server's MCP tools on the Responses API
+
+`PowerContextMiddleware` does not register the Server's MCP tools. An application that binds them itself to
+`ChatOpenAI(use_responses_api=True)` must send them as non-strict function tools. By default LangChain leaves
+`strict` out of every function tool. The Responses API applies strict mode to a function tool that omits the field,
+and a request that carries the full PowerContext catalog can then fail: the provider answers HTTP 500, or HTTP 200
+with a stream that ends in `response.failed`, and the model returns no answer.
+
+`mcp_tool_definitions` turns the tools into function tool definitions that set `strict: false` and keep each input
+schema unchanged. It accepts the tools an MCP client's `list_tools()` returns for the Server's `/mcp/` endpoint, and
+LangChain tools built from them. Bind the definitions next to the application's own tools, which stay as they are:
+
+```python
+from langchain_openai import ChatOpenAI
+from powercontext_langchain import mcp_tool_definitions
+
+model = ChatOpenAI(model="gpt-4.1-mini", use_responses_api=True)
+bound = model.bind_tools([*mcp_tool_definitions(mcp_tools), *application_tools])
+```
+
+`create_agent` binds its tools itself. Pass the executable MCP tools to the agent as usual and add
+`McpToolDefinitionsMiddleware` with the same tools. For each model call it replaces those tools, by name, with their
+non-strict definitions; the agent still executes the tools it was created with:
+
+```python
+from langchain.agents import create_agent
+from powercontext_langchain import McpToolDefinitionsMiddleware
+
+agent = create_agent(
+    model,
+    tools=[*mcp_tools, *application_tools],
+    middleware=[McpToolDefinitionsMiddleware(mcp_tools)],
+)
+```
+
+Neither helper changes the application's other tools or their `strict` settings, and neither rewrites a schema to fit
+strict mode. They are independent of `PowerContextMiddleware` and of the tools of the
+[LangGraph adapter](langgraph.md).
+
+[`integrations/langchain/examples/bind_mcp_tools.py`](https://github.com/oceanbase/powercontext/blob/master/integrations/langchain/examples/bind_mcp_tools.py)
+is a runnable version of the first form that lists the catalog from a running Server and executes the MCP tools the
+model calls.
 
 ## Failure behavior
 

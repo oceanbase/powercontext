@@ -18,6 +18,12 @@ Native tests cover the official npm CLI `@minimax-ai/code` versions 0.6.9 and 0.
 
 The verified official 0.7.2 installation flow keeps the private `powercontext` MCP entry created by setup enabled together with the complete plugin. This provides MCP tools through the private connection and retains the plugin Skill. Removing or disabling the private entry in the official npm versions relies on the unqualified plugin-only path. Setup preserves an existing disabled preference; explicitly enable that private entry in `mcp.json` if you choose to use this verified path, then run `powercontext config agent minimax` and restart MiniMax.
 
+## Use the plugin marketplace
+
+PowerContext is also available in the MiniMax plugin marketplace. Start a compatible PowerContext Server, enable PowerContext in the marketplace, then select it with `@` in a MiniMax Code message. Ask it to save a project decision and return the saved reference, then search for that decision in a new session. The default plugin endpoint is `http://127.0.0.1:8000/mcp`; the plugin does not start the Server. The [MiniMax walkthrough](https://powercontext.oceanbase.io/en/blog/building-durable-project-context/) illustrates these steps.
+
+Marketplace availability does not extend the version or platform qualification above. In particular, the verified official CLI 0.7.2 path keeps the private MCP connection enabled alongside the plugin. For a protected or remote Server, follow the connection section below and verify a real tool result. Keep an existing marketplace installation distinct from a managed local installation; follow the upgrade and recovery section before replacing an existing local package.
+
 ## Install and select a target
 
 ```bash
@@ -98,3 +104,7 @@ Package publication restores the prior package and ownership record on failure. 
 Files copied with no CLI are reported as installed with degraded native verification and a nonzero overall exit. For a desktop installation, install the supported CLI or pass an existing executable launcher with `--minimax-command`; package copying alone is not desktop qualification. Doctor does not install, rewrite configuration, enable plugins, or initialize the real data directory. The CLI writes runtime records only inside a private temporary snapshot, which is removed afterward. Verification needs temporary space for the plugin and a copy of the native state database/WAL used to read enablement; unrelated sessions and provider state are not imported into the diagnostic runtime. Unsupported native state formats fail explicitly. Before the first setup, supply `--minimax-data-dir` or a directory environment override when using a native launcher; doctor does not start that launcher against the real home directory to discover a target.
 
 Refresh the Local catalog with `Ctrl+R` in `/plugins`, or restart MiniMax, using the same data directory. Preserve user disablement during upgrades. To enable it deliberately, run the selected launcher's `plugin enable powercontext@local --json`, with the target data directory in `MINIMAX_DATA_DIR`, then rerun doctor. Restart after changing a connection that has already been used. Verify a real MCP tool result in MiniMax separately from the CLI checks.
+
+## Remove the plugin
+
+`powercontext setup minimax --remove` is not supported for MiniMax: MiniMax keeps plugin enablement in its own state, which setup neither changes nor records, so deleting the files could leave an enabled plugin that no longer exists. Disable and remove the plugin in MiniMax.

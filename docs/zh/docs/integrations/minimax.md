@@ -18,6 +18,12 @@ PowerContext 安装 MiniMax 原生插件，包含 `powercontext-project-context`
 
 已验证的官方 0.7.2 安装流程同时保留 setup 创建的已启用私有 `powercontext` MCP 条目和完整插件：通过私有连接提供 MCP 工具，并保留插件 Skill。在官方 npm 版本中删除或禁用私有条目后，会依赖尚未通过验收的仅插件路径。setup 会保留既有禁用偏好；如果选择使用这条已验证路径，请在 `mcp.json` 中显式启用该私有条目，再运行 `powercontext config agent minimax` 并重启 MiniMax。
 
+## 使用插件市场
+
+PowerContext 也可从 MiniMax 插件市场获取。先启动兼容版本的 PowerContext Server，在市场中启用 PowerContext，再在 MiniMax Code 消息中用 `@` 选择它。让它保存一条项目决定并返回保存的引用，然后在新会话中搜索这条决定。插件默认连接 `http://127.0.0.1:8000/mcp`，不会启动 Server。[MiniMax 使用示例](https://powercontext.oceanbase.io/zh/blog/building-durable-project-context/)展示了这些步骤。
+
+市场上架不扩大上面记录的版本和平台验收范围。尤其是官方 CLI 0.7.2 已验收的路径，会在插件之外保留已启用的私有 MCP 连接。连接受保护或远程 Server 时，按下文的连接配置步骤操作，并核对实际工具结果。已有市场安装与受管理的本地安装应分别处理；替换已有本地包前，先按升级与恢复章节操作。
+
 ## 安装与选择目标
 
 ```bash
@@ -98,3 +104,7 @@ MiniMax 独立暴露私有连接和插件内连接，工具名可能分别包含
 缺少 CLI 时，复制的文件会报告为已安装，原生验证为降级，整体退出码非零。桌面安装需要安装受支持 CLI，或通过 `--minimax-command` 提供现有可执行启动程序；仅复制文件不等于桌面端验收。doctor 不安装包、不改写配置、不启用插件，也不初始化真实数据目录。原生 CLI 只在私有临时快照内维护运行记录，完成后删除快照。验证需要临时空间保存插件及用于读取启用状态的原生数据库/WAL 副本；不会把无关会话和 provider 状态导入诊断运行时。不支持的原生状态格式会明确报错。首次 setup 之前，使用原生启动程序进行诊断时应提供 `--minimax-data-dir` 或目录环境变量；doctor 不会通过启动真实家目录中的宿主来探测目标。
 
 在 `/plugins` 中按 `Ctrl+R` 刷新 Local 列表，或使用同一数据目录重启 MiniMax。升级保留用户禁用状态。需要启用时，为所选启动程序设置目标 `MINIMAX_DATA_DIR`，执行 `plugin enable powercontext@local --json`，然后重新运行 doctor。修改已经使用过的连接后，应重启 MiniMax。宿主中的实际 MCP 工具结果需要与 CLI 检查分开验证。
+
+## 移除插件
+
+`powercontext setup minimax --remove` 不支持 MiniMax：MiniMax 在自己的状态中保存插件启用状态，setup 既不修改也不记录它，直接删除文件可能留下一个已启用却已不存在的插件。请在 MiniMax 中禁用并移除插件。

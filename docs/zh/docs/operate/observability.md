@@ -74,6 +74,7 @@ Code 专用诊断字段仅在 `code.*` events 中输出。
 | `receipt_id` | 成功生成的单次可选 PreparedContext Receipt 的不透明 UUID；通过已绑定 `request_id` 关联日志，不记录查询或证据正文 |
 | `worker_id`、`family`、`binding`、`request_generation`、`supervisor_group`、`supervisor_generation` | 一次 worker attempt 及其已接受的工作和 fence，用于关联 child 与 supervisor logs |
 | `duration_ms`、`error_code`、`error_category` | 毫秒耗时、诊断 code 和有限取值的 operational error category |
+| `read_started_monotonic`、`read_finished_monotonic` | Dashboard 处理状态读取 await 的起止时间，单位为日志进程时钟的单调秒；用于与同一时钟域的暂停对应，不能当作日历时间或与其他主机直接比较 |
 | `stage`、`processing_stage`、`failure_reason`、`input_item_count`、`estimated_input_tokens`、`token_estimator_id`、`effective_budget`、`provider_request_id`、`finish_reason`、`failure_location`、`cause_exception_type` | 处理失败 stage/reason 与安全计数字段；`stage` 表示发出失败的位置或领域位置（Worker/supervisor stage、领域 block 名称或 `worker` 兜底），`processing_stage` 表示有界的领域阶段。详见 [处理失败诊断](../../development/processing-failures.md) |
 | `queue_wait_ms` | Processing 的观察边界，以及从本地入队到派发的非负毫秒数；无法取得排队耗时时省略该值 |
 | `last_error_code`、`last_error_stage`、`last_error_at` | 进入规则阻止前最近一次 failed attempt 的诊断 code、stage 和 ISO-8601 UTC 时间；没有前置失败时省略 |
@@ -89,6 +90,12 @@ Code 专用诊断字段仅在 `code.*` events 中输出。
 `invalid_declaration`、`manifest_conflict`、`definition_missing` 或 `evidence_mismatch` 之一。
 已登记的完整性原因以 `WARNING` 输出；可预期的历史缺口保持 `INFO` 或 `DEBUG`。`manifest_conflict` 这类完整性原因
 可告警，并与“从未声明”区分开。
+
+`dashboard.processing.failed` 警告说明处理状态片段的读取失败，不记录请求或响应内容。
+`reason` 区分 `deadline_expired`（片段的三秒读取期限确实到期）、`api_error`（内部 API 返回读取失败）
+和 `unexpected_timeout`（发生 `TimeoutError`，但该期限并未到期）。`duration_ms` 记录片段操作耗时；
+`status_code`、`error_code` 和 `error_category` 保留映射后的结果。片段仍返回原有的空正文、不可缓存的错误响应。
+仅凭这个事件不能确定期限到期的原因。
 
 Server role 为 `all`（API 与 supervisor）、`api` 或 `background`，child process 使用 `worker`。
 显式配置 logging 但没有指定 deployment role 时使用 `server`。JSON identity 字段对应 trace resource attributes：
@@ -429,7 +436,7 @@ Inference probe 保留原有正常结果 300 秒、临时失败 30 秒的缓存�
 | `readiness_state{state}` | `ready`、`degraded`、`not_ready` 的 one-hot 状态；与 `/health/ready` 使用同一份合并后的 aggregate，包含 access/authentication provider 的失败。兼容指标 `runtime_ready` 仍只表示可接收操作 |
 | `dependency_state{dependency,state}` | 与上文详细 Runtime 观察合并的有界 one-hot 状态。总体检查还包括 runtime、supervisor、access 与 authentication provider；`access_mode` 等配置回显不出现。详细观察中的 disabled/unobserved 依赖保留明确状态 |
 | `readiness_evaluated_timestamp_seconds` | 最近一次 aggregate 评估的 Unix 秒，评估可能使用 cached probe |
-| `artifact_processing_supervisor_alive`、`artifact_processing_leader`、`artifact_processing_degraded` | 按已注册 family 记录本进程 supervisor task、fence 持有状态和 discovery 状态 |
+| `artifact_processing_supervisor_alive`、`artifact_processing_leader`、`artifact_processing_degraded` | 按已注册 family 记录本进程 supervisor task、fence 持有状态和 discovery 状态。`artifact_processing_degraded` 在连续 3 次发现失败后置为 `1`，在连续 2 次按调度器 tick 间隔的成功（或一次成功发现填满该 family 的发现容量）后清零。前 2 次失败仍会记录在 `errors_total`、`discovery_duration_seconds` 的 `failure` outcome、`observation.last_failure` 和 `artifact_processing.failed` 日志中，但不会反映到 `artifact_processing_degraded` 或 `/health/ready` |
 | `artifact_processing_blocked` | 本地保留的 policy-blocked invocation 数量，不表示 worker failure |
 | `artifact_processing_discovered_timestamp_seconds`、`artifact_processing_unacknowledged_observed_timestamp_seconds` | 最近成功 discovery 和最近 unacknowledged count 查询的 Unix 秒；两者不是同一次观察 |
 | `artifact_processing_last_success_timestamp_seconds` | 最近一次 supervisor 验证 acknowledgement 的时间，不是 child return 时间 |

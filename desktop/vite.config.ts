@@ -14,14 +14,32 @@
  * limitations under the License.
  */
 
+import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
+import tailwindcss from "@tailwindcss/vite";
 export default defineConfig({
   root: "ui",
   base: "./",
-  plugins: [react()],
+  plugins: [react(), tailwindcss()],
+  resolve: {
+    alias: {
+      "@": fileURLToPath(new URL("./ui/src", import.meta.url)),
+    },
+  },
   clearScreen: false,
   server: { port: 1420, strictPort: true },
-  build: { outDir: "../dist", emptyOutDir: true },
-  test: { environment: "jsdom", include: ["tests/**/*.test.tsx"] },
+  build: {
+    // macOS 15.0 ships the WebKit engine used by Safari 18. Windows uses
+    // Evergreen WebView2 with Tailwind v4's Chromium 111 baseline. Vite
+    // uses the same targets for CSS minification.
+    target: ["safari18", "edge111"],
+    outDir: "../dist",
+    emptyOutDir: true,
+  },
+  test: {
+    environment: "jsdom",
+    include: ["tests/**/*.test.tsx"],
+    setupFiles: ["./tests/setup.tsx"],
+  },
 });
