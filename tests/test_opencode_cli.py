@@ -594,7 +594,7 @@ def test_setup_opencode_2_replaces_the_opencode_1_installation(
     tui_bundle = str((plugin / "lib" / "tui.js").resolve())
     # OpenCode 2's first start copies the tui.json entries into its own terminal config.
     (config / "cli.json").write_text(
-        f'{{\n  // migrated\n  "theme": {{"name": "opencode"}},\n  "plugins": ["@mem9/opencode", "{tui_bundle}"],\n}}\n',
+        f'{{\n  // migrated\n  "theme": {{"name": "opencode"}},\n  "plugins": ["@mem9/opencode", {json.dumps(tui_bundle)}],\n}}\n',
         encoding="utf-8",
     )
 
