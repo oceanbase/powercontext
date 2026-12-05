@@ -1080,3 +1080,135 @@ def test_explicit_web_doctor_does_not_read_desktop_environment_profile(
     assert host["ok"] is True
     assert host["checks"]["plugin_memory_protocol"]["status"] == "ok"
     assert host["checks"]["plugin_memory_protocol"]["checks"]["memory_protocol"] == "atomic-artifact-v1"
+
+
+# DSH 0.2.2's configuration API surface, reduced to what dsh_config.mjs calls. Patch files are JSON, which is
+# valid YAML, and composition applies inserts and config merges in layer order.
+SYNTHETIC_APP_BOOT = """\
+import { existsSync, readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+export function readProfileManifest(owner, dir) { return JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) }
+export function resolveBundleDir(owner, name, anchor, dir) {
+  const local = join(dir, 'node_modules', name)
+  return existsSync(local) ? local : join(dirname(anchor), '..', '..', name)
+}
+export function loadOverlayPatches(owner, file) { return JSON.parse(readFileSync(file, 'utf8')) }
+export function composeEntries(layers, warn) {
+  const rows = []
+  for (const patch of layers.flat()) {
+    if (patch.insert) rows.push(...patch.insert.map(row => ({ ...row })))
+    else {
+      const row = rows.find(row => row.id === patch.id)
+      if (row) row.config = { ...row.config, ...patch.config }
+      else warn(`no entry ${patch.id}`)
+    }
+  }
+  return rows
+}
+"""
+
+# The official bundle lists live in their own package since DSH 0.2.2, not in dsh-app-boot.
+SYNTHETIC_OFFICIAL_BUNDLES = """\
+export const PROFILE_TEMPLATES = { web: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'] } }
+export const DEFAULT_PROFILE_BUNDLES = ['@deepseek-ai/dsh-base']
+"""
+
+
+@pytest.fixture
+def dsh_022_carrier(tmp_path, monkeypatch):
+    """An npm-style DSH 0.2.2 installation that only the real configuration helper reads; it never runs."""
+    if not which("node"):
+        pytest.skip("Configuration inspection requires Node.js")
+    modules = tmp_path / "carrier/node_modules/@deepseek-ai"
+    packages = {
+        "dsh": ({"name": "@deepseek-ai/dsh"}, {}),
+        "dsh-app-boot": ({"type": "module", "main": "index.js"}, {"index.js": SYNTHETIC_APP_BOOT}),
+        "dsh-official-bundles": ({"type": "module", "main": "index.js"}, {"index.js": SYNTHETIC_OFFICIAL_BUNDLES}),
+        **{
+            name: (
+                {"name": f"@deepseek-ai/{name}", "dsh": {"bundle": {"patch": "cordis.patch.yml"}}},
+                {"cordis.patch.yml": "[]"},
+            )
+            for name in ("dsh-base", "dsh-web-app")
+        },
+    }
+    for name, (manifest, files) in packages.items():
+        (modules / name).mkdir(parents=True)
+        (modules / name / "package.json").write_text(json.dumps(manifest))
+        for file, content in files.items():
+            (modules / name / file).write_text(content)
+    executable = tmp_path / "carrier/dsh"
+    executable.write_text("// Configuration inspection fixture; not an executable host.\n")
+    for key in list(os.environ):
+        if key.startswith("POWERCONTEXT_") or key == "DSH_PROFILE":
+            monkeypatch.delenv(key)
+    monkeypatch.setenv("POWERCONTEXT_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("POWERCONTEXT_CLIENT_CONFIG_FILE", str(tmp_path / "clients.json"))
+    monkeypatch.setenv("DSH_HOME", str(tmp_path / "dsh"))
+    return executable
+
+
+@pytest.mark.parametrize(
+    ("name", "bundles"),
+    [
+        ("example-acp", ["@deepseek-ai/dsh-base"]),
+        ("web", ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app"]),
+    ],
+)
+def test_absent_profile_is_initialized_with_existing_home_patches(
+    dsh_022_carrier, tmp_path, monkeypatch, installed_agent_checks, name, bundles
+):
+    import powercontext.cli.dsh as dsh
+
+    home = tmp_path / "dsh"
+    home.mkdir()
+    (home / "cordis.patch.yml").write_text("[]")
+    profile = home / "profiles" / name
+    source = plugin_source(tmp_path)
+    (source / "cordis.patch.yml").write_text(
+        json.dumps([{"insert": [{"id": "powercontext-dsh", "name": "powercontext-dsh", "config": {}}]}])
+    )
+
+    def native(*arguments, executable=None):
+        # `dsh plugin add` initializes an absent profile from its shipped template, or for any other name from
+        # the default bundles, then adds the plugin.
+        assert arguments[:4] == ("plugin", "--profile", name, "add")
+        assert executable == str(dsh_022_carrier.resolve())
+        assert not profile.exists()
+        shutil.copytree(source, profile / "node_modules/powercontext-dsh")
+        (profile / "package.json").write_text(
+            json.dumps({
+                "dependencies": {"powercontext-dsh": f"link:{source.as_posix()}"},
+                "dsh": {"profile": {"bundles": [*bundles, "powercontext-dsh"]}},
+            })
+        )
+        return ""
+
+    installer = Mock(side_effect=native)
+    monkeypatch.setattr(dsh, "_run_dsh", installer)
+    result = CliRunner().invoke(
+        create_cli([setup_app]),
+        [
+            "setup",
+            "dsh",
+            "--profile",
+            name,
+            "--dsh-command",
+            str(dsh_022_carrier),
+            "--source",
+            str(source),
+            "--json",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    installer.assert_called_once()
+    assert json.loads(result.stdout)["hosts"]["dsh"]["result"]["profile"] == name
+    assert (home / "cordis.patch.yml").read_text() == "[]"
+
+
+def test_desktop_profile_is_never_initialized_with_default_bundles(dsh_022_carrier, tmp_path):
+    (tmp_path / "dsh").mkdir()
+    (tmp_path / "dsh/cordis.patch.yml").write_text("[]")
+    with pytest.raises(ValueError, match="Cannot determine the DSH profile bundle list"):
+        read_dsh_settings(profile="desktop", prospective=True, executable=str(dsh_022_carrier))

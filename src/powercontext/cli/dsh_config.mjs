@@ -66,6 +66,23 @@ function installation(executable) {
   fail('Cannot locate the installed DSH package from its CLI; use a supported npm/pnpm DSH installation')
 }
 
+// The bundle list native DSH writes when it initializes an absent profile. `dsh plugin` uses the shipped
+// template or, for any other name, the default bundles; Desktop's profile is initialized only by Desktop.
+// DSH 0.2.2 moved both lists from dsh-app-boot to dsh-official-bundles.
+async function initialBundles(boot, require, bootPath, profile, prospective) {
+  let lists = boot.PROFILE_TEMPLATES ? boot : undefined
+  for (const resolver of lists ? [] : [require, createRequire(bootPath)]) {
+    try {
+      lists = await import(pathToFileURL(resolver.resolve('@deepseek-ai/dsh-official-bundles')).href)
+      break
+    } catch { /* Older installations expose the lists through dsh-app-boot or not at all. */ }
+  }
+  const template = lists?.PROFILE_TEMPLATES?.[profile]
+  if (template) return template.bundles ?? template
+  if (prospective && profile !== 'desktop') return lists?.DEFAULT_PROFILE_BUNDLES
+  return undefined
+}
+
 async function inspect(executable, home, profile, prospective, desktopAnchor, requireInstalled, inspectPet) {
   const anchor = desktopAnchor || installation(executable)
   if (desktopAnchor) {
@@ -89,8 +106,9 @@ async function inspect(executable, home, profile, prospective, desktopAnchor, re
   const manifest = existsSync(manifestPath)
     ? read(manifestPath, () => boot.readProfileManifest('powercontext', dir))
     : undefined
-  const template = boot.PROFILE_TEMPLATES?.[profile]
-  const bundles = manifest?.dsh?.profile?.bundles ?? (manifest ? [] : template?.bundles ?? template)
+  const bundles = manifest
+    ? manifest.dsh?.profile?.bundles ?? []
+    : await initialBundles(boot, require, bootPath, profile, prospective)
   if (!Array.isArray(bundles) || bundles.some(name => typeof name !== 'string')) {
     fail('Cannot determine the DSH profile bundle list', manifestPath)
   }
