@@ -23,6 +23,7 @@ re-admits, which is exactly the behaviour the gate exists to drive.
 from __future__ import annotations
 
 import asyncio
+import gc
 import math
 import sqlite3
 import time
@@ -1641,10 +1642,17 @@ def test_default_recorder_write_contention_is_bounded_and_does_not_break_later_o
         with sqlite3.connect(database) as writer:
             writer.execute("BEGIN IMMEDIATE")
             started = time.monotonic()
+            # A loaded CI runner can spend more than a second in a generation-2 collection. Keep
+            # that unrelated pause out of the measurement so the bound covers the write itself.
+            was_enabled = gc.isenabled()
+            gc.disable()
             try:
                 await original(repository, connection, scope_id, usage_date, measurement)
             finally:
-                elapsed.append(time.monotonic() - started)
+                finished = time.monotonic()
+                if was_enabled:
+                    gc.enable()
+                elapsed.append(finished - started)
                 writer.rollback()
 
     monkeypatch.setattr(StatisticsRepository, "record_recall_effort", contended_write)
