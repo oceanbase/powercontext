@@ -41,14 +41,10 @@ def shared_resources(root: Path = ROOT) -> dict[Path, bytes]:
     source = root / HOST_GUIDANCE["agent-plugin"].skill
     resources = {p.relative_to(source).as_posix(): p.read_bytes() for p in source.rglob("*") if p.is_file()}
     output = {}
-    for host, descriptor in HOST_GUIDANCE.items():
+    for descriptor in HOST_GUIDANCE.values():
         for name, content in sorted(resources.items()):
             if name == "references/host.md":
                 content = (root / descriptor.skill / name).read_bytes()
-            elif host == "antigravity" and name == "references/examples.json":
-                examples = json.loads(content)
-                examples["resolve_scope_binding"] = {"allow_default": False}
-                content = (json.dumps(examples, ensure_ascii=False, indent=2) + "\n").encode()
             output[root / descriptor.skill / name] = content
     return output
 
