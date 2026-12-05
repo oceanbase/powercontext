@@ -43,6 +43,7 @@ header:
     - 'plugins/knowledge-base/frontend/.npmrc'
     - '**/.gitignore'
     - '**/.dockerignore'
+    - '**/.pluginignore'
     - '**/.env.example'
     - '**/*.example.env'
     - '**/LICENSE'
