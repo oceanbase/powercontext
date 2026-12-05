@@ -47,6 +47,9 @@ OPENCODE_TUI_BUNDLE = Path("lib") / "tui.js"
 OPENCODE_SKILL = SKILL_FILE
 SKILL_MANIFEST = ".powercontext.json"
 PLUGIN_MANIFEST = ".powercontext-opencode.json"
+# The files setup copies into the OpenCode 2 plugin directory. The manifest lists them only while setup owns that
+# directory, so a directory of the same name that setup did not create is never replaced or deleted.
+PLUGIN_DIRECTORY_FILES = ("index.js", "tui.js")
 OPENCODE_TUI_USER = "OpenCode's TUI config"
 # The oldest supported release of each OpenCode major line. OpenCode 1 loads the plugin file and the tui.json entry;
 # OpenCode 2 loads a plugin directory that holds both parts, through the same bundles' V2 entrypoints.
@@ -157,16 +160,48 @@ def _plugin_manifest_path(path: Path) -> Path:
     return path.parent / PLUGIN_MANIFEST
 
 
-def _owned_plugin(path: Path) -> bool:
+def _plugin_manifest(path: Path) -> dict[str, object] | None:
+    """The PowerContext manifest beside ``path``, or None when setup did not write one."""
     try:
         payload = json.loads(_plugin_manifest_path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return False
-    return isinstance(payload, dict) and {key: value for key, value in payload.items() if key != "memory_protocol"} == {
-        "schema": 1,
-        "owner": "powercontext",
-        "integration": "opencode-plugin",
-    }
+        return None
+    if not isinstance(payload, dict):
+        return None
+    identity = {key: value for key, value in payload.items() if key not in {"memory_protocol", "plugin_directory"}}
+    return payload if identity == {"schema": 1, "owner": "powercontext", "integration": "opencode-plugin"} else None
+
+
+def _owned_plugin(path: Path) -> bool:
+    return _plugin_manifest(path) is not None
+
+
+def _owned_plugin_directory(directory: Path) -> bool:
+    """Whether setup created this OpenCode 2 plugin directory, which the manifest beside it then lists."""
+    manifest = _plugin_manifest(directory)
+    return (
+        manifest is not None
+        and manifest.get("plugin_directory") == list(PLUGIN_DIRECTORY_FILES)
+        and directory.is_dir()
+        and not directory.is_symlink()
+    )
+
+
+def _require_replaceable_plugin_directory(directory: Path) -> None:
+    if (directory.exists() or directory.is_symlink()) and not _owned_plugin_directory(directory):
+        raise SetupError(f"OpenCode plugin path {directory} already exists and is not owned by PowerContext.")  # noqa: TRY003
+
+
+def _plugin_directory_removal(directory: Path) -> tuple[dict[Path, bytes | None], list[str]]:
+    """Plan the removal of the OpenCode 2 plugin directory, deleting only what setup put there."""
+    if not _owned_plugin_directory(directory):
+        return {}, []
+    others = sorted(entry.name for entry in directory.iterdir() if entry.name not in PLUGIN_DIRECTORY_FILES)
+    if not others:
+        return {directory: None}, []
+    owned = [directory / name for name in PLUGIN_DIRECTORY_FILES]
+    note = f"Kept {directory} because it holds files that PowerContext did not install: {', '.join(others)}."
+    return dict.fromkeys(path for path in owned if path.exists() or path.is_symlink()), [note]
 
 
 def _tui_config_path(config_dir: Path) -> Path:
@@ -720,8 +755,10 @@ class OpenCodeInstaller:
             directory = _plugin_directory(root)
             legacy = plugin.with_name(f"{OPENCODE_PLUGIN_NAME}-tui.js")
             skill = root / "skills" / "powercontext-project-context"
-            for path in (plugin, directory, legacy):
+            for path in (plugin, legacy):
                 require_replaceable_plugin(path)
+            if major == 2:
+                _require_replaceable_plugin_directory(directory)
             require_replaceable_skill(skill)
             notes: list[str] = []
             root.mkdir(parents=True, exist_ok=True)
@@ -729,35 +766,42 @@ class OpenCodeInstaller:
                 candidate = Path(temporary) / "skill"
                 _stage_skill(package / OPENCODE_SKILL.parent, skill, candidate)
                 replacements = [(candidate, skill)]
+                manifest: dict[str, object] = {
+                    "schema": 1,
+                    "owner": "powercontext",
+                    "integration": "opencode-plugin",
+                    "memory_protocol": read_plugin_memory_protocol(package),
+                }
+                if major == 2:
+                    manifest["plugin_directory"] = list(PLUGIN_DIRECTORY_FILES)
                 writes: dict[Path, bytes | None] = {
-                    _plugin_manifest_path(plugin): (
-                        json.dumps(
-                            {
-                                "schema": 1,
-                                "owner": "powercontext",
-                                "integration": "opencode-plugin",
-                                "memory_protocol": read_plugin_memory_protocol(package),
-                            },
-                            indent=2,
-                        )
-                        + "\n"
-                    ).encode(),
+                    _plugin_manifest_path(plugin): (json.dumps(manifest, indent=2) + "\n").encode(),
                     legacy: None,
                 }
                 tui_target = (package / OPENCODE_TUI_BUNDLE).resolve()
                 if major == 1:
                     writes[plugin] = (package / OPENCODE_BUNDLE).read_bytes()
-                    writes[directory] = None
+                    # OpenCode 1 ignores directories, so one that setup did not create stays as it is.
+                    removal, notes = _plugin_directory_removal(directory)
+                    writes.update(removal)
                     tui_path, text = _prepare_tui_config(root, tui_target)
                     if text is not None:
                         writes[tui_path] = text.encode()
                 else:
                     # OpenCode 2 loads the TUI part from the plugin directory. An entry that its first start copied
                     # from tui.json into cli.json would load a second copy from the source checkout, so setup drops it.
+                    # Files that the user added to the plugin directory stay, as in the Skill directory.
                     staged = Path(temporary) / "plugin"
-                    staged.mkdir()
-                    shutil.copyfile(package / OPENCODE_BUNDLE, staged / "index.js")
-                    shutil.copyfile(package / OPENCODE_TUI_BUNDLE, staged / "tui.js")
+                    if directory.exists():
+                        shutil.copytree(directory, staged, symlinks=True)
+                    else:
+                        staged.mkdir()
+                    for name, bundle in zip(
+                        PLUGIN_DIRECTORY_FILES, (OPENCODE_BUNDLE, OPENCODE_TUI_BUNDLE), strict=True
+                    ):
+                        # A copied symlink would send the new bundle to wherever it points.
+                        (staged / name).unlink(missing_ok=True)
+                        shutil.copyfile(package / bundle, staged / name)
                     replacements.append((staged, directory))
                     writes[plugin] = None
                     dropped: list[tuple[str, Path]] = []
@@ -805,12 +849,9 @@ class OpenCodeInstaller:
         writes: dict[Path, bytes | None] = {}
         notes: list[str] = []
         if _owned_plugin(plugin):
-            for path in (
-                plugin,
-                _plugin_directory(root),
-                plugin.with_name(f"{OPENCODE_PLUGIN_NAME}-tui.js"),
-                _plugin_manifest_path(plugin),
-            ):
+            directory_removal, notes = _plugin_directory_removal(_plugin_directory(root))
+            writes.update(directory_removal)
+            for path in (plugin, plugin.with_name(f"{OPENCODE_PLUGIN_NAME}-tui.js"), _plugin_manifest_path(plugin)):
                 if path.exists() or path.is_symlink():
                     writes[path] = None
         if _owned_skill(skill) and not skill.is_symlink():
@@ -822,9 +863,10 @@ class OpenCodeInstaller:
             dropped += owned
         if dropped:
             # The OpenCode reader runs before the configs are rewritten, so the entries that stay keep their checkout.
-            unused, notes = retained_checkouts(
+            unused, checkout_notes = retained_checkouts(
                 (OPENCODE_TUI_USER, path) for entry in dropped if (path := _tui_entry_path(entry)) is not None
             )
+            notes += checkout_notes
             writes.update(dict.fromkeys(unused))
         publish(writes=writes)
         removed = [f"{path} {members[path]}" if path in members else str(path) for path in writes]
@@ -858,7 +900,7 @@ class OpenCodeInstaller:
                 # OpenCode 2's `debug config` lists configuration sources and starts its background service; the
                 # plugin directory is what OpenCode 2 loads.
                 directory = _plugin_directory(config_dir)
-                configured = _owned_plugin(directory) and (directory / "index.js").is_file()
+                configured = _owned_plugin_directory(directory) and (directory / "index.js").is_file()
             # Without a configured plugin nothing can write the activation file, so the probe
             # would only wait for its timeout.
             activated = configured and _probe_plugin_activation()

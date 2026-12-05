@@ -22,10 +22,11 @@ OpenCode config directory. It refuses to replace an existing same-name Skill tha
 
 Setup installs the layout that the installed OpenCode loads. For OpenCode 1, it writes the server plugin to
 `plugins/powercontext-opencode.js` and adds the TUI plugin to `tui.json`. For OpenCode 2, it copies both parts into
-`plugins/powercontext-opencode/` and removes the OpenCode 1 layout. It also drops the PowerContext entries that
-OpenCode 2's first start copies from `tui.json` into `cli.json`. Run setup again after upgrading OpenCode from 1.x
-to 2.x. A running OpenCode 2 service loads, reloads, or unloads the plugin when setup changes it, so it needs no
-restart.
+`plugins/powercontext-opencode/` and removes the OpenCode 1 layout. It refuses to replace a directory of that name
+that it did not create, and setup and removal keep files you add to the directory it created. It also drops the
+PowerContext entries that OpenCode 2's first start copies from `tui.json` into `cli.json`. Run setup again after
+upgrading OpenCode from 1.x to 2.x. A running OpenCode 2 service loads, reloads, or unloads the plugin when setup
+changes it, so it needs no restart.
 
 A local checkout is also supported:
 

@@ -615,6 +615,93 @@ def test_opencode_removal_after_an_upgrade_to_opencode_2_drops_migrated_entries(
     assert not checkout.exists()
 
 
+def _setup_opencode(checkout: Path):
+    return CliRunner().invoke(create_cli([setup_app]), ["setup", "opencode", "--source", str(checkout)])
+
+
+def test_opencode_2_setup_refuses_a_plugin_directory_beside_an_opencode_1_installation(
+    tmp_path: Path, monkeypatch, client_config: Path, installed_agent_checks
+) -> None:
+    config = tmp_path / "config"
+    config.mkdir()
+    checkout = tmp_path / "checkout"
+    plugin = write_opencode_plugin(checkout)
+    _patch_opencode_runtime(tmp_path, monkeypatch, plugin, config, "1.19.6")
+    assert _setup_opencode(checkout).exit_code == 0
+    # The OpenCode 1 installation never created this directory, although its manifest sits beside it.
+    directory = config / "plugins" / "powercontext-opencode"
+    directory.mkdir()
+    (directory / "custom-settings.json").write_text('{"mine": true}\n', encoding="utf-8")
+    _patch_opencode_runtime(tmp_path, monkeypatch, plugin, config, "2.4.1")
+
+    result = _setup_opencode(checkout)
+
+    assert result.exit_code == 1
+    assert f"OpenCode plugin path {directory} already exists and is not owned by PowerContext" in (
+        " ".join(result.output.split())
+    )
+    assert sorted(path.name for path in directory.iterdir()) == ["custom-settings.json"]
+    assert (directory / "custom-settings.json").read_text(encoding="utf-8") == '{"mine": true}\n'
+    assert (config / "plugins" / "powercontext-opencode.js").is_file()
+
+
+def test_opencode_1_setup_and_removal_keep_a_plugin_directory_they_did_not_create(
+    tmp_path: Path, monkeypatch, client_config: Path, installed_agent_checks
+) -> None:
+    config = tmp_path / "config"
+    config.mkdir()
+    checkout = tmp_path / "checkout"
+    plugin = write_opencode_plugin(checkout)
+    _patch_opencode_runtime(tmp_path, monkeypatch, plugin, config, "1.19.6")
+    assert _setup_opencode(checkout).exit_code == 0
+    directory = config / "plugins" / "powercontext-opencode"
+    directory.mkdir()
+    (directory / "index.js").write_text("mine\n", encoding="utf-8")
+
+    result = _setup_opencode(checkout)
+
+    assert result.exit_code == 0, result.output
+    assert (directory / "index.js").read_text(encoding="utf-8") == "mine\n"
+
+    code, payload = _remove("opencode")
+
+    assert code == 0
+    assert payload["hosts"]["opencode"]["removal"] == "removed"
+    assert not (config / "plugins" / "powercontext-opencode.js").exists()
+    assert not (config / "plugins" / ".powercontext-opencode.json").exists()
+    assert (directory / "index.js").read_text(encoding="utf-8") == "mine\n"
+
+
+def test_opencode_2_setup_and_removal_keep_user_files_in_the_plugin_directory(
+    tmp_path: Path, monkeypatch, client_config: Path, installed_agent_checks
+) -> None:
+    config = tmp_path / "config"
+    config.mkdir()
+    checkout = tmp_path / "checkout"
+    plugin = write_opencode_plugin(checkout)
+    _patch_opencode_runtime(tmp_path, monkeypatch, plugin, config, "2.4.1")
+    assert _setup_opencode(checkout).exit_code == 0
+    directory = config / "plugins" / "powercontext-opencode"
+    (directory / "custom-settings.json").write_text('{"mine": true}\n', encoding="utf-8")
+    (plugin / "lib" / "index.js").write_text("export default {server, setup}\n", encoding="utf-8")
+
+    result = _setup_opencode(checkout)
+
+    assert result.exit_code == 0, result.output
+    assert sorted(path.name for path in directory.iterdir()) == ["custom-settings.json", "index.js", "tui.js"]
+    assert (directory / "index.js").read_text(encoding="utf-8") == "export default {server, setup}\n"
+
+    code, payload = _remove("opencode")
+
+    assert code == 0
+    row = payload["hosts"]["opencode"]
+    assert row["removal"] == "removed"
+    assert sorted(path.name for path in directory.iterdir()) == ["custom-settings.json"]
+    assert row["result"]["notes"] == [
+        f"Kept {directory} because it holds files that PowerContext did not install: custom-settings.json."
+    ]
+
+
 class _FakeClaude:
     """Model the plugin state that the Claude Code CLI keeps, failing like it does on missing entries."""
 

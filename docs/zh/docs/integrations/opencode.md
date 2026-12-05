@@ -23,6 +23,7 @@ powercontext setup opencode
 setup 按已安装的 OpenCode 写入它加载的布局。OpenCode 1 下，
 它把服务端插件写入 `plugins/powercontext-opencode.js`，并把 TUI 插件加入 `tui.json`。
 OpenCode 2 下，它把两部分复制到 `plugins/powercontext-opencode/`，并删除 OpenCode 1 的布局。
+如果同名目录不是 setup 创建的，命令会停止并保留原目录；你在 setup 创建的目录中添加的文件，setup 和移除都会保留。
 它还会移除 OpenCode 2 首次启动时从 `tui.json` 复制到 `cli.json` 的 PowerContext 条目。
 把 OpenCode 从 1.x 升级到 2.x 后，请重新运行 setup。
 已运行的 OpenCode 2 后台服务会在 setup 改动插件后自动加载、重新加载或卸载它，无需重启。
