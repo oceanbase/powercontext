@@ -168,6 +168,42 @@ Client 设置把默认主目录 `~/.dsh` 记录在 `hosts.dsh` 顶层的 `profil
 原来的 setup 用过 `--dsh-command` 时，也要再次传入。
 没有记录的主目录在不带 `--profile` 时会记录为 `web`。
 
+## 使用自定义的 Responses API provider
+
+插件把 Server 的 MCP 工具注册到 DSH，DSH 在每次模型请求中都会带上这些工具的定义。
+自定义的 `llm-pi-ai` provider 如果声明了 `api: openai-responses`，又没有设置 `compat.supportsStrictMode`，
+发出的函数工具就不带 `strict` 字段。OpenAI Responses API 会对缺少该字段的函数工具启用 strict 模式，
+而带有 PowerContext 工具定义的请求在这种模式下会失败：响应流以 `server_error` 结束，DSH 报告：
+
+```text
+dsh: PI_AI_ERROR: An error occurred while processing your request.
+```
+
+请在 profile 的 `cordis.patch.yml` 中为该 provider 打开这个开关：
+
+```yaml
+- id: llm-pi-ai
+  config:
+    providers:
+      my-openai:
+        displayName: OpenAI
+        api: openai-responses
+        baseURL: https://api.openai.com/v1
+        apiKeyEnv: OPENAI_API_KEY
+        compat:
+          supportsStrictMode: true
+        models:
+          - id: gpt-4.1-mini
+            contextWindow: 400000
+            maxTokens: 8000
+```
+
+打开后，DSH 发出的每个函数工具都带 `strict: false`，JSON Schema 保持不变。
+如果只有部分模型需要，也可以把同样的 `compat` 写在模型条目上。
+DSH 从自带模型目录提供的模型（例如内置 `openai` provider 的模型）本来就发送 `strict: false`；
+使用 `api: openai-completions` 的 provider 不受影响。
+[PowerContext gateway](#让-dsh-指向-gateway) 的 provider 属于自定义的 Responses provider，需要打开这个开关。
+
 ## 可选：为 dsh-pet 开启长期记忆
 
 DSH Web 和 Desktop 的桌宠聊天可以从独立的 PowerContext Scope 查找旧偏好，原有的人设、近期窗口和本地聊天记录照常使用。
@@ -613,6 +649,8 @@ DSH 会把密钥作为 bearer token 发送：
         api: openai-responses
         baseURL: http://127.0.0.1:8787/gateway/v1
         apiKeyEnv: PC_GATEWAY_KEY
+        compat:
+          supportsStrictMode: true
         models:
           - id: approved-model
             contextWindow: 400000
@@ -625,6 +663,10 @@ DSH 会把密钥作为 bearer token 发送：
 
 如果 profile 已经配置了 `llm-pi-ai` 的 provider，请把 `powercontext-gateway` 加到已有的 `providers` 中，
 不要再添加一个条目。在启动 DSH 的环境中，把 gateway 的 `PC_GATEWAY_API_KEY` 的值导出为 `PC_GATEWAY_KEY`。
+
+`compat.supportsStrictMode` 让 DSH 发出的工具定义（包括 PowerContext 的 MCP 工具）带上 `strict: false`。
+gateway 按 DSH 发来的内容转发工具定义，缺少这个开关时，上游会像
+[使用自定义的 Responses API provider](#使用自定义的-responses-api-provider)所述那样失败。
 
 请使用 Responses API。DSH 总是流式请求。在 Responses 路由上，gateway 以非流式方式调用模型，
 再把检查通过的响应以流的形式重放给 DSH，因此这一轮能够完成并被采集。

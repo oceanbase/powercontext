@@ -17,9 +17,9 @@
 import { watchFile, unwatchFile } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { PowerContextClient, type ClientSuccess } from '../../powercontext/src/client.ts'
-import { storedAuthorization } from '../../powercontext/src/config.ts'
+import { storedAuthorization } from '../../powercontext/src/transport.ts'
 import { ServerResponseError } from '../../powercontext/src/errors.ts'
-import { boundedRecallQuery } from '../../powercontext/src/prepared-context.ts'
+import { boundedRecallQuery } from '../../powercontext/src/recall-query.ts'
 import { containsSecret } from '../../powercontext/src/prompt-privacy.ts'
 import { CaptureQueue, MAX_TURN_BYTES, pruneExpired } from './queue.ts'
 import { identityOf, readSettings, record, writeStatus, type Binding, type Settings } from './state.ts'
@@ -147,7 +147,7 @@ function run(slot: Slot, root: string, home: string): () => void {
 
   function authorization(target: Settings): string | undefined {
     if (target.identity.authentication === 'authenticated') {
-      return storedAuthorization({ DSH_HOME: home }, target.server_url)
+      return storedAuthorization('dsh', { DSH_HOME: home }, target.server_url)
     }
     // An auth-disabled binding is loopback-only. Do not send a stale stored credential.
     return undefined
