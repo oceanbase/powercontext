@@ -926,9 +926,9 @@ github:
     enabled: false
     submitter: ""              # the account the pull request is opened as
     submitterTokenEnv: ""      # the environment variable holding that account's API token
-    reviewer: ""               # the account asked to review the pull request
+    reviewer: ""               # empty disables automatic PR review
     maxReviewRounds: 3
-    reviewPollSeconds: 300
+    reviewPollSeconds: 300     # polls stop after 24 hours awaiting a decision
 
 # M2 GitHub writes are requested here. This chat holds the exact text and the approval token,
 # so it must be a private maintainer channel, not a public community group.

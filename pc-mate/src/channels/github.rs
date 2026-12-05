@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
 use crate::config::{GithubConfig, GithubWriteMode, Settings};
-use crate::domain::{is_human_login, short_hash, InboundEvent, SeenReviews};
+use crate::domain::{is_human_login, short_hash, InboundEvent};
 use crate::util::{parse_time, truncate_chars};
 
 #[derive(Clone)]
@@ -78,16 +78,14 @@ pub struct OpenedPullRequest {
     pub url: String,
 }
 
-/// What the reviews of a pull request say.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ReviewFindings {
-    /// The state of the latest review that was not read before: `approved`, `changes_requested`,
-    /// `commented` and so on. Empty when the pull request carries no review that is new.
-    pub state: String,
-    /// What the reviewer asked for, one entry per finding.
-    pub findings: Vec<String>,
-    /// The reviews and the review comments this reading covered.
-    pub seen: SeenReviews,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PullRequestReview {
+    Pending { head: String },
+    Approved,
+    ChangesRequested { head: String, findings: Vec<String> },
+    NotRequested,
+    Closed,
+    Merged,
 }
 
 #[derive(Debug, Deserialize)]
@@ -97,30 +95,34 @@ struct PullRequestPayload {
     html_url: Option<String>,
 }
 
-/// A review of a pull request, as GitHub reports it.
-#[derive(Debug, Clone, Deserialize)]
-pub struct ReviewPayload {
-    /// The number GitHub gave the review.
-    #[serde(default)]
-    pub id: Option<u64>,
-    #[serde(default)]
-    pub state: String,
-    #[serde(default)]
-    pub body: Option<String>,
+#[derive(Debug, Deserialize)]
+struct ReviewPayload {
+    id: u64,
+    user: Option<User>,
+    state: String,
+    body: Option<String>,
+    commit_id: Option<String>,
+    submitted_at: Option<DateTime<Utc>>,
 }
 
-/// A comment a reviewer left on the code of a pull request, as GitHub reports it.
-#[derive(Debug, Clone, Deserialize)]
-pub struct ReviewCommentPayload {
-    /// The number GitHub gave the comment.
-    #[serde(default)]
-    pub id: Option<u64>,
-    #[serde(default)]
-    pub body: Option<String>,
-    #[serde(default)]
-    pub path: Option<String>,
-    #[serde(default)]
-    pub line: Option<u64>,
+#[derive(Debug, Deserialize)]
+struct ReviewCommentPayload {
+    body: Option<String>,
+    path: Option<String>,
+    line: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct PullRequestReviewPayload {
+    state: String,
+    merged: bool,
+    head: PullRequestHead,
+    requested_reviewers: Vec<User>,
+}
+
+#[derive(Deserialize)]
+struct PullRequestHead {
+    sha: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -655,26 +657,71 @@ impl GithubSource {
         Ok(())
     }
 
-    /// What the reviews of a pull request say that was not read yet.
-    ///
-    /// GitHub reports every review of a pull request again and again, so the caller says which
-    /// ones it has seen already; the answer carries only what is new, together with the ids of
-    /// everything this reading covered.
-    pub async fn pull_request_findings(
+    /// Read the configured reviewer's decision for the current pull request head.
+    pub async fn pull_request_review(
         &self,
         number: u64,
-        seen: &SeenReviews,
-    ) -> Result<ReviewFindings> {
+        reviewer: &str,
+    ) -> Result<PullRequestReview> {
         let repository = self.config.repository.trim();
+        let endpoint = format!("/repos/{repository}/pulls/{number}");
+        let pull_request: PullRequestReviewPayload = self
+            .get_json(&endpoint)
+            .await
+            .with_context(|| format!("read pull request #{number}"))?;
+        if pull_request.merged {
+            return Ok(PullRequestReview::Merged);
+        }
+        if pull_request.state == "closed" {
+            return Ok(PullRequestReview::Closed);
+        }
         let reviews: Vec<ReviewPayload> = self
-            .get_json(&format!("/repos/{repository}/pulls/{number}/reviews"))
+            .pull_request_pages(&format!("{endpoint}/reviews"))
             .await
             .with_context(|| format!("read the reviews of pull request #{number}"))?;
+        let head = pull_request.head.sha;
+        let Some(review) = current_review(&reviews, reviewer, &head) else {
+            return Ok(
+                if pull_request
+                    .requested_reviewers
+                    .iter()
+                    .any(|user| user.login.eq_ignore_ascii_case(reviewer))
+                {
+                    PullRequestReview::Pending { head }
+                } else {
+                    PullRequestReview::NotRequested
+                },
+            );
+        };
+        if review.state.eq_ignore_ascii_case("approved") {
+            return Ok(PullRequestReview::Approved);
+        }
         let comments: Vec<ReviewCommentPayload> = self
-            .get_json(&format!("/repos/{repository}/pulls/{number}/comments"))
+            .pull_request_pages(&format!("{endpoint}/reviews/{}/comments", review.id))
             .await
             .with_context(|| format!("read the review comments of pull request #{number}"))?;
-        Ok(findings_from_reviews(&reviews, &comments, seen))
+        Ok(PullRequestReview::ChangesRequested {
+            head,
+            findings: review_findings(review, &comments),
+        })
+    }
+
+    async fn pull_request_pages<T: for<'de> Deserialize<'de>>(
+        &self,
+        endpoint: &str,
+    ) -> Result<Vec<T>> {
+        let mut items = Vec::new();
+        for page in 1.. {
+            let batch: Vec<T> = self
+                .get_json(&format!("{endpoint}?per_page=100&page={page}"))
+                .await?;
+            let last_page = batch.len() < 100;
+            items.extend(batch);
+            if last_page {
+                break;
+            }
+        }
+        Ok(items)
     }
 
     /// The branch a pull request is opened against.
@@ -909,39 +956,39 @@ fn validate_installation(
     Ok(())
 }
 
-/// What the reviews of a pull request that were not read yet ask for.
-///
-/// The state is the latest new review's state, and the findings are the comments the reviewer
-/// left on the code and the body of a review that asks for changes. A review that approves
-/// says what it thinks in its own words, and those words are not a task.
-///
-/// GitHub keeps every review of a pull request and reports all of them again and again. Only the
-/// reviews and the comments that were not read yet become findings, so that the findings of one
-/// round are not handed to the implementation of the next one.
-///
-/// A record without an id cannot be told apart from another one, so it is read every time.
-pub fn findings_from_reviews(
-    reviews: &[ReviewPayload],
-    comments: &[ReviewCommentPayload],
-    seen: &SeenReviews,
-) -> ReviewFindings {
-    let mut findings = Vec::new();
-    let mut next = seen.clone();
-    let new_review = |review: &ReviewPayload| match review.id {
-        Some(id) => !seen.saw_review(id),
-        None => true,
-    };
-    let new_comment = |comment: &ReviewCommentPayload| match comment.id {
-        Some(id) => !seen.saw_comment(id),
-        None => true,
-    };
+fn current_review<'a>(
+    reviews: &'a [ReviewPayload],
+    reviewer: &str,
+    head: &str,
+) -> Option<&'a ReviewPayload> {
+    reviews
+        .iter()
+        .filter(|review| {
+            review.submitted_at.is_some()
+                && review.commit_id.as_deref() == Some(head)
+                && review
+                    .user
+                    .as_ref()
+                    .is_some_and(|user| user.login.eq_ignore_ascii_case(reviewer))
+                && matches!(
+                    review.state.as_str(),
+                    "APPROVED" | "CHANGES_REQUESTED" | "DISMISSED"
+                )
+        })
+        .max_by_key(|review| (review.submitted_at, review.id))
+        .filter(|review| review.state != "DISMISSED")
+}
+
+fn review_findings(review: &ReviewPayload, comments: &[ReviewCommentPayload]) -> Vec<String> {
+    let mut findings: Vec<String> = review
+        .body
+        .as_deref()
+        .map(str::trim)
+        .filter(|body| !body.is_empty())
+        .map(str::to_string)
+        .into_iter()
+        .collect();
     for comment in comments {
-        if !new_comment(comment) {
-            continue;
-        }
-        if let Some(id) = comment.id {
-            next.comment_ids.push(id);
-        }
         let body = comment.body.as_deref().unwrap_or_default().trim();
         if body.is_empty() {
             continue;
@@ -953,38 +1000,7 @@ pub fn findings_from_reviews(
         };
         findings.push(finding);
     }
-    let mut state = String::new();
-    for review in reviews {
-        if !new_review(review) {
-            continue;
-        }
-        if let Some(id) = review.id {
-            next.review_ids.push(id);
-        }
-        let review_state = review.state.trim().to_ascii_lowercase();
-        if !review_state.is_empty() {
-            state = review_state;
-        }
-    }
-    // A review that asks for changes says why in its body; that is a finding of its own.
-    for review in reviews.iter().rev() {
-        let review_state = review.state.trim().to_ascii_lowercase();
-        if review_state != "changes_requested" {
-            continue;
-        }
-        if !new_review(review) {
-            continue;
-        }
-        let body = review.body.as_deref().unwrap_or_default().trim();
-        if !body.is_empty() {
-            findings.insert(0, body.to_string());
-        }
-    }
-    ReviewFindings {
-        state,
-        findings,
-        seen: next,
-    }
+    findings
 }
 
 async fn classify_write(
@@ -1300,114 +1316,139 @@ mod tests {
             "a bot comment must not become a maintainer-authored command"
         );
     }
+    fn review(id: u64, login: &str, state: &str, head: &str, submitted_at: &str) -> ReviewPayload {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "user": {"login": login},
+            "state": state,
+            "commit_id": head,
+            "submitted_at": submitted_at,
+            "body": "Fix startup"
+        }))
+        .unwrap()
+    }
+
     #[test]
-    fn the_findings_of_a_review_are_the_comments_and_the_changes_requested() {
-        let reviews = vec![
-            ReviewPayload {
-                id: Some(1),
-                state: "COMMENTED".into(),
-                body: Some("looks fine so far".into()),
-            },
-            ReviewPayload {
-                id: Some(2),
-                state: "CHANGES_REQUESTED".into(),
-                body: Some("the flag is read twice".into()),
-            },
+    fn a_current_approval_supersedes_an_earlier_change_request_on_the_first_poll() {
+        let reviews = [
+            review(2, "reviewer", "APPROVED", "current", "2026-12-05T01:02:00Z"),
+            review(
+                99,
+                "reviewer",
+                "CHANGES_REQUESTED",
+                "current",
+                "2026-12-05T01:01:00Z",
+            ),
+            review(
+                3,
+                "reviewer",
+                "COMMENTED",
+                "current",
+                "2026-12-05T01:03:00Z",
+            ),
+            review(
+                4,
+                "someone-else",
+                "CHANGES_REQUESTED",
+                "current",
+                "2026-12-05T01:04:00Z",
+            ),
         ];
-        let comments = vec![ReviewCommentPayload {
-            id: Some(10),
-            body: Some("this line is dead".into()),
+
+        let selected = current_review(&reviews, "Reviewer", "current").unwrap();
+        assert_eq!(selected.state, "APPROVED");
+        assert!(current_review(&reviews, "reviewer", "next").is_none());
+    }
+
+    #[test]
+    fn an_effective_change_request_carries_its_body_and_inline_comments() {
+        let reviews = [
+            review(1, "reviewer", "APPROVED", "current", "2026-12-05T01:01:00Z"),
+            review(
+                2,
+                "reviewer",
+                "CHANGES_REQUESTED",
+                "current",
+                "2026-12-05T01:01:00Z",
+            ),
+            review(3, "reviewer", "APPROVED", "old", "2026-12-05T01:03:00Z"),
+        ];
+        let comments = [ReviewCommentPayload {
+            body: Some("the flag is read twice".into()),
             path: Some("src/lib.rs".into()),
             line: Some(12),
         }];
-        let findings = findings_from_reviews(&reviews, &comments, &SeenReviews::default());
-        assert_eq!(findings.state, "changes_requested");
+
+        let selected = current_review(&reviews, "reviewer", "current").unwrap();
+        assert_eq!(selected.state, "CHANGES_REQUESTED");
         assert_eq!(
-            findings.findings,
-            vec![
-                "the flag is read twice".to_string(),
-                "src/lib.rs:12: this line is dead".to_string(),
-            ]
+            review_findings(selected, &comments),
+            ["Fix startup", "src/lib.rs:12: the flag is read twice"]
         );
     }
 
-    #[test]
-    fn an_approval_has_no_findings() {
-        let reviews = vec![ReviewPayload {
-            id: Some(1),
-            state: "APPROVED".into(),
-            body: Some("thank you".into()),
-        }];
-        let findings = findings_from_reviews(&reviews, &[], &SeenReviews::default());
-        assert_eq!(findings.state, "approved");
-        assert!(
-            findings.findings.is_empty(),
-            "an approval is a verdict and not a task: {findings:?}"
-        );
-    }
+    #[tokio::test]
+    async fn the_first_poll_uses_approval_without_fetching_inline_findings() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
 
-    #[test]
-    fn a_review_that_was_read_is_not_read_again() {
-        let reviews = vec![ReviewPayload {
-            id: Some(2),
-            state: "CHANGES_REQUESTED".into(),
-            body: Some("the flag is read twice".into()),
-        }];
-        let comments = vec![ReviewCommentPayload {
-            id: Some(10),
-            body: Some("this line is dead".into()),
-            path: Some("src/lib.rs".into()),
-            line: Some(12),
-        }];
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let api_base = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let responses = [
+                (
+                    "/pulls/7 HTTP/",
+                    serde_json::json!({
+                        "state": "open", "merged": false, "head": {"sha": "current"},
+                        "requested_reviewers": []
+                    }),
+                ),
+                (
+                    "/pulls/7/reviews?per_page=100&page=1 HTTP/",
+                    serde_json::json!([
+                        {"id": 2, "user": {"login": "reviewer"}, "state": "APPROVED",
+                         "commit_id": "current", "submitted_at": "2026-12-05T01:02:00Z",
+                         "body": "Fixed"},
+                        {"id": 1, "user": {"login": "reviewer"}, "state": "CHANGES_REQUESTED",
+                         "commit_id": "current", "submitted_at": "2026-12-05T01:01:00Z",
+                         "body": "Fix X"}
+                    ]),
+                ),
+            ];
+            for (path, payload) in responses {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut reader = BufReader::new(&socket);
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                assert!(line.contains(path), "{line}");
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                }
+                let body = payload.to_string();
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
 
-        let first = findings_from_reviews(&reviews, &comments, &SeenReviews::default());
+        let source = GithubSource::new(GithubConfig {
+            api_base,
+            repository: "oceanbase/powercontext".into(),
+            ..GithubConfig::default()
+        });
         assert_eq!(
-            first.findings,
-            vec![
-                "the flag is read twice".to_string(),
-                "src/lib.rs:12: this line is dead".to_string(),
-            ],
-            "the first reading carries the findings"
+            source.pull_request_review(7, "reviewer").await.unwrap(),
+            PullRequestReview::Approved
         );
-
-        let second = findings_from_reviews(&reviews, &comments, &first.seen);
-        assert!(
-            second.findings.is_empty(),
-            "the findings of the round that was handled are not handed out again: {second:?}"
-        );
-        assert_eq!(
-            second.state, "",
-            "a pull request without a new review has no verdict yet: {second:?}"
-        );
-    }
-
-    #[test]
-    fn a_review_that_comes_after_the_round_that_was_handled_is_a_new_finding() {
-        let first_round = vec![ReviewPayload {
-            id: Some(2),
-            state: "CHANGES_REQUESTED".into(),
-            body: Some("the flag is read twice".into()),
-        }];
-        let second_round = vec![
-            ReviewPayload {
-                id: Some(2),
-                state: "CHANGES_REQUESTED".into(),
-                body: Some("the flag is read twice".into()),
-            },
-            ReviewPayload {
-                id: Some(3),
-                state: "CHANGES_REQUESTED".into(),
-                body: Some("the error is swallowed".into()),
-            },
-        ];
-
-        let seen = findings_from_reviews(&first_round, &[], &SeenReviews::default()).seen;
-        let findings = findings_from_reviews(&second_round, &[], &seen);
-        assert_eq!(
-            findings.findings,
-            vec!["the error is swallowed".to_string()],
-            "only the review that came after the round is a finding"
-        );
-        assert_eq!(findings.state, "changes_requested");
+        server.join().unwrap();
     }
 }

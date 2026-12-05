@@ -27,8 +27,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 pub use crate::domain::{
-    AgentReport, Channel, InboundEvent, IntentVerdict, ResponseRecord, SeenReviews, Source,
-    WorkItemState,
+    AgentReport, Channel, InboundEvent, IntentVerdict, ResponseRecord, Source, WorkItemState,
 };
 
 /// Actor identity in the source's own vocabulary.
@@ -761,15 +760,13 @@ pub struct PullRequestState {
     /// The state of the latest review that was read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<String>,
-    /// The reviews and the review comments that were read already.
-    ///
-    /// GitHub reports every review of a pull request again and again, so the loop has to keep
-    /// track of the ones it has seen. The findings of a round are the findings of that round.
-    #[serde(default, skip_serializing_if = "SeenReviews::is_empty")]
-    pub seen: SeenReviews,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_head: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_deadline: Option<DateTime<Utc>>,
     /// When the review is looked at again.
     ///
-    /// `None` means the review settled the change, so it is not looked at again.
+    /// `None` ends automatic review polling.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_check_at: Option<DateTime<Utc>>,
 }

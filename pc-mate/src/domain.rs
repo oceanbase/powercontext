@@ -549,54 +549,6 @@ pub struct ResponseRecord {
     pub at: DateTime<Utc>,
 }
 
-/// The reviews of a pull request that have been read already.
-///
-/// GitHub keeps every review and every comment a reviewer leaves on a pull request, and reports
-/// all of them every time they are asked for. A review loop that reads them again and again
-/// needs to know which ones it has seen: without that, the findings of the first round are handed
-/// to the implementation of the second round, the implementation changes nothing the reviewer
-/// asked about, and the loop spends its round budget without ever settling.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SeenReviews {
-    /// The ids of the reviews that were read.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub review_ids: Vec<u64>,
-    /// The ids of the review comments that were read.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub comment_ids: Vec<u64>,
-}
-
-impl SeenReviews {
-    /// Whether a review was read already.
-    pub fn saw_review(&self, id: u64) -> bool {
-        self.review_ids.contains(&id)
-    }
-
-    /// Whether a review comment was read already.
-    pub fn saw_comment(&self, id: u64) -> bool {
-        self.comment_ids.contains(&id)
-    }
-
-    /// Whether nothing was read yet.
-    pub fn is_empty(&self) -> bool {
-        self.review_ids.is_empty() && self.comment_ids.is_empty()
-    }
-
-    /// Take the ids of another reading into account.
-    pub fn merge(&mut self, other: &SeenReviews) {
-        for id in &other.review_ids {
-            if !self.review_ids.contains(id) {
-                self.review_ids.push(*id);
-            }
-        }
-        for id in &other.comment_ids {
-            if !self.comment_ids.contains(id) {
-                self.comment_ids.push(*id);
-            }
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RunState {

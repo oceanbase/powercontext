@@ -88,13 +88,11 @@ fresh installation responds to nothing and writes nothing.
    the conversation is the issue; on Feishu it is the person talking in the
    chat, so their follow-up messages — and the answer to a question the bot
    asked them — belong to the same one.
-5. Assess the burst. The first step is still pc-mate's own intent analysis —
-   a bug report, a feature request, a question, or something else — run
-   read-only in the checkout with `AGENTS.md`, repository docs, PowerContext
-   memory, a prepared evidence extract, and a cached extract of
-   `https://powercontext.oceanbase.io/`. The vocabulary is configuration:
-   `triage.intents` names the categories the classifier may answer with, and
-   an intent this build cannot act on yet is answered like `other`. The
+5. Assess the burst. pc-mate runs intent analysis read-only in the checkout
+   with `AGENTS.md`, repository docs, PowerContext memory, a prepared evidence
+   extract, and a cached copy of the project website. `triage.intents` defines
+   the vocabulary. The defaults are `bug_report`, `feature_request`,
+   `question`, and `other`. Custom intents use the `other` handling path. The
    assessment also decides the *authority*: a listed person who addressed the
    agent makes an explicit request, everything else worth assessing is
    inferred.
@@ -147,15 +145,11 @@ fresh installation responds to nothing and writes nothing.
     request is not a pending action: the switch and the account are the
     authorization, because a pull request that waits for a second person is not
     the automation this is.
-18. Every `github.pullRequest.reviewPollSeconds` the supervisor reads the
-    reviews of the pull requests that wait for one. A review that asks for
-    changes is a task: the implementation runs again with the findings, on the
-    same branch, so the push updates the pull request. The loop runs until the
-    review is satisfied or `github.pullRequest.maxReviewRounds` is spent, and
-    the requester is told what the review said. GitHub reports every review
-    again and again, so the loop remembers the ones it has read: only a review
-    that came after the last round is a task, and the findings of a round are
-    not handed to the implementation of the next one.
+18. Every `github.pullRequest.reviewPollSeconds` the supervisor checks the
+    configured reviewer's decision on the current PR commit. Approval ends
+    polling and notifies the requester. Requested changes can start another
+    implementation round on the same branch. A new push requests review of
+    the new commit.
 19. The submitter and the reviewer are two accounts. GitHub refuses a review
     request from the author of a pull request, so an installation that names
     the same account twice is refused when the settings are loaded.
@@ -355,9 +349,8 @@ PowerContext serves the two data needs of every run:
 
 Three things are pc-mate's own and stay that way:
 
-- The **first step of the assessment** is the project's own four-way intent
-  analysis: a question, a bug report, a feature request, or something else. No
-  generic classifier replaces it.
+- The **first step of the assessment** classifies the message using the intents
+  declared in `triage.intents`.
 - **Memory** is PowerContext's, read with `/v1/memory/search` and written with
   `/v1/memory/remember`. pc-mate keeps no separate memory layer of its own; the
   local keynotes file is only the offline fallback.
@@ -478,26 +471,22 @@ See `settings.example.yaml`. The important switches are:
   `run --write` command: the unattended paths either run read-only or run with
   write access in a worktree, and this runner cannot restrict its own tools.
 - `triage.mode`: `observe`, `response`, or `auto`.
-- `triage.intents`: the categories the classifier may answer with, each with the
-  description the prompt shows the model. The vocabulary is configuration, so an
-  operator adds an intent here without a code change. An intent this build
-  cannot act on yet is answered like `other`: the message is read and nothing
-  else happens, and the record says which name the model used. `other` has to be
-  in the list, because it is the answer for noise.
+- `triage.intents` lists the intent names and descriptions shown to the
+  classifier. Include `other` for messages outside the vocabulary. Custom
+  intents retain their classified name in the record and follow `other`
+  handling, which ends triage without a reply or a work item.
 - `triage.autoLabel`: kept so an existing settings file still loads. The supervisor no longer
   queues a label, so this switch no longer has an effect.
 - `github.writeMode`: `off` for M1; `approved` for M2.
-- `github.allowed`: the GitHub logins whose reports are taken in. An empty list takes every
-  issue in; a non-empty one drops everything that comes from outside it.
-- `feishu.allowed`: the Feishu `open_id` values whose messages are taken in, and whose
-  request is an explicit one.
+- `github.allowed` filters GitHub issue authors and comment authors by login.
+- `feishu.allowed` filters Feishu senders by `open_id`.
 - `github.maintainers`: GitHub logins allowed to resolve a case.
 - `github.pullRequest.enabled`: when true a finished implementation opens a pull
   request of its own. `github.pullRequest.submitter` names the account that
   opens it, `github.pullRequest.submitterTokenEnv` the environment variable that
   holds that account's API token, `github.pullRequest.reviewer` the account that
-  is asked to review it, and `github.pullRequest.maxReviewRounds` how many
-  times the implementation may run again for the findings of one review.
+  is asked to review it, and `github.pullRequest.maxReviewRounds` caps the
+  total implementation rounds, including the initial run.
 - `feishu.maintainers`: Feishu `open_id` values allowed to resolve or approve.
 - `feishu.botName`: the bot display name, for example `ClawBot`. Some event
   transports flatten the callback and drop the structured `mentions` array. When
@@ -535,20 +524,17 @@ See `settings.example.yaml`. The important switches are:
 
 ### Who may start work
 
-`allowed` and `maintainers` answer different questions. `allowed` says whose
-message may start work: a message from someone outside the list is dropped
-before it is read, and a message from someone inside it carries an explicit
-request. `maintainers` says who may resolve a case or approve a public write,
-so a maintainer may approve a write they did not ask for.
+A non-empty `allowed` list limits intake to those accounts. An empty list
+disables the channel's sender filter, and `triage.allowCommunity` then controls
+whether eligible unlisted messages can reach triage. Add Feishu testers to
+`feishu.allowed` to restrict `response` mode to those senders. A listed Feishu
+sender who addresses the bot can make an explicit request. GitHub reports and
+other eligible requests are inferred. Inferred requests can receive replies in
+`response` mode and can start implementation in `auto` mode.
 
-The list is empty by default, and an empty list is not the same as an open
-door. An empty list takes every message in, but it also leaves the list of
-people with an explicit request empty, so every request is only inferred. An
-inferred request is accepted in `triage.mode: auto` alone: in `response` mode
-it is read, assessed, answered in the conversation, and no branch is created
-for it. A request that named the agent is carried out in every mode but
-`observe`. A reply mode that serves a group therefore needs the people it
-serves on `allowed`, or it answers nobody.
+`maintainers` grants permission to resolve a case and, on Feishu, approve a
+public write. With a non-empty Feishu allowlist, include maintainers who need
+to send approval commands in `feishu.allowed` as well.
 
 `pc-mate worktree list` shows every case worktree, and
 `pc-mate worktree remove <case-id>` removes one after saving whatever only it
@@ -586,18 +572,18 @@ ends at a pull request instead:
   settings are loaded.
 - The same credential asks the reviewer. `POST /pulls/{n}/requested_reviewers`
   has to come from the pull request author or from somebody with write access.
-- Every `github.pullRequest.reviewPollSeconds` the supervisor reads the reviews
-  of the pull requests that wait for one. A review that asks for changes is a
-  task: the implementation runs again with the findings in its prompt, on the
-  same branch, so the push updates the pull request. The loop ends when the
-  review is satisfied, when the round budget is spent, or when the requester
-  is told what is left to do.
-- GitHub reports every review of a pull request again and again, so the loop
-  remembers the ids of the reviews and the review comments it has read. Only a
-  review that came after the last round is a task: without that, the findings
-  of the first round would be handed to the implementation of the second round,
-  the second round would change nothing the reviewer asked about, and the loop
-  would spend its round budget without ever settling.
+- The supervisor checks the configured reviewer's latest decision for the current
+  PR commit every `github.pullRequest.reviewPollSeconds`. An approving review
+  ends polling and notifies the requester. Inline comments on an approval are
+  advisory, as are reviews submitted with `COMMENTED`.
+- A current `CHANGES_REQUESTED` review supplies its body and inline comments for
+  the next implementation round on the same branch. A failed or no-change run
+  can retry those findings within `github.pullRequest.maxReviewRounds`. A new
+  push starts a new review request for the new commit.
+- With an empty reviewer setting the PR opens without automatic review. A
+  closed or merged PR, a missing review request with no current decision, or
+  24 hours without a decision stops polling. The requester receives the result
+  or the reason automatic review stopped.
 - The pull request is not a pending action. The issue and comment writes wait
   for a maintainer in `feishu.approvalChat`; the pull request does not, because
   the switch and the account are the authorization.
@@ -691,7 +677,7 @@ feishu:
   chats:
     - chatId: oc_xxxxxxxxxxxxxxxx
       name: sandbox
-  allowed: [ou_xxxxxxxxxxxxxxxx]     # the tester; response mode serves only listed people
+  allowed: [ou_xxxxxxxxxxxxxxxx]     # restrict Feishu intake to this tester
   maintainers: [ou_xxxxxxxxxxxxxxxx]
   botName: ClawBot
 

@@ -67,10 +67,8 @@ github:
   enabled: true
   repository: owner/name
   pollSeconds: 60
-  # Whose reports are taken in. An empty list takes every issue in; a non-empty
-  # one drops everything that comes from outside it. Whoever is on the list
-  # also has an explicit request, and an explicit request is accepted in every
-  # triage mode. See the note under `feishu.allowed` for the whole rule.
+  # Filter issue authors and comment authors by GitHub login. An empty list
+  # disables this filter. GitHub reports carry inferred authority.
   allowed: []
   ignoreLabels: [wontfix, duplicate, invalid]
   baselineOnFirstRun: true
@@ -99,12 +97,12 @@ github:
     # request is the App bot's, `submitter` has to be `botLogin`, and the installation needs
     # `pull_requests: write`.
     submitterTokenEnv: ""
-    # The account that is asked to review the pull request. Empty opens the pull request without
-    # asking anyone.
+    # The account whose reviews drive the automatic review loop.
+    # Leave empty to open the pull request without automatic review.
     reviewer: ""
-    # How many times the implementation may run again for the findings of one review.
+    # Maximum total implementation rounds, including the initial run.
     maxReviewRounds: 3
-    # How long until the review of a pull request is looked at again, in seconds.
+    # Review poll interval in seconds. The supervisor waits up to 24 hours for a decision.
     reviewPollSeconds: 300
 
 feishu:
@@ -118,18 +116,13 @@ feishu:
   appId: ""
   botName: ""                # bot display name; used only when the event source drops `mentions`,
                              # and only for an exact `@<botName>` mention
-  # Whose messages are taken in, and whose request is an explicit one. A
-  # message from someone outside this list is dropped before it is read. An
-  # empty list takes every message in, but then every request is only inferred,
-  # and an inferred request is accepted in `triage.mode: auto` alone: in
-  # `response` mode it is read, answered in the conversation, and no branch is
-  # created for it. A request that named the bot is carried out in every mode
-  # but `observe`. A reply mode that serves a group therefore needs the people
-  # it serves listed here.
+  # Filter Feishu senders by open_id. Populate this list to limit response mode
+  # to those users. An empty list disables this filter and triage.allowCommunity
+  # governs eligible unlisted traffic. A listed sender who addresses the bot
+  # can make an explicit request.
   allowed: []
-  # Who may resolve a case or approve a public write. This is a different
-  # question from `allowed`: a maintainer may approve a write they did not ask
-  # for, while their own message stays inferred unless they are also allowed.
+  # Who may resolve a case or approve a public write. With a non-empty allowed
+  # list, include maintainers there so their commands can reach the bot.
   maintainers: []              # Feishu open_id values allowed to resolve or approve
   # M2 uses this private chat for approval requests. It carries the exact write text and the
   # approval token, so it must not be a public community group. Commands in this chat are accepted

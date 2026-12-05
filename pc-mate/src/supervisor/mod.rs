@@ -39,14 +39,16 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 
 use crate::agent_cli::{AgentRun, AgentRunner};
 use crate::case::case_key;
+use crate::channels::github::PullRequestReview;
 use crate::config::Settings;
-use crate::domain::{IntentCategory, IntentDecision, IntentMode, IntentVerdict, SeenReviews};
+use crate::domain::{IntentCategory, IntentDecision, IntentMode, IntentVerdict};
 use crate::intent::{compose_triage_prompt, parse_triage_verdict, TriageContext};
 use crate::kernel::contracts::{DeliveryMessage, ReviewOutcome};
 use crate::kernel::contracts::{Operator as _, Storage as _};
 use crate::kernel::delegations::DelegationReport;
 use crate::kernel::entities::{
-    AuthorityLevel, Delegation, DelegationStage, InboundEvent, PullRequestState, RunState, WorkItem,
+    AuthorityLevel, Delegation, DelegationStage, InboundEvent, PullRequestState, RunState,
+    WorkItem, WorkItemOutcome,
 };
 use crate::kernel::ingress::ReceiveResult;
 use crate::kernel::judgements;
@@ -712,6 +714,7 @@ impl Supervisor {
             // request whose review is still to be read is after that point, so the work item
             // stays open until the review is in.
             this.keep_open_for_pending_work(&work_item_id);
+            this.operator.finished(&work_item_id);
         });
     }
 
@@ -844,6 +847,20 @@ impl Supervisor {
             ),
         );
 
+        if work_item
+            .pull_request
+            .as_ref()
+            .and_then(|pull_request| pull_request.review_head.as_deref())
+            .is_some_and(|head| head != record.base)
+        {
+            let outcome = ReviewResult {
+                state: crate::run_result::CompletionState::Failed,
+                summary: "The worktree base differs from the reviewed commit.".into(),
+                ..ReviewResult::default()
+            };
+            return (report_of(&outcome, None), outcome);
+        }
+
         let memory = self.memory_summary(&work_item.trigger.text).await;
         let prepared = match self.prepared_context(&work_item.trigger.text).await {
             Ok(prepared) => prepared,
@@ -914,6 +931,12 @@ impl Supervisor {
             );
             return (report_of(&outcome, None), outcome);
         }
+        if work_item.pull_request.is_some()
+            && (!ok || outcome.state == crate::run_result::CompletionState::Failed)
+        {
+            outcome.state = crate::run_result::CompletionState::Failed;
+            return (report_of(&outcome, None), outcome);
+        }
 
         // The outcome file is how the run reported, not part of the change; it does not belong
         // in the branch.
@@ -947,7 +970,7 @@ impl Supervisor {
         // The worktree goes last: the patch is saved, the branch is pushed, and only then does
         // the directory and the local branch go away.
         let env = self.settings.agent.environment();
-        match crate::worktree::cleanup(
+        let pushed = match crate::worktree::cleanup(
             &self.settings.checkout,
             self.state.root(),
             &work_item.id,
@@ -968,14 +991,16 @@ impl Supervisor {
                         commit.head, cleaned.pushed, cleaned.deleted_branch
                     ),
                 );
+                cleaned.pushed
             }
             Err(error) => {
                 let _ = self.state.append_work_item_log(
                     &work_item.id,
                     &format!("the worktree could not be cleaned up: {error:#}"),
                 );
+                false
             }
-        }
+        };
 
         // A run that finished and asked nothing new is the answer to the question that was
         // waiting.
@@ -987,7 +1012,7 @@ impl Supervisor {
         // The branch is on the remote now, so the pull request of this work can be opened.
         if outcome.state == crate::run_result::CompletionState::Ready {
             if let Some(pull_request) = self
-                .publish_pull_request(work_item, &record.branch, &outcome)
+                .publish_pull_request(work_item, &record.branch, &commit.head, pushed, &outcome)
                 .await
             {
                 report.reply_text = Some(format!(
@@ -1190,7 +1215,9 @@ impl Supervisor {
             .unwrap_or_default()
             .into_iter()
             .filter(|work_item| {
-                work_item.followup_at.map(|at| at <= now).unwrap_or(false) && work_item.is_live()
+                work_item.followup_at.map(|at| at <= now).unwrap_or(false)
+                    && work_item.is_live()
+                    && !self.operator.has_work_for(&work_item.id)
             })
             .map(|work_item| work_item.id)
             .collect();
@@ -1231,8 +1258,7 @@ impl Supervisor {
         let review_pending = work_item
             .pull_request
             .as_ref()
-            .map(|pull_request| pull_request.review.as_deref() != Some("approved"))
-            .unwrap_or(false);
+            .is_some_and(|pull_request| pull_request.next_check_at.is_some());
         if !review_pending && work_item.followup_at.is_none() {
             return;
         }
@@ -1261,6 +1287,8 @@ impl Supervisor {
         &self,
         work_item: &WorkItem,
         branch: &str,
+        head_commit: &str,
+        pushed: bool,
         outcome: &ReviewResult,
     ) -> Option<PullRequestState> {
         let config = &self.settings.github.pull_request;
@@ -1268,11 +1296,18 @@ impl Supervisor {
             return None;
         }
         if let Some(existing) = work_item.pull_request.clone() {
-            // Another round on the same pull request: the findings are worked on, and the
-            // review of the new commit is read again later.
+            if !pushed
+                || existing.next_check_at.is_none()
+                || existing.review_head.as_deref() == Some(head_commit)
+            {
+                return Some(existing);
+            }
             let mut updated = existing;
             updated.findings.clear();
-            updated.next_check_at = Some(self.next_review_check());
+            updated.review = None;
+            updated.review_head = None;
+            self.request_pull_request_review(&work_item.id, &mut updated)
+                .await;
             if let Err(error) = self.save_pull_request(&work_item.id, updated.clone()) {
                 let _ = self.state.append_work_item_log(
                     &work_item.id,
@@ -1280,6 +1315,9 @@ impl Supervisor {
                 );
             }
             return Some(updated);
+        }
+        if !pushed {
+            return None;
         }
         let head = self.pull_request_head(branch).await;
         let base = match self.pull_request_base().await {
@@ -1296,29 +1334,19 @@ impl Supervisor {
         let body = pull_request_body(outcome);
         match self.pull_requests.open(&head, &base, &title, &body).await {
             Ok(opened) => {
-                let reviewer = config.reviewer.trim();
-                if !reviewer.is_empty() {
-                    if let Err(error) = self
-                        .pull_requests
-                        .request_review(opened.number, &[reviewer.to_string()])
-                        .await
-                    {
-                        let _ = self.state.append_work_item_log(
-                            &work_item.id,
-                            &format!("the reviewer could not be asked: {error:#}"),
-                        );
-                    }
-                }
-                let state = PullRequestState {
+                let mut state = PullRequestState {
                     number: opened.number,
                     url: opened.url,
                     branch: branch.to_string(),
                     round: 1,
                     findings: Vec::new(),
                     review: None,
-                    seen: SeenReviews::default(),
-                    next_check_at: Some(self.next_review_check()),
+                    review_head: None,
+                    review_deadline: None,
+                    next_check_at: None,
                 };
+                self.request_pull_request_review(&work_item.id, &mut state)
+                    .await;
                 if let Err(error) = self.save_pull_request(&work_item.id, state.clone()) {
                     let _ = self.state.append_work_item_log(
                         &work_item.id,
@@ -1335,6 +1363,28 @@ impl Supervisor {
                 None
             }
         }
+    }
+
+    async fn request_pull_request_review(&self, work_item_id: &str, state: &mut PullRequestState) {
+        let reviewer = self.settings.github.pull_request.reviewer.trim();
+        if reviewer.is_empty() {
+            state.next_check_at = None;
+            state.review_deadline = None;
+            return;
+        }
+        if let Err(error) = self
+            .pull_requests
+            .request_review(state.number, &[reviewer.to_string()])
+            .await
+        {
+            let _ = self.state.append_work_item_log(
+                work_item_id,
+                &format!("the reviewer could not be asked: {error:#}"),
+            );
+        }
+        let deadline = Self::review_deadline(Utc::now());
+        state.next_check_at = Some(self.next_review_check().min(deadline));
+        state.review_deadline = Some(deadline);
     }
 
     /// The head of the pull request: the branch, and the account it lives under when that is
@@ -1388,6 +1438,10 @@ impl Supervisor {
         Utc::now() + ChronoDuration::seconds(seconds as i64)
     }
 
+    fn review_deadline(start: DateTime<Utc>) -> DateTime<Utc> {
+        start + ChronoDuration::hours(24)
+    }
+
     /// Record the pull request of a work item.
     fn save_pull_request(&self, work_item_id: &str, state: PullRequestState) -> Result<()> {
         let Some(mut work_item) = self.repo.work_item_get(work_item_id)? else {
@@ -1404,141 +1458,195 @@ impl Supervisor {
             return Ok(0);
         }
         let now = Utc::now();
-        let due: Vec<WorkItem> = self
-            .repo
-            .work_item_list()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|work_item| work_item.is_live())
-            .filter(|work_item| {
-                work_item
-                    .pull_request
-                    .as_ref()
-                    .map(|pull_request| {
-                        pull_request
-                            .next_check_at
-                            .map(|at| at <= now)
-                            .unwrap_or(false)
-                    })
-                    .unwrap_or(false)
-            })
-            .collect();
+        let reviewer = self.settings.github.pull_request.reviewer.trim();
         let mut checked = 0;
-        for work_item in due {
-            let Some(pull_request) = work_item.pull_request.clone() else {
+        for work_item in self.repo.work_item_list()? {
+            let Some(mut pull_request) = work_item.pull_request.clone() else {
                 continue;
             };
-            checked += 1;
-            match self
-                .pull_requests
-                .findings(pull_request.number, &pull_request.seen)
-                .await
+            let Some(due) = pull_request.next_check_at else {
+                continue;
+            };
+            if !work_item.is_live() || due > now || self.operator.has_work_for(&work_item.id) {
+                continue;
+            }
+            let result = if reviewer.is_empty() {
+                Ok(PullRequestReview::NotRequested)
+            } else {
+                checked += 1;
+                self.pull_requests
+                    .review(pull_request.number, reviewer)
+                    .await
+            };
+            let Some(current) = self.repo.work_item_get(&work_item.id)? else {
+                continue;
+            };
+            if !current.is_live()
+                || current.pull_request != work_item.pull_request
+                || self.operator.has_work_for(&work_item.id)
             {
-                Ok(findings) => self.handle_review(&work_item, pull_request, findings)?,
+                continue;
+            }
+            pull_request
+                .review_deadline
+                .get_or_insert_with(|| Self::review_deadline(due));
+            match result {
+                Ok(review) => self.handle_review(current, pull_request, review)?,
                 Err(error) => {
                     let _ = self.state.append_work_item_log(
                         &work_item.id,
                         &format!("the review could not be read: {error:#}"),
                     );
-                    let mut next = pull_request;
-                    next.next_check_at = Some(self.next_review_check());
-                    let _ = self.save_pull_request(&work_item.id, next);
+                    self.wait_for_review(&current, pull_request)?;
                 }
             }
         }
         Ok(checked)
     }
 
-    /// What the supervisor does with a review.
-    ///
-    /// A review without findings is a verdict: the work is done and the requester is told. A
-    /// review with findings is a task: the implementation runs again with them, as long as the
-    /// round budget and the authority of the work item allow it.
-    ///
-    /// Only the reviews that were not read yet are findings. GitHub reports every review of a
-    /// pull request again and again, and the findings of a round that was handled already would
-    /// send the implementation of the next round after the same work.
     fn handle_review(
+        &self,
+        mut work_item: WorkItem,
+        mut pull_request: PullRequestState,
+        review: PullRequestReview,
+    ) -> Result<()> {
+        let (head, findings) = match review {
+            PullRequestReview::Pending { head } => {
+                if pull_request.review_head.as_deref() != Some(&head) {
+                    pull_request.findings.clear();
+                    pull_request.review = None;
+                    pull_request.review_head = None;
+                }
+                return self.wait_for_review(&work_item, pull_request);
+            }
+            PullRequestReview::Approved => {
+                pull_request.findings.clear();
+                return self.finish_review(
+                    &work_item,
+                    pull_request,
+                    "approved",
+                    WorkItemOutcome::Completed,
+                    "The review approved the change.",
+                );
+            }
+            PullRequestReview::Closed => {
+                pull_request.findings.clear();
+                return self.finish_review(
+                    &work_item,
+                    pull_request,
+                    "closed",
+                    WorkItemOutcome::Closed,
+                    "The pull request was closed.",
+                );
+            }
+            PullRequestReview::Merged => {
+                pull_request.findings.clear();
+                return self.finish_review(
+                    &work_item,
+                    pull_request,
+                    "merged",
+                    WorkItemOutcome::Merged,
+                    "The pull request was merged.",
+                );
+            }
+            PullRequestReview::NotRequested => {
+                pull_request.findings.clear();
+                return self.finish_review(
+                    &work_item,
+                    pull_request,
+                    "review_not_requested",
+                    WorkItemOutcome::Stopped,
+                    "There is no active review request for the configured reviewer.",
+                );
+            }
+            PullRequestReview::ChangesRequested { head, findings } => (head, findings),
+        };
+        pull_request.review_head = Some(head);
+        pull_request.findings = findings;
+        if work_item.pending_question.is_some() {
+            return self.wait_for_review(&work_item, pull_request);
+        }
+        let reason = if pull_request.findings.is_empty() {
+            Some("The reviewer requested changes without actionable findings.")
+        } else if pull_request.round >= self.settings.github.pull_request.max_review_rounds {
+            Some("The reviewer requested changes and the round budget is spent.")
+        } else if !matches!(
+            stage_of(&work_item, self.settings.operator.enabled),
+            DelegationStage::Implement
+        ) {
+            Some("The reviewer requested changes that require someone with write access.")
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            return self.finish_review(
+                &work_item,
+                pull_request,
+                "changes_requested",
+                WorkItemOutcome::Stopped,
+                reason,
+            );
+        }
+        pull_request.review = Some("changes_requested".into());
+        pull_request.round += 1;
+        pull_request.next_check_at = Some(self.next_review_check());
+        work_item.pull_request = Some(pull_request);
+        self.pipeline().start_review_round(work_item)?;
+        Ok(())
+    }
+
+    fn wait_for_review(
         &self,
         work_item: &WorkItem,
         mut pull_request: PullRequestState,
-        findings: crate::channels::github::ReviewFindings,
     ) -> Result<()> {
-        let config = &self.settings.github.pull_request;
-        pull_request.seen.merge(&findings.seen);
-        if !findings.state.is_empty() {
-            pull_request.review = Some(findings.state.clone());
-        }
-        if findings.findings.is_empty() {
-            let approved = findings.state.eq_ignore_ascii_case("approved");
-            if approved {
-                pull_request.findings.clear();
-                // The review settled the change, so it is not looked at again.
-                pull_request.next_check_at = None;
-            } else {
-                // No verdict yet: the review is looked at again after the poll interval. The
-                // findings of the last round stay, because the implementation of that round may
-                // not have run yet.
-                pull_request.next_check_at = Some(self.next_review_check());
-            }
-            self.save_pull_request(&work_item.id, pull_request.clone())?;
-            if approved {
-                self.answer_requester(
-                    work_item,
-                    format!("The review of {} approved the change.", pull_request.url),
-                );
-            }
-            return Ok(());
-        }
-        if pull_request.round >= config.max_review_rounds {
-            // The budget is spent, so the findings are the requester's to act on.
-            let mut next = pull_request;
-            next.findings = findings.findings.clone();
-            next.next_check_at = None;
-            self.save_pull_request(&work_item.id, next.clone())?;
-            self.answer_requester(
+        if pull_request
+            .review_deadline
+            .is_some_and(|deadline| deadline <= Utc::now())
+        {
+            return self.finish_review(
                 work_item,
-                format!(
-                    "The review of {} asked for changes, and the round budget is spent:\n\n{}",
-                    next.url,
-                    bullet_list(&next.findings)
-                ),
+                pull_request,
+                "review_timed_out",
+                WorkItemOutcome::Stopped,
+                "Automatic review timed out after 24 hours.",
             );
-            return Ok(());
         }
-        if !matches!(
-            stage_of(work_item, self.settings.operator.enabled),
-            DelegationStage::Implement
-        ) {
-            // The work item may not write, so the findings are not this installation's to fix.
-            let mut next = pull_request;
-            next.findings = findings.findings.clone();
-            next.next_check_at = None;
-            self.save_pull_request(&work_item.id, next.clone())?;
-            self.answer_requester(
-                work_item,
-                format!(
-                    "The review of {} asked for changes:\n\n{}",
-                    next.url,
-                    bullet_list(&next.findings)
-                ),
-            );
-            return Ok(());
+        let next = self.next_review_check();
+        pull_request.next_check_at = Some(
+            pull_request
+                .review_deadline
+                .map_or(next, |deadline| next.min(deadline)),
+        );
+        self.save_pull_request(&work_item.id, pull_request)
+    }
+
+    fn finish_review(
+        &self,
+        work_item: &WorkItem,
+        mut pull_request: PullRequestState,
+        state: &str,
+        outcome: WorkItemOutcome,
+        reason: &str,
+    ) -> Result<()> {
+        let mut message = format!("{reason}\n\n{}", pull_request.url);
+        if !pull_request.findings.is_empty() {
+            message.push_str("\n\n");
+            message.push_str(&bullet_list(&pull_request.findings));
         }
-        // Another round: the implementation runs again with the findings.
-        let mut next = pull_request;
-        next.round += 1;
-        next.findings = findings.findings.clone();
-        next.next_check_at = Some(self.next_review_check());
-        self.save_pull_request(&work_item.id, next.clone())?;
-        let mut updated = self
-            .repo
-            .work_item_get(&work_item.id)?
-            .unwrap_or_else(|| work_item.clone());
-        updated.pull_request = Some(next);
-        let delegation = crate::kernel::workitems::new_delegation(&mut updated);
-        self.repo.work_item_save(&updated)?;
-        self.operator.start(&updated, &delegation);
+        pull_request.review = Some(state.into());
+        pull_request.next_check_at = None;
+        pull_request.review_deadline = None;
+        self.save_pull_request(&work_item.id, pull_request)?;
+        self.answer_requester(work_item, message);
+        if matches!(outcome, WorkItemOutcome::Merged | WorkItemOutcome::Closed)
+            || (work_item.followup_at.is_none()
+                && work_item.follows.is_empty()
+                && work_item.pending_question.is_none())
+        {
+            self.pipeline()
+                .finish_work_item(&work_item.id, outcome, reason)?;
+        }
         Ok(())
     }
 
@@ -1888,12 +1996,8 @@ pub fn follow_up_at(now: DateTime<Utc>, seconds: u64) -> DateTime<Utc> {
 mod tests {
     use super::*;
     use crate::agent_cli::AgentResult;
-    use crate::channels::github::{
-        findings_from_reviews, OpenedPullRequest, ReviewCommentPayload, ReviewFindings,
-        ReviewPayload,
-    };
+    use crate::channels::github::OpenedPullRequest;
     use crate::config::SupervisorConfig;
-    use crate::domain::SeenReviews;
     use crate::kernel::entities::InboundEvent;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -2729,37 +2833,18 @@ mod tests {
     }
     /// A pull request channel that answers from a script instead of from GitHub.
     ///
-    /// It answers the way GitHub does: it reports every review of the pull request, again and
-    /// again, so the loop is the one that has to tell the new reviews apart.
     struct ScriptedPullRequests {
         opened: std::sync::Mutex<Vec<(String, String)>>,
         requested: std::sync::Mutex<Vec<(u64, Vec<String>)>>,
-        reviews: std::sync::Mutex<Vec<ReviewPayload>>,
-        comments: std::sync::Mutex<Vec<ReviewCommentPayload>>,
+        review: std::sync::Mutex<PullRequestReview>,
     }
 
     impl ScriptedPullRequests {
-        fn new(reviews: Vec<ReviewPayload>) -> Self {
+        fn new(review: PullRequestReview) -> Self {
             Self {
                 opened: std::sync::Mutex::new(Vec::new()),
                 requested: std::sync::Mutex::new(Vec::new()),
-                reviews: std::sync::Mutex::new(reviews),
-                comments: std::sync::Mutex::new(Vec::new()),
-            }
-        }
-
-        /// The comments the reviewers left on the code of the pull request.
-        fn with_comments(mut self, comments: Vec<ReviewCommentPayload>) -> Self {
-            self.comments = std::sync::Mutex::new(comments);
-            self
-        }
-
-        /// The review that asks for changes, with the findings it carries.
-        fn changes_requested(id: u64) -> ReviewPayload {
-            ReviewPayload {
-                id: Some(id),
-                state: "changes_requested".into(),
-                body: None,
+                review: std::sync::Mutex::new(review),
             }
         }
     }
@@ -2791,14 +2876,8 @@ mod tests {
             Ok(())
         }
 
-        async fn findings(
-            &self,
-            _number: u64,
-            seen: &SeenReviews,
-        ) -> anyhow::Result<ReviewFindings> {
-            let reviews = self.reviews.lock().unwrap().clone();
-            let comments = self.comments.lock().unwrap().clone();
-            Ok(findings_from_reviews(&reviews, &comments, seen))
+        async fn review(&self, _number: u64, _reviewer: &str) -> anyhow::Result<PullRequestReview> {
+            Ok(self.review.lock().unwrap().clone())
         }
 
         async fn default_branch(&self) -> anyhow::Result<String> {
@@ -2865,7 +2944,8 @@ mod tests {
                 round: 1,
                 findings: Vec::new(),
                 review: None,
-                seen: SeenReviews::default(),
+                review_head: None,
+                review_deadline: None,
                 next_check_at: Some(Utc::now() - ChronoDuration::seconds(1)),
             }),
         }
@@ -2912,7 +2992,9 @@ mod tests {
         let (temp, repo, _remote) = seed_repository();
         let mut settings = settings_for(&repo, &temp.path().join("state"));
         pull_request_settings(&mut settings);
-        let channel = Arc::new(ScriptedPullRequests::new(Vec::new()));
+        let channel = Arc::new(ScriptedPullRequests::new(PullRequestReview::Pending {
+            head: "current".into(),
+        }));
         let supervisor = supervisor_with_pull_requests(settings, channel.clone());
 
         supervisor
@@ -2972,15 +3054,12 @@ mod tests {
         let (temp, repo, _remote) = seed_repository();
         let mut settings = settings_for(&repo, &temp.path().join("state"));
         pull_request_settings(&mut settings);
-        let channel = Arc::new(
-            ScriptedPullRequests::new(vec![ScriptedPullRequests::changes_requested(1)])
-                .with_comments(vec![ReviewCommentPayload {
-                    id: Some(10),
-                    body: Some("the flag is read twice".into()),
-                    path: Some("src/lib.rs".into()),
-                    line: Some(12),
-                }]),
-        );
+        let channel = Arc::new(ScriptedPullRequests::new(
+            PullRequestReview::ChangesRequested {
+                head: "reviewed-head".into(),
+                findings: vec!["src/lib.rs:12: the flag is read twice".into()],
+            },
+        ));
         let supervisor = supervisor_with_pull_requests(settings, channel.clone());
 
         supervisor
@@ -3043,11 +3122,7 @@ mod tests {
         let (temp, repo, _remote) = seed_repository();
         let mut settings = settings_for(&repo, &temp.path().join("state"));
         pull_request_settings(&mut settings);
-        let channel = Arc::new(ScriptedPullRequests::new(vec![ReviewPayload {
-            id: Some(1),
-            state: "approved".into(),
-            body: None,
-        }]));
+        let channel = Arc::new(ScriptedPullRequests::new(PullRequestReview::Approved));
         let supervisor = supervisor_with_pull_requests(settings, channel.clone());
 
         supervisor
@@ -3082,6 +3157,11 @@ mod tests {
                 .any(|message| message.text.contains("approved the change")),
             "the person hears that the review passed: {pending:?}"
         );
+        let stored = supervisor.work_item(&work_item.id).unwrap();
+        let pull_request = stored.pull_request.as_ref().unwrap();
+        assert_eq!(pull_request.round, 1);
+        assert_eq!(pull_request.next_check_at, None);
+        assert!(!stored.is_live());
     }
 
     #[tokio::test]
@@ -3089,11 +3169,9 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let mut settings = settings_for(&temp.path().join("checkout"), &temp.path().join("state"));
         pull_request_settings(&mut settings);
-        let channel = Arc::new(ScriptedPullRequests::new(vec![ReviewPayload {
-            id: Some(1),
-            state: "commented".into(),
-            body: None,
-        }]));
+        let channel = Arc::new(ScriptedPullRequests::new(PullRequestReview::Pending {
+            head: "current".into(),
+        }));
         let supervisor = supervisor_with_pull_requests(settings, channel.clone());
         let work_item = work_item_waiting_for_a_review();
         supervisor
@@ -3136,11 +3214,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let mut settings = settings_for(&temp.path().join("checkout"), &temp.path().join("state"));
         pull_request_settings(&mut settings);
-        let channel = Arc::new(ScriptedPullRequests::new(vec![ReviewPayload {
-            id: Some(1),
-            state: "approved".into(),
-            body: None,
-        }]));
+        let channel = Arc::new(ScriptedPullRequests::new(PullRequestReview::Approved));
         let supervisor = supervisor_with_pull_requests(settings, channel.clone());
         let work_item = work_item_waiting_for_a_review();
         supervisor
@@ -3178,179 +3252,160 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_findings_of_a_round_are_not_handed_to_the_next_round() {
+    async fn a_change_request_is_retried_on_the_same_head_after_the_worker_fails() {
         let temp = tempfile::tempdir().unwrap();
         let mut settings = settings_for(&temp.path().join("checkout"), &temp.path().join("state"));
         pull_request_settings(&mut settings);
-        let channel = Arc::new(
-            ScriptedPullRequests::new(vec![ScriptedPullRequests::changes_requested(1)])
-                .with_comments(vec![ReviewCommentPayload {
-                    id: Some(10),
-                    body: Some("the flag is read twice".into()),
-                    path: Some("src/lib.rs".into()),
-                    line: Some(12),
-                }]),
-        );
-        let supervisor = supervisor_with_pull_requests(settings, channel.clone());
+        let channel = Arc::new(ScriptedPullRequests::new(
+            PullRequestReview::ChangesRequested {
+                head: "reviewed-head".into(),
+                findings: vec!["Fix startup".into()],
+            },
+        ));
+        let supervisor = supervisor_with_pull_requests(settings, channel);
         let work_item = work_item_waiting_for_a_review_that_may_write();
+        supervisor.repo.work_item_save(&work_item).unwrap();
+
+        assert_eq!(supervisor.check_reviews().await.unwrap(), 1);
+        make_review_due(&supervisor, &work_item.id);
+        assert_eq!(supervisor.check_reviews().await.unwrap(), 0);
+
+        let (_, delegation) = supervisor.operator.take().unwrap();
         supervisor
-            .repo
-            .work_item_save(&work_item)
-            .expect("the work item is stored");
-
-        assert_eq!(
-            supervisor
-                .check_reviews()
-                .await
-                .expect("the review is read"),
-            1,
-            "the review was read"
-        );
-
-        let stored = supervisor
-            .repo
-            .work_item_get(&work_item.id)
-            .expect("the work item is stored")
-            .expect("a work item");
-        let pull_request = stored.pull_request.expect("the pull request is recorded");
-        assert_eq!(
-            pull_request.round, 2,
-            "the findings of the review run the implementation again"
-        );
-        assert_eq!(
-            pull_request.findings,
-            vec!["src/lib.rs:12: the flag is read twice".to_string()],
-            "the findings wait for the next run"
-        );
-        assert_eq!(
-            pull_request.seen.review_ids,
-            vec![1],
-            "the review that was read is remembered: {:?}",
-            pull_request.seen
-        );
-        assert_eq!(
-            pull_request.seen.comment_ids,
-            vec![10],
-            "the comment that was read is remembered: {:?}",
-            pull_request.seen
-        );
-        let delegations = stored.delegations.len();
-
-        // GitHub reports the same review again. It is not a new task, so the implementation
-        // does not run a third time for the findings of the first round.
-        let mut stored = supervisor
-            .repo
-            .work_item_get(&work_item.id)
-            .expect("the work item is stored")
-            .expect("a work item");
-        if let Some(pull_request) = stored.pull_request.as_mut() {
-            pull_request.next_check_at = Some(Utc::now() - ChronoDuration::seconds(1));
-        }
+            .pipeline()
+            .delegation_started(&work_item.id, &delegation.id)
+            .unwrap();
         supervisor
-            .repo
-            .work_item_save(&stored)
-            .expect("the work item is stored");
+            .pipeline()
+            .report(
+                &work_item.id,
+                &DelegationReport {
+                    state: RunState::Failed,
+                    ..DelegationReport::default()
+                },
+            )
+            .unwrap();
+        supervisor.operator.finished(&work_item.id);
 
-        assert_eq!(
-            supervisor
-                .check_reviews()
-                .await
-                .expect("the review is read again"),
-            1,
-            "the pull request is read again"
-        );
+        assert_eq!(supervisor.check_reviews().await.unwrap(), 1);
+        let (queued, _) = supervisor.operator.take().unwrap();
+        let pull_request = queued.pull_request.unwrap();
+        assert_eq!(pull_request.round, 3);
+        assert_eq!(pull_request.findings, ["Fix startup"]);
+        supervisor.operator.finished(&work_item.id);
+        make_review_due(&supervisor, &work_item.id);
+        assert_eq!(supervisor.check_reviews().await.unwrap(), 1);
+        let stored = supervisor.work_item(&work_item.id).unwrap();
+        assert_eq!(stored.ended.unwrap().outcome, WorkItemOutcome::Stopped);
+        assert_eq!(stored.pull_request.unwrap().next_check_at, None);
+    }
 
-        let stored = supervisor
-            .repo
-            .work_item_get(&work_item.id)
-            .expect("the work item is stored")
-            .expect("a work item");
-        let pull_request = stored.pull_request.expect("the pull request is recorded");
-        assert_eq!(
-            pull_request.round, 2,
-            "the findings of the round that was handled do not run the implementation again"
-        );
-        assert_eq!(
-            stored.delegations.len(),
-            delegations,
-            "no new delegation is started for the same findings"
-        );
-        assert_eq!(
-            pull_request.review.as_deref(),
-            Some("changes_requested"),
-            "the review that was read is still the latest one"
-        );
+    fn make_review_due(supervisor: &Supervisor, work_item_id: &str) {
+        let mut work_item = supervisor.work_item(work_item_id).unwrap();
+        work_item.pull_request.as_mut().unwrap().next_check_at =
+            Some(Utc::now() - ChronoDuration::seconds(1));
+        supervisor.repo.work_item_save(&work_item).unwrap();
     }
 
     #[tokio::test]
-    async fn a_review_that_comes_after_a_round_runs_the_implementation_again() {
+    async fn terminal_pull_request_states_stop_polling_and_finish_the_work_item() {
+        for (review, state, outcome) in [
+            (PullRequestReview::Merged, "merged", WorkItemOutcome::Merged),
+            (PullRequestReview::Closed, "closed", WorkItemOutcome::Closed),
+            (
+                PullRequestReview::NotRequested,
+                "review_not_requested",
+                WorkItemOutcome::Stopped,
+            ),
+            (
+                PullRequestReview::Pending {
+                    head: "current".into(),
+                },
+                "review_timed_out",
+                WorkItemOutcome::Stopped,
+            ),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let mut settings =
+                settings_for(&temp.path().join("checkout"), &temp.path().join("state"));
+            pull_request_settings(&mut settings);
+            let channel = Arc::new(ScriptedPullRequests::new(review));
+            let supervisor = supervisor_with_pull_requests(settings, channel);
+            let mut work_item = work_item_waiting_for_a_review();
+            work_item.pull_request.as_mut().unwrap().review_deadline = Some(Utc::now());
+            supervisor.repo.work_item_save(&work_item).unwrap();
+
+            assert_eq!(supervisor.check_reviews().await.unwrap(), 1);
+            let stored = supervisor.work_item(&work_item.id).unwrap();
+            let pull_request = stored.pull_request.unwrap();
+            assert_eq!(pull_request.review.as_deref(), Some(state));
+            assert_eq!(pull_request.next_check_at, None);
+            assert_eq!(stored.ended.unwrap().outcome, outcome);
+            assert_eq!(supervisor.check_reviews().await.unwrap(), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_installation_without_a_reviewer_opens_a_pull_request_without_polling() {
         let temp = tempfile::tempdir().unwrap();
         let mut settings = settings_for(&temp.path().join("checkout"), &temp.path().join("state"));
         pull_request_settings(&mut settings);
-        let channel = Arc::new(
-            ScriptedPullRequests::new(vec![ScriptedPullRequests::changes_requested(1)])
-                .with_comments(vec![ReviewCommentPayload {
-                    id: Some(10),
-                    body: Some("the flag is read twice".into()),
-                    path: Some("src/lib.rs".into()),
-                    line: Some(12),
-                }]),
-        );
+        settings.github.pull_request.reviewer.clear();
+        let channel = Arc::new(ScriptedPullRequests::new(PullRequestReview::Pending {
+            head: "current".into(),
+        }));
         let supervisor = supervisor_with_pull_requests(settings, channel.clone());
-        let work_item = work_item_waiting_for_a_review_that_may_write();
-        supervisor
-            .repo
-            .work_item_save(&work_item)
-            .expect("the work item is stored");
+        let mut work_item = work_item_waiting_for_a_review();
+        work_item.pull_request = None;
+        supervisor.repo.work_item_save(&work_item).unwrap();
 
-        supervisor
-            .check_reviews()
+        let opened = supervisor
+            .publish_pull_request(
+                &work_item,
+                "pc-mate/fix-startup",
+                "new-head",
+                true,
+                &ReviewResult::default(),
+            )
             .await
-            .expect("the review is read");
+            .unwrap();
+        assert_eq!(opened.next_check_at, None);
+        assert!(channel.requested.lock().unwrap().is_empty());
+        assert_eq!(supervisor.check_reviews().await.unwrap(), 0);
+    }
 
-        // The reviewer comes back with a review of its own.
-        channel.reviews.lock().unwrap().push(ReviewPayload {
-            id: Some(2),
-            state: "changes_requested".into(),
-            body: Some("the error is swallowed".into()),
-        });
+    #[tokio::test]
+    async fn pushing_a_new_commit_re_requests_review_without_reusing_findings() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut settings = settings_for(&temp.path().join("checkout"), &temp.path().join("state"));
+        pull_request_settings(&mut settings);
+        let channel = Arc::new(ScriptedPullRequests::new(PullRequestReview::Pending {
+            head: "new-head".into(),
+        }));
+        let supervisor = supervisor_with_pull_requests(settings, channel.clone());
+        let mut work_item = work_item_waiting_for_a_review_that_may_write();
+        let pull_request = work_item.pull_request.as_mut().unwrap();
+        pull_request.review = Some("changes_requested".into());
+        pull_request.review_head = Some("reviewed-head".into());
+        pull_request.findings = vec!["Fix startup".into()];
+        supervisor.repo.work_item_save(&work_item).unwrap();
 
-        let mut stored = supervisor
-            .repo
-            .work_item_get(&work_item.id)
-            .expect("the work item is stored")
-            .expect("a work item");
-        if let Some(pull_request) = stored.pull_request.as_mut() {
-            pull_request.next_check_at = Some(Utc::now() - ChronoDuration::seconds(1));
-        }
-        supervisor
-            .repo
-            .work_item_save(&stored)
-            .expect("the work item is stored");
-
+        let updated = supervisor
+            .publish_pull_request(
+                &work_item,
+                "pc-mate/fix-startup",
+                "new-head",
+                true,
+                &ReviewResult::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(updated.number, 7);
+        assert!(updated.findings.is_empty());
+        assert!(updated.next_check_at.is_some());
         assert_eq!(
-            supervisor
-                .check_reviews()
-                .await
-                .expect("the review is read"),
-            1,
-            "the pull request is read again"
-        );
-
-        let stored = supervisor
-            .repo
-            .work_item_get(&work_item.id)
-            .expect("the work item is stored")
-            .expect("a work item");
-        let pull_request = stored.pull_request.expect("the pull request is recorded");
-        assert_eq!(
-            pull_request.round, 3,
-            "the findings of the new review run the implementation again"
-        );
-        assert_eq!(
-            pull_request.findings,
-            vec!["the error is swallowed".to_string()],
-            "only the findings of the new review are handed to the run"
+            *channel.requested.lock().unwrap(),
+            [(7, vec!["reviewer-bot".to_string()])]
         );
     }
 
@@ -3402,7 +3457,8 @@ mod tests {
                 round: 1,
                 findings: vec!["src/lib.rs:12: the flag is read twice".into()],
                 review: Some("changes_requested".into()),
-                seen: SeenReviews::default(),
+                review_head: None,
+                review_deadline: None,
                 next_check_at: None,
             }),
         };
