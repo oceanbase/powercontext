@@ -26,7 +26,8 @@ fresh installation responds to nothing and writes nothing.
 
 - Evidence is read from one public PowerContext Scope through
   `POST /v1/context/prepare`; GitHub issues are read through the public API.
-  pc-mate never creates, comments on or updates a GitHub issue, PR or label.
+  GitHub issue, comment and label writes require maintainer approval. PR
+  creation and review invitations use `github.pullRequest`.
 - pc-mate keeps its own memory in PowerContext, not in a file of its own. A
   lesson from an implementation is written with `POST /v1/memory/remember`, and
   the prompts read it back with `POST /v1/memory/search`. The memory Scope is
@@ -146,9 +147,10 @@ fresh installation responds to nothing and writes nothing.
     authorization, because a pull request that waits for a second person is not
     the automation this is.
 18. Every `github.pullRequest.reviewPollSeconds` the supervisor checks reviews
-    on the current PR commit. Effective feedback from invited and uninvited
-    reviewers can start another implementation round on the same branch. A new
-    push invites the configured reviewers to review the new commit.
+    on the current PR commit. It checks feedback from uninvited reviewers in
+    a detached read-only worktree before offering verified findings to the
+    implementation agent. A push to an active or previously approved PR
+    invites the configured reviewers to review the new commit.
 19. Once the approval condition is met and the current feedback is handled,
     the supervisor ends polling and notifies the requester.
 
@@ -168,7 +170,7 @@ flowchart TD
     subgraph sup["Supervisor — decides; never edits code"]
         IN["3. Ingress + dedupe"]
         Q["3. Per-thread queue"]
-        AS["5. Assessment<br/>four-way intent + authority"]
+        AS["5. Assessment<br/>intent + authority"]
         OUT["6, 10. Response mailbox"]
         TK["6. WorkItem + case"]
         ASG["6, 12. Delegation"]
@@ -239,7 +241,7 @@ flowchart LR
 
     subgraph sup["Supervisor — decides; never edits code"]
         IN["1. receive + dedupe + queue"]
-        AS["1. quiet window + assess<br/>four-way intent + authority"]
+        AS["1. quiet window + assess<br/>intent + authority"]
         TK["2. Work item + delegation + case"]
         CASE["8. case state<br/>open → investigating<br/>→ waiting_reporter → resolved"]
         REP["5. controller report"]
@@ -319,7 +321,7 @@ flowchart LR
 
 | Phase | Flow steps | Module |
 | --- | --- | --- |
-| 1 | 1-5 | Sources into the supervisor; dedupe, queue, quiet window, four-way intent and authority |
+| 1 | 1-5 | Sources into the supervisor, dedupe, queue, quiet window, intent and authority |
 | 2 | 6 | WorkItem and delegation handed to the agent |
 | 3 | 7 | Read-only stage in the shared checkout |
 | 4 | 8 | Write stage in the case's own worktree |
@@ -430,7 +432,7 @@ Useful inspection commands:
 ./pc-mate/target/release/pc-mate worktree remove <case-id>
 ```
 
-Manual `triage` is the dry run of the first step: it runs the four-way intent
+Manual `triage` is the dry run of the first step: it runs the configured intent
 analysis on one message and prints the verdict. It opens no work item, sends no
 message, queues no external write and changes nothing in the repository.
 
@@ -561,8 +563,13 @@ ends at a pull request instead:
 - To open the pull request as a GitHub user instead, set `submitter` to that
   login and point `submitterTokenEnv` at an environment variable that holds the
   user's token with permission to create pull requests on the target
-  repository. pc-mate reads the token from its own environment. The earlier
-  Git push is authenticated by Git, not by this token.
+  repository. pc-mate reads the token from its own environment and uses it for
+  PR metadata, review and inline-comment reads, including with `writeMode: off`.
+  When the PR is opened as the App bot, those reads use the installation token.
+  GitHub.com generally allows 5,000 REST requests per hour for an authenticated
+  user, shared with that user's other API clients. When a response gives a
+  reset time or retry delay, polling honors it. Git authenticates the branch
+  push separately.
 - Set `github.pullRequest.reviewers` to a YAML list of GitHub logins, for
   example `[alice, bob]`. Each account must differ from the submitter.
   Existing `reviewer: alice` settings load as a one-account list. pc-mate
@@ -573,16 +580,22 @@ ends at a pull request instead:
   the body of an effective `CHANGES_REQUESTED` review and the inline comments
   on effective `CHANGES_REQUESTED` and `COMMENTED` reviews, including those
   from outside the invitation list. A later approval or dismissal supersedes
-  that reviewer's earlier feedback. The agent verifies each finding against the
-  code and the work item's authorized scope.
-- Feedback takes precedence over approval. With an invitation list, each
-  configured account must approve the current commit. With an empty list,
+  that reviewer's earlier feedback. The next successful poll drops findings
+  that are no longer active, even when the PR head stays the same.
+- A background read-only agent checks feedback from outside the invitation
+  list against the reviewed commit and the original task. Verified findings
+  can start implementation within the existing work item's authority and
+  round budget. The supervisor waits for verification before applying approval.
+  With an invitation list, each configured account must approve the current
+  commit. With an empty list,
   pc-mate skips invitations and accepts an approval from any reviewer.
   Inline comments attached to an approval are relayed as advice with the
   approval notice.
-- Another implementation round uses the same branch. A new push invites the
-  configured reviewers again. A failed or no-change run can retry within
-  `github.pullRequest.maxReviewRounds`. Polling ends on approval, closure,
+- Another implementation round uses the same branch. A new push to an active
+  or previously approved PR invites the configured reviewers again. This
+  includes commits pushed by a scheduled `followupAfterSeconds` run.
+  A failed or no-change run can retry within `github.pullRequest.maxReviewRounds`.
+  Polling ends on approval, closure,
   merge, exhaustion of the round budget, or the 24-hour review deadline.
 - The pull request is not a pending action. The issue and comment writes wait
   for a maintainer in `feishu.approvalChat`; the pull request does not, because
@@ -614,7 +627,7 @@ A green job means these held on that runner:
 - `tests/command_smoke.rs` runs the built binary: `init` writes
   `settings.yaml`, `state.db`, the readable mirrors and the schema, and
   `status --json` reports empty collections instead of failing.
-- Unit tests cover message parsing and dedupe, the four-way intent parse
+- Unit tests cover message parsing and dedupe, parsing the configured intents
   (including a fenced verdict), authority and mode gating, single delivery
   from the mailbox, the outcome-file parser, and worktree
   create/commit/patch/push/remove against throwaway local repositories.

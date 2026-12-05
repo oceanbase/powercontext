@@ -80,9 +80,22 @@ pub struct OpenedPullRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PullRequestReview {
-    Pending { head: String },
-    Approved { notes: Vec<String> },
-    ChangesRequested { head: String, findings: Vec<String> },
+    Pending {
+        head: String,
+    },
+    Approved {
+        head: String,
+        notes: Vec<String>,
+    },
+    ChangesRequested {
+        head: String,
+        findings: Vec<String>,
+    },
+    CommunityFeedback {
+        head: String,
+        findings: Vec<String>,
+        otherwise: Box<PullRequestReview>,
+    },
     Closed,
     Merged,
 }
@@ -666,7 +679,7 @@ impl GithubSource {
         let repository = self.config.repository.trim();
         let endpoint = format!("/repos/{repository}/pulls/{number}");
         let pull_request: PullRequestReviewPayload = self
-            .get_json(&endpoint)
+            .get_pull_request_json(&endpoint)
             .await
             .with_context(|| format!("read pull request #{number}"))?;
         if pull_request.merged {
@@ -711,25 +724,34 @@ impl GithubSource {
                     comments_by_review.entry(id).or_default().push(comment);
                 }
             }
-            let findings: Vec<String> = feedback
-                .iter()
-                .flat_map(|review| {
-                    review_findings(
-                        review,
-                        comments_by_review
-                            .get(&review.id)
-                            .map_or(&[], Vec::as_slice),
-                    )
-                })
-                .collect();
-            if !findings.is_empty()
-                || feedback
-                    .iter()
-                    .any(|review| review.state == "CHANGES_REQUESTED")
-            {
-                return Ok(PullRequestReview::ChangesRequested { head, findings });
+            let mut invited_findings = Vec::new();
+            let mut community_findings = Vec::new();
+            let mut invited_change_request = false;
+            for review in feedback {
+                let invited = review.user.as_ref().is_some_and(|author| {
+                    reviewers
+                        .iter()
+                        .any(|login| login.trim().eq_ignore_ascii_case(&author.login))
+                });
+                let findings = review_findings(
+                    review,
+                    comments_by_review
+                        .get(&review.id)
+                        .map_or(&[], Vec::as_slice),
+                );
+                if invited {
+                    invited_change_request |= review.state == "CHANGES_REQUESTED";
+                    invited_findings.extend(findings);
+                } else {
+                    community_findings.extend(findings);
+                }
             }
-            if approved {
+            let otherwise = if invited_change_request || !invited_findings.is_empty() {
+                PullRequestReview::ChangesRequested {
+                    head: head.clone(),
+                    findings: invited_findings,
+                }
+            } else if approved {
                 let notes = current
                     .iter()
                     .filter(|review| review.state == "APPROVED")
@@ -737,8 +759,21 @@ impl GithubSource {
                     .flatten()
                     .filter_map(format_review_comment)
                     .collect();
-                return Ok(PullRequestReview::Approved { notes });
+                PullRequestReview::Approved {
+                    head: head.clone(),
+                    notes,
+                }
+            } else {
+                PullRequestReview::Pending { head: head.clone() }
+            };
+            if community_findings.is_empty() {
+                return Ok(otherwise);
             }
+            return Ok(PullRequestReview::CommunityFeedback {
+                head,
+                findings: community_findings,
+                otherwise: Box::new(otherwise),
+            });
         }
         Ok(PullRequestReview::Pending { head })
     }
@@ -750,7 +785,7 @@ impl GithubSource {
         let mut items = Vec::new();
         for page in 1.. {
             let batch: Vec<T> = self
-                .get_json(&format!("{endpoint}?per_page=100&page={page}"))
+                .get_pull_request_json(&format!("{endpoint}?per_page=100&page={page}"))
                 .await?;
             let last_page = batch.len() < 100;
             items.extend(batch);
@@ -769,7 +804,7 @@ impl GithubSource {
         }
         let repository = self.config.repository.trim();
         let payload: RepositoryPayload = self
-            .get_json(&format!("/repos/{repository}"))
+            .get_pull_request_json(&format!("/repos/{repository}"))
             .await
             .with_context(|| format!("read the default branch of {repository}"))?;
         Ok(payload.default_branch)
@@ -791,6 +826,18 @@ impl GithubSource {
     }
 
     async fn get_json<T: for<'de> Deserialize<'de>>(&self, path: &str) -> Result<T> {
+        self.read_json(path, false).await
+    }
+
+    async fn get_pull_request_json<T: for<'de> Deserialize<'de>>(&self, path: &str) -> Result<T> {
+        self.read_json(path, true).await
+    }
+
+    async fn read_json<T: for<'de> Deserialize<'de>>(
+        &self,
+        path: &str,
+        pull_request: bool,
+    ) -> Result<T> {
         if let Some(until) = *self.read_after.lock().await {
             anyhow::ensure!(Utc::now() >= until, "GitHub read budget resets at {until}");
         }
@@ -799,7 +846,16 @@ impl GithubSource {
             .get(format!("{}{path}", self.api_base))
             .header("Accept", "application/vnd.github+json")
             .header("X-GitHub-Api-Version", "2022-11-28");
-        if matches!(self.config.write_mode, GithubWriteMode::Approved) {
+        if pull_request
+            && !self
+                .config
+                .pull_request
+                .submitter_token_env
+                .trim()
+                .is_empty()
+        {
+            request = request.bearer_auth(self.pull_request_token().await?);
+        } else if matches!(self.config.write_mode, GithubWriteMode::Approved) {
             let token = self.installation_token().await?;
             request = request.bearer_auth(token);
         }
@@ -1448,6 +1504,7 @@ mod tests {
         reviewers: &[String],
         reviews: serde_json::Value,
         comments: Option<serde_json::Value>,
+        authenticated: bool,
     ) -> PullRequestReview {
         use std::io::{BufRead, BufReader, Write};
         use std::net::TcpListener;
@@ -1474,12 +1531,17 @@ mod tests {
                 let mut line = String::new();
                 reader.read_line(&mut line).unwrap();
                 assert!(line.contains(path), "{line}");
+                let mut authorized = false;
                 loop {
                     line.clear();
                     if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
                         break;
                     }
+                    authorized |= line
+                        .trim()
+                        .eq_ignore_ascii_case("authorization: Bearer test-token");
                 }
+                assert_eq!(authorized, authenticated, "{path}");
                 let body = payload.to_string();
                 write!(
                     socket,
@@ -1492,11 +1554,44 @@ mod tests {
         let source = GithubSource::new(GithubConfig {
             api_base,
             repository: "oceanbase/powercontext".into(),
+            pull_request: crate::config::PullRequestConfig {
+                submitter_token_env: if authenticated {
+                    "PC_MATE_TEST_REVIEW_TOKEN".into()
+                } else {
+                    String::new()
+                },
+                ..crate::config::PullRequestConfig::default()
+            },
             ..GithubConfig::default()
         });
         let result = source.pull_request_review(7, reviewers).await.unwrap();
         server.join().unwrap();
         result
+    }
+
+    #[tokio::test]
+    async fn public_pr_polling_uses_the_submitter_token_with_issue_writes_off() {
+        let token_env = "PC_MATE_TEST_REVIEW_TOKEN";
+        std::env::set_var(token_env, "test-token");
+        let reviews = serde_json::json!([{
+            "id": 1, "user": {"login": "reviewer"}, "state": "APPROVED",
+            "commit_id": "current", "submitted_at": "2026-12-05T01:01:00Z"
+        }]);
+        let result = poll_review_fixture(
+            &["reviewer".into()],
+            reviews,
+            Some(serde_json::json!([])),
+            true,
+        )
+        .await;
+        std::env::remove_var(token_env);
+        assert_eq!(
+            result,
+            PullRequestReview::Approved {
+                head: "current".into(),
+                notes: vec![]
+            }
+        );
     }
 
     #[tokio::test]
@@ -1512,15 +1607,16 @@ mod tests {
             {"pull_request_review_id": 2, "body": "Optional follow-up"}
         ]);
         assert_eq!(
-            poll_review_fixture(&["reviewer".into()], reviews, Some(comments)).await,
+            poll_review_fixture(&["reviewer".into()], reviews, Some(comments), false).await,
             PullRequestReview::Approved {
+                head: "current".into(),
                 notes: vec!["Optional follow-up".into()]
             }
         );
     }
 
     #[tokio::test]
-    async fn an_uninvited_reviewers_inline_comment_takes_precedence_over_approval() {
+    async fn feedback_from_uninvited_reviewers_is_returned_for_verification() {
         let reviews = serde_json::json!([
             {"id": 1, "user": {"login": "reviewer"}, "state": "APPROVED",
              "commit_id": "current", "submitted_at": "2026-12-05T01:01:00Z"},
@@ -1540,13 +1636,18 @@ mod tests {
         ]);
         for reviewers in [vec!["reviewer".into()], Vec::new()] {
             assert_eq!(
-                poll_review_fixture(&reviewers, reviews.clone(), Some(comments.clone())).await,
-                PullRequestReview::ChangesRequested {
+                poll_review_fixture(&reviewers, reviews.clone(), Some(comments.clone()), false)
+                    .await,
+                PullRequestReview::CommunityFeedback {
                     head: "current".into(),
                     findings: vec![
                         "src/lib.rs:12: Handle the empty input".into(),
                         "Check the error".into()
                     ],
+                    otherwise: Box::new(PullRequestReview::Approved {
+                        head: "current".into(),
+                        notes: vec!["src/lib.rs:7: Optional note".into()],
+                    }),
                 }
             );
         }
@@ -1569,14 +1670,23 @@ mod tests {
             ),
             (
                 vec!["Alice".into(), "outside".into()],
-                PullRequestReview::Approved { notes: vec![] },
+                PullRequestReview::Approved {
+                    head: "current".into(),
+                    notes: vec![],
+                },
             ),
-            (Vec::new(), PullRequestReview::Approved { notes: vec![] }),
+            (
+                Vec::new(),
+                PullRequestReview::Approved {
+                    head: "current".into(),
+                    notes: vec![],
+                },
+            ),
         ] {
             let comments = matches!(expected, PullRequestReview::Approved { .. })
                 .then_some(serde_json::json!([]));
             assert_eq!(
-                poll_review_fixture(&reviewers, reviews.clone(), comments).await,
+                poll_review_fixture(&reviewers, reviews.clone(), comments, false).await,
                 expected
             );
         }

@@ -764,6 +764,8 @@ pub struct PullRequestState {
     pub review_head: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_deadline: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dismissed_community_feedback: Option<String>,
     /// When the review is looked at again.
     ///
     /// `None` ends automatic review polling.

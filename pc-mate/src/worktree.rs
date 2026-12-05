@@ -145,6 +145,47 @@ pub fn list(state_dir: &Path) -> Result<Vec<WorktreeRecord>> {
     Ok(records)
 }
 
+pub(crate) async fn inspect_commit<T, F>(
+    checkout: &Path,
+    state_dir: &Path,
+    case_id: &str,
+    head: &str,
+    inspect: impl FnOnce(PathBuf) -> F,
+) -> Result<T>
+where
+    F: std::future::Future<Output = Result<T>>,
+{
+    validate_case_id(case_id)?;
+    anyhow::ensure!(
+        matches!(head.len(), 40 | 64) && head.bytes().all(|byte| byte.is_ascii_hexdigit()),
+        "invalid reviewed commit"
+    );
+    let root = state_dir.join("review");
+    std::fs::create_dir_all(&root).context("create the review snapshot directory")?;
+    let directory = root.join(format!(
+        "{case_id}-{}-{}",
+        std::process::id(),
+        Utc::now()
+            .timestamp_nanos_opt()
+            .context("read snapshot timestamp")?
+    ));
+    let path = directory.to_string_lossy().into_owned();
+    git_checked(
+        checkout,
+        &[
+            "worktree".into(),
+            "add".into(),
+            "--detach".into(),
+            path.clone(),
+            head.into(),
+        ],
+    )
+    .await?;
+    let result = inspect(directory).await;
+    git_checked(checkout, &["worktree".into(), "remove".into(), path]).await?;
+    result
+}
+
 /// Create or reuse the case's worktree.
 ///
 /// A record whose directory still exists is reused, so a redelivery continues on the same branch
