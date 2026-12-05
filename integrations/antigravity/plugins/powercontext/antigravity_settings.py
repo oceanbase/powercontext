@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import ipaddress
 import json
 import os
@@ -209,15 +210,28 @@ def _native_plugin_settings() -> dict[str, object]:
         return {}
 
 
-def _server_url_from_mcp_configuration() -> str | None:
+def configured_mcp_server_url() -> str | None:
+    """Return the normalized Server base URL configured in mcp_config.json, or raise if invalid."""
+
+    if not _MCP_CONFIGURATION_PATH.exists():
+        return None
     try:
         data = json.loads(_MCP_CONFIGURATION_PATH.read_text(encoding="utf-8"))
-        entry = (data.get("mcpServers") or {}).get("powercontext") or {}
-        raw = entry.get("url") or entry.get("serverUrl")
-        if isinstance(raw, str) and raw.strip():
-            return _http_base_url(raw, allow_insecure_http=True)
-    except (OSError, ValueError, TypeError):
-        return None
+    except (OSError, ValueError) as error:
+        raise ValueError("Antigravity mcp_config.json could not be read") from error  # noqa: TRY003
+    if not isinstance(data, dict):
+        raise ValueError("Antigravity mcp_config.json must be a JSON object")  # noqa: TRY003, TRY004
+    servers = data.get("mcpServers")
+    entry = servers.get("powercontext") if isinstance(servers, dict) else None
+    raw = (entry.get("url") or entry.get("serverUrl")) if isinstance(entry, dict) else None
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError("Antigravity mcp_config.json is missing mcpServers.powercontext.url")  # noqa: TRY003
+    return _http_base_url(raw, allow_insecure_http=True)
+
+
+def _server_url_from_mcp_configuration() -> str | None:
+    with contextlib.suppress(ValueError):
+        return configured_mcp_server_url()
     return None
 
 
@@ -360,5 +374,6 @@ __all__ = [
     "PRE_TOOL_USE_HOST_TIMEOUT_SECONDS",
     "AntigravityPluginSettings",
     "BootstrapHandoff",
+    "configured_mcp_server_url",
     "host_bounded_http_budget",
 ]

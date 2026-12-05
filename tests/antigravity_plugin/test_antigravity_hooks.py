@@ -460,6 +460,10 @@ def test_stdlib_recorded_payloads_characterization_and_prompt_recall_switch(tmp_
 
     requests: list[tuple[str, dict[str, object]]] = []
     server, thread = _start_scripted_server(requests)
+    mcp_cfg_path = plugin_copy / "mcp_config.json"
+    mcp_cfg = json.loads(mcp_cfg_path.read_text(encoding="utf-8"))
+    mcp_cfg["mcpServers"]["powercontext"]["url"] = f"http://127.0.0.1:{server.server_port}/mcp/"
+    mcp_cfg_path.write_text(json.dumps(mcp_cfg), encoding="utf-8")
     env = {
         key: value
         for key, value in os.environ.items()
@@ -1685,6 +1689,184 @@ def test_wakeup_does_not_recapture_prompt_with_trailing_blank_lines(tmp_path: Pa
         assert json.loads(wakeup.stdout) == {}
         captured_contents = [body["content"] for path, body in requests if path == "/v1/sources/content"]
         assert captured_contents == ["归档项目\n\n\n清理旧记忆"]
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+
+
+def test_replacing_recognized_dev_symlink_preserves_capture_and_recall_opt_outs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from powercontext.cli.antigravity import AntigravityInstaller, antigravity_plugin_dir
+    from powercontext.cli.installation import PluginSource
+    from powercontext.cli.transport import SetupTransport
+
+    repo_root = Path(__file__).resolve().parents[2]
+    monkeypatch.setenv("ANTIGRAVITY_CONFIG_DIR", str(tmp_path / "agy-cfg"))
+    monkeypatch.setenv("POWERCONTEXT_HOME", str(tmp_path / "pc-home"))
+
+    dev_checkout = tmp_path / "dev-checkout-plugin"
+    shutil.copytree(_PLUGIN_ROOT, dev_checkout, ignore=shutil.ignore_patterns(".venv", "__pycache__", "tests"))
+    (dev_checkout / "powercontext.json").write_text(
+        json.dumps({
+            "server_url": "http://127.0.0.1:8000",
+            "allow_insecure_http": True,
+            "prompt_recall": False,
+            "capture_prompts": False,
+        }),
+        encoding="utf-8",
+    )
+    destination = antigravity_plugin_dir()
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        destination.symlink_to(dev_checkout, target_is_directory=True)
+    except OSError:
+        if os.name == "nt":
+            pytest.skip("symbolic links are unavailable in this Windows environment")
+        raise
+
+    installer = AntigravityInstaller()
+    installer.install(PluginSource(str(repo_root)))
+    assert not destination.is_symlink()
+    installer.configure(
+        SetupTransport(host="antigravity", server_url="http://127.0.0.1:8000", allow_insecure_http=True)
+    )
+    saved = json.loads((destination / "powercontext.json").read_text(encoding="utf-8"))
+    assert saved["prompt_recall"] is False
+    assert saved["capture_prompts"] is False
+
+
+def test_unindexed_fallback_dedup_advances_across_turn_boundaries(tmp_path: Path) -> None:
+    plugin_copy = tmp_path / "plugin"
+    shutil.copytree(_PLUGIN_ROOT, plugin_copy, ignore=shutil.ignore_patterns(".venv", "__pycache__", "tests"))
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+
+    requests: list[tuple[str, dict[str, object]]] = []
+    server, thread = _start_scripted_server(requests)
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(("POWERCONTEXT_", "PYTHONPATH", "VIRTUAL_ENV"))
+    }
+    env.update({
+        "HOME": str(tmp_path),
+        "PLUGIN_DATA": str(tmp_path / "plugin-data"),
+        "POWERCONTEXT_ANTIGRAVITY_SERVER_URL": f"http://127.0.0.1:{server.server_port}",
+        "POWERCONTEXT_ANTIGRAVITY_CAPTURE_PROMPTS": "true",
+    })
+
+    def _run(payload: dict[str, object]) -> dict[str, object]:
+        completed = subprocess.run(
+            [sys.executable, "-S", str(plugin_copy / "hooks/hook.py"), "pre-invocation"],
+            input=json.dumps(payload),
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd=plugin_copy,
+            check=True,
+            timeout=15,
+        )
+        return json.loads(completed.stdout)
+
+    try:
+        # 1. Initial unindexed turn (initialNumSteps=1, invocationNum=0) recalls and captures.
+        out1 = _run({
+            "conversationId": "c-unindexed-turns",
+            "invocationNum": 0,
+            "initialNumSteps": 1,
+            "lastUserInput": "<USER_REQUEST>\ncontinue\n</USER_REQUEST>",
+            "workspacePaths": [workspace.as_uri()],
+        })
+        assert "injectSteps" in out1
+        # Same-turn repeat before model runs still deduplicates.
+        assert (
+            _run({
+                "conversationId": "c-unindexed-turns",
+                "invocationNum": 0,
+                "initialNumSteps": 1,
+                "lastUserInput": "<USER_REQUEST>\ncontinue\n</USER_REQUEST>",
+                "workspacePaths": [workspace.as_uri()],
+            })
+            == {}
+        )
+
+        # 2. Intervening model invocation (invocationNum=1), then later identical prompt at initialNumSteps=4.
+        assert (
+            _run({
+                "conversationId": "c-unindexed-turns",
+                "invocationNum": 1,
+                "initialNumSteps": 2,
+                "lastUserInput": "continue",
+                "workspacePaths": [workspace.as_uri()],
+            })
+            == {}
+        )
+        out2 = _run({
+            "conversationId": "c-unindexed-turns",
+            "invocationNum": 0,
+            "initialNumSteps": 4,
+            "lastUserInput": "<USER_REQUEST>\ncontinue\n</USER_REQUEST>",
+            "workspacePaths": [workspace.as_uri()],
+        })
+        assert "injectSteps" in out2
+        captured_ids = [str(body["source_id"]) for path, body in requests if path == "/v1/sources/content"]
+        assert len(captured_ids) == 2
+        assert captured_ids[0] != captured_ids[1]
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+
+
+def test_pre_tool_use_denies_when_installed_mcp_url_drifts_from_hook_url(tmp_path: Path) -> None:
+    plugin_copy = tmp_path / "plugin"
+    shutil.copytree(_PLUGIN_ROOT, plugin_copy, ignore=shutil.ignore_patterns(".venv", "__pycache__", "tests"))
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+
+    requests: list[tuple[str, dict[str, object]]] = []
+    server, thread = _start_scripted_server(requests)
+    try:
+        (plugin_copy / "powercontext.json").write_text(
+            json.dumps({
+                "server_url": f"http://127.0.0.1:{server.server_port}",
+                "allow_insecure_http": True,
+                "prompt_recall": True,
+                "capture_prompts": True,
+            }),
+            encoding="utf-8",
+        )
+        mcp_cfg_path = plugin_copy / "mcp_config.json"
+        mcp_cfg = json.loads(mcp_cfg_path.read_text(encoding="utf-8"))
+        mcp_cfg["mcpServers"]["powercontext"]["url"] = "http://127.0.0.1:9999/mcp/"
+        mcp_cfg_path.write_text(json.dumps(mcp_cfg), encoding="utf-8")
+
+        env = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith(("POWERCONTEXT_", "PYTHONPATH", "VIRTUAL_ENV"))
+        }
+        env.update({"HOME": str(tmp_path), "PLUGIN_DATA": str(tmp_path / "plugin-data")})
+        recorded = json.loads(_FIXTURES.read_text(encoding="utf-8"))
+        payload = json.loads(json.dumps(recorded["PreToolUseLazySearch"]).replace("$WORKSPACE_URI", workspace.as_uri()))
+
+        completed = subprocess.run(
+            [sys.executable, "-S", str(plugin_copy / "hooks/bind_tools.py")],
+            input=json.dumps(payload),
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd=plugin_copy,
+            check=True,
+            timeout=15,
+        )
+        decision = json.loads(completed.stdout)
+        assert decision["decision"] == "deny"
+        assert "Hook and MCP Server URLs differ" in decision["reason"]
+        assert "overwrite" not in decision
+        assert requests == []
     finally:
         server.shutdown()
         thread.join()

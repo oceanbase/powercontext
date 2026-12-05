@@ -504,7 +504,7 @@ class AntigravityInstaller:
                 )
                 _rewrite_installed_hooks_commands(staged)
                 _, python_cmd = _resolve_hook_python()
-                had_previous = destination.is_dir() and not was_symlink
+                had_previous = destination.is_dir()
                 if had_previous:
                     preserve_installed_guidance(destination, staged)
                     for name in ("powercontext.json", "mcp_config.json"):

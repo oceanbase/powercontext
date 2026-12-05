@@ -66,6 +66,7 @@ try:
     from antigravity_settings import (
         PRE_TOOL_USE_HOST_TIMEOUT_SECONDS,
         AntigravityPluginSettings,
+        configured_mcp_server_url,
         host_bounded_http_budget,
     )
     from powercontext_lifecycle.scope_binding import binding_keys, resolve_scope_id, session_binding_key
@@ -88,6 +89,16 @@ _AUTHORIZATION_DENIED_REASON = (
     "PowerContext authorization denied (HTTP 403) while resolving the current Scope binding: "
     "the configured credential lacks permission."
 )
+_ENDPOINT_DRIFT_REASON = (
+    "PowerContext Hook and MCP Server URLs differ; run powercontext setup antigravity "
+    "or align mcp_config.json with the configured Server URL."
+)
+
+
+class _EndpointDriftError(ValueError):
+    """Raised when the Hook Server URL and mcp_config.json target different endpoints."""
+
+
 _CONTROL_OPERATIONS = frozenset({"set_scope_binding", "clear_scope_binding"})
 _RESOLVE_OPERATIONS = frozenset({"resolve_scope_binding"})
 _HOST_OPERATIONS = frozenset({"create_scope", "get_scope", "list_scopes", "publish_artifact"})
@@ -197,6 +208,8 @@ def _extract_powercontext_call(name: object, args: object) -> tuple[str, dict[st
 
 
 def _denial_reason(error: Exception) -> str:
+    if isinstance(error, _EndpointDriftError):
+        return str(error)
     if isinstance(error, ScopeBindingRejectedError):
         return _AUTHENTICATION_FAILURE_REASON
     if isinstance(error, ScopeBindingStatusError):
@@ -271,6 +284,15 @@ def _bind_operation(
     _rewrite_payload(updated, is_lazy=is_lazy)
 
 
+def _require_aligned_mcp_endpoint(loaded: AntigravityPluginSettings) -> None:
+    try:
+        mcp_url = configured_mcp_server_url()
+    except ValueError as error:
+        raise _EndpointDriftError(_ENDPOINT_DRIFT_REASON) from error
+    if mcp_url is not None and mcp_url != loaded.server_url:
+        raise _EndpointDriftError(_ENDPOINT_DRIFT_REASON)
+
+
 def main(settings: AntigravityPluginSettings | None = None) -> int:
     try:
         payload = json.loads(_read_stdin_utf8())
@@ -291,6 +313,7 @@ def main(settings: AntigravityPluginSettings | None = None) -> int:
             _deny()
             return 0
         loaded = AntigravityPluginSettings.from_environment() if settings is None else settings
+        _require_aligned_mcp_endpoint(loaded)
         _bind_operation(operation, tool_input, is_lazy=is_lazy, cwd=cwd, session_id=session_id, loaded=loaded)
     except Exception as error:
         debug_log("pre-tool-use", "deny", operation=operation, error=str(error))

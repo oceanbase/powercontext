@@ -224,9 +224,31 @@ def _handle_session_start(payload: dict[str, Any], settings: AntigravityPluginSe
     _emit_inject(context=msg)
 
 
+def _unindexed_turn_boundary(payload: dict[str, Any], state: dict[str, Any]) -> str:
+    epoch = int(state.get("unindexed_epoch", 0))
+    raw_steps = payload.get("initialNumSteps")
+    if isinstance(raw_steps, int) and not isinstance(raw_steps, bool) and raw_steps >= 0:
+        return f"s{raw_steps}:e{epoch}"
+    return f"e{epoch}"
+
+
+def _advance_unindexed_turn_if_needed(payload: dict[str, Any]) -> None:
+    if _transcript_path(payload.get("transcriptPath")) is not None:
+        return
+    session_id = resolve_session_id(payload)
+    if session_id is None:
+        return
+    state = _load_state(session_id)
+    if state.get("unindexed_turn_open") is True:
+        state["unindexed_turn_open"] = False
+        state["unindexed_epoch"] = int(state.get("unindexed_epoch", 0)) + 1
+        _save_state(session_id, state)
+
+
 def _handle_pre_invocation(payload: dict[str, Any], settings: AntigravityPluginSettings) -> None:
     invocation_num = payload.get("invocationNum")
-    if isinstance(invocation_num, int) and invocation_num > 0:
+    if isinstance(invocation_num, int) and not isinstance(invocation_num, bool) and invocation_num > 0:
+        _advance_unindexed_turn_if_needed(payload)
         _emit_empty()
         return
 
@@ -255,16 +277,19 @@ def _handle_pre_invocation(payload: dict[str, Any], settings: AntigravityPluginS
 
     state = _load_state(session_id)
     prompt_hash = hashlib.sha256(last_user_input.encode("utf-8")).hexdigest()[:16]
+    unindexed_key = ""
     if turn_step > 0:
         if state.get("last_recalled_step") == turn_step and state.get("last_recalled_hash") == prompt_hash:
             _emit_empty()
             return
         prompt_id = f"{session_id}:{turn_step}"
     else:
-        if state.get("last_unindexed_hash") == prompt_hash:
+        boundary = _unindexed_turn_boundary(payload, state)
+        unindexed_key = f"{boundary}:{prompt_hash}"
+        if state.get("last_unindexed_key") == unindexed_key:
             _emit_empty()
             return
-        prompt_id = f"{session_id}:unindexed:{prompt_hash}"
+        prompt_id = f"{session_id}:unindexed:{boundary}:{prompt_hash}"
 
     event = UserPromptEvent(
         prompt=last_user_input,
@@ -283,8 +308,12 @@ def _handle_pre_invocation(payload: dict[str, Any], settings: AntigravityPluginS
         state["last_recalled_step"] = turn_step
         state["last_recalled_hash"] = prompt_hash
         state.pop("last_unindexed_hash", None)
+        state.pop("last_unindexed_key", None)
+        state.pop("unindexed_turn_open", None)
     else:
-        state["last_unindexed_hash"] = prompt_hash
+        state["last_unindexed_key"] = unindexed_key
+        state["unindexed_turn_open"] = True
+        state.pop("last_unindexed_hash", None)
     _save_state(session_id, state)
 
     ctx = submitted.context if submitted and submitted.context else None
