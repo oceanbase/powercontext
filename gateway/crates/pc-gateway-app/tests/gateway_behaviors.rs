@@ -788,7 +788,7 @@ async fn a_check_rejection_names_core_reason_and_does_not_retry() {
 
     let deadline = std::time::Instant::now() + Duration::from_secs(2);
     loop {
-        let log = std::fs::read_to_string(&gateway.log).unwrap_or_default();
+        let log = std::fs::read_to_string(gateway.files.path().join("stdout.jsonl")).unwrap();
         let recorded = log.lines().any(|line| {
             serde_json::from_str::<Value>(line)
                 .ok()
