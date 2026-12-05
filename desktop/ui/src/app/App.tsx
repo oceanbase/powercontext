@@ -273,14 +273,20 @@ export function App() {
     setPendingConnections((current) => current + (pending ? 1 : -1));
   }
   const receiveState = useCallback(
-    (next: DesktopState) => {
-      if (
-        currentState.current &&
-        next.generation < currentState.current.generation
-      )
-        return false;
+    (next: DesktopState, readError?: unknown) => {
+      const previous = currentState.current;
+      if (previous && next.generation < previous.generation) return false;
       currentState.current = next;
       setDesktop(next);
+      if (next.active && !previous?.active) {
+        setNativeError(null);
+      } else if (
+        readError != null &&
+        !next.active &&
+        next.retryGeneration === undefined
+      ) {
+        setNativeError(readError);
+      }
       if (!previewMode && next.active?.scope) {
         globalThis.localStorage?.setItem(
           "active-connection-id",
@@ -290,6 +296,16 @@ export function App() {
           "active-scope-id",
           next.active.scope.scope_id,
         );
+      } else if (
+        !previewMode &&
+        !next.active &&
+        (previous?.active?.scope ||
+          previous?.retryGeneration !== undefined ||
+          next.retryGeneration !== undefined)
+      ) {
+        // Only native retry can verify the original identity after interruption.
+        globalThis.localStorage?.removeItem("active-connection-id");
+        globalThis.localStorage?.removeItem("active-scope-id");
       }
       if (previewMode && next.active?.connectionId.startsWith("preview-")) {
         setPreviewConnected(true);
@@ -337,7 +353,12 @@ export function App() {
     }
   }
   async function restoreSavedContext(next: DesktopState) {
-    if (next.active?.scope || next.profiles.length === 0) return next;
+    if (
+      next.active?.scope ||
+      next.retryGeneration !== undefined ||
+      next.profiles.length === 0
+    )
+      return next;
     const storedConnectionId = globalThis.localStorage?.getItem(
       "active-connection-id",
     );
@@ -607,6 +628,7 @@ export function App() {
           contextPending={contextPending || quickConnectPending}
           preview={previewMode}
           hideContent={page === "connections" || page === "settings"}
+          onState={receiveState}
           onManageConnections={(profileId) =>
             navigate("connections", { profileId })
           }
@@ -628,7 +650,10 @@ export function App() {
             setNativeError(null);
             void desktopApi
               .selectScope(desktop.active.generation, scope.scope_id)
-              .then(receiveState, setNativeError)
+              .then(receiveState, async (error: unknown) => {
+                setNativeError(error);
+                await refreshConnectionState(receiveState);
+              })
               .finally(() => connectionPending(false));
           }}
           onCreateScope={(trigger) => {
