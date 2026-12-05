@@ -568,9 +568,13 @@ ends at a pull request instead:
   login and point `submitterTokenEnv` at an environment variable that holds the
   user's token with permission to create pull requests on the target
   repository. pc-mate reads the token from its own environment and uses it for
-  PR metadata, review and inline-comment reads, including with `writeMode: off`.
-  Settings validation requires a non-empty value when this variable is named.
-  When the PR is opened as the App bot, those reads use the installation token.
+  PR metadata, review and inline-comment reads, including with `writeMode: off`,
+  and for the issue list the poller reads. An anonymous read is limited to 60
+  requests an hour, which one poll every minute reaches on its own.
+  Settings validation requires a non-empty value when this variable is named,
+  and it is checked at startup even when `github.pullRequest.enabled` is off,
+  because the same credential reads the issues. When the PR is opened as the
+  App bot, those reads use the installation token.
   GitHub.com generally allows 5,000 REST requests per hour for an authenticated
   user, shared with that user's other API clients. When a response gives a
   reset time or retry delay, polling honors it. Git authenticates the branch
@@ -652,20 +656,30 @@ They do not cover a real Feishu group, a real model, a real PowerContext
 Server, a real GitHub App token or a push to a real remote. Those stay manual,
 and the rest of this section is the playbook.
 
-On Windows one test is expected to fail in a restricted network:
+On Windows the tests that talk to a local HTTP server fail in a restricted
+network: they cannot open their loopback listener (`os error 10060`) because
+the firewall blocks the connection, and the test that fetches a commit that
+exists only on the remote needs the proxy. This checkout reports 238 of 248
+library tests passing on Windows, with these ten failing:
 
 ```text
+channels::github::tests::automatic_approval_requires_every_invited_account
+channels::github::tests::current_approval_discards_superseded_findings_and_keeps_advisory_comments
+channels::github::tests::feedback_from_uninvited_reviewers_is_returned_for_verification
+channels::github::tests::issue_polling_reads_with_the_submitter_token
 channels::github::tests::polling_a_changed_issue_keeps_unseen_human_comments_across_pages
+channels::github::tests::public_pr_polling_uses_the_submitter_token_with_issue_writes_off
+channels::github::tests::resolved_inline_threads_do_not_block_approval
+supervisor::tests::community_verification_spends_a_persisted_budget_and_uses_prior_verdicts
+supervisor::tests::only_verified_community_feedback_starts_an_implementation_round
+worktree::tests::review_snapshot_fetches_a_commit_present_only_on_the_remote
 ```
 
-It cannot open its loopback listener (`os error 10060`) because the local
-firewall blocks the connection. The same test fails on the base commit. Run it
-on Linux, allow loopback for the test process, or accept the single known
-failure; do not weaken the test to make a Windows run green.
-
-With that exception, this Windows checkout reports 215 passed: 208 of 209
-library tests, all 6 CLI tests and the example-settings test. The Linux CI job
-is the authoritative gate.
+They fail on the base commit as well. Run the suite on Linux, allow loopback
+for the test process, or accept the known failures; do not weaken the tests to
+make a Windows run green. On Linux the same head reports 251 library tests, 6
+CLI tests and the example-settings test, all passing. The Linux CI job is the
+authoritative gate.
 
 ### Manual end-to-end test
 
@@ -761,9 +775,15 @@ message that does not name it is inferred and is only answered.
 | `question` | `@ClawBot how does the retry path work?` | A prose answer in the group. No worktree and no branch. |
 | `bug_report` | `@ClawBot the parser rejects a fenced verdict` | A read-only answer, then a worktree write, one commit on the case branch, a saved patch, a push, and cleanup. |
 | `feature_request` | `@ClawBot add a --dry-run flag to the poll command` | Same write path as a bug report. |
-| `other` | `@ClawBot thanks, that helps` | A conversational answer; no work item. |
-| burst | Two messages about one problem, less than `batchWindowSeconds` apart | One assessment and one reply. `supervisor/threads/` has one entry for the person in the chat. |
+| `other` | `@ClawBot thanks, that helps` | No reply at all: the intent is noise, the decision is `ignore` and the message stays unanswered. No work item. |
+| burst | Two messages about one problem, less than `batchWindowSeconds` apart | One assessment. `supervisor/threads/` has one entry for the person in the chat. |
 | follow-up | An outcome with `followupAfterSeconds: 60` | A new delegation about a minute later; the branch is based on the pushed head. |
+
+A person who writes into the group without naming the bot is inferred, not
+addressed: the request is answered but it never reaches the write stage. The
+same holds for the answer to a question the bot asked — the answer has to name
+the bot again, or the bot cannot tell it apart from the rest of the group
+traffic.
 
 After each run, inspect the same evidence the controller used:
 
@@ -866,6 +886,33 @@ lost even though the commit may still happen. Check the work item log for
   Markdown, and `_` starts italics, so `bug_report` can lose its underscore on
   screen. Read the raw response in `state/supervisor/mailbox/` or wrap
   identifiers in backticks in the reply.
+- **A GitHub read returns 403 "API rate limit exceeded".** An unauthenticated
+  read is limited to 60 requests an hour, and one poll every minute reaches
+  that on its own. Name `github.pullRequest.submitterTokenEnv` and export the
+  token in the daemon's environment; the same credential then reads the
+  issues, the pull request and its reviews.
+- **A read fails with "tls handshake eof" or "unexpected EOF".** On Windows
+  the process has to reach api.github.com through the local proxy, so the
+  daemon's environment needs `HTTP_PROXY` and `HTTPS_PROXY`
+  (`http://127.0.0.1:7891` for Clash Verge). `git` may work without them
+  because it reads the proxy from the git configuration, while the Rust HTTP
+  client does not. The next poll retries.
+- **`-c 'http_headers={...}'` is rejected with "invalid type: string, expected
+  a map".** The Codex CLI reads these as TOML, so an inline table uses `=`
+  and not the JSON `:`:
+  `-c 'model_providers.magpie.http_headers={x-openai-actor-authorization="magpie"}'`.
+- **The review loop keeps running although the reviewer approved.** A
+  GitHub Actions workflow cannot approve a pull request: the API answers
+  `422 "GitHub Actions is not permitted to approve pull requests."`, so the
+  pull request keeps its `CHANGES_REQUESTED` state and pc-mate keeps
+  re-checking it until the round budget or the 24-hour deadline is used up.
+  A reviewer account that is allowed to approve is needed to close the loop.
+- **The same request gets two answers, and one of them names an old pull
+  request.** A follow-up in a conversation wakes a work item that has already
+  ended, and the new assessment opens a second work item for the same
+  message. Both then answer in the group, and the older one reports the pull
+  request it opened earlier. Compare `logs/main.log` with the work item files
+  under `state/supervisor/work_items/` before believing the second answer.
 
 ### CI coverage and manual-only checks
 
@@ -890,3 +937,11 @@ lost even though the commit may still happen. Check the work item log for
   them concurrent.
 - The M2 GitHub write path and the approval chat are not exercised by CI. See
   [`docs/rfc-conformance.md`](docs/rfc-conformance.md) for the remaining gaps.
+- A follow-up message in a conversation can wake a work item that already
+  ended while the same message also starts a new one, so the group sees two
+  answers and the older one reports the pull request of the earlier request.
+  The burst contract in this section holds for the first message of a
+  conversation, not for a follow-up after the work item ended.
+- An approval that a GitHub Actions workflow wants to give is refused by
+  GitHub, so the review loop of a workflow-driven pull request ends on the
+  round budget rather than on an approval.
