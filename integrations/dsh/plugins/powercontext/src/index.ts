@@ -20,7 +20,7 @@ import { fileURLToPath } from 'node:url'
 import { PowerContextClient } from './client.ts'
 import { registerCommands } from './commands.ts'
 import { resolveConfig, type PluginConfig } from './config.ts'
-import { createDiagnosticEmitter } from './diagnostics.ts'
+import { createDiagnosticEmitter, logSafely } from './diagnostics.ts'
 import { PLUGIN_NAME } from './errors.ts'
 import type { PluginRuntime } from './invoke.ts'
 import { registerMcp, registerMcpPolicy, type McpScopeResolutionRequest } from './mcp.ts'
@@ -91,12 +91,23 @@ function createRuntime(ctx: Context, config: PluginConfig): PluginRuntime {
 
 type SessionScopeResolver = (request: McpScopeResolutionRequest) => Promise<string | undefined>
 
+/** The Scope a session's latest prompt resolved in its pre-step, and which prompt that was. */
+interface PromptScope {
+  scopeId: string | undefined
+  attempt: number
+}
+
 function createSessionScopeResolver(runtime: PluginRuntime): {
-  forPreStep: SessionScopeResolver
+  forPrompt: (sessionId: string) => SessionScopeResolver
   forTool: SessionScopeResolver
   current: (sessionId: string, cwd: string | undefined) => string | undefined
+  forGateway: (sessionId: string) => PromptScope
 } {
   const cache = new Map<string, { cwd?: string; scopeId: string }>()
+  // Gateway routing reads only what each prompt's pre-step resolved, an unresolved result included. Recall replay,
+  // Core's checks and capture all follow the Scope header, so a tool resolution that succeeds after a failed
+  // pre-step, uses another cwd or fails must not move the prompt's remaining model requests to another Scope.
+  const promptScopes = new Map<string, PromptScope>()
   const keyFor = (sessionId: string | undefined, cwd: string | undefined) => (
     sessionId ? `session:${sessionId}` : `cwd:${cwd ?? ''}`
   )
@@ -111,8 +122,23 @@ function createSessionScopeResolver(runtime: PluginRuntime): {
     return scopeId
   }
   return {
-    forPreStep: request => resolve(request, true),
+    // DSH runs the pre-step before every step of the agent loop, but only a step that brings the prompt's messages
+    // resolves the Scope. That resolution starts the prompt's snapshot as unresolved and fills it; a later step of
+    // the same prompt, such as a tool continuation, leaves it as it is.
+    forPrompt: (sessionId) => async (request) => {
+      const attempt = (promptScopes.get(sessionId)?.attempt ?? 0) + 1
+      promptScopes.set(sessionId, { scopeId: undefined, attempt })
+      const scopeId = await resolve(request, true)
+      // A later prompt of the session owns the snapshot once its resolution has started.
+      if (promptScopes.get(sessionId)?.attempt === attempt) promptScopes.set(sessionId, { scopeId, attempt })
+      return scopeId
+    },
     forTool: request => resolve(request, false),
+    forGateway: (sessionId) => {
+      // A request without a session ID cannot be matched to a prompt's resolution.
+      if (!sessionId) return { scopeId: undefined, attempt: 0 }
+      return promptScopes.get(sessionId) ?? { scopeId: undefined, attempt: 0 }
+    },
     // Reads what the session's latest resolution left, without contacting the Server.
     current: (sessionId, cwd) => {
       const cached = cache.get(keyFor(sessionId, cwd))
@@ -162,7 +188,7 @@ function registerRecall(
   ctx: Context,
   runtime: PluginRuntime,
   createUserMessage: CreateUserMessage,
-  resolveSessionScope: SessionScopeResolver,
+  resolvePromptScope: (sessionId: string) => SessionScopeResolver,
 ): void {
   ctx.on('agent/pre-step', (async (payload: {
     agent: { session: { header: { id: string; cwd?: string } } }
@@ -170,6 +196,7 @@ function registerRecall(
     turn: number
     signal: AbortSignal
   }, next: () => Promise<{ kind: string; messages?: unknown[] }>) => {
+    const resolveSessionScope = resolvePromptScope(payload.agent.session.header.id)
     return runRecallPreStep({
       messages: payload.messages,
       next,
@@ -210,21 +237,54 @@ const CONVERSATION_HEADER = 'X-PowerContext-Conversation-ID'
 const CONVERSATION_ID = /^[\x21-\x7e]{1,256}$/
 /** With the value `internal`, the gateway neither prepares, injects nor captures the request as a turn. */
 const TURN_HEADER = 'X-PowerContext-Turn'
+/** Selects the Scope in which the gateway prepares, checks and captures a request, instead of its default Scope. */
+const SCOPE_HEADER = 'X-PowerContext-Scope-ID'
+// The gateway accepts one ID of 1-256 visible ASCII characters other than `,`. Scopes from early releases can have
+// IDs outside this syntax; sending one would fail the request, and `Headers.set` throws on non-Latin-1 text.
+const GATEWAY_SCOPE_ID = /^[\x21-\x2b\x2d-\x7e]{1,256}$/
 
 /**
  * Name the gateway conversation on each model request of a session's agent loop. DSH marks its other model
  * requests, such as compaction, session titles and auto review, with a `purpose`; they are not turns of the
- * conversation, so they are marked internal instead. The hook is synchronous and must not throw.
+ * conversation, so they are marked internal instead. Requests to the configured gateway provider, internal ones
+ * included, also carry the Scope that the session's latest prompt resolved in its pre-step. When that prompt resolved
+ * no Scope, resolved one whose ID the gateway does not accept, or cannot be identified, the request is marked internal
+ * instead, so the gateway neither prepares nor captures it in its default Scope. The hook is synchronous and must not
+ * throw.
  */
-function registerGatewayHeaders(ctx: Context): void {
+function registerGatewayHeaders(
+  ctx: Context,
+  runtime: PluginRuntime,
+  sessionScope: (sessionId: string) => PromptScope,
+): void {
+  const reported = new Map<string, number>()
   ctx.on('llm-pi-ai/request-headers', ((
-    request: { sessionId?: unknown; purpose?: unknown },
+    request: { provider?: unknown; sessionId?: unknown; purpose?: unknown },
     _headers: Headers,
     next: () => Headers,
   ) => {
     const result = next()
     const conversation = request.sessionId
-    if (request.purpose !== undefined) {
+    let internal = request.purpose !== undefined
+    // Only the gateway reads the Scope, so a provider that DSH calls directly does not receive it.
+    const provider = runtime.config.gatewayProvider
+    if (provider !== undefined && request.provider === provider) {
+      const sessionId = typeof conversation === 'string' ? conversation : ''
+      const resolved = sessionScope(sessionId)
+      if (resolved.scopeId !== undefined && GATEWAY_SCOPE_ID.test(resolved.scopeId)) {
+        result.set(SCOPE_HEADER, resolved.scopeId)
+      } else {
+        // Without the header the gateway would prepare and capture the turn in its default Scope, not the
+        // workspace's. An internal request is still checked by Core, but is neither prepared nor captured.
+        internal = true
+        if (reported.get(sessionId) !== resolved.attempt) {
+          reported.set(sessionId, resolved.attempt)
+          const reason = resolved.scopeId === undefined ? 'scope_unresolved' : 'scope_id_unsupported'
+          logSafely(runtime.log, { event: 'gateway_scope', outcome: 'skipped', reason })
+        }
+      }
+    }
+    if (internal) {
       result.set(TURN_HEADER, 'internal')
     } else if (typeof conversation === 'string' && CONVERSATION_ID.test(conversation)) {
       result.set(CONVERSATION_HEADER, conversation)
@@ -254,12 +314,12 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   registerMcpPolicy(ctx, sessionScope.forTool, runtime.config.authorization)
   registerSkill(ctx)
   registerGuidance(ctx)
-  registerRecall(ctx, runtime, llmMod.createUserMessage, sessionScope.forPreStep)
+  registerRecall(ctx, runtime, llmMod.createUserMessage, sessionScope.forPrompt)
   // Prompt recall is off when the gateway injects context. Only then are the gateway headers sent, so a
   // provider that DSH calls directly while recall is on does not receive them, and only then does the Scope
   // routing move from the step's messages to the runtime context.
   if (!runtime.config.promptRecall) {
-    registerGatewayHeaders(ctx)
+    registerGatewayHeaders(ctx, runtime, sessionScope.forGateway)
     registerScopeRoutingContext(ctx, sessionScope.current)
   }
   registerCommands(ctx, runtime)
