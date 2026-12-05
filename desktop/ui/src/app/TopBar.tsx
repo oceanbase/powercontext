@@ -32,7 +32,7 @@ import type {
   ScopePage,
 } from "../generated/ipc";
 import { desktopApi } from "../shared/ipc";
-import { connectionError } from "./connection-messages";
+import { connectionError, connectionErrorCode } from "./connection-messages";
 import {
   activeCheckReport,
   connectionCheckReport,
@@ -81,9 +81,7 @@ export function TopBar({
   const canListSpaces =
     !!active?.report.supportedOperations.includes("list_scopes");
   const hasScopeMenu = hasService && (!!active?.scope || canListSpaces);
-  const scopeTitle =
-    active?.scope?.title ??
-    (language === "zh" ? "选择记忆空间" : "Select a memory space");
+  const scopeTitle = active?.scope?.title ?? t.selectMemorySpace;
   const activeReport = activeCheckReport(state);
   const serviceUnavailable =
     !!activeReport &&
@@ -338,31 +336,41 @@ function ScopeMenu({
   onSelect: (scope: ScopeDescriptor) => void;
   onCreate: () => void;
 }) {
-  const [cursor, setCursor] = useState<string | null>(null);
+  const [request, setRequest] = useState<{ cursor: string | null }>();
+  const [paginationPending, setPaginationPending] = useState(false);
   const [page, setPage] = useState<ScopePage>();
   const [error, setError] = useState<unknown>(null);
   useEffect(() => {
     if (!list || preview) return;
     let current = true;
+    const cursor = request?.cursor ?? null;
     setError(null);
     void desktopApi.scopes(generation, "", cursor).then(
       (next) => {
-        if (current)
-          setPage((previous) =>
-            cursor && previous
-              ? { ...next, items: [...previous.items, ...next.items] }
-              : next,
-          );
+        if (!current) return;
+        setPage((previous) =>
+          cursor && previous
+            ? { ...next, items: [...previous.items, ...next.items] }
+            : next,
+        );
+        setPaginationPending(false);
       },
       (reason: unknown) => {
-        if (current) setError(reason);
+        if (!current) return;
+        setError(reason);
+        setPaginationPending(false);
       },
     );
     return () => {
       current = false;
     };
-  }, [cursor, generation, list, preview]);
+  }, [request, generation, list, preview]);
 
+  const nextCursor = page?.next_cursor;
+  // Keep retrying from page one if the restart itself fails.
+  const restart =
+    connectionErrorCode(error) === "cursor_expired" ||
+    (request?.cursor === null && (paginationPending || error != null));
   const scopes = preview ? previewScopes(language) : (page?.items ?? []);
   const choices =
     active && !scopes.some((scope) => scope.scope_id === active.scope_id)
@@ -405,14 +413,21 @@ function ScopeMenu({
           {messages[language].loadingScopes}
         </DropdownMenuItem>
       )}
-      {page?.next_cursor && (
+      {(restart || nextCursor) && (
         <DropdownMenuItem
+          disabled={paginationPending}
+          aria-busy={paginationPending}
           onSelect={(event) => {
             event.preventDefault();
-            setCursor(page.next_cursor ?? null);
+            setPaginationPending(true);
+            setRequest({ cursor: restart ? null : (nextCursor ?? null) });
           }}
         >
-          {language === "zh" ? "加载更多空间" : "Load more spaces"}
+          {restart
+            ? messages[language].restartScopeSearch
+            : language === "zh"
+              ? "加载更多空间"
+              : "Load more spaces"}
         </DropdownMenuItem>
       )}
       {preview && (
