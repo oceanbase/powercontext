@@ -2,9 +2,9 @@
 
 An always-on maintainer agent for a GitHub repository and Feishu conversations.
 It runs a supervisor over an agent: the supervisor takes messages in, waits
-for a thread to go quiet, assesses the burst, and hands accepted work to an
-agent that works inside its own Git worktree. The agent's report comes back
-as a reply in the conversation it came from. A GitHub issue or comment is
+for a conversation to go quiet, assesses the burst, and hands accepted work to
+an agent that works inside its own Git worktree. The agent's report comes
+back as a reply in the conversation it came from. A GitHub issue or comment is
 still written only after a configured maintainer approves the exact text.
 
 This is an independent Rust sub-program at the repository root. It does not
@@ -20,13 +20,14 @@ This is a proposal for community review. It accompanies
 [Discussion #2922](https://github.com/oceanbase/powercontext/discussions/2922)
 and RFC [#2919](https://github.com/oceanbase/powercontext/pull/2919), but it is
 not an approved product change. The default `triage.mode` is `observe`, so a
-fresh installation responses to nothing and writes nothing.
+fresh installation responds to nothing and writes nothing.
 
 ## Boundaries
 
 - Evidence is read from one public PowerContext Scope through
   `POST /v1/context/prepare`; GitHub issues are read through the public API.
-  pc-mate never creates, comments on or updates a GitHub issue, PR or label.
+  GitHub issue, comment and label writes require maintainer approval. PR
+  creation and review invitations use `github.pullRequest`.
 - pc-mate keeps its own memory in PowerContext, not in a file of its own. A
   lesson from an implementation is written with `POST /v1/memory/remember`, and
   the prompts read it back with `POST /v1/memory/search`. The memory Scope is
@@ -49,7 +50,11 @@ fresh installation responses to nothing and writes nothing.
   stage implements it inside the case's own Git worktree. The agent never
   writes to the shared checkout. The controller commits the result and, when
   `operator.push` is on, pushes the branch to `git.remote` before the worktree
-  is removed. It never opens a pull request and never merges.
+  is removed. It never merges.
+- A pull request is opened only when `github.pullRequest.enabled` is on and
+  the submitter account is named. The switch and the account are the
+  authorization; the pull request is not a pending action. pc-mate never merges
+  and never approves its own pull request.
 - The bot only pushes a branch that carries an accepted, implemented task. The
   push is the last step before the worktree goes away, so a push that fails
   leaves the work on disk.
@@ -58,7 +63,9 @@ fresh installation responses to nothing and writes nothing.
   issue or a release is progress and resolves nothing.
 - M2 GitHub writes use a per-repository GitHub App installation token. The
   service validates one repository, `issues: write`, `metadata: read`, and a
-  token lifetime of at most one hour.
+  token lifetime of at most one hour. A pull request additionally needs
+  `pull_requests: write` on the installation, or a token of the submitter's
+  own.
 - Every GitHub issue, comment and label write is stored as a pending action
   whose approval binds the target, the exact text and the case version. The
   approval request is sent only to `feishu.approvalChat`.
@@ -76,16 +83,20 @@ fresh installation responses to nothing and writes nothing.
 2. Skip self/bot messages, disallowed chats, ignored labels, and seen events.
 3. Take the message in. The supervisor stores it once and queues it for its
    thread. A message is never answered twice.
-4. Wait for the thread to go quiet. Consecutive messages about one problem are
-   one problem, so they are assessed together after
-   `supervisor.batchWindowSeconds` of quiet (45 seconds by default).
-5. Assess the burst. The first step is still pc-mate's own four-way intent
-   analysis — `bug_report`, `feature_request`, `question`, or `other` — run
-   read-only in the checkout with `AGENTS.md`, repository docs, PowerContext
-   memory, a prepared evidence extract, and a cached extract of
-   `https://powercontext.oceanbase.io/`. The assessment also decides the
-   *authority*: a listed person who addressed the agent makes an explicit
-   request, everything else worth assessing is inferred.
+4. Wait for the conversation to go quiet. Consecutive messages about one
+   problem are one problem, so they are assessed together after
+   `supervisor.batchWindowSeconds` of quiet (45 seconds by default). On GitHub
+   the conversation is the issue; on Feishu it is the person talking in the
+   chat, so their follow-up messages — and the answer to a question the bot
+   asked them — belong to the same one.
+5. Assess the burst. pc-mate runs intent analysis read-only in the checkout
+   with `AGENTS.md`, repository docs, PowerContext memory, a prepared evidence
+   extract, and a cached copy of the project website. `triage.intents` defines
+   the vocabulary. The defaults are `bug_report`, `feature_request`,
+   `question`, and `other`. Custom intents use the `other` handling path. The
+   assessment also decides the *authority*: a listed person who addressed the
+   agent makes an explicit request, everything else worth assessing is
+   inferred.
 6. Observe, answer in the conversation, or open a work item according to
    `triage.mode`. A decision that needs no work is answered where it was
    asked; a decision that needs work opens a work item and a case.
@@ -114,8 +125,8 @@ fresh installation responses to nothing and writes nothing.
     that finds nothing new produces no second history and its next push is a
     fast-forward.
 13. Advance the case the message belongs to (`open → investigating →
-    waiting_reporter → resolved`). A case is keyed by the thread, so a follow-up
-    continues it instead of opening a second one.
+    waiting_reporter → resolved`). A case is keyed by the conversation, so a
+    follow-up continues it instead of opening a second one.
 14. On GitHub, a reply or filing becomes a pending action at the current case
     version. The maintainer chat receives the exact bounded text and a plain
     `确认写入 <action-id> <token>` line.
@@ -129,6 +140,19 @@ fresh installation responses to nothing and writes nothing.
     sent — the latest GitHub comment, or the Feishu message with its mention
     stripped — not from the title-and-body context the model sees, and
     `triage.mode: observe` declines both commands instead of applying them.
+17. When `github.pullRequest.enabled` is on and the submitter account is named,
+    the finished implementation opens a pull request of its own for the branch
+    it just pushed, and invites the configured reviewer accounts. The pull
+    request is not a pending action: the switch and the account are the
+    authorization, because a pull request that waits for a second person is not
+    the automation this is.
+18. Every `github.pullRequest.reviewPollSeconds` the supervisor checks reviews
+    on the current PR commit. It checks feedback from uninvited reviewers in
+    a detached read-only worktree before offering verified findings to the
+    implementation agent. A push to an active or previously approved PR
+    invites the configured reviewers to review the new commit.
+19. Once the approval condition is met and the current feedback is handled,
+    the supervisor ends polling and notifies the requester.
 
 ## Architecture
 
@@ -146,7 +170,7 @@ flowchart TD
     subgraph sup["Supervisor — decides; never edits code"]
         IN["3. Ingress + dedupe"]
         Q["3. Per-thread queue"]
-        AS["5. Assessment<br/>four-way intent + authority"]
+        AS["5. Assessment<br/>intent + authority"]
         OUT["6, 10. Response mailbox"]
         TK["6. WorkItem + case"]
         ASG["6, 12. Delegation"]
@@ -168,11 +192,16 @@ flowchart TD
         WT["8. Write stage<br/>stateDir/work/case"]
         IMPL["9. Implementation run<br/>.pc-mate/outcome.json"]
         LIFE["11. commit → save patch → push branch<br/>→ remove worktree → delete local branch"]
+        PR["17. pull request<br/>branch → pull request"]
+        REV["18. review read<br/>findings → another round"]
         WD -->|"7. no write"| RO
         WD -->|"8. write"| WT --> IMPL
         RO -->|"6, 10. answer"| OUT
         IMPL -->|"9-10. summary / question"| OUT
         IMPL -->|"11. commit"| LIFE
+        LIFE -->|"11. pushed branch"| PR
+        PR -->|"17. invite reviewers"| REV
+        REV -->|"18. run again with the findings"| IMPL
     end
 
     GH -->|"1. poll"| IN
@@ -212,7 +241,7 @@ flowchart LR
 
     subgraph sup["Supervisor — decides; never edits code"]
         IN["1. receive + dedupe + queue"]
-        AS["1. quiet window + assess<br/>four-way intent + authority"]
+        AS["1. quiet window + assess<br/>intent + authority"]
         TK["2. Work item + delegation + case"]
         CASE["8. case state<br/>open → investigating<br/>→ waiting_reporter → resolved"]
         REP["5. controller report"]
@@ -252,6 +281,8 @@ flowchart LR
         PA["GitHub pending action"]
         AP["approval chat"]
         GW["post once"]
+        PR["9. pull request<br/>github.pullRequest.enabled"]
+        RV["10. review findings<br/>→ another round"]
         CMD["8. resolve / approval command<br/>no model call"]
     end
 
@@ -266,6 +297,9 @@ flowchart LR
     REP -->|"6. save patch"| PATCH
     BR -->|"6. push"| REM
     BR -->|"6. after push"| CLN
+    BR -->|"6. pushed branch"| PR
+    PR -->|"9. invite reviewers"| RV
+    RV -->|"10. run again with the findings"| WT
     REP -->|"8. reply"| OB
     REP -->|"8. advance case"| CASE
     OB -->|"8. Feishu"| FE
@@ -287,7 +321,7 @@ flowchart LR
 
 | Phase | Flow steps | Module |
 | --- | --- | --- |
-| 1 | 1-5 | Sources into the supervisor; dedupe, queue, quiet window, four-way intent and authority |
+| 1 | 1-5 | Sources into the supervisor, dedupe, queue, quiet window, intent and authority |
 | 2 | 6 | WorkItem and delegation handed to the agent |
 | 3 | 7 | Read-only stage in the shared checkout |
 | 4 | 8 | Write stage in the case's own worktree |
@@ -295,6 +329,8 @@ flowchart LR
 | 6 | 11 | Commit, save patch, push, remove worktree, delete local branch, lesson to PowerContext |
 | 7 | 12 | `followupAfterSeconds` schedules a new delegation |
 | 8 | 13-16 | Response, advance the case, GitHub pending action, approval chat, post once, resolve command |
+| 9 | 17 | Pull request opened for the pushed branch, configured reviewers invited |
+| 10 | 18-19 | Review read, another implementation round with the findings, the requester told |
 
 The domain lives under `pc-mate/src/kernel/` (`entities`, `pipeline`, `ingress`,
 `judgements`, `workitems`, `delegations`, `responses`, `rationale`, `contracts`).
@@ -313,15 +349,14 @@ PowerContext serves the two data needs of every run:
 
 Three things are pc-mate's own and stay that way:
 
-- The **first step of the assessment** is the project's own four-way intent
-  analysis: a question, a bug report, a feature request, or something else. No
-  generic classifier replaces it.
+- The **first step of the assessment** classifies the message using the intents
+  declared in `triage.intents`.
 - **Memory** is PowerContext's, read with `/v1/memory/search` and written with
   `/v1/memory/remember`. pc-mate keeps no separate memory layer of its own; the
   local keynotes file is only the offline fallback.
 - **Sources and approvals** stay on pc-mate's contract: GitHub writes are
   pending actions confirmed in `feishu.approvalChat`, and every message is
-  keyed by its thread and case.
+  keyed by its conversation and case.
 
 The **agent runs in a Git worktree**, so the code it changes is never the
 shared checkout's. The worktree is the sandbox boundary.
@@ -333,8 +368,10 @@ The authority decides what a work item may do:
   person, a report from anyone, a message from an unlisted person when
   `triage.allowCommunity` is on.
 
-An explicit authority may write; an inferred one may only implement when
-`triage.mode: auto` is on, and may only answer otherwise.
+An explicit authority may write in every mode but `observe`: the reply mode
+carries out the request of a listed person who named the agent. An inferred
+one may only implement when `triage.mode: auto` is on, and may only answer
+otherwise.
 
 ## State layout
 
@@ -395,7 +432,7 @@ Useful inspection commands:
 ./pc-mate/target/release/pc-mate worktree remove <case-id>
 ```
 
-Manual `triage` is the dry run of the first step: it runs the four-way intent
+Manual `triage` is the dry run of the first step: it runs the configured intent
 analysis on one message and prints the verdict. It opens no work item, sends no
 message, queues no external write and changes nothing in the repository.
 
@@ -434,10 +471,26 @@ See `settings.example.yaml`. The important switches are:
   `run --write` command: the unattended paths either run read-only or run with
   write access in a worktree, and this runner cannot restrict its own tools.
 - `triage.mode`: `observe`, `response`, or `auto`.
+- `triage.intents` lists the intent names and descriptions shown to the
+  classifier. Include `other` for messages outside the vocabulary. Custom
+  intents retain their classified name in the record and follow `other`
+  handling, which ends triage without a reply or a work item.
+  When upgrading a configuration that uses `triage.categories`, remove that
+  key and define the desired intents by name and description in
+  `triage.intents`. Omitting both keys uses the four defaults. A settings
+  file that still contains `triage.categories` fails to load.
 - `triage.autoLabel`: kept so an existing settings file still loads. The supervisor no longer
   queues a label, so this switch no longer has an effect.
 - `github.writeMode`: `off` for M1; `approved` for M2.
+- `github.allowed` filters GitHub issue authors and comment authors by login.
+- `feishu.allowed` filters Feishu senders by `open_id`.
 - `github.maintainers`: GitHub logins allowed to resolve a case.
+- `github.pullRequest.enabled`: when true a finished implementation opens a pull
+  request of its own. `github.pullRequest.submitter` names the account that
+  opens it, `github.pullRequest.submitterTokenEnv` the environment variable that
+  holds that account's API token, `github.pullRequest.reviewers` lists the
+  accounts to invite, and `github.pullRequest.maxReviewRounds` caps the
+  total implementation rounds, including the initial run.
 - `feishu.maintainers`: Feishu `open_id` values allowed to resolve or approve.
 - `feishu.botName`: the bot display name, for example `ClawBot`. Some event
   transports flatten the callback and drop the structured `mentions` array. When
@@ -471,7 +524,21 @@ See `settings.example.yaml`. The important switches are:
   a fast-forward.
 - `supervisor.enabled`: when false nothing is assessed on its own.
   `supervisor.batchWindowSeconds` (45 by default) is the quiet period before
-  one thread's queued messages are assessed together.
+  one conversation's queued messages are assessed together.
+
+### Who may start work
+
+A non-empty `allowed` list limits intake to those accounts. An empty list
+disables the channel's sender filter, and `triage.allowCommunity` then controls
+whether eligible unlisted messages can reach triage. Add Feishu testers to
+`feishu.allowed` to restrict `response` mode to those senders. A listed Feishu
+sender who addresses the bot can make an explicit request. GitHub reports and
+other eligible requests are inferred. Inferred requests can receive replies in
+`response` mode and can start implementation in `auto` mode.
+
+`maintainers` grants permission to resolve a case and, on Feishu, approve a
+public write. With a non-empty Feishu allowlist, include maintainers who need
+to send approval commands in `feishu.allowed` as well.
 
 `pc-mate worktree list` shows every case worktree, and
 `pc-mate worktree remove <case-id>` removes one after saving whatever only it
@@ -480,24 +547,395 @@ holds. The local branch survives unless `--delete-branch` is given.
 `doctor` checks the configured binaries, the GitHub App credentials when
 `writeMode: approved`, the Feishu CLI and writable state.
 
-## Verification status
+### The pull request and the review loop
 
-Local Linux, Rust `1.95.0`: 195 unit tests and 6 CLI tests pass.
+A finished implementation ends at a pushed branch by default. With
+`github.pullRequest.enabled` on and `github.pullRequest.submitter` named, it
+ends at a pull request instead:
 
-```text
-cargo test --locked --manifest-path pc-mate/Cargo.toml
-cargo fmt --manifest-path pc-mate/Cargo.toml --all --check
-cargo clippy --locked --manifest-path pc-mate/Cargo.toml --all-targets -- -D warnings
+- The branch was pushed before its worktree went away, so the pull request is
+  one API call. The head names the account the branch lives under when that is
+  another account than the repository's, so a branch pushed to a fork opens a
+  pull request from that fork.
+- GitHub takes the pull request author from the credential the API call is made
+  with, so the submitter needs a credential of its own to be the author.
+  `github.pullRequest.submitterTokenEnv` is the name of the environment
+  variable that holds that token, not the token itself. Leave it empty to use
+  the GitHub App installation token: then the pull request is the App bot's,
+  `submitter` has to be `github.botLogin`, and the installation needs
+  `pull_requests: write`.
+- To open the pull request as a GitHub user instead, set `submitter` to that
+  login and point `submitterTokenEnv` at an environment variable that holds the
+  user's token with permission to create pull requests on the target
+  repository. pc-mate reads the token from its own environment and uses it for
+  PR metadata, review and inline-comment reads, including with `writeMode: off`,
+  and for the issue list the poller reads. An anonymous read is limited to 60
+  requests an hour, which one poll every minute reaches on its own.
+  Settings validation requires a non-empty value when this variable is named,
+  and it is checked at startup even when `github.pullRequest.enabled` is off,
+  because the same credential reads the issues. When the PR is opened as the
+  App bot, those reads use the installation token.
+  GitHub.com generally allows 5,000 REST requests per hour for an authenticated
+  user, shared with that user's other API clients. When a response gives a
+  reset time or retry delay, polling honors it. Git authenticates the branch
+  push separately.
+- Set `github.pullRequest.reviewers` to a YAML list of GitHub logins, for
+  example `[alice, bob]`. Each account must differ from the submitter.
+  Existing `reviewer: alice` settings load as a one-account list. pc-mate
+  uses the PR credential to send invitations with
+  `POST /pulls/{n}/requested_reviewers`.
+- Every `github.pullRequest.reviewPollSeconds`, pc-mate reads submitted reviews
+  on the current PR commit from anyone other than the PR author. It collects
+  the body of an effective `CHANGES_REQUESTED` review and the inline comments
+  on effective `CHANGES_REQUESTED` and `COMMENTED` reviews, including those
+  from outside the invitation list. A later approval or dismissal supersedes
+  that reviewer's earlier feedback. The next successful poll drops findings
+  that are no longer active, even when the PR head stays the same. pc-mate
+  checks GitHub's review-thread resolution state and skips comments and replies
+  on resolved threads. A separate review body still follows its review state.
+- A background read-only agent checks feedback from outside the invitation
+  list against the reviewed commit and the original task. Verified findings
+  can start implementation within the existing work item's authority and
+  round budget. When the reviewed commit is missing locally, pc-mate fetches
+  the PR branch from `git.remote` and verifies the exact reviewed SHA.
+  Each PR has at most **three** community-verification attempts, including
+  failed attempts. The budget survives restarts and pushes. pc-mate reuses
+  results for the same commit and feedback, including empty results. It waits
+  for a human answer before spending another attempt and skips verification
+  when the work item cannot write or has used all its implementation rounds.
+  When automatic verification is unavailable, the supervisor can still apply
+  the review decision based on the other reviews. An approval notice points
+  back to unverified feedback on GitHub.
+  With an invitation list, each configured account must approve the current
+  commit. With an empty list,
+  pc-mate skips invitations and accepts an approval from any reviewer.
+  Inline comments attached to an approval are relayed as advice with the
+  approval notice.
+- Another implementation round uses the same branch. A new push to an active
+  or previously approved PR invites the configured reviewers again. This
+  includes commits pushed by a scheduled `followupAfterSeconds` run.
+  A failed or no-change run can retry within `github.pullRequest.maxReviewRounds`.
+  Polling ends on approval, closure,
+  merge, exhaustion of the round budget, or the 24-hour review deadline.
+- The pull request is not a pending action. The issue and comment writes wait
+  for a maintainer in `feishu.approvalChat`; the pull request does not, because
+  the switch and the account are the authorization.
+
+## Testing and troubleshooting
+
+### Automated gates
+
+Run these from `pc-mate/`. They are the same commands the hosted
+`pc-mate-validation / check` job runs on Linux with Rust `1.95.0`:
+
+```bash
+cargo fmt --all --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+cargo build --locked
 ```
 
-On Windows, 191 tests pass and one fails:
-`channels::github::tests::polling_a_changed_issue_keeps_unseen_human_comments_across_pages`
-cannot open its loopback listener in this environment; the same test fails on
-the PR's base commit, so it is not caused by this change. The hosted
-`pc-mate-validation / check` job runs the Linux tests, formatting, clippy and
-build.
+The workflow is `.github/workflows/pc-mate.yml`. `cargo test --locked` builds
+every target under `pc-mate/tests/`, so adding a test file needs no workflow
+change.
 
-Not verified in this environment: a real GitHub App installation token, real
-GitHub issue/comment/label writes, real Feishu delivery, real PowerContext
-Scope/Principal enforcement, and real model runs. See
-[`docs/rfc-conformance.md`](docs/rfc-conformance.md) for the remaining gaps.
+A green job means these held on that runner:
+
+- `tests/settings_example.rs` parses `settings.example.yaml` with the real
+  `Settings` type. An unknown key, a removed field or a mode spelling that
+  exists only in the docs fails before a user copies the example.
+- `tests/command_smoke.rs` runs the built binary: `init` writes
+  `settings.yaml`, `state.db`, the readable mirrors and the schema, and
+  `status --json` reports empty collections instead of failing.
+- Unit tests cover message parsing and dedupe, parsing the configured intents
+  (including a fenced verdict), authority and mode gating, single delivery
+  from the mailbox, the outcome-file parser, and worktree
+  create/commit/patch/push/remove against throwaway local repositories.
+
+They do not cover a real Feishu group, a real model, a real PowerContext
+Server, a real GitHub App token or a push to a real remote. Those stay manual,
+and the rest of this section is the playbook.
+
+On Windows the tests that talk to a local HTTP server fail in a restricted
+network: they cannot open their loopback listener (`os error 10060`) because
+the firewall blocks the connection, and the test that fetches a commit that
+exists only on the remote needs the proxy. This checkout reports 239 of 249
+library tests passing on Windows, with these ten failing:
+
+```text
+channels::github::tests::automatic_approval_requires_every_invited_account
+channels::github::tests::current_approval_discards_superseded_findings_and_keeps_advisory_comments
+channels::github::tests::feedback_from_uninvited_reviewers_is_returned_for_verification
+channels::github::tests::issue_polling_reads_with_the_submitter_token
+channels::github::tests::polling_a_changed_issue_keeps_unseen_human_comments_across_pages
+channels::github::tests::public_pr_polling_uses_the_submitter_token_with_issue_writes_off
+channels::github::tests::resolved_inline_threads_do_not_block_approval
+supervisor::tests::community_verification_spends_a_persisted_budget_and_uses_prior_verdicts
+supervisor::tests::only_verified_community_feedback_starts_an_implementation_round
+worktree::tests::review_snapshot_fetches_a_commit_present_only_on_the_remote
+```
+
+They fail on the base commit as well. Run the suite on Linux, allow loopback
+for the test process, or accept the known failures; do not weaken the tests to
+make a Windows run green. On Linux the same head reports 252 library tests, 6
+CLI tests and the example-settings test, all passing. The Linux CI job is the
+authoritative gate.
+
+### Manual end-to-end test
+
+Test against a disposable repository, never against the repository being
+maintained. The sandbox has three parts: a normal checkout, a bare remote the
+push can reach, and a state directory outside both.
+
+```bash
+mkdir -p ~/pc-mate-sandbox && cd ~/pc-mate-sandbox
+git init repo
+git -C repo config user.email mate@example.com
+git -C repo config user.name "pc-mate test"
+printf '# sandbox\n' > repo/README.md
+git -C repo add README.md
+git -C repo commit -m "test: seed sandbox"
+git init --bare remote.git
+git -C repo remote add origin ../remote.git
+git -C repo push -u origin HEAD
+```
+
+Use a test-only settings file. The important parts are the absolute paths, the
+reply mode, one listed tester, and a short quiet window:
+
+```yaml
+stateDir: /home/you/pc-mate-sandbox/state
+checkout: /home/you/pc-mate-sandbox/repo
+
+agent:
+  kind: codex
+  # Windows only: without this every exec_command is rejected.
+  extraArgs: ["-c", 'windows.sandbox="unelevated"']
+
+triage:
+  mode: response
+
+feishu:
+  enabled: true
+  chats:
+    - chatId: oc_xxxxxxxxxxxxxxxx
+      name: sandbox
+  allowed: [ou_xxxxxxxxxxxxxxxx]     # restrict Feishu intake to this tester
+  maintainers: [ou_xxxxxxxxxxxxxxxx]
+  botName: ClawBot
+
+powercontext:
+  enabled: true
+  baseUrl: http://127.0.0.1:8000
+  scopeId: pc_xxxxxxxxxxxxxxxx
+  tokenEnv: POWERCONTEXT_TOKEN
+
+operator:
+  enabled: true
+  push: true
+
+supervisor:
+  enabled: true
+  batchWindowSeconds: 10             # test speed only; the default is 45
+
+git:
+  remote: origin
+```
+
+Set `powercontext.enabled: false` to exercise the keynotes fallback without a
+Server. Bind `lark-cli` to the app first and confirm the bot identity:
+
+```bash
+lark-cli auth status              # identities.bot.status must be "ready"
+export LARK_APP_ID=...
+export LARK_APP_SECRET=...
+```
+
+`pc-mate` starts `lark-cli event consume im.message.receive_v1 --as bot` and
+sends replies as the bot. It passes only `LARK_*` and `FEISHU_*` from the
+environment to the CLI, so the app credentials are the only Feishu secrets it
+needs. Do not run `auth login` for the bot.
+
+Start one poller and watch it:
+
+```bash
+./target/release/pc-mate doctor --settings ~/pc-mate-sandbox/settings.yaml
+./target/release/pc-mate poll --settings ~/pc-mate-sandbox/settings.yaml
+```
+
+The binary holds `stateDir/poll.lock` for its whole lifetime, so exactly one
+poller may run. Stop the previous one before starting a new build.
+
+Send the matrix below from the listed tester. In `response` mode a message
+that names the bot is an explicit request and may reach the write stage; a
+message that does not name it is inferred and is only answered.
+
+| Intent | Message | Expected result |
+| --- | --- | --- |
+| `question` | `@ClawBot how does the retry path work?` | A prose answer in the group. No worktree and no branch. |
+| `bug_report` | `@ClawBot the parser rejects a fenced verdict` | A read-only answer, then a worktree write, one commit on the case branch, a saved patch, a push, and cleanup. |
+| `feature_request` | `@ClawBot add a --dry-run flag to the poll command` | Same write path as a bug report. |
+| `other` | `@ClawBot thanks, that helps` | No reply at all: the intent is noise, the decision is `ignore` and the message stays unanswered. No work item. |
+| burst | Two messages about one problem, less than `batchWindowSeconds` apart | One assessment and one reply. `supervisor/threads/` has one entry for the person in the chat. |
+| follow-up | An outcome with `followupAfterSeconds: 60` | A new delegation about a minute later; the branch is based on the pushed head. |
+
+A person who writes into the group without naming the bot is inferred, not
+addressed: the request is answered but it never reaches the write stage. The
+same holds for the answer to a question the bot asked — the answer has to name
+the bot again, or the bot cannot tell it apart from the rest of the group
+traffic.
+
+A message that arrives after the work item of that conversation ended is a new
+request: the finished work item is not resumed, so the message is assessed on
+its own and gets its own work item, branch and answer. Only a work item that
+asked a question waits for the next message.
+
+After each run, inspect the same evidence the controller used:
+
+```bash
+./target/release/pc-mate status --json
+./target/release/pc-mate logs
+./target/release/pc-mate logs <work-item-id> --tail 40
+./target/release/pc-mate worktree list
+
+git -C ~/pc-mate-sandbox/repo status --porcelain
+git -C ~/pc-mate-sandbox/repo branch --list 'pc-mate/*'
+git --git-dir ~/pc-mate-sandbox/remote.git log --oneline
+ls ~/pc-mate-sandbox/state/cases/<case-id>/worktree.patch
+```
+
+The write path is complete when all of these are true:
+
+- `worktree list` is empty and the local `pc-mate/*` branch is gone.
+- The checkout's `git status --porcelain` is empty; the agent never wrote
+  there.
+- The bare remote has the case branch and its commits.
+- `worktree.patch` exists under the case directory.
+- `logs/main.log` and the work item log show one commit, one push and one
+  cleanup, in that order.
+
+The write stage reports with `.pc-mate/outcome.json` in its worktree. The
+minimum object is:
+
+```json
+{
+  "summary": "Added the flag and a test.",
+  "state": "ready",
+  "changedFiles": ["src/main.rs"],
+  "verification": "cargo test --locked: 12 passed",
+  "followupAfterSeconds": 0
+}
+```
+
+A fenced JSON block is accepted. If the file is missing or malformed, the
+controller falls back to the run's last prose paragraph, so the structured
+fields — `changedFiles`, `question`, `lesson`, `followupAfterSeconds` — are
+lost even though the commit may still happen. Check the work item log for
+`implementation agent` lines before trusting a report.
+
+### Pitfalls and how to avoid them
+
+- **The agent says it can read the web but not the repository (Windows).**
+  The Codex CLI is running under the managed sandbox with approval `never`.
+  Add `-c 'windows.sandbox="unelevated"'` to `agent.extraArgs`. This applies to
+  both the read-only and the write stage.
+- **`triage.mode: reply` does not parse.** The public values are `observe`,
+  `response` and `auto`. `reply` was an internal name in an older build; use
+  `response` and confirm with `pc-mate triage` or `status --json`.
+- **A listed person gets an answer but no branch.** In `response` mode an
+  inferred request is only answered. To reach the write stage the tester must
+  address the bot (`@ClawBot ...`), `operator.enabled` must be true, and the
+  message must be a bug or feature request.
+- **The bot ignores a group message.** Check four things in order: the chat is
+  in `feishu.chats`; the sender is in `feishu.allowed` (a non-empty list drops
+  everyone else); the event arrived (`state/supervisor/triggers/` and
+  `logs/main.log`); and the mention is recognizable — a structured bot mention,
+  or an exact `@<feishu.botName>` when the transport flattened `mentions`.
+  `@ClawBotHelper` is not a mention of `ClawBot`.
+- **Every message in a group becomes its own conversation.** This was a defect
+  in an earlier build. On the current head the conversation is the person in
+  the chat, so a burst produces one thread and one assessment. Verify with
+  `state/supervisor/threads/` rather than the visible chat alone.
+- **The same reply is sent again and again.** This was a mailbox defect in an
+  earlier build: every round re-sent the whole history. The current head marks
+  a response delivered once. If it recurs, keep `state/supervisor/mailbox/` and
+  the matching `logs/main.log` before restarting, because a restart can hide
+  the evidence.
+- **Triage takes two to three minutes and later messages seem ignored.** The
+  round is serial: the model call for one burst delays intake for the next.
+  This is expected, not a hang. Use `batchWindowSeconds: 30`-`60`, watch for
+  the round to end in `logs/main.log`, and do not judge the bot from the first
+  minute.
+- **`doctor` rejects the example file.** `checkout` is
+  `/absolute/path/to/powercontext` in the example and must exist.
+  `Settings::load` validates it, and the CI test therefore parses the example
+  directly instead of loading it.
+- **"another poller is running" or events stop after a restart.** A previous
+  process still holds `stateDir/poll.lock`. Stop it first; the lock is held for
+  the process lifetime, not per round.
+- **The push fails and the worktree remains.** That is the designed order:
+  patch, push, remove worktree, delete branch. Nothing is deleted after a
+  failed push. Fix the remote name or credentials in the daemon's environment,
+  then run `worktree remove <case-id>` or let the next round retry. A local bare
+  remote avoids credential setup entirely.
+- **PowerContext memory writes fail with 503.** Check the Server's provider
+  quota: a chat call can return 402 and an embedding call 1008 when the
+  subscription is exhausted. The run can still finish, but the lesson is not
+  recorded. Top up and repeat the run if the memory write is part of the test.
+- **The model returns prose where JSON was requested.** The controller keeps
+  the prose and loses the structured fields. Ask for the outcome file
+  explicitly in the task, keep the change small, and inspect the work item log
+  after the first run rather than assuming `changedFiles` or `followup` were
+  read.
+- **A Feishu reply looks wrong although the raw text is right.** Feishu renders
+  Markdown, and `_` starts italics, so `bug_report` can lose its underscore on
+  screen. Read the raw response in `state/supervisor/mailbox/` or wrap
+  identifiers in backticks in the reply.
+- **A GitHub read returns 403 "API rate limit exceeded".** An unauthenticated
+  read is limited to 60 requests an hour, and one poll every minute reaches
+  that on its own. Name `github.pullRequest.submitterTokenEnv` and export the
+  token in the daemon's environment; the same credential then reads the
+  issues, the pull request and its reviews.
+- **A read fails with "tls handshake eof" or "unexpected EOF".** On Windows
+  the process has to reach api.github.com through the local proxy, so the
+  daemon's environment needs `HTTP_PROXY` and `HTTPS_PROXY`
+  (`http://127.0.0.1:7891` for Clash Verge). `git` may work without them
+  because it reads the proxy from the git configuration, while the Rust HTTP
+  client does not. The next poll retries.
+- **`-c 'http_headers={...}'` is rejected with "invalid type: string, expected
+  a map".** The Codex CLI reads these as TOML, so an inline table uses `=`
+  and not the JSON `:`:
+  `-c 'model_providers.magpie.http_headers={x-openai-actor-authorization="magpie"}'`.
+- **The review loop keeps running although the reviewer approved.** A
+  GitHub Actions workflow cannot approve a pull request: the API answers
+  `422 "GitHub Actions is not permitted to approve pull requests."`, so the
+  pull request keeps its `CHANGES_REQUESTED` state and pc-mate keeps
+  re-checking it until the round budget or the 24-hour deadline is used up.
+  A reviewer account that is allowed to approve is needed to close the loop.
+
+### CI coverage and manual-only checks
+
+| Check | CI | Manual |
+| --- | --- | --- |
+| Format, clippy, build, unit and CLI tests | Yes | — |
+| `settings.example.yaml` matches `Settings` | Yes | — |
+| Worktree, patch and push against a local bare remote | Yes | — |
+| Real Feishu event and reply | No | Yes |
+| Real model run and PowerContext memory | No | Yes |
+| Real GitHub App token, pending action and approval | No | Yes |
+| Windows Codex sandbox and firewall behavior | No | Yes |
+
+### Known limitations
+
+- The readable work item starts and stays at `triaged` in this build, and the
+  delegation's `stage` field is not persisted. Follow a run through
+  `work_items/<id>/log.md`, `cases/<case>/worktree.json` and `logs/main.log`
+  instead of expecting the state file to advance.
+- The pipeline performs one model round at a time. A long triage delays the
+  next message; the quiet window limits the number of rounds but does not make
+  them concurrent.
+- The M2 GitHub write path and the approval chat are not exercised by CI. See
+  [`docs/rfc-conformance.md`](docs/rfc-conformance.md) for the remaining gaps.
+- An approval that a GitHub Actions workflow wants to give is refused by
+  GitHub, so the review loop of a workflow-driven pull request ends on the
+  round budget rather than on an approval.
