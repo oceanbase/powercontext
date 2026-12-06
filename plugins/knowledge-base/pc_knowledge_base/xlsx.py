@@ -235,6 +235,16 @@ def _related(source: str, relation: tuple[str, str, bool], expected: str) -> str
     return _target(source, target)
 
 
+def _decode_xstring(value: str) -> str:
+    if "_x" not in value:
+        return value
+    decoded = re.sub(r"_x([0-9A-Fa-f]{4})_", lambda match: chr(int(match.group(1), 16)), value)
+    try:
+        return decoded.encode("utf-16", "surrogatepass").decode("utf-16")
+    except UnicodeDecodeError as error:
+        raise ContentError("XLSX contains invalid escaped text") from error  # noqa: TRY003
+
+
 def _text_nodes(element) -> str:
     # Phonetic guides (rPh) are annotations, not part of the stored cell string.
     parts = []
@@ -243,7 +253,7 @@ def _text_nodes(element) -> str:
         if node.tag == f"{SHEET}rPh":
             return
         if node.tag == f"{SHEET}t":
-            parts.append(node.text or "")
+            parts.append(_decode_xstring(node.text or ""))
         for child in node:
             visit(child)
 
@@ -283,7 +293,10 @@ def _shared_strings(
 
 
 def _date_kind(format_code: str) -> str | None:
-    code = re.sub(r'"(?:[^"]|"")*"|\\.|_.|\*.|\[[^]]*\]', "", format_code.lower())
+    code = re.sub(r'"(?:[^"]|"")*"|\\.|_.|\*.', "", format_code.lower())
+    if re.search(r"\[(?:h+|m+|s+)\]", code):
+        return "duration"
+    code = re.sub(r"\[[^]]*\]", "", code)
     has_date = bool(re.search(r"[yd]", code))
     has_time = bool(re.search(r"[hs]", code))
     if has_date and has_time:
@@ -305,7 +318,8 @@ def _styles(archive: ZipFile, members: dict[str, ZipInfo], name: str, counts: _C
     }
     built_in = {
         **dict.fromkeys((*range(14, 18), *range(27, 37), *range(50, 59)), "date"),
-        **dict.fromkeys((*range(18, 22), *range(45, 48)), "time"),
+        **dict.fromkeys(range(18, 22), "time"),
+        **dict.fromkeys(range(45, 48), "duration"),
         22: "datetime",
     }
     return [
@@ -315,14 +329,29 @@ def _styles(archive: ZipFile, members: dict[str, ZipInfo], name: str, counts: _C
     ]
 
 
+def _elapsed_time(serial: Decimal) -> str:
+    hours, remainder = divmod(int(serial * 86_400_000_000), 3_600_000_000)
+    minutes, remainder = divmod(remainder, 60_000_000)
+    seconds, micros = divmod(remainder, 1_000_000)
+    value = f"{hours:02}:{minutes:02}:{seconds:02}"
+    return f"{value}.{micros:06}".rstrip("0") if micros else value
+
+
 def _excel_date(value: str, kind: str, *, epoch_1904: bool) -> str:
     try:
         serial = Decimal(value)
     except InvalidOperation as error:
         raise ContentError("XLSX contains an invalid date value") from error  # noqa: TRY003
     # Reject huge exponents before converting to int: that conversion alone can exhaust memory.
-    if not serial.is_finite() or serial < 0 or serial >= 3_000_000 or (not epoch_1904 and 60 <= serial < 61):
+    if (
+        not serial.is_finite()
+        or serial < 0
+        or serial >= 3_000_000
+        or (kind != "duration" and not epoch_1904 and 60 <= serial < 61)
+    ):
         raise ContentError("XLSX contains an invalid date value")  # noqa: TRY003
+    if kind == "duration":
+        return _elapsed_time(serial)
     try:
         days = int(serial)
         micros = int((serial - days) * 86_400_000_000)
@@ -542,6 +571,9 @@ def _worksheet(  # noqa: C901
                 element.clear()
             elif element.tag in {f"{SHEET}drawing", f"{SHEET}legacyDrawing"}:
                 drawing_ids.append(element.get(f"{REL}id"))
+                element.clear()
+            elif element.tag == f"{SHEET}picture" and len(parents) >= 2 and parents[-2] == f"{SHEET}worksheet":
+                warnings.add("image", sheet=sheet)
                 element.clear()
             elif element.tag in {f"{SHEET}oleObjects", f"{SHEET}controls", f"{SHEET}extLst"}:
                 if element.tag != f"{SHEET}extLst" or len(element):

@@ -293,6 +293,75 @@ def test_builtin_time_and_datetime_styles_preserve_stored_time():
     assert (document.coverage.covered, document.coverage.total, document.coverage.warnings) == (1, 1, ())
 
 
+def test_elapsed_duration_formats_preserve_whole_days():
+    styles = (
+        f'<styleSheet xmlns="{NS}"><numFmts><numFmt numFmtId="164" formatCode="[h]:mm:ss"/>'
+        '</numFmts><cellXfs><xf numFmtId="45"/><xf numFmtId="46"/><xf numFmtId="47"/>'
+        '<xf numFmtId="164"/><xf numFmtId="21"/></cellXfs></styleSheet>'
+    )
+    cells = "".join(_cell(f"{column}1", "1.5", kind="n", style=index) for index, column in enumerate("ABCDE"))
+    source = _workbook(
+        [_sheet(_row(1, cells))],
+        relations=[("styles", "styles.xml")],
+        extra={"xl/styles.xml": ("spreadsheetml.styles", styles)},
+    )
+    document = ADAPTER.parse_document(source)
+    assert [(block.text, block.locator) for block in document.blocks] == [
+        ("36:00:00", _span(0, 0, 0)),
+        ("36:00:00", _span(0, 0, 1)),
+        ("36:00:00", _span(0, 0, 2)),
+        ("36:00:00", _span(0, 0, 3)),
+        ("12:00:00", _span(0, 0, 4)),
+    ]
+    assert (document.coverage.covered, document.coverage.total, document.coverage.warnings) == (1, 1, ())
+
+
+def test_excel_text_escapes_decode_once_in_shared_and_inline_strings():
+    strings = f'<sst xmlns="{NS}"><si><t>A_x000D_B</t></si><si><t>Literal _x005F_x0041_</t></si></sst>'
+    cells = (
+        _cell("A1", "0", kind="s")
+        + _cell("B1", "1", kind="s")
+        + _cell("C1", "A_x000D_B")
+        + _cell("D1", "Literal _x005F_x0041_")
+        + _cell("E1", "_xD83D__xDE00_")
+    )
+    source = _workbook(
+        [_sheet(_row(1, cells))],
+        relations=[("sharedStrings", "sharedStrings.xml")],
+        extra={"xl/sharedStrings.xml": ("spreadsheetml.sharedStrings", strings)},
+    )
+    document = ADAPTER.parse_document(source)
+    assert [(block.text, block.locator) for block in document.blocks] == [
+        ("A\rB", _span(0, 0, 0)),
+        ("Literal _x0041_", _span(0, 0, 1)),
+        ("A\rB", _span(0, 0, 2)),
+        ("Literal _x0041_", _span(0, 0, 3)),
+        ("😀", _span(0, 0, 4)),
+    ]
+    assert (document.coverage.covered, document.coverage.total, document.coverage.warnings) == (1, 1, ())
+
+
+def test_background_image_reduces_coverage_only_for_its_worksheet():
+    first = _sheet(_row(1, _cell("A1", "Title")), '<picture r:id="rId1"/>')
+    second = _sheet(_row(1, _cell("A1", "Other")))
+    source = _workbook(
+        [first, second],
+        extra={
+            "xl/worksheets/_rels/sheet1.xml.rels": ("", relationships([("image", "../media/background.png")])),
+            "xl/media/background.png": ("", b"PNG image bytes are not decoded by this parser"),
+        },
+    )
+    document = ADAPTER.parse_document(source)
+    assert [(block.text, block.locator) for block in document.blocks] == [
+        ("Title", _span(0, 0, 0)),
+        ("Other", _span(1, 0, 0)),
+    ]
+    assert (document.coverage.covered, document.coverage.total) == (1, 2)
+    assert [(warning.code, warning.feature) for warning in document.coverage.warnings] == [
+        ("unsupported_content", "image")
+    ]
+
+
 def test_empty_or_unreadable_workbook_fails_deterministically():
     with pytest.raises(ContentError, match="no usable cell content"):
         ADAPTER.parse_document(_workbook([_sheet(_row(1, '<c r="A1"><f>1+1</f></c>'))]))
