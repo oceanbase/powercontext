@@ -17,6 +17,7 @@ use axum::body::{Body, Bytes};
 use http_body::{Body as HttpBody, Frame, SizeHint};
 use pc_gateway_core::ExecutionObservation;
 use pc_gateway_evidence::{DeliveryBoundary, DeliveryEvidence, EvidenceSink};
+use pc_gateway_protocol::{first_model_content_offset, OutputProtocol};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -25,12 +26,57 @@ use std::task::{Context, Poll};
 #[derive(Clone, Copy)]
 pub(crate) struct FirstContentOffset(pub(crate) Option<usize>);
 
+/// Where the first model content of the outgoing body is.
+pub(crate) enum FirstContent {
+    /// Located in the complete body before handoff.
+    At(Option<usize>),
+    /// The body is forwarded while it arrives; locate it in the SSE frames as they pass.
+    Arriving(OutputProtocol),
+}
+
+/// A forwarded body is searched for its first model content only this far.
+const LOCATE_LIMIT: usize = 256 * 1024;
+/// How many frame arrival times are kept while the first model content is not located yet.
+const ARRIVALS: usize = 1024;
+
+/// Frames seen so far of a body whose first model content is not located yet.
+struct Arriving {
+    protocol: OutputProtocol,
+    seen: Vec<u8>,
+    /// End offset in `seen` and arrival time of the frames, oldest first; frames of one millisecond share an entry.
+    arrivals: std::collections::VecDeque<(usize, u64)>,
+}
+
+impl Arriving {
+    fn frame(&mut self, data: &[u8], elapsed_ms: u64) {
+        self.seen.extend_from_slice(data);
+        match self.arrivals.back_mut() {
+            Some((end, at)) if *at == elapsed_ms => *end = self.seen.len(),
+            _ => {
+                if self.arrivals.len() == ARRIVALS {
+                    self.arrivals.pop_front();
+                }
+                self.arrivals.push_back((self.seen.len(), elapsed_ms));
+            }
+        }
+    }
+
+    /// When the frame holding the byte at `offset` arrived.
+    fn arrived(&self, offset: usize) -> Option<u64> {
+        self.arrivals
+            .iter()
+            .find(|(end, _)| offset < *end)
+            .map(|(_, at)| *at)
+    }
+}
+
 pub(crate) struct EvidenceBody {
     body: Body,
     observation: ExecutionObservation,
     sink: Arc<dyn EvidenceSink>,
     first: bool,
     first_content: Option<usize>,
+    arriving: Option<Arriving>,
     body_bytes: usize,
     completed: bool,
 }
@@ -40,14 +86,26 @@ impl EvidenceBody {
         body: Body,
         observation: ExecutionObservation,
         sink: Arc<dyn EvidenceSink>,
-        first_content: Option<usize>,
+        first_content: FirstContent,
     ) -> Body {
+        let (first_content, arriving) = match first_content {
+            FirstContent::At(offset) => (offset, None),
+            FirstContent::Arriving(protocol) => (
+                None,
+                Some(Arriving {
+                    protocol,
+                    seen: Vec::new(),
+                    arrivals: Default::default(),
+                }),
+            ),
+        };
         let wrapper = Self {
             body,
             observation,
             sink,
             first: false,
             first_content,
+            arriving,
             body_bytes: 0,
             completed: false,
         };
@@ -56,10 +114,14 @@ impl EvidenceBody {
     }
 
     fn record(&self, boundary: DeliveryBoundary) {
+        self.record_at(boundary, self.observation.elapsed_ms());
+    }
+
+    fn record_at(&self, boundary: DeliveryBoundary, elapsed_ms: u64) {
         self.sink.record_delivery(&DeliveryEvidence {
             call_id: self.observation.call_id().to_owned(),
             boundary,
-            elapsed_ms: self.observation.elapsed_ms(),
+            elapsed_ms,
         });
     }
 }
@@ -84,6 +146,20 @@ impl HttpBody for EvidenceBody {
                     self.record(DeliveryBoundary::FirstBodyFrame);
                 }
                 self.body_bytes = self.body_bytes.saturating_add(data.len());
+                let elapsed_ms = self.observation.elapsed_ms();
+                if let Some(arriving) = self.arriving.as_mut() {
+                    arriving.frame(data, elapsed_ms);
+                    // Only complete events count, so the content may lie in a frame that arrived earlier.
+                    let offset =
+                        first_model_content_offset(&arriving.seen, arriving.protocol, true);
+                    let arrived = offset.and_then(|offset| arriving.arrived(offset));
+                    if offset.is_some() || arriving.seen.len() > LOCATE_LIMIT {
+                        self.arriving = None;
+                    }
+                    if let Some(arrived) = arrived {
+                        self.record_at(DeliveryBoundary::FirstModelContent, arrived);
+                    }
+                }
                 if self
                     .first_content
                     .is_some_and(|offset| offset < self.body_bytes)
@@ -123,7 +199,6 @@ mod tests {
     use http_body_util::BodyExt;
     use pc_gateway_core::RequestControl;
     use pc_gateway_evidence::{BufferedEvidenceSink, EvidenceEvent};
-    use pc_gateway_protocol::{first_model_content_offset, OutputProtocol};
     use std::collections::VecDeque;
     use std::convert::Infallible;
 
@@ -165,7 +240,7 @@ mod tests {
             Body::new(Frames(bytes.into())),
             control.observation(),
             sink,
-            offset,
+            FirstContent::At(offset),
         )
     }
 
@@ -191,6 +266,48 @@ mod tests {
                 assert_eq!(boundaries(&sink), ["framework_handoff", "first_body_frame", "first_model_content", "body_completed"]);
             }
         }
+    }
+
+    #[tokio::test]
+    async fn arriving_content_is_timed_by_the_frame_that_carried_it() {
+        let wire = "data: {\"choices\":[{\"delta\":{\"content\":\"FIRST\"}}]}\n\n";
+        let split = wire.find("FIRST").unwrap() + 5;
+        let control = RequestControl::new(
+            tokio::time::Instant::now() + std::time::Duration::from_secs(30),
+            None,
+        );
+        let sink = Arc::new(BufferedEvidenceSink::new());
+        let mut body = EvidenceBody::wrap(
+            Body::new(Frames(
+                vec![
+                    Bytes::copy_from_slice(&wire.as_bytes()[..split]),
+                    Bytes::copy_from_slice(&wire.as_bytes()[split..]),
+                ]
+                .into(),
+            )),
+            control.observation(),
+            sink.clone(),
+            FirstContent::Arriving(OutputProtocol::OpenAiChat),
+        );
+        body.frame().await.unwrap().unwrap();
+        let carried = control.observation().elapsed_ms();
+        // The event is not complete yet, so the content is not reported.
+        assert!(!boundaries(&sink).iter().any(|b| b == "first_model_content"));
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        body.frame().await.unwrap().unwrap();
+        let reported = sink
+            .events()
+            .into_iter()
+            .find_map(|event| match event {
+                EvidenceEvent::Delivery(e)
+                    if matches!(e.boundary, DeliveryBoundary::FirstModelContent) =>
+                {
+                    Some(e.elapsed_ms)
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert!(reported <= carried, "{reported} > {carried}");
     }
 
     #[tokio::test]

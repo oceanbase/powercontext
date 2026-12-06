@@ -123,7 +123,7 @@ reasoning 一类条目以及服务商已在响应内执行完毕的工具为 ass
 
 ## 终态与发送事实
 
-`call` 记录包含 `terminal`、`sending`、`attempts`、`upstream_status`、归一化 `usage`、`internal`、
+`call` 记录包含 `terminal`、`sending`、`attempts`、`upstream_status`、归一化 `usage`、`internal`、`early_release`、
 可选 `interruption` 和计时字段。`internal` 为 true 表示宿主用 `X-PowerContext-Turn: internal` 标记了请求，或网关发起了追问消歧调用。两类调用都经过模型检查，并跳过准备、注入、重放和捕获。消歧调用有独立的 `call_id`。如父请求有请求 ID，消歧调用共享相同请求指纹，其 `turn_kind` 为 null。终态取值为 `release_authorized`、`blocked`、`withheld`、
 `send_indeterminate`、`not_sent`、`gate_paused`、`degraded`、`admission_expired`、`abandoned`。
 已知生命周期停止编码为 `{"stopped":"deadline_exceeded"}`、`{"stopped":"gateway_shutdown"}`
@@ -139,6 +139,11 @@ reasoning 一类条目以及服务商已在响应内执行完毕的工具为 ass
 该字段描述销毁时的观测，共享执行终态标识已确认的停止原因。证据层不新增取消权或定时器。
 传输中取消保持 `possibly_sent` 和未知 usage，不能记成 `not_sent`。
 
+Gateway 经 Core 许可、在回复到达时就把它转发给了客户端时，`early_release` 为 true（见
+[流式回复](deploy-server.md#流式回复)）。这样的调用里，`terminal`、`release_decision_ms` 和 `release_authorized_ms`
+描述的是客户端拿到回复之后完成的放行记录与沉淀，不是交付之前的关卡：`release_authorized` 以外的终态表示回合没有
+沉淀，不表示回复没有交给客户端。交给框架的内容以 `delivery` 记录为准。回复完整之后才交付的调用，这个字段都是 false。
+
 每个 `attempt` 包含 `attempt`、`outcome`、`started_ms`、`duration_ms`、`upstream_status`、归一化
 `usage`、`response_first_byte_ms`、`response_complete_ms`。
 结果取值为 `possibly_sent`（pending 发送被中断）、`delivered`、`upstream_error`（完整 HTTP 响应且状态码 >= 400）、
@@ -148,7 +153,8 @@ reasoning 一类条目以及服务商已在响应内执行完毕的工具为 ass
 `lost_after_handoff` 表示其他传输/正文读取失败。两者均不允许自动重试。
 transport 交付完整响应后，解码或释放失败不会丢掉 usage。直接丢弃 pending transport 时无法取得其内部的部分观测。
 响应缓冲区超限时，调用记录为 `withheld`、发送事实为 `possibly_sent`，仅有一次 `buffer_limit_exceeded` 尝试；
-usage 与完整响应时间未知，保留已观察到的状态码和首字节时间。不释放响应前缀，也不重试，降级直通同样遵循此行为。
+usage 与完整响应时间未知，保留已观察到的状态码和首字节时间。不释放响应前缀，也不重试，降级直通同样遵循此行为；
+`early_release` 的调用里，回复已经转发到结束，缺少的只是沉淀和放行记录。
 容量限制的拒绝结论与可能计费事实分别保留。
 
 ## Usage 映射
@@ -184,7 +190,7 @@ SSE 媒体类型在分离参数后按大小写不敏感方式比较。usage 与�
 | 尝试 `started_ms` | 创建请求控制至交给 transport |
 | 尝试 `duration_ms` | 交给 transport 至得到传输结果或 future 销毁 |
 | `response_first_byte_ms` | 从等待响应头**之前**的 transport 发送起点至首个非空 HTTP 正文 chunk |
-| `response_complete_ms` | 从同一 transport 起点至完整缓冲响应 |
+| `response_complete_ms` | 从同一 transport 起点至完整缓冲响应；转发中的回复同样会缓冲 |
 | `upstream_ttft_ms` | 始终为 null；HTTP JSON/SSE 字节无法证明模型首 token |
 | `release_decision_ms` | 创建请求控制至 before-release 检查返回，包含错误与拒绝 |
 | `release_authorized_ms` | 创建请求控制至通过校验且未过期的释放批准，位于可选 capture 之后 |
@@ -196,12 +202,13 @@ SSE 媒体类型在分离参数后按大小写不敏感方式比较。usage 与�
 `delivery` 在获准/降级响应体放入 HTTP 响应时报告 `framework_handoff`，框架首次轮询取出非空 data frame
 时报告 `first_body_frame`，取出包含首个可识别模型输出编码字节的 frame 时报告 `first_model_content`，
 包装的 body 报告完成时为 `body_completed`，观察到完成之前被丢弃时为 `body_dropped`。
-strict 模式的释放批准先于框架交接、首个 data frame 与首内容观测。降级响应没有释放批准时间。
+strict 模式的释放批准先于框架交接、首个 data frame 与首内容观测；`early_release` 的调用里它在这些观测之后。降级响应没有释放批准时间。
 
 首内容边界识别 OpenAI Chat/Responses JSON 与所支持 SSE 输出中的非空 assistant 文本、拒绝字符串、
 函数调用名称及参数，包含 Responses 重放。仅含 role、usage、reasoning、error 及其他控制信息的事件不触发。
 item-added 事件若确实包含函数名或输出文本，也可以建立内容边界；仅凭事件名称不能建立。
-定位器检查实际发送的完整缓冲正文，只把字节偏移交给观察器。观察器累计已轮询 data 字节，支持任意 frame
+定位器检查实际发送的完整缓冲正文，只把字节偏移交给观察器。按 `early_release` 转发的回复在交接时还没有完整
+正文：观察器保留已轮询的 frame（最多 256 KiB），直到一个完整的 SSE 事件建立内容边界，随该 frame 报告边界后丢弃。观察器累计已轮询 data 字节，支持任意 frame
 切分，不保留正文，不改变响应字节。记录的是包含首个**编码**内容字节的 frame，该字节可能属于 JSON 转义，
 不等待完整解码字符或完整 SSE 事件。
 

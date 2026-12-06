@@ -253,6 +253,7 @@ fn raw_response() -> SendOutcome {
 
 fn result(phase: CheckPhase, decision: CheckDecision, reasons: &[&str]) -> ContextCheckResult {
     ContextCheckResult {
+        early_release: false,
         schema: pc_gateway_types::CONTEXT_CHECK_SCHEMA.into(),
         phase,
         decision,
@@ -274,6 +275,7 @@ fn result(phase: CheckPhase, decision: CheckDecision, reasons: &[&str]) -> Conte
 
 fn call() -> ManagedCall {
     ManagedCall {
+        live: None,
         degrade_policy: pc_gateway_core::DegradePolicy::Pause,
         scope_id: "project:test".into(),
         target_profile: "openai:test".into(),
@@ -1955,6 +1957,7 @@ async fn expired_send_verdict_never_sends() {
     // reviewer 探针：valid_until 已过期 → 不发送（P1-4）。
     let (executor, renderer, transport, _gate) = harness(
         vec![Ok(ContextCheckResult {
+            early_release: false,
             valid_until: "2000-01-01T00:00:00Z".into(), // 已过期
             ..result(CheckPhase::BeforeSend, CheckDecision::Allow, &[])
         })],
@@ -2023,6 +2026,7 @@ async fn release_expired_after_capture_withholds() {
         vec![
             Ok(result(CheckPhase::BeforeSend, CheckDecision::Allow, &[])),
             Ok(ContextCheckResult {
+                early_release: false,
                 valid_until: "2000-01-01T00:00:00Z".into(), // release 过期
                 ..result(CheckPhase::BeforeRelease, CheckDecision::Allow, &[])
             }),
@@ -2054,6 +2058,7 @@ async fn empty_valid_until_never_sends() {
     // parse_rfc3339_ms("") → None → unwrap_or(0) → now >= 0 → AdmissionExpired。
     let (executor, renderer, transport, _gate) = harness(
         vec![Ok(ContextCheckResult {
+            early_release: false,
             valid_until: "".into(), // 空字符串 = Core 侧字段缺失或被中间层改写
             ..result(CheckPhase::BeforeSend, CheckDecision::Allow, &[])
         })],
@@ -2081,6 +2086,7 @@ async fn malformed_valid_until_never_sends() {
     for bad in ["2026-10-28 09:55:06+00:00", "not-a-date", "@@@"] {
         let (executor, renderer, transport, _gate) = harness(
             vec![Ok(ContextCheckResult {
+                early_release: false,
                 valid_until: bad.into(),
                 ..result(CheckPhase::BeforeSend, CheckDecision::Allow, &[])
             })],
@@ -2120,6 +2126,7 @@ async fn capture_duration_expires_deadline_withholds_release() {
             // 我们模拟：valid_until = now（恰好等于 now，check 时 now >= deadline 为 false，
             // capture 后 now >= deadline 为 true——由于时间流逝）。
             Ok(ContextCheckResult {
+                early_release: false,
                 valid_until: chrono_now_rfc3339_plus_ms(0), // 立即过期
                 ..result(CheckPhase::BeforeRelease, CheckDecision::Allow, &[])
             }),
@@ -2311,6 +2318,7 @@ async fn allow_with_incomplete_coverage_pauses() {
     // Without an explicit non-enforcing configuration, incomplete coverage pauses.
     let (executor, renderer, transport, _gate) = harness(
         vec![Ok(ContextCheckResult {
+            early_release: false,
             coverage: pc_gateway_types::ContextCheckCoverage {
                 profile: "text-and-tools.v1".into(),
                 complete: false, // ← 不完整覆盖
@@ -2340,6 +2348,7 @@ async fn allow_without_binding_pauses() {
     // allow 但 binding 为空 → 畸形 → 必须暂停（不得用 missing-binding 替代）。
     let (executor, renderer, transport, _gate) = harness(
         vec![Ok(ContextCheckResult {
+            early_release: false,
             binding: None, // ← 缺失许可凭证
             ..result(CheckPhase::BeforeSend, CheckDecision::Allow, &[])
         })],
@@ -2393,6 +2402,7 @@ async fn allow_with_wrong_schema_pauses() {
     // schema 不是 powercontext.context-check.v1 → 畸形对端。
     let (executor, renderer, transport, _gate) = harness(
         vec![Ok(ContextCheckResult {
+            early_release: false,
             schema: "evil-schema-v99".into(),
             ..result(CheckPhase::BeforeSend, CheckDecision::Allow, &[])
         })],
@@ -2421,6 +2431,7 @@ async fn release_allow_with_incomplete_coverage_pauses() {
         vec![
             Ok(result(CheckPhase::BeforeSend, CheckDecision::Allow, &[])),
             Ok(ContextCheckResult {
+                early_release: false,
                 coverage: pc_gateway_types::ContextCheckCoverage {
                     profile: "text-and-tools.v1".into(),
                     complete: false,
@@ -3644,6 +3655,7 @@ fn allow_runs_with_fresh_release_bindings(n: usize) -> Vec<Result<ContextCheckRe
             [
                 Ok(result(CheckPhase::BeforeSend, CheckDecision::Allow, &[])),
                 Ok(ContextCheckResult {
+                    early_release: false,
                     binding: Some(format!("release-{i}")),
                     ..result(CheckPhase::BeforeRelease, CheckDecision::Allow, &[])
                 }),
@@ -4570,6 +4582,7 @@ async fn rendered_capacity_includes_prepared_context_and_replay() {
             .run(
                 control,
                 ManagedCall {
+                    live: None,
                     degrade_policy: pc_gateway_core::DegradePolicy::Pause,
                     inject_context: true,
                     conversation_id: Some("capacity-test".into()),
