@@ -531,6 +531,68 @@ impl ServerApi {
         })
     }
 
+    pub async fn list_atomic_memories(
+        &self,
+        scope: &str,
+        lifecycle: Option<AtomicMemoryState>,
+        cursor: Option<&str>,
+    ) -> Result<ListAtomicMemoryResponse, ApiFailure> {
+        const LIMIT: usize = 20;
+        validate_scope(scope)?;
+        if cursor.is_some_and(|value| value.is_empty() || value.len() > 4096) {
+            return Err(SafeError::InvalidInput.into());
+        }
+        let states = lifecycle.map_or_else(
+            || {
+                vec![
+                    AtomicMemoryState::Active,
+                    AtomicMemoryState::Forgotten,
+                    AtomicMemoryState::Merged,
+                    AtomicMemoryState::Retired,
+                ]
+            },
+            |state| vec![state],
+        );
+        let request = ListAtomicMemoryRequest {
+            scope_id: scope.into(),
+            states: Some(states),
+            kind: None,
+            tags: None,
+            tag_match: None,
+            limit: Some(LIMIT as i64),
+            cursor: cursor.map(|value| Some(value.to_owned())),
+        };
+        let body = serde_json::to_value(request)
+            .map_err(|_| ApiFailure::before(SafeError::InvalidInput))?;
+        let page: ListAtomicMemoryResponse = self
+            .execute(
+                ObservedOperation::ListAtomicMemories,
+                None,
+                &[],
+                Some(body),
+                false,
+            )
+            .await?;
+        if page.items.len() > LIMIT
+            || page.items.iter().any(|record| {
+                !valid_atomic_record(record) || lifecycle.is_some_and(|state| record.state != state)
+            })
+            || page
+                .items
+                .windows(2)
+                .any(|items| items[0].artifact.artifact_id >= items[1].artifact.artifact_id)
+            || page.next_cursor.as_deref().is_some_and(|next| {
+                next.is_empty()
+                    || next.len() > 4096
+                    || Some(next) == cursor
+                    || page.items.is_empty()
+            })
+        {
+            return Err(invalid_received());
+        }
+        Ok(page)
+    }
+
     pub async fn search(
         &self,
         scope: &str,
