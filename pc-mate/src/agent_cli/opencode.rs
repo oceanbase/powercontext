@@ -20,7 +20,7 @@ use async_trait::async_trait;
 
 use super::{check_binary, finish_run, AgentResult, AgentRun, AgentRunner};
 use crate::config::AgentConfig;
-use crate::util::run_command;
+use crate::util::run_command_with_lease;
 
 pub struct OpencodeRunner {
     pub binary: String,
@@ -78,13 +78,14 @@ impl AgentRunner for OpencodeRunner {
         }
         args.extend(self.extra_args.iter().cloned());
         args.push("-".to_string());
-        let output = run_command(
+        let output = run_command_with_lease(
             &self.binary,
             &args,
             &run.cwd,
             Some(&env),
             Some(&run.prompt),
             run.timeout,
+            &crate::util::attempt_lease_path(&run.cwd),
         )
         .await?;
         let final_text = last_text(&output.stdout);

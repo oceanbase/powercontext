@@ -14,12 +14,13 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use chrono::{DateTime, NaiveDateTime, Utc};
+use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
@@ -60,6 +61,132 @@ pub fn apply_env(command: &mut Command, env: Option<&BTreeMap<OsString, OsString
     command.envs(env);
 }
 
+/// The process that owns one writable agent attempt.
+///
+/// The lease lives inside the worktree so it travels with the attempt, and it is removed when the
+/// run ends. A controller killed with SIGKILL leaves it behind; recovery reads it, kills that
+/// process group, and only then starts a replacement. A lease that cannot be read or that has no
+/// pid is treated as unsafe, and recovery refuses to resume.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttemptLease {
+    pub pid: u32,
+    pub program: String,
+    pub started_at: DateTime<Utc>,
+}
+
+pub fn attempt_lease_path(cwd: &Path) -> PathBuf {
+    cwd.join(".pc-mate").join("attempt.json")
+}
+
+async fn write_attempt_lease(path: &Path, lease: &AttemptLease) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    tokio::fs::write(path, serde_json::to_vec(lease)?).await?;
+    Ok(())
+}
+
+/// Kill a process and, on Windows, its descendants. On Unix the agent is spawned as its own
+/// process-group leader, so the negative pid reaches descendants that inherited its pipes.
+pub fn terminate_tree(pid: u32) {
+    #[cfg(unix)]
+    {
+        if pid == 0 {
+            return;
+        }
+        let pid = pid as i32;
+        // SAFETY: kill(2) takes plain integers and touches no memory. The negative pid reaches the
+        // process group the agent was spawned into; the positive pid is a fallback for a target
+        // that is not a group leader.
+        unsafe {
+            libc::kill(-pid, libc::SIGKILL);
+            libc::kill(pid, libc::SIGKILL);
+        }
+    }
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .status();
+    }
+}
+
+pub fn process_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        // SAFETY: as above; signal 0 only performs the permission and existence check.
+        let result = unsafe { libc::kill(pid as i32, 0) };
+        if result == 0 {
+            return true;
+        }
+        return std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+    }
+    #[cfg(windows)]
+    {
+        let output = std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+            .output();
+        let Ok(output) = output else {
+            return false;
+        };
+        let text = String::from_utf8_lossy(&output.stdout);
+        let pid = pid.to_string();
+        return text
+            .lines()
+            .any(|line| line.split_whitespace().nth(1) == Some(pid.as_str()));
+    }
+    #[allow(unreachable_code)]
+    false
+}
+
+/// Kill the attempt recorded in the worktree and prove it is gone.
+///
+/// `None` means there was no lease at all. `Some(pid)` means the lease named a process (possibly
+/// already dead) and the lease has been removed. An unreadable lease, a missing pid, or a process
+/// that is still alive after the kill is an error: the caller must not start a replacement.
+pub async fn fence_attempt(cwd: &Path) -> Result<Option<u32>> {
+    let path = attempt_lease_path(cwd);
+    let bytes = match tokio::fs::read(&path).await {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(error)
+                .with_context(|| format!("read the attempt lease {}", path.display()));
+        }
+    };
+    let lease: AttemptLease = serde_json::from_slice(&bytes)
+        .with_context(|| format!("parse the attempt lease {}", path.display()))?;
+    if lease.pid == 0 {
+        bail!(
+            "the attempt lease {} has no pid; refusing to resume",
+            path.display()
+        );
+    }
+    if process_alive(lease.pid) {
+        terminate_tree(lease.pid);
+        for _ in 0..50 {
+            if !process_alive(lease.pid) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        if process_alive(lease.pid) {
+            bail!(
+                "the previous attempt pid {} is still alive after termination; refusing to resume",
+                lease.pid
+            );
+        }
+    }
+    tokio::fs::remove_file(&path)
+        .await
+        .with_context(|| format!("remove the attempt lease {}", path.display()))?;
+    Ok(Some(lease.pid))
+}
+
 /// Run a program and collect its output.
 ///
 /// `env` is the child's whole environment: `Some` replaces it, `None` inherits the parent's.
@@ -71,6 +198,40 @@ pub async fn run_command(
     stdin: Option<&str>,
     timeout: Duration,
 ) -> Result<CommandOutput> {
+    run_command_inner(program, args, cwd, env, stdin, timeout, None).await
+}
+
+/// Run an agent command and leave a durable attempt lease while it is alive.
+pub async fn run_command_with_lease(
+    program: &str,
+    args: &[String],
+    cwd: &Path,
+    env: Option<&BTreeMap<OsString, OsString>>,
+    stdin: Option<&str>,
+    timeout: Duration,
+    lease: &Path,
+) -> Result<CommandOutput> {
+    run_command_inner(program, args, cwd, env, stdin, timeout, Some(lease)).await
+}
+
+async fn run_command_inner(
+    program: &str,
+    args: &[String],
+    cwd: &Path,
+    env: Option<&BTreeMap<OsString, OsString>>,
+    stdin: Option<&str>,
+    timeout: Duration,
+    lease: Option<&Path>,
+) -> Result<CommandOutput> {
+    let spawned_at = Utc::now();
+    if let Some(path) = lease {
+        let pending = AttemptLease {
+            pid: 0,
+            program: program.to_string(),
+            started_at: spawned_at,
+        };
+        write_attempt_lease(path, &pending).await?;
+    }
     let mut command = Command::new(program);
     command
         .args(args)
@@ -79,10 +240,30 @@ pub async fn run_command(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    #[cfg(unix)]
+    command.process_group(0);
     apply_env(&mut command, env);
-    let mut child = command
+    let mut child = match command
         .spawn()
-        .with_context(|| format!("spawn {program} {}", args.join(" ")))?;
+        .with_context(|| format!("spawn {program} {}", args.join(" ")))
+    {
+        Ok(child) => child,
+        Err(error) => {
+            if let Some(path) = lease {
+                let _ = tokio::fs::remove_file(path).await;
+            }
+            return Err(error);
+        }
+    };
+    let pid = child.id().unwrap_or(0);
+    if let Some(path) = lease {
+        let running = AttemptLease {
+            pid,
+            program: program.to_string(),
+            started_at: spawned_at,
+        };
+        write_attempt_lease(path, &running).await?;
+    }
     // Feed stdin concurrently. Writing the whole prompt before waiting let a child that stops
     // reading stdin block this future indefinitely, with the timeout not yet started.
     let writer = child.stdin.take().map(|mut input| {
@@ -102,7 +283,7 @@ pub async fn run_command(
         writer.abort();
         let _ = writer.await;
     }
-    match result {
+    let output = match result {
         Ok(Ok(output)) => Ok(CommandOutput {
             status: output.status.code(),
             stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -116,7 +297,32 @@ pub async fn run_command(
             stderr: format!("command timed out after {}s", timeout.as_secs()),
             timed_out: true,
         }),
+    };
+    let mut killed_cleanly = true;
+    if output.as_ref().is_ok_and(|value| value.timed_out) {
+        terminate_tree(pid);
+        // Do not hand the worktree to another attempt while this one may still be writing. The
+        // lease stays behind when the process cannot be proven dead, so recovery fences it.
+        for _ in 0..50 {
+            if !process_alive(pid) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        killed_cleanly = !process_alive(pid);
     }
+    if let Some(path) = lease {
+        if killed_cleanly {
+            let _ = tokio::fs::remove_file(path).await;
+        }
+    }
+    if !killed_cleanly {
+        return Err(anyhow::anyhow!(
+            "the agent pid {pid} is still alive after termination; the attempt lease was left \
+             in place so recovery can fence it before reusing the worktree"
+        ));
+    }
+    output
 }
 
 pub fn parse_time(value: &str) -> DateTime<Utc> {
@@ -408,5 +614,110 @@ mod tests {
             elapsed < Duration::from_secs(5),
             "the writer delayed the result for {elapsed:?}"
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_timed_out_leased_run_kills_its_process_group() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let pid_file = temp.path().join("descendant.pid");
+        let lease = attempt_lease_path(temp.path());
+        let script = format!("sleep 600 & echo $! > {}; wait", pid_file.to_string_lossy());
+        let output = run_command_with_lease(
+            "/bin/sh",
+            &["-c".to_string(), script],
+            temp.path(),
+            None,
+            None,
+            Duration::from_millis(500),
+            &lease,
+        )
+        .await
+        .expect("spawn sh");
+        assert!(output.timed_out, "the run must hit the deadline");
+
+        let descendant: u32 = std::fs::read_to_string(&pid_file)
+            .expect("the descendant pid was written")
+            .trim()
+            .parse()
+            .expect("a pid");
+        for _ in 0..50 {
+            if !process_alive(descendant) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(
+            !process_alive(descendant),
+            "the background descendant survived the timeout"
+        );
+        assert!(
+            !lease.exists(),
+            "a cleanly terminated attempt must not leave a lease"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn fencing_kills_the_recorded_process_and_removes_the_lease() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        // The shell exits at once, so `sleep` is reparented and is no longer our own child: a
+        // zombie of the test process would keep `kill -0` succeeding.
+        let output = std::process::Command::new("/bin/sh")
+            .args(["-c", "sleep 600 >/dev/null 2>&1 & echo $!"])
+            .output()
+            .expect("spawn sh");
+        let pid: u32 = String::from_utf8_lossy(&output.stdout)
+            .trim()
+            .parse()
+            .expect("a pid");
+        let lease = attempt_lease_path(temp.path());
+        std::fs::create_dir_all(lease.parent().expect("lease parent")).expect("lease dir");
+        std::fs::write(
+            &lease,
+            serde_json::to_vec(&AttemptLease {
+                pid,
+                program: "sleep".to_string(),
+                started_at: Utc::now(),
+            })
+            .expect("serialize the lease"),
+        )
+        .expect("write the lease");
+        assert!(process_alive(pid), "the recorded process must be running");
+
+        let fenced = fence_attempt(temp.path()).await.expect("fence the attempt");
+        assert_eq!(fenced, Some(pid));
+        assert!(!process_alive(pid), "the recorded process must be dead");
+        assert!(!lease.exists(), "the lease is removed after fencing");
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_or_pidless_lease_refuses_to_resume() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let lease = attempt_lease_path(temp.path());
+        std::fs::create_dir_all(lease.parent().expect("lease parent")).expect("lease dir");
+
+        std::fs::write(&lease, b"{not json").expect("write a broken lease");
+        assert!(
+            fence_attempt(temp.path()).await.is_err(),
+            "a lease that cannot be parsed must not be treated as absent"
+        );
+        assert!(lease.exists(), "a refused lease is left in place");
+
+        std::fs::write(
+            &lease,
+            serde_json::to_vec(&AttemptLease {
+                pid: 0,
+                program: "codex".to_string(),
+                started_at: Utc::now(),
+            })
+            .expect("serialize the lease"),
+        )
+        .expect("write a pidless lease");
+        assert!(
+            fence_attempt(temp.path()).await.is_err(),
+            "a lease written before the spawn has no pid and must refuse"
+        );
+        assert!(lease.exists(), "a refused lease is left in place");
     }
 }

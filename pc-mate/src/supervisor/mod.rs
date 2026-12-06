@@ -291,6 +291,48 @@ impl Supervisor {
             }
             if let Some(running) = work_item.running_delegation() {
                 let delegation_id = running.id.clone();
+                // `kill_on_drop` only covers a clean shutdown. A controller killed with SIGKILL
+                // leaves the agent running in the worktree, so restarting the delegation there
+                // would put two writers in one checkout. Fence the recorded attempt first and
+                // keep the work_item in place when that cannot be proven.
+                let record = match crate::worktree::load(self.state.root(), &work_item.id) {
+                    Ok(record) => record,
+                    Err(error) => {
+                        let message = format!(
+                            "recovery: the previous attempt for delegation {delegation_id} cannot \
+                             be fenced because the worktree record is unreadable: {error:?}; left \
+                             the work_item running"
+                        );
+                        let _ = self.state.append_work_item_log(&work_item.id, &message);
+                        let _ = self.state.append_main_log(&message);
+                        continue;
+                    }
+                };
+                if let Some(record) = record {
+                    match crate::util::fence_attempt(&record.directory).await {
+                        Ok(Some(pid)) => {
+                            let _ = self.state.append_work_item_log(
+                                &work_item.id,
+                                &format!(
+                                    "delegation {delegation_id} was running when the process \
+                                     stopped; terminated its previous attempt pid {pid} before \
+                                     queueing a replacement"
+                                ),
+                            );
+                        }
+                        Ok(None) => {}
+                        Err(error) => {
+                            let message = format!(
+                                "recovery: the previous attempt for delegation {delegation_id} \
+                                 could not be fenced in {}: {error:?}; left the work_item running",
+                                record.directory.display()
+                            );
+                            let _ = self.state.append_work_item_log(&work_item.id, &message);
+                            let _ = self.state.append_main_log(&message);
+                            continue;
+                        }
+                    }
+                }
                 let before = work_item.delegations.len();
                 let mut pipeline = self.pipeline();
                 if let Err(error) = pipeline.delegation_interrupted(&work_item.id, &delegation_id) {
@@ -3389,6 +3431,200 @@ mod tests {
                 .delegations
                 .len(),
             2
+        );
+    }
+
+    #[tokio::test]
+    async fn recovery_leaves_a_running_delegation_in_place_when_the_lease_cannot_be_fenced() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        let settings = settings_for(&temp.path().join("repo"), &state);
+        let supervisor = supervisor_with(settings);
+        let directory = state.join("work").join("work_item-1");
+        std::fs::create_dir_all(&directory).expect("the worktree directory");
+        // A lease written before the spawn names no process. Recovery cannot prove the old attempt
+        // is gone, so it must keep the work_item running instead of starting a second writer.
+        let lease = crate::util::attempt_lease_path(&directory);
+        std::fs::create_dir_all(lease.parent().expect("lease parent")).expect("lease dir");
+        std::fs::write(
+            &lease,
+            serde_json::to_vec(&crate::util::AttemptLease {
+                pid: 0,
+                program: "codex".to_string(),
+                started_at: Utc::now(),
+            })
+            .expect("serialize the lease"),
+        )
+        .expect("write the lease");
+        let record = WorktreeRecord {
+            case_id: "work_item-1".to_string(),
+            branch: "pc-mate/test".to_string(),
+            directory: directory.clone(),
+            base: "deadbeef".to_string(),
+            head: None,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        };
+        let record_path = crate::worktree::record_path(&state, "work_item-1");
+        std::fs::create_dir_all(record_path.parent().expect("record parent")).expect("record dir");
+        std::fs::write(
+            &record_path,
+            serde_json::to_vec(&record).expect("serialize the record"),
+        )
+        .expect("write the record");
+
+        let running = Delegation {
+            id: "delegation-1".to_string(),
+            state: DelegationState::Running,
+            created_at: Utc::now(),
+            started_at: Some(Utc::now()),
+            ended_at: None,
+            ended_reason: None,
+            report: None,
+            delivered_at: None,
+            idle_at: None,
+            stage: None,
+        };
+        supervisor
+            .repo
+            .work_item_save(&stored_work_item_with("work_item-1", vec![running]))
+            .expect("the work_item is stored");
+
+        supervisor
+            .recover_after_restart()
+            .await
+            .expect("the recovery runs");
+
+        let work_item = supervisor.work_item("work_item-1").expect("the work_item");
+        assert_eq!(
+            work_item.delegations.len(),
+            1,
+            "no replacement may be queued while the old attempt is unproven"
+        );
+        assert_eq!(work_item.delegations[0].state, DelegationState::Running);
+        assert!(
+            !supervisor.operator.has_work_for("work_item-1"),
+            "the operator must not pick up the work_item"
+        );
+        let log =
+            std::fs::read_to_string(state.join("logs").join("main.log")).expect("the recovery log");
+        assert!(
+            log.contains("could not be fenced"),
+            "the refusal is recorded: {log}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn recovery_fences_an_agent_that_survived_a_killed_controller() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        let settings = settings_for(&temp.path().join("repo"), &state);
+        let supervisor = supervisor_with(settings);
+        let directory = state.join("work").join("work_item-1");
+        std::fs::create_dir_all(&directory).expect("the worktree directory");
+
+        // The shell stands in for the controller and `sleep` for the agent it spawned. Killing
+        // only the shell is what a SIGKILL on the controller leaves behind: the child is still
+        // writing into the worktree while the lease on disk still names it.
+        let pid_file = directory.join("agent.pid");
+        let mut shell = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(format!(
+                "sleep 600 & echo $! > {}; wait",
+                pid_file.to_string_lossy()
+            ))
+            .current_dir(&directory)
+            .spawn()
+            .expect("spawn the controller");
+        let mut agent = None;
+        for _ in 0..50 {
+            if let Ok(text) = std::fs::read_to_string(&pid_file) {
+                if let Ok(pid) = text.trim().parse::<u32>() {
+                    agent = Some(pid);
+                    break;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        let agent = agent.expect("the agent pid was written");
+        std::process::Command::new("kill")
+            .args(["-KILL", &shell.id().to_string()])
+            .status()
+            .expect("kill the controller");
+        let _ = shell.wait();
+        assert!(
+            crate::util::process_alive(agent),
+            "the agent outlived its controller"
+        );
+
+        let lease = crate::util::attempt_lease_path(&directory);
+        std::fs::create_dir_all(lease.parent().expect("lease parent")).expect("lease dir");
+        std::fs::write(
+            &lease,
+            serde_json::to_vec(&crate::util::AttemptLease {
+                pid: agent,
+                program: "sleep".to_string(),
+                started_at: Utc::now(),
+            })
+            .expect("serialize the lease"),
+        )
+        .expect("write the lease");
+
+        let running = Delegation {
+            id: "delegation-1".to_string(),
+            state: DelegationState::Running,
+            created_at: Utc::now(),
+            started_at: Some(Utc::now()),
+            ended_at: None,
+            ended_reason: None,
+            report: None,
+            delivered_at: None,
+            idle_at: None,
+            stage: None,
+        };
+        supervisor
+            .repo
+            .work_item_save(&stored_work_item_with("work_item-1", vec![running]))
+            .expect("the work_item is stored");
+        let record = WorktreeRecord {
+            case_id: "work_item-1".to_string(),
+            branch: "pc-mate/test".to_string(),
+            directory: directory.clone(),
+            base: "deadbeef".to_string(),
+            head: None,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        };
+        let record_path = crate::worktree::record_path(&state, "work_item-1");
+        std::fs::create_dir_all(record_path.parent().expect("record parent")).expect("record dir");
+        std::fs::write(
+            &record_path,
+            serde_json::to_vec(&record).expect("serialize the record"),
+        )
+        .expect("write the record");
+
+        supervisor
+            .recover_after_restart()
+            .await
+            .expect("the recovery runs");
+        crate::util::terminate_tree(agent);
+
+        assert!(
+            !crate::util::process_alive(agent),
+            "recovery must kill the agent that outlived its controller"
+        );
+        assert!(!lease.exists(), "the fenced lease is removed");
+        let work_item = supervisor.work_item("work_item-1").expect("the work_item");
+        assert_eq!(work_item.delegations.len(), 2);
+        assert_eq!(
+            work_item.delegations[0].ended_reason.as_deref(),
+            Some("host_restarted")
+        );
+        assert_eq!(work_item.delegations[1].state, DelegationState::Pending);
+        assert!(
+            supervisor.operator.has_work_for("work_item-1"),
+            "the replacement is queued only after the old attempt is gone"
         );
     }
 
