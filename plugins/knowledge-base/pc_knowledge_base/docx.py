@@ -16,10 +16,12 @@
 
 from __future__ import annotations
 
+import copy
 import io
 import posixpath
 import re
 import struct
+import zlib
 from dataclasses import dataclass, field
 from importlib.metadata import version
 from inspect import getsource
@@ -94,7 +96,7 @@ class _ParseState:
     def warn(self, feature: str, locator=None, *, code="unsupported_content", complete=False) -> None:
         if not complete:
             self.complete = False
-        if len(self.warnings) >= 64 and feature not in self.warnings:
+        if len(self.warnings) >= 63 and feature not in self.warnings:
             feature = "additional_content_gaps"
         if feature not in self.warnings:
             self.warnings[feature] = ParseWarning(code=code, feature=feature, locator=locator)
@@ -182,19 +184,19 @@ def _validate_member_streams(data: bytes, limits: ResourceLimits) -> None:
                 if info.is_dir():
                     continue
                 member_size = 0
-                with archive.open(info) as stream:
+                expanded_info = copy.copy(info)
+                expanded_info.file_size = 2**63 - 1
+                with archive.open(expanded_info) as stream:
                     while chunk := stream.read(1024 * 1024):
                         member_size += len(chunk)
                         expanded += len(chunk)
-                        if member_size > info.file_size:
-                            raise ContentError("DOCX member exceeds its declared expanded size")  # noqa: TRY003, TRY301
                         if limits.expanded_bytes is not None and expanded > limits.expanded_bytes:
                             raise ContentError("DOCX exceeds the expanded byte limit")  # noqa: TRY003, TRY301
                 if member_size != info.file_size:
                     raise ContentError("DOCX member size disagrees with its central directory")  # noqa: TRY003, TRY301
     except ContentError:
         raise
-    except (BadZipFile, RuntimeError, NotImplementedError) as error:
+    except (BadZipFile, RuntimeError, NotImplementedError, zlib.error) as error:
         raise ContentError("DOCX package is corrupt or unsupported") from error  # noqa: TRY003
 
 
@@ -226,7 +228,7 @@ def _read_xml(archive: ZipFile, name: str) -> Element:
         data = archive.read(info)
     except KeyError:
         raise ContentError(f"DOCX package is missing {name}") from None  # noqa: TRY003
-    except (BadZipFile, RuntimeError, NotImplementedError) as error:
+    except (BadZipFile, RuntimeError, NotImplementedError, zlib.error) as error:
         raise ContentError("DOCX package is corrupt or unsupported") from error  # noqa: TRY003
     try:
         if data.count(b"<") > DOCX_MAX_XML_TAGS:
@@ -294,6 +296,8 @@ def _outline_level(element: Element) -> int:
         value = int(_attr(element, "val") or "")
     except ValueError as error:
         raise ContentError("DOCX contains an invalid outline level") from error  # noqa: TRY003
+    if value == 9:
+        return 0
     if not 0 <= value <= 8:
         raise ContentError("DOCX contains an invalid outline level")  # noqa: TRY003
     return value + 1
@@ -305,7 +309,7 @@ def _style_level(style_id: str | None, styles: dict[str, _Style]) -> int | None:
         seen.add(style_id)
         style = styles[style_id]
         if style.outline_level is not None:
-            return style.outline_level
+            return style.outline_level or None
         match = re.fullmatch(r"heading\s+([1-9])", style.name, flags=re.IGNORECASE)
         if match:
             return int(match.group(1))
@@ -319,7 +323,7 @@ def _paragraph_level(paragraph: Element, styles: dict[str, _Style]) -> int | Non
         return None
     outline = _child(properties, "outlineLvl")
     if outline is not None:
-        return _outline_level(outline)
+        return _outline_level(outline) or None
     style = _child(properties, "pStyle")
     return _style_level(_attr(style, "val") if style is not None else None, styles)
 
@@ -473,6 +477,15 @@ def _parse_table(
     return blocks, source_units
 
 
+def _warn_referenced_parts(document: Element, state: _ParseState) -> None:
+    for element in document.iter():
+        name = _local(element.tag)
+        if name == "headerReference":
+            state.warn("header_content")
+        elif name == "footerReference":
+            state.warn("footer_content")
+
+
 def parse_docx(data: bytes, limits: ResourceLimits) -> ParserOutput:
     _validate_package(data, limits)
     state = _ParseState(limits)
@@ -493,6 +506,7 @@ def parse_docx(data: bytes, limits: ResourceLimits) -> ParserOutput:
         body = next((element for element in document if _local(element.tag) == "body"), None)
         if body is None:
             raise ContentError("DOCX main document has no body")  # noqa: TRY003
+        _warn_referenced_parts(document, state)
 
         paragraph_index = 0
         table_index = 0
@@ -589,6 +603,8 @@ _DOCX_ADAPTER_SOURCE = tuple(
         getsource,
         (
             parse_docx,
+            _warn_referenced_parts,
+            _ParseState,
             create_docx_adapter,
             docx_profile,
             _validate_package,
@@ -606,6 +622,7 @@ _DOCX_ADAPTER_SOURCE = tuple(
             _grid_span,
             _grid_before,
             _parse_styles,
+            _outline_level,
             _style_level,
             _paragraph_level,
         ),

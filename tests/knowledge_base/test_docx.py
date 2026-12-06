@@ -13,9 +13,12 @@
 # limitations under the License.
 
 import hashlib
+import io
 import struct
 import sys
+import zlib
 from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile
 
 import pytest
 
@@ -71,6 +74,49 @@ def package(body, *, styles=None, extra=None, document=None):
 def paragraph(text="", *, style=None, suffix=""):
     properties = f'<w:pPr><w:pStyle w:val="{style}"/></w:pPr>' if style else ""
     return f"<w:p>{properties}<w:r><w:t>{text}</w:t>{suffix}</w:r></w:p>"
+
+
+def deflated_package():
+    original = package(paragraph("Visible"), extra={"word/padding.bin": ("", "A" * 10000)})
+    output = io.BytesIO()
+    with ZipFile(io.BytesIO(original)) as source, ZipFile(output, "w", compression=ZIP_DEFLATED) as target:
+        for info in source.infolist():
+            target.writestr(info, source.read(info), compress_type=ZIP_DEFLATED)
+    return bytearray(output.getvalue())
+
+
+def central_member(data, name):
+    offset = data.index(b"PK\x01\x02")
+    while True:
+        fields = struct.unpack_from("<4s6H3L5H2L", data, offset)
+        name_size, extra_size, comment_size = fields[10:13]
+        if data[offset + 46 : offset + 46 + name_size] == name.encode():
+            return offset
+        offset += 46 + name_size + extra_size + comment_size
+
+
+def short_prefix_deflated_package():
+    data = deflated_package()
+    prefix_size = 100
+    prefix_crc = zlib.crc32(b"A" * prefix_size)
+    with ZipFile(io.BytesIO(data)) as archive:
+        local = archive.getinfo("word/padding.bin").header_offset
+    struct.pack_into("<L", data, local + 14, prefix_crc)
+    struct.pack_into("<L", data, local + 22, prefix_size)
+    central = central_member(data, "word/padding.bin")
+    struct.pack_into("<L", data, central + 16, prefix_crc)
+    struct.pack_into("<L", data, central + 24, prefix_size)
+    return bytes(data)
+
+
+def corrupt_deflated_package():
+    data = deflated_package()
+    with ZipFile(io.BytesIO(data)) as archive:
+        info = archive.getinfo("word/padding.bin")
+    fields = struct.unpack_from("<4s5H3L2H", data, info.header_offset)
+    payload = info.header_offset + 30 + fields[-2] + fields[-1]
+    data[payload] ^= 0xFF
+    return bytes(data)
 
 
 def test_frozen_docx_matches_independent_expected_output_and_chunks():
@@ -271,3 +317,90 @@ def test_cell_level_content_control_preserves_columns_and_coverage():
     ]
     assert output.coverage.covered == output.coverage.total == 3
     assert output.coverage.warnings == ()
+
+
+def test_outline_level_nine_is_body_text_and_overrides_heading_inheritance():
+    styles = (
+        f'<w:styles xmlns:w="{SCHEMA}">'
+        '<w:style w:type="paragraph" w:styleId="Heading"><w:name w:val="heading 1"/>'
+        '<w:pPr><w:outlineLvl w:val="0"/></w:pPr></w:style>'
+        '<w:style w:type="paragraph" w:styleId="Body"><w:name w:val="heading 1"/><w:basedOn w:val="Heading"/>'
+        '<w:pPr><w:outlineLvl w:val="9"/></w:pPr></w:style>'
+        '<w:style w:type="paragraph" w:styleId="Unused"><w:name w:val="heading 1"/>'
+        '<w:pPr><w:outlineLvl w:val="9"/></w:pPr></w:style></w:styles>'
+    )
+    direct = (
+        '<w:p><w:pPr><w:pStyle w:val="Heading"/><w:outlineLvl w:val="9"/></w:pPr>'
+        "<w:r><w:t>Direct body</w:t></w:r></w:p>"
+    )
+    body = paragraph("Heading", style="Heading") + paragraph("Styled body", style="Body") + direct
+    output = parse_docx(package(body, styles=styles), DOCX_CAPABILITY.limits)
+
+    assert [block.text for block in output.blocks] == ["Heading", "Styled body", "Direct body"]
+    assert [block.heading_path for block in output.blocks] == [("Heading",)] * 3
+
+    invalid = direct.replace('w:val="9"', 'w:val="10"')
+    with pytest.raises(ContentError, match="invalid outline level"):
+        parse_docx(package(invalid), DOCX_CAPABILITY.limits)
+
+
+def test_referenced_headers_and_footers_report_coverage_gaps():
+    relationships = (
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>'
+        '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>'
+        "</Relationships>"
+    )
+    header = f'<w:hdr xmlns:w="{SCHEMA}"><w:p><w:r><w:t>Header</w:t></w:r></w:p></w:hdr>'
+    footer = f'<w:ftr xmlns:w="{SCHEMA}"><w:p><w:r><w:t>Footer</w:t></w:r></w:p></w:ftr>'
+    document = (
+        f'<w:document xmlns:w="{SCHEMA}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+        "<w:body>" + paragraph("Visible") + '<w:sectPr><w:headerReference w:type="default" r:id="rId1"/>'
+        '<w:footerReference w:type="default" r:id="rId2"/></w:sectPr></w:body></w:document>'
+    )
+    output = parse_docx(
+        package(
+            "",
+            document=document,
+            extra={
+                "word/_rels/document.xml.rels": ("", relationships),
+                "word/header1.xml": ("wordprocessingml.header", header),
+                "word/footer1.xml": ("wordprocessingml.footer", footer),
+            },
+        ),
+        DOCX_CAPABILITY.limits,
+    )
+
+    assert [block.text for block in output.blocks] == ["Visible"]
+    assert output.coverage.total is None
+    assert {(warning.code, warning.feature) for warning in output.coverage.warnings} == {
+        ("unsupported_content", "header_content"),
+        ("unsupported_content", "footer_content"),
+    }
+
+
+def test_additional_content_warnings_stay_within_the_contract_budget():
+    body = paragraph("Visible") + "".join(f"<w:unknown{index}/>" for index in range(70))
+    output = parse_docx(package(body), DOCX_CAPABILITY.limits)
+
+    assert output.coverage.total is None
+    assert len(output.coverage.warnings) == 64
+    assert output.coverage.warnings[-1].feature == "additional_content_gaps"
+
+
+def test_deflated_package_rejects_short_declared_prefix_before_renderer():
+    renderer = StubRenderer()
+    with pytest.raises(ContentError, match=r"corrupt or unsupported|declared|central directory"):
+        create_docx_adapter(renderer).preflight(short_prefix_deflated_package())
+    assert renderer.calls == 0
+
+
+def test_deflated_package_normalizes_zlib_failures():
+    with pytest.raises(ContentError, match="corrupt or unsupported"):
+        parse_docx(corrupt_deflated_package(), DOCX_CAPABILITY.limits)
+
+
+def test_valid_deflated_package_remains_readable():
+    output = parse_docx(deflated_package(), DOCX_CAPABILITY.limits)
+    assert [block.text for block in output.blocks] == ["Visible"]
+    assert output.coverage.covered == output.coverage.total == 1
