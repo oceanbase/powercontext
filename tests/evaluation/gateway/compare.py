@@ -124,9 +124,7 @@ def compare(  # noqa: C901 - compares registered workload and output coverage.
         else "incomplete",
         "g8a_acceptance": (
             "pending"
-            if any(
-                result.get("g8a_acceptance") not in ("complete", "failed") for result in (before, after)
-            )
+            if any(result.get("g8a_acceptance") not in ("complete", "failed") for result in (before, after))
             else "failed"
             if "failed" in (before.get("g8a_acceptance"), after.get("g8a_acceptance"))
             else "complete"
