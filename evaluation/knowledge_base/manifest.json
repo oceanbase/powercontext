@@ -445,6 +445,20 @@
     "rapidocr": "3.10.0"
   },
   "parser_profiles": {
+    ".htm": {
+      "config_digest": "6ece995d82028539c3f5473519aeb39d7d6a40af8655b9c725ff1161890eb522",
+      "locator_version": 1,
+      "model_digest": null,
+      "parser": "trafilatura",
+      "version": "2.4.0"
+    },
+    ".html": {
+      "config_digest": "6ece995d82028539c3f5473519aeb39d7d6a40af8655b9c725ff1161890eb522",
+      "locator_version": 1,
+      "model_digest": null,
+      "parser": "trafilatura",
+      "version": "2.4.0"
+    },
     ".jpeg": {
       "config_digest": "46c63209ab3e4afc472d55fe9c2e9f0a08e943f45de78c5a6db9358221db04a6",
       "locator_version": 1,

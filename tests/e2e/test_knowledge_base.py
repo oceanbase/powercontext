@@ -34,7 +34,7 @@ PLUGIN = Path(__file__).resolve().parents[2] / "plugins" / "knowledge-base"
 
 
 @pytest.mark.parametrize("real_model", [False, True], ids=["fixture-embedding", "real-embedding"])
-def test_knowledge_base_import_edit_forget_and_space_selection(tmp_path, real_model):
+def test_knowledge_base_import_edit_forget_and_space_selection(tmp_path, real_model):  # noqa: C901 - one end-to-end lifecycle
     if real_model and not os.environ.get("POWERCONTEXT_TEST_KB_MODELS"):
         pytest.skip("requires downloaded local embedding model")
     if real_model:
@@ -289,6 +289,39 @@ def test_knowledge_base_import_edit_forget_and_space_selection(tmp_path, real_mo
             assert hits and "Emergency shutdown procedure" in hits[0]["text"]
             assert hits[0]["document"]["artifact_id"] == html["document_id"]
 
+            guide = await call(
+                "POST",
+                base + "/uploads",
+                params={"relative_path": "guide.html", "idempotency_key": "html-guide"},
+                content=(
+                    b"<html><body><article><h1>Knowledge base guide</h1>"
+                    b"<p>Deployment requires checking the local backup before restarting the service.</p>"
+                    b"<h2>Verification</h2><p>Check the health endpoint after the restart completes.</p>"
+                    b"</article></body></html>"
+                ),
+            )
+
+            async def guide_status():
+                return await call("GET", base + "/imports/" + guide["request_id"])
+
+            outcome = await wait_for(
+                guide_status, lambda result: result["state"] in {"completed", "failed"}, log=tmp_path / "server.log"
+            )
+            assert outcome["state"] == "completed", outcome
+            hits = (await call("POST", base + "/retrieve", json={"query": "health endpoint", "mode": "fts"}))["hits"]
+            hit = next(item for item in hits if item["document"]["artifact_id"] == guide["document_id"])
+            assert hit["heading_path"] == ["Knowledge base guide", "Verification"]
+            assert hit["source_locator"]["path"].startswith("/doc/main/")
+            assert "span_start" not in hit["locator"] and "span_unit" not in hit["locator"]
+            assert hit["source"]["source_type"] == "knowledge-base-file"
+            assert hit["source"]["source_id"]
+            guide_chunks = base + f"/documents/{guide['document_id']}/revisions/1/chunks"
+            listing = await call("GET", guide_chunks)
+            assert listing["total"] >= 1
+            detail = await call("GET", guide_chunks + "/" + listing["items"][0]["chunk_id"])
+            assert detail["text"]
+            assert detail["source_locator"]["path"].startswith("/doc/main/")
+
     asyncio.run(scenario())
 
 
@@ -320,3 +353,72 @@ async def _interrupted_registration(self, scope, kind, key, value, space=None):
 _service.Store.add_resource = _interrupted_registration
 """
 )
+
+
+def test_parser_profile_change_requires_an_explicit_reprocess(tmp_path):
+    plugins = tmp_path / "plugins"
+    shutil.copytree(PLUGIN, plugins / "knowledge-base")
+    entry = plugins / "knowledge-base" / "plugin.py"
+    entry.write_text(entry.read_text() + FIXTURE_EMBEDDING)
+    parser = plugins / "knowledge-base" / "pc_knowledge_base" / "content.py"
+    source = b"<html><body><article><h1>Guide</h1><p>Restart requires BACKUP_APPROVED.</p></article></body></html>"
+
+    async def scenario():
+        scope = None
+        document = None
+
+        async def publish(reprocess=False):
+            nonlocal scope, document
+            async with running_server(
+                tmp_path, plugins, extra_env={"POWERCONTEXT_KB_DATA_DIR": str(tmp_path / "data")}
+            ) as client:
+
+                async def call(method, path, **kwargs):
+                    response = await client.request(method, P + path, **kwargs)
+                    assert response.is_success, response.text
+                    return response.json()
+
+                if scope is None:
+                    space = await call("GET", "/me/default-space")
+                    body = {"title": "Parser", "space_scope_id": space["space_scope_id"], "idempotency_key": "kb"}
+                    scope = (await call("POST", "/knowledge-bases", json=body))["scope_id"]
+                base = f"/scopes/{scope}"
+                if reprocess:
+                    receipt = await call(
+                        "POST",
+                        f"{base}/documents/{document}/reprocess",
+                        json={"idempotency_key": uuid4().hex, "expected_revision": 1},
+                    )
+                else:
+                    receipt = await call(
+                        "POST",
+                        base + "/uploads",
+                        params={"relative_path": "guide.html", "idempotency_key": uuid4().hex},
+                        content=source,
+                        headers={"Content-Type": "application/octet-stream"},
+                    )
+                document = receipt["document_id"]
+                status = await wait_for(
+                    lambda: call("GET", base + "/imports/" + receipt["request_id"]),
+                    lambda r: r["state"] in {"completed", "failed"},
+                    log=tmp_path / "server.log",
+                )
+                artifact = f"/v1/scopes/{scope}/artifacts/document/{document}"
+                return status, (await client.get(artifact)).json()["revision"]
+
+        status, revision = await publish()
+        assert (status["state"], revision) == ("completed", 1)
+        # Unchanged bytes and an unchanged profile reuse the published revision.
+        status, revision = await publish()
+        assert (status["state"], revision) == ("completed", 1)
+        parser.write_text(parser.read_text().replace('"cell": " ",', '"cell": "  ",'))
+        # A moved parser profile is never applied silently to a published revision.
+        status, revision = await publish()
+        assert status["state"] == "failed"
+        assert "explicitly reprocess" in (status.get("error") or "")
+        assert revision == 1
+        # Reprocessing the stored snapshot is the explicit caller decision.
+        status, revision = await publish(reprocess=True)
+        assert (status["state"], revision) == ("completed", 2)
+
+    asyncio.run(scenario())

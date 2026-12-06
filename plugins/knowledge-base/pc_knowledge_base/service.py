@@ -32,7 +32,7 @@ from pc_knowledge_base.content import (
 )
 from pc_knowledge_base.embedding import Embedding
 from pc_knowledge_base.models import ChunkEdit, Chunking, Retrieve, canonical, identity
-from pc_knowledge_base.parser_contract import can_reuse_parse
+from pc_knowledge_base.parser_contract import can_reuse_parse, context_locator, parse_locator
 from pc_knowledge_base.sources import FileEvidence, ProcessEvidence
 from pc_knowledge_base.store import Store, defaults, resources, spaces
 from powercontext.plugins import AccessDenied, ApiError, InvalidContent, Rendering, SearchHit, SearchResult
@@ -727,7 +727,7 @@ class KnowledgeBase:
                     or head.content["embedding_profile"] != self.embedding.profile
                 ):
                     continue
-                hits.append({
+                hit = {
                     "scope_id": key[0],
                     "document": head.ref.model_dump(mode="json"),
                     "chunk_id": row["chunk_id"],
@@ -737,7 +737,12 @@ class KnowledgeBase:
                     "heading_path": row["details"]["heading_path"],
                     "manually_modified": row["details"]["manually_modified"],
                     "source": head.content["original_source"],
-                })
+                }
+                # HTML chunks carry the node path next to the legacy locator; Markdown and OCR
+                # chunks already describe themselves through it.
+                if "source_locator" in row["details"]:
+                    hit["source_locator"] = row["details"]["source_locator"]
+                hits.append(hit)
                 if len(hits) >= limit:
                     return hits
             if len(candidates) < candidate_limit:
@@ -763,13 +768,20 @@ class KnowledgeBase:
                 (ref["artifact_id"], ref["revision"]),
                 {"ref": ref, "score": row["score"], "passages": [], "chunks": []},
             )
+            bounded = request.max_bytes is not None
             location = {
                 "chunk_id": row["chunk_id"],
                 "heading_path": row["heading_path"],
                 "source": row["source"],
                 "manually_modified": row["manually_modified"],
-                **(project_legacy_chunk_locator(row["locator"]) if request.max_bytes is not None else row["locator"]),
+                **(project_legacy_chunk_locator(row["locator"]) if bounded else row["locator"]),
             }
+            if "source_locator" in row:
+                # A bounded context keeps the block kind without the node path, which only the
+                # snapshot and the recorded parser profile can replay.
+                location["source_locator"] = (
+                    context_locator(parse_locator(row["source_locator"])) if bounded else row["source_locator"]
+                )
             group["chunks"].append(location)
             # Context assembly retains text but not the structured locator.
             group["passages"].append(f"Chunk: {canonical(location)}\n{row['text']}")
