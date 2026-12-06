@@ -1298,6 +1298,10 @@ mod tests {
         let repo = temp.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         run_git(&repo, &["init", "--quiet"]);
+        // The bytes a test writes are the bytes the worktree must hand back. A global
+        // `core.autocrlf` would rewrite them on checkout and make the assertions depend on the
+        // machine the test runs on.
+        run_git(&repo, &["config", "core.autocrlf", "false"]);
         std::fs::write(repo.join("README.md"), "seed\n").unwrap();
         run_git(&repo, &["add", "-A"]);
         run_git(

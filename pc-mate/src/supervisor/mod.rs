@@ -3160,6 +3160,10 @@ mod tests {
             );
         };
         git(&repo, &["init", "--quiet"]);
+        // The bytes a test writes are the bytes the worktree must hand back. A global
+        // `core.autocrlf` would rewrite them on checkout and make the assertions depend on the
+        // machine the test runs on.
+        git(&repo, &["config", "core.autocrlf", "false"]);
         std::fs::create_dir_all(repo.join("src")).unwrap();
         std::fs::write(repo.join("src/lib.rs"), "fn main() {}\n").unwrap();
         git(&repo, &["add", "-A"]);
@@ -5529,10 +5533,13 @@ mod tests {
         }
         supervisor.tick().await.expect("the round runs");
 
-        for _ in 0..200 {
-            if runner.implementations.load(Ordering::SeqCst) >= 10 {
-                break;
-            }
+        // Every implementation creates a worktree, commits and cleans up, so the queue drains at
+        // the speed of git. The wait is a deadline rather than a fixed number of rounds: a slow
+        // disk must not be able to turn a queued run into a lost one.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
+        while runner.implementations.load(Ordering::SeqCst) < 10
+            && std::time::Instant::now() < deadline
+        {
             supervisor.tick().await.expect("the next round runs");
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
@@ -5540,6 +5547,10 @@ mod tests {
             runner.implementations.load(Ordering::SeqCst),
             10,
             "every queued implementation must eventually run"
+        );
+        assert!(
+            supervisor.operator.is_empty(),
+            "the operator queue must be empty once every implementation ran"
         );
         assert!(
             runner.maximum.load(Ordering::SeqCst) <= 2,
