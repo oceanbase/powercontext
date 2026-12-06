@@ -241,6 +241,13 @@ pipeline from its upstream attempts, which have their own HTTP status, latency a
 Cache reuse is cached input tokens divided by input tokens over responses reporting both values. Use the
 usage coverage series to interpret that ratio. With no usable usage the cache ratio has no value.
 
+Start with **User queries**, **Query outcomes**, and **Share of user queries** for the selected time range.
+Each external user turn handled with disambiguation enabled contributes once to its initial recall path:
+skip, original query (including fallback), rewritten query, replay, bypass, or interruption before a path was selected.
+Tool continuations and internal requests are excluded. These categories describe Gateway handling and do not
+measure semantic clarity or retrieval quality. **User query outcomes over time** shows stacked counts, with
+one-minute buckets at short ranges. Prometheus extrapolates counts between scrapes.
+
 Rewrite decisions distinguish changed queries, unchanged queries, skipped recall, invalid output and
 fallback. For changed queries, the panel shows Core prepare outcomes and the size of reusable returned
 context. The Gateway prepare contract exposes the assembled block as text and does not report a recalled item count.

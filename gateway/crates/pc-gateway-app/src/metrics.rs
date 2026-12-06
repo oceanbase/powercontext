@@ -62,6 +62,7 @@ pub(crate) struct Metrics {
     pub(crate) degraded: Counter,
     pub(crate) send_indeterminate: Counter,
     pub(crate) prepare: Counters<1>,
+    pub(crate) recall_queries: Counters<2>,
     pub(crate) recall_rewrite: Counters<2>,
     pub(crate) recall_aux_termination: Counters<2>,
     pub(crate) recall_aux_status: Family<[(&'static str, String); 2], Counter>,
@@ -105,6 +106,12 @@ impl Metrics {
         ])));
         let buckets = || BOUNDS.into_iter().map(|bound| bound as f64);
         let metrics = Self {
+            recall_queries: metric(
+                &mut registry,
+                "recall_queries",
+                "User turns by first recall path with context disambiguation enabled",
+                Family::default(),
+            ),
             recall_rewrite: metric(
                 &mut registry,
                 "recall_rewrite",
@@ -349,6 +356,13 @@ impl Metrics {
 
         // Seed bounded series so a scrape can establish a baseline before the first event.
         for route in ClientRoute::ALL.map(ClientRoute::metric_label) {
+            for path in pc_gateway_evidence::RecallQueryPath::ALL {
+                drop(
+                    metrics
+                        .recall_queries
+                        .get_or_create(&[("route", route), ("path", path.as_str())]),
+                );
+            }
             for turn_kind in ["user_turn", "tool_continuation", "assistant_only", "empty"] {
                 for terminal in [
                     "release_authorized",

@@ -2,7 +2,7 @@
   "uid": "pc-gateway-recall",
   "title": "PowerContext · Gateway Recall",
   "schemaVersion": 40,
-  "version": 1,
+  "version": 2,
   "tags": [
     "powercontext",
     "gateway"
@@ -13,8 +13,653 @@
     "to": "now"
   },
   "refresh": "15s",
-  "description": "Gateway context disambiguation. Enable PC_GATEWAY_CONTEXT_DISAMBIGUATION and configure the Gateway scrape target. With no eligible traffic, panels show no data.",
+  "description": "User query outcomes and Gateway context disambiguation. Enable PC_GATEWAY_CONTEXT_DISAMBIGUATION and configure the Gateway scrape target.",
   "panels": [
+    {
+      "id": 8,
+      "title": "User queries",
+      "description": "Only user turns handled while context disambiguation is enabled. Each turn is counted once by its initial recall path, including replay. Prometheus estimates counts from counter samples.",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "locale",
+          "decimals": 0,
+          "noValue": "No data"
+        },
+        "overrides": []
+      },
+      "options": {
+        "graphMode": "none",
+        "colorMode": "none",
+        "textMode": "value",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "sum(increase(powercontext_gateway_recall_queries_total[$__range]))",
+          "legendFormat": "User queries",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "title": "Query outcomes",
+      "description": "Skipped recall is a decision to skip. Original query includes fallback to the original text. Bypassed covers turns without usable text or injection. Interrupted means no path was selected.",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 4,
+        "y": 0,
+        "w": 20,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "locale",
+          "decimals": 0,
+          "noValue": "No data"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Skipped recall"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "blue"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Original query"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Rewritten query"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "purple"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Replayed"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "semi-dark-orange"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Bypassed"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "gray"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Interrupted"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "graphMode": "none",
+        "colorMode": "value",
+        "textMode": "value_and_name",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "sum(increase(powercontext_gateway_recall_queries_total{path=\"skip\"}[$__range]))",
+          "legendFormat": "Skipped recall",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "B",
+          "expr": "sum(increase(powercontext_gateway_recall_queries_total{path=\"original\"}[$__range]))",
+          "legendFormat": "Original query",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "C",
+          "expr": "sum(increase(powercontext_gateway_recall_queries_total{path=\"rewritten\"}[$__range]))",
+          "legendFormat": "Rewritten query",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "D",
+          "expr": "sum(increase(powercontext_gateway_recall_queries_total{path=\"replay\"}[$__range]))",
+          "legendFormat": "Replayed",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "E",
+          "expr": "sum(increase(powercontext_gateway_recall_queries_total{path=\"bypass\"}[$__range]))",
+          "legendFormat": "Bypassed",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "F",
+          "expr": "sum(increase(powercontext_gateway_recall_queries_total{path=\"interrupted\"}[$__range]))",
+          "legendFormat": "Interrupted",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "title": "Share of user queries",
+      "description": "Each outcome divided by all counted queries in the selected range. A range with no queries has no percentage.",
+      "type": "bargauge",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 8,
+        "h": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "decimals": 1,
+          "noValue": "No data",
+          "min": 0,
+          "max": 1
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Skipped recall"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "blue"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Original query"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Rewritten query"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "purple"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Replayed"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "semi-dark-orange"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Bypassed"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "gray"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Interrupted"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "(sum(increase(powercontext_gateway_recall_queries_total{path=\"skip\"}[$__range])) / sum(increase(powercontext_gateway_recall_queries_total[$__range]))) and (sum(increase(powercontext_gateway_recall_queries_total[$__range])) > 0)",
+          "legendFormat": "Skipped recall",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "B",
+          "expr": "(sum(increase(powercontext_gateway_recall_queries_total{path=\"original\"}[$__range])) / sum(increase(powercontext_gateway_recall_queries_total[$__range]))) and (sum(increase(powercontext_gateway_recall_queries_total[$__range])) > 0)",
+          "legendFormat": "Original query",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "C",
+          "expr": "(sum(increase(powercontext_gateway_recall_queries_total{path=\"rewritten\"}[$__range])) / sum(increase(powercontext_gateway_recall_queries_total[$__range]))) and (sum(increase(powercontext_gateway_recall_queries_total[$__range])) > 0)",
+          "legendFormat": "Rewritten query",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "D",
+          "expr": "(sum(increase(powercontext_gateway_recall_queries_total{path=\"replay\"}[$__range])) / sum(increase(powercontext_gateway_recall_queries_total[$__range]))) and (sum(increase(powercontext_gateway_recall_queries_total[$__range])) > 0)",
+          "legendFormat": "Replayed",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "E",
+          "expr": "(sum(increase(powercontext_gateway_recall_queries_total{path=\"bypass\"}[$__range])) / sum(increase(powercontext_gateway_recall_queries_total[$__range]))) and (sum(increase(powercontext_gateway_recall_queries_total[$__range])) > 0)",
+          "legendFormat": "Bypassed",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "F",
+          "expr": "(sum(increase(powercontext_gateway_recall_queries_total{path=\"interrupted\"}[$__range])) / sum(increase(powercontext_gateway_recall_queries_total[$__range]))) and (sum(increase(powercontext_gateway_recall_queries_total[$__range])) > 0)",
+          "legendFormat": "Interrupted",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "title": "User query outcomes over time",
+      "description": "Each bar shows estimated counts in its time bucket. Buckets have a one-minute minimum and expand with the selected time range.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 4,
+        "w": 16,
+        "h": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "noValue": "No data",
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 85,
+            "lineWidth": 0,
+            "stacking": {
+              "mode": "normal",
+              "group": "outcomes"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Skipped recall"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "blue"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Original query"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Rewritten query"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "purple"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Replayed"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "semi-dark-orange"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Bypassed"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "gray"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Interrupted"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "sum(increase(powercontext_gateway_recall_queries_total{path=\"skip\"}[$__interval]))",
+          "legendFormat": "Skipped recall",
+          "instant": false,
+          "range": true,
+          "interval": "1m"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "B",
+          "expr": "sum(increase(powercontext_gateway_recall_queries_total{path=\"original\"}[$__interval]))",
+          "legendFormat": "Original query",
+          "instant": false,
+          "range": true,
+          "interval": "1m"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "C",
+          "expr": "sum(increase(powercontext_gateway_recall_queries_total{path=\"rewritten\"}[$__interval]))",
+          "legendFormat": "Rewritten query",
+          "instant": false,
+          "range": true,
+          "interval": "1m"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "D",
+          "expr": "sum(increase(powercontext_gateway_recall_queries_total{path=\"replay\"}[$__interval]))",
+          "legendFormat": "Replayed",
+          "instant": false,
+          "range": true,
+          "interval": "1m"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "E",
+          "expr": "sum(increase(powercontext_gateway_recall_queries_total{path=\"bypass\"}[$__interval]))",
+          "legendFormat": "Bypassed",
+          "instant": false,
+          "range": true,
+          "interval": "1m"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "F",
+          "expr": "sum(increase(powercontext_gateway_recall_queries_total{path=\"interrupted\"}[$__interval]))",
+          "legendFormat": "Interrupted",
+          "instant": false,
+          "range": true,
+          "interval": "1m"
+        }
+      ]
+    },
     {
       "id": 1,
       "title": "Auxiliary calls",
@@ -26,7 +671,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 0,
+        "y": 13,
         "w": 12,
         "h": 8
       },
@@ -60,7 +705,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 0,
+        "y": 13,
         "w": 12,
         "h": 8
       },
@@ -94,7 +739,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 8,
+        "y": 21,
         "w": 12,
         "h": 8
       },
@@ -137,7 +782,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 8,
+        "y": 21,
         "w": 12,
         "h": 8
       },
@@ -180,7 +825,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 16,
+        "y": 29,
         "w": 12,
         "h": 8
       },
@@ -214,7 +859,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 16,
+        "y": 29,
         "w": 12,
         "h": 8
       },
@@ -248,7 +893,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 24,
+        "y": 37,
         "w": 12,
         "h": 8
       },

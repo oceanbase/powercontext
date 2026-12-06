@@ -35,7 +35,7 @@ use crate::{GateClient, GateError};
 use crate::{LifecycleStopReason, ModelSendState, RequestControl};
 use pc_gateway_evidence::{
     AttemptEvidence, CallEvidence, CallStage, ClientRoute, EvidenceSink, PrepareResult,
-    RecallRewriteResult, StageTimer, UsageMapping,
+    RecallQueryPath, RecallRewriteResult, StageTimer, UsageMapping,
 };
 use pc_gateway_protocol::{turn_kind, CanonicalRequest, Role, WireRenderer};
 use pc_gateway_transport::{
@@ -155,10 +155,17 @@ impl ManagedOutcome {
 }
 
 /// 召回策略：用户回合总是准备；复用证明失效后的重试额外放行一次非用户回合的准备。
-struct RecallPolicy {
+struct RecallPolicy<'a> {
     kind: TurnKind,
     reprepare: bool,
     rewritten_query: Option<String>,
+    query_evidence: Option<&'a dyn EvidenceSink>,
+}
+
+impl Drop for RecallPolicy<'_> {
+    fn drop(&mut self) {
+        self.record_query(RecallQueryPath::Interrupted);
+    }
 }
 
 struct AuxiliaryEvidence<'a>(&'a dyn EvidenceSink);
@@ -182,7 +189,13 @@ enum CallPurpose<'a> {
     Disambiguation,
 }
 
-impl RecallPolicy {
+impl RecallPolicy<'_> {
+    fn record_query(&mut self, path: RecallQueryPath) {
+        if let Some(evidence) = self.query_evidence.take() {
+            evidence.record_recall_query(path);
+        }
+    }
+
     fn allows_prepare(&self) -> bool {
         self.kind == TurnKind::UserTurn || self.reprepare
     }
@@ -539,6 +552,11 @@ where
             kind,
             reprepare: false,
             rewritten_query: None,
+            query_evidence: (self.context_disambiguation
+                && matches!(purpose, CallPurpose::Turn { .. })
+                && kind == TurnKind::UserTurn
+                && !call.internal)
+                .then_some(evidence),
         };
         let (payload, admission, model_payload) = loop {
             if let Err(stop) = execution.checkpoint() {
@@ -556,6 +574,7 @@ where
                 )
                 .await;
             } else {
+                recall.record_query(RecallQueryPath::Bypass);
                 evidence.record_prepare(PrepareResult::Skipped);
             }
             drop(enrich);
@@ -1103,7 +1122,7 @@ where
     async fn enrich<R: WireRenderer>(
         &self,
         call: &mut ManagedCall,
-        policy: &mut RecallPolicy,
+        policy: &mut RecallPolicy<'_>,
         replay: Option<(&str, u64)>,
         renderer: &R,
         recording: &mut CallRecorder<'_>,
@@ -1125,11 +1144,13 @@ where
         }
         let prepared = match cached {
             Some(prepared) => {
+                policy.record_query(RecallQueryPath::Replay);
                 recording.sink().record_prepare(PrepareResult::Replay);
                 prepared
             }
             None => {
                 let Some(original) = last_user_text(&call.request) else {
+                    policy.record_query(RecallQueryPath::Bypass);
                     return;
                 };
                 let decision = if self.context_disambiguation
@@ -1149,6 +1170,7 @@ where
                 }
                 let (prepared, expires_at) = match decision {
                     Some(RecallDecision::Skip) => {
+                        policy.record_query(RecallQueryPath::Skip);
                         self.turn_counters.record_skipped_prepare();
                         recording.prepare_skipped();
                         recording.sink().record_prepare(PrepareResult::Skipped);
@@ -1162,6 +1184,11 @@ where
                             .rewritten_query
                             .as_ref()
                             .is_some_and(|query| query != &original);
+                        policy.record_query(if rewritten {
+                            RecallQueryPath::Rewritten
+                        } else {
+                            RecallQueryPath::Original
+                        });
                         let query = policy.rewritten_query.clone().unwrap_or(original);
                         let Some((mut prepared, expires_at)) = self
                             .prepare_turn(call, query, rewritten, recording, execution)

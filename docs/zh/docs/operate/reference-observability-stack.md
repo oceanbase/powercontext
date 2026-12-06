@@ -245,6 +245,12 @@ OTLP 接收端。日志保留完整的证据 JSON。详见[证据契约](gateway
 上游尝试有独立的 HTTP 状态码、耗时和用量指标。缓存复用比例仅使用同时上报输入 token 和缓存读取 token 的响应，
 以缓存读取 token 除以输入 token。结合用量覆盖率解读该比例。缺少可用用量时，缓存比例无值。
 
+先查看所选时间范围的 **User queries**、**Query outcomes** 和 **Share of user queries**。
+开启意图识别期间，每个进入处理的外部用户回合按首次召回路径计一次：跳过、原文（含回退）、改写、
+复用、绕过，或在选择路径前中断。工具续写和内部请求不计入。这些类别反映 Gateway 的处理动作，
+不衡量语义是否明确或召回质量。**User query outcomes over time** 展示堆叠计数，较短时间范围按分钟分桶。
+Prometheus 根据抓取样本估算计数。
+
 改写结果区分 query 已改写、query 未变、跳过召回、无效输出和回退。对于已改写的 query，
 面板展示 Core prepare 结果和返回的可复用上下文字节数。Gateway 的 prepare 契约返回组装后的文本块，
 没有召回条目数字段。使用[合成样本召回评估](https://github.com/oceanbase/powercontext/tree/master/tests/e2e/gateway_recall)

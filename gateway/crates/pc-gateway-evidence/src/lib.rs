@@ -281,6 +281,38 @@ pub enum RecallRewriteResult {
     Fallback,
 }
 
+#[derive(Clone, Copy)]
+pub enum RecallQueryPath {
+    Skip,
+    Original,
+    Rewritten,
+    Replay,
+    Bypass,
+    Interrupted,
+}
+
+impl RecallQueryPath {
+    pub const ALL: [Self; 6] = [
+        Self::Skip,
+        Self::Original,
+        Self::Rewritten,
+        Self::Replay,
+        Self::Bypass,
+        Self::Interrupted,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Skip => "skip",
+            Self::Original => "original",
+            Self::Rewritten => "rewritten",
+            Self::Replay => "replay",
+            Self::Bypass => "bypass",
+            Self::Interrupted => "interrupted",
+        }
+    }
+}
+
 pub struct StageTimer<'a> {
     stage: CallStage,
     started: std::time::Instant,
@@ -324,6 +356,7 @@ pub trait EvidenceSink: Send + Sync {
     fn record_auxiliary_attempt(&self, evidence: &AttemptEvidence) {
         self.record_attempt_evidence(evidence);
     }
+    fn record_recall_query(&self, _path: RecallQueryPath) {}
     fn record_recall_rewrite(&self, _result: RecallRewriteResult) {}
     fn record_rewritten_prepare(&self, _result: PrepareResult, _bytes: u64) {}
     fn record_delivery(&self, _evidence: &DeliveryEvidence) {}

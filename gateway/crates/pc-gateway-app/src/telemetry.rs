@@ -24,8 +24,8 @@ use axum::{
 };
 use pc_gateway_evidence::{
     AttemptEvidence, AttemptOutcome, CallEvidence, CallStage, ClientRoute, DeliveryBoundary,
-    DeliveryEvidence, EvidenceEvent, EvidenceSink, PrepareResult, RecallRewriteResult, Sending,
-    Terminal, UsageCompleteness,
+    DeliveryEvidence, EvidenceEvent, EvidenceSink, PrepareResult, RecallQueryPath,
+    RecallRewriteResult, Sending, Terminal, UsageCompleteness,
 };
 use pc_gateway_types::TurnKind;
 use std::{
@@ -396,6 +396,17 @@ impl EvidenceSink for ModelCall {
         metrics
             .recall_aux_cache_coverage
             .get_or_create(&[("route", route), ("usage", usage)])
+            .inc();
+    }
+
+    fn record_recall_query(&self, path: RecallQueryPath) {
+        self.telemetry
+            .metrics
+            .recall_queries
+            .get_or_create(&[
+                ("route", self.route.metric_label()),
+                ("path", path.as_str()),
+            ])
             .inc();
     }
 
