@@ -27,14 +27,18 @@ import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { resolvePreviewMode } from "./preview-mode";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Brain, Home, Server, Settings } from "lucide-react";
+import { Brain, CircleCheck, Home, Server, Settings } from "lucide-react";
 import { messages, type Language } from "./messages";
 import { desktopApi } from "../shared/ipc";
-import type { DesktopState } from "../generated/ipc";
+import type { DesktopState, ProfileView } from "../generated/ipc";
 import logo from "../../../src-tauri/icons/brand.png";
 
 import { TopBar } from "./TopBar";
-import { Overview, QuickConnectDialog } from "./Overview";
+import {
+  Overview,
+  QuickConnectDialog,
+  type QuickConnectResult,
+} from "./Overview";
 import { MemoryWorkspace } from "./MemoryWorkspace";
 import {
   MemoryWriteRecovery,
@@ -50,9 +54,10 @@ import {
 } from "./desktop-preferences";
 import { ServiceAgentWorkspace } from "./ServiceAgentWorkspace";
 import { LocalServiceDeploymentDialog } from "./LocalServiceDeploymentDialog";
-import { connectionMessages } from "./connection-messages";
+import { connectionError, connectionMessages } from "./connection-messages";
 import { ErrorFeedback } from "./ErrorFeedback";
 import { PageFeedback } from "@/components/ui/feedback";
+import { ActionNotification } from "@/components/ui/action-notification";
 import {
   Dialog,
   DialogBody,
@@ -259,26 +264,31 @@ export function App() {
   const [createScopeOpen, setCreateScopeOpen] = useState(false);
   const [deploymentOpen, setDeploymentOpen] = useState(false);
   const [quickConnect, setQuickConnect] = useState<{
-    open: boolean;
-    fromServices: boolean;
-  } | null>(null);
-  const [quickConnectPending, setQuickConnectPending] = useState(false);
-  const [quickConnectError, setQuickConnectError] = useState<unknown>(null);
+    dialog: { fromServices: boolean; open: boolean; pending: boolean } | null;
+    result: QuickConnectResult | null;
+    retryProfile: ProfileView | null;
+  }>({ dialog: null, result: null, retryProfile: null });
+  const quickConnectInFlight = useRef(false);
+  const quickConnectDialog = quickConnect.dialog;
+  const quickConnectPending = quickConnectDialog?.pending ?? false;
   const [connectionSelection, setConnectionSelection] = useState<{
     id: string;
     request: number;
   } | null>(null);
   const [pendingConnections, setPendingConnections] = useState(0);
   const contextPending = pendingConnections > 0;
+  const contextSwitchPending = contextPending || quickConnectPending;
   function connectionPending(pending: boolean) {
     // Pending operations may finish after their editor has unmounted.
     setPendingConnections((current) => current + (pending ? 1 : -1));
   }
   const receiveState = useCallback(
-    (next: DesktopState) => {
+    (next: DesktopState, fromQuickConnect = false) => {
+      // An earlier renderer request can return a provisional native snapshot.
       if (
-        currentState.current &&
-        next.generation < currentState.current.generation
+        (quickConnectInFlight.current && !fromQuickConnect) ||
+        (currentState.current &&
+          next.generation < currentState.current.generation)
       )
         return false;
       currentState.current = next;
@@ -325,24 +335,64 @@ export function App() {
   const scopeReturnFocus = useRef<HTMLElement | null>(null);
   const quickConnectTrigger = useRef<HTMLElement | null>(null);
   const t = messages[language];
-  function openQuickConnect() {
+  async function openQuickConnect() {
     const focused = document.activeElement;
+    if (
+      quickConnectDialog ||
+      contextSwitchPending ||
+      (dirty && !(await confirmSwitch()))
+    )
+      return;
     quickConnectTrigger.current =
       focused instanceof HTMLElement && focused !== document.body
         ? focused
         : null;
     setQuickConnect((current) => ({
-      fromServices: current?.fromServices ?? page === "connections",
-      open: true,
+      ...current,
+      dialog: {
+        fromServices: page === "connections",
+        open: true,
+        pending: false,
+      },
+      result: null,
     }));
   }
-  function dismissQuickConnect() {
-    if (quickConnectPending) {
-      setQuickConnect((current) => current && { ...current, open: false });
-    } else {
-      setQuickConnect(null);
-      setQuickConnectError(null);
-    }
+  function startQuickConnect() {
+    quickConnectInFlight.current = true;
+    setNativeError(null);
+    setQuickConnect((current) =>
+      current.dialog
+        ? {
+            ...current,
+            dialog: { ...current.dialog, pending: true },
+            result: null,
+          }
+        : current,
+    );
+  }
+  function closeQuickConnect() {
+    setQuickConnect((current) => ({
+      ...current,
+      dialog: current.dialog?.pending
+        ? { ...current.dialog, open: false }
+        : null,
+    }));
+  }
+  function finishQuickConnect(result: QuickConnectResult) {
+    quickConnectInFlight.current = false;
+    setQuickConnect((current) => {
+      const retryProfile = result.kind === "error" ? result.savedProfile : null;
+      if (result.kind === "error" && current.dialog?.open)
+        return {
+          ...current,
+          dialog: { ...current.dialog, pending: false },
+          retryProfile,
+        };
+      return { dialog: null, result, retryProfile };
+    });
+  }
+  function openLocalServer() {
+    if (!contextSwitchPending) setDeploymentOpen(true);
   }
   async function restoreSavedContext(next: DesktopState) {
     if (next.active?.scope || next.profiles.length === 0) return next;
@@ -460,15 +510,13 @@ export function App() {
         ? null
         : { id: target.profileId, request: (current?.request ?? 0) + 1 },
     );
-    setDirty(false);
     setPage(next);
     setMenu(false);
   }
   async function activateConnection(profileId: string) {
     const active = displayedDesktop?.active;
     if (
-      contextPending ||
-      quickConnectPending ||
+      contextSwitchPending ||
       (active?.connectionId === profileId && active.scope) ||
       !(await confirmSwitch())
     )
@@ -612,7 +660,7 @@ export function App() {
           state={displayedDesktop}
           language={language}
           loading={stateLoading}
-          contextPending={contextPending || quickConnectPending}
+          contextPending={contextSwitchPending}
           preview={previewMode}
           hideContent={page === "connections" || page === "settings"}
           onManageConnections={(profileId) =>
@@ -621,17 +669,20 @@ export function App() {
           onSelectConnection={(profileId) => {
             void activateConnection(profileId);
           }}
-          onSelectScope={(scope) => {
+          onSelectScope={async (scope) => {
+            const active = displayedDesktop?.active;
+            if (
+              contextSwitchPending ||
+              !active ||
+              scope.scope_id === active.scope?.scope_id ||
+              !(await confirmSwitch())
+            )
+              return;
             if (previewMode && scope.scope_id.startsWith("preview-")) {
               setPreviewScopeId(scope.scope_id);
               return;
             }
-            if (
-              quickConnectPending ||
-              !desktop?.active ||
-              scope.scope_id === desktop.active.scope?.scope_id
-            )
-              return;
+            if (!desktop?.active) return;
             connectionPending(true);
             setNativeError(null);
             void desktopApi
@@ -639,7 +690,8 @@ export function App() {
               .then(receiveState, setNativeError)
               .finally(() => connectionPending(false));
           }}
-          onCreateScope={(trigger) => {
+          onCreateScope={async (trigger) => {
+            if (contextSwitchPending || !(await confirmSwitch())) return;
             scopeReturnFocus.current = trigger;
             setCreateScopeOpen(true);
           }}
@@ -648,9 +700,41 @@ export function App() {
           <h1 className="sr-only" tabIndex={-1} ref={heading}>
             {t[page]}
           </h1>
-          {contextPending && (
+          {(contextPending ||
+            (quickConnectPending && !quickConnectDialog?.open)) && (
             <PageFeedback kind="loading" title={t.connectionUpdating}>
               <p>{t.connectionUpdatingHint}</p>
+            </PageFeedback>
+          )}
+          {quickConnect.result?.kind === "error" && (
+            <PageFeedback
+              kind="error"
+              title={t.quickConnectFailed}
+              action={
+                <>
+                  <Button
+                    variant="outline"
+                    disabled={contextSwitchPending}
+                    onClick={() => void openQuickConnect()}
+                  >
+                    {t.retryQuickConnect}
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    onClick={() => {
+                      heading.current?.focus();
+                      setQuickConnect((current) => ({
+                        ...current,
+                        result: null,
+                      }));
+                    }}
+                  >
+                    {t.dismissQuickConnectError}
+                  </Button>
+                </>
+              }
+            >
+              <p>{connectionError(quickConnect.result.cause, language)}</p>
             </PageFeedback>
           )}
           {stateLoading && (
@@ -682,26 +766,14 @@ export function App() {
               }
             />
           )}
-          {!quickConnect?.open && quickConnectError != null && (
-            <ErrorFeedback
-              error={quickConnectError}
-              language={language}
-              title={language === "zh" ? "连接失败" : "Connection failed"}
-              action={
-                <Button variant="outline" onClick={openQuickConnect}>
-                  {language === "zh" ? "查看连接" : "View connection"}
-                </Button>
-              }
-            />
-          )}
           {page === "home" && (
             <Overview
               state={displayedDesktop}
               language={language}
               onState={receiveState}
-              onOpenLocalServer={() => setDeploymentOpen(true)}
+              onOpenLocalServer={openLocalServer}
               onOpenExistingServer={openQuickConnect}
-              contextPending={contextPending}
+              contextPending={contextSwitchPending}
               preview={previewMode}
             />
           )}
@@ -718,9 +790,10 @@ export function App() {
                 onState={receiveState}
                 submissions={memorySubmissions}
                 onManageConnections={() => navigate("connections")}
-                onOpenLocalServer={() => setDeploymentOpen(true)}
+                onOpenLocalServer={openLocalServer}
                 onOpenExistingServer={openQuickConnect}
-                contextPending={contextPending}
+                contextPending={contextSwitchPending}
+                onDraftChange={setDirty}
                 preview={previewMode}
               />
             </>
@@ -857,31 +930,41 @@ export function App() {
           }}
         />
       )}
-      {quickConnect && (
+      {quickConnectDialog && (
         <QuickConnectDialog
+          open={quickConnectDialog.open}
           state={displayedDesktop}
+          initialProfile={quickConnect.retryProfile}
           language={language}
-          onState={receiveState}
+          onState={(next) => receiveState(next, true)}
           preview={previewMode}
-          open={quickConnect.open}
           submitDisabled={contextPending}
-          error={quickConnectError}
-          onError={setQuickConnectError}
           busy={quickConnectPending}
-          onPendingChange={setQuickConnectPending}
+          onStart={startQuickConnect}
+          onResult={finishQuickConnect}
           returnFocus={() =>
             quickConnectTrigger.current?.isConnected
               ? quickConnectTrigger.current
               : heading.current
           }
-          onDismiss={dismissQuickConnect}
-          onConnected={() => setQuickConnect(null)}
+          onClose={closeQuickConnect}
           title={
-            quickConnect.fromServices
+            quickConnectDialog.fromServices
               ? language === "zh"
                 ? "连接已有 PowerContext 服务"
                 : "Connect an existing PowerContext service"
               : undefined
+          }
+        />
+      )}
+      {quickConnect.result?.kind === "success" && (
+        <ActionNotification
+          icon={<CircleCheck />}
+          title={t.quickConnectSucceeded(quickConnect.result.name)}
+          tone="success"
+          closeLabel={t.closeNotification}
+          onClose={() =>
+            setQuickConnect((current) => ({ ...current, result: null }))
           }
         />
       )}
