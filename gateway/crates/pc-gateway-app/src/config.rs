@@ -53,6 +53,7 @@ pub struct DeploymentConfig {
     pub sediment: bool,
     pub steering: Option<String>,
     pub prefix_extraction: bool,
+    pub context_disambiguation: bool,
     pub evidence: bool,
 }
 
@@ -173,6 +174,7 @@ impl DeploymentConfig {
             sediment: matches!(env::var("PC_GATEWAY_SEDIMENT").as_deref(), Ok("on")),
             steering,
             prefix_extraction: switch("PC_GATEWAY_PREFIX_EXTRACTION")?.unwrap_or(true),
+            context_disambiguation: switch("PC_GATEWAY_CONTEXT_DISAMBIGUATION")?.unwrap_or(false),
             evidence: !matches!(env::var("PC_GATEWAY_EVIDENCE").as_deref(), Ok("off")),
         })
     }

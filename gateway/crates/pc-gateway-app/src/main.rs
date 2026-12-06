@@ -340,6 +340,9 @@ async fn main() {
                     capabilities.and_then(|caps| caps.limits.atomic_memory_input_tokens),
                 ))
                 .with_capture_batch_limit(capture_batch)
+                .with_context_disambiguation(
+                    config.context_disambiguation && subscription_kind.is_none(),
+                )
                 .with_target_binding(config.target_binding_required)
                 .with_core_enforcement(capabilities.is_none_or(|caps| caps.enforcing)),
         ),
