@@ -495,6 +495,16 @@ and the CLI inside it is `app/resources/codex.exe`. Leaving `agent.binary`
 empty uses the `codex` on `PATH` instead, which a package install does not
 always put there.
 
+Stopping the daemon on Windows needs `CTRL_C_EVENT`, not `CTRL_BREAK_EVENT`.
+The orderly path closes the Feishu stream and writes `stopped: shutdown
+signal received` to the main log; `CTRL_BREAK_EVENT` is not the event the
+runtime listens for, so the process is killed by the console's default
+handler and the log stays silent. A daemon that was killed that way is not
+broken: the next start recovers the queued messages and the unfinished work
+items, which is what the recovery report in the log is for. `taskkill` cannot
+stop the daemon at all, because a console process without a window has
+nothing to close.
+
 ## Settings
 
 See `settings.example.yaml`. The important switches are:
@@ -502,6 +512,13 @@ See `settings.example.yaml`. The important switches are:
 - `agent.kind`: `claude` or `codex`. `opencode` is only usable for the manual
   `run --write` command: the unattended paths either run read-only or run with
   write access in a worktree, and this runner cannot restrict its own tools.
+- `agent.readOnlyTimeoutSeconds`: the budget for one read-only agent run.
+  Default `600`. A triage of a real issue reads the repository and the docs
+  before it answers, and on a Windows host with a local model this took
+  165-195s per issue, so the earlier five-minute default failed on two of
+  three real requests. The run is killed at the budget and its empty output
+  used to be reported as a malformed verdict; the log now names the timeout
+  and the configured budget.
 - `triage.mode`: `observe`, `response`, or `auto`.
 - `triage.intents` lists the intent names and descriptions shown to the
   classifier. Include `other` for messages outside the vocabulary. Custom
@@ -706,30 +723,34 @@ and the rest of this section is the playbook.
 
 On Windows the tests that talk to a local HTTP server fail in a restricted
 network: they cannot open their loopback listener (`os error 10060`) because
-the firewall blocks the connection, and the test that fetches a commit that
-exists only on the remote needs the proxy. This checkout reports 249 of 260
-library tests passing on Windows, with these eleven failing:
+the host blocks a connection to a port the process itself just bound. This
+checkout reports 282 of 296 library tests passing on Windows, with these
+fourteen failing:
 
 ```text
+channels::github::tests::a_new_issue_whose_only_comment_is_a_bots_is_triaged_from_its_body
 channels::github::tests::a_read_that_lost_its_connection_is_tried_again
+channels::github::tests::advisory_notes_come_from_invited_approvers_only
+channels::github::tests::an_unchanged_issue_list_is_a_conditional_read
 channels::github::tests::automatic_approval_requires_every_invited_account
 channels::github::tests::current_approval_discards_superseded_findings_and_keeps_advisory_comments
 channels::github::tests::feedback_from_uninvited_reviewers_is_returned_for_verification
 channels::github::tests::issue_polling_reads_with_the_submitter_token
+channels::github::tests::one_issues_unreadable_comments_do_not_cost_the_others_their_round
 channels::github::tests::polling_a_changed_issue_keeps_unseen_human_comments_across_pages
 channels::github::tests::public_pr_polling_uses_the_submitter_token_with_issue_writes_off
 channels::github::tests::resolved_inline_threads_do_not_block_approval
-supervisor::tests::community_verification_spends_a_persisted_budget_and_uses_prior_verdicts
-supervisor::tests::only_verified_community_feedback_starts_an_implementation_round
-worktree::tests::review_snapshot_fetches_a_commit_present_only_on_the_remote
+powercontext::tests::a_probe_names_a_refused_credential
+site::tests::a_site_that_failed_is_not_fetched_again_during_the_backoff
 ```
 
-The ten that were already listed fail on the base commit as well; the retry
-test needs the same loopback connection. Run the suite on Linux, allow
-loopback for the test process, or accept the known failures; do not weaken the
-tests to make a Windows run green. On Linux the same head reports 263 library
-tests, 6 CLI tests and the example-settings test, all passing. The Linux CI
-job is the authoritative gate.
+The seven that also exist on the base commit `bb7cedf2d` fail there the same
+way, so they are the host and not this branch; the rest are new tests of the
+same kind. Run the suite on Linux, allow loopback for the test process, or
+accept the known failures; do not weaken the tests to make a Windows run
+green. On Linux the same head reports the full library suite, 6 CLI tests and
+the example-settings test, all passing. The Linux CI job is the authoritative
+gate.
 
 ### Manual end-to-end test
 
@@ -924,6 +945,12 @@ lost even though the commit may still happen. Check the work item log for
   working while one burst is assessed. If several bursts are due, they queue;
   `supervisor.maxConcurrentAssessments` controls how many run at once. Watch
   `supervisor:` and `delegation … finished` lines in `logs/main.log`.
+- **A triage answers "unavailable" instead of answering.** The read-only run
+  ran out of its budget, so the model produced nothing to parse. The log
+  names it as `the triage agent produced no verdict: … timed out; timeout=Ns`.
+  Raise `agent.readOnlyTimeoutSeconds` for a slower model or a bigger issue.
+  The verdict that reaches the requester in this case is `unavailable`, not an
+  answer, so a run of them is a budget problem and not a classifier problem.
 - **`doctor` rejects the example file.** `checkout` is
   `/absolute/path/to/powercontext` in the example and must exist.
   `Settings::load` validates it, and the CI test therefore parses the example

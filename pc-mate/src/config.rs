@@ -65,7 +65,7 @@ impl Default for AgentConfig {
             binary: None,
             model: None,
             extra_args: Vec::new(),
-            read_only_timeout_seconds: 300,
+            read_only_timeout_seconds: 600,
             implement_timeout_minutes: 60,
             dangerous_permissions: false,
             env_allowlist: vec![
@@ -943,7 +943,7 @@ agent:
   binary: ""                  # empty uses the agent's own name on PATH
   model: ""                   # empty uses the agent's own default
   extraArgs: []
-  readOnlyTimeoutSeconds: 300
+  readOnlyTimeoutSeconds: 600
   implementTimeoutMinutes: 60
   dangerousPermissions: false
   envAllowlist:

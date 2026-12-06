@@ -36,7 +36,11 @@ agent:
   # cannot read the repository, so it cannot finish a task that needs the code.
   #   extraArgs: ["-c", 'windows.sandbox="unelevated"']
   extraArgs: []
-  readOnlyTimeoutSeconds: 300
+  # The budget for one read-only agent run: a triage of a real issue reads the repository and
+  # the docs before it answers. Measured on a Windows host, a triage of an open issue took
+  # 165-195s, so a five-minute budget failed on two of three real requests. Ten minutes leaves
+  # room for a large issue; raise it again if your model is slower than this one.
+  readOnlyTimeoutSeconds: 600
   implementTimeoutMinutes: 60
   dangerousPermissions: false
   # The agent gets these variables only. Bot credentials are kept out: the agent runs untrusted

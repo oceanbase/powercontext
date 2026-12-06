@@ -38,6 +38,19 @@ use crate::supervisor::Supervisor;
 /// How many times a queued reply is tried before it is dropped.
 const MAX_DELIVERY_ATTEMPTS: u32 = 5;
 
+/// What a delivery attempt actually did.
+///
+/// A reply that the installation is not allowed to send is settled, not delivered: retrying it
+/// would never reach the conversation, and calling it a delivery would misreport the state of
+/// the work item to whoever reads the log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReplyOutcome {
+    /// The reply reached its conversation.
+    Delivered,
+    /// The reply was not allowed to be sent, and will not be tried again.
+    Withheld,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PollSummary {
@@ -283,11 +296,27 @@ impl App {
         let mut delivered = 0;
         for message in messages {
             match self.deliver(&message).await {
-                Ok(()) => {
+                Ok(ReplyOutcome::Delivered) => {
                     self.supervisor.mark_sent(&message.id)?;
                     delivered += 1;
                     self.state.append_main_log(&format!(
                         "reply {} delivered to {}{}",
+                        message.id,
+                        message.channel.source.as_str(),
+                        message
+                            .work_item_id
+                            .as_ref()
+                            .map(|id| format!(" for work_item {id}"))
+                            .unwrap_or_default()
+                    ))?;
+                }
+                Ok(ReplyOutcome::Withheld) => {
+                    // The reply is settled either way: this installation is not allowed to write
+                    // there, so a retry would never deliver it. It is not a delivery, and the log
+                    // must not claim one.
+                    self.supervisor.mark_sent(&message.id)?;
+                    self.state.append_main_log(&format!(
+                        "reply {} withheld for {}{}",
                         message.id,
                         message.channel.source.as_str(),
                         message
@@ -320,7 +349,7 @@ impl App {
     }
 
     /// Deliver one queued message to the conversation it belongs to.
-    async fn deliver(&self, message: &DeliveryMessage) -> Result<()> {
+    async fn deliver(&self, message: &DeliveryMessage) -> Result<ReplyOutcome> {
         match message.channel.source {
             Source::Github => self.queue_github_comment(message).await,
             Source::Feishu => {
@@ -328,7 +357,7 @@ impl App {
                 FeishuSource::from_settings(&self.settings)
                     .reply(&trigger, &message.text)
                     .await?;
-                Ok(())
+                Ok(ReplyOutcome::Delivered)
             }
         }
     }
@@ -364,7 +393,7 @@ impl App {
     ///
     /// A public write is a write: it waits for the approval the installation asks for, exactly as
     /// a comment from the older pipeline did.
-    async fn queue_github_comment(&self, message: &DeliveryMessage) -> Result<()> {
+    async fn queue_github_comment(&self, message: &DeliveryMessage) -> Result<ReplyOutcome> {
         if !matches!(
             self.settings.github.write_mode,
             crate::config::GithubWriteMode::Approved
@@ -373,7 +402,7 @@ impl App {
                 "GitHub reply withheld for {}: github.writeMode is off",
                 message.id
             ))?;
-            return Ok(());
+            return Ok(ReplyOutcome::Withheld);
         }
         let (Some(repository), Some(number)) = (
             message.channel.repository.as_deref(),
@@ -383,7 +412,7 @@ impl App {
                 "GitHub reply withheld for {}: no repository or issue number",
                 message.id
             ))?;
-            return Ok(());
+            return Ok(ReplyOutcome::Withheld);
         };
         let now = Utc::now();
         let key = case_key(&message.channel);
@@ -410,12 +439,12 @@ impl App {
             if existing.content_hash == action.content_hash
                 && existing.case_version == action.case_version
             {
-                return Ok(());
+                return Ok(ReplyOutcome::Delivered);
             }
         }
         self.store.commit_case_and_action(&case, Some(&action))?;
         self.workflow.notify_approval(&action).await;
-        Ok(())
+        Ok(ReplyOutcome::Delivered)
     }
 
     pub async fn run_forever(&mut self) -> Result<()> {
@@ -1584,6 +1613,58 @@ mod tests {
             "a category this installation does not act on is not answered"
         );
         assert!(app.store().open_actions().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_withheld_github_reply_is_not_logged_as_a_delivery() {
+        // `writeMode: off` means this installation does not write to GitHub. The reply is
+        // settled, but it never arrived, so the log must not claim it did: an operator reading
+        // "delivered to github" would believe the requester was answered.
+        let temp = tempfile::tempdir().unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut settings = settings_in(&temp);
+        settings.github.enabled = true;
+        settings.github.allowed = vec!["bob".to_string()];
+        settings.github.write_mode = crate::config::GithubWriteMode::Off;
+        settings.operator.enabled = false;
+        settings.triage.mode = IntentMode::Response;
+        settings.supervisor.batch_window_seconds = 0;
+        let mut app = App::with_runner(
+            settings,
+            Arc::new(StubRunner {
+                calls: calls.clone(),
+                answer: r#"{"category":"bug_report","decision":"decline","confidence":0.2,"reply":"That is not this repository's problem."}"#
+                    .to_string(),
+            }),
+        )
+        .unwrap();
+        let trigger = InboundEvent::github(
+            "oceanbase/powercontext",
+            21,
+            "How do I start?",
+            "body",
+            "bob",
+            Utc::now(),
+            None,
+            "2026-11-30T00:00:00Z",
+            Some(12),
+            Some("how do I start?".to_string()),
+        );
+
+        let processed = app.process_trigger_result(trigger).await.unwrap();
+        assert!(processed, "the message is taken in");
+        app.supervisor_tick().await.unwrap();
+
+        let log = std::fs::read_to_string(temp.path().join("state").join("logs").join("main.log"))
+            .unwrap_or_default();
+        assert!(
+            log.contains("withheld for github"),
+            "the log names the reply as withheld: {log}"
+        );
+        assert!(
+            !log.contains("delivered to github"),
+            "a reply that never arrived is not a delivery: {log}"
+        );
     }
 
     #[tokio::test]

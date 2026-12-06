@@ -755,6 +755,16 @@ impl Supervisor {
             .run(run, &self.settings.agent)
             .await
             .context("run the triage")?;
+        // A run that ran out of time produced nothing to parse. Naming the timeout keeps the
+        // log from blaming the parser for a budget problem the operator has to raise.
+        if let Some(reason) = result.empty_reason() {
+            let error = anyhow::anyhow!("{reason} during the triage");
+            let _ = self.state.append_main_log(&format!(
+                "the triage agent produced no verdict: {error:#}; timeout={}s",
+                self.settings.agent.read_only_timeout_seconds
+            ));
+            return Err(error);
+        }
         let text = result.text();
         match parse_triage_verdict(text, &self.settings.triage) {
             Ok(verdict) => Ok(verdict),
@@ -2195,7 +2205,9 @@ impl Supervisor {
                 let output = tokio::spawn(async move { runner.run(run, &settings.agent).await })
                     .await
                     .context("read-only review worker stopped")??;
-                anyhow::ensure!(output.ok, "read-only review verification failed");
+                if let Some(reason) = output.empty_reason() {
+                    anyhow::bail!("read-only review verification failed: {reason}");
+                }
                 let verdict: VerificationVerdict =
                     serde_json::from_value(crate::intent::extract_json_value(output.text())?)?;
                 Ok(verdict
@@ -2748,6 +2760,29 @@ mod tests {
     }
 
     struct SlowTriageRunner;
+
+    /// A runner whose triage runs out of time and says nothing at all.
+    struct TimedOutTriageRunner;
+
+    #[async_trait::async_trait]
+    impl AgentRunner for TimedOutTriageRunner {
+        fn name(&self) -> &'static str {
+            "timed-out-triage-test-runner"
+        }
+
+        async fn available(&self) -> bool {
+            true
+        }
+
+        async fn run(&self, _: AgentRun, _: &crate::config::AgentConfig) -> Result<AgentResult> {
+            Ok(AgentResult {
+                ok: false,
+                exit_code: None,
+                timed_out: true,
+                ..AgentResult::default()
+            })
+        }
+    }
 
     #[async_trait::async_trait]
     impl AgentRunner for SlowTriageRunner {
@@ -3655,6 +3690,34 @@ mod tests {
             supervisor.repo.work_item_list().expect("work items").len(),
             2,
             "a later message starts a new assessment instead of being swallowed"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_triage_that_times_out_is_reported_as_a_timeout() {
+        // A run that ran out of time produced no text at all. Reporting that as a malformed
+        // verdict sends the operator after a parser bug instead of the budget that ran out.
+        let temp = tempfile::tempdir().unwrap();
+        let mut settings = settings_for(&temp.path().join("repo"), &temp.path().join("state"));
+        settings.operator.enabled = false;
+        settings.feishu.enabled = true;
+        settings.feishu.allowed = vec!["alice".to_string()];
+        let supervisor = supervisor_with_runner(settings, Arc::new(TimedOutTriageRunner));
+
+        supervisor
+            .receive(feishu_trigger("alice", true))
+            .expect("the message is taken in");
+        supervisor.tick().await.expect("the round runs");
+
+        let log = std::fs::read_to_string(temp.path().join("state").join("logs").join("main.log"))
+            .unwrap_or_default();
+        assert!(
+            log.contains("timed out"),
+            "the log names the timeout: {log}"
+        );
+        assert!(
+            !log.contains("did not contain a JSON object"),
+            "a timeout is not a parsing failure: {log}"
         );
     }
 
