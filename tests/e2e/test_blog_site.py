@@ -117,10 +117,20 @@ def test_exported_blog_and_original_pages() -> None:
     content = json.loads((WEBSITE / ".generated/blog.json").read_text(encoding="utf-8"))
     for language in ("en", "zh"):
         output = WEBSITE / "out" / language
-        listing = (output / "blog/index.html").read_text(encoding="utf-8")
-        assert f'<html lang="{language}"' in listing
-        for post in content[language]["posts"]:
-            _assert_exported_post(post, language, output, listing, content[language]["authors"])
+        posts = content[language]["posts"]
+        # The publishing contract puts ten posts on each listing page.
+        for start in range(0, max(1, len(posts)), 10):
+            page = start // 10 + 1
+            route = "blog/index.html" if page == 1 else f"blog/page/{page}/index.html"
+            listing = (output / route).read_text(encoding="utf-8")
+            assert f'<html lang="{language}"' in listing
+            expected_posts = posts[start : start + 10]
+            listed_slugs = {
+                post["slug"] for post in posts if re.search(rf'href="/{language}/blog/{post["slug"]}/?"', listing)
+            }
+            assert listed_slugs == {post["slug"] for post in expected_posts}
+            for post in expected_posts:
+                _assert_exported_post(post, language, output, listing, content[language]["authors"])
         for route in ("index.html", "docs/index.html", "benchmarks/index.html", "docs/changelog/index.html"):
             document = (output / route).read_text(encoding="utf-8")
             assert re.search(rf'href="/{language}/blog/?"', document)
