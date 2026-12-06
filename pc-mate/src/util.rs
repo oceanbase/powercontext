@@ -21,7 +21,7 @@ use std::time::Duration;
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, NaiveDateTime, Utc};
 use serde::{Deserialize, Serialize};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
 #[derive(Debug, Clone)]
@@ -233,6 +233,35 @@ pub async fn fence_attempt(cwd: &Path) -> Result<Option<u32>> {
     Ok(Some(lease.pid))
 }
 
+/// How much of one stream is kept. The tail is what holds a final `result` line.
+const MAX_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
+
+/// How long to wait for inherited pipes to close after the direct child exits.
+const PIPE_DRAIN: Duration = Duration::from_secs(1);
+
+async fn read_bounded<R: AsyncRead + Unpin>(mut reader: R) -> Vec<u8> {
+    let mut output = Vec::new();
+    let mut chunk = [0u8; 16 * 1024];
+    loop {
+        match reader.read(&mut chunk).await {
+            Ok(0) | Err(_) => break,
+            Ok(read) => {
+                output.extend_from_slice(&chunk[..read]);
+                // Trim in batches so a 200 MB stream costs linear copying, not one drain per read.
+                if output.len() > MAX_OUTPUT_BYTES * 2 {
+                    let excess = output.len() - MAX_OUTPUT_BYTES;
+                    output.drain(..excess);
+                }
+            }
+        }
+    }
+    if output.len() > MAX_OUTPUT_BYTES {
+        let excess = output.len() - MAX_OUTPUT_BYTES;
+        output.drain(..excess);
+    }
+    output
+}
+
 /// Run a program and collect its output.
 ///
 /// `env` is the child's whole environment: `Some` replaces it, `None` inherits the parent's.
@@ -321,7 +350,17 @@ async fn run_command_inner(
             let _ = input.shutdown().await;
         })
     });
-    let result = tokio::time::timeout(timeout, child.wait_with_output()).await;
+    let stdout = child
+        .stdout
+        .take()
+        .context("capture the command's stdout")?;
+    let stderr = child
+        .stderr
+        .take()
+        .context("capture the command's stderr")?;
+    let mut stdout = tokio::spawn(read_bounded(stdout));
+    let mut stderr = tokio::spawn(read_bounded(stderr));
+    let result = tokio::time::timeout(timeout, child.wait()).await;
     // Abort the writer as soon as the wait ends. Killing the direct child does not close the pipe
     // when a descendant inherited it, so awaiting a blocked `write_all` would push the deadline out
     // by however long that descendant lives.
@@ -330,23 +369,68 @@ async fn run_command_inner(
         let _ = writer.await;
     }
     let output = match result {
-        Ok(Ok(output)) => Ok(CommandOutput {
-            status: output.status.code(),
-            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-            timed_out: false,
-        }),
-        Ok(Err(error)) => Err(error).context("wait for command"),
-        Err(_) => Ok(CommandOutput {
-            status: None,
-            stdout: String::new(),
-            stderr: format!("command timed out after {}s", timeout.as_secs()),
-            timed_out: true,
-        }),
+        Ok(Ok(status)) => {
+            // The direct child exited. A descendant may still hold the pipes open; drain what is
+            // there, then end the process group instead of waiting for it to finish on its own.
+            let drained = tokio::time::timeout(PIPE_DRAIN, async {
+                let out = (&mut stdout).await.unwrap_or_default();
+                let err = (&mut stderr).await.unwrap_or_default();
+                (out, err)
+            })
+            .await;
+            let (out, err) = match drained {
+                Ok(value) => value,
+                Err(_) => {
+                    terminate_tree(pid);
+                    // The group is gone, so the pipes close. Give the readers a moment to hand
+                    // back what the direct child already printed instead of discarding it.
+                    match tokio::time::timeout(PIPE_DRAIN, async {
+                        let out = (&mut stdout).await.unwrap_or_default();
+                        let err = (&mut stderr).await.unwrap_or_default();
+                        (out, err)
+                    })
+                    .await
+                    {
+                        Ok(value) => value,
+                        Err(_) => {
+                            stdout.abort();
+                            stderr.abort();
+                            let _ = stdout.await;
+                            let _ = stderr.await;
+                            (Vec::new(), Vec::new())
+                        }
+                    }
+                }
+            };
+            Ok(CommandOutput {
+                status: status.code(),
+                stdout: String::from_utf8_lossy(&out).into_owned(),
+                stderr: String::from_utf8_lossy(&err).into_owned(),
+                timed_out: false,
+            })
+        }
+        Ok(Err(error)) => {
+            stdout.abort();
+            stderr.abort();
+            Err(error).context("wait for command")
+        }
+        Err(_) => {
+            stdout.abort();
+            stderr.abort();
+            Ok(CommandOutput {
+                status: None,
+                stdout: String::new(),
+                stderr: format!("command timed out after {}s", timeout.as_secs()),
+                timed_out: true,
+            })
+        }
     };
     let mut killed_cleanly = true;
     if output.as_ref().is_ok_and(|value| value.timed_out) {
         terminate_tree(pid);
+        // The wait future was cancelled by the deadline, so the direct child is still ours to
+        // reap. Until `wait` reaps it, `kill(pid, 0)` sees a zombie and reports it alive.
+        let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
         // Do not hand the worktree to another attempt while this one may still be writing. The
         // lease stays behind when the process cannot be proven dead, so recovery fences it.
         for _ in 0..50 {
@@ -567,6 +651,65 @@ mod tests {
         .await
         .expect("spawn sh");
         assert!(output.timed_out);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_child_that_leaves_a_grandchild_holding_the_pipe_returns_quickly() {
+        let marker = format!("pc-mate-grandchild-{}", std::process::id());
+        let started = std::time::Instant::now();
+        let output = run_command(
+            "sh",
+            &[
+                "-c".to_string(),
+                format!("sleep 601 & echo started # {marker}"),
+            ],
+            Path::new("."),
+            None,
+            None,
+            Duration::from_secs(30),
+        )
+        .await
+        .expect("spawn sh");
+        assert!(!output.timed_out, "the direct child exited");
+        assert!(output.stdout.contains("started"));
+        assert!(
+            started.elapsed() < Duration::from_secs(4),
+            "a descendant holding the pipe must not push the wait out"
+        );
+        let remaining = std::process::Command::new("pgrep")
+            .args(["-f", &marker])
+            .output()
+            .expect("run pgrep");
+        assert!(
+            String::from_utf8_lossy(&remaining.stdout).trim().is_empty(),
+            "the descendant was killed with the group"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_run_that_floods_stdout_keeps_its_tail() {
+        let output = run_command(
+            "sh",
+            &[
+                "-c".to_string(),
+                "head -c 209715200 /dev/zero | tr '\\0' x; printf '{\"result\":\"tail\"}\\n'"
+                    .to_string(),
+            ],
+            Path::new("."),
+            None,
+            None,
+            Duration::from_secs(60),
+        )
+        .await
+        .expect("spawn sh");
+        assert!(!output.timed_out);
+        assert!(output.stdout.ends_with("{\"result\":\"tail\"}\n"));
+        assert!(
+            output.stdout.len() <= MAX_OUTPUT_BYTES,
+            "the head of a flooded stream is dropped, not buffered"
+        );
     }
 
     #[cfg(windows)]

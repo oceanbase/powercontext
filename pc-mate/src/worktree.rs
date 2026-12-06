@@ -209,9 +209,44 @@ where
         ],
     )
     .await?;
+    struct RemoveSnapshot {
+        checkout: PathBuf,
+        path: String,
+        armed: bool,
+    }
+    impl Drop for RemoveSnapshot {
+        fn drop(&mut self) {
+            if !self.armed {
+                return;
+            }
+            // `inspect` may have panicked. The review worktree is controller-owned and holds no
+            // user work, so an unconditional forced removal is the safe unwind path.
+            let _ = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&self.checkout)
+                .args(["worktree", "remove", "--force", &self.path])
+                .output();
+        }
+    }
+    let mut guard = RemoveSnapshot {
+        checkout: checkout.to_path_buf(),
+        path: path.clone(),
+        armed: true,
+    };
     let result = inspect(directory).await;
-    git_checked(checkout, &["worktree".into(), "remove".into(), path]).await?;
-    result
+    let removal = git_checked(
+        checkout,
+        &["worktree".into(), "remove".into(), "--force".into(), path],
+    )
+    .await;
+    if removal.is_ok() {
+        guard.armed = false;
+    }
+    match (result, removal) {
+        (Ok(value), Ok(_)) => Ok(value),
+        (Err(error), _) => Err(error),
+        (Ok(_), Err(error)) => Err(error),
+    }
 }
 
 /// Create or reuse the case's worktree.
@@ -366,22 +401,45 @@ pub async fn commit_all(
     .await?;
     let mut committed = false;
     if !status.trim().is_empty() {
-        git_checked(&record.directory, &["add".to_string(), "-A".to_string()]).await?;
+        // `.pc-mate/` holds controller bookkeeping such as `outcome.json`; it is evidence for the
+        // supervisor, not part of the change under review.
         git_checked(
             &record.directory,
             &[
-                "-c".to_string(),
-                "user.name=pc-mate".to_string(),
-                "-c".to_string(),
-                "user.email=pc-mate@localhost".to_string(),
-                "commit".to_string(),
-                "--no-verify".to_string(),
-                "-m".to_string(),
-                single_line(message),
+                "add".to_string(),
+                "-A".to_string(),
+                "--".to_string(),
+                ".".to_string(),
+                ":(exclude).pc-mate".to_string(),
             ],
         )
         .await?;
-        committed = true;
+        let staged = git_checked(
+            &record.directory,
+            &[
+                "diff".to_string(),
+                "--cached".to_string(),
+                "--name-only".to_string(),
+            ],
+        )
+        .await?;
+        if !staged.trim().is_empty() {
+            git_checked(
+                &record.directory,
+                &[
+                    "-c".to_string(),
+                    "user.name=pc-mate".to_string(),
+                    "-c".to_string(),
+                    "user.email=pc-mate@localhost".to_string(),
+                    "commit".to_string(),
+                    "--no-verify".to_string(),
+                    "-m".to_string(),
+                    single_line(message),
+                ],
+            )
+            .await?;
+            committed = true;
+        }
     }
 
     let head = git_checked(
@@ -414,7 +472,7 @@ pub async fn commit_all(
         ],
     )
     .await?;
-    let patch = git_checked(
+    let patch = git_bytes(
         &record.directory,
         &[
             "diff".to_string(),
@@ -429,8 +487,8 @@ pub async fn commit_all(
     let patch_file = patch_path(state_dir, &record.case_id);
     // A re-check that changed nothing must not erase the patch an earlier round saved: the file
     // records what the case changed, not the latest run's (possibly empty) diff.
-    if !patch.trim().is_empty() {
-        atomic_write(&patch_file, patch.as_bytes())
+    if patch.iter().any(|byte| !byte.is_ascii_whitespace()) {
+        atomic_write(&patch_file, &patch)
             .with_context(|| format!("write {}", patch_file.display()))?;
     }
 
@@ -850,6 +908,28 @@ async fn git_checked(cwd: &Path, command: &[String]) -> Result<String> {
             "git {} failed: {}",
             command.join(" "),
             truncate_chars(output.combined().trim(), 1000)
+        );
+    }
+    Ok(output.stdout)
+}
+
+/// Run git and keep its stdout as bytes, so a binary patch survives unchanged.
+async fn git_bytes(cwd: &Path, command: &[String]) -> Result<Vec<u8>> {
+    let mut args = git_hardening_args();
+    args.extend(command.iter().cloned());
+    let output = tokio::process::Command::new("git")
+        .args(&args)
+        .current_dir(cwd)
+        .env_clear()
+        .envs(git_environment(None))
+        .output()
+        .await
+        .with_context(|| format!("run git {} in {}", command.join(" "), cwd.display()))?;
+    if !output.status.success() {
+        bail!(
+            "git {} failed: {}",
+            command.join(" "),
+            truncate_chars(&String::from_utf8_lossy(&output.stderr), 1000)
         );
     }
     Ok(output.stdout)
@@ -1301,6 +1381,58 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_review_snapshot_is_removed_when_inspection_panics() {
+        if !git_available() {
+            return;
+        }
+        let (temp, repo) = seed_repository();
+        let head = git_checked(&repo, &["rev-parse".into(), "HEAD".into()])
+            .await
+            .unwrap()
+            .trim()
+            .to_string();
+        let state = temp.path().join("state");
+        let task_repo = repo.clone();
+        let task_state = state.clone();
+        let task = tokio::spawn(async move {
+            inspect_commit(
+                &task_repo,
+                &task_state,
+                "CASE-panic",
+                ("origin", "main"),
+                &head,
+                |_cwd| async move {
+                    panic!("inspection failed");
+                    #[allow(unreachable_code)]
+                    Ok::<(), anyhow::Error>(())
+                },
+            )
+            .await
+        });
+        assert!(
+            task.await.is_err(),
+            "the inspection task should have panicked"
+        );
+        assert!(
+            std::fs::read_dir(state.join("review"))
+                .unwrap()
+                .next()
+                .is_none(),
+            "a panicking inspection must not leave a review snapshot"
+        );
+        let registered = git_checked(
+            &repo,
+            &["worktree".into(), "list".into(), "--porcelain".into()],
+        )
+        .await
+        .unwrap();
+        assert!(
+            !registered.contains("CASE-panic"),
+            "review worktree registration survived: {registered}"
+        );
+    }
+
+    #[tokio::test]
     async fn prepare_starts_from_a_remote_head_the_checkout_does_not_have() {
         if !git_available() {
             return;
@@ -1646,6 +1778,63 @@ mod tests {
         // The checkout never received the agent's file.
         assert!(!repo.join("src.txt").exists());
         assert_eq!(stripped_status(&repo), "");
+    }
+
+    #[tokio::test]
+    async fn controller_bookkeeping_is_never_committed() {
+        if !git_available() {
+            return;
+        }
+        let (temp, repo) = seed_repository();
+        let state = temp.path().join("state");
+        let mut record = prepare(
+            &repo,
+            &state,
+            "CASE-aaa",
+            "Fix startup",
+            "pc-mate/",
+            None,
+            "origin",
+        )
+        .await
+        .unwrap();
+
+        let bookkeeping = record.directory.join(".pc-mate");
+        std::fs::create_dir_all(&bookkeeping).unwrap();
+        std::fs::write(bookkeeping.join("outcome.json"), "{\"outcome\":\"done\"}\n").unwrap();
+        std::fs::write(record.directory.join("src.txt"), "fixed\n").unwrap();
+        let outcome = commit_all(&repo, &mut record, &state, "pc-mate: fix startup")
+            .await
+            .unwrap();
+        assert!(outcome.committed);
+        let names = git_checked(
+            &record.directory,
+            &[
+                "show".into(),
+                "--name-only".into(),
+                "--pretty=format:".into(),
+                "HEAD".into(),
+            ],
+        )
+        .await
+        .unwrap();
+        assert!(
+            !names.contains(".pc-mate"),
+            "controller bookkeeping reached the commit: {names}"
+        );
+        assert!(bookkeeping.join("outcome.json").is_file());
+
+        // Bookkeeping alone leaves the tree dirty but is not a change worth a commit.
+        std::fs::write(
+            bookkeeping.join("outcome.json"),
+            "{\"outcome\":\"again\"}\n",
+        )
+        .unwrap();
+        let again = commit_all(&repo, &mut record, &state, "pc-mate: check again")
+            .await
+            .unwrap();
+        assert!(!again.committed);
+        assert_eq!(again.head, outcome.head);
     }
 
     #[tokio::test]

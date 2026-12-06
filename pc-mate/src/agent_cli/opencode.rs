@@ -14,9 +14,11 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::path::PathBuf;
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
+use chrono::Utc;
 
 use super::{check_binary, finish_run, AgentResult, AgentRun, AgentRunner};
 use crate::config::AgentConfig;
@@ -56,10 +58,8 @@ impl AgentRunner for OpencodeRunner {
         // Only the explicit writable path reaches here. An empty config still keeps user and project
         // MCP servers from adding tools to that manual run; the built-in edit/write/bash tools remain
         // available by design and are why read-only work is refused above.
-        let hidden = run.cwd.join(".pc-mate");
-        tokio::fs::create_dir_all(&hidden).await?;
-        let empty_config = hidden.join("opencode-empty.json");
-        tokio::fs::write(&empty_config, "{}\n").await?;
+        let empty_config = private_config()?;
+        let _guard = RemoveScratch(empty_config.clone());
         let mut env = run.env;
         env.insert(
             OsString::from("OPENCODE_CONFIG"),
@@ -90,6 +90,39 @@ impl AgentRunner for OpencodeRunner {
         .await?;
         let final_text = last_text(&output.stdout);
         finish_run(&run.cwd, false, None, output, final_text).await
+    }
+}
+
+/// A one-run OpenCode config outside the worktree, so `git add -A` cannot commit it.
+fn private_config() -> Result<PathBuf> {
+    let path = std::env::temp_dir().join(format!(
+        "pc-mate-opencode-{}-{}.json",
+        std::process::id(),
+        Utc::now()
+            .timestamp_nanos_opt()
+            .unwrap_or_default()
+            .unsigned_abs()
+    ));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    use std::io::Write;
+    let mut file = options
+        .open(&path)
+        .with_context(|| format!("create {}", path.display()))?;
+    file.write_all(b"{}\n")?;
+    Ok(path)
+}
+
+struct RemoveScratch(PathBuf);
+
+impl Drop for RemoveScratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
     }
 }
 
@@ -172,5 +205,39 @@ mod tests {
             panic!("the stub binary does not exist");
         };
         assert!(!error.to_string().contains("cannot run read-only"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_writable_run_leaves_no_scratch_config_in_the_worktree() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let binary = temp.path().join("opencode");
+        std::fs::write(&binary, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let worktree = temp.path().join("work");
+        std::fs::create_dir_all(&worktree).unwrap();
+        let runner = OpencodeRunner {
+            binary: binary.to_string_lossy().into_owned(),
+            model: None,
+            extra_args: Vec::new(),
+            env: BTreeMap::new(),
+        };
+        runner
+            .run(
+                AgentRun {
+                    prompt: "work".into(),
+                    cwd: worktree.clone(),
+                    env: BTreeMap::new(),
+                    model: None,
+                    read_only: false,
+                    timeout: Duration::from_secs(10),
+                },
+                &AgentConfig::default(),
+            )
+            .await
+            .expect("the stub exits cleanly");
+        assert!(!worktree.join(".pc-mate/opencode-empty.json").exists());
     }
 }

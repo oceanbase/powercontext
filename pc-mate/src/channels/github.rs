@@ -990,7 +990,8 @@ impl GithubSource {
                 .await?;
             anyhow::ensure!(
                 response.errors.is_empty(),
-                "GitHub could not read PR #{number} review threads"
+                "GitHub could not read PR #{number} review threads: {}",
+                graphql_error_messages(&response.errors)
             );
             let page = response
                 .data
@@ -1331,6 +1332,19 @@ impl GithubSource {
         };
         *self.token.lock().await = Some(cached);
         Ok(parsed.token)
+    }
+}
+
+/// The server's own messages, so a failed GraphQL read names the actual problem.
+fn graphql_error_messages(errors: &[serde_json::Value]) -> String {
+    let messages: Vec<&str> = errors
+        .iter()
+        .filter_map(|error| error.get("message").and_then(|value| value.as_str()))
+        .collect();
+    if messages.is_empty() {
+        "no error message returned".to_string()
+    } else {
+        messages.join("; ")
     }
 }
 
@@ -1717,15 +1731,16 @@ mod tests {
     }
 
     #[test]
-    fn connect_failures_are_definite_but_timeouts_are_unknown() {
-        let outcome = WriteOutcome::Failed {
-            error: "connect".into(),
-        };
-        assert!(matches!(outcome, WriteOutcome::Failed { .. }));
-        let outcome = WriteOutcome::Unknown {
-            error: "timeout".into(),
-        };
-        assert!(matches!(outcome, WriteOutcome::Unknown { .. }));
+    fn graphql_errors_name_the_server_message() {
+        let errors = vec![
+            serde_json::json!({"message": "Could not resolve to a Repository"}),
+            serde_json::json!({"message": "Resource not accessible by integration"}),
+        ];
+        assert_eq!(
+            graphql_error_messages(&errors),
+            "Could not resolve to a Repository; Resource not accessible by integration"
+        );
+        assert_eq!(graphql_error_messages(&[]), "no error message returned");
     }
 
     #[test]

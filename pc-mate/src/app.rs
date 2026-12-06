@@ -89,6 +89,22 @@ struct GithubState {
     tracking_since: Option<DateTime<Utc>>,
 }
 
+/// Resolve on Ctrl-C or, on Unix, SIGTERM. A container or service manager stops the daemon with
+/// SIGTERM, and that must run the same orderly shutdown as an interrupt.
+#[cfg(unix)]
+async fn shutdown_requested(terminate: &mut Option<tokio::signal::unix::Signal>) {
+    let terminate_signal = terminate.as_mut().expect("registered SIGTERM handler");
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = terminate_signal.recv() => {}
+    }
+}
+
+#[cfg(not(unix))]
+async fn shutdown_requested(_: &mut Option<()>) {
+    let _ = tokio::signal::ctrl_c().await;
+}
+
 impl App {
     pub fn new(settings: Settings) -> Result<Self> {
         let runner = agent_cli::from_settings(&settings);
@@ -441,15 +457,31 @@ impl App {
             tokio::time::Instant::now() + Duration::from_secs(3600)
         };
         let mut last_prune = tokio::time::Instant::now();
+        // A round now runs in the background; this clock is what makes a reply queued by an
+        // assessment go out without waiting for the rest of the batch.
+        let mut next_delivery = tokio::time::Instant::now();
         // The supervisor's round runs on its own clock. The clock is shorter than the quiet
         // period, so a burst is assessed as soon as its period is over instead of waiting for
         // the next round of a clock as long as the period itself.
         let supervisor_interval =
             Duration::from_secs(self.settings.supervisor.batch_window_seconds.clamp(5, 3600) / 3);
         let mut next_supervisor = tokio::time::Instant::now();
+        #[cfg(unix)]
+        let mut terminate = Some(tokio::signal::unix::signal(
+            tokio::signal::unix::SignalKind::terminate(),
+        )?);
+        #[cfg(not(unix))]
+        let mut terminate = None;
         let result = async {
             loop {
                 let now = tokio::time::Instant::now();
+                if now >= next_delivery {
+                    if let Err(error) = self.deliver_pending().await {
+                        self.state
+                            .append_main_log(&format!("reply delivery failed: {error:#}"))?;
+                    }
+                    next_delivery = tokio::time::Instant::now() + Duration::from_secs(1);
+                }
                 if feishu_stream.is_none() && now >= next_feishu_retry {
                     if let Some(source) = &self.feishu_source {
                         match source.start().await {
@@ -492,10 +524,9 @@ impl App {
                     last_prune = tokio::time::Instant::now();
                 }
                 if now >= next_supervisor {
-                    if let Err(error) = self.supervisor_tick().await {
-                        self.state
-                            .append_main_log(&format!("supervisor round failed: {error:#}"))?;
-                    }
+                    // Never await a round here: triage and implementation take minutes, and the
+                    // Feishu stream, deterministic commands and shutdown must stay responsive.
+                    self.supervisor.start_round();
                     next_supervisor = tokio::time::Instant::now() + supervisor_interval;
                 }
                 let mut sleep_until = last_prune + Duration::from_secs(6 * 3600);
@@ -506,10 +537,11 @@ impl App {
                     sleep_until = sleep_until.min(next_feishu_retry);
                 }
                 sleep_until = sleep_until.min(next_supervisor);
+                sleep_until = sleep_until.min(next_delivery);
                 let mut feishu_ended = false;
                 if let Some(stream) = feishu_stream.as_mut() {
                     tokio::select! {
-                        _ = tokio::signal::ctrl_c() => break,
+                        _ = shutdown_requested(&mut terminate) => break,
                         _ = tokio::time::sleep_until(sleep_until) => {}
                         event = stream.next() => {
                             match event {
@@ -530,7 +562,7 @@ impl App {
                     }
                 } else {
                     tokio::select! {
-                        _ = tokio::signal::ctrl_c() => break,
+                        _ = shutdown_requested(&mut terminate) => break,
                         _ = tokio::time::sleep_until(sleep_until) => {}
                     }
                 }
@@ -547,6 +579,10 @@ impl App {
         .await;
         if let Some(mut stream) = feishu_stream {
             stream.close().await;
+        }
+        if result.is_ok() {
+            self.state
+                .append_main_log("stopped: shutdown signal received")?;
         }
         result
     }
@@ -826,7 +862,7 @@ impl App {
                 self.state.mark_seen(&trigger_id)?;
                 let _ = self.store.record_audit(&AuditEntry {
                     at: Utc::now(),
-                    event: "supervisor.ingressn".to_string(),
+                    event: "supervisor.ingress".to_string(),
                     trigger_id: Some(trigger_id.clone()),
                     actor: Some(actor.clone()),
                     outcome: "taken".to_string(),

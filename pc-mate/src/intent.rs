@@ -95,7 +95,7 @@ pub fn compose_triage_prompt(context: TriageContext<'_>) -> String {
 
     // The model is told what this installation does with the ruling, so its answer does not
     // promise work that nobody asked for, or work that will not happen.
-    let mandate = match settings.triage.mode {
+    let mut mandate = match settings.triage.mode {
         IntentMode::Observe => {
             "This installation observes: it records what it would do and changes nothing. Never say that work is under way."
         }
@@ -106,6 +106,9 @@ pub fn compose_triage_prompt(context: TriageContext<'_>) -> String {
             "This installation carries out a request it judges to be a bug report or a feature request, in a worktree of its own. A request that does not name the agent is carried out as well."
         }
     };
+    if !settings.operator.enabled {
+        mandate = "This installation answers read-only. The implementation stage is disabled: never say that a branch, commit or pull request is being created, and plan the work only as a proposal for a person.";
+    }
     lines.extend([
         String::new(),
         "## What this installation does with your ruling".to_string(),
@@ -679,6 +682,29 @@ mod tests {
         assert!(
             prompt.contains("\"category\": \"bug_report\" | \"feature_request\" | \"question\" | \"other\" | \"performance_regression\""),
             "the output format names the configured intents: {prompt}"
+        );
+    }
+
+    #[test]
+    fn a_disabled_operator_is_not_told_the_installation_implements() {
+        let trigger = trigger();
+        let mut settings = Settings::default();
+        settings.triage.mode = IntentMode::Auto;
+        settings.operator.enabled = false;
+        let prompt = compose_triage_prompt(TriageContext {
+            trigger: &trigger,
+            settings: &settings,
+            memory: &[],
+            site_context: None,
+            powercontext: None,
+        });
+        assert!(
+            prompt.contains("The implementation stage is disabled"),
+            "the mandate must describe the read-only installation: {prompt}"
+        );
+        assert!(
+            !prompt.contains("in a worktree of its own"),
+            "the prompt must not promise a worktree when the operator is off"
         );
     }
 

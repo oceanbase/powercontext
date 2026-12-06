@@ -10,8 +10,10 @@ still written only after a configured maintainer approves the exact text.
 This is an independent Rust sub-program at the repository root. It does not
 import the Python package, does not connect to PowerContext tables, and is not an
 `integrations/` entry. It uses the public PowerContext HTTP API for evidence and
-memory. Durable state is SQLite (`stateDir/state.db`) as the recovery source,
-mirrored as readable JSON and Markdown under `stateDir`.
+memory. SQLite (`stateDir/state.db`) owns the event ledger, cases, approvals and
+audit. The supervisor keeps one JSON file per work item, delegation and
+judgement under `stateDir/supervisor/`; those files are the authority for that
+part of the domain, not a mirror of SQLite.
 
 ## Status
 
@@ -89,7 +91,10 @@ fresh installation responds to nothing and writes nothing.
    the conversation is the issue; on Feishu it is the person talking in the
    chat, so their follow-up messages — and the answer to a question the bot
    asked them — belong to the same one.
-5. Assess the burst. pc-mate runs intent analysis read-only in the checkout
+5. Assess the burst. The assessment runs in the background, so Feishu intake,
+   typed commands and shutdown stay responsive. `supervisor.maxConcurrentAssessments`
+   bounds how many run at once; a finished assessment queues its reply
+   immediately instead of waiting for the rest of the batch. pc-mate runs intent analysis read-only in the checkout
    with `AGENTS.md`, repository docs, PowerContext memory, a prepared evidence
    extract, and a cached copy of the project website. `triage.intents` defines
    the vocabulary. The defaults are `bug_report`, `feature_request`,
@@ -104,8 +109,9 @@ fresh installation responds to nothing and writes nothing.
    answers in prose — this answer is the reply for a question.
 8. When the work item may write, give it its own Git worktree under
    `stateDir/work/<case>` and a branch off `git.baseBranch` (the checkout's
-   HEAD when it is unset), then run the agent there with write access. The
-   shared checkout stays read-only.
+   HEAD when it is unset), then run the agent there with write access.
+   `operator.maxConcurrentRuns` bounds live runs; further work waits in FIFO
+   order. The shared checkout stays read-only.
 9. Read the report. The read stage answers in prose; the write stage reports in
    a structured file, `.pc-mate/outcome.json`, in the worktree: the summary,
    the state, the files it changed, the commands it ran, the lesson it learned,
@@ -134,7 +140,7 @@ fresh installation responds to nothing and writes nothing.
     hash and the case version, persists `sending`, then sends once. A 4xx is a
     definite failure; a timeout or 5xx is `unknown`, and an interrupted `sending`
     action is never re-approved automatically.
-16. `确认解决 版本=… 环境=… 结果=… 证据=…` and the approval command are applied
+16. `确认解决 版本=… 环境=… 结果=… 证据=… 问题版本=…` and the approval command are applied
     without a model call. A model deciding whether a problem is resolved is
     exactly what the RFC excludes. A command is read from the message the actor
     sent — the latest GitHub comment, or the Feishu message with its mention
@@ -410,10 +416,12 @@ stateDir/
     └── mailbox/              # responses waiting to go out, and the ones that went
 ```
 
-`ls` and `cat` are enough to inspect the service, but the files are a mirror.
-The record that decides whether an event runs again is `stateDir/state.db`: an
-event is reserved there before any side effect and marked done after it. Only one
-poller can run at a time; `stateDir/poll.lock` is held for the process lifetime.
+`ls` and `cat` are enough to inspect the service. The event ledger, cases,
+approvals and audit live in `stateDir/state.db`: an event is reserved there
+before any side effect and marked done after it. The work-item, delegation and
+judgement JSON files under `stateDir/supervisor/` are the supervisor's own
+records, not a mirror of SQLite. Only one poller can run at a time;
+`stateDir/poll.lock` is held for the process lifetime.
 
 ## Quick start
 
@@ -514,7 +522,10 @@ See `settings.example.yaml`. The important switches are:
   opens it, `github.pullRequest.submitterTokenEnv` the environment variable that
   holds that account's API token, `github.pullRequest.reviewers` lists the
   accounts to invite, and `github.pullRequest.maxReviewRounds` caps the
-  total implementation rounds, including the initial run.
+  total implementation rounds, including the initial run. Startup rejects the
+  switch unless `github.enabled`, `operator.enabled` and `operator.push` are on,
+  the submitter is named, `maxReviewRounds` is at least 1, and
+  `reviewPollSeconds` is at least 30.
 - `feishu.maintainers`: Feishu `open_id` values allowed to resolve or approve.
 - `feishu.botName`: the bot display name, for example `ClawBot`. Some event
   transports flatten the callback and drop the structured `mentions` array. When
@@ -528,6 +539,11 @@ See `settings.example.yaml`. The important switches are:
 - `feishu.approvalChat`: the private chat that receives exact write requests.
   Its messages are accepted without an `@` mention, so the approval command is
   not lost when the group does not address the bot.
+- `supervisor.maxConcurrentAssessments`: how many assessments may run at once.
+  Default `1`. `0` is rejected.
+- `operator.maxConcurrentRuns`: how many implementation or answer runs may
+  execute at once. Default `1`; excess work waits in FIFO order. `0` is
+  rejected.
 - `powercontext.scopeId`, `powercontext.tokenEnv`: the public read-only evidence Scope
   and the Principal token environment variable. Document search uses the knowledge-base plugin. Set
   `powercontext.includeDocuments: false` on installations that only provide built-in artifact families.
@@ -677,7 +693,7 @@ A green job means these held on that runner:
   `Settings` type. An unknown key, a removed field or a mode spelling that
   exists only in the docs fails before a user copies the example.
 - `tests/command_smoke.rs` runs the built binary: `init` writes
-  `settings.yaml`, `state.db`, the readable mirrors and the schema, and
+  `settings.yaml`, `state.db`, the readable records and the schema, and
   `status --json` reports empty collections instead of failing.
 - Unit tests cover message parsing and dedupe, parsing the configured intents
   (including a fenced verdict), authority and mode gating, single delivery
@@ -904,10 +920,10 @@ lost even though the commit may still happen. Check the work item log for
   the matching `logs/main.log` before restarting, because a restart can hide
   the evidence.
 - **Triage takes two to three minutes and later messages seem ignored.** The
-  round is serial: the model call for one burst delays intake for the next.
-  This is expected, not a hang. Use `batchWindowSeconds: 30`-`60`, watch for
-  the round to end in `logs/main.log`, and do not judge the bot from the first
-  minute.
+  assessment now runs off the receive loop, so intake and typed commands keep
+  working while one burst is assessed. If several bursts are due, they queue;
+  `supervisor.maxConcurrentAssessments` controls how many run at once. Watch
+  `supervisor:` and `delegation … finished` lines in `logs/main.log`.
 - **`doctor` rejects the example file.** `checkout` is
   `/absolute/path/to/powercontext` in the example and must exist.
   `Settings::load` validates it, and the CI test therefore parses the example
@@ -947,6 +963,30 @@ lost even though the commit may still happen. Check the work item log for
   Markdown, and `_` starts italics, so `bug_report` can lose its underscore on
   screen. Read the raw response in `state/supervisor/mailbox/` or wrap
   identifiers in backticks in the reply.
+- **`lark-cli` diagnostics are missing.** They are emitted with the
+  `pc_mate::feishu` tracing target. Run the daemon with
+  `RUST_LOG=pc_mate::feishu=debug` to see non-JSON event lines and stderr from
+  the event consumer.
+- **An agent run times out but its children keep running.** On Unix every run
+  is its own process group; a timeout, or a direct child that exits while a
+  descendant still holds the pipes, terminates the group. Windows uses
+  `taskkill /T`; the process-tree guarantee is weaker there and is a known
+  follow-up.
+- **An agent prints a very large stream.** At most the last 8 MiB of each
+  stream is kept, because the final result line is at the end. Forward the
+  agent's log elsewhere if the full stream is needed for debugging.
+- **SIGTERM stops the daemon.** `poll` handles it like Ctrl-C: it stops taking
+  events, closes the Feishu stream and writes `stopped: shutdown signal
+  received` to `logs/main.log`. A service manager should still allow the
+  configured agent timeout for in-flight work.
+- **`status` reports a lifecycle state, not the raw field.** `workItemStates`
+  derives `triaged`, `proposed`, `implemented`, `failed` or `ended` from the
+  work item's reports and delegations, so old records also show their real
+  state.
+- **`doctor` fails on `websiteUrls: []`.** It no longer does: an empty list is
+  reported as `site disabled`. When PowerContext is enabled, `doctor` now also
+  calls `/health/ready` and fails with the URL and status when the Server is
+  unreachable or refuses the credential.
 - **A GitHub read returns 403 "API rate limit exceeded".** An unauthenticated
   read is limited to 60 requests an hour, and one poll every minute reaches
   that on its own. Name `github.pullRequest.submitterTokenEnv` and export the
@@ -988,13 +1028,12 @@ lost even though the commit may still happen. Check the work item log for
 - A process death is repaired on the next start, not by a watchdog: until a
   pc-mate process starts again, the worktree and the `running` delegation stay
   as they were.
-- The readable work item starts and stays at `triaged` in this build, and the
-  delegation's `stage` field is not persisted. Follow a run through
-  `work_items/<id>/log.md`, `cases/<case>/worktree.json` and `logs/main.log`
-  instead of expecting the state file to advance.
-- The pipeline performs one model round at a time. A long triage delays the
-  next message; the quiet window limits the number of rounds but does not make
-  them concurrent.
+- Windows does not have Unix process groups. A timed-out descendant tree is
+  terminated with `taskkill /T`, but a descendant that survives the direct
+  child and holds a pipe is only bounded by the one-second pipe drain.
+- The default assessment and run concurrency is `1`, which keeps behaviour
+  deterministic for small installations. Raise the caps only after checking the
+  provider's rate and concurrency limits.
 - The M2 GitHub write path and the approval chat are not exercised by CI. See
   [`docs/rfc-conformance.md`](docs/rfc-conformance.md) for the remaining gaps.
 - An approval that a GitHub Actions workflow wants to give is refused by

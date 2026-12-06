@@ -35,7 +35,7 @@ pub mod verification;
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -121,6 +121,16 @@ pub struct Supervisor {
     mailbox: FileMailbox,
     pull_requests: Arc<dyn PullRequestChannel>,
     review_verifications: tokio::sync::Mutex<BTreeMap<String, ReviewVerification>>,
+    /// Serializes the kernel's read-modify-write cycles. Assessments run in the background, and
+    /// the receive loop can take a message in at the same time; the kernel's file storage has no
+    /// lock of its own, so two writers of one work_item would otherwise lose an update.
+    mutations: StdMutex<()>,
+    /// Bounds concurrent assessments. `1` preserves the order a single reviewer observed.
+    assessment_slots: Arc<tokio::sync::Semaphore>,
+    /// Bounds concurrent implementation and answer runs.
+    run_slots: Arc<tokio::sync::Semaphore>,
+    /// A round may still be running when its next clock tick arrives; this keeps one round.
+    round_running: AtomicBool,
     /// Whether this process has already rebuilt the state a restart loses.
     recovered: AtomicBool,
 }
@@ -143,6 +153,14 @@ impl Supervisor {
             mailbox: FileMailbox::new(state.root()),
             pull_requests: Arc::new(GithubPullRequests::new(settings.github.clone())),
             review_verifications: tokio::sync::Mutex::default(),
+            mutations: StdMutex::new(()),
+            assessment_slots: Arc::new(tokio::sync::Semaphore::new(
+                settings.supervisor.max_concurrent_assessments.max(1),
+            )),
+            run_slots: Arc::new(tokio::sync::Semaphore::new(
+                settings.operator.max_concurrent_runs.max(1),
+            )),
+            round_running: AtomicBool::new(false),
             recovered: AtomicBool::new(false),
             store,
             settings,
@@ -178,10 +196,16 @@ impl Supervisor {
     /// The message is stored once and queued for the assessment of its thread; a thread whose
     /// worker already holds the message does not get it again.
     pub fn receive(&self, trigger: InboundEvent) -> Result<ReceiveResult> {
-        let mut pipeline = self.pipeline();
-        let result = pipeline
-            .receive(trigger.clone())
-            .map_err(|error| anyhow::anyhow!("take in the message: {error:?}"))?;
+        let result = {
+            let _guard = self
+                .mutations
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut pipeline = self.pipeline();
+            pipeline
+                .receive(trigger.clone())
+                .map_err(|error| anyhow::anyhow!("take in the message: {error:?}"))?
+        };
         if result == ReceiveResult::Stored {
             self.resume_waiting(&trigger.id)?;
         }
@@ -224,6 +248,48 @@ impl Supervisor {
 
     /// One round of the loop.
     pub async fn tick(self: &Arc<Self>) -> Result<TickSummary> {
+        self.run_round().await
+    }
+
+    /// Start one round in the background.
+    ///
+    /// The receive loop calls this instead of awaiting a round: an assessment can take minutes,
+    /// and a bot that stops reading its chat for the length of a task answers late. Only one round
+    /// runs at a time; a tick that arrives while a round is in flight is skipped.
+    pub fn start_round(self: &Arc<Self>) -> bool {
+        if !self.settings.supervisor.enabled {
+            return false;
+        }
+        if self.round_running.swap(true, Ordering::SeqCst) {
+            return false;
+        }
+        let this = Arc::clone(self);
+        tokio::spawn(async move {
+            match this.run_round().await {
+                Ok(summary) => {
+                    if summary.assessed > 0
+                        || summary.ran > 0
+                        || summary.followed_up > 0
+                        || summary.reviewed > 0
+                    {
+                        let _ = this.state.append_main_log(&format!(
+                            "supervisor: assessed={} ran={} followed_up={} reviewed={}",
+                            summary.assessed, summary.ran, summary.followed_up, summary.reviewed
+                        ));
+                    }
+                }
+                Err(error) => {
+                    let _ = this
+                        .state
+                        .append_main_log(&format!("supervisor round failed: {error:#}"));
+                }
+            }
+            this.round_running.store(false, Ordering::SeqCst);
+        });
+        true
+    }
+
+    async fn run_round(self: &Arc<Self>) -> Result<TickSummary> {
         let mut summary = TickSummary::default();
         if !self.settings.supervisor.enabled {
             return Ok(summary);
@@ -465,62 +531,102 @@ impl Supervisor {
     // ---- The assessment
 
     /// Assess every batch the pipeline queued, and decide each one.
-    async fn assess(&self) -> Result<usize> {
-        let mut assessed = 0;
+    ///
+    /// Each assessment runs as its own task so a slow model call does not hold the round or the
+    /// receive loop. The concurrency is bounded by `supervisor.maxConcurrentAssessments`; the
+    /// decision and every kernel write it makes are serialized by `mutations`.
+    async fn assess(self: &Arc<Self>) -> Result<usize> {
+        let mut tasks = tokio::task::JoinSet::new();
         while let Some(candidate) = self.reviewer.take() {
-            // The deadline counts from the moment the reviewer received the batch, not from when
-            // the judgement was queued.
-            {
-                let mut pipeline = self.pipeline();
-                if let Err(error) = pipeline.candidate_delivered(&candidate.judgement_id) {
-                    let _ = self.state.append_main_log(&format!(
-                        "could not mark judgement {} delivered: {error:?}",
-                        candidate.judgement_id
-                    ));
+            let this = Arc::clone(self);
+            let slots = Arc::clone(&self.assessment_slots);
+            tasks.spawn(async move {
+                let _permit = slots
+                    .acquire_owned()
+                    .await
+                    .map_err(|_| anyhow::anyhow!("the assessment semaphore was closed"))?;
+                this.assess_one(candidate).await
+            });
+        }
+        let mut assessed = 0;
+        while let Some(result) = tasks.join_next().await {
+            match result {
+                Ok(Ok(assessed_one)) => {
+                    if assessed_one {
+                        assessed += 1;
+                    }
                 }
-            }
-            let Some(primary) = candidate.triggers.first().cloned() else {
-                continue;
-            };
-            let mut trigger = primary.clone();
-            // The batch is one message for the model: consecutive messages about one problem are
-            // read together, so the answer covers all of them.
-            trigger.text = batch_text(&candidate.triggers);
-            let (outcome, verdict) = match self.triage(&trigger).await {
-                Ok(verdict) => {
-                    let outcome = self.outcome_of(&verdict, &trigger, candidate.strength);
-                    (outcome, Some(verdict))
+                Ok(Err(error)) => {
+                    let _ = self
+                        .state
+                        .append_main_log(&format!("assessment task failed: {error:#}"));
                 }
                 Err(error) => {
-                    let _ = self.state.append_main_log(&format!(
-                        "assessment of {} failed: {error:#}",
-                        candidate.judgement_id
-                    ));
-                    // A failed assessment is visible as `unavailable`, which a person may re-run,
-                    // rather than as a quiet ignore.
-                    (
-                        ReviewOutcome::Unavailable {
-                            reason: format!("the assessment could not run: {error:#}"),
-                            audit: None,
-                        },
-                        None,
-                    )
-                }
-            };
-            let opens_work_item = matches!(outcome, ReviewOutcome::Accept { .. });
-            if !opens_work_item {
-                if let Some(verdict) = verdict.as_ref() {
-                    self.answer_in_conversation(&primary, verdict)?;
+                    let _ = self
+                        .state
+                        .append_main_log(&format!("assessment task stopped: {error}"));
                 }
             }
-            let work_item_id = self.decide(&primary.id, &candidate.judgement_id, outcome)?;
-            if work_item_id.is_some() {
-                self.open_case(&primary)?;
-            }
-            self.record_triage(&primary, verdict.as_ref(), work_item_id.as_deref())?;
-            assessed += 1;
         }
         Ok(assessed)
+    }
+
+    async fn assess_one(&self, candidate: crate::kernel::contracts::Suggestion) -> Result<bool> {
+        let Some(primary) = candidate.triggers.first().cloned() else {
+            return Ok(false);
+        };
+        let mut trigger = primary.clone();
+        // The batch is one message for the model: consecutive messages about one problem are read
+        // together, so the answer covers all of them.
+        trigger.text = batch_text(&candidate.triggers);
+        let (outcome, verdict) = match self.triage(&trigger).await {
+            Ok(verdict) => {
+                let outcome = self.outcome_of(&verdict, &trigger, candidate.strength);
+                (outcome, Some(verdict))
+            }
+            Err(error) => {
+                let _ = self.state.append_main_log(&format!(
+                    "assessment of {} failed: {error:#}",
+                    candidate.judgement_id
+                ));
+                // A failed assessment is visible as `unavailable`, which a person may re-run,
+                // rather than as a quiet ignore.
+                (
+                    ReviewOutcome::Unavailable {
+                        reason: format!("the assessment could not run: {error:#}"),
+                        audit: None,
+                    },
+                    None,
+                )
+            }
+        };
+        // The deadline counts from the moment the reviewer received the batch, not from when the
+        // judgement was queued.
+        let _guard = self
+            .mutations
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        {
+            let mut pipeline = self.pipeline();
+            if let Err(error) = pipeline.candidate_delivered(&candidate.judgement_id) {
+                let _ = self.state.append_main_log(&format!(
+                    "could not mark judgement {} delivered: {error:?}",
+                    candidate.judgement_id
+                ));
+            }
+        }
+        let opens_work_item = matches!(outcome, ReviewOutcome::Accept { .. });
+        if !opens_work_item {
+            if let Some(verdict) = verdict.as_ref() {
+                self.answer_in_conversation(&primary, verdict)?;
+            }
+        }
+        let work_item_id = self.decide(&primary.id, &candidate.judgement_id, outcome)?;
+        if work_item_id.is_some() {
+            self.open_case(&primary)?;
+        }
+        self.record_triage(&primary, verdict.as_ref(), work_item_id.as_deref())?;
+        Ok(true)
     }
 
     /// Answer the person in the conversation, when no work_item will.
@@ -895,27 +1001,43 @@ impl Supervisor {
     ///
     /// The work itself runs in the background. An implementation takes minutes, and the loop that
     /// took the message in has to keep taking messages in while it does; a bot that stops reading
-    /// its chat for the length of a task is a bot that answers late.
+    /// its chat for the length of a task is a bot that answers late. At most
+    /// `operator.maxConcurrentRuns` runs execute at once; the rest stay queued in FIFO order.
     async fn run(self: &Arc<Self>) -> Result<usize> {
         let mut ran = 0;
         while let Some((work_item, delegation)) = self.operator.take() {
+            let Ok(permit) = Arc::clone(&self.run_slots).try_acquire_owned() else {
+                self.operator.requeue_front((work_item, delegation));
+                break;
+            };
             {
+                let _guard = self
+                    .mutations
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
                 let mut pipeline = self.pipeline();
                 let _ = pipeline.delegation_started(&work_item.id, &delegation.id);
             }
             ran += 1;
-            self.spawn(work_item, delegation);
+            self.spawn(work_item, delegation, permit);
         }
         Ok(ran)
     }
 
     /// Run one delegation in the background and record what it reported.
-    fn spawn(self: &Arc<Self>, work_item: WorkItem, delegation: Delegation) {
+    fn spawn(
+        self: &Arc<Self>,
+        work_item: WorkItem,
+        delegation: Delegation,
+        permit: tokio::sync::OwnedSemaphorePermit,
+    ) {
         let this = Arc::clone(self);
         let work_item_id = work_item.id.clone();
         let delegation_id = delegation.id.clone();
         let worker = Arc::clone(self);
         let task = tokio::spawn(async move {
+            // Held until the run ends, including its report, so the cap bounds live agent runs.
+            let _permit = permit;
             worker.run_delegation(work_item, delegation).await;
         });
         tokio::spawn(async move {
@@ -1442,6 +1564,10 @@ impl Supervisor {
         let state = report.state;
         let work_item_id = work_item.id.clone();
         let recorded = {
+            let _guard = self
+                .mutations
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             let mut pipeline = self.pipeline();
             pipeline.report(&work_item_id, &report).is_ok()
         };
@@ -1461,6 +1587,10 @@ impl Supervisor {
                 question: Some(question.clone()),
                 text: question,
             };
+            let _guard = self
+                .mutations
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             let mut pipeline = self.pipeline();
             let _ = pipeline.reply(&request);
             return Ok(());
@@ -1474,6 +1604,10 @@ impl Supervisor {
                 // The whole answer reaches the person; the summary is what the record keeps.
                 text: reply_text.unwrap_or(summary),
             };
+            let _guard = self
+                .mutations
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             let mut pipeline = self.pipeline();
             let _ = pipeline.reply(&request);
             self.await_reporter(work_item);
@@ -1488,6 +1622,10 @@ impl Supervisor {
                 text: "这次任务没有完成。失败原因记录在任务日志里；回复这条消息可以重新发起。"
                     .to_string(),
             };
+            let _guard = self
+                .mutations
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             let mut pipeline = self.pipeline();
             let _ = pipeline.reply(&request);
         }
@@ -1530,6 +1668,10 @@ impl Supervisor {
 
     /// Ask a work_item to look at itself again, when it said it would.
     fn schedule_follow_up(&self, work_item_id: &str, seconds: u64) -> Result<()> {
+        let _guard = self
+            .mutations
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut pipeline = self.pipeline();
         let Some(mut work_item) = pipeline.repo.work_item_get(work_item_id)? else {
             return Ok(());
@@ -1584,6 +1726,10 @@ impl Supervisor {
             .collect();
         let mut followed = 0;
         for work_item_id in due {
+            let _guard = self
+                .mutations
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             let pipeline = self.pipeline();
             let Some(mut work_item) = pipeline.repo.work_item_get(&work_item_id)? else {
                 continue;
@@ -1604,6 +1750,10 @@ impl Supervisor {
     /// after that point, so the work item stays open until they are. A work item that a person
     /// ended stays ended.
     fn keep_open_for_pending_work(&self, work_item_id: &str) {
+        let _guard = self
+            .mutations
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let Ok(Some(mut work_item)) = self.repo.work_item_get(work_item_id) else {
             return;
         };
@@ -1811,6 +1961,10 @@ impl Supervisor {
 
     /// Record the pull request of a work item.
     fn save_pull_request(&self, work_item_id: &str, state: PullRequestState) -> Result<()> {
+        let _guard = self
+            .mutations
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let Some(mut work_item) = self.repo.work_item_get(work_item_id)? else {
             return Ok(());
         };
@@ -2196,6 +2350,10 @@ impl Supervisor {
                 && work_item.follows.is_empty()
                 && work_item.pending_question.is_none())
         {
+            let _guard = self
+                .mutations
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             self.pipeline()
                 .finish_work_item(&work_item.id, outcome, reason)?;
         }
@@ -2581,6 +2739,81 @@ mod tests {
     }
 
     struct PanickingRunner;
+
+    /// Answers every triage the same way and counts how many implementation runs overlap.
+    struct BoundedRunner {
+        active: AtomicUsize,
+        maximum: AtomicUsize,
+        implementations: AtomicUsize,
+    }
+
+    struct SlowTriageRunner;
+
+    #[async_trait::async_trait]
+    impl AgentRunner for SlowTriageRunner {
+        fn name(&self) -> &'static str {
+            "slow-triage-test-runner"
+        }
+
+        async fn available(&self) -> bool {
+            true
+        }
+
+        async fn run(&self, run: AgentRun, _: &crate::config::AgentConfig) -> Result<AgentResult> {
+            assert!(run.read_only, "the test only slows the assessment");
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            Ok(AgentResult {
+                ok: true,
+                exit_code: Some(0),
+                final_text: TRIAGE_VERDICT.to_string(),
+                ..AgentResult::default()
+            })
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl AgentRunner for BoundedRunner {
+        fn name(&self) -> &'static str {
+            "bounded-test-runner"
+        }
+
+        async fn available(&self) -> bool {
+            true
+        }
+
+        async fn run(&self, run: AgentRun, _: &crate::config::AgentConfig) -> Result<AgentResult> {
+            if run.read_only {
+                return Ok(AgentResult {
+                    ok: true,
+                    exit_code: Some(0),
+                    final_text: TRIAGE_VERDICT.to_string(),
+                    ..AgentResult::default()
+                });
+            }
+            let active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+            self.maximum.fetch_max(active, Ordering::SeqCst);
+            tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+            std::fs::write(run.cwd.join("fixed.txt"), "done\n").expect("write the worktree");
+            let outcome = serde_json::json!({
+                "summary": "Fixed the startup crash.",
+                "state": "ready",
+                "details": "The flag is read before the configuration is loaded.",
+                "changedFiles": ["fixed.txt"],
+                "verification": "cargo test: ok"
+            });
+            let path = crate::run_result::path_of(&run.cwd);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, serde_json::to_string_pretty(&outcome).unwrap()).unwrap();
+            self.active.fetch_sub(1, Ordering::SeqCst);
+            self.implementations.fetch_add(1, Ordering::SeqCst);
+            Ok(AgentResult {
+                ok: true,
+                exit_code: Some(0),
+                final_text: "Fixed.".to_string(),
+                ..AgentResult::default()
+            })
+        }
+    }
 
     /// A runner whose implementation stage fails without writing a report.
     struct FailingImplementationRunner;
@@ -2989,6 +3222,7 @@ mod tests {
             supervisor: SupervisorConfig {
                 enabled: true,
                 batch_window_seconds: 0,
+                ..SupervisorConfig::default()
             },
             ..Settings::default()
         }
@@ -3358,6 +3592,11 @@ mod tests {
         assert_eq!(
             work_items[0].latest_report().map(|report| report.state),
             Some(RunState::Failed)
+        );
+        assert_eq!(
+            work_items[0].lifecycle_state(),
+            crate::domain::WorkItemState::Ended,
+            "an ended failed item reports ended, not the stored initial state"
         );
 
         supervisor
@@ -5214,5 +5453,89 @@ mod tests {
             section.contains("src/lib.rs:12: the flag is read twice"),
             "{section}"
         );
+    }
+
+    #[tokio::test]
+    async fn concurrent_implementation_runs_never_exceed_the_cap() {
+        if !git_available() {
+            return;
+        }
+        let (temp, repo, _remote) = seed_repository();
+        let mut settings = settings_for(&repo, &temp.path().join("state"));
+        settings.operator.max_concurrent_runs = 2;
+        settings.feishu.enabled = true;
+        settings.feishu.allowed = (0..10).map(|index| format!("alice{index}")).collect();
+        let runner = Arc::new(BoundedRunner {
+            active: AtomicUsize::new(0),
+            maximum: AtomicUsize::new(0),
+            implementations: AtomicUsize::new(0),
+        });
+        let supervisor =
+            supervisor_with_runner(settings, Arc::clone(&runner) as Arc<dyn AgentRunner>);
+
+        for index in 0..10 {
+            supervisor
+                .receive(feishu_message(
+                    &format!("om_{index}"),
+                    &format!("alice{index}"),
+                    "fix the startup crash",
+                    true,
+                ))
+                .expect("the message is taken in");
+        }
+        supervisor.tick().await.expect("the round runs");
+
+        for _ in 0..200 {
+            if runner.implementations.load(Ordering::SeqCst) >= 10 {
+                break;
+            }
+            supervisor.tick().await.expect("the next round runs");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            runner.implementations.load(Ordering::SeqCst),
+            10,
+            "every queued implementation must eventually run"
+        );
+        assert!(
+            runner.maximum.load(Ordering::SeqCst) <= 2,
+            "at most two implementation runs may overlap, saw {}",
+            runner.maximum.load(Ordering::SeqCst)
+        );
+    }
+
+    #[tokio::test]
+    async fn starting_a_round_does_not_wait_for_a_slow_assessment() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut settings = settings_for(&temp.path().join("repo"), &temp.path().join("state"));
+        settings.triage.mode = IntentMode::Observe;
+        settings.supervisor.max_concurrent_assessments = 1;
+        let supervisor = supervisor_with_runner(settings, Arc::new(SlowTriageRunner));
+        supervisor.receive(bug_trigger()).expect("taken in");
+
+        let started = std::time::Instant::now();
+        assert!(supervisor.start_round(), "the first round starts");
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(100),
+            "start_round waited for the model: {:?}",
+            started.elapsed()
+        );
+        assert!(
+            !supervisor.start_round(),
+            "a second round must not overlap the first"
+        );
+
+        for _ in 0..100 {
+            if supervisor
+                .state
+                .list_triage()
+                .map(|records| !records.is_empty())
+                .unwrap_or(false)
+            {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("the background assessment never finished");
     }
 }
