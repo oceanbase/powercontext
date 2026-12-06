@@ -237,10 +237,14 @@ impl App {
     /// starts the re-checks that are due, and sends the responses that were queued.
     async fn supervisor_tick(&mut self) -> Result<()> {
         let summary = self.supervisor.tick().await?;
-        if summary.assessed > 0 || summary.ran > 0 || summary.followed_up > 0 {
+        if summary.assessed > 0
+            || summary.ran > 0
+            || summary.followed_up > 0
+            || summary.reviewed > 0
+        {
             self.state.append_main_log(&format!(
-                "supervisor: assessed={} ran={} followed_up={}",
-                summary.assessed, summary.ran, summary.followed_up
+                "supervisor: assessed={} ran={} followed_up={} reviewed={}",
+                summary.assessed, summary.ran, summary.followed_up, summary.reviewed
             ))?;
         }
         self.deliver_pending().await?;
@@ -1464,7 +1468,10 @@ mod tests {
         settings.github.enabled = true;
         settings.github.allowed = vec!["bob".to_string()];
         settings.triage.mode = IntentMode::Response;
-        settings.triage.categories = vec![crate::domain::IntentCategory::Question];
+        settings
+            .triage
+            .intents
+            .retain(|intent| matches!(intent.name.as_str(), "question" | "other"));
         // Approved writes make an unfiltered reply queue a real action, so this test fails if the
         // category policy is not applied before the reply path.
         settings.github.write_mode = crate::config::GithubWriteMode::Approved;
@@ -1496,7 +1503,7 @@ mod tests {
         assert!(processed, "the message is taken in");
         app.supervisor_tick().await.unwrap();
 
-        assert_eq!(calls.load(Ordering::SeqCst), 1, "the four-way analysis ran");
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "the intent analysis ran");
         assert!(
             app.supervisor.pending_replies().is_empty(),
             "a category this installation does not act on is not answered"

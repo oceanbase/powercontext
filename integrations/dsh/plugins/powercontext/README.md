@@ -131,7 +131,11 @@ make js-api-generate-check
 The plugin resolves an explicit Scope, a durable workspace binding, or the Server default. Environment overrides use
 the `POWERCONTEXT_DSH_` prefix for `BASE_URL`, `AUTHORIZATION`, `SCOPE_ID`, `PROMPT_RECALL`, `CAPTURE_PROMPTS`, and
 `FLUSH_ON_CAPTURE`. Set `POWERCONTEXT_DSH_PROMPT_RECALL=false` when DeepSeek Harness reaches its model through the
-PowerContext gateway, which then prepares context for each turn.
+PowerContext gateway, which then prepares context for each turn. To choose the gateway per session instead, set
+`POWERCONTEXT_DSH_GATEWAY_URL` and `POWERCONTEXT_DSH_GATEWAY_MODELS`: the plugin registers a `powercontext-gateway`
+model route, and sessions on that route leave recall, capture and the MCP tools to the gateway while other sessions
+keep the plugin's behavior. Run `/pc route remove` before removing the plugin; see the
+[integration guide](https://github.com/oceanbase/powercontext/blob/master/docs/en/docs/integrations/dsh.md#choose-the-gateway-per-session-the-model-route).
 `timeoutMs`, `requestTimeoutMs`, `maxBytes`, `flushMaxCalls`, and `ownerLocal` are plugin patch settings. Context
 returned by recall is labelled as untrusted history. An unavailable Server never blocks normal Harness work.
 

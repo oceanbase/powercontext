@@ -106,6 +106,7 @@ pub fn create(
         report: None,
         reply: None,
         followup_at: None,
+        pull_request: None,
     };
     let delegation = new_delegation(&mut work_item);
     ctx.repo.work_item_save(&work_item)?;
@@ -409,6 +410,20 @@ pub fn retry(ctx: &Ctx, work_item_id: &str) -> CoreResult<WorkItem> {
     Ok(work_item)
 }
 
+pub(crate) fn start_review_round(ctx: &Ctx, mut work_item: WorkItem) -> CoreResult<()> {
+    if let Some(previous) = work_item.latest_delegation().cloned() {
+        if previous.state != DelegationState::Ended {
+            end_delegation(&mut work_item, &previous, "superseded_by_review_round");
+            requeue_untaken(&mut work_item, &previous);
+        }
+    }
+    let delegation = new_delegation(&mut work_item);
+    work_item.updated_at = ctx.now;
+    ctx.repo.work_item_save(&work_item)?;
+    ctx.operator.start(&work_item, &delegation);
+    Ok(())
+}
+
 /// Drop a work_item's subscription to a thread its worker found unrelated, and hand back the
 /// person's messages there that the work_item decides.
 pub fn mark_unrelated(ctx: &Ctx, work_item_id: &str, thread: &str, reason: &str) -> CoreResult<()> {
@@ -579,6 +594,11 @@ pub fn wake(ctx: &Ctx, work_item_id: &str) -> CoreResult<()> {
         return Ok(());
     }
     if work_item.undelivered.is_empty() {
+        return Ok(());
+    }
+    // A work_item that finished its work has nothing to continue. Only one that asked a question
+    // is waiting for the answer that resumes it.
+    if !work_item.awaits_answer() {
         return Ok(());
     }
     if ctx.policy.paused() {

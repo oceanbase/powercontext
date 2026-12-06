@@ -135,18 +135,10 @@ pub fn parse(text: &str) -> anyhow::Result<ReviewResult> {
     if trimmed.is_empty() {
         anyhow::bail!("the outcome file is empty");
     }
-    let value: serde_json::Value = match serde_json::from_str(trimmed) {
-        Ok(value) => value,
-        // A run that answered inside a fenced block still wrote its outcome; the block is read
-        // the same way the triage reads a fenced verdict.
-        Err(first) => {
-            let block = crate::intent::extract_json_object(trimmed)
-                .map_err(|_| anyhow::anyhow!("the outcome file is not a JSON object: {first}"))?;
-            serde_json::from_str(block).map_err(|error| {
-                anyhow::anyhow!("the outcome file is not a JSON object: {error}")
-            })?
-        }
-    };
+    // A run that answered inside a fenced block still wrote its outcome; the block is read the
+    // same way the triage reads a fenced verdict.
+    let value = crate::intent::extract_json_value(trimmed)
+        .map_err(|error| anyhow::anyhow!("the outcome file is not a JSON object: {error}"))?;
     let outcome: ReviewResult = serde_json::from_value(value)
         .map_err(|error| anyhow::anyhow!("the outcome file does not match the schema: {error}"))?;
     Ok(outcome)
@@ -189,6 +181,14 @@ mod tests {
     fn an_outcome_written_inside_a_json_block_is_still_read() {
         let outcome = parse("Here is the result:\n```json\n{\"summary\":\"Done.\"}\n```").unwrap();
         assert_eq!(outcome.summary, "Done.");
+    }
+
+    #[test]
+    fn an_outcome_that_quotes_a_word_inside_its_text_is_still_read() {
+        let outcome =
+            parse(r#"{"summary":"Fixed the "quoted" check.","state":"ready","changedFiles":[]}"#)
+                .unwrap();
+        assert_eq!(outcome.summary, "Fixed the \"quoted\" check.");
     }
 
     #[test]

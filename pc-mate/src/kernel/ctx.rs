@@ -161,7 +161,10 @@ impl Ctx<'_> {
                 .ended
                 .as_ref()
                 .map(|ended| ended.by != WorkItemEndBy::Human)
-                .unwrap_or(true);
+                .unwrap_or(true)
+                // A finished work_item does not own the next message; only one that is still
+                // waiting for an answer keeps the message for itself.
+                && work_item.awaits_answer();
             let waiting = work_item.inputs.iter().any(|input| {
                 matches!(
                     input,

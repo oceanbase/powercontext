@@ -222,6 +222,26 @@ impl<'a> Pipeline<'a> {
         workitems::retry(&ctx, work_item_id)
     }
 
+    pub(crate) fn finish_work_item(
+        &self,
+        work_item_id: &str,
+        outcome: crate::kernel::entities::WorkItemOutcome,
+        reason: &str,
+    ) -> CoreResult<()> {
+        workitems::end(
+            &self.ctx(),
+            work_item_id,
+            crate::kernel::entities::WorkItemEndBy::Operator,
+            outcome,
+            self.now,
+            Some(reason),
+        )
+    }
+
+    pub(crate) fn start_review_round(&self, work_item: WorkItem) -> CoreResult<()> {
+        workitems::start_review_round(&self.ctx(), work_item)
+    }
+
     // ---- The operator
 
     /// The operator's fact that an delegation runs.
