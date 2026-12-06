@@ -135,6 +135,11 @@ impl CodexRunner {
             "--ignore-user-config".to_string(),
             // Project execpolicy rules can also start processes; the bot has no use for them.
             "--ignore-rules".to_string(),
+            // Ignoring the user config also drops its approval policy, and the CLI default asks a
+            // human. A non-interactive run cannot answer that request, so it aborts the whole
+            // turn. The sandbox flag below is the boundary; nothing here needs an approval.
+            "-c".to_string(),
+            "approval_policy=\"never\"".to_string(),
             "--ephemeral".to_string(),
             "--sandbox".to_string(),
             if run.read_only {
@@ -196,6 +201,11 @@ mod tests {
         // A user MCP server can perform network writes even when the filesystem is read-only.
         assert!(args.iter().any(|arg| arg == "--ignore-user-config"));
         assert!(args.iter().any(|arg| arg == "--ignore-rules"));
+        assert!(
+            args.windows(2)
+                .any(|pair| pair[0] == "-c" && pair[1] == "approval_policy=\"never\""),
+            "a non-interactive run must not stop at an approval prompt"
+        );
         assert!(args.iter().any(|arg| arg == "--ephemeral"));
         // The prompt arrives on stdin, so a `-` must be the last argument and nothing may follow it.
         assert_eq!(args.last().map(String::as_str), Some("-"));
