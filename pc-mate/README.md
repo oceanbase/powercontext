@@ -673,7 +673,7 @@ and the rest of this section is the playbook.
 On Windows the tests that talk to a local HTTP server fail in a restricted
 network: they cannot open their loopback listener (`os error 10060`) because
 the firewall blocks the connection, and the test that fetches a commit that
-exists only on the remote needs the proxy. This checkout reports 244 of 255
+exists only on the remote needs the proxy. This checkout reports 247 of 258
 library tests passing on Windows, with these eleven failing:
 
 ```text
@@ -693,7 +693,7 @@ worktree::tests::review_snapshot_fetches_a_commit_present_only_on_the_remote
 The ten that were already listed fail on the base commit as well; the retry
 test needs the same loopback connection. Run the suite on Linux, allow
 loopback for the test process, or accept the known failures; do not weaken the
-tests to make a Windows run green. On Linux the same head reports 258 library
+tests to make a Windows run green. On Linux the same head reports 261 library
 tests, 6 CLI tests and the example-settings test, all passing. The Linux CI
 job is the authoritative gate.
 
