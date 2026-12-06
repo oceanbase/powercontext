@@ -56,7 +56,6 @@ from powercontext.builtin.persistence.seekdb import (
 )
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
 from powercontext.builtin.persistence.sqlite.atomic_memory_index import SQLiteAtomicMemoryIndex
-from powercontext.builtin.runtime import open_builtin_contexts
 from powercontext.builtin.runtime.atomic_memory_rebuild import rebuild_atomic_memory_projection
 from powercontext.builtin.runtime.composition import _embedding_models, open_builtin_runtime
 from powercontext.builtin.runtime.config import BuiltinConfig
@@ -174,8 +173,13 @@ def diagnostics_cleanup(
                 inference=settings.inference,
                 external_skills=settings.external_skills,
             )
-            async with open_builtin_contexts(config) as contexts:
-                return await PrepareDiagnosticsRetention(chunk_size).sweep(contexts.database, policy, dry_run=dry_run)
+            # open_builtin_contexts does not construct the deployment embedding model,
+            # so a hybrid database would still be validated as fts-only. The runtime
+            # opener supplies it; dispatch_processing keeps this an offline command.
+            async with open_builtin_runtime(config, dispatch_processing=False) as runtime:
+                return await PrepareDiagnosticsRetention(chunk_size).sweep(
+                    runtime.primary_database, policy, dry_run=dry_run
+                )
 
         report = asyncio.run(cleanup())
     typer.echo(json.dumps(asdict(report), sort_keys=True))
