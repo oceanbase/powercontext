@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import os
 import shutil
@@ -35,6 +36,7 @@ from powercontext.builtin.authz.composition import open_builtin_access_control
 from powercontext.builtin.inference.privacy import InferenceProtectionConfig, UpstreamProfile
 from powercontext.builtin.runtime import InferenceConfig
 from powercontext.server.factory import create_server_app
+from tests.e2e.server_startup import SERVER_STARTUP_TIMEOUT_SECONDS
 from tests.e2e.server_storage import prepare_server_database
 from tests.e2e.test_context_protection_transports import _ADMIN, _Authentication, _create_scope, _settings
 
@@ -70,10 +72,24 @@ def _free_port() -> int:
         return listener.getsockname()[1]
 
 
+async def _wait_for_core_startup(core: uvicorn.Server, task: asyncio.Task[None]) -> None:
+    deadline = asyncio.get_running_loop().time() + SERVER_STARTUP_TIMEOUT_SECONDS
+    while not core.started:
+        if task.done():
+            await task
+            pytest.fail("Core stopped before startup completed")
+        if asyncio.get_running_loop().time() >= deadline:
+            stacks = io.StringIO()
+            for pending in asyncio.all_tasks():
+                pending.print_stack(file=stacks)
+            pytest.fail(f"Core did not start within {SERVER_STARTUP_TIMEOUT_SECONDS:g} seconds:\n{stacks.getvalue()}")
+        await asyncio.sleep(0.05)
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize("route", ["chat/completions", "responses"])
 @pytest.mark.parametrize("mode", ["disabled", "shadow", "advisory", "enforcing"])
-async def test_real_gateway_sends_only_to_core_approved_a_and_never_to_b(tmp_path, route, mode):  # noqa: C901
+async def test_real_gateway_sends_only_to_core_approved_a_and_never_to_b(tmp_path, route, mode):
     received_a: list[bytes] = []
     received_b: list[bytes] = []
 
@@ -170,11 +186,7 @@ async def test_real_gateway_sends_only_to_core_approved_a_and_never_to_b(tmp_pat
             headers={"Authorization": "Bearer transport-admin"},
             trust_env=False,
         ) as client:
-            for _ in range(100):
-                if core.started:
-                    break
-                await asyncio.sleep(0.05)
-            assert core.started
+            await _wait_for_core_startup(core, core_task)
             scope = await _create_scope(client, "gateway-real-target")
             for role in ("scope.viewer", "gateway.user"):
                 grant = await client.post(
@@ -391,15 +403,16 @@ async def test_gateway_rejects_unsafe_credentials_before_listening(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    "configuration,chat_url_setting",
+    "configuration,chat_url_setting,core_startup_delay",
     [
-        ("separate-token", "PC_GATEWAY_UPSTREAM_URL_CHAT"),
-        ("default-chat", "PC_GATEWAY_UPSTREAM_URL_CHAT"),
-        ("legacy-chat-url", "PC_GATEWAY_UPSTREAM_URL"),
+        ("separate-token", "PC_GATEWAY_UPSTREAM_URL_CHAT", 0),
+        ("default-chat", "PC_GATEWAY_UPSTREAM_URL_CHAT", 0),
+        ("legacy-chat-url", "PC_GATEWAY_UPSTREAM_URL", 0),
+        pytest.param("legacy-chat-url", "PC_GATEWAY_UPSTREAM_URL", 6, id="slow-core-startup"),
     ],
 )
 async def test_compatible_destinations_keep_model_routes_and_authenticated_uds_forwarding(
-    tmp_path, configuration, chat_url_setting
+    tmp_path, monkeypatch, configuration, chat_url_setting, core_startup_delay
 ):
     received: list[bytes] = []
 
@@ -442,15 +455,18 @@ async def test_compatible_destinations_keep_model_routes_and_authenticated_uds_f
     with tempfile.TemporaryDirectory(prefix="pc-paused-") as directory:
         uds = str(Path(directory) / "core.sock")
         core = uvicorn.Server(uvicorn.Config(app, uds=uds, log_level="error"))
+        if core_startup_delay:
+            original_startup = core.startup
+
+            async def delayed_startup(sockets=None):
+                await asyncio.sleep(core_startup_delay)
+                await original_startup(sockets=sockets)
+
+            monkeypatch.setattr(core, "startup", delayed_startup)
         core_task = asyncio.create_task(core.serve())
         process: asyncio.subprocess.Process | None = None
         try:
-            deadline = asyncio.get_running_loop().time() + _LISTEN_TIMEOUT_SECONDS
-            while not core.started and asyncio.get_running_loop().time() < deadline:
-                if core_task.done():
-                    await core_task
-                await asyncio.sleep(0.05)
-            assert core.started
+            await _wait_for_core_startup(core, core_task)
             async with httpx.AsyncClient(
                 transport=httpx.AsyncHTTPTransport(uds=uds),
                 base_url="http://core",
