@@ -46,11 +46,12 @@ Eligible user prompts are captured separately as Content Sources. The package ne
 transcript. Recall, capture, and boundary flushing fail open: an unavailable Server, timeout, redirect, or invalid
 response leaves Pi's prompt unchanged and never blocks ordinary work.
 
-The package resolves one Server-owned Scope in this order: `POWERCONTEXT_PI_SCOPE_ID`, a durable binding for the
-workspace, then the Server default. The workspace path is hashed only as an external binding key; it never becomes a
-Scope ID. In a linked Git worktree that has no workspace binding of its own, the binding of the same directory in the
-main checkout applies, so a checkout's binding also covers its linked worktrees. That fallback comes from the real path
-that Git reports, so it matches a checkout binding made from a path without symlinks. Keep the explicit variable unset unless the host must force one existing Scope.
+The package resolves one Server-owned Scope in this order: `POWERCONTEXT_PI_SCOPE_ID`, the checkout's cross-host
+`shared` workspace binding (real Git root path) ahead of Pi's legacy directory binding, then the Server default. The
+workspace path is hashed only as an external binding key; it never becomes a Scope ID. Binding a checkout once through
+`powercontext scope binding set <SCOPE_ID> --cwd <DIR>` or another host's workspace helper applies in Pi across
+subdirectories and symlinks, and in a linked Git worktree that has no workspace binding of its own, the main checkout's
+binding applies. Keep the explicit variable unset unless the host must force one existing Scope.
 
 With these capabilities enabled, Pi satisfies the repository's Full core integration profile.
 

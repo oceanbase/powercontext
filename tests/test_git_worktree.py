@@ -20,12 +20,19 @@ import json
 import os
 import shutil
 import subprocess
+import sys
+import unicodedata
 from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
-from powercontext_integration_lifecycle.git_worktree import workspace_paths
+from powercontext_integration_lifecycle.git_worktree import (
+    normalize_windows_real_path,
+    workspace_identity,
+    workspace_locations,
+    workspace_paths,
+)
 from tests.git_worktree_support import GitLayout, fake_old_git, make_git_layout
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -150,3 +157,304 @@ def test_git_without_path_format_keeps_the_top_level_and_adds_nothing(
 
     assert helper(layout.worktree_sub, True) == [str(layout.worktree)]
     assert helper(layout.worktree_sub, False) == [str(layout.worktree_sub)]
+
+
+def _javascript_identity(directory: Path | str, *, env: dict[str, str] | None = None) -> str | None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node.js is not installed")
+    script = (
+        "const [helper, directory] = process.argv.slice(1);"
+        "const { workspaceIdentity } = await import(helper);"
+        "console.log(JSON.stringify(workspaceIdentity(directory) ?? null));"
+    )
+    completed = subprocess.run(
+        [node, "--input-type=module", "-e", script, JAVASCRIPT_HELPER.as_uri(), str(directory)],
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    return json.loads(completed.stdout.strip())
+
+
+def test_python_and_javascript_derive_the_same_workspace_identity(layout: GitLayout, tmp_path: Path) -> None:
+    unicode_dir = tmp_path / "中文仓库" / "子目录"
+    unicode_dir.mkdir(parents=True)
+    case_dir = tmp_path / "CaseRepo" / "sub"
+    case_dir.mkdir(parents=True)
+    nfd_dir = tmp_path / unicodedata.normalize("NFD", "café")
+    nfd_dir.mkdir(exist_ok=True)
+    file_path = tmp_path / "plain-file.txt"
+    file_path.write_text("not a directory", encoding="utf-8")
+
+    targets: list[Path | str] = [
+        layout.checkout,
+        layout.checkout_sub,
+        layout.worktree,
+        layout.worktree_sub,
+        layout.outside,
+        str(layout.outside) + os.sep,
+        unicode_dir,
+        case_dir,
+        nfd_dir,
+        tmp_path / unicodedata.normalize("NFC", "café"),
+        layout.outside / "missing" / "nested",
+        file_path,
+    ]
+    if sys.platform in {"darwin", "win32"}:
+        targets.append(tmp_path / "caserepo" / "SUB")
+
+    link = tmp_path / "checkout-link"
+    sibling = tmp_path / "sibling-dir"
+    sibling.mkdir()
+    try:
+        link.symlink_to(layout.checkout, target_is_directory=True)
+        targets.extend([link, link / "sub", str(link) + os.sep + "..", link / "missing"])
+    except OSError:
+        if os.name != "nt":
+            raise
+    if os.name == "nt":
+        import _winapi
+
+        junction = tmp_path / "checkout-junction"
+        _winapi.CreateJunction(str(layout.checkout), str(junction))
+        targets.extend([junction, junction / "sub", str(junction) + os.sep + "..", junction / "missing"])
+
+    for target in targets:
+        py_id = workspace_identity(str(target))
+        js_id = _javascript_identity(target)
+        assert py_id == js_id, f"mismatch for {target}: {py_id} != {js_id}"
+
+    assert workspace_identity(str(layout.outside / "missing" / "nested")) is None
+    assert workspace_identity(str(file_path)) is None
+    if sys.platform in {"darwin", "win32"} and (tmp_path / "caserepo" / "SUB").is_dir():
+        assert workspace_identity(str(tmp_path / "caserepo" / "SUB")) == workspace_identity(str(case_dir))
+    if sys.platform == "darwin":
+        assert workspace_identity(str(tmp_path / unicodedata.normalize("NFC", "café"))) == workspace_identity(
+            str(nfd_dir)
+        )
+
+
+def _norm_locations(pairs: list[tuple[str, str | None]]) -> list[tuple[str, str | None]]:
+    # Git for Windows prints --show-toplevel with forward slashes while Path uses backslashes.
+    return [
+        (os.path.normpath(shared) if shared else "", os.path.normpath(host) if host is not None else None)
+        for shared, host in pairs
+    ]
+
+
+def test_home_directory_git_repository_does_not_collapse_subdirectories(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    git = shutil.which("git")
+    assert git is not None
+    fake_home = tmp_path / "fakehome"
+    unrelated = fake_home / "projects" / "notes"
+    unrelated.mkdir(parents=True)
+    subprocess.run([git, "init", "-q", str(fake_home)], check=True, timeout=10)
+
+    other_home = tmp_path / "msys-home"
+    other_home.mkdir()
+    if os.name == "nt":
+        monkeypatch.setenv("HOME", str(other_home))
+        monkeypatch.setenv("USERPROFILE", str(fake_home))
+    else:
+        monkeypatch.setenv("HOME", str(fake_home))
+        monkeypatch.setenv("USERPROFILE", str(other_home))
+
+    # Subdirectories under a git-initialized $HOME fall back to the directory itself for shared identity.
+    assert _norm_locations(workspace_locations(str(unrelated), git_root=False)) == [(str(unrelated), str(unrelated))]
+    assert _norm_locations(workspace_locations(str(unrelated), git_root=True)) == [(str(unrelated), str(fake_home))]
+    assert _norm_locations(workspace_locations(str(fake_home), git_root=True)) == [(str(fake_home), str(fake_home))]
+
+    node = shutil.which("node")
+    if node is not None:
+        env = {
+            **os.environ,
+            "HOME": str(other_home if os.name == "nt" else fake_home),
+            "USERPROFILE": str(fake_home if os.name == "nt" else other_home),
+        }
+        script = (
+            "const [helper, subDir, homeDir] = process.argv.slice(1);"
+            "const m = await import(helper);"
+            "console.log(JSON.stringify({"
+            " subFalse: m.workspaceLocationsSync(subDir, false, 2000),"
+            " subTrue: m.workspaceLocationsSync(subDir, true, 2000),"
+            " homeTrue: m.workspaceLocationsSync(homeDir, true, 2000)"
+            "}));"
+        )
+        out = json.loads(
+            subprocess.check_output(
+                [node, "--input-type=module", "-e", script, JAVASCRIPT_HELPER.as_uri(), str(unrelated), str(fake_home)],
+                env=env,
+                text=True,
+                timeout=15,
+            )
+        )
+        assert [[os.path.normpath(p) for p in pair] for pair in out["subFalse"]] == [[str(unrelated), str(unrelated)]]
+        assert [[os.path.normpath(p) for p in pair] for pair in out["subTrue"]] == [[str(unrelated), str(fake_home)]]
+        assert [[os.path.normpath(p) for p in pair] for pair in out["homeTrue"]] == [[str(fake_home), str(fake_home)]]
+
+
+def test_python_and_javascript_normalize_windows_drive_and_extended_prefixes() -> None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node.js is not installed")
+    vectors = [
+        r"c:\Users\dev\repo",
+        r"C:\Users\dev\repo",
+        r"\\?\c:\Users\dev\repo",
+        r"\\?\C:\Users\dev\repo",
+        r"\\?\UNC\server\share\repo",
+        r"\\?\unc\server\share\repo",
+    ]
+    script = (
+        "const [helper, raw] = process.argv.slice(1);"
+        "const { normalizeWindowsRealPath } = await import(helper);"
+        "console.log(JSON.stringify(JSON.parse(raw).map(v => normalizeWindowsRealPath(v, true))));"
+    )
+    completed = subprocess.run(
+        [node, "--input-type=module", "-e", script, JAVASCRIPT_HELPER.as_uri(), json.dumps(vectors)],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    js_values = json.loads(completed.stdout)
+    py_values = [normalize_windows_real_path(v, windows=True) for v in vectors]
+    assert (
+        py_values
+        == js_values
+        == [
+            r"C:\Users\dev\repo",
+            r"C:\Users\dev\repo",
+            r"C:\Users\dev\repo",
+            r"C:\Users\dev\repo",
+            r"\\server\share\repo",
+            r"\\server\share\repo",
+        ]
+    )
+
+
+def test_workspace_locations_pair_shared_roots_with_legacy_host_paths(layout: GitLayout) -> None:
+    assert _norm_locations(workspace_locations(str(layout.worktree_sub), git_root=False)) == [
+        (str(layout.worktree), str(layout.worktree_sub)),
+        (str(layout.checkout), str(layout.checkout_sub)),
+    ]
+    assert _norm_locations(workspace_locations(str(layout.checkout_sub), git_root=False)) == [
+        (str(layout.checkout), str(layout.checkout_sub)),
+    ]
+
+
+def test_home_guard_preserves_legacy_main_checkout_fallback_in_linked_worktree(
+    layout: GitLayout, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other_home = layout.outside
+    if os.name == "nt":
+        monkeypatch.setenv("HOME", str(other_home))
+        monkeypatch.setenv("USERPROFILE", str(layout.worktree))
+    else:
+        monkeypatch.setenv("HOME", str(layout.worktree))
+        monkeypatch.setenv("USERPROFILE", str(other_home))
+
+    assert _norm_locations(workspace_locations(str(layout.worktree_sub), git_root=True)) == [
+        (str(layout.worktree_sub), str(layout.worktree)),
+        ("", str(layout.checkout)),
+    ]
+    assert _norm_locations(workspace_locations(str(layout.worktree_sub), git_root=False)) == [
+        (str(layout.worktree_sub), str(layout.worktree_sub)),
+        ("", str(layout.checkout_sub)),
+    ]
+    assert [os.path.normpath(p) for p in workspace_paths(str(layout.worktree_sub), git_root=True)] == [
+        str(layout.worktree),
+        str(layout.checkout),
+    ]
+    assert [os.path.normpath(p) for p in workspace_paths(str(layout.worktree_sub), git_root=False)] == [
+        str(layout.worktree_sub),
+        str(layout.checkout_sub),
+    ]
+
+    node = shutil.which("node")
+    if node is not None:
+        env = {
+            **os.environ,
+            "HOME": str(other_home if os.name == "nt" else layout.worktree),
+            "USERPROFILE": str(layout.worktree if os.name == "nt" else other_home),
+        }
+        script = (
+            "const [helper, subDir] = process.argv.slice(1);"
+            "const m = await import(helper);"
+            "console.log(JSON.stringify({"
+            " locTrue: await m.workspaceLocations(subDir, true, 2000),"
+            " locTrueSync: m.workspaceLocationsSync(subDir, true, 2000),"
+            " locFalse: await m.workspaceLocations(subDir, false, 2000),"
+            " locFalseSync: m.workspaceLocationsSync(subDir, false, 2000),"
+            " pathsTrue: await m.workspacePaths(subDir, true, 2000),"
+            " pathsFalse: await m.workspacePaths(subDir, false, 2000)"
+            "}));"
+        )
+        out = json.loads(
+            subprocess.check_output(
+                [node, "--input-type=module", "-e", script, JAVASCRIPT_HELPER.as_uri(), str(layout.worktree_sub)],
+                env=env,
+                text=True,
+                timeout=15,
+            )
+        )
+
+        def _norm(pairs: list[list[str]]) -> list[list[str]]:
+            return [[os.path.normpath(p) if p else "" for p in pair] for pair in pairs]
+
+        expected_true = [[str(layout.worktree_sub), str(layout.worktree)], ["", str(layout.checkout)]]
+        expected_false = [[str(layout.worktree_sub), str(layout.worktree_sub)], ["", str(layout.checkout_sub)]]
+        assert _norm(out["locTrue"]) == _norm(out["locTrueSync"]) == expected_true
+        assert _norm(out["locFalse"]) == _norm(out["locFalseSync"]) == expected_false
+        assert [os.path.normpath(p) for p in out["pathsTrue"]] == [str(layout.worktree), str(layout.checkout)]
+        assert [os.path.normpath(p) for p in out["pathsFalse"]] == [
+            str(layout.worktree_sub),
+            str(layout.checkout_sub),
+        ]
+
+
+def test_legacy_worktree_fallback_preserves_case_spelling_after_case_only_rename(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if sys.platform != "darwin":
+        pytest.skip("case-only directory rename check applies to case-insensitive macOS filesystems")
+    git = shutil.which("git")
+    assert git is not None
+    root = tmp_path.resolve()
+    upper = root / "Checkout"
+    lower = root / "checkout"
+    worktree = root / "Worktree"
+    env = {
+        **os.environ,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_AUTHOR_NAME": "test",
+        "GIT_AUTHOR_EMAIL": "test@example.com",
+        "GIT_COMMITTER_NAME": "test",
+        "GIT_COMMITTER_EMAIL": "test@example.com",
+    }
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    subprocess.run([git, "init", "-q", str(upper)], check=True, env=env, timeout=10)
+    subprocess.run(
+        [git, "-C", str(upper), "commit", "-q", "--allow-empty", "-m", "init"], check=True, env=env, timeout=10
+    )
+    subprocess.run([git, "-C", str(upper), "worktree", "add", "-q", str(worktree)], check=True, env=env, timeout=10)
+    (upper / "sub").mkdir()
+    worktree_sub = worktree / "sub"
+    worktree_sub.mkdir()
+    upper.rename(root / "Checkout-tmp")
+    (root / "Checkout-tmp").rename(lower)
+    if not upper.exists():
+        pytest.skip("filesystem is case-sensitive")
+
+    expected_legacy = [str(worktree_sub), str(upper / "sub")]
+    assert workspace_paths(str(worktree_sub), git_root=False) == expected_legacy
+    node = shutil.which("node")
+    if node is not None:
+        assert _javascript(worktree_sub, False) == expected_legacy
+        assert _javascript_identity(upper) == workspace_identity(str(lower))

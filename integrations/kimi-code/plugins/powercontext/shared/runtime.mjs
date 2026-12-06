@@ -19,7 +19,11 @@ import { createHash } from 'node:crypto'
 import { isAbsolute, resolve } from 'node:path'
 import { isIP } from 'node:net'
 import { fileURLToPath } from 'node:url'
-import { workspacePathsSync } from './git-worktree.mjs'
+import {
+  SHARED_WORKSPACE_INTEGRATION,
+  workspaceIdentity,
+  workspaceLocationsSync,
+} from './git-worktree.mjs'
 
 export const MAX_CONTEXT_BYTES = 8000
 export const TOKEN_ENV = 'POWERCONTEXT_KIMI_TOKEN'
@@ -120,18 +124,39 @@ export function isScopeId(value) {
   return typeof value === 'string' && [...value].length <= 256 && /[^\p{White_Space}\u001c-\u001f]/u.test(value)
 }
 
-export function workspaceKey(cwd) {
+function requireAbsoluteWorkspace(cwd) {
   if (typeof cwd !== 'string' || !isAbsolute(cwd)) throw new Failure('workspace_required')
+}
+
+export function legacyWorkspaceKey(cwd) {
+  requireAbsoluteWorkspace(cwd)
   let directory
   try { directory = realpathSync.native(cwd) } catch { directory = resolve(cwd) }
   return { integration: 'kimi-code', kind: 'workspace',
     external_id: createHash('sha256').update(directory).digest('hex') }
 }
 
-// Resolution tries the workspace's own key, then, in a linked Git worktree, the same directory's in the main checkout.
-// Binding and clearing write only workspaceKey.
+export function workspaceKey(cwd) {
+  requireAbsoluteWorkspace(cwd)
+  const [sharedRoot = cwd] = workspaceLocationsSync(cwd, false, GIT_TIMEOUT_MS)[0] ?? [cwd]
+  const externalId = workspaceIdentity(sharedRoot)
+  if (externalId === undefined) throw new Failure('workspace_required')
+  return { integration: SHARED_WORKSPACE_INTEGRATION, kind: 'workspace', external_id: externalId }
+}
+
+// Resolution tries shared before Kimi's legacy key at both the checkout and, in a linked worktree, its main checkout.
+// Binding writes only workspaceKey (shared); clearing removes both workspaceKey and legacyWorkspaceKey.
 export function workspaceKeys(cwd) {
-  return [workspaceKey(cwd), ...workspacePathsSync(cwd, false, GIT_TIMEOUT_MS).slice(1).map(workspaceKey)]
+  requireAbsoluteWorkspace(cwd)
+  const keys = []
+  for (const [sharedRoot = cwd, hostPath] of workspaceLocationsSync(cwd, false, GIT_TIMEOUT_MS)) {
+    const externalId = workspaceIdentity(sharedRoot)
+    if (externalId !== undefined) {
+      keys.push({ integration: SHARED_WORKSPACE_INTEGRATION, kind: 'workspace', external_id: externalId })
+    }
+    if (hostPath !== undefined) keys.push(legacyWorkspaceKey(hostPath))
+  }
+  return keys
 }
 
 export async function resolveScope(settings, signal, input = {}) {

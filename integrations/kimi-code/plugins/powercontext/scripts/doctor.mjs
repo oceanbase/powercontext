@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import { Failure, loadSettings, profileTools, request, resolveScope } from '../shared/runtime.mjs'
+import { Failure, isScopeId, loadSettings, profileTools, request, resolveScope, workspaceKeys } from '../shared/runtime.mjs'
 import { discoverTools } from '../shared/mcp.mjs'
 import { parseArgs } from 'node:util'
 import { queryObservations } from '../shared/observations.mjs'
@@ -42,8 +42,26 @@ if (settings) {
   } catch (error) { checks.server = result(error) }
   try {
     const scopeId = await resolveScope(settings, AbortSignal.timeout(1500), input)
+    let matchedKey = settings.scopeId ? 'explicit' : 'default'
+    if (!settings.scopeId) {
+      for (const candidate of workspaceKeys(input.cwd)) {
+        try {
+          const { status, value } = await request(settings, 'POST', '/v1/scope-bindings/resolve',
+            { explicit_scope_id: null, binding_keys: [candidate], allow_default: false }, AbortSignal.timeout(1500))
+          if (status === 200 && isScopeId(value.scope_id)) {
+            matchedKey = `${candidate.integration}:${candidate.kind}`
+            break
+          }
+        } catch (error) {
+          if (error.httpStatus === 404) continue
+          matchedKey = undefined
+          break
+        }
+      }
+    }
     checks.scope = { status: 'ok', detail: 'Current Scope is accessible.',
-      checks: { scope_id: scopeId, selection: settings.scopeId ? 'explicit' : 'workspace_or_default' } }
+      checks: { scope_id: scopeId, selection: settings.scopeId ? 'explicit' : 'workspace_or_default',
+        ...(matchedKey ? { matched_key: matchedKey } : {}) } }
   } catch (error) { checks.scope = result(error) }
   if (values.mcp) {
     try { checks.mcp_discovery = await discoverTools(settings, profileTools(settings.profile)) }

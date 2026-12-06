@@ -72,11 +72,11 @@ node "<Kimi home>/plugins/managed/powercontext/scripts/scope.mjs" unbind --cwd /
 
 Hook、Scope 脚本和 doctor 共用 Server 的解析顺序：显式 Scope、工作区绑定、Server 默认 Scope。绑定目标缺失或不可用时解析失败，客户端不自行回退或创建 Scope。显式 Scope 解析不要求工作区键，该模式下 `scope.mjs resolve` 可以省略 `--cwd`。工作区模式的解析和所有 bind/unbind 操作均要求绝对工作目录。
 
-绑定键使用 integration `kimi-code`、kind `workspace`，external_id 为绝对工作目录经原生真实路径解析后的 SHA-256，不含原始路径。对于已有目录，symlink/junction 别名和文件系统认可的大小写变体共用绑定。POSIX 先跟随符号链接，再解释后续 `..` 分量；Windows 遵循原生路径语义。请使用 Kimi 会话实际提交的工作目录；子目录保留独立身份，不查找 Git 根目录。在 linked Git worktree 中，解析先尝试 worktree 自己的键，再尝试主 checkout 中同一目录的键，所以在 worktree 自己绑定之前，checkout 的绑定也覆盖它；bind 和 unbind 仍只写 worktree 自己的键。真实路径解析失败时，使用词法规范化后的绝对路径。请绑定已存在且可访问的目录；解析身份变化后需要重新绑定。本接入不提供 session binding。
+工作区绑定写入跨宿主的 integration `shared`、kind `workspace`，external_id 为 Git 根目录（非 Git 下为工作目录）真实物理路径的 SHA-256；解析时在当前 checkout 与 linked Git worktree 的主 checkout 两个层级上均优先尝试 `shared` 键，再回退旧的 `kimi-code` 目录键，`unbind` 则同时清除 `shared` 键与 Kimi 的旧键，键内不含原始路径。同一 Git 仓库的各子目录、symlink/junction 别名与本机所有 PowerContext 宿主共用同一绑定；在非 Git 目录下，子目录保留独立身份。POSIX 先跟随符号链接再解释后续 `..` 分量，Windows 在真实路径解析后统一规范化盘符大小写与扩展路径前缀。在 linked Git worktree 中，worktree 自己绑定前继承主 checkout 的绑定，在 worktree 内执行 bind 和 unbind 只改动该 worktree 自己的键。若末尾子目录尚未存在，先解析最深已存在祖先目录的符号链接。请绑定已存在且可访问的目录；解析身份变化后需要重新绑定。本接入不提供 session binding。
 
 bind/unbind 只修改该工作区在 Server 上的绑定。JSON 将 `binding` 写入结果与后续解析分开：绑定保存成功后仍可能被显式 Scope 遮盖（`bound_scope_is_current: false`），或在后续解析失败时继续保留。无法确认的写入为 `unknown`，不自动重试；重新 resolve 成功后才能宣称当前 Scope 已切换。
 
-原生 MCP 操作使用本轮 Hook 的 binding metadata，或实际工作区的 Scope 脚本只读解析结果，不从历史内容推断 Scope。doctor 显示当前 Scope ID 与解析策略（`explicit` 或 `workspace_or_default`），后者不表示已确认具体命中了工作区绑定还是默认值。
+原生 MCP 操作使用本轮 Hook 的 binding metadata，或实际工作区的 Scope 脚本只读解析结果，不从历史内容推断 Scope。doctor 显示当前 Scope ID、解析策略（`explicit` 或 `workspace_or_default`）以及 `matched_key`（`shared:workspace`、`kimi-code:workspace` 或 `default`）。
 
 ## 选择工作流 profile
 

@@ -43,7 +43,7 @@ def test_scope_resolver_uses_server_binding_and_fixes_new_session(
         return {"scope_id": "scp_00000000000000000000000000"}
 
     monkeypatch.setattr(scope_binding_client, "_request_json", post)
-    monkeypatch.setattr(scope_binding_client, "workspace_paths", lambda cwd, **_kwargs: [cwd])
+    monkeypatch.setattr(scope_binding_client, "workspace_locations", lambda cwd, **_kwargs: [(cwd, cwd)])
 
     resolved = scope_binding_client.resolve_scope_id(
         scope_module.CODEX,
@@ -57,9 +57,13 @@ def test_scope_resolver_uses_server_binding_and_fixes_new_session(
     assert resolved == "scp_00000000000000000000000000"
     assert requests[0][0] == "/v1/scope-bindings/resolve"
     binding_keys = cast(list[dict[str, Any]], requests[0][1]["binding_keys"])
-    assert [key["kind"] for key in binding_keys] == ["session", "workspace"]
+    assert [(key["integration"], key["kind"]) for key in binding_keys] == [
+        ("codex", "session"),
+        ("shared", "workspace"),
+        ("codex", "workspace"),
+    ]
     assert binding_keys[0]["external_id"] == "session-1"
-    assert binding_keys[1]["external_id"] != str(tmp_path)
+    assert binding_keys[1]["external_id"] == binding_keys[2]["external_id"] != str(tmp_path)
     assert not binding_keys[1]["external_id"].startswith("scp_")
     assert requests[1] == (
         "/v1/scope-bindings",

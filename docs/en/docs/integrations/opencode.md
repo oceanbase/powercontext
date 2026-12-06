@@ -66,11 +66,12 @@ export POWERCONTEXT_OPENCODE_CAPTURE_PROMPTS=true
 opencode
 ```
 
-Each OpenCode session resolves an explicit `POWERCONTEXT_OPENCODE_SCOPE_ID`, its durable Session binding, its
-workspace binding, then the Server default. The resolved Scope is fixed to the Session so resume keeps the same
-boundary. In a linked Git worktree that has no workspace binding of its own, the binding of the same directory in the
-main checkout applies, so a checkout's binding also covers its linked worktrees. That fallback comes from the real path
-that Git reports, so it matches a checkout binding made from a path without symlinks. Set the explicit variable only to an existing Server-owned Scope.
+Each OpenCode session resolves an explicit `POWERCONTEXT_OPENCODE_SCOPE_ID`, its durable Session binding, the
+checkout's cross-host `shared` workspace binding (real Git root path) ahead of OpenCode's legacy directory binding,
+then the Server default. The resolved Scope is fixed to the Session so resume keeps the same boundary. Binding a
+checkout once through `powercontext scope binding set <SCOPE_ID> --cwd <DIR>` or another host's workspace helper
+applies in OpenCode across subdirectories and symlinks, and in a linked Git worktree that has no workspace binding of
+its own, the main checkout's binding applies. Set the explicit variable only to an existing Server-owned Scope.
 
 For a Server using bearer authentication, supply its token while running setup, through the complete header in
 `POWERCONTEXT_OPENCODE_AUTHORIZATION` or the token in `POWERCONTEXT_CLIENT_API_TOKEN`:
