@@ -296,13 +296,16 @@ jobs:
             cargo run --locked --manifest-path src-tauri/Cargo.toml --example credential_probe
           '
       - name: Build unsigned Debian package
-        run: pnpm tauri build --bundles deb --ci -- --locked
-      - name: Verify Debian package
+        run: pnpm tauri build --bundles deb --ci --config src-tauri/tauri.linux.conf.json -- --locked
+      - name: Verify Debian package contract
         run: |
           packages=(src-tauri/target/release/bundle/deb/*.deb)
           test "${#packages[@]}" -eq 1
-          dpkg-deb --info "${packages[0]}"
-          dpkg-deb --contents "${packages[0]}" >/dev/null
+          desktop_version="$(python3 -c 'import json; from pathlib import Path; print(json.loads(Path("src-tauri/tauri.conf.json").read_text())["version"])')"
+          python3 ../scripts/desktop_linux_package.py \
+            --package "${packages[0]}" \
+            --version "$desktop_version" \
+            --output .artifacts/linux-package-evidence.json
       - name: Save Linux Rust dependencies and compilation
         if: (success() || failure()) && steps.rust-cache.outputs.cache-backend == 's3' && steps.rust-cache.outputs.cache-hit != 'true'
         uses: ./.github/actions/cache-save
@@ -313,5 +316,8 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: desktop-linux-ubuntu-24.04-internal-unsigned
-          path: desktop/src-tauri/target/release/bundle/deb/*.deb
+          path: |
+            desktop/src-tauri/target/release/bundle/deb/*.deb
+            desktop/.artifacts/linux-package-evidence.json
           if-no-files-found: error
+          include-hidden-files: true
