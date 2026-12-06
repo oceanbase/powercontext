@@ -5,7 +5,7 @@ description: 模块归属、响应目标、评审裁决、交接与发布责任�
 
 # Issue 与 PR 协作规则
 
-PowerContext 围绕知识库、网关、Core、桌面端和 pc-mate 组织维护。
+PowerContext 围绕知识库、网关、Core、桌面端、命令行和 pc-mate 组织维护。
 [模块维护名单](https://github.com/oceanbase/powercontext/blob/master/MAINTAINERS.md)登记 owner、替补和职责边界。
 角色和权限遵循[治理规则](https://github.com/oceanbase/powercontext/blob/master/GOVERNANCE.md)。
 [PR #2942](https://github.com/oceanbase/powercontext/pull/2942) 合并到 `master` 即通过本规则与模块名单的决议。
@@ -90,10 +90,12 @@ Maintainer 在公开 tracking issue 中登记分流联系人及替补；不假�
 | `module:gateway` | 网关 |
 | `module:core` | Core 核心服务 |
 | `module:desktop` | 桌面端 |
+| `module:cli` | 命令行 |
 | `module:pc-mate` | pc-mate |
 | `module:other` | 无法归入具体模块的其他改动 |
 
-PR 只有修改 `src/` 下文件时才使用 `module:core`。无法归入具体模块的改动使用 `module:other`，
+PR 只有修改 `src/` 下文件（`src/powercontext/cli/` 除外）时才使用 `module:core`。
+无法归入具体模块的改动使用 `module:other`，
 不新增 owner 团队。独立的公共设施、网站、治理及 `src/` 外集成改动，没有其他适用模块时使用此分类，
 由原路径负责人和 Maintainer 协调。已有明确模块的 PR 不因同时修改公共文件而额外添加 `module:other`。
 
