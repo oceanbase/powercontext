@@ -83,12 +83,19 @@ interruption and attempt outcome fields: the common outcome does not replace the
 strict release authorization for degraded output, client receipt, task adoption or task success.
 Top-level `duration_ms` copies call/attempt duration; it is null for delivery, whose `elapsed_ms` has a different origin.
 
-The existing managed Collector receives Server OTLP logs and reduces them through the Server field allowlist.
-It does **not** ingest Gateway stdout by default, and that transform would discard nested `schema/evidence/loss`.
-Keep the complete JSONL in a collector with bounded retention; feeding it through the Server formatter or current
-OTLP pipeline is not a supported evidence-preserving path. The common fields enable vocabulary-compatible queries;
-this implementation adds no Prometheus metrics, OTLP exporter or duplicate monitoring stack. External Collector/Loki
-storage and readback have not been verified for this stream.
+Set `PC_GATEWAY_OTLP_LOGS=on` to also send evidence through OTLP/HTTP JSON. Use
+`OTEL_EXPORTER_OTLP_ENDPOINT` for the receiver base URL or `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` for the full logs URL.
+Use `OTEL_EXPORTER_OTLP_HEADERS` or `OTEL_EXPORTER_OTLP_LOGS_HEADERS` for authentication. The reference Collector preserves
+the complete Gateway JSON body in Loki under `service_name="powercontext-gateway"`. It continues to reduce Server
+logs through the Server field allowlist. Gateway stdout can still serve local audit needs. Enable rotation and retention
+in the tool that captures stdout, and avoid collecting that stream again into the same Loki deployment.
+
+The OTLP path has its own bounded best-effort queue. Collector failures do not change Gateway request outcomes or stdout.
+The `loss` object reports stdout sink counters. Loki retention and export failures can cause gaps in the remote copy.
+`PC_GATEWAY_EVIDENCE=off` disables both evidence outputs. Sampled calls include the trace ID in the OTLP JSON body.
+Use `trace_id` for Grafana trace and log navigation. For a call without a sampled trace, query
+`{service_name="powercontext-gateway"} | json | evidence_call_id="<call-id>"`.
+These identifiers remain in the log body.
 
 ## Correlation and coverage
 
@@ -140,6 +147,9 @@ and `RUST_LOG` filtering applies.
 
 ## Terminal and send facts
 
+The optional `route` on call and attempt records identifies the Gateway ingress as `chat` (Chat Completions)
+or `responses` (Responses). Records omit this field when the evidence sink lacks the route.
+
 The `call` record contains `terminal`, `sending`, `attempts`, `upstream_status`, normalized `usage`, optional
 `interruption`, `internal`, and timing fields. `internal` is true when the host marks the request with
 `X-PowerContext-Turn: internal` or the Gateway creates a follow-up disambiguation call. Both kinds go through
@@ -168,10 +178,34 @@ Each `attempt` contains `attempt`, `outcome`, `started_ms`, `duration_ms`, `upst
 its observed status/first-byte timing but keeps completion and usage unknown. `timeout_awaiting_response` covers
 both waiting for response headers and timing out while reading the body, including after a partial body;
 `lost_after_handoff` covers other transport/body failures. Neither permits automatic retry. Once the transport reports delivery,
-usage survives decoding/release failures. A dropped pending transport cannot provide its private partial observations.
+usage survives decoding/release failures.
 A response-buffer overflow produces a `withheld` call with `possibly_sent`, one `buffer_limit_exceeded` attempt,
 unknown usage/completion, and any observed status/first-byte timing. It releases no response prefix and does not retry,
 including degraded passthrough. This preserves the capacity-limit decision separately from possible billing.
+
+The optional `request_body_bytes` field records the final HTTP entity body offered to the HTTP client after
+enrichment, rendering and provider translation. It excludes HTTP headers and framing. A connection refusal can
+have known size because the HTTP client had the body, even though the provider received zero bytes. If request
+construction fails, the transport never reaches the HTTP client, or the transport is a CLI, the size is unknown.
+A pre-send block has no attempt record. `http_status` is present only when the transport observed real upstream
+HTTP response headers. Transport facts already observed survive cancellation. HTTP completion measures body EOF
+and can be known even if later adapter conversion fails. A CLI attempt can carry its execution duration in
+`response_complete_ms` but has no `http_status` and contributes no HTTP latency sample.
+In a sampled trace, the `upstream.send` span carries the corresponding `attempt` number.
+
+### Session fingerprint
+
+Set `PC_GATEWAY_SESSION_EVIDENCE=on` to add `session_fingerprint` to call, attempt and delivery records and to
+the sampled root span. The Gateway derives it from its existing namespaced host conversation identity and selected
+Scope, using a random key local to this Gateway process and its configured Core connection. The same host
+conversation and Scope correlate until restart. Distinct processes, Scopes and host identity namespaces use
+separate correlation domains. Calls without a host conversation ID and internal turns omit the field. This
+includes requests that only carry a provider cache key or use a history-derived preparation replay identity.
+
+Session search uses the JSON body in Loki. The fingerprint is absent from metric labels and Loki stream indexes.
+It is an operator correlation value and grants no access. Anyone who can query the telemetry backend can read
+fingerprints and associated operational records. Use the authenticated monitoring stack, limit viewer access,
+and treat its retention as the lifetime of stored observations.
 
 ## Usage mapping
 
@@ -188,8 +222,12 @@ provider-reported `known` values or `unknown`; it performs no estimates or recon
 | Cache write | Unknown | Unknown |
 
 Input **includes** cached input: do not add cache reads to input or subtract them from the reported input field.
-No Anthropic cache-creation/write fields are guessed into the OpenAI mapping. Missing, null, malformed or negative
-counts remain unknown; a reported zero is known zero. `total_tokens` alone cannot establish input/output counts.
+The Claude Code print-mode adapter uses `anthropic` when it receives native usage. It uses
+`cache_read_input_tokens` and `cache_creation_input_tokens` directly, and sums those two counts with uncached
+`input_tokens` when all three are known. It reads `output_tokens` directly. See the
+[Anthropic prompt caching contract](https://platform.claude.com/docs/en/build-with-claude/prompt-caching).
+Other current adapters leave cache writes unknown. Missing, null, malformed or negative counts remain unknown,
+and a reported zero is known zero. `total_tokens` alone cannot establish input/output counts.
 SSE uses an explicitly present usage object from a Chat usage chunk or Responses event's `response.usage`.
 It retains the last such object, without summing cumulative chunks. Missing/malformed SSE usage remains unknown.
 The SSE media type is compared case-insensitively after separating parameters. Usage and first-content inspection

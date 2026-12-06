@@ -461,6 +461,89 @@ Provider and capability, then shows per-call duration, HTTP status or final mode
 trace. Exact-instance filtering requires `service_target` to match the Prometheus `instance`. Missing logs or traces
 remain an evidence gap; an ID alone does not establish sampling, export or retention as the cause.
 
+## Gateway telemetry [#gateway-telemetry]
+
+The Rust Gateway exports process-local OpenMetrics at `/gateway/metrics`, and at `/metrics` when running
+standalone. With Core forwarding over UDS, `/metrics` continues to use the Server's authentication and metrics
+handler. The [reference stack](reference-observability-stack.md) can scrape the Gateway under
+`job="powercontext-gateway"`.
+
+The `powercontext_gateway_` prefix identifies these metric families. The `route` label uses `chat_completions`
+or `responses`.
+
+- `calls_total` groups managed model calls by route, turn kind, execution terminal, and send outcome.
+  Turn kinds are `user_turn`, `tool_continuation`, `assistant_only`, and `empty`. The `outcome` label uses
+  `no_send` (no send attempted), `definitely_not_sent` (confirmed unsent), `possibly_sent` (possibly sent without
+  a complete response), `upstream_error` (response with HTTP status 400 or higher), or `response_received`
+  (other complete upstream responses). Invalid ingress and extraction requests are outside this counter.
+  `attempts_total` counts executor handoffs by route and attempt outcome.
+- `in_flight` covers model ingress through framework body observation when available. `admitted_in_flight` counts
+  the subset with a validated Core send admission. These process gauges do not establish delivery to the client.
+- `tokens_total` sums known and reconciled usage by completeness at call completion.
+  `tokens_missing_total` counts missing usage at that same boundary. For upstream activity, use
+  `attempt_tokens_total{direction}` for the token sum and
+  `attempt_token_observations_total{direction,observation}` for coverage. Both update when the attempt reports
+  a complete adapter response (`delivered` or `upstream_error`). Adapter responses can come from a non-HTTP
+  transport. Each direction (`input`, `output`, `cache_read`, `cache_write`) counts a response as
+  `known` when the provider reported that value, including an explicit zero. Other complete responses count
+  as `missing`.
+  Input includes cache reads when reported under the OpenAI contract. Cache writes can remain unknown.
+- `call_duration_ms`, `attempt_duration_ms`, `response_first_byte_ms`, `release_decision_ms`,
+  `release_authorized_ms`, `prepare_duration_ms`, and both `check_before_*_duration_ms` are histograms in
+  milliseconds. Their largest finite bucket is 180,000 ms. Response first byte measures from HTTP send start to
+  the first nonempty upstream HTTP body chunk, which can carry protocol metadata. Release milestones are elapsed
+  from request-control creation.
+- `request_body_bytes` measures final entity bytes handed to the HTTP client per attempt.
+  `response_complete_ms` measures the time from HTTP send start to body EOF. Both histograms are unlabelled.
+- `upstream_events_total` counts attempts numbered two or higher (`retry`), observed HTTP headers
+  (`http_response`), and blocked, withheld or expired calls with zero attempts (`pre_send_block`).
+  At attempt observation, `upstream_http_responses_total{route,status_class}` counts attempts with observed
+  HTTP response headers. The classes are `1xx`, `2xx`, `3xx`, `4xx`, `5xx`, and `other`.
+  `upstream_http_rate_limited_total{route}` counts HTTP 429 responses, a subset of `4xx`. An attempt can
+  report headers even when the response body is incomplete.
+  `cache_responses_total{population}` counts complete adapter responses (`complete`), responses with paired
+  known input and cache reads (`paired`), responses with any known cache read (`read_known`), and responses
+  with positive cache reads (`hit`).
+  `cache_reuse_tokens_total` sums input and cache-read tokens from the same paired responses by `direction`.
+  `delivery_events_total` counts observed local delivery milestones by `boundary`.
+- `context_disambiguation_enabled` reports effective process configuration (1 on, 0 off).
+  `main_call_duration_ms{route}` measures completed main pipeline duration in milliseconds, including tool continuations.
+  `recall_queries_total{route,path}` counts each eligible user turn once by initial path.
+  `rewritten_prepare_total{route,result}` counts recorded results for changed queries, including refreshes.
+  `recall_aux_duration_ms{route}` and `recall_aux_attempt_duration_ms{route}` record auxiliary pipeline and attempt duration in milliseconds.
+  `rewritten_context_bytes{route}` records reusable context size in UTF-8 bytes for changed queries.
+  On sampled traces, `recall_path`, `recall_rewrite`, `prepare_prepared`, `prepare_empty`, and `prepare_failed`
+  support search by observed path, decision and outcomes. `before_send_result`, `context_handoff` and
+  `model_send_outcome` describe gate and transport observations. The `phases_truncated` flag marks traces where the bounded phase buffer filled.
+- `prepare_total` counts preparation decisions as `hit_replay`, `prepared`, `skipped`, `failed`, or `empty`.
+  `injected_bytes_total` and `injected_contexts_total` count UTF-8 bytes and declared blocks at send admission.
+  `context_refresh_total` counts recovery after a stale prepared-context binding.
+- `blocked_total` groups blocks by `local`, `core_send`, or `core_release`. `withheld_total` groups withholds
+  by retryability. `degraded_total`, `send_indeterminate_total`, `evidence_dropped_total`, and
+  `evidence_write_failed_total` count degraded calls, calls possibly sent without a complete response, stdout
+  evidence queue drops, and stdout evidence write failures respectively.
+- `otlp_enabled{signal}` is `1` when the signal exporter is active and `0` otherwise.
+  `otlp_queued_events{signal}` measures events waiting for export. `otlp_queue_dropped_total{signal}`
+  counts events rejected at queue admission. `otlp_exported_events_total{signal,result}` counts individual
+  events in export batches as `success` or `failed`. The `signal` is `logs` (records) or `traces` (spans).
+  A successful batch received HTTP 2xx from the receiver. The exporter does not inspect partial-success
+  response bodies. Check Loki or Tempo separately to verify records or spans are queryable.
+
+Set `PC_GATEWAY_OTLP=on` to enable OTLP/HTTP JSON traces and configure `OTEL_EXPORTER_OTLP_ENDPOINT` with the
+receiver base URL. For a full traces URL, set `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`. Use
+`OTEL_EXPORTER_OTLP_HEADERS` or `OTEL_EXPORTER_OTLP_TRACES_HEADERS` for export credentials.
+A valid version-00 `traceparent` supplies the parent and sampling flag. Calls without a valid parent start a
+Gateway trace when export is enabled. The `gateway.model_call` span uses the evidence `call_id` as an attribute.
+Child spans cover classification, enrichment, checks, upstream attempts, and framework delivery as observed.
+Export uses a bounded, best-effort queue. An exemplar identifies a sampled call whose trace may still be pending or
+may have been dropped. Metrics and spans exclude bodies, credentials, model names, raw URLs, and conversation IDs.
+Call identity appears in spans, and trace IDs appear in exemplars. These observations do not establish billing,
+token savings, or task success.
+
+Set `PC_GATEWAY_OTLP_LOGS=on` to send Gateway evidence logs to the same Collector. The reference stack stores
+these records in Loki with the service label `powercontext-gateway`. See [Gateway evidence](gateway-evidence.md)
+for the record format, trace navigation and delivery limits.
+
 ## Tracing
 
 Install the `tracing-otlp` extra, enable `POWERCONTEXT_SERVER_TRACING_ENABLED=true`, and configure an OTLP HTTP

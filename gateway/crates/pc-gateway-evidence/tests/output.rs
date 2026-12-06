@@ -295,6 +295,7 @@ fn operational_fields_preserve_domain_facts_and_do_not_infer_interruption_causes
         DeliveryBoundary::BodyDropped,
     ] {
         let delivery = DeliveryEvidence {
+            session_fingerprint: None,
             call_id: new_call_id(),
             boundary,
             elapsed_ms: 23,

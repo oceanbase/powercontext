@@ -15,7 +15,7 @@
 //! Bounded, body-free execution evidence. This is best-effort telemetry, not a ledger.
 
 mod output;
-pub use output::{EvidenceStats, JsonEvidenceSink};
+pub use output::{encode_evidence, EvidenceStats, JsonEvidenceSink};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,7 +47,7 @@ impl TokenUsage {
 }
 
 /// OpenAI input counts INCLUDE cache reads. Cache counts are subsets, never added to input.
-/// No inference from totals, no zero-filling, no Anthropic/other-provider guessing.
+/// Evidence uses explicit provider fields and preserves unknowns.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UsageEvidence {
     pub input: TokenUsage,
@@ -61,10 +61,15 @@ pub struct UsageEvidence {
 pub enum UsageMapping {
     OpenAiChat,
     OpenAiResponses,
+    Anthropic,
 }
 
 impl UsageEvidence {
     pub fn openai(raw: Option<&serde_json::Value>, mapping: UsageMapping) -> Self {
+        Self::from_provider(raw, mapping)
+    }
+
+    pub fn from_provider(raw: Option<&serde_json::Value>, mapping: UsageMapping) -> Self {
         let Some(raw) = raw else {
             return Self::default();
         };
@@ -77,6 +82,7 @@ impl UsageEvidence {
             UsageMapping::OpenAiResponses => {
                 ("input_tokens", "output_tokens", "input_tokens_details")
             }
+            UsageMapping::Anthropic => return Self::anthropic(raw),
         };
         Self {
             input: TokenUsage::observed(raw.get(input)),
@@ -84,6 +90,25 @@ impl UsageEvidence {
             cache_read: TokenUsage::observed(raw.get(details).and_then(|v| v.get("cached_tokens"))),
             // These OpenAI contracts expose no cache-write token count.
             cache_write: TokenUsage::default(),
+        }
+    }
+
+    fn anthropic(raw: &serde_json::Value) -> Self {
+        let cache_read = TokenUsage::observed(raw.get("cache_read_input_tokens"));
+        let cache_write = TokenUsage::observed(raw.get("cache_creation_input_tokens"));
+        let input = raw
+            .get("input_tokens")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|uncached| uncached.checked_add(cache_read.tokens?))
+            .and_then(|partial| partial.checked_add(cache_write.tokens?));
+        Self {
+            input: input.map_or_else(TokenUsage::default, |tokens| TokenUsage {
+                tokens: Some(tokens),
+                completeness: UsageCompleteness::Known,
+            }),
+            output: TokenUsage::observed(raw.get("output_tokens")),
+            cache_read,
+            cache_write,
         }
     }
 }
@@ -100,9 +125,32 @@ pub enum Interruption {
     FutureDropped,
 }
 
+/// The bounded client-facing model route, independent of the provider adapter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClientRoute {
+    Chat,
+    Responses,
+}
+
+impl ClientRoute {
+    pub const ALL: [Self; 2] = [Self::Chat, Self::Responses];
+
+    pub const fn metric_label(self) -> &'static str {
+        match self {
+            Self::Chat => "chat_completions",
+            Self::Responses => "responses",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CallEvidence {
     pub call_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub route: Option<ClientRoute>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_fingerprint: Option<String>,
     /// Process-local keyed fingerprint of the bound request ID; absent without host correlation.
     pub request_id_fingerprint: Option<String>,
     /// Fingerprint of the actual transport URL. Never a URL, profile, model or credential.
@@ -148,12 +196,22 @@ pub enum AttemptOutcome {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AttemptEvidence {
     pub call_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub route: Option<ClientRoute>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_fingerprint: Option<String>,
     pub attempt: u32,
     pub outcome: AttemptOutcome,
     /// Milliseconds from request-control creation to the executor's transport handoff.
     pub started_ms: u64,
     /// Executor handoff to transport result or future destruction, in milliseconds.
     pub duration_ms: u64,
+    /// Final entity body handed to the HTTP client, regardless of connection outcome.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request_body_bytes: Option<u64>,
+    /// Real HTTP status, including headers from an incomplete response.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub http_status: Option<u16>,
     /// Transport's own send start (before awaiting headers) to first nonempty HTTP body chunk.
     /// Its origin differs from `started_ms`; adding them does not give an exact call-relative timestamp.
     pub response_first_byte_ms: Option<u64>,
@@ -179,6 +237,8 @@ pub enum DeliveryBoundary {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeliveryEvidence {
     pub call_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_fingerprint: Option<String>,
     pub boundary: DeliveryBoundary,
     pub elapsed_ms: u64,
 }
@@ -191,15 +251,128 @@ pub enum EvidenceEvent {
     Delivery(DeliveryEvidence),
 }
 
+/// Fixed stages of a managed call. Durations use a monotonic clock.
+#[derive(Clone, Copy)]
+pub enum CallStage {
+    Classify,
+    Disambiguation,
+    Enrich,
+    Prepare,
+    BeforeSend,
+    BeforeRelease,
+    Upstream(u32),
+}
+
+#[derive(Clone, Copy)]
+pub enum PrepareResult {
+    Replay,
+    Prepared,
+    Skipped,
+    Failed,
+    Empty,
+}
+
+#[derive(Clone, Copy)]
+pub enum RecallRewriteResult {
+    Rewritten,
+    Unchanged,
+    Skipped,
+    InvalidResponse,
+    Fallback,
+}
+
+#[derive(Clone, Copy)]
+pub enum RecallQueryPath {
+    Skip,
+    Original,
+    Rewritten,
+    Replay,
+    Bypass,
+    Interrupted,
+}
+
+impl RecallQueryPath {
+    pub const ALL: [Self; 6] = [
+        Self::Skip,
+        Self::Original,
+        Self::Rewritten,
+        Self::Replay,
+        Self::Bypass,
+        Self::Interrupted,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Skip => "skip",
+            Self::Original => "original",
+            Self::Rewritten => "rewritten",
+            Self::Replay => "replay",
+            Self::Bypass => "bypass",
+            Self::Interrupted => "interrupted",
+        }
+    }
+}
+
+pub struct StageTimer<'a> {
+    stage: CallStage,
+    started: std::time::Instant,
+    sink: &'a dyn EvidenceSink,
+}
+
+impl<'a> StageTimer<'a> {
+    pub fn new(sink: &'a dyn EvidenceSink, stage: CallStage) -> Self {
+        Self {
+            stage,
+            started: std::time::Instant::now(),
+            sink,
+        }
+    }
+}
+
+impl Drop for StageTimer<'_> {
+    fn drop(&mut self) {
+        self.sink.record_stage(self.stage, self.started);
+    }
+}
+
 /// Synchronous submissions MUST be bounded, nonblocking and non-I/O.
 /// Use JsonEvidenceSink to isolate arbitrary I/O on a dedicated bounded worker.
 pub trait EvidenceSink: Send + Sync {
+    fn client_route(&self) -> Option<ClientRoute> {
+        None
+    }
+
+    fn session_fingerprint(&self) -> Option<&str> {
+        None
+    }
     // Legacy test/demo diagnostics. Not exported by the production sink.
     fn record_attempt(&self, _attempt: u32) {}
     fn record_not_sent(&self, _attempt: u32, _reason: &str) {}
     fn record_call(&self, evidence: &CallEvidence);
     fn record_attempt_evidence(&self, _evidence: &AttemptEvidence) {}
+    fn record_auxiliary_call(&self, evidence: &CallEvidence) {
+        self.record_call(evidence);
+    }
+    fn record_auxiliary_attempt(&self, evidence: &AttemptEvidence) {
+        self.record_attempt_evidence(evidence);
+    }
+    fn record_before_send_result(&self, _result: &'static str) {}
+
+    fn record_transport_handoff(&self, _attempt: u32, _has_context: bool) {}
+
+    fn record_recall_query(&self, _path: RecallQueryPath) {}
+    fn record_recall_rewrite(&self, _result: RecallRewriteResult) {}
+    fn record_rewritten_prepare(&self, _result: PrepareResult, _bytes: u64) {}
     fn record_delivery(&self, _evidence: &DeliveryEvidence) {}
+    fn record_stage(&self, _stage: CallStage, _started: std::time::Instant) {}
+    fn record_prepare(&self, _result: PrepareResult) {}
+    fn record_context_refresh(&self) {}
+    fn record_admission(&self, _contexts: usize, _bytes: u64) {}
+    fn record_withhold(&self, _retryable: bool) {}
+    fn record_core_block(&self) {}
+    fn evidence_stats(&self) -> Option<EvidenceStats> {
+        None
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy)]
