@@ -11,7 +11,7 @@ description: "A Rust community bot built on PowerContext: sourced answers, susta
 
 PC-Mate, with the Chinese name “小派” (Xiaopai), is a community collaboration bot built on PowerContext. It answers from community knowledge, connects conversations with GitHub, follows problems to explicit outcomes, and accumulates verified conclusions as reusable memory, experience, and Skills.
 
-PC-Mate runs as an independent Rust application under the repository-root `pc-mate/` directory. Feishu is the first interaction channel and GitHub the first code collaboration platform; common interfaces allow additional channels. PC-Mate owns conversations, problem state, scheduling, and action execution. PowerContext owns knowledge bases, retrieval, evidence, memory, experience, and Skills. This RFC describes the complete target design, not a claim that every capability is implemented.
+PC-Mate runs as an independent Rust application under the repository-root `pc-mate/` directory. At runtime, a supervisor owns intake, intent assessment, problem state, scheduling, and action records; an isolated agent process performs repository work only inside a per-case Git worktree. Feishu is the first interaction channel and GitHub the first code collaboration platform; common interfaces allow additional channels. PowerContext owns knowledge bases, retrieval, evidence, memory, experience, and Skills. This RFC defines the product-level design and its implementation boundary. [Discussion #2922](https://github.com/oceanbase/powercontext/discussions/2922) v3.1 and `pc-mate/README.md` track the current implementation baseline; the documents must not silently drift.
 
 # Motivation
 
@@ -124,18 +124,23 @@ flowchart TB
         entry["Unified entry<br/>Durable intake · Conversation routing"]
         subgraph domain["Business processing"]
             direction LR
-            agent["AgentRunner<br/>Interpret · Answer · Invoke tools"]
+            supervisor["Supervisor<br/>Assessment · Case state · Delegation"]
             cases["CaseService<br/>State · Ownership · Confirmation"]
         end
         subgraph execution["Reliable execution"]
             direction LR
+            worktree["Per-case Git worktree<br/>Agent write boundary"]
+            agent["Agent execution<br/>Bounded assignment"]
             scheduler["Follow-up scheduler<br/>Due events · Combined reminders"]
             actions["Action execution<br/>Redaction · Delivery · Reconciliation"]
             client["PC Client<br/>Retrieval · Capture · Reuse"]
         end
         store[("Application store<br/>Problems · Executions · Usage")]
-        entry --> domain
-        agent --> cases
+        entry --> supervisor
+        supervisor --> cases
+        supervisor -->|Delegation| worktree
+        worktree --> agent
+        agent -->|Outcome| cases
         domain --> execution
         scheduler ~~~ actions ~~~ client
         execution --> store
@@ -154,8 +159,8 @@ flowchart TB
     classDef durable fill:#fff5df,stroke:#bd8b2c,color:#67470f,stroke-width:1.5px
     classDef knowledge fill:#e8f6f2,stroke:#168576,color:#164c40,stroke-width:1.5px
     class feishu,github,other channel
-    class entry,agent,cases,client core
-    class scheduler,actions,store durable
+    class entry,supervisor,agent,cases,client core
+    class worktree,scheduler,actions,store durable
     class kb,memories,skills knowledge
     style channels fill:#fafbff,stroke:#cbd5e1
     style application fill:#f8fbfe,stroke:#9db5ca
@@ -168,6 +173,44 @@ The application store owns problem and execution records; PC stores reusable kno
 
 `pc-mate/` builds and deploys as an independent Cargo project, without depending on the PC Python package or sharing the Gateway workspace. It accesses PC only through public interfaces. CI separately runs formatting, static checks, and tests for this directory.
 
+### Execution isolation
+
+The supervisor decides what should happen; the agent does the work it is given. The supervisor owns intake, debounce, intent and authority assessment, case state, work-item lifecycle, scheduling, and external-action records. It never edits repository files. The agent cannot choose its own target, widen its write scope, or decide that a problem is resolved.
+
+Every writable implementation runs in a Git worktree created for that case under the configured state directory, on a branch derived from the configured base branch. The shared checkout is read-only at all times. The agent may edit only inside its worktree. After the run, the controller validates the structured outcome, commits the intended change, saves a patch, pushes the branch when enabled, removes the worktree, and deletes the local branch. Failure preserves the worktree and branch. A question from the agent keeps the worktree and waits for the answer before the next run.
+
+```mermaid
+flowchart LR
+    supervisor["Supervisor<br/>Decides and records"]
+    worktree["Per-case worktree<br/>Only writable location"]
+    agent["Agent<br/>One bounded assignment"]
+    controller["Controller<br/>Validate · Commit · Patch · Push"]
+    pullRequest["Pull request<br/>Optional"]
+    reviews["Review feedback<br/>Verify · Another round"]
+    supervisor -->|Delegate| worktree --> agent -->|Structured outcome| controller
+    controller -->|Push branch| pullRequest --> reviews -->|Verified findings| supervisor
+    controller -->|Clean up| worktree
+```
+
+### Implementation baseline and scope
+
+This RFC is the product contract: user-visible behavior, boundaries, and acceptance. It is not a module-by-module implementation plan. The current implementation baseline is [Discussion #2922](https://github.com/oceanbase/powercontext/discussions/2922) v3.1 and `pc-mate/README.md`; `pc-mate/docs/rfc-conformance.md` records where the code enforces, does not yet meet, or deliberately narrows one of those documents. When the baseline changes a guarantee stated here, this RFC must be revised in the same change rather than left contradictory.
+
+An earlier draft placed PC-Mate under `integrations/pc-mate/` as a Python integration. Discussion #2922 replaced that placement with the repository-root Rust application described here. PC-Mate is not an `integrations/` entry, does not use the Python lifecycle helpers, and owns its own Cargo project. The earlier placement is not retained as a compatibility layer because this design has not shipped.
+
+The current implementation baseline already includes capabilities that earlier drafts treated as future work:
+
+| Capability | Current design contract |
+| --- | --- |
+| Decision and execution split | The supervisor owns intake, batching, intent and authority assessment, case state, scheduling, and action records. The agent receives one bounded assignment and cannot choose work. |
+| Isolated implementation | Each writable run uses a per-case Git worktree and branch. The shared checkout stays read-only. The controller commits, saves a patch, pushes when enabled, removes the worktree, and deletes the local branch. |
+| Triage vocabulary | `triage.intents` is deployment configuration. Defaults are `bug_report`, `feature_request`, `question`, and `other`. A custom intent without a dedicated workflow uses the `other` path. |
+| Pull-request loop | With `github.pullRequest` enabled and a submitter configured, the controller opens a pull request, invites configured reviewers, polls review feedback, and may start another implementation round. It never merges or approves its own pull request. |
+| Report protocol | A read-only run answers in natural language. A writable implementation reports in `.pc-mate/outcome.json`; the controller validates the file and removes it before committing. |
+| Memory | All retrieval, evidence, lessons, experience, and Skills are read from or written to PowerContext. PC-Mate does not keep a separate lesson store, vector store, or local promotion system. |
+
+Discussion #2922 remains the decision log for deployment choices, and `pc-mate/README.md` remains the operator guide. Neither replaces revising this RFC when a product guarantee changes.
+
 ## Extensible integrations and unified execution
 
 Channel adapters receive events, translate actor and conversation identities, render messages, and deliver them. Collaboration adapters read issue/PR state and execute authorized operations. Adapters declare threaded replies, buttons, and message-update capabilities; text interactions replace unavailable buttons without platform-name branches in business logic.
@@ -175,6 +218,8 @@ Channel adapters receive events, translate actor and conversation identities, re
 Messages, user actions, and due tasks enter one dispatcher that persists recoverable events before loading conversation, problem, and execution context. CaseService applies deterministic rules; AgentRunner handles questions and investigations requiring model interpretation. Status reads, reminder pauses, and explicit confirmations need no model call. The application executes model-proposed actions; the model cannot directly change problem state or bypass action records.
 
 Execution has time, tool-call, and context budgets. Interruptions preserve completed results and remaining work. Recovery continues from confirmed steps instead of replaying external writes from the beginning.
+
+Triage first classifies the inbound message into the configured intent vocabulary, then decides authority. The defaults remain `bug_report`, `feature_request`, `question`, and `other`. Adding an intent to configuration changes the vocabulary without requiring a code change; until a dedicated workflow exists, the new intent follows the `other` path and cannot gain write authority merely by being named.
 
 ## Conversations, problems, and outcome confirmation
 
@@ -208,6 +253,10 @@ PC-Mate does not build its own vector store, retrieval ranking, or local lesson-
 Deployment configures authorized repositories, community knowledge scopes, and operation types. GitHub uses repository-installed Apps and short-lived installation tokens. PC uses a service identity with the required community-scope read/write permissions; personal private knowledge is excluded from shared chats. Scope parameters do not replace actual PC authorization.
 
 Redact GitHub summaries and save the actual outgoing content in action records. Redaction failures, ambiguous associations, and out-of-scope destinations require human handling; normal issue creation, comments, label updates, and post-confirmation memory synchronization run automatically. Incomplete evidence can still support tracking and an investigation summary that identifies missing details. Model confidence or a four-field completeness rule must not block collaboration.
+
+Issue, comment, and label writes remain pending actions with the approval rules above. Pull-request creation and review invitations have a separate configured authorization: `github.pullRequest` and the submitter account. A pull request is not a pending action. The controller polls review state and inline comments, verifies actionable findings in a read-only worktree, and may hand verified findings to another implementation round. Configured reviewers receive invitations; feedback from other users who can comment on the pull request is evaluated rather than ignored. Approval ends the review loop, but PC-Mate never merges and never approves its own pull request.
+
+An implementation outcome may request a later self-check, for example after CI or a release. The follow-up starts a new delegation from the branch that was pushed, rather than rewriting history already published.
 
 Commit state changes and pending actions in one transaction, then mark `sending` before delivery. Record `sent` when success and the remote outcome are confirmed. Retry only failures known not to have produced a side effect. Post-send timeouts and other indeterminate outcomes become `unknown`: reconcile remotely first and involve a maintainer if the outcome cannot be established. A restart must not treat `sending` as unsent work and retry directly.
 
@@ -280,9 +329,10 @@ PC-Mate requires ongoing channel maintenance, reliable scheduling, and knowledge
 | Public knowledge sources, maintainers, and update frequency | Knowledge maintainer | Before first real questions |
 | Redaction rules, evidence retention, and withdrawal handling | Community maintainer | Before material synchronization and public actions |
 | State backend, model budgets, reminder intervals, and limits | Application deployment owner | At deployment |
+| Pull-request submitter and reviewers, review polling, and rework limits | Community maintainer | Before enabling pull-request automation |
 
 These are deployment parameters, not changes to the complete business design. Actual accounts, credentials, and private identifiers belong in deployment configuration.
 
 # Future possibilities
 
-Extend the complete workflow to more channels, multiple repositories, proactive duplicate discovery, and periodic knowledge maintenance. Personal knowledge requires separate request-identity and audience handling. Automatic code changes, PR creation, arbitrary scripts, and cross-organization sharing are outside this design.
+Extend the complete workflow to more channels, multiple repositories, proactive duplicate discovery, and periodic knowledge maintenance. Personal knowledge requires separate request-identity and audience handling. Automatic code changes and pull-request creation are part of the current implementation baseline described above; arbitrary scripts, automatic merging, and cross-organization sharing remain outside this design.

@@ -11,7 +11,7 @@ description: "基于 PowerContext 的 Rust 社区机器人：有来源的回答�
 
 PC-Mate，中文名“小派”，是基于 PowerContext 的社区协作机器人。它从社区知识中回答问题，连接群聊与 GitHub，持续跟进到明确结果，再将经过确认的结论积累为可复用记忆、经验和 Skill。
 
-小派位于仓库根目录 `pc-mate/`，作为独立 Rust 应用运行。飞书是首个交互渠道，GitHub 是首个代码协作平台；应用通过统一接口扩展其他渠道。小派负责会话、问题状态、调度和动作执行，PowerContext 负责知识库、检索、证据、记忆、经验与 Skill。本 RFC 描述完整目标设计，不表示所有能力已经实现。
+小派位于仓库根目录 `pc-mate/`，作为独立 Rust 应用运行。运行时由 supervisor 负责接收、意图判断、问题状态、调度和动作记录；独立的 agent 进程只在一个按 case 创建的 Git worktree 内执行仓库操作。飞书是首个交互渠道，GitHub 是首个代码协作平台；应用通过统一接口扩展其他渠道。PowerContext 负责知识库、检索、证据、记忆、经验与 Skill。本 RFC 定义产品级设计和实现边界；当前实现基线由 [Discussion #2922](https://github.com/oceanbase/powercontext/discussions/2922) v3.1 与 `pc-mate/README.md` 跟踪，三者不得静默分叉。
 
 # Motivation
 
@@ -124,18 +124,23 @@ flowchart TB
         entry["统一执行入口<br/>事件持久化 · 会话路由"]
         subgraph domain["业务处理"]
             direction LR
-            agent["AgentRunner<br/>理解 · 回答 · 工具调用"]
+            supervisor["Supervisor<br/>评估 · 问题状态 · 任务委派"]
             cases["CaseService<br/>问题状态 · 负责人 · 结果确认"]
         end
         subgraph execution["可靠执行"]
             direction LR
+            worktree["按 case 创建的 Git worktree<br/>agent 写入边界"]
+            agent["Agent 执行<br/>有界任务"]
             scheduler["跟进调度<br/>到期事件 · 提醒合并"]
             actions["动作执行<br/>脱敏 · 投递 · 结果核对"]
             client["PC Client<br/>检索 · 证据保存 · 知识复用"]
         end
         store[("应用状态库<br/>问题 · 执行 · 使用记录")]
-        entry --> domain
-        agent --> cases
+        entry --> supervisor
+        supervisor --> cases
+        supervisor -->|委派| worktree
+        worktree --> agent
+        agent -->|结果| cases
         domain --> execution
         scheduler ~~~ actions ~~~ client
         execution --> store
@@ -154,8 +159,8 @@ flowchart TB
     classDef durable fill:#fff5df,stroke:#bd8b2c,color:#67470f,stroke-width:1.5px
     classDef knowledge fill:#e8f6f2,stroke:#168576,color:#164c40,stroke-width:1.5px
     class feishu,github,other channel
-    class entry,agent,cases,client core
-    class scheduler,actions,store durable
+    class entry,supervisor,agent,cases,client core
+    class worktree,scheduler,actions,store durable
     class kb,memories,skills knowledge
     style channels fill:#fafbff,stroke:#cbd5e1
     style application fill:#f8fbfe,stroke:#9db5ca
@@ -168,6 +173,44 @@ flowchart TB
 
 `pc-mate/` 使用独立 Cargo 项目构建和部署，不依赖 PC Python 包，不与 Gateway 共用 workspace，只通过公开接口访问 PC。CI 对该目录独立执行格式、静态检查和测试。
 
+### 执行隔离
+
+由 supervisor 决定该做什么，agent 执行被交付的工作。supervisor 负责接收、防抖、意图与权限判断、问题状态、任务生命周期、调度和外部动作记录，绝不直接修改仓库文件。agent 不能自选目标、扩大写入范围，也不能决定问题已经解决。
+
+每个可写实现都在该 case 专属的 Git worktree 中运行，目录位于配置的状态目录下，分支基于配置的 base 分支创建。共享 checkout 始终保持只读，agent 只能修改自己的 worktree。运行结束后，由控制器校验结构化结果、提交目标改动、保存 patch、按配置推送分支、删除 worktree 和本地分支；任一步失败都会保留 worktree 和分支。agent 提出问题时会保留 worktree，等待回答后继续下一次运行。
+
+```mermaid
+flowchart LR
+    supervisor["Supervisor<br/>决策与记录"]
+    worktree["按 case 创建的 worktree<br/>唯一可写位置"]
+    agent["Agent<br/>一次有界任务"]
+    controller["控制器<br/>校验 · 提交 · Patch · 推送"]
+    pullRequest["Pull request<br/>可选"]
+    reviews["评审反馈<br/>验证 · 再实现一轮"]
+    supervisor -->|委派| worktree --> agent -->|结构化结果| controller
+    controller -->|推送分支| pullRequest --> reviews -->|已验证的问题| supervisor
+    controller -->|清理| worktree
+```
+
+### 实现基线与范围
+
+本 RFC 是产品契约，定义用户可见行为、边界和验收标准，不是逐模块实现计划。当前实现基线由 [Discussion #2922](https://github.com/oceanbase/powercontext/discussions/2922) v3.1 与 `pc-mate/README.md` 跟踪；`pc-mate/docs/rfc-conformance.md` 记录代码已经强制、尚未满足或明确收窄的事项。实现基线如果改变本 RFC 中的承诺，必须在同一次变更中修订本 RFC，不能保留相互矛盾的描述。
+
+早期草案曾把 PC-Mate 放在 `integrations/pc-mate/` 下做成 Python 集成。Discussion #2922 已将该放置方式替换为本 RFC 描述的仓库根目录 Rust 应用。PC-Mate 不是 `integrations/` 条目，不使用 Python 生命周期辅助脚本，拥有独立 Cargo 项目。该设计尚未发布，因此不保留旧放置方式的兼容层。
+
+当前实现基线已经包含早期草案视为后续工作的能力：
+
+| 能力 | 当前设计契约 |
+| --- | --- |
+| 决策与执行分离 | supervisor 负责接收、合批、意图与权限判断、问题状态、调度和动作记录；agent 只接收一个有界任务，不能自行选择工作。 |
+| 隔离实现 | 每次可写运行使用该 case 专属的 Git worktree 和分支，共享 checkout 保持只读；控制器负责提交、保存 patch、按配置推送、删除 worktree 和本地分支。 |
+| 意图词表 | `triage.intents` 属于部署配置，默认值为 `bug_report`、`feature_request`、`question` 和 `other`；没有专用流程的自定义意图走 `other` 路径。 |
+| PR 回路 | 开启 `github.pullRequest` 并配置提交者后，控制器创建 PR、邀请配置的 reviewer、轮询评审反馈，并可再发起实现轮次；它从不合并 PR，也不批准自己的 PR。 |
+| 报告协议 | 只读运行使用自然语言回答；可写实现使用 `.pc-mate/outcome.json` 报告，控制器校验后、提交前删除该文件。 |
+| 记忆 | 检索、证据、经验教训、Experience 与 Skill 全部从 PowerContext 读取或写入；PC-Mate 不另建经验库、向量库或本地晋升系统。 |
+
+Discussion #2922 仍然是部署决策的记录，`pc-mate/README.md` 仍然是运维指南。产品承诺变化时，两者都不能代替对本 RFC 的修订。
+
 ## 可扩展接入与统一执行
 
 渠道适配器负责事件接收、身份与会话标识转换、消息呈现和投递；协作适配器负责读取 issue/PR 状态和执行已授权操作。适配器声明话题回复、按钮和消息更新等能力；没有按钮时使用文本交互，不要求业务层识别平台名称。
@@ -175,6 +218,8 @@ flowchart TB
 所有消息、用户动作和到期任务进入统一入口，先保存可恢复事件，再加载会话、问题与执行上下文。CaseService 执行确定性的业务规则；AgentRunner 负责需要模型理解的问答和调查。查状态、暂停提醒、记录明确确认不必调用模型。模型提出的操作由应用执行，不直接改写问题状态或绕过动作记录。
 
 执行受时间、工具调用和上下文预算约束。中断时保存已完成结果与剩余任务，恢复时从已确认步骤继续，不从头重放外部写入。
+
+分类先按配置的意图词表判断消息类型，再判断操作权限。默认词表保持 `bug_report`、`feature_request`、`question` 和 `other`。在配置中增加意图即可扩展词表而无需改代码；在专用流程出现前，新意图走 `other` 路径，不能仅凭名称获得写权限。
 
 ## 会话、问题与结果确认
 
@@ -208,6 +253,10 @@ flowchart TB
 部署配置授权仓库、社区知识范围和操作类型。GitHub 使用按仓库安装的 App 和短时 installation token。PC 使用具备对应社区范围读写权限的服务身份；个人私有知识不进入共享群聊。Scope 参数不代替 PC 的实际授权。
 
 GitHub 摘要先脱敏，再按实际发送内容保存到动作记录。需要人工处理的是脱敏失败、关联歧义或超出配置范围的情况；正常的建单、评论、label 更新和确认后的记忆同步自动执行。证据不完整时可以保存问题并发布标明缺项的调查摘要，不用模型置信度或“四项齐全”阻断协作。
+
+issue、评论和 label 写入仍然是待审批动作，遵循上文的批准规则。创建 PR 和邀请 reviewer 使用另一套配置授权：`github.pullRequest` 与提交者账号；PR 本身不是待审批动作。控制器轮询评审状态和行内评论，在只读 worktree 中验证可执行的意见，并把验证通过的问题交给下一轮实现。配置的 reviewer 会收到邀请；其他有权限评论 PR 的用户提交的反馈也会被评估，而不是忽略。达到批准条件后停止评审轮询，但 PC-Mate 从不合并，也不批准自己的 PR。
+
+实现结果可以请求稍后自查，例如在 CI 或发布后复查。后续检查会从已推送的分支发起新的委派，而不是改写已经公开的历史。
 
 状态变更和待发送动作在同一事务提交，发送前标记 `sending`。响应成功且可确认远端结果时记录 `sent`；请求确定未产生副作用的失败可重试；发送后超时或其他结果不明确的情况记录 `unknown`，先查询远端结果，无法核对时交给维护者。重启不能把 `sending` 当作未发送直接重试。
 
@@ -280,9 +329,10 @@ PC 改进项保留查询、精确引用、预期和实际结果：区分未摄�
 | 公共知识来源、维护人和更新频率 | 知识维护者 | 首次真实问答前 |
 | 脱敏规则、证据保留期限和撤回处理 | 社区维护者 | 开启资料同步与公开操作前 |
 | 状态后端、模型预算、提醒间隔与上限 | 应用部署负责人 | 部署时 |
+| PR 提交者与 reviewer、评审轮询和返工上限 | 社区维护者 | 开启 PR 自动化前 |
 
 这些是具体部署参数，不改变上述完整业务设计。实际账号、凭据和私有标识保存在部署配置中。
 
 # Future possibilities
 
-在完整闭环基础上扩展更多渠道、多个仓库、主动重复问题发现和定期知识整理。个人知识接入需要独立的请求身份与受众处理。自动代码修改、创建 PR、任意脚本执行和跨组织共享不在本设计范围内。
+在完整闭环基础上扩展更多渠道、多个仓库、主动重复问题发现和定期知识整理。个人知识接入需要独立的请求身份与受众处理。自动代码修改和创建 PR 已属于上文的当前实现基线；任意脚本执行、自动合并和跨组织共享仍不在本设计范围内。
