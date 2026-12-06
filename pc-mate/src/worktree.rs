@@ -524,15 +524,20 @@ pub async fn cleanup(
 
     let mut deleted_branch = false;
     if options.delete_branch {
-        git_checked(
-            checkout,
-            &[
-                "branch".to_string(),
-                "-D".to_string(),
-                record.branch.clone(),
-            ],
-        )
-        .await?;
+        // A branch that is already gone is not a failure: the worktree was removed after the
+        // branch was deleted, and the cleanup that runs after a restart must not report the
+        // second deletion as an error.
+        if branch_exists(checkout, &record.branch).await? {
+            git_checked(
+                checkout,
+                &[
+                    "branch".to_string(),
+                    "-D".to_string(),
+                    record.branch.clone(),
+                ],
+            )
+            .await?;
+        }
         deleted_branch = true;
     }
 
@@ -1218,6 +1223,55 @@ mod tests {
             .contains("draft.txt"));
         assert!(!record.directory.exists());
         assert!(!outcome.deleted_branch, "the branch is kept by default");
+    }
+
+    #[tokio::test]
+    async fn cleanup_of_a_branch_that_is_already_gone_succeeds() {
+        if !git_available() {
+            return;
+        }
+        let (temp, repo) = seed_repository();
+        let state = temp.path().join("state");
+        let record = prepare(
+            &repo,
+            &state,
+            "CASE-aaa",
+            "Fix startup",
+            "pc-mate/",
+            None,
+            "origin",
+        )
+        .await
+        .unwrap();
+
+        // The worktree and its branch are both gone before the cleanup runs: a restart that
+        // cleans up a case whose branch was already deleted must not report the second
+        // deletion as a failure.
+        git_checked(
+            &repo,
+            &[
+                "worktree".to_string(),
+                "remove".to_string(),
+                "--force".to_string(),
+                record.directory.to_string_lossy().into_owned(),
+            ],
+        )
+        .await
+        .unwrap();
+        git_checked(
+            &repo,
+            &[
+                "branch".to_string(),
+                "-D".to_string(),
+                record.branch.clone(),
+            ],
+        )
+        .await
+        .unwrap();
+
+        let outcome = remove(&repo, &state, "CASE-aaa", true).await.unwrap();
+        assert!(outcome.deleted_branch);
+        assert!(!record.directory.exists());
     }
 
     #[tokio::test]
