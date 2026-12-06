@@ -24,7 +24,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createHandoffServices } from '../src/handoff/assembly.ts'
 import type { CallContext, DeliveryService, DeliveryView, LaunchBundle, VerifiedPreflight } from '../src/handoff/contracts.ts'
 import { HandoffError } from '../src/handoff/errors.ts'
-import { verifyHostSource } from '../src/handoff/host.ts'
+import { resolveHostBoundary, verifyHostSource } from '../src/handoff/host.ts'
 import { LaunchService, launchRecords } from '../src/handoff/launch.ts'
 import { nativeLaunchUrl } from '../src/handoff/native-launch.ts'
 import { PreflightService, preflightRecords } from '../src/handoff/preflight.ts'
@@ -153,6 +153,15 @@ async function fixture(options: { maxPreflights?: number; referenced?: ReadonlyS
 }
 
 describe('preflight and installation', () => {
+  it('reports an unqualified installation but cannot prepare work for it', async () => {
+    const f = await fixture()
+    f.state.detection = { state: 'unqualified', version: '1.3' }
+    const preflight = await f.create()
+    expect(preflight).toMatchObject({ state: 'needs_user_action', agent: 'present', nextAction: 'configure_target' })
+    await expect(f.validate(preflight)).rejects.toMatchObject({ code: 'not_ready' })
+    expect(f.install).not.toHaveBeenCalled()
+  })
+
   it('distinguishes absent applications and absent integration; declining is repeatable', async () => {
     const f = await fixture()
     const unavailable = new TargetCatalog().list()
@@ -495,6 +504,8 @@ describe('launch and recovery', () => {
     expect(await duplicate).toEqual(opened)
     expect(opened).toMatchObject({ state: 'opened', launchAttemptId: requested.launchAttemptId })
     expect(await f.newLaunch().launch(owner, f.id, f.launchInput)).toEqual(opened)
+    await expect(f.newLaunch().launch(owner, f.id, { ...f.launchInput, locale: 'zh-CN' }))
+      .rejects.toMatchObject({ code: 'idempotency_conflict' })
     expect(f.dispatch).toHaveBeenCalledTimes(1)
   })
 
@@ -535,6 +546,66 @@ describe('launch and recovery', () => {
     expect(await cancellation).toEqual([attempt])
     expect(f.newLaunch().list(owner, f.id, sessionId)).toEqual([attempt])
     expect(f.dispatch).not.toHaveBeenCalled()
+  })
+
+  it('reclaims launch records for retired deliveries while preserving active attempts and retry deduplication', async () => {
+    const f = await fixture()
+    const binding = (await f.create()).binding!
+    const bytes = Buffer.from('saved bytes from the delivery service double')
+    await writeFile(f.packagePath, bytes, { mode: 0o600 })
+    const bundles = new Map<string, LaunchBundle>()
+    const live = new Set<string>(['d-1', 'd-2'])
+    for (const deliveryId of ['d-1', 'd-2', 'd-3']) {
+      bundles.set(deliveryId, {
+        deliveryId,
+        source: f.source,
+        binding,
+        packagePath: f.packagePath,
+        packageSha256: createHash('sha256').update(bytes).digest('hex'),
+        receiptAttempt: f.receiptAttempt,
+        handoffSelection: { kind: 'prepared', digest: 'digest-from-task-3' },
+      })
+    }
+    const delivery: DeliveryService = {
+      ...f.delivery,
+      getForLaunch: vi.fn(async (_ctx, deliveryId) => {
+        const item = bundles.get(deliveryId)
+        if (!item) throw new HandoffError('not_found')
+        return item
+      }),
+    }
+    const records = launchRecords(join(f.root, 'launch-reclaim'), 2)
+    const launch = new LaunchService({
+      delivery,
+      preflight: f.preflight,
+      records,
+      requireLocal: f.authority.requireLocal,
+      referencedDeliveryIds: () => live,
+      plan: f.plan,
+      signal,
+    })
+
+    const first = await launch.launch(owner, 'd-1', { ...f.launchInput, requestId: 'r-1' })
+    const second = await launch.launch(owner, 'd-2', { ...f.launchInput, requestId: 'r-2' })
+    expect(first.state).toBe('opened')
+    expect(second.state).toBe('opened')
+
+    live.add('d-3')
+    await expect(launch.launch(owner, 'd-3', { ...f.launchInput, requestId: 'r-3' }))
+      .rejects.toMatchObject({ code: 'capacity_exceeded' })
+
+    // Retire d-1; d-3 reclaims d-1 under capacity pressure while d-2 keeps its retry deduplication.
+    live.delete('d-1')
+    const third = await launch.launch(owner, 'd-3', { ...f.launchInput, requestId: 'r-3' })
+    expect(third.state).toBe('opened')
+    expect(launch.list(owner, 'd-1', sessionId)).toEqual([])
+    expect(await launch.launch(owner, 'd-2', { ...f.launchInput, requestId: 'r-2' })).toEqual(second)
+
+    // Maintenance reclaims retired deliveries too, while keeping live ones.
+    live.delete('d-2')
+    launch.maintain()
+    expect(launch.list(owner, 'd-2', sessionId)).toEqual([])
+    expect(launch.list(owner, 'd-3', sessionId)).toEqual([third])
   })
 
   it('encodes only the fixed new-session destination fields without truncating', () => {
@@ -579,6 +650,10 @@ describe('Host routing and authorization', () => {
       requestRejection: req => req.headers['x-session-auth'] ? undefined : 401,
       authenticatedOwner: req => req.headers['x-session-auth'] === 'valid' ? owner.ownerId : outsider.ownerId,
       catalog: unavailable ? new TargetCatalog() : f.catalog, signal, services,
+      resolveBoundary: (_context, selectedSession, selectedMessage) => {
+        if (selectedSession !== sessionId || selectedMessage !== f.source.messageId) throw new HandoffError('not_found')
+        return f.source
+      },
     })
     const server = createServer(handler)
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -593,6 +668,21 @@ describe('Host routing and authorization', () => {
       })
     return { request, services }
   }
+
+  it('reports installed unqualified targets without exposing configuration identity or permitting launch', async () => {
+    const f = await fixture()
+    f.catalog = new TargetCatalog([{ ...f.adapter, qualification: undefined }], 'darwin')
+    const { request, services } = await http(f)
+    const response = await request('/targets/codex-desktop/diagnose')
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ targetId: 'codex-desktop', state: 'present', version: '1.2' })
+    expect((await request('/targets/codex-desktop/diagnose', {})).status).toBe(405)
+    expect((await request('/targets/codex-desktop/diagnose', undefined, { 'x-session-auth': '' })).status).toBe(401)
+    expect((await request('/deliveries/any/diagnose')).status).toBe(404)
+    expect((await request('/preflights', { source: f.source, targetId: 'codex-desktop', requestId: 'unqualified' })).status).toBe(503)
+    expect(services).not.toHaveBeenCalled()
+    expect(f.adapter.installIntegration).not.toHaveBeenCalled()
+  })
 
   it('gates Host authority before service access and cannot advertise or fake an unavailable integration', async () => {
     const f = await fixture()
@@ -614,6 +704,11 @@ describe('Host routing and authorization', () => {
   it('translates explicit operations, checks session selectors, and reads separate states with no GET side effects', async () => {
     const f = await fixture()
     const { request } = await http(f)
+    expect(await (await request(`/boundaries?sessionId=${sessionId}&messageId=${f.source.messageId}`)).json())
+      .toEqual({ source: f.source })
+    expect((await request(`/boundaries?sessionId=${sessionId}&messageId=${f.source.messageId}&cwd=/fake`)).status).toBe(400)
+    expect((await request(`/boundaries?sessionId=${sessionId}&messageId=${f.source.messageId}`, undefined,
+      { 'x-session-auth': '' })).status).toBe(401)
     const ready = await (await request('/preflights', { requestId: '1', source: f.source, targetId: f.adapter.id })).json()
     expect(ready.state).toBe('ready')
     const body = { requestId: '2', preflightId: ready.preflightId, expectedRevision: ready.revision,
@@ -649,10 +744,14 @@ describe('Host routing and authorization', () => {
     const host = { get: ((key: string) => key === 'sessions' ? { get: (id: string) => id === sessionId ? session : undefined }
       : key === 'workingDirectory' ? { get: () => f.cwd } : undefined) } as Parameters<typeof verifyHostSource>[0]
     expect(() => verifyHostSource(host, owner, f.source, true)).not.toThrow()
+    expect(resolveHostBoundary(host, owner, sessionId, f.source.messageId)).toEqual(f.source)
+    expect(() => resolveHostBoundary(host, owner, sessionId, 'missing')).toThrow(HandoffError)
+    expect(() => resolveHostBoundary(host, owner, 'other-session', f.source.messageId)).toThrow(HandoffError)
     expect(() => verifyHostSource(host, owner, { ...f.source, cwd: '/different' }, true)).toThrow(HandoffError)
     expect(() => verifyHostSource(host, owner, { ...f.source, workspaceObservedAt: '2026-11-10' }, true)).toThrow(HandoffError)
     expect(() => verifyHostSource(host, owner, { ...f.source, messageId: 'fake-reply' }, true)).toThrow(HandoffError)
     events[2]!.data.reason!.kind = 'aborted'
     expect(() => verifyHostSource(host, owner, f.source, true)).toThrow(HandoffError)
+    expect(() => resolveHostBoundary(host, owner, sessionId, f.source.messageId)).toThrow(HandoffError)
   })
 })
