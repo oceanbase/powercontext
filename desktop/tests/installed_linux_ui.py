@@ -48,6 +48,7 @@ from linux_installed_acceptance import (  # noqa: E402
     SUPPORTED_SESSIONS,
     command,
     install,
+    package_is_absent,
     package_status,
     read_seeded_profile,
     remove_after_install_attempt,
@@ -321,7 +322,8 @@ def qualify(
     workflow_profile_id = (
         product_profile["id"] if product_profile else "desktop-ci-fixture" if exercise_fixture_workflow else None
     )
-    require(package_status() != "install ok installed", "refusing to replace a pre-existing Desktop package")
+    initial_status = package_status()
+    require(package_is_absent(initial_status), "refusing to replace a pre-existing Desktop package")
     package_evidence = verify_package(package, expected_version=expected_version)
     previous_evidence = verify_package(previous_package) if previous_package is not None else None
     if previous_evidence is not None:
@@ -410,8 +412,8 @@ def qualify(
                 )
             finally:
                 if installed:
-                    remove_after_install_attempt()
-            require(package_status() != "install ok installed", "Desktop package remained installed after removal")
+                    remove_after_install_attempt(initial_status)
+            require(package_is_absent(package_status()), "Desktop package remained installed after removal")
             read_seeded_profile(profile_path)
             if exact_memory_text(server, scope, reference) != "desktop UI upgrade record":
                 raise HarnessFailure("installed_independent_server_record_unreadable_after_removal")
@@ -422,7 +424,6 @@ def qualify(
         report["result"] = "partial"
         covered = ["packaged_page"]
         not_covered = [
-            "clipboard_paste_back",
             "observation_views",
             "personal_setup_and_lifecycle",
             "native_credentials_and_diagnostics",
@@ -433,9 +434,9 @@ def qualify(
             "small_window_and_scaling",
         ]
         if workflow_profile_id:
-            covered.extend(["connection_and_exact_scope", "save_search_exact_read"])
+            covered.extend(["connection_and_exact_scope", "save_search_exact_read", "clipboard_paste_back"])
         else:
-            not_covered.extend(["connection_and_exact_scope", "save_search_exact_read"])
+            not_covered.extend(["connection_and_exact_scope", "save_search_exact_read", "clipboard_paste_back"])
         if previous_package is None:
             not_covered.append("upgrade")
         report["qualification"] = {

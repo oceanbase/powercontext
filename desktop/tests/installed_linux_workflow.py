@@ -71,8 +71,31 @@ class InstalledPage:
         self.request(f"/element/{identifier}/value", {"text": "\ue009a\ue003"})
         self.request(f"/element/{identifier}/value", {"text": value})
 
+    def paste(self, xpath: str) -> None:
+        identifier = self.element(xpath)
+        self.request(f"/element/{identifier}/click", {})
+        self.request(f"/element/{identifier}/value", {"text": "\ue009a\ue003"})
+        self.request(f"/element/{identifier}/value", {"text": "\ue009v\ue000"})
+
     def button(self, label: str) -> None:
         self.click(f"//button[normalize-space(.)='{label}']")
+
+    def press_escape(self) -> None:
+        self.request(
+            "/actions",
+            {
+                "actions": [
+                    {
+                        "type": "key",
+                        "id": "installed-ui-keyboard",
+                        "actions": [
+                            {"type": "keyDown", "value": "\ue00c"},
+                            {"type": "keyUp", "value": "\ue00c"},
+                        ],
+                    }
+                ]
+            },
+        )
 
 
 def exercise_memory(
@@ -100,6 +123,8 @@ def exercise_memory(
     page.button("确认并连接")
     page.wait("return !document.querySelector('.quick-connect-form')")
 
+    # The global Scope switcher is hidden on Services & Agents.
+    page.button("记忆")
     page.click("//button[contains(@class, 'scope-switcher')]")
     page.click(f"//*[@role='menuitemradio' and .//small[normalize-space(.)='{scope}']]")
     page.wait(
@@ -113,8 +138,8 @@ def exercise_memory(
           item.getAttribute('aria-checked') === 'true');""",
         [scope],
     )
-    page.click("//button[contains(@class, 'scope-switcher')]")
-    page.button("记忆")
+    page.press_escape()
+    page.wait("return !document.querySelector('[role=menuitemradio]')")
     page.button("录入记忆")
     page.type("//textarea[@id='memory-content']", NOTE)
     page.button("保存到当前空间")
@@ -141,4 +166,22 @@ def exercise_memory(
         "return document.querySelector('.memory-detail-text')?.textContent === arguments[0]",
         [NOTE],
     )
-    return {"connectionAndExactScope": True, "saveSearchExactRead": True, "independentServerRead": True}
+    page.button("复制内容")
+    page.wait("return document.body.innerText.includes('已复制内容')")
+    page.paste("//input[@placeholder='搜索记忆']")
+    page.wait("return document.querySelector('input[placeholder=\"搜索记忆\"]')?.value === arguments[0]", [NOTE])
+    time.sleep(0.5)
+    if not page.observe(
+        "return document.querySelector('input[placeholder=\"搜索记忆\"]')?.value === arguments[0]", [NOTE]
+    ):
+        raise HarnessFailure("installed_clipboard_paste_not_stable")
+    page.wait(
+        "return [...document.querySelectorAll('.memory-list-row')].some(row => row.textContent.includes(arguments[0]))",
+        [NOTE],
+    )
+    return {
+        "connectionAndExactScope": True,
+        "saveSearchExactRead": True,
+        "independentServerRead": True,
+        "clipboardContentPasteBack": True,
+    }

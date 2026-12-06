@@ -21,8 +21,10 @@ import importlib.util
 import json
 import os
 import subprocess
+import sys
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -43,25 +45,92 @@ UI_MODULE = importlib.util.module_from_spec(UI_SPEC)
 UI_SPEC.loader.exec_module(UI_MODULE)
 
 
+def cleanup_module_for(module: Any) -> Any:
+    return MODULE if module is MODULE else sys.modules[UI_MODULE.remove_after_install_attempt.__module__]
+
+
 @pytest.mark.parametrize(
-    ("status", "expected_removal"),
+    ("initial_status", "status", "expected_removal"),
     [
-        ("install ok installed", True),
-        ("install ok unpacked", True),
-        ("deinstall ok config-files", False),
-        ("", False),
+        ("", "install ok installed", True),
+        ("", "install ok unpacked", True),
+        ("", "install ok half-configured", True),
+        ("", "", False),
+        ("deinstall ok config-files", "deinstall ok config-files", False),
+        ("hold ok installed", "hold ok installed", False),
     ],
 )
 def test_install_attempt_cleanup_uses_actual_package_status(
-    monkeypatch: pytest.MonkeyPatch, status: str, expected_removal: bool
+    monkeypatch: pytest.MonkeyPatch, initial_status: str, status: str, expected_removal: bool
 ) -> None:
     removed: list[bool] = []
     monkeypatch.setattr(MODULE, "package_status", lambda: status)
     monkeypatch.setattr(MODULE, "remove", lambda: removed.append(True))
 
-    MODULE.remove_after_install_attempt()
+    MODULE.remove_after_install_attempt(initial_status)
 
     assert bool(removed) is expected_removal
+
+
+@pytest.mark.parametrize("module", [MODULE, UI_MODULE])
+@pytest.mark.parametrize(
+    "status", ["install ok installed", "hold ok installed", "install ok unpacked", "install ok half-configured"]
+)
+def test_existing_package_is_rejected_before_any_install_or_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, module: Any, status: str
+) -> None:
+    monkeypatch.setattr(module, "session_evidence", lambda _session: {"session_type": "x11"})
+    monkeypatch.setattr(module, "package_status", lambda: status)
+    monkeypatch.setattr(module, "verify_package", lambda *_args, **_kwargs: pytest.fail("package inspected"))
+    monkeypatch.setattr(module, "install", lambda _package: pytest.fail("pre-existing package replaced"))
+    monkeypatch.setattr(cleanup_module_for(module), "remove", lambda: pytest.fail("pre-existing package removed"))
+
+    with pytest.raises(ValueError, match="pre-existing Desktop package"):
+        module.qualify(tmp_path / "candidate.deb", "x11")
+
+
+@pytest.mark.parametrize("module", [MODULE, UI_MODULE])
+@pytest.mark.parametrize("after_attempt", ["", "install ok unpacked"])
+def test_failed_install_only_cleans_up_a_package_created_by_this_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, module: Any, after_attempt: str
+) -> None:
+    package = tmp_path / "candidate.deb"
+    package.write_bytes(b"candidate")
+    state = {"status": "", "removed": False}
+    monkeypatch.setattr(module, "session_evidence", lambda _session: {"session_type": "x11"})
+    monkeypatch.setattr(module, "package_status", lambda: state["status"])
+    monkeypatch.setattr(cleanup_module_for(module), "package_status", lambda: state["status"])
+    monkeypatch.setattr(module, "verify_package", lambda *_args, **_kwargs: {"package": {"version": "0.1.0"}})
+
+    class Server:
+        def post(self, _path: str, **_kwargs):
+            return httpx.Response(
+                200,
+                request=httpx.Request("POST", "http://127.0.0.1/v1/memory/remember"),
+                json={"records": [{"artifact": {"artifact_id": "test", "revision": 1}}]},
+            )
+
+    @contextmanager
+    def fixture(**_kwargs):
+        yield Server(), "scope-test", "wheel-digest"
+
+    monkeypatch.setattr(module, "isolated_server", fixture)
+    monkeypatch.setattr(module, "saved_reference", lambda _value: {})
+
+    def failed_install(_package: Path) -> None:
+        state["status"] = after_attempt
+        raise ValueError("apt install failed")  # noqa: TRY003 - controlled installation failure
+
+    monkeypatch.setattr(module, "install", failed_install)
+
+    def remove() -> None:
+        state["removed"] = True
+        state["status"] = ""
+
+    monkeypatch.setattr(cleanup_module_for(module), "remove", remove)
+    with pytest.raises(ValueError, match="apt install failed"):
+        module.qualify(package, "x11")
+    assert state["removed"] is bool(after_attempt)
 
 
 def test_wayland_session_requires_gnome_and_wayland_display(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -133,6 +202,84 @@ def test_linux_ui_harness_accepts_the_actual_packaged_page() -> None:
         "url": "tauri://localhost/",
         "title": "PowerContext Desktop",
     }
+
+
+def test_installed_workflow_opens_memories_before_the_scope_switcher(monkeypatch: pytest.MonkeyPatch) -> None:
+    workflow = sys.modules[UI_MODULE.exercise_memory.__module__]
+
+    class ReachedScopePicker(Exception):
+        pass
+
+    class Server:
+        base_url = "http://127.0.0.1:9999"
+
+    class Page:
+        def __init__(self, _client, _prefix):
+            self.buttons = []
+
+        def button(self, label):
+            self.buttons.append(label)
+
+        def type(self, _xpath, _value):
+            pass
+
+        def observe(self, _script):
+            return ["desktop-ci-fixture"]
+
+        def wait(self, _script):
+            pass
+
+        def click(self, xpath):
+            if "scope-switcher" in xpath:
+                assert self.buttons[-1] == "记忆"
+                raise ReachedScopePicker
+
+    monkeypatch.setattr(workflow, "InstalledPage", Page)
+    with pytest.raises(ReachedScopePicker):
+        workflow.exercise_memory(None, "/session/test", Server(), "scope-test", "desktop-ci-fixture")
+
+
+def test_installed_page_dismisses_the_scope_menu_with_escape(monkeypatch: pytest.MonkeyPatch) -> None:
+    workflow = sys.modules[UI_MODULE.exercise_memory.__module__]
+    page = workflow.InstalledPage(None, "/session/test")
+    calls: list[tuple[str, dict[str, object]]] = []
+    monkeypatch.setattr(page, "request", lambda path, payload: calls.append((path, payload)))
+
+    page.press_escape()
+
+    assert calls == [
+        (
+            "/actions",
+            {
+                "actions": [
+                    {
+                        "type": "key",
+                        "id": "installed-ui-keyboard",
+                        "actions": [
+                            {"type": "keyDown", "value": "\ue00c"},
+                            {"type": "keyUp", "value": "\ue00c"},
+                        ],
+                    }
+                ]
+            },
+        )
+    ]
+
+
+def test_installed_page_pastes_through_webdriver_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    workflow = sys.modules[UI_MODULE.exercise_memory.__module__]
+    page = workflow.InstalledPage(None, "/session/test")
+    calls: list[tuple[str, dict[str, object]]] = []
+    monkeypatch.setattr(page, "element", lambda _xpath: "input-1")
+    monkeypatch.setattr(page, "request", lambda path, payload: calls.append((path, payload)))
+
+    page.paste("//input[@placeholder='搜索记忆']")
+
+    assert calls == [
+        ("/element/input-1/click", {}),
+        ("/element/input-1/value", {"text": "\ue009a\ue003"}),
+        ("/element/input-1/value", {"text": "\ue009v\ue000"}),
+    ]
 
 
 def test_linux_ui_harness_waits_for_previous_versions_profile_without_new_navigation(
@@ -320,8 +467,9 @@ def test_linux_ui_harness_accepts_explicit_driver_paths(tmp_path: Path) -> None:
     assert UI_MODULE.executable_in_path("WebKitWebDriver", environment) == webkit_driver
 
 
-def test_linux_ui_does_not_claim_full_qualification_from_page_startup(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("fixture_workflow", [False, True])
+def test_linux_ui_reports_only_the_installed_workflows_it_exercises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fixture_workflow: bool
 ) -> None:
     package = tmp_path / "desktop.deb"
     package.write_bytes(b"package")
@@ -337,7 +485,7 @@ def test_linux_ui_does_not_claim_full_qualification_from_page_startup(
     state = {"installed": False}
     monkeypatch.setattr(UI_MODULE, "package_status", lambda: "install ok installed" if state["installed"] else "")
     monkeypatch.setattr(UI_MODULE, "install", lambda _package: state.update(installed=True))
-    monkeypatch.setattr(UI_MODULE, "remove_after_install_attempt", lambda: state.update(installed=False))
+    monkeypatch.setattr(UI_MODULE, "remove_after_install_attempt", lambda _initial: state.update(installed=False))
     monkeypatch.setattr(
         UI_MODULE,
         "command",
@@ -361,17 +509,27 @@ def test_linux_ui_does_not_claim_full_qualification_from_page_startup(
 
     def startup_only(_exe, _environment, _artifacts, report, *, server=None, scope=None, compatibility_profile_id=None):
         calls.append((server, scope))
-        assert compatibility_profile_id is None
+        assert compatibility_profile_id == ("desktop-ci-fixture" if fixture_workflow else None)
         report["page"] = {"url": "tauri://localhost", "title": "PowerContext Desktop"}
+        if fixture_workflow:
+            report["workflow"] = {"clipboardContentPasteBack": True}
 
     monkeypatch.setattr(UI_MODULE, "run_ui", startup_only)
-    report = UI_MODULE.qualify(package, "x11")
-    assert calls == [(None, None)]
+    report = UI_MODULE.qualify(package, "x11", exercise_fixture_workflow=fixture_workflow)
+    if fixture_workflow:
+        assert len(calls) == 1
+        assert isinstance(calls[0][0], Server)
+        assert calls[0][1] == "scope-test"
+    else:
+        assert calls == [(None, None)]
     assert report["status"] == "installed_ui_partial_passed"
     assert report["result"] == "partial"
     assert report["installation"]["upgrade_tested"] is False
     assert "upgrade" in report["qualification"]["not_covered"]
-    assert "save_search_exact_read" in report["qualification"]["not_covered"]
+    assert report["qualification"]["workflow_source"] == ("ci_fixture" if fixture_workflow else "none")
+    section = "covered" if fixture_workflow else "not_covered"
+    assert "save_search_exact_read" in report["qualification"][section]
+    assert "clipboard_paste_back" in report["qualification"][section]
 
 
 def test_linux_ui_product_server_requires_current_qualified_contract(

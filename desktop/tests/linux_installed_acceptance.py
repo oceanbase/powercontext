@@ -35,6 +35,7 @@ ROOT = Path(__file__).resolve().parents[2]
 PACKAGE_NAME = "power-context-desktop"
 EXECUTABLE = Path("/usr/bin/powercontext-desktop")
 SUPPORTED_SESSIONS = frozenset({"wayland", "x11"})
+ABSENT_PACKAGE_STATUSES = frozenset({"", "deinstall ok config-files", "purge ok not-installed"})
 PERSISTED_PROFILE_NAME = "Desktop persisted profile"
 PERSISTED_PROFILE_ID = "desktop-00000000-0000-4000-8000-000000002111"
 
@@ -82,6 +83,11 @@ def session_evidence(expected: str) -> dict[str, str]:
 
 def package_status() -> str:
     return command(["dpkg-query", "-W", "-f", "${Status}", PACKAGE_NAME], check=False).stdout.strip()
+
+
+def package_is_absent(status: str) -> bool:
+    """Only these dpkg states contain no installed or partially installed package."""
+    return status in ABSENT_PACKAGE_STATUSES
 
 
 def seed_profile(data_home: Path) -> Path:
@@ -147,9 +153,9 @@ def remove() -> None:
     command(["sudo", "-n", "dpkg", "--remove", PACKAGE_NAME])
 
 
-def remove_after_install_attempt() -> None:
-    """Clean up a package even when apt failed after unpacking it."""
-    if package_status() not in ("", "deinstall ok config-files", "purge ok not-installed"):
+def remove_after_install_attempt(initial_status: str) -> None:
+    """Clean up only a package introduced after an initially absent state."""
+    if package_is_absent(initial_status) and not package_is_absent(package_status()):
         remove()
 
 
@@ -201,7 +207,7 @@ def qualify(
 ) -> dict[str, Any]:
     session = session_evidence(session_type)
     current = package_status()
-    require(current != "install ok installed", "refusing to remove or replace a pre-existing Desktop package")
+    require(package_is_absent(current), "refusing to remove or replace a pre-existing Desktop package")
     package_evidence = verify_package(package, expected_version=expected_version)
     previous_evidence = None
     if previous_package is not None:
@@ -255,8 +261,8 @@ def qualify(
                 )
             finally:
                 if installed:
-                    remove_after_install_attempt()
-            require(package_status() != "install ok installed", "Desktop package remained installed after removal")
+                    remove_after_install_attempt(current)
+            require(package_is_absent(package_status()), "Desktop package remained installed after removal")
             read_seeded_profile(profile_path)
             require(
                 exact_memory_text(server, scope, reference) == "desktop package upgrade record",
