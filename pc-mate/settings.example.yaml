@@ -39,6 +39,9 @@ agent:
   dangerousPermissions: false
   # The agent gets these variables only. Bot credentials are kept out: the agent runs untrusted
   # issue text and must not be able to authenticate a GitHub or Feishu write.
+  # The same allowlist is added only to the controller's push and fetch, never to its status,
+  # commit or diff. The agent is not an OS sandbox: a read-only run can still read any file this
+  # account can read (for example this settings file or the state database).
   envAllowlist:
     - PATH
     - HOME

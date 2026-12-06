@@ -61,6 +61,52 @@ pub fn apply_env(command: &mut Command, env: Option<&BTreeMap<OsString, OsString
     command.envs(env);
 }
 
+/// The environment a controller-side git command needs, with the controller's secrets removed.
+///
+/// Git calls run because of files an agent wrote, so they must not inherit `LARK_*`,
+/// `GITHUB_TOKEN`, `POWERCONTEXT_TOKEN` or anything else outside this list. Credentials for a
+/// push or fetch are added separately from the agent's allowlisted environment.
+pub fn git_environment(
+    extra: Option<&BTreeMap<OsString, OsString>>,
+) -> BTreeMap<OsString, OsString> {
+    const KEEP: &[&str] = &[
+        "PATH",
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "TMPDIR",
+        "TEMP",
+        "TMP",
+        "LANG",
+        "LC_ALL",
+        "TZ",
+        "SHELL",
+        "SystemRoot",
+        "SYSTEMROOT",
+        "USERPROFILE",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "COMSPEC",
+        "PATHEXT",
+        "WINDIR",
+        "SSH_AUTH_SOCK",
+    ];
+    let mut environment: BTreeMap<OsString, OsString> = std::env::vars_os()
+        .filter(|(key, _)| {
+            let key = key.to_string_lossy();
+            KEEP.iter().any(|keep| key.eq_ignore_ascii_case(keep))
+        })
+        .collect();
+    if let Some(extra) = extra {
+        environment.extend(
+            extra
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone())),
+        );
+    }
+    environment
+}
+
 /// The process that owns one writable agent attempt.
 ///
 /// The lease lives inside the worktree so it travels with the attempt, and it is removed when the
@@ -482,6 +528,27 @@ mod tests {
     fn parses_epoch_milliseconds() {
         let parsed = parse_time("1790000000000");
         assert!(parsed.timestamp_millis() > 1_700_000_000_000);
+    }
+
+    #[test]
+    fn git_environment_keeps_controller_secrets_out() {
+        std::env::set_var("PC_MATE_TEST_BOT_SECRET", "do-not-inherit");
+        let environment = git_environment(None);
+        assert!(
+            !environment
+                .keys()
+                .any(|key| key == std::ffi::OsStr::new("PC_MATE_TEST_BOT_SECRET")),
+            "a git call must not inherit the controller's secrets"
+        );
+        std::env::remove_var("PC_MATE_TEST_BOT_SECRET");
+
+        let mut extra = BTreeMap::new();
+        extra.insert(OsString::from("GITHUB_TOKEN"), OsString::from("agent"));
+        assert_eq!(
+            git_environment(Some(&extra)).get(std::ffi::OsStr::new("GITHUB_TOKEN")),
+            Some(&OsString::from("agent")),
+            "the agent's allowlisted credentials are the only ones added"
+        );
     }
 
     #[cfg(unix)]

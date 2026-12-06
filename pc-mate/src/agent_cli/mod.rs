@@ -110,12 +110,15 @@ pub(crate) async fn checkout_status(cwd: &std::path::Path) -> Option<String> {
     let output = crate::util::run_command(
         "git",
         &[
+            "-c".to_string(),
+            "core.fsmonitor=false".to_string(),
+            "--no-optional-locks".to_string(),
             "status".to_string(),
             "--porcelain=v1".to_string(),
             "--untracked-files=all".to_string(),
         ],
         cwd,
-        None,
+        Some(&crate::util::git_environment(None)),
         None,
         Duration::from_secs(30),
     )

@@ -361,6 +361,16 @@ Three things are pc-mate's own and stay that way:
 The **agent runs in a Git worktree**, so the code it changes is never the
 shared checkout's. The worktree is the sandbox boundary.
 
+The controller does not trust that boundary when it reads the result back. Before
+it runs `status`, `add`, `commit` or `diff`, it checks that the worktree's `.git`
+file still points at this checkout's own `worktrees` directory, and it runs git
+with hooks, fsmonitor, external diff and commit signing disabled. Those calls get
+a minimal environment, so the controller's bot secrets are not inherited; only
+the push and fetch that need the agent's allowlisted credentials receive them.
+The sandbox is still not an OS container: a read-only agent can read files the
+account running pc-mate can read, including the settings file and state
+database.
+
 The authority decides what a work item may do:
 
 - **Explicit** — a listed person who addressed the agent by name.

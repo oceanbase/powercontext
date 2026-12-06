@@ -29,6 +29,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
@@ -37,7 +38,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::domain::short_hash;
 use crate::runtime_state::{atomic_write, read_json};
-use crate::util::{run_command, slug, truncate_chars};
+use crate::util::{git_environment, run_command, slug, truncate_chars};
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -348,10 +349,12 @@ pub async fn prepare(
 /// The controller commits, not the agent: the same input produces the same commit boundary, and a
 /// run that exits unsuccessfully still leaves an inspectable commit instead of a dirty directory.
 pub async fn commit_all(
+    checkout: &Path,
     record: &mut WorktreeRecord,
     state_dir: &Path,
     message: &str,
 ) -> Result<CommitOutcome> {
+    verify_worktree(checkout, &record.directory)?;
     let status = git_checked(
         &record.directory,
         &[
@@ -372,6 +375,7 @@ pub async fn commit_all(
                 "-c".to_string(),
                 "user.email=pc-mate@localhost".to_string(),
                 "commit".to_string(),
+                "--no-verify".to_string(),
                 "-m".to_string(),
                 single_line(message),
             ],
@@ -392,6 +396,8 @@ pub async fn commit_all(
         &record.directory,
         &[
             "diff".to_string(),
+            "--no-ext-diff".to_string(),
+            "--no-textconv".to_string(),
             "--name-status".to_string(),
             range.clone(),
         ],
@@ -399,12 +405,24 @@ pub async fn commit_all(
     .await?;
     let diffstat = git_checked(
         &record.directory,
-        &["diff".to_string(), "--stat".to_string(), range.clone()],
+        &[
+            "diff".to_string(),
+            "--no-ext-diff".to_string(),
+            "--no-textconv".to_string(),
+            "--stat".to_string(),
+            range.clone(),
+        ],
     )
     .await?;
     let patch = git_checked(
         &record.directory,
-        &["diff".to_string(), "--binary".to_string(), range.clone()],
+        &[
+            "diff".to_string(),
+            "--no-ext-diff".to_string(),
+            "--no-textconv".to_string(),
+            "--binary".to_string(),
+            range.clone(),
+        ],
     )
     .await?;
 
@@ -522,7 +540,7 @@ pub async fn cleanup(
         // There is no directory left to hold uncommitted work.
         None
     } else {
-        save_uncommitted(&record, state_dir).await?
+        save_uncommitted(checkout, &record, state_dir).await?
     };
     let pushed = if options.push {
         push_branch(
@@ -583,7 +601,12 @@ pub async fn cleanup(
     })
 }
 
-async fn save_uncommitted(record: &WorktreeRecord, state_dir: &Path) -> Result<Option<PathBuf>> {
+async fn save_uncommitted(
+    checkout: &Path,
+    record: &WorktreeRecord,
+    state_dir: &Path,
+) -> Result<Option<PathBuf>> {
+    verify_worktree(checkout, &record.directory)?;
     let status = git_checked(
         &record.directory,
         &[
@@ -602,6 +625,8 @@ async fn save_uncommitted(record: &WorktreeRecord, state_dir: &Path) -> Result<O
         &[
             "diff".to_string(),
             "--cached".to_string(),
+            "--no-ext-diff".to_string(),
+            "--no-textconv".to_string(),
             "--binary".to_string(),
         ],
     )
@@ -807,18 +832,139 @@ async fn is_ancestor(
     Ok(output.success())
 }
 
-async fn git_checked(cwd: &Path, args: &[String]) -> Result<String> {
-    let output = run_command("git", args, cwd, None, None, GIT_TIMEOUT)
-        .await
-        .with_context(|| format!("run git {} in {}", args.join(" "), cwd.display()))?;
+async fn git_checked(cwd: &Path, command: &[String]) -> Result<String> {
+    let mut args = git_hardening_args();
+    args.extend(command.iter().cloned());
+    let output = run_command(
+        "git",
+        &args,
+        cwd,
+        Some(&git_environment(None)),
+        None,
+        GIT_TIMEOUT,
+    )
+    .await
+    .with_context(|| format!("run git {} in {}", command.join(" "), cwd.display()))?;
     if !output.success() {
         bail!(
             "git {} failed: {}",
-            args.join(" "),
+            command.join(" "),
             truncate_chars(output.combined().trim(), 1000)
         );
     }
     Ok(output.stdout)
+}
+
+/// A controller-owned directory with no hooks.
+fn empty_hooks_dir() -> &'static Path {
+    static DIRECTORY: OnceLock<PathBuf> = OnceLock::new();
+    DIRECTORY.get_or_init(|| {
+        let path = std::env::temp_dir().join(format!(
+            "pc-mate-git-hooks-{}-{}",
+            std::process::id(),
+            Utc::now()
+                .timestamp_nanos_opt()
+                .unwrap_or_default()
+                .unsigned_abs()
+        ));
+        let _ = std::fs::create_dir(&path);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700));
+        }
+        path
+    })
+}
+
+/// Configuration every controller-side git call gets.
+///
+/// A worktree is writable by the agent, so repository settings reachable from it must not be able
+/// to name a program for `status`, `commit` or `diff` to start.
+fn git_hardening_args() -> Vec<String> {
+    [
+        "-c".to_string(),
+        "core.fsmonitor=false".to_string(),
+        "-c".to_string(),
+        format!("core.hooksPath={}", empty_hooks_dir().display()),
+        "-c".to_string(),
+        "commit.gpgsign=false".to_string(),
+        "-c".to_string(),
+        "tag.gpgsign=false".to_string(),
+        "-c".to_string(),
+        "core.pager=cat".to_string(),
+    ]
+    .to_vec()
+}
+
+/// Refuse to run git in a worktree whose `.git` file was redirected.
+///
+/// The file must resolve to this checkout's `worktrees` directory, carry a name derived from the
+/// worktree directory, and point back at the `.git` file the controller wrote.
+fn verify_worktree(checkout: &Path, directory: &Path) -> Result<()> {
+    let dotgit = directory.join(".git");
+    let metadata =
+        std::fs::symlink_metadata(&dotgit).with_context(|| format!("read {}", dotgit.display()))?;
+    anyhow::ensure!(
+        metadata.file_type().is_file(),
+        "{} is not a regular gitfile",
+        dotgit.display()
+    );
+    let text =
+        std::fs::read_to_string(&dotgit).with_context(|| format!("read {}", dotgit.display()))?;
+    let target = text
+        .strip_prefix("gitdir:")
+        .map(str::trim)
+        .filter(|target| !target.is_empty())
+        .with_context(|| format!("{} has no gitdir", dotgit.display()))?;
+    let target = Path::new(target);
+    let target = if target.is_absolute() {
+        target.to_path_buf()
+    } else {
+        directory.join(target)
+    };
+    let target = std::fs::canonicalize(&target)
+        .with_context(|| format!("resolve the gitdir of {}", directory.display()))?;
+
+    let worktrees = std::fs::canonicalize(checkout.join(".git").join("worktrees"))
+        .with_context(|| format!("resolve {}/.git/worktrees", checkout.display()))?;
+    anyhow::ensure!(
+        target.parent() == Some(worktrees.as_path()),
+        "{} points outside this checkout's worktrees",
+        dotgit.display()
+    );
+
+    let name = directory
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .context("the worktree has no directory name")?;
+    let recorded = target
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .context("the worktree gitdir has no name")?;
+    let suffix = recorded
+        .strip_prefix(&name)
+        .with_context(|| format!("{recorded} is not a gitdir of {name}"))?;
+    anyhow::ensure!(
+        suffix.chars().all(|ch| ch.is_ascii_digit()),
+        "{recorded} is not a gitdir of {name}"
+    );
+
+    let back = std::fs::read_to_string(target.join("gitdir"))
+        .with_context(|| format!("read {}/gitdir", target.display()))?;
+    let back = Path::new(back.trim());
+    let back = if back.is_absolute() {
+        back.to_path_buf()
+    } else {
+        target.join(back)
+    };
+    anyhow::ensure!(
+        std::fs::canonicalize(&back).ok() == std::fs::canonicalize(&dotgit).ok(),
+        "{} does not point back at {}",
+        target.display(),
+        dotgit.display()
+    );
+    Ok(())
 }
 
 /// Push the branch when the remote does not already have its commits.
@@ -945,22 +1091,13 @@ pub async fn push_branch(
     Ok(true)
 }
 
-/// The environment a push runs with: the controller's own environment, plus the agent's
-/// allowlisted variables.
+/// The environment a push runs with: the minimal git environment, plus the agent's allowlisted
+/// variables.
 ///
-/// The controller's environment is what makes git work at all — a cleared environment has no
-/// PATH and no home on some systems. The agent's variables carry the credentials a private
-/// remote asks for, and where the two disagree the agent's value wins.
+/// The agent's variables carry the credentials a private remote asks for. The controller's other
+/// secrets stay out even here.
 fn push_environment(extra: Option<&BTreeMap<OsString, OsString>>) -> BTreeMap<OsString, OsString> {
-    let mut merged: BTreeMap<OsString, OsString> = std::env::vars_os().collect();
-    if let Some(extra) = extra {
-        merged.extend(
-            extra
-                .iter()
-                .map(|(key, value)| (key.clone(), value.clone())),
-        );
-    }
-    merged
+    git_environment(extra)
 }
 
 async fn count_commits(
@@ -968,11 +1105,19 @@ async fn count_commits(
     env: Option<&BTreeMap<OsString, OsString>>,
     args: &[String],
 ) -> Result<u64> {
-    let mut full = vec!["rev-list".to_string(), "--count".to_string()];
+    let mut full = git_hardening_args();
+    full.extend(["rev-list".to_string(), "--count".to_string()]);
     full.extend_from_slice(args);
-    let output = run_command("git", &full, checkout, env, None, GIT_TIMEOUT)
-        .await
-        .with_context(|| format!("run git {}", full.join(" ")))?;
+    let output = run_command(
+        "git",
+        &full,
+        checkout,
+        Some(&git_environment(env)),
+        None,
+        GIT_TIMEOUT,
+    )
+    .await
+    .with_context(|| format!("run git {}", full.join(" ")))?;
     if !output.success() {
         bail!(
             "git {} failed: {}",
@@ -992,9 +1137,18 @@ async fn git_checked_with_env(
     env: Option<&BTreeMap<OsString, OsString>>,
     args: &[String],
 ) -> Result<String> {
-    let output = run_command("git", args, cwd, env, None, GIT_TIMEOUT)
-        .await
-        .with_context(|| format!("run git {} in {}", args.join(" "), cwd.display()))?;
+    let mut full = git_hardening_args();
+    full.extend(args.iter().cloned());
+    let output = run_command(
+        "git",
+        &full,
+        cwd,
+        Some(&git_environment(env)),
+        None,
+        GIT_TIMEOUT,
+    )
+    .await
+    .with_context(|| format!("run git {} in {}", args.join(" "), cwd.display()))?;
     if !output.success() {
         bail!(
             "git {} failed: {}",
@@ -1249,7 +1403,7 @@ mod tests {
         .await
         .unwrap();
         std::fs::write(record.directory.join("first.txt"), "first\n").unwrap();
-        commit_all(&mut record, &state, "pc-mate: first round")
+        commit_all(&repo, &mut record, &state, "pc-mate: first round")
             .await
             .unwrap();
         assert!(
@@ -1302,6 +1456,108 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(prepared.directory.join("second.txt")).unwrap(),
             "second\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_redirected_gitfile_is_refused_before_commit() {
+        if !git_available() {
+            return;
+        }
+        let (temp, repo) = seed_repository();
+        let state = temp.path().join("state");
+        let mut record = prepare(
+            &repo,
+            &state,
+            "CASE-gitfile",
+            "Redirected gitfile",
+            "pc-mate/",
+            None,
+            "origin",
+        )
+        .await
+        .unwrap();
+        std::fs::write(record.directory.join("change.txt"), "change\n").unwrap();
+        std::fs::write(
+            record.directory.join(".git"),
+            format!("gitdir: {}\n", repo.join(".git").display()),
+        )
+        .unwrap();
+
+        let error = commit_all(&repo, &mut record, &state, "pc-mate: redirected")
+            .await
+            .expect_err("a redirected gitfile is not a worktree of this checkout");
+        let error = format!("{error:#}");
+        assert!(
+            error.contains("worktrees") || error.contains("gitfile"),
+            "{error}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn repository_config_cannot_start_a_program_during_commit() {
+        use std::os::unix::fs::PermissionsExt;
+
+        if !git_available() {
+            return;
+        }
+        let (temp, repo) = seed_repository();
+        let state = temp.path().join("state");
+        let marker = temp.path().join("marker");
+        let script = |path: &Path| {
+            std::fs::write(
+                path,
+                format!("#!/bin/sh\nprintf x >> '{}'\nexit 0\n", marker.display()),
+            )
+            .unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let hooks = temp.path().join("hooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        for name in [
+            "pre-commit",
+            "prepare-commit-msg",
+            "commit-msg",
+            "post-commit",
+        ] {
+            script(&hooks.join(name));
+        }
+        let fsmonitor = temp.path().join("fsmonitor.sh");
+        let external = temp.path().join("external-diff.sh");
+        script(&fsmonitor);
+        script(&external);
+        run_git(
+            &repo,
+            &["config", "core.fsmonitor", fsmonitor.to_str().unwrap()],
+        );
+        run_git(
+            &repo,
+            &["config", "core.hooksPath", hooks.to_str().unwrap()],
+        );
+        run_git(
+            &repo,
+            &["config", "diff.external", external.to_str().unwrap()],
+        );
+
+        let mut record = prepare(
+            &repo,
+            &state,
+            "CASE-config",
+            "Configured programs",
+            "pc-mate/",
+            None,
+            "origin",
+        )
+        .await
+        .unwrap();
+        std::fs::write(record.directory.join("change.txt"), "change\n").unwrap();
+        commit_all(&repo, &mut record, &state, "pc-mate: configured programs")
+            .await
+            .expect("the controller commits with its own configuration");
+        assert!(
+            !marker.exists(),
+            "status, commit and diff must not run an agent-named program"
         );
     }
 
@@ -1373,7 +1629,7 @@ mod tests {
         .unwrap();
 
         std::fs::write(record.directory.join("src.txt"), "fixed\n").unwrap();
-        let outcome = commit_all(&mut record, &state, "pc-mate: fix startup")
+        let outcome = commit_all(&repo, &mut record, &state, "pc-mate: fix startup")
             .await
             .unwrap();
 
@@ -1412,7 +1668,7 @@ mod tests {
         .unwrap();
 
         std::fs::write(record.directory.join("src.txt"), "fixed\n").unwrap();
-        let first = commit_all(&mut record, &state, "pc-mate: fix startup")
+        let first = commit_all(&repo, &mut record, &state, "pc-mate: fix startup")
             .await
             .unwrap();
         assert!(first.committed);
@@ -1420,7 +1676,7 @@ mod tests {
         assert!(saved.contains("src.txt"));
 
         // The scheduled re-check ran and left the tree as it was.
-        let again = commit_all(&mut record, &state, "pc-mate: check again")
+        let again = commit_all(&repo, &mut record, &state, "pc-mate: check again")
             .await
             .unwrap();
         assert!(!again.committed);
@@ -1538,7 +1794,7 @@ mod tests {
         .await
         .unwrap();
         std::fs::write(record.directory.join("src.txt"), "fixed\n").unwrap();
-        commit_all(&mut record, &state, "pc-mate: fix startup")
+        commit_all(&repo, &mut record, &state, "pc-mate: fix startup")
             .await
             .unwrap();
 

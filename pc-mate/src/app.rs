@@ -617,6 +617,7 @@ impl App {
         // Commit before reporting the failure: a run that failed halfway still owns work worth
         // keeping, and the commit is what makes it reviewable.
         crate::worktree::commit_all(
+            &self.settings.checkout,
             &mut record,
             &self.settings.state_path(),
             "pc-mate: manual run",
