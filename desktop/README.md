@@ -67,6 +67,10 @@ For a new HTTPS connection to a service that uses a private CA, open **Advanced 
 
 Confirm the connection, then use the space menu in the top bar to select an authorized space. The Desktop application verifies the target and credentials before enabling qualified operations.
 
+Saved profiles remain available after you quit Desktop. When you reopen it, Desktop automatically restores the last space when the saved endpoint, Server deployment (`server_id`), signed-in identity, and space access still match. If the service is temporarily unreachable, Home offers **Retry**. If only space access has changed, Desktop keeps the verified service active so you can choose another space from the top bar. If the service identity has changed or cannot be verified—including expired session-only credentials or edited profiles—Home explains why confirmation is needed and lets you confirm a saved service with **Use this connection** or open **Manage connections** before selecting a space.
+
+To change a saved remote address, choose **Edit connection** from the same menu. For Bearer connections, enter the credential for the new address. Saving the edit ends the active context for that connection. Use the edited connection and select a space before writing again.
+
 ## Save, search, and read a memory
 
 In **Memories**, choose **Record memory** and review the service and space before saving. Enter a keyword to search the selected space. The service returns at most ten matches. Open a result to read the exact version it names. Use **Copy content** to copy its text and **Memory sources** to see any attached references. Expand **Revision details** and choose **Copy citation** to copy the artifact family, ID, and revision as JSON. If a save has an unknown outcome, search the original space to check whether it was recorded before trying again.
