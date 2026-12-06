@@ -267,6 +267,16 @@ impl App {
                 Ok(()) => {
                     self.supervisor.mark_sent(&message.id)?;
                     delivered += 1;
+                    self.state.append_main_log(&format!(
+                        "reply {} delivered to {}{}",
+                        message.id,
+                        message.channel.source.as_str(),
+                        message
+                            .work_item_id
+                            .as_ref()
+                            .map(|id| format!(" for work_item {id}"))
+                            .unwrap_or_default()
+                    ))?;
                 }
                 Err(error) => {
                     self.state.append_main_log(&format!(

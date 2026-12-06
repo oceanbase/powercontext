@@ -870,6 +870,11 @@ impl Supervisor {
                 }
             }
             this.operator.finished(&work_item_id);
+            // The work item's own log holds the detail; the main log says that the round made
+            // progress, so an operator watching it sees a run finish instead of a long silence.
+            let _ = this.state.append_main_log(&format!(
+                "delegation {delegation_id} of work_item {work_item_id} finished"
+            ));
         });
     }
 
@@ -1097,8 +1102,20 @@ impl Supervisor {
 
         // The structured outcome is what the run produced; the run's own last words are what it
         // said when it produced nothing.
-        let mut outcome = crate::run_result::read(&record.directory)
-            .unwrap_or_else(|| ReviewResult::from_text(&text, ok));
+        let mut outcome = match crate::run_result::read(&record.directory) {
+            Some(outcome) => outcome,
+            None => {
+                // The agent reports what it did in `.pc-mate/outcome.json`. When the file is
+                // missing, the run's last words are the report, and the structured fields
+                // that come with it - a follow-up, a question - are lost with it.
+                let _ = self.state.append_work_item_log(
+                    &work_item.id,
+                    "implementation: no .pc-mate/outcome.json was written; the agent's last \
+                     words were used as the report",
+                );
+                ReviewResult::from_text(&text, ok)
+            }
+        };
         if outcome.is_empty() {
             outcome = ReviewResult::from_text(&text, ok);
         }
