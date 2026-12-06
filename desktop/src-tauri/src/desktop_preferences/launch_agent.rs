@@ -319,10 +319,10 @@ mod tests {
         let delayed_enabled = |_: &Path| {
             let count = polls.get();
             polls.set(count + 1);
-            if count < 2 {
-                BtmStatus::NotFound
-            } else {
-                BtmStatus::Enabled
+            match count {
+                0 => BtmStatus::NotRegistered,
+                1 => BtmStatus::NotFound,
+                _ => BtmStatus::Enabled,
             }
         };
 
