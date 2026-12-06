@@ -1106,14 +1106,21 @@ impl Supervisor {
             Some(outcome) => outcome,
             None => {
                 // The agent reports what it did in `.pc-mate/outcome.json`. When the file is
-                // missing, the run's last words are the report, and the structured fields
-                // that come with it - a follow-up, a question - are lost with it.
+                // missing, the run's last words are the report; the structured fields that
+                // come with it - a follow-up, a question - are read from there when they are
+                // there at all.
+                let (outcome, spoken) = crate::run_result::from_text_when_spoken(&text, ok);
                 let _ = self.state.append_work_item_log(
                     &work_item.id,
-                    "implementation: no .pc-mate/outcome.json was written; the agent's last \
-                     words were used as the report",
+                    if spoken {
+                        "implementation: no .pc-mate/outcome.json was written; the report was \
+                         read from the agent's last words"
+                    } else {
+                        "implementation: no .pc-mate/outcome.json was written; the agent's \
+                         last words were used as the report"
+                    },
                 );
-                ReviewResult::from_text(&text, ok)
+                outcome
             }
         };
         if outcome.is_empty() {
