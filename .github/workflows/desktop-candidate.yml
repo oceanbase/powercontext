@@ -125,6 +125,10 @@ jobs:
           test ! -e src-tauri/target
           pnpm tauri build --target "$RUST_TARGET" --ci --no-sign \
             --config src-tauri/tauri.ops.conf.json --config .artifacts/candidate.conf.json -- --locked
+      - name: Verify the candidate app's macOS deployment target
+        if: startsWith(matrix.target, 'macos-')
+        working-directory: desktop
+        run: python3 scripts/check_macos_deployment_target.py "src-tauri/target/$RUST_TARGET/release/bundle/macos"/*.app
       - name: Collect the normal package and exact producer outputs
         run: |
           uv run --no-sync python scripts/desktop_candidate.py stage \

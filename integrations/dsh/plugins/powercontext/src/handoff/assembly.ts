@@ -73,6 +73,7 @@ export function createHandoffServices({ root, authority, catalog, client, signal
   })
   const launch = new LaunchService({
     preflight, delivery, requireLocal: () => authority.requireLocal(),
+    referencedDeliveryIds: () => delivery.referencedDeliveryIds(),
     plan: plan ?? ((target, cwd, intent) => planNativeLaunch(target, cwd, intent, authorization)),
     records: launchRecords(join(root, 'launch-attempts')), signal,
   })
@@ -81,6 +82,7 @@ export function createHandoffServices({ root, authority, catalog, client, signal
     async maintain(context: CallContext) {
       await delivery.prune(context, receipt ? bundle => receipt.confirmedAt(context, bundle) : undefined)
       if (receipt) await receipt.maintain(context, new Set((await delivery.list(context)).map(item => item.deliveryId)))
+      launch.maintain()
     },
     async close() {
       // Closing delivery stops any pending preparation. Hold the Host lease until

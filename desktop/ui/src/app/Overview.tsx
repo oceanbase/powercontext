@@ -20,7 +20,7 @@ import {
   FieldError,
   FieldLabel,
 } from "@/components/ui/field";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import type {
   Authentication,
@@ -28,6 +28,8 @@ import type {
   DesktopState,
   ExactScopeStatistics,
   ProfileView,
+  RecallTokenDay,
+  ResolvedUsagePeriod,
   ScopeDescriptor,
   StatsPeriod,
   StorageChoice,
@@ -36,7 +38,11 @@ import { contractSha256 } from "../generated/operations";
 import { desktopApi } from "../shared/ipc";
 import { messages, type Language } from "./messages";
 import { activeCheckReport, refreshConnectionState } from "./context";
-import { connectionError, connectionMessages } from "./connection-messages";
+import {
+  connectionError,
+  connectionErrorCode,
+  connectionMessages,
+} from "./connection-messages";
 import { PageFeedback } from "@/components/ui/feedback";
 import {
   Dialog,
@@ -57,6 +63,7 @@ import { Button } from "@/components/ui/button";
 import { PageActionButton } from "@/components/ui/page-action-button";
 import { ActionNotification } from "@/components/ui/action-notification";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import {
   Select,
   SelectContent,
@@ -68,6 +75,7 @@ import {
   Bot,
   CircleCheck,
   Check,
+  ChevronDown,
   Copy,
   Eye,
   EyeOff,
@@ -633,7 +641,16 @@ const copy = {
     initial: "读取统计后，可查看当前空间的使用价值和活跃情况。",
     unavailable:
       "当前服务暂不支持空间统计。Agent 接入和记忆功能仍可按实际能力使用。",
-    noActivity: "当前周期还没有使用记录",
+    noPreparations: "当前周期没有准备请求。",
+    noReadyRecalls: "当前周期有准备请求，但没有就绪的召回结果。",
+    activitySummary: (hits: number, days: number, counts: Intl.NumberFormat) =>
+      `${counts.format(days)} 个活跃日，共 ${counts.format(hits)} 个就绪召回结果。`,
+    dailyActivity: "每日活动明细",
+    preparationRequests: "准备请求：",
+    readyRecallResults: "就绪召回结果：",
+    statisticsScope: "精确空间",
+    coveredDates: "覆盖日期",
+    snapshotTime: "快照时间",
   },
   en: {
     title: "Space overview",
@@ -698,7 +715,17 @@ const copy = {
     initial: "Load statistics to see value and activity for this Scope.",
     unavailable:
       "This service does not currently support Space statistics. Agent connection and memory features remain available according to actual capabilities.",
-    noActivity: "No usage has been recorded in this period",
+    noPreparations: "No preparation requests in this period.",
+    noReadyRecalls:
+      "Preparation requests occurred, but none produced ready recall results.",
+    activitySummary: (hits: number, days: number, counts: Intl.NumberFormat) =>
+      `${counts.format(hits)} ready recall ${hits === 1 ? "result" : "results"} across ${counts.format(days)} active ${days === 1 ? "day" : "days"}.`,
+    dailyActivity: "Daily activity counts",
+    preparationRequests: "Preparation requests: ",
+    readyRecallResults: "Ready recall results: ",
+    statisticsScope: "Exact scope",
+    coveredDates: "Covered dates",
+    snapshotTime: "Snapshot time",
   },
 } as const;
 
@@ -801,10 +828,19 @@ export function QuickConnectDialog({
   const [storage, setStorage] = useState<StorageChoice>("persistent");
   const [savedProfile, setSavedProfile] = useState<ProfileView | null>(null);
   const [credentialVisible, setCredentialVisible] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [caPem, setCaPem] = useState("");
   const [submitted, setSubmitted] = useState(false);
+  const caInputRef = useRef<HTMLTextAreaElement>(null);
   const zh = language === "zh";
   const t = connectionMessages[language];
   const dialogTitle = title ?? (zh ? "连接服务" : "Connect service");
+  const supportsCustomCa =
+    !preview && endpoint.trim().toLowerCase().startsWith("https://");
+  const certificateError =
+    supportsCustomCa &&
+    advancedOpen &&
+    connectionErrorCode(error) === "invalid_certificate";
   const duplicate = state?.profiles.some(
     (profile) =>
       profile.id !== savedProfile?.id && profile.name.trim() === name.trim(),
@@ -824,6 +860,12 @@ export function QuickConnectDialog({
     credential: submitted && requiresCredential && !credential.trim(),
     compatibility: submitted && !preview && !qualified,
   };
+
+  useEffect(() => {
+    if (!open || busy || !certificateError) return;
+    caInputRef.current?.focus({ preventScroll: true });
+    caInputRef.current?.scrollIntoView({ block: "center" });
+  }, [open, busy, certificateError]);
 
   async function connect() {
     if (busy || submitDisabled) return;
@@ -863,7 +905,7 @@ export function QuickConnectDialog({
         name: name.trim(),
         endpoint: endpoint.trim(),
         authentication,
-        caPem: null,
+        caPem: supportsCustomCa && caPem.trim() ? caPem : null,
         compatibility,
         keepCredential: false,
         credential: requiresCredential ? { secret: credential, storage } : null,
@@ -874,21 +916,29 @@ export function QuickConnectDialog({
       if (!profile) throw { code: "not_found" };
       setSavedProfile(profile);
       const checked = await desktopApi.check(profile.id, true);
-      if (
-        checked.active?.connectionId !== profile.id ||
-        !checked.active.report.compatibilityVerified
-      )
+      const active = checked.active;
+      if (active?.connectionId !== profile.id)
         throw { code: "compatibility_unverified" };
-      const defaultScope = await desktopApi.defaultScope(
-        checked.active.generation,
-      );
+      if (!active.report.compatibilityVerified) {
+        const { discovery, connectionIdentity, liveness } = active.report;
+        const tlsError = [
+          discovery?.error,
+          connectionIdentity?.error,
+          liveness.error,
+        ].find((error) => error?.code === "tls");
+        throw tlsError ?? { code: "compatibility_unverified" };
+      }
+      const defaultScope = await desktopApi.defaultScope(active.generation);
       const selected = await desktopApi.selectScope(
-        checked.active.generation,
+        active.generation,
         defaultScope.scope_id,
       );
       onState(selected);
       onConnected();
     } catch (cause) {
+      if (connectionErrorCode(cause) === "invalid_certificate") {
+        setAdvancedOpen(true);
+      }
       setError(cause);
       if (!preview) await refreshConnectionState(onState);
     } finally {
@@ -911,7 +961,7 @@ export function QuickConnectDialog({
             <DialogCloseButton label={zh ? "关闭弹窗" : "Close dialog"} />
           </DialogHeader>
           <DialogBody>
-            {error != null && (
+            {error != null && !certificateError && (
               <PageFeedback
                 compact
                 kind="error"
@@ -1112,6 +1162,60 @@ export function QuickConnectDialog({
                   </Select>
                 </Field>
               )}
+              {supportsCustomCa && (
+                <div className="grid gap-2">
+                  <Button
+                    variant="text"
+                    size="sm"
+                    type="button"
+                    className="justify-self-start"
+                    aria-controls="quick-connection-advanced"
+                    aria-expanded={advancedOpen}
+                    onClick={() => setAdvancedOpen((open) => !open)}
+                  >
+                    {zh ? "高级设置" : "Advanced settings"}
+                    <ChevronDown
+                      aria-hidden="true"
+                      className={advancedOpen ? "rotate-180" : undefined}
+                    />
+                  </Button>
+                  <div id="quick-connection-advanced" hidden={!advancedOpen}>
+                    <Field>
+                      <FieldLabel htmlFor="quick-connection-ca-pem">
+                        {zh
+                          ? "CA 证书（PEM，可选）"
+                          : "CA certificate (PEM, optional)"}
+                      </FieldLabel>
+                      <Textarea
+                        ref={caInputRef}
+                        id="quick-connection-ca-pem"
+                        value={caPem}
+                        spellCheck={false}
+                        aria-invalid={certificateError || undefined}
+                        aria-describedby={
+                          certificateError
+                            ? "quick-connection-ca-help quick-connection-ca-error"
+                            : "quick-connection-ca-help"
+                        }
+                        onChange={(event) => {
+                          setCaPem(event.target.value);
+                          setError(null);
+                        }}
+                      />
+                      <FieldDescription id="quick-connection-ca-help">
+                        {zh
+                          ? "粘贴管理员提供的 CA 证书。Desktop 仅在此连接中额外信任该证书。"
+                          : "Paste the CA certificate from your administrator. Desktop trusts it alongside system certificates for this connection."}
+                      </FieldDescription>
+                      {certificateError && (
+                        <FieldError id="quick-connection-ca-error" role="alert">
+                          {t.invalid_certificate}
+                        </FieldError>
+                      )}
+                    </Field>
+                  </div>
+                </div>
+              )}
             </fieldset>
           </DialogBody>
           <DialogFooter>
@@ -1190,6 +1294,8 @@ export function demoConnectedState(
   };
 }
 
+type HomeStatsPeriod = Extract<StatsPeriod, "7d" | "30d">;
+
 function UsageDashboard({ state, language, contextPending, onState }: Props) {
   const t = copy[language];
   const active = state?.active;
@@ -1202,7 +1308,7 @@ function UsageDashboard({ state, language, contextPending, onState }: Props) {
     !!active?.scope &&
     (preview || !!report?.supportedOperations.includes("get_stats"));
   const [reload, setReload] = useState(0);
-  const [period, setPeriod] = useState<StatsPeriod>("30d");
+  const [period, setPeriod] = useState<HomeStatsPeriod>("30d");
   const [data, setData] = useState<ExactScopeStatistics | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -1266,11 +1372,8 @@ function UsageDashboard({ state, language, contextPending, onState }: Props) {
   }
 
   const summary = useMemo(() => {
-    if (preview && active?.scope) {
-      if (active.scope.scope_id === previewEmptyScopeId)
-        return emptySpaceStats(period);
+    if (preview && active?.scope)
       return previewSpaceStats(active.scope, period);
-    }
     return data ? statsFromServer(data) : null;
   }, [active?.scope, data, period, preview]);
   const number = new Intl.NumberFormat(language, { notation: "compact" });
@@ -1366,7 +1469,7 @@ function UsageDashboard({ state, language, contextPending, onState }: Props) {
               <h2 id="overview-title">{t.overview}</h2>
               <Select
                 value={period}
-                onValueChange={(value) => setPeriod(value as StatsPeriod)}
+                onValueChange={(value) => setPeriod(value as HomeStatsPeriod)}
               >
                 <SelectTrigger aria-label={t.period}>
                   <SelectValue />
@@ -1413,14 +1516,16 @@ function UsageDashboard({ state, language, contextPending, onState }: Props) {
                   <h3 id="activity-title">{t.activity}</h3>
                 </div>
                 <ActivityGrid
-                  days={summary.daily}
+                  stats={summary}
                   language={language}
-                  empty={t.noActivity}
-                  quiet={t.activityQuiet}
-                  active={t.activityActive}
+                  counts={counts}
                 />
               </section>
             </div>
+            <StatisticsMetadata
+              metadata={summary.metadata}
+              language={language}
+            />
           </section>
         </>
       ) : (
@@ -1476,7 +1581,15 @@ function UsageDashboard({ state, language, contextPending, onState }: Props) {
   );
 }
 
-type ActivityDay = { date: string; ready_preparations: number };
+type ActivityDay = Pick<
+  RecallTokenDay,
+  "date" | "preparations" | "ready_preparations"
+>;
+type SnapshotMetadata = {
+  scopeId: string;
+  period: ResolvedUsagePeriod;
+  asOf: string;
+};
 type DashboardStats = {
   token: number;
   preparations: number;
@@ -1486,45 +1599,50 @@ type DashboardStats = {
   activeMemory: number;
   inactiveMemory: number;
   daily: ActivityDay[];
+  metadata: SnapshotMetadata;
 };
 
 function statsFromServer(data: ExactScopeStatistics): DashboardStats {
-  const daily = data.recall.daily.map((day) => ({
-    date: day.date,
-    ready_preparations: day.ready_preparations,
-  }));
+  const { daily, totals, period } = data.recall;
   return {
-    token: data.recall.totals.token_reduction,
-    preparations: data.recall.totals.preparations,
-    comparablePreparations: data.recall.totals.comparable_preparations,
-    hits: data.recall.totals.ready_preparations,
+    token: totals.token_reduction,
+    preparations: totals.preparations,
+    comparablePreparations: totals.comparable_preparations,
+    hits: totals.ready_preparations,
     activeDays: daily.filter((day) => day.ready_preparations > 0).length,
     activeMemory: data.inventory.memory.entries.active,
     inactiveMemory: data.inventory.memory.entries.inactive,
     daily,
+    metadata: {
+      scopeId: data.selection.scope_ids[0],
+      period,
+      asOf: data.as_of,
+    },
   };
 }
 
 function previewSpaceStats(
   scope: ScopeDescriptor,
-  period: StatsPeriod,
+  period: HomeStatsPeriod,
 ): DashboardStats {
   const count = period === "7d" ? 7 : 30;
+  const asOf = "2026-11-11T12:00:00Z";
+  const simulatedTokenReductionPerRecall = 184;
+  const hasData = scope.scope_id !== previewEmptyScopeId;
   const daily = Array.from({ length: count }, (_, index) => {
-    const day = new Date("2026-11-11T12:00:00Z");
+    const day = new Date(asOf);
     day.setUTCDate(day.getUTCDate() - (count - index - 1));
-    const hasData = scope.scope_id !== previewEmptyScopeId;
     const activity = hasData ? [0, 1, 0, 2, 4, 1, 3][index % 7] : 0;
     return {
       date: day.toISOString().slice(0, 10),
+      preparations: activity,
       ready_preparations: activity,
     };
   });
   const hits = daily.reduce((total, day) => total + day.ready_preparations, 0);
   const activeDays = daily.filter((day) => day.ready_preparations > 0).length;
-  const hasData = scope.scope_id !== previewEmptyScopeId;
   return {
-    token: hasData ? hits * 184 : 0,
+    token: hits * simulatedTokenReductionPerRecall,
     preparations: hits,
     comparablePreparations: hits,
     hits,
@@ -1532,73 +1650,128 @@ function previewSpaceStats(
     activeMemory: hasData ? previewWorkspaceMemoryCount : 0,
     inactiveMemory: 0,
     daily,
+    metadata: {
+      scopeId: scope.scope_id,
+      period: {
+        preset: period,
+        start_date: daily[0].date,
+        end_date: daily[count - 1].date,
+        timezone: "UTC",
+      },
+      asOf,
+    },
   };
 }
 
-function emptySpaceStats(period: StatsPeriod): DashboardStats {
-  const count = period === "7d" ? 7 : 30;
-  const daily = Array.from({ length: count }, (_, index) => {
-    const day = new Date("2026-11-11T12:00:00Z");
-    day.setUTCDate(day.getUTCDate() - (count - index - 1));
-    return {
-      date: day.toISOString().slice(0, 10),
-      ready_preparations: 0,
-    };
-  });
-  return {
-    token: 0,
-    preparations: 0,
-    comparablePreparations: 0,
-    hits: 0,
-    activeDays: 0,
-    activeMemory: 0,
-    inactiveMemory: 0,
-    daily,
-  };
+function StatisticsMetadata({
+  metadata: { scopeId, period, asOf },
+  language,
+}: {
+  metadata: SnapshotMetadata;
+  language: Language;
+}) {
+  const t = copy[language];
+  const snapshot = new Date(asOf);
+  const timestamp = Number.isNaN(snapshot.getTime())
+    ? asOf
+    : `${new Intl.DateTimeFormat(language, {
+        dateStyle: "medium",
+        timeStyle: "medium",
+        timeZone: "UTC",
+      }).format(snapshot)} UTC`;
+  return (
+    <dl className="statistics-metadata">
+      <div>
+        <dt>{t.statisticsScope}</dt>
+        <dd className="statistics-scope-id">{scopeId}</dd>
+      </div>
+      <div>
+        <dt>{t.coveredDates}</dt>
+        <dd>
+          {period.start_date} – {period.end_date} {period.timezone}
+        </dd>
+      </div>
+      <div>
+        <dt>{t.snapshotTime}</dt>
+        <dd>
+          <time dateTime={asOf}>{timestamp}</time>
+        </dd>
+      </div>
+    </dl>
+  );
 }
 
 function ActivityGrid({
-  days,
+  stats: { daily, preparations, hits, activeDays },
   language,
-  empty,
-  quiet,
-  active,
+  counts,
 }: {
-  days: ActivityDay[];
+  stats: Pick<DashboardStats, "daily" | "preparations" | "hits" | "activeDays">;
   language: Language;
-  empty: string;
-  quiet: string;
-  active: string;
+  counts: Intl.NumberFormat;
 }) {
-  const max = Math.max(...days.map((day) => day.ready_preparations), 0);
-  if (max === 0) return <p className="activity-empty">{empty}</p>;
+  const t = copy[language];
+  const [showDaily, setShowDaily] = useState(false);
+  const dailyId = useId();
+  if (preparations === 0 && hits === 0) {
+    return <p className="activity-empty">{t.noPreparations}</p>;
+  }
+  const max = Math.max(1, ...daily.map((day) => day.ready_preparations));
+  const days = daily.map((day) => ({
+    ...day,
+    label: `${day.date} · ${t.readyRecallResults}${counts.format(day.ready_preparations)} · ${t.preparationRequests}${counts.format(day.preparations)}`,
+  }));
   return (
-    <div className="activity-calendar">
-      <div className="activity-grid" role="img" aria-label={empty}>
-        {days.map((day) => {
-          const level = Math.max(
-            0,
-            Math.min(4, Math.ceil((day.ready_preparations / max) * 4)),
-          );
-          const label = `${day.date}: ${new Intl.NumberFormat(language).format(day.ready_preparations)}`;
-          return (
-            <span
-              key={day.date}
-              className={`activity-cell level-${level}`}
-              title={label}
-              aria-label={label}
-            />
-          );
-        })}
+    <>
+      {hits === 0 ? (
+        <p className="activity-empty">{t.noReadyRecalls}</p>
+      ) : (
+        <div className="activity-calendar">
+          <div
+            className="activity-grid"
+            role="img"
+            aria-label={t.activitySummary(hits, activeDays, counts)}
+          >
+            {days.map((day) => {
+              const level = Math.max(
+                0,
+                Math.min(4, Math.ceil((day.ready_preparations / max) * 4)),
+              );
+              return (
+                <span
+                  key={day.date}
+                  className={`activity-cell level-${level}`}
+                  title={day.label}
+                />
+              );
+            })}
+          </div>
+          <ActivityLegend quiet={t.activityQuiet} active={t.activityActive} />
+        </div>
+      )}
+      <div className="activity-details">
+        <Button
+          type="button"
+          variant="text"
+          aria-expanded={showDaily}
+          aria-controls={dailyId}
+          onClick={() => setShowDaily(!showDaily)}
+        >
+          {t.dailyActivity}
+        </Button>
+        <ul id={dailyId} aria-label={t.dailyActivity} hidden={!showDaily}>
+          {days.map((day) => (
+            <li key={day.date}>{day.label}</li>
+          ))}
+        </ul>
       </div>
-      <ActivityLegend quiet={quiet} active={active} />
-    </div>
+    </>
   );
 }
 
 function ActivityLegend({ quiet, active }: { quiet: string; active: string }) {
   return (
-    <div className="activity-legend" aria-label={`${quiet} 到 ${active}`}>
+    <div className="activity-legend" aria-hidden="true">
       <span>{quiet}</span>
       {[0, 1, 2, 3, 4].map((level) => (
         <i

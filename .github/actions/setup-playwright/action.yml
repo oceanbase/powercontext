@@ -1,0 +1,35 @@
+name: Set up Playwright Chromium
+description: Install Chromium and its system dependencies with shared download caching and Ubuntu mirror fallback
+runs:
+  using: composite
+  steps:
+    - name: Identify the Playwright browser cache
+      id: browser-key
+      shell: bash
+      run: |
+        echo "PLAYWRIGHT_BROWSERS_PATH=$RUNNER_TEMP/playwright-browsers" >> "$GITHUB_ENV"
+        PYTHONPATH="$PWD/scripts" uv run --no-sync python - <<'PY'
+        from importlib.metadata import version
+        from ci_cache import platform_key, write_command_file
+
+        write_command_file("GITHUB_OUTPUT", {"key": f"playwright-v1-{platform_key()}-{version('playwright')}"})
+        PY
+    - uses: ./.github/actions/cache-restore
+      id: browser-cache
+      with:
+        path: ${{ env.PLAYWRIGHT_BROWSERS_PATH }}
+        key: ${{ steps.browser-key.outputs.key }}
+    - name: Install Chromium and system dependencies
+      shell: bash
+      run: |
+        playwright_python="$(uv run --no-sync python -c 'import sys; print(sys.executable)')"
+        sudo --preserve-env=PC_CI_PACKAGE_CACHE_ENDPOINT \
+          python3 "$GITHUB_ACTION_PATH/../../../scripts/ci_ubuntu_packages.py" \
+          --playwright-python "$playwright_python"
+        uv run --no-sync playwright install chromium
+    - name: Save Playwright browser downloads
+      if: steps.browser-cache.outputs.cache-hit != 'true'
+      uses: ./.github/actions/cache-save
+      with:
+        path: ${{ env.PLAYWRIGHT_BROWSERS_PATH }}
+        key: ${{ steps.browser-key.outputs.key }}

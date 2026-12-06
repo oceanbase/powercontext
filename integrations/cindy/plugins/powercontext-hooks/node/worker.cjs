@@ -1905,6 +1905,7 @@ function traceContextHeaders(value) {
 //#endregion
 //#region src/client.ts
 const MIN_READINESS_TIMEOUT_MS = 4e4;
+const HANDOFF_GENERATION_TIMEOUT_MS = 9e4;
 function combineSignals(signals) {
 	const present = signals.filter(Boolean);
 	if (typeof AbortSignal.any === "function") return AbortSignal.any(present);
@@ -2042,13 +2043,16 @@ var PowerContextClient = class {
 		this.fetchImpl = options.fetch ?? fetch;
 	}
 	requestTimeoutMsFor(id) {
-		return id === "get_readiness" ? Math.max(this.requestTimeoutMs, MIN_READINESS_TIMEOUT_MS) : this.requestTimeoutMs;
+		if (id === "get_readiness") return Math.max(this.requestTimeoutMs, MIN_READINESS_TIMEOUT_MS);
+		if (id === "prepare_handoff") return HANDOFF_GENERATION_TIMEOUT_MS;
+		return this.requestTimeoutMs;
 	}
 	async request(id, payload, signal, options = {}) {
 		if (!(id in OPERATIONS)) throw new UnknownOperationError(id);
 		const spec = OPERATIONS[id];
 		const prepared = prepareRequest(spec, payload);
 		Object.assign(prepared.headers, traceContextHeaders(options.traceContext));
+		if (id === "prepare_handoff" && options.handoffLanguage) prepared.headers["Accept-Language"] = options.handoffLanguage;
 		const url = `${this.baseUrl}${prepared.path}${prepared.query}`;
 		const init = this.buildInit(spec, prepared, signal, this.requestTimeoutMsFor(id));
 		if (init.signal?.aborted) throw new RequestNotSentError(prepared.path, this.transportCause(void 0, init.signal));
@@ -2208,6 +2212,9 @@ function validatePreparedContext(response, path = "/v1/context/prepare", maxByte
 		content_bytes: contentBytes
 	};
 }
+
+//#endregion
+//#region src/recall-query.ts
 const MAX_QUERY_CHARACTERS = 8192;
 const MAX_QUERY_BYTES = 8192;
 /**
@@ -2220,7 +2227,7 @@ function boundedRecallQuery(prompt) {
 	let start = characters.length;
 	let bytes = 0;
 	while (start > 0 && characters.length - start < MAX_QUERY_CHARACTERS) {
-		const size = Buffer.byteLength(characters[start - 1], "utf8");
+		const size = Buffer.byteLength(characters[start - 1] ?? "", "utf8");
 		if (bytes + size > MAX_QUERY_BYTES) break;
 		bytes += size;
 		start -= 1;

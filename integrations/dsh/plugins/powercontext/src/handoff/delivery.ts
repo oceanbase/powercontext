@@ -316,6 +316,15 @@ export class LocalDeliveryService implements DeliveryService {
     return ids
   }
 
+  /** Includes in-flight preparation/launch readers and non-retired deliveries. */
+  referencedDeliveryIds(): ReadonlySet<string> {
+    const ids = new Set<string>([...this.active.keys(), ...this.launchReaders.keys()])
+    for (const record of this.store.records.values()) {
+      if (!record.deletedAt && !record.expiredAt) ids.add(record.deliveryId)
+    }
+    return ids
+  }
+
   private async prepareVerified(context: CallContext, gate: PreflightGate, normalized: NormalizedInput, fingerprint: string) {
     const { preflightId, expectedRevision, source, requestId } = normalized
     const owner = context.ownerId

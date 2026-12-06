@@ -80,12 +80,13 @@ interface Options {
   preflight: Pick<PreflightService, 'validateForLaunch'>
   records: HandoffRecords<LaunchRecord>
   plan: LaunchPlanner
+  referencedDeliveryIds?: () => ReadonlySet<string>
   requireLocal(): void
   signal: AbortSignal
 }
 
-export function launchRecords(root: string) {
-  return new HandoffRecords<LaunchRecord>(root, SCHEMA)
+export function launchRecords(root: string, maxRecords?: number) {
+  return new HandoffRecords<LaunchRecord>(root, SCHEMA, maxRecords)
 }
 
 function result(attempt: LaunchView, state: LaunchState): LaunchView {
@@ -118,6 +119,11 @@ export class LaunchService {
 
   async drain(): Promise<void> {
     await Promise.allSettled(Array.from(this.pending.values(), item => item.done))
+  }
+
+  maintain(knownReferenced?: ReadonlySet<string>): void {
+    const shouldRemove = this.reclaimable(knownReferenced)
+    if (shouldRemove) this.options.records.reclaim(shouldRemove)
   }
 
   list(context: CallContext, deliveryId: string, sessionId: string): LaunchView[] {
@@ -196,19 +202,21 @@ export class LaunchService {
       locale: input.locale, state: 'requested', createdAt, updatedAt: createdAt }
     try {
       signal.throwIfAborted()
-      const { adapter, target, assertCurrent } = await this.options.preflight.validateForLaunch(call, bundle.binding)
+      const { adapter, target } = await this.options.preflight.validateForLaunch(call, bundle.binding)
       if (!packageExists(bundle) || !await adapter.canReadPackage(target, bundle, signal)) {
         throw new HandoffError('not_ready')
       }
       const current = await this.options.delivery.getForLaunch(call, deliveryId)
       if (!isDeepStrictEqual(current, bundle)) throw new HandoffError('binding_mismatch')
       if (!packageExists(bundle)) throw new HandoffError('not_ready')
-      assertCurrent()
-      const launch = this.options.plan(adapter.id, bundle.binding.effectiveCwd, adapter.launchIntent(target, bundle, input.locale))
+      const revalidated = await this.options.preflight.validateForLaunch(call, bundle.binding)
+      revalidated.assertCurrent()
+      const launch = this.options.plan(revalidated.adapter.id, bundle.binding.effectiveCwd,
+        revalidated.adapter.launchIntent(revalidated.target, bundle, input.locale))
       signal.throwIfAborted()
       this.options.requireLocal()
       record.attempts.push(attempt)
-      this.options.records.save(key, record, previous === undefined)
+      this.options.records.save(key, record, previous === undefined, this.reclaimable())
       // No await between durable requested and the issuance decision. Cancelling a dispatched action
       // cannot change its outcome; persist the actual observation even if the HTTP client disconnects.
       pending.dispatched = true
@@ -222,8 +230,19 @@ export class LaunchService {
       if (!signal.aborted || deadline.aborted || pending.dispatched) throw error
       const cancelled = result(attempt, 'cancelled')
       record.attempts.push({ ...attempt, ...cancelled })
-      this.options.records.save(key, record, previous === undefined)
+      this.options.records.save(key, record, previous === undefined, this.reclaimable())
       return publicAttempt(cancelled)
+    }
+  }
+
+  private reclaimable(knownReferenced?: ReadonlySet<string>) {
+    const references = knownReferenced ? () => knownReferenced : this.options.referencedDeliveryIds
+    if (!references) return undefined
+    let referenced: ReadonlySet<string> | undefined
+    return (record: LaunchRecord) => {
+      const key = keyFor(record.ownerId, record.deliveryId)
+      if (this.pending.has(key) || record.attempts.some(attempt => attempt.state === 'requested')) return false
+      return !(referenced ??= references()).has(record.deliveryId)
     }
   }
 

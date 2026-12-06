@@ -1603,7 +1603,7 @@ export interface paths {
         put?: never;
         /**
          * Generate an Experience Candidate
-         * @description Use the configured model and caller-selected exact evidence; persist only a schema-valid pending Candidate. Generate a proposed PowerContext Experience from exact evidence only when the user requests generation. The result is a candidate for human review, not an approved, published, or executable artifact. Inspect and report its actual status; never approve it automatically.
+         * @description Generate an Experience Candidate from caller-selected exact evidence when the user requests generation. Report its actual status. The Scope's automatic approval policy may publish a new Experience. A pending Candidate requires explicit review.
          */
         post: operations["generate_experience"];
         delete?: never;
@@ -1663,7 +1663,7 @@ export interface paths {
         put?: never;
         /**
          * Generate a managed Skill Candidate
-         * @description Use the configured model with an explicit provenance shape; persist only a schema-valid pending Candidate. Generate a proposed PowerContext Skill from exact evidence only when requested. The returned candidate requires human review; generation does not approve, install, publish, or execute the Skill. Report the actual candidate status and preserve the current host approval boundary.
+         * @description Generate a Skill Candidate from exact evidence when requested. Report its actual status. The Scope's automatic approval policy may publish a new Skill derived from Experience. A pending Candidate requires explicit review. Export, installation and execution remain explicit operations.
          */
         post: operations["generate_skill"];
         delete?: never;
@@ -2368,7 +2368,7 @@ export interface paths {
         get: operations["get_artifact"];
         /**
          * Replace the current Artifact head
-         * @description Commit a complete next revision when If-Match identifies the current head. Replacing a Prompt requires current scope.admin authority, including switching to Auto and restoring an earlier revision. Artifact ownership does not authorize Prompt replacement after Scope role revocation. Topic Memory replacement also requires scope.admin and preserves independently versioned tags. Complete title, summary, and detail text replaces the head without semantic generation. Profile replacement uses the same conditional write. To roll back Profile, Prompt, Experience, Skill, Handoff, or Topic Memory, set restored_from_revision and reason. The server checks that the submitted canonical content matches that revision and differs from the current head, then commits a new revision. Atomic Memory replacement rejects both fields; restore Atomic Memory through its restoration flow. Plugin families accept their own content unchanged; the plugin's next invocation sees the new revision.
+         * @description Commit a complete next revision when If-Match identifies the current head. Replacing merged or retired Atomic Memory returns 409 invalid_memory_state even when If-Match matches the current content revision. Replacing a Prompt requires current scope.admin authority, including switching to Auto and restoring an earlier revision. Artifact ownership does not authorize Prompt replacement after Scope role revocation. Topic Memory replacement also requires scope.admin and preserves independently versioned tags. Complete title, summary, and detail text replaces the head without semantic generation. Profile replacement uses the same conditional write. To roll back Profile, Prompt, Experience, Skill, Handoff, or Topic Memory, set restored_from_revision and reason. The server checks that the submitted canonical content matches that revision and differs from the current head, then commits a new revision. Atomic Memory replacement rejects both fields; restore Atomic Memory through its restoration flow. Plugin families accept their own content unchanged; the plugin's next invocation sees the new revision.
          */
         put: operations["replace_artifact"];
         post?: never;
@@ -3426,6 +3426,8 @@ export interface components {
             next_cursor?: string | null;
         };
         Candidate: {
+            /** @description Identity that automatically approved this version under its Scope and family configuration. */
+            auto_approved_by?: string | null;
             audit?: components["schemas"]["CandidateAudit"];
             /** @description Current Principal permissions in enforced mode; advisory and checked again on mutation. */
             permissions?: components["schemas"]["CandidatePermissions"];
@@ -5685,7 +5687,7 @@ export interface components {
             reason?: string | null;
         };
         /** @enum {string} */
-        GeneratedCandidateStatus: "pending" | "no_op";
+        GeneratedCandidateStatus: "pending" | "approved" | "no_op";
         GeneratedCandidateResponse: {
             status: components["schemas"]["GeneratedCandidateStatus"];
             candidate: components["schemas"]["Candidate"];
@@ -9569,7 +9571,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description A pending Candidate or an explicit semantic no-op. */
+            /** @description A pending or automatically approved Candidate, or an explicit semantic no-op. */
             200: {
                 headers: {
                     "X-PowerContext-Request-ID": components["headers"]["RequestId"];
@@ -9662,7 +9664,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description A pending Candidate or an explicit semantic no-op. */
+            /** @description A pending or automatically approved Candidate, or an explicit semantic no-op. */
             200: {
                 headers: {
                     "X-PowerContext-Request-ID": components["headers"]["RequestId"];
@@ -10891,6 +10893,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
             412: components["responses"]["PreconditionFailed"];
             422: components["responses"]["InvalidRequest"];
             428: components["responses"]["PreconditionRequired"];

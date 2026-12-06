@@ -27,6 +27,10 @@ import { registerMcp, registerMcpPolicy, type McpScopeResolutionRequest } from '
 import { loadPeer } from './peers.ts'
 import { runRecallPreStep, type PromptMessage } from './recall.ts'
 import { formatScopeRouting, resolveScopeId } from './scope.ts'
+import {
+  createGatewaySessions, GATEWAY_PROVIDER, registerGatewayRoute, removeGatewayRoute,
+  type GatewayAgent, type GatewaySessions,
+} from './gateway-route.ts'
 import { registerGuidance } from './guidance.ts'
 import { requireService } from './dsh-service.ts'
 import { RuntimeStatus } from './status.ts'
@@ -81,6 +85,7 @@ function createRuntime(ctx: Context, config: PluginConfig): PluginRuntime {
     client,
     config: resolved,
     resolveScope: (cwd, signal, allowDefault) => resolveScopeId(client, cwd, resolved.scopeId, signal, allowDefault),
+    removeGatewayRoute: () => removeGatewayRoute(ctx as unknown as { get: (name: string) => unknown }),
     log: (event) => {
       const line = JSON.stringify({ component: 'powercontext.dsh', ...event })
       const quiet = event.outcome === 'ready' || event.outcome === 'ok' || event.outcome === 'empty'
@@ -96,6 +101,7 @@ function createSessionScopeResolver(runtime: PluginRuntime): {
   forPreStep: SessionScopeResolver
   forTool: SessionScopeResolver
   current: (sessionId: string, cwd: string | undefined) => string | undefined
+  forSession: (sessionId: string) => string | undefined
 } {
   const cache = new Map<string, { cwd?: string; scopeId: string }>()
   const keyFor = (sessionId: string | undefined, cwd: string | undefined) => (
@@ -119,6 +125,8 @@ function createSessionScopeResolver(runtime: PluginRuntime): {
       const cached = cache.get(keyFor(sessionId, cwd))
       return cached && cached.cwd === cwd ? cached.scopeId : undefined
     },
+    // A model request names its session but not its directory; the pre-step of the same step resolved for it.
+    forSession: sessionId => cache.get(keyFor(sessionId, undefined))?.scopeId,
   }
 }
 
@@ -164,13 +172,26 @@ function registerRecall(
   runtime: PluginRuntime,
   createUserMessage: CreateUserMessage,
   resolveSessionScope: SessionScopeResolver,
+  sessions: GatewaySessions | undefined,
 ): void {
+  if (sessions) {
+    // DSH resolves a step's tool set before its pre-step, so a new Agent is switched when it is created.
+    ctx.on('agent/created', ((payload: {
+      agent: GatewayAgent & { model?: { current(): { provider?: string } | undefined } }
+    }) => {
+      sessions.update(payload.agent, payload.agent.model?.current()?.provider === GATEWAY_PROVIDER)
+    }) as never)
+  }
   ctx.on('agent/pre-step', (async (payload: {
-    agent: { session: { header: { id: string; cwd?: string } } }
+    agent: { session: { header: { id: string; cwd?: string } } } & GatewayAgent
     messages: PromptMessage[]
     turn: number
     signal: AbortSignal
+    modelSelection?: { provider?: string }
   }, next: () => Promise<{ kind: string; messages?: unknown[] }>) => {
+    // The model is selected per step, so one session can move between the gateway route and a direct provider.
+    const onGateway = sessions !== undefined && payload.modelSelection?.provider === GATEWAY_PROVIDER
+    sessions?.update(payload.agent, onGateway)
     return runRecallPreStep({
       messages: payload.messages,
       next,
@@ -179,7 +200,8 @@ function registerRecall(
       turnId: String(payload.turn),
       signal: payload.signal,
       client: runtime.client,
-      config: runtime.config,
+      // The Scope is still resolved: the gateway is told which Scope the session uses.
+      config: onGateway ? { ...runtime.config, promptRecall: false, capturePrompts: false } : runtime.config,
       resolveScope: (cwd, signal) => resolveSessionScope({
         sessionId: payload.agent.session.header.id,
         cwd,
@@ -208,28 +230,48 @@ function registerRecall(
 /** The gateway prepares once per user message and captures turns per conversation named by this header. */
 const CONVERSATION_HEADER = 'X-PowerContext-Conversation-ID'
 // The gateway accepts 1-256 visible ASCII characters and ignores anything else.
-const CONVERSATION_ID = /^[\x21-\x7e]{1,256}$/
+const HEADER_VALUE = /^[\x21-\x7e]{1,256}$/
 /** With the value `internal`, the gateway neither prepares, injects nor captures the request as a turn. */
 const TURN_HEADER = 'X-PowerContext-Turn'
+
+/** The Scope in which the gateway recalls and captures the request; without it the gateway uses its own default. */
+const SCOPE_HEADER = 'X-PowerContext-Scope-ID'
 
 /**
  * Name the gateway conversation on each model request of a session's agent loop. DSH marks its other model
  * requests, such as compaction, session titles and auto review, with a `purpose`; they are not turns of the
  * conversation, so they are marked internal instead. The hook is synchronous and must not throw.
+ *
+ * A request on the plugin's gateway route also names the Scope that the step's pre-step resolved. When that
+ * resolution failed or found no Scope, the request is marked internal: the gateway forwards it without memory
+ * rather than recalling from, or capturing into, its own default Scope.
  */
-function registerGatewayHeaders(ctx: Context): void {
+function registerGatewayHeaders(ctx: Context, options: {
+  everyProvider: boolean
+  routeScope?: (sessionId: string) => string | undefined
+}): void {
   ctx.on('llm-pi-ai/request-headers', ((
-    request: { sessionId?: unknown; purpose?: unknown },
+    request: { sessionId?: unknown; purpose?: unknown; provider?: unknown },
     _headers: Headers,
     next: () => Headers,
   ) => {
     const result = next()
-    const conversation = request.sessionId
+    const onRoute = options.routeScope !== undefined && request.provider === GATEWAY_PROVIDER
+    if (!options.everyProvider && !onRoute) return result
     if (request.purpose !== undefined) {
       result.set(TURN_HEADER, 'internal')
-    } else if (typeof conversation === 'string' && CONVERSATION_ID.test(conversation)) {
-      result.set(CONVERSATION_HEADER, conversation)
+      return result
     }
+    const conversation = typeof request.sessionId === 'string' ? request.sessionId : undefined
+    if (onRoute) {
+      const scopeId = conversation === undefined ? undefined : options.routeScope?.(conversation)
+      if (!scopeId || !HEADER_VALUE.test(scopeId)) {
+        result.set(TURN_HEADER, 'internal')
+        return result
+      }
+      result.set(SCOPE_HEADER, scopeId)
+    }
+    if (conversation !== undefined && HEADER_VALUE.test(conversation)) result.set(CONVERSATION_HEADER, conversation)
     return result
   }) as never)
 }
@@ -254,18 +296,28 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   const sessionScope = createSessionScopeResolver(runtime)
   registerMcpPolicy(ctx, sessionScope.forTool, runtime.config.authorization)
   registerSkill(ctx)
-  registerGuidance(ctx)
-  registerRecall(ctx, runtime, llmMod.createUserMessage, sessionScope.forPreStep)
-  // Prompt recall is off when the gateway injects context. Only then are the gateway headers sent, so a
-  // provider that DSH calls directly while recall is on does not receive them, and only then does the Scope
-  // routing move from the step's messages to the runtime context.
+  const route = runtime.config.gateway
+  const sessions = route
+    ? createGatewaySessions(execute => (
+        ctx as unknown as { effect(execute: () => () => void): () => unknown }
+      ).effect(execute))
+    : undefined
+  registerGuidance(ctx, route ? GATEWAY_PROVIDER : undefined)
+  registerRecall(ctx, runtime, llmMod.createUserMessage, sessionScope.forPreStep, sessions)
+  // With prompt recall off, every provider is taken to be a gateway: the gateway headers go to all of them and
+  // the Scope routing moves from the step's messages to the runtime context. With recall on, a provider that DSH
+  // calls directly must not receive the headers, so they go only to the plugin's own gateway route.
+  const routeScope = route ? sessionScope.forSession : undefined
   if (!runtime.config.promptRecall) {
-    registerGatewayHeaders(ctx)
+    registerGatewayHeaders(ctx, { everyProvider: true, routeScope })
     registerScopeRoutingContext(ctx, sessionScope.current)
+  } else if (route) {
+    registerGatewayHeaders(ctx, { everyProvider: false, routeScope })
   }
+  if (route) registerGatewayRoute(ctx, route, runtime.log)
   registerCommands(ctx, runtime)
   // Its content carries a prepared-context block, which a gateway rejects unless the gateway injected it.
-  if (runtime.config.promptRecall) registerCompanionMemory(ctx, runtime)
+  if (runtime.config.promptRecall) registerCompanionMemory(ctx, runtime, sessions?.onGateway)
   registerStatusBridge(ctx, runtime)
   registerUpdateBridge(ctx, runtime)
   registerHandoffBridge(ctx, runtime)

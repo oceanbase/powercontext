@@ -487,6 +487,29 @@ logging.getLogger("powercontext.server.app").warning(
 
 
 @pytest.mark.parametrize("log_format", ["json", "console"])
+def test_dashboard_read_clock_bounds_survive_configured_logging(log_format) -> None:
+    fields = {
+        "event": "dashboard.processing.failed",
+        "reason": "deadline_expired",
+        "read_started_monotonic": 100.25,
+        "read_finished_monotonic": 103.5,
+    }
+    script = f"""
+import logging
+from powercontext.server.logging import configure_server_logging
+from powercontext.server.settings import ServerLoggingConfig
+configure_server_logging(ServerLoggingConfig(format={log_format!r}))
+logging.getLogger("powercontext.server.dashboard").warning("Dashboard processing inspection failed", extra={fields!r})
+"""
+    result = subprocess.run([sys.executable, "-c", script], check=True, capture_output=True, text=True, timeout=120)
+    if log_format == "json":
+        assert fields.items() <= json.loads(result.stdout).items()
+    else:
+        for field, value in fields.items():
+            assert f" {field}={json.dumps(value)}" in result.stdout
+
+
+@pytest.mark.parametrize("log_format", ["json", "console"])
 def test_receipt_correlation_is_visible_without_query_or_content(log_format) -> None:
     script = f"""
 import logging
