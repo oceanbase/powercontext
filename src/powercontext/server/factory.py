@@ -54,6 +54,7 @@ from powercontext.builtin.authz.owner_recovery import (
     owner_write_access,
 )
 from powercontext.builtin.authz.repository import RelationalAccessRepository
+from powercontext.builtin.authz.worker import WorkerSecurity
 from powercontext.builtin.dream.generation import DreamGenerator
 from powercontext.builtin.inference import EmbeddingModel
 from powercontext.builtin.persistence.records import RelationalRecordService
@@ -304,6 +305,16 @@ def create_server_app(  # noqa: C901
                     provider_observer=None if metrics is None else metrics.observe_provider,
                     worker_provider_observer=None if metrics is None else metrics.observe_worker_provider,
                     processing_observer=None if metrics is None else metrics.observe_processing,
+                    auto_approval_security=WorkerSecurity(
+                        active_access_control,
+                        _scheduled_principal(
+                            resolved, legacy_static_principal=static_principal if legacy_static_admin else None
+                        ),
+                    )
+                    if active_access_control is not None
+                    and resolved.access.mode == "enforced"
+                    and (config.runtime.experience_auto_approve_scopes or config.runtime.skill_auto_approve_scopes)
+                    else None,
                     worker_security=worker_security,
                     worker_initializer=logging_bootstrap,
                     worker_entrypoint_wrapper=WorkerTracing(
@@ -628,7 +639,7 @@ def _scheduled_profile_runner(settings, access, *, enabled, legacy_static_princi
 
         async def on_commit(connection, artifact, candidate):
             bound = owner_write_access(access, connection)
-            if artifact is not None and await access.for_read(connection).artifact_owner(resource) is None:
+            if artifact is not None and await bound.artifact_owner(resource) is None:
                 await bound.establish_artifact_owner(
                     resource,
                     principal,
