@@ -675,10 +675,11 @@ DSH 会把这些请求头发给处理该请求的任何 provider，包括它直�
 关闭召回后，插件会把它为会话 workspace 解析的 Scope（即 `/pc` 打印的 Scope）作为 `X-PowerContext-Scope-ID`，
 发送到这个 provider 的每个请求上，压缩、会话标题和 auto review 请求也包括在内。
 gateway 随后在这个 Scope 而不是 `PC_GATEWAY_DEFAULT_SCOPE` 中准备和采集各轮，Core 也在这个 Scope 中检查每个请求。
-发给其他 provider 的请求不带 Scope 请求头。插件在每条提示词的第一个模型请求之前解析一次 Scope，
+发给其他 provider 的请求不带 Scope 请求头，[模型路由](#按会话选择-gateway模型路由)上的请求除外。
+插件在每条提示词的第一个模型请求之前解析一次 Scope，
 因此 binding 改变后，从下一条提示词起生效。
 这条提示词的每个请求都使用这次的结果，即使 MCP 工具调用在这条提示词中再次解析了 Scope。
-未设置这个变量时，请求不带 Scope 请求头，gateway 使用 `PC_GATEWAY_DEFAULT_SCOPE`。
+未设置这个变量、也没有配置模型路由时，请求不带 Scope 请求头，gateway 使用 `PC_GATEWAY_DEFAULT_SCOPE`。
 
 会话最近一条提示词没有解析出 Scope、解析出的 Scope 的 ID 无法由请求头携带（早期版本的 Scope 可能如此），
 或请求无法与已解析的提示词对应（请求没有会话 ID，或它所在会话还没有提示词解析过 Scope）时，
@@ -739,10 +740,14 @@ profile 中这条路由已有的模型上限会保留，除非上述配置为同
 | [只读桌宠记忆服务](#只读桌宠记忆服务) | 对该会话返回 `unavailable` | 不变 |
 | gateway 请求头 | 发送 | 不发送 |
 
-在这条路由上，插件把为会话解析出的 Scope 放在 `X-PowerContext-Scope-ID` 中发送，
-gateway 因此在与 `/pc` 命令相同的 Scope 中准备和采集，而不是使用 `PC_GATEWAY_DEFAULT_SCOPE`。
-Scope 解析失败、超时或没有结果时，插件为该请求发送 `X-PowerContext-Turn: internal`：
-gateway 只转发请求，这一轮不使用记忆，也不会落入 gateway 的默认 Scope。
+这条路由上的请求遵循与 `POWERCONTEXT_DSH_GATEWAY_PROVIDER` 所指 provider 相同的 Scope 规则，
+见[关闭插件的提示词召回和采集](#关闭插件的提示词召回和采集)。
+每个请求（压缩、会话标题和 auto review 请求也包括在内）都以 `X-PowerContext-Scope-ID` 携带会话最近一条提示词解析出的 Scope，
+即 `/pc` 打印的 Scope，gateway 因此在与 `/pc` 命令相同的 Scope 中准备和采集，而不是使用 `PC_GATEWAY_DEFAULT_SCOPE`。
+插件在这条路由上仍会在每条提示词的前置步骤中解析 Scope，只是关闭了自己的召回和采集。
+解析失败、超时、没有结果，或解析出的 Scope 的 ID 无法由请求头携带时，
+请求带 `X-PowerContext-Turn: internal`，不带 Scope 请求头和会话请求头：
+gateway 只转发请求，这一轮不使用记忆，也不会被采集，Core 在 `PC_GATEWAY_DEFAULT_SCOPE` 中检查它。
 
 已知限制：
 
@@ -763,12 +768,19 @@ gateway 只转发请求，这一轮不使用记忆，也不会落入 gateway 的
 - Core 启用鉴权时，把 `PC_GATEWAY_CORE_TOKEN` 设为经过认证的服务身份。
   请在 `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID`（默认 `powercontext`）对应的 Server 资源上授予它 `server.observer`，
   并在 `PC_GATEWAY_DEFAULT_SCOPE` 以及每个通过 `X-PowerContext-Scope-ID` 选择的 Scope 上授予 `scope.contributor`（包含 `scope.read`）。
-  设置 `POWERCONTEXT_DSH_GATEWAY_PROVIDER` 后，这些 Scope 就是插件发送的各个 workspace Scope。
+  使用模型路由或设置 `POWERCONTEXT_DSH_GATEWAY_PROVIDER` 时，这些 Scope 就是插件发送的各个 workspace Scope。
   gateway 会采集各轮，因此请使用 `scope.contributor` 而不是 `scope.viewer`。
   见[网关认证边界](../operate/deploy-server.md#网关认证边界)。
 - `PC_GATEWAY_SEDIMENT=on`，让 gateway 把每个完成的轮次采集为 Source。
 - `PC_GATEWAY_DEFAULT_SCOPE` 设为不带 Scope 请求头的请求所用的 Scope。
-  未设置 `POWERCONTEXT_DSH_GATEWAY_PROVIDER` 时，把它设为插件为该 workspace 解析的 Scope，`/pc` 会打印这个 Scope。
+  没有模型路由、也未设置 `POWERCONTEXT_DSH_GATEWAY_PROVIDER` 时，把它设为插件为该 workspace 解析的 Scope，
+  `/pc` 会打印这个 Scope。
+
+模型路由上的请求，以及发给 `POWERCONTEXT_DSH_GATEWAY_PROVIDER` 所指 provider 的请求，携带其提示词解析出的 Scope。
+提示词没有可用的 Scope 时，这些请求改带 `X-PowerContext-Turn: internal`：
+gateway 既不为它们准备上下文，也不采集它们，Core 在 `PC_GATEWAY_DEFAULT_SCOPE` 中检查它们。
+两者都没有配置时，请求都不带 Scope 请求头，
+gateway 因此在 `PC_GATEWAY_DEFAULT_SCOPE` 中准备和采集所有会话，而不是在插件为各个 workspace 解析的 Scope 中。
 
 gateway 密钥不限制请求选择哪个 Scope：任何能调用 gateway 的客户端，
 都能选择 gateway 的 Core 凭据可访问的任何 Scope。见[Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。
@@ -834,7 +846,7 @@ powercontext setup dsh --remove --profile desktop
 | `POWERCONTEXT_DSH_SCOPE_ID` | 未设置 | 在 workspace binding 和 Server 默认值之前显式选择已有 Scope |
 | `POWERCONTEXT_DSH_AUTHORIZATION` | 未设置 | MCP 与生命周期 HTTP 请求使用的完整 `Bearer <token>` header |
 | `POWERCONTEXT_DSH_PROMPT_RECALL` | `true` | 每次模型调用前准备并添加上下文，并提供桌宠记忆服务；`false` 把提示词时上下文交给 gateway，并发送 gateway 会话请求头和 internal 轮次请求头 |
-| `POWERCONTEXT_DSH_GATEWAY_PROVIDER` | 未设置 | 经由 gateway 的 `llm-pi-ai` provider；关闭提示词召回时，只有它的请求以 `X-PowerContext-Scope-ID` 携带提示词的 Scope，提示词没有可用的 Scope 时带 `X-PowerContext-Turn: internal` |
+| `POWERCONTEXT_DSH_GATEWAY_PROVIDER` | 未设置 | 经由 gateway 的 `llm-pi-ai` provider；关闭提示词召回时，它的请求与模型路由上的请求一样，以 `X-PowerContext-Scope-ID` 携带提示词的 Scope，提示词没有可用的 Scope 时带 `X-PowerContext-Turn: internal`；发给其他 provider 的请求不带 Scope 请求头 |
 | `POWERCONTEXT_DSH_CAPTURE_PROMPTS` | `true` | 把用户提示词采集为 Source 证据 |
 | `POWERCONTEXT_DSH_GATEWAY_URL` | 未设置 | gateway 的 API 根地址；设置后插件登记 `powercontext-gateway` [模型路由](#按会话选择-gateway模型路由) |
 | `POWERCONTEXT_DSH_GATEWAY_MODELS` | 未设置 | 路由提供的模型：用逗号分隔的模型名，或带 `contextWindow`、`maxTokens` 的 JSON 数组 |

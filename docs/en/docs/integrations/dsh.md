@@ -780,10 +780,11 @@ provider sets `cacheRetention: "none"`.
 `providers`. While recall is off, the plugin sends the Scope it resolves for the session's workspace, the one `/pc`
 prints, as `X-PowerContext-Scope-ID` on every request to that provider, compaction, session-title, and auto-review
 requests included. The gateway then prepares and captures turns in that Scope instead of `PC_GATEWAY_DEFAULT_SCOPE`,
-and Core checks each request in it. Requests to any other provider carry no Scope header. The plugin resolves the
-Scope once per prompt, before the prompt's first model request, so a changed binding applies from the next prompt.
-Every request of the prompt uses that result, even when an MCP tool call resolves the Scope again later in the prompt.
-While the variable is unset, requests carry no Scope header, and the gateway uses `PC_GATEWAY_DEFAULT_SCOPE`.
+and Core checks each request in it. Requests to any other provider carry no Scope header, except requests on the
+[model route](#choose-the-gateway-per-session-the-model-route). The plugin resolves the Scope once per prompt, before
+the prompt's first model request, so a changed binding applies from the next prompt. Every request of the prompt uses
+that result, even when an MCP tool call resolves the Scope again later in the prompt. While the variable is unset and
+no model route is configured, requests carry no Scope header, and the gateway uses `PC_GATEWAY_DEFAULT_SCOPE`.
 
 The plugin sends a request to the gateway provider with `X-PowerContext-Turn: internal` and no Scope or conversation
 header when the session's latest prompt resolved no Scope, when it resolved a Scope whose ID the header cannot carry,
@@ -853,10 +854,16 @@ The plugin decides its behavior from the model selected for each step:
 | [Read-only companion memory service](#read-only-companion-memory-service) | `unavailable` for that session | Unchanged |
 | Gateway headers | Sent | Not sent |
 
-On this route the plugin sends the Scope it resolved for the session in `X-PowerContext-Scope-ID`, so the gateway
-prepares and captures in the same Scope as the `/pc` commands instead of `PC_GATEWAY_DEFAULT_SCOPE`. When Scope
-resolution fails, times out, or finds nothing, the plugin sends `X-PowerContext-Turn: internal` for that request:
-the gateway only forwards it, the turn uses no memory, and nothing reaches the gateway's default Scope.
+Requests on this route follow the same Scope rules as requests to the provider that
+`POWERCONTEXT_DSH_GATEWAY_PROVIDER` names, described in
+[Turn the plugin's prompt recall and capture off](#turn-the-plugins-prompt-recall-and-capture-off). Each request,
+compaction, session-title, and auto-review requests included, carries the Scope that the session's latest prompt
+resolved, the one `/pc` prints, as `X-PowerContext-Scope-ID`, so the gateway prepares and captures in the same Scope as
+the `/pc` commands instead of `PC_GATEWAY_DEFAULT_SCOPE`. The plugin still resolves the Scope in each prompt's pre-step
+on the route, with its own recall and capture off. When that resolution fails, times out, finds nothing, or returns a
+Scope whose ID the header cannot carry, the request carries `X-PowerContext-Turn: internal` and no Scope or
+conversation header: the gateway only forwards it, the turn uses no memory and is not captured, and Core checks it in
+`PC_GATEWAY_DEFAULT_SCOPE`.
 
 Known limits:
 
@@ -881,13 +888,20 @@ default. Set:
 - When Core enforces authentication, `PC_GATEWAY_CORE_TOKEN` to an authenticated service identity. Grant it
   `server.observer` on the Server resource for `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID` (default `powercontext`),
   and `scope.contributor` (which includes `scope.read`) on `PC_GATEWAY_DEFAULT_SCOPE` and on every Scope that requests
-  select with `X-PowerContext-Scope-ID`. With `POWERCONTEXT_DSH_GATEWAY_PROVIDER` set, those are the workspace Scopes
-  that the plugin sends. Because the gateway captures turns, use `scope.contributor` rather than `scope.viewer`. See
+  select with `X-PowerContext-Scope-ID`. With the model route or `POWERCONTEXT_DSH_GATEWAY_PROVIDER`, those are the
+  workspace Scopes that the plugin sends. Because the gateway captures turns, use `scope.contributor` rather than
+  `scope.viewer`. See
   [Gateway authentication boundaries](../operate/deploy-server.md#gateway-authentication-boundaries).
 - `PC_GATEWAY_SEDIMENT=on`, so that the gateway captures each completed turn as a Source.
-- `PC_GATEWAY_DEFAULT_SCOPE` to the Scope for requests that carry no Scope header. With
+- `PC_GATEWAY_DEFAULT_SCOPE` to the Scope for requests that carry no Scope header. Without the model route and with
   `POWERCONTEXT_DSH_GATEWAY_PROVIDER` unset, set it to the Scope this plugin resolves for the workspace, which `/pc`
   prints.
+
+Requests on the model route and requests to the provider that `POWERCONTEXT_DSH_GATEWAY_PROVIDER` names carry the
+Scope that their prompt resolved. When the prompt has no usable Scope, they carry `X-PowerContext-Turn: internal`
+instead: the gateway neither prepares nor captures them, and Core checks them in `PC_GATEWAY_DEFAULT_SCOPE`. When
+neither is configured, no request carries a Scope header, so the gateway prepares and captures every conversation in
+`PC_GATEWAY_DEFAULT_SCOPE`, not in the Scope this plugin resolves for each workspace.
 
 The gateway key does not limit which Scope a request selects: any client that can call the gateway can select any
 Scope that the gateway's Core credential can access; see
@@ -956,7 +970,7 @@ with `--dsh-command /path/to/Desktop/resources/runtime/cli/bin/dsh` (`dsh.cmd` o
 | `POWERCONTEXT_DSH_SCOPE_ID` | unset | Explicit existing Scope before workspace binding and Server default |
 | `POWERCONTEXT_DSH_AUTHORIZATION` | unset | Complete `Bearer <token>` header for MCP and lifecycle HTTP requests |
 | `POWERCONTEXT_DSH_PROMPT_RECALL` | `true` | Prepare and add context before each model step and provide the companion memory service; `false` leaves prompt-time context to the gateway and sends the gateway conversation and internal-turn headers |
-| `POWERCONTEXT_DSH_GATEWAY_PROVIDER` | unset | `llm-pi-ai` provider that routes through the gateway; while prompt recall is off, only its requests carry the prompt's Scope as `X-PowerContext-Scope-ID`, or `X-PowerContext-Turn: internal` when the prompt has no usable Scope |
+| `POWERCONTEXT_DSH_GATEWAY_PROVIDER` | unset | `llm-pi-ai` provider that routes through the gateway; while prompt recall is off, its requests, like those on the model route, carry the prompt's Scope as `X-PowerContext-Scope-ID`, or `X-PowerContext-Turn: internal` when the prompt has no usable Scope; requests to other providers carry no Scope header |
 | `POWERCONTEXT_DSH_CAPTURE_PROMPTS` | `true` | Capture user prompts as Source evidence |
 | `POWERCONTEXT_DSH_GATEWAY_URL` | unset | The gateway's API root; when set, the plugin registers the `powercontext-gateway` [model route](#choose-the-gateway-per-session-the-model-route) |
 | `POWERCONTEXT_DSH_GATEWAY_MODELS` | unset | Models the route offers: names separated by commas, or a JSON array with `contextWindow` and `maxTokens` |
