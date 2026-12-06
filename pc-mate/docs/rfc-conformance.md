@@ -11,23 +11,23 @@ says so. Platform behavior that was not exercised is labeled unverified rather t
 
 - `pc-mate/` is a repository-root Rust sub-program with its own `Cargo.toml`; it is not an
   `integrations/` entry and does not depend on the Python package.
-- Evidence reads are read-only: one public PowerContext Scope through
-  `POST /v1/context/prepare`, GitHub issue reads through the public API, and no GitHub issue,
-  comment, label or PR write.
+- Evidence comes from the public PowerContext Scope through `POST /v1/context/prepare`
+  and from GitHub through the REST API.
 - pc-mate's own memory lives in PowerContext, not in a local file: lessons are written with
   `POST /v1/memory/remember` (`kind: lesson`) and read back with `POST /v1/memory/search` in
   `powercontext.memoryScopeId`. The local keynotes file is only the offline fallback for an
   installation without PowerContext.
-- M2 adds GitHub writes through a per-repository GitHub App installation token, only after a
+- GitHub issue and comment writes use a per-repository GitHub App installation token after a
   configured maintainer approves the exact stored text at the current case version.
 - PC content writes outside pc-mate's own lesson memory, private Memory, group-message Source
-  capture, knowledge ingestion and publishing to GitHub remain out of scope.
+  capture and knowledge ingestion remain out of scope.
 - The implementation stage runs the agent with write access inside a per-case Git worktree
   (`stateDir/work/<case>`), never in the shared checkout. The controller commits the result on a
   local branch and, when `operator.push` is on, pushes that branch to `git.remote` before the
-  worktree is removed. Opening a pull request and merging stay with a person.
+  worktree is removed. `github.pullRequest.enabled` authorizes opening a pull request for
+  the pushed branch and running the review loop. People control merging.
 - The pipeline is a supervisor over an agent. The supervisor decides what should happen; the agent
-  does it. The first step of the assessment is still pc-mate's own four-way intent analysis.
+  does it. The first step classifies the message using `triage.intents`.
 
 ## Enforced by code
 
@@ -53,7 +53,14 @@ says so. Platform behavior that was not exercised is labeled unverified rather t
 | The outcome file is checked, not trusted | `run_result::read` refuses a file that is not a JSON object or does not match the schema; a run that wrote no file falls back to its own words | `an_outcome_names_what_was_done_and_how_it_was_checked`, `a_file_that_is_not_an_outcome_is_refused`, `a_run_that_wrote_nothing_falls_back_to_its_own_words` |
 | An accepted request is acknowledged where it was asked | `Supervisor::outcome_of` returns the acknowledgement with the acceptance, and the pipeline addresses it to the conversation the request came from | `the_acknowledgement_of_an_accepted_request_goes_to_the_conversation_it_came_from` |
 | An assessment that could not run answers nobody | a failed assessment becomes `Unavailable` and is logged; it is not turned into a reply | `a_failed_assessment_answers_nobody` |
-| A category the installation does not act on has no side effect | the assessment stops at `Ignore` for a category outside `triage.categories`, and nothing is queued | `a_category_outside_the_configured_set_has_no_side_effects` |
+| Unhandled intents end triage | `other` and custom intent names follow the ignore path | `a_category_outside_the_configured_set_has_no_side_effects` |
+| The intent vocabulary is configuration | `triage.intents` names the categories the prompt offers, and a name this build cannot act on is answered like `other` | `an_intent_the_build_does_not_know_is_answered_like_other`, `a_configured_intent_the_build_does_not_handle_still_names_itself`, `the_prompt_offers_the_configured_intents` |
+| A finished implementation opens a pull request and invites reviewers | `github.pullRequest.enabled` with a named submitter opens a pull request for the pushed branch and invites the accounts in `github.pullRequest.reviewers`. Each invitation names an account other than the submitter | `a_finished_implementation_opens_a_pull_request_and_asks_the_reviewer`, `the_pull_request_settings_have_to_name_accounts_that_can_act` |
+| A review that asks for changes runs the implementation again | the findings of a `changes_requested` review go into the next implementation prompt, until the round budget is spent | `a_review_that_asks_for_changes_runs_the_implementation_again`, `the_prompt_carries_the_findings_of_the_review`, `an_approved_review_answers_the_requester` |
+| Pull request polling ends on a terminal result | the supervisor polls on `github.pullRequest.reviewPollSeconds` and stops on approval, closure, merge, or the review deadline. Polling also runs with an empty invitation list | `a_pull_request_whose_review_is_read_waits_for_the_next_poll`, `terminal_pull_request_states_stop_polling_and_finish_the_work_item`, `an_empty_reviewer_list_still_polls_for_unsolicited_reviews` |
+| Current reviews drive another round | pc-mate verifies feedback from uninvited reviewers in a detached read-only worktree before using it to start implementation. A successful poll clears withdrawn findings. A push after approval requests review again for the same PR | `only_verified_community_feedback_starts_an_implementation_round`, `dismissed_findings_do_not_appear_in_the_timeout_notice`, `a_push_after_approval_restarts_review_on_the_same_pull_request` |
+| Verification has a per-PR budget and uses the reviewed commit | pc-mate stores up to three verification attempts alongside the PR state. It reuses verdicts for the same commit and feedback and fetches the source branch when Git lacks the reviewed commit | `community_verification_spends_a_persisted_budget_and_uses_prior_verdicts`, `review_snapshot_fetches_a_commit_present_only_on_the_remote` |
+| Resolved inline discussion stays resolved | pc-mate reads GitHub review threads and excludes the comments and replies in threads marked resolved | `resolved_inline_threads_do_not_block_approval` |
 | A flattened group event still requires an explicit address | `parse_event` accepts a group message only when a structured mention matches the bot id/app id, or when the transport sent no structured mention at all, `feishu.botName` is set, and the rendered text holds an exact `@<botName>` mention; a name that continues into another word (`@ClawBotHelper`) is not a mention, and a structured mention of another user wins over the display name, so RFC 2919 L92 full group ingestion stays excluded | `flattened_group_event_with_display_name_only_is_accepted`, `a_display_name_that_continues_into_another_word_is_not_a_mention`, `a_structured_mention_of_another_user_is_not_a_mention_of_the_bot`, `a_group_mention_without_a_bot_identity_is_ignored` |
 | A typed command is read from the message, not the assembled context | `InboundEvent::message` keeps the latest GitHub comment or the Feishu message; `InboundEvent::command_text` strips a leading bot mention; `App::handle_command` parses only that | `a_command_is_read_from_the_message_not_the_assembled_context`, `a_mention_is_stripped_before_a_strict_command_match` |
 | `observe` refuses commands as well as triage | `App::handle_command` logs and returns before `confirm`/`approve`, so a resolution or an approval changes nothing | `observe_mode_declines_a_typed_approval` |
@@ -67,7 +74,7 @@ says so. Platform behavior that was not exercised is labeled unverified rather t
 | An implementation lesson is remembered in PowerContext | `Supervisor::record_lesson` writes `kind: lesson` through `PowerContextClient::remember` in the memory Scope, with the rule as the single-line description and the work item id as the reason; it does not touch `keynotes.md` when PowerContext is on | `the_memory_write_names_its_scope_kind_and_single_line_description`, `memory_text_is_cut_on_a_character_boundary` |
 | Prompts read operational memory from PowerContext | `Supervisor::memory_summary` searches the memory Scope through `PowerContextClient::search_memory` with the `fts` mode the Server accepts; the triage, answer and implementation prompts render the entries | `the_memory_search_stays_in_the_memory_scope_and_bounds_the_limit` |
 | An empty PowerContext result is explicit evidence absence | the triage prompt tells the model that an empty context is insufficient evidence and that it must not guess | `prepared_evidence_reaches_the_prompt_verbatim`, `an_empty_prepared_context_is_declared_insufficient` |
-| GitHub reads do not need issue write permission | With `writeMode: off`, `GithubSource` reads the public API without a token | `parses_open_issue_payload` |
+| Public GitHub reads do not need issue write permission | With `writeMode: off`, issue polling uses the public API and PR polling uses the configured submitter token | `parses_open_issue_payload`, `public_pr_polling_uses_the_submitter_token_with_issue_writes_off` |
 | M2 writes require a per-repository GitHub App | `GithubConfig` requires `appId`, `installationId` and a private key; `validate_installation` accepts exactly one repository (fetched from `GET /installation/repositories` when the token response omits the list) and requires `issues: write` | `a_minimal_one_repository_token_is_accepted`, `extra_permissions_are_rejected`, `tokens_for_more_than_one_repository_are_rejected`, `a_token_for_another_repository_is_rejected`, `missing_issue_write_is_rejected` |
 | M2 tokens are short-lived | `installation_token` requests a JWT bounded to ten minutes and rejects installation tokens that are expired or live longer than one hour | `a_long_lived_token_is_rejected` |
 | An approval binds the target, text and case version | `PendingAction::token` hashes a canonical envelope of case id, case version, target and content; `approve` rejects a mismatched token or a stale case version; `ready_to_send` recomputes the envelope | `approval_is_bound_to_the_reviewed_content`, `editing_after_approval_invalidates_it`, `the_token_binds_the_target_and_case_version`, `changing_the_target_after_approval_invalidates_it`, `a_stale_case_version_cannot_be_approved` |
@@ -102,9 +109,9 @@ says so. Platform behavior that was not exercised is labeled unverified rather t
 | OpenCode runner | an advertised `agent.kind` that can run read-only | writable manual runs only; every read-only run is refused with an error that names the alternative | the CLI exposes no per-run way to remove `edit`, `write` and `bash`, and an empty config only drops user configuration, not built-in tools |
 | Implementation boundary | Discussion #2922 separates triage from code execution and gives every implementation task its own Git worktree | exactly that: one worktree and branch per case under `stateDir/work`, the agent runs there with write access, the controller commits the result and pushes the branch before the worktree goes away | a shared checkout cannot hold two half-finished implementations, and the push happens before the removal so the work is on the remote before the only copy goes |
 | Who decides what happens | Discussion #2922 has the bot triage and then act | a supervisor decides and an agent acts: the assessment produces an authority, the authority decides what the worker may do, and the worker never decides its own task | the separation is what keeps a permissive model from turning a remark into a change to the repository |
-| The first step of the assessment | Discussion #2922 asks for a four-way intent analysis | kept: `bug_report`, `feature_request`, `question`, `other`, produced by pc-mate's own triage prompt | the project's classifier is the part that was already reviewed and tuned |
+| The first step of the assessment | Discussion #2922 defines four default intents | `triage.intents` defaults to `bug_report`, `feature_request`, `question` and `other` | configured intents without a handler follow the `other` path |
 | The report protocol | Discussion #2922 asks for a plan and a report | the read stage answers in prose; the write stage reports in `.pc-mate/outcome.json` | prose is what a person reads; a file is what a controller can check, and the read stage has no file to write |
-| Publishing | "Out of scope by the discussion" lists push, pull request and merge | the branch is pushed automatically; opening a pull request and merging stay manual | the push is what makes removing the worktree safe, and the branch is the one thing the installation already produced |
+| Publishing | Discussion #2922 defines branch publishing and the optional PR review loop | pc-mate pushes when `operator.push` is on and opens a PR when `github.pullRequest` authorizes it. People control merging | the branch reaches the remote before the worktree is removed |
 
 ## Gaps
 
@@ -149,11 +156,9 @@ These are not implemented. None is papered over by a local substitute.
 
 ## Out of scope by the discussion
 
-Opening a pull request, merging, arbitrary shell, full group-history import, multi-tenancy,
+Automatic merging, arbitrary shell, full group-history import, multi-tenancy,
 multi-agent orchestration, PC content writes beyond pc-mate's own lesson memory, and private
-Memory in group chats. The
-implementation stage changes code in a worktree of its own and pushes that branch; it opens
-nothing and merges nothing.
+Memory in group chats.
 
 ## Verification
 

@@ -76,6 +76,7 @@ including code stages. Code-specific diagnostic fields are included only for `co
 | `receipt_id` | Opaque UUID for one successfully built, opt-in PreparedContext Receipt; join its event to the bound `request_id` without logging query or evidence text |
 | `worker_id`, `family`, `binding`, `request_generation`, `supervisor_group`, `supervisor_generation` | One worker attempt and its accepted work/fence; correlate child output with supervisor diagnostics |
 | `duration_ms`, `error_code`, `error_category` | Duration in milliseconds, diagnostic code, and bounded operational error classification |
+| `read_started_monotonic`, `read_finished_monotonic` | Start and end of the awaited Dashboard processing read, in monotonic seconds on the emitting process's clock; correlate with pauses in the same clock domain, not calendar time or another host |
 | `stage`, `processing_stage`, `failure_reason`, `input_item_count`, `estimated_input_tokens`, `token_estimator_id`, `effective_budget`, `provider_request_id`, `finish_reason`, `failure_location`, `cause_exception_type` | Processing failure stage/reason and safe accounting fields; `stage` names the emitting boundary or domain location (Worker/supervisor stage, domain block name, or `worker` fallback), `processing_stage` the bounded domain stage. See [Processing failure diagnostics](../../development/processing-failures.md) |
 | `queue_wait_ms` | Processing observation boundary and nonnegative milliseconds from local queue admission to dispatch; an unavailable queue duration is omitted |
 | `last_error_code`, `last_error_stage`, `last_error_at` | Diagnostic code, stage and ISO-8601 UTC time of the most recent failed attempt before a policy block; omitted when there was no prior failure |
@@ -91,6 +92,13 @@ declaration bodies, or requested content. Its `unit` is the retained fact (`sour
 `decode_failed`, `legacy_unverifiable`, `invalid_declaration`, `manifest_conflict`, `definition_missing`, or
 `evidence_mismatch`. Integrity causes are emitted at `WARNING`; expected historical gaps stay at `INFO` or `DEBUG`.
 Integrity causes such as `manifest_conflict` are alertable and distinct from an absent declaration.
+
+The `dashboard.processing.failed` warning explains an unsuccessful processing-inspection fragment without logging
+its request or response content. Its `reason` distinguishes `deadline_expired` (the fragment's three-second read
+deadline actually expired), `api_error` (the internal API returned a read failure), and `unexpected_timeout`
+(a `TimeoutError` occurred without that deadline expiring). `duration_ms` measures the fragment operation;
+`status_code`, `error_code`, and `error_category` retain its mapped outcome. The fragment still returns its original
+empty, non-cacheable error response. This event does not by itself identify why a deadline expired.
 
 Server roles are `all` (API and supervisor), `api`, and `background`; child processes use `worker`. Explicit logging
 configuration without a deployment role uses `server`. JSON identity fields correspond to trace resource attributes

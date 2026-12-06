@@ -37,8 +37,9 @@ use crate::util::strip_leading_mention;
 
 /// The identity of the conversation a case follows.
 ///
-/// Keyed by the thread, not by the message: consecutive messages about the same problem must land on
-/// the same case, or a reporter's confirmation would open a second one instead of resolving the first.
+/// Keyed by the conversation, not by the message: consecutive messages about the same problem must
+/// land on the same case, or a reporter's confirmation would open a second one instead of
+/// resolving the first.
 pub fn case_key(channel: &Channel) -> String {
     match channel.source {
         Source::Github => format!(
@@ -46,10 +47,16 @@ pub fn case_key(channel: &Channel) -> String {
             channel.repository.as_deref().unwrap_or("unknown"),
             channel.number.unwrap_or_default()
         ),
-        // A group chat holds unrelated problems, so the thread root — not the chat — identifies the
-        // case. A direct message has no thread, and there the chat is the conversation.
+        // A group chat holds unrelated problems, so the person talking in it — not the chat —
+        // identifies the case. A direct message has no other party, and there the chat is the
+        // conversation.
         Source::Feishu => {
             let conversation = channel.chat_id.as_deref().unwrap_or("unknown");
+            // The source says who the conversation is; a thread root only says where a reply was
+            // written.
+            if let Some(id) = channel.conversation_id.as_deref() {
+                return format!("feishu:{id}");
+            }
             let thread = channel
                 .thread_id
                 .as_deref()
@@ -666,17 +673,22 @@ mod tests {
     }
 
     #[test]
-    fn a_case_is_keyed_by_the_thread_nothing_else() {
-        // Two messages in one group thread must resolve to one case, or a reporter's confirmation
-        // would open a second case instead of resolving the first.
-        let group = Channel::feishu("oc_1", "om_7", false);
-        assert_eq!(case_key(&group), "feishu:oc_1#om_7");
-        // A reply has its own message id, but the thread root still identifies the case.
+    fn a_case_is_keyed_by_the_conversation_nothing_else() {
+        // Two messages of one person must resolve to one case, or a reporter's confirmation would
+        // open a second case instead of resolving the first.
+        let group = Channel {
+            conversation_id: Some("oc_1#alice".to_string()),
+            ..Channel::feishu("oc_1", "om_7", false)
+        };
+        assert_eq!(case_key(&group), "feishu:oc_1#alice");
+        // A reply has its own message id, but the conversation of the person still identifies the
+        // case.
         let reply = Channel {
+            conversation_id: Some("oc_1#alice".to_string()),
             thread_id: Some("om_7".to_string()),
             ..Channel::feishu("oc_1", "om_9", false)
         };
-        assert_eq!(case_key(&reply), "feishu:oc_1#om_7");
+        assert_eq!(case_key(&reply), "feishu:oc_1#alice");
         // A direct message has no thread, so the chat is the conversation.
         let direct = Channel::feishu("oc_2", "om_8", true);
         assert_eq!(case_key(&direct), "feishu:oc_2");

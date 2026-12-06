@@ -100,6 +100,8 @@ _OPERATIONAL_FIELDS = (
     "transport",
     "unit",
     "duration_ms",
+    "read_started_monotonic",
+    "read_finished_monotonic",
     "status_code",
     "provider",
     "model_capability",

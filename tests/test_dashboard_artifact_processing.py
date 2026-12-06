@@ -12,6 +12,7 @@
 """Exercise passive inspection and Dashboard disclosure through public HTTP reads."""
 
 import asyncio
+import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -42,6 +43,7 @@ from powercontext.http import ArtifactProcessingStatusResponse, GetArtifactProce
 from powercontext.server.app import create_app
 from powercontext.server.dashboard.api import DashboardAPI, ReadError
 from powercontext.server.dashboard.routes import router
+from powercontext.server.logging import JsonFormatter
 from powercontext.server.middleware import StaticBearerMiddleware
 from tests.builtin.runtime.test_processing_scheduler import _Launcher, _request, _wait
 from tests.builtin.test_processing_status import _run_record, _runtime, _topic_budget
@@ -734,8 +736,8 @@ def test_mounted_status_cache_policy_covers_authentication_and_unhandled_errors(
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("failure", ["unavailable", "timeout"])
-def test_status_failure_is_isolated_from_saved_content(dashboard, monkeypatch, failure):
+@pytest.mark.parametrize("failure", ["unavailable", "timeout", "unexpected-timeout"])
+def test_status_failure_is_isolated_from_saved_content(dashboard, monkeypatch, caplog, failure):
     scope = create_scope(dashboard, "Independent status")["scope_id"]
     saved = dashboard.post(
         "/v1/memory/remember", json={"scope_id": scope, "kind": "fact", "text": "Saved content remains readable."}
@@ -747,6 +749,9 @@ def test_status_failure_is_isolated_from_saved_content(dashboard, monkeypatch, f
         if "/processing-status?" in path:
             if failure == "timeout":
                 await asyncio.sleep(30)
+            if failure == "unexpected-timeout":
+                detail = "private timeout detail"
+                raise TimeoutError(detail)
             raise ReadError(503, "service_unavailable")
         return await read(self, path, payload)
 
@@ -759,6 +764,24 @@ def test_status_failure_is_isolated_from_saved_content(dashboard, monkeypatch, f
     assert response.status_code == 503 and response.text == ""
     assert response.headers["cache-control"] == "no-store"
     assert "x-dashboard-html" not in response.headers
+    record = next(
+        record for record in caplog.records if getattr(record, "event", None) == "dashboard.processing.failed"
+    )
+    diagnostics = json.loads(JsonFormatter().format(record))
+    assert (
+        diagnostics["reason"]
+        == {
+            "unavailable": "api_error",
+            "timeout": "deadline_expired",
+            "unexpected-timeout": "unexpected_timeout",
+        }[failure]
+    )
+    assert diagnostics["status_code"] == 503
+    assert diagnostics["duration_ms"] >= 0
+    assert 0 < diagnostics["read_started_monotonic"] <= diagnostics["read_finished_monotonic"]
+    assert diagnostics["error_category"] == ("dependency" if failure == "unavailable" else "timeout")
+    assert record.exc_info is None
+    assert "private timeout detail" not in caplog.text
 
 
 def test_unobserved_scheduler_reports_unknown_freshness(tmp_path, monkeypatch):
