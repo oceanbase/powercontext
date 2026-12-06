@@ -19,8 +19,9 @@ import { combineSignals, createTimeoutSignal, type PowerContextClient } from './
 import type { ResolvedConfig } from './config.ts'
 import type { DiagnosticEvent } from './diagnostics.ts'
 import type { PendingFlushResult } from './flush.ts'
-import { boundedRecallQuery, validatePreparedContext } from './prepared-context.ts'
+import { validatePreparedContext } from './prepared-context.ts'
 import { scrubSecrets } from './prompt-privacy.ts'
+import { boundedRecallQuery } from './recall-query.ts'
 
 export interface PluginRuntime {
   client: PowerContextClient

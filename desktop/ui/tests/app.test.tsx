@@ -143,10 +143,8 @@ async function enterMemory(
   await user.click(
     await screen.findByRole("button", { name: "Record memory" }),
   );
-  await user.type(
-    screen.getByRole("textbox", { name: "Memory content" }),
-    text,
-  );
+  await user.click(screen.getByRole("textbox", { name: "Memory content" }));
+  await user.paste(text);
   return screen.getByRole("button", {
     name: "Save to current space",
   }) as HTMLButtonElement;
@@ -189,7 +187,7 @@ test.each(["stale_context", "forbidden"] as const)(
       artifact: reference,
       kind: "note",
       text: "Exact private detail",
-      source_refs: [],
+      source_refs: [{ source_type: "note", source_id: "Private source" }],
     });
     vi.mocked(desktopApi.search).mockRejectedValueOnce({ code });
     const user = userEvent.setup();
@@ -206,7 +204,15 @@ test.each(["stale_context", "forbidden"] as const)(
     ).toBeTruthy();
 
     const search = screen.getByRole("textbox", { name: "Search memories" });
-    await user.type(search, "check access");
+    const panel = within(
+      screen.getByRole("complementary", { name: "Memory details" }),
+    );
+    expect(panel.getByText("note · Private source")).toBeTruthy();
+    await user.click(panel.getByRole("button", { name: "Revision details" }));
+    expect(panel.getByText(reference.artifact_id)).toBeTruthy();
+
+    await user.click(search);
+    await user.paste("check access");
     if (code === "forbidden") {
       expect(
         await screen.findByText(/this identity cannot perform/i),
@@ -229,6 +235,9 @@ test.each(["stale_context", "forbidden"] as const)(
     }
     expect(screen.queryByText("Cached private memory")).toBeNull();
     expect(screen.queryByText("Exact private detail")).toBeNull();
+    expect(screen.queryByText("note · Private source")).toBeNull();
+    expect(screen.queryByText(reference.artifact_id)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Copy citation" })).toBeNull();
   },
 );
 
@@ -1160,6 +1169,9 @@ test.each(["success", "failure", "restricted"] as const)(
     await user.click(
       within(dialog).getByRole("button", { name: "Confirm and connect" }),
     );
+    expect(desktopApi.save).toHaveBeenCalledWith(
+      expect.objectContaining({ caPem: null }),
+    );
     expect(
       within(dialog).getByRole("button", { name: /Connecting/ }),
     ).toBeTruthy();
@@ -1321,6 +1333,179 @@ test("does not offer space selection when defaultScope clears the native activat
     screen.queryByRole("button", { name: "Select a memory space" }),
   ).toBeNull();
 });
+
+const tlsFailure = { code: "tls", requestId: null, dispatched: true } as const;
+
+test.each([
+  {
+    scenario: "HTTPS retry with a liveness TLS failure",
+    tlsReport: { liveness: { value: null, error: tlsFailure } },
+  },
+  {
+    scenario: "HTTPS retry with a discovery TLS failure",
+    tlsReport: {
+      discovery: {
+        status: "unavailable",
+        server: null,
+        error: tlsFailure,
+        reason: "discovery_unavailable",
+        operations: {},
+      },
+    },
+  },
+  {
+    scenario: "HTTPS retry with a connection identity TLS failure",
+    tlsReport: {
+      discovery: {
+        status: "denied",
+        server: null,
+        error: { ...tlsFailure, code: "forbidden" },
+        reason: "discovery_denied",
+        operations: {},
+      },
+      connectionIdentity: { value: null, error: tlsFailure },
+    },
+  },
+  { scenario: "HTTP retry", tlsReport: null },
+] as const)(
+  "keeps rejected CA input for correction and submits the right trust settings on $scenario",
+  async ({ tlsReport }) => {
+    globalThis.localStorage.setItem("desktop-language", "en");
+    const connected = connectedMemoryState();
+    connected.compatibilityProfiles = [
+      {
+        id: "qualified",
+        serverCommit: "fixture",
+        contractSha256,
+        artifactSha256: "fixture",
+        operations: [],
+      },
+    ];
+    const disconnected = {
+      ...connected,
+      generation: 0,
+      profiles: [],
+      reports: [],
+      active: null,
+    };
+    const httpsEndpoint = "https://memory.example.com";
+    const retryEndpoint = tlsReport ? httpsEndpoint : "http://127.0.0.1:8000";
+    const certificate =
+      "-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----";
+    vi.mocked(desktopApi.state).mockResolvedValue(disconnected);
+    vi.mocked(desktopApi.save)
+      .mockRejectedValueOnce({ code: "invalid_certificate" })
+      .mockResolvedValue({ ...connected, active: null });
+    if (tlsReport) {
+      const active = connected.active!;
+      const report = {
+        ...active.report,
+        compatibilityVerified: false,
+        supportedOperations: [],
+        ...tlsReport,
+      };
+      vi.mocked(desktopApi.check).mockResolvedValueOnce({
+        ...connected,
+        reports: [report],
+        active: { ...active, scope: null, report },
+      });
+    }
+    vi.mocked(desktopApi.check).mockResolvedValueOnce(connected);
+    vi.mocked(desktopApi.defaultScope).mockResolvedValueOnce(
+      connected.active!.scope!,
+    );
+    vi.mocked(desktopApi.selectScope).mockResolvedValueOnce(connected);
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(
+      await screen.findByRole("button", {
+        name: /Connect an existing service/,
+      }),
+    );
+    const dialog = within(
+      screen.getByRole("dialog", { name: "Connect service" }),
+    );
+    const address = dialog.getByLabelText("Server address");
+    expect(
+      dialog.queryByRole("button", { name: "Advanced settings" }),
+    ).toBeNull();
+    await user.type(dialog.getByLabelText("Connection name"), "Memory service");
+    fireEvent.change(address, { target: { value: httpsEndpoint } });
+    await user.type(dialog.getByLabelText("Credential"), "fixture-token");
+    await user.selectOptions(
+      dialog.getByRole("combobox", { name: "Verified compatibility profile" }),
+      "qualified",
+    );
+    const advanced = dialog.getByRole("button", { name: "Advanced settings" });
+    expect(advanced.getAttribute("aria-expanded")).toBe("false");
+    expect(
+      dialog.queryByRole("textbox", { name: "CA certificate (PEM, optional)" }),
+    ).toBeNull();
+    await user.click(advanced);
+    const caField = dialog.getByRole<HTMLTextAreaElement>("textbox", {
+      name: "CA certificate (PEM, optional)",
+    });
+    await user.type(caField, "invalid certificate");
+    await user.click(advanced);
+    const connect = dialog.getByRole("button", { name: "Confirm and connect" });
+    await user.click(connect);
+
+    expect(desktopApi.save).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ caPem: "invalid certificate" }),
+    );
+    expect(desktopApi.check).not.toHaveBeenCalled();
+    expect(await dialog.findByRole("alert")).toHaveProperty(
+      "textContent",
+      "The CA certificate is invalid or contains a private key.",
+    );
+    expect(advanced.getAttribute("aria-expanded")).toBe("true");
+    expect(caField.getAttribute("aria-invalid")).toBe("true");
+    expect(caField.value).toBe("invalid certificate");
+    await waitFor(() => expect(document.activeElement).toBe(caField));
+
+    fireEvent.change(caField, { target: { value: certificate } });
+    if (!tlsReport) {
+      fireEvent.change(address, { target: { value: retryEndpoint } });
+      expect(
+        dialog.queryByRole("button", { name: "Advanced settings" }),
+      ).toBeNull();
+      await user.type(dialog.getByLabelText("Credential"), "fixture-token");
+    }
+    await user.click(connect);
+
+    expect(desktopApi.save).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        endpoint: retryEndpoint,
+        caPem: tlsReport ? certificate : null,
+      }),
+    );
+    expect(desktopApi.check).toHaveBeenCalledWith("memory-service", true);
+    if (tlsReport) {
+      expect(
+        await dialog.findByText("Certificate or hostname verification failed."),
+      ).toBeTruthy();
+      expect(desktopApi.defaultScope).not.toHaveBeenCalled();
+      expect(caField.value).toBe(certificate);
+      await user.clear(caField);
+      await user.click(connect);
+      expect(desktopApi.save).toHaveBeenNthCalledWith(
+        3,
+        expect.objectContaining({
+          id: "memory-service",
+          revision: 1,
+          caPem: null,
+        }),
+      );
+    }
+    expect(
+      await screen.findByRole("button", {
+        name: /Current memory space: Original space/,
+      }),
+    ).toBeTruthy();
+  },
+);
 
 test("closing the existing-service dialog restores focus without scrolling the page", async () => {
   const user = userEvent.setup();
@@ -1960,6 +2145,173 @@ test("does not disconnect a newly activated service when obsolete startup cleanu
   await user.click(screen.getByRole("button", { name: "Home" }));
   expect(
     await screen.findByRole("button", { name: /Current service: Service B/ }),
+  ).toBeTruthy();
+});
+
+test("does not disconnect a newer service when superseded startup activation cleanup state read resolves late", async () => {
+  globalThis.localStorage.setItem("desktop-language", "en");
+  const original = verifiedStartupState();
+  const profileA = original.profiles[0];
+  const profileB = {
+    ...profileA,
+    id: "service-b",
+    name: "Service B",
+    endpoint: "https://service-b.example.com",
+  };
+  const activeA = original.active!;
+  const reportB = {
+    ...activeA.report,
+    connectionId: profileB.id,
+    connectionIdentity: {
+      value: {
+        ...activeA.report.connectionIdentity!.value!,
+        server_id: "deployment-b",
+      },
+      error: null,
+    },
+  };
+  const twoProfilesBase = {
+    ...original,
+    profiles: [profileA, profileB],
+  };
+  const disconnected = {
+    ...twoProfilesBase,
+    generation: 0,
+    active: null,
+    reports: [],
+  };
+  const probedA = { ...disconnected, reports: [activeA.report] };
+  const activatedA = {
+    ...twoProfilesBase,
+    generation: 1,
+    active: { ...activeA, generation: 1, scope: null },
+  };
+  const editedProfileA = {
+    ...profileA,
+    name: "Memory service edited",
+    revision: 2,
+  };
+  const savedAfterEdit = {
+    ...twoProfilesBase,
+    generation: 2,
+    profiles: [editedProfileA, profileB],
+    active: null,
+  };
+  const activatedB = {
+    ...savedAfterEdit,
+    generation: 3,
+    reports: [reportB],
+    active: {
+      connectionId: profileB.id,
+      generation: 3,
+      report: reportB,
+      scope: null,
+    },
+  };
+
+  vi.mocked(desktopApi.state).mockResolvedValueOnce(twoProfilesBase);
+  const { unmount } = render(<App />);
+  await screen.findByRole("heading", { name: "Space overview" });
+  unmount();
+
+  const networkFailure = {
+    code: "network" as const,
+    status: null,
+    requestId: null,
+    dispatched: false,
+  };
+  const unreachableReportA = {
+    ...activeA.report,
+    liveness: { value: null, error: networkFailure },
+    discovery: {
+      status: "unavailable" as const,
+      server: null,
+      error: networkFailure,
+      reason: "discovery_unavailable" as const,
+      operations: {},
+    },
+    connectionIdentity: {
+      value: null,
+      error: {
+        code: "compatibility_unverified" as const,
+        status: null,
+        requestId: null,
+        dispatched: false,
+      },
+    },
+    compatibilityVerified: false,
+    supportedOperations: [],
+  };
+  const probedUnreachableA = { ...disconnected, reports: [unreachableReportA] };
+
+  let resolveActivateA!: (state: DesktopState) => void;
+  const pendingActivateA = new Promise<DesktopState>((resolve) => {
+    resolveActivateA = resolve;
+  });
+  let resolveObsoleteState!: (state: DesktopState) => void;
+  const pendingObsoleteState = new Promise<DesktopState>((resolve) => {
+    resolveObsoleteState = resolve;
+  });
+  vi.mocked(desktopApi.state)
+    .mockResolvedValueOnce(disconnected)
+    .mockResolvedValueOnce(disconnected)
+    .mockReturnValueOnce(pendingObsoleteState);
+  vi.mocked(desktopApi.check)
+    .mockResolvedValueOnce(probedUnreachableA)
+    .mockResolvedValueOnce(probedA)
+    .mockReturnValueOnce(pendingActivateA)
+    .mockResolvedValueOnce(activatedB);
+  vi.mocked(desktopApi.save).mockResolvedValueOnce(savedAfterEdit);
+
+  const user = userEvent.setup();
+  render(<App />);
+  await screen.findByRole("heading", {
+    name: "Service temporarily unreachable",
+  });
+  await user.click(screen.getByRole("button", { name: "Retry" }));
+  await vi.waitFor(() => {
+    expect(desktopApi.check).toHaveBeenCalledWith(profileA.id, true);
+  });
+
+  // Supersede startup activation A by saving a profile edit.
+  await user.click(screen.getByRole("button", { name: "Services & Agents" }));
+  await screen.findByText("Memory service");
+  const actionButtons = screen.getAllByRole("button", { name: "More actions" });
+  await user.click(actionButtons[0]);
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Edit connection" }),
+  );
+  const dialog = screen.getByRole("dialog", { name: "Edit connection" });
+  const nameInput = within(dialog).getByLabelText("Connection name");
+  await user.clear(nameInput);
+  await user.type(nameInput, "Memory service edited");
+  await user.click(within(dialog).getByRole("button", { name: "Save" }));
+  await screen.findByText("Memory service edited");
+
+  // Late startup activation A finishes and starts an obsolete-cleanup state read.
+  await act(async () => resolveActivateA(activatedA));
+  await vi.waitFor(() => {
+    expect(desktopApi.state).toHaveBeenCalledTimes(4);
+  });
+
+  // Before that state read returns, the user activates Service B.
+  const updatedActions = screen.getAllByRole("button", {
+    name: "More actions",
+  });
+  await user.click(updatedActions[updatedActions.length - 1]);
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Use this connection" }),
+  );
+  await user.click(screen.getByRole("button", { name: "Home" }));
+  expect(
+    await screen.findByRole("button", { name: /Current service: Service B/ }),
+  ).toBeTruthy();
+
+  // The earlier state read returns its stale snapshot of A; it must not disconnect B.
+  await act(async () => resolveObsoleteState(activatedA));
+  expect(desktopApi.disconnect).not.toHaveBeenCalled();
+  expect(
+    screen.getByRole("button", { name: /Current service: Service B/ }),
   ).toBeTruthy();
 });
 

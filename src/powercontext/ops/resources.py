@@ -314,6 +314,36 @@ def _tree(path: Path) -> Iterator[tuple[str, Path]]:
             yield file.relative_to(path).as_posix(), file
 
 
+def owned_directory_identity(path: Path) -> dict[str, int]:
+    """Identify the private installation or staging root without walking its contents."""
+    try:
+        return _identity(protect_directory(path).stat())
+    except (OSError, ValueError) as error:
+        raise ResourceError("resource_unsafe_path") from error
+
+
+def runtime_entrypoints_present(spec: ResourceSpec, directory: Path) -> bool:
+    """Check the launchers without reading the installed program files."""
+    entrypoints = {spec.python_relative, spec.python_console_relative}
+    try:
+        for entry in spec.files:
+            if entry.path not in entrypoints:
+                continue
+            path = directory / entry.path
+            for parent in path.relative_to(directory).parents:
+                if parent == Path("."):
+                    continue
+                status = (directory / parent).lstat()
+                if not stat.S_ISDIR(status.st_mode) or getattr(status, "st_file_attributes", 0) & 0x400:
+                    raise ResourceError("resource_unsafe_path")
+            status = _regular(path)
+            if status.st_size != entry.size or (os.name != "nt" and not (status.st_mode & stat.S_IXUSR)):
+                return False
+    except FileNotFoundError:
+        return False
+    return True
+
+
 def validate_owned_tree(path: Path) -> dict[str, int]:
     """Validate a private root and link-free regular descendants; never create paths."""
     try:
@@ -445,12 +475,11 @@ class ResourceStore:
             protect_directory(stage, create=True)
             stage_identity = _identity(stage.stat())
             self._extract(spec, archive, stage, cancelled)
-            verify(spec, stage, cancelled=cancelled)
-            protect_directory(parent)
-            after = parent.stat()
-            if (parent_identity.st_dev, parent_identity.st_ino) != (after.st_dev, after.st_ino):
+            if owned_directory_identity(parent) != _identity(parent_identity):
                 raise ResourceError("resource_unsafe_path")
-            prepared = PreparedResource(stage, spec, validate_owned_tree(stage))
+            if owned_directory_identity(stage) != stage_identity:
+                raise ResourceError("resource_unsafe_path")
+            prepared = PreparedResource(stage, spec, stage_identity)
         except ResourceError:
             raise
         except (
@@ -521,6 +550,8 @@ class ResourceStore:
             extraction.zip(archive)
         else:
             extraction.tar(archive)
+        if extraction.expected:
+            raise ResourceError("resource_corrupt")
 
 
 def _receive(
@@ -608,7 +639,7 @@ class _Extraction:
             if name not in self.directories or size != 0:
                 raise ResourceError("resource_archive_invalid")
             return None
-        file = self.expected.get(name)
+        file = self.expected.pop(name, None)
         if file is None or size != file.size:
             raise ResourceError("resource_archive_invalid")
         return file
@@ -617,18 +648,16 @@ class _Extraction:
         destination = self.stage / file.path
         destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         total = 0
-        hashed = hashlib.sha256()
         with destination.open("xb") as output:
             while chunk := source.read(min(_CHUNK, file.size - total + 1)):
                 _cancel(self.cancelled)
                 total += len(chunk)
                 if total > file.size:
                     raise ResourceError("resource_archive_invalid")
-                hashed.update(chunk)
                 output.write(chunk)
             output.flush()
             os.fsync(output.fileno())
-        if total != file.size or hashed.hexdigest() != file.sha256:
+        if total != file.size:
             raise ResourceError("resource_corrupt")
         destination.chmod(0o700 if file.executable else 0o600)
 

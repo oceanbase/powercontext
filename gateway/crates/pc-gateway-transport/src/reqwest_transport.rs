@@ -29,6 +29,7 @@ use std::time::{Duration, Instant};
 #[derive(Debug, Clone)]
 pub struct ReqwestTransport {
     client: reqwest::Client,
+    timeout: Duration,
     /// 流式/非流式响应的缓冲字节上限（容量保护）。
     max_buffer_bytes: usize,
     subscription_responses_sse: bool,
@@ -38,11 +39,25 @@ pub struct ReqwestTransport {
 
 impl ReqwestTransport {
     pub fn new(timeout: Duration) -> Self {
-        let client = reqwest::Client::builder()
+        Self::from_builder(reqwest::Client::builder(), timeout)
+    }
+
+    /// An explicitly configured proxy, or `None` to disable all proxy inheritance.
+    /// Parsing deployment configuration belongs to the host, not this transport.
+    pub fn with_proxy(mut self, proxy: Option<reqwest::Proxy>) -> Self {
+        let mut builder = reqwest::Client::builder().no_proxy();
+        if let Some(proxy) = proxy {
+            builder = builder.proxy(proxy);
+        }
+        self.client = Self::from_builder(builder, self.timeout).client;
+        self
+    }
+
+    fn from_builder(builder: reqwest::ClientBuilder, timeout: Duration) -> Self {
+        let client = builder
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
-            // hyper can silently reconnect a stale pooled HTTP/1 connection. Using
-            // fresh HTTP/1 connections keeps every attempt under Executor admission.
+            // Prevent hyper from replaying a stale pooled connection outside admission.
             .http1_only()
             .pool_max_idle_per_host(0)
             .timeout(timeout)
@@ -50,6 +65,7 @@ impl ReqwestTransport {
             .expect("reqwest client build");
         Self {
             client,
+            timeout,
             max_buffer_bytes: pc_gateway_types::CONTEXT_CHECK_BODY_LIMIT,
             subscription_responses_sse: false,
             codeassist_chat: false,

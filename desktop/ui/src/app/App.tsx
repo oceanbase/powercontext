@@ -51,6 +51,8 @@ import { SettingsPage } from "./SettingsPage";
 import {
   loadDesktopPreferences,
   saveDesktopPreferences,
+  supportsNativeDesktopPreferences,
+  useServiceNotifications,
   type DesktopPreferences,
 } from "./desktop-preferences";
 import { ServiceAgentWorkspace } from "./ServiceAgentWorkspace";
@@ -106,6 +108,57 @@ import {
   StartupSuccessNotification,
   type ProgressiveGuideStep,
 } from "./ProgressiveSetupGuide";
+
+function WindowControls({
+  language,
+}: {
+  language: DesktopPreferences["language"];
+}) {
+  if (!isTauri()) return null;
+  return (
+    <div className="window-controls">
+      <button
+        type="button"
+        aria-label={language === "zh" ? "关闭窗口" : "Close window"}
+        onClick={() => void getCurrentWindow().close()}
+      >
+        <svg
+          className="window-control-icon"
+          viewBox="0 0 12 12"
+          aria-hidden="true"
+        >
+          <path d="M3.25 3.25 8.75 8.75M8.75 3.25 3.25 8.75" />
+        </svg>
+      </button>
+      <button
+        type="button"
+        aria-label={language === "zh" ? "最小化窗口" : "Minimize window"}
+        onClick={() => void getCurrentWindow().minimize()}
+      >
+        <svg
+          className="window-control-icon"
+          viewBox="0 0 12 12"
+          aria-hidden="true"
+        >
+          <path d="M3 6h6" />
+        </svg>
+      </button>
+      <button
+        type="button"
+        aria-label={language === "zh" ? "最大化窗口" : "Maximize window"}
+        onClick={() => void getCurrentWindow().toggleMaximize()}
+      >
+        <svg
+          className="window-control-icon window-control-icon-maximize"
+          viewBox="0 0 12 12"
+          aria-hidden="true"
+        >
+          <path d="M2.75 2.75H7.7L2.75 7.7ZM9.25 9.25H4.3l4.95-4.95Z" />
+        </svg>
+      </button>
+    </div>
+  );
+}
 
 type Page = "home" | "connections" | "memories" | "observation" | "settings";
 export function App() {
@@ -236,16 +289,23 @@ export function App() {
     fromServices: boolean;
   } | null>(null);
   const [quickConnectPending, setQuickConnectPending] = useState(false);
+  const quickConnectPendingRef = useRef(false);
   const [quickConnectError, setQuickConnectError] = useState<unknown>(null);
   const [connectionSelection, setConnectionSelection] = useState<{
     id: string;
     request: number;
   } | null>(null);
   const [pendingConnections, setPendingConnections] = useState(0);
+  const pendingConnectionsRef = useRef(0);
   const contextPending = pendingConnections > 0;
   function connectionPending(pending: boolean) {
     // Pending operations may finish after their editor has unmounted.
+    pendingConnectionsRef.current += pending ? 1 : -1;
     setPendingConnections((current) => current + (pending ? 1 : -1));
+  }
+  function updateQuickConnectPending(pending: boolean) {
+    quickConnectPendingRef.current = pending;
+    setQuickConnectPending(pending);
   }
   const receiveState = useCallback(
     (next: DesktopState, options?: { preserveStartupContext?: boolean }) => {
@@ -354,6 +414,12 @@ export function App() {
       operationSupported(active?.report, "get_scope"));
   const shouldChooseSavedConnection =
     !stateLoading && !!displayedDesktop?.profiles.length && !active;
+  const systemNotifications = useServiceNotifications(
+    supportsNativeDesktopPreferences() && !previewMode
+      ? displayedDesktop?.active?.generation
+      : undefined,
+    language,
+  );
   const heading = useRef<HTMLHeadingElement>(null);
   const localServerHeading = useRef<HTMLHeadingElement>(null);
   const settingsSection = useRef<"local-server" | undefined>(undefined);
@@ -524,17 +590,41 @@ export function App() {
       }
       if (request !== stateRequest.current) {
         if (activated.active?.connectionId === profile.id) {
+          const cleanupRequest = stateRequest.current;
+          const cleanupGeneration = currentState.current?.generation ?? 0;
+          const cleanupStillCurrent = () =>
+            stateRequest.current === cleanupRequest &&
+            (currentState.current?.generation ?? 0) === cleanupGeneration &&
+            pendingConnectionsRef.current === 0 &&
+            !quickConnectPendingRef.current;
+          const activeConflict =
+            currentState.current?.active != null &&
+            (currentState.current.active.connectionId !== profile.id ||
+              currentState.current.active.generation !==
+                activated.active.generation);
+          if (
+            activeConflict ||
+            pendingConnectionsRef.current > 0 ||
+            quickConnectPendingRef.current
+          ) {
+            return;
+          }
           const current = await desktopApi.state().catch(() => null);
+          if (!cleanupStillCurrent()) return;
           if (
             current?.active?.connectionId === profile.id &&
             current.active.generation === activated.active.generation
           ) {
             try {
               const cleared = await desktopApi.disconnect();
-              if (cleared) receiveState(cleared);
+              if (cleared && cleanupStillCurrent()) {
+                receiveState(cleared);
+              }
             } catch (disconnectError) {
-              setNativeError(disconnectError);
-              await refreshConnectionState(receiveState);
+              if (cleanupStillCurrent()) {
+                setNativeError(disconnectError);
+                await refreshConnectionState(receiveState);
+              }
             }
           }
         }
@@ -550,12 +640,23 @@ export function App() {
             ? refreshed.active?.connectionId === ownedProfileId &&
               refreshed.active.generation === activated.active?.generation
             : activated.active?.connectionId === ownedProfileId;
-        if (!ownsActive) {
+        if (
+          !ownsActive ||
+          request !== stateRequest.current ||
+          pendingConnectionsRef.current > 0 ||
+          quickConnectPendingRef.current
+        ) {
           return refreshed ?? { ...activated, active: null };
         }
         try {
           const disconnected = await desktopApi.disconnect();
-          if (request !== stateRequest.current) return null;
+          if (
+            request !== stateRequest.current ||
+            pendingConnectionsRef.current > 0 ||
+            quickConnectPendingRef.current
+          ) {
+            return null;
+          }
           return (
             disconnected ??
             (refreshed && !refreshed.active
@@ -855,7 +956,13 @@ export function App() {
         {t.skip}
       </a>
       <header className="mobile-bar">
-        <span>PowerContext</span>
+        {!usesNativeWindowControls && <WindowControls language={language} />}
+        <span data-tauri-drag-region>PowerContext</span>
+        <div
+          className="window-drag-handle"
+          data-tauri-drag-region
+          aria-hidden="true"
+        />
         <Button
           variant="ghost"
           size="sm"
@@ -868,50 +975,7 @@ export function App() {
       </header>
       <aside id="navigation" className={menu ? "sidebar open" : "sidebar"}>
         <div className="window-chrome">
-          {!usesNativeWindowControls && (
-            <div className="window-controls">
-              <button
-                aria-label={language === "zh" ? "关闭窗口" : "Close window"}
-                onClick={() => void getCurrentWindow().close()}
-              >
-                <svg
-                  className="window-control-icon"
-                  viewBox="0 0 12 12"
-                  aria-hidden="true"
-                >
-                  <path d="M3.25 3.25 8.75 8.75M8.75 3.25 3.25 8.75" />
-                </svg>
-              </button>
-              <button
-                aria-label={
-                  language === "zh" ? "最小化窗口" : "Minimize window"
-                }
-                onClick={() => void getCurrentWindow().minimize()}
-              >
-                <svg
-                  className="window-control-icon"
-                  viewBox="0 0 12 12"
-                  aria-hidden="true"
-                >
-                  <path d="M3 6h6" />
-                </svg>
-              </button>
-              <button
-                aria-label={
-                  language === "zh" ? "最大化窗口" : "Maximize window"
-                }
-                onClick={() => void getCurrentWindow().toggleMaximize()}
-              >
-                <svg
-                  className="window-control-icon window-control-icon-maximize"
-                  viewBox="0 0 12 12"
-                  aria-hidden="true"
-                >
-                  <path d="M2.75 2.75H7.7L2.75 7.7ZM9.25 9.25H4.3l4.95-4.95Z" />
-                </svg>
-              </button>
-            </div>
-          )}
+          {!usesNativeWindowControls && <WindowControls language={language} />}
           <div
             className="window-drag-handle"
             data-tauri-drag-region
@@ -1250,6 +1314,7 @@ export function App() {
             <SettingsPage
               preferences={preferences}
               onPreferenceChange={updatePreference}
+              systemNotifications={systemNotifications}
               zoomFailed={zoomFailed}
               preview={previewMode}
             />
@@ -1318,7 +1383,7 @@ export function App() {
           error={quickConnectError}
           onError={setQuickConnectError}
           busy={quickConnectPending}
-          onPendingChange={setQuickConnectPending}
+          onPendingChange={updateQuickConnectPending}
           returnFocus={() =>
             quickConnectTrigger.current?.isConnected
               ? quickConnectTrigger.current

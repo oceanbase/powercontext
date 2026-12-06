@@ -34,7 +34,10 @@ import {
 import { buildServiceAgentWorkspaceModel } from "../src/app/service-agent-model";
 import { desktopApi } from "../src/shared/ipc";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 const state: DesktopState = {
   generation: 1,
@@ -709,7 +712,6 @@ test(
         "该模型当前不可用，请检查名称或选择其他模型",
       ),
     ).toBeTruthy();
-    vi.unstubAllGlobals();
   },
 );
 
@@ -746,14 +748,12 @@ test("offers a manual model configuration form", async () => {
     within(dialog).getByRole("button", { name: "保存并应用" }),
   ).not.toHaveProperty("disabled", true);
 
-  await user.type(
-    within(dialog).getByLabelText("服务地址"),
-    "https://api.example.com/v1",
-  );
-  await user.type(
+  await user.click(within(dialog).getByLabelText("服务地址"));
+  await user.paste("https://api.example.com/v1");
+  await user.click(
     within(dialog).getByLabelText("API Key（仅保存在 Desktop）"),
-    "secret",
   );
+  await user.paste("secret");
   await user.click(within(dialog).getByRole("button", { name: "保存并应用" }));
   expect(within(dialog).getByText("请先校验 API Key 的连通性")).toBeTruthy();
   await user.click(within(dialog).getByRole("button", { name: "校验连通性" }));
@@ -770,7 +770,7 @@ test("offers a manual model configuration form", async () => {
   });
   expect(modelName).toHaveProperty("value", "qwen-max");
   await user.clear(modelName);
-  await user.type(modelName, "unavailable-model");
+  await user.paste("unavailable-model");
   await user.click(within(dialog).getByRole("button", { name: "保存并应用" }));
   expect(
     await within(dialog).findByText(
@@ -778,7 +778,7 @@ test("offers a manual model configuration form", async () => {
     ),
   ).toBeTruthy();
   await user.clear(modelName);
-  await user.type(modelName, "custom-generation-model");
+  await user.paste("custom-generation-model");
   await user.click(within(dialog).getByRole("button", { name: "保存并应用" }));
   await waitFor(() =>
     expect(screen.queryByRole("dialog", { name: "配置生成模型" })).toBeNull(),
@@ -791,7 +791,6 @@ test("offers a manual model configuration form", async () => {
   expect(screen.queryByRole("button", { name: "配置生成模型" })).toBeNull();
   expect(screen.getByRole("button", { name: "修改生成模型" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "配置嵌入模型" })).toBeTruthy();
-  vi.unstubAllGlobals();
 });
 
 test("shows disabled model selectors and validates credentials before connectivity", async () => {
@@ -846,5 +845,4 @@ test("shows disabled model selectors and validates credentials before connectivi
   const generationError = within(dialog).getByRole("alert");
   expect(within(generationError).getByText("配置校验失败")).toBeTruthy();
   expect(within(generationError).getByText(/无法连接到模型服务/)).toBeTruthy();
-  vi.unstubAllGlobals();
 });
