@@ -446,6 +446,15 @@ Rust 网关在 `/gateway/metrics` 导出进程级 OpenMetrics，独立运行时�
   （`paired`）、缓存读取已知的响应（`read_known`）以及缓存读取大于零的响应（`hit`）。
   `cache_reuse_tokens_total` 按 `direction` 汇总同一批配对响应的输入与缓存读取 Token。
   `delivery_events_total` 按 `boundary` 统计观测到的本地交付节点。
+- `context_disambiguation_enabled` 报告进程生效的配置（1 为开启，0 为关闭）。
+  `main_call_duration_ms{route}` 以毫秒记录已完成的主调用流程，包含工具续轮。
+  `recall_queries_total{route,path}` 对符合条件的用户回合按首次路径计一次。
+  `rewritten_prepare_total{route,result}` 统计改写查询已记录的准备结果，包含刷新。
+  `recall_aux_duration_ms{route}` 和 `recall_aux_attempt_duration_ms{route}` 以毫秒记录辅助流程和尝试的耗时。
+  `rewritten_context_bytes{route}` 以 UTF-8 字节记录改写查询取得的可复用上下文大小。
+  已采样 trace 的 `recall_path`、`recall_rewrite`、`prepare_prepared`、`prepare_empty` 和 `prepare_failed`
+  支持按路径、决策和结果搜索。 `before_send_result`、`context_handoff` 和 `model_send_outcome`
+  记录检查和传输观测。阶段缓冲区已满时，trace 带有 `phases_truncated` 标记。
 - `prepare_total` 按 `hit_replay`、`prepared`、`skipped`、`failed` 或 `empty` 统计准备决定。
   `injected_bytes_total` 和 `injected_contexts_total` 统计发送准入时的 UTF-8 字节与声明的上下文块。
   `context_refresh_total` 统计准备上下文的绑定失效后触发的恢复。

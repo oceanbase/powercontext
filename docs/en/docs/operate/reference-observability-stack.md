@@ -235,25 +235,11 @@ overwriting its saved configuration, set a separate `POWERCONTEXT_OBSERVABILITY_
 
 ### Inspect Gateway recall disambiguation
 
-Set `PC_GATEWAY_CONTEXT_DISAMBIGUATION=on` and configure the Gateway scrape target. Send an eligible new user turn,
-then open **PowerContext · Gateway Recall** (`pc-gateway-recall`). The dashboard separates the auxiliary
-pipeline from its upstream attempts, which have their own HTTP status, latency and usage metrics.
-Cache reuse is cached input tokens divided by input tokens over responses reporting both values. Use the
-usage coverage series to interpret that ratio. With no usable usage the cache ratio has no value.
+Set `PC_GATEWAY_CONTEXT_DISAMBIGUATION=on` and configure the Gateway scrape target. Open **PowerContext · Gateway Recall** (`pc-gateway-recall`). **Initial recall paths** counts eligible external user turns once by their initial path. Original includes fallback. Replay reuses earlier handling, which may be a skip. **Prepare after a changed query** counts recorded Core results. A refresh can add another result to a request. Empty includes a missing reuse binding. Counts are Prometheus estimates. Shares are blank when the denominator is zero. The configuration card reports configuration at the end of the selected range. It shows Unknown when Gateway configuration coverage is incomplete or there are no targets.
 
-Start with **User queries**, **Query outcomes**, and **Share of user queries** for the selected time range.
-Each external user turn handled with disambiguation enabled contributes once to its initial recall path:
-skip, original query (including fallback), rewritten query, replay, bypass, or interruption before a path was selected.
-Tool continuations and internal requests are excluded. These categories describe Gateway handling and do not
-measure semantic clarity or retrieval quality. **User query outcomes over time** shows stacked counts, with
-one-minute buckets at short ranges. Prometheus extrapolates counts between scrapes.
+Use **Searchable requests** to filter sampled Gateway traces by Session, initial path, or any recorded prepare result. The Session filter applies to request details. Enable `PC_GATEWAY_SESSION_EVIDENCE=on` for process-local fingerprints. Unbound requests are visible with Session set to All. Trace details show preparation, send checks and transport handoffs in order. A handoff with context confirms the Gateway passed that payload to the transport. The send outcome indicates whether a complete upstream response was observed. Trace sampling and export availability affect the detail list. Opening trace details requires Grafana Explore access.
 
-Rewrite decisions distinguish changed queries, unchanged queries, skipped recall, invalid output and
-fallback. For changed queries, the panel shows Core prepare outcomes and the size of reusable returned
-context. The Gateway prepare contract exposes the assembled block as text and does not report a recalled item count.
-Compare exact query text, matched memory IDs and injected context locally with the
-[synthetic recall evaluation](https://github.com/oceanbase/powercontext/tree/master/tests/e2e/gateway_recall).
-Gateway operational telemetry excludes query text and recalled content.
+Expand **Recall diagnostics** for upstream attempts, auxiliary latency, cache reuse and its reporting coverage. These panels describe runtime handling. Use the [synthetic recall evaluation](https://github.com/oceanbase/powercontext/tree/master/tests/e2e/gateway_recall) to assess relevance against labelled cases. Operational telemetry excludes query and recalled text.
 
 ### Inspect and compare Gateway Sessions
 

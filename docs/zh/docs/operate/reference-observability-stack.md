@@ -240,21 +240,11 @@ OTLP 接收端。日志保留完整的证据 JSON。详见[证据契约](gateway
 
 ### 查看 Gateway 召回改写
 
-设置 `PC_GATEWAY_CONTEXT_DISAMBIGUATION=on` 并配置 Gateway 抓取目标。发送一个符合条件的新用户回合，
-然后打开 **PowerContext · Gateway Recall**（`pc-gateway-recall`）。面板分别展示辅助流程和它的上游尝试。
-上游尝试有独立的 HTTP 状态码、耗时和用量指标。缓存复用比例仅使用同时上报输入 token 和缓存读取 token 的响应，
-以缓存读取 token 除以输入 token。结合用量覆盖率解读该比例。缺少可用用量时，缓存比例无值。
+设置 `PC_GATEWAY_CONTEXT_DISAMBIGUATION=on`，配置 Gateway 抓取目标，然后打开 **PowerContext · Gateway Recall**（`pc-gateway-recall`）。**Initial recall paths** 按首次路径统计符合条件的外部用户回合，每轮计一次。原文包含回退，复用可以沿用此前的跳过结果。**Prepare after a changed query** 按已记录的 Core 结果统计，同一轮刷新可能增加一次结果。没有复用绑定也计为空。次数由 Prometheus 估算，分母为零时留空。配置卡片显示所选时间范围结束时的配置。Gateway 配置采集不完整或没有抓取目标时，显示 Unknown。
 
-先查看所选时间范围的 **User queries**、**Query outcomes** 和 **Share of user queries**。
-开启意图识别期间，每个进入处理的外部用户回合按首次召回路径计一次：跳过、原文（含回退）、改写、
-复用、绕过，或在选择路径前中断。工具续写和内部请求不计入。这些类别反映 Gateway 的处理动作，
-不衡量语义是否明确或召回质量。**User query outcomes over time** 展示堆叠计数，较短时间范围按分钟分桶。
-Prometheus 根据抓取样本估算计数。
+在 **Searchable requests** 按 Session、首次路径或任一次 prepare 的结果筛选已采样的 Gateway trace。Session 筛选作用于请求明细。设置 `PC_GATEWAY_SESSION_EVIDENCE=on` 可获得进程内指纹。Session 选择全部时可查看未绑定指纹的请求。Trace 按顺序展示准备结果、发送前检查和传输交接。携带上下文的交接表示 Gateway 已将该请求交给传输层，发送结果记录是否观测到完整上游响应。采样和导出可用性影响明细覆盖率。打开 trace 详情需要 Grafana Explore 权限。
 
-改写结果区分 query 已改写、query 未变、跳过召回、无效输出和回退。对于已改写的 query，
-面板展示 Core prepare 结果和返回的可复用上下文字节数。Gateway 的 prepare 契约返回组装后的文本块，
-没有召回条目数字段。使用[合成样本召回评估](https://github.com/oceanbase/powercontext/tree/master/tests/e2e/gateway_recall)
-在本地对照实际 query、命中的记忆 ID 和注入内容。Gateway 运行遥测排除 query 原文和召回内容。
+展开 **Recall diagnostics** 查看上游尝试、辅助调用延迟、缓存复用和上报覆盖率。面板描述运行时的处理过程。使用[合成样本召回评估](https://github.com/oceanbase/powercontext/tree/master/tests/e2e/gateway_recall)按标注验证相关性。运行遥测排除查询和召回正文。
 
 ### 查看与对比 Gateway Session
 

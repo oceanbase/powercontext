@@ -2591,7 +2591,18 @@ async fn recall_metrics_keep_auxiliary_and_client_traffic_separate() {
             r#"rewritten_prepare_total{route="chat_completions",result="prepared"}"#,
             1,
         ),
-        ("rewritten_context_bytes_count", 1),
+        (
+            r#"rewritten_context_bytes_count{route="chat_completions"}"#,
+            1,
+        ),
+        (
+            r#"recall_aux_duration_ms_count{route="chat_completions"}"#,
+            1,
+        ),
+        (
+            r#"recall_aux_attempt_duration_ms_count{route="chat_completions"}"#,
+            1,
+        ),
         (
             r#"upstream_http_responses_total{route="chat_completions",status_class="2xx"}"#,
             1,

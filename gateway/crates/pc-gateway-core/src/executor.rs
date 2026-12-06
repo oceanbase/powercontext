@@ -361,11 +361,25 @@ where
         Ok(())
     }
 
+    fn record_before_send_result(
+        evidence: &dyn EvidenceSink,
+        result: &Result<pc_gateway_types::ContextCheckResult, GateError>,
+    ) {
+        let result = match result.as_ref().map(|response| &response.decision) {
+            Ok(CheckDecision::Allow) => "allow",
+            Ok(CheckDecision::Block) => "block",
+            Ok(CheckDecision::Withhold) => "withhold",
+            Err(_) => "error",
+        };
+        evidence.record_before_send_result(result);
+    }
+
     /// Commit handoff under the same lock used to close admission. Constructing the
     /// transport future is the public transport boundary; no async wait holds the lock.
     async fn send_attempt(
         &self,
         send: AdmittedSend,
+        has_context: bool,
         execution: &mut Execution,
         recording: &mut CallRecorder<'_>,
     ) -> Result<SendOutcome, ManagedOutcome> {
@@ -389,6 +403,7 @@ where
             let (attempt, transport_observation) = recording.begin_attempt();
             timer = StageTimer::new(evidence, CallStage::Upstream(attempt));
             execution.model_send(ModelSendState::PossiblySent);
+            evidence.record_transport_handoff(attempt, has_context);
             self.transport.send_observed(send, transport_observation)
         };
         let result = work.await;
@@ -625,6 +640,7 @@ where
                 let _timer = StageTimer::new(evidence, CallStage::BeforeSend);
                 self.gate.check(check).await
             };
+            Self::record_before_send_result(evidence, &checked);
             if let Err(stop) = execution.checkpoint() {
                 return stop;
             }
@@ -725,7 +741,15 @@ where
                     stream: call.request.stream,
                 };
                 let sent_binding = current.binding.clone();
-                let outcome = match self.send_attempt(send, execution, recording).await {
+                let outcome = match self
+                    .send_attempt(
+                        send,
+                        !call.prepared_contexts.is_empty(),
+                        execution,
+                        recording,
+                    )
+                    .await
+                {
                     Ok(outcome) => outcome,
                     Err(stop) => return stop,
                 };
@@ -768,6 +792,7 @@ where
                             let _timer = StageTimer::new(evidence, CallStage::BeforeSend);
                             self.gate.check(recheck).await
                         };
+                        Self::record_before_send_result(evidence, &checked);
                         if let Err(stop) = execution.checkpoint() {
                             return stop;
                         }
@@ -1465,7 +1490,7 @@ where
             headers: call.headers.clone(),
             stream: call.request.stream,
         };
-        let outcome = match self.send_attempt(send, execution, recording).await {
+        let outcome = match self.send_attempt(send, false, execution, recording).await {
             Ok(outcome) => outcome,
             Err(stop) => return stop,
         };
@@ -1743,6 +1768,7 @@ mod tests {
         let first = executor
             .send_attempt(
                 send("https://first.example/model"),
+                false,
                 &mut execution,
                 &mut recording,
             )
@@ -1758,6 +1784,7 @@ mod tests {
         let stopped = executor
             .send_attempt(
                 send("https://unattempted.example/model"),
+                false,
                 &mut execution,
                 &mut recording,
             )

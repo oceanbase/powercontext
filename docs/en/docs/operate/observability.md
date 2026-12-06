@@ -506,6 +506,15 @@ or `responses`.
   with positive cache reads (`hit`).
   `cache_reuse_tokens_total` sums input and cache-read tokens from the same paired responses by `direction`.
   `delivery_events_total` counts observed local delivery milestones by `boundary`.
+- `context_disambiguation_enabled` reports effective process configuration (1 on, 0 off).
+  `main_call_duration_ms{route}` measures completed main pipeline duration in milliseconds, including tool continuations.
+  `recall_queries_total{route,path}` counts each eligible user turn once by initial path.
+  `rewritten_prepare_total{route,result}` counts recorded results for changed queries, including refreshes.
+  `recall_aux_duration_ms{route}` and `recall_aux_attempt_duration_ms{route}` record auxiliary pipeline and attempt duration in milliseconds.
+  `rewritten_context_bytes{route}` records reusable context size in UTF-8 bytes for changed queries.
+  On sampled traces, `recall_path`, `recall_rewrite`, `prepare_prepared`, `prepare_empty`, and `prepare_failed`
+  support search by observed path, decision and outcomes. `before_send_result`, `context_handoff` and
+  `model_send_outcome` describe gate and transport observations. The `phases_truncated` flag marks traces where the bounded phase buffer filled.
 - `prepare_total` counts preparation decisions as `hit_replay`, `prepared`, `skipped`, `failed`, or `empty`.
   `injected_bytes_total` and `injected_contexts_total` count UTF-8 bytes and declared blocks at send admission.
   `context_refresh_total` counts recovery after a stale prepared-context binding.

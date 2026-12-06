@@ -3711,9 +3711,13 @@ pub(crate) mod tests {
             [
                 "gateway.model_call",
                 "classify",
+                "recall.prepare_result",
                 "enrich",
                 "check.before_send",
+                "check.before_send.result",
+                "upstream.handoff",
                 "upstream.send",
+                "upstream.result",
                 "check.before_release",
                 "delivery"
             ]
@@ -3726,6 +3730,20 @@ pub(crate) mod tests {
                 attribute["key"] == "call_id"
                     && attribute["value"]["stringValue"] == evidence[0]["evidence"]["call_id"]
             }));
+        let attributes = spans[0]["attributes"].as_array().unwrap();
+        for (key, value) in [
+            ("session_fingerprint", "unbound"),
+            ("before_send_result", "allow"),
+            ("context_handoff", "without_context"),
+            ("model_send_outcome", "response_received"),
+        ] {
+            assert!(
+                attributes.iter().any(|attribute| {
+                    attribute["key"] == key && attribute["value"]["stringValue"] == value
+                }),
+                "missing {key} = {value}"
+            );
+        }
         assert_eq!(spans[0]["parentSpanId"], parent_id);
         assert!(spans.iter().all(|span| span["traceId"] == trace_id));
         assert!(spans[1..]
@@ -3754,7 +3772,11 @@ pub(crate) mod tests {
         for sample in [
             r#"powercontext_gateway_otlp_enabled{signal="logs"} 1"#,
             r#"powercontext_gateway_otlp_queued_events{signal="logs"} 0"#,
-            r#"powercontext_gateway_otlp_exported_events_total{signal="traces",result="failed"} 7"#,
+            &format!(
+                r#"powercontext_gateway_otlp_exported_events_total{{signal="traces",result="failed"}} {}"#,
+                spans.len()
+            ),
+            r#"powercontext_gateway_main_call_duration_ms_count{route="responses"} 1"#,
             &format!(
                 r#"powercontext_gateway_otlp_exported_events_total{{signal="logs",result="failed"}} {}"#,
                 evidence.len()

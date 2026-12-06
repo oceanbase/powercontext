@@ -153,6 +153,17 @@ impl Exporter {
                 terminal = tracing::field::Empty,
                 attempt_count = tracing::field::Empty,
                 duration_ms = tracing::field::Empty,
+                recall_path = tracing::field::Empty,
+                recall_rewrite = tracing::field::Empty,
+                prepare_prepared = tracing::field::Empty,
+                prepare_empty = tracing::field::Empty,
+                prepare_failed = tracing::field::Empty,
+                rewritten_prepare_empty = tracing::field::Empty,
+                rewritten_prepare_failed = tracing::field::Empty,
+                context_handoff = tracing::field::Empty,
+                model_send_outcome = tracing::field::Empty,
+                before_send_result = tracing::field::Empty,
+                phases_truncated = tracing::field::Empty,
                 session_fingerprint = tracing::field::Empty
             )
         });
@@ -543,6 +554,10 @@ pub(crate) struct Trace {
 }
 
 impl Trace {
+    pub(crate) fn record(&self, field: &str, value: &str) {
+        self.span.record(field, value);
+    }
+
     pub(crate) fn record_session(&self, fingerprint: &str) {
         self.span.record("session_fingerprint", fingerprint);
     }

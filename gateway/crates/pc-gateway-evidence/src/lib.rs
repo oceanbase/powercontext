@@ -356,6 +356,10 @@ pub trait EvidenceSink: Send + Sync {
     fn record_auxiliary_attempt(&self, evidence: &AttemptEvidence) {
         self.record_attempt_evidence(evidence);
     }
+    fn record_before_send_result(&self, _result: &'static str) {}
+
+    fn record_transport_handoff(&self, _attempt: u32, _has_context: bool) {}
+
     fn record_recall_query(&self, _path: RecallQueryPath) {}
     fn record_recall_rewrite(&self, _result: RecallRewriteResult) {}
     fn record_rewritten_prepare(&self, _result: PrepareResult, _bytes: u64) {}

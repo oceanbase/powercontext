@@ -16,9 +16,9 @@
   "description": "User query outcomes and Gateway context disambiguation. Enable PC_GATEWAY_CONTEXT_DISAMBIGUATION and configure the Gateway scrape target.",
   "panels": [
     {
-      "id": 8,
-      "title": "User queries",
-      "description": "Only user turns handled while context disambiguation is enabled. Each turn is counted once by its initial recall path, including replay. Prometheus estimates counts from counter samples.",
+      "id": 12,
+      "title": "Disambiguation configuration at range end",
+      "description": "Effective configuration at the end of the selected time range. Unknown means no configured targets or incomplete configuration coverage, including failed Gateway scrapes.",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
@@ -27,12 +27,76 @@
       "gridPos": {
         "x": 0,
         "y": 0,
-        "w": 4,
+        "w": 8,
         "h": 4
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "locale",
+          "unit": "none",
+          "decimals": 0,
+          "noValue": "Unknown",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "All off"
+                },
+                "1": {
+                  "text": "Mixed"
+                },
+                "2": {
+                  "text": "All on"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "graphMode": "none",
+        "colorMode": "none",
+        "textMode": "value",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "(min(powercontext_gateway_context_disambiguation_enabled{job=\"powercontext-gateway\"} and on(job, instance) (up == 1)) + max(powercontext_gateway_context_disambiguation_enabled{job=\"powercontext-gateway\"} and on(job, instance) (up == 1))) unless (count(powercontext_gateway_context_disambiguation_enabled{job=\"powercontext-gateway\"} and on(job, instance) (up == 1)) < count(up{job=\"powercontext-gateway\"}))",
+          "instant": true,
+          "range": false,
+          "refId": "A",
+          "format": "time_series"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "title": "Counted user turns",
+      "description": "Estimated user turns counted while disambiguation was enabled.",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 0,
+        "w": 8,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
           "decimals": 0,
           "noValue": "No data"
         },
@@ -55,132 +119,41 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "refId": "A",
-          "expr": "sum(increase(powercontext_gateway_recall_queries_total[$__range]))",
-          "legendFormat": "User queries",
+          "expr": "sum(increase(powercontext_gateway_recall_queries_total{route=~\"${route:regex}\"}[$__range]))",
           "instant": true,
-          "range": false
+          "range": false,
+          "refId": "A",
+          "format": "time_series"
         }
       ]
     },
     {
-      "id": 9,
-      "title": "Query outcomes",
-      "description": "Skipped recall is a decision to skip. Original query includes fallback to the original text. Bypassed covers turns without usable text or injection. Interrupted means no path was selected.",
+      "id": 13,
+      "title": "Main call duration P95",
+      "description": "Gateway main pipeline duration across the selected routes, including tool continuation. Milliseconds.",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
       "gridPos": {
-        "x": 4,
+        "x": 16,
         "y": 0,
-        "w": 20,
+        "w": 8,
         "h": 4
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "locale",
+          "unit": "ms",
           "decimals": 0,
           "noValue": "No data"
         },
-        "overrides": [
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "Skipped recall"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "blue"
-                }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "Original query"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "green"
-                }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "Rewritten query"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "purple"
-                }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "Replayed"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "semi-dark-orange"
-                }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "Bypassed"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "gray"
-                }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "Interrupted"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "red"
-                }
-              }
-            ]
-          }
-        ]
+        "overrides": []
       },
       "options": {
         "graphMode": "none",
-        "colorMode": "value",
-        "textMode": "value_and_name",
+        "colorMode": "none",
+        "textMode": "value",
         "reduceOptions": {
           "calcs": [
             "lastNotNull"
@@ -194,194 +167,124 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
+          "expr": "histogram_quantile(0.95, sum by (le) (increase(powercontext_gateway_main_call_duration_ms_bucket{route=~\"${route:regex}\"}[$__range])))",
+          "instant": true,
+          "range": false,
           "refId": "A",
-          "expr": "sum(increase(powercontext_gateway_recall_queries_total{path=\"skip\"}[$__range]))",
-          "legendFormat": "Skipped recall",
-          "instant": true,
-          "range": false
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "refId": "B",
-          "expr": "sum(increase(powercontext_gateway_recall_queries_total{path=\"original\"}[$__range]))",
-          "legendFormat": "Original query",
-          "instant": true,
-          "range": false
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "refId": "C",
-          "expr": "sum(increase(powercontext_gateway_recall_queries_total{path=\"rewritten\"}[$__range]))",
-          "legendFormat": "Rewritten query",
-          "instant": true,
-          "range": false
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "refId": "D",
-          "expr": "sum(increase(powercontext_gateway_recall_queries_total{path=\"replay\"}[$__range]))",
-          "legendFormat": "Replayed",
-          "instant": true,
-          "range": false
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "refId": "E",
-          "expr": "sum(increase(powercontext_gateway_recall_queries_total{path=\"bypass\"}[$__range]))",
-          "legendFormat": "Bypassed",
-          "instant": true,
-          "range": false
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "refId": "F",
-          "expr": "sum(increase(powercontext_gateway_recall_queries_total{path=\"interrupted\"}[$__range]))",
-          "legendFormat": "Interrupted",
-          "instant": true,
-          "range": false
+          "format": "time_series"
         }
       ]
+    },
+    {
+      "id": 9,
+      "type": "table",
+      "title": "Initial recall paths",
+      "description": "Each counted user turn selects one initial path. Original includes fallback. Replay reuses the previous handling, which can be a skip.",
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (path) (increase(powercontext_gateway_recall_queries_total{route=~\"${route:regex}\"}[$__range]))",
+          "instant": true,
+          "range": false,
+          "refId": "A",
+          "format": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "(sum by (path) (increase(powercontext_gateway_recall_queries_total{route=~\"${route:regex}\"}[$__range])) / scalar(sum(increase(powercontext_gateway_recall_queries_total{route=~\"${route:regex}\"}[$__range])))) and on() (sum(increase(powercontext_gateway_recall_queries_total{route=~\"${route:regex}\"}[$__range])) > 0)",
+          "instant": true,
+          "range": false,
+          "refId": "B",
+          "format": "table"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "renameByName": {
+              "path": "Path",
+              "Value #A": "Estimated count",
+              "Value #B": "Share"
+            }
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "—"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Share"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "gauge",
+                  "mode": "basic"
+                }
+              },
+              {
+                "id": "min",
+                "value": 0
+              },
+              {
+                "id": "max",
+                "value": 1
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true
+      }
     },
     {
       "id": 10,
-      "title": "Share of user queries",
-      "description": "Each outcome divided by all counted queries in the selected range. A range with no queries has no percentage.",
-      "type": "bargauge",
+      "type": "table",
+      "title": "Prepare after a changed query",
+      "description": "Share of recorded prepare results after a changed query. Refresh can add results to the same request. Empty includes missing reuse binding.",
+      "gridPos": {
+        "x": 12,
+        "y": 4,
+        "w": 12,
+        "h": 9
+      },
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
-      },
-      "gridPos": {
-        "x": 0,
-        "y": 4,
-        "w": 8,
-        "h": 9
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "percentunit",
-          "decimals": 1,
-          "noValue": "No data",
-          "min": 0,
-          "max": 1
-        },
-        "overrides": [
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "Skipped recall"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "blue"
-                }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "Original query"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "green"
-                }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "Rewritten query"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "purple"
-                }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "Replayed"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "semi-dark-orange"
-                }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "Bypassed"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "gray"
-                }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "Interrupted"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "red"
-                }
-              }
-            ]
-          }
-        ]
-      },
-      "options": {
-        "orientation": "horizontal",
-        "displayMode": "basic",
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "values": false
-        }
       },
       "targets": [
         {
@@ -389,532 +292,740 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
+          "expr": "sum by (result) (increase(powercontext_gateway_rewritten_prepare_total{route=~\"${route:regex}\"}[$__range]))",
+          "instant": true,
+          "range": false,
           "refId": "A",
-          "expr": "(sum(increase(powercontext_gateway_recall_queries_total{path=\"skip\"}[$__range])) / sum(increase(powercontext_gateway_recall_queries_total[$__range]))) and (sum(increase(powercontext_gateway_recall_queries_total[$__range])) > 0)",
-          "legendFormat": "Skipped recall",
-          "instant": true,
-          "range": false
+          "format": "table"
         },
         {
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
           },
+          "expr": "(sum by (result) (increase(powercontext_gateway_rewritten_prepare_total{route=~\"${route:regex}\"}[$__range])) / scalar(sum(increase(powercontext_gateway_rewritten_prepare_total{route=~\"${route:regex}\"}[$__range])))) and on() (sum(increase(powercontext_gateway_rewritten_prepare_total{route=~\"${route:regex}\"}[$__range])) > 0)",
+          "instant": true,
+          "range": false,
           "refId": "B",
-          "expr": "(sum(increase(powercontext_gateway_recall_queries_total{path=\"original\"}[$__range])) / sum(increase(powercontext_gateway_recall_queries_total[$__range]))) and (sum(increase(powercontext_gateway_recall_queries_total[$__range])) > 0)",
-          "legendFormat": "Original query",
-          "instant": true,
-          "range": false
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "refId": "C",
-          "expr": "(sum(increase(powercontext_gateway_recall_queries_total{path=\"rewritten\"}[$__range])) / sum(increase(powercontext_gateway_recall_queries_total[$__range]))) and (sum(increase(powercontext_gateway_recall_queries_total[$__range])) > 0)",
-          "legendFormat": "Rewritten query",
-          "instant": true,
-          "range": false
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "refId": "D",
-          "expr": "(sum(increase(powercontext_gateway_recall_queries_total{path=\"replay\"}[$__range])) / sum(increase(powercontext_gateway_recall_queries_total[$__range]))) and (sum(increase(powercontext_gateway_recall_queries_total[$__range])) > 0)",
-          "legendFormat": "Replayed",
-          "instant": true,
-          "range": false
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "refId": "E",
-          "expr": "(sum(increase(powercontext_gateway_recall_queries_total{path=\"bypass\"}[$__range])) / sum(increase(powercontext_gateway_recall_queries_total[$__range]))) and (sum(increase(powercontext_gateway_recall_queries_total[$__range])) > 0)",
-          "legendFormat": "Bypassed",
-          "instant": true,
-          "range": false
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "refId": "F",
-          "expr": "(sum(increase(powercontext_gateway_recall_queries_total{path=\"interrupted\"}[$__range])) / sum(increase(powercontext_gateway_recall_queries_total[$__range]))) and (sum(increase(powercontext_gateway_recall_queries_total[$__range])) > 0)",
-          "legendFormat": "Interrupted",
-          "instant": true,
-          "range": false
+          "format": "table"
         }
-      ]
-    },
-    {
-      "id": 11,
-      "title": "User query outcomes over time",
-      "description": "Each bar shows estimated counts in its time bucket. Buckets have a one-minute minimum and expand with the selected time range.",
-      "type": "timeseries",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "x": 8,
-        "y": 4,
-        "w": 16,
-        "h": 9
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "decimals": 0,
-          "noValue": "No data",
-          "custom": {
-            "drawStyle": "bars",
-            "fillOpacity": 85,
-            "lineWidth": 0,
-            "stacking": {
-              "mode": "normal",
-              "group": "outcomes"
+      ],
+      "transformations": [
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "renameByName": {
+              "result": "Result",
+              "Value #A": "Estimated count",
+              "Value #B": "Share"
             }
           }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "—"
         },
         "overrides": [
           {
             "matcher": {
               "id": "byName",
-              "options": "Skipped recall"
+              "options": "Share"
             },
             "properties": [
               {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "blue"
-                }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "Original query"
-            },
-            "properties": [
+                "id": "unit",
+                "value": "percentunit"
+              },
               {
-                "id": "color",
+                "id": "custom.cellOptions",
                 "value": {
-                  "mode": "fixed",
-                  "fixedColor": "green"
+                  "type": "gauge",
+                  "mode": "basic"
                 }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "Rewritten query"
-            },
-            "properties": [
+              },
               {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "purple"
-                }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "Replayed"
-            },
-            "properties": [
+                "id": "min",
+                "value": 0
+              },
               {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "semi-dark-orange"
-                }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "Bypassed"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "gray"
-                }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "Interrupted"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "red"
-                }
+                "id": "max",
+                "value": 1
               }
             ]
           }
         ]
       },
       "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom"
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
+        "showHeader": true
       },
-      "targets": [
+      "links": [
         {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "refId": "A",
-          "expr": "sum(increase(powercontext_gateway_recall_queries_total{path=\"skip\"}[$__interval]))",
-          "legendFormat": "Skipped recall",
-          "instant": false,
-          "range": true,
-          "interval": "1m"
+          "title": "View requests with empty results",
+          "url": "/d/pc-gateway-recall?from=${__from}&to=${__to}&${route:queryparam}&var-prepare=span.rewritten_prepare_empty%20%3D%20%22true%22&viewPanel=14&${tempo_source:queryparam}"
         },
         {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "refId": "B",
-          "expr": "sum(increase(powercontext_gateway_recall_queries_total{path=\"original\"}[$__interval]))",
-          "legendFormat": "Original query",
-          "instant": false,
-          "range": true,
-          "interval": "1m"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "refId": "C",
-          "expr": "sum(increase(powercontext_gateway_recall_queries_total{path=\"rewritten\"}[$__interval]))",
-          "legendFormat": "Rewritten query",
-          "instant": false,
-          "range": true,
-          "interval": "1m"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "refId": "D",
-          "expr": "sum(increase(powercontext_gateway_recall_queries_total{path=\"replay\"}[$__interval]))",
-          "legendFormat": "Replayed",
-          "instant": false,
-          "range": true,
-          "interval": "1m"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "refId": "E",
-          "expr": "sum(increase(powercontext_gateway_recall_queries_total{path=\"bypass\"}[$__interval]))",
-          "legendFormat": "Bypassed",
-          "instant": false,
-          "range": true,
-          "interval": "1m"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "refId": "F",
-          "expr": "sum(increase(powercontext_gateway_recall_queries_total{path=\"interrupted\"}[$__interval]))",
-          "legendFormat": "Interrupted",
-          "instant": false,
-          "range": true,
-          "interval": "1m"
+          "title": "View requests with failed results",
+          "url": "/d/pc-gateway-recall?from=${__from}&to=${__to}&${route:queryparam}&var-prepare=span.rewritten_prepare_failed%20%3D%20%22true%22&viewPanel=14&${tempo_source:queryparam}"
         }
       ]
     },
     {
-      "id": 1,
-      "title": "Auxiliary calls",
-      "description": "Completed auxiliary pipelines per second, including calls denied before transport.",
-      "type": "timeseries",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
+      "id": 14,
+      "type": "table",
+      "title": "Searchable requests",
+      "description": "One sampled Gateway main call per matching span. Before-send and handoff columns show the latest observed event of each kind. Open the trace for individual events and attempts. Blank attributes were not observed. Trace details open in Explore and require Explore access.",
       "gridPos": {
         "x": 0,
         "y": 13,
-        "w": 12,
-        "h": 8
+        "w": 24,
+        "h": 12
       },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "reqps",
-          "noValue": "No data"
-        },
-        "overrides": []
+      "datasource": {
+        "type": "tempo",
+        "uid": "${tempo_source}"
       },
       "targets": [
         {
           "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
+            "type": "tempo",
+            "uid": "${tempo_source}"
           },
-          "refId": "A",
-          "expr": "sum by (route, terminal) (rate(powercontext_gateway_recall_aux_calls_total[$__rate_interval]))",
-          "legendFormat": "{{route}} · {{terminal}}"
+          "queryType": "traceql",
+          "query": "{ resource.service.name = \"powercontext-gateway\" && name = \"gateway.model_call\" && span.route =~ \"${route:regex}\" && span.recall_path =~ \"${path:regex}\" && span.session_fingerprint =~ \"${session:regex}\" && (${prepare:raw}) } | select(span.session_fingerprint, span.recall_path, span.recall_rewrite, span.prepare_prepared, span.prepare_empty, span.prepare_failed, span.before_send_result, span.context_handoff, span.model_send_outcome, span.terminal, span.duration_ms)",
+          "tableType": "spans",
+          "limit": 50,
+          "refId": "A"
         }
-      ]
-    },
-    {
-      "id": 2,
-      "title": "Auxiliary upstream attempts",
-      "description": "Transport attempts per second by HTTP status. no_response means no usable HTTP status was observed.",
-      "type": "timeseries",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
+      ],
+      "options": {
+        "showHeader": true
       },
-      "gridPos": {
-        "x": 12,
-        "y": 13,
-        "w": 12,
-        "h": 8
-      },
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Trace Service": true,
+              "Trace Name": true,
+              "Name": true,
+              "Duration": true,
+              "service.name": true
+            },
+            "indexByName": {
+              "traceIdHidden": 0,
+              "Start time": 1,
+              "session_fingerprint": 2,
+              "recall_path": 3,
+              "prepare_prepared": 4,
+              "prepare_empty": 5,
+              "prepare_failed": 6,
+              "before_send_result": 7,
+              "context_handoff": 8,
+              "model_send_outcome": 9,
+              "duration_ms": 10,
+              "Span ID": 11,
+              "recall_rewrite": 12,
+              "terminal": 13
+            },
+            "renameByName": {
+              "session_fingerprint": "Session",
+              "recall_path": "Initial path",
+              "prepare_prepared": "Prepared",
+              "prepare_empty": "Empty",
+              "prepare_failed": "Failed",
+              "before_send_result": "Send check",
+              "context_handoff": "Transport handoff",
+              "model_send_outcome": "Send outcome",
+              "duration_ms": "Call duration (ms)",
+              "Span ID": "Trace details",
+              "recall_rewrite": "Rewrite decision",
+              "terminal": "Terminal",
+              "traceIdHidden": "Trace ID",
+              "route": "Route"
+            }
+          }
+        }
+      ],
       "fieldConfig": {
         "defaults": {
-          "unit": "reqps",
-          "noValue": "No data"
+          "noValue": "—",
+          "custom": {
+            "minWidth": 80
+          }
         },
-        "overrides": []
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "refId": "A",
-          "expr": "sum by (route, status) (rate(powercontext_gateway_recall_aux_attempts_total[$__rate_interval]))",
-          "legendFormat": "{{route}} · {{status}}"
-        }
-      ]
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Trace ID"
+            },
+            "properties": [
+              {
+                "id": "custom.hidden",
+                "value": true
+              }
+            ]
+          }
+        ]
+      }
     },
     {
-      "id": 3,
-      "title": "Auxiliary latency",
-      "description": "P95. Pipeline time includes Core checks. Attempt time runs from transport handoff until completion or cancellation.",
-      "type": "timeseries",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "x": 0,
-        "y": 21,
-        "w": 12,
-        "h": 8
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "ms",
-          "noValue": "No data"
-        },
-        "overrides": []
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "refId": "A",
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(powercontext_gateway_recall_aux_duration_ms_bucket[$__rate_interval])))",
-          "legendFormat": "Pipeline"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "refId": "B",
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(powercontext_gateway_recall_aux_attempt_duration_ms_bucket[$__rate_interval])))",
-          "legendFormat": "Upstream attempt"
-        }
-      ]
-    },
-    {
-      "id": 4,
-      "title": "Auxiliary cache reuse",
-      "description": "Cached input token share across responses with paired input and cache-read usage. Coverage shows how much of the complete response population reported usable usage.",
-      "type": "timeseries",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "x": 12,
-        "y": 21,
-        "w": 12,
-        "h": 8
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "percentunit",
-          "noValue": "No data"
-        },
-        "overrides": []
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "refId": "A",
-          "expr": "(sum by (route) (rate(powercontext_gateway_recall_aux_cache_tokens_total{direction=\"cache_read\"}[$__rate_interval])) / sum by (route) (rate(powercontext_gateway_recall_aux_cache_tokens_total{direction=\"input\"}[$__rate_interval]))) and on(route) (sum by (route) (rate(powercontext_gateway_recall_aux_cache_tokens_total{direction=\"input\"}[$__rate_interval])) > 0)",
-          "legendFormat": "{{route}} · cached input share"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "refId": "B",
-          "expr": "((sum by (route) (rate(powercontext_gateway_recall_aux_cache_responses_total{usage=\"paired\"}[$__rate_interval])) or on(route) (0 * sum by (route) (rate(powercontext_gateway_recall_aux_cache_responses_total[$__rate_interval])))) / sum by (route) (rate(powercontext_gateway_recall_aux_cache_responses_total[$__rate_interval]))) and on(route) (sum by (route) (rate(powercontext_gateway_recall_aux_cache_responses_total[$__rate_interval])) > 0)",
-          "legendFormat": "{{route}} · usage coverage"
-        }
-      ]
-    },
-    {
-      "id": 5,
-      "title": "Rewrite decisions",
-      "description": "Decisions per second. Unchanged means the search query matched the original text. Fallback includes failed auxiliary calls. Invalid output also uses the original query.",
-      "type": "timeseries",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
+      "id": 15,
+      "type": "row",
+      "title": "Recall diagnostics",
+      "collapsed": true,
       "gridPos": {
         "x": 0,
-        "y": 29,
-        "w": 12,
-        "h": 8
+        "y": 25,
+        "w": 24,
+        "h": 1
       },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "reqps",
-          "noValue": "No data"
-        },
-        "overrides": []
-      },
-      "targets": [
+      "panels": [
         {
+          "id": 11,
+          "title": "User query outcomes over time",
+          "description": "Each bar shows estimated counts in its time bucket. Buckets have a one-minute minimum and expand with the selected time range.",
+          "type": "timeseries",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "refId": "A",
-          "expr": "sum by (route, result) (rate(powercontext_gateway_recall_rewrite_total[$__rate_interval]))",
-          "legendFormat": "{{route}} · {{result}}"
-        }
-      ]
-    },
-    {
-      "id": 6,
-      "title": "Prepare after a changed query",
-      "description": "Core prepare outcomes per second. A refresh may prepare again. In-memory replay performs no additional prepare.",
-      "type": "timeseries",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "x": 12,
-        "y": 29,
-        "w": 12,
-        "h": 8
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "reqps",
-          "noValue": "No data"
+          "gridPos": {
+            "x": 0,
+            "y": 26,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "decimals": 0,
+              "noValue": "No data",
+              "custom": {
+                "drawStyle": "bars",
+                "fillOpacity": 85,
+                "lineWidth": 0,
+                "stacking": {
+                  "mode": "normal",
+                  "group": "outcomes"
+                }
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Skipped recall"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "blue"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Original query"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Rewritten query"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "purple"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Replayed"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "semi-dark-orange"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Bypassed"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "gray"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Interrupted"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "refId": "A",
+              "expr": "sum(increase(powercontext_gateway_recall_queries_total{route=~\"${route:regex}\",path=\"skip\"}[$__interval]))",
+              "legendFormat": "Skipped recall",
+              "instant": false,
+              "range": true,
+              "interval": "1m"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "refId": "B",
+              "expr": "sum(increase(powercontext_gateway_recall_queries_total{route=~\"${route:regex}\",path=\"original\"}[$__interval]))",
+              "legendFormat": "Original query",
+              "instant": false,
+              "range": true,
+              "interval": "1m"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "refId": "C",
+              "expr": "sum(increase(powercontext_gateway_recall_queries_total{route=~\"${route:regex}\",path=\"rewritten\"}[$__interval]))",
+              "legendFormat": "Rewritten query",
+              "instant": false,
+              "range": true,
+              "interval": "1m"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "refId": "D",
+              "expr": "sum(increase(powercontext_gateway_recall_queries_total{route=~\"${route:regex}\",path=\"replay\"}[$__interval]))",
+              "legendFormat": "Replayed",
+              "instant": false,
+              "range": true,
+              "interval": "1m"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "refId": "E",
+              "expr": "sum(increase(powercontext_gateway_recall_queries_total{route=~\"${route:regex}\",path=\"bypass\"}[$__interval]))",
+              "legendFormat": "Bypassed",
+              "instant": false,
+              "range": true,
+              "interval": "1m"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "refId": "F",
+              "expr": "sum(increase(powercontext_gateway_recall_queries_total{route=~\"${route:regex}\",path=\"interrupted\"}[$__interval]))",
+              "legendFormat": "Interrupted",
+              "instant": false,
+              "range": true,
+              "interval": "1m"
+            }
+          ]
         },
-        "overrides": []
-      },
-      "targets": [
         {
+          "id": 1,
+          "title": "Auxiliary calls",
+          "description": "Completed auxiliary pipelines per second, including calls denied before transport.",
+          "type": "timeseries",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "refId": "A",
-          "expr": "sum by (route, result) (rate(powercontext_gateway_rewritten_prepare_total[$__rate_interval]))",
-          "legendFormat": "{{route}} · {{result}}"
-        }
-      ]
-    },
-    {
-      "id": 7,
-      "title": "Reusable context size after rewrite",
-      "description": "P95 of nonempty, reuse-bound context returned by Core. The Gateway prepare response provides a context block, without a recalled item count.",
-      "type": "timeseries",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "x": 0,
-        "y": 37,
-        "w": 12,
-        "h": 8
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "bytes",
-          "noValue": "No data"
+          "gridPos": {
+            "x": 12,
+            "y": 26,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "reqps",
+              "noValue": "No data"
+            },
+            "overrides": []
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "refId": "A",
+              "expr": "sum by (route, terminal) (rate(powercontext_gateway_recall_aux_calls_total{route=~\"${route:regex}\"}[$__rate_interval]))",
+              "legendFormat": "{{route}} · {{terminal}}"
+            }
+          ]
         },
-        "overrides": []
-      },
-      "targets": [
         {
+          "id": 2,
+          "title": "Auxiliary upstream attempts",
+          "description": "Transport attempts per second by HTTP status. no_response means no usable HTTP status was observed.",
+          "type": "timeseries",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "refId": "A",
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(powercontext_gateway_rewritten_context_bytes_bucket[$__rate_interval])))",
-          "legendFormat": "Reusable context"
+          "gridPos": {
+            "x": 0,
+            "y": 34,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "reqps",
+              "noValue": "No data"
+            },
+            "overrides": []
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "refId": "A",
+              "expr": "sum by (route, status) (rate(powercontext_gateway_recall_aux_attempts_total{route=~\"${route:regex}\"}[$__rate_interval]))",
+              "legendFormat": "{{route}} · {{status}}"
+            }
+          ]
+        },
+        {
+          "id": 3,
+          "title": "Auxiliary latency",
+          "description": "P95. Pipeline time includes Core checks. Attempt time runs from transport handoff until completion or cancellation.",
+          "type": "timeseries",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 34,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "ms",
+              "noValue": "No data"
+            },
+            "overrides": []
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "refId": "A",
+              "expr": "histogram_quantile(0.95, sum by (le) (rate(powercontext_gateway_recall_aux_duration_ms_bucket{route=~\"${route:regex}\"}[$__rate_interval])))",
+              "legendFormat": "Pipeline"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "refId": "B",
+              "expr": "histogram_quantile(0.95, sum by (le) (rate(powercontext_gateway_recall_aux_attempt_duration_ms_bucket{route=~\"${route:regex}\"}[$__rate_interval])))",
+              "legendFormat": "Upstream attempt"
+            }
+          ]
+        },
+        {
+          "id": 4,
+          "title": "Auxiliary cache reuse",
+          "description": "Cached input token share across responses with paired input and cache-read usage. Coverage shows how much of the complete response population reported usable usage.",
+          "type": "timeseries",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 42,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "percentunit",
+              "noValue": "No data"
+            },
+            "overrides": []
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "refId": "A",
+              "expr": "(sum by (route) (rate(powercontext_gateway_recall_aux_cache_tokens_total{route=~\"${route:regex}\",direction=\"cache_read\"}[$__rate_interval])) / sum by (route) (rate(powercontext_gateway_recall_aux_cache_tokens_total{route=~\"${route:regex}\",direction=\"input\"}[$__rate_interval]))) and on(route) (sum by (route) (rate(powercontext_gateway_recall_aux_cache_tokens_total{route=~\"${route:regex}\",direction=\"input\"}[$__rate_interval])) > 0)",
+              "legendFormat": "{{route}} · cached input share"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "refId": "B",
+              "expr": "((sum by (route) (rate(powercontext_gateway_recall_aux_cache_responses_total{route=~\"${route:regex}\",usage=\"paired\"}[$__rate_interval])) or on(route) (0 * sum by (route) (rate(powercontext_gateway_recall_aux_cache_responses_total{route=~\"${route:regex}\"}[$__rate_interval])))) / sum by (route) (rate(powercontext_gateway_recall_aux_cache_responses_total{route=~\"${route:regex}\"}[$__rate_interval]))) and on(route) (sum by (route) (rate(powercontext_gateway_recall_aux_cache_responses_total{route=~\"${route:regex}\"}[$__rate_interval])) > 0)",
+              "legendFormat": "{{route}} · usage coverage"
+            }
+          ]
+        },
+        {
+          "id": 5,
+          "title": "Rewrite decisions",
+          "description": "Decisions per second. Unchanged means the search query matched the original text. Fallback includes failed auxiliary calls. Invalid output also uses the original query.",
+          "type": "timeseries",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 42,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "reqps",
+              "noValue": "No data"
+            },
+            "overrides": []
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "refId": "A",
+              "expr": "sum by (route, result) (rate(powercontext_gateway_recall_rewrite_total{route=~\"${route:regex}\"}[$__rate_interval]))",
+              "legendFormat": "{{route}} · {{result}}"
+            }
+          ]
+        },
+        {
+          "id": 6,
+          "title": "Prepare after a changed query",
+          "description": "Core prepare outcomes per second. A refresh may prepare again. In-memory replay performs no additional prepare.",
+          "type": "timeseries",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 50,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "reqps",
+              "noValue": "No data"
+            },
+            "overrides": []
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "refId": "A",
+              "expr": "sum by (route, result) (rate(powercontext_gateway_rewritten_prepare_total{route=~\"${route:regex}\"}[$__rate_interval]))",
+              "legendFormat": "{{route}} · {{result}}"
+            }
+          ]
+        },
+        {
+          "id": 7,
+          "title": "Reusable context size after rewrite",
+          "description": "P95 of nonempty, reuse-bound context returned by Core. The Gateway prepare response provides a context block, without a recalled item count.",
+          "type": "timeseries",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 50,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "bytes",
+              "noValue": "No data"
+            },
+            "overrides": []
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "refId": "A",
+              "expr": "histogram_quantile(0.95, sum by (le) (rate(powercontext_gateway_rewritten_context_bytes_bucket{route=~\"${route:regex}\"}[$__rate_interval])))",
+              "legendFormat": "Reusable context"
+            }
+          ]
         }
       ]
     }
-  ]
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "tempo_source",
+        "label": "Trace datasource",
+        "type": "datasource",
+        "query": "tempo",
+        "hide": 2,
+        "current": {
+          "text": "Tempo",
+          "value": "tempo"
+        },
+        "options": [],
+        "refresh": 1
+      },
+      {
+        "name": "route",
+        "label": "Route",
+        "type": "custom",
+        "query": "chat_completions,responses",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "includeAll": true
+      },
+      {
+        "name": "path",
+        "label": "Requests · path",
+        "type": "custom",
+        "query": "rewritten,original,skip,replay,bypass,interrupted",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "includeAll": true
+      },
+      {
+        "name": "prepare",
+        "label": "Requests · prepare result",
+        "type": "custom",
+        "query": "All : name = \"gateway.model_call\",Prepared : span.prepare_prepared = \"true\",Empty : span.prepare_empty = \"true\",Failed : span.prepare_failed = \"true\",Changed query · empty : span.rewritten_prepare_empty = \"true\",Changed query · failed : span.rewritten_prepare_failed = \"true\"",
+        "current": {
+          "text": "All",
+          "value": "name = \"gateway.model_call\""
+        }
+      },
+      {
+        "name": "session",
+        "label": "Requests · Session",
+        "type": "query",
+        "datasource": {
+          "type": "tempo",
+          "uid": "${tempo_source}"
+        },
+        "query": {
+          "refId": "TempoVariableQuery",
+          "type": 1,
+          "label": "session_fingerprint"
+        },
+        "includeAll": true,
+        "allValue": ".*",
+        "refresh": 2,
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "regex": "/^[0-9a-f]{16}$/",
+        "description": "Fingerprints are process-local and change on restart."
+      }
+    ]
+  }
 }

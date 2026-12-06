@@ -42,6 +42,7 @@ const TOKEN_DIRECTIONS: [&str; 4] = ["input", "output", "cache_read", "cache_wri
 
 type Labels<const N: usize> = [(&'static str, &'static str); N];
 type Counters<const N: usize> = Family<Labels<N>, Counter>;
+type RouteHistograms = Family<Labels<1>, Histogram, fn() -> Histogram>;
 type TraceLabels = [(&'static str, String); 1];
 
 /// The Gateway only records fixed metric names and locally classified labels.
@@ -62,16 +63,18 @@ pub(crate) struct Metrics {
     pub(crate) degraded: Counter,
     pub(crate) send_indeterminate: Counter,
     pub(crate) prepare: Counters<1>,
+    pub(crate) recall_enabled: Gauge,
+    pub(crate) main_call_duration: RouteHistograms,
     pub(crate) recall_queries: Counters<2>,
     pub(crate) recall_rewrite: Counters<2>,
     pub(crate) recall_aux_termination: Counters<2>,
     pub(crate) recall_aux_status: Family<[(&'static str, String); 2], Counter>,
-    pub(crate) recall_aux_duration: Histogram,
-    pub(crate) recall_aux_attempt_duration: Histogram,
+    pub(crate) recall_aux_duration: RouteHistograms,
+    pub(crate) recall_aux_attempt_duration: RouteHistograms,
     pub(crate) recall_aux_cache_tokens: Family<Labels<2>, Counter<u64, SaturatingAtomic>>,
     pub(crate) recall_aux_cache_coverage: Counters<2>,
     pub(crate) rewritten_prepare: Counters<2>,
-    pub(crate) rewritten_context_bytes: Histogram,
+    pub(crate) rewritten_context_bytes: RouteHistograms,
     pub(crate) context_refresh: Counter,
     pub(crate) injected_contexts: Counter,
     pub(crate) injected_bytes: Counter,
@@ -105,7 +108,24 @@ impl Metrics {
             ("logs", logs),
         ])));
         let buckets = || BOUNDS.into_iter().map(|bound| bound as f64);
+        let route_durations = || {
+            RouteHistograms::new_with_constructor(|| {
+                Histogram::new(BOUNDS.map(|bound| bound as f64))
+            })
+        };
         let metrics = Self {
+            recall_enabled: metric(
+                &mut registry,
+                "context_disambiguation_enabled",
+                "Effective Gateway context disambiguation configuration",
+                Gauge::default(),
+            ),
+            main_call_duration: metric(
+                &mut registry,
+                "main_call_duration_ms",
+                "Completed main pipeline duration in milliseconds by public route",
+                route_durations(),
+            ),
             recall_queries: metric(
                 &mut registry,
                 "recall_queries",
@@ -133,14 +153,14 @@ impl Metrics {
             recall_aux_duration: metric(
                 &mut registry,
                 "recall_aux_duration_ms",
-                "Auxiliary pipeline duration in milliseconds",
-                Histogram::new(buckets()),
+                "Auxiliary pipeline duration in milliseconds by public route",
+                route_durations(),
             ),
             recall_aux_attempt_duration: metric(
                 &mut registry,
                 "recall_aux_attempt_duration_ms",
-                "Auxiliary model attempt duration in milliseconds",
-                Histogram::new(buckets()),
+                "Auxiliary model attempt duration in milliseconds by public route",
+                route_durations(),
             ),
             recall_aux_cache_tokens: metric(
                 &mut registry,
@@ -163,8 +183,10 @@ impl Metrics {
             rewritten_context_bytes: metric(
                 &mut registry,
                 "rewritten_context_bytes",
-                "Reusable context size in bytes after a rewrite",
-                Histogram::new([64., 256., 512., 1024., 2048., 4096., 8192., 16384.]),
+                "Reusable context size in bytes after a rewrite by public route",
+                RouteHistograms::new_with_constructor(|| {
+                    Histogram::new([64., 256., 512., 1024., 2048., 4096., 8192., 16384.])
+                }),
             ),
             in_flight: metric(
                 &mut registry,
@@ -356,6 +378,21 @@ impl Metrics {
 
         // Seed bounded series so a scrape can establish a baseline before the first event.
         for route in ClientRoute::ALL.map(ClientRoute::metric_label) {
+            for histogram in [
+                &metrics.main_call_duration,
+                &metrics.recall_aux_duration,
+                &metrics.recall_aux_attempt_duration,
+                &metrics.rewritten_context_bytes,
+            ] {
+                drop(histogram.get_or_create(&[("route", route)]));
+            }
+            for result in ["prepared", "empty", "failed"] {
+                drop(
+                    metrics
+                        .rewritten_prepare
+                        .get_or_create(&[("route", route), ("result", result)]),
+                );
+            }
             for path in pc_gateway_evidence::RecallQueryPath::ALL {
                 drop(
                     metrics

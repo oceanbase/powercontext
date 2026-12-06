@@ -66,6 +66,11 @@ impl Telemetry {
         }
     }
 
+    pub(crate) fn with_context_disambiguation(self, enabled: bool) -> Self {
+        self.metrics.recall_enabled.set(i64::from(enabled));
+        self
+    }
+
     pub(crate) fn with_session_evidence(mut self, enabled: bool) -> Self {
         self.session_evidence = enabled;
         self
@@ -169,6 +174,8 @@ impl ModelCall {
                     result,
                     attempt,
                 });
+            } else if let Some(trace) = &self.trace {
+                trace.record("phases_truncated", "true");
             }
         }
     }
@@ -185,9 +192,11 @@ impl Drop for ModelCall {
             self.trace.take(),
             self.completed.get(),
         ) {
-            if let Some(session) = self.session_fingerprint.get() {
-                trace.record_session(session);
-            }
+            trace.record_session(
+                self.session_fingerprint
+                    .get()
+                    .map_or("unbound", String::as_str),
+            );
             exporter.finish(
                 trace,
                 &lock(&self.phases),
@@ -273,6 +282,13 @@ impl EvidenceSink for ModelCall {
                 ("outcome", outcome),
             ])
             .inc();
+        metrics
+            .main_call_duration
+            .get_or_create(&[("route", self.route.metric_label())])
+            .observe(call.duration_ms as f64);
+        if let Some(trace) = &self.trace {
+            trace.record("model_send_outcome", outcome);
+        }
         let exemplar = self
             .trace
             .as_ref()
@@ -349,7 +365,10 @@ impl EvidenceSink for ModelCall {
             .recall_aux_termination
             .get_or_create(&[("route", self.route.metric_label()), ("terminal", terminal)])
             .inc();
-        metrics.recall_aux_duration.observe(call.duration_ms as f64);
+        metrics
+            .recall_aux_duration
+            .get_or_create(&[("route", self.route.metric_label())])
+            .observe(call.duration_ms as f64);
     }
 
     fn record_auxiliary_attempt(&self, attempt: &AttemptEvidence) {
@@ -367,6 +386,7 @@ impl EvidenceSink for ModelCall {
             .inc();
         metrics
             .recall_aux_attempt_duration
+            .get_or_create(&[("route", route)])
             .observe(attempt.duration_ms as f64);
         if !matches!(
             attempt.outcome,
@@ -399,7 +419,31 @@ impl EvidenceSink for ModelCall {
             .inc();
     }
 
+    fn record_before_send_result(&self, result: &'static str) {
+        if let Some(trace) = &self.trace {
+            trace.record("before_send_result", result);
+            let now = Instant::now();
+            self.phase("check.before_send.result", now, now, Some(result), None);
+        }
+    }
+
+    fn record_transport_handoff(&self, attempt: u32, has_context: bool) {
+        let result = if has_context {
+            "with_context"
+        } else {
+            "without_context"
+        };
+        if let Some(trace) = &self.trace {
+            trace.record("context_handoff", result);
+            let now = Instant::now();
+            self.phase("upstream.handoff", now, now, Some(result), Some(attempt));
+        }
+    }
+
     fn record_recall_query(&self, path: RecallQueryPath) {
+        if let Some(trace) = &self.trace {
+            trace.record("recall_path", path.as_str());
+        }
         self.telemetry
             .metrics
             .recall_queries
@@ -418,6 +462,11 @@ impl EvidenceSink for ModelCall {
             RecallRewriteResult::InvalidResponse => "invalid_response",
             RecallRewriteResult::Fallback => "fallback",
         };
+        if let Some(trace) = &self.trace {
+            trace.record("recall_rewrite", result);
+            let now = Instant::now();
+            self.phase("recall.decision", now, now, Some(result), None);
+        }
         self.telemetry
             .metrics
             .recall_rewrite
@@ -432,13 +481,23 @@ impl EvidenceSink for ModelCall {
             PrepareResult::Failed => "failed",
             PrepareResult::Replay | PrepareResult::Skipped => return,
         };
+        if let Some(trace) = &self.trace {
+            match result {
+                "empty" => trace.record("rewritten_prepare_empty", "true"),
+                "failed" => trace.record("rewritten_prepare_failed", "true"),
+                _ => {}
+            }
+        }
         let metrics = &self.telemetry.metrics;
         metrics
             .rewritten_prepare
             .get_or_create(&[("route", self.route.metric_label()), ("result", result)])
             .inc();
         if bytes > 0 {
-            metrics.rewritten_context_bytes.observe(bytes as f64);
+            metrics
+                .rewritten_context_bytes
+                .get_or_create(&[("route", self.route.metric_label())])
+                .observe(bytes as f64);
         }
     }
 
@@ -455,6 +514,16 @@ impl EvidenceSink for ModelCall {
             AttemptOutcome::TimeoutAwaitingResponse => "timeout_awaiting_response",
             AttemptOutcome::BufferLimitExceeded => "buffer_limit_exceeded",
         };
+        if self.trace.is_some() {
+            let now = Instant::now();
+            self.phase(
+                "upstream.result",
+                now,
+                now,
+                Some(outcome),
+                Some(attempt.attempt),
+            );
+        }
         let metrics = &self.telemetry.metrics;
         metrics
             .attempts
@@ -611,7 +680,15 @@ impl EvidenceSink for ModelCall {
             PrepareResult::Failed => "failed",
             PrepareResult::Empty => "empty",
         };
-        if self.trace.is_some() {
+        if let Some(trace) = &self.trace {
+            match result {
+                "prepared" => trace.record("prepare_prepared", "true"),
+                "empty" => trace.record("prepare_empty", "true"),
+                "failed" => trace.record("prepare_failed", "true"),
+                _ => {}
+            }
+            let now = Instant::now();
+            self.phase("recall.prepare_result", now, now, Some(result), None);
             *lock(&self.prepare_result) = Some(result);
         }
         self.telemetry

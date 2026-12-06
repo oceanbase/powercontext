@@ -464,6 +464,7 @@ async fn main() {
         ),
         telemetry: Arc::new(
             telemetry::Telemetry::new(evidence.clone(), exporter.clone(), logs.clone())
+                .with_context_disambiguation(context_disambiguation && subscription_kind.is_none())
                 .with_session_evidence(
                     std::env::var("PC_GATEWAY_SESSION_EVIDENCE").as_deref() == Ok("on")
                         && std::env::var("PC_GATEWAY_EVIDENCE").as_deref() != Ok("off"),
