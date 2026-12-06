@@ -855,6 +855,14 @@ lost even though the commit may still happen. Check the work item log for
   The Codex CLI is running under the managed sandbox with approval `never`.
   Add `-c 'windows.sandbox="unelevated"'` to `agent.extraArgs`. This applies to
   both the read-only and the write stage.
+- **A run exits with "This thread is configured to ask a human for approval".**
+  The runner passes `--ignore-user-config` so an MCP server cannot escape the
+  sandbox, and that also drops the user's `approval_policy`. The runner now
+  passes `-c approval_policy="never"` itself; keep that override and never
+  replace it with a policy that asks, because a non-interactive `codex exec`
+  rejects the request and aborts the turn. The work item log shows the shape:
+  `implementation agent exit=Some(1)` followed by "no .pc-mate/outcome.json was
+  written; the agent's last words were used as the report".
 - **`triage.mode: reply` does not parse.** The public values are `observe`,
   `response` and `auto`. `reply` was an internal name in an older build; use
   `response` and confirm with `pc-mate triage` or `status --json`.
