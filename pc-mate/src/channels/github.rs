@@ -743,7 +743,10 @@ impl GithubSource {
                     .map(|user| user.login.to_ascii_lowercase())
             })
             .collect();
-        let approved = !approvals.is_empty()
+        // An empty invitation list has no one whose approval would finish the work item. Anyone
+        // may still comment, but a vote only counts when the installation asked for it.
+        let approved = !reviewers.is_empty()
+            && !approvals.is_empty()
             && reviewers
                 .iter()
                 .all(|login| approvals.contains(&login.trim().to_ascii_lowercase()));
@@ -817,6 +820,13 @@ impl GithubSource {
                 let notes = current
                     .iter()
                     .filter(|review| review.state == "APPROVED")
+                    .filter(|review| {
+                        review.user.as_ref().is_some_and(|author| {
+                            reviewers
+                                .iter()
+                                .any(|login| login.trim().eq_ignore_ascii_case(&author.login))
+                        })
+                    })
                     .filter_map(|review| comments_by_review.get(&review.id))
                     .flatten()
                     .filter_map(format_review_comment)
@@ -2000,7 +2010,21 @@ mod tests {
             {"pull_request_review_id": 2, "body": "Handle the empty input", "path": "src/lib.rs", "line": 12},
             {"pull_request_review_id": 4, "body": "Old comment", "path": "src/lib.rs", "line": 15}
         ]);
-        for reviewers in [vec!["reviewer".into()], Vec::new()] {
+        for (reviewers, otherwise) in [
+            (
+                vec!["reviewer".into()],
+                PullRequestReview::Approved {
+                    head: "current".into(),
+                    notes: vec!["src/lib.rs:7: Optional note".into()],
+                },
+            ),
+            (
+                Vec::new(),
+                PullRequestReview::Pending {
+                    head: "current".into(),
+                },
+            ),
+        ] {
             assert_eq!(
                 poll_review_fixture(&reviewers, reviews.clone(), Some(comments.clone()), None)
                     .await,
@@ -2010,10 +2034,7 @@ mod tests {
                         "src/lib.rs:12: Handle the empty input".into(),
                         "Check the error".into()
                     ],
-                    otherwise: Box::new(PullRequestReview::Approved {
-                        head: "current".into(),
-                        notes: vec!["src/lib.rs:7: Optional note".into()],
-                    }),
+                    otherwise: Box::new(otherwise),
                 }
             );
         }
@@ -2043,9 +2064,8 @@ mod tests {
             ),
             (
                 Vec::new(),
-                PullRequestReview::Approved {
+                PullRequestReview::Pending {
                     head: "current".into(),
-                    notes: vec![],
                 },
             ),
         ] {
@@ -2056,5 +2076,28 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[tokio::test]
+    async fn advisory_notes_come_from_invited_approvers_only() {
+        let reviews = serde_json::json!([
+            {"id": 1, "user": {"login": "maintainer"}, "state": "APPROVED",
+             "commit_id": "current", "submitted_at": "2026-12-05T01:01:00Z"},
+            {"id": 2, "user": {"login": "outside"}, "state": "APPROVED",
+             "commit_id": "current", "submitted_at": "2026-12-05T01:02:00Z"}
+        ]);
+        let comments = serde_json::json!([
+            {"id": 10, "pull_request_review_id": 1, "body": "invited note",
+             "path": "src/lib.rs", "line": 3},
+            {"id": 11, "pull_request_review_id": 2, "body": "outside note",
+             "path": "src/lib.rs", "line": 4}
+        ]);
+        assert_eq!(
+            poll_review_fixture(&["maintainer".into()], reviews, Some(comments), None).await,
+            PullRequestReview::Approved {
+                head: "current".into(),
+                notes: vec!["src/lib.rs:3: invited note".into()],
+            }
+        );
     }
 }

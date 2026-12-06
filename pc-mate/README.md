@@ -620,11 +620,12 @@ ends at a pull request instead:
   When automatic verification is unavailable, the supervisor can still apply
   the review decision based on the other reviews. An approval notice points
   back to unverified feedback on GitHub.
-  With an invitation list, each configured account must approve the current
-  commit. With an empty list,
-  pc-mate skips invitations and accepts an approval from any reviewer.
-  Inline comments attached to an approval are relayed as advice with the
-  approval notice.
+  Each configured account must approve the current commit. An approval counts
+  only when its account is on the invitation list: with an empty list pc-mate
+  skips invitations and keeps polling, because no account was asked for a
+  verdict. Inline comments attached to an invited approval are relayed as
+  advice with the approval notice; comments from outside the list still go
+  through community verification.
 - Another implementation round uses the same branch. A new push to an active
   or previously approved PR invites the configured reviewers again. This
   includes commits pushed by a scheduled `followupAfterSeconds` run.

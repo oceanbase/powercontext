@@ -259,13 +259,43 @@ pub async fn prepare(
         bail!("branch {branch} is checked out in another worktree; refusing to reuse it");
     }
     let base = if reuse_branch {
-        branch_tip(checkout, &branch).await?
+        let tip = branch_tip(checkout, &branch).await?;
+        // A pull request branch can gain commits in the checkout's absence. `ls-remote` names the
+        // new head, but the object only exists locally after an explicit fetch.
+        match remote_head(checkout, remote, &branch).await? {
+            Some(head) if head != tip => {
+                fetch_branch(checkout, remote, &branch, None).await?;
+                if is_ancestor(checkout, &tip, &head, None).await? {
+                    // The remote contains every local commit, so moving the branch forward loses
+                    // nothing and the round starts from the head the review was written against.
+                    git_checked(
+                        checkout,
+                        &[
+                            "branch".to_string(),
+                            "-f".to_string(),
+                            branch.clone(),
+                            head.clone(),
+                        ],
+                    )
+                    .await?;
+                    head
+                } else {
+                    tip
+                }
+            }
+            _ => tip,
+        }
     } else {
         // A branch this installation pushed before belongs to the same work_item: a re-check of that
         // work_item continues from what it pushed, so the next push is a fast-forward and not a
         // second history of the same work.
         match remote_head(checkout, remote, &branch).await? {
-            Some(head) => head,
+            Some(head) => {
+                // `worktree add` resolves the commit locally; a head that only exists on the
+                // remote needs the objects fetched first.
+                fetch_branch(checkout, remote, &branch, None).await?;
+                head
+            }
             None => resolve_base(checkout, base_branch).await?,
         }
     };
@@ -719,6 +749,64 @@ async fn remote_head(checkout: &Path, remote: &str, branch: &str) -> Result<Opti
         .map(str::to_string))
 }
 
+/// Download one remote branch without writing the shared `FETCH_HEAD`.
+///
+/// Concurrent workers prepare different branches in the same checkout; a shared `FETCH_HEAD`
+/// would let one worker read the other's fetch.
+async fn fetch_branch(
+    checkout: &Path,
+    remote: &str,
+    branch: &str,
+    env: Option<&BTreeMap<OsString, OsString>>,
+) -> Result<()> {
+    git_checked_with_env(
+        checkout,
+        env,
+        &[
+            "fetch".to_string(),
+            "--quiet".to_string(),
+            "--no-tags".to_string(),
+            "--no-recurse-submodules".to_string(),
+            "--no-write-fetch-head".to_string(),
+            "--refmap=".to_string(),
+            "--".to_string(),
+            remote.to_string(),
+            format!("refs/heads/{branch}"),
+        ],
+    )
+    .await
+    .with_context(|| format!("fetch {remote} refs/heads/{branch}"))?;
+    Ok(())
+}
+
+/// Whether `ancestor` is reachable from `descendant`.
+async fn is_ancestor(
+    checkout: &Path,
+    ancestor: &str,
+    descendant: &str,
+    env: Option<&BTreeMap<OsString, OsString>>,
+) -> Result<bool> {
+    let output = run_command(
+        "git",
+        &[
+            "merge-base".to_string(),
+            "--is-ancestor".to_string(),
+            ancestor.to_string(),
+            descendant.to_string(),
+        ],
+        checkout,
+        env,
+        None,
+        GIT_TIMEOUT,
+    )
+    .await
+    .context("compare the local and remote branch")?;
+    if output.timed_out {
+        bail!("git merge-base --is-ancestor timed out");
+    }
+    Ok(output.success())
+}
+
 async fn git_checked(cwd: &Path, args: &[String]) -> Result<String> {
     let output = run_command("git", args, cwd, None, None, GIT_TIMEOUT)
         .await
@@ -813,7 +901,7 @@ pub async fn push_branch(
     }
 
     // The agent may have pushed its branch itself; a remote that already contains it needs no push.
-    let remote_head = run_command(
+    let remote_output = run_command(
         "git",
         &[
             "ls-remote".to_string(),
@@ -827,45 +915,20 @@ pub async fn push_branch(
         GIT_TIMEOUT,
     )
     .await
-    .map(|output| output.stdout)
-    .unwrap_or_default();
-    if !remote_head.trim().is_empty() {
-        let fetched = run_command(
-            "git",
-            &[
-                "fetch".to_string(),
-                "--quiet".to_string(),
-                remote.to_string(),
-                branch.to_string(),
-            ],
-            checkout,
-            env,
-            None,
-            GIT_TIMEOUT,
-        )
-        .await
-        .map(|output| output.success())
-        .unwrap_or(false);
-        if fetched {
-            let ancestor = run_command(
-                "git",
-                &[
-                    "merge-base".to_string(),
-                    "--is-ancestor".to_string(),
-                    format!("refs/heads/{branch}"),
-                    "FETCH_HEAD".to_string(),
-                ],
-                checkout,
-                env,
-                None,
-                GIT_TIMEOUT,
-            )
-            .await
-            .map(|output| output.success())
-            .unwrap_or(false);
-            if ancestor {
-                return Ok(false);
-            }
+    .context("read the remote branch before pushing")?;
+    if remote_output.timed_out {
+        bail!("git ls-remote timed out");
+    }
+    let remote_head = remote_output
+        .stdout
+        .split_whitespace()
+        .next()
+        .filter(|sha| !sha.is_empty())
+        .map(str::to_string);
+    if let Some(head) = remote_head {
+        fetch_branch(checkout, remote, branch, env).await?;
+        if is_ancestor(checkout, &format!("refs/heads/{branch}"), &head, env).await? {
+            return Ok(false);
         }
     }
 
@@ -1081,6 +1144,165 @@ mod tests {
             .unwrap()
             .next()
             .is_none());
+    }
+
+    #[tokio::test]
+    async fn prepare_starts_from_a_remote_head_the_checkout_does_not_have() {
+        if !git_available() {
+            return;
+        }
+        let (temp, repo) = seed_repository();
+        run_git(temp.path(), &["init", "--bare", "--quiet", "remote.git"]);
+        run_git(
+            &repo,
+            &[
+                "remote",
+                "add",
+                "origin",
+                temp.path().join("remote.git").to_str().unwrap(),
+            ],
+        );
+        run_git(
+            &repo,
+            &["push", "--quiet", "origin", "HEAD:refs/heads/main"],
+        );
+        let publisher = temp.path().join("publisher");
+        run_git(
+            temp.path(),
+            &["clone", "--quiet", "remote.git", "publisher"],
+        );
+        let branch = branch_name("pc-mate/", "Remote start", "CASE-remote");
+        run_git(&publisher, &["checkout", "--quiet", "-b", &branch]);
+        std::fs::write(publisher.join("remote.txt"), "from the remote\n").unwrap();
+        run_git(&publisher, &["add", "-A"]);
+        run_git(
+            &publisher,
+            &[
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "-m",
+                "advance the pull request branch",
+            ],
+        );
+        let head = git_checked(&publisher, &["rev-parse".into(), "HEAD".into()])
+            .await
+            .unwrap()
+            .trim()
+            .to_string();
+        run_git(&publisher, &["push", "--quiet", "origin", &branch]);
+        assert!(
+            git_checked(&repo, &["cat-file".into(), "-t".into(), head.clone()])
+                .await
+                .is_err(),
+            "the checkout does not have the remote head"
+        );
+
+        let state = temp.path().join("state");
+        let record = prepare(
+            &repo,
+            &state,
+            "CASE-remote",
+            "Remote start",
+            "pc-mate/",
+            None,
+            "origin",
+        )
+        .await
+        .expect("the worktree is prepared from the fetched head");
+        assert_eq!(record.base, head);
+        assert_eq!(
+            std::fs::read_to_string(record.directory.join("remote.txt")).unwrap(),
+            "from the remote\n"
+        );
+        assert!(
+            !repo.join(".git").join("FETCH_HEAD").exists(),
+            "a parallel prepare must not read another worker's FETCH_HEAD"
+        );
+    }
+
+    #[tokio::test]
+    async fn prepare_moves_a_reused_branch_to_the_newer_remote_head() {
+        if !git_available() {
+            return;
+        }
+        let (temp, repo) = seed_repository();
+        let state = temp.path().join("state");
+        let remote = temp.path().join("remote.git");
+        run_git(temp.path(), &["init", "--bare", "--quiet", "remote.git"]);
+        run_git(
+            &repo,
+            &["remote", "add", "origin", remote.to_str().unwrap()],
+        );
+
+        let mut record = prepare(
+            &repo,
+            &state,
+            "CASE-align",
+            "Align branch",
+            "pc-mate/",
+            None,
+            "origin",
+        )
+        .await
+        .unwrap();
+        std::fs::write(record.directory.join("first.txt"), "first\n").unwrap();
+        commit_all(&mut record, &state, "pc-mate: first round")
+            .await
+            .unwrap();
+        assert!(
+            push_branch(&repo, "origin", &record.branch, &record.base, None)
+                .await
+                .unwrap()
+        );
+
+        let publisher = temp.path().join("publisher");
+        run_git(
+            temp.path(),
+            &["clone", "--quiet", "remote.git", "publisher"],
+        );
+        run_git(&publisher, &["checkout", "--quiet", &record.branch]);
+        std::fs::write(publisher.join("second.txt"), "second\n").unwrap();
+        run_git(&publisher, &["add", "-A"]);
+        run_git(
+            &publisher,
+            &[
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "-m",
+                "a person pushes to the pull request",
+            ],
+        );
+        let advanced = git_checked(&publisher, &["rev-parse".into(), "HEAD".into()])
+            .await
+            .unwrap()
+            .trim()
+            .to_string();
+        run_git(&publisher, &["push", "--quiet", "origin", &record.branch]);
+
+        // A failed round keeps its branch but not its worktree.
+        remove(&repo, &state, "CASE-align", false).await.unwrap();
+        let prepared = prepare(
+            &repo,
+            &state,
+            "CASE-align",
+            "Align branch",
+            "pc-mate/",
+            None,
+            "origin",
+        )
+        .await
+        .unwrap();
+        assert_eq!(prepared.base, advanced, "the round starts from the PR head");
+        assert_eq!(
+            std::fs::read_to_string(prepared.directory.join("second.txt")).unwrap(),
+            "second\n"
+        );
     }
 
     #[tokio::test]

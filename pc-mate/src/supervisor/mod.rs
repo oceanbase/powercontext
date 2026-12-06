@@ -1114,12 +1114,40 @@ impl Supervisor {
             .and_then(|pull_request| pull_request.review_head.as_deref())
             .is_some_and(|head| head != record.base)
         {
+            // The record was prepared from a head the review no longer names. Removing the
+            // worktree and its record lets the next round prepare from the current head; the
+            // branch stays, and `prepare` fast-forwards it when the remote contains it.
+            if let Err(error) = crate::worktree::cleanup(
+                &self.settings.checkout,
+                self.state.root(),
+                &work_item.id,
+                &CleanupOptions {
+                    delete_branch: false,
+                    push: false,
+                    remote: &self.settings.git.remote,
+                    env: None,
+                },
+            )
+            .await
+            {
+                let _ = self.state.append_work_item_log(
+                    &work_item.id,
+                    &format!("the stale worktree could not be removed: {error:#}"),
+                );
+            }
             let outcome = ReviewResult {
                 state: crate::run_result::CompletionState::Failed,
                 summary: "The worktree base differs from the reviewed commit.".into(),
                 ..ReviewResult::default()
             };
             return (report_of(&outcome, None), outcome);
+        }
+
+        // A round that failed before its commit left the previous report in the worktree. Reading
+        // it here would report work this run did not do.
+        let stale_outcome = crate::run_result::path_of(&record.directory);
+        if stale_outcome.is_file() {
+            let _ = std::fs::remove_file(&stale_outcome);
         }
 
         let memory = self.memory_summary(&work_item.trigger.text).await;
@@ -2552,6 +2580,28 @@ mod tests {
     }
 
     struct PanickingRunner;
+
+    /// A runner whose implementation stage fails without writing a report.
+    struct FailingImplementationRunner;
+
+    #[async_trait::async_trait]
+    impl AgentRunner for FailingImplementationRunner {
+        fn name(&self) -> &'static str {
+            "failing-implementation-test-runner"
+        }
+
+        async fn available(&self) -> bool {
+            true
+        }
+
+        async fn run(&self, _: AgentRun, _: &crate::config::AgentConfig) -> Result<AgentResult> {
+            Ok(AgentResult {
+                ok: false,
+                exit_code: Some(1),
+                ..AgentResult::default()
+            })
+        }
+    }
 
     #[async_trait::async_trait]
     impl AgentRunner for PanickingRunner {
@@ -4255,6 +4305,91 @@ mod tests {
             .expect("the pull request is recorded");
         assert_eq!(pull_request.number, 7);
         assert_eq!(pull_request.round, 1);
+    }
+
+    #[tokio::test]
+    async fn a_base_mismatch_removes_the_stale_worktree_record() {
+        if !git_available() {
+            return;
+        }
+        let (temp, repo, _remote) = seed_repository();
+        let state = temp.path().join("state");
+        let settings = settings_for(&repo, &state);
+        let supervisor = supervisor_with(settings);
+        let mut item = stored_work_item_with("work_item-mismatch", Vec::new());
+        item.pull_request = Some(crate::kernel::entities::PullRequestState {
+            number: 7,
+            url: String::new(),
+            branch: "pc-mate/fix-startup".into(),
+            round: 2,
+            findings: vec!["Fix startup".into()],
+            review: Some("changes_requested".into()),
+            review_head: Some("0123456789012345678901234567890123456789".into()),
+            review_deadline: None,
+            community_verifications: Vec::new(),
+            next_check_at: None,
+        });
+        let record = crate::worktree::prepare(
+            &repo,
+            &state,
+            &item.id,
+            &item.title,
+            "pc-mate/",
+            None,
+            "origin",
+        )
+        .await
+        .expect("the stale worktree exists");
+
+        let (report, _) = supervisor.implement_work_item(&item).await;
+
+        assert_eq!(report.state, RunState::Failed);
+        assert!(!record.directory.exists(), "the stale directory is removed");
+        assert!(
+            crate::worktree::load(&state, &item.id)
+                .expect("the records are readable")
+                .is_none(),
+            "the next round prepares from the current head"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_run_does_not_reuse_the_previous_outcome_file() {
+        if !git_available() {
+            return;
+        }
+        let (temp, repo, _remote) = seed_repository();
+        let state = temp.path().join("state");
+        let settings = settings_for(&repo, &state);
+        let supervisor = supervisor_with_runner(settings, Arc::new(FailingImplementationRunner));
+        let item = stored_work_item_with("work_item-stale", Vec::new());
+        let record = crate::worktree::prepare(
+            &repo,
+            &state,
+            &item.id,
+            &item.title,
+            "pc-mate/",
+            None,
+            "origin",
+        )
+        .await
+        .expect("the previous round left its worktree");
+        let outcome = crate::run_result::path_of(&record.directory);
+        std::fs::create_dir_all(outcome.parent().unwrap()).unwrap();
+        std::fs::write(
+            &outcome,
+            serde_json::json!({
+                "summary": "The previous round finished.",
+                "state": "ready"
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let (_, result) = supervisor.implement_work_item(&item).await;
+
+        assert_eq!(result.state, crate::run_result::CompletionState::Failed);
+        assert!(!outcome.exists(), "the stale report is not read again");
     }
 
     #[tokio::test]
