@@ -32,6 +32,37 @@ use crate::config::{GithubConfig, GithubWriteMode, Settings};
 use crate::domain::{is_human_login, short_hash, InboundEvent};
 use crate::util::{parse_time, truncate_chars};
 
+/// How many times a read is tried when the connection itself failed.
+const READ_ATTEMPTS: usize = 3;
+
+/// A read that failed in the connection rather than in GitHub.
+///
+/// The distinction matters to the caller: a connection that was closed on the way is worth
+/// another attempt, while a rate limit, a refusal or an answer that does not parse is a
+/// decision that another attempt will not change.
+#[derive(Debug)]
+struct TransportFailure(String);
+
+impl std::fmt::Display for TransportFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for TransportFailure {}
+
+/// Whether a read failed in the transport rather than in GitHub.
+fn is_transport_failure(error: &anyhow::Error) -> bool {
+    error
+        .chain()
+        .any(|cause| cause.downcast_ref::<TransportFailure>().is_some())
+}
+
+/// Whether another attempt is worth making after this failure.
+fn should_retry(error: &anyhow::Error, attempt: usize) -> bool {
+    attempt < READ_ATTEMPTS && is_transport_failure(error)
+}
+
 #[derive(Clone)]
 pub struct GithubSource {
     config: GithubConfig,
@@ -884,14 +915,18 @@ impl GithubSource {
         let mut cursor = None;
         let mut resolved = BTreeSet::new();
         loop {
-            let request = self.client
-                .post(format!("{}/graphql", self.api_base))
-                .bearer_auth(&token)
-                .json(&serde_json::json!({
-                    "query": "query($owner:String!,$name:String!,$number:Int!,$cursor:String) { repository(owner:$owner,name:$name) { pullRequest(number:$number) { reviewThreads(first:100,after:$cursor) { nodes { isResolved comments(first:1) { nodes { id } } } pageInfo { hasNextPage endCursor } } } } }",
-                    "variables": {"owner":owner,"name":name,"number":number,"cursor":cursor},
-                }));
-            let response: Response = self.read_response(request).await?;
+            let response: Response = self
+                .send_with_retry(|| {
+                    Ok(self
+                        .client
+                        .post(format!("{}/graphql", self.api_base))
+                        .bearer_auth(&token)
+                        .json(&serde_json::json!({
+                            "query": "query($owner:String!,$name:String!,$number:Int!,$cursor:String) { repository(owner:$owner,name:$name) { pullRequest(number:$number) { reviewThreads(first:100,after:$cursor) { nodes { isResolved comments(first:1) { nodes { id } } } pageInfo { hasNextPage endCursor } } } } }",
+                            "variables": {"owner":owner,"name":name,"number":number,"cursor":cursor},
+                        })))
+                })
+                .await?;
             anyhow::ensure!(
                 response.errors.is_empty(),
                 "GitHub could not read PR #{number} review threads"
@@ -955,21 +990,61 @@ impl GithubSource {
     }
 
     async fn read_json<T: for<'de> Deserialize<'de>>(&self, path: &str) -> Result<T> {
-        let mut request = self
-            .client
-            .get(format!("{}{path}", self.api_base))
-            .header("Accept", "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", "2022-11-28");
         // The token the operator named reads everything this installation reads from GitHub:
         // the issues it polls and the pull request it watches. An anonymous read is limited to
         // 60 requests an hour, which a poll every minute reaches on its own.
+        let token = self.read_token().await?;
+        let path = path.to_string();
+        self.send_with_retry(|| {
+            let mut request = self
+                .client
+                .get(format!("{}{path}", self.api_base))
+                .header("Accept", "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28");
+            if let Some(token) = token.as_ref() {
+                request = request.bearer_auth(token);
+            }
+            Ok(request)
+        })
+        .await
+    }
+
+    /// The credential a read carries.
+    async fn read_token(&self) -> Result<Option<String>> {
         if let Some(token) = self.config.pull_request.submitter_token()? {
-            request = request.bearer_auth(token);
-        } else if matches!(self.config.write_mode, GithubWriteMode::Approved) {
-            let token = self.installation_token().await?;
-            request = request.bearer_auth(token);
+            return Ok(Some(token));
         }
-        self.read_response(request).await
+        if matches!(self.config.write_mode, GithubWriteMode::Approved) {
+            return Ok(Some(self.installation_token().await?));
+        }
+        Ok(None)
+    }
+
+    /// Run a request, trying again when the connection itself failed.
+    ///
+    /// A proxy between the daemon and GitHub closes a connection without telling either end,
+    /// and the read fails before GitHub sees it ("tls handshake eof", "connection closed
+    /// before message completed"). The next attempt succeeds, so that failure is worth
+    /// retrying inside the poll that saw it; a rate limit, a refusal or an answer that does
+    /// not parse is a decision that another attempt will not change.
+    async fn send_with_retry<T: for<'de> Deserialize<'de>>(
+        &self,
+        mut build: impl FnMut() -> Result<reqwest::RequestBuilder>,
+    ) -> Result<T> {
+        let mut attempt = 1;
+        loop {
+            let request = build()?;
+            match self.read_response(request).await {
+                Ok(value) => return Ok(value),
+                Err(error) => {
+                    if !should_retry(&error, attempt) {
+                        return Err(error);
+                    }
+                    tokio::time::sleep(Duration::from_millis(500 * attempt as u64)).await;
+                    attempt += 1;
+                }
+            }
+        }
     }
 
     async fn read_response<T: for<'de> Deserialize<'de>>(
@@ -979,7 +1054,11 @@ impl GithubSource {
         if let Some(until) = *self.read_after.lock().await {
             anyhow::ensure!(Utc::now() >= until, "GitHub read budget resets at {until}");
         }
-        let response = request.send().await.context("send GitHub read request")?;
+        let response = request
+            .send()
+            .await
+            .map_err(|error| TransportFailure(error.to_string()))
+            .context("send GitHub read request")?;
         let status = response.status();
         let headers = response.headers();
         let header = |name| {
@@ -1001,7 +1080,11 @@ impl GithubSource {
         if let Some(until) = retry.into_iter().chain(reset).max() {
             *self.read_after.lock().await = Some(until);
         }
-        let text = response.text().await.context("read GitHub response")?;
+        let text = response
+            .text()
+            .await
+            .map_err(|error| TransportFailure(error.to_string()))
+            .context("read GitHub response")?;
         if !status.is_success() {
             bail!(
                 "GitHub read returned {}: {}",
@@ -1387,6 +1470,72 @@ mod tests {
     fn a_minimal_one_repository_token_is_accepted() {
         validate_installation(&installation(), "oceanbase/powercontext", Utc::now())
             .expect("minimal token");
+    }
+
+    #[tokio::test]
+    async fn a_read_that_lost_its_connection_is_tried_again() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let api_base = format!("http://{}", listener.local_addr().unwrap());
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let server_attempts = Arc::clone(&attempts);
+        let server = std::thread::spawn(move || {
+            for attempt in 0..3 {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(&socket).read_line(&mut line).unwrap();
+                server_attempts.fetch_add(1, Ordering::SeqCst);
+                if attempt < 2 {
+                    // The first connections die before the answer arrives, the way a proxy
+                    // that closed the tunnel leaves them.
+                    drop(socket);
+                    continue;
+                }
+                let body = r#"{"number":1,"title":"Bug","updated_at":"2026-12-01T00:00:00Z","user":{"login":"alice"}}"#;
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                )
+                .unwrap();
+            }
+        });
+        let source = GithubSource::new(GithubConfig {
+            enabled: true,
+            api_base,
+            repository: "oceanbase/powercontext".into(),
+            bot_login: "maintainer[bot]".into(),
+            ..GithubConfig::default()
+        });
+
+        let issue: Issue = source.read_json("/issues/1").await.unwrap();
+
+        assert_eq!(issue.number, 1);
+        assert_eq!(
+            attempts.load(Ordering::SeqCst),
+            3,
+            "the lost connections are retried inside the same read"
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_lost_connection_is_retried_and_a_refusal_is_not() {
+        let lost = anyhow::Error::new(TransportFailure("connection closed".into()))
+            .context("send GitHub read request");
+        let refused = anyhow::Error::msg("GitHub read returned 403: rate limit exceeded");
+
+        assert!(is_transport_failure(&lost));
+        assert!(should_retry(&lost, 1));
+        assert!(
+            !should_retry(&lost, READ_ATTEMPTS),
+            "the last attempt is not tried again"
+        );
+        assert!(!is_transport_failure(&refused));
+        assert!(!should_retry(&refused, 1));
     }
 
     #[test]
