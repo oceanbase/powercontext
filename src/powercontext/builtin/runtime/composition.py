@@ -170,6 +170,7 @@ from powercontext.builtin.runtime.artifact_processing import (
     ArtifactProcessingBinding,
     ArtifactProcessingSupervisor,
     ArtifactProcessingSupervisors,
+    LeaseAdmission,
     SpawnArtifactProcessingWorkerLauncher,
 )
 from powercontext.builtin.runtime.artifact_search import ArtifactSearchService
@@ -564,6 +565,7 @@ async def open_builtin_runtime(  # noqa: C901
     artifact_processing_bindings: Sequence[ArtifactProcessingBinding] = (),
     auto_approval_security: WorkerSecurity | None = None,
     worker_security: dict[str, Any] | None = None,
+    lease_admission: LeaseAdmission | None = None,
     processing_observer: Callable[[str, str, float], None] | None = None,
     worker_initializer: Callable[[], None] | WorkerInitializerPreparation | None = None,
     worker_entrypoint_wrapper: Callable[[WorkerEntrypoint], WorkerEntrypoint] | None = None,
@@ -960,6 +962,7 @@ async def open_builtin_runtime(  # noqa: C901
                 processing_bindings,
                 tracing=tracing,
                 dispatch_processing=dispatch_processing,
+                lease_admission=lease_admission,
                 recovery=_archive_recovery,
                 processing_observer=processing_observer,
             )
@@ -1173,6 +1176,7 @@ async def _open_artifact_processing_supervisor(
     tracing: RuntimeTracing | None = None,
     dispatch_processing: bool = True,
     recovery: bool = False,
+    lease_admission: LeaseAdmission | None = None,
     processing_observer: Callable[[str, str, float], None] | None = None,
 ) -> AsyncIterator[ArtifactProcessingSupervisors | None]:
     if not dispatch_processing or recovery or config.runtime.artifact_processing_role == "api" or not bindings:
@@ -1192,6 +1196,7 @@ async def _open_artifact_processing_supervisor(
                     bindings=group,
                     supervisor_group=name,
                     lease_mode="oceanbase" if isinstance(config.database, OceanBaseConfig) else "single-process",
+                    lease_admission=lease_admission,
                     leases=contexts.repositories.processing_leases,
                     binding_states=contexts.repositories.processing_binding_states,
                     tracing=tracing,

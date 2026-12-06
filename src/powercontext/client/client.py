@@ -17,7 +17,9 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from hashlib import sha256
+from secrets import token_urlsafe
 from types import TracebackType
 from typing import Any, Self, TypeVar, cast
 from urllib.parse import quote, urlsplit
@@ -222,10 +224,13 @@ from powercontext.http._generated.models import (
     ArtifactTagSet,
     GetArtifactProcessingStatusRequest,
     GetTopicMemoryProcessingBlockRequest,
+    OrganizationRegistrationRequest,
+    OrganizationSession,
     QueryArtifactTagsRequest,
     ReplaceArtifactTagsRequest,
     RetryTopicMemoryProcessingRequest,
     RetryTopicMemoryProcessingResponse,
+    RotateOrganizationAccountTokenRequest,
     TopicMemoryProcessingBlock,
     TopicMemoryProcessingStatus,
     TopicMemoryProcessingStatusRequest,
@@ -327,6 +332,7 @@ from powercontext.http._generated.operations import (
     RECORD_REMOTE_SKILL_RECEIPT,
     RECORD_SKILL_USAGE,
     RECORD_TASK_OUTCOME,
+    REGISTER_ORGANIZATION_ACCOUNT,
     REGISTER_SOURCE_DEFINITION,
     REJECT_CANDIDATE,
     REMEMBER_MEMORY,
@@ -345,6 +351,7 @@ from powercontext.http._generated.operations import (
     REVISE_MEMORY_ENTRY,
     REVOKE_ACCESS_BINDING,
     REVOKE_REMOTE_SKILL_TARGET,
+    ROTATE_ORGANIZATION_ACCOUNT_TOKEN,
     SCAN_EXTERNAL_SKILLS,
     SEARCH_ARTIFACTS,
     SEARCH_MEMORY,
@@ -362,6 +369,13 @@ from powercontext.transport import is_loopback_host, is_plaintext_non_loopback
 REQUEST_ID_HEADER = "X-PowerContext-Request-ID"
 _RequestT = TypeVar("_RequestT")
 _ResponseT = TypeVar("_ResponseT")
+
+
+def _account_token(token: str | None) -> str:
+    credential = token_urlsafe(32) if token is None else token
+    if not 1 <= len(credential) <= 4096 or any(not 33 <= ord(char) <= 126 for char in credential):
+        raise ValueError("The account token must contain 1 to 4096 visible ASCII characters")  # noqa: TRY003
+    return credential
 
 
 class PowerContextClient:
@@ -450,6 +464,42 @@ class PowerContextClient:
         """Read stable deployment identity and protocol compatibility metadata."""
 
         return await self._request(GET_SERVER_INFO)
+
+    async def register_organization_account(
+        self,
+        invitation_code: str,
+        *,
+        save_token: Callable[[str], None],
+        token: str | None = None,
+        name: str | None = None,
+    ) -> OrganizationSession:
+        """Persist a new token before registration, then use it for subsequent requests.
+
+        Pass the persisted token on retry to recover the same registration.
+        """
+        credential = _account_token(token)
+        save_token(credential)
+        payload = {"invitation_code": invitation_code, "token_digest": sha256(credential.encode()).hexdigest()}
+        if name is not None:
+            payload["name"] = name
+        request = OrganizationRegistrationRequest.model_validate(payload)
+        session = await self._request(REGISTER_ORGANIZATION_ACCOUNT, request)
+        self._headers["Authorization"] = f"Bearer {credential}"
+        return session
+
+    async def rotate_organization_account_token(
+        self, *, save_token: Callable[[str], None], token: str | None = None
+    ) -> None:
+        """Stage a fresh token, rotate with the current bearer, then use the replacement.
+
+        Keep the current token alongside the staged token until success is confirmed.
+        If the outcome is uncertain, check the account using the staged token.
+        """
+        credential = _account_token(token)
+        save_token(credential)
+        request = RotateOrganizationAccountTokenRequest(token_digest=sha256(credential.encode()).hexdigest())
+        await self._request(ROTATE_ORGANIZATION_ACCOUNT_TOKEN, request)
+        self._headers["Authorization"] = f"Bearer {credential}"
 
     async def list_scopes(
         self,

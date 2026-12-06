@@ -24,6 +24,7 @@ from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
+from functools import partial
 from typing import Any, Generic, TypeVar, cast
 from uuid import uuid4
 
@@ -121,6 +122,7 @@ from powercontext.builtin.runtime.processing_contracts import (
     ArtifactProcessingWorkerCompletion,
     ArtifactProcessingWorkerOutcome,
 )
+from powercontext.builtin.runtime.processing_execution import require_unmanaged_scope
 from powercontext.builtin.runtime.protocols import RuntimeTracing
 from powercontext.builtin.runtime.worker_observability import worker_observability
 from powercontext.builtin.source_eligibility import is_generation_eligible
@@ -1826,15 +1828,17 @@ async def _process_topic_dream_if_pending(
             open_builtin_contexts(spec.config, embedding_model=embedding, tracing=tracing, _topic_memory_worker=True)
         )
         async with contexts.database.transaction() as connection:
-            record = await DreamRepository().next_pending(
+            pending = await DreamRepository().has_pending(
                 connection,
                 assignment.scope_id,
-                operations,
+                assignment.binding_name,
                 through_generation=assignment.claimed_request_generation,
             )
-        if record is None:
+        if not pending:
             return False
-        generator = await _dream_generator(spec.config.inference, record.run.budget, resources, instrumentation)
+        generator_factory = partial(
+            _dream_generator, spec.config.inference, resources=resources, instrumentation=instrumentation
+        )
         security = None
         if spec.worker_security is not None:
             from powercontext.builtin.authz.worker import open_worker_security
@@ -1851,11 +1855,15 @@ async def _process_topic_dream_if_pending(
                     contexts,
                     assignment,
                     config=spec.config,
-                    generator=generator,
+                    generator_factory=generator_factory,
                     security=security,
                 )
             finally:
                 await contexts.flush_model_usage()
+
+
+async def _authorize_unmanaged_topic(connection: AsyncConnection, scope_id: str, _operations: Sequence[Any]) -> None:
+    await require_unmanaged_scope(connection, scope_id)
 
 
 @asynccontextmanager
@@ -1939,6 +1947,19 @@ async def _open_topic_memory_processor(spec: TopicMemoryWorkerSpec, scope_id: st
                 ),
             )
         )
+        security = None
+        if spec.worker_security is not None:
+            # Runtime-only SDK workers do not require the optional Server adapter.
+            from powercontext.builtin.authz.worker import open_worker_security
+
+            security = await resources.enter_async_context(
+                open_worker_security(spec.worker_security, contexts.database)
+            )
+        if security is None:
+            async with contexts.database.transaction() as connection:
+                await require_unmanaged_scope(connection, scope_id)
+        else:
+            await security.authorize_scope(scope_id)
 
         for stage_name in ("probe", "global", "planner", "evolve", "temporary", "reduce", "reconcile"):
             await resources.enter_async_context(contexts.prompts.bind(scope_id, f"topic_memory.{stage_name}"))
@@ -2037,17 +2058,7 @@ async def _open_topic_memory_processor(spec: TopicMemoryWorkerSpec, scope_id: st
 
         from powercontext.builtin.runtime.topic_memory_scope import TopicMemoryScopeProcessor
 
-        security = None
-        if spec.worker_security is not None:
-            # Runtime-only SDK workers do not require the optional Server adapter.
-            from powercontext.builtin.authz.worker import open_worker_security
-
-            security = await resources.enter_async_context(
-                open_worker_security(spec.worker_security, contexts.database)
-            )
-        if security is not None:
-            await security.authorize_scope(scope_id)
-        commit_authorizer = None if security is None else security.topic_commit
+        commit_authorizer = _authorize_unmanaged_topic if security is None else security.topic_commit
         publisher = TopicMemoryAtomicPublisher(
             contexts.database,
             contexts.repositories.sources,
