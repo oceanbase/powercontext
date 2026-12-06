@@ -1347,6 +1347,12 @@ test.each([
     await screen.findByText(
       "The connection was interrupted. Retry to return to your space.",
     );
+    expect(
+      screen.queryByText("The Server cannot complete this request right now."),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Manage connections" }),
+    ).toBeNull();
     expect(screen.queryByText("12")).toBeNull();
     expect(
       screen.queryByRole("button", {
@@ -1355,6 +1361,11 @@ test.each([
     ).toBeNull();
     await user.click(await screen.findByRole("button", { name: "Retry read" }));
     expect(desktopApi.retryConnection).toHaveBeenCalledWith(active.generation);
+    expect(
+      await screen.findAllByText(
+        "The Server cannot complete this request right now.",
+      ),
+    ).toHaveLength(1);
     await user.click(await screen.findByRole("button", { name: "Retry read" }));
 
     expect(await screen.findByText("12")).toBeTruthy();
@@ -1433,6 +1444,72 @@ test("lets the user pick another space after retry restores only the verified se
     }),
   ).toBeTruthy();
   expect(desktopApi.selectScope).toHaveBeenCalledWith(3, other.scope_id);
+  expect(desktopApi.check).not.toHaveBeenCalled();
+});
+
+test("recovers an interrupted connection from Memories and surfaces permanent invalidation", async () => {
+  globalThis.localStorage.setItem("desktop-language", "en");
+  const connected = connectedMemoryState();
+  const active = connected.active!;
+  active.report.supportedOperations.push("get_stats", "list_scopes");
+  const interrupted = {
+    ...connected,
+    generation: 2,
+    active: null,
+    reports: [],
+    retryGeneration: active.generation,
+  };
+  const disconnected = {
+    ...connected,
+    generation: 3,
+    active: null,
+    reports: [],
+  };
+  let nativeState: DesktopState = interrupted;
+  vi.mocked(desktopApi.state).mockImplementation(async () => nativeState);
+  vi.mocked(desktopApi.retryConnection)
+    .mockRejectedValueOnce({
+      code: "server",
+      requestId: null,
+      dispatched: false,
+    })
+    .mockImplementationOnce(async () => {
+      nativeState = disconnected;
+      throw { code: "stale_context", requestId: null, dispatched: false };
+    });
+
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(await screen.findByRole("button", { name: "Memories" }));
+
+  expect(
+    await screen.findByText(
+      "The connection was interrupted. Retry to return to your space.",
+    ),
+  ).toBeTruthy();
+  expect(
+    screen.queryByRole("heading", { name: "No accessible memory spaces" }),
+  ).toBeNull();
+
+  await user.click(screen.getByRole("button", { name: "Retry read" }));
+  expect(
+    await screen.findAllByText(
+      "The Server cannot complete this request right now.",
+    ),
+  ).toHaveLength(1);
+  expect(
+    screen.queryByRole("button", { name: "Manage connections" }),
+  ).toBeNull();
+
+  await user.click(screen.getByRole("button", { name: "Retry read" }));
+  expect(
+    await screen.findByRole("heading", { name: "No accessible memory spaces" }),
+  ).toBeTruthy();
+  expect(
+    screen.getByText(
+      "The connection or scope changed. Try the operation again.",
+    ),
+  ).toBeTruthy();
   expect(desktopApi.check).not.toHaveBeenCalled();
 });
 

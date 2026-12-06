@@ -649,7 +649,6 @@ const copy = {
     active: "使用中",
     inactive: "已停用",
     loading: "正在读取当前空间的统计…",
-    interrupted: "连接已中断。请重试以返回原空间。",
     initial: "读取统计后，可查看当前空间的使用价值和活跃情况。",
     unavailable:
       "当前服务暂不支持空间统计。Agent 接入和记忆功能仍可按实际能力使用。",
@@ -724,8 +723,6 @@ const copy = {
     active: "Active",
     inactive: "Inactive",
     loading: "Loading statistics for this Scope…",
-    interrupted:
-      "The connection was interrupted. Retry to return to your space.",
     initial: "Load statistics to see value and activity for this Scope.",
     unavailable:
       "This service does not currently support Space statistics. Agent connection and memory features remain available according to actual capabilities.",
@@ -747,17 +744,9 @@ export function Overview(props: Props) {
   if (!props.state) return null;
   const { active, retryGeneration } = props.state;
   if (!active?.scope && operationSupported(active?.report, "list_scopes")) {
-    const zh = props.language === "zh";
     return (
-      <PageFeedback
-        kind="empty"
-        title={zh ? "选择记忆空间" : "Choose a memory space"}
-      >
-        <p>
-          {zh
-            ? "请使用顶部的空间选择器继续。"
-            : "Use the space picker above to continue."}
-        </p>
+      <PageFeedback kind="empty" title={messages[props.language].chooseSpace}>
+        <p>{messages[props.language].chooseSpaceHint}</p>
       </PageFeedback>
     );
   }
@@ -1522,7 +1511,11 @@ function UsageDashboard({ state, language, contextPending, onState }: Props) {
     return (
       <PageFeedback
         kind="error"
-        title={error == null ? t.interrupted : connectionError(error, language)}
+        title={
+          error == null
+            ? messages[language].interruptedConnection
+            : connectionError(error, language)
+        }
         action={retryAction}
       />
     );
