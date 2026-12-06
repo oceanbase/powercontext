@@ -4447,6 +4447,127 @@ async fn a_request_refreshes_at_most_once() {
 }
 
 #[tokio::test]
+async fn expiring_replayed_context_is_reauthorized_without_resending() {
+    let block = "BEGIN_POWERCONTEXT_PREPARED_CONTEXT_V1\n{\"items\":[]}\nEND_POWERCONTEXT_PREPARED_CONTEXT_V1";
+    let fresh_send = ContextCheckResult {
+        binding: Some("fresh-binding".into()),
+        ..result(CheckPhase::BeforeSend, CheckDecision::Allow, &[])
+    };
+    let (executor, renderer, transport, gate) = harness(
+        vec![
+            // A normal user turn prepares, sends and releases.
+            Ok(result(CheckPhase::BeforeSend, CheckDecision::Allow, &[])),
+            Ok(result(CheckPhase::BeforeRelease, CheckDecision::Allow, &[])),
+            // The tool continuation reuses the proof; it is valid at send.
+            Ok(result(CheckPhase::BeforeSend, CheckDecision::Allow, &[])),
+            // The proof expires while the provider generates. Core keeps rejecting
+            // it at release while the request-correlation proof is still valid.
+            Ok(result(
+                CheckPhase::BeforeRelease,
+                CheckDecision::Withhold,
+                &["context-refresh-required"],
+            )),
+            // Revalidate unchanged dependencies and exact bytes with a fresh proof.
+            Ok(fresh_send),
+            Ok(result(CheckPhase::BeforeRelease, CheckDecision::Allow, &[])),
+        ],
+        vec![raw_response(), raw_response()],
+        2,
+    );
+    for _ in 0..2 {
+        gate.prepare_queue
+            .lock()
+            .unwrap()
+            .push_back(Ok(reuse_result(block)));
+    }
+    let r = RendererRef(renderer.clone());
+    for step in 0..2 {
+        let outcome = executor
+            .run(
+                request_control(),
+                tool_loop_call("fix the bug", step, false),
+                &r,
+                &NoopEvidenceSink,
+            )
+            .await;
+        assert!(
+            matches!(outcome, ManagedOutcome::Released { .. }),
+            "step {step}: completed response must be released, got {outcome:?}"
+        );
+    }
+    assert_eq!(
+        transport.sends.lock().unwrap().len(),
+        2,
+        "reauthorization must not regenerate the completed response"
+    );
+    assert_eq!(
+        gate.prepare_queries.lock().unwrap().len(),
+        2,
+        "the expired proof is refreshed once"
+    );
+    let sent = sends(&gate);
+    assert_eq!(sent.len(), 3);
+    assert_eq!(
+        sent[1].0, sent[2].0,
+        "reauthorization must keep the exact sent request bytes"
+    );
+    assert_eq!(sent[2].1[0].binding, "opaque-binding");
+    let releases: Vec<_> = gate
+        .seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(phase, _)| *phase == CheckPhase::BeforeRelease)
+        .map(|(_, binding)| binding.clone())
+        .collect();
+    assert_eq!(releases, ["binding-1", "binding-1", "fresh-binding"]);
+}
+
+#[tokio::test]
+async fn changed_context_after_send_expiry_still_withholds() {
+    let old = "BEGIN_POWERCONTEXT_PREPARED_CONTEXT_V1\n{\"items\":[\"old\"]}\nEND_POWERCONTEXT_PREPARED_CONTEXT_V1";
+    let changed = "BEGIN_POWERCONTEXT_PREPARED_CONTEXT_V1\n{\"items\":[\"changed\"]}\nEND_POWERCONTEXT_PREPARED_CONTEXT_V1";
+    let (executor, renderer, transport, gate) = harness(
+        vec![
+            Ok(result(CheckPhase::BeforeSend, CheckDecision::Allow, &[])),
+            Ok(result(
+                CheckPhase::BeforeRelease,
+                CheckDecision::Withhold,
+                &["context-refresh-required"],
+            )),
+        ],
+        vec![raw_response()],
+        2,
+    );
+    for prepared in [old, changed] {
+        gate.prepare_queue
+            .lock()
+            .unwrap()
+            .push_back(Ok(reuse_result(prepared)));
+    }
+    let outcome = executor
+        .run(
+            request_control(),
+            tool_loop_call("fix the bug", 0, false),
+            &RendererRef(renderer.clone()),
+            &NoopEvidenceSink,
+        )
+        .await;
+    assert!(
+        matches!(outcome, ManagedOutcome::Withheld { ref reason_codes, .. }
+            if reason_codes == &["context-refresh-required"]),
+        "changed recalled bytes cannot authorize the old answer: {outcome:?}"
+    );
+    assert_eq!(transport.sends.lock().unwrap().len(), 1, "no resend");
+    assert_eq!(gate.prepare_queries.lock().unwrap().len(), 2);
+    assert_eq!(
+        gate.seen.lock().unwrap().len(),
+        2,
+        "changed bytes are rejected before a fresh send check"
+    );
+}
+
+#[tokio::test]
 async fn refresh_required_without_an_injection_is_withheld_directly() {
     let (executor, renderer, _transport, gate) = harness(vec![refresh_required()], vec![], 2);
     let mut c = tool_loop_call("fix the bug", 0, false);

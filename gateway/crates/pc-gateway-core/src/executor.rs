@@ -690,7 +690,7 @@ where
         if let Err(stop) = execution.checkpoint() {
             return stop;
         }
-        let (raw, send_binding_for_release) = raw;
+        let (raw, mut send_binding_for_release) = raw;
         let original_body = raw.body.clone();
         let raw = match restore_protocol_response(&call.request, renderer, raw) {
             Ok(raw) => raw,
@@ -717,6 +717,9 @@ where
         };
         let mut inspect_original = original_body != raw.body;
         let mut release_deadline = u64::MAX;
+        // A recall proof can expire while the provider generates. Reauthorize the
+        // completed response at most once with a fresh proof for unchanged bytes.
+        let mut release_reauthorized = false;
         loop {
             let release_check = ContextCheckRequest::BeforeRelease {
                 scope_id: call.scope_id.clone(),
@@ -903,6 +906,33 @@ where
                             reason_codes: result.reason_codes,
                         }
                     }
+                    CheckDecision::Withhold
+                        if !release_reauthorized
+                            && !call.prepared_contexts.is_empty()
+                            && result
+                                .reason_codes
+                                .iter()
+                                .any(|reason| reason == CONTEXT_REFRESH_REQUIRED) =>
+                    {
+                        release_reauthorized = true;
+                        match self
+                            .reauthorize_release(
+                                &call,
+                                &pristine_request,
+                                &payload.bytes,
+                                renderer,
+                                recording,
+                                execution,
+                            )
+                            .await
+                        {
+                            Ok(admission) => {
+                                send_binding_for_release = admission.binding;
+                                continue;
+                            }
+                            Err(outcome) => return outcome,
+                        }
+                    }
                     CheckDecision::Withhold => ManagedOutcome::withheld(result.reason_codes),
                 },
             };
@@ -1055,7 +1085,13 @@ where
         let Some(PreparedBlock { block, binding }) = prepared else {
             return;
         };
-        self.inject(call, &block, &binding, list_key);
+        self.inject(
+            &mut call.request,
+            &mut call.prepared_contexts,
+            &block,
+            &binding,
+            list_key,
+        );
     }
 
     /// 调用 prepare：失败返回 None（不缓存、不阻塞主请求）；
@@ -1067,6 +1103,16 @@ where
         execution: &Execution,
     ) -> Option<(Option<PreparedBlock>, Option<String>)> {
         let query = last_user_text(&call.request)?;
+        self.prepare_query(call, query, recording, execution).await
+    }
+
+    async fn prepare_query(
+        &self,
+        call: &ManagedCall,
+        query: String,
+        recording: &mut CallRecorder<'_>,
+        execution: &Execution,
+    ) -> Option<(Option<PreparedBlock>, Option<String>)> {
         if execution.checkpoint().is_err() {
             return None;
         }
@@ -1105,12 +1151,102 @@ where
         Some((block, expires_at))
     }
 
+    /// Reauthorize a completed response whose recalled-context proof expired while
+    /// the provider was generating. Core still revalidates every dependency and the
+    /// exact prepared bytes; the completed response is never regenerated or re-sent.
+    async fn reauthorize_release<R: WireRenderer>(
+        &self,
+        call: &ManagedCall,
+        pristine_request: &CanonicalRequest,
+        sent_bytes: &bytes::Bytes,
+        renderer: &R,
+        recording: &mut CallRecorder<'_>,
+        execution: &Execution,
+    ) -> Result<Admission, ManagedOutcome> {
+        let reason_codes = vec![CONTEXT_REFRESH_REQUIRED.to_string()];
+        let Some(query) = last_user_text(pristine_request) else {
+            return Err(ManagedOutcome::withheld(reason_codes));
+        };
+        let Some((prepared, _)) = self.prepare_query(call, query, recording, execution).await
+        else {
+            execution.checkpoint()?;
+            return Err(ManagedOutcome::withheld(reason_codes));
+        };
+        let Some(PreparedBlock { block, binding }) = prepared else {
+            return Err(ManagedOutcome::withheld(reason_codes));
+        };
+        let mut request = pristine_request.clone();
+        let mut prepared_contexts = Vec::new();
+        self.inject(
+            &mut request,
+            &mut prepared_contexts,
+            &block,
+            &binding,
+            renderer.message_list_key(),
+        );
+        let payload = match renderer.render(&request, None) {
+            Ok(payload) => payload,
+            Err(_) => return Err(ManagedOutcome::withheld(reason_codes)),
+        };
+        // A revised or deleted dependency can change the recalled text. The
+        // provider answer belongs to the old bytes, so it cannot be released under
+        // a proof for new bytes.
+        if payload.bytes.as_ref() != sent_bytes.as_ref()
+            || payload.bytes.len() > self.max_input_bytes
+        {
+            return Err(ManagedOutcome::withheld(reason_codes));
+        }
+        let payload_body = match String::from_utf8(payload.bytes.to_vec()) {
+            Ok(body) => body,
+            Err(_) => return Err(ManagedOutcome::withheld(reason_codes)),
+        };
+        let check = ContextCheckRequest::BeforeSend {
+            scope_id: call.scope_id.clone(),
+            target_profile: call.target_profile.clone(),
+            payload: ModelJsonPayload::new(
+                content_headers(&call.headers, payload.content_type),
+                payload_body,
+            ),
+            prepared_contexts,
+        };
+        execution.checkpoint()?;
+        let checked = self.gate.check(check).await;
+        execution.checkpoint()?;
+        match checked {
+            Ok(result) => match result.decision {
+                CheckDecision::Allow => match validate_allow(
+                    &result,
+                    CheckPhase::BeforeSend,
+                    self.require_privacy_coverage,
+                ) {
+                    Ok((binding, deadline)) => Ok(Admission {
+                        binding,
+                        valid_until_ms: deadline,
+                    }),
+                    Err(outcome) => Err(outcome),
+                },
+                CheckDecision::Block => Err(ManagedOutcome::Blocked {
+                    reason_codes: result.reason_codes,
+                }),
+                CheckDecision::Withhold => Err(ManagedOutcome::withheld(result.reason_codes)),
+            },
+            Err(e) => Err(ManagedOutcome::GatePaused(classify_gate_error(e))),
+        }
+    }
+
     /// 把准备好的块注入最后一条用户消息，并声明它在渲染后请求体中的位置。
-    fn inject(&self, call: &mut ManagedCall, block: &str, binding: &str, list_key: &str) {
-        let Some(index) = last_user_index(&call.request) else {
+    fn inject(
+        &self,
+        request: &mut CanonicalRequest,
+        prepared_contexts: &mut Vec<PreparedContextLocation>,
+        block: &str,
+        binding: &str,
+        list_key: &str,
+    ) {
+        let Some(index) = last_user_index(request) else {
             return;
         };
-        let Some(message) = call.request.messages.get_mut(index) else {
+        let Some(message) = request.messages.get_mut(index) else {
             return;
         };
         // Core accepts Responses prepared-context locations only in input_text parts.
@@ -1154,7 +1290,7 @@ where
                 // typed parts 的 prepared_contexts 指针必须指向具体 text 部件
                 // （/messages/{i}/content 是纯字符串形态的指针，数组形态用
                 //  /messages/{i}/content/{j}/text——PC 契约的两种合法形态）。
-                call.prepared_contexts.push(PreparedContextLocation {
+                prepared_contexts.push(PreparedContextLocation {
                     binding: binding.to_string(),
                     location: ModelJsonTextLocation {
                         schema: pc_gateway_types::MODEL_JSON_TEXT_LOCATION_SCHEMA.to_string(),
@@ -1167,7 +1303,7 @@ where
             }
             _ => return,
         }
-        call.prepared_contexts.push(PreparedContextLocation {
+        prepared_contexts.push(PreparedContextLocation {
             binding: binding.to_string(),
             location: ModelJsonTextLocation {
                 schema: pc_gateway_types::MODEL_JSON_TEXT_LOCATION_SCHEMA.to_string(),
