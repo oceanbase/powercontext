@@ -74,6 +74,7 @@ Code 专用诊断字段仅在 `code.*` events 中输出。
 | `receipt_id` | 成功生成的单次可选 PreparedContext Receipt 的不透明 UUID；通过已绑定 `request_id` 关联日志，不记录查询或证据正文 |
 | `worker_id`、`family`、`binding`、`request_generation`、`supervisor_group`、`supervisor_generation` | 一次 worker attempt 及其已接受的工作和 fence，用于关联 child 与 supervisor logs |
 | `duration_ms`、`error_code`、`error_category` | 毫秒耗时、诊断 code 和有限取值的 operational error category |
+| `read_started_monotonic`、`read_finished_monotonic` | Dashboard 处理状态读取 await 的起止时间，单位为日志进程时钟的单调秒；用于与同一时钟域的暂停对应，不能当作日历时间或与其他主机直接比较 |
 | `stage`、`processing_stage`、`failure_reason`、`input_item_count`、`estimated_input_tokens`、`token_estimator_id`、`effective_budget`、`provider_request_id`、`finish_reason`、`failure_location`、`cause_exception_type` | 处理失败 stage/reason 与安全计数字段；`stage` 表示发出失败的位置或领域位置（Worker/supervisor stage、领域 block 名称或 `worker` 兜底），`processing_stage` 表示有界的领域阶段。详见 [处理失败诊断](../../development/processing-failures.md) |
 | `queue_wait_ms` | Processing 的观察边界，以及从本地入队到派发的非负毫秒数；无法取得排队耗时时省略该值 |
 | `last_error_code`、`last_error_stage`、`last_error_at` | 进入规则阻止前最近一次 failed attempt 的诊断 code、stage 和 ISO-8601 UTC 时间；没有前置失败时省略 |
@@ -89,6 +90,12 @@ Code 专用诊断字段仅在 `code.*` events 中输出。
 `invalid_declaration`、`manifest_conflict`、`definition_missing` 或 `evidence_mismatch` 之一。
 已登记的完整性原因以 `WARNING` 输出；可预期的历史缺口保持 `INFO` 或 `DEBUG`。`manifest_conflict` 这类完整性原因
 可告警，并与“从未声明”区分开。
+
+`dashboard.processing.failed` 警告说明处理状态片段的读取失败，不记录请求或响应内容。
+`reason` 区分 `deadline_expired`（片段的三秒读取期限确实到期）、`api_error`（内部 API 返回读取失败）
+和 `unexpected_timeout`（发生 `TimeoutError`，但该期限并未到期）。`duration_ms` 记录片段操作耗时；
+`status_code`、`error_code` 和 `error_category` 保留映射后的结果。片段仍返回原有的空正文、不可缓存的错误响应。
+仅凭这个事件不能确定期限到期的原因。
 
 Server role 为 `all`（API 与 supervisor）、`api` 或 `background`，child process 使用 `worker`。
 显式配置 logging 但没有指定 deployment role 时使用 `server`。JSON identity 字段对应 trace resource attributes：
@@ -458,6 +465,9 @@ Scope 的后台处理结果尚未确认写入成功；长时间大于零可能�
 
 - `window_attempt_limit`：同一 Cursor 后的这批 Source 已尝试 3 次，仍未完成。因并发 replace 或 Dream 导致
   Topic head 冲突的尝试不计入。请求数和 Token 预算不一定用完。
+- `invalid_topic_placeholder` 或 `invalid_topic_coordination_content`：这批 Source 已尝试 3 次，
+  最后一次以该[可恢复拒绝码](#topic-生成拒绝码)被拒绝。最后一次尝试因其他原因失败时，
+  即使更早的尝试曾以这些码被拒绝，阻塞也报告 `window_attempt_limit`。
 - `window_provider_budget_exceeded`：同一批 Source 已达到请求数或 Token 预算。
 - `source_complexity_limit`：该窗口的 Source 结构超过处理上限。
 
@@ -535,7 +545,10 @@ Phoenix/Langfuse 或所选 backend 的部署文档执行。Metrics dashboard、t
 Topic 处理可通过 `invalid_topic_placeholder` 标识可识别的编号占位正文，
 或通过 `invalid_topic_coordination_content` 标识纯身份协调正文。
 这些不含内容的诊断码表示可恢复的生成拒绝，不表示成功 NOOP。
-重试消耗现有 Window 持久化预算；耗尽后保留待处理前沿。诊断码由现有 Worker 事件及关联字段承载。
+重试消耗现有 Window 持久化预算；耗尽后保留待处理前沿。记录的拒绝码只属于产生它的那次尝试：下一次尝试会清除它，
+因此只有最后一次尝试以该码被拒绝时，阻塞才会报告它。
+每次尝试的 `artifact_processing.worker.failed` 和 `artifact_processing.failed` 事件都带有该次尝试的拒绝码及关联字段，
+因此更早尝试的拒绝码仍保留在处理日志中。
 不得将 Source 文本、生成正文或服务商响应写入运维日志。
 
 

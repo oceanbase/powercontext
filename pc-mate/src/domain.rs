@@ -34,7 +34,7 @@ impl Source {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Channel {
     pub source: Source,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -49,6 +49,14 @@ pub struct Channel {
     /// deduplication, while the case follows the root so a resolution finds the original report.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_id: Option<String>,
+    /// The conversation a message belongs to when the source keys it by the person rather than by
+    /// a thread.
+    ///
+    /// A Feishu group has no thread of its own, so the conversation is the person talking in that
+    /// chat: the messages that continue a request and the answer to a question the bot asked
+    /// belong to the same one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_id: Option<String>,
     #[serde(default)]
     pub direct: bool,
 }
@@ -62,6 +70,7 @@ impl Channel {
             chat_id: None,
             message_id: None,
             thread_id: None,
+            conversation_id: None,
             direct: false,
         }
     }
@@ -74,17 +83,22 @@ impl Channel {
             chat_id: Some(chat_id.into()),
             message_id: Some(message_id.into()),
             thread_id: None,
+            conversation_id: None,
             direct,
         }
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Trigger {
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InboundEvent {
     pub id: String,
     pub source: Source,
     pub actor: String,
     pub at: DateTime<Utc>,
+    /// The threads this event belongs to. The first is the primary thread that hosts its
+    /// judgement; the others are threads the same event was seen on.
+    #[serde(default)]
+    pub threads: Vec<crate::kernel::entities::ConversationRef>,
     /// Everything the model is shown: the issue title and body plus the latest comment, or the
     /// Feishu message. Assembled context, not a verbatim sentence anyone typed.
     pub text: String,
@@ -104,7 +118,7 @@ pub struct Trigger {
     pub meta: serde_json::Value,
 }
 
-impl Trigger {
+impl InboundEvent {
     /// The text a typed command is parsed from.
     ///
     /// A command is one sentence a person wrote. On GitHub that is the latest comment, never the
@@ -112,6 +126,35 @@ impl Trigger {
     /// normalized. Falls back to `text` when the source cannot separate the two.
     pub fn command_text(&self) -> &str {
         crate::util::strip_leading_mention(self.message.as_deref().unwrap_or(&self.text))
+    }
+
+    /// The thread this trigger belongs to.
+    pub fn thread(&self) -> Option<&crate::kernel::entities::ConversationRef> {
+        self.threads.first()
+    }
+
+    /// Whether the trigger addressed the agent, and how.
+    pub fn addressed_kind(&self) -> Option<crate::kernel::entities::Addressed> {
+        if !self.addressed {
+            return None;
+        }
+        match self.source {
+            Source::Feishu => {
+                let direct = self
+                    .meta
+                    .get("direct")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
+                Some(if direct {
+                    crate::kernel::entities::Addressed::Direct
+                } else {
+                    crate::kernel::entities::Addressed::Mention
+                })
+            }
+            // A GitHub notification is the platform's own delivery of the comment, so it is
+            // treated as a mention.
+            Source::Github => Some(crate::kernel::entities::Addressed::Mention),
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -138,6 +181,9 @@ impl Trigger {
             source: Source::Github,
             actor: actor.to_string(),
             at,
+            threads: vec![crate::kernel::entities::ConversationRef::for_channel(
+                &Channel::github(repository, number),
+            )],
             text,
             message,
             url,
@@ -168,11 +214,20 @@ impl Trigger {
     ) -> Self {
         let mut channel = Channel::feishu(chat_id, message_id, direct);
         channel.thread_id = root_id.clone().filter(|root| !root.is_empty() && !direct);
+        // A group conversation is the person talking in it. Their follow-up messages, and the
+        // answer to a question the bot asked them, belong to the same conversation; a thread root
+        // only says where a reply was written.
+        if !direct {
+            channel.conversation_id = Some(format!("{chat_id}#{actor}"));
+        }
         Self {
             id: format!("feishu:{message_id}"),
             source: Source::Feishu,
             actor: actor.to_string(),
             at,
+            threads: vec![crate::kernel::entities::ConversationRef::for_channel(
+                &channel,
+            )],
             text: text.to_string(),
             // The source removes the bot's structured mention before it expands display names, so
             // this stays a command a parser can read even when that name contains a space.
@@ -209,24 +264,25 @@ pub fn short_hash(value: &str) -> String {
     hex::encode(&digest[..6])
 }
 
-pub fn ticket_id(trigger_id: &str) -> String {
-    format!("ticket-{}", short_hash(trigger_id))
+pub fn work_item_id(trigger_id: &str) -> String {
+    format!("work_item-{}", short_hash(trigger_id))
 }
 
 pub fn is_human_login(login: &str) -> bool {
     !login.ends_with("[bot]") && !login.is_empty()
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum TriageCategory {
+pub enum IntentCategory {
     BugReport,
     FeatureRequest,
     Question,
+    #[default]
     Other,
 }
 
-impl TriageCategory {
+impl IntentCategory {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::BugReport => "bug_report",
@@ -235,20 +291,45 @@ impl TriageCategory {
             Self::Other => "other",
         }
     }
+
+    /// The kind a name stands for.
+    ///
+    /// A name this build does not know is not an error. The vocabulary is configuration, so a
+    /// model may answer with an intent the configuration added and this build cannot act on
+    /// yet; such an intent is `other`, which is what an unknown name is worth here.
+    pub fn from_name(name: &str) -> Self {
+        match name.trim() {
+            "bug_report" => Self::BugReport,
+            "feature_request" => Self::FeatureRequest,
+            "question" => Self::Question,
+            _ => Self::Other,
+        }
+    }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+impl<'de> Deserialize<'de> for IntentCategory {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        Ok(Self::from_name(&raw))
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum TriageDecision {
+pub enum IntentDecision {
     Implement,
     Answer,
     Decline,
     NeedsInfo,
     Duplicate,
+    #[default]
     Ignore,
 }
 
-impl TriageDecision {
+impl IntentDecision {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Implement => "implement",
@@ -336,10 +417,10 @@ impl ConfidenceGate {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TriageVerdict {
-    pub category: TriageCategory,
-    pub decision: TriageDecision,
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct IntentVerdict {
+    pub category: IntentCategory,
+    pub decision: IntentDecision,
     #[serde(default)]
     pub title: String,
     #[serde(default)]
@@ -365,7 +446,7 @@ pub struct TriageVerdict {
     pub reason: String,
 }
 
-impl TriageVerdict {
+impl IntentVerdict {
     /// #2899 states the gate on a 0–10 scale; the model answer is a 0–1 probability.
     pub fn confidence_score(&self) -> f64 {
         self.confidence.clamp(0.0, 1.0) * 10.0
@@ -388,60 +469,79 @@ impl TriageVerdict {
     }
 
     pub fn is_actionable(&self) -> bool {
-        !matches!(self.category, TriageCategory::Other)
-            && !matches!(self.decision, TriageDecision::Ignore)
+        !matches!(self.category, IntentCategory::Other)
+            && !matches!(self.decision, IntentDecision::Ignore)
     }
 
     pub fn wants_implementation(&self) -> bool {
-        matches!(self.decision, TriageDecision::Implement)
+        matches!(self.decision, IntentDecision::Implement)
             && matches!(
                 self.category,
-                TriageCategory::BugReport | TriageCategory::FeatureRequest
+                IntentCategory::BugReport | IntentCategory::FeatureRequest
             )
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum TriageMode {
+pub enum IntentMode {
     Observe,
-    Reply,
+    Response,
     Auto,
 }
 
+impl IntentMode {
+    /// The name the configuration reads and the records write.
+    ///
+    /// The name is the mode's own spelling in every place: the configuration reads
+    /// `response`, the triage record writes `response`, and the authority gate labels a policy
+    /// `response`. A second spelling here would drift from the configuration without anything
+    /// failing, so the test below holds the three together.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Observe => "observe",
+            Self::Response => "response",
+            Self::Auto => "auto",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TriageRecord {
+pub struct IntentRecord {
     pub trigger_id: String,
     pub source: Source,
     pub actor: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
     pub at: DateTime<Utc>,
-    pub verdict: TriageVerdict,
-    pub mode: TriageMode,
+    pub verdict: IntentVerdict,
+    pub mode: IntentMode,
     #[serde(default)]
     pub replied: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ticket_id: Option<String>,
+    pub work_item_id: Option<String>,
     #[serde(default)]
     pub implemented: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum TicketState {
+pub enum WorkItemState {
     Triaged,
     /// A read-only analysis produced an implementation plan and handed it to a person. This is the
-    /// terminal state of the pipeline: the bot does not edit code (RFC 2919 excludes it).
+    /// terminal state of a task that stops after triage and analysis.
     Proposed,
+    /// The agent implemented the task inside the case's own Git worktree. The branch is local:
+    /// pushing, opening a pull request and merging remain a person's work.
+    Implemented,
     Failed,
     Ended,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ReplyRecord {
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResponseRecord {
     pub source: Source,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
@@ -449,51 +549,16 @@ pub struct ReplyRecord {
     pub at: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Ticket {
-    pub id: String,
-    pub trigger: Trigger,
-    pub verdict: TriageVerdict,
-    pub state: TicketState,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub report: Option<AgentReport>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reply: Option<ReplyRecord>,
-}
-
-impl Ticket {
-    pub fn new(trigger: Trigger, verdict: TriageVerdict) -> Self {
-        let now = Utc::now();
-        Self {
-            id: ticket_id(&trigger.id),
-            trigger,
-            verdict,
-            state: TicketState::Triaged,
-            created_at: now,
-            updated_at: now,
-            report: None,
-            reply: None,
-        }
-    }
-
-    pub fn touch(&mut self, state: TicketState) {
-        self.state = state;
-        self.updated_at = Utc::now();
-    }
-}
-
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ReportState {
+pub enum RunState {
     #[default]
     Ready,
     Blocked,
     Failed,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Lesson {
     pub rule: String,
     pub why: String,
@@ -503,12 +568,12 @@ pub struct Lesson {
     pub section: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentReport {
     #[serde(default)]
     pub summary: String,
     #[serde(default)]
-    pub state: ReportState,
+    pub state: RunState,
     #[serde(default)]
     pub details: String,
     #[serde(default)]
@@ -529,7 +594,7 @@ impl Default for AgentReport {
     fn default() -> Self {
         Self {
             summary: String::new(),
-            state: ReportState::Ready,
+            state: RunState::Ready,
             details: String::new(),
             prs: Vec::new(),
             question: String::new(),
@@ -542,24 +607,37 @@ impl Default for AgentReport {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TicketSummary {
+pub struct WorkItemSummary {
     pub id: String,
-    pub state: TicketState,
+    pub state: WorkItemState,
     pub source: Source,
     pub actor: String,
     pub title: String,
     pub updated_at: DateTime<Utc>,
-    pub ticket_dir: PathBuf,
+    pub work_item_dir: PathBuf,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn verdict(confidence: f64, evidence: Evidence) -> TriageVerdict {
-        TriageVerdict {
-            category: TriageCategory::BugReport,
-            decision: TriageDecision::Implement,
+    #[test]
+    fn the_mode_is_spelled_the_same_way_in_the_configuration_and_in_the_records() {
+        for mode in [IntentMode::Observe, IntentMode::Response, IntentMode::Auto] {
+            let spelled = mode.as_str();
+            // The configuration reads the mode by this name.
+            let parsed: IntentMode = serde_yaml::from_str(spelled).expect("the mode is read back");
+            assert_eq!(parsed, mode);
+            // The records write it by the same name.
+            let written = serde_json::to_string(&mode).expect("the mode is written");
+            assert_eq!(written, format!("\"{spelled}\""));
+        }
+    }
+
+    fn verdict(confidence: f64, evidence: Evidence) -> IntentVerdict {
+        IntentVerdict {
+            category: IntentCategory::BugReport,
+            decision: IntentDecision::Implement,
             title: "startup fails after upgrade".into(),
             priority: Priority::High,
             confidence,
@@ -622,7 +700,7 @@ mod tests {
     fn a_verdict_that_omits_confidence_cannot_file() {
         // The default was 0.8, which is exactly the filing threshold once scaled to ten. A model
         // response without the field therefore looked confident and could become a filing.
-        let parsed: TriageVerdict = serde_json::from_str(
+        let parsed: IntentVerdict = serde_json::from_str(
             r#"{
                 "category": "bug_report",
                 "decision": "implement",
@@ -656,11 +734,11 @@ mod tests {
     #[test]
     fn a_question_is_never_implemented() {
         let mut question = verdict(1.0, complete_evidence());
-        question.category = TriageCategory::Question;
-        question.decision = TriageDecision::Answer;
+        question.category = IntentCategory::Question;
+        question.decision = IntentDecision::Answer;
         assert!(!question.wants_implementation());
         // Even a mistaken `implement` decision on a question does not open the implementation path.
-        question.decision = TriageDecision::Implement;
+        question.decision = IntentDecision::Implement;
         assert!(!question.wants_implementation());
     }
 }

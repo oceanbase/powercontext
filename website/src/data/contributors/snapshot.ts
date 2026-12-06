@@ -18,7 +18,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import type { Contributor, Evidence } from '../../lib/contributor-types';
 
-type Person = Omit<Contributor, 'total' | 'latest' | 'highlights'> & {
+type Person = Omit<Contributor, 'seal' | 'total' | 'latest' | 'highlights'> & {
   featured: string | number;
   records: (string | number)[];
   avatarId?: number;

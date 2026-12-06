@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import { resolveGatewayRoute, type GatewayRouteConfig } from './gateway-route.ts'
 import { resolveTransport, storedAuthorization } from './transport.ts'
 
 export interface PluginConfig {
@@ -36,6 +37,8 @@ export interface PluginConfig {
   ownerLocal?: boolean
   updateChannel?: 'stable' | 'preview'
   updateHold?: boolean
+  /** Offer the PowerContext gateway as a model route; its sessions leave recall, capture and tools to the gateway. */
+  gateway?: GatewayRouteConfig
 }
 
 export interface ResolvedConfig {
@@ -58,6 +61,7 @@ export interface ResolvedConfig {
   ownerLocal?: boolean
   updateChannel?: 'stable' | 'preview'
   updateHold?: boolean
+  gateway?: GatewayRouteConfig
 }
 
 export type ConfigSource = 'environment' | 'plugin' | 'saved' | 'default'
@@ -161,5 +165,6 @@ export function resolveConfig(
     ownerLocal: ownerLocal(env, config.ownerLocal),
     updateChannel: config.updateChannel,
     updateHold: config.updateHold,
+    gateway: resolveGatewayRoute(config.gateway, env),
   }
 }
