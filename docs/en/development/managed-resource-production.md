@@ -176,6 +176,9 @@ are materialized as independent regular files and recorded in provenance. Direct
 cycles, special files, ambiguous paths, and reparse points are rejected. Gzip/tar metadata, ordering, timestamps,
 permissions, and ownership are normalized; bytecode generation is disabled while probing sealed output trees.
 
+The Windows Ops bundle precompiles modules used during startup with its bundled Python. The build records relative
+source filenames and includes the bytecode in the pinned inventory. Bytecode paths fit within the existing path budget.
+
 Windows production checks the actual current user's managed final directory, `staging/resource-<32 hex>` directory,
 and independent Ops final directory against ordinary Win32 UTF-16 file/directory limits. It also invokes the consumer's
 actual destination validator for Server paths. No system-wide long-path setting is enabled. Results on a short build

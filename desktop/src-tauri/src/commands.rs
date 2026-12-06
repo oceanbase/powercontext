@@ -420,6 +420,7 @@ pub async fn connect_local_server<R: tauri::Runtime>(
     state: tauri::State<'_, HostState>,
     ops: tauri::State<'_, crate::ops_bridge::OpsHost>,
     generation: u32,
+    installation_operation_id: Option<String>,
 ) -> Result<DesktopState, ApiFailure> {
     let manager = manager(&window, &state)?;
     if manager.state()?.generation != generation {
@@ -427,24 +428,23 @@ pub async fn connect_local_server<R: tauri::Runtime>(
     }
     let host = ops.inner().clone();
     let qualifications = manager.state()?.compatibility_profiles;
-    let (endpoint, qualification, version) =
-        tauri::async_runtime::spawn_blocking(move || host.connection_target(&qualifications))
-            .await
-            .map_err(|_| SafeError::ProcessFailure)?
-            .map_err(|error| match error {
-                crate::ops_bridge::OpsBridgeError::IntegrityFailure => SafeError::IntegrityFailure,
-                crate::ops_bridge::OpsBridgeError::InvalidInput => SafeError::InvalidInput,
-                crate::ops_bridge::OpsBridgeError::Storage => SafeError::Storage,
-                crate::ops_bridge::OpsBridgeError::Busy => SafeError::Busy,
-                crate::ops_bridge::OpsBridgeError::Timeout => SafeError::Timeout,
-                crate::ops_bridge::OpsBridgeError::ForeignBinding => SafeError::Conflict,
-                crate::ops_bridge::OpsBridgeError::InvalidResponse => SafeError::InvalidResponse,
-                crate::ops_bridge::OpsBridgeError::Unavailable
-                | crate::ops_bridge::OpsBridgeError::UnsupportedPlatform => {
-                    SafeError::RuntimeNotReady
-                }
-                _ => SafeError::ProcessFailure,
-            })?;
+    let (endpoint, qualification, version) = tauri::async_runtime::spawn_blocking(move || {
+        host.connection_target(&qualifications, installation_operation_id.as_deref())
+    })
+    .await
+    .map_err(|_| SafeError::ProcessFailure)?
+    .map_err(|error| match error {
+        crate::ops_bridge::OpsBridgeError::IntegrityFailure => SafeError::IntegrityFailure,
+        crate::ops_bridge::OpsBridgeError::InvalidInput => SafeError::InvalidInput,
+        crate::ops_bridge::OpsBridgeError::Storage => SafeError::Storage,
+        crate::ops_bridge::OpsBridgeError::Busy => SafeError::Busy,
+        crate::ops_bridge::OpsBridgeError::Timeout => SafeError::Timeout,
+        crate::ops_bridge::OpsBridgeError::ForeignBinding => SafeError::Conflict,
+        crate::ops_bridge::OpsBridgeError::InvalidResponse => SafeError::InvalidResponse,
+        crate::ops_bridge::OpsBridgeError::Unavailable
+        | crate::ops_bridge::OpsBridgeError::UnsupportedPlatform => SafeError::RuntimeNotReady,
+        _ => SafeError::ProcessFailure,
+    })?;
     manager
         .connect_local(generation, endpoint, qualification, version)
         .await

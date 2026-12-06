@@ -25,6 +25,16 @@ export async function refreshConnectionState(
   if (next) onState(next);
 }
 
+export function canonicalEndpoint(endpoint: string) {
+  try {
+    const url = new URL(endpoint);
+    url.pathname = url.pathname.replace(/\/+$/, "") + "/";
+    return url.href;
+  } catch {
+    return undefined;
+  }
+}
+
 export function operationSupported(
   report: CheckReport | undefined,
   operation: keyof typeof operations,

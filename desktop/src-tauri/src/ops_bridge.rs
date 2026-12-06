@@ -35,7 +35,11 @@ mod types;
 mod wire;
 pub use types::*;
 
+#[cfg(windows)]
+pub use trust::install_windows_ops;
+
 const APPROVAL_TTL: Duration = Duration::from_secs(600);
+const INSTALL_HANDOFF_TTL: Duration = Duration::from_secs(30);
 const MAX_APPROVALS: usize = 32;
 pub const PROGRESS_EVENT: &str = "ops-progress";
 
@@ -73,10 +77,20 @@ pub struct OpsHost(Arc<Host>, Option<SessionObservations>);
 struct Host {
     trust: trust::Trust,
     approvals: Mutex<HashMap<String, Approval>>,
+    install_handoff: Mutex<Option<InstallHandoff>>,
     references: Mutex<trust::References>,
     active: Arc<Active>,
     #[cfg(test)]
     deadline: Option<Duration>,
+}
+struct InstallHandoff {
+    approval_id: String,
+    verified: Option<VerifiedInstall>,
+}
+struct VerifiedInstall {
+    operation_id: String,
+    confirmed_at: Instant,
+    components: OpsComponents,
 }
 struct Approval {
     plan: Value,
@@ -117,6 +131,7 @@ impl OpsHost {
                 references: Mutex::new(trust::References::new(trust.support.clone())),
                 trust,
                 approvals: Mutex::new(HashMap::new()),
+                install_handoff: Mutex::new(None),
                 active: Arc::new(Active::default()),
                 #[cfg(test)]
                 deadline: None,
@@ -217,21 +232,48 @@ impl OpsHost {
     pub fn connection_target(
         &self,
         qualifications: &[crate::connections::session::CompatibilityProfile],
+        installation_operation_id: Option<&str>,
     ) -> Result<(String, String, String), OpsBridgeError> {
-        let reply = self.inspect();
-        if reply.outcome != OpsOutcome::Succeeded {
-            return Err(reply.bridge_error.unwrap_or(OpsBridgeError::ProcessFailure));
-        }
-        let components = reply
-            .components
-            .as_ref()
-            .ok_or(OpsBridgeError::InvalidResponse)?;
-        let endpoint = Self::owned_endpoint(components)?;
+        let components = match self.take_verified_install(installation_operation_id)? {
+            Some(components) => components,
+            None => {
+                let reply = self.inspect();
+                if reply.outcome != OpsOutcome::Succeeded {
+                    return Err(reply.bridge_error.unwrap_or(OpsBridgeError::ProcessFailure));
+                }
+                reply.components.ok_or(OpsBridgeError::InvalidResponse)?
+            }
+        };
+        let endpoint = Self::owned_endpoint(&components)?;
         let (qualification, version) = self
             .0
             .trust
-            .connection_qualification(components, qualifications)?;
+            .connection_qualification(&components, qualifications)?;
         Ok((endpoint, qualification, version))
+    }
+    fn take_verified_install(
+        &self,
+        operation_id: Option<&str>,
+    ) -> Result<Option<OpsComponents>, OpsBridgeError> {
+        let Some(operation_id) = operation_id else {
+            return Ok(None);
+        };
+        Uuid::parse_str(operation_id).map_err(|_| OpsBridgeError::InvalidInput)?;
+        let mut slot = self
+            .0
+            .install_handoff
+            .lock()
+            .map_err(|_| OpsBridgeError::Storage)?;
+        let Some(handoff) = slot.as_mut() else {
+            return Ok(None);
+        };
+        if handoff.verified.as_ref().is_some_and(|verified| {
+            verified.operation_id == operation_id
+                && verified.confirmed_at.elapsed() < INSTALL_HANDOFF_TTL
+        }) {
+            return Ok(handoff.verified.take().map(|verified| verified.components));
+        }
+        Ok(None)
     }
     fn owned_endpoint(components: &OpsComponents) -> Result<String, OpsBridgeError> {
         if components.manager_ownership != Some(OpsManagerOwnership::Owned)
@@ -443,14 +485,51 @@ impl OpsHost {
                 approval.operation,
                 approval.options,
             )?;
+        let install = approval.operation == OpsOperation::Install;
+        // Any subsequent approved mutation supersedes an unconsumed install handoff.
+        *self
+            .0
+            .install_handoff
+            .lock()
+            .map_err(|_| OpsBridgeError::Storage)? = install.then(|| InstallHandoff {
+            approval_id: approval_id.clone(),
+            verified: None,
+        });
         let mut fields = json!({"operation_id":id, "plan":approval.plan, "authorization":{"plan_id":input.plan_id,"approved":true}});
         if let Some(reference) = approval.resume {
             fields["expected_attempt"] = reference.expected_attempt.into();
         }
-        self.operation(&binding, action, id, fields, guard, move |mut progress| {
-            progress.approval_id = Some(approval_id.clone());
+        let progress_approval_id = approval_id.clone();
+        let reply = self.operation(&binding, action, id, fields, guard, move |mut progress| {
+            progress.approval_id = Some(progress_approval_id.clone());
             emit(progress);
-        })
+        })?;
+        if install && reply.outcome == OpsOutcome::Succeeded {
+            let components = reply
+                .status
+                .as_ref()
+                .and_then(|status| status.result.as_ref())
+                .and_then(|result| result.components.as_ref());
+            if let Some(components) = components.filter(|components| {
+                components.readiness == Some(OpsReadinessState::VerifiedDuringOperation)
+                    && Self::owned_endpoint(components).is_ok()
+            }) {
+                let mut slot = self
+                    .0
+                    .install_handoff
+                    .lock()
+                    .map_err(|_| OpsBridgeError::Storage)?;
+                if let Some(handoff) = slot.as_mut().filter(|slot| slot.approval_id == approval_id)
+                {
+                    handoff.verified = Some(VerifiedInstall {
+                        operation_id: reply.operation_id.clone(),
+                        confirmed_at: Instant::now(),
+                        components: components.clone(),
+                    });
+                }
+            }
+        }
+        Ok(reply)
     }
     pub fn operation_status(
         &self,

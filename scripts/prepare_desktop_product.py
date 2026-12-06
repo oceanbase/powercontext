@@ -142,15 +142,19 @@ def prepare(
         "expected durable distribution URL",
     )
     updated = spec.model_dump(mode="json")
-    updated.update(url=server_url, allowed_origins=origins, qualification_ref=qualification)
+    wheel_reference = f"wheel-sha256:{binding['server_wheel_sha256']}"
+    updated.update(
+        url=server_url,
+        allowed_origins=origins,
+        qualification_ref=qualification,
+        source_refs=tuple(dict.fromkeys((*spec.source_refs, wheel_reference))),
+    )
     product = ResourceSpec.model_validate(updated)
     require(not output.exists() and not output.is_symlink(), "output already exists; use a fresh staging directory")
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".desktop-product-", dir=output.parent) as temporary:
         stage = Path(temporary) / "product"
         stage.mkdir()
-        shutil.copytree(resources / "ops", stage / "ops")
-        require(inventory(stage / "ops") == files, "copied Ops contents changed")
         (stage / "server").mkdir()
         (stage / "server/catalog.json").write_bytes(
             json_bytes({"format_version": 1, "resources": [product.model_dump(mode="json")]})
@@ -161,17 +165,30 @@ def prepare(
             "bundle_manifest_sha256": binding["ops_bundle_manifest_sha256"],
             "catalog_sha256": digest(stage / "server/catalog.json"),
         }
+        mappings = {str(output.resolve() / p): p for p in ("ops-provision.json", "server/catalog.json")}
+        bundle: dict[str, object] = {"shortDescription": "PowerContext Desktop", "resources": mappings}
+        if spec.platform == "windows":
+            archive = "ops.tar.gz"
+            archive_digest = binding["ops_archive_sha256"]
+            shutil.copyfile(resources / archive, stage / archive)
+            require(digest(stage / archive) == archive_digest, "Ops archive digest mismatch")
+            provision["bundle_archive_sha256"] = archive_digest
+            mappings[str(output.resolve() / archive)] = archive
+            bundle["windows"] = {
+                "nsis": {"installerHooks": str(ROOT / "desktop/src-tauri/managed-ops.nsh")},
+            }
+        else:
+            shutil.copytree(resources / "ops", stage / "ops")
+            require(inventory(stage / "ops") == files, "copied Ops contents changed")
+            # Tauri walks the mapping recursively, preserving nested paths and dotfiles.
+            mappings[str(output.resolve() / "ops")] = "ops/"
         (stage / "ops-provision.json").write_bytes(json_bytes(provision))
-        # Tauri walks a directory mapping recursively, preserving nested paths
-        # and dotfiles without putting the full inventory in TAURI_CONFIG.
-        mappings = {str(output.resolve() / "ops"): "ops/"}
-        mappings.update({str(output.resolve() / p): p for p in ("ops-provision.json", "server/catalog.json")})
         (stage / "tauri.product.conf.json").write_bytes(
             json_bytes({
                 "productName": PRODUCT_NAME,
                 "identifier": PRODUCT_ID,
                 "version": desktop_version,
-                "bundle": {"shortDescription": "PowerContext Desktop", "resources": mappings},
+                "bundle": bundle,
             })
         )
         (stage / "product-resources.json").write_bytes(

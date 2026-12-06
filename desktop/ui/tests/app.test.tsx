@@ -33,6 +33,8 @@ import type {
   WriteRecord,
 } from "../src/generated/ipc";
 import { desktopApi } from "../src/shared/ipc";
+import { opsApi } from "../src/shared/ops";
+import * as managedOps from "../src/shared/ops";
 import { contractSha256 } from "../src/generated/operations";
 vi.mock("../src/shared/ipc", () => ({
   getFoundationInfo: vi.fn(async () => null),
@@ -145,6 +147,129 @@ async function enterMemory(
     name: "Save to current space",
   }) as HTMLButtonElement;
 }
+
+test.each([
+  { operation: "restart", selected: true, recovery: "succeeded" },
+  { operation: "restart", selected: true, recovery: "failed" },
+  { operation: "restart", selected: false, recovery: "unused" },
+  { operation: "stop", selected: true, recovery: "unused" },
+] as const)(
+  "reports $operation success with $recovery scope recovery when the local service is selected: $selected",
+  async ({ operation, selected, recovery }) => {
+    globalThis.localStorage.setItem("desktop-language", "en");
+    const connected = connectedMemoryState();
+    const endpoint = "http://127.0.0.1:8000";
+    if (selected) {
+      Object.assign(connected.profiles[0], {
+        endpoint: endpoint + "/",
+        authentication: "unauthenticated_loopback",
+        credentialState: "not_required",
+      });
+    }
+    vi.mocked(desktopApi.state).mockResolvedValue(connected);
+    vi.mocked(desktopApi.retryConnection).mockResolvedValue({
+      ...connected,
+      generation: 3,
+      active: { ...connected.active!, generation: 3 },
+    });
+    if (recovery === "failed")
+      vi.mocked(desktopApi.retryConnection).mockRejectedValue({
+        code: "runtime_not_ready",
+      });
+
+    const inspect = vi.spyOn(opsApi, "inspect").mockResolvedValue({
+      outcome: "succeeded",
+      components: {
+        support: "supported",
+        resourceId: "managed-runtime",
+        installationId: "managed-installation",
+        registration: "installed",
+        definition: "current",
+        configuration: "valid",
+        resources: "present",
+        manager: "active",
+        managerOwnership: "owned",
+        liveness: "live",
+        endpoint,
+      },
+    });
+    const references = vi.spyOn(opsApi, "references").mockResolvedValue({
+      bindingAvailable: true,
+      loginStartChoice: false,
+      operations: [],
+    });
+    const preflight = vi.spyOn(opsApi, "preflight").mockResolvedValue({
+      outcome: "succeeded",
+      approval: {
+        approvalId: "reviewed-approval",
+        planId: "exact-plan",
+        operation,
+        options: {},
+        target: {
+          targetId: "owned-local",
+          endpoint,
+          packageVersion: "1.0.0",
+          pythonExecutable: "/fixture/bin/python",
+          envFile: "/fixture/service.env",
+          startOnLogin: true,
+        },
+        effects: { mayStart: operation === "restart", preservesData: true },
+      },
+    });
+    const progress = vi
+      .spyOn(managedOps, "subscribeOpsProgress")
+      .mockResolvedValue(vi.fn());
+    const apply = vi.spyOn(opsApi, "apply").mockResolvedValue({
+      operationId: "service-operation",
+      outcome: "succeeded",
+    });
+
+    const user = userEvent.setup();
+    render(
+      <TooltipProvider>
+        <App />
+      </TooltipProvider>,
+    );
+    await user.click(
+      await screen.findByRole("button", { name: "Services & Agents" }),
+    );
+    const card = await screen.findByRole("region", {
+      name: selected ? "Memory service" : "Local service",
+    });
+    expect(await within(card).findByText("Running")).toBeTruthy();
+    await user.click(
+      within(card).getByRole("button", { name: "More actions" }),
+    );
+    const label = operation === "restart" ? "Restart service" : "Stop service";
+    await user.click(screen.getByRole("menuitem", { name: label }));
+    await user.click(screen.getByRole("button", { name: "Review plan" }));
+    await user.click(await screen.findByRole("button", { name: label }));
+    expect(await screen.findByText("Service operation complete")).toBeTruthy();
+    if (recovery === "unused") {
+      expect(desktopApi.retryConnection).not.toHaveBeenCalled();
+    } else {
+      expect(desktopApi.retryConnection).toHaveBeenCalledExactlyOnceWith(1);
+    }
+    expect(
+      !!screen.queryByText(/Could not reopen the previous memory space/),
+    ).toBe(recovery === "failed");
+    await user.click(screen.getByRole("button", { name: "Close dialog" }));
+    if (recovery === "succeeded") {
+      await user.click(screen.getByRole("button", { name: "Home" }));
+      expect(
+        await screen.findByRole("button", {
+          name: /Current memory space: Original space/,
+        }),
+      ).toBeTruthy();
+    }
+
+    inspect.mockRestore();
+    references.mockRestore();
+    preflight.mockRestore();
+    progress.mockRestore();
+    apply.mockRestore();
+  },
+);
 
 test.each(["stale_context", "forbidden"] as const)(
   "removes cached private Memory results after a %s read failure",

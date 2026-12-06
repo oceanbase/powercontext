@@ -543,7 +543,7 @@ fn packaged_ops_repairs_only_its_cache_and_preserves_it_when_app_resources_are_r
 }
 
 #[test]
-fn concurrent_packaged_provisioning_returns_busy_and_can_retry() {
+fn an_intact_ops_installation_is_usable_while_repairs_wait_for_provisioning() {
     let f = Fixture::new();
     fs::rename(f.support.join("bundle"), f.resources.join("ops")).unwrap();
     let host = f.host();
@@ -554,6 +554,14 @@ fn concurrent_packaged_provisioning_returns_busy_and_can_retry() {
         .open(f.support.join("bundles/provision.lock"))
         .unwrap();
     lock.lock().unwrap();
+    assert_eq!(host.inspect().outcome, OpsOutcome::Succeeded);
+    let provision: Value =
+        serde_json::from_slice(&fs::read(f.resources.join("ops-provision.json")).unwrap()).unwrap();
+    let cache = f
+        .support
+        .join("bundles")
+        .join(provision["bundle_manifest_sha256"].as_str().unwrap());
+    fs::write(cache.join("entry.py"), b"damaged").unwrap();
     assert_eq!(host.inspect().bridge_error, Some(OpsBridgeError::Busy));
     drop(lock);
     assert_eq!(host.inspect().outcome, OpsOutcome::Succeeded);
@@ -1290,6 +1298,37 @@ fn local_qualification_is_bound_to_the_pinned_catalog_and_observed_resource_dige
             .connection_qualification(&components, &qualifications)
             .unwrap(),
         ("qualified-profile-a".into(), "1.4.2".into())
+    );
+    let operation_id = Uuid::new_v4().to_string();
+    let endpoint = "http://127.0.0.1:8000";
+    let installed: OpsComponents = serde_json::from_value(json!({
+        "resourceId": "resource-a", "resourceDigest": digest,
+        "managerOwnership": "owned", "manager": "active", "registration": "installed",
+        "definition": "current", "configuration": "valid", "liveness": "live",
+        "readiness": "verified_during_operation", "resources": "present",
+        "installationId": "personal-a", "endpoint": endpoint
+    }))
+    .unwrap();
+    *host.0.install_handoff.lock().unwrap() = Some(InstallHandoff {
+        approval_id: Uuid::new_v4().to_string(),
+        verified: Some(VerifiedInstall {
+            operation_id: operation_id.clone(),
+            confirmed_at: Instant::now(),
+            components: installed,
+        }),
+    });
+    assert_eq!(
+        host.connection_target(&qualifications, Some(&operation_id))
+            .unwrap(),
+        (
+            endpoint.into(),
+            "qualified-profile-a".into(),
+            "1.4.2".into()
+        )
+    );
+    assert!(
+        host.connection_target(&qualifications, Some(&operation_id))
+            .is_err()
     );
     qualifications[0].artifact_sha256 = "f".repeat(64);
     assert!(matches!(
