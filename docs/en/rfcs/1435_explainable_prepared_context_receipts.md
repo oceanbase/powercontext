@@ -342,17 +342,22 @@ in its harness. The explicit Server diagnostic extension below defines a separat
 
 ### Explicit Server diagnostic extension
 
-The built-in Server attempts to save observed prepare executions to `pc_context_prepare_diagnostics`; there is no enable setting.
-It captures the same authorized execution, including the original prepare query, exact final prepared text,
-Receipt when available, actual family result counts, per-stage candidate text and terminal failure/cancellation evidence.
-Authentication headers, vectors and raw model responses are not copied as separate fields. Query and candidate/final text
-are retained without redaction, including any secrets present in that text. Receipt JSON remains content-free and is never injected. The
-extension does not change host requests, responses, reuse or the public Receipt schema and never reruns prepare.
+The built-in Server attempts to save observed prepare executions to `pc_context_prepare_diagnostics`; capture is a server-wide
+operator setting (`POWERCONTEXT_SERVER_DIAGNOSTICS_ENABLED`, on by default). It captures the same authorized execution,
+including the original prepare query, exact final prepared text, Receipt when available, actual family result counts,
+per-stage candidate text and terminal failure/cancellation evidence. Authentication headers, vectors and raw model responses
+are not copied as separate fields. Query and candidate/final text are retained without redaction, including any secrets
+present in that text. Receipt JSON remains content-free and is never injected. The extension does not change host requests,
+responses, reuse or the public Receipt schema and never reruns prepare.
 
-Capture covers all Server Scopes and rounds. Records have permanent retention, without TTL, capacity eviction or a
-cleanup operation. Existing Dashboard authorization and completed audit
-protect reads, including current authorization of referenced Scopes before returning historical text. Persistence is
-best-effort and must not replace business results or suppress cancellation. Ordinary logs and traces remain body-free.
+Capture covers all Server Scopes and rounds. The default remains capture-on with permanent retention. An operator can
+opt into age, record-count and payload-byte bounds; bounded cleanup deletes oldest-first by `(finished_at, record_id)`,
+in chunks, and exposes the same path through `powercontext server diagnostics cleanup` and an optional scheduled sweep.
+Bounds limit the retained window, not the content of retained rows: cleanup output and logs carry counts and bytes only,
+existing rows are never rewritten or silently deleted, and disabling capture is not re-enabled by an upgrade. Existing
+Dashboard authorization and completed audit protect reads, including current authorization of referenced Scopes before
+returning historical text. Persistence and cleanup are best-effort and must not replace business results or suppress
+cancellation. Ordinary logs and traces remain body-free.
 See [Context diagnostics](../development/dashboard.md#context-diagnostics) for storage, pagination and display behavior.
 
 `prepare_context` remains absent from the default MCP tool surface. Receipts are not a reason to project prepare as an

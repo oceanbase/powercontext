@@ -175,6 +175,11 @@ still occupies an HTTP slot until it finishes; reserve other slots for concurren
 | `POWERCONTEXT_SERVER_RUNTIME_SCOPE_CACHE_SIZE` | `128` | Inactive scope compositions retained by the Runtime; in-flight scopes are never evicted |
 | `POWERCONTEXT_SERVER_RUNTIME_SOURCE_WINDOW_LIMIT` | `100` | Maximum Source journal positions per activation; Memory reduces its window after generation timeouts |
 | `POWERCONTEXT_SERVER_RUNTIME_TAG_MAX_PER_ARTIFACT` | `32` | Effective maximum labels on one Artifact tag set; `1` to `256`. Applies to tag replacement, Dream/catalog approval and merge selection |
+| `POWERCONTEXT_SERVER_DIAGNOSTICS_ENABLED` | `true` | Capture Server prepare diagnostics. Disabling it stops new rows and leaves existing rows for the operator; an upgrade does not re-enable it |
+| `POWERCONTEXT_SERVER_DIAGNOSTICS_RETENTION_DAYS` | unset | Delete diagnostic rows older than this many days; unset keeps them |
+| `POWERCONTEXT_SERVER_DIAGNOSTICS_MAX_RECORDS` | unset | Keep at most this many newest diagnostic rows; `0` deletes all |
+| `POWERCONTEXT_SERVER_DIAGNOSTICS_MAX_BYTES` | unset | Keep stored diagnostic payload bytes at or below this bound, deleting oldest first |
+| `POWERCONTEXT_SERVER_DIAGNOSTICS_SWEEP_SECONDS` | derived `3600` when bounded | Scheduled sweep interval; `0` disables the scheduled pass. `powercontext server diagnostics cleanup` remains the explicit primitive |
 | `POWERCONTEXT_SERVER_RUNTIME_TAG_MAX_QUERY_LABELS` | `16` | Effective maximum labels in one tag query or filter; `1` to `64`. Applies to tag queries and Artifact or Memory tag filters |
 | `POWERCONTEXT_SERVER_RUNTIME_CONTEXT_ASSEMBLY_MAX_ENTRIES` | `8` | Maximum sum of explicit `assembly.sections[].limit`; positive integer. Per-family limits still apply. |
 | `POWERCONTEXT_SERVER_RUNTIME_MEMORY_EXTRACTION_PROFILE` | `coding` | Memory selection policy: `coding` or `conversation` |
