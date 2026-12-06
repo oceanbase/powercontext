@@ -293,6 +293,16 @@ export function App() {
         return false;
       currentState.current = next;
       setDesktop(next);
+      setQuickConnect((current) => {
+        if (!current.retryProfile) return current;
+        const latest =
+          next.profiles.find(
+            (profile) => profile.id === current.retryProfile?.id,
+          ) ?? null;
+        return latest === current.retryProfile
+          ? current
+          : { ...current, retryProfile: latest };
+      });
       if (!previewMode && next.active?.scope) {
         globalThis.localStorage?.setItem(
           "active-connection-id",
@@ -804,7 +814,7 @@ export function App() {
               language={language}
               onState={receiveState}
               onOpenExistingServer={openQuickConnect}
-              activationPending={quickConnectPending}
+              activationPending={contextSwitchPending}
               onActivateConnection={(id) => {
                 void activateConnection(id).then((activated) => {
                   if (activated) void navigate("home");
