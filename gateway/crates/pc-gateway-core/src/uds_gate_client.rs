@@ -47,6 +47,7 @@ pub struct UdsGateClient {
     socket: PathBuf,
     token: Option<String>,
     identity: Option<ExpectedGatewayIdentity>,
+    target_resolution: bool,
     pool: Arc<Mutex<Vec<UnixStream>>>,
 }
 
@@ -70,8 +71,15 @@ impl UdsGateClient {
             socket: socket.into(),
             token: token.filter(|t| !t.is_empty()),
             identity: None,
+            target_resolution: false,
             pool: Arc::new(Mutex::new(Vec::new())),
         }
+    }
+
+    /// Request Core target resolution only for before-send admission.
+    pub fn with_target_resolution(mut self, enabled: bool) -> Self {
+        self.target_resolution = enabled;
+        self
     }
 
     pub fn bind_identity(mut self, identity: ExpectedGatewayIdentity) -> Self {
@@ -98,6 +106,7 @@ impl UdsGateClient {
                 request_body.as_deref(),
                 true,
                 identity.as_deref(),
+                false,
             )
             .await?;
         if !(200..300).contains(&status) {
@@ -127,6 +136,7 @@ impl UdsGateClient {
         body: Option<&[u8]>,
         replay_safe: bool,
         discovery_identity: Option<&str>,
+        resolve_target: bool,
     ) -> Result<(u16, Vec<u8>), GateError> {
         tokio::time::timeout(READ_TIMEOUT, async {
             for attempt in 0..2 {
@@ -136,7 +146,14 @@ impl UdsGateClient {
                     tokio::task::yield_now().await;
                 }
                 match self
-                    .request_once(method, path, body, attempt == 0, discovery_identity)
+                    .request_once(
+                        method,
+                        path,
+                        body,
+                        attempt == 0,
+                        discovery_identity,
+                        resolve_target,
+                    )
                     .await
                 {
                     Ok(response) => return Ok(response),
@@ -164,6 +181,7 @@ impl UdsGateClient {
         body: Option<&[u8]>,
         prefer_pool: bool,
         discovery_identity: Option<&str>,
+        resolve_target: bool,
     ) -> Result<(u16, Vec<u8>), RpcFailure> {
         if self.token.as_ref().is_some_and(|token| {
             reqwest::header::HeaderValue::from_str(&format!("Bearer {token}")).is_err()
@@ -186,6 +204,9 @@ impl UdsGateClient {
              x-powercontext-scope-mode: current\r\nContent-Length: {}\r\n",
             body.len()
         );
+        if resolve_target {
+            head.push_str("x-powercontext-resolve-target: true\r\n");
+        }
         if let Some(identity) = discovery_identity {
             head.push_str(&format!(
                 "{EXPECTED_GATEWAY_IDENTITY_HEADER}: {identity}\r\n"
@@ -529,7 +550,15 @@ impl GateClient for UdsGateClient {
         let this = self.clone();
         {
             let (status, body) = this
-                .request("POST", "/v1/context/check", Some(&body), true, None)
+                .request(
+                    "POST",
+                    "/v1/context/check",
+                    Some(&body),
+                    true,
+                    None,
+                    self.target_resolution
+                        && matches!(request, ContextCheckRequest::BeforeSend { .. }),
+                )
                 .await?;
             if !(200..300).contains(&status) {
                 return Err(GateError::GateRejected(status));
@@ -543,6 +572,10 @@ impl GateClient for UdsGateClient {
         self.discover(CoreDiscovery::Capabilities).await
     }
 
+    async fn access_principal(&self) -> Result<serde_json::Value, GateError> {
+        self.discover(CoreDiscovery::AccessPrincipal).await
+    }
+
     async fn prepare(
         &self,
         request: PrepareContextRequest,
@@ -551,7 +584,14 @@ impl GateClient for UdsGateClient {
         let this = self.clone();
         {
             let (status, body) = this
-                .request("POST", "/v1/context/prepare", Some(&body), false, None)
+                .request(
+                    "POST",
+                    "/v1/context/prepare",
+                    Some(&body),
+                    false,
+                    None,
+                    false,
+                )
                 .await?;
             if !(200..300).contains(&status) {
                 return Err(GateError::GateRejected(status));
@@ -569,7 +609,14 @@ impl GateClient for UdsGateClient {
         let this = self.clone();
         {
             let (status, body) = this
-                .request("POST", "/v1/sources/content/batch", Some(&body), true, None)
+                .request(
+                    "POST",
+                    "/v1/sources/content/batch",
+                    Some(&body),
+                    true,
+                    None,
+                    false,
+                )
                 .await?;
             if !(200..300).contains(&status) {
                 return Err(GateError::GateRejected(status));

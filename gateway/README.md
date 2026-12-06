@@ -59,8 +59,7 @@ If the selected Release has no Gateway archive, build from its source tag. From 
 cargo build --locked --manifest-path gateway/Cargo.toml --release
 ```
 
-The Gateway accepts the configured upstream URL variables and sends model requests directly to the provider; the profile
-name remains the label carried in Core checks and does not resolve a target. Configure `PC_GATEWAY_DEGRADE=passthrough`
+In compatible mode the Gateway sends model requests to the configured upstream URLs; profile names remain labels in Core checks. Required mode resolves each destination through Core. Configure `PC_GATEWAY_DEGRADE=passthrough`
 only when a non-enforcing Core deployment permits degraded sends.
 
 The Gateway checks its Core identity, the `gateway.bound-execution` 1.0 contract, and protection capabilities at startup.
@@ -91,6 +90,12 @@ The Rust process owns the public listener and forwards other routes to Core over
 `PC_GATEWAY_API_KEY` authenticates the two model routes and is required on every listener, including loopback. It must differ from `PC_GATEWAY_CORE_TOKEN`, which authenticates Gateway-initiated Core calls. Forwarded Core API, MCP and Dashboard requests retain the client's credentials. See [deployment authentication](../docs/en/docs/operate/deploy-server.md#gateway-authentication-boundaries) before exposing the service.
 
 Request size, response buffering and concurrency have separate limits. The effective input limit includes Core's advertised capacity and the parser ceiling; increasing a deployment setting cannot bypass either. See [byte capacity](../docs/en/docs/operate/deploy-server.md#gateway-byte-capacity) for limits and failure statuses. Operational JSONL omits request and response bodies; its configuration is in [Gateway evidence](../docs/en/docs/operate/gateway-evidence.md).
+
+## Target binding and compatibility
+
+Default `PC_GATEWAY_TARGET_BINDING=compatible` preserves existing URL/profile configuration and permitted memory-free degradation, with a startup warning that sends are not Core-bound. Core upgrades never automatically migrate the mode. Opt in with `PC_GATEWAY_TARGET_BINDING=required`: startup requires target capability and an enforced service identity; every send and retry needs Core's endpoint and matching protocol, with no local URL fallback or degraded sends. Configure separate Chat/Responses profiles when their protocols differ. Claude CLI supports only compatible, non-enforcing deployments.
+
+Model HTTP traffic retains environment proxy support; `PC_GATEWAY_UPSTREAM_PROXY=direct` disables it, or a proxy URL names a trusted hop. Proxy configuration produces fixed startup warnings without exposing configuration values. Both target modes require separate valid Gateway/Core credentials and the fixed enforced service identity; compatible mode changes only the destination policy. Explicitly empty API keys and invalid binding/proxy settings fail before listening. These are operational warnings, not per-call binding evidence. See [optional target binding](../docs/en/docs/operate/install-gateway.md#optional-core-target-binding) for role requirements, migration and proxy trust limits.
 
 ## OAuth subscriptions
 

@@ -6538,6 +6538,7 @@ def _add_route(
     if operation.operation_id in {
         GET_SERVER_INFO.operation_id,
         GET_CAPABILITIES.operation_id,
+        GET_ACCESS_PRINCIPAL.operation_id,
         RESOLVE_SCOPE_BINDING.operation_id,
         CHECK_ACCESS.operation_id,
     }:

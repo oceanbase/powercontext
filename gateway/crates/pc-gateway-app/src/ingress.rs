@@ -17,7 +17,7 @@
 
 use crate::codex_task_outcome_guidance::CODEX_TASK_OUTCOME_GUIDANCE;
 use crate::evidence_body::FirstContentOffset;
-use crate::{proxy::SharedProxy, AppState, Injection};
+use crate::{proxy::SharedProxy, AppState, Injection, TargetPosture};
 use axum::body::Bytes;
 use axum::extract::{Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
@@ -248,17 +248,23 @@ pub async fn extract(
     let Some(prefix) = state.executor.prefix(&request.handle, scope_id) else {
         return error(StatusCode::NOT_FOUND, "prefix_unavailable");
     };
-    if prefix.target_profile != state.upstream_profile {
+    let (format, profile, target_protocol) = match &prefix.response_output {
+        PrefixOutput::Chat(_) => (Format::Chat, &state.chat_profile_name, "openai-chat"),
+        PrefixOutput::Responses(_) => {
+            let Some(profile) = state.responses_profile_name.as_ref() else {
+                return error(StatusCode::NOT_IMPLEMENTED, "responses_route_disabled");
+            };
+            (Format::Responses, profile, "openai-responses")
+        }
+    };
+    if prefix.target_profile != *profile {
         return error(StatusCode::CONFLICT, "target_mismatch");
     }
-    let (format, canonical) = match &prefix.response_output {
-        PrefixOutput::Chat(text) => (Format::Chat, prefixed_chat_request(&prefix, text, &request)),
-        PrefixOutput::Responses(_) => (
-            Format::Responses,
-            prefixed_request(&prefix, &request)
-                .and_then(|body| serde_json::from_value::<OpenAiResponsesRequest>(body).ok())
-                .and_then(|parsed| to_canonical_responses(parsed).ok()),
-        ),
+    let canonical = match &prefix.response_output {
+        PrefixOutput::Chat(text) => prefixed_chat_request(&prefix, text, &request),
+        PrefixOutput::Responses(_) => prefixed_request(&prefix, &request)
+            .and_then(|body| serde_json::from_value::<OpenAiResponsesRequest>(body).ok())
+            .and_then(|parsed| to_canonical_responses(parsed).ok()),
     };
     let Some(canonical) = canonical else {
         return error(StatusCode::INTERNAL_SERVER_ERROR, "prefix_invalid");
@@ -267,12 +273,21 @@ pub async fn extract(
         return subscription_auth_failed();
     };
     let call = ManagedCall {
-        scope_id: scope_id.to_owned(),
-        target_profile: state.upstream_profile.clone(),
-        request: canonical,
-        target_url: channel.target_url,
-        headers: channel.headers,
         degrade_policy: pc_gateway_core::DegradePolicy::Pause,
+        scope_id: scope_id.to_owned(),
+        target_profile: profile.clone(),
+        request: canonical,
+        target_protocol: target_protocol.into(),
+        target_url: if state.target_posture == TargetPosture::Compatible {
+            channel.target_url.clone()
+        } else {
+            String::new()
+        },
+        credential_target: state
+            .subscription
+            .as_ref()
+            .map(|_| channel.target_url.clone()),
+        headers: channel.headers,
         inject_context: false,
         include_code: false,
         capture_prefix: false,
@@ -655,8 +670,25 @@ async fn ingress_model(
         }
     };
     // P1 review：未配置的上游禁用路由（不默认到任何第三方）。
-    if (matches!(format, Format::Responses) && state.upstream_responses.is_empty())
-        || (matches!(format, Format::Chat) && state.upstream_chat.is_empty())
+    let target_profile = match format {
+        Format::Chat => state.chat_profile_name.clone(),
+        Format::Responses => match &state.responses_profile_name {
+            Some(profile) => profile.clone(),
+            None => {
+                return (
+                    StatusCode::NOT_IMPLEMENTED,
+                    Json(serde_json::json!({
+                        "error": "responses_route_disabled",
+                        "hint": "set PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES to enable this route"
+                    })),
+                )
+                    .into_response()
+            }
+        },
+    };
+    if (state.target_posture == TargetPosture::Compatible || state.subscription.is_some())
+        && ((matches!(format, Format::Responses) && state.upstream_responses.is_empty())
+            || (matches!(format, Format::Chat) && state.upstream_chat.is_empty()))
     {
         return (
             StatusCode::NOT_IMPLEMENTED,
@@ -692,11 +724,7 @@ async fn ingress_model(
         )
             .into_response();
     }
-    let Ok(UpstreamChannel {
-        target_url,
-        renderer,
-        headers: upstream_headers,
-    }) = upstream_channel(
+    let Ok(channel) = upstream_channel(
         &state,
         &format,
         // 只有 Codex 订阅端点用到它；其他上游不为它解析请求体。
@@ -738,19 +766,34 @@ async fn ingress_model(
         tracing::warn!("context injection skipped: no conversation identity");
     }
     let call = ManagedCall {
-        scope_id: scope_id.to_owned(),
-        target_profile: state.upstream_profile.clone(),
-        request: canonical,
-        target_url,
-        headers: upstream_headers,
-        // P1-3：降级资格由启动时 capabilities 查询决定，环境变量只是运维申请。
-        degrade_policy: if state.degradation_allowed
+        degrade_policy: if state.target_posture == TargetPosture::Compatible
+            && state.degradation_allowed
             && subscription_kind != Some(pc_gateway_auth::Subscription::Claude)
         {
             state.degrade
         } else {
             pc_gateway_core::DegradePolicy::Pause
         },
+        scope_id: scope_id.to_owned(),
+        target_profile,
+        request: canonical,
+        target_protocol: match format {
+            Format::Chat if subscription_kind == Some(pc_gateway_auth::Subscription::Gemini) => {
+                "google-codeassist-chat".into()
+            }
+            Format::Chat => "openai-chat".into(),
+            Format::Responses => "openai-responses".into(),
+        },
+        target_url: if state.target_posture == TargetPosture::Compatible {
+            channel.target_url.clone()
+        } else {
+            String::new()
+        },
+        credential_target: state
+            .subscription
+            .as_ref()
+            .map(|_| channel.target_url.clone()),
+        headers: channel.headers,
         inject_context,
         include_code: state.inject_code,
         capture_prefix: state.prefix_extraction && !internal,
@@ -778,7 +821,7 @@ async fn ingress_model(
         .run_with_replay_identity(
             control,
             call,
-            &renderer,
+            &channel.renderer,
             state.evidence.as_ref(),
             history_id.as_deref(),
         )
@@ -1785,11 +1828,17 @@ pub(crate) mod tests {
         use pc_gateway_core::{Executor, HttpGateClient};
         use pc_gateway_types::{CheckPhase, ContextCheckRequest};
         let received = Arc::new(Receivers::default());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let target_base = base.clone();
         let mock = axum::Router::new()
             .route(
                 "/v1/context/check",
-                post(|State(received): State<Arc<Receivers>>, Json(request): Json<ContextCheckRequest>| async move {
+                post(move |State(received): State<Arc<Receivers>>, Json(request): Json<ContextCheckRequest>| {
+                    let target_base = target_base.clone();
+                    async move {
                     received.checks.lock().unwrap().push(serde_json::to_value(&request).unwrap());
+                    let responses = matches!(&request, ContextCheckRequest::BeforeSend { target_profile, .. } if target_profile == "test-responses");
                     let phase = match request {
                         ContextCheckRequest::BeforeSend { .. } => CheckPhase::BeforeSend,
                         ContextCheckRequest::BeforeRelease { .. } => CheckPhase::BeforeRelease,
@@ -1815,8 +1864,23 @@ pub(crate) mod tests {
                     });
                     if !refused {
                         verdict["binding"] = serde_json::json!("test-binding");
+                        verdict["target_endpoint"] = serde_json::json!(
+                            if phase == CheckPhase::BeforeSend {
+                                Some(format!(
+                                    "{target_base}{}",
+                                    if responses { "/v1/responses" } else { "/v1/chat/completions" }
+                                ))
+                            } else {
+                                None::<String>
+                            }
+                        );
+                        verdict["target_protocol"] = serde_json::json!(
+                            if responses { "openai-responses" } else { "openai-chat" }
+                        );
                     }
                     Json(verdict)
+                    }
+
                 }),
             )
             .route(
@@ -1859,8 +1923,6 @@ pub(crate) mod tests {
                 }),
             );
         let mock = mock.with_state(received.clone());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
         let state = Arc::new(AppState {
             executor: Arc::new(Executor::new(
@@ -1873,14 +1935,14 @@ pub(crate) mod tests {
                 std::num::NonZeroU32::new(2).unwrap(),
             )),
             evidence,
-            upstream_profile: "test".into(),
-            upstream_chat: format!("{base}/v1/chat/completions"),
-            upstream_responses: format!("{base}/v1/responses"),
+            chat_profile_name: "test".into(),
+            responses_profile_name: Some("test-responses".into()),
+            upstream_chat: String::new(),
+            upstream_responses: String::new(),
             upstream_chat_api_key: "SYNTHETIC_SENSITIVE_CREDENTIAL".into(),
             upstream_responses_api_key: String::new(),
             subscription: None,
             api_key: Some("gateway-key".into()),
-            degrade: pc_gateway_core::DegradePolicy::Pause,
             injection: Injection::Off,
             inject_responses: false,
             inject_code: false,
@@ -1889,6 +1951,8 @@ pub(crate) mod tests {
             prefix_extraction: false,
             default_scope: "test".into(),
             max_body_bytes: 1024 * 1024,
+            target_posture: TargetPosture::Bound,
+            degrade: pc_gateway_core::DegradePolicy::Pause,
             degradation_allowed: false,
         });
         let router = crate::middleware::apply_chain(
@@ -1903,6 +1967,64 @@ pub(crate) mod tests {
             ],
         );
         (router, server, received)
+    }
+
+    #[tokio::test]
+    async fn real_listener_sends_only_to_the_core_approved_target() {
+        use axum::routing::post;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let (gateway_router, core_server, _) = lifecycle_router().await;
+        let gateway_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gateway_url = format!("http://{}", gateway_listener.local_addr().unwrap());
+        let gateway_server =
+            tokio::spawn(
+                async move { axum::serve(gateway_listener, gateway_router).await.unwrap() },
+            );
+        let b_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let b_url = format!("http://{}", b_listener.local_addr().unwrap());
+        let b_hits = Arc::new(AtomicUsize::new(0));
+        let count = b_hits.clone();
+        let b_server = tokio::spawn(async move {
+            axum::serve(
+                b_listener,
+                axum::Router::new().route(
+                    "/v1/chat/completions",
+                    post(move || {
+                        let count = count.clone();
+                        async move {
+                            count.fetch_add(1, Ordering::SeqCst);
+                            "wrong destination"
+                        }
+                    }),
+                ),
+            )
+            .await
+            .unwrap()
+        });
+        let response = reqwest::Client::new()
+            .post(format!("{gateway_url}/gateway/v1/chat/completions"))
+            .bearer_auth("gateway-key")
+            .header("x-upstream-url", format!("{b_url}/v1/chat/completions"))
+            .json(
+                &serde_json::json!({"model":"test","messages":[{"role":"user","content":"hello"}]}),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        assert_eq!(
+            response.json::<serde_json::Value>().await.unwrap()["choices"][0]["message"]["content"],
+            "checked"
+        );
+        assert_eq!(
+            b_hits.load(Ordering::SeqCst),
+            0,
+            "profile B received a request"
+        );
+        b_server.abort();
+        gateway_server.abort();
+        core_server.abort();
     }
 
     #[tokio::test]
@@ -1972,7 +2094,6 @@ pub(crate) mod tests {
             server.abort();
         }
     }
-
     struct PendingBody {
         receiver: tokio::sync::oneshot::Receiver<Bytes>,
         done: bool,
@@ -2420,14 +2541,14 @@ pub(crate) mod tests {
                 std::num::NonZeroU32::new(1).unwrap(),
             )),
             evidence: Arc::new(pc_gateway_evidence::NoopEvidenceSink),
-            upstream_profile: "test".into(),
+            chat_profile_name: "test".into(),
+            responses_profile_name: Some("test-responses".into()),
             upstream_chat: String::new(),
             upstream_responses: "https://chatgpt.com/backend-api/codex/responses".into(),
             upstream_chat_api_key: String::new(),
             upstream_responses_api_key: "SYNTHETIC_STATIC_KEY".into(),
             subscription,
-            api_key: None,
-            degrade: pc_gateway_core::DegradePolicy::Pause,
+            api_key: Some("gateway-key".into()),
             injection: Injection::Off,
             inject_responses: false,
             inject_code: false,
@@ -2436,7 +2557,9 @@ pub(crate) mod tests {
             prefix_extraction: true,
             default_scope: "test".into(),
             max_body_bytes: 1024 * 1024,
-            degradation_allowed: true,
+            target_posture: TargetPosture::Bound,
+            degrade: pc_gateway_core::DegradePolicy::Pause,
+            degradation_allowed: false,
         })
     }
 
@@ -2588,6 +2711,7 @@ pub(crate) mod tests {
                     .method("POST")
                     .uri("/gateway/v1/extract")
                     .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::AUTHORIZATION, "Bearer gateway-key")
                     .body(axum::body::Body::from(
                         r#"{"handle":"h","instruction":"Extract memories.","max_output_tokens":2000}"#,
                     ))

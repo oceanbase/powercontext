@@ -20,9 +20,13 @@
 //! - 独立运行：`PC_GATEWAY_CORE_BASE` 直连远端 PowerContext（无代理）。
 //!
 //! 环境变量：PC_GATEWAY_LISTEN、PC_GATEWAY_CORE_UDS、PC_GATEWAY_CORE_BASE、
-//! PC_GATEWAY_API_KEY（网关密钥，替代服务商 key）、PC_GATEWAY_UPSTREAM_URL、
+//! PC_GATEWAY_API_KEY（网关密钥，替代服务商 key）、PC_GATEWAY_CORE_TOKEN、
 //! PC_GATEWAY_UPSTREAM_API_KEY、PC_GATEWAY_UPSTREAM_PROFILE、
-//! PC_GATEWAY_POLICY_VERSION、PC_GATEWAY_MAX_ATTEMPTS、PC_GATEWAY_DEGRADE。
+//! PC_GATEWAY_MAX_ATTEMPTS、PC_GATEWAY_TARGET_BINDING（=required 时非 bound
+//! 姿态启动失败）、PC_GATEWAY_UPSTREAM_PROXY（=direct 或显式代理地址）。
+//!
+//! 默认 compatible 使用部署的上游地址；required 请求 Core 解析目标。
+//! 两种模式均绑定 enforced service 身份，并在每次 Core 调用中校验。
 
 mod authentication;
 mod codex_task_outcome_guidance;
@@ -55,16 +59,14 @@ pub struct AppState {
     /// 单一执行器；线格式渲染器按请求格式传入（同格式进出）。
     pub executor: Arc<Executor<CoreLink, GatewayTransport>>,
     pub evidence: Arc<dyn EvidenceSink>,
-    pub upstream_profile: String,
-    /// chat-completions 上游（含 key；老变量 PC_GATEWAY_UPSTREAM_URL 仍作缺省）。
+    pub chat_profile_name: String,
+    pub responses_profile_name: Option<String>,
     pub upstream_chat: String,
-    /// responses 上游。
     pub upstream_responses: String,
     pub upstream_chat_api_key: String,
     pub upstream_responses_api_key: String,
     pub subscription: Option<pc_gateway_auth::SubscriptionAuth>,
     pub api_key: Option<String>,
-    pub degrade: pc_gateway_core::DegradePolicy,
     /// 是否调 prepare 注入上下文（默认关）。
     pub injection: Injection,
     /// Responses 入口是否注入：默认跟随 injection，
@@ -82,8 +84,17 @@ pub struct AppState {
     pub default_scope: String,
     /// Confirmed model input intersection in bytes; zero pauses model routes.
     pub max_body_bytes: usize,
-    /// 启动时查 capabilities 确定降级资格：enforcing=true 或查询失败 → 不允许。
+    /// 部署选择的目标绑定模式；`bound` 时 Core 是唯一目标来源。
+    pub target_posture: TargetPosture,
+    pub degrade: pc_gateway_core::DegradePolicy,
     pub degradation_allowed: bool,
+}
+
+/// Deployment-selected destination policy, independent of the fixed Core identity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TargetPosture {
+    Bound,
+    Compatible,
 }
 
 #[tokio::main]
@@ -143,6 +154,28 @@ async fn main() {
         std::process::exit(2);
     });
     let core_link = config.core_link();
+    if config.target_binding_required {
+        core_link.validate_target_resolution_transport().unwrap_or_else(|_| {
+            eprintln!("PC_GATEWAY_TARGET_BINDING=required requires Core over UDS, HTTPS or literal loopback HTTP");
+            std::process::exit(2);
+        });
+    }
+    if matches!(config.upstream_proxy, Some(Some(_))) {
+        tracing::warn!("model HTTP requests use an explicitly configured trusted proxy; proxy traffic is outside the Core target binding");
+    } else if config.upstream_proxy.is_none()
+        && [
+            "HTTP_PROXY",
+            "http_proxy",
+            "HTTPS_PROXY",
+            "https_proxy",
+            "ALL_PROXY",
+            "all_proxy",
+        ]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
+    {
+        tracing::warn!("model HTTP requests inherit environment proxy configuration subject to bypass rules; trust configured proxies; set PC_GATEWAY_UPSTREAM_PROXY=direct to disable inheritance");
+    }
     let proxy_state = proxy::ProxyState::from_config(config.proxy_socket(), config.max_body_bytes);
     let subscription_kind = config.subscription.as_ref().map(|auth| auth.kind());
     let upstream_chat = config.upstream_chat;
@@ -204,7 +237,40 @@ async fn main() {
         .and_then(|caps| caps.input_payload_limit())
         .map(|limit| limit.min(config.max_body_bytes))
         .unwrap_or(0);
-    let degradation_allowed = capabilities.as_ref().is_some_and(|caps| !caps.enforcing);
+    // Upgrading Core alone must not migrate existing model routes. Required mode
+    // confirms capability and identity and stays required for every admission.
+    let target_posture = if config.target_binding_required {
+        // The readiness snapshot already confirms the enforced service identity.
+        if !capabilities.is_some_and(|caps| {
+            caps.check_versions
+                .iter()
+                .any(|version| version == "powercontext.context-target.v1")
+        }) {
+            eprintln!("PC_GATEWAY_TARGET_BINDING=required needs Core target resolution and a confirmed enforced service identity; no model sends are permitted");
+            std::process::exit(2);
+        }
+        tracing::info!("Core-bound model sends required; ordinary PC_GATEWAY_UPSTREAM_URL* settings are ignored");
+        TargetPosture::Bound
+    } else {
+        tracing::warn!("compatible model routes use configured upstream URLs without Core target binding; configure Core and set PC_GATEWAY_TARGET_BINDING=required to enable binding");
+        TargetPosture::Compatible
+    };
+    let degrade = if config.target_binding_required
+        && config.degrade == pc_gateway_core::DegradePolicy::PassthroughWithoutMemory
+    {
+        tracing::warn!("PC_GATEWAY_DEGRADE=passthrough is inactive in required target binding mode; sends pause if Core is unavailable");
+        pc_gateway_core::DegradePolicy::Pause
+    } else {
+        config.degrade
+    };
+    let degradation_allowed = capabilities.is_some_and(|caps| !caps.enforcing);
+    if degrade == pc_gateway_core::DegradePolicy::PassthroughWithoutMemory {
+        if degradation_allowed {
+            tracing::warn!("PC_GATEWAY_DEGRADE=passthrough permits memory-free fallback only when Core is unavailable; explicit Core denials remain blocked");
+        } else {
+            tracing::warn!("PC_GATEWAY_DEGRADE=passthrough is not in effect: Core protection is enforcing or unverified; model requests still require Core approval");
+        }
+    }
     let capture_batch = snapshot
         .as_ref()
         .and_then(|snapshot| snapshot.capture_batch);
@@ -214,7 +280,9 @@ async fn main() {
         );
     }
     if subscription_kind == Some(pc_gateway_auth::Subscription::Claude) && !degradation_allowed {
-        eprintln!("Claude CLI requires confirmed non-enforcing Core; its internal HTTP sends are not observable");
+        eprintln!(
+            "Claude CLI requires confirmed non-enforcing Core; internal sends cannot be observed"
+        );
         std::process::exit(2);
     }
     // 订阅通道里只有 Codex 支持前缀抽取。它的请求重放加密推理，enforcing 的 Core 会暂缓每个抽取请求，
@@ -230,8 +298,12 @@ async fn main() {
             "PC_GATEWAY_PREFIX_EXTRACTION=on is not in effect: with a subscription it needs codex and a Core confirmed as non-enforcing; turns use normal extraction"
         );
     }
+    let mut http_transport = ReqwestTransport::new(Duration::from_secs(120));
+    if let Some(proxy) = config.upstream_proxy {
+        http_transport = http_transport.with_proxy(proxy);
+    }
     let transport = GatewayTransport::new(
-        ReqwestTransport::new(Duration::from_secs(120))
+        http_transport
             .with_subscription_responses_sse(matches!(
                 subscription_kind,
                 Some(pc_gateway_auth::Subscription::Codex | pc_gateway_auth::Subscription::Kimi)
@@ -255,6 +327,9 @@ async fn main() {
         None => core_link,
     };
 
+    // Both modes retain identity binding; only required mode resolves destinations.
+    let core_link = core_link.with_target_resolution(target_posture == TargetPosture::Bound);
+
     let state = Arc::new(AppState {
         executor: Arc::new(
             Executor::new(core_link, transport, config.max_attempts)
@@ -265,17 +340,18 @@ async fn main() {
                     capabilities.and_then(|caps| caps.limits.atomic_memory_input_tokens),
                 ))
                 .with_capture_batch_limit(capture_batch)
+                .with_target_binding(config.target_binding_required)
                 .with_core_enforcement(capabilities.is_none_or(|caps| caps.enforcing)),
         ),
         evidence,
-        upstream_profile: config.upstream_profile,
+        chat_profile_name: config.upstream_profile,
+        responses_profile_name: Some(config.responses_profile),
         upstream_chat,
         upstream_responses,
         subscription: config.subscription,
         upstream_chat_api_key: config.upstream_chat_api_key,
         upstream_responses_api_key: config.upstream_responses_api_key,
         api_key: Some(config.api_key),
-        degrade: config.degrade,
         injection: config.injection,
         inject_code: config.inject_code,
         inject_responses: config.inject_responses,
@@ -284,6 +360,8 @@ async fn main() {
         prefix_extraction,
         default_scope: config.default_scope,
         max_body_bytes: model_body_bytes,
+        target_posture,
+        degrade,
         degradation_allowed,
     });
 

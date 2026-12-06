@@ -33,6 +33,9 @@ pub struct DeploymentConfig {
     core_token: String,
     pub api_key: String,
     pub upstream_profile: String,
+    pub responses_profile: String,
+    pub target_binding_required: bool,
+    pub upstream_proxy: Option<Option<reqwest::Proxy>>,
     pub upstream_chat: String,
     pub upstream_responses: String,
     pub upstream_chat_api_key: String,
@@ -89,6 +92,33 @@ impl DeploymentConfig {
         let max_body_bytes = number("PC_GATEWAY_MAX_BODY_BYTES").unwrap_or(16 * 1024 * 1024);
 
         let subscription = subscription()?;
+        let target_binding_required = match setting("PC_GATEWAY_TARGET_BINDING")?.as_deref() {
+            Some("required") => true,
+            Some("compatible") | None => false,
+            _ => return Err("PC_GATEWAY_TARGET_BINDING must be compatible or required".into()),
+        };
+        if target_binding_required
+            && subscription
+                .as_ref()
+                .is_some_and(|auth| auth.kind() == Subscription::Claude)
+        {
+            return Err("Claude CLI has unobservable internal sends and cannot use PC_GATEWAY_TARGET_BINDING=required".into());
+        }
+        let upstream_proxy = match setting("PC_GATEWAY_UPSTREAM_PROXY")? {
+            Some(value) if value.trim().eq_ignore_ascii_case("direct") => Some(None),
+            Some(value) => Some(Some(
+                reqwest::Url::parse(value.trim())
+                    .ok()
+                    .filter(|url| matches!(url.scheme(), "http" | "https") && url.host().is_some())
+                    .and_then(|url| reqwest::Proxy::all(url).ok())
+                    .ok_or("PC_GATEWAY_UPSTREAM_PROXY must be direct or an HTTP/HTTPS proxy URL")?,
+            )),
+            None => None,
+        };
+        let upstream_profile =
+            profile("PC_GATEWAY_UPSTREAM_PROFILE", false)?.unwrap_or_else(|| "default".into());
+        let responses_profile = profile("PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES", true)?
+            .unwrap_or_else(|| upstream_profile.clone());
         let (default_chat, default_responses) = subscription
             .as_ref()
             .map(|auth| auth.kind().default_targets())
@@ -100,7 +130,7 @@ impl DeploymentConfig {
             .unwrap_or_else(|_| default_responses.into());
         let (upstream_chat_api_key, upstream_responses_api_key) =
             if max_body_bytes > 0 && subscription.is_none() {
-                provider_keys(!upstream_responses.is_empty())?
+                provider_keys(target_binding_required || !upstream_responses.is_empty())?
             } else {
                 (String::new(), String::new())
             };
@@ -116,8 +146,10 @@ impl DeploymentConfig {
             core,
             core_token,
             api_key,
-            upstream_profile: profile("PC_GATEWAY_UPSTREAM_PROFILE", false)?
-                .unwrap_or_else(|| "default".into()),
+            upstream_profile,
+            responses_profile,
+            target_binding_required,
+            upstream_proxy,
             upstream_chat,
             upstream_responses,
             upstream_chat_api_key,

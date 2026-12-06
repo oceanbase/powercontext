@@ -110,10 +110,11 @@ The default Gateway listener is loopback. For a combined deployment, replace `PC
 `PC_GATEWAY_CORE_TOKEN` and does not replace Core's
 credentials for forwarded API, MCP or Dashboard routes. See [authentication boundaries](deploy-server.md#gateway-authentication-boundaries).
 
-The Gateway accepts the configured upstream URL variables (`PC_GATEWAY_UPSTREAM_URL_CHAT`,
-`PC_GATEWAY_UPSTREAM_URL_RESPONSES`, or the legacy `PC_GATEWAY_UPSTREAM_URL`) and sends them directly to the
-provider. `PC_GATEWAY_UPSTREAM_PROFILE` remains the profile label included in Core checks; it does not resolve or
-replace the provider URL. `PC_GATEWAY_DEGRADE=passthrough` requests degraded sends only when Core confirms a
+In compatible mode, the Gateway uses the configured upstream URL variables (`PC_GATEWAY_UPSTREAM_URL_CHAT`,
+`PC_GATEWAY_UPSTREAM_URL_RESPONSES`, or the legacy `PC_GATEWAY_UPSTREAM_URL`). Profile names remain labels in
+Core checks. Required mode uses the endpoint and protocol approved by Core for each send. See
+[optional Core target binding](#optional-core-target-binding) for mode selection and proxy configuration.
+`PC_GATEWAY_DEGRADE=passthrough` requests degraded sends only in compatible mode when Core confirms a
 non-enforcing deployment.
 
 Use a matching Core release that advertises `gateway.bound-execution` compatible with version `1.0` and confirms the
@@ -133,6 +134,30 @@ and recovery. Provider/model acceptance remains separate from readiness.
 For an upgrade, stop the Gateway, download and verify the matching release, replace the executable, then restart with
 the existing configuration. Follow the Server's database maintenance requirements separately. Keep the previous binary
 for operational rollback; replacing a Gateway binary does not roll back Core's database.
+
+
+## Optional Core target binding
+
+The default `PC_GATEWAY_TARGET_BINDING=compatible` preserves configured upstream URLs and the existing two-phase checks. Without a subscription or either Chat URL setting, Chat retains its default `http://127.0.0.1:9000/v1/chat/completions`; an explicitly empty Chat URL disables that route. Omitting the setting has the same behavior. Upgrading Core alone does not change destinations. Both modes require the fixed service identity and per-Scope invocation grants described in [deployment authentication](deploy-server.md#gateway-authentication-boundaries). The startup warning states that actual sends are not bound to Core's configured target. This warning is an operational log, not a per-call evidence marker.
+
+The selected mode determines the deployment's destination source:
+
+| Mode | Destination source | Core unavailable after startup |
+| --- | --- | --- |
+| Unset or `compatible` | Configured Gateway URL; Core checks do not establish that it matches the Core profile | Pause by default; marked memory-free fallback only with explicit `passthrough` and a startup-confirmed non-enforcing Core |
+| `required` | Endpoint and matching protocol from each Core send admission, including every retry; no Gateway URL fallback | Pause; no degraded send |
+
+Compatibility warnings do not establish destination equality. Required mode binds each admitted send to its Core-resolved endpoint; this does not prove exclusive delivery through proxies or provider account/region identity. See [the target-binding requirements](https://github.com/oceanbase/powercontext/issues/2460) for the broader contract.
+
+Set `PC_GATEWAY_TARGET_BINDING=required` to use Core as the destination source. Core must advertise `powercontext.context-target.v1`, have target profiles in its inference protection configuration, and run enforced access control. `PC_GATEWAY_CORE_TOKEN` must authenticate an enforced service principal with `server.observe` (`server.observer`) on the Server and `gateway.invoke` (`gateway.user`) on every requested Scope. Checks also require `scope.read`, for example through `scope.viewer`, on each requested Scope. Capture additionally needs `scope.contribute`, for example through `scope.contributor`. Configure matching endpoint, model and protocol values in each Core profile. Chat uses `PC_GATEWAY_UPSTREAM_PROFILE` (default `default`); Responses uses `PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES` and otherwise the Chat profile name. Use separate profiles when serving different protocols.
+
+Both modes validate the effective Core transport before discovery: use a private UDS, HTTPS, or HTTP with a literal loopback IP address such as `127.0.0.1` or `[::1]`. Plain HTTP hostnames, including `localhost`, are rejected before listening. Required mode rejects startup if capability or identity cannot be confirmed, including timeouts, rejected probes and malformed replies. Each initial and retry admission must return a valid endpoint and matching renderer protocol; missing target information never falls back to a Gateway URL. Ordinary `PC_GATEWAY_UPSTREAM_URL*` settings are ignored in this mode. Subscription credentials retain their fixed destination constraints. Claude CLI remains available only in compatible mode with a confirmed non-enforcing Core; its unobservable internal sends cannot satisfy required binding.
+
+`PC_GATEWAY_DEGRADE=passthrough` keeps its existing memory-free fallback only in compatible mode when startup discovery confirms a non-enforcing Core. It does not bypass explicit Core denials or malformed verdicts. A startup warning states whether this fallback is permitted or inactive based on the discovered Core protection state. Required mode treats it as pause and logs a warning. Unknown or empty target-binding settings are configuration errors.
+
+Model HTTP requests continue to inherit environment proxies, including bypass rules. `PC_GATEWAY_UPSTREAM_PROXY=direct` disables inheritance; an explicit HTTP/HTTPS proxy URL selects a trusted proxy instead. Other explicit proxy schemes, including SOCKS (not enabled in this build), are rejected before listening. Startup warns when proxy configuration is present without logging its value; configuration presence does not prove that a request used a proxy. Target binding does not authorize a proxy or prove exclusive delivery to the endpoint. An HTTP proxy can receive model bodies and provider credentials; an HTTPS CONNECT proxy normally observes destination metadata, and an intercepting proxy can observe decrypted traffic. Core HTTP RPCs remain direct.
+
+Every listener, including loopback, requires a valid `PC_GATEWAY_API_KEY` and a distinct valid `PC_GATEWAY_CORE_TOKEN`. Missing, empty, invalid or shared credentials are rejected before listening in both modes. Core must confirm enforced access control and the fixed authenticated service principal; every Gateway-initiated discovery and execution call remains bound to that identity. Health checks establish listener availability; use `/readyz` for instance readiness, and retain the per-request checks for authorization.
 
 ## Build from source
 

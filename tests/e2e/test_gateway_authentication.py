@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import errno
 import http.client
 import json
 import os
@@ -158,7 +159,9 @@ def running_gateway(
     with socket.socket(family) as reserved:
         try:
             reserved.bind((host, 0))
-        except OSError:
+        except OSError as error:
+            if error.errno == errno.EADDRNOTAVAIL and host == "127.23.45.67":
+                pytest.skip("host does not bind arbitrary IPv4 loopback aliases")
             if family == socket.AF_INET6:
                 pytest.skip("IPv6 loopback is unavailable on this host")
             raise

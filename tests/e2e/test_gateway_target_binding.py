@@ -15,6 +15,7 @@
 """A Gateway can only receive a Core-approved target with a privileged identity."""
 
 import json
+from base64 import b64encode
 
 import httpx
 import pytest
@@ -26,6 +27,42 @@ from powercontext.http import CheckContextRequest
 from powercontext.server.factory import create_server_app
 from tests.e2e.server_storage import prepare_server_database
 from tests.e2e.test_context_protection_transports import _ADMIN, _OTHER, _app, _Authentication, _create_scope, _settings
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("path", ["/v1/server-info", "/v1/capabilities", "/v1/access/me"])
+async def test_discovery_enforces_the_expected_gateway_identity(tmp_path, path):
+    settings = _settings(tmp_path)
+    prepare_server_database(settings)
+    async with open_builtin_access_control(
+        settings.database, bootstrap_administrators=(_ADMIN,), deployment_id="context-transports"
+    ):
+        pass
+    app = _app(tmp_path)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://localhost",
+            headers={"Authorization": "Bearer transport-admin"},
+        ) as client,
+    ):
+        server = await client.get("/v1/server-info")
+        assert server.status_code == 200, server.text
+        for server_id, expected_status in [(server.json()["server_id"], 200), ("another-deployment", 403)]:
+            identity = {
+                "server_id": server_id,
+                "principal": {"type": "service", "id": _ADMIN.id},
+            }
+            response = await client.get(
+                path,
+                headers={"X-PowerContext-Expected-Gateway-Identity": b64encode(json.dumps(identity).encode()).decode()},
+            )
+            assert response.status_code == expected_status, response.text
+            assert response.headers["X-PowerContext-Gateway-Identity-Bound"] == (
+                "true" if expected_status == 200 else "mismatch"
+            )
+            assert response.headers["Cache-Control"] == "no-store"
 
 
 @pytest.mark.anyio

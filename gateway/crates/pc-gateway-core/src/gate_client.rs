@@ -24,6 +24,7 @@ use std::future::Future;
 #[derive(Clone, Copy)]
 pub enum CoreDiscovery<'a> {
     ConnectionIdentity,
+    AccessPrincipal,
     ServerInfo,
     Capabilities,
     ResolveScope(&'a str),
@@ -50,6 +51,7 @@ impl CoreDiscovery<'_> {
     pub(crate) fn path(self) -> &'static str {
         match self {
             Self::ConnectionIdentity => "/v1/connection/identity",
+            Self::AccessPrincipal => "/v1/access/me",
             Self::ServerInfo => "/v1/server-info",
             Self::Capabilities => "/v1/capabilities",
             Self::ResolveScope(_) => SCOPE_RESOLVE_PATH,
@@ -119,16 +121,20 @@ pub(crate) fn scope_resolution_rejection(body: &[u8]) -> GateError {
 /// 实现：TCP（独立部署形态）或 UDS（同机组合部署形态）；
 /// 嵌入式实现直接进程内调用等价算法。
 ///
-/// Gate 不可用 → `GateUnavailable`。是否降级为无记忆直通由调用方
-/// 的 `DegradePolicy` 决定（仅对未配置强制规则的 Scope 允许）。
+/// Gate 不可用 → `GateUnavailable`；没有 Core 签发的目标时，调用方不得发送。
 pub trait GateClient: Send + Sync {
     fn check(
         &self,
         request: ContextCheckRequest,
     ) -> impl Future<Output = Result<ContextCheckResult, GateError>> + Send;
 
-    /// GET_CAPABILITIES 能力发现：获知支持的模式、必需规则、可降级性等。
+    /// GET_CAPABILITIES 能力发现：获知支持的模式、必需规则等。
     fn capabilities(&self) -> impl Future<Output = Result<serde_json::Value, GateError>> + Send;
+
+    /// GET_ACCESS_PRINCIPAL：读取 Core 的访问控制姿态（principal.type 与 mode），
+    /// 用于启动期目标绑定姿态推导。失败不改变运行时裁决——运行时仍按每请求 fail-closed。
+    fn access_principal(&self)
+        -> impl Future<Output = Result<serde_json::Value, GateError>> + Send;
 
     /// PREPARE_CONTEXT：检索并装配注入内容（智力全在 Core；网关只放置）。
     fn prepare(
