@@ -603,6 +603,13 @@ ends at a pull request instead:
   user, shared with that user's other API clients. When a response gives a
   reset time or retry delay, polling honors it. Git authenticates the branch
   push separately.
+- The poller revalidates the open-issue list with its `ETag`; an unchanged list
+  answers `304` and costs no comment reads. A first-seen issue is assessed from
+  its body when no human comment produced a trigger, so an issue whose only
+  comments are a welcome or CLA bot is not skipped. One issue whose comment
+  page cannot be read keeps its cursor and is retried next round; the other
+  issues still go through. Cursors of issues that are no longer open are
+  dropped.
 - Set `github.pullRequest.reviewers` to a YAML list of GitHub logins, for
   example `[alice, bob]`. Each account must differ from the submitter.
   Existing `reviewer: alice` settings load as a one-account list. pc-mate

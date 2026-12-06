@@ -70,9 +70,10 @@ pub struct GithubSource {
     client: reqwest::Client,
     token: Arc<Mutex<Option<CachedToken>>>,
     read_after: Arc<Mutex<Option<DateTime<Utc>>>>,
+    etag: Arc<Mutex<Option<String>>>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommentCursor {
     updated_at: String,
     comments: usize,
@@ -90,6 +91,27 @@ pub struct GithubPoll {
     pub triggers: Vec<InboundEvent>,
     pub own_login: String,
     pub cursors: BTreeMap<u64, CommentCursor>,
+}
+
+/// One read: the body, or `None` for a `304`, and the validator the next request reuses.
+struct ReadResponse {
+    body: Option<String>,
+    etag: Option<String>,
+}
+
+/// The delay a `Retry-After` header names, in seconds or as an HTTP date.
+fn parse_retry_after(value: &str) -> Option<DateTime<Utc>> {
+    if let Ok(seconds) = value.trim().parse::<i64>() {
+        return Some(Utc::now() + ChronoDuration::seconds(seconds.max(0)));
+    }
+    DateTime::parse_from_rfc2822(value.trim())
+        .ok()
+        .map(|at| at.with_timezone(&Utc))
+}
+
+/// The later of the window already in force and a new one.
+fn later_read_after(current: Option<DateTime<Utc>>, until: DateTime<Utc>) -> DateTime<Utc> {
+    current.map_or(until, |current| current.max(until))
 }
 
 /// A write is classified by what the service can honestly say happened.
@@ -368,6 +390,7 @@ impl GithubSource {
             client,
             token: Arc::new(Mutex::new(None)),
             read_after: Arc::default(),
+            etag: Arc::default(),
         }
     }
 
@@ -405,7 +428,15 @@ impl GithubSource {
         let endpoint = format!(
             "/repos/{repository}/issues?state=open&sort=updated&direction=desc&per_page=100"
         );
-        let issues: Vec<Issue> = self.get_json(&endpoint).await?;
+        let Some(issues) = self.list_issues(&endpoint).await? else {
+            // The list did not change. Returning the committed cursor map keeps every open issue
+            // without reading a single comment page.
+            return Ok(GithubPoll {
+                triggers: Vec::new(),
+                own_login,
+                cursors: committed.clone(),
+            });
+        };
         let ignored = self
             .config
             .ignore_labels
@@ -420,6 +451,13 @@ impl GithubSource {
             .collect::<BTreeSet<_>>();
         let mut triggers = Vec::new();
         let mut cursors = BTreeMap::new();
+        // A cursor exists only for an issue that is still open. Carrying the committed value for
+        // every open issue lets the caller replace its map and drop the closed ones.
+        for issue in issues.iter().filter(|issue| issue.pull_request.is_none()) {
+            if let Some(cursor) = committed.get(&issue.number) {
+                cursors.insert(issue.number, cursor.clone());
+            }
+        }
         for issue in issues
             .into_iter()
             .filter(|issue| issue_is_eligible(issue, &ignored, &allowed, &own_login))
@@ -432,22 +470,25 @@ impl GithubSource {
                 continue;
             }
             let previous_id = cursor.map_or(0, |c| c.last_id);
-            let (comments, observed_high_water) = self
+            let (comments, observed_high_water) = match self
                 .unseen_comments(
                     &issue,
                     previous_id,
                     latest_only && cursor.is_none(),
                     previous_poll.filter(|_| cursor.is_none()),
                 )
-                .await?;
-            let last_id = previous_id.max(observed_high_water);
-            if issue.comments == 0 {
-                if let Some(trigger) =
-                    trigger_from_issue(&issue, &[], repository, &ignored, &allowed, &own_login)
-                {
-                    triggers.push(trigger);
+                .await
+            {
+                Ok(value) => value,
+                Err(_) => {
+                    // The cursor stays where it was: the comment count and the page disagree,
+                    // and the next poll re-reads this issue. One issue must not cost the others
+                    // their round.
+                    continue;
                 }
-            }
+            };
+            let last_id = previous_id.max(observed_high_water);
+            let mut emitted = false;
             for comment in &comments {
                 if let Some(trigger) = trigger_from_issue(
                     &issue,
@@ -457,6 +498,16 @@ impl GithubSource {
                     &allowed,
                     &own_login,
                 ) {
+                    triggers.push(trigger);
+                    emitted = true;
+                }
+            }
+            // A first-seen issue gets one trigger even when every comment so far is a bot's:
+            // otherwise its cursor is stored and the issue is never assessed.
+            if !emitted && cursor.is_none() {
+                if let Some(trigger) =
+                    trigger_from_issue(&issue, &[], repository, &ignored, &allowed, &own_login)
+                {
                     triggers.push(trigger);
                 }
             }
@@ -999,6 +1050,38 @@ impl GithubSource {
         self.read_json(path).await
     }
 
+    /// Read the open-issue list, or nothing when the ETag still matches.
+    async fn list_issues(&self, endpoint: &str) -> Result<Option<Vec<Issue>>> {
+        let token = self.read_token().await?;
+        let etag = self.etag.lock().await.clone();
+        let path = format!("{}{endpoint}", self.api_base);
+        let read = self
+            .send_with_retry_optional(|| {
+                let mut request = self
+                    .client
+                    .get(&path)
+                    .header("Accept", "application/vnd.github+json")
+                    .header("X-GitHub-Api-Version", "2022-11-28");
+                if let Some(token) = token.as_ref() {
+                    request = request.bearer_auth(token);
+                }
+                if let Some(etag) = etag.as_ref() {
+                    request = request.header("If-None-Match", etag);
+                }
+                Ok(request)
+            })
+            .await?;
+        if let Some(etag) = read.etag {
+            *self.etag.lock().await = Some(etag);
+        }
+        match read.body {
+            None => Ok(None),
+            Some(text) => Ok(Some(
+                serde_json::from_str(&text).context("parse GitHub issue list")?,
+            )),
+        }
+    }
+
     async fn read_json<T: for<'de> Deserialize<'de>>(&self, path: &str) -> Result<T> {
         // The token the operator named reads everything this installation reads from GitHub:
         // the issues it polls and the pull request it watches. An anonymous read is limited to
@@ -1044,8 +1127,13 @@ impl GithubSource {
         let mut attempt = 1;
         loop {
             let request = build()?;
-            match self.read_response(request).await {
-                Ok(value) => return Ok(value),
+            match self.read_body(request).await {
+                Ok(read) => {
+                    let text = read
+                        .body
+                        .context("GitHub answered 304 to a request without a validator")?;
+                    return serde_json::from_str(&text).context("parse GitHub response");
+                }
                 Err(error) => {
                     if !should_retry(&error, attempt) {
                         return Err(error);
@@ -1057,10 +1145,27 @@ impl GithubSource {
         }
     }
 
-    async fn read_response<T: for<'de> Deserialize<'de>>(
+    async fn send_with_retry_optional(
         &self,
-        request: reqwest::RequestBuilder,
-    ) -> Result<T> {
+        mut build: impl FnMut() -> Result<reqwest::RequestBuilder>,
+    ) -> Result<ReadResponse> {
+        let mut attempt = 1;
+        loop {
+            let request = build()?;
+            match self.read_body(request).await {
+                Ok(read) => return Ok(read),
+                Err(error) => {
+                    if !should_retry(&error, attempt) {
+                        return Err(error);
+                    }
+                    tokio::time::sleep(Duration::from_millis(500 * attempt as u64)).await;
+                    attempt += 1;
+                }
+            }
+        }
+    }
+
+    async fn read_body(&self, request: reqwest::RequestBuilder) -> Result<ReadResponse> {
         if let Some(until) = *self.read_after.lock().await {
             anyhow::ensure!(Utc::now() >= until, "GitHub read budget resets at {until}");
         }
@@ -1076,9 +1181,8 @@ impl GithubSource {
                 .get::<&str>(name)
                 .and_then(|value| value.to_str().ok())
         };
-        let retry = header("retry-after")
-            .and_then(|s| s.parse::<u32>().ok())
-            .map(|seconds| Utc::now() + ChronoDuration::seconds(seconds.into()));
+        let etag = header("etag").map(str::to_string);
+        let retry = header("retry-after").and_then(parse_retry_after);
         let reset = (header("x-ratelimit-remaining") == Some("0"))
             .then(|| {
                 header("x-ratelimit-reset")?
@@ -1088,7 +1192,11 @@ impl GithubSource {
             })
             .flatten();
         if let Some(until) = retry.into_iter().chain(reset).max() {
-            *self.read_after.lock().await = Some(until);
+            let mut read_after = self.read_after.lock().await;
+            *read_after = Some(later_read_after(*read_after, until));
+        }
+        if status == reqwest::StatusCode::NOT_MODIFIED {
+            return Ok(ReadResponse { body: None, etag });
         }
         let text = response
             .text()
@@ -1102,7 +1210,10 @@ impl GithubSource {
                 text.chars().take(512).collect::<String>()
             );
         }
-        serde_json::from_str(&text).context("parse GitHub response")
+        Ok(ReadResponse {
+            body: Some(text),
+            etag,
+        })
     }
 
     fn ensure_repository(&self, repository: &str) -> Result<()> {
@@ -2099,5 +2210,219 @@ mod tests {
                 notes: vec!["src/lib.rs:3: invited note".into()],
             }
         );
+    }
+
+    #[test]
+    fn a_retry_after_window_never_shrinks_and_accepts_an_http_date() {
+        let base = Utc::now() + ChronoDuration::seconds(60);
+        assert_eq!(
+            later_read_after(Some(base), base - ChronoDuration::seconds(55)),
+            base,
+            "a later response must not shorten the window"
+        );
+        let seconds = parse_retry_after("120").expect("seconds");
+        assert!(seconds >= Utc::now() + ChronoDuration::seconds(100));
+        assert_eq!(
+            parse_retry_after("Wed, 21 Oct 2015 07:28:00 GMT")
+                .expect("http date")
+                .timestamp(),
+            1_445_412_480
+        );
+    }
+
+    #[tokio::test]
+    async fn a_new_issue_whose_only_comment_is_a_bots_is_triaged_from_its_body() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let api_base = format!("http://{}", listener.local_addr().unwrap());
+        let issue = serde_json::json!([{
+            "number": 7, "title": "Bug", "body": "the body",
+            "user": {"login": "alice"},
+            "updated_at": "2026-12-01T00:00:00Z", "comments": 1
+        }]);
+        let responses = [
+            ("/issues?", issue.clone()),
+            (
+                "page=1 ",
+                serde_json::json!([{
+                    "id": 10, "created_at": "2026-12-01T00:00:00Z",
+                    "user": {"login": "ci[bot]"}, "body": "welcome"
+                }]),
+            ),
+            ("/issues?", issue),
+        ];
+        let (done, received) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for (path, response) in responses {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(&socket).read_line(&mut line).unwrap();
+                assert!(line.contains(path), "{line}");
+                let data = response.to_string();
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    data.len(),
+                    data
+                )
+                .unwrap();
+            }
+            done.send(()).unwrap();
+        });
+        let source = GithubSource::new(GithubConfig {
+            enabled: true,
+            api_base,
+            repository: "oceanbase/powercontext".into(),
+            bot_login: "maintainer[bot]".into(),
+            ..GithubConfig::default()
+        });
+
+        let baseline = source.poll().await.unwrap();
+        assert_eq!(baseline.triggers.len(), 1, "the issue is triaged once");
+        assert_eq!(baseline.triggers[0].actor, "alice");
+        assert!(baseline.triggers[0].text.contains("the body"));
+        let next = source
+            .poll_after(&baseline.cursors, false, None)
+            .await
+            .unwrap();
+        assert!(next.triggers.is_empty(), "the body is not emitted twice");
+        received.recv_timeout(Duration::from_secs(2)).unwrap();
+    }
+
+    #[tokio::test]
+    async fn one_issues_unreadable_comments_do_not_cost_the_others_their_round() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let api_base = format!("http://{}", listener.local_addr().unwrap());
+        let responses = [
+            (
+                "/issues?",
+                serde_json::json!([
+                    {"number": 7, "title": "Broken", "user": {"login": "alice"},
+                     "updated_at": "2026-12-01T00:00:00Z", "comments": 1},
+                    {"number": 8, "title": "Healthy", "user": {"login": "bob"},
+                     "updated_at": "2026-12-01T00:00:00Z", "comments": 1}
+                ]),
+            ),
+            ("/issues/7/comments", serde_json::json!([])),
+            (
+                "/issues/8/comments",
+                serde_json::json!([{
+                    "id": 20, "created_at": "2026-12-01T00:00:00Z",
+                    "user": {"login": "carol"}, "body": "please fix"
+                }]),
+            ),
+        ];
+        let (done, received) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for (path, response) in responses {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(&socket).read_line(&mut line).unwrap();
+                assert!(line.contains(path), "{line}");
+                let data = response.to_string();
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    data.len(),
+                    data
+                )
+                .unwrap();
+            }
+            done.send(()).unwrap();
+        });
+        let source = GithubSource::new(GithubConfig {
+            enabled: true,
+            api_base,
+            repository: "oceanbase/powercontext".into(),
+            bot_login: "maintainer[bot]".into(),
+            ..GithubConfig::default()
+        });
+
+        let poll = source
+            .poll_after(&BTreeMap::new(), false, None)
+            .await
+            .expect("the healthy issue still yields its trigger");
+        assert_eq!(poll.triggers.len(), 1);
+        assert_eq!(poll.triggers[0].actor, "carol");
+        assert!(poll.cursors.contains_key(&8));
+        assert!(
+            !poll.cursors.contains_key(&7),
+            "the cursor of the unreadable issue is unchanged"
+        );
+        received.recv_timeout(Duration::from_secs(2)).unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_unchanged_issue_list_is_a_conditional_read() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let api_base = format!("http://{}", listener.local_addr().unwrap());
+        let issue = serde_json::json!([{
+            "number": 7, "title": "Bug", "body": "the body",
+            "user": {"login": "alice"},
+            "updated_at": "2026-12-01T00:00:00Z", "comments": 0
+        }]);
+        let (done, received) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for (index, expected) in [None, Some("\"v1\"")].into_iter().enumerate() {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(&socket);
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                assert!(line.contains("/issues?"), "{line}");
+                let mut validator = None;
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("if-none-match:") {
+                        validator = Some(value.trim().to_string());
+                    }
+                }
+                assert_eq!(validator.as_deref(), expected, "poll {index}");
+                if index == 0 {
+                    let data = issue.to_string();
+                    write!(
+                        socket,
+                        "HTTP/1.1 200 OK\r\nETag: \"v1\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        data.len(),
+                        data
+                    )
+                    .unwrap();
+                } else {
+                    write!(
+                        socket,
+                        "HTTP/1.1 304 Not Modified\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                    .unwrap();
+                }
+            }
+            done.send(()).unwrap();
+        });
+        let source = GithubSource::new(GithubConfig {
+            enabled: true,
+            api_base,
+            repository: "oceanbase/powercontext".into(),
+            bot_login: "maintainer[bot]".into(),
+            ..GithubConfig::default()
+        });
+
+        let first = source.poll().await.unwrap();
+        assert_eq!(first.triggers.len(), 1);
+        let second = source
+            .poll_after(&first.cursors, false, None)
+            .await
+            .unwrap();
+        assert!(second.triggers.is_empty());
+        assert_eq!(second.cursors, first.cursors);
+        received.recv_timeout(Duration::from_secs(2)).unwrap();
     }
 }

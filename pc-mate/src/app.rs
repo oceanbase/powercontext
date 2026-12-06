@@ -746,7 +746,9 @@ impl App {
         state.own_login = poll.own_login;
         poll.cursors
             .retain(|number, _| !blocked_issues.contains(number));
-        state.cursors.extend(poll.cursors);
+        // The poll carries every open issue's cursor (or the committed value on a `304`), so
+        // replacing the map is also how a closed issue leaves it.
+        state.cursors = poll.cursors;
         if blocked_issues.is_empty() {
             state.last_poll = Some(started);
         }
@@ -1204,7 +1206,11 @@ impl App {
     }
 
     async fn send_action(&self, action: &crate::approvals::PendingAction) -> WriteOutcome {
-        let github = GithubSource::from_settings(&self.settings);
+        let Some(github) = self.github.as_ref() else {
+            return WriteOutcome::Failed {
+                error: "github is not enabled".into(),
+            };
+        };
         match &action.target {
             ActionTarget::GithubIssue { repository, title } => {
                 github
