@@ -763,8 +763,11 @@ pub async fn push_branch(
         GIT_TIMEOUT,
     )
     .await
-    .map(|output| output.success())
-    .unwrap_or(false);
+    .context("check the git remote")?;
+    if has_remote.timed_out {
+        bail!("git remote get-url {remote} timed out");
+    }
+    let has_remote = has_remote.success();
     if !has_remote {
         return Ok(false);
     }
@@ -782,8 +785,11 @@ pub async fn push_branch(
         GIT_TIMEOUT,
     )
     .await
-    .map(|output| output.success())
-    .unwrap_or(false);
+    .context("check the local branch")?;
+    if exists.timed_out {
+        bail!("git rev-parse {branch} timed out");
+    }
+    let exists = exists.success();
     if !exists {
         return Ok(false);
     }
@@ -904,7 +910,18 @@ async fn count_commits(
     let output = run_command("git", &full, checkout, env, None, GIT_TIMEOUT)
         .await
         .with_context(|| format!("run git {}", full.join(" ")))?;
-    Ok(output.stdout.trim().parse::<u64>().unwrap_or(0))
+    if !output.success() {
+        bail!(
+            "git {} failed: {}",
+            full.join(" "),
+            crate::util::format_error(&output)
+        );
+    }
+    output
+        .stdout
+        .trim()
+        .parse::<u64>()
+        .with_context(|| format!("parse the output of git {}", full.join(" ")))
 }
 
 async fn git_checked_with_env(
@@ -1272,6 +1289,51 @@ mod tests {
         let outcome = remove(&repo, &state, "CASE-aaa", true).await.unwrap();
         assert!(outcome.deleted_branch);
         assert!(!record.directory.exists());
+    }
+
+    #[tokio::test]
+    async fn a_git_failure_in_the_push_check_is_not_read_as_nothing_to_push() {
+        if !git_available() {
+            return;
+        }
+        let (temp, repo) = seed_repository();
+        let state = temp.path().join("state");
+        let remote = temp.path().join("remote.git");
+        run_git(temp.path(), &["init", "--bare", "--quiet", "remote.git"]);
+        run_git(
+            &repo,
+            &["remote", "add", "origin", remote.to_str().unwrap()],
+        );
+        let mut record = prepare(
+            &repo,
+            &state,
+            "CASE-push",
+            "Fix startup",
+            "pc-mate/",
+            None,
+            "origin",
+        )
+        .await
+        .unwrap();
+        std::fs::write(record.directory.join("src.txt"), "fixed\n").unwrap();
+        commit_all(&mut record, &state, "pc-mate: fix startup")
+            .await
+            .unwrap();
+
+        // An unresolvable base makes `rev-list base..branch` fail. That must be an error, not a
+        // zero that lets the cleanup delete the only copy.
+        let failure = push_branch(&repo, "origin", &record.branch, "no-such-base", None).await;
+        assert!(failure.is_err(), "a git failure must propagate");
+        assert!(
+            branch_exists(&repo, &record.branch).await.unwrap(),
+            "the branch is still there"
+        );
+        assert!(
+            count_commits(&repo, None, &["no-such-ref".to_string()])
+                .await
+                .is_err(),
+            "a failed rev-list is not zero commits"
+        );
     }
 
     #[tokio::test]

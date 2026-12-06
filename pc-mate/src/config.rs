@@ -807,6 +807,15 @@ impl Settings {
             }
             return Ok(());
         }
+        if !self.github.enabled {
+            bail!("github.pullRequest.enabled requires github.enabled");
+        }
+        if !self.operator.enabled {
+            bail!("github.pullRequest.enabled requires operator.enabled");
+        }
+        if !self.operator.push {
+            bail!("github.pullRequest.enabled requires operator.push: a pull request needs the branch on the remote");
+        }
         let submitter = pull_request.submitter.trim();
         if submitter.is_empty() {
             bail!(
@@ -1305,6 +1314,19 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("duplicate login"));
+    }
+
+    #[test]
+    fn a_pull_request_needs_the_branch_on_the_remote() {
+        let mut settings = Settings::default();
+        settings.github.enabled = true;
+        settings.operator.enabled = true;
+        settings.operator.push = false;
+        settings.github.pull_request.enabled = true;
+        let error = settings
+            .validate_pull_request()
+            .expect_err("a pull request without a push would point at no branch");
+        assert!(error.to_string().contains("operator.push"), "{error}");
     }
 
     #[test]

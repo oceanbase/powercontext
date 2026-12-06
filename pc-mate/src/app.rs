@@ -35,6 +35,9 @@ use crate::runtime_state::StateStore;
 use crate::store::{AuditEntry, Reserve, Store};
 use crate::supervisor::Supervisor;
 
+/// How many times a queued reply is tried before it is dropped.
+const MAX_DELIVERY_ATTEMPTS: u32 = 5;
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PollSummary {
@@ -279,10 +282,21 @@ impl App {
                     ))?;
                 }
                 Err(error) => {
-                    self.state.append_main_log(&format!(
-                        "reply {} could not be delivered: {error:#}",
-                        message.id
-                    ))?;
+                    let attempts = self.supervisor.record_delivery_failure(&message.id)?;
+                    if attempts >= MAX_DELIVERY_ATTEMPTS {
+                        // A rejected recipient or an empty address will not improve by retrying.
+                        // Stop the loop and keep the failure in the log.
+                        self.supervisor.drop_reply(&message.id)?;
+                        self.state.append_main_log(&format!(
+                            "reply {} dropped after {attempts} failed deliveries: {error:#}",
+                            message.id
+                        ))?;
+                    } else {
+                        self.state.append_main_log(&format!(
+                            "reply {} could not be delivered (attempt {attempts}): {error:#}",
+                            message.id
+                        ))?;
+                    }
                 }
             }
         }

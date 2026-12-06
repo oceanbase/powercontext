@@ -254,6 +254,20 @@ impl Supervisor {
             .map_err(|error| anyhow::anyhow!("record the reply: {error:?}"))
     }
 
+    /// Count one failed delivery of a queued reply.
+    pub fn record_delivery_failure(&self, id: &str) -> Result<u32> {
+        self.mailbox
+            .record_failure(id)
+            .map_err(|error| anyhow::anyhow!("record the failed delivery: {error:?}"))
+    }
+
+    /// Stop retrying a reply that cannot be delivered.
+    pub fn drop_reply(&self, id: &str) -> Result<()> {
+        self.mailbox
+            .drop_message(id)
+            .map_err(|error| anyhow::anyhow!("drop the undeliverable reply: {error:?}"))
+    }
+
     /// The work_item with this id.
     ///
     /// A delivery needs the work_item to know which case the reply belongs to.
@@ -454,6 +468,17 @@ impl Supervisor {
     async fn assess(&self) -> Result<usize> {
         let mut assessed = 0;
         while let Some(candidate) = self.reviewer.take() {
+            // The deadline counts from the moment the reviewer received the batch, not from when
+            // the judgement was queued.
+            {
+                let mut pipeline = self.pipeline();
+                if let Err(error) = pipeline.candidate_delivered(&candidate.judgement_id) {
+                    let _ = self.state.append_main_log(&format!(
+                        "could not mark judgement {} delivered: {error:?}",
+                        candidate.judgement_id
+                    ));
+                }
+            }
             let Some(primary) = candidate.triggers.first().cloned() else {
                 continue;
             };
@@ -1224,14 +1249,17 @@ impl Supervisor {
 
         // The worktree goes last: the patch is saved, the branch is pushed, and only then does
         // the directory and the local branch go away.
+        let failed = !ok || outcome.state == crate::run_result::CompletionState::Failed;
         let env = self.settings.agent.environment();
         let pushed = match crate::worktree::cleanup(
             &self.settings.checkout,
             self.state.root(),
             &work_item.id,
             &CleanupOptions {
-                delete_branch: true,
-                push: self.settings.operator.push,
+                // A failed run is kept on its local branch: its partial work is not published and
+                // the only copy is not deleted.
+                delete_branch: !failed && self.settings.operator.push,
+                push: !failed && self.settings.operator.push,
                 remote: &self.settings.git.remote,
                 env: Some(&env),
             },
@@ -1253,9 +1281,20 @@ impl Supervisor {
                     &work_item.id,
                     &format!("the worktree could not be cleaned up: {error:#}"),
                 );
-                false
+                outcome.state = crate::run_result::CompletionState::Failed;
+                outcome.summary =
+                    "The work was committed, but the branch could not be published.".to_string();
+                return (report_of(&outcome, None), outcome);
             }
         };
+        if failed {
+            if outcome.summary.trim().is_empty() {
+                outcome.summary =
+                    "The implementation did not complete; the branch and patch were kept locally."
+                        .to_string();
+            }
+            return (report_of(&outcome, None), outcome);
+        }
 
         // A run that finished and asked nothing new is the answer to the question that was
         // waiting.
@@ -1409,6 +1448,19 @@ impl Supervisor {
             let mut pipeline = self.pipeline();
             let _ = pipeline.reply(&request);
             self.await_reporter(work_item);
+        } else if state == RunState::Failed || state == RunState::Blocked {
+            // A run that failed, or stopped without a question, must not leave the conversation
+            // waiting. The failure details stay in the work-item log; the person gets one notice.
+            let request = ResponseRequest {
+                purpose: ResponsePurpose::Notice,
+                work_item_id: Some(work_item_id),
+                trigger_id: None,
+                question: None,
+                text: "这次任务没有完成。失败原因记录在任务日志里；回复这条消息可以重新发起。"
+                    .to_string(),
+            };
+            let mut pipeline = self.pipeline();
+            let _ = pipeline.reply(&request);
         }
         Ok(())
     }
@@ -1449,7 +1501,7 @@ impl Supervisor {
 
     /// Ask a work_item to look at itself again, when it said it would.
     fn schedule_follow_up(&self, work_item_id: &str, seconds: u64) -> Result<()> {
-        let pipeline = self.pipeline();
+        let mut pipeline = self.pipeline();
         let Some(mut work_item) = pipeline.repo.work_item_get(work_item_id)? else {
             return Ok(());
         };
@@ -1459,7 +1511,29 @@ impl Supervisor {
         }) {
             return Ok(());
         }
-        work_item.followup_at = Some(follow_up_at(Utc::now(), seconds));
+        if work_item.followups >= MAX_FOLLOWUP_ROUNDS {
+            let request = ResponseRequest {
+                purpose: ResponsePurpose::Notice,
+                work_item_id: Some(work_item.id.clone()),
+                trigger_id: None,
+                question: None,
+                text: format!("已达到自动复查轮次上限（{MAX_FOLLOWUP_ROUNDS} 次），不再自动复查。"),
+            };
+            let _ = pipeline.reply(&request);
+            return Ok(());
+        }
+        let clamped = seconds.clamp(MIN_FOLLOWUP_SECONDS, MAX_FOLLOWUP_SECONDS);
+        if clamped != seconds {
+            let _ = self.state.append_work_item_log(
+                &work_item.id,
+                &format!(
+                    "followupAfterSeconds {seconds} was clamped to {clamped} (allowed range \
+                     {MIN_FOLLOWUP_SECONDS}..={MAX_FOLLOWUP_SECONDS})"
+                ),
+            );
+        }
+        work_item.followup_at = Some(follow_up_at(Utc::now(), clamped));
+        work_item.followups = work_item.followups.saturating_add(1);
         pipeline.repo.work_item_save(&work_item)?;
         Ok(())
     }
@@ -2102,7 +2176,9 @@ impl Supervisor {
     /// Answer the person who asked for the work.
     fn answer_requester(&self, work_item: &WorkItem, text: String) {
         let request = ResponseRequest {
-            purpose: ResponsePurpose::Result,
+            // The review has reached a terminal state: this notice must go out even when the last
+            // implementation round failed, so it is not gated by the `Result` readiness check.
+            purpose: ResponsePurpose::Notice,
             work_item_id: Some(work_item.id.clone()),
             trigger_id: None,
             question: None,
@@ -2444,8 +2520,19 @@ fn batch_text(triggers: &[InboundEvent]) -> String {
 }
 
 /// The time a work_item should look at itself again.
+/// The shortest self-scheduled re-check.
+const MIN_FOLLOWUP_SECONDS: u64 = 30;
+/// The longest self-scheduled re-check: a day.
+const MAX_FOLLOWUP_SECONDS: u64 = 24 * 60 * 60;
+/// How many times one work_item may schedule itself again.
+const MAX_FOLLOWUP_ROUNDS: u32 = 3;
+
 pub fn follow_up_at(now: DateTime<Utc>, seconds: u64) -> DateTime<Utc> {
-    now + ChronoDuration::seconds(seconds as i64)
+    // `seconds` comes from the agent. Cap it before the conversion so a huge value cannot wrap
+    // negative or panic inside chrono.
+    let seconds = seconds.min(MAX_FOLLOWUP_SECONDS);
+    now.checked_add_signed(ChronoDuration::seconds(seconds as i64))
+        .unwrap_or(now)
 }
 
 #[cfg(test)]
@@ -2619,6 +2706,85 @@ mod tests {
                     ..AgentResult::default()
                 }),
             }
+        }
+    }
+
+    const QUESTION_VERDICT: &str = r#"{"category":"question","decision":"answer","confidence":0.9,"title":"How do I configure it?","priority":"low","analysis":"The person asks how to configure the server","plan":"answer from the repository","reply":"Looking into it"}"#;
+
+    /// Answers the triage as a question, then answers the read-only stage in prose.
+    struct AnswerIntentRunner {
+        calls: AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl AgentRunner for AnswerIntentRunner {
+        fn name(&self) -> &'static str {
+            "answer-intent"
+        }
+
+        async fn available(&self) -> bool {
+            true
+        }
+
+        async fn run(
+            &self,
+            run: crate::agent_cli::AgentRun,
+            _agent: &crate::config::AgentConfig,
+        ) -> anyhow::Result<AgentResult> {
+            if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                return Ok(AgentResult {
+                    ok: true,
+                    exit_code: Some(0),
+                    final_text: QUESTION_VERDICT.to_string(),
+                    ..AgentResult::default()
+                });
+            }
+            assert!(run.read_only, "a question is answered read-only");
+            Ok(AgentResult {
+                ok: true,
+                exit_code: Some(0),
+                final_text: "在 settings.yaml 里配置。".to_string(),
+                ..AgentResult::default()
+            })
+        }
+    }
+
+    /// Answers the triage as a question, then fails the read-only run.
+    struct FailingAnswerRunner {
+        calls: AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl AgentRunner for FailingAnswerRunner {
+        fn name(&self) -> &'static str {
+            "failing-answer"
+        }
+
+        async fn available(&self) -> bool {
+            true
+        }
+
+        async fn run(
+            &self,
+            _run: crate::agent_cli::AgentRun,
+            _agent: &crate::config::AgentConfig,
+        ) -> anyhow::Result<AgentResult> {
+            // Even calls are the triage, odd calls are the read-only answer it opens.
+            if self.calls.fetch_add(1, Ordering::SeqCst).is_multiple_of(2) {
+                return Ok(AgentResult {
+                    ok: true,
+                    exit_code: Some(0),
+                    final_text: QUESTION_VERDICT.to_string(),
+                    ..AgentResult::default()
+                });
+            }
+            Ok(AgentResult {
+                ok: false,
+                exit_code: Some(1),
+                final_text: "the analysis could not be completed".to_string(),
+                stderr: "private diagnostic text".to_string(),
+                ..AgentResult::default()
+            })
         }
     }
 
@@ -2888,6 +3054,7 @@ mod tests {
             report: None,
             reply: None,
             followup_at: None,
+            followups: 0,
             pull_request: None,
         }
     }
@@ -3053,6 +3220,155 @@ mod tests {
         assert!(
             work_items.is_empty(),
             "an inferred request is answered, not worked on: {work_items:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_response_mode_inferred_question_opens_a_read_only_answer_work_item() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut settings = settings_for(&temp.path().join("repo"), &temp.path().join("state"));
+        settings.triage.mode = IntentMode::Response;
+        settings.triage.allow_community = true;
+        settings.github.allowed.clear();
+        let supervisor = supervisor_with_runner(
+            settings,
+            Arc::new(AnswerIntentRunner {
+                calls: AtomicUsize::new(0),
+            }),
+        );
+
+        supervisor
+            .receive(bug_trigger())
+            .expect("the issue is taken in");
+        supervisor.tick().await.expect("the round runs");
+        settle(&supervisor).await;
+
+        let work_items = supervisor.repo.work_item_list().expect("work items");
+        assert_eq!(work_items.len(), 1, "the question opens one work item");
+        let work_item = &work_items[0];
+        assert_eq!(work_item.authority.scope, SCOPE_ANSWER);
+        assert!(
+            !work_item.authority.allows_write(),
+            "an inferred answer may not write"
+        );
+        let reply = supervisor
+            .pending_replies()
+            .into_iter()
+            .find(|message| message.kind == crate::kernel::contracts::ResponseKind::Response)
+            .unwrap_or_else(|| panic!("the answer is queued"));
+        assert_eq!(reply.work_item_id.as_deref(), Some(work_item.id.as_str()));
+        assert!(reply.text.contains("settings.yaml"));
+        for thread in supervisor.repo.thread_list().expect("threads") {
+            assert!(
+                thread.judging.is_none(),
+                "the decision must clear the thread"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_answer_tells_the_person_and_does_not_swallow_the_next_message() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut settings = settings_for(&temp.path().join("repo"), &temp.path().join("state"));
+        settings.operator.enabled = false;
+        settings.feishu.enabled = true;
+        settings.feishu.allowed = vec!["alice".to_string()];
+        let supervisor = supervisor_with_runner(
+            settings,
+            Arc::new(FailingAnswerRunner {
+                calls: AtomicUsize::new(0),
+            }),
+        );
+
+        supervisor
+            .receive(feishu_trigger("alice", true))
+            .expect("the first message is taken in");
+        supervisor.tick().await.expect("the round runs");
+        assert!(
+            wait_for_text(&supervisor, "没有完成").await,
+            "the person is told the run failed: {:?}",
+            supervisor.pending_replies()
+        );
+        let failed = supervisor
+            .pending_replies()
+            .into_iter()
+            .find(|message| message.text.contains("没有完成"))
+            .expect("the failure notice");
+        assert!(
+            !failed.text.contains("private diagnostic"),
+            "runner stderr stays out of the public reply"
+        );
+        let work_items = supervisor.repo.work_item_list().expect("work items");
+        assert_eq!(work_items.len(), 1);
+        assert!(
+            !work_items[0].is_live(),
+            "the failed work item is not left live"
+        );
+        assert_eq!(
+            work_items[0].latest_report().map(|report| report.state),
+            Some(RunState::Failed)
+        );
+
+        supervisor
+            .receive(feishu_message("om_2", "alice", "any update?", true))
+            .expect("the follow-up is taken in");
+        supervisor.tick().await.expect("the next round runs");
+        assert_eq!(
+            supervisor.repo.work_item_list().expect("work items").len(),
+            2,
+            "a later message starts a new assessment instead of being swallowed"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_follow_up_is_clamped_and_capped() {
+        let temp = tempfile::tempdir().unwrap();
+        let settings = settings_for(&temp.path().join("repo"), &temp.path().join("state"));
+        let supervisor = supervisor_with(settings);
+
+        let mut item = stored_work_item_with("work_item-1", Vec::new());
+        item.channels = vec![crate::domain::Channel::feishu("oc_chat", "om_1", false)];
+        item.ended = Some(crate::kernel::entities::WorkItemEnd {
+            at: Utc::now(),
+            by: crate::kernel::entities::WorkItemEndBy::Operator,
+            outcome: WorkItemOutcome::Completed,
+            reason: None,
+        });
+        supervisor.repo.work_item_save(&item).unwrap();
+        supervisor.schedule_follow_up("work_item-1", 1).unwrap();
+        let scheduled = supervisor.work_item("work_item-1").expect("the work item");
+        let wait = scheduled.followup_at.expect("the follow-up is scheduled") - Utc::now();
+        assert!(
+            wait >= ChronoDuration::seconds(MIN_FOLLOWUP_SECONDS as i64 - 2),
+            "a tiny interval is clamped up: {wait:?}"
+        );
+
+        let mut item = scheduled;
+        item.followup_at = None;
+        item.followups = MAX_FOLLOWUP_ROUNDS;
+        supervisor.repo.work_item_save(&item).unwrap();
+        supervisor.schedule_follow_up("work_item-1", 1200).unwrap();
+        assert!(
+            supervisor
+                .work_item("work_item-1")
+                .expect("the work item")
+                .followup_at
+                .is_none(),
+            "the round cap stops self-scheduling"
+        );
+        assert!(
+            supervisor
+                .pending_replies()
+                .iter()
+                .any(|message| message.text.contains("上限")),
+            "the cap is explained once"
+        );
+
+        let now = Utc::now();
+        let capped = follow_up_at(now, u64::MAX);
+        assert_eq!(
+            capped,
+            now + ChronoDuration::seconds(MAX_FOLLOWUP_SECONDS as i64)
         );
     }
 
@@ -3354,6 +3670,7 @@ mod tests {
             report: None,
             reply: None,
             followup_at: None,
+            followups: 0,
             pull_request: None,
         };
         supervisor
@@ -3826,6 +4143,7 @@ mod tests {
             report: None,
             reply: None,
             followup_at: None,
+            followups: 0,
             pull_request: Some(crate::kernel::entities::PullRequestState {
                 number: 7,
                 url: "https://github.com/oceanbase/powercontext/pull/7".into(),
@@ -4704,6 +5022,7 @@ mod tests {
             report: None,
             reply: None,
             followup_at: None,
+            followups: 0,
             pull_request: Some(crate::kernel::entities::PullRequestState {
                 number: 7,
                 url: "https://github.com/oceanbase/powercontext/pull/7".into(),

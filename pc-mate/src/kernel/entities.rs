@@ -836,6 +836,9 @@ pub struct WorkItem {
     /// When the work_item should look at itself again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub followup_at: Option<DateTime<Utc>>,
+    /// How many self-scheduled re-checks this work_item has asked for.
+    #[serde(default)]
+    pub followups: u32,
     /// The pull request this work_item opened, when it opened one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pull_request: Option<PullRequestState>,
