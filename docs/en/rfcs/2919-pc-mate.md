@@ -27,7 +27,7 @@ Measure effective response time, resolution time, maintainer interventions, miss
 
 Users ask directly, and PC-Mate retrieves and answers without requiring a ticket or form. When continued handling is needed, “Track this problem” creates a problem ID with known facts, an owner, and the next action. Ownership comes from deployment configuration or an explicit claim, never a model invention.
 
-For code collaboration, PC-Mate searches existing issues. It links a clear match, asks the user to choose between ambiguous candidates, or automatically files a redacted summary in the repository authorized at deployment. Comments and label updates follow the same rules without per-action approval. Maintainers handle content that cannot safely be published, ambiguous destinations, or actions outside the authorized scope.
+For code collaboration, PC-Mate searches existing issues. It links a clear match, asks the user to choose between ambiguous candidates, or prepares a redacted issue summary when no match exists. Creating an issue, commenting, and updating labels are pending actions: a configured maintainer approves the exact target, text, and case version in the private approval chat before publication. Maintainers handle content that cannot safely be published, ambiguous destinations, or actions outside the authorized scope.
 
 PC-Mate reads issue, PR, and release progress and reports changes in the original conversation. A merged PR does not establish resolution. Only reporter-confirmed recovery or explicit maintainer verification resolves the problem, stops old reminders, and automatically saves evidence and the conclusion to PC. The user does not approve the same conclusion again for memory capture.
 
@@ -86,7 +86,7 @@ This illustrative scenario does not describe a real defect.
 | --- | --- | --- |
 | Question | “Startup fails after upgrading.” PC-Mate asks about the environment and error summary and cites troubleshooting documentation | Retrieve through PC and retain sources and actually used references; do not guess when information is missing |
 | Unsuccessful attempt | “I checked the documentation, but it still fails. Please track it.” | Create CASE-001, save attempted steps, and assign the default owner |
-| Code collaboration | “No matching issue was found; I created one and linked it here.” | Publish a redacted summary in the configured repository and link the conversation; mark missing details for follow-up |
+| Code collaboration | “No matching issue was found; PC-Mate prepared a summary for approval.” | After a maintainer approves the exact text, publish a redacted summary in the configured repository and link the conversation; mark missing details for follow-up |
 | Fix progress | “The fix is merged but not released yet; follow-up continues.” | Record merge and release facts separately without resolving the problem early |
 | Verified recovery | “Retested after updating in the same environment; it works now.” | Fill verification conditions from the conversation, asking only for missing details; resolve and automatically capture the conclusion |
 | Later reuse | Another user reports similar symptoms; PC-Mate cites CASE-001 and checks the environment | Read relevant PC memory without automatically merging problems or applying the old solution unconditionally |
@@ -252,9 +252,9 @@ PC-Mate does not build its own vector store, retrieval ranking, or local lesson-
 
 Deployment configures authorized repositories, community knowledge scopes, and operation types. GitHub uses repository-installed Apps and short-lived installation tokens. PC uses a service identity with the required community-scope read/write permissions; personal private knowledge is excluded from shared chats. Scope parameters do not replace actual PC authorization.
 
-Redact GitHub summaries and save the actual outgoing content in action records. Redaction failures, ambiguous associations, and out-of-scope destinations require human handling; normal issue creation, comments, label updates, and post-confirmation memory synchronization run automatically. Incomplete evidence can still support tracking and an investigation summary that identifies missing details. Model confidence or a four-field completeness rule must not block collaboration.
+Redact GitHub summaries and save the actual outgoing content in action records. A GitHub issue, comment, or label write is stored as a pending action; the controller sends its exact bounded text and version-bound approval token to `feishu.approvalChat`, and a configured maintainer must approve the target, text, and case version. Post-confirmation memory synchronization runs without another approval. Redaction failures, ambiguous associations, and out-of-scope destinations require human handling. Incomplete evidence can still support tracking and an investigation summary that identifies missing details. Model confidence or a four-field completeness rule must not block collaboration.
 
-Issue, comment, and label writes remain pending actions with the approval rules above. Pull-request creation and review invitations have a separate configured authorization: `github.pullRequest` and the submitter account. A pull request is not a pending action. The controller polls review state and inline comments, verifies actionable findings in a read-only worktree, and may hand verified findings to another implementation round. Configured reviewers receive invitations; feedback from other users who can comment on the pull request is evaluated rather than ignored. Approval ends the review loop, but PC-Mate never merges and never approves its own pull request.
+Pull-request creation and review invitations have a separate configured authorization: `github.pullRequest` and the submitter account. A pull request is not a pending action. The controller polls review state and inline comments, verifies actionable findings in a read-only worktree, and may hand verified findings to another implementation round. Configured reviewers receive invitations; feedback from other users who can comment on the pull request is evaluated rather than ignored. Approval ends the review loop, but PC-Mate never merges and never approves its own pull request.
 
 An implementation outcome may request a later self-check, for example after CI or a release. The follow-up starts a new delegation from the branch that was pushed, rather than rewriting history already published.
 
@@ -286,7 +286,7 @@ Acceptance follows real business workflows. A module's existence or passing simu
 | --- | --- |
 | Questions with and without evidence | Real Feishu receives correctly sourced answers; uncovered topics get an explicit evidence-gap response |
 | Problem follow-up | Real GitHub issue, linked PR, and release updates reach the original conversation; the problem stays unresolved until recovery is confirmed |
-| Automated public collaboration | Redacted content automatically creates issues, comments, and labels in configured repositories; exceptional content goes to maintainers |
+| Automated public collaboration | Redacted issue, comment, and label text is prepared automatically and published after a configured maintainer approves the exact target, text, and case version; exceptional content goes to maintainers |
 | Outcome capture and reuse | Confirmation saves evidence and memory to real PC; another conversation recalls them and checks applicability |
 | Experience and Skills | Subsequent problems use reviewed candidates with exact references, actual outcomes, and failure feedback |
 | Interruptions and retries | Redelivery, reordering, restart, and unknown sends do not silently lose follow-up or duplicate public writes |
@@ -305,7 +305,7 @@ PC-Mate requires ongoing channel maintenance, reliable scheduling, and knowledge
 
 - **Independent Rust application**: build and run separately in this repository without moving channel business logic into PC Core.
 - **Separate application state and PC knowledge**: problems and delivery require transactions and recovery; knowledge requires retrieval, evidence, and reuse governance. Each belongs to its owning service.
-- **Automated collaboration under deployment authorization**: routine actions avoid repeated approvals; humans handle ambiguity and exceptions within an explicit operation scope.
+- **Approval-bound public collaboration**: prepare redacted issue, comment, and label changes automatically, then require a configured maintainer to approve the exact target, text, and case version before publication. Pull-request creation and reviewer invitations use a separate configuration authorization. Humans handle ambiguity and exceptions within an explicit operation scope.
 - **Answer first and track when needed**: ordinary questions need no ticket; sustained handling creates a problem without turning every message into a task.
 - **Reuse PC capabilities**: one service supplies knowledge bases, memory, Experience, and Skills, so real business feedback directly informs PC improvements.
 
