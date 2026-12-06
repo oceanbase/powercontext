@@ -209,6 +209,14 @@ withholds that plugin's targets, and `pc_source_runners` shows it as incompatibl
 - The Server calls `upgrade(ctx)` every time it loads a plugin version (see [Write a plugin](../develop/plugins.md));
   devices do not call `upgrade`, and plugins check and migrate their own local files in `setup`.
 
+## Plugin responsibilities for Agent clients
+
+Agent Plugins own host-specific client integration: configuration, authentication, Skills, hooks, and user prompts. Source
+plugins acquire explicitly selected historical or external data and submit it through the Source runner. Hosts discover
+capabilities through public MCP, select the material and destination Scope, and add targets. Administrators load trusted
+plugin code and deploy Runtimes. Keep native hooks and manifest differences in host adapters; put reusable data acquisition
+in Source plugins.
+
 ## Migrating from the previous Source plugin framework
 
 `/v1/source-management/*`, `powercontext source load`, `powercontext.yml`, and `write.yml` are removed:
@@ -224,3 +232,66 @@ withholds that plugin's targets, and `pc_source_runners` shows it as incompatibl
 - Collection instances and configuration of the previous management service are not migrated; configure them again
   through the target APIs above. Collected Sources and their type definitions are kept, and a rewritten plugin that
   keeps declaring definitions of the same name and version keeps the saved Sources readable.
+
+## Codex session history
+
+The wheel and source distribution ship two opt-in Source plugins: `powercontext_codex_history` (deployed as
+`codex-history`) reads one selected JSONL session, and `powercontext_codex_memory` (deployed as `codex-memory-history`)
+reads a selected file or directory under `memories/`. A source checkout is not required.
+
+Use the Python environment where PowerContext is installed to copy both plugins to your configured plugin directory.
+The destination directories must not already exist; stop the Server or runner before replacing an installed plugin:
+
+```sh
+python - /absolute/path/to/plugins <<'PY'
+import importlib
+import shutil
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1]).expanduser()
+for module, name in (("powercontext_codex_history", "codex-history"),
+                     ("powercontext_codex_memory", "codex-memory-history")):
+    package = importlib.import_module(module)
+    shutil.copytree(Path(package.__file__).parent, root / name,
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+PY
+```
+
+For a `uv tool` installation, use `uv tool run --from "powercontext[cli]" python` in place of `python`.
+From a checkout, you can instead copy `integrations/codex/source_plugin/` and
+`integrations/codex/memory_source_plugin/` to those destination directories. Device runners that collect from another
+machine need the same plugins. Set `CODEX_HOME` on the collection process to that machine's Codex home.
+
+The removed `powercontext import-sessions` command is replaced by these plugins and explicit Source targets.
+Existing local import checkpoints are not migrated; select the intended files and destination Scope again.
+A session with a user prompt exceeding 200,000 characters after redaction is rejected with
+`session_prompt_too_large`. No batch or checkpoint is committed for that target, and completion remains
+unconfirmed. Select a session whose prompts fit the limit before retrying; other targets continue independently.
+
+Previously collected Sources remain stored. Importing session history now creates `codex-session-prompt` Sources,
+so it may retain separate evidence for prompts already captured as live `content` Sources.
+
+Choose only the files the user intends to import. For a session, the target parameter is a path relative to
+`CODEX_HOME/sessions/`; for existing memory, `path` is relative to `CODEX_HOME/memories/`:
+
+```javascript
+pc_source_add({"scope_id":"SCOPE_ID", "runner":"server", "capability":"codex-history",
+               "parameters":{"session_file":"2026/09/13/rollout.jsonl"}})
+pc_source_add({"scope_id":"SCOPE_ID", "runner":"server", "capability":"codex-memory-history",
+               "parameters":{"path":"MEMORY.md"}})
+```
+
+Use a device runner name instead of `server` when the files are on another machine. The history plugin collects real user
+prompts as the separate `codex-session-prompt` Source type and excludes assistant replies and host-generated context. Both
+plugins redact known secrets before submission. The separate Source type keeps a redacted history import from conflicting
+with an existing live `content` capture of the same prompt. The memory plugin records the original file hash and whether
+redaction changed the captured text.
+
+Target creation starts collection. For a one-time import, call `pc_source_status` and wait until
+`status.last_success_at` is at or after `updated_at`, `status.last_error_code` is null, and `status.has_more` is false
+before disabling the target. Historical attempts remain unconfirmed after an upgrade until the runner successfully
+reports `has_more: false`; an old success timestamp alone does not establish completion. Use the current Server
+and device runner versions for this check. Re-enable the target
+to resume tracking. The memory plugin also has a local preview command described in
+[Import Existing Codex Memory](import-codex-memory.md).
