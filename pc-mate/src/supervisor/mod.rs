@@ -3421,6 +3421,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_finished_round_without_push_keeps_the_only_branch() {
+        if !git_available() {
+            return;
+        }
+        let (temp, repo, remote) = seed_repository();
+        let mut settings = settings_for(&repo, &temp.path().join("state"));
+        settings.operator.push = false;
+        let supervisor = supervisor_with(settings.clone());
+
+        supervisor
+            .receive(bug_trigger())
+            .expect("the message is taken in");
+        supervisor.tick().await.expect("the round runs");
+        settle(&supervisor).await;
+
+        assert!(
+            crate::worktree::list(&settings.state_path())
+                .expect("worktree records")
+                .is_empty(),
+            "the worktree is still cleaned up"
+        );
+        let local = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(["branch", "--list", "pc-mate/*"])
+            .output()
+            .unwrap();
+        assert!(
+            String::from_utf8_lossy(&local.stdout).contains("pc-mate/"),
+            "the only copy of the work stays on the local branch"
+        );
+        let published = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&remote)
+            .args(["branch", "--list", "pc-mate/*"])
+            .output()
+            .unwrap();
+        assert!(
+            !String::from_utf8_lossy(&published.stdout).contains("pc-mate/"),
+            "push is off, so nothing was published"
+        );
+    }
+
+    #[tokio::test]
     async fn a_disabled_operator_stops_after_the_read_only_stage() {
         if !git_available() {
             return;
