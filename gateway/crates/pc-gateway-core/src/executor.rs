@@ -1526,7 +1526,10 @@ fn check_outcome(
     target_profile: &str,
 ) -> ManagedOutcome {
     if let GateError::GateRejected(rejection) = &error {
-        if rejection.core && crate::is_request_rejection(rejection.status) {
+        if rejection.core
+            && rejection.reason.is_some()
+            && crate::is_request_rejection(rejection.status)
+        {
             recording.gate_rejected(rejection);
             let call_id = recording.call_id().to_owned();
             tracing::warn!(

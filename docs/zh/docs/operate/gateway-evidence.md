@@ -128,7 +128,7 @@ reasoning 一类条目以及服务商已在响应内执行完毕的工具为 ass
 它们的值为 `null`。出现时分别携带 HTTP 状态、Core 错误码和有界的原因码，不含请求内容。
 终态取值为 `release_authorized`、`blocked`、`withheld`、
 `send_indeterminate`、`not_sent`、`gate_paused`、`gate_rejected`、`degraded`、`admission_expired`、`abandoned`。
-`gate_rejected` 表示 Core 不可重试的 400/422 请求级拒绝，归为 `blocked`，不是可重试暂停。
+`gate_rejected` 表示 Core 带请求级原因码的不可重试 400/422 拒绝，归为 `blocked`，不是可重试暂停；只有 access 层错误码的 400/422 仍为 `gate_paused`。
 已知生命周期停止编码为 `{"stopped":"deadline_exceeded"}`、`{"stopped":"gateway_shutdown"}`
 或 `{"stopped":"request_cancelled"}`。
 生命周期快照与证据共享 `pc-gateway-types` 的 `ExecutionTerminal`、`ModelSendState`；

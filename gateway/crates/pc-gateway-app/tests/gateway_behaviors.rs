@@ -898,6 +898,18 @@ async fn a_check_rejection_names_core_reason_and_does_not_retry() {
         );
     }
 
+    // A Core access-layer 422 has the envelope but no request-level reason; it stays retryable.
+    *gateway.peers.reject_check.lock().unwrap() = Some((
+        422,
+        json!({"error": {"code": "invalid_access_request", "message": "The Access request is invalid."}}),
+    ));
+    let access_error = gateway.post("chat/completions", &body).await;
+    assert_eq!(access_error.status(), 503);
+    assert_eq!(
+        access_error.json::<Value>().await.unwrap()["decision"],
+        "gate_paused"
+    );
+
     // A proxy page with the same status is not Core's request-level rejection.
     *gateway.peers.reject_check.lock().unwrap() = Some((422, json!({"detail": "proxy page"})));
     let proxy = gateway.post("chat/completions", &body).await;

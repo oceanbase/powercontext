@@ -149,7 +149,8 @@ the model checks and bypass preparation, injection, replay and capture. The auxi
 check with HTTP 400 or 422. When present they carry the HTTP status, Core's error code and its bounded reason code,
 never request content. Terminal values are `release_authorized`, `blocked`, `withheld`, `send_indeterminate`,
 `not_sent`, `gate_paused`, `gate_rejected`, `degraded`, `admission_expired`, and `abandoned`.
-`gate_rejected` is Core's non-retryable 400/422 request rejection; it is classified as `blocked`, not as a retryable pause.
+`gate_rejected` is Core's non-retryable 400/422 request rejection with a request-level reason code; it is classified as
+`blocked`, not as a retryable pause. A 400/422 with only an access-layer error code stays `gate_paused`.
 A known lifecycle stop is encoded as `{"stopped":"deadline_exceeded"}`, `{"stopped":"gateway_shutdown"}`,
 or `{"stopped":"request_cancelled"}`.
 Lifecycle snapshots and evidence share `ExecutionTerminal` and `ModelSendState` from `pc-gateway-types`;
