@@ -79,6 +79,10 @@ The bounded `openai-responses` profile requires an explicit boolean `store: fals
 storage is withheld. Responses otherwise stores responses by default; see the provider's
 [data-retention contract](https://developers.openai.com/api/docs/guides/conversation-state#data-retention-for-model-responses).
 For built-in Pydantic AI Responses models, set `openai_store: false` in the relevant model settings.
+When a reasoning model asks the adapter to include `reasoning.encrypted_content`, those opaque reasoning items are
+withheld by the output checks. Until a supported replay or admission path exists, use the `openai-chat` protocol for
+single-shot Server generation in `enforcing` mode, or expect the response to fail with `content_unsupported`.
+Setting `openai_store: false` alone does not remove the encrypted-reasoning include.
 Unexpanded `item_reference` inputs, including references whose `type` is omitted or null, are withheld because
 their historical content is unavailable for inspection and window accounting. Pass the complete supported
 text/tool input instead of a provider-side item reference. Anthropic documents support only inline plain-text
