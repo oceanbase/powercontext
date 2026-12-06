@@ -164,7 +164,7 @@ jobs:
         uses: ./.github/actions/setup-rust-cache
         with:
           workspaces: ''
-          key: desktop-candidate-linux-downloads
+          key: desktop-candidate-linux-downloads-${{ hashFiles('desktop/src-tauri/Cargo.lock') }}
           cache-bin: false
       - name: Fetch locked Linux Rust dependencies through the mirror
         if: matrix.target == 'linux-x86_64'

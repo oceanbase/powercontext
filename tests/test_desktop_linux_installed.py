@@ -170,6 +170,89 @@ def test_linux_ui_harness_waits_for_previous_versions_profile_without_new_naviga
     assert client.calls == 3
 
 
+@pytest.mark.parametrize("failed_call", [1, 2])
+def test_linux_ui_harness_retries_transient_webdriver_errors(monkeypatch: pytest.MonkeyPatch, failed_call: int) -> None:
+    monkeypatch.setattr(UI_MODULE.time, "sleep", lambda _seconds: None)
+
+    class Client:
+        calls = 0
+
+        def post(self, _path: str, **_kwargs):
+            self.calls += 1
+            request = httpx.Request("POST", "http://127.0.0.1/session/test/execute/sync")
+            if self.calls == failed_call:
+                return httpx.Response(503, request=request)
+            if failed_call == 2 and self.calls == 1:
+                value: object = {
+                    "url": "tauri://localhost",
+                    "title": "PowerContext Desktop",
+                    "body": "Overview",
+                    "main": True,
+                    "profile": False,
+                }
+            else:
+                value = {
+                    "url": "tauri://localhost",
+                    "title": "PowerContext Desktop",
+                    "body": "Desktop persisted profile",
+                    "main": True,
+                    "profile": True,
+                }
+            return httpx.Response(200, request=request, json={"value": value})
+
+    client = Client()
+    assert UI_MODULE.wait_packaged_page(client, "/session/test", "Desktop persisted profile") == {
+        "url": "tauri://localhost",
+        "title": "PowerContext Desktop",
+    }
+    assert client.calls == (2 if failed_call == 1 else 3)
+
+
+@pytest.mark.parametrize("value", [None, 42, [], "not base64!"])
+def test_linux_ui_screenshot_rejects_non_string_or_invalid_data(tmp_path: Path, value: object) -> None:
+    class Client:
+        def get(self, _path: str, **_kwargs):
+            return httpx.Response(
+                200,
+                request=httpx.Request("GET", "http://127.0.0.1/session/test/screenshot"),
+                json={"value": value},
+            )
+
+    image = tmp_path / "screenshot.png"
+    assert UI_MODULE.screenshot(Client(), "/session/test", image) is False
+    assert not image.exists()
+
+
+def test_linux_installed_harness_failure_writes_failure_report(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    report = tmp_path / "failed.json"
+
+    def fail(*_args, **_kwargs):
+        raise MODULE.HarnessFailure("fixture_contract_failed")
+
+    monkeypatch.setattr(MODULE, "qualify", fail)
+    monkeypatch.setattr(
+        MODULE.sys,
+        "argv",
+        [
+            "linux_installed_acceptance.py",
+            "--package",
+            "candidate.deb",
+            "--session-type",
+            "wayland",
+            "--output",
+            str(report),
+        ],
+    )
+    with pytest.raises(SystemExit) as error:
+        MODULE.main()
+    assert error.value.code == 1
+    assert json.loads(report.read_text(encoding="utf-8")) == {
+        "format_version": 1,
+        "status": "installed_package_failed",
+        "error": "Desktop isolated fixture failed (fixture_contract_failed): ",
+    }
+
+
 def test_linux_ui_failure_captures_screenshot_before_webdriver_closes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

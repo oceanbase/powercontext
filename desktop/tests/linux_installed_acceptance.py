@@ -42,6 +42,7 @@ sys.path.insert(0, str(ROOT / "desktop/tests"))
 sys.path.insert(0, str(ROOT / "scripts"))
 from desktop_linux_package import verify as verify_package  # noqa: E402
 from installed_fixture import exact_memory_text, isolated_server, saved_reference  # noqa: E402
+from real_server import HarnessFailure  # noqa: E402
 
 
 def require(condition: bool, message: str) -> None:
@@ -308,7 +309,7 @@ def main() -> None:
             previous_package=args.previous_package,
             expected_version=args.version,
         )
-    except (OSError, ValueError, subprocess.SubprocessError, httpx.HTTPError) as error:
+    except (OSError, ValueError, subprocess.SubprocessError, HarnessFailure, httpx.HTTPError) as error:
         evidence = {"format_version": 1, "status": "installed_package_failed", "error": str(error)}
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(evidence, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

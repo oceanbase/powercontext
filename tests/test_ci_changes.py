@@ -128,6 +128,7 @@ RULES = tomllib.loads((ROOT / ".github/ci-paths.toml").read_text(encoding="utf-8
         ([".github/workflows/desktop-candidate.yml"], {"tests"}),
         ([".github/workflows/desktop-release.yml"], {"tests"}),
         (["scripts/desktop_candidate.py"], {"tests"}),
+        (["scripts/desktop_linux_package.py"], {"tests", "desktop"}),
         (["scripts/desktop_publication_manifest.py"], {"tests"}),
         (["scripts/publish_desktop_release.py"], {"tests"}),
         ([".github/workflows/managed-resource-candidates.yml"], {"managed_resources"}),

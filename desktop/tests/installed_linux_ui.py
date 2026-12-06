@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import binascii
 import hashlib
 import json
 import os
@@ -131,48 +132,52 @@ def wait_endpoint(client: httpx.Client, process: subprocess.Popen[bytes], stage:
 def wait_packaged_page(client: httpx.Client, prefix: str, profile_name: str) -> dict[str, str]:
     opened_connections = False
     for _ in range(150):
-        response = client.post(
-            prefix + "/execute/sync",
-            json={
-                "script": """
-                    return {
-                      url: location.href,
-                      title: document.title,
-                      body: document.body ? document.body.innerText : '',
-                      main: Boolean(document.querySelector('#main')),
-                      profile: Boolean(document.body && (
-                        document.body.innerText.includes(arguments[0]) ||
-                        [...document.querySelectorAll('select option')]
-                          .some((item) => (item.textContent || '').includes(arguments[0]))
-                      ))
-                    };
-                """,
-                "args": [profile_name],
-            },
-        )
-        response.raise_for_status()
-        page = response.json()["value"]
-        if page["main"] and page["title"] == "PowerContext Desktop" and page["body"].strip():
-            origin = urlsplit(page["url"])
-            if (origin.scheme, origin.netloc) != PACKAGED_ORIGIN:
-                raise HarnessFailure(f"installed_resources_not_packaged:{page['url']}")
-            if page["profile"]:
-                return {key: str(value) for key, value in page.items() if key in {"url", "title"}}
-            if not opened_connections:
-                navigation = client.post(
-                    prefix + "/execute/sync",
-                    json={
-                        "script": """
-                            const button = [...document.querySelectorAll('nav button')]
-                              .find((item) => /服务|Services/.test(item.textContent || ''));
-                            if (button) button.click();
-                            return Boolean(button);
-                        """,
-                        "args": [],
-                    },
-                )
-                navigation.raise_for_status()
-                opened_connections = bool(navigation.json()["value"])
+        try:
+            response = client.post(
+                prefix + "/execute/sync",
+                json={
+                    "script": """
+                        return {
+                          url: location.href,
+                          title: document.title,
+                          body: document.body ? document.body.innerText : '',
+                          main: Boolean(document.querySelector('#main')),
+                          profile: Boolean(document.body && (
+                            document.body.innerText.includes(arguments[0]) ||
+                            [...document.querySelectorAll('select option')]
+                              .some((item) => (item.textContent || '').includes(arguments[0]))
+                          ))
+                        };
+                    """,
+                    "args": [profile_name],
+                },
+            )
+            response.raise_for_status()
+            page = response.json()["value"]
+            if page["main"] and page["title"] == "PowerContext Desktop" and page["body"].strip():
+                origin = urlsplit(page["url"])
+                if (origin.scheme, origin.netloc) != PACKAGED_ORIGIN:
+                    raise HarnessFailure(f"installed_resources_not_packaged:{page['url']}")
+                if page["profile"]:
+                    return {key: str(value) for key, value in page.items() if key in {"url", "title"}}
+                if not opened_connections:
+                    navigation = client.post(
+                        prefix + "/execute/sync",
+                        json={
+                            "script": """
+                                const button = [...document.querySelectorAll('nav button')]
+                                  .find((item) => /服务|Services/.test(item.textContent || ''));
+                                if (button) button.click();
+                                return Boolean(button);
+                            """,
+                            "args": [],
+                        },
+                    )
+                    navigation.raise_for_status()
+                    opened_connections = bool(navigation.json()["value"])
+        except httpx.HTTPError:
+            # WebDriver may reject a request while the WebView is still attaching.
+            pass
         time.sleep(0.2)
     raise HarnessFailure("installed_desktop_not_rendered")
 
@@ -181,8 +186,11 @@ def screenshot(client: httpx.Client, prefix: str, destination: Path) -> bool:
     try:
         response = client.get(prefix + "/screenshot", timeout=10)
         response.raise_for_status()
-        destination.write_bytes(base64.b64decode(response.json()["value"]))
-    except (httpx.HTTPError, OSError, ValueError, KeyError):
+        payload = response.json()
+        if not isinstance(payload, dict) or not isinstance(payload.get("value"), str):
+            return False
+        destination.write_bytes(base64.b64decode(payload["value"], validate=True))
+    except (httpx.HTTPError, OSError, ValueError, binascii.Error):
         return False
     return True
 

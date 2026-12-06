@@ -301,9 +301,10 @@ jobs:
         run: |
           packages=(src-tauri/target/release/bundle/deb/*.deb)
           test "${#packages[@]}" -eq 1
+          desktop_version="$(python3 -c 'import json; from pathlib import Path; print(json.loads(Path("src-tauri/tauri.conf.json").read_text())["version"])')"
           python3 ../scripts/desktop_linux_package.py \
             --package "${packages[0]}" \
-            --version 0.1.0 \
+            --version "$desktop_version" \
             --output .artifacts/linux-package-evidence.json
       - name: Save Linux Rust dependencies and compilation
         if: (success() || failure()) && steps.rust-cache.outputs.cache-backend == 's3' && steps.rust-cache.outputs.cache-hit != 'true'
@@ -319,3 +320,4 @@ jobs:
             desktop/src-tauri/target/release/bundle/deb/*.deb
             desktop/.artifacts/linux-package-evidence.json
           if-no-files-found: error
+          include-hidden-files: true

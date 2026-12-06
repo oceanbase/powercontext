@@ -675,9 +675,11 @@ def test_linux_desktop_build_uses_the_debian_product_contract_and_writes_evidenc
     assert "--bundles deb" in build["run"]
     assert "src-tauri/tauri.linux.conf.json" in build["run"]
     assert "desktop_linux_package.py" in verify["run"]
-    assert "--version 0.1.0" in verify["run"]
+    assert 'Path("src-tauri/tauri.conf.json")' in verify["run"]
+    assert '--version "$desktop_version"' in verify["run"]
     upload = next(step for step in steps if step.get("uses", "").startswith("actions/upload-artifact@"))
     assert "desktop/.artifacts/linux-package-evidence.json" in upload["with"]["path"]
+    assert upload["with"]["include-hidden-files"] is True
 
 
 def test_desktop_candidate_keeps_linux_optional_and_builds_a_deb_leg():
@@ -714,6 +716,9 @@ def test_desktop_candidate_linux_reuses_internal_dependency_setup_without_restor
     assert linux["Install pinned Linux Rust toolchain"]["uses"] == "./.github/actions/setup-rust-toolchain"
     assert linux["Cache Linux Cargo downloads"]["uses"] == "./.github/actions/setup-rust-cache"
     assert linux["Cache Linux Cargo downloads"]["with"]["workspaces"] == ""
+    assert linux["Cache Linux Cargo downloads"]["with"]["key"] == (
+        "desktop-candidate-linux-downloads-${{ hashFiles('desktop/src-tauri/Cargo.lock') }}"
+    )
     assert linux["Fetch locked Linux Rust dependencies through the mirror"]["uses"] == (
         "./.github/actions/setup-cargo-mirror"
     )
