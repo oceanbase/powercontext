@@ -463,6 +463,20 @@ agent:
 The same override applies when the agent runs with write access inside a case
 worktree.
 
+`agent.binary` may name the agent executable itself. A Codex desktop install
+keeps its CLI inside a versioned package directory, and a store upgrade
+replaces that directory: the path in `agent.binary` stops existing and every
+run fails before the agent starts. `pc-mate doctor` reports the agent it will
+use and fails when the file is gone. On Windows the current path is printed by
+
+```powershell
+Get-AppxPackage OpenAI.Codex | Select-Object -ExpandProperty InstallLocation
+```
+
+and the CLI inside it is `app/resources/codex.exe`. Leaving `agent.binary`
+empty uses the `codex` on `PATH` instead, which a package install does not
+always put there.
+
 ## Settings
 
 See `settings.example.yaml`. The important switches are:
@@ -659,10 +673,11 @@ and the rest of this section is the playbook.
 On Windows the tests that talk to a local HTTP server fail in a restricted
 network: they cannot open their loopback listener (`os error 10060`) because
 the firewall blocks the connection, and the test that fetches a commit that
-exists only on the remote needs the proxy. This checkout reports 242 of 252
-library tests passing on Windows, with these ten failing:
+exists only on the remote needs the proxy. This checkout reports 244 of 255
+library tests passing on Windows, with these eleven failing:
 
 ```text
+channels::github::tests::a_read_that_lost_its_connection_is_tried_again
 channels::github::tests::automatic_approval_requires_every_invited_account
 channels::github::tests::current_approval_discards_superseded_findings_and_keeps_advisory_comments
 channels::github::tests::feedback_from_uninvited_reviewers_is_returned_for_verification
@@ -675,11 +690,12 @@ supervisor::tests::only_verified_community_feedback_starts_an_implementation_rou
 worktree::tests::review_snapshot_fetches_a_commit_present_only_on_the_remote
 ```
 
-They fail on the base commit as well. Run the suite on Linux, allow loopback
-for the test process, or accept the known failures; do not weaken the tests to
-make a Windows run green. On Linux the same head reports 255 library tests, 6
-CLI tests and the example-settings test, all passing. The Linux CI job is the
-authoritative gate.
+The ten that were already listed fail on the base commit as well; the retry
+test needs the same loopback connection. Run the suite on Linux, allow
+loopback for the test process, or accept the known failures; do not weaken the
+tests to make a Windows run green. On Linux the same head reports 258 library
+tests, 6 CLI tests and the example-settings test, all passing. The Linux CI
+job is the authoritative gate.
 
 ### Manual end-to-end test
 
@@ -915,7 +931,9 @@ lost even though the commit may still happen. Check the work item log for
   daemon's environment needs `HTTP_PROXY` and `HTTPS_PROXY`
   (`http://127.0.0.1:7891` for Clash Verge). `git` may work without them
   because it reads the proxy from the git configuration, while the Rust HTTP
-  client does not. The next poll retries.
+  client does not. A read that fails in the connection is tried again inside
+  the same poll, so a tunnel that was closed on the way costs one attempt
+  instead of one whole poll.
 - **`-c 'http_headers={...}'` is rejected with "invalid type: string, expected
   a map".** The Codex CLI reads these as TOML, so an inline table uses `=`
   and not the JSON `:`:
