@@ -64,10 +64,6 @@
             },
             "properties": [
               {
-                "id": "displayName",
-                "value": "Completed calls"
-              },
-              {
                 "id": "color",
                 "value": {
                   "mode": "fixed",
@@ -82,10 +78,6 @@
               "options": "B"
             },
             "properties": [
-              {
-                "id": "displayName",
-                "value": "Attempts"
-              },
               {
                 "id": "color",
                 "value": {
@@ -102,10 +94,6 @@
             },
             "properties": [
               {
-                "id": "displayName",
-                "value": "Retries"
-              },
-              {
                 "id": "color",
                 "value": {
                   "mode": "fixed",
@@ -120,10 +108,6 @@
               "options": "D"
             },
             "properties": [
-              {
-                "id": "displayName",
-                "value": "Headers observed"
-              },
               {
                 "id": "color",
                 "value": {
@@ -140,10 +124,6 @@
             },
             "properties": [
               {
-                "id": "displayName",
-                "value": "Pre-send blocks"
-              },
-              {
                 "id": "color",
                 "value": {
                   "mode": "fixed",
@@ -158,10 +138,6 @@
               "options": "F"
             },
             "properties": [
-              {
-                "id": "displayName",
-                "value": "Request body total"
-              },
               {
                 "id": "color",
                 "value": {
@@ -635,10 +611,6 @@
             },
             "properties": [
               {
-                "id": "displayName",
-                "value": "Request hit rate"
-              },
-              {
                 "id": "color",
                 "value": {
                   "mode": "fixed",
@@ -653,10 +625,6 @@
               "options": "B"
             },
             "properties": [
-              {
-                "id": "displayName",
-                "value": "Input token reuse"
-              },
               {
                 "id": "color",
                 "value": {
@@ -764,10 +732,6 @@
             },
             "properties": [
               {
-                "id": "displayName",
-                "value": "Input"
-              },
-              {
                 "id": "color",
                 "value": {
                   "mode": "fixed",
@@ -782,10 +746,6 @@
               "options": "B"
             },
             "properties": [
-              {
-                "id": "displayName",
-                "value": "Output"
-              },
               {
                 "id": "color",
                 "value": {
@@ -802,10 +762,6 @@
             },
             "properties": [
               {
-                "id": "displayName",
-                "value": "Cache read"
-              },
-              {
                 "id": "color",
                 "value": {
                   "mode": "fixed",
@@ -820,10 +776,6 @@
               "options": "D"
             },
             "properties": [
-              {
-                "id": "displayName",
-                "value": "Cache write"
-              },
               {
                 "id": "color",
                 "value": {
@@ -1400,10 +1352,6 @@
             },
             "properties": [
               {
-                "id": "displayName",
-                "value": "Request body"
-              },
-              {
                 "id": "color",
                 "value": {
                   "mode": "fixed",
@@ -1419,10 +1367,6 @@
             },
             "properties": [
               {
-                "id": "displayName",
-                "value": "First chunk"
-              },
-              {
                 "id": "color",
                 "value": {
                   "mode": "fixed",
@@ -1437,10 +1381,6 @@
               "options": "C"
             },
             "properties": [
-              {
-                "id": "displayName",
-                "value": "Full response"
-              },
               {
                 "id": "color",
                 "value": {
@@ -1560,10 +1500,6 @@
             },
             "properties": [
               {
-                "id": "displayName",
-                "value": "Cache hits"
-              },
-              {
                 "id": "color",
                 "value": {
                   "mode": "fixed",
@@ -1578,10 +1514,6 @@
               "options": "B"
             },
             "properties": [
-              {
-                "id": "displayName",
-                "value": "Known reads"
-              },
               {
                 "id": "color",
                 "value": {
@@ -1598,10 +1530,6 @@
             },
             "properties": [
               {
-                "id": "displayName",
-                "value": "Paired"
-              },
-              {
                 "id": "color",
                 "value": {
                   "mode": "fixed",
@@ -1616,10 +1544,6 @@
               "options": "D"
             },
             "properties": [
-              {
-                "id": "displayName",
-                "value": "Complete responses"
-              },
               {
                 "id": "color",
                 "value": {
@@ -1751,10 +1675,6 @@
             },
             "properties": [
               {
-                "id": "displayName",
-                "value": "Paired cache read"
-              },
-              {
                 "id": "color",
                 "value": {
                   "mode": "fixed",
@@ -1769,10 +1689,6 @@
               "options": "B"
             },
             "properties": [
-              {
-                "id": "displayName",
-                "value": "Paired input"
-              },
               {
                 "id": "color",
                 "value": {
@@ -1870,86 +1786,13 @@
               }
             }
           ],
-          "decimals": 0
-        },
-        "overrides": [
-          {
-            "matcher": {
-              "id": "byFrameRefID",
-              "options": "A"
-            },
-            "properties": [
-              {
-                "id": "displayName",
-                "value": "Input"
-              },
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "#8A97A8"
-                }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byFrameRefID",
-              "options": "B"
-            },
-            "properties": [
-              {
-                "id": "displayName",
-                "value": "Output"
-              },
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "#8A97A8"
-                }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byFrameRefID",
-              "options": "C"
-            },
-            "properties": [
-              {
-                "id": "displayName",
-                "value": "Cache read"
-              },
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "#8A97A8"
-                }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byFrameRefID",
-              "options": "D"
-            },
-            "properties": [
-              {
-                "id": "displayName",
-                "value": "Cache write"
-              },
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "#8A97A8"
-                }
-              }
-            ]
+          "decimals": 0,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#8A97A8"
           }
-        ]
+        },
+        "overrides": []
       },
       "options": {
         "textMode": "value_and_name",
@@ -2071,10 +1914,6 @@
             },
             "properties": [
               {
-                "id": "displayName",
-                "value": "Completed calls"
-              },
-              {
                 "id": "color",
                 "value": {
                   "mode": "fixed",
@@ -2089,10 +1928,6 @@
               "options": "B"
             },
             "properties": [
-              {
-                "id": "displayName",
-                "value": "Attempts"
-              },
               {
                 "id": "color",
                 "value": {
@@ -2109,10 +1944,6 @@
             },
             "properties": [
               {
-                "id": "displayName",
-                "value": "Retries"
-              },
-              {
                 "id": "color",
                 "value": {
                   "mode": "fixed",
@@ -2127,10 +1958,6 @@
               "options": "D"
             },
             "properties": [
-              {
-                "id": "displayName",
-                "value": "Headers observed"
-              },
               {
                 "id": "color",
                 "value": {
@@ -2147,10 +1974,6 @@
             },
             "properties": [
               {
-                "id": "displayName",
-                "value": "Pre-send blocks"
-              },
-              {
                 "id": "color",
                 "value": {
                   "mode": "fixed",
@@ -2165,10 +1988,6 @@
               "options": "F"
             },
             "properties": [
-              {
-                "id": "displayName",
-                "value": "Request body total"
-              },
               {
                 "id": "color",
                 "value": {
@@ -2612,10 +2431,6 @@
             },
             "properties": [
               {
-                "id": "displayName",
-                "value": "Request hit rate"
-              },
-              {
                 "id": "color",
                 "value": {
                   "mode": "fixed",
@@ -2630,10 +2445,6 @@
               "options": "B"
             },
             "properties": [
-              {
-                "id": "displayName",
-                "value": "Input token reuse"
-              },
               {
                 "id": "color",
                 "value": {
@@ -2739,10 +2550,6 @@
             },
             "properties": [
               {
-                "id": "displayName",
-                "value": "Input"
-              },
-              {
                 "id": "color",
                 "value": {
                   "mode": "fixed",
@@ -2757,10 +2564,6 @@
               "options": "B"
             },
             "properties": [
-              {
-                "id": "displayName",
-                "value": "Output"
-              },
               {
                 "id": "color",
                 "value": {
@@ -2777,10 +2580,6 @@
             },
             "properties": [
               {
-                "id": "displayName",
-                "value": "Cache read"
-              },
-              {
                 "id": "color",
                 "value": {
                   "mode": "fixed",
@@ -2795,10 +2594,6 @@
               "options": "D"
             },
             "properties": [
-              {
-                "id": "displayName",
-                "value": "Cache write"
-              },
               {
                 "id": "color",
                 "value": {
@@ -3667,10 +3462,6 @@
             },
             "properties": [
               {
-                "id": "displayName",
-                "value": "Cache hits"
-              },
-              {
                 "id": "color",
                 "value": {
                   "mode": "fixed",
@@ -3685,10 +3476,6 @@
               "options": "B"
             },
             "properties": [
-              {
-                "id": "displayName",
-                "value": "Known reads"
-              },
               {
                 "id": "color",
                 "value": {
@@ -3705,10 +3492,6 @@
             },
             "properties": [
               {
-                "id": "displayName",
-                "value": "Paired"
-              },
-              {
                 "id": "color",
                 "value": {
                   "mode": "fixed",
@@ -3723,10 +3506,6 @@
               "options": "D"
             },
             "properties": [
-              {
-                "id": "displayName",
-                "value": "Complete responses"
-              },
               {
                 "id": "color",
                 "value": {
@@ -3854,10 +3633,6 @@
             },
             "properties": [
               {
-                "id": "displayName",
-                "value": "Paired cache read"
-              },
-              {
                 "id": "color",
                 "value": {
                   "mode": "fixed",
@@ -3872,10 +3647,6 @@
               "options": "B"
             },
             "properties": [
-              {
-                "id": "displayName",
-                "value": "Paired input"
-              },
               {
                 "id": "color",
                 "value": {
@@ -3971,86 +3742,13 @@
               }
             }
           ],
-          "decimals": 0
-        },
-        "overrides": [
-          {
-            "matcher": {
-              "id": "byFrameRefID",
-              "options": "A"
-            },
-            "properties": [
-              {
-                "id": "displayName",
-                "value": "Input"
-              },
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "#8A97A8"
-                }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byFrameRefID",
-              "options": "B"
-            },
-            "properties": [
-              {
-                "id": "displayName",
-                "value": "Output"
-              },
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "#8A97A8"
-                }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byFrameRefID",
-              "options": "C"
-            },
-            "properties": [
-              {
-                "id": "displayName",
-                "value": "Cache read"
-              },
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "#8A97A8"
-                }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byFrameRefID",
-              "options": "D"
-            },
-            "properties": [
-              {
-                "id": "displayName",
-                "value": "Cache write"
-              },
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "#8A97A8"
-                }
-              }
-            ]
+          "decimals": 0,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#8A97A8"
           }
-        ]
+        },
+        "overrides": []
       },
       "options": {
         "textMode": "value_and_name",
@@ -4160,80 +3858,7 @@
           ],
           "decimals": 0
         },
-        "overrides": [
-          {
-            "matcher": {
-              "id": "byFrameRefID",
-              "options": "A"
-            },
-            "properties": [
-              {
-                "id": "displayName",
-                "value": "Release authorized"
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byFrameRefID",
-              "options": "B"
-            },
-            "properties": [
-              {
-                "id": "displayName",
-                "value": "Framework handoff"
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byFrameRefID",
-              "options": "C"
-            },
-            "properties": [
-              {
-                "id": "displayName",
-                "value": "First body frame"
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byFrameRefID",
-              "options": "D"
-            },
-            "properties": [
-              {
-                "id": "displayName",
-                "value": "First model content"
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byFrameRefID",
-              "options": "E"
-            },
-            "properties": [
-              {
-                "id": "displayName",
-                "value": "Body completed"
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byFrameRefID",
-              "options": "F"
-            },
-            "properties": [
-              {
-                "id": "displayName",
-                "value": "Body dropped"
-              }
-            ]
-          }
-        ]
+        "overrides": []
       },
       "options": {
         "textMode": "value_and_name",

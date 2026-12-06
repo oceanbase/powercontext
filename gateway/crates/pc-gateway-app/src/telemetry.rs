@@ -25,7 +25,7 @@ use axum::{
 use pc_gateway_evidence::{
     AttemptEvidence, AttemptOutcome, CallEvidence, CallStage, ClientRoute, DeliveryBoundary,
     DeliveryEvidence, EvidenceEvent, EvidenceSink, PrepareResult, RecallQueryPath,
-    RecallRewriteResult, Sending, Terminal, UsageCompleteness,
+    RecallRewriteResult, Sending, Terminal, TokenUsage, UsageCompleteness,
 };
 use pc_gateway_types::TurnKind;
 use std::{
@@ -207,6 +207,12 @@ impl Drop for ModelCall {
             );
         }
     }
+}
+
+fn known_tokens(usage: &TokenUsage) -> Option<u64> {
+    (usage.completeness == UsageCompleteness::Known)
+        .then_some(usage.tokens)
+        .flatten()
 }
 
 fn terminal_label(terminal: Terminal) -> &'static str {
@@ -394,13 +400,8 @@ impl EvidenceSink for ModelCall {
         ) {
             return;
         }
-        let known = |usage: &pc_gateway_evidence::TokenUsage| {
-            (usage.completeness == UsageCompleteness::Known)
-                .then_some(usage.tokens)
-                .flatten()
-        };
-        let paired = known(&attempt.usage.input)
-            .zip(known(&attempt.usage.cache_read))
+        let paired = known_tokens(&attempt.usage.input)
+            .zip(known_tokens(&attempt.usage.cache_read))
             .filter(|(input, cached)| *input > 0 && cached <= input);
         let usage = if let Some((input, cached)) = paired {
             for (direction, count) in [("input", input), ("cache_read", cached)] {
@@ -572,18 +573,13 @@ impl EvidenceSink for ModelCall {
                     .get_or_create(&[("population", name)])
                     .inc()
             };
-            let known = |usage: &pc_gateway_evidence::TokenUsage| {
-                (usage.completeness == UsageCompleteness::Known)
-                    .then_some(usage.tokens)
-                    .flatten()
-            };
             population("complete");
-            if let Some(cache_read) = known(&attempt.usage.cache_read) {
+            if let Some(cache_read) = known_tokens(&attempt.usage.cache_read) {
                 population("read_known");
                 if cache_read > 0 {
                     population("hit");
                 }
-                if let Some(input) = known(&attempt.usage.input) {
+                if let Some(input) = known_tokens(&attempt.usage.input) {
                     population("paired");
                     metrics
                         .cache_reuse_tokens

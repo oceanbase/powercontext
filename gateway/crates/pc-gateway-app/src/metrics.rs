@@ -113,216 +113,156 @@ impl Metrics {
                 Histogram::new(BOUNDS.map(|bound| bound as f64))
             })
         };
+        macro_rules! metric {
+            ($name:literal, $help:literal, $metric:expr $(,)?) => {{
+                let metric = $metric;
+                registry.register($name, $help, metric.clone());
+                metric
+            }};
+        }
         let metrics = Self {
-            recall_enabled: metric(
-                &mut registry,
+            recall_enabled: metric!(
                 "context_disambiguation_enabled",
                 "Effective Gateway context disambiguation configuration",
                 Gauge::default(),
             ),
-            main_call_duration: metric(
-                &mut registry,
+            main_call_duration: metric!(
                 "main_call_duration_ms",
                 "Completed main pipeline duration in milliseconds by public route",
                 route_durations(),
             ),
-            recall_queries: metric(
-                &mut registry,
+            recall_queries: metric!(
                 "recall_queries",
                 "User turns by first recall path with context disambiguation enabled",
                 Family::default(),
             ),
-            recall_rewrite: metric(
-                &mut registry,
+            recall_rewrite: metric!(
                 "recall_rewrite",
                 "Auxiliary recall decisions",
                 Family::default(),
             ),
-            recall_aux_termination: metric(
-                &mut registry,
+            recall_aux_termination: metric!(
                 "recall_aux_calls",
                 "Auxiliary pipeline calls by terminal outcome",
                 Family::default(),
             ),
-            recall_aux_status: metric(
-                &mut registry,
+            recall_aux_status: metric!(
                 "recall_aux_attempts",
                 "Auxiliary transport attempts by HTTP status or no_response",
                 Family::default(),
             ),
-            recall_aux_duration: metric(
-                &mut registry,
+            recall_aux_duration: metric!(
                 "recall_aux_duration_ms",
                 "Auxiliary pipeline duration in milliseconds by public route",
                 route_durations(),
             ),
-            recall_aux_attempt_duration: metric(
-                &mut registry,
+            recall_aux_attempt_duration: metric!(
                 "recall_aux_attempt_duration_ms",
                 "Auxiliary model attempt duration in milliseconds by public route",
                 route_durations(),
             ),
-            recall_aux_cache_tokens: metric(
-                &mut registry,
+            recall_aux_cache_tokens: metric!(
                 "recall_aux_cache_tokens",
                 "Auxiliary cache read and input tokens from paired usage",
                 Family::default(),
             ),
-            recall_aux_cache_coverage: metric(
-                &mut registry,
+            recall_aux_cache_coverage: metric!(
                 "recall_aux_cache_responses",
                 "Complete auxiliary responses with and without paired cache usage",
                 Family::default(),
             ),
-            rewritten_prepare: metric(
-                &mut registry,
+            rewritten_prepare: metric!(
                 "rewritten_prepare",
                 "Core prepare outcomes for changed queries",
                 Family::default(),
             ),
-            rewritten_context_bytes: metric(
-                &mut registry,
+            rewritten_context_bytes: metric!(
                 "rewritten_context_bytes",
                 "Reusable context size in bytes after a rewrite by public route",
                 RouteHistograms::new_with_constructor(|| {
                     Histogram::new([64., 256., 512., 1024., 2048., 4096., 8192., 16384.])
                 }),
             ),
-            in_flight: metric(
-                &mut registry,
-                "in_flight",
-                "Model calls in flight",
-                Gauge::default(),
-            ),
-            admitted: metric(
-                &mut registry,
+            in_flight: metric!("in_flight", "Model calls in flight", Gauge::default()),
+            admitted: metric!(
                 "admitted_in_flight",
                 "Admitted model calls in flight",
                 Gauge::default(),
             ),
-            calls: metric(
-                &mut registry,
-                "calls",
-                "Completed model calls",
-                Counters::default(),
-            ),
-            attempts: metric(
-                &mut registry,
-                "attempts",
-                "Model delivery attempts",
-                Counters::default(),
-            ),
-            upstream_events: metric(
-                &mut registry,
+            calls: metric!("calls", "Completed model calls", Counters::default()),
+            attempts: metric!("attempts", "Model delivery attempts", Counters::default()),
+            upstream_events: metric!(
                 "upstream_events",
                 "Observed retry attempts, HTTP responses and pre-send blocks",
                 Counters::default(),
             ),
-            upstream_http_responses: metric(
-                &mut registry,
+            upstream_http_responses: metric!(
                 "upstream_http_responses",
                 "Attempts with observed upstream HTTP response headers by status class",
                 Counters::default(),
             ),
-            upstream_http_rate_limited: metric(
-                &mut registry,
+            upstream_http_rate_limited: metric!(
                 "upstream_http_rate_limited",
                 "Attempts with upstream HTTP status 429",
                 Counters::default(),
             ),
             attempt_tokens,
-            delivery_events: metric(
-                &mut registry,
+            delivery_events: metric!(
                 "delivery_events",
                 "Observed local response delivery boundaries",
                 Counters::default(),
             ),
-            cache_responses: metric(
-                &mut registry,
+            cache_responses: metric!(
                 "cache_responses",
                 "Complete adapter responses and cache observation populations",
                 Counters::default(),
             ),
-            cache_reuse_tokens: metric(
-                &mut registry,
+            cache_reuse_tokens: metric!(
                 "cache_reuse_tokens",
                 "Input and cache-read token counts paired on the same response",
                 Family::default(),
             ),
-            blocked: metric(
-                &mut registry,
-                "blocked",
-                "Blocked model calls",
-                Counters::default(),
-            ),
-            degraded: metric(
-                &mut registry,
-                "degraded",
-                "Degraded model calls",
-                Counter::default(),
-            ),
-            send_indeterminate: metric(
-                &mut registry,
+            blocked: metric!("blocked", "Blocked model calls", Counters::default()),
+            degraded: metric!("degraded", "Degraded model calls", Counter::default()),
+            send_indeterminate: metric!(
                 "send_indeterminate",
                 "Model calls with indeterminate send",
                 Counter::default(),
             ),
-            prepare: metric(
-                &mut registry,
+            prepare: metric!(
                 "prepare",
                 "Context preparation results",
                 Counters::default(),
             ),
-            context_refresh: metric(
-                &mut registry,
-                "context_refresh",
-                "Context refreshes",
-                Counter::default(),
-            ),
-            injected_contexts: metric(
-                &mut registry,
+            context_refresh: metric!("context_refresh", "Context refreshes", Counter::default()),
+            injected_contexts: metric!(
                 "injected_contexts",
                 "Admitted injected contexts",
                 Counter::default(),
             ),
-            injected_bytes: metric(
-                &mut registry,
+            injected_bytes: metric!(
                 "injected_bytes",
                 "Admitted injected context bytes",
                 Counter::default(),
             ),
-            withheld: metric(
-                &mut registry,
-                "withheld",
-                "Withheld model calls",
-                Counters::default(),
-            ),
-            tokens: metric(
-                &mut registry,
-                "tokens",
-                "Provider-reported tokens",
-                Family::default(),
-            ),
-            tokens_missing: metric(
-                &mut registry,
+            withheld: metric!("withheld", "Withheld model calls", Counters::default()),
+            tokens: metric!("tokens", "Provider-reported tokens", Family::default()),
+            tokens_missing: metric!(
                 "tokens_missing",
                 "Unavailable provider token measurements",
                 Counters::default(),
             ),
-            call_duration: metric(
-                &mut registry,
+            call_duration: metric!(
                 "call_duration_ms",
                 "Model call duration in milliseconds",
                 HistogramWithExemplars::new(buckets()),
             ),
-            attempt_duration: metric(
-                &mut registry,
+            attempt_duration: metric!(
                 "attempt_duration_ms",
                 "Attempt duration in milliseconds",
                 Histogram::new(buckets()),
             ),
-            request_body_bytes: metric(
-                &mut registry,
+            request_body_bytes: metric!(
                 "request_body_bytes",
                 "Final request body bytes handed to the upstream HTTP client",
                 Histogram::new(
@@ -331,44 +271,37 @@ impl Metrics {
                         .map(|exponent| (1_u64 << exponent) as f64),
                 ),
             ),
-            response_first_byte: metric(
-                &mut registry,
+            response_first_byte: metric!(
                 "response_first_byte_ms",
                 "Time to first upstream response byte in milliseconds",
                 Histogram::new(buckets()),
             ),
-            response_complete: metric(
-                &mut registry,
+            response_complete: metric!(
                 "response_complete_ms",
                 "Time to complete the upstream HTTP body in milliseconds",
                 Histogram::new(buckets()),
             ),
-            release_decision: metric(
-                &mut registry,
+            release_decision: metric!(
                 "release_decision_ms",
                 "Time to release decision in milliseconds",
                 Histogram::new(buckets()),
             ),
-            release_authorized: metric(
-                &mut registry,
+            release_authorized: metric!(
                 "release_authorized_ms",
                 "Time to release authorization in milliseconds",
                 Histogram::new(buckets()),
             ),
-            prepare_duration: metric(
-                &mut registry,
+            prepare_duration: metric!(
                 "prepare_duration_ms",
                 "Context preparation duration in milliseconds",
                 Histogram::new(buckets()),
             ),
-            check_before_send_duration: metric(
-                &mut registry,
+            check_before_send_duration: metric!(
                 "check_before_send_duration_ms",
                 "Before-send check duration in milliseconds",
                 Histogram::new(buckets()),
             ),
-            check_before_release_duration: metric(
-                &mut registry,
+            check_before_release_duration: metric!(
                 "check_before_release_duration_ms",
                 "Before-release check duration in milliseconds",
                 Histogram::new(buckets()),
@@ -523,16 +456,6 @@ impl Metrics {
         encode(&mut text, &self.registry)?;
         Ok(text)
     }
-}
-
-fn metric<M: prometheus_client::registry::Metric + Clone>(
-    registry: &mut Registry,
-    name: &str,
-    help: &str,
-    metric: M,
-) -> M {
-    registry.register(name, help, metric.clone());
-    metric
 }
 
 #[derive(Clone, Copy, Debug, Default)]
