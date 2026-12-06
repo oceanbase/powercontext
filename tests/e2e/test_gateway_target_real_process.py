@@ -35,6 +35,7 @@ from powercontext.builtin.authz.composition import open_builtin_access_control
 from powercontext.builtin.inference.privacy import InferenceProtectionConfig, UpstreamProfile
 from powercontext.builtin.runtime import InferenceConfig
 from powercontext.server.factory import create_server_app
+from tests.e2e.server_startup import SERVER_STARTUP_TIMEOUT_SECONDS
 from tests.e2e.server_storage import prepare_server_database
 from tests.e2e.test_context_protection_transports import _ADMIN, _Authentication, _create_scope, _settings
 
@@ -311,10 +312,12 @@ async def _wait_for_core_startup(core: uvicorn.Server, task: asyncio.Task[None])
                 f"lifespan_startup_failed={getattr(lifespan, 'startup_failed', None)}; "
                 f"lifespan_should_exit={getattr(lifespan, 'should_exit', None)}"
             )
-        if loop.time() - started >= _LISTEN_TIMEOUT_SECONDS:
+        # Core validates managed storage and opens the runtime before listening.
+        # Use the shared Server setup budget, independently of Gateway readiness.
+        if loop.time() - started >= SERVER_STARTUP_TIMEOUT_SECONDS:
             lifespan = getattr(core, "lifespan", None)
             pytest.fail(
-                f"Core still starting after {_LISTEN_TIMEOUT_SECONDS:g}s; task_done={task.done()}; "
+                f"Core still starting after {SERVER_STARTUP_TIMEOUT_SECONDS:g}s; task_done={task.done()}; "
                 f"lifespan_startup_failed={getattr(lifespan, 'startup_failed', None)}; "
                 f"lifespan_should_exit={getattr(lifespan, 'should_exit', None)}"
             )
