@@ -63,6 +63,10 @@ def _body(size: int) -> bytes:
 
 class _Provider(ThreadingHTTPServer):
     daemon_threads = True
+    # The default TCPServer backlog is five. G8-A opens eight provider
+    # connections at once, so the default can reject a valid burst before a
+    # handler runs and make the Gateway look like it lost an upstream send.
+    request_queue_size = 128
 
     def __init__(self, response_bytes: int, delay_ms: int) -> None:
         self.body = _body(response_bytes)

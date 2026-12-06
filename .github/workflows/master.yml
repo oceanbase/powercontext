@@ -358,9 +358,9 @@ jobs:
           cache-bin: false
           cache-on-failure: true
 
-      - name: Run the ZCode service chain with native Hook deadlines
+      - name: Run deadline-sensitive end-to-end tests
         if: matrix.suite == 'e2e' && matrix.shard-index == 0
-        # Preserve the real Hook deadlines without competing with xdist workers.
+        # Preserve real Hook and subprocess deadlines without competing with xdist workers.
         run: |
           PYTHONPATH="$PWD/.github/scripts${PYTHONPATH:+:$PYTHONPATH}" \
             make e2e-test-serial PYTEST_ARGS="-p pytest_ci_diagnostics -o faulthandler_timeout=600 --junitxml=$RUNNER_TEMP/pytest-diagnostics/serial.xml"
