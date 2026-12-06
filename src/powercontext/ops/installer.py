@@ -277,14 +277,14 @@ class ManagedInstaller:
         ops._require_native_settled(original)
         return owner
 
-    def admit_start(self, ops: Ops, snapshot: dict[str, Any]):
+    def admit_start(self, ops: Ops, snapshot: dict[str, Any], *, configuration=None):
         """Verify the owned target before delegating database admission to it."""
         evidence = self._installation(ops) or self._pending(ops, snapshot=snapshot)
         resources, identity = self._resource_fact(evidence)
         if resources != "verified":
             raise OpsError("runtime_damaged")
         database = admit_database(
-            self._configuration(ops, snapshot, {}),
+            configuration or self._configuration(ops, snapshot, {}),
             self.spec.server_version,
             python_executable=self.directory / self.spec.python_console_relative,
         )

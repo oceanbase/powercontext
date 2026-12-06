@@ -33,9 +33,11 @@ import {
 } from "../src/app/preview-data";
 import { buildServiceAgentWorkspaceModel } from "../src/app/service-agent-model";
 import { desktopApi } from "../src/shared/ipc";
+import { opsApi } from "../src/shared/ops";
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -843,3 +845,493 @@ test("shows disabled model selectors and validates credentials before connectivi
   expect(within(generationError).getByText("配置校验失败")).toBeTruthy();
   expect(within(generationError).getByText(/无法连接到模型服务/)).toBeTruthy();
 });
+
+test("reads back persisted local models in real mode and deduplicates managed local profile", async () => {
+  vi.spyOn(opsApi, "inspect").mockResolvedValue({
+    outcome: "succeeded",
+    components: {
+      support: "supported",
+      registration: "installed",
+      definition: "current",
+      managerOwnership: "owned",
+      manager: "active",
+      liveness: "live",
+      readiness: "verified_during_operation",
+      endpoint: "http://127.0.0.1:8000",
+    },
+  });
+  vi.spyOn(opsApi, "references").mockResolvedValue({
+    bindingAvailable: true,
+    loginStartChoice: false,
+    operations: [],
+  });
+  vi.spyOn(opsApi, "localModelStatus").mockResolvedValue({
+    outcome: "succeeded",
+    generation: {
+      configured: true,
+      protocol: "openai_chat",
+      model: "qwen-plus",
+      modelId: "openai-chat:qwen-plus",
+      endpoint: "https://gen.example.com/v1",
+      hasEnvCredential: true,
+      credentialState: "vault_stored",
+    },
+    embedding: {
+      configured: false,
+      hasEnvCredential: false,
+      credentialState: "missing",
+    },
+    revision: "rev-initial",
+  });
+
+  const localState: DesktopState = {
+    ...state,
+    profiles: [
+      {
+        id: "local-profile-1",
+        revision: 1,
+        name: "Local PowerContext",
+        endpoint: "http://localhost:8000/",
+        authentication: "unauthenticated_loopback",
+        caPem: null,
+        compatibility: null,
+        credentialState: "not_required",
+      },
+      ...state.profiles,
+    ],
+  };
+
+  render(
+    <ServiceAgentWorkspace
+      state={localState}
+      language="en"
+      onState={vi.fn()}
+      onOpenExistingServer={vi.fn()}
+    />,
+  );
+
+  expect(await screen.findByText("qwen-plus")).toBeTruthy();
+  expect(screen.getAllByText("http://127.0.0.1:8000")).toHaveLength(1);
+  expect(
+    screen.getByRole("button", { name: "Edit generation model" }),
+  ).toBeTruthy();
+  expect(
+    screen.getByRole("button", { name: "Configure embedding model" }),
+  ).toBeTruthy();
+  expect(
+    screen
+      .getByRole("switch", { name: "Start automatically" })
+      .hasAttribute("disabled"),
+  ).toBe(true);
+});
+
+test(
+  "verifies, handles #2618 activation failure without losing inputs, and applies local model config in real mode",
+  { timeout: 15_000 },
+  async () => {
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const user = userEvent.setup();
+    const unconfiguredStatus = {
+      outcome: "succeeded" as const,
+      generation: {
+        configured: false,
+        hasEnvCredential: false,
+        credentialState: "missing" as const,
+      },
+      embedding: {
+        configured: false,
+        hasEnvCredential: false,
+        credentialState: "missing" as const,
+      },
+      revision: "rev-0",
+      staging: { path: "/tmp/agent-model-staging.json" },
+    };
+    const configuredStatus = {
+      outcome: "succeeded" as const,
+      generation: {
+        configured: true,
+        protocol: "openai_chat" as const,
+        model: "qwen-max",
+        modelId: "openai-chat:qwen-max",
+        endpoint: "https://provider.example/v1",
+        hasEnvCredential: true,
+        credentialState: "vault_stored" as const,
+      },
+      embedding: unconfiguredStatus.embedding,
+      revision: "rev-1",
+      staging: unconfiguredStatus.staging,
+    };
+
+    vi.spyOn(opsApi, "inspect").mockResolvedValue({
+      outcome: "succeeded",
+      components: {
+        support: "supported",
+        registration: "installed",
+        managerOwnership: "owned",
+        manager: "active",
+        liveness: "live",
+        endpoint: "http://127.0.0.1:8000",
+      },
+    });
+    vi.spyOn(opsApi, "references").mockResolvedValue({
+      bindingAvailable: true,
+      loginStartChoice: true,
+      operations: [],
+    });
+    vi.spyOn(opsApi, "localModelStatus").mockResolvedValue(unconfiguredStatus);
+    const checkLocalModel = vi
+      .spyOn(opsApi, "checkLocalModel")
+      .mockResolvedValueOnce({
+        outcome: "rejected",
+        availableModels: [],
+        modelsListingSupported: false,
+        modelValidated: false,
+        error: "credential_rejected",
+      })
+      .mockResolvedValueOnce({
+        outcome: "succeeded",
+        availableModels: ["qwen-plus", "qwen-max"],
+        modelsListingSupported: true,
+        modelValidated: false,
+      });
+    const saveLocalModel = vi
+      .spyOn(opsApi, "saveLocalModelConfig")
+      .mockResolvedValueOnce({
+        outcome: "failed",
+        modelStatus: unconfiguredStatus,
+        operation: {
+          operationId: "op-1",
+          outcome: "failed",
+          error: "database_processing_migration_required",
+        },
+        error: "database_processing_migration_required",
+      })
+      .mockResolvedValueOnce({
+        outcome: "succeeded",
+        modelStatus: configuredStatus,
+        operation: {
+          operationId: "op-2",
+          outcome: "succeeded",
+        },
+      });
+
+    render(
+      <ServiceAgentWorkspace
+        state={state}
+        language="en"
+        onState={vi.fn()}
+        onOpenExistingServer={vi.fn()}
+      />,
+    );
+
+    const configureGen = await screen.findByRole("button", {
+      name: "Configure generation model",
+    });
+    await user.click(configureGen);
+    const dialog = screen.getByRole("dialog", {
+      name: "Configure generation model",
+    });
+    await user.click(within(dialog).getByRole("tab", { name: "Manual" }));
+
+    const endpointInput = within(dialog).getByLabelText("Endpoint");
+    const keyInput = within(dialog).getByLabelText(
+      "API key (stored only in Desktop)",
+    );
+    await user.type(endpointInput, "https://provider.example/v1");
+    await user.type(keyInput, "bad-key");
+    await user.click(
+      within(dialog).getByRole("button", { name: "Check connection" }),
+    );
+
+    expect(
+      await within(dialog).findByText(/API key was rejected/),
+    ).toBeTruthy();
+    expect((endpointInput as HTMLInputElement).value).toBe(
+      "https://provider.example/v1",
+    );
+    expect((keyInput as HTMLInputElement).value).toBe("bad-key");
+
+    await user.clear(keyInput);
+    await user.type(keyInput, "sk-valid");
+    await user.click(
+      within(dialog).getByRole("button", { name: "Check connection" }),
+    );
+    expect(
+      await within(dialog).findByText("Available models loaded"),
+    ).toBeTruthy();
+
+    await user.click(
+      within(dialog).getByRole("button", { name: "Show available models" }),
+    );
+    await user.click(screen.getByRole("menuitem", { name: "qwen-max" }));
+    await user.click(
+      within(dialog).getByRole("button", { name: "Save and apply" }),
+    );
+
+    expect(await within(dialog).findByText(/processing-migrate/)).toBeTruthy();
+    expect(screen.getAllByText("Not configured")).toHaveLength(2);
+
+    await user.click(
+      within(dialog).getByRole("button", { name: "Save and apply" }),
+    );
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "Configure generation model" }),
+      ).toBeNull(),
+    );
+
+    expect(checkLocalModel).toHaveBeenCalledTimes(2);
+    expect(saveLocalModel).toHaveBeenLastCalledWith({
+      capability: "generation",
+      protocol: "openai_chat",
+      endpoint: "https://provider.example/v1",
+      model: "qwen-max",
+      dimension: undefined,
+      apiKey: "sk-valid",
+      useStoredCredential: false,
+      storage: "persistent",
+      restart: true,
+    });
+    expect(screen.getByText("qwen-max")).toBeTruthy();
+  },
+);
+
+test(
+  "enforces endpoint-scoped credentials in Edit dialog and handles all Agent readback outcomes in real mode",
+  { timeout: 15_000 },
+  async () => {
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const user = userEvent.setup();
+    const initialStatus = {
+      outcome: "succeeded" as const,
+      generation: {
+        configured: true,
+        protocol: "openai_chat" as const,
+        model: "qwen-plus",
+        modelId: "openai-chat:qwen-plus",
+        endpoint: "https://gen.example.com/v1",
+        hasEnvCredential: true,
+        credentialState: "vault_stored" as const,
+      },
+      embedding: {
+        configured: false,
+        hasEnvCredential: false,
+        credentialState: "missing" as const,
+      },
+      revision: "rev-agent-0",
+      staging: { path: "/tmp/agent-model-staging.json" },
+    };
+    const embeddingAppliedStatus = {
+      ...initialStatus,
+      embedding: {
+        configured: true,
+        protocol: "openai_chat" as const,
+        model: "text-embedding-3-small",
+        modelId: "openai:text-embedding-3-small",
+        endpoint: "https://emb.example.com/v1",
+        hasEnvCredential: true,
+        credentialState: "env_stored" as const,
+        dimension: 1536,
+        profileId: "vec-1",
+      },
+      revision: "rev-agent-1",
+    };
+
+    vi.spyOn(opsApi, "inspect").mockResolvedValue({
+      outcome: "succeeded",
+      components: {
+        support: "supported",
+        registration: "installed",
+        managerOwnership: "owned",
+        manager: "active",
+        liveness: "live",
+        endpoint: "http://127.0.0.1:8000",
+      },
+    });
+    vi.spyOn(opsApi, "references").mockResolvedValue({
+      bindingAvailable: true,
+      loginStartChoice: false,
+      operations: [],
+    });
+    vi.spyOn(opsApi, "localModelStatus").mockResolvedValue(initialStatus);
+    vi.spyOn(opsApi, "checkAgentModelConfig")
+      .mockResolvedValueOnce({
+        status: "unchanged",
+        modelStatus: initialStatus,
+      })
+      .mockResolvedValueOnce({
+        status: "rejected",
+        error: "credential_exposed_in_staging",
+        modelStatus: initialStatus,
+      })
+      .mockResolvedValueOnce({
+        status: "staged_needs_credential",
+        modelStatus: initialStatus,
+        staged: {
+          protocol: "openai_chat",
+          endpoint: "https://staged.example.com/v1",
+          model: "text-embedding-3-small",
+          dimension: 1536,
+        },
+      })
+      .mockResolvedValueOnce({
+        status: "applied",
+        modelStatus: embeddingAppliedStatus,
+      });
+
+    render(
+      <ServiceAgentWorkspace
+        state={state}
+        language="en"
+        onState={vi.fn()}
+        onOpenExistingServer={vi.fn()}
+      />,
+    );
+
+    // 1. Edit dialog keeps saved credential only while endpoint is unchanged.
+    await user.click(
+      await screen.findByRole("button", { name: "Edit generation model" }),
+    );
+    const editDialog = screen.getByRole("dialog", {
+      name: "Edit generation model",
+    });
+    expect(
+      within(editDialog).getByText("Saved in system credential store"),
+    ).toBeTruthy();
+    const editEndpoint = within(editDialog).getByLabelText("Endpoint");
+    await user.clear(editEndpoint);
+    await user.type(editEndpoint, "https://other.example.com/v1");
+    await user.click(
+      within(editDialog).getByRole("button", { name: "Save and apply" }),
+    );
+    expect(
+      within(editDialog).getByText("Enter an API key for the updated endpoint"),
+    ).toBeTruthy();
+    await user.click(
+      within(editDialog).getByRole("button", { name: "Cancel" }),
+    );
+
+    // 2. Agent-assisted embedding: unchanged -> rejected -> staged_needs_credential -> applied.
+    await user.click(
+      screen.getByRole("button", { name: "Configure embedding model" }),
+    );
+    const configDialog = screen.getByRole("dialog", {
+      name: "Configure embedding model",
+    });
+    expect(
+      within(configDialog).getByText(
+        /No local Agent is registered with Desktop yet/,
+      ),
+    ).toBeTruthy();
+    expect(within(configDialog).queryByLabelText("Target Agent")).toBeNull();
+    const checkBtn = within(configDialog).getByRole("button", {
+      name: "Agent finished, check configuration",
+    });
+
+    await user.click(checkBtn);
+    expect(
+      await within(configDialog).findByText(
+        /No configuration change was detected/,
+      ),
+    ).toBeTruthy();
+
+    await user.click(checkBtn);
+    expect(
+      await within(configDialog).findByText(/contained a credential field/),
+    ).toBeTruthy();
+
+    await user.click(checkBtn);
+    expect(
+      await within(configDialog).findByText(/Loaded staged configuration/),
+    ).toBeTruthy();
+    expect(
+      (within(configDialog).getByLabelText("Endpoint") as HTMLInputElement)
+        .value,
+    ).toBe("https://staged.example.com/v1");
+    expect(
+      (
+        within(configDialog).getByLabelText(
+          "Embedding model",
+        ) as HTMLInputElement
+      ).value,
+    ).toBe("text-embedding-3-small");
+
+    // Switch back to Agent tab and simulate applied readback.
+    await user.click(
+      within(configDialog).getByRole("tab", { name: "Agent-assisted" }),
+    );
+    await user.click(
+      within(configDialog).getByRole("button", {
+        name: "Agent finished, check configuration",
+      }),
+    );
+
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "Configure embedding model" }),
+      ).toBeNull(),
+    );
+    expect(screen.getByText("text-embedding-3-small")).toBeTruthy();
+
+    // 3. Edit embedding model: changing model clears previous dimension unless edited, and string bridge error is formatted.
+    await user.click(
+      screen.getByRole("button", { name: "Edit embedding model" }),
+    );
+    const embEditDialog = screen.getByRole("dialog", {
+      name: "Edit embedding model",
+    });
+    const dimField = within(embEditDialog).getByLabelText(
+      "Embedding dimension (optional)",
+    ) as HTMLInputElement;
+    expect(dimField.value).toBe("1536");
+    const embModelField =
+      within(embEditDialog).getByLabelText("Embedding model");
+    await user.clear(embModelField);
+    await user.type(embModelField, "bge-m3");
+    expect(dimField.value).toBe("");
+
+    vi.spyOn(opsApi, "checkLocalModel").mockRejectedValueOnce("storage");
+    await user.click(
+      within(embEditDialog).getByRole("button", { name: "Check connection" }),
+    );
+    expect(
+      await within(embEditDialog).findByText(
+        /Failed to access system credential storage/,
+      ),
+    ).toBeTruthy();
+
+    // Failed post-apply readback must keep Edit dialog open with error rather than claiming success.
+    vi.spyOn(opsApi, "saveLocalModelConfig").mockResolvedValueOnce({
+      outcome: "succeeded",
+      modelStatus: { outcome: "rejected", error: "configuration_invalid" },
+      operation: { operationId: "op-edit-fail", outcome: "succeeded" },
+    });
+    const apiKeyInput = within(embEditDialog).getByLabelText(
+      "API key (stored only in Desktop)",
+    );
+    await user.type(apiKeyInput, "sk-edit-retry");
+    await user.click(
+      within(embEditDialog).getByRole("button", { name: "Save and apply" }),
+    );
+    expect(
+      await within(embEditDialog).findByText(/Model configuration is invalid/),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("dialog", { name: "Edit embedding model" }),
+    ).toBeTruthy();
+  },
+);

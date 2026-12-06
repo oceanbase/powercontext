@@ -1311,6 +1311,15 @@ main {
   width: 16px;
   height: 16px;
 }
+.model-field-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--pc-text-caption);
+  line-height: 1.5;
+}
+.model-staging-alert {
+  gap: var(--pc-space-1);
+}
 .model-name-combobox {
   position: relative;
 }
