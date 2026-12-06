@@ -102,8 +102,8 @@ short, bounded best-effort flush at agent and session boundaries.
 When Pi sends its model requests through the PowerContext gateway, the gateway prepares and injects context for each
 turn and, with `PC_GATEWAY_SEDIMENT=on`, captures the turn. Core checks every request the gateway forwards and rejects
 a prepared-context block that the gateway did not inject, even in a non-enforcing mode. The package's recall adds
-such a block to Pi's system prompt, so Core rejects that request with HTTP 422, the gateway returns HTTP 503
-`gate_paused`, and the turn fails before the model receives it.
+such a block to Pi's system prompt, so Core rejects that request with HTTP 422, the Gateway returns a non-retryable HTTP 400
+`gate_rejected` with `reason_codes: ["context-binding-required"]`, and the turn fails before the model receives it.
 
 Keep the package defaults where Pi calls its model directly, because the gateway does not carry that traffic. To route
 Pi through the gateway, configure Core, Pi, the package, and the gateway as follows.

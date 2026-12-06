@@ -85,6 +85,7 @@ struct Peers {
     fixed_preparation: Mutex<bool>,
     captures: Mutex<Vec<Value>>,
     deny: Option<(&'static str, &'static str)>,
+    reject_check: Mutex<Option<(u16, Value)>>,
 }
 
 async fn upstream(
@@ -148,10 +149,23 @@ async fn check(
         checks.len() - 1
     };
     let override_verdict = peers.check_overrides.lock().unwrap().get(&index).copied();
+    if let Some((status, body)) = peers.reject_check.lock().unwrap().clone() {
+        return (
+            axum::http::StatusCode::from_u16(status).unwrap(),
+            Json(body),
+        )
+            .into_response();
+    }
     if has_unbound_context {
         return (
             axum::http::StatusCode::UNPROCESSABLE_ENTITY,
-            Json(json!({"detail": "context-binding-required"})),
+            Json(json!({
+                "error": {
+                    "code": "invalid_request",
+                    "message": "The request is invalid.",
+                    "details": {"reason": "context-binding-required"}
+                }
+            })),
         )
             .into_response();
     }
@@ -843,6 +857,80 @@ async fn an_unknown_turn_marker_is_rejected_instead_of_silently_captured() {
 }
 
 #[tokio::test]
+async fn a_check_rejection_names_core_reason_and_does_not_retry() {
+    let reply = Reply::fixture("fantasy_chat_simple_streaming", 0);
+    let body = request("chat", "simple", true);
+    let settings = [
+        ("PC_GATEWAY_INJECTION", "off"),
+        ("PC_GATEWAY_SEDIMENT", "off"),
+    ];
+    let gateway = Gateway::start_with_env(vec![reply], None, &settings, true).await;
+    *gateway.peers.reject_check.lock().unwrap() = Some((
+        422,
+        json!({
+            "error": {
+                "code": "invalid_request",
+                "message": "The request is invalid.",
+                "details": {"reason": "context-binding-required"}
+            }
+        }),
+    ));
+    let response = gateway.post("chat/completions", &body).await;
+    assert_eq!(response.status(), 400);
+    let payload: Value = response.json().await.unwrap();
+    assert_eq!(payload["decision"], "gate_rejected");
+    assert_eq!(payload["code"], "invalid_request");
+    assert_eq!(payload["reason_codes"], json!(["context-binding-required"]));
+    assert!(gateway.peers.sent.lock().unwrap().is_empty());
+    assert_eq!(gateway.peers.checks.lock().unwrap().len(), 1);
+
+    for status in [401, 403, 408, 409, 413, 429, 500] {
+        *gateway.peers.reject_check.lock().unwrap() = Some((
+            status,
+            json!({"error": {"code": "invalid_request", "details": {"reason": "temporary"}}}),
+        ));
+        let retryable = gateway.post("chat/completions", &body).await;
+        assert_eq!(retryable.status(), 503, "status {status}");
+        let retryable_payload: Value = retryable.json().await.unwrap();
+        assert_eq!(
+            retryable_payload["decision"], "gate_paused",
+            "status {status}"
+        );
+    }
+
+    // A proxy page with the same status is not Core's request-level rejection.
+    *gateway.peers.reject_check.lock().unwrap() = Some((422, json!({"detail": "proxy page"})));
+    let proxy = gateway.post("chat/completions", &body).await;
+    assert_eq!(proxy.status(), 503);
+    assert_eq!(
+        proxy.json::<Value>().await.unwrap()["decision"],
+        "gate_paused"
+    );
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        let log = std::fs::read_to_string(gateway.files.path().join("stdout.jsonl")).unwrap();
+        let recorded = log.lines().any(|line| {
+            serde_json::from_str::<Value>(line)
+                .ok()
+                .is_some_and(|value| {
+                    value["evidence"]["core_reason"] == "context-binding-required"
+                        && value["evidence"]["core_status"] == 422
+                        && value["evidence"]["core_error_code"] == "invalid_request"
+                })
+        });
+        if recorded {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "gate rejection evidence was not exported: {log}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
 async fn chat_does_not_capture_unfinished_or_withheld_streams() {
     let settings = [
         ("PC_GATEWAY_SEDIMENT", "on"),
@@ -1462,11 +1550,10 @@ async fn other_unbound_context_markers_still_require_core_admission() {
         let mut body = request("responses", "simple", false);
         body["input"].as_array_mut().unwrap().push(item);
         let response = gateway.post("responses", &body).await;
-        assert_eq!(response.status(), 503);
-        assert_eq!(
-            response.json::<Value>().await.unwrap()["decision"],
-            "gate_paused"
-        );
+        assert_eq!(response.status(), 400);
+        let payload = response.json::<Value>().await.unwrap();
+        assert_eq!(payload["decision"], "gate_rejected");
+        assert_eq!(payload["reason_codes"], json!(["context-binding-required"]));
     }
     let checks = gateway.peers.checks.lock().unwrap();
     assert_eq!(checks.len(), count);

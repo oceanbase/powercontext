@@ -119,7 +119,7 @@ values; other failures are logged at debug level.
 When the agent sends its model requests through the PowerContext gateway, the gateway prepares and injects context for
 each model call and, with `PC_GATEWAY_SEDIMENT=on`, captures the turn. Core checks every request the gateway forwards
 and rejects a prepared-context block that the gateway did not inject, in every privacy mode: Core answers HTTP 422 and
-the gateway returns HTTP 503 `gate_paused`. `create_powercontext_deep_agent` adds `PowerContextMiddleware` to the main
+the Gateway returns a non-retryable HTTP 400 `gate_rejected` with `reason_codes: ["context-binding-required"]`. `create_powercontext_deep_agent` adds `PowerContextMiddleware` to the main
 agent, the built-in `general-purpose` subagent, and every declarative subagent, and the middleware adds such a block to
 each model call. The adapter has no option to leave recall out, so build an agent whose model goes through the gateway
 with Deep Agents' own `create_deep_agent`, and remove any `PowerContextMiddleware` from `middleware=` and from the

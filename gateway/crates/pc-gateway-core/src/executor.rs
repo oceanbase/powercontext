@@ -108,6 +108,12 @@ pub enum ManagedOutcome {
         attempts: u32,
     },
     GatePaused(String),
+    /// Core rejected the check with a request-level 400/422; retrying cannot succeed.
+    GateRejected {
+        status: u16,
+        code: Option<String>,
+        reason_codes: Vec<String>,
+    },
     Degraded {
         status: u16,
         content_type: String,
@@ -145,6 +151,7 @@ impl ManagedOutcome {
             Self::SendIndeterminate => ExecutionTerminal::SendIndeterminate,
             Self::NotSent { .. } => ExecutionTerminal::NotSent,
             Self::GatePaused(_) => ExecutionTerminal::GatePaused,
+            Self::GateRejected { .. } => ExecutionTerminal::GateRejected,
             Self::Degraded { .. } => ExecutionTerminal::Degraded,
             Self::AdmissionExpired => ExecutionTerminal::AdmissionExpired,
             Self::Stopped { reason, .. } => ExecutionTerminal::Stopped(*reason),
@@ -589,7 +596,7 @@ where
                         .degraded_send(&call, renderer, evidence, execution, recording)
                         .await;
                 }
-                Err(e) => return ManagedOutcome::GatePaused(classify_gate_error(e)),
+                Err(e) => return check_outcome(e, recording, "before_send", &call.target_profile),
                 Ok(result) => match result.decision {
                     CheckDecision::Allow => match Admission::from_allowed(
                         &result,
@@ -722,7 +729,9 @@ where
                                 }
                             }
                             Ok(r) => return ManagedOutcome::withheld(r.reason_codes),
-                            Err(e) => return ManagedOutcome::GatePaused(classify_gate_error(e)),
+                            Err(e) => {
+                                return check_outcome(e, recording, "recheck", &call.target_profile)
+                            }
                         }
                     }
                 }
@@ -785,7 +794,7 @@ where
                 return stop;
             }
             return match verdict {
-                Err(e) => ManagedOutcome::GatePaused(classify_gate_error(e)),
+                Err(e) => check_outcome(e, recording, "before_release", &call.target_profile),
                 Ok(result) => match result.decision {
                     CheckDecision::Allow => {
                         // Release requires its own valid admission under the configured mode.
@@ -911,7 +920,9 @@ where
                             match captured {
                                 Ok(_) => {}
                                 // Core 拒绝不可变 Source 的真实冲突，并保持整批原子性。
-                                Err(GateError::GateRejected(409)) => {
+                                Err(GateError::GateRejected(rejection))
+                                    if rejection.status == 409 =>
+                                {
                                     evidence.record_not_sent(0, "sediment_duplicate")
                                 }
                                 Err(_) => evidence.record_not_sent(0, "sediment_failed:gate_error"),
@@ -1508,11 +1519,40 @@ fn approved_target(
     Ok(Some(parsed))
 }
 
+fn check_outcome(
+    error: GateError,
+    recording: &mut CallRecorder<'_>,
+    phase: &str,
+    target_profile: &str,
+) -> ManagedOutcome {
+    if let GateError::GateRejected(rejection) = &error {
+        if rejection.core && crate::is_request_rejection(rejection.status) {
+            recording.gate_rejected(rejection);
+            let call_id = recording.call_id().to_owned();
+            tracing::warn!(
+                call_id,
+                phase,
+                target_profile,
+                core_status = rejection.status,
+                error_code = rejection.code.as_deref().unwrap_or(""),
+                reason = rejection.reason.as_deref().unwrap_or(""),
+                "Core rejected the context check"
+            );
+            return ManagedOutcome::GateRejected {
+                status: rejection.status,
+                code: rejection.code.clone(),
+                reason_codes: rejection.reason_codes(),
+            };
+        }
+    }
+    ManagedOutcome::GatePaused(classify_gate_error(error))
+}
+
 fn classify_gate_error(e: GateError) -> String {
     match e {
         GateError::GateUnavailable(_) => "gate_unavailable".into(),
         GateError::Malformed(_) => "malformed_gate_response".into(),
-        GateError::GateRejected(status) => format!("gate rejected: HTTP {status}"),
+        GateError::GateRejected(rejection) => format!("gate rejected: HTTP {}", rejection.status),
     }
 }
 
