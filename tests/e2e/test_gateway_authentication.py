@@ -16,7 +16,6 @@
 
 from __future__ import annotations
 
-import errno
 import http.client
 import json
 import os
@@ -109,9 +108,7 @@ def running_gateway(
     with socket.socket(family) as reserved:
         try:
             reserved.bind((host, 0))
-        except OSError as error:
-            if error.errno == errno.EADDRNOTAVAIL and host == "127.23.45.67":
-                pytest.skip("host does not bind arbitrary IPv4 loopback aliases")
+        except OSError:
             if family == socket.AF_INET6:
                 pytest.skip("IPv6 loopback is unavailable on this host")
             raise
@@ -155,7 +152,6 @@ def test_loopback_listener_retains_no_key_compatibility(
             response = client.post("/gateway/v1/chat/completions", content=b"invalid json")
             assert response.status_code == 400, response.text
             assert response.json()["error"] == "invalid_openai_body"
-            assert "local processes may invoke" in (tmp_path / "gateway.log").read_text()
 
 
 @pytest.mark.parametrize("route", ["chat/completions", "responses"])
