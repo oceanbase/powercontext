@@ -1024,11 +1024,11 @@ test("opens, expands, navigates and closes memory details", async () => {
   expect(within(details).getByText("1 / 4")).toBeTruthy();
   await user.click(within(details).getByRole("button", { name: "下一条记忆" }));
   expect(within(details).getByText("2 / 4")).toBeTruthy();
-  fireEvent.keyDown(window, { key: "Escape" });
+  await user.keyboard("{Escape}");
   expect(
     within(details).getByRole("button", { name: "展开详情" }),
   ).toBeTruthy();
-  fireEvent.keyDown(window, { key: "Escape" });
+  await user.keyboard("{Escape}");
   expect(screen.queryByRole("complementary", { name: "记忆详情" })).toBeNull();
 });
 

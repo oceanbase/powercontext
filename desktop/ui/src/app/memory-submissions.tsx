@@ -65,7 +65,7 @@ function sameRetryTarget(recorded: MemoryContext, current: RetryTarget) {
   }
   const recordedServerId = recorded.serverId?.trim() || null;
   const currentServerId = current.serverId?.trim() || null;
-  if (recordedServerId && currentServerId) {
+  if (recordedServerId || currentServerId) {
     return recordedServerId === currentServerId;
   }
   if (recorded.connectionId !== current.connectionId) return false;

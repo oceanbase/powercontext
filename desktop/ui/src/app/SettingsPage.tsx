@@ -22,8 +22,8 @@
  */
 
 import { ArrowUpRight } from "lucide-react";
-import { useState, type MouseEvent } from "react";
-import { isTauri } from "@tauri-apps/api/core";
+import { useEffect, useState, type MouseEvent } from "react";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   Select,
@@ -36,6 +36,8 @@ import { Switch } from "../components/ui/switch";
 import { PageFeedback } from "../components/ui/feedback";
 import {
   desktopZoomLevels,
+  supportsNativeDesktopPreferences,
+  type useServiceNotifications,
   type DesktopPreferences,
 } from "./desktop-preferences";
 
@@ -44,13 +46,19 @@ const docs = {
   en: "https://github.com/oceanbase/powercontext/blob/master/desktop/README.md",
 };
 
+function desktopLogin(enabled: boolean | null = null) {
+  return invoke<boolean>("desktop_login", { enabled });
+}
+
 export function SettingsPage({
   preferences,
   onPreferenceChange,
+  systemNotifications,
   zoomFailed = false,
   preview = false,
 }: {
   preferences: DesktopPreferences;
+  systemNotifications?: ReturnType<typeof useServiceNotifications>;
   zoomFailed?: boolean;
   preview?: boolean;
   onPreferenceChange: <Key extends keyof DesktopPreferences>(
@@ -64,6 +72,39 @@ export function SettingsPage({
   const unavailable = zh ? "当前版本暂不可用" : "Unavailable in this build";
   const zoomLabel = zh ? "界面缩放" : "Interface zoom";
   const [supportLinkFailed, setSupportLinkFailed] = useState(false);
+  const nativeSettings = !preview && supportsNativeDesktopPreferences();
+  const [nativeLogin, setNativeLogin] = useState<boolean | null>(null);
+  const [loginBusy, setLoginBusy] = useState(false);
+  const [loginFailed, setLoginFailed] = useState(false);
+
+  useEffect(() => {
+    if (!nativeSettings) return;
+    let cancelled = false;
+    void desktopLogin()
+      .then((enabled) => {
+        if (!cancelled) setNativeLogin(enabled);
+      })
+      .catch(() => {
+        if (!cancelled) setLoginFailed(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [nativeSettings]);
+
+  async function updateLogin(enabled: boolean) {
+    setLoginBusy(true);
+    setLoginFailed(false);
+    try {
+      const actual = await desktopLogin(enabled);
+      setNativeLogin(actual);
+      setLoginFailed(actual !== enabled);
+    } catch {
+      setLoginFailed(true);
+    } finally {
+      setLoginBusy(false);
+    }
+  }
 
   function openSupportLink(event: MouseEvent<HTMLAnchorElement>) {
     if (!isTauri()) return;
@@ -183,19 +224,25 @@ export function SettingsPage({
             <span>
               <strong>{zh ? "系统通知" : "System notifications"}</strong>
               <small>
-                {!preview
-                  ? unavailable
-                  : zh
-                    ? "服务异常、Agent 接入异常或 Desktop 有新版本时提醒你"
-                    : "Get notified about service issues, Agent connection issues, and Desktop updates"}
+                {preview || nativeSettings
+                  ? zh
+                    ? "Desktop 运行期间，连接的服务失联时通过系统通知提醒你。"
+                    : "Receive a system notification when the connected service is lost while Desktop is running."
+                  : unavailable}
               </small>
             </span>
             <Switch
-              checked={preview && notificationsEnabled}
-              disabled={!preview}
-              onCheckedChange={(checked) =>
-                onPreferenceChange("notificationsEnabled", checked)
+              checked={
+                preview
+                  ? notificationsEnabled
+                  : systemNotifications?.enabled === true
               }
+              disabled={!preview && (!nativeSettings || !systemNotifications)}
+              onCheckedChange={(checked) => {
+                if (preview)
+                  onPreferenceChange("notificationsEnabled", checked);
+                else systemNotifications?.updateEnabled(checked);
+              }}
               aria-label={zh ? "系统通知" : "System notifications"}
             />
           </div>
@@ -205,7 +252,7 @@ export function SettingsPage({
                 {zh ? "登录时打开 Desktop" : "Open Desktop at login"}
               </strong>
               <small>
-                {!preview
+                {!preview && !nativeSettings
                   ? unavailable
                   : zh
                     ? "登录电脑后自动打开 Desktop，不会启动 PowerContext 服务"
@@ -213,15 +260,27 @@ export function SettingsPage({
               </small>
             </span>
             <Switch
-              checked={preview && openDesktopAtLogin}
-              disabled={!preview}
-              onCheckedChange={(checked) =>
-                onPreferenceChange("openDesktopAtLogin", checked)
-              }
+              checked={preview ? openDesktopAtLogin : nativeLogin === true}
+              disabled={!preview && (nativeLogin === null || loginBusy)}
+              onCheckedChange={(checked) => {
+                if (preview) onPreferenceChange("openDesktopAtLogin", checked);
+                else void updateLogin(checked);
+              }}
               aria-label={zh ? "登录时打开 Desktop" : "Open Desktop at login"}
             />
           </div>
         </div>
+        {loginFailed && (
+          <PageFeedback
+            compact
+            kind="error"
+            title={
+              zh
+                ? "无法核对系统的登录启动设置"
+                : "Could not verify the system login setting"
+            }
+          />
+        )}
       </section>
 
       <section className="settings-section" aria-labelledby="support-settings">

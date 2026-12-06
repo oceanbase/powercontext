@@ -21,7 +21,7 @@
 //!
 //! An event is reserved *before* its side effects and marked done *after* them. A row left in
 //! `reserved` by a crash is retried once its reservation goes stale; a row in `done` is never retried,
-//! so a redelivery cannot produce a second reply or a second ticket.
+//! so a redelivery cannot produce a second reply or a second work_item.
 
 use std::path::Path;
 use std::sync::Mutex;
@@ -31,8 +31,8 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
+use crate::approvals::{ActionStatus, PendingAction};
 use crate::case::{Case, CaseState, Confirmation, FactKind, LinkedFact};
-use crate::outbox::{ActionStatus, PendingAction};
 
 /// How long a reservation may stand before another attempt may take it over. Long enough to cover a
 /// model run, short enough that a crashed event is not stuck for hours.
@@ -176,7 +176,7 @@ impl EventStatus {
 pub enum Reserve {
     /// The caller owns the event and must run the side effects.
     Granted { attempt: u32 },
-    /// Someone already did this. Running it again would duplicate a reply or a ticket.
+    /// Someone already did this. Running it again would duplicate a reply or a work_item.
     AlreadyDone,
     /// Another worker holds an unexpired reservation.
     InFlight,
@@ -1152,7 +1152,7 @@ mod tests {
 
     #[test]
     fn a_case_and_its_pending_action_are_written_together() {
-        use crate::outbox::{ActionTarget, PendingAction};
+        use crate::approvals::{ActionTarget, PendingAction};
         let store = Store::open_in_memory().unwrap();
         let now = Utc::now();
         let case = Case::new("github:oceanbase/powercontext#42", now);
@@ -1188,7 +1188,7 @@ mod tests {
 
     #[test]
     fn only_unfinished_actions_are_reported_after_a_restart() {
-        use crate::outbox::{ActionTarget, PendingAction};
+        use crate::approvals::{ActionTarget, PendingAction};
         let store = Store::open_in_memory().unwrap();
         let now = Utc::now();
         let target = ActionTarget::GithubIssue {
@@ -1217,7 +1217,7 @@ mod tests {
             .into_iter()
             .map(|action| action.id)
             .collect();
-        // A sent action is finished. An unknown outcome and an unapproved one both need attention.
+        // A sent action is finished. An unknown outcome and an unapproved one both need pending_question.
         assert_eq!(
             open,
             vec!["act_pending".to_string(), "act_unknown".to_string()]
@@ -1226,7 +1226,7 @@ mod tests {
 
     #[test]
     fn resolving_a_case_retires_its_unpublished_actions_and_keeps_what_was_sent() {
-        use crate::outbox::{ActionStatus, ActionTarget, PendingAction};
+        use crate::approvals::{ActionStatus, ActionTarget, PendingAction};
         let store = Store::open_in_memory().unwrap();
         let now = Utc::now();
         let target = ActionTarget::GithubIssue {
