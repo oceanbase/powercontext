@@ -283,7 +283,14 @@ class DreamService:
                 and intent.dirty_generation > intent.clean_generation
                 and work.artifact_family not in {"skill", "handoff", "prompt"}
             )
-            if yield_to_sources and work.artifact_family == "topic-memory":
+            if yield_to_sources and work.artifact_family == "memory":
+                from powercontext.builtin.runtime.atomic_memory_recovery import atomic_memory_processing_block
+
+                # Inspect Source admission without the pending-Dream bypass.
+                yield_to_sources = (
+                    await atomic_memory_processing_block(connection, work.scope_id, work.binding_name) is None
+                )
+            elif yield_to_sources and work.artifact_family == "topic-memory":
                 from powercontext.builtin.runtime.topic_memory_scope import topic_memory_processing_block
 
                 # Fairness only yields to runnable Source work, not a terminal window.
