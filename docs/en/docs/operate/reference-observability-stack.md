@@ -233,6 +233,21 @@ The same Collector can deliver Gateway traces to Phoenix. See [Gateway telemetry
 for units, label definitions, and sampling. To add the monitored Gateway to an existing managed deployment without
 overwriting its saved configuration, set a separate `POWERCONTEXT_OBSERVABILITY_HOME` and use unused monitoring ports.
 
+### Inspect Gateway recall disambiguation
+
+Set `PC_GATEWAY_CONTEXT_DISAMBIGUATION=on` and configure the Gateway scrape target. Send an eligible new user turn,
+then open **PowerContext · Gateway Recall** (`pc-gateway-recall`). The dashboard separates the auxiliary
+pipeline from its upstream attempts, which have their own HTTP status, latency and usage metrics.
+Cache reuse is cached input tokens divided by input tokens over responses reporting both values. Use the
+usage coverage series to interpret that ratio. With no usable usage the cache ratio has no value.
+
+Rewrite decisions distinguish changed queries, unchanged queries, skipped recall, invalid output and
+fallback. For changed queries, the panel shows Core prepare outcomes and the size of reusable returned
+context. The Gateway prepare contract exposes the assembled block as text and does not report a recalled item count.
+Compare exact query text, matched memory IDs and injected context locally with the
+[synthetic recall evaluation](https://github.com/oceanbase/powercontext/tree/master/tests/e2e/gateway_recall).
+Gateway operational telemetry excludes query text and recalled content.
+
 ### Inspect and compare Gateway Sessions
 
 Start the Gateway with `PC_GATEWAY_SESSION_EVIDENCE=on` in addition to the generated telemetry environment.

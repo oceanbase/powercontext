@@ -24,8 +24,8 @@ use axum::{
 };
 use pc_gateway_evidence::{
     AttemptEvidence, AttemptOutcome, CallEvidence, CallStage, ClientRoute, DeliveryBoundary,
-    DeliveryEvidence, EvidenceEvent, EvidenceSink, PrepareResult, Sending, Terminal,
-    UsageCompleteness,
+    DeliveryEvidence, EvidenceEvent, EvidenceSink, PrepareResult, RecallRewriteResult, Sending,
+    Terminal, UsageCompleteness,
 };
 use pc_gateway_types::TurnKind;
 use std::{
@@ -200,6 +200,21 @@ impl Drop for ModelCall {
     }
 }
 
+fn terminal_label(terminal: Terminal) -> &'static str {
+    match terminal {
+        Terminal::ReleaseAuthorized => "release_authorized",
+        Terminal::Blocked => "blocked",
+        Terminal::Withheld => "withheld",
+        Terminal::SendIndeterminate => "send_indeterminate",
+        Terminal::NotSent => "not_sent",
+        Terminal::GatePaused => "gate_paused",
+        Terminal::Degraded => "degraded",
+        Terminal::AdmissionExpired => "admission_expired",
+        Terminal::Stopped(_) => "stopped",
+        Terminal::Abandoned => "abandoned",
+    }
+}
+
 impl EvidenceSink for ModelCall {
     fn client_route(&self) -> Option<ClientRoute> {
         Some(self.route)
@@ -220,18 +235,7 @@ impl EvidenceSink for ModelCall {
     fn record_call(&self, call: &CallEvidence) {
         self.evidence.record_call(call);
         self.export_log(|| EvidenceEvent::Call(call.clone()));
-        let terminal = match call.terminal {
-            Terminal::ReleaseAuthorized => "release_authorized",
-            Terminal::Blocked => "blocked",
-            Terminal::Withheld => "withheld",
-            Terminal::SendIndeterminate => "send_indeterminate",
-            Terminal::NotSent => "not_sent",
-            Terminal::GatePaused => "gate_paused",
-            Terminal::Degraded => "degraded",
-            Terminal::AdmissionExpired => "admission_expired",
-            Terminal::Stopped(_) => "stopped",
-            Terminal::Abandoned => "abandoned",
-        };
+        let terminal = terminal_label(call.terminal);
         let outcome = match call.sending {
             Sending::NoSend => "no_send",
             Sending::DefinitelyNotSent => "definitely_not_sent",
@@ -333,6 +337,97 @@ impl EvidenceSink for ModelCall {
                         .inc();
                 }
             }
+        }
+    }
+
+    fn record_auxiliary_call(&self, call: &CallEvidence) {
+        self.evidence.record_call(call);
+        self.export_log(|| EvidenceEvent::Call(call.clone()));
+        let metrics = &self.telemetry.metrics;
+        let terminal = terminal_label(call.terminal);
+        metrics
+            .recall_aux_termination
+            .get_or_create(&[("route", self.route.metric_label()), ("terminal", terminal)])
+            .inc();
+        metrics.recall_aux_duration.observe(call.duration_ms as f64);
+    }
+
+    fn record_auxiliary_attempt(&self, attempt: &AttemptEvidence) {
+        self.evidence.record_attempt_evidence(attempt);
+        self.export_log(|| EvidenceEvent::Attempt(attempt.clone()));
+        let metrics = &self.telemetry.metrics;
+        let route = self.route.metric_label();
+        let status = attempt
+            .http_status
+            .filter(|status| (100..=599).contains(status))
+            .map_or_else(|| "no_response".to_owned(), |status| status.to_string());
+        metrics
+            .recall_aux_status
+            .get_or_create(&[("route", route.to_owned()), ("status", status)])
+            .inc();
+        metrics
+            .recall_aux_attempt_duration
+            .observe(attempt.duration_ms as f64);
+        if !matches!(
+            attempt.outcome,
+            AttemptOutcome::Delivered | AttemptOutcome::UpstreamError
+        ) {
+            return;
+        }
+        let known = |usage: &pc_gateway_evidence::TokenUsage| {
+            (usage.completeness == UsageCompleteness::Known)
+                .then_some(usage.tokens)
+                .flatten()
+        };
+        let paired = known(&attempt.usage.input)
+            .zip(known(&attempt.usage.cache_read))
+            .filter(|(input, cached)| *input > 0 && cached <= input);
+        let usage = if let Some((input, cached)) = paired {
+            for (direction, count) in [("input", input), ("cache_read", cached)] {
+                metrics
+                    .recall_aux_cache_tokens
+                    .get_or_create(&[("route", route), ("direction", direction)])
+                    .inc_by(count);
+            }
+            "paired"
+        } else {
+            "missing"
+        };
+        metrics
+            .recall_aux_cache_coverage
+            .get_or_create(&[("route", route), ("usage", usage)])
+            .inc();
+    }
+
+    fn record_recall_rewrite(&self, result: RecallRewriteResult) {
+        let result = match result {
+            RecallRewriteResult::Rewritten => "rewritten",
+            RecallRewriteResult::Unchanged => "unchanged",
+            RecallRewriteResult::Skipped => "skipped",
+            RecallRewriteResult::InvalidResponse => "invalid_response",
+            RecallRewriteResult::Fallback => "fallback",
+        };
+        self.telemetry
+            .metrics
+            .recall_rewrite
+            .get_or_create(&[("route", self.route.metric_label()), ("result", result)])
+            .inc();
+    }
+
+    fn record_rewritten_prepare(&self, result: PrepareResult, bytes: u64) {
+        let result = match result {
+            PrepareResult::Prepared => "prepared",
+            PrepareResult::Empty => "empty",
+            PrepareResult::Failed => "failed",
+            PrepareResult::Replay | PrepareResult::Skipped => return,
+        };
+        let metrics = &self.telemetry.metrics;
+        metrics
+            .rewritten_prepare
+            .get_or_create(&[("route", self.route.metric_label()), ("result", result)])
+            .inc();
+        if bytes > 0 {
+            metrics.rewritten_context_bytes.observe(bytes as f64);
         }
     }
 
@@ -470,6 +565,7 @@ impl EvidenceSink for ModelCall {
         let metrics = &self.telemetry.metrics;
         let (name, histogram) = match stage {
             CallStage::Classify => ("classify", None),
+            CallStage::Disambiguation => ("recall.disambiguation", None),
             CallStage::Enrich => ("enrich", None),
             CallStage::Prepare => ("prepare", Some(&metrics.prepare_duration)),
             CallStage::BeforeSend => (

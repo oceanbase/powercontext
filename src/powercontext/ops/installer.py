@@ -43,9 +43,10 @@ from powercontext.ops.resources import (
     ResourceError,
     ResourceSpec,
     ResourceStore,
+    owned_directory_identity,
+    runtime_entrypoints_present,
     validate_destination,
     validate_owned_tree,
-    verify,
 )
 from powercontext.service.environment import protect_directory, read_protected_file, write_protected_file
 from powercontext.service.model import EnvironmentFileIdentity, ServiceDefinition
@@ -239,24 +240,19 @@ class ManagedInstaller:
         return preview_new_configuration(self.layout.data, options.get("http_port", 8000))
 
     def _resource_fact(
-        self, evidence: dict[str, Any] | None, *, cancelled: Callable[[], bool] = lambda: False
+        self, evidence: dict[str, Any] | None, *, replace_current: bool = False
     ) -> tuple[str, dict[str, int] | None]:
         if not self.directory.exists() and not self.directory.is_symlink():
             return "missing", None
-        identity = validate_owned_tree(self.directory)
+        identity = owned_directory_identity(self.directory)
         prepared = evidence.get("prepared") if evidence else None
-        owned = evidence is not None and (
-            identity == evidence.get("resource_identity")
-            or (isinstance(prepared, dict) and identity == prepared.get("identity"))
-        )
-        if not owned:
+        already_published = isinstance(prepared, dict) and identity == prepared.get("identity")
+        if not already_published and (evidence is None or identity != evidence.get("resource_identity")):
             raise OpsError("ownership_conflict")
-        try:
-            verify(self.spec, self.directory, cancelled=cancelled)
-        except ResourceError as error:
-            if error.code != "resource_corrupt":
-                raise
+        if not runtime_entrypoints_present(self.spec, self.directory):
             return "damaged", identity
+        if replace_current and not already_published:
+            return "replace", identity
         return "verified", identity
 
     def _repair_owner(self, ops: Ops, snapshot: dict[str, Any], evidence: dict[str, Any] | None) -> str | None:
@@ -323,7 +319,7 @@ class ManagedInstaller:
         repair_owner = self._repair_owner(ops, snapshot, evidence)
         if repair_owner is not None and operation != "repair":
             raise OpsError("repair_required")
-        resources, identity = self._resource_fact(evidence)
+        resources, identity = self._resource_fact(evidence, replace_current=operation == "repair")
         configuration = self._configuration(ops, snapshot, options)
         if configuration.identity is not None and evidence is None:
             raise OpsError("ownership_conflict")
@@ -334,7 +330,7 @@ class ManagedInstaller:
             ):
                 raise OpsError("ownership_conflict")
         database = classify_database(configuration, self.spec.server_version, for_repair=operation == "repair")
-        current = installation is not None and resources == "verified"
+        current = installation is not None and resources in {"verified", "replace"}
         if operation == "install" and installation is not None and resources != "verified":
             raise OpsError("repair_required")
         registering = pending is not None and pending.get("stage") in {"registering", "registration_dispatching"}
@@ -410,7 +406,7 @@ class ManagedInstaller:
             else "pending_operation"
             if pending
             else "missing",
-            "resources": resources,
+            "resources": "verified" if resources == "replace" else resources,
             "resource_identity": identity,
             "configuration": configuration.as_dict(),
             "database": database.as_dict(),
@@ -507,57 +503,47 @@ class ManagedInstaller:
         if plan["operation"] == "install" and plan["installation"]["classification"] == "owned_current":
             return {"outcome": "succeeded", "components": self.components(ops, state)}
         ops.store.write("_installation_owner.json", {"operation_id": record["operation_id"]})
-        resource_state, _identity = self._resource_fact(state, cancelled=resource_cancelled)
+        repair = plan["operation"] == "repair"
+        resource_state, _identity = self._resource_fact(state, replace_current=repair)
         if resource_state != "verified":
             prepared = state.get("prepared")
-            if prepared is not None and (
-                Path(prepared["directory"]).exists() or Path(prepared["directory"]).is_symlink()
-            ):
-                try:
-                    self._verify_prepared(prepared, cancelled=resource_cancelled)
-                except ResourceError as error:
-                    if error.code != "resource_corrupt":
-                        raise
-                    path = Path(prepared["directory"])
-                    # Only a private, link-free tree with the recorded identity
-                    # directly inside our staging root is disposable.
-                    if (
-                        not path.is_absolute()
-                        or path.resolve().parent != (self.layout.programs / "staging").resolve()
-                        or validate_owned_tree(path) != prepared["identity"]
-                    ):
-                        raise OpsError("resource_identity_changed") from error
+            if prepared is not None:
+                path = Path(prepared["directory"])
+                if path.exists() or path.is_symlink():
+                    path = self._prepared_directory(prepared)
+                    # Re-extract an interrupted stage from the pinned archive. Only
+                    # its exact owned, link-free tree may be removed before retrying.
+                    if validate_owned_tree(path) != prepared["identity"]:
+                        raise OpsError("resource_identity_changed")
                     shutil.rmtree(path)
-                    prepared = None
-            if prepared is None or not Path(prepared["directory"]).exists():
-                state["prepared"] = None
-                checkpoint("preparing")
-                staging = self.layout.programs / "staging"
-                try:
-                    result = self.resources.prepare(self.spec, staging, cancelled=resource_cancelled)
-                except ResourceError as error:
-                    if error.code == "resource_cancelled":
-                        return {"outcome": "cancelled", "components": self.components(ops, state)}
-                    raise
-                state["prepared"] = {"directory": str(result.directory), "identity": result.identity}
-                checkpoint("prepared")
+            state["prepared"] = None
+            checkpoint("preparing")
+            staging = self.layout.programs / "staging"
+            try:
+                result = self.resources.prepare(self.spec, staging, cancelled=resource_cancelled)
+            except ResourceError as error:
+                if error.code == "resource_cancelled":
+                    return {"outcome": "cancelled", "components": self.components(ops, state)}
+                raise
+            state["prepared"] = {"directory": str(result.directory), "identity": result.identity}
+            checkpoint("prepared")
         if cancelled():
             return {"outcome": "cancelled", "components": self.components(ops, state)}
         with ops.controller.mutation(timeout=0):
             self._revalidate(ops, plan)
             if cancelled():
                 return {"outcome": "cancelled", "components": self.components(ops, state)}
-            if plan["operation"] == "repair":
+            if repair:
                 snapshot: dict[str, Any] = ops.controller.operation_snapshot()
                 definition = ServiceDefinition.from_dict(snapshot["registration"]["definition"])
                 with (
                     observe_native_commands(lambda event: self._native_checkpoint(ops, record, event)),
                     ops.controller.runtime_repair(expected_definition=definition, repair_id=state["repair_owner"]),
                 ):
-                    self._publish(state, record["operation_id"], checkpoint, cancelled=resource_cancelled)
+                    self._publish(state, record["operation_id"], checkpoint, replace_current=repair)
                 self._commit(ops, state)
             else:
-                self._publish(state, record["operation_id"], checkpoint, cancelled=resource_cancelled)
+                self._publish(state, record["operation_id"], checkpoint, replace_current=repair)
                 self._configure(state, plan, record, checkpoint)
                 if cancelled():
                     return {"outcome": "cancelled", "components": self.components(ops, state)}
@@ -626,14 +612,10 @@ class ManagedInstaller:
         ):
             raise OpsError("plan_stale")
 
-    def _verify_prepared(self, prepared: dict[str, Any], *, cancelled: Callable[[], bool] = lambda: False) -> Path:
+    def _prepared_directory(self, prepared: dict[str, Any]) -> Path:
         path = Path(prepared["directory"])
-        if (
-            not path.is_relative_to(self.layout.programs / "staging")
-            or validate_owned_tree(path) != prepared["identity"]
-        ):
+        if path.parent != self.layout.programs / "staging" or owned_directory_identity(path) != prepared["identity"]:
             raise OpsError("resource_identity_changed")
-        verify(self.spec, path, cancelled=cancelled)
         return path
 
     @staticmethod
@@ -653,33 +635,36 @@ class ManagedInstaller:
         operation_id: str,
         checkpoint: Callable[[str], None],
         *,
-        cancelled: Callable[[], bool],
+        replace_current: bool,
     ) -> None:
-        health, identity = self._resource_fact(state, cancelled=cancelled)
+        health, identity = self._resource_fact(state, replace_current=replace_current)
         if health == "verified":
             state["resource_identity"] = identity
             return
         prepared = state["prepared"]
-        source = self._verify_prepared(prepared, cancelled=cancelled)
+        source = self._prepared_directory(prepared)
+        if not runtime_entrypoints_present(self.spec, source):
+            raise OpsError("runtime_damaged")
         parent = protect_directory(self.directory.parent, create=True)
         # Stay within the already-approved staging path budget even for a
         # maximum-length operation ID. Recovery derives the same owned path.
         backup = parent / f".repair-{protocol.digest(operation_id)[:32]}"
-        if health == "damaged":
+        if health != "missing":
             if backup.exists() or backup.is_symlink():
                 raise OpsError("resource_identity_changed")
             state["backup_identity"] = identity
             checkpoint("publishing")
             self._publish_directory(self.directory, backup)
         else:
-            if backup.exists() and validate_owned_tree(backup) != state["backup_identity"]:
+            if (backup.exists() or backup.is_symlink()) and owned_directory_identity(backup) != state[
+                "backup_identity"
+            ]:
                 raise OpsError("resource_identity_changed")
             checkpoint("publishing")
         if self.directory.exists() or self.directory.is_symlink():
             raise OpsError("resource_identity_changed")
         self._publish_directory(source, self.directory)
-        verify(self.spec, self.directory, cancelled=cancelled)
-        if validate_owned_tree(self.directory) != prepared["identity"]:
+        if owned_directory_identity(self.directory) != prepared["identity"]:
             raise OpsError("resource_identity_changed")
         state["resource_identity"] = prepared["identity"]
         checkpoint("resources_published")

@@ -238,6 +238,18 @@ OTLP 接收端。日志保留完整的证据 JSON。详见[证据契约](gateway
 [网关遥测](observability.md#gateway-telemetry)。要为已有托管部署添加网关监控并保留其配置，
 请设置独立的 `POWERCONTEXT_OBSERVABILITY_HOME`，并选择空闲的监控端口。
 
+### 查看 Gateway 召回改写
+
+设置 `PC_GATEWAY_CONTEXT_DISAMBIGUATION=on` 并配置 Gateway 抓取目标。发送一个符合条件的新用户回合，
+然后打开 **PowerContext · Gateway Recall**（`pc-gateway-recall`）。面板分别展示辅助流程和它的上游尝试。
+上游尝试有独立的 HTTP 状态码、耗时和用量指标。缓存复用比例仅使用同时上报输入 token 和缓存读取 token 的响应，
+以缓存读取 token 除以输入 token。结合用量覆盖率解读该比例。缺少可用用量时，缓存比例无值。
+
+改写结果区分 query 已改写、query 未变、跳过召回、无效输出和回退。对于已改写的 query，
+面板展示 Core prepare 结果和返回的可复用上下文字节数。Gateway 的 prepare 契约返回组装后的文本块，
+没有召回条目数字段。使用[合成样本召回评估](https://github.com/oceanbase/powercontext/tree/master/tests/e2e/gateway_recall)
+在本地对照实际 query、命中的记忆 ID 和注入内容。Gateway 运行遥测排除 query 原文和召回内容。
+
 ### 查看与对比 Gateway Session
 
 启动 Gateway 时，加载生成的遥测环境，并设置 `PC_GATEWAY_SESSION_EVIDENCE=on`。

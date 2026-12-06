@@ -62,6 +62,15 @@ pub(crate) struct Metrics {
     pub(crate) degraded: Counter,
     pub(crate) send_indeterminate: Counter,
     pub(crate) prepare: Counters<1>,
+    pub(crate) recall_rewrite: Counters<2>,
+    pub(crate) recall_aux_termination: Counters<2>,
+    pub(crate) recall_aux_status: Family<[(&'static str, String); 2], Counter>,
+    pub(crate) recall_aux_duration: Histogram,
+    pub(crate) recall_aux_attempt_duration: Histogram,
+    pub(crate) recall_aux_cache_tokens: Family<Labels<2>, Counter<u64, SaturatingAtomic>>,
+    pub(crate) recall_aux_cache_coverage: Counters<2>,
+    pub(crate) rewritten_prepare: Counters<2>,
+    pub(crate) rewritten_context_bytes: Histogram,
     pub(crate) context_refresh: Counter,
     pub(crate) injected_contexts: Counter,
     pub(crate) injected_bytes: Counter,
@@ -96,6 +105,60 @@ impl Metrics {
         ])));
         let buckets = || BOUNDS.into_iter().map(|bound| bound as f64);
         let metrics = Self {
+            recall_rewrite: metric(
+                &mut registry,
+                "recall_rewrite",
+                "Auxiliary recall decisions",
+                Family::default(),
+            ),
+            recall_aux_termination: metric(
+                &mut registry,
+                "recall_aux_calls",
+                "Auxiliary pipeline calls by terminal outcome",
+                Family::default(),
+            ),
+            recall_aux_status: metric(
+                &mut registry,
+                "recall_aux_attempts",
+                "Auxiliary transport attempts by HTTP status or no_response",
+                Family::default(),
+            ),
+            recall_aux_duration: metric(
+                &mut registry,
+                "recall_aux_duration_ms",
+                "Auxiliary pipeline duration in milliseconds",
+                Histogram::new(buckets()),
+            ),
+            recall_aux_attempt_duration: metric(
+                &mut registry,
+                "recall_aux_attempt_duration_ms",
+                "Auxiliary model attempt duration in milliseconds",
+                Histogram::new(buckets()),
+            ),
+            recall_aux_cache_tokens: metric(
+                &mut registry,
+                "recall_aux_cache_tokens",
+                "Auxiliary cache read and input tokens from paired usage",
+                Family::default(),
+            ),
+            recall_aux_cache_coverage: metric(
+                &mut registry,
+                "recall_aux_cache_responses",
+                "Complete auxiliary responses with and without paired cache usage",
+                Family::default(),
+            ),
+            rewritten_prepare: metric(
+                &mut registry,
+                "rewritten_prepare",
+                "Core prepare outcomes for changed queries",
+                Family::default(),
+            ),
+            rewritten_context_bytes: metric(
+                &mut registry,
+                "rewritten_context_bytes",
+                "Reusable context size in bytes after a rewrite",
+                Histogram::new([64., 256., 512., 1024., 2048., 4096., 8192., 16384.]),
+            ),
             in_flight: metric(
                 &mut registry,
                 "in_flight",

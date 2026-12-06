@@ -35,6 +35,8 @@ from powercontext.cli.transport import configure_connection, remove_connection
 from powercontext.paths import powercontext_data_dir
 
 DSH_PLUGIN_NAME = "powercontext-dsh"
+# Provider key of the model route that the plugin registers in the profile patch.
+GATEWAY_ROUTE = "powercontext-gateway"
 DSH_PLUGIN_RELATIVE = Path("integrations") / "dsh" / "plugins" / "powercontext"
 DSH_PROFILE = "web"
 DSH_BUNDLE = Path("lib") / "index.js"
@@ -239,6 +241,21 @@ def _unregister_note(profile: DshProfile, registered: list[str]) -> str:
     )
 
 
+def _gateway_route_note(patch: Path) -> list[str]:
+    """Say when the profile still declares the plugin's gateway model route; removal keeps the user's patch as it is."""
+    try:
+        lines = patch.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError):
+        return []
+    # The plugin writes the route as a key of the llm-pi-ai providers mapping.
+    if not any(line.strip() == f"{GATEWAY_ROUTE}:" and line[:1].isspace() for line in lines):
+        return []
+    return [
+        f"{patch} still declares the {GATEWAY_ROUTE} model provider that the plugin registered. Delete that provider "
+        "from the file, or it stays in the DSH model selector without a plugin behind it."
+    ]
+
+
 def require_built_plugin(path: Path) -> None:
     """Reject a plugin directory that cannot be loaded by DeepSeek Harness."""
 
@@ -441,6 +458,7 @@ class DshInstaller:
                 writes[skill] = None
         publish(writes=writes)
         removed.extend(str(path) for path in writes)
+        notes.extend(_gateway_route_note(target.directory / "cordis.patch.yml"))
         outcome: dict[str, Any] = {"host_registration": "not_checked"} if registered and executable is None else {}
         if not shared:
             return {"removed": removed + remove_connection("dsh"), "notes": notes, **outcome}

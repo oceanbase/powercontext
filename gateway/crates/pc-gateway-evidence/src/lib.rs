@@ -170,11 +170,11 @@ pub struct CallEvidence {
     pub upstream_ttft_ms: Option<u64>,
     /// Canonical tail classification of the inbound request, when the executor classified it.
     pub turn_kind: Option<pc_gateway_types::TurnKind>,
-    /// The call skipped preparation: a non-user tail with no replay entry to reuse.
+    /// No preparation occurred after a non-user replay miss or a decision to skip recall.
     #[serde(default)]
     pub prepare_skipped: bool,
-    /// The host marked this request as internal (`X-PowerContext-Turn: internal`), so it was
-    /// not prepared, injected, replayed or captured as a conversation turn.
+    /// A host-marked internal request or a Gateway disambiguation call. Neither
+    /// participates in preparation, injection, replay or conversation capture.
     #[serde(default)]
     pub internal: bool,
 }
@@ -255,6 +255,7 @@ pub enum EvidenceEvent {
 #[derive(Clone, Copy)]
 pub enum CallStage {
     Classify,
+    Disambiguation,
     Enrich,
     Prepare,
     BeforeSend,
@@ -269,6 +270,15 @@ pub enum PrepareResult {
     Skipped,
     Failed,
     Empty,
+}
+
+#[derive(Clone, Copy)]
+pub enum RecallRewriteResult {
+    Rewritten,
+    Unchanged,
+    Skipped,
+    InvalidResponse,
+    Fallback,
 }
 
 pub struct StageTimer<'a> {
@@ -308,6 +318,14 @@ pub trait EvidenceSink: Send + Sync {
     fn record_not_sent(&self, _attempt: u32, _reason: &str) {}
     fn record_call(&self, evidence: &CallEvidence);
     fn record_attempt_evidence(&self, _evidence: &AttemptEvidence) {}
+    fn record_auxiliary_call(&self, evidence: &CallEvidence) {
+        self.record_call(evidence);
+    }
+    fn record_auxiliary_attempt(&self, evidence: &AttemptEvidence) {
+        self.record_attempt_evidence(evidence);
+    }
+    fn record_recall_rewrite(&self, _result: RecallRewriteResult) {}
+    fn record_rewritten_prepare(&self, _result: PrepareResult, _bytes: u64) {}
     fn record_delivery(&self, _evidence: &DeliveryEvidence) {}
     fn record_stage(&self, _stage: CallStage, _started: std::time::Instant) {}
     fn record_prepare(&self, _result: PrepareResult) {}

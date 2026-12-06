@@ -49,6 +49,14 @@ pub struct Channel {
     /// deduplication, while the case follows the root so a resolution finds the original report.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_id: Option<String>,
+    /// The conversation a message belongs to when the source keys it by the person rather than by
+    /// a thread.
+    ///
+    /// A Feishu group has no thread of its own, so the conversation is the person talking in that
+    /// chat: the messages that continue a request and the answer to a question the bot asked
+    /// belong to the same one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_id: Option<String>,
     #[serde(default)]
     pub direct: bool,
 }
@@ -62,6 +70,7 @@ impl Channel {
             chat_id: None,
             message_id: None,
             thread_id: None,
+            conversation_id: None,
             direct: false,
         }
     }
@@ -74,6 +83,7 @@ impl Channel {
             chat_id: Some(chat_id.into()),
             message_id: Some(message_id.into()),
             thread_id: None,
+            conversation_id: None,
             direct,
         }
     }
@@ -204,6 +214,12 @@ impl InboundEvent {
     ) -> Self {
         let mut channel = Channel::feishu(chat_id, message_id, direct);
         channel.thread_id = root_id.clone().filter(|root| !root.is_empty() && !direct);
+        // A group conversation is the person talking in it. Their follow-up messages, and the
+        // answer to a question the bot asked them, belong to the same conversation; a thread root
+        // only says where a reply was written.
+        if !direct {
+            channel.conversation_id = Some(format!("{chat_id}#{actor}"));
+        }
         Self {
             id: format!("feishu:{message_id}"),
             source: Source::Feishu,
@@ -256,7 +272,7 @@ pub fn is_human_login(login: &str) -> bool {
     !login.ends_with("[bot]") && !login.is_empty()
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IntentCategory {
     BugReport,
@@ -274,6 +290,30 @@ impl IntentCategory {
             Self::Question => "question",
             Self::Other => "other",
         }
+    }
+
+    /// The kind a name stands for.
+    ///
+    /// A name this build does not know is not an error. The vocabulary is configuration, so a
+    /// model may answer with an intent the configuration added and this build cannot act on
+    /// yet; such an intent is `other`, which is what an unknown name is worth here.
+    pub fn from_name(name: &str) -> Self {
+        match name.trim() {
+            "bug_report" => Self::BugReport,
+            "feature_request" => Self::FeatureRequest,
+            "question" => Self::Question,
+            _ => Self::Other,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for IntentCategory {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        Ok(Self::from_name(&raw))
     }
 }
 
@@ -451,10 +491,16 @@ pub enum IntentMode {
 }
 
 impl IntentMode {
+    /// The name the configuration reads and the records write.
+    ///
+    /// The name is the mode's own spelling in every place: the configuration reads
+    /// `response`, the triage record writes `response`, and the authority gate labels a policy
+    /// `response`. A second spelling here would drift from the configuration without anything
+    /// failing, so the test below holds the three together.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Observe => "observe",
-            Self::Response => "reply",
+            Self::Response => "response",
             Self::Auto => "auto",
         }
     }
@@ -574,6 +620,19 @@ pub struct WorkItemSummary {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_mode_is_spelled_the_same_way_in_the_configuration_and_in_the_records() {
+        for mode in [IntentMode::Observe, IntentMode::Response, IntentMode::Auto] {
+            let spelled = mode.as_str();
+            // The configuration reads the mode by this name.
+            let parsed: IntentMode = serde_yaml::from_str(spelled).expect("the mode is read back");
+            assert_eq!(parsed, mode);
+            // The records write it by the same name.
+            let written = serde_json::to_string(&mode).expect("the mode is written");
+            assert_eq!(written, format!("\"{spelled}\""));
+        }
+    }
 
     fn verdict(confidence: f64, evidence: Evidence) -> IntentVerdict {
         IntentVerdict {
