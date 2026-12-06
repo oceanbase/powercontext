@@ -11,7 +11,7 @@ description: "A Rust community bot built on PowerContext: sourced answers, susta
 
 PC-Mate, with the Chinese name “小派” (Xiaopai), is a community collaboration bot built on PowerContext. It answers from community knowledge, connects conversations with GitHub, follows problems to explicit outcomes, and accumulates verified conclusions as reusable memory, experience, and Skills.
 
-PC-Mate runs as an independent Rust application under the repository-root `pc-mate/` directory. At runtime, a supervisor owns intake, intent assessment, problem state, scheduling, and action records; an isolated agent process performs repository work only inside a per-case Git worktree. Feishu is the first interaction channel and GitHub the first code collaboration platform; common interfaces allow additional channels. PowerContext owns knowledge bases, retrieval, evidence, memory, experience, and Skills. This RFC defines the product-level design and its implementation boundary. [Discussion #2922](https://github.com/oceanbase/powercontext/discussions/2922) v3.1 and `pc-mate/README.md` track the current implementation baseline; the documents must not silently drift.
+PC-Mate runs as an independent Rust application under the repository-root `pc-mate/` directory. At runtime, a supervisor owns intake, intent assessment, problem state, scheduling, and action records; an isolated agent process performs repository work only inside a per-case Git worktree. Feishu is the first interaction channel and GitHub the first code collaboration platform; common interfaces allow additional channels. PowerContext owns knowledge bases, retrieval, evidence, memory, experience, and Skills. This RFC defines the product-level design and its implementation boundary. [Discussion #2922](https://github.com/oceanbase/powercontext/discussions/2922) v3.1 and `pc-mate/README.md` on `master` track the current implementation baseline; the documents must not silently drift.
 
 # Motivation
 
@@ -194,11 +194,11 @@ flowchart LR
 
 ### Implementation baseline and scope
 
-This RFC is the product contract: user-visible behavior, boundaries, and acceptance. It is not a module-by-module implementation plan. The current implementation baseline is [Discussion #2922](https://github.com/oceanbase/powercontext/discussions/2922) v3.1 and `pc-mate/README.md`; `pc-mate/docs/rfc-conformance.md` records where the code enforces, does not yet meet, or deliberately narrows one of those documents. When the baseline changes a guarantee stated here, this RFC must be revised in the same change rather than left contradictory.
+This RFC is the product contract: user-visible behavior, boundaries, and acceptance. It is not a module-by-module implementation plan. The current implementation baseline is [Discussion #2922](https://github.com/oceanbase/powercontext/discussions/2922) v3.1 and `pc-mate/README.md` on `master`; `pc-mate/docs/rfc-conformance.md` on `master` records where the code enforces, does not yet meet, or deliberately narrows one of those documents. When the baseline changes a guarantee stated here, this RFC must be revised in the same change rather than left contradictory.
 
 An earlier draft placed PC-Mate under `integrations/pc-mate/` as a Python integration. Discussion #2922 replaced that placement with the repository-root Rust application described here. PC-Mate is not an `integrations/` entry, does not use the Python lifecycle helpers, and owns its own Cargo project. The earlier placement is not retained as a compatibility layer because this design has not shipped.
 
-The current implementation baseline already includes capabilities that earlier drafts treated as future work:
+The implementation boundary already settles the following decisions; the conformance document records which are enforced today and which remain gaps:
 
 | Capability | Current design contract |
 | --- | --- |
@@ -207,7 +207,9 @@ The current implementation baseline already includes capabilities that earlier d
 | Triage vocabulary | `triage.intents` is deployment configuration. Defaults are `bug_report`, `feature_request`, `question`, and `other`. A custom intent without a dedicated workflow uses the `other` path. |
 | Pull-request loop | With `github.pullRequest` enabled and a submitter configured, the controller opens a pull request, invites configured reviewers, polls review feedback, and may start another implementation round. It never merges or approves its own pull request. |
 | Report protocol | A read-only run answers in natural language. A writable implementation reports in `.pc-mate/outcome.json`; the controller validates the file and removes it before committing. |
-| Memory | All retrieval, evidence, lessons, experience, and Skills are read from or written to PowerContext. PC-Mate does not keep a separate lesson store, vector store, or local promotion system. |
+| Memory ownership | Retrieval, evidence, and lessons use PowerContext; the full RFC loop also uses PC for Experience and Skills. PC-Mate does not keep a separate lesson store, vector store, or local promotion system. |
+
+The code currently enforces the supervisor/agent pipeline, per-case worktree isolation, configurable intents, structured outcomes, PowerContext lesson memory, approval-bound GitHub writes, and the pull-request review loop. It does not yet implement every capability in the broader knowledge loop, such as general PC content ingestion, evidence capture after confirmation, or Experience and Skill generation. Those remain product requirements in this RFC, not claims about the current code; `pc-mate/docs/rfc-conformance.md` on `master` is the authoritative gap list.
 
 Discussion #2922 remains the decision log for deployment choices, and `pc-mate/README.md` remains the operator guide. Neither replaces revising this RFC when a product guarantee changes.
 
@@ -264,7 +266,7 @@ Pausing or resolving a problem invalidates old reminders and cancels unnecessary
 
 ## Persistence and recovery
 
-A deployment selects SQLite, embedded SeekDB, or OceanBase in MySQL mode for an independent application database, without accessing PC tables. All three backends provide the same business semantics; storage adapters own connections, DDL, and migrations. The application runs as a single process. Deduplication and recovery rely on durable records and transactions rather than in-memory queues.
+The current implementation uses SQLite under `stateDir` as the recovery source for events, cases, approvals, actions, and audit. It does not access PC tables. The application runs as a single process; deduplication and recovery rely on durable SQLite records and transactions rather than in-memory queues. Readable JSON and Markdown files are inspection mirrors, never recovery authority. The storage boundary stays behind an adapter so a later deployment can replace it without changing domain rules, but no other backend is claimed by the current baseline.
 
 | Record | Purpose |
 | --- | --- |
@@ -291,7 +293,7 @@ Acceptance follows real business workflows. A module's existence or passing simu
 | Experience and Skills | Subsequent problems use reviewed candidates with exact references, actual outcomes, and failure feedback |
 | Interruptions and retries | Redelivery, reordering, restart, and unknown sends do not silently lose follow-up or duplicate public writes |
 | Pause, resolution, and correction | Old reminders expire, corrections are traceable, and outdated conclusions stop being definitive advice |
-| Storage consistency | Each backend passes deduplication, transaction, version-conflict, and recovery checks; the real-platform workflow runs on the selected deployment backend |
+| Storage consistency | SQLite passes deduplication, transaction, version-conflict, and recovery checks; readable mirrors never decide admission or recovery |
 
 Use at least 10 real problems, including at least 3 involving historical knowledge reuse. Record effective response time, resolution time, human interventions, missed follow-ups, incorrect reuse, and call costs, including unresolved samples. Compare redacted cases with and without PC historical knowledge under the same model, tool budget, and current documents. Small samples identify problems rather than establish statistically significant gains.
 
@@ -299,7 +301,7 @@ PC improvement reports retain queries, exact references, expected behavior, and 
 
 # Drawbacks
 
-PC-Mate requires ongoing channel maintenance, reliable scheduling, and knowledge synchronization. Automated publication depends on summary quality, and exceptions still need maintainers. Historical knowledge expires, and three state backends increase validation cost. Model and human capabilities affect outcomes, so neither all benefits nor all failures should be attributed to PC.
+PC-Mate requires ongoing channel maintenance, reliable scheduling, and knowledge synchronization. Public write quality depends on redaction and summary quality, and maintainers still approve every GitHub issue, comment, and label write. Historical knowledge expires, and durable state, action records, and audit increase operational cost. Model and human capabilities affect outcomes, so neither all benefits nor all failures should be attributed to PC.
 
 # Rationale and alternatives
 
@@ -328,7 +330,7 @@ PC-Mate requires ongoing channel maintenance, reliable scheduling, and knowledge
 | Connected groups, repositories, default owners, and notification scope | Community maintainer | Before connecting real platforms |
 | Public knowledge sources, maintainers, and update frequency | Knowledge maintainer | Before first real questions |
 | Redaction rules, evidence retention, and withdrawal handling | Community maintainer | Before material synchronization and public actions |
-| State backend, model budgets, reminder intervals, and limits | Application deployment owner | At deployment |
+| SQLite state location, backup and retention, model budgets, reminder intervals, and limits | Application deployment owner | At deployment |
 | Pull-request submitter and reviewers, review polling, and rework limits | Community maintainer | Before enabling pull-request automation |
 
 These are deployment parameters, not changes to the complete business design. Actual accounts, credentials, and private identifiers belong in deployment configuration.

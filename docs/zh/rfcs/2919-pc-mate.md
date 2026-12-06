@@ -11,7 +11,7 @@ description: "基于 PowerContext 的 Rust 社区机器人：有来源的回答�
 
 PC-Mate，中文名“小派”，是基于 PowerContext 的社区协作机器人。它从社区知识中回答问题，连接群聊与 GitHub，持续跟进到明确结果，再将经过确认的结论积累为可复用记忆、经验和 Skill。
 
-小派位于仓库根目录 `pc-mate/`，作为独立 Rust 应用运行。运行时由 supervisor 负责接收、意图判断、问题状态、调度和动作记录；独立的 agent 进程只在一个按 case 创建的 Git worktree 内执行仓库操作。飞书是首个交互渠道，GitHub 是首个代码协作平台；应用通过统一接口扩展其他渠道。PowerContext 负责知识库、检索、证据、记忆、经验与 Skill。本 RFC 定义产品级设计和实现边界；当前实现基线由 [Discussion #2922](https://github.com/oceanbase/powercontext/discussions/2922) v3.1 与 `pc-mate/README.md` 跟踪，三者不得静默分叉。
+小派位于仓库根目录 `pc-mate/`，作为独立 Rust 应用运行。运行时由 supervisor 负责接收、意图判断、问题状态、调度和动作记录；独立的 agent 进程只在一个按 case 创建的 Git worktree 内执行仓库操作。飞书是首个交互渠道，GitHub 是首个代码协作平台；应用通过统一接口扩展其他渠道。PowerContext 负责知识库、检索、证据、记忆、经验与 Skill。本 RFC 定义产品级设计和实现边界；当前实现基线由 [Discussion #2922](https://github.com/oceanbase/powercontext/discussions/2922) v3.1 与 `master` 分支上的 `pc-mate/README.md` 跟踪，三者不得静默分叉。
 
 # Motivation
 
@@ -194,11 +194,11 @@ flowchart LR
 
 ### 实现基线与范围
 
-本 RFC 是产品契约，定义用户可见行为、边界和验收标准，不是逐模块实现计划。当前实现基线由 [Discussion #2922](https://github.com/oceanbase/powercontext/discussions/2922) v3.1 与 `pc-mate/README.md` 跟踪；`pc-mate/docs/rfc-conformance.md` 记录代码已经强制、尚未满足或明确收窄的事项。实现基线如果改变本 RFC 中的承诺，必须在同一次变更中修订本 RFC，不能保留相互矛盾的描述。
+本 RFC 是产品契约，定义用户可见行为、边界和验收标准，不是逐模块实现计划。当前实现基线由 [Discussion #2922](https://github.com/oceanbase/powercontext/discussions/2922) v3.1 与 `master` 分支上的 `pc-mate/README.md` 跟踪；`master` 分支上的 `pc-mate/docs/rfc-conformance.md` 记录代码已经强制、尚未满足或明确收窄的事项。实现基线如果改变本 RFC 中的承诺，必须在同一次变更中修订本 RFC，不能保留相互矛盾的描述。
 
 早期草案曾把 PC-Mate 放在 `integrations/pc-mate/` 下做成 Python 集成。Discussion #2922 已将该放置方式替换为本 RFC 描述的仓库根目录 Rust 应用。PC-Mate 不是 `integrations/` 条目，不使用 Python 生命周期辅助脚本，拥有独立 Cargo 项目。该设计尚未发布，因此不保留旧放置方式的兼容层。
 
-当前实现基线已经包含早期草案视为后续工作的能力：
+实现边界已经确定以下决策；当前实现是否已经强制，由 conformance 文档逐项记录：
 
 | 能力 | 当前设计契约 |
 | --- | --- |
@@ -207,7 +207,9 @@ flowchart LR
 | 意图词表 | `triage.intents` 属于部署配置，默认值为 `bug_report`、`feature_request`、`question` 和 `other`；没有专用流程的自定义意图走 `other` 路径。 |
 | PR 回路 | 开启 `github.pullRequest` 并配置提交者后，控制器创建 PR、邀请配置的 reviewer、轮询评审反馈，并可再发起实现轮次；它从不合并 PR，也不批准自己的 PR。 |
 | 报告协议 | 只读运行使用自然语言回答；可写实现使用 `.pc-mate/outcome.json` 报告，控制器校验后、提交前删除该文件。 |
-| 记忆 | 检索、证据、经验教训、Experience 与 Skill 全部从 PowerContext 读取或写入；PC-Mate 不另建经验库、向量库或本地晋升系统。 |
+| 记忆归属 | 检索、证据和经验教训使用 PowerContext；完整 RFC 闭环中的 Experience 与 Skill 也使用 PC。PC-Mate 不另建经验库、向量库或本地晋升系统。 |
+
+当前代码已经强制 supervisor/agent 流水线、按 case 的 worktree 隔离、可配置意图、结构化结果、PowerContext 经验教训、审批绑定的 GitHub 写入和 PR 评审回路。更完整知识闭环中的通用 PC 内容摄入、确认后的证据保存、Experience 与 Skill 生成尚未实现。这些是本 RFC 的产品要求，不是对当前代码的声明；`master` 分支上的 `pc-mate/docs/rfc-conformance.md` 是差异的权威清单。
 
 Discussion #2922 仍然是部署决策的记录，`pc-mate/README.md` 仍然是运维指南。产品承诺变化时，两者都不能代替对本 RFC 的修订。
 
@@ -264,7 +266,7 @@ GitHub 摘要先脱敏，再按实际发送内容保存到动作记录。issue�
 
 ## 持久化与故障恢复
 
-应用状态库在部署时选择 SQLite、嵌入式 SeekDB 或 OceanBase（MySQL 模式），使用独立数据库，不读写 PC 的表。三种后端提供同一套业务语义，由存储适配器处理连接、DDL 和迁移。应用按单进程部署，业务去重与恢复依赖持久化记录和事务，不依赖内存队列。
+当前实现使用 `stateDir` 下的 SQLite 作为事件、问题、审批、动作和审计记录的恢复源，不读写 PC 的表。应用按单进程部署，业务去重与恢复依赖 SQLite 持久化记录和事务，不依赖内存队列。可读的 JSON 和 Markdown 文件只是查看镜像，不能作为恢复权威。存储边界保留在适配器之后，后续部署可以在不改业务规则的前提下替换；当前基线不声明其他后端。
 
 | 记录 | 用途 |
 | --- | --- |
@@ -291,7 +293,7 @@ PC 不可用时说明知识检索或保存失败，继续本地跟进；模型�
 | 经验与 Skill | 已审核候选被后续问题使用，保留确切引用、实际结果与失败反馈 |
 | 中断与重试 | 重投、乱序、重启、未知发送结果不会静默丢失跟进或重复公开写入 |
 | 暂停、解决与纠正 | 旧提醒失效，纠正可追溯，过时结论不再作为确定建议 |
-| 存储一致性 | 三种后端分别验证去重、事务、版本冲突和恢复；真实平台闭环使用部署选定的后端 |
+| 存储一致性 | SQLite 验证去重、事务、版本冲突和恢复；可读镜像不能决定接收或恢复 |
 
 选取至少 10 个真实问题，其中至少 3 个涉及历史知识复用。记录有效回应时间、解决耗时、人工介入、漏跟进、错误复用和调用成本，保留未解决样本。对脱敏案例使用相同模型、工具预算与当前文档进行有无 PC 历史知识的对照，小样本用于发现问题，不宣称统计显著收益。
 
@@ -299,7 +301,7 @@ PC 改进项保留查询、精确引用、预期和实际结果：区分未摄�
 
 # Drawbacks
 
-小派需要长期维护渠道适配、可靠调度和知识同步。自动公开操作依赖摘要质量，异常情况仍需要维护者介入。历史知识会过期，三个状态后端也增加验证成本。业务效果受模型和人工处理能力影响，不能把所有收益或失败归因于 PC。
+小派需要长期维护渠道适配、可靠调度和知识同步。公开写入的质量依赖脱敏和摘要质量，而且每个 GitHub issue、评论和 label 写入仍需要维护者批准。历史知识会过期，持久状态、动作记录和审计也增加运维成本。业务效果受模型和人工处理能力影响，不能把所有收益或失败归因于 PC。
 
 # Rationale and alternatives
 
@@ -328,7 +330,7 @@ PC 改进项保留查询、精确引用、预期和实际结果：区分未摄�
 | 接入群、仓库、默认负责人和通知范围 | 社区维护者 | 接入真实平台前 |
 | 公共知识来源、维护人和更新频率 | 知识维护者 | 首次真实问答前 |
 | 脱敏规则、证据保留期限和撤回处理 | 社区维护者 | 开启资料同步与公开操作前 |
-| 状态后端、模型预算、提醒间隔与上限 | 应用部署负责人 | 部署时 |
+| SQLite 状态位置、备份与保留、模型预算、提醒间隔与上限 | 应用部署负责人 | 部署时 |
 | PR 提交者与 reviewer、评审轮询和返工上限 | 社区维护者 | 开启 PR 自动化前 |
 
 这些是具体部署参数，不改变上述完整业务设计。实际账号、凭据和私有标识保存在部署配置中。
