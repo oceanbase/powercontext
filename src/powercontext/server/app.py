@@ -172,6 +172,7 @@ from powercontext.builtin.authz import (
     AuditSearchRequest,
     AuthorizedResourceFilter,
     BindingSearchRequest,
+    CandidateOwnerAttestation,
     CreateBinding,
     GroupRef,
     MemoryEntrySelector,
@@ -6146,8 +6147,13 @@ async def approve_candidate(
     attestation = None if access is None else await access.candidate_owner(request.scope_id, request.candidate_id)
     if access is not None and attestation is None:
         raise AccessUnavailableError("artifact_owner_pending")
+    owner_key = bounded_idempotency_key("candidate-artifact-owner", request.scope_id, request.candidate_id)
+    context = _access_audit_context(APPROVE_CANDIDATE.operation_id)
     try:
-        result = await review.approve(mapping.approve_candidate_request(request))
+        result = await review.approve(
+            mapping.approve_candidate_request(request),
+            **_approval_owner_commit(http_request, attestation, idempotency_key=owner_key, context=context),
+        )
     except CandidateTerminalError:
         current = await review.get(RuntimeGetCandidateRequest(candidate_id=request.candidate_id))
         if current.status.value != "approved" or current.version != request.expected_version:
@@ -6157,27 +6163,52 @@ async def approve_candidate(
         artifact = result.result_artifact
         if artifact is None:
             raise AccessUnavailableError("artifact_owner_pending")
-        try:
-            await access.establish_artifact_owner(
-                ResourceRef.artifact(
-                    request.scope_id,
-                    family=artifact.family,
-                    artifact_id=artifact.artifact_id,
-                ),
-                attestation.proposed_owner,
-                idempotency_key=bounded_idempotency_key(
-                    "candidate-artifact-owner", request.scope_id, request.candidate_id
-                ),
-                context=_access_audit_context(APPROVE_CANDIDATE.operation_id),
-            )
-        except AccessConflictError:
-            # Ownership migration may already have recorded this owner under its own idempotency key.
-            existing = await access.artifact_owner(
-                ResourceRef.artifact(request.scope_id, family=artifact.family, artifact_id=artifact.artifact_id)
-            )
-            if existing is None or existing.owner != attestation.proposed_owner:
-                raise
+        resource = ResourceRef.artifact(request.scope_id, family=artifact.family, artifact_id=artifact.artifact_id)
+        # Deliver the owner staged with this approval, including one staged by an earlier attempt.
+        await flush_owner_writes(artifact=resource)
+        existing = await access.artifact_owner(resource)
+        if existing is None or existing.owner != attestation.proposed_owner:
+            # The approval committed without its owner: owner writes could not join its transaction.
+            try:
+                await access.establish_artifact_owner(
+                    resource,
+                    attestation.proposed_owner,
+                    idempotency_key=owner_key,
+                    context=context,
+                )
+            except AccessConflictError:
+                # Ownership migration may already have recorded this owner under its own idempotency key.
+                existing = await access.artifact_owner(resource)
+                if existing is None or existing.owner != attestation.proposed_owner:
+                    raise
     return await _candidate_response(http_request, request.scope_id, result)
+
+
+def _approval_owner_commit(
+    request: Request,
+    attestation: CandidateOwnerAttestation | None,
+    *,
+    idempotency_key: str,
+    context: AccessAuditContext,
+) -> dict[str, Any]:
+    """Commit a new result Artifact's owner or recovery intent with the approval so migration cannot claim it."""
+    access = _transactional_owner_access(request)
+    if access is None or attestation is None or attestation.target is not None:
+        return {}
+    scope_id, owner = attestation.scope_id, attestation.proposed_owner
+
+    async def on_commit(connection, candidate):
+        artifact = candidate.result_artifact
+        if artifact is None:
+            raise AccessUnavailableError("artifact_owner_pending")
+        await owner_write_access(access, connection).establish_artifact_owner(
+            ResourceRef.artifact(scope_id, family=artifact.family, artifact_id=artifact.artifact_id),
+            owner,
+            idempotency_key=idempotency_key,
+            context=context,
+        )
+
+    return {"on_commit": on_commit}
 
 
 async def reject_candidate(
