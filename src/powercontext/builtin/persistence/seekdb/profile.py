@@ -20,10 +20,12 @@ import asyncio
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager, suppress
 from importlib import import_module
+from importlib.metadata import version
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Literal, Protocol, TypeVar, cast
 
+from packaging.version import Version
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pyobvector import AsyncOceanBaseDialect
 from sqlalchemy import Table
@@ -203,9 +205,16 @@ class SeekDBProfile:
             instance.close()
 
 
+def _storage_formats(path: Path) -> tuple[bool, bool]:
+    return (
+        (path / "etc/seekdb.data_version.bin").is_file() and (path / "store/sstable/meta.db").is_file(),
+        (path / "store/local/data").is_file() and (path / "store/sstable/block_file").is_file(),
+    )
+
+
 def has_native_storage(path: Path) -> bool:
     """Recognize the native storage markers used for seekdb reopen and maintenance."""
-    return (path / "etc" / "seekdb.data_version.bin").is_file() and (path / "store" / "sstable" / "meta.db").is_file()
+    return any(_storage_formats(path))
 
 
 def _require_existing_storage(path: Path) -> None:
@@ -231,6 +240,15 @@ def _load_binding() -> ModuleType:
 
 
 async def _open_instance(module: ModuleType, path: Path) -> _SeekDBInstance:
+    legacy, local_store = _storage_formats(path)
+    if legacy or local_store:
+        # Both engines can write files before rejecting an incompatible directory.
+        uses_local_store = Version(version("pylibseekdb")) >= Version("1.4.1")
+        if (legacy and uses_local_store) or (local_store and not uses_local_store):
+            raise SeekDBInspectionError(  # noqa: TRY003
+                "The seekdb storage format does not match the installed engine. "
+                "Use the matching engine and a logical export/import to a new directory when changing formats."
+            )
     open_task = asyncio.create_task(cast(Any, module).aopen(str(path)))
     try:
         return cast(_SeekDBInstance, await asyncio.shield(open_task))

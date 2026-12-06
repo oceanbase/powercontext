@@ -231,7 +231,7 @@ export class PreflightService implements PreflightGate {
       confirmedOriginal: record.confirmedOriginal || input.confirmOriginal, nextAction: undefined, code: undefined })
     return this.run(context, updated, async (call, set) => {
       if (installing) {
-        await this.options.authority.verifySource(call, record.source, true)
+        await this.options.authority.verifySource(call, record.source, !updated.confirmedOriginal)
         const result = await this.waitForInstall(call, adapter, record)
         if (call.signal.aborted) {
           const current = this.read(context, id, sessionId)
@@ -278,9 +278,16 @@ export class PreflightService implements PreflightGate {
 
   /** Fence the assembly's async Server lookup between gate admission and dispatch. */
   preparationInstallGuard(context: CallContext, binding: VerifiedPreflight): () => void {
-    const record = this.read(context, binding.preflightId, binding.source.sessionId)
-    if (record.state !== 'ready' || record.revision !== binding.revision) throw new HandoffError('stale_preflight')
-    return this.installGuard(record)
+    const checkPreflight = () => {
+      const record = this.read(context, binding.preflightId, binding.source.sessionId)
+      if (record.state !== 'ready' || record.revision !== binding.revision) throw new HandoffError('stale_preflight')
+      return record
+    }
+    const assertInstaller = this.installGuard(checkPreflight())
+    return () => {
+      checkPreflight()
+      assertInstaller()
+    }
   }
 
   private installGuard(record: PreflightRecord): () => void {

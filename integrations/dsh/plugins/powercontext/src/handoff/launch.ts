@@ -192,15 +192,16 @@ export class LaunchService {
       state: 'requested', createdAt, updatedAt: createdAt }
     try {
       signal.throwIfAborted()
-      const { adapter, target, assertCurrent } = await this.options.preflight.validateForLaunch(call, bundle.binding)
+      const { adapter, target } = await this.options.preflight.validateForLaunch(call, bundle.binding)
       if (!packageExists(bundle) || !await adapter.canReadPackage(target, bundle, signal)) {
         throw new HandoffError('not_ready')
       }
       const current = await this.options.delivery.getForLaunch(call, deliveryId)
       if (!isDeepStrictEqual(current, bundle)) throw new HandoffError('binding_mismatch')
       if (!packageExists(bundle)) throw new HandoffError('not_ready')
-      assertCurrent()
-      const launch = this.options.plan(adapter.id, bundle.binding.effectiveCwd, adapter.launchIntent(target, bundle))
+      const revalidated = await this.options.preflight.validateForLaunch(call, bundle.binding)
+      revalidated.assertCurrent()
+      const launch = this.options.plan(revalidated.adapter.id, bundle.binding.effectiveCwd, revalidated.adapter.launchIntent(revalidated.target, bundle))
       signal.throwIfAborted()
       this.options.requireLocal()
       record.attempts.push(attempt)

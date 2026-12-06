@@ -36,7 +36,7 @@ make ci-runners-check
 
 ## Entry points and admission
 
-Ordinary PRs targeting `master` and pushes to `master` start only `Main`. Its `CI preflight` job checks out the repository once and runs scope selection, license validation, quality checks and API-contract validation as separate steps on one runner. It then calls existing reusable workflows with the complete change scope. Called workflows reuse this selection without allocating another detector runner; directly invoked manual workflows retain their own scope detection. The Desktop `codex/desktop-preview` branch and workflow-specific manual diagnostics retain independent entry points.
+Ordinary PRs targeting `master` and pushes to `master` start only `Main`. Its `CI preflight` job checks out the repository once and runs scope selection, license validation, upgrade policy and persistence digest validation, remaining quality checks and API-contract validation as separate steps on one runner. It then calls existing reusable workflows with the complete change scope. Called workflows reuse this selection without allocating another detector runner; directly invoked manual workflows retain their own scope detection. The Desktop `codex/desktop-preview` branch and workflow-specific manual diagnostics retain independent entry points.
 
 Preflight and Docker image builds keep the complete commit/tag history with a blobless checkout: current files are materialized, while historical file contents are fetched when a check needs them. A failed historical dependency read selects the full allowed CI scope; it must not be treated as an empty dependency declaration. Migration baseline reads still fail if their required content cannot be retrieved. Dependency caches do not themselves cache Git's history transfer.
 
@@ -54,7 +54,7 @@ flowchart TD
   U --> R
 ```
 
-Preflight failure prevents downstream tests and heavy work from starting. Python-test failure prevents dependent backend, upgrade, platform and host acceptance from expanding. Website and documentation checks can run alongside Python tests after preflight succeeds. Skipping downstream work never turns the original failure green. Grouping the four preflight checks in one job removes two runner allocations per ordinary validation run and avoids a separate runner wait between license and quality checks; each check retains its own step result and logs.
+Preflight failure prevents downstream tests and heavy work from starting. Python-test failure prevents dependent backend, upgrade, platform and host acceptance from expanding. Website and documentation checks can run alongside Python tests after preflight succeeds. Skipping downstream work never turns the original failure green. Grouping the preflight checks in one job removes two runner allocations per ordinary validation run and avoids a separate runner wait between license and quality checks; each check retains its own step result and logs.
 
 Draft PRs allocate no automatic CI runners. Marking a PR ready validates its complete diff; conversion back to draft cancels the old run. Only the latest automatic run survives for each PR. Schedule, push and manual entry points use separate concurrency groups so diagnostics do not cancel trunk or daily validation. These groups replace obsolete work for the same change; they are not cross-PR resource queues.
 
@@ -290,7 +290,7 @@ See GitHub's [concurrency semantics](https://docs.github.com/en/actions/how-tos/
 
 `CI result` depends on every Main root job. Any failure or cancellation blocks it. Root jobs required by selected scopes must succeed: unexpected skipping or missing results also block. Only jobs excluded by scope or by the database execution schedule may skip. A skipped nightly native prerequisite still fails the gate.
 
-`Upgrade release gate` accepts skipped acceptance only after successful preflight explicitly excludes upgrades. Selected acceptance must succeed: SQLite on PRs/pushes, the full matrix nightly. Cancelled runs allocate no new summary-gate runners; necessary in-job cleanup and diagnostics retain `always()`. Publication still checks the complete upgrade matrix and evidence files independently of path selection.
+`Upgrade release gate` runs after successful preflight. It accepts skipped acceptance only when scope selection explicitly excludes upgrades. Selected acceptance must succeed: SQLite on PRs/pushes, the full matrix nightly. Cancelled runs allocate no new summary-gate runners; necessary in-job cleanup and diagnostics retain `always()`. Publication still checks the complete upgrade matrix and evidence files independently of path selection.
 
 The upgrade evidence collector runs after ordinary case failures so missing or failed evidence cannot pass; it stops on workflow cancellation. Harness acceptance explicitly checks successful validation with a cancellation-aware condition, so skipping the redundant child scope detector cannot silently skip its SQLite/OceanBase matrix.
 
@@ -311,6 +311,8 @@ Operational sequence:
 2. For summary jobs remaining after cancellation, confirm the parent run and current PR head before removing the old run. The new cancellation predicates prevent recurrence.
 3. Separate queued from running jobs, and resource requests from actual usage. Inspect internal Pod pending reasons, node capacity and scaling failures; inspect organization capacity and budgets for hosted jobs. A smaller matrix cannot replace capacity troubleshooting.
 4. Locate time spent in dependency downloads, process/service startup or tests. Retain logs, browser traces and screenshots, and first reproduce Linux failures in an internal Pod or VM with aligned versions and runtime settings. Repeated external reruns hoping for green are not a diagnosis. Adjust a timeout only when measured behavior supports the new budget; preserve behavioral assertions and fix deterministic defects before rerunning.
+
+When `pytest_ci_diagnostics` is enabled, failed setup, call and teardown reports include phase wall time, process CPU time and generation-2 GC intervals with thread CPU time and collection counts. These scalar records are retained in `failures.jsonl`; passing phases do not produce additional event output. The observer does not change GC thresholds, scheduling or deadlines. A long pause is evidence to correlate with the failed operation, not proof that GC caused the failure. Dashboard processing-fragment warnings separately identify an expired read deadline, an API read error or another `TimeoutError`.
 
 Observe at least one full working day and one daily full validation after rollout. Track ready-PR to basic-check completion, selected jobs' queue p50/p95, actual runner minutes, consumed minutes of cancelled jobs, OS usage and failure/rerun rate. Suggested targets are basic-check p95 under five minutes and ordinary PR test-start queue p95 under ten minutes. These require capacity and runtime measurements; they are not guarantees from a code change.
 

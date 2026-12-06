@@ -44,6 +44,8 @@ import { SettingsPage } from "./SettingsPage";
 import {
   loadDesktopPreferences,
   saveDesktopPreferences,
+  supportsNativeDesktopPreferences,
+  useServiceNotifications,
   type DesktopPreferences,
 } from "./desktop-preferences";
 import { ServiceAgentWorkspace } from "./ServiceAgentWorkspace";
@@ -311,6 +313,12 @@ export function App() {
     (p) => p.id === displayedDesktop.active?.connectionId,
   );
   const activeReport = activeCheckReport(displayedDesktop);
+  const systemNotifications = useServiceNotifications(
+    supportsNativeDesktopPreferences() && !previewMode
+      ? displayedDesktop?.active?.generation
+      : undefined,
+    language,
+  );
   const heading = useRef<HTMLHeadingElement>(null);
   const localServerHeading = useRef<HTMLHeadingElement>(null);
   const settingsSection = useRef<"local-server" | undefined>(undefined);
@@ -791,6 +799,7 @@ export function App() {
             <SettingsPage
               preferences={preferences}
               onPreferenceChange={updatePreference}
+              systemNotifications={systemNotifications}
               zoomFailed={zoomFailed}
               preview={previewMode}
             />

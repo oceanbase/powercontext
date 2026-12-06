@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
 use crate::config::{GithubConfig, GithubWriteMode, Settings};
-use crate::model::{is_human_login, short_hash, Trigger};
+use crate::domain::{is_human_login, short_hash, InboundEvent};
 use crate::util::{parse_time, truncate_chars};
 
 #[derive(Clone)]
@@ -56,7 +56,7 @@ struct CachedToken {
 
 #[derive(Debug, Clone)]
 pub struct GithubPoll {
-    pub triggers: Vec<Trigger>,
+    pub triggers: Vec<InboundEvent>,
     pub own_login: String,
     pub cursors: BTreeMap<u64, CommentCursor>,
 }
@@ -67,6 +67,78 @@ pub enum WriteOutcome {
     Sent { remote_id: Option<String> },
     Failed { error: String },
     Unknown { error: String },
+}
+
+/// A pull request the installation opened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenedPullRequest {
+    /// The number GitHub gave the pull request.
+    pub number: u64,
+    /// Where the pull request lives.
+    pub url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PullRequestReview {
+    Pending {
+        head: String,
+    },
+    Approved {
+        head: String,
+        notes: Vec<String>,
+    },
+    ChangesRequested {
+        head: String,
+        findings: Vec<String>,
+    },
+    CommunityFeedback {
+        head: String,
+        findings: Vec<String>,
+        otherwise: Box<PullRequestReview>,
+    },
+    Closed,
+    Merged,
+}
+
+#[derive(Debug, Deserialize)]
+struct PullRequestPayload {
+    number: u64,
+    #[serde(default)]
+    html_url: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ReviewPayload {
+    id: u64,
+    user: Option<User>,
+    state: String,
+    body: Option<String>,
+    commit_id: Option<String>,
+    submitted_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ReviewCommentPayload {
+    id: Option<u64>,
+    node_id: Option<String>,
+    in_reply_to_id: Option<u64>,
+    pull_request_review_id: Option<u64>,
+    body: Option<String>,
+    path: Option<String>,
+    line: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct PullRequestReviewPayload {
+    state: String,
+    merged: bool,
+    head: PullRequestHead,
+    user: User,
+}
+
+#[derive(Deserialize)]
+struct PullRequestHead {
+    sha: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -167,7 +239,7 @@ fn trigger_from_issue(
     ignored: &BTreeSet<String>,
     allowed: &BTreeSet<String>,
     own_login: &str,
-) -> Option<Trigger> {
+) -> Option<InboundEvent> {
     if !issue_is_eligible(issue, ignored, allowed, own_login) {
         return None;
     }
@@ -233,7 +305,7 @@ fn trigger_from_issue(
         },
         |comment| comment.created_at.clone(),
     );
-    Some(Trigger::github(
+    Some(InboundEvent::github(
         repository,
         issue.number,
         &issue.title,
@@ -518,18 +590,394 @@ impl GithubSource {
         classify_write(response, "add labels").await
     }
 
-    async fn get_json<T: for<'de> Deserialize<'de>>(&self, path: &str) -> Result<T> {
-        if let Some(until) = *self.read_after.lock().await {
-            anyhow::ensure!(Utc::now() >= until, "GitHub read budget resets at {until}");
+    /// Open a pull request for a branch that is already on the remote.
+    ///
+    /// The token is the submitter's own when the operator named one, and the installation
+    /// token otherwise; either way the pull request carries the identity of that token.
+    pub async fn create_pull_request(
+        &self,
+        head: &str,
+        base: &str,
+        title: &str,
+        body: &str,
+    ) -> Result<OpenedPullRequest> {
+        let token = self.pull_request_token().await?;
+        let repository = self.config.repository.trim();
+        let response = self
+            .client
+            .post(format!("{}/repos/{repository}/pulls", self.api_base))
+            .bearer_auth(token)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .json(&serde_json::json!({
+                "title": truncate_chars(title.trim(), 120),
+                "head": head,
+                "base": base,
+                "body": body,
+            }))
+            .send()
+            .await
+            .context("create pull request")?;
+        let status = response.status();
+        let text = response.text().await.unwrap_or_default();
+        if !status.is_success() {
+            bail!(
+                "creating the pull request returned {}: {}",
+                status.as_u16(),
+                text.chars().take(512).collect::<String>()
+            );
         }
+        let payload: PullRequestPayload =
+            serde_json::from_str(&text).context("parse pull request response")?;
+        Ok(OpenedPullRequest {
+            number: payload.number,
+            url: payload.html_url.unwrap_or_default(),
+        })
+    }
+
+    /// Ask an account to review the pull request.
+    ///
+    /// GitHub does not accept a review request from the author of the pull request, so the
+    /// account asked here has to be another one.
+    pub async fn request_reviewers(&self, number: u64, reviewers: &[String]) -> Result<()> {
+        if reviewers.is_empty() {
+            return Ok(());
+        }
+        let token = self.pull_request_token().await?;
+        let repository = self.config.repository.trim();
+        let response = self
+            .client
+            .post(format!(
+                "{}/repos/{repository}/pulls/{number}/requested_reviewers",
+                self.api_base
+            ))
+            .bearer_auth(token)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .json(&serde_json::json!({
+                "reviewers": reviewers,
+                "team_reviewers": [],
+            }))
+            .send()
+            .await
+            .context("request reviewers")?;
+        let status = response.status();
+        let text = response.text().await.unwrap_or_default();
+        if !status.is_success() {
+            bail!(
+                "requesting the review returned {}: {}",
+                status.as_u16(),
+                text.chars().take(512).collect::<String>()
+            );
+        }
+        Ok(())
+    }
+
+    /// Collect effective reviews for the current pull request head.
+    pub async fn pull_request_review(
+        &self,
+        number: u64,
+        reviewers: &[String],
+    ) -> Result<PullRequestReview> {
+        let repository = self.config.repository.trim();
+        let endpoint = format!("/repos/{repository}/pulls/{number}");
+        let pull_request: PullRequestReviewPayload = self
+            .get_pull_request_json(&endpoint)
+            .await
+            .with_context(|| format!("read pull request #{number}"))?;
+        if pull_request.merged {
+            return Ok(PullRequestReview::Merged);
+        }
+        if pull_request.state == "closed" {
+            return Ok(PullRequestReview::Closed);
+        }
+        let reviews: Vec<ReviewPayload> = self
+            .pull_request_pages(&format!("{endpoint}/reviews"))
+            .await
+            .with_context(|| format!("read the reviews of pull request #{number}"))?;
+        let head = pull_request.head.sha;
+        let current = current_reviews(&reviews, &pull_request.user.login, &head);
+        let feedback: Vec<_> = current
+            .iter()
+            .copied()
+            .filter(|review| matches!(review.state.as_str(), "CHANGES_REQUESTED" | "COMMENTED"))
+            .collect();
+        let approvals: BTreeSet<String> = current
+            .iter()
+            .filter(|review| review.state == "APPROVED")
+            .filter_map(|review| {
+                review
+                    .user
+                    .as_ref()
+                    .map(|user| user.login.to_ascii_lowercase())
+            })
+            .collect();
+        let approved = !approvals.is_empty()
+            && reviewers
+                .iter()
+                .all(|login| approvals.contains(&login.trim().to_ascii_lowercase()));
+        if !feedback.is_empty() || approved {
+            let comments: Vec<ReviewCommentPayload> = self
+                .pull_request_pages(&format!("{endpoint}/comments"))
+                .await
+                .with_context(|| format!("read the review comments of pull request #{number}"))?;
+            let active_reviews: BTreeSet<_> = current.iter().map(|review| review.id).collect();
+            let resolved_roots: BTreeSet<_> = if comments.iter().any(|comment| {
+                comment.node_id.is_some()
+                    && comment
+                        .pull_request_review_id
+                        .is_some_and(|id| active_reviews.contains(&id))
+            }) {
+                let resolved = self.resolved_review_threads(number).await?;
+                comments
+                    .iter()
+                    .filter(|comment| {
+                        comment
+                            .node_id
+                            .as_ref()
+                            .is_some_and(|id| resolved.contains(id))
+                    })
+                    .filter_map(|comment| comment.id)
+                    .collect()
+            } else {
+                BTreeSet::new()
+            };
+            let mut comments_by_review = BTreeMap::<u64, Vec<_>>::new();
+            for comment in comments {
+                if comment
+                    .in_reply_to_id
+                    .or(comment.id)
+                    .is_some_and(|id| resolved_roots.contains(&id))
+                {
+                    continue;
+                }
+                if let Some(id) = comment.pull_request_review_id {
+                    comments_by_review.entry(id).or_default().push(comment);
+                }
+            }
+            let mut invited_findings = Vec::new();
+            let mut community_findings = Vec::new();
+            let mut invited_change_request = false;
+            for review in feedback {
+                let invited = review.user.as_ref().is_some_and(|author| {
+                    reviewers
+                        .iter()
+                        .any(|login| login.trim().eq_ignore_ascii_case(&author.login))
+                });
+                let findings = review_findings(
+                    review,
+                    comments_by_review
+                        .get(&review.id)
+                        .map_or(&[], Vec::as_slice),
+                );
+                if invited {
+                    invited_change_request |= review.state == "CHANGES_REQUESTED";
+                    invited_findings.extend(findings);
+                } else {
+                    community_findings.extend(findings);
+                }
+            }
+            let otherwise = if invited_change_request || !invited_findings.is_empty() {
+                PullRequestReview::ChangesRequested {
+                    head: head.clone(),
+                    findings: invited_findings,
+                }
+            } else if approved {
+                let notes = current
+                    .iter()
+                    .filter(|review| review.state == "APPROVED")
+                    .filter_map(|review| comments_by_review.get(&review.id))
+                    .flatten()
+                    .filter_map(format_review_comment)
+                    .collect();
+                PullRequestReview::Approved {
+                    head: head.clone(),
+                    notes,
+                }
+            } else {
+                PullRequestReview::Pending { head: head.clone() }
+            };
+            if community_findings.is_empty() {
+                return Ok(otherwise);
+            }
+            return Ok(PullRequestReview::CommunityFeedback {
+                head,
+                findings: community_findings,
+                otherwise: Box::new(otherwise),
+            });
+        }
+        Ok(PullRequestReview::Pending { head })
+    }
+
+    async fn pull_request_pages<T: for<'de> Deserialize<'de>>(
+        &self,
+        endpoint: &str,
+    ) -> Result<Vec<T>> {
+        let mut items = Vec::new();
+        for page in 1.. {
+            let batch: Vec<T> = self
+                .get_pull_request_json(&format!("{endpoint}?per_page=100&page={page}"))
+                .await?;
+            let last_page = batch.len() < 100;
+            items.extend(batch);
+            if last_page {
+                break;
+            }
+        }
+        Ok(items)
+    }
+
+    async fn resolved_review_threads(&self, number: u64) -> Result<BTreeSet<String>> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct PageInfo {
+            has_next_page: bool,
+            end_cursor: Option<String>,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Thread {
+            is_resolved: bool,
+            comments: Nodes<CommentId>,
+        }
+        #[derive(Deserialize)]
+        struct CommentId {
+            id: String,
+        }
+        #[derive(Deserialize)]
+        struct Nodes<T> {
+            nodes: Vec<T>,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Threads {
+            nodes: Vec<Thread>,
+            page_info: PageInfo,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct PullRequest {
+            review_threads: Threads,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Repository {
+            pull_request: PullRequest,
+        }
+        #[derive(Deserialize)]
+        struct Data {
+            repository: Repository,
+        }
+        #[derive(Deserialize)]
+        struct Response {
+            data: Option<Data>,
+            #[serde(default)]
+            errors: Vec<serde_json::Value>,
+        }
+        let (owner, name) = self
+            .config
+            .repository
+            .trim()
+            .split_once('/')
+            .context("GitHub repository must be owner/name")?;
+        let token = self.pull_request_token().await?;
+        let mut cursor = None;
+        let mut resolved = BTreeSet::new();
+        loop {
+            let request = self.client
+                .post(format!("{}/graphql", self.api_base))
+                .bearer_auth(&token)
+                .json(&serde_json::json!({
+                    "query": "query($owner:String!,$name:String!,$number:Int!,$cursor:String) { repository(owner:$owner,name:$name) { pullRequest(number:$number) { reviewThreads(first:100,after:$cursor) { nodes { isResolved comments(first:1) { nodes { id } } } pageInfo { hasNextPage endCursor } } } } }",
+                    "variables": {"owner":owner,"name":name,"number":number,"cursor":cursor},
+                }));
+            let response: Response = self.read_response(request).await?;
+            anyhow::ensure!(
+                response.errors.is_empty(),
+                "GitHub could not read PR #{number} review threads"
+            );
+            let page = response
+                .data
+                .context("missing GitHub review threads")?
+                .repository
+                .pull_request
+                .review_threads;
+            for thread in page.nodes.into_iter().filter(|thread| thread.is_resolved) {
+                resolved.extend(thread.comments.nodes.into_iter().map(|comment| comment.id));
+            }
+            if !page.page_info.has_next_page {
+                return Ok(resolved);
+            }
+            let next = page
+                .page_info
+                .end_cursor
+                .context("missing review thread cursor")?;
+            anyhow::ensure!(
+                cursor.as_ref() != Some(&next),
+                "repeated review thread cursor"
+            );
+            cursor = Some(next);
+        }
+    }
+
+    /// The branch a pull request is opened against.
+    pub async fn default_branch(&self) -> Result<String> {
+        #[derive(Deserialize)]
+        struct RepositoryPayload {
+            default_branch: String,
+        }
+        let repository = self.config.repository.trim();
+        let payload: RepositoryPayload = self
+            .get_pull_request_json(&format!("/repos/{repository}"))
+            .await
+            .with_context(|| format!("read the default branch of {repository}"))?;
+        Ok(payload.default_branch)
+    }
+
+    /// The token a pull request is written with.
+    ///
+    /// The submitter's own token when the operator named one, and the installation token
+    /// otherwise. The installation token speaks for the App bot, so the pull request is the
+    /// bot's; a token of its own lets the pull request be the submitter's.
+    async fn pull_request_token(&self) -> Result<String> {
+        if let Some(token) = self.config.pull_request.submitter_token()? {
+            return Ok(token);
+        }
+        self.write_token().await
+    }
+
+    async fn get_json<T: for<'de> Deserialize<'de>>(&self, path: &str) -> Result<T> {
+        self.read_json(path).await
+    }
+
+    async fn get_pull_request_json<T: for<'de> Deserialize<'de>>(&self, path: &str) -> Result<T> {
+        self.read_json(path).await
+    }
+
+    async fn read_json<T: for<'de> Deserialize<'de>>(&self, path: &str) -> Result<T> {
         let mut request = self
             .client
             .get(format!("{}{path}", self.api_base))
             .header("Accept", "application/vnd.github+json")
             .header("X-GitHub-Api-Version", "2022-11-28");
-        if matches!(self.config.write_mode, GithubWriteMode::Approved) {
+        // The token the operator named reads everything this installation reads from GitHub:
+        // the issues it polls and the pull request it watches. An anonymous read is limited to
+        // 60 requests an hour, which a poll every minute reaches on its own.
+        if let Some(token) = self.config.pull_request.submitter_token()? {
+            request = request.bearer_auth(token);
+        } else if matches!(self.config.write_mode, GithubWriteMode::Approved) {
             let token = self.installation_token().await?;
             request = request.bearer_auth(token);
+        }
+        self.read_response(request).await
+    }
+
+    async fn read_response<T: for<'de> Deserialize<'de>>(
+        &self,
+        request: reqwest::RequestBuilder,
+    ) -> Result<T> {
+        if let Some(until) = *self.read_after.lock().await {
+            anyhow::ensure!(Utc::now() >= until, "GitHub read budget resets at {until}");
         }
         let response = request.send().await.context("send GitHub read request")?;
         let status = response.status();
@@ -659,6 +1107,19 @@ impl GithubSource {
             parsed.repositories = inventory.repositories;
         }
         validate_installation(&parsed, self.config.repository.trim(), Utc::now())?;
+        if self.config.pull_request.enabled
+            && self
+                .config
+                .pull_request
+                .submitter_token_env
+                .trim()
+                .is_empty()
+        {
+            anyhow::ensure!(
+                parsed.permissions.get("pull_requests").map(String::as_str) == Some("write"),
+                "the installation token must have pull_requests: write to open a pull request"
+            );
+        }
         let expires_at = parsed.expires_at;
         let cached = CachedToken {
             value: parsed.token.clone(),
@@ -683,7 +1144,7 @@ fn validate_installation(
         bail!("installation token lifetime exceeds one hour");
     }
     for permission in token.permissions.keys() {
-        if !matches!(permission.as_str(), "issues" | "metadata") {
+        if !matches!(permission.as_str(), "issues" | "metadata" | "pull_requests") {
             bail!("installation token has unexpected permission {permission:?}");
         }
     }
@@ -706,6 +1167,66 @@ fn validate_installation(
         );
     }
     Ok(())
+}
+
+fn current_reviews<'a>(
+    reviews: &'a [ReviewPayload],
+    submitter: &str,
+    head: &str,
+) -> Vec<&'a ReviewPayload> {
+    let mut submitted: Vec<_> = reviews
+        .iter()
+        .filter_map(|review| {
+            let user = review.user.as_ref()?;
+            (review.submitted_at.is_some()
+                && review.commit_id.as_deref() == Some(head)
+                && !user.login.eq_ignore_ascii_case(submitter))
+            .then_some((user.login.to_ascii_lowercase(), review))
+        })
+        .collect();
+    submitted.sort_unstable_by_key(|(_, review)| (review.submitted_at, review.id));
+
+    let mut by_reviewer = BTreeMap::<_, Vec<&ReviewPayload>>::new();
+    for (login, review) in submitted {
+        let current = by_reviewer.entry(login).or_default();
+        match review.state.as_str() {
+            "APPROVED" | "DISMISSED" => current.clear(),
+            "CHANGES_REQUESTED" => current.retain(|previous| previous.state == "COMMENTED"),
+            "COMMENTED" => {}
+            _ => continue,
+        }
+        if review.state != "DISMISSED" {
+            current.push(review);
+        }
+    }
+    let mut current: Vec<_> = by_reviewer.into_values().flatten().collect();
+    current.sort_unstable_by_key(|review| (review.submitted_at, review.id));
+    current
+}
+
+fn review_findings(review: &ReviewPayload, comments: &[ReviewCommentPayload]) -> Vec<String> {
+    let mut findings: Vec<String> = review
+        .body
+        .as_deref()
+        .map(str::trim)
+        .filter(|body| review.state == "CHANGES_REQUESTED" && !body.is_empty())
+        .map(str::to_string)
+        .into_iter()
+        .collect();
+    findings.extend(comments.iter().filter_map(format_review_comment));
+    findings
+}
+
+fn format_review_comment(comment: &ReviewCommentPayload) -> Option<String> {
+    let body = comment.body.as_deref()?.trim();
+    if body.is_empty() {
+        return None;
+    }
+    Some(match (comment.path.as_deref(), comment.line) {
+        (Some(path), Some(line)) => format!("{path}:{line}: {body}"),
+        (Some(path), None) => format!("{path}: {body}"),
+        (None, _) => body.to_string(),
+    })
 }
 
 async fn classify_write(
@@ -849,7 +1370,7 @@ mod tests {
         assert_eq!(
             next.triggers
                 .iter()
-                .map(Trigger::command_text)
+                .map(InboundEvent::command_text)
                 .collect::<Vec<_>>(),
             ["confirm-resolved", "follow-up"]
         );
@@ -991,8 +1512,8 @@ mod tests {
         assert_eq!(trigger.message.as_deref(), Some("确认写入 act_1 deadbeef"));
         assert_eq!(trigger.command_text(), "确认写入 act_1 deadbeef");
         // The assembled context still buries the command under a `Latest comment by` header.
-        assert!(crate::outbox::parse_approval(&trigger.text).is_none());
-        let approval = crate::outbox::parse_approval(trigger.command_text()).unwrap();
+        assert!(crate::approvals::parse_approval(&trigger.text).is_none());
+        let approval = crate::approvals::parse_approval(trigger.command_text()).unwrap();
         assert_eq!(approval.action_id, "act_1");
     }
 
@@ -1020,5 +1541,371 @@ mod tests {
             .is_none(),
             "a bot comment must not become a maintainer-authored command"
         );
+    }
+    fn review(id: u64, login: &str, state: &str, head: &str, submitted_at: &str) -> ReviewPayload {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "user": {"login": login},
+            "state": state,
+            "commit_id": head,
+            "submitted_at": submitted_at,
+            "body": "Fix startup"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_current_approval_supersedes_an_earlier_change_request_on_the_first_poll() {
+        let reviews = [
+            review(2, "reviewer", "APPROVED", "current", "2026-12-05T01:02:00Z"),
+            review(
+                99,
+                "reviewer",
+                "CHANGES_REQUESTED",
+                "current",
+                "2026-12-05T01:01:00Z",
+            ),
+            review(
+                3,
+                "reviewer",
+                "COMMENTED",
+                "current",
+                "2026-12-05T01:00:00Z",
+            ),
+            review(
+                4,
+                "submitter",
+                "CHANGES_REQUESTED",
+                "current",
+                "2026-12-05T01:04:00Z",
+            ),
+        ];
+
+        let selected = current_reviews(&reviews, "SUBMITTER", "current");
+        assert_eq!(
+            selected.iter().map(|review| review.id).collect::<Vec<_>>(),
+            [2]
+        );
+        assert!(current_reviews(&reviews, "submitter", "next").is_empty());
+    }
+
+    #[test]
+    fn an_effective_change_request_carries_its_body_and_inline_comments() {
+        let reviews = [
+            review(1, "reviewer", "APPROVED", "current", "2026-12-05T01:01:00Z"),
+            review(
+                2,
+                "reviewer",
+                "CHANGES_REQUESTED",
+                "current",
+                "2026-12-05T01:01:00Z",
+            ),
+            review(3, "reviewer", "APPROVED", "old", "2026-12-05T01:03:00Z"),
+        ];
+        let comments = [ReviewCommentPayload {
+            id: None,
+            node_id: None,
+            in_reply_to_id: None,
+            pull_request_review_id: Some(2),
+            body: Some("the flag is read twice".into()),
+            path: Some("src/lib.rs".into()),
+            line: Some(12),
+        }];
+
+        let selected = current_reviews(&reviews, "submitter", "current")[0];
+        assert_eq!(selected.state, "CHANGES_REQUESTED");
+        assert_eq!(
+            review_findings(selected, &comments),
+            ["Fix startup", "src/lib.rs:12: the flag is read twice"]
+        );
+    }
+
+    const OPEN_PULL_REQUEST: &str =
+        r#"{"state":"open","merged":false,"head":{"sha":"current"},"user":{"login":"submitter"}}"#;
+
+    async fn poll_review_fixture(
+        reviewers: &[String],
+        reviews: serde_json::Value,
+        comments: Option<serde_json::Value>,
+        token_env: Option<&str>,
+    ) -> PullRequestReview {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let api_base = format!("http://{}", listener.local_addr().unwrap());
+        let authenticated = token_env.is_some();
+        let mut responses = vec![
+            (
+                "/pulls/7 HTTP/",
+                serde_json::from_str(OPEN_PULL_REQUEST).unwrap(),
+            ),
+            ("/pulls/7/reviews?per_page=100&page=1 HTTP/", reviews),
+        ];
+        if let Some(comments) = comments {
+            let with_threads = comments
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|comment| comment.get("node_id").is_some());
+            responses.push(("/pulls/7/comments?per_page=100&page=1 HTTP/", comments));
+            if with_threads {
+                responses.push(("/graphql HTTP/", serde_json::json!({
+                    "data": {"repository": {"pullRequest": {"reviewThreads": {
+                        "nodes": [{"isResolved": true, "comments": {"nodes": [{"id": "resolved-root"}]}}],
+                        "pageInfo": {"hasNextPage": false, "endCursor": null}
+                    }}}}
+                })));
+            }
+        }
+        let server = std::thread::spawn(move || {
+            for (path, payload) in responses {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut reader = BufReader::new(&socket);
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                assert!(line.contains(path), "{line}");
+                let mut authorized = false;
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                    authorized |= line
+                        .trim()
+                        .eq_ignore_ascii_case("authorization: Bearer test-token");
+                }
+                assert_eq!(authorized, authenticated, "{path}");
+                let body = payload.to_string();
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        let source = GithubSource::new(GithubConfig {
+            api_base,
+            repository: "oceanbase/powercontext".into(),
+            pull_request: crate::config::PullRequestConfig {
+                submitter_token_env: token_env.unwrap_or_default().into(),
+                ..crate::config::PullRequestConfig::default()
+            },
+            ..GithubConfig::default()
+        });
+        let result = source.pull_request_review(7, reviewers).await.unwrap();
+        server.join().unwrap();
+        result
+    }
+
+    #[tokio::test]
+    async fn public_pr_polling_uses_the_submitter_token_with_issue_writes_off() {
+        let token_env = "PC_MATE_TEST_REVIEW_TOKEN";
+        std::env::set_var(token_env, "test-token");
+        let reviews = serde_json::json!([{
+            "id": 1, "user": {"login": "reviewer"}, "state": "APPROVED",
+            "commit_id": "current", "submitted_at": "2026-12-05T01:01:00Z"
+        }]);
+        let result = poll_review_fixture(
+            &["reviewer".into()],
+            reviews,
+            Some(serde_json::json!([])),
+            Some(token_env),
+        )
+        .await;
+        std::env::remove_var(token_env);
+        assert_eq!(
+            result,
+            PullRequestReview::Approved {
+                head: "current".into(),
+                notes: vec![]
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn issue_polling_reads_with_the_submitter_token() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let api_base = format!("http://{}", listener.local_addr().unwrap());
+        let token_env = "PC_MATE_TEST_ISSUE_READ_TOKEN";
+        std::env::set_var(token_env, "test-token");
+        let (done, received) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(&socket);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert!(line.contains("/issues?"), "{line}");
+            let mut authorized = false;
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                    break;
+                }
+                authorized |= line
+                    .trim()
+                    .eq_ignore_ascii_case("authorization: Bearer test-token");
+            }
+            assert!(authorized, "the issue read is authenticated");
+            let body = "[]";
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+            done.send(()).unwrap();
+        });
+        let source = GithubSource::new(GithubConfig {
+            enabled: true,
+            api_base,
+            repository: "oceanbase/powercontext".into(),
+            bot_login: "maintainer[bot]".into(),
+            pull_request: crate::config::PullRequestConfig {
+                submitter_token_env: token_env.into(),
+                ..crate::config::PullRequestConfig::default()
+            },
+            ..GithubConfig::default()
+        });
+        let poll = source.poll().await.unwrap();
+        std::env::remove_var(token_env);
+        assert!(poll.triggers.is_empty());
+        received.recv_timeout(Duration::from_secs(2)).unwrap();
+    }
+
+    #[tokio::test]
+    async fn current_approval_discards_superseded_findings_and_keeps_advisory_comments() {
+        let reviews = serde_json::json!([
+            {"id": 2, "user": {"login": "reviewer"}, "state": "APPROVED",
+             "commit_id": "current", "submitted_at": "2026-12-05T01:02:00Z", "body": "Fixed"},
+            {"id": 1, "user": {"login": "reviewer"}, "state": "CHANGES_REQUESTED",
+             "commit_id": "current", "submitted_at": "2026-12-05T01:01:00Z", "body": "Fix X"}
+        ]);
+        let comments = serde_json::json!([
+            {"pull_request_review_id": 1, "body": "Superseded"},
+            {"pull_request_review_id": 2, "body": "Optional follow-up"}
+        ]);
+        assert_eq!(
+            poll_review_fixture(&["reviewer".into()], reviews, Some(comments), None).await,
+            PullRequestReview::Approved {
+                head: "current".into(),
+                notes: vec!["Optional follow-up".into()]
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn resolved_inline_threads_do_not_block_approval() {
+        let reviews = serde_json::json!([
+            {"id": 1, "user": {"login": "reviewer"}, "state": "APPROVED",
+             "commit_id": "current", "submitted_at": "2026-12-05T01:01:00Z"},
+            {"id": 2, "user": {"login": "outsider"}, "state": "COMMENTED",
+             "commit_id": "current", "submitted_at": "2026-12-05T01:02:00Z"}
+        ]);
+        let comments = serde_json::json!([
+            {"id": 31, "node_id": "resolved-root", "pull_request_review_id": 2, "body": "Already handled"},
+            {"id": 32, "node_id": "resolved-reply", "in_reply_to_id": 31,
+             "pull_request_review_id": 2, "body": "Follow-up on the same thread"}
+        ]);
+        let token_env = "PC_MATE_TEST_RESOLVED_THREAD_TOKEN";
+        std::env::set_var(token_env, "test-token");
+        let result = poll_review_fixture(
+            &["reviewer".into()],
+            reviews,
+            Some(comments),
+            Some(token_env),
+        )
+        .await;
+        std::env::remove_var(token_env);
+        assert_eq!(
+            result,
+            PullRequestReview::Approved {
+                head: "current".into(),
+                notes: vec![]
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn feedback_from_uninvited_reviewers_is_returned_for_verification() {
+        let reviews = serde_json::json!([
+            {"id": 1, "user": {"login": "reviewer"}, "state": "APPROVED",
+             "commit_id": "current", "submitted_at": "2026-12-05T01:01:00Z"},
+            {"id": 2, "user": {"login": "uninvited"}, "state": "COMMENTED",
+             "commit_id": "current", "submitted_at": "2026-12-05T01:02:00Z"},
+            {"id": 5, "user": {"login": "uninvited"}, "state": "COMMENTED",
+             "commit_id": "current", "submitted_at": "2026-12-05T01:02:01Z", "body": "Thanks"},
+            {"id": 3, "user": {"login": "another-reviewer"}, "state": "CHANGES_REQUESTED",
+             "commit_id": "current", "submitted_at": "2026-12-05T01:03:00Z", "body": "Check the error"},
+            {"id": 4, "user": {"login": "uninvited"}, "state": "CHANGES_REQUESTED",
+             "commit_id": "old", "submitted_at": "2026-12-05T01:00:00Z", "body": "Obsolete"}
+        ]);
+        let comments = serde_json::json!([
+            {"pull_request_review_id": 1, "body": "Optional note", "path": "src/lib.rs", "line": 7},
+            {"pull_request_review_id": 2, "body": "Handle the empty input", "path": "src/lib.rs", "line": 12},
+            {"pull_request_review_id": 4, "body": "Old comment", "path": "src/lib.rs", "line": 15}
+        ]);
+        for reviewers in [vec!["reviewer".into()], Vec::new()] {
+            assert_eq!(
+                poll_review_fixture(&reviewers, reviews.clone(), Some(comments.clone()), None)
+                    .await,
+                PullRequestReview::CommunityFeedback {
+                    head: "current".into(),
+                    findings: vec![
+                        "src/lib.rs:12: Handle the empty input".into(),
+                        "Check the error".into()
+                    ],
+                    otherwise: Box::new(PullRequestReview::Approved {
+                        head: "current".into(),
+                        notes: vec!["src/lib.rs:7: Optional note".into()],
+                    }),
+                }
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn automatic_approval_requires_every_invited_account() {
+        let reviews = serde_json::json!([
+            {"id": 1, "user": {"login": "alice"}, "state": "APPROVED",
+             "commit_id": "current", "submitted_at": "2026-12-05T01:01:00Z"},
+            {"id": 2, "user": {"login": "outside"}, "state": "APPROVED",
+             "commit_id": "current", "submitted_at": "2026-12-05T01:02:00Z"}
+        ]);
+        for (reviewers, expected) in [
+            (
+                vec!["alice".into(), "bob".into()],
+                PullRequestReview::Pending {
+                    head: "current".into(),
+                },
+            ),
+            (
+                vec!["Alice".into(), "outside".into()],
+                PullRequestReview::Approved {
+                    head: "current".into(),
+                    notes: vec![],
+                },
+            ),
+            (
+                Vec::new(),
+                PullRequestReview::Approved {
+                    head: "current".into(),
+                    notes: vec![],
+                },
+            ),
+        ] {
+            let comments = matches!(expected, PullRequestReview::Approved { .. })
+                .then_some(serde_json::json!([]));
+            assert_eq!(
+                poll_review_fixture(&reviewers, reviews.clone(), comments, None).await,
+                expected
+            );
+        }
     }
 }

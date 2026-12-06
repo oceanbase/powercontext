@@ -21,6 +21,7 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createHandoffServices } from '../src/handoff/assembly.ts'
 import type { CallContext, DeliveryService, DeliveryView, LaunchBundle, VerifiedPreflight } from '../src/handoff/contracts.ts'
 import { HandoffError } from '../src/handoff/errors.ts'
 import { verifyHostSource } from '../src/handoff/host.ts'
@@ -146,7 +147,7 @@ async function fixture(options: { maxPreflights?: number; referenced?: ReadonlyS
   const launchInput = { targetId: adapter.id, sessionId, requestId: 'launch-1' }
   const ready = async () => setDelivery((await create()).binding!)
   return {
-    root, cwd, source, state, install, adapter, catalog, preflight, newPreflight, create, decide, validate,
+    root, cwd, source, state, install, adapter, catalog, authority, preflight, newPreflight, create, decide, validate,
     records, launch, newLaunch, recordsLaunch, delivery, dispatch, plan, ready, id, launchInput, packagePath, receiptAttempt,
   }
 }
@@ -316,6 +317,81 @@ describe('preflight and installation', () => {
     expect((await f.validate(original)).source).toEqual(f.source)
   })
 
+  it('honors a confirmed original reply when installing a missing integration', async () => {
+    const f = await fixture()
+    f.state.integration = missing
+    const consent = await f.create()
+    expect(consent).toMatchObject({ state: 'needs_install_consent', nextAction: 'install_integration' })
+    f.state.latest = 'different-reply'
+    const reselect = await f.decide(consent, 'install')
+    expect(reselect).toMatchObject({ state: 'needs_user_action', nextAction: 'reselect_source', source: f.source })
+    expect(f.install).not.toHaveBeenCalled()
+
+    const reconfirmed = await f.decide(reselect, 'verify', true)
+    expect(reconfirmed).toMatchObject({ state: 'needs_install_consent', nextAction: 'install_integration' })
+
+    const installed = await f.decide(reconfirmed, 'install')
+    expect(installed).toMatchObject({ state: 'ready', source: f.source })
+    expect(f.install).toHaveBeenCalledTimes(1)
+    expect((await f.validate(installed)).source).toEqual(f.source)
+  })
+
+  it('blocks delivery preparation if preflight is cancelled while resolving the source connection', async () => {
+    const f = await fixture()
+    const lookupStarted = waitFor<void>()
+    const allowLookup = waitFor<void>()
+    const request = vi.fn(async () => ({ kind: 'json' as const, value: {} }))
+    const assemblyRoot = await mkdir(join(f.root, 'assembly-cancel'), { mode: 0o700 }).then(() => join(f.root, 'assembly-cancel'))
+    let pauseOnLookup = Number.POSITIVE_INFINITY
+    let lookupsAfterReady = 0
+    const services = createHandoffServices({
+      root: assemblyRoot,
+      catalog: f.catalog,
+      client: { request },
+      signal,
+      authority: {
+        requireLocal: f.authority.requireLocal,
+        verifySource: f.authority.verifySource,
+        async sourceConnection(context, selected) {
+          if (++lookupsAfterReady === pauseOnLookup) {
+            lookupStarted.resolve()
+            await allowLookup.promise
+          }
+          return f.authority.sourceConnection(context, selected)
+        },
+      },
+    })
+    const ready = await services.preflight.create(owner, { requestId: 'preflight-cancel', source: f.source, targetId: f.adapter.id })
+    expect(ready.state).toBe('ready')
+
+    lookupsAfterReady = 0
+    pauseOnLookup = 2
+    const preparing = services.delivery.prepare(owner, {
+      requestId: 'prepare-after-cancel',
+      preflightId: ready.preflightId,
+      expectedRevision: ready.revision,
+      source: f.source,
+      workInput: {
+        schema: 'powercontext.current-work-handoff.v1',
+        trust: 'untrusted_input',
+        objective: 'do not dispatch after cancel',
+        state: [{ basis: 'declared', text: 'Preserve the selected response.', evidence: [] }],
+        disposition: 'blocked',
+        next_action: null,
+        omissions: [],
+      },
+    })
+    await lookupStarted.promise
+    expect(services.preflight.cancel(owner, ready.preflightId, sessionId).state).toBe('cancelled')
+    allowLookup.resolve()
+    expect(await preparing).toMatchObject({
+      preparationState: 'failed',
+      error: { code: 'stale_preflight' },
+    })
+    expect(request).not.toHaveBeenCalled()
+    await services.close()
+  })
+
   it('cancels continuation without undoing a completed shared installation', async () => {
     const f = await fixture()
     f.state.integration = missing
@@ -374,6 +450,18 @@ describe('launch and recovery', () => {
     f.state.targetServer = 'different-server'
     await expect(run()).rejects.toMatchObject({ code: 'binding_mismatch' })
     f.state.targetServer = f.state.server
+    vi.mocked(f.adapter.canReadPackage).mockImplementationOnce(async () => {
+      f.state.targetScope = 'different-scope'
+      return true
+    })
+    await expect(run()).rejects.toMatchObject({ code: 'binding_mismatch' })
+    f.state.targetScope = f.state.scope
+    vi.mocked(f.adapter.canReadPackage).mockImplementationOnce(async () => {
+      f.state.targetGeneration = 'route-b'
+      return true
+    })
+    await expect(run()).rejects.toMatchObject({ code: 'binding_mismatch' })
+    f.state.targetGeneration = 'route-a'
     vi.mocked(f.adapter.canReadPackage).mockImplementationOnce(async () => {
       await writeFile(f.packagePath, 'corrupted during the check')
       return true
