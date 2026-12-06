@@ -40,6 +40,18 @@ fn check_request() -> ContextCheckRequest {
     }
 }
 
+#[tokio::test]
+async fn rejects_invalid_core_bearer_before_connecting() {
+    let socket = std::env::temp_dir().join(format!("pc-invalid-token-{}.sock", std::process::id()));
+    let client = UdsGateClient::with_token(socket, Some("core-token\r\nx-injected: true".into()));
+
+    let error = client.check(check_request()).await.unwrap_err();
+    assert!(matches!(
+        error,
+        GateError::Malformed(message) if message == "invalid Core bearer token"
+    ));
+}
+
 /// 读一行请求头直到空行（忽略 body 细节，够用即可）。
 async fn read_request(conn: &mut UnixStream) {
     let _ = read_request_headers(conn).await;

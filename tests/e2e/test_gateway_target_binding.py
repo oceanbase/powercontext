@@ -15,6 +15,7 @@
 """A Gateway can only receive a Core-approved target with a privileged identity."""
 
 import json
+from base64 import b64encode
 
 import httpx
 import pytest
@@ -26,6 +27,42 @@ from powercontext.http import CheckContextRequest
 from powercontext.server.factory import create_server_app
 from tests.e2e.server_storage import prepare_server_database
 from tests.e2e.test_context_protection_transports import _ADMIN, _OTHER, _app, _Authentication, _create_scope, _settings
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("path", ["/v1/server-info", "/v1/capabilities", "/v1/access/me"])
+async def test_discovery_enforces_the_expected_gateway_identity(tmp_path, path):
+    settings = _settings(tmp_path)
+    prepare_server_database(settings)
+    async with open_builtin_access_control(
+        settings.database, bootstrap_administrators=(_ADMIN,), deployment_id="context-transports"
+    ):
+        pass
+    app = _app(tmp_path)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://localhost",
+            headers={"Authorization": "Bearer transport-admin"},
+        ) as client,
+    ):
+        server = await client.get("/v1/server-info")
+        assert server.status_code == 200, server.text
+        for server_id, expected_status in [(server.json()["server_id"], 200), ("another-deployment", 403)]:
+            identity = {
+                "server_id": server_id,
+                "principal": {"type": "service", "id": _ADMIN.id},
+            }
+            response = await client.get(
+                path,
+                headers={"X-PowerContext-Expected-Gateway-Identity": b64encode(json.dumps(identity).encode()).decode()},
+            )
+            assert response.status_code == expected_status, response.text
+            assert response.headers["X-PowerContext-Gateway-Identity-Bound"] == (
+                "true" if expected_status == 200 else "mismatch"
+            )
+            assert response.headers["Cache-Control"] == "no-store"
 
 
 @pytest.mark.anyio
@@ -165,6 +202,91 @@ async def test_target_is_only_returned_to_privileged_service_on_allowed_before_s
         assert ordinary_after_revoke.status_code == 200
         assert ordinary_after_revoke.json()["decision"] == "allow"
         assert "target_endpoint" not in ordinary_after_revoke.json()
+
+
+@pytest.mark.anyio
+async def test_invocation_revocation_blocks_before_release_for_bound_gateway(tmp_path):
+    settings = _settings(tmp_path)
+    prepare_server_database(settings)
+    async with open_builtin_access_control(
+        settings.database,
+        bootstrap_administrators=(_ADMIN,),
+        deployment_id="context-transports",
+    ):
+        pass
+    app = _app(tmp_path)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://localhost",
+            headers={"Authorization": "Bearer transport-admin"},
+        ) as client,
+    ):
+        scope = await _create_scope(client, "gateway-release-revocation")
+        gateway_grant = None
+        for role in ("scope.viewer", "gateway.user"):
+            granted = await client.post(
+                "/v1/access/bindings/create",
+                json={
+                    "subject": {"type": _ADMIN.type, "id": _ADMIN.id},
+                    "resource": {"type": "scope", "scope_id": scope},
+                    "role": role,
+                    "idempotency_key": f"gateway-release-revocation-{role}",
+                },
+            )
+            assert granted.status_code == 201, granted.text
+            if role == "gateway.user":
+                gateway_grant = granted.json()
+        assert gateway_grant is not None
+
+        server_info = await client.get("/v1/server-info")
+        assert server_info.status_code == 200, server_info.text
+        identity = {
+            "server_id": server_info.json()["server_id"],
+            "principal": {"type": _ADMIN.type, "id": _ADMIN.id},
+        }
+        send = {
+            "scope_id": scope,
+            "phase": "before_send",
+            "target_profile": "model",
+            "expected_gateway_identity": identity,
+            "payload": {
+                "schema": "powercontext.model-json-payload.v1",
+                "headers": {"content-type": "application/json"},
+                "body": '{"model":"test","max_tokens":64,"messages":[{"role":"user","content":"hello"}]}',
+            },
+            "prepared_contexts": [],
+        }
+        admitted = await client.post("/v1/context/check", json=send)
+        assert admitted.status_code == 200, admitted.text
+        assert admitted.json()["decision"] == "allow"
+
+        revoked = await client.post(
+            "/v1/access/bindings/revoke",
+            json={
+                "binding_id": gateway_grant["binding_id"],
+                "expected_version": gateway_grant["version"],
+                "idempotency_key": "revoke-gateway-before-release",
+            },
+        )
+        assert revoked.status_code == 200, revoked.text
+
+        release = {
+            "scope_id": scope,
+            "phase": "before_release",
+            "target_profile": "model",
+            "expected_gateway_identity": identity,
+            "request_binding": admitted.json()["binding"],
+            "completion": "complete",
+            "payload": {
+                "schema": "powercontext.model-json-payload.v1",
+                "headers": {"content-type": "application/json"},
+                "body": '{"model":"test","choices":[{"message":{"role":"assistant","content":"answer"},"finish_reason":"stop"}]}',
+            },
+        }
+        released = await client.post("/v1/context/check", json=release)
+        assert released.status_code == 403, released.text
 
 
 @pytest.mark.anyio

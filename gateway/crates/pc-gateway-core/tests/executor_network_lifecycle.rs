@@ -308,9 +308,15 @@ async fn refused_model_connect_requires_fresh_admission_and_obeys_stops() {
         "signal_closed",
         "expired",
     ] {
-        let reserved = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let reserved = tokio::net::TcpSocket::new_v4().unwrap();
+        reserved.bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let provider_address = reserved.local_addr().unwrap();
-        drop(reserved); // First real TCP connect must be refused, before any request bytes.
+        // Keep the port bound without listening: connects are refused and no other
+        // test or Core listener can acquire it before retry admission.
+        let collision = tokio::net::TcpListener::bind(provider_address)
+            .await
+            .expect_err("provider port must remain reserved until retry admission");
+        assert_eq!(collision.kind(), std::io::ErrorKind::AddrInUse);
         let recheck_entered = Arc::new(tokio::sync::Notify::new());
         let release_recheck = Arc::new(tokio::sync::Notify::new());
         let admissions = Arc::new(AtomicUsize::new(0));
@@ -365,9 +371,7 @@ async fn refused_model_connect_requires_fresh_admission_and_obeys_stops() {
                 .unwrap();
             let provider = match mode {
                 "success" => {
-                    let listener = tokio::net::TcpListener::bind(provider_address)
-                        .await
-                        .unwrap();
+                    let listener = reserved.listen(1).unwrap();
                     Some(tokio::spawn(async move {
                         let (mut stream, _) = listener.accept().await.unwrap();
                         let mut head = Vec::new();

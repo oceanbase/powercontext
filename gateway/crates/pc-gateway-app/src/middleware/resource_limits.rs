@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! 资源限流：请求体上限 + 并发上限（对齐 PC 的 HttpResourceLimitsMiddleware）。
-//! 最外层准入——被拒请求不消耗内层任何资源。/healthz 豁免并发限制
+//! 最外层准入——被拒请求不消耗内层任何资源。/healthz 和 /readyz 豁免并发限制
 //! （编排系统探活不应因业务拥堵被拒）。
 
 use super::{reject, GatewayMiddleware};
@@ -99,7 +99,7 @@ impl GatewayMiddleware for ResourceLimits {
             }
 
             // 2) 并发上限：非阻塞获取；占满即拒（不排队——排队会把内存压力换成延迟压力）。
-            let is_health = req.uri().path() == "/healthz";
+            let is_health = matches!(req.uri().path(), "/healthz" | "/readyz");
             let mut permit = if is_health {
                 None
             } else {
