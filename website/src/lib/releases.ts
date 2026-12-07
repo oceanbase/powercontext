@@ -32,6 +32,42 @@ export const releaseAnchor = (version: string) => version.replaceAll('.', '-');
 // Only stable releases belong here; publish pre-release notes on GitHub Releases.
 export const releases: Release[] = [
   {
+    "version": "v1.6.2",
+    "date": "2026-12-07",
+    "title": {
+      "en": "Gateway recall · Desktop and processing reliability",
+      "zh": "Gateway 召回 · Desktop 与处理可靠性"
+    },
+    "summary": {
+      "en": "PowerContext v1.6.2 improves Gateway recall and Agent routing, adds per-Scope candidate auto-approval, updates the Desktop experience, and strengthens installation, processing and recovery.",
+      "zh": "PowerContext v1.6.2 改进 Gateway 召回与 Agent 路由，支持按 Scope 自动审批候选，更新 Desktop 体验，并加强安装、处理和恢复的可靠性。"
+    },
+    "changes": {
+      "en": [
+        "Add opt-in follow-up recall disambiguation for API upstreams with PC_GATEWAY_CONTEXT_DISAMBIGUATION=on (default off). Eligible turns may add one model call. Queue prepared-context recall token accounting and retain explicit compatibility warnings for legacy Gateway behavior.",
+        "Route OpenCode sessions to their exact Scope and register the Gateway as a DSH model route with per-session switching. Read setup-saved credentials in OpenCode and Pi, and add setup --remove to undo one Agent integration.",
+        "Allow per-Scope automatic approval of generated Experience and Skill candidates, recording the reviewer while retaining existing proposal read paths. Enabling this setting publishes without human review; Skill export, installation and execution remain explicit operations.",
+        "Update Desktop navigation, Memory editing and service visibility. Add per-connection CA trust, open-at-login settings and offline notifications, and improve recovery after invalid connections or Scope access changes. Desktop installer signing and installed-platform qualification remain separate release gates.",
+        "Default Server Docker images and Agent installation guidance to embedded seekDB. Improve team installation guidance and managed archive verification. Existing databases still require explicit compatibility checks and offline maintenance; a changed installation default does not migrate data.",
+        "Improve spawned worker isolation, background discovery stability and final-attempt Topic Memory rejection reporting. Return redacted 503 responses for invalid inference output, release retained request errors, preserve timeout evidence and recover pending Profile ownership safely.",
+        "Add .pluginignore for directory plugin packaging, establish the knowledge-base parser contract and evaluation baseline, and improve PC-Mate reply delivery, configurable intents, restart recovery and worktree-based pull request creation.",
+        "Upgrade Server, Gateway, SDK, CLI and integrations together. This release adds no schema revision: SQLite and MySQL-family managed schema heads remain v1_6_0, with frozen migration resources unchanged. Development databases and plans created with unpublished migrations must be rebuilt. Native migration DDL omits backend-specific storage defaults. Publication requires installed-artifact upgrade acceptance for the declared twelve 1.3.0 source/backend/configuration cases; release preparation does not establish that acceptance."
+      ],
+      "zh": [
+        "为 API 上游提供可选的追问召回消歧，通过 PC_GATEWAY_CONTEXT_DISAMBIGUATION=on 开启（默认关闭）；符合条件的轮次可能增加一次模型调用。将 prepared-context 召回 token 记账移入队列，并为 Gateway 旧版兼容行为保留明确警告。",
+        "将 OpenCode 会话路由到对应的精确 Scope，在 DSH 中将 Gateway 注册为模型路由并支持按会话切换。OpenCode 和 Pi 可读取 setup 保存的凭证，新增 setup --remove 用于移除单个 Agent 的集成配置。",
+        "支持按 Scope 自动审批生成的 Experience 和 Skill 候选，记录审批者并保留既有提案的读取路径。开启后将不经人工审阅直接发布；Skill 导出、安装和执行仍需显式操作。",
+        "更新 Desktop 导航、Memory 编辑和服务状态展示。新增按连接配置 CA 信任、登录时启动设置和离线通知，改善无效连接或 Scope 权限变化后的恢复。Desktop 安装包签名与安装平台验收仍是独立发布门禁。",
+        "Server Docker 镜像和 Agent 安装指引默认使用嵌入式 seekDB。完善团队安装指引和托管归档校验。已有数据库仍需显式兼容性检查和离线维护；安装默认值变化不会迁移数据。",
+        "改进派生 Worker 隔离、后台发现稳定性以及 Topic Memory 最后一次尝试的拒绝原因报告。对无效推理输出返回脱敏的 503 响应，释放被保留的请求错误、保留超时证据，并安全恢复待处理的 Profile 所有权。",
+        "新增 .pluginignore 用于目录插件打包，建立知识库解析器契约和评测基线，并完善 PC-Mate 的回复投递、可配置意图、重启恢复与基于 worktree 的 PR 创建。",
+        "Server、Gateway、SDK、CLI 与集成需协调升级。本版本不新增 schema revision：SQLite 与 MySQL 系列后端的托管 schema head 均保持 v1_6_0，冻结迁移资源保持不变。使用未发布迁移创建的开发数据库和维护计划必须重建。原生迁移 DDL 不再携带后端特有的存储默认值。正式发布需通过声明的十二个 1.3.0 源版本、后端与配置组合的安装产物升级验收；发布准备本身不代表已经通过该验收。"
+      ]
+    },
+    "installCommand": "uv tool install --force \"powercontext[cli,server]==1.6.2\"",
+    "githubUrl": "https://github.com/oceanbase/powercontext/releases/tag/powercontext-v1.6.2"
+  },
+  {
     "version": "v1.6.1",
     "date": "2026-12-01",
     "title": {
