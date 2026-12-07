@@ -18,7 +18,6 @@ import sys
 from pathlib import Path
 
 import pytest
-from defusedxml.ElementTree import fromstring
 
 pytest.importorskip("defusedxml")
 
@@ -28,6 +27,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "plugins" / "knowle
 from pc_knowledge_base.docx import DOCX_CAPABILITY, create_docx_adapter, parse_docx
 from pc_knowledge_base.docx_renderer import RENDERER_ERROR, LibreOfficeRenderer
 from pc_knowledge_base.parser_contract import ContentError, ParagraphLocator
+
+fromstring = pytest.importorskip("defusedxml.ElementTree").fromstring
 
 SCHEMA = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 REAL_RENDERER = pytest.mark.skipif(
