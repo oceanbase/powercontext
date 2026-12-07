@@ -258,6 +258,9 @@ pub struct OpsPreflightInput {
     #[serde(default)]
     #[ts(optional)]
     pub setup: Option<bool>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub previous_operation_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, TS)]
@@ -375,6 +378,9 @@ pub struct OpsPreflightReply {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub connect: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub previous: Option<OpsOperationReply>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub error: Option<OpsErrorCode>,

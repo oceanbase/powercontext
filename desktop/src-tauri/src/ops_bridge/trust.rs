@@ -613,44 +613,54 @@ fn verify_bundle(root: &Path, pin: &str) -> Result<PathBuf, Error> {
             return Err(Error::IntegrityFailure);
         }
         let path = root.join(name);
-        let meta = fs::symlink_metadata(&path).map_err(|_| Error::Unavailable)?;
-        let resolved = if meta.file_type().is_symlink() {
-            // The original builder inventories file aliases by their dereferenced content.
-            // Allow only runtime-local relative aliases to a separately inventoried regular file.
-            if !name.starts_with("runtime/")
-                || fs::read_link(&path)
-                    .map_err(|_| Error::IntegrityFailure)?
-                    .is_absolute()
-            {
-                return Err(Error::IntegrityFailure);
-            }
-            let resolved = path.canonicalize().map_err(|_| Error::IntegrityFailure)?;
-            let runtime = root.join("runtime");
-            if !resolved.starts_with(&runtime) || !resolved.is_file() {
-                return Err(Error::IntegrityFailure);
-            }
-            let dest = resolved
-                .strip_prefix(root)
-                .map_err(|_| Error::IntegrityFailure)?
-                .to_str()
-                .ok_or(Error::IntegrityFailure)?
-                .replace('\\', "/");
-            if m.files_sha256.get(&dest) != Some(digest) {
-                return Err(Error::IntegrityFailure);
-            }
-            no_links(&resolved)?;
-            resolved
-        } else {
-            // The inventory walk already checked the path's directories. Verify
-            // the file entry again before opening it without walking the ancestors.
-            #[cfg(windows)]
-            reject_reparse_point(&meta)?;
-            #[cfg(not(windows))]
-            no_links(&path)?;
-            path
+        #[cfg(windows)]
+        let file = {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x00200000;
+            fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(&path)
         };
-        let mut file = fs::File::open(&resolved).map_err(|_| Error::Unavailable)?;
+        #[cfg(not(windows))]
+        let file = {
+            let meta = fs::symlink_metadata(&path).map_err(|_| Error::Unavailable)?;
+            let resolved = if meta.file_type().is_symlink() {
+                // The original builder inventories file aliases by their dereferenced content.
+                // Allow only runtime-local relative aliases to a separately inventoried regular file.
+                if !name.starts_with("runtime/")
+                    || fs::read_link(&path)
+                        .map_err(|_| Error::IntegrityFailure)?
+                        .is_absolute()
+                {
+                    return Err(Error::IntegrityFailure);
+                }
+                let resolved = path.canonicalize().map_err(|_| Error::IntegrityFailure)?;
+                let runtime = root.join("runtime");
+                if !resolved.starts_with(&runtime) || !resolved.is_file() {
+                    return Err(Error::IntegrityFailure);
+                }
+                let dest = resolved
+                    .strip_prefix(root)
+                    .map_err(|_| Error::IntegrityFailure)?
+                    .to_str()
+                    .ok_or(Error::IntegrityFailure)?
+                    .replace('\\', "/");
+                if m.files_sha256.get(&dest) != Some(digest) {
+                    return Err(Error::IntegrityFailure);
+                }
+                no_links(&resolved)?;
+                resolved
+            } else {
+                no_links(&path)?;
+                path
+            };
+            fs::File::open(&resolved)
+        };
+        let mut file = file.map_err(|_| Error::Unavailable)?;
         let meta = file.metadata().map_err(|_| Error::Unavailable)?;
+        #[cfg(windows)]
+        reject_reparse_point(&meta)?;
         if !meta.is_file() || meta.len() > MAX_BUNDLE_BYTES {
             return Err(Error::IntegrityFailure);
         }
@@ -706,7 +716,7 @@ fn inventory(root: &Path, path: &Path, files: &mut BTreeSet<String>) -> Result<(
     for entry in fs::read_dir(path).map_err(|_| Error::Unavailable)? {
         let entry = entry.map_err(|_| Error::Unavailable)?;
         let p = entry.path();
-        let m = fs::symlink_metadata(&p).map_err(|_| Error::Unavailable)?;
+        let m = entry.metadata().map_err(|_| Error::Unavailable)?;
         #[cfg(windows)]
         reject_reparse_point(&m)?;
         if m.is_dir() {

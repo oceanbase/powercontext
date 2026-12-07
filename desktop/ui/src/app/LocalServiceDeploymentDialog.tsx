@@ -413,7 +413,7 @@ export function LocalServiceDeploymentDialog({
       const latest = refs.operations
         .filter((entry) => entry.bindingStatus === "current")
         .at(-1);
-      if (
+      const reference =
         latest?.operation &&
         latest.options &&
         (setup
@@ -421,17 +421,11 @@ export function LocalServiceDeploymentDialog({
               latest.operation,
             )
           : latest.operation === action.operation)
-      ) {
-        const result = await checkPrevious({
-          ...latest,
-          operation: latest.operation,
-          options: latest.options,
-        });
+          ? { ...latest, operation: latest.operation, options: latest.options }
+          : undefined;
+      if (reference && !setup) {
+        const result = await checkPrevious(reference);
         if (!mounted.current || result === "unresolved") return;
-        if (setup && result === "succeeded" && latest.operation === "repair") {
-          await continueAfterRepair();
-          return;
-        }
       }
       if (!mounted.current) return;
       if (!setup) {
@@ -445,11 +439,19 @@ export function LocalServiceDeploymentDialog({
         operation: "install",
         options: { httpPort: Number(port) },
         setup: true,
+        previousOperationId: reference?.operationId,
       });
       if (!mounted.current) return;
-      if (reply.outcome === "succeeded" && reply.connect)
+      if (reply.previous && reference) {
+        setPhase({
+          kind: "recover",
+          recovery: { reference, reply: reply.previous },
+        });
+      } else if (reply.outcome === "succeeded" && reply.connect) {
         setPhase({ kind: "connect" });
-      else showPlan(reply);
+      } else {
+        showPlan(reply);
+      }
     } catch (error) {
       if (mounted.current) fail(errorCode(error));
     }

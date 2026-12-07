@@ -302,6 +302,11 @@ def test_interrupted_install_resumes_existing_identity_and_configuration(managed
 
     with pytest.raises(SystemExit):
         ops.handle(request, emit=interrupted)
+    setup = ops.handle(
+        _request("preflight", operation="install", options={"http_port": port}, setup=True, operation_id="install")
+    )
+    assert setup["previous"]["outcome"] == "pending"
+    assert "plan" not in setup
     previous = ops.store.operation("install")
     assert previous is not None
     identity = previous["attempts"][-1]["installation"]["installation_id"]

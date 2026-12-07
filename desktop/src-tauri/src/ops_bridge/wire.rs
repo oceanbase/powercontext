@@ -664,6 +664,25 @@ impl Stream {
                             let setup = self.request["setup"] == true;
                             if setup && v["connect"] == true {
                                 object(&v, ENVELOPE, &["connect"])?;
+                            } else if setup && v.get("previous").is_some() {
+                                object(&v, ENVELOPE, &["previous"])?;
+                                let previous = &v["previous"];
+                                if previous["protocol_version"] != 1
+                                    || previous["request_id"] != self.request["request_id"]
+                                    || previous["type"] != "result"
+                                {
+                                    return Err(INVALID);
+                                }
+                                let previous = operation(
+                                    previous,
+                                    self.request["operation_id"].as_str().ok_or(INVALID)?,
+                                    0,
+                                )?;
+                                if previous.status.is_none()
+                                    || previous.outcome == OpsOutcome::Succeeded
+                                {
+                                    return Err(INVALID);
+                                }
                             } else {
                                 object(&v, ENVELOPE, &["plan"])?;
                                 let (operation, options) =

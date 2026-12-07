@@ -320,6 +320,12 @@ impl OpsHost {
         }
         let guard = self.enter(OpsAction::Preflight)?;
         let binding = self.0.trust.binding()?;
+        if let Some(previous) = input.previous_operation_id.as_deref() {
+            if !setup {
+                return Err(OpsBridgeError::InvalidInput);
+            }
+            self.require_reference(previous, &binding.fingerprint)?;
+        }
         if let Some(resume) = &input.resume {
             if !(1..64).contains(&resume.expected_attempt) {
                 return Err(OpsBridgeError::InvalidInput);
@@ -350,6 +356,9 @@ impl OpsHost {
             json!({"operation":input.operation.wire_name(), "options":input.options.wire_value()});
         if setup {
             fields["setup"] = true.into();
+            if let Some(previous) = input.previous_operation_id.as_deref() {
+                fields["operation_id"] = previous.into();
+            }
         }
         let body = request(OpsAction::Preflight, fields);
         let response = self.invoke(&binding, OpsAction::Preflight, body, guard, |_| {});
@@ -360,6 +369,7 @@ impl OpsHost {
                     outcome: OpsOutcome::Unknown,
                     approval: None,
                     connect: None,
+                    previous: None,
                     error: None,
                     bridge_error: Some(error),
                     exit_code: None,
@@ -371,16 +381,29 @@ impl OpsHost {
                 outcome: OpsOutcome::Rejected,
                 approval: None,
                 connect: None,
+                previous: None,
                 error: Some(wire::error(&message["error"])?),
                 bridge_error: None,
                 exit_code: Some(code),
             });
         }
-        if setup && message["connect"] == true && message.get("plan").is_none() {
+        if setup && (message["connect"] == true || message.get("previous").is_some()) {
+            let previous = match message.get("previous") {
+                Some(value) => Some(wire::operation(
+                    value,
+                    input
+                        .previous_operation_id
+                        .as_deref()
+                        .ok_or(OpsBridgeError::InvalidResponse)?,
+                    code,
+                )?),
+                None => None,
+            };
             return Ok(OpsPreflightReply {
                 outcome: OpsOutcome::Succeeded,
                 approval: None,
-                connect: Some(true),
+                connect: message["connect"].as_bool(),
+                previous,
                 error: None,
                 bridge_error: None,
                 exit_code: Some(code),
@@ -440,6 +463,7 @@ impl OpsHost {
             outcome: OpsOutcome::Succeeded,
             approval: Some(summary),
             connect: None,
+            previous: None,
             error: None,
             bridge_error: None,
             exit_code: Some(code),

@@ -119,6 +119,7 @@ impl Fixture {
                 options: OpsOptions::default(),
                 resume: None,
                 setup: None,
+                previous_operation_id: None,
             })
             .unwrap();
         let a = reply.approval.expect("validated preflight");
@@ -854,6 +855,7 @@ fn fresh_resume_approval_retains_operation_identity_and_advances_attempt() {
                 expected_attempt: 1,
             }),
             setup: None,
+            previous_operation_id: None,
         })
         .unwrap()
         .approval
@@ -1161,6 +1163,7 @@ fn actual_independent_bundle_runs_through_native_trust_and_read_only_bridge() {
             options: OpsOptions::default(),
             resume: None,
             setup: None,
+            previous_operation_id: None,
         })
         .unwrap();
     assert!(preflight.bridge_error.is_none(), "{preflight:?}");
@@ -1214,6 +1217,7 @@ fn reopening_preserves_approved_action_and_rejects_different_recovery_options() 
                 expected_attempt: 1
             }),
             setup: None,
+            previous_operation_id: None,
         }),
         Err(OpsBridgeError::InvalidInput)
     ));

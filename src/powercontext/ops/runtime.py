@@ -159,11 +159,7 @@ class Ops:
             self._configuration(snapshot)
             return {"outcome": "succeeded", "components": {"configuration": "valid"}}
         if action == "preflight":
-            if request.get("setup"):
-                if request["operation"] != "install":
-                    raise OpsError("invalid_request")
-                return self._preflight_setup(protocol.options("install", request["options"]))
-            return {"outcome": "succeeded", "plan": self.preflight(request["operation"], request["options"])}
+            return self._preflight_request(request)
         if action == "operation_status":
             return self._status(self._record(request["operation_id"]), observe=request.get("observe", True))
         if action == "cancel":
@@ -175,6 +171,25 @@ class Ops:
                 self.store.cancel(record["operation_id"], attempt["attempt"])
             return self._status(record)
         return self._apply(request, emit)
+
+    def _preflight_request(self, request: dict[str, Any]) -> dict[str, Any]:
+        if not request.get("setup"):
+            return {"outcome": "succeeded", "plan": self.preflight(request["operation"], request["options"])}
+        if request["operation"] != "install":
+            raise OpsError("invalid_request")
+        options = protocol.options("install", request["options"])
+        if (previous := request.get("operation_id")) is not None:
+            try:
+                record = self._record(previous)
+            except OpsError as error:
+                if error.code != "operation_missing":
+                    raise
+            else:
+                result = record["attempts"][-1]["result"]
+                if result is None or result["outcome"] != "succeeded":
+                    status = self._status(record, observe=False)
+                    return {"outcome": "succeeded", "previous": self._message(request["request_id"], **status)}
+        return self._preflight_setup(options)
 
     def inspect(self) -> dict[str, Any]:
         status, snapshot = self.controller.inspect_operation()

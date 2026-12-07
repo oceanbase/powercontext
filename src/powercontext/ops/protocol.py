@@ -88,6 +88,18 @@ def object_fields(value: object, fields: set[str]) -> dict[str, Any]:
     return cast(dict[str, Any], value)
 
 
+def _request_fields(action: str, value: dict[str, Any]) -> set[str]:
+    fields = {"protocol_version", "request_id", "action"} | _REQUEST_FIELDS[action]
+    flag = _REQUEST_FLAGS.get(action)
+    if flag is not None and flag in value:
+        if type(value[flag]) is not bool:
+            raise OpsError("invalid_request")
+        fields.add(flag)
+    if action == "preflight" and value.get("setup") is True:
+        fields |= value.keys() & {"operation_id"}
+    return fields
+
+
 def request(value: object) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise OpsError("invalid_request")
@@ -97,13 +109,7 @@ def request(value: object) -> dict[str, Any]:
     action = value.get("action")
     if not isinstance(action, str) or action not in _REQUEST_FIELDS:
         raise OpsError("unsupported_action")
-    fields = {"protocol_version", "request_id", "action"} | _REQUEST_FIELDS[action]
-    flag = _REQUEST_FLAGS.get(action)
-    if flag is not None and flag in value:
-        if type(value[flag]) is not bool:
-            raise OpsError("invalid_request")
-        fields.add(flag)
-    object_fields(value, fields)
+    object_fields(value, _request_fields(action, value))
     identifier(value["request_id"])
     if "operation_id" in value:
         identifier(value["operation_id"])

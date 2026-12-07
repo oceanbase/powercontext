@@ -175,13 +175,16 @@ test("reopening with an interrupted installation reviews and resumes the retaine
     bindingAvailable: true,
     operations: [reference],
   });
-  mocks.operationStatus.mockResolvedValue({
-    operationId: reference.operationId,
-    outcome: "pending",
-    status: {
-      attempt: 2,
-      executionState: "interrupted",
-      recoveryActions: ["inspect", "preflight"],
+  mocks.preflight.mockResolvedValueOnce({
+    outcome: "succeeded",
+    previous: {
+      operationId: reference.operationId,
+      outcome: "pending",
+      status: {
+        attempt: 2,
+        executionState: "interrupted",
+        recoveryActions: ["inspect", "preflight"],
+      },
     },
   });
   mocks.resume.mockResolvedValue({
@@ -195,7 +198,7 @@ test("reopening with an interrupted installation reviews and resumes the retaine
     await screen.findByRole("button", { name: "Review recovery plan" }),
   );
   expect(await screen.findByText("/home/synthetic/data")).toBeTruthy();
-  expect(mocks.preflight).toHaveBeenCalledExactlyOnceWith({
+  expect(mocks.preflight).toHaveBeenLastCalledWith({
     operation: "install",
     options: { httpPort: 8000 },
     resume: { operationId: reference.operationId, expectedAttempt: 2 },
@@ -224,21 +227,7 @@ test.each(["already finished", "resume", "check status"])(
       bindingAvailable: true,
       operations: [{ ...reference, operation: "repair", options: {} }],
     });
-    mocks.operationStatus
-      .mockResolvedValueOnce(
-        path === "already finished"
-          ? repaired
-          : {
-              operationId: reference.operationId,
-              outcome: "pending",
-              status: {
-                attempt: 1,
-                executionState: "interrupted",
-                recoveryActions: ["inspect", "preflight"],
-              },
-            },
-      )
-      .mockResolvedValue(repaired);
+    mocks.operationStatus.mockResolvedValue(repaired);
     mocks.inspect.mockResolvedValue({
       outcome: "succeeded",
       components: {
@@ -255,6 +244,22 @@ test.each(["already finished", "resume", "check status"])(
       outcome: "succeeded",
       approval: { ...plan, operation },
     }));
+    mocks.preflight.mockResolvedValueOnce(
+      path === "already finished"
+        ? { outcome: "succeeded", approval: { ...plan, operation: "start" } }
+        : {
+            outcome: "succeeded",
+            previous: {
+              operationId: reference.operationId,
+              outcome: "pending",
+              status: {
+                attempt: 1,
+                executionState: "interrupted",
+                recoveryActions: ["inspect", "preflight"],
+              },
+            },
+          },
+    );
     mocks.resume.mockResolvedValue(repaired);
     mocks.apply.mockResolvedValue({
       operationId: "approved-start",
