@@ -23,6 +23,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any, cast
 
 import httpx
 import psutil
@@ -30,6 +31,7 @@ import pytest
 
 from tests.evaluation.gateway import benchmark
 from tests.evaluation.gateway.benchmark import BenchmarkError, check
+from tests.evaluation.gateway.compare import load_result
 
 
 @pytest.mark.parametrize(
@@ -124,6 +126,69 @@ def test_process_limits_record_inherited_os_limits() -> None:
         assert set(recorded["limits"]["nofile"]) == {"soft", "hard"}
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("release_ms", {"p50": 1.0, "p95": 1.0, "p99": 1.0}),
+        ("completed_per_second", 10000.0),
+        ("delta_p99_ms", -100.0),
+        ("qualified", True),
+        ("pass_budget", True),
+    ],
+)
+def test_comparison_rejects_rewritten_summary_with_unchanged_samples(tmp_path: Path, field: str, value: object) -> None:
+    archive = b"".join(
+        (json.dumps(vars(benchmark.Sample("S", 1, 0, arm, False, 3.0, "ok", 2.0, release, 3.0))) + "\n").encode()
+        for arm, release in (("direct", 2.0), ("gateway", 3.0))
+    )
+    (tmp_path / "samples.jsonl").write_bytes(archive)
+    direct = benchmark.summarize([benchmark.Sample("S", 1, 0, "direct", False, 3.0, "ok", 2.0, 2.0, 3.0)], 1.0)
+    gateway = benchmark.summarize([benchmark.Sample("S", 1, 0, "gateway", False, 3.0, "ok", 2.0, 3.0, 3.0)], 1.0)
+    for stats in (direct, gateway):
+        stats.update(warmup_attempted=0, warmup_outcomes={})
+    result: dict[str, Any] = {
+        "sample_file": {"name": "samples.jsonl", "records": 2, "sha256": hashlib.sha256(archive).hexdigest()},
+        "config": {"samples": 1, "warmup": 0, "rounds": 1},
+        "environment": {
+            "gateway": {"dirty": False},
+            "core": {"dirty": False},
+            "gateway_build_profile": "release",
+            "formal_eligible": True,
+        },
+        "groups": [
+            {
+                "size": "S",
+                "concurrency": 1,
+                "budget_delta_p99_ms": 20.0,
+                "budget_throughput_ratio": 0.9,
+                "rounds": [
+                    {
+                        "order": ["direct", "gateway"],
+                        "arms": {"direct": direct, "gateway": gateway},
+                        "delta_p99_ms": 1.0,
+                        "throughput_ratio": 1.0,
+                        "full_workload": False,
+                        "qualified": False,
+                        "pass_budget": False,
+                    }
+                ],
+                "pass_budget": False,
+            }
+        ],
+        "basic_coverage": "incomplete",
+        "basic_budget_pass": None,
+        "g8a_acceptance": "pending",
+    }
+    if field in ("release_ms", "completed_per_second"):
+        result["groups"][0]["rounds"][0]["arms"]["gateway"][field] = value
+    else:
+        cast("dict[str, Any]", result["groups"][0]["rounds"][0])[field] = value
+    path = tmp_path / "result.json"
+    path.write_text(json.dumps(result), encoding="utf-8")
+    with pytest.raises(ValueError, match="sample archive mismatch"):
+        load_result(path)
+
+
 def test_local_gateway_benchmark_exercises_both_strict_arms(tmp_path: Path) -> None:
     binary = os.environ.get("PC_GATEWAY_BINARY")
     if not binary:
@@ -157,7 +222,11 @@ def test_local_gateway_benchmark_exercises_both_strict_arms(tmp_path: Path) -> N
     }
     assert result["basic_budget_pass"] is None
     assert result["g8a_acceptance"] == "pending"
-    assert not result["environment"]["formal_eligible"]
+    assert result["environment"]["formal_eligible"] == (
+        not result["environment"]["gateway"]["dirty"]
+        and not result["environment"]["core"]["dirty"]
+        and result["environment"]["gateway_build_profile"] == "release"
+    )
     assert result["environment"]["fixture"] == "shared_2466_gateway_process_fixture"
     for group in result["groups"]:
         assert group["negative_checks"] == {"before_send_zero_send": True, "before_release_zero_content": True}
@@ -249,7 +318,7 @@ def test_measured_arm_stops_after_bounded_failures(monkeypatch: pytest.MonkeyPat
 
 
 def test_comparison_refuses_different_workloads_and_reports_separate_deltas(tmp_path: Path) -> None:
-    template = {
+    template: dict[str, Any] = {
         "schema": "powercontext.gateway-benchmark.v1",
         "environment": {
             "platform": "local",
@@ -265,6 +334,8 @@ def test_comparison_refuses_different_workloads_and_reports_separate_deltas(tmp_
             "process_fixture_sha256": "process-fixture-hash",
             "gateway": {"commit": "before", "dirty": False},
             "core": {"commit": "before", "dirty": False},
+            "gateway_build_profile": "release",
+            "formal_eligible": True,
         },
         "config": {"samples": 2000, "warmup": 200, "rounds": 3},
         "groups": [
@@ -310,16 +381,31 @@ def test_comparison_refuses_different_workloads_and_reports_separate_deltas(tmp_
     before_dir, after_dir = tmp_path / "before", tmp_path / "after"
     before_dir.mkdir()
     after_dir.mkdir()
-    archived = b"".join(
-        (
-            json.dumps({"size": "S", "concurrency": 1, "round": index, "arm": arm, "warmup": warmup, "status": "ok"})
-            + "\n"
-        ).encode()
-        for index in range(3)
-        for arm in ("direct", "gateway")
-        for warmup, count in ((True, 200), (False, 2000))
-        for _ in range(count)
-    )
+
+    def archive_for(result: dict[str, Any], gateway_release: float) -> bytes:
+        lines = []
+        for index, round_ in enumerate(result["groups"][0]["rounds"]):
+            for arm, release in (("direct", 23.0), ("gateway", gateway_release)):
+                for warmup, count in ((True, 200), (False, 2000)):
+                    samples = [
+                        benchmark.Sample("S", 1, index, arm, warmup, release + 1, "ok", 1.0, release, release + 1)
+                    ] * count
+                    lines.extend(json.dumps(vars(sample)) + "\n" for sample in samples)
+                    if not warmup:
+                        stats = benchmark.summarize(samples, 60.0)
+                        stats.update(warmup_attempted=200, warmup_outcomes={"ok": 200})
+                        round_["arms"][arm] = stats
+            round_["delta_p99_ms"] = gateway_release - 23.0
+            round_["throughput_ratio"] = 1.0
+            round_["full_workload"] = True
+            round_["pass_budget"] = True
+        result["groups"][0]["pass_budget"] = True
+        result["basic_coverage"] = "incomplete"
+        result["basic_budget_pass"] = None
+        result["g8a_acceptance"] = "pending"
+        return "".join(lines).encode()
+
+    archived = archive_for(template, 35.0)
     template["sample_file"] = {
         "name": "samples.jsonl",
         "records": 13200,
@@ -334,9 +420,9 @@ def test_comparison_refuses_different_workloads_and_reports_separate_deltas(tmp_
     candidate = json.loads(json.dumps(template))
     candidate["environment"]["gateway"]["commit"] = "after"
     candidate["environment"]["core"]["commit"] = "after"
-    for round_ in candidate["groups"][0]["rounds"]:
-        round_["delta_p99_ms"] = 15.0
-        round_["arms"]["gateway"]["release_ms"]["p99"] = 38.0
+    after_archive = archive_for(candidate, 38.0)
+    (after_dir / "samples.jsonl").write_bytes(after_archive)
+    candidate["sample_file"]["sha256"] = hashlib.sha256(after_archive).hexdigest()
     after.write_text(json.dumps(candidate), encoding="utf-8")
     cmd = [
         sys.executable,
@@ -356,10 +442,14 @@ def test_comparison_refuses_different_workloads_and_reports_separate_deltas(tmp_
     candidate["g8a_acceptance"] = "failed"
     before.write_text(json.dumps(template), encoding="utf-8")
     after.write_text(json.dumps(candidate), encoding="utf-8")
-    subprocess.run(cmd, check=True)
-    assert json.loads(output.read_text(encoding="utf-8"))["g8a_acceptance"] == "failed"
+    failure = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    assert failure.returncode != 0
+    assert "sample archive mismatch: overall verdict" in failure.stderr
+    template["g8a_acceptance"] = "pending"
+    candidate["g8a_acceptance"] = "pending"
+    before.write_text(json.dumps(template), encoding="utf-8")
     # Even a self-consistent manifest must not make unrelated or misclassified raw samples valid.
-    wrong_archive = archived.replace(b'"status": "ok"', b'"status": "timeout"', 1)
+    wrong_archive = after_archive.replace(b'"status": "ok"', b'"status": "timeout"', 1)
     (after_dir / "samples.jsonl").write_bytes(wrong_archive)
     candidate["sample_file"]["sha256"] = hashlib.sha256(wrong_archive).hexdigest()
     after.write_text(json.dumps(candidate), encoding="utf-8")
@@ -367,8 +457,8 @@ def test_comparison_refuses_different_workloads_and_reports_separate_deltas(tmp_
     assert failure.returncode != 0
     assert "sample archive mismatch: summary" in failure.stderr
     assert "Traceback" not in failure.stderr
-    (after_dir / "samples.jsonl").write_bytes(archived)
-    candidate["sample_file"]["sha256"] = hashlib.sha256(archived).hexdigest()
+    (after_dir / "samples.jsonl").write_bytes(after_archive)
+    candidate["sample_file"]["sha256"] = hashlib.sha256(after_archive).hexdigest()
     missing_limits = candidate["environment"].pop("process_limits")
     after.write_text(json.dumps(candidate), encoding="utf-8")
     failure = subprocess.run(cmd, capture_output=True, text=True, check=False)
@@ -385,7 +475,7 @@ def test_comparison_refuses_different_workloads_and_reports_separate_deltas(tmp_
     after.write_text(json.dumps(candidate), encoding="utf-8")
     failure = subprocess.run(cmd, capture_output=True, text=True, check=False)
     assert failure.returncode != 0
-    assert "workload, limits or sample counts differ" in failure.stderr
+    assert "sample archive mismatch: round verdict" in failure.stderr
     candidate["config"]["samples"] = 2000
     candidate["groups"][0]["negative_checks"]["before_release_zero_content"] = False
     after.write_text(json.dumps(candidate), encoding="utf-8")
@@ -398,21 +488,27 @@ def test_comparison_refuses_different_workloads_and_reports_separate_deltas(tmp_
     truncated_before = json.loads(before.read_text(encoding="utf-8"))
     truncated_before["groups"][0]["rounds"] = truncated_before["groups"][0]["rounds"][:2]
     short_archive = b"".join(line for line in archived.splitlines(keepends=True) if b'"round": 2' not in line)
-    for directory in (before_dir, after_dir):
-        (directory / "samples.jsonl").write_bytes(short_archive)
+    for directory, contents in (
+        (before_dir, short_archive),
+        (after_dir, b"".join(line for line in after_archive.splitlines(keepends=True) if b'"round": 2' not in line)),
+    ):
+        (directory / "samples.jsonl").write_bytes(contents)
     for result_file in (truncated_before, candidate):
         result_file["sample_file"]["records"] = 8800
-        result_file["sample_file"]["sha256"] = hashlib.sha256(short_archive).hexdigest()
+    truncated_before["sample_file"]["sha256"] = hashlib.sha256((before_dir / "samples.jsonl").read_bytes()).hexdigest()
+    candidate["sample_file"]["sha256"] = hashlib.sha256((after_dir / "samples.jsonl").read_bytes()).hexdigest()
     before.write_text(json.dumps(truncated_before), encoding="utf-8")
     after.write_text(json.dumps(candidate), encoding="utf-8")
     failure = subprocess.run(cmd, capture_output=True, text=True, check=False)
     assert failure.returncode != 0
     assert "missing rounds" in failure.stderr
-    for directory in (before_dir, after_dir):
-        (directory / "samples.jsonl").write_bytes(archived)
+    (before_dir / "samples.jsonl").write_bytes(archived)
+    (after_dir / "samples.jsonl").write_bytes(after_archive)
     before.write_text(json.dumps(template), encoding="utf-8")
-    candidate["sample_file"] = copy.deepcopy(template["sample_file"])
+    candidate["sample_file"]["records"] = 13200
+    candidate["sample_file"]["sha256"] = hashlib.sha256(after_archive).hexdigest()
     candidate["groups"][0]["rounds"] = copy.deepcopy(template["groups"][0]["rounds"])
+    archive_for(candidate, 38.0)
     candidate["groups"][0]["rounds"][1]["order"] = ["direct", "gateway"]
     after.write_text(json.dumps(candidate), encoding="utf-8")
     failure = subprocess.run(cmd, capture_output=True, text=True, check=False)
@@ -421,13 +517,15 @@ def test_comparison_refuses_different_workloads_and_reports_separate_deltas(tmp_
     candidate["groups"][0]["rounds"][1]["order"] = ["gateway", "direct"]
     candidate["groups"][0]["rounds"][0]["arms"]["direct"]["completed"] = 1999
     candidate["groups"][0]["rounds"][0]["arms"]["direct"]["outcomes"] = {"ok": 1999, "timeout": 1}
-    timeout_archive = archived.replace(b'"warmup": false, "status": "ok"', b'"warmup": false, "status": "timeout"', 1)
+    timeout_archive = after_archive.replace(
+        b'"warmup": false, "status": "ok"', b'"warmup": false, "status": "timeout"', 1
+    )
     (after_dir / "samples.jsonl").write_bytes(timeout_archive)
     candidate["sample_file"]["sha256"] = hashlib.sha256(timeout_archive).hexdigest()
     after.write_text(json.dumps(candidate), encoding="utf-8")
     failure = subprocess.run(cmd, capture_output=True, text=True, check=False)
     assert failure.returncode != 0
-    assert "failed or missing requests" in failure.stderr
+    assert "sample archive mismatch" in failure.stderr
 
 
 def test_comparison_rejects_tampered_raw_samples(tmp_path: Path) -> None:
@@ -443,10 +541,15 @@ def test_comparison_rejects_tampered_raw_samples(tmp_path: Path) -> None:
         "environment": {
             "gateway": {"commit": "before", "dirty": False},
             "core": {"commit": "before", "dirty": False},
+            "gateway_build_profile": "release",
+            "formal_eligible": True,
         },
         "sample_file": {"name": "samples.jsonl", "records": 0, "sha256": hashlib.sha256(archive).hexdigest()},
         "config": {"samples": 2000, "warmup": 200, "rounds": 3},
         "groups": [],
+        "basic_coverage": "incomplete",
+        "basic_budget_pass": None,
+        "g8a_acceptance": "pending",
     }
     (source / "result.json").write_text(json.dumps(base), encoding="utf-8")
     base["environment"]["gateway"]["commit"] = "after"
@@ -464,3 +567,68 @@ def test_comparison_rejects_tampered_raw_samples(tmp_path: Path) -> None:
     failed = subprocess.run(command, capture_output=True, text=True, check=False)
     assert failed.returncode != 0
     assert "sample archive mismatch" in failed.stderr
+
+
+def test_comparison_refuses_invalid_sample_timing_without_traceback(tmp_path: Path) -> None:
+    archive = (
+        json.dumps({
+            "size": "S",
+            "concurrency": 1,
+            "round": 0,
+            "arm": "direct",
+            "warmup": False,
+            "status": "ok",
+            "elapsed_ms": "invalid",
+        })
+        + "\n"
+    ).encode()
+    (tmp_path / "samples.jsonl").write_bytes(archive)
+    path = tmp_path / "result.json"
+    path.write_text(
+        json.dumps({
+            "sample_file": {"name": "samples.jsonl", "records": 1, "sha256": hashlib.sha256(archive).hexdigest()},
+            "config": {"samples": 1, "warmup": 0, "rounds": 1},
+            "environment": {
+                "gateway": {"dirty": False},
+                "core": {"dirty": False},
+                "gateway_build_profile": "release",
+                "formal_eligible": True,
+            },
+            "groups": [
+                {
+                    "size": "S",
+                    "concurrency": 1,
+                    "rounds": [
+                        {
+                            "arms": {
+                                "direct": {
+                                    "attempted": 1,
+                                    "completed": 1,
+                                    "outcomes": {"ok": 1},
+                                    "warmup_attempted": 0,
+                                    "warmup_outcomes": {},
+                                }
+                            }
+                        }
+                    ],
+                }
+            ],
+        }),
+        encoding="utf-8",
+    )
+    failed = subprocess.run(
+        [
+            sys.executable,
+            str(Path(__file__).with_name("compare.py")),
+            str(path),
+            str(path),
+            "--output",
+            str(tmp_path / "comparison.json"),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert failed.returncode == 2
+    assert "sample archive mismatch: invalid" in failed.stderr
+    assert "Traceback" not in failed.stderr
