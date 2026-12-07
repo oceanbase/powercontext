@@ -69,9 +69,9 @@ Every request supplies `protocol_version: 1`, a `request_id`, and an `action`.
 | --- | --- | --- |
 | `inspect` | None | Observe the bound service without mutating it or actively probing readiness. |
 | `config_validate` | None | Validate the bound configuration without applying it. |
-| `preflight` | `operation`, `options` | Return a plan, including its `plan_id`, without performing the mutation. |
+| `preflight` | `operation`, `options`, optional `setup` | Return a plan with its `plan_id`. Managed setup can use `setup: true` with `install` to request the appropriate install or start plan, or `connect: true` when the service is already running. |
 | `apply` | `operation_id`, complete `plan`, `authorization` | Recheck and execute the exact approved plan, or return the existing operation for a repeated request. |
-| `operation_status` | `operation_id` | Read the persisted attempt and result without resuming it. |
+| `operation_status` | `operation_id`, optional `observe` | Read the persisted attempt and result without resuming it. `observe: false` skips a fresh service inspection and returns a null `observation`. |
 | `cancel` | `operation_id`, `attempt` | Request cancellation of that attempt at a safe boundary. |
 | `resume` | `operation_id`, `expected_attempt`, complete recovery `plan`, `authorization` | Continue supported remaining work after checking the previous attempt and current facts. |
 

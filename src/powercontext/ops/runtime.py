@@ -33,12 +33,19 @@ from powercontext.ops.protocol import OpsError
 from powercontext.ops.storage import OperationStore
 from powercontext.service.controller import ServiceController
 from powercontext.service.environment import (
+    LoadedEnvironmentFile,
     load_protected_environment_file,
     protect_directory,
     read_protected_file,
     write_protected_file,
 )
-from powercontext.service.model import EnvironmentFileIdentity, ServiceDefinition, ServiceError, ServiceTarget
+from powercontext.service.model import (
+    EnvironmentFileIdentity,
+    RegistrationState,
+    ServiceDefinition,
+    ServiceError,
+    ServiceTarget,
+)
 from powercontext.service.native_command import native_process_exited, observe_native_commands
 from powercontext.transport import is_loopback_host
 
@@ -152,9 +159,13 @@ class Ops:
             self._configuration(snapshot)
             return {"outcome": "succeeded", "components": {"configuration": "valid"}}
         if action == "preflight":
+            if request.get("setup"):
+                if request["operation"] != "install":
+                    raise OpsError("invalid_request")
+                return self._preflight_setup(protocol.options("install", request["options"]))
             return {"outcome": "succeeded", "plan": self.preflight(request["operation"], request["options"])}
         if action == "operation_status":
-            return self._status(self._record(request["operation_id"]))
+            return self._status(self._record(request["operation_id"]), observe=request.get("observe", True))
         if action == "cancel":
             record = self._record(request["operation_id"])
             attempt = record["attempts"][-1]
@@ -198,7 +209,7 @@ class Ops:
         environment = definition.get("env_file") if definition else None
         return Path(environment["path"] if environment else self.target.env_file)
 
-    def _configuration(self, snapshot: dict[str, Any]) -> dict[str, str]:
+    def _configuration(self, snapshot: dict[str, Any]) -> LoadedEnvironmentFile:
         path = self._configuration_path(snapshot)
         loaded = load_protected_environment_file(path)
         from powercontext.server.configuration import ServerConfigurationError, server_settings_context
@@ -211,7 +222,7 @@ class Ops:
                     raise OpsError("configuration_invalid")
         except (ServerConfigurationError, ArgumentError) as error:
             raise OpsError("configuration_invalid") from error
-        return loaded.values
+        return loaded
 
     def _assert_target(self, snapshot: dict[str, Any], operation: str) -> None:
         registration = snapshot["registration"]
@@ -231,20 +242,38 @@ class Ops:
         ):
             raise OpsError("registration_missing")
 
-    def preflight(self, operation: object, options: object) -> dict[str, Any]:
+    def _preflight_setup(self, options: dict[str, Any]) -> dict[str, Any]:
+        if self.installer is None:
+            raise OpsError("managed_installation_unavailable")
+        status, snapshot = self.controller.inspect_operation()
+        self._assert_target(snapshot, "install")
+        if self.installer.has_installation(self, snapshot):
+            if status.registration is not RegistrationState.INSTALLED:
+                raise OpsError("registration_missing")
+            if status.ok:
+                return {"outcome": "succeeded", "connect": True}
+            plan = self.preflight("start", {}, snapshot=snapshot)
+        else:
+            plan = self.preflight("install", options, snapshot=snapshot)
+        return {"outcome": "succeeded", "plan": plan}
+
+    def preflight(
+        self, operation: object, options: object, *, snapshot: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
         selected = protocol.options(operation, options)
+        if snapshot is None:
+            snapshot = self.controller.operation_snapshot()
         if operation in {"install", "repair"}:
             if self.installer is None:
                 raise OpsError("managed_installation_unavailable")
-            return self.installer.preflight(self, str(operation), selected)
-        snapshot = self.controller.operation_snapshot()
-        self._assert_target(snapshot, str(operation))
+            return self.installer.preflight(self, str(operation), selected, snapshot)
+        return self._service_plan(str(operation), selected, snapshot)
+
+    def _service_plan(self, operation: str, selected: dict[str, Any], snapshot: dict[str, Any]) -> dict[str, Any]:
+        self._assert_target(snapshot, operation)
         identity = None
         if operation in {"register", "start", "restart", "config_apply"}:
-            path = self._configuration_path(snapshot)
-            loaded = load_protected_environment_file(path)
-            identity = asdict(loaded.identity)
-            self._configuration(snapshot)
+            identity = asdict(self._configuration(snapshot).identity)
             if not Path(self.target.python_executable).is_file():
                 raise OpsError("runtime_damaged")
         if operation == "config_apply":
@@ -277,7 +306,7 @@ class Ops:
                 **({"database": database.as_dict()} if database else {}),
             }),
             "effects": {"may_start": may_start, "preserves_data": True},
-            "target_summary": self._target_summary(snapshot, str(operation), selected),
+            "target_summary": self._target_summary(snapshot, operation, selected),
         }
         return {**result, "plan_id": protocol.digest(result)}
 
@@ -307,13 +336,17 @@ class Ops:
             raise OpsError("target_conflict")
         return record
 
-    def _status(self, record: dict[str, Any], attempt: dict[str, Any] | None = None) -> dict[str, Any]:
+    def _status(
+        self, record: dict[str, Any], attempt: dict[str, Any] | None = None, *, observe: bool = True
+    ) -> dict[str, Any]:
         current = attempt or record["attempts"][-1]
         result = current["result"]
-        try:
-            observation = self.inspect()
-        except (OSError, ValueError, ServiceError, subprocess.SubprocessError, KeyError, TypeError):
-            observation = {"state": "unknown", "error": {"code": "inspection_failed"}}
+        observation = None
+        if observe:
+            try:
+                observation = self.inspect()
+            except (OSError, ValueError, ServiceError, subprocess.SubprocessError, KeyError, TypeError):
+                observation = {"state": "unknown", "error": {"code": "inspection_failed"}}
         try:
             cancel_requested = self.store.cancelled(record["operation_id"], current["attempt"])
         except (OSError, ValueError):
@@ -357,13 +390,13 @@ class Ops:
         if request["action"] == "apply":
             if attempts[0]["plan"]["plan_id"] != plan["plan_id"]:
                 raise OpsError("operation_conflict")
-            return self._status(record)
+            return self._status(record, observe=False)
         expected = request["expected_attempt"]
         if len(attempts) > expected:
             accepted = attempts[expected]
             if accepted["plan"]["plan_id"] != plan["plan_id"]:
                 raise OpsError("operation_conflict")
-            return self._status(record, accepted)
+            return self._status(record, accepted, observe=False)
         if len(attempts) != expected:
             raise OpsError("attempt_conflict")
         return None
@@ -414,9 +447,9 @@ class Ops:
                     self.store.save(record)
                 except (OSError, ValueError):
                     current["result"] = {"outcome": "uncertain", "error": {"code": "checkpoint_failed"}}
-                return self._status(record)
+                return self._status(record, observe=False)
             self._execute(record, emit)
-            return self._status(record)
+            return self._status(record, observe=False)
 
     def _new_attempt(self, request: dict[str, Any], plan: dict[str, Any]) -> dict[str, Any]:  # noqa: C901
         operation_id = request["operation_id"]
@@ -720,7 +753,7 @@ class Ops:
         from powercontext.server.configuration import server_settings_context
 
         snapshot = self.controller.operation_snapshot()
-        values = self._configuration(snapshot)
+        values = self._configuration(snapshot).values
         options = plan["options"]
         for option, name in (
             ("http_port", "POWERCONTEXT_SERVER_HTTP_PORT"),

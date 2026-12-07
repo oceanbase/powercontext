@@ -441,59 +441,15 @@ export function LocalServiceDeploymentDialog({
         });
         return;
       }
-      const installRequest: OpsPreflightInput = {
+      const reply = await opsApi.preflight({
         operation: "install",
         options: { httpPort: Number(port) },
-      };
-      // An install plan already identifies a fresh target. Read detailed
-      // service state only when reconnecting or recovering an installation.
-      const initialPlan = latest
-        ? undefined
-        : await opsApi.preflight(installRequest);
+        setup: true,
+      });
       if (!mounted.current) return;
-      if (
-        initialPlan?.approval?.installation?.classification === "missing" ||
-        initialPlan?.bridgeError
-      ) {
-        showPlan(initialPlan);
-        return;
-      }
-      const inspected = await opsApi.inspect();
-      if (!mounted.current) return;
-      const service = inspected.components;
-      if (inspected.outcome !== "succeeded" || !service) {
-        fail(outcomeCode(inspected));
-        return;
-      }
-      if (
-        service.support !== "supported" ||
-        !service.resourceId ||
-        service.installationObservation
-      ) {
-        fail("unavailable");
-        return;
-      }
-      if (service.installationId && service.registration === "installed") {
-        if (
-          service.managerOwnership === "owned" &&
-          service.manager === "active" &&
-          service.liveness === "live"
-        ) {
-          setPhase({ kind: "connect" });
-        } else {
-          await prepare({ operation: "start", options: {} });
-        }
-      } else if (
-        service.installationId &&
-        service.resources === "present" &&
-        service.configuration === "valid"
-      ) {
-        await prepare({ operation: "register", options: {} });
-      } else if (initialPlan) {
-        showPlan(initialPlan);
-      } else {
-        await prepare(installRequest);
-      }
+      if (reply.outcome === "succeeded" && reply.connect)
+        setPhase({ kind: "connect" });
+      else showPlan(reply);
     } catch (error) {
       if (mounted.current) fail(errorCode(error));
     }

@@ -448,19 +448,21 @@ pub(super) fn operation(v: &Value, id: &str, code: i32) -> Result<OpsOperationRe
         if execution_state != expected_execution {
             return Err(INVALID);
         }
-        let observation = if v["observation"].get("state").is_some() {
+        let observation = if v["observation"].is_null() {
+            None
+        } else if v["observation"].get("state").is_some() {
             object(&v["observation"], &["state", "error"], &[])?;
-            OpsObservation {
+            Some(OpsObservation {
                 state: Some(parse(&v["observation"]["state"])?),
                 components: None,
                 error: Some(error(&v["observation"]["error"])?),
-            }
+            })
         } else {
-            OpsObservation {
+            Some(OpsObservation {
                 state: None,
                 components: Some(components(&v["observation"])?),
                 error: None,
-            }
+            })
         };
         let history = v["history"]
             .as_array()
@@ -656,13 +658,25 @@ impl Stream {
                         if v["outcome"] == "rejected" {
                             rejected(&v)?;
                         } else {
-                            object(&v, ENVELOPE, &["plan"])?;
                             if v["outcome"] != "succeeded" {
                                 return Err(INVALID);
                             }
-                            let op = parse(&self.request["operation"])?;
-                            let options = wire_options(&self.request["options"])?;
-                            plan(&v["plan"], op, &options)?;
+                            let setup = self.request["setup"] == true;
+                            if setup && v["connect"] == true {
+                                object(&v, ENVELOPE, &["connect"])?;
+                            } else {
+                                object(&v, ENVELOPE, &["plan"])?;
+                                let (operation, options) =
+                                    if setup && v["plan"]["operation"] == "start" {
+                                        (OpsOperation::Start, OpsOptions::default())
+                                    } else {
+                                        (
+                                            parse(&self.request["operation"])?,
+                                            wire_options(&self.request["options"])?,
+                                        )
+                                    };
+                                plan(&v["plan"], operation, &options)?;
+                            }
                         }
                     }
                     Some("apply" | "resume" | "operation_status" | "cancel") => {
@@ -867,6 +881,7 @@ mod tests {
                     .status
                     .unwrap()
                     .observation
+                    .unwrap()
                     .components
                     .unwrap()
                     .maintenance,

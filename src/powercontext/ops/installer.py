@@ -299,10 +299,22 @@ class ManagedInstaller:
             }),
         )
 
-    def preflight(self, ops: Ops, operation: str, options: dict[str, Any]) -> dict[str, Any]:  # noqa: C901
+    def has_installation(self, ops: Ops, snapshot: dict[str, Any]) -> bool:
+        installation = self._installation(ops)
+        if installation is None:
+            return False
+        if self._repair_owner(ops, snapshot, installation) is not None:
+            raise OpsError("repair_required")
+        resources, _ = self._resource_fact(installation)
+        if resources != "verified":
+            raise OpsError("repair_required")
+        return True
+
+    def preflight(  # noqa: C901
+        self, ops: Ops, operation: str, options: dict[str, Any], snapshot: dict[str, Any]
+    ) -> dict[str, Any]:
         validate_destination(self.spec, self.directory)
         validate_destination(self.spec, self.layout.programs / "staging" / ("resource-" + "0" * 32))
-        snapshot: dict[str, Any] = ops.controller.operation_snapshot()
         ops._assert_target(snapshot, operation)
         installation = self._installation(ops)
         definition = snapshot["registration"].get("definition")

@@ -222,6 +222,32 @@ def test_install_is_readonly_until_approval_and_repeated_install_does_not_restar
     assert adapter.events == before
 
 
+def test_setup_offers_install_connect_or_start_without_changing_service_state(managed):
+    ops, adapter, installer = managed
+    port = _free_port()
+    setup = {
+        "protocol_version": 1,
+        "request_id": "setup",
+        "action": "preflight",
+        "operation": "install",
+        "options": {"http_port": port},
+        "setup": True,
+    }
+    plan = ops.handle(setup)["plan"]
+    assert plan["operation"] == "install"
+    assert not installer.layout.programs.exists()
+
+    assert ops.handle(_apply_request(plan, "install"))["outcome"] == "succeeded"
+    assert ops.handle(setup)["connect"] is True
+    assert ops.handle(_apply_request(_plan(ops, "stop"), "stop"))["outcome"] == "succeeded"
+
+    startup = ops.handle(setup)["plan"]
+    assert startup["operation"] == "start"
+    assert startup["options"] == {}
+    assert adapter.manager is ManagerState.INACTIVE
+    assert ops.handle(_apply_request(startup, "start"))["outcome"] == "succeeded"
+
+
 @pytest.mark.skipif(os.name == "nt", reason="UDS listeners are supported on Unix platforms")
 def test_repair_rejects_uds_with_supported_configuration_error_without_mutation(managed):
     ops, adapter, installer = managed

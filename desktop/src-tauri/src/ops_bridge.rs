@@ -314,6 +314,10 @@ impl OpsHost {
     }
     pub fn preflight(&self, input: OpsPreflightInput) -> Result<OpsPreflightReply, OpsBridgeError> {
         input.options.validate(input.operation)?;
+        let setup = input.setup.unwrap_or_default();
+        if setup && (input.operation != OpsOperation::Install || input.resume.is_some()) {
+            return Err(OpsBridgeError::InvalidInput);
+        }
         let guard = self.enter(OpsAction::Preflight)?;
         let binding = self.0.trust.binding()?;
         if let Some(resume) = &input.resume {
@@ -342,10 +346,12 @@ impl OpsHost {
                 return Err(OpsBridgeError::InvalidInput);
             }
         }
-        let body = request(
-            OpsAction::Preflight,
-            json!({"operation":input.operation.wire_name(), "options":input.options.wire_value()}),
-        );
+        let mut fields =
+            json!({"operation":input.operation.wire_name(), "options":input.options.wire_value()});
+        if setup {
+            fields["setup"] = true.into();
+        }
+        let body = request(OpsAction::Preflight, fields);
         let response = self.invoke(&binding, OpsAction::Preflight, body, guard, |_| {});
         let (message, code) = match response {
             Ok(value) => value,
@@ -353,6 +359,7 @@ impl OpsHost {
                 return Ok(OpsPreflightReply {
                     outcome: OpsOutcome::Unknown,
                     approval: None,
+                    connect: None,
                     error: None,
                     bridge_error: Some(error),
                     exit_code: None,
@@ -363,13 +370,29 @@ impl OpsHost {
             return Ok(OpsPreflightReply {
                 outcome: OpsOutcome::Rejected,
                 approval: None,
+                connect: None,
                 error: Some(wire::error(&message["error"])?),
                 bridge_error: None,
                 exit_code: Some(code),
             });
         }
+        if setup && message["connect"] == true && message.get("plan").is_none() {
+            return Ok(OpsPreflightReply {
+                outcome: OpsOutcome::Succeeded,
+                approval: None,
+                connect: Some(true),
+                error: None,
+                bridge_error: None,
+                exit_code: Some(code),
+            });
+        }
         let plan = &message["plan"];
-        let mut summary = wire::plan(plan, input.operation, &input.options)?;
+        let (operation, options) = if setup && plan["operation"] == "start" {
+            (OpsOperation::Start, OpsOptions::default())
+        } else {
+            (input.operation, input.options)
+        };
+        let mut summary = wire::plan(plan, operation, &options)?;
         if binding
             .target_digest
             .as_ref()
@@ -406,8 +429,8 @@ impl OpsHost {
             id,
             Approval {
                 plan: plan.clone(),
-                operation: input.operation,
-                options: input.options,
+                operation,
+                options,
                 binding: binding.fingerprint,
                 resume: input.resume,
                 created: Instant::now(),
@@ -416,6 +439,7 @@ impl OpsHost {
         Ok(OpsPreflightReply {
             outcome: OpsOutcome::Succeeded,
             approval: Some(summary),
+            connect: None,
             error: None,
             bridge_error: None,
             exit_code: Some(code),
@@ -545,7 +569,7 @@ impl OpsHost {
             &binding,
             OpsAction::OperationStatus,
             input.operation_id.clone(),
-            json!({"operation_id":input.operation_id}),
+            json!({"operation_id":input.operation_id, "observe":false}),
             guard,
             |_| {},
         )

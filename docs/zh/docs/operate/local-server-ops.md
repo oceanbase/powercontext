@@ -62,9 +62,9 @@ python -m powercontext.ops --target-file /absolute/target.json --state-dir /abso
 | --- | --- | --- |
 | `inspect` | 无 | 观察绑定的服务，不修改状态、不主动探测 readiness。 |
 | `config_validate` | 无 | 校验绑定的配置，不应用修改。 |
-| `preflight` | `operation`、`options` | 返回含 `plan_id` 的计划，不执行修改。 |
+| `preflight` | `operation`、`options`、可选 `setup` | 返回含 `plan_id` 的计划。托管设置可对 `install` 指定 `setup: true`，获取对应的安装或启动计划，服务已在运行时则返回 `connect: true`。 |
 | `apply` | `operation_id`、完整 `plan`、`authorization` | 复核并执行准确批准的计划；重复请求返回已有操作。 |
-| `operation_status` | `operation_id` | 读取持久尝试及结果，不自动恢复执行。 |
+| `operation_status` | `operation_id`、可选 `observe` | 读取持久尝试及结果，不自动恢复执行。`observe: false` 跳过实时服务检查，返回空的 `observation`。 |
 | `cancel` | `operation_id`、`attempt` | 请求指定尝试在安全边界取消。 |
 | `resume` | `operation_id`、`expected_attempt`、完整恢复 `plan`、`authorization` | 核对先前尝试和当前事实后继续支持的剩余工作。 |
 

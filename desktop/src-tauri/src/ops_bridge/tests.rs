@@ -118,6 +118,7 @@ impl Fixture {
                 operation: OpsOperation::RemoveRegistration,
                 options: OpsOptions::default(),
                 resume: None,
+                setup: None,
             })
             .unwrap();
         let a = reply.approval.expect("validated preflight");
@@ -852,6 +853,7 @@ fn fresh_resume_approval_retains_operation_identity_and_advances_attempt() {
                 operation_id: e.operation_id.clone(),
                 expected_attempt: 1,
             }),
+            setup: None,
         })
         .unwrap()
         .approval
@@ -1158,6 +1160,7 @@ fn actual_independent_bundle_runs_through_native_trust_and_read_only_bridge() {
             operation: OpsOperation::RemoveRegistration,
             options: OpsOptions::default(),
             resume: None,
+            setup: None,
         })
         .unwrap();
     assert!(preflight.bridge_error.is_none(), "{preflight:?}");
@@ -1209,7 +1212,8 @@ fn reopening_preserves_approved_action_and_rejects_different_recovery_options() 
             resume: Some(OpsResumeReference {
                 operation_id: result.operation_id,
                 expected_attempt: 1
-            })
+            }),
+            setup: None,
         }),
         Err(OpsBridgeError::InvalidInput)
     ));

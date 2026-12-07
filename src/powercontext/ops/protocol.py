@@ -34,6 +34,7 @@ _REQUEST_FIELDS = {
     "operation_status": {"operation_id"},
     "cancel": {"operation_id", "attempt"},
 }
+_REQUEST_FLAGS = {"preflight": "setup", "operation_status": "observe"}
 
 
 class OpsError(ValueError):
@@ -96,7 +97,13 @@ def request(value: object) -> dict[str, Any]:
     action = value.get("action")
     if not isinstance(action, str) or action not in _REQUEST_FIELDS:
         raise OpsError("unsupported_action")
-    object_fields(value, {"protocol_version", "request_id", "action"} | _REQUEST_FIELDS[action])
+    fields = {"protocol_version", "request_id", "action"} | _REQUEST_FIELDS[action]
+    flag = _REQUEST_FLAGS.get(action)
+    if flag is not None and flag in value:
+        if type(value[flag]) is not bool:
+            raise OpsError("invalid_request")
+        fields.add(flag)
+    object_fields(value, fields)
     identifier(value["request_id"])
     if "operation_id" in value:
         identifier(value["operation_id"])

@@ -479,6 +479,9 @@ def test_stored_success_survives_current_observation_failure(
     assert observed["observation"]["state"] == "unknown"
     assert observed["executor"]["observation"] == "unknown"
     assert observed["execution_state"] == "finished"
+    saved = ops.handle(_request("operation_status", operation_id="operation", observe=False))
+    assert saved["result"] == original["result"]
+    assert saved["observation"] is None
     assert ops.handle(request)["result"] == original["result"]
 
 
