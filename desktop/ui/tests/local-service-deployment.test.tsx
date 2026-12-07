@@ -279,7 +279,7 @@ test.each(["already finished", "resume", "check status"])(
     expect(connect).not.toHaveBeenCalled();
     expect(mocks.apply).not.toHaveBeenCalled();
     await user.click(start);
-    expect(connect).toHaveBeenCalledExactlyOnceWith(7, undefined);
+    expect(connect).toHaveBeenCalledExactlyOnceWith(7, "approved-start");
   },
 );
 

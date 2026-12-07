@@ -362,13 +362,11 @@ export function App() {
   }
   async function connectManagedLocalService(
     generation: number,
-    installationOperationId?: string,
+    startupOperationId?: string,
   ) {
     connectionPending(true);
     try {
-      if (
-        !receiveState(await opsApi.connect(generation, installationOperationId))
-      )
+      if (!receiveState(await opsApi.connect(generation, startupOperationId)))
         throw { code: "stale_context" };
     } catch (error) {
       await refreshConnectionState(receiveState);

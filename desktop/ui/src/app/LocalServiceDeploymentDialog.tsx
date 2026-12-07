@@ -262,10 +262,7 @@ export function LocalServiceDeploymentDialog({
   connectionPending: boolean;
   getGeneration: () => number | undefined;
   captureRestartRecovery?: (endpoint: string) => RestoreScope | undefined;
-  connect: (
-    generation: number,
-    installationOperationId?: string,
-  ) => Promise<void>;
+  connect: (generation: number, startupOperationId?: string) => Promise<void>;
   onVerified: () => void;
   returnFocus?: () => HTMLElement | null;
   onServiceChanged: () => void;
@@ -369,7 +366,7 @@ export function LocalServiceDeploymentDialog({
 
   async function verify(
     expectedGeneration: number | undefined,
-    installationOperationId?: string,
+    startupOperationId?: string,
   ) {
     if (expectedGeneration === undefined) {
       setPhase({ kind: "connect_error", error: { code: "stale_context" } });
@@ -377,7 +374,7 @@ export function LocalServiceDeploymentDialog({
     }
     setPhase({ kind: "connecting" });
     try {
-      await connect(expectedGeneration, installationOperationId);
+      await connect(expectedGeneration, startupOperationId);
       if (!mounted.current) return;
       if (visible.current) onVerified();
       else setPhase({ kind: "complete" });
@@ -581,7 +578,9 @@ export function LocalServiceDeploymentDialog({
         else if (visible.current)
           await verify(
             generation,
-            plan.operation === "install" ? reply.operationId : undefined,
+            plan.operation === "install" || plan.operation === "start"
+              ? reply.operationId
+              : undefined,
           );
         else setPhase({ kind: "connect" });
       } else if (reply.outcome === "rejected") {

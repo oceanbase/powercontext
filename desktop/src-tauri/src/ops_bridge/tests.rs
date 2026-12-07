@@ -1309,9 +1309,9 @@ fn local_qualification_is_bound_to_the_pinned_catalog_and_observed_resource_dige
         "installationId": "personal-a", "endpoint": endpoint
     }))
     .unwrap();
-    *host.0.install_handoff.lock().unwrap() = Some(InstallHandoff {
+    *host.0.startup_handoff.lock().unwrap() = Some(StartupHandoff {
         approval_id: Uuid::new_v4().to_string(),
-        verified: Some(VerifiedInstall {
+        verified: Some(VerifiedStartup {
             operation_id: operation_id.clone(),
             confirmed_at: Instant::now(),
             components: installed,

@@ -39,7 +39,7 @@ pub use types::*;
 pub use trust::install_windows_ops;
 
 const APPROVAL_TTL: Duration = Duration::from_secs(600);
-const INSTALL_HANDOFF_TTL: Duration = Duration::from_secs(30);
+const STARTUP_HANDOFF_TTL: Duration = Duration::from_secs(30);
 const MAX_APPROVALS: usize = 32;
 pub const PROGRESS_EVENT: &str = "ops-progress";
 
@@ -77,17 +77,17 @@ pub struct OpsHost(Arc<Host>, Option<SessionObservations>);
 struct Host {
     trust: trust::Trust,
     approvals: Mutex<HashMap<String, Approval>>,
-    install_handoff: Mutex<Option<InstallHandoff>>,
+    startup_handoff: Mutex<Option<StartupHandoff>>,
     references: Mutex<trust::References>,
     active: Arc<Active>,
     #[cfg(test)]
     deadline: Option<Duration>,
 }
-struct InstallHandoff {
+struct StartupHandoff {
     approval_id: String,
-    verified: Option<VerifiedInstall>,
+    verified: Option<VerifiedStartup>,
 }
-struct VerifiedInstall {
+struct VerifiedStartup {
     operation_id: String,
     confirmed_at: Instant,
     components: OpsComponents,
@@ -131,7 +131,7 @@ impl OpsHost {
                 references: Mutex::new(trust::References::new(trust.support.clone())),
                 trust,
                 approvals: Mutex::new(HashMap::new()),
-                install_handoff: Mutex::new(None),
+                startup_handoff: Mutex::new(None),
                 active: Arc::new(Active::default()),
                 #[cfg(test)]
                 deadline: None,
@@ -232,9 +232,9 @@ impl OpsHost {
     pub fn connection_target(
         &self,
         qualifications: &[crate::connections::session::CompatibilityProfile],
-        installation_operation_id: Option<&str>,
+        startup_operation_id: Option<&str>,
     ) -> Result<(String, String, String), OpsBridgeError> {
-        let components = match self.take_verified_install(installation_operation_id)? {
+        let components = match self.take_verified_startup(startup_operation_id)? {
             Some(components) => components,
             None => {
                 let reply = self.inspect();
@@ -251,7 +251,7 @@ impl OpsHost {
             .connection_qualification(&components, qualifications)?;
         Ok((endpoint, qualification, version))
     }
-    fn take_verified_install(
+    fn take_verified_startup(
         &self,
         operation_id: Option<&str>,
     ) -> Result<Option<OpsComponents>, OpsBridgeError> {
@@ -261,7 +261,7 @@ impl OpsHost {
         Uuid::parse_str(operation_id).map_err(|_| OpsBridgeError::InvalidInput)?;
         let mut slot = self
             .0
-            .install_handoff
+            .startup_handoff
             .lock()
             .map_err(|_| OpsBridgeError::Storage)?;
         let Some(handoff) = slot.as_mut() else {
@@ -269,7 +269,7 @@ impl OpsHost {
         };
         if handoff.verified.as_ref().is_some_and(|verified| {
             verified.operation_id == operation_id
-                && verified.confirmed_at.elapsed() < INSTALL_HANDOFF_TTL
+                && verified.confirmed_at.elapsed() < STARTUP_HANDOFF_TTL
         }) {
             return Ok(handoff.verified.take().map(|verified| verified.components));
         }
@@ -485,13 +485,16 @@ impl OpsHost {
                 approval.operation,
                 approval.options,
             )?;
-        let install = approval.operation == OpsOperation::Install;
-        // Any subsequent approved mutation supersedes an unconsumed install handoff.
+        let startup = matches!(
+            approval.operation,
+            OpsOperation::Install | OpsOperation::Start
+        );
+        // Any subsequent approved mutation supersedes an unconsumed startup handoff.
         *self
             .0
-            .install_handoff
+            .startup_handoff
             .lock()
-            .map_err(|_| OpsBridgeError::Storage)? = install.then(|| InstallHandoff {
+            .map_err(|_| OpsBridgeError::Storage)? = startup.then(|| StartupHandoff {
             approval_id: approval_id.clone(),
             verified: None,
         });
@@ -504,7 +507,7 @@ impl OpsHost {
             progress.approval_id = Some(progress_approval_id.clone());
             emit(progress);
         })?;
-        if install && reply.outcome == OpsOutcome::Succeeded {
+        if startup && reply.outcome == OpsOutcome::Succeeded {
             let components = reply
                 .status
                 .as_ref()
@@ -516,12 +519,12 @@ impl OpsHost {
             }) {
                 let mut slot = self
                     .0
-                    .install_handoff
+                    .startup_handoff
                     .lock()
                     .map_err(|_| OpsBridgeError::Storage)?;
                 if let Some(handoff) = slot.as_mut().filter(|slot| slot.approval_id == approval_id)
                 {
-                    handoff.verified = Some(VerifiedInstall {
+                    handoff.verified = Some(VerifiedStartup {
                         operation_id: reply.operation_id.clone(),
                         confirmed_at: Instant::now(),
                         components: components.clone(),
