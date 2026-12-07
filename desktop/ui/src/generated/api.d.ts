@@ -7229,14 +7229,16 @@ export interface operations {
                     "application/json": components["schemas"]["ReadinessResponse"];
                 };
             };
-            /** @description A required check failed. The status is not_ready. */
+            /** @description A required check failed (status not_ready), or HTTP admission rejected the request before evaluating readiness (error code server_overloaded). */
             503: {
                 headers: {
                     "X-PowerContext-Request-ID": components["headers"]["RequestId"];
+                    /** @description Seconds to wait before retrying when HTTP admission rejects a request at capacity. */
+                    "Retry-After"?: number;
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ReadinessResponse"];
+                    "application/json": components["schemas"]["ReadinessResponse"] | components["schemas"]["ErrorResponse"];
                 };
             };
         };

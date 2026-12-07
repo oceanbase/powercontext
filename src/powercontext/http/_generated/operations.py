@@ -657,8 +657,15 @@ GET_READINESS = Operation[None, ReadinessResponse](
             "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
         },
         503: {
-            "description": "A required check failed. The status is not_ready.",
-            "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
+            "description": "A required check failed (status not_ready), or HTTP admission rejected the "
+            "request before evaluating readiness (error code server_overloaded).",
+            "headers": {
+                "X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"},
+                "Retry-After": {
+                    "description": "Seconds to wait before retrying when HTTP admission rejects a request at capacity.",
+                    "schema": {"type": "integer", "minimum": 0.0},
+                },
+            },
         },
     },
     access=None,

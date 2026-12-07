@@ -1005,7 +1005,7 @@ if TYPE_CHECKING:
     from powercontext.server.tracing import ServerTracing
 
 _SCALAR_JS_URL = "https://cdn.jsdelivr.net/npm/@scalar/api-reference@1.66.1"
-_AUTHENTICATION_READINESS_TIMEOUT_SECONDS = 5
+_SECURITY_PROVIDER_READINESS_TIMEOUT_SECONDS = 5
 REPORT_SELECTION_DIGEST_HEADER = "X-PowerContext-Selection-Digest"
 REPORT_DIGEST_HEADER = "X-PowerContext-Report-Digest"
 MAX_HANDOFF_REPORT_BYTES = 10 * 1024 * 1024
@@ -1866,7 +1866,8 @@ async def access_readiness_checks(state: Any) -> dict[str, str]:
         provider = "not_ready" if mode == "enforced" else "disabled"
     else:
         try:
-            provider = "ready" if await access.readiness() else "not_ready"
+            async with asyncio.timeout(_SECURITY_PROVIDER_READINESS_TIMEOUT_SECONDS):
+                provider = "ready" if await access.readiness() else "not_ready"
         except Exception:
             provider = "not_ready"
     authentication: AuthenticationProvider | None = state.authentication_provider
@@ -1876,7 +1877,7 @@ async def access_readiness_checks(state: Any) -> dict[str, str]:
         authentication_status = "not_ready"
     else:
         try:
-            async with asyncio.timeout(_AUTHENTICATION_READINESS_TIMEOUT_SECONDS):
+            async with asyncio.timeout(_SECURITY_PROVIDER_READINESS_TIMEOUT_SECONDS):
                 authentication_status = "ready" if (await authentication.readiness()).ready else "not_ready"
         except Exception:
             authentication_status = "not_ready"

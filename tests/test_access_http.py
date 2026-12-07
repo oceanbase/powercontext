@@ -297,24 +297,32 @@ def test_custom_ready_probe_still_requires_healthy_security_providers(failed_che
     assert response.json()["checks"][failed_check] == "not_ready"
 
 
-def test_authentication_timeout_at_startup_is_reported_and_recovers_without_metrics(tmp_path, monkeypatch, caplog):
-    class SlowAuthentication(_ActingAuthenticationProvider):
-        stalled = True
+@pytest.mark.parametrize("stalled_check", ["authentication_provider", "access_provider"])
+def test_security_timeout_at_startup_is_reported_and_recovers_without_metrics(
+    tmp_path, monkeypatch, caplog, stalled_check
+):
+    stalled = True
 
+    async def access_readiness(self) -> bool:
+        if stalled and stalled_check == "access_provider":
+            await asyncio.sleep(1)
+        return True
+
+    class Authentication(_ActingAuthenticationProvider):
         async def readiness(self) -> ProviderReadiness:
-            if self.stalled:
+            if stalled and stalled_check == "authentication_provider":
                 await asyncio.sleep(1)
             return ProviderReadiness(ready=True)
 
-    monkeypatch.setattr("powercontext.server.app._AUTHENTICATION_READINESS_TIMEOUT_SECONDS", 0.02)
-    auth = SlowAuthentication()
+    monkeypatch.setattr(AccessControlService, "readiness", access_readiness)
+    monkeypatch.setattr("powercontext.server.app._SECURITY_PROVIDER_READINESS_TIMEOUT_SECONDS", 0.02)
     app = create_server_app(
         settings=ServerSettings(
             access=AccessControlConfig(mode="enforced"),
             database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'auth-timeout.db'}"),
             metrics=MetricsConfig(enabled=False),
         ),
-        authentication_provider=auth,
+        authentication_provider=Authentication(),
     )
     with caplog.at_level(logging.INFO, logger="powercontext.server.factory"), TestClient(app) as client:
         transitions = {"server.ready", "server.degraded", "server.not_ready"}
@@ -323,8 +331,8 @@ def test_authentication_timeout_at_startup_is_reported_and_recovers_without_metr
         assert client.get("/health/live").status_code == 200
         unavailable = client.get("/health/ready")
         assert unavailable.status_code == 503
-        assert unavailable.json()["checks"]["authentication_provider"] == "not_ready"
-        auth.stalled = False
+        assert unavailable.json()["checks"][stalled_check] == "not_ready"
+        stalled = False
         recovered = client.get("/health/ready")
         assert recovered.status_code == 200
         assert recovered.json()["status"] == "ready"
