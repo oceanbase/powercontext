@@ -247,6 +247,9 @@ Runtime/Supervisor instance and reset when that owner is recreated; scrapes do n
 | `telemetry_log_records_dropped_total` | Observed records that the process-owned handler or Worker receiver failed to deliver; clean EOF/reset is not a loss, and unobserved losses are not counted |
 | `http_responses_total{operation,status_code}` | Count actual final REST response headers successfully sent to the ASGI server |
 | `http_response_observation_enabled` | `1` when this process observes REST responses; `0` for the background-only listener |
+| `http_admission_decisions_total{request_group,outcome}` | External HTTP admission decisions, including health and `/metrics`; `request_group` is `health_ready`, `health_live`, `metrics`, or `other`, and `outcome` is `admitted` or `rejected` |
+| `http_admission_in_progress`, `http_admission_max_concurrent_requests` | Current occupied external request slots and the configured process-local limit |
+| `readiness_evaluations_total{state}` | Completed aggregate readiness evaluations by final `ready`, `degraded`, or `not_ready` state, including periodic background evaluations; this is not an incoming readiness-request counter |
 
 Detailed probe observations cover `database`, `inference.generation`, `inference.rerank`, `inference.decision`, and
 `inference.embedding`. The same `dependency_state` family also includes bounded aggregate checks for `runtime`,
@@ -293,6 +296,33 @@ Use `runtime_readiness_state` with dependency states and freshness, or request `
 process evaluates readiness at startup and every 30 seconds when metrics are enabled; `/metrics` itself never probes.
 Before a completed evaluation, or in an embedding application that does not evaluate readiness, `unobserved` is valid.
 
+To attribute a 503, first separate HTTP admission rejection from a completed readiness evaluation. A saturated admission
+slot can reject `/health/ready` with `server_overloaded` before the readiness probe runs; increment
+`http_admission_decisions_total{request_group="health_ready",outcome="rejected"}` and the process-local rejected count,
+not `readiness_evaluations_total`. The evaluation counter includes explicit and periodic evaluations, so its rate is
+not request QPS. Compare both app-side signals with load-balancer, blackbox-probe, and ejection telemetry from the
+platform. Those platform series are optional and deployment-specific: absent platform data means unknown, not healthy.
+
+### Commit-derived progress and local pressure
+
+| Metric suffix | Labels and meaning |
+| --- | --- |
+| `source_cursor_advances_total{family}` | Committed forward Source cursor updates; one per save that increases the sequence, not a count of distinct Sources |
+| `source_cursor_advance_positions_total{family}` | Sum of positive cursor sequence distances, including positions held by domain gates; not a revision or Artifact count |
+| `source_cursor_advance_distance{family}` | Histogram of sequence distance per committed update, with boundaries 1, 5, 10, 25, 50, 100, 250, 500, 1000, 5000 and `+Inf` positions; `_count` equals cursor advances and `_sum` equals advance positions |
+| `artifact_revisions_committed_total{family}` | Immutable Artifact revision rows inserted and committed; one operation may insert multiple rows, so this is not a count of unique Artifacts |
+| `generation_in_progress`, `generation_waiting`, `generation_concurrency_limit` | Local generation slots held, tasks acquiring a slot without already owning one, and the configured limit; a held slot is not necessarily an active model call |
+| `database_pool_checked_out{pool="primary"}`, `database_pool_capacity{pool="primary"}` | Checked-out primary Runtime database connections and base-plus-overflow capacity where SQLAlchemy exposes a comparable `QueuePool`; absent for other pool implementations |
+| `event_loop_lag_seconds` | Most recent event-loop wake-up delay beyond the one-second monitoring interval; not total event-loop busy time |
+| `executor_submit_wait_seconds` | Histogram of submit-to-thread-start waits for `run_in_executor` calls on the Server event loop, excluding execution time and submissions that never start |
+
+Cursor and revision counters are published only after the owning database transaction commits; rollback and savepoint
+rollback discard the corresponding records. Child Worker deltas are merged once into the owning Server process.
+These are process-local write observations, not cluster-wide Source inventories, unique Scope totals, or billing
+counters. Unmapped or invalid bounded child-report families are normalized to `other`; Source binding names and Scope
+IDs never become labels. Generation and pool values are copied passively during collection without opening a database
+connection, and absent pressure series mean that the Runtime or pool does not expose the observation.
+
 ### Processing metrics
 
 The following suffixes have the prefix `powercontext_server_artifact_processing_`. All per-Family series use `family`;
@@ -306,6 +336,7 @@ request, trace, content, provider error text, or database URL is a metric label.
 | `supervisor_role` | Additional `state`: `leader`, `standby` |
 | `status` | Additional `state`: `disabled`, `leader`, `standby`, `degraded` |
 | `max_workers`, `available_workers`, `used_workers` | Configured capacity and current worker slots |
+| `oldest_running_seconds`, `worker_timeout_seconds` | Age of the oldest currently running local invocation (`0` when idle) and its configured timeout; their ratio indicates approaching timeout risk, not a guaranteed deadline for every attempt |
 | `ready`, `retry_wait`, `blocked_wait` | Local ready queue, retained waiting retries (including blocked entries), and retained blocked scopes |
 | `unacknowledged_requests` | Pending Scope count from the latest durable pending snapshot, not the number of request generations or a scrape-time query |
 | `requested_snapshot_timestamp_seconds` | Database UTC time of that pending snapshot, in UNIX seconds; `0` before observation |

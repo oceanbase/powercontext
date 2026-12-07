@@ -45,6 +45,7 @@ from powercontext.builtin.persistence.errors import (
     RepositoryNotFoundError,
     StoredPayloadConflictError,
 )
+from powercontext.builtin.persistence.progress import record_revisions
 from powercontext.builtin.persistence.revision_meta import (
     attach_revision_meta,
     meta_from_row,
@@ -905,6 +906,7 @@ class ArtifactRepository:
             await connection.execute(insert(ARTIFACT_SOURCE_LOCATORS_TABLE), source_locators)
         if artifact_refs:
             await connection.execute(insert(ARTIFACT_LINEAGE_ARTIFACTS_TABLE), artifact_refs)
+        record_revisions(connection, [ref.family for _, ref, _, _ in revisions])
         return tuple(artifacts)
 
     def _decode_artifact(
