@@ -59,6 +59,13 @@ fn init_creates_settings_and_readable_state() {
 #[test]
 fn init_applies_the_schema_instead_of_leaving_an_empty_file() {
     let temp = tempfile::tempdir().unwrap();
+    assert!(Command::new("git")
+        .arg("-C")
+        .arg(temp.path())
+        .args(["init", "--quiet"])
+        .status()
+        .unwrap()
+        .success());
     assert!(binary()
         .arg("init")
         .arg(temp.path())
@@ -153,4 +160,49 @@ fn removing_an_unknown_worktree_fails_instead_of_pretending() {
         .unwrap();
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("no worktree record"));
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_treats_an_empty_site_list_as_disabled() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    assert!(Command::new("git")
+        .arg("-C")
+        .arg(temp.path())
+        .args(["init", "--quiet"])
+        .status()
+        .unwrap()
+        .success());
+    assert!(binary()
+        .arg("init")
+        .arg(temp.path())
+        .output()
+        .unwrap()
+        .status
+        .success());
+    let agent = temp.path().join("fake-agent");
+    std::fs::write(&agent, "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let settings = temp.path().join("settings.yaml");
+    let text = std::fs::read_to_string(&settings).unwrap();
+    let text = text.replace("binary: \"\"", &format!("binary: {:?}", agent));
+    let text = text.replace(
+        "websiteUrls:\n    - https://powercontext.oceanbase.io/",
+        "websiteUrls: []",
+    );
+    std::fs::write(&settings, text).unwrap();
+
+    let output = binary()
+        .args(["doctor", "--settings", settings.to_string_lossy().as_ref()])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "doctor failed: {stdout}\n{stderr}");
+    assert!(
+        stdout.contains("disabled (no websiteUrls)"),
+        "doctor must report the disabled site: {stdout}"
+    );
 }

@@ -20,7 +20,7 @@ use async_trait::async_trait;
 
 use super::{check_binary, checkout_status, finish_run, AgentResult, AgentRun, AgentRunner};
 use crate::config::AgentConfig;
-use crate::util::run_command;
+use crate::util::{attempt_lease_path, run_command, run_command_with_lease};
 
 pub struct ClaudeRunner {
     pub binary: String,
@@ -55,15 +55,28 @@ impl AgentRunner for ClaudeRunner {
                 run.cwd.display()
             );
         }
-        let output = run_command(
-            &self.binary,
-            &args,
-            &run.cwd,
-            Some(&run.env),
-            Some(&run.prompt),
-            run.timeout,
-        )
-        .await?;
+        let output = if run.read_only {
+            run_command(
+                &self.binary,
+                &args,
+                &run.cwd,
+                Some(&run.env),
+                Some(&run.prompt),
+                run.timeout,
+            )
+            .await?
+        } else {
+            run_command_with_lease(
+                &self.binary,
+                &args,
+                &run.cwd,
+                Some(&run.env),
+                Some(&run.prompt),
+                run.timeout,
+                &attempt_lease_path(&run.cwd),
+            )
+            .await?
+        };
         let final_text = last_result_text(&output.stdout);
         finish_run(&run.cwd, run.read_only, checkout_before, output, final_text).await
     }
