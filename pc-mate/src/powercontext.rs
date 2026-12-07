@@ -126,9 +126,11 @@ impl PowerContextClient {
         })
     }
 
-    /// Check that the Server is reachable and accepts this installation's credential.
+    /// Check that the Server is reachable and accepts this installation's credentials.
     ///
-    /// This is the readiness probe, not a model call: `doctor` must stay read-only and cheap.
+    /// `/health/ready` is public, so a successful readiness response says nothing about the
+    /// credential. A one-result Memory search then performs the same authenticated Scope read the
+    /// real calls need. This is a probe, not a model call: `doctor` must stay read-only and cheap.
     pub async fn probe(&self) -> Result<()> {
         let response = self
             .client
@@ -138,17 +140,55 @@ impl PowerContextClient {
             .await
             .with_context(|| format!("GET {}", self.health_endpoint))?;
         let status = response.status();
+        if !status.is_success() {
+            bail!(
+                "PowerContext readiness returned {}; check baseUrl and Server health",
+                status.as_u16()
+            );
+        }
+        self.probe_scope(&self.token, &self.scope_id, "powercontext.tokenEnv")
+            .await?;
+        if self.memory_token != self.token || self.memory_scope_id != self.scope_id {
+            self.probe_scope(
+                &self.memory_token,
+                &self.memory_scope_id,
+                "powercontext.memoryTokenEnv",
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    async fn probe_scope(&self, token: &str, scope_id: &str, setting: &str) -> Result<()> {
+        let response = self
+            .client
+            .post(&self.memory_search_endpoint)
+            .bearer_auth(token)
+            .header("Content-Type", "application/json")
+            .body(
+                serde_json::to_vec(&serde_json::json!({
+                    "scope_id": scope_id,
+                    "query": "probe",
+                    "limit": 1,
+                    "mode": "fts",
+                }))
+                .context("serialize the PowerContext probe request")?,
+            )
+            .send()
+            .await
+            .with_context(|| format!("POST {}", self.memory_search_endpoint))?;
+        let status = response.status();
         if status.is_success() {
             return Ok(());
         }
         if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
             bail!(
-                "PowerContext refused the credential ({}); check powercontext.tokenEnv",
+                "PowerContext refused the credential for scope {scope_id} ({}); check {setting}",
                 status.as_u16()
             );
         }
         bail!(
-            "PowerContext readiness returned {}; check baseUrl and Server health",
+            "PowerContext probe for scope {scope_id} returned {}; check baseUrl, scopeId and Server health",
             status.as_u16()
         );
     }
@@ -533,12 +573,24 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut request = [0u8; 1024];
-            let _ = socket.read(&mut request).await;
-            let _ = socket
-                .write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n")
-                .await;
+            for (index, response) in [
+                "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = [0u8; 2048];
+                let read = socket.read(&mut request).await.unwrap();
+                let request = String::from_utf8_lossy(&request[..read]);
+                if index == 0 {
+                    assert!(request.starts_with("GET /health/ready "), "{request}");
+                } else {
+                    assert!(request.starts_with("POST /v1/memory/search "), "{request}");
+                }
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
         });
         let client = client_at(&format!("http://{address}"), "PC_MATE_TEST_PROBE_AUTH");
         let error = client.probe().await.unwrap_err().to_string();

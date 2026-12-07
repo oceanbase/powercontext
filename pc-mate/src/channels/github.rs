@@ -428,9 +428,11 @@ impl GithubSource {
         let endpoint = format!(
             "/repos/{repository}/issues?state=open&sort=updated&direction=desc&per_page=100"
         );
-        let Some(issues) = self.list_issues(&endpoint).await? else {
+        let (issues, etag) = self.list_issues(&endpoint).await?;
+        let Some(issues) = issues else {
             // The list did not change. Returning the committed cursor map keeps every open issue
             // without reading a single comment page.
+            self.commit_etag(etag).await;
             return Ok(GithubPoll {
                 triggers: Vec::new(),
                 own_login,
@@ -451,6 +453,7 @@ impl GithubSource {
             .collect::<BTreeSet<_>>();
         let mut triggers = Vec::new();
         let mut cursors = BTreeMap::new();
+        let mut complete = true;
         // A cursor exists only for an issue that is still open. Carrying the committed value for
         // every open issue lets the caller replace its map and drop the closed ones.
         for issue in issues.iter().filter(|issue| issue.pull_request.is_none()) {
@@ -484,6 +487,7 @@ impl GithubSource {
                     // The cursor stays where it was: the comment count and the page disagree,
                     // and the next poll re-reads this issue. One issue must not cost the others
                     // their round.
+                    complete = false;
                     continue;
                 }
             };
@@ -519,6 +523,13 @@ impl GithubSource {
                     last_id,
                 },
             );
+        }
+        // The validator describes the list, but this round also had to read every changed
+        // issue's comments. Committing it after a failed comment read would make the next list
+        // request a 304 and skip the retry forever; keep the previous validator so the next poll
+        // receives the list again.
+        if complete {
+            self.commit_etag(etag).await;
         }
         Ok(GithubPoll {
             triggers,
@@ -1052,7 +1063,10 @@ impl GithubSource {
     }
 
     /// Read the open-issue list, or nothing when the ETag still matches.
-    async fn list_issues(&self, endpoint: &str) -> Result<Option<Vec<Issue>>> {
+    ///
+    /// The new validator is returned instead of stored so the caller commits it only after the
+    /// whole round, including every comment page it triggered, has been read.
+    async fn list_issues(&self, endpoint: &str) -> Result<(Option<Vec<Issue>>, Option<String>)> {
         let token = self.read_token().await?;
         let etag = self.etag.lock().await.clone();
         let path = format!("{}{endpoint}", self.api_base);
@@ -1072,14 +1086,18 @@ impl GithubSource {
                 Ok(request)
             })
             .await?;
-        if let Some(etag) = read.etag {
-            *self.etag.lock().await = Some(etag);
-        }
         match read.body {
-            None => Ok(None),
-            Some(text) => Ok(Some(
-                serde_json::from_str(&text).context("parse GitHub issue list")?,
+            None => Ok((None, read.etag)),
+            Some(text) => Ok((
+                Some(serde_json::from_str(&text).context("parse GitHub issue list")?),
+                read.etag,
             )),
+        }
+    }
+
+    async fn commit_etag(&self, etag: Option<String>) {
+        if let Some(etag) = etag {
+            *self.etag.lock().await = Some(etag);
         }
     }
 
@@ -2438,6 +2456,107 @@ mod tests {
             .unwrap();
         assert!(second.triggers.is_empty());
         assert_eq!(second.cursors, first.cursors);
+        received.recv_timeout(Duration::from_secs(2)).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_failed_comment_read_keeps_the_old_validator_and_retries_the_list() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let api_base = format!("http://{}", listener.local_addr().unwrap());
+        let issue = serde_json::json!([{
+            "number": 7, "title": "Bug", "body": "the body",
+            "user": {"login": "alice"},
+            "updated_at": "2026-12-01T00:00:00Z", "comments": 1
+        }]);
+        let comment = serde_json::json!([{
+            "id": 10, "created_at": "2026-12-01T00:00:00Z",
+            "user": {"login": "carol"}, "body": "please fix"
+        }]);
+        let (done, received) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for (index, (path, status)) in [
+                ("/issues?", 200),
+                ("/issues/7/comments", 500),
+                ("/issues?", 200),
+                ("/issues/7/comments", 200),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(&socket);
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                assert!(line.contains(path), "request {index}: {line}");
+                let mut validator = None;
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("if-none-match:") {
+                        validator = Some(value.trim().to_string());
+                    }
+                }
+                assert_eq!(
+                    validator, None,
+                    "request {index} must not reuse a validator the failed round never committed"
+                );
+                if status == 200 {
+                    let data = if path.starts_with("/issues?") {
+                        issue.to_string()
+                    } else {
+                        comment.to_string()
+                    };
+                    write!(
+                        socket,
+                        "HTTP/1.1 200 OK\r\nETag: \"v1\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        data.len(),
+                        data
+                    )
+                    .unwrap();
+                } else {
+                    write!(
+                        socket,
+                        "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                    .unwrap();
+                }
+            }
+            done.send(()).unwrap();
+        });
+        let source = GithubSource::new(GithubConfig {
+            enabled: true,
+            api_base,
+            repository: "oceanbase/powercontext".into(),
+            bot_login: "maintainer[bot]".into(),
+            ..GithubConfig::default()
+        });
+
+        let failed = source
+            .poll_after(&BTreeMap::new(), false, None)
+            .await
+            .unwrap();
+        assert!(failed.triggers.is_empty());
+        assert!(
+            !failed.cursors.contains_key(&7),
+            "a failed comment read must not advance the issue"
+        );
+
+        let retried = source
+            .poll_after(&failed.cursors, false, None)
+            .await
+            .unwrap();
+        assert_eq!(retried.triggers.len(), 1);
+        assert_eq!(retried.triggers[0].actor, "carol");
+        assert_eq!(
+            retried.triggers[0].message.as_deref(),
+            Some("please fix"),
+            "the retried round reaches the comment it could not read"
+        );
         received.recv_timeout(Duration::from_secs(2)).unwrap();
     }
 }

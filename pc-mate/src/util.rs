@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
@@ -23,6 +24,7 @@ use chrono::{DateTime, NaiveDateTime, Utc};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
+use tokio::sync::watch;
 
 #[derive(Debug, Clone)]
 pub struct CommandOutput {
@@ -189,6 +191,43 @@ pub fn process_alive(pid: u32) -> bool {
     false
 }
 
+/// Whether any process in the attempt's process group is still alive.
+///
+/// The group leader can exit while a descendant keeps the group, the inherited pipes or the
+/// worktree alive. Checking only the leader would release the worktree while that descendant
+/// still writes to it. On Unix the negative pid names the whole group; on Windows there is no
+/// process group, so this falls back to the leader check and the documented `taskkill /T`
+/// limitation applies.
+pub fn process_group_alive(pgid: u32) -> bool {
+    if pgid == 0 {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        // SAFETY: as above; signal 0 only performs the permission and existence check.
+        let result = unsafe { libc::kill(-(pgid as i32), 0) };
+        if result == 0 {
+            return true;
+        }
+        return std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+    }
+    #[cfg(windows)]
+    {
+        process_alive(pgid)
+    }
+    #[allow(unreachable_code)]
+    false
+}
+
+/// Whether the attempt named by `pid` is still running, including descendants that outlived
+/// their process-group leader.
+pub fn attempt_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    process_alive(pid) || process_group_alive(pid)
+}
+
 /// Kill the attempt recorded in the worktree and prove it is gone.
 ///
 /// `None` means there was no lease at all. `Some(pid)` means the lease named a process (possibly
@@ -212,17 +251,17 @@ pub async fn fence_attempt(cwd: &Path) -> Result<Option<u32>> {
             path.display()
         );
     }
-    if process_alive(lease.pid) {
+    if attempt_alive(lease.pid) {
         terminate_tree(lease.pid);
         for _ in 0..50 {
-            if !process_alive(lease.pid) {
+            if !attempt_alive(lease.pid) {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        if process_alive(lease.pid) {
+        if attempt_alive(lease.pid) {
             bail!(
-                "the previous attempt pid {} is still alive after termination; refusing to resume",
+                "the previous attempt process group {} is still alive after termination; refusing to resume",
                 lease.pid
             );
         }
@@ -260,6 +299,77 @@ async fn read_bounded<R: AsyncRead + Unpin>(mut reader: R) -> Vec<u8> {
         output.drain(..excess);
     }
     output
+}
+
+/// One command stream that can be drained more than once without polling a finished task.
+///
+/// A `JoinHandle` panics when it is polled after it returned its value. The first drain can
+/// finish the stdout reader while the descendant that inherited stderr keeps the other stream
+/// open; the timeout then cancels the drain. The next drain must reuse the completed result and
+/// wait only for the stream that is still open.
+struct StreamReader {
+    task: tokio::task::JoinHandle<()>,
+    slot: Arc<Mutex<Option<Vec<u8>>>>,
+    ready: watch::Receiver<bool>,
+    done: bool,
+    bytes: Vec<u8>,
+}
+
+impl StreamReader {
+    fn spawn<R: AsyncRead + Unpin + Send + 'static>(reader: R) -> Self {
+        let slot = Arc::new(Mutex::new(None));
+        let (tx, ready) = watch::channel(false);
+        let task_slot = Arc::clone(&slot);
+        let task = tokio::spawn(async move {
+            let bytes = read_bounded(reader).await;
+            *task_slot.lock().expect("stream slot") = Some(bytes);
+            let _ = tx.send(true);
+        });
+        Self {
+            task,
+            slot,
+            ready,
+            done: false,
+            bytes: Vec::new(),
+        }
+    }
+
+    /// Wait for this stream to end unless it already did.
+    ///
+    /// Cancelling this future is safe: the reader task publishes its bytes independently, so a
+    /// later call finds them instead of polling a completed handle.
+    async fn drain(&mut self) {
+        if self.done {
+            return;
+        }
+        loop {
+            if let Some(bytes) = self.slot.lock().expect("stream slot").take() {
+                self.bytes = bytes;
+                self.done = true;
+                return;
+            }
+            if self.ready.changed().await.is_err() {
+                if let Some(bytes) = self.slot.lock().expect("stream slot").take() {
+                    self.bytes = bytes;
+                }
+                self.done = true;
+                return;
+            }
+        }
+    }
+
+    /// Abort a stream that is still open and collect its end.
+    async fn stop(&mut self) {
+        if self.done {
+            return;
+        }
+        self.task.abort();
+        let _ = (&mut self.task).await;
+        if let Some(bytes) = self.slot.lock().expect("stream slot").take() {
+            self.bytes = bytes;
+        }
+        self.done = true;
+    }
 }
 
 /// Run a program and collect its output.
@@ -358,8 +468,8 @@ async fn run_command_inner(
         .stderr
         .take()
         .context("capture the command's stderr")?;
-    let mut stdout = tokio::spawn(read_bounded(stdout));
-    let mut stderr = tokio::spawn(read_bounded(stderr));
+    let mut stdout = StreamReader::spawn(stdout);
+    let mut stderr = StreamReader::spawn(stderr);
     let result = tokio::time::timeout(timeout, child.wait()).await;
     // Abort the writer as soon as the wait ends. Killing the direct child does not close the pipe
     // when a descendant inherited it, so awaiting a blocked `write_all` would push the deadline out
@@ -372,51 +482,41 @@ async fn run_command_inner(
         Ok(Ok(status)) => {
             // The direct child exited. A descendant may still hold the pipes open; drain what is
             // there, then end the process group instead of waiting for it to finish on its own.
-            let drained = tokio::time::timeout(PIPE_DRAIN, async {
-                let out = (&mut stdout).await.unwrap_or_default();
-                let err = (&mut stderr).await.unwrap_or_default();
-                (out, err)
+            // The second drain happens after the group is gone, so it can collect output the
+            // descendant was still holding.
+            if tokio::time::timeout(PIPE_DRAIN, async {
+                stdout.drain().await;
+                stderr.drain().await;
             })
-            .await;
-            let (out, err) = match drained {
-                Ok(value) => value,
-                Err(_) => {
-                    terminate_tree(pid);
-                    // The group is gone, so the pipes close. Give the readers a moment to hand
-                    // back what the direct child already printed instead of discarding it.
-                    match tokio::time::timeout(PIPE_DRAIN, async {
-                        let out = (&mut stdout).await.unwrap_or_default();
-                        let err = (&mut stderr).await.unwrap_or_default();
-                        (out, err)
-                    })
-                    .await
-                    {
-                        Ok(value) => value,
-                        Err(_) => {
-                            stdout.abort();
-                            stderr.abort();
-                            let _ = stdout.await;
-                            let _ = stderr.await;
-                            (Vec::new(), Vec::new())
-                        }
-                    }
-                }
-            };
+            .await
+            .is_err()
+            {
+                terminate_tree(pid);
+                let _ = tokio::time::timeout(PIPE_DRAIN, async {
+                    stdout.drain().await;
+                    stderr.drain().await;
+                })
+                .await;
+            }
+            if !stdout.done || !stderr.done {
+                stdout.stop().await;
+                stderr.stop().await;
+            }
             Ok(CommandOutput {
                 status: status.code(),
-                stdout: String::from_utf8_lossy(&out).into_owned(),
-                stderr: String::from_utf8_lossy(&err).into_owned(),
+                stdout: String::from_utf8_lossy(&stdout.bytes).into_owned(),
+                stderr: String::from_utf8_lossy(&stderr.bytes).into_owned(),
                 timed_out: false,
             })
         }
         Ok(Err(error)) => {
-            stdout.abort();
-            stderr.abort();
+            stdout.stop().await;
+            stderr.stop().await;
             Err(error).context("wait for command")
         }
         Err(_) => {
-            stdout.abort();
-            stderr.abort();
+            stdout.stop().await;
+            stderr.stop().await;
             Ok(CommandOutput {
                 status: None,
                 stdout: String::new(),
@@ -426,20 +526,31 @@ async fn run_command_inner(
         }
     };
     let mut killed_cleanly = true;
+    // A dead leader is not evidence that the attempt stopped: a descendant in the same process
+    // group may still be alive and writing. End the group after every run, including a successful
+    // one, and only release the lease once no member is left.
+    terminate_tree(pid);
     if output.as_ref().is_ok_and(|value| value.timed_out) {
-        terminate_tree(pid);
         // The wait future was cancelled by the deadline, so the direct child is still ours to
         // reap. Until `wait` reaps it, `kill(pid, 0)` sees a zombie and reports it alive.
         let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
         // Do not hand the worktree to another attempt while this one may still be writing. The
         // lease stays behind when the process cannot be proven dead, so recovery fences it.
         for _ in 0..50 {
-            if !process_alive(pid) {
+            if !attempt_alive(pid) {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        killed_cleanly = !process_alive(pid);
+        killed_cleanly = !attempt_alive(pid);
+    } else if pid != 0 {
+        for _ in 0..50 {
+            if !attempt_alive(pid) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        killed_cleanly = !attempt_alive(pid);
     }
     if let Some(path) = lease {
         if killed_cleanly {
@@ -448,7 +559,7 @@ async fn run_command_inner(
     }
     if !killed_cleanly {
         return Err(anyhow::anyhow!(
-            "the agent pid {pid} is still alive after termination; the attempt lease was left \
+            "the agent process group {pid} is still alive after termination; the attempt lease was left \
              in place so recovery can fence it before reusing the worktree"
         ));
     }
@@ -689,6 +800,29 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn a_drained_stream_is_not_polled_again_after_the_other_stream_holds_the_pipe() {
+        // `echo` closes stdout immediately, while the background `sleep` keeps stderr open. The
+        // first drain finishes stdout and then times out on stderr; the retry must reuse the
+        // finished stdout reader instead of polling its handle a second time.
+        let output = run_command(
+            "/bin/sh",
+            &[
+                "-c".to_string(),
+                "sleep 10 >/dev/null & echo done; exit 0".to_string(),
+            ],
+            Path::new("."),
+            None,
+            None,
+            Duration::from_secs(10),
+        )
+        .await
+        .expect("spawn sh");
+        assert!(!output.timed_out, "the direct child exited");
+        assert_eq!(output.stdout.trim(), "done");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn a_run_that_floods_stdout_keeps_its_tail() {
         let output = run_command(
             "sh",
@@ -899,6 +1033,77 @@ mod tests {
         assert_eq!(fenced, Some(pid));
         assert!(!process_alive(pid), "the recorded process must be dead");
         assert!(!lease.exists(), "the lease is removed after fencing");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn fencing_finds_a_descendant_after_its_group_leader_exited() {
+        use std::os::unix::process::CommandExt;
+
+        let temp = tempfile::tempdir().expect("temp dir");
+        let heartbeat = temp.path().join("heartbeat");
+        let script = format!(
+            "(while true; do echo x >> {}; sleep 0.05; done) >/dev/null 2>&1 & exit 0",
+            heartbeat.to_string_lossy()
+        );
+        let mut leader = std::process::Command::new("/bin/sh");
+        leader
+            .args(["-c", &script])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0);
+        let mut leader = leader.spawn().expect("spawn the group leader");
+        let pid = leader.id();
+        leader.wait().expect("the leader exits at once");
+        for _ in 0..50 {
+            if heartbeat
+                .metadata()
+                .is_ok_and(|metadata| metadata.len() > 0)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let before = heartbeat
+            .metadata()
+            .expect("the descendant wrote a heartbeat")
+            .len();
+        assert!(!process_alive(pid), "the leader is gone");
+        assert!(
+            process_group_alive(pid),
+            "the descendant still holds the process group"
+        );
+
+        let lease = attempt_lease_path(temp.path());
+        std::fs::create_dir_all(lease.parent().expect("lease parent")).expect("lease dir");
+        std::fs::write(
+            &lease,
+            serde_json::to_vec(&AttemptLease {
+                pid,
+                program: "sh".to_string(),
+                started_at: Utc::now(),
+            })
+            .expect("serialize the lease"),
+        )
+        .expect("write the lease");
+
+        let fenced = fence_attempt(temp.path()).await.expect("fence the attempt");
+        assert_eq!(fenced, Some(pid));
+        assert!(!lease.exists(), "the lease is removed after fencing");
+        assert!(
+            !process_group_alive(pid),
+            "the descendant group must be gone before the lease is released"
+        );
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let after = heartbeat
+            .metadata()
+            .map(|metadata| metadata.len())
+            .unwrap_or(0);
+        assert_eq!(
+            before, after,
+            "the descendant kept writing to the worktree after fencing"
+        );
     }
 
     #[tokio::test]

@@ -1012,8 +1012,11 @@ lost even though the commit may still happen. Check the work item log for
   state.
 - **`doctor` fails on `websiteUrls: []`.** It no longer does: an empty list is
   reported as `site disabled`. When PowerContext is enabled, `doctor` now also
-  calls `/health/ready` and fails with the URL and status when the Server is
-  unreachable or refuses the credential.
+  calls `/health/ready`, then performs one authenticated, one-result Memory
+  search through every configured credential and scope. It fails with the URL
+  and status when the Server is unreachable, and with the refusing credential
+  when the public readiness endpoint is healthy but the token has no Scope read
+  access.
 - **A GitHub read returns 403 "API rate limit exceeded".** An unauthenticated
   read is limited to 60 requests an hour, and one poll every minute reaches
   that on its own. Name `github.pullRequest.submitterTokenEnv` and export the
