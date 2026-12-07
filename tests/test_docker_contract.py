@@ -27,7 +27,11 @@ import json
 import os
 import re
 import shlex
+import subprocess
+import sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from threading import Thread
 from unittest.mock import Mock
 
 import pytest
@@ -48,6 +52,37 @@ def _dockerfile_server_environment() -> dict[str, str]:
         name: shlex.split(value)[0]
         for name, value in _SERVER_ENV_PATTERN.findall(_DOCKERFILE.read_text(encoding="utf-8"))
     }
+
+
+@pytest.mark.parametrize(("status", "expected_exit"), [(200, 0), (503, 1)])
+def test_container_healthcheck_probes_the_configured_port(status: int, expected_exit: int) -> None:
+    class ReadinessHandler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(status if self.path == "/health/ready" else 404)
+            self.end_headers()
+
+    dockerfile = _DOCKERFILE.read_text(encoding="utf-8")
+    healthcheck = re.search(r"^HEALTHCHECK [^\n]*\\\n\s*CMD (\[[^\n]+\])", dockerfile, re.MULTILINE)
+    assert healthcheck is not None
+    _, *args = json.loads(healthcheck[1])
+    with HTTPServer(("127.0.0.1", 0), ReadinessHandler) as server:
+        worker = Thread(target=server.serve_forever)
+        worker.start()
+        try:
+            result = subprocess.run(
+                [sys.executable, *args],
+                env={**os.environ, "POWERCONTEXT_SERVER_HTTP_PORT": str(server.server_port), "no_proxy": "*"},
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+        finally:
+            server.shutdown()
+            worker.join()
+    assert result.returncode == expected_exit, result.stderr
+    if status == 503:
+        assert "HTTP Error 503" in result.stderr
 
 
 @pytest.mark.parametrize("override", [None, "sqlite"])
