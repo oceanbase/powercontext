@@ -19,7 +19,10 @@ use axum::{extract::State, routing::post, Json, Router};
 use serde_json::{json, Value};
 use std::{
     process::{Child, Command, Stdio},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
     time::Duration,
 };
 use tokio::{
@@ -45,10 +48,16 @@ enum Step {
     Abort,
 }
 
+/// The auxiliary model's answer to the recall question the gateway asks before a follow-up turn.
+const RECALL_QUERY: &str = "what the earlier turn settled";
+
 struct Core {
     early_release: bool,
     capture_delay: Duration,
+    /// The provider endpoint this Core approves, when it is the one that names the destination.
+    target: Option<String>,
     checks: Mutex<Vec<Value>>,
+    prepares: Mutex<Vec<Value>>,
     captures: Mutex<Vec<Value>>,
 }
 
@@ -61,10 +70,55 @@ async fn check(State(core): State<Arc<Core>>, Json(request): Json<Value>) -> Jso
         "policy_version": "test", "valid_until": "2999-01-01T00:00:00Z",
         "binding": format!("test-{phase}")
     });
-    if core.early_release && phase == "before_send" {
-        verdict["early_release"] = json!(true);
+    if phase == "before_send" {
+        if core.early_release {
+            verdict["early_release"] = json!(true);
+        }
+        if let Some(target) = &core.target {
+            verdict["target_endpoint"] = json!(target);
+            verdict["target_protocol"] = json!("openai-chat");
+        }
     }
     Json(verdict)
+}
+
+async fn prepare(State(core): State<Arc<Core>>, Json(request): Json<Value>) -> Json<Value> {
+    core.prepares.lock().unwrap().push(request);
+    let content = "Recalled for the follow-up";
+    Json(json!({
+        "schema": "powercontext.prepared-context-with-reuse.v1",
+        "context": {"schema": "powercontext.prepared-context.v1", "status": "ready",
+            "content": content, "content_bytes": content.len()},
+        "reuse": {"schema": "powercontext.context-reuse.v1",
+            "expires_at": "2999-01-01T00:00:00Z", "binding": "test-reuse"}
+    }))
+}
+
+/// Read one HTTP request from a provider connection and return its JSON body.
+async fn model_request(socket: &mut tokio::net::TcpStream) -> Value {
+    let mut request = Vec::new();
+    let mut buffer = [0; 8192];
+    loop {
+        let read = socket.read(&mut buffer).await.unwrap();
+        request.extend_from_slice(&buffer[..read]);
+        let text = String::from_utf8_lossy(&request);
+        let Some(head) = text.find("\r\n\r\n") else {
+            continue;
+        };
+        let length: usize = text[..head]
+            .lines()
+            .find_map(|line| {
+                line.to_ascii_lowercase()
+                    .strip_prefix("content-length:")?
+                    .trim()
+                    .parse()
+                    .ok()
+            })
+            .unwrap();
+        if request.len() >= head + 4 + length {
+            return serde_json::from_slice(&request[head + 4..head + 4 + length]).unwrap();
+        }
+    }
 }
 
 async fn capture(State(core): State<Arc<Core>>, Json(request): Json<Value>) -> Json<Value> {
@@ -78,6 +132,10 @@ struct Gateway {
     servers: Vec<tokio::task::JoinHandle<()>>,
     core: Arc<Core>,
     provider: mpsc::UnboundedSender<Step>,
+    /// The model requests the provider received, in order.
+    sent: Arc<Mutex<Vec<Value>>>,
+    /// Connections made to the upstream URL in the gateway's own configuration when Core names the target.
+    unapproved: Arc<AtomicUsize>,
     client: reqwest::Client,
     base: String,
     files: GatewayFiles,
@@ -95,22 +153,54 @@ impl Drop for Gateway {
 
 impl Gateway {
     async fn start(early_release: bool, enforcing: bool, capture_delay: Duration) -> Self {
+        Self::start_as(early_release, enforcing, capture_delay, false).await
+    }
+
+    /// With `follow_up_on_bound_target`, Core names the provider endpoint for every send, the upstream URL
+    /// in the gateway's configuration leads elsewhere, and the gateway asks the model a recall question
+    /// before the turn.
+    async fn start_as(
+        early_release: bool,
+        enforcing: bool,
+        capture_delay: Duration,
+        follow_up_on_bound_target: bool,
+    ) -> Self {
+        let provider_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let provider_url = format!(
+            "http://{}/v1/chat/completions",
+            provider_listener.local_addr().unwrap()
+        );
         let core = Arc::new(Core {
             early_release,
             capture_delay,
+            target: follow_up_on_bound_target.then(|| provider_url.clone()),
             checks: Mutex::default(),
+            prepares: Mutex::default(),
             captures: Mutex::default(),
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let core_base = format!("http://{}", listener.local_addr().unwrap());
         let router = Router::new()
+            .route(
+                "/v1/access/me",
+                axum::routing::get(|| async {
+                    Json(json!({"principal": {"type": "service", "id": "live-streaming-test"},
+                        "mode": "enforced",
+                        "resource_kinds": [], "provider_capabilities": [], "artifact_families": []}))
+                }),
+            )
             .route("/v1/context/check", post(check))
+            .route("/v1/context/prepare", post(prepare))
             .route("/v1/sources/content/batch", post(capture))
             .route(
                 "/v1/capabilities",
                 axum::routing::get(move || async move {
                     Json(json!({"context_protection": {
-                        "check_versions": ["powercontext.context-check.v1"],
+                        "check_versions": if follow_up_on_bound_target {
+                            vec!["powercontext.context-check.v1", "powercontext.context-target.v1"]
+                        } else {
+                            vec!["powercontext.context-check.v1"]
+                        },
                         "payload_versions": ["powercontext.model-json-payload.v1"],
                         "reuse_versions": [], "reuse_families": [], "enforcing": enforcing,
                         "limits": {"payload_bytes": 1_048_576, "binding_bytes": 8192,
@@ -122,35 +212,37 @@ impl Gateway {
             .with_state(core.clone());
         let core_server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
 
-        // The provider answers one request, writing exactly the steps the test sends, when it sends them.
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let provider_base = format!("http://{}", listener.local_addr().unwrap());
+        // The provider answers the turn's request, writing exactly the steps the test sends, when it sends
+        // them. The recall question that precedes a follow-up turn is answered at once on its own connection.
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let received = sent.clone();
         let (provider, mut steps) = mpsc::unbounded_channel();
         let provider_server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut request = Vec::new();
-            let mut buffer = [0; 8192];
-            loop {
-                let read = socket.read(&mut buffer).await.unwrap();
-                request.extend_from_slice(&buffer[..read]);
-                let text = String::from_utf8_lossy(&request);
-                let Some(head) = text.find("\r\n\r\n") else {
-                    continue;
-                };
-                let length: usize = text[..head]
-                    .lines()
-                    .find_map(|line| {
-                        line.to_ascii_lowercase()
-                            .strip_prefix("content-length:")?
-                            .trim()
-                            .parse()
-                            .ok()
-                    })
+            if follow_up_on_bound_target {
+                let (mut socket, _) = provider_listener.accept().await.unwrap();
+                let request = model_request(&mut socket).await;
+                received.lock().unwrap().push(request);
+                let decision = json!({"recall": true, "query": RECALL_QUERY}).to_string();
+                let body = json!({
+                    "id": "chatcmpl-test", "object": "chat.completion",
+                    "choices": [{"index": 0, "finish_reason": "stop",
+                        "message": {"role": "assistant", "content": decision}}]
+                })
+                .to_string();
+                socket
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                        .as_bytes(),
+                    )
+                    .await
                     .unwrap();
-                if request.len() >= head + 4 + length {
-                    break;
-                }
             }
+            let (mut socket, _) = provider_listener.accept().await.unwrap();
+            let request = model_request(&mut socket).await;
+            received.lock().unwrap().push(request);
             while let Some(step) = steps.recv().await {
                 let written = match step {
                     Step::Head(status, content_type) => socket
@@ -174,6 +266,19 @@ impl Gateway {
             }
         });
 
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let configured_url = format!(
+            "http://{}/v1/chat/completions",
+            listener.local_addr().unwrap()
+        );
+        let unapproved = Arc::new(AtomicUsize::new(0));
+        let connections = unapproved.clone();
+        let unapproved_server = tokio::spawn(async move {
+            while listener.accept().await.is_ok() {
+                connections.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+
         let client = reqwest::Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(10))
@@ -186,11 +291,32 @@ impl Gateway {
             .env("PC_GATEWAY_CORE_BASE", &core_base)
             .env(
                 "PC_GATEWAY_UPSTREAM_URL_CHAT",
-                format!("{provider_base}/v1/chat/completions"),
+                if follow_up_on_bound_target {
+                    &configured_url
+                } else {
+                    &provider_url
+                },
             )
             .env("PC_GATEWAY_UPSTREAM_API_KEY", "provider-test-key")
             .env("PC_GATEWAY_API_KEY", "gateway-test-key")
-            .env("PC_GATEWAY_INJECTION", "off")
+            .env(
+                "PC_GATEWAY_INJECTION",
+                if follow_up_on_bound_target {
+                    "on"
+                } else {
+                    "off"
+                },
+            )
+            .envs(
+                follow_up_on_bound_target
+                    .then_some([
+                        ("PC_GATEWAY_CORE_TOKEN", "core-test-key"),
+                        ("PC_GATEWAY_TARGET_BINDING", "required"),
+                        ("PC_GATEWAY_CONTEXT_DISAMBIGUATION", "on"),
+                    ])
+                    .into_iter()
+                    .flatten(),
+            )
             .env("PC_GATEWAY_STEERING", "off")
             .env("PC_GATEWAY_PREFIX_EXTRACTION", "off")
             .env("PC_GATEWAY_SEDIMENT", "on");
@@ -200,9 +326,11 @@ impl Gateway {
         ));
         let mut gateway = Self {
             child: command.spawn().unwrap(),
-            servers: vec![core_server, provider_server],
+            servers: vec![core_server, provider_server, unapproved_server],
             core,
             provider,
+            sent,
+            unapproved,
             client,
             base: String::new(),
             files,
@@ -401,6 +529,72 @@ async fn a_client_that_closes_at_the_end_of_the_reply_still_has_its_turn_capture
     let call = gateway.call().await;
     assert_eq!(call["terminal"], "release_authorized");
     assert!(call["interruption"].is_null());
+}
+
+#[tokio::test]
+async fn a_follow_up_turn_on_a_core_bound_target_is_forwarded_live_and_captured() {
+    let gateway = Gateway::start_as(true, false, Duration::from_millis(300), true).await;
+    let turn = gateway.turn();
+    gateway.provide([
+        Step::Head(200, "text/event-stream"),
+        Step::Chunk(ROLE),
+        Step::Chunk(TEXT),
+        Step::Chunk(STOP),
+        Step::Chunk(DONE),
+    ]);
+    let mut response = turn.await.unwrap();
+    assert_eq!(response.status(), 200);
+    let mut received = String::new();
+    read_through(&mut response, &mut received, DONE).await;
+    drop(response);
+    // The client received the turn's reply and nothing of the answer to the recall question.
+    assert_eq!(received, [ROLE, TEXT, STOP, DONE].concat());
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(gateway.captures(), 0);
+
+    gateway.provide([Step::End]);
+    eventually("the turn is captured", || {
+        (gateway.captures() == 1).then_some(())
+    })
+    .await;
+
+    // Both model requests went to the endpoint Core approved; the configured upstream URL was never used.
+    let sent = gateway.sent.lock().unwrap().clone();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0]["stream"], false);
+    assert!(sent[0]["messages"]
+        .to_string()
+        .contains("persistent memory"));
+    assert_eq!(sent[1]["stream"], true);
+    assert!(sent[1]["messages"]
+        .to_string()
+        .contains("Recalled for the follow-up"));
+    assert_eq!(gateway.unapproved.load(Ordering::SeqCst), 0);
+    let prepares = gateway.core.prepares.lock().unwrap().clone();
+    assert_eq!(prepares.len(), 1);
+    assert_eq!(prepares[0]["query"], RECALL_QUERY);
+
+    let calls = eventually("both call records are exported", || {
+        let log = std::fs::read_to_string(gateway.files.path().join("stdout.jsonl")).unwrap();
+        let calls: Vec<Value> = log
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|record| record["event"] == "call")
+            .map(|record| record["evidence"].clone())
+            .collect();
+        (calls.len() == 2).then_some(calls)
+    })
+    .await;
+    let (question, turn): (Vec<_>, Vec<_>) =
+        calls.iter().partition(|call| call["internal"] == true);
+    assert_eq!((question.len(), turn.len()), (1, 1));
+    assert_eq!(question[0]["early_release"], false);
+    assert_eq!(turn[0]["early_release"], true);
+    assert_eq!(turn[0]["terminal"], "release_authorized");
+    assert!(turn[0]["interruption"].is_null());
+    // The answer to the recall question was checked for release like any model reply, and never captured.
+    assert_eq!(gateway.release_checks(), 2);
+    assert_eq!(gateway.captures(), 1);
 }
 
 #[tokio::test]
