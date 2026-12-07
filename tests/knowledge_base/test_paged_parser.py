@@ -15,6 +15,7 @@
 """Shared paged-parser production and readback contract."""
 
 import hashlib
+import json
 import sys
 from pathlib import Path
 
@@ -30,7 +31,7 @@ from pc_knowledge_base.parser_contract import (
     PageParseResult,
     PageReport,
     ParsedBlock,
-    ParsedDocumentV2,
+    ParsedDocument,
     ParserProfile,
     ParseWarning,
     read_parsed_document,
@@ -38,10 +39,10 @@ from pc_knowledge_base.parser_contract import (
 )
 
 
-def test_v2_readback_preserves_empty_page_and_chunk_source():
+def test_shared_document_readback_preserves_empty_page_and_chunk_source():
     digest = hashlib.sha256(b"immutable source").hexdigest()
     profile = ParserProfile(parser="synthetic", version="1", config_digest="a" * 64)
-    document = ParsedDocumentV2(
+    document = ParsedDocument(
         source_digest=digest,
         format="pdf",
         profile=profile,
@@ -66,16 +67,23 @@ def test_v2_readback_preserves_empty_page_and_chunk_source():
         ),
     )
     encoded = serialize_parsed_document(document)
+    assert document.schema_version == 1
     assert "中文😀".encode() in encoded
     assert read_parsed_document(encoded) == document
+    assert ParsedDocument.model_validate_json(document.model_dump_json()) == document
     assert content.chunk_document(document, {"max_chars": 80, "overlap": 10})[0]["source_locator"] == {
         "kind": "page",
         "page": 0,
     }
     with pytest.raises(ValueError):
-        read_parsed_document(encoded.replace(b'"schema_version":2', b'"schema_version":3'))
+        read_parsed_document(encoded.replace(b'"schema_version":1', b'"schema_version":2'))
     with pytest.raises(ValueError):
-        ParsedDocumentV2.model_validate({**document.model_dump(), "pages": document.pages[::-1]})
+        ParsedDocument.model_validate({**document.model_dump(), "pages": document.pages[::-1]})
+    for missing in ("page_count", "pages"):
+        invalid = document.model_dump()
+        invalid.pop(missing)
+        with pytest.raises(ValueError):
+            ParsedDocument.model_validate(invalid)
     page = PageParseResult(
         source_digest=digest,
         profile=profile,
@@ -84,6 +92,50 @@ def test_v2_readback_preserves_empty_page_and_chunk_source():
         report=document.pages[0].model_dump(exclude={"block_range"}),
     )
     assert PageParseResult.model_validate_json(page.model_dump_json()) == page
+
+
+@pytest.mark.parametrize(
+    ("source_format", "locator_json", "result_id"),
+    [
+        (
+            "markdown",
+            '{"kind":"lines","lines":{"end":1,"start":0}}',
+            "6afc0303f79473e51a56ab252cd75d9981960bcf55e3b242230d417bbaa3ce25",
+        ),
+        (
+            "png",
+            '{"confidence":null,"index":0,"kind":"image","region":'
+            '{"bounds":[0.0,0.0,100.0,100.0],"frame":"decoded_image",'
+            '"native_polygon":[[0.0,0.0],[100.0,0.0],[100.0,50.0],[0.0,50.0]],'
+            '"native_to_canonical":[0.01,0.0,0.0,0.0,0.01,0.0],"origin":"top_left",'
+            '"reference_box":"image","unit":"pixel"}}',
+            "308cc46a43078ba4ae5e59f46b6c94ae1496dee7c2a71175c89a64b177ac1605",
+        ),
+        (
+            "pdf",
+            '{"kind":"page","page":0,"region":null}',
+            "65c7e3f27b4aa7f65053f411babdeb16a277cb5a2245634a68598504aea3faac",
+        ),
+    ],
+)
+def test_historical_documents_keep_json_and_result_identity(source_format, locator_json, result_id):
+    encoded = (
+        '{"blocks":[{"heading_path":[],"locator":' + locator_json + ',"references":[],"text":"Visible"}],'
+        '"coverage":{"covered":1,"total":1,"unit":"block","warnings":[]},'
+        '"format":"' + source_format + '","profile":{"config_digest":"' + "b" * 64 + '",'
+        '"locator_version":1,"model_digest":null,"parser":"historical","version":"1"},'
+        '"schema_version":1,"source_digest":"' + "a" * 64 + '"}'
+    ).encode()
+    document = read_parsed_document(encoded)
+    assert document.result_id == result_id
+    assert document.page_count is None and document.pages == ()
+    assert serialize_parsed_document(document) == encoded
+    assert json.loads(document.model_dump_json()) == json.loads(encoded)
+    assert document.model_dump(mode="json") == json.loads(encoded)
+    with pytest.raises(ValueError):
+        read_parsed_document(encoded.replace(b'"schema_version":1', b'"schema_version":99'))
+    with pytest.raises(ValueError):
+        ParsedDocument.model_validate({**json.loads(encoded), "unknown_field": []})
 
 
 def test_session_adapter_closes_and_preserves_failure_facts():

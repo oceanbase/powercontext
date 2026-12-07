@@ -27,11 +27,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "plugins" / "knowle
 from pc_knowledge_base.parser_contract import read_parsed_document, serialize_parsed_document
 from pc_knowledge_base.pdf import ADAPTER
 
-from evaluation.knowledge_base.__main__ import score_parse
+from evaluation.knowledge_base.__main__ import read_results, score_parse
 from evaluation.knowledge_base.fixtures import generate, manifest
 
 
-def test_frozen_pdf_text_order_geometry_and_coverage_with_v2_readback():
+def test_frozen_pdf_text_order_geometry_and_coverage_with_shared_readback(tmp_path):
     files, expected = generate()
     observed = manifest(files, expected)
     root = Path(__file__).resolve().parents[2] / "evaluation" / "knowledge_base"
@@ -39,8 +39,9 @@ def test_frozen_pdf_text_order_geometry_and_coverage_with_v2_readback():
     for key in ("dataset_sha256", "expected_sha256", "generator_sha256", "raster_assets_sha256"):
         assert observed[key] == frozen[key]
     document = ADAPTER.parse_document(files["drainage.pdf"])
-    result = read_parsed_document(serialize_parsed_document(document))
-    assert result.schema_version == 2
-    # The frozen scorer reads the common block/locator/coverage contract. Keep its
-    # v1-only annotation and entire source unchanged; no fields are stripped.
-    assert score_parse({"drainage.pdf": result}, expected)  # ty: ignore[invalid-argument-type]
+    encoded = serialize_parsed_document(document)
+    (tmp_path / "drainage.pdf.json").write_bytes(encoded)
+    result = read_results(tmp_path, files, subset=True)["drainage.pdf"]
+    assert result == document == read_parsed_document(encoded)
+    assert result.schema_version == 1
+    assert score_parse({"drainage.pdf": result}, expected)

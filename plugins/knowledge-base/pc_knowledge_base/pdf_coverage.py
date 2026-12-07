@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Settle visible non-text obligations after full-page recognition and fusion."""
+"""Settle visible text and graphics obligations after full-page recognition."""
 
 import ctypes
 
@@ -22,11 +22,12 @@ import numpy as np
 from pc_knowledge_base.parser_contract import ParseWarning
 
 
-def visual_warnings(page, geometry, image, facts, native, index):
+def visual_warnings(page, geometry, image, facts, native, index, *, text_pixels=None):
     from pc_knowledge_base.pdf import _requires_visual
 
     height, width = image.shape[:2]
     residual = np.any(image < 250, axis=2).astype(np.uint8)
+    text_residual = text_pixels.copy() if text_pixels is not None else np.zeros_like(residual)
     # Recognition polygons include low-score/empty candidates: those are accounted
     # by regional text gaps, rather than a second unrelated graphics warning.
     for polygon in [fact.polygon for fact in facts] + [
@@ -39,10 +40,11 @@ def visual_warnings(page, geometry, image, facts, native, index):
         pad = max(2, round((points[:, 1].max() - points[:, 1].min()) * 0.2))
         mask = cv2.dilate(mask, np.ones((pad * 2 + 1, pad * 2 + 1), np.uint8))
         residual[mask != 0] = 0
+        text_residual[mask != 0] = 0
     text_bounds = [obj.get_bounds() for obj in page.get_objects(filter=[1])]
     warnings = []
     for obj in page.get_objects():
-        if obj.type == 1 or not _requires_visual(obj, text_bounds):
+        if obj.type != 1 and not _requires_visual(obj, text_bounds):
             continue
         left, bottom, right, top = obj.get_bounds()
         left, bottom, right, top = (
@@ -54,15 +56,10 @@ def visual_warnings(page, geometry, image, facts, native, index):
         if left >= right or bottom >= top:
             continue
         polygon = ((left, bottom), (right, bottom), (right, top), (left, top))
-        points = [geometry.canonical(x, y) for x, y in polygon]
-        x1, y1 = max(0, int(min(p[0] for p in points) * width)), max(0, int(min(p[1] for p in points) * height))
-        x2, y2 = (
-            min(width, int(np.ceil(max(p[0] for p in points) * width))),
-            min(height, int(np.ceil(max(p[1] for p in points) * height))),
-        )
+        x1, y1, x2, y2 = geometry.raster_bounds(polygon, width, height)
         if x1 >= x2 or y1 >= y2:
             continue
-        area = residual[y1:y2, x1:x2]
+        area = (text_residual if obj.type == 1 else residual)[y1:y2, x1:x2]
         channels = [ctypes.c_uint() for _ in range(4)]
         import pypdfium2.raw as raw
 
@@ -76,8 +73,12 @@ def visual_warnings(page, geometry, image, facts, native, index):
         # exclude text fringes; residual dimensions cannot prove decoration.
         if (obj.type != 2 or white_background) and not np.any(area):
             continue
-        feature = "pdf_visual_content" if obj.type in (2, 3) else "pdf_visual_region"
-        code = "unsupported_content" if obj.type in (2, 3) else "coverage_unknown"
+        if obj.type == 1:
+            code, feature = "unreadable_region", "pdf_unrepresented_text"
+        elif obj.type in (2, 3):
+            code, feature = "unsupported_content", "pdf_visual_content"
+        else:
+            code, feature = "coverage_unknown", "pdf_visual_region"
         warnings.append(ParseWarning(code=code, feature=feature, locator=geometry.locator(index, polygon)))
     return warnings
 

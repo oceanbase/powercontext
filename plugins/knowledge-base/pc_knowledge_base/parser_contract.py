@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError
 from typing import Annotated, Literal, Protocol
 
-from pydantic import ConfigDict, Field, FiniteFloat, PositiveInt, TypeAdapter, model_validator
+from pydantic import ConfigDict, Field, FiniteFloat, PositiveInt, model_validator
 
 from pc_knowledge_base.models import Model, canonical, identity
 
@@ -289,19 +289,6 @@ class Coverage(_ContractModel):
         return self
 
 
-class ParsedDocument(_ContractModel):
-    schema_version: Literal[1] = 1
-    source_digest: Sha256
-    format: Format
-    profile: ParserProfile
-    coverage: Coverage
-    blocks: tuple[ParsedBlock, ...]
-
-    @property
-    def result_id(self) -> str:
-        return parsed_result_id(self.source_digest, self.format, self.profile)
-
-
 class BlockRange(_ContractModel):
     """Zero-based block range; blank and OCR-empty pages can have no blocks."""
 
@@ -359,7 +346,7 @@ class PageReport(PageProcessingReport):
 
 
 class PageParseResult(_ContractModel):
-    schema_version: Literal[2] = 2
+    schema_version: Literal[1] = 1
     source_digest: Sha256
     profile: ParserProfile
     page: Index
@@ -412,15 +399,23 @@ class PageCheckpoint(_ContractModel):
         return self
 
 
-class ParsedDocumentV2(_ContractModel):
-    schema_version: Literal[2] = 2
+class ParsedDocument(_ContractModel):
+    """Shared result with optional complete page reports.
+
+    Missing page facts remain unknown for historical results. Omit only the
+    unused extension fields so existing formats keep their serialized shape.
+    """
+
+    schema_version: Literal[1] = 1
     source_digest: Sha256
-    format: Literal["pdf"] = "pdf"
+    format: Format
     profile: ParserProfile
     coverage: Coverage
     blocks: tuple[ParsedBlock, ...]
-    page_count: Annotated[int, Field(ge=1, le=1000)]
-    pages: tuple[PageReport, ...] = Field(min_length=1, max_length=1000)
+    page_count: Annotated[int, Field(ge=1, le=1000)] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    pages: tuple[PageReport, ...] = Field(default=(), max_length=1000, exclude_if=lambda value: not value)
 
     @property
     def result_id(self) -> str:
@@ -428,6 +423,10 @@ class ParsedDocumentV2(_ContractModel):
 
     @model_validator(mode="after")
     def validate_pages(self):
+        if self.page_count is None:
+            if self.pages:
+                raise ValueError("Page reports require the source page count")  # noqa: TRY003
+            return self
         if len(self.pages) != self.page_count:
             raise ValueError("Every source page needs a report")  # noqa: TRY003
         offset = 0
@@ -449,17 +448,13 @@ class ParsedDocumentV2(_ContractModel):
         return self
 
 
-ParsedResult = ParsedDocument | ParsedDocumentV2
-_PARSED_READER = TypeAdapter(Annotated[ParsedResult, Field(discriminator="schema_version")])
+def read_parsed_document(data: str | bytes) -> ParsedDocument:
+    """Read shared results without inventing historical page-processing facts."""
+    return ParsedDocument.model_validate_json(data)
 
 
-def read_parsed_document(data: str | bytes) -> ParsedResult:
-    """Read either supported schema without inventing page facts for historical v1."""
-    return _PARSED_READER.validate_json(data)
-
-
-def serialize_parsed_document(document: ParsedResult) -> bytes:
-    """Compact UTF-8 JSON, including null/default fields and without ASCII escaping."""
+def serialize_parsed_document(document: ParsedDocument) -> bytes:
+    """Compact UTF-8 JSON, retaining existing null/default fields and active page facts."""
     return canonical(document.model_dump(mode="json")).encode("utf-8")
 
 
@@ -580,7 +575,7 @@ class ParserOutput:
 class PagedParserSession(Protocol):
     def preflight(self) -> PreflightCounts: ...
     def parse_page(self, page: int, /) -> PageParseResult: ...
-    def finalize(self, pages: Iterable[PageParseResult]) -> ParsedDocumentV2: ...
+    def finalize(self, pages: Iterable[PageParseResult]) -> ParsedDocument: ...
     def close(self) -> None: ...
 
 
@@ -648,7 +643,7 @@ class PageResultAssembler:
         except ValueError:
             raise self.failure("pdf_output_limit", "finalize", page=result.page) from None
         header = {
-            "schema_version": 2,
+            "schema_version": 1,
             "source_digest": self.source_digest,
             "format": "pdf",
             "profile": self.profile.model_dump(mode="json"),
@@ -677,13 +672,14 @@ class PageResultAssembler:
         self._block_bytes[result.page], self._report_bytes[result.page] = block_bytes, report_bytes
         self.block_count, self.output_bytes = count, size
 
-    def finish(self) -> ParsedDocumentV2:
+    def finish(self) -> ParsedDocument:
         if set(self._results) != set(range(self.page_count)):
             raise self.failure("pdf_invalid", "finalize")
         if not self.block_count:
             raise self.failure("pdf_no_content", "finalize")
-        return ParsedDocumentV2(
+        return ParsedDocument(
             source_digest=self.source_digest,
+            format="pdf",
             profile=self.profile,
             coverage=page_coverage(self.reports, self.page_count),
             blocks=tuple(block for result in self.results for block in result.blocks),
@@ -747,7 +743,7 @@ class ParserAdapter:
         counts.check(self.capability)
         return counts
 
-    def parse_document(self, data: bytes, *, profile: ParserProfile | None = None) -> ParsedResult:
+    def parse_document(self, data: bytes, *, profile: ParserProfile | None = None) -> ParsedDocument:
         if self.session_factory is not None:
             session = self.open_session(data, profile=profile)
             try:

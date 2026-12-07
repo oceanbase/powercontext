@@ -30,16 +30,17 @@ from pc_knowledge_base import content
 from pc_knowledge_base.parser_contract import (
     ContentError,
     PageLocator,
-    ParsedDocumentV2,
+    ParsedDocument,
     read_parsed_document,
     serialize_parsed_document,
 )
 from pc_knowledge_base.pdf import ADAPTER
 
 
-def parse_pdf(source) -> ParsedDocumentV2:
+def parse_pdf(source) -> ParsedDocument:
     result = ADAPTER.parse_document(source)
-    assert isinstance(result, ParsedDocumentV2)
+    assert isinstance(result, ParsedDocument)
+    assert result.schema_version == 1
     return result
 
 
@@ -779,3 +780,178 @@ def test_broken_native_character_mapping_does_not_suppress_scanned_text():
     value = "\n".join(b.text for b in result.blocks)
     assert "Visible heading" in value and "Scanned maintenance body." in value
     assert "�" not in value
+
+
+def test_partially_broken_native_object_cannot_override_complete_real_ocr():
+    from pypdf import PdfReader
+
+    source = pdf_bytes([text("ABCDE", 30, 450) + "100 200 20 80 re f"])
+    writer = PdfWriter(clone_from=PdfReader(io.BytesIO(source)))
+    cmap = DecodedStreamObject()
+    cmap.set_data(
+        b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap "
+        b"/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def "
+        b"/CMapName /Test def /CMapType 2 def 1 begincodespacerange <00> <FF> endcodespacerange "
+        b"1 beginbfchar <43> <FFFD> endbfchar endcmap CMapName currentdict /CMap defineresource pop end end"
+    )
+    font_dictionary(writer.pages[0])[NameObject("/ToUnicode")] = writer._add_object(cmap)
+    output = io.BytesIO()
+    writer.write(output)
+    document = parse_pdf(output.getvalue())
+    assert [block.text for block in document.blocks] == ["ABCDE"]
+    assert "pdf_native_ocr_conflict" not in {warning.feature for warning in document.pages[0].warnings}
+    assert read_parsed_document(serialize_parsed_document(document)) == document
+
+
+def test_many_native_columns_do_not_depend_on_python_recursion_limit():
+    source = pdf_bytes(
+        ["".join(f"BT /F1 2 Tf {30 + index * 12} 450 Td (X) Tj ET\n" for index in range(1100))],
+        width=14000,
+    )
+    document = parse_pdf(source)
+    assert [block.text for block in document.blocks] == ["X"] * 1100
+    assert document.pages[0].method == "native" and document.coverage.covered == 1
+    assert [min(p[0] for p in page_geometry(block).canonical_polygon) for block in document.blocks] == sorted(
+        min(p[0] for p in page_geometry(block).canonical_polygon) for block in document.blocks
+    )
+
+
+def test_whitespace_table_grid_is_an_empty_gap_page_without_failing_document():
+    grid = "20 380 350 90 re S\n20 400 m 370 400 l S 195 380 m 195 470 l S"
+    document = parse_pdf(pdf_bytes([text("Visible content", 30, 450), text(" ", 40, 420) + grid]))
+    assert [block.text for block in document.blocks] == ["Visible content"]
+    page = document.pages[1]
+    assert page.method != "blank" and page.coverage_state == "gap"
+    assert page.block_range.start == page.block_range.end == 1
+    assert "pdf_table_structure" in {warning.feature for warning in page.warnings}
+    assert (document.coverage.covered, document.coverage.total) == (1, 2)
+    assert read_parsed_document(serialize_parsed_document(document)) == document
+
+
+@pytest.mark.parametrize("clip_small_line", [False, True])
+def test_clipped_page_retains_coverage_obligation_for_visible_text_missed_by_real_ocr(clip_small_line):
+    source = pdf_bytes([
+        "q 0 0 95 500 re W n\n"
+        + text("Visible heading", 30, 450)
+        + ("q 0 0 35 500 re W n\n" if clip_small_line else "")
+        + "BT /F1 1 Tf 30 300 Td (Missing small line) Tj ET\n"
+        + ("Q\n" if clip_small_line else "")
+        + "Q"
+    ])
+    document = parse_pdf(source)
+    assert "Visible" in " ".join(block.text for block in document.blocks)
+    if "Missing small line" not in " ".join(block.text for block in document.blocks):
+        assert document.coverage.covered == 0
+        assert any(
+            warning.code == "unreadable_region" and isinstance(warning.locator, PageLocator) and warning.locator.region
+            for warning in document.pages[0].warnings
+        )
+    if clip_small_line:
+        assert "pdf_unrepresented_text" in {warning.feature for warning in document.pages[0].warnings}
+    assert read_parsed_document(serialize_parsed_document(document)) == document
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_optional_content_text_follows_rendered_layer_visibility(enabled):
+    from pypdf import PdfReader
+    from pypdf.generic import ArrayObject, TextStringObject
+
+    source = pdf_bytes([text("Visible heading", 30, 450) + "/OC /Layer BDC\n" + text("Layer body", 30, 360) + "EMC"])
+    writer = PdfWriter(clone_from=PdfReader(io.BytesIO(source)))
+    group = writer._add_object(
+        DictionaryObject({NameObject("/Type"): NameObject("/OCG"), NameObject("/Name"): TextStringObject("Layer")})
+    )
+    resources = writer.pages[0]["/Resources"]
+    assert isinstance(resources, DictionaryObject)
+    resources[NameObject("/Properties")] = DictionaryObject({NameObject("/Layer"): group})
+    writer.root_object[NameObject("/OCProperties")] = DictionaryObject({
+        NameObject("/OCGs"): ArrayObject([group]),
+        NameObject("/D"): DictionaryObject({
+            NameObject("/BaseState"): NameObject("/ON"),
+            NameObject("/OFF"): ArrayObject([] if enabled else [group]),
+        }),
+    })
+    output = io.BytesIO()
+    writer.write(output)
+    document = parse_pdf(output.getvalue())
+    assert "\n".join(block.text for block in document.blocks) == (
+        "Visible heading\nLayer body" if enabled else "Visible heading"
+    )
+    assert document.coverage.covered == 1 and not document.pages[0].warnings
+
+
+@pytest.mark.parametrize("color", ["0 0 0", "0.2 0.6 0.2"])
+def test_same_color_text_on_painted_background_is_not_published(color):
+    source = pdf_bytes([
+        text("Visible heading", 30, 450) + f"{color} rg 25 350 200 40 re f\n" + text("Invisible secret", 30, 360)
+    ])
+    document = parse_pdf(source)
+    value = "\n".join(block.text for block in document.blocks)
+    assert "Visible heading" in value
+    assert "Invisible" not in value and "secret" not in value
+    assert document.coverage.covered == 0  # The visible filled rectangle remains an unexplained graphic.
+    assert read_parsed_document(serialize_parsed_document(document)) == document
+
+
+def test_hidden_form_text_cannot_borrow_visible_text_at_the_same_location():
+    from pypdf import PdfReader
+    from pypdf.generic import ArrayObject, RectangleObject, TextStringObject
+
+    source = pdf_bytes([text("Visible heading", 30, 450) + text("ABCDE", 30, 360) + "q /Hidden Do Q"])
+    writer = PdfWriter(clone_from=PdfReader(io.BytesIO(source)))
+    group = writer._add_object(
+        DictionaryObject({NameObject("/Type"): NameObject("/OCG"), NameObject("/Name"): TextStringObject("Hidden")})
+    )
+    resources = writer.pages[0]["/Resources"]
+    assert isinstance(resources, DictionaryObject)
+    form = DecodedStreamObject()
+    form.set_data(text("XXXXX", 30, 360).encode())
+    form.update({
+        NameObject("/Type"): NameObject("/XObject"),
+        NameObject("/Subtype"): NameObject("/Form"),
+        NameObject("/BBox"): RectangleObject((0, 0, 400, 500)),
+        NameObject("/Resources"): resources,
+        NameObject("/OC"): group,
+    })
+    resources[NameObject("/XObject")] = DictionaryObject({NameObject("/Hidden"): writer._add_object(form)})
+    writer.root_object[NameObject("/OCProperties")] = DictionaryObject({
+        NameObject("/OCGs"): ArrayObject([group]),
+        NameObject("/D"): DictionaryObject({NameObject("/OFF"): ArrayObject([group])}),
+    })
+    output = io.BytesIO()
+    writer.write(output)
+    document = parse_pdf(output.getvalue())
+    assert [block.text for block in document.blocks] == ["Visible heading", "ABCDE"]
+    assert not document.coverage.warnings and document.coverage.covered == 1
+
+
+def test_same_color_text_cannot_borrow_overlapping_contrasting_text_pixels():
+    source = pdf_bytes([
+        text("Visible heading", 30, 450)
+        + "0 0 0 rg 25 350 200 40 re f\n"
+        + text("XXXXX", 30, 360)
+        + "1 1 1 rg\n"
+        + text("ABCDE", 30, 360)
+    ])
+    document = parse_pdf(source)
+    value = "\n".join(block.text for block in document.blocks)
+    assert "ABCDE" in value and "XXXXX" not in value
+
+
+def test_invisible_text_cannot_borrow_adjacent_glyph_pixels():
+    source = pdf_bytes([
+        text("Visible heading", 30, 450)
+        + "0 0 0 rg 25 350 200 40 re f\n"
+        + text("X", 30, 360)
+        + "1 1 1 rg BT /F1 2 Tf 37.7 360 Td (I) Tj ET"
+    ])
+    document = parse_pdf(source)
+    assert "X" not in "\n".join(block.text for block in document.blocks)
+    assert document.coverage.covered == 0
+
+
+def test_invisible_overlapping_text_does_not_make_visible_native_text_ambiguous():
+    source = pdf_bytes([text("ABCDE", 30, 450) + "q 3 Tr " + text("XXXXX", 30, 450) + " Q"])
+    document = parse_pdf(source)
+    assert [block.text for block in document.blocks] == ["ABCDE"]
+    assert document.coverage.covered == 1 and not document.pages[0].warnings

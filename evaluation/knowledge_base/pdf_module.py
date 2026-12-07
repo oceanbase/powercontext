@@ -105,7 +105,7 @@ def main() -> int:  # noqa: C901
     finally:
         session.close()
     recovery_seconds = perf_counter() - started
-    if not args.scale and not score_parse({"drainage.pdf": fresh}, expected):  # ty: ignore[invalid-argument-type]
+    if not args.scale and not score_parse({"drainage.pdf": fresh}, expected):
         raise ValueError("Frozen PDF score failed")  # noqa: TRY003
     git_executable = shutil.which("git")
     if git_executable is None:
