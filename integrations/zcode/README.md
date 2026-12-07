@@ -17,9 +17,11 @@ The [Skill behavior evaluation](../../evaluation/zcode_guidance/README.md) separ
 controlled MCP replies and a no-Skill baseline, covering ordinary coding, empty searches, denied saves and stale
 candidate approval. CI verifies its pin and grader offline; live qualification requires a retained model run.
 
-SessionStart resolves Scope; resume/compact handlers can restore readonly context. The tested open-source CLI emitted
-startup/resume; `/compact` did not emit a compact event. Prompt and SessionStart Hooks allow 3 seconds per HTTP request
-within a shared 4-second budget and a 5-second host timeout. Stop optionally processes pending Sources with a 1000 ms budget,
+SessionStart resolves Scope, and its resume and compact handlers can restore read-only context. ZCode 4.0.0's bundled
+macOS CLI (0.18.0) emitted `SessionStart(compact)` and delivered the compact context to the next model request after
+reopening the session in an isolated fixture run. CLI 0.16.9 completed `/compact` without emitting a compact event.
+Prompt and SessionStart Hooks allow 3 seconds per HTTP request within a shared 4-second budget and a 5-second host
+timeout. Stop optionally processes pending Sources with a 1000 ms budget,
 defaulting to disabled. Cursor progress, Memory creation and model reception remain separate evidence. Unknown flushes
 pause automatic retry, and runtime status exposes pending tracking. Official Windows desktop 3.14.3 also completed
 `/compact` without a compact Hook. Desktop resume emitted its Hook and readonly context; an opt-in Stop timed out
