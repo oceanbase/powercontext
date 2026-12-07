@@ -500,6 +500,7 @@ test.each([
       if (outcome !== "failure") {
         const apiError = { requestId: null, dispatched: true };
         Object.assign(failedReport, {
+          liveness: checked.active.report.liveness,
           discovery: {
             status: "denied",
             server: null,
@@ -572,6 +573,9 @@ test.each([
             ? "This identity cannot perform this operation."
             : "Unable to reach the Server.",
         ),
+      ).toBeTruthy();
+      expect(
+        within(dialog).getByText("Leave blank to use the saved credential."),
       ).toBeTruthy();
       expect(
         (within(dialog).getByLabelText("Connection name") as HTMLInputElement)

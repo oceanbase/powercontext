@@ -893,6 +893,7 @@ export function QuickConnectDialog({
     savedProfile?.name === connectionName ? savedProfile : null;
   const supportsCustomCa =
     !preview && endpoint.trim().toLowerCase().startsWith("https://");
+  const certificate = supportsCustomCa ? caPem.trim() || null : null;
   const certificateError =
     supportsCustomCa &&
     advancedOpen &&
@@ -906,6 +907,7 @@ export function QuickConnectDialog({
     usesCredential &&
     retryProfile?.authentication === authentication &&
     retryProfile.endpoint === endpoint.trim() &&
+    retryProfile.caPem === certificate &&
     (retryProfile.credentialState === "stored" ||
       retryProfile.credentialState === "session_only");
   const needsCredential = usesCredential && !canKeepCredential;
@@ -976,7 +978,7 @@ export function QuickConnectDialog({
         name: connectionName,
         endpoint: endpoint.trim(),
         authentication,
-        caPem: supportsCustomCa && caPem.trim() ? caPem : null,
+        caPem: certificate,
         compatibility: selectedQualification ?? null,
         keepCredential: canKeepCredential && !credential.trim(),
         credential:
@@ -990,6 +992,9 @@ export function QuickConnectDialog({
       if (!profile) throw { code: "not_found" };
       attemptedProfile = profile;
       setSavedProfile(profile);
+      setEndpoint((current) =>
+        current.trim() === endpoint.trim() ? profile.endpoint : current,
+      );
       const checked = await desktopApi.check(profile.id, true);
       const active = checked.active;
       if (
