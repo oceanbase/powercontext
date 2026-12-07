@@ -277,6 +277,14 @@ def evaluate_invariants(summary: Mapping[str, Any]) -> list[dict[str, Any]]:
     scripted = workload["mode"] == "scripted"
     completed = summary.get("scripted_completed") is True if scripted else summary.get("locust_exit_code") == 0
     add(0, "runner_and_workload_completed", not summary.get("runner_error") and completed)
+    if "planned_scopes" in summary:
+        coverage = summary.get("workload_coverage", {})
+        add(
+            0,
+            "planned_workload_covered",
+            coverage.get("observed_scopes") == summary["planned_scopes"]
+            and 0 < coverage.get("planned_captures", 0) == coverage.get("observed_captures"),
+        )
     add(
         0,
         "workload_and_provider_requests",
@@ -317,6 +325,12 @@ def evaluate_invariants(summary: Mapping[str, Any]) -> list[dict[str, Any]]:
         1,
         "no_unexpected_http_503",
         not summary.get("client_503s", 0) and all(_fault_503_only(http, allow_503) for http in (server, client)),
+    )
+    add(1, "no_client_transport_errors", not client.get("http_statuses", {}).get("0", 0))
+    add(
+        1,
+        "no_other_unexpected_http_5xx",
+        not any(counts.get(str(code), 0) for counts in statuses for code in range(501, 600) if code != 503),
     )
     add(
         1,
@@ -394,6 +408,12 @@ def render_suite_report(summaries: Sequence[dict[str, Any]], *, redactor: Redact
         ])
         if error := summary.get("runner_error"):
             lines.extend([f"Runner failure: {error}", ""])
+        if coverage := summary.get("workload_coverage"):
+            lines.extend([
+                f"Planned workload observed: {coverage['observed_scopes']}/{summary['planned_scopes']} scopes, "
+                f"{coverage['observed_captures']}/{coverage['planned_captures']} capture receipts.",
+                "",
+            ])
         checks = summary.get("invariants")
         if checks is None:
             checks = evaluate_invariants(summary)

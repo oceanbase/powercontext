@@ -275,9 +275,9 @@ def test_record_then_replay_matches_only_the_canonical_request(tmp_path: Path) -
         stats = (await apply_pipeline(fault, replay, "GET", "/_chaos/provider/stats")).body
         assert stats["cassette_entries"] == 4 and stats["outcomes"] == {"replay_hit": 4, "replay_miss": 1}
 
-        response["content"] = "Conflicting answer"
-        conflict = await apply_pipeline(fault, recorder, "POST", CHAT, base_request, headers=auth)
-        assert conflict.status == 409 and conflict.body["error"]["code"] == "cassette_conflict"
+        response["content"] = "Different answer"
+        repeated = await apply_pipeline(fault, recorder, "POST", CHAT, base_request, headers=auth)
+        assert repeated.status == 200 and repeated.body["content"] == response["content"]
         assert cassette.read_text() == raw
 
     asyncio.run(run())

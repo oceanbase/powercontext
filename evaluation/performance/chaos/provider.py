@@ -883,14 +883,13 @@ class ProviderAddon:
         except httpx.HTTPError:
             return _error(502, "upstream_error")
         content_type = response.headers.get("content-type", "application/octet-stream")
-        recorded = Reply(response.status_code, _recorded_body(response, secrets, ids), "recorded")
-        try:
-            if key not in cassette.entries:
+        # The first response fixes the replay result. Later live responses can vary.
+        if key not in cassette.entries:
+            recorded = Reply(response.status_code, _recorded_body(response, secrets, ids), "recorded")
+            try:
                 cassette.append(endpoint, key, canonical, recorded)
-            elif not cassette.matches(key, recorded):
-                return _error(409, "cassette_conflict")
-        except OSError:
-            return _error(500, "cassette_write_failed")
+            except OSError:
+                return _error(500, "cassette_write_failed")
         return Reply(response.status_code, None, "recorded", response.content, content_type)
 
     async def model_request(

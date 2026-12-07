@@ -187,6 +187,15 @@ def source_payload(corpus: Corpus, scope_id: str, ordinal: int, *, prefix: str =
     }
 
 
+def capture_routes(families: Sequence[str]) -> tuple[str, ...]:
+    routes = []
+    if FLUSHABLE.intersection(families):
+        routes.append(CONTENT)
+    if "experience" in families:
+        routes.append(OUTCOMES)
+    return tuple(routes)
+
+
 @dataclass(slots=True)
 class _ScopeWork:
     plan: ScopePlan
@@ -215,6 +224,35 @@ class Workload:
         if self.scopes:
             self._read(call, self.scopes[self._read_cursor % len(self.scopes)])
             self._read_cursor += 1
+
+    def run_scripted(self, call: Call) -> None:
+        """Run the scripted partition and retain the cursor if a scope crosses phases."""
+        scope_limit = len(self.plans)
+        source_limit = None
+        if self.reserve_for_fault and self.phase() == "warmup":
+            scope_limit = min(sum(not plan.poison for plan in self.plans), max(1, scope_limit // 2))
+            if len(self.plans) == 1:
+                source_limit = len(self.plans[0].source_ordinals) // 2
+
+        while self.phase() in WRITE_PHASES:
+            if self._active is None:
+                if self._next_plan >= scope_limit:
+                    return
+                plan = self.plans[self._next_plan]
+                self._next_plan += 1
+                self._active = self._create_scope(call, plan, self.phase())
+                if self._active is None:
+                    continue
+            active = self._active
+            ordinals = active.plan.source_ordinals
+            limit = len(ordinals) if source_limit is None else source_limit
+            while active.next_source < limit and self.phase() in WRITE_PHASES:
+                self._capture(call, active, ordinals[active.next_source])
+                active.next_source += 1
+            self._read(call, active.scope)
+            if active.next_source < len(ordinals):
+                return
+            self._active = None
 
     def _read(self, call: Call, scope: dict[str, Any]) -> None:
         for family in self.families:
@@ -292,15 +330,15 @@ class Workload:
         scope_id = active.scope["scope_id"]
         prefix = f"{self.poison_marker} " if active.plan.poison else ""
         flush_families = [family for family in self.families if family in FLUSHABLE]
-        writers = []
-        if flush_families:
-            writers.append((CONTENT, source_payload(self.corpus, scope_id, ordinal, prefix=prefix)))
-        if "experience" in self.families:
-            writers.append((OUTCOMES, self.corpus.task_outcome(scope_id, ordinal, prefix=prefix)))
-        for path, payload in writers:
+        for path in capture_routes(self.families):
             phase = self.phase()
             if phase not in WRITE_PHASES:
                 return
+            payload = (
+                source_payload(self.corpus, scope_id, ordinal, prefix=prefix)
+                if path == CONTENT
+                else self.corpus.task_outcome(scope_id, ordinal, prefix=prefix)
+            )
             response = call("POST", path, name=path, json=payload)
             if response.status_code == 202:
                 body = response_json(response)
@@ -317,39 +355,6 @@ class Workload:
                 return
             path = f"/v1/{family}/flush"
             call("POST", path, name=path, json={"scope_id": scope_id})
-
-
-def run_scripted_workload(
-    call: Call,
-    corpus: Corpus,
-    plans: Sequence[ScopePlan],
-    *,
-    families: Sequence[str],
-    phase_fn: Callable[[], str],
-    record_scope: Callable[[dict[str, Any]], None],
-    record_capture: Callable[[dict[str, Any]], None],
-    poison_marker: str,
-) -> None:
-    """Attempt each planned scope and its sources in sequence, reading each scope once."""
-    workload = Workload(
-        corpus,
-        plans,
-        families=families,
-        poison_marker=poison_marker,
-        phase=phase_fn,
-        record_scope=record_scope,
-        record_capture=record_capture,
-    )
-    for plan in plans:
-        phase = phase_fn()
-        if phase not in WRITE_PHASES:
-            break
-        if active := workload._create_scope(call, plan, phase):
-            for ordinal in plan.source_ordinals:
-                if phase_fn() not in WRITE_PHASES:
-                    break
-                workload._capture(call, active, ordinal)
-            workload._read(call, active.scope)
 
 
 def _phase() -> str:

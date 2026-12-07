@@ -47,7 +47,6 @@ from evaluation.performance.chaos.workload import (
     metrics_snapshot,
     processing_sample,
     readiness,
-    run_scripted_workload,
 )
 from powercontext.http._generated.models import PutProfilePolicyRequest, RecordTaskOutcomeRequest
 
@@ -122,16 +121,16 @@ def _script(
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     scopes: list[dict[str, Any]] = []
     captures: list[dict[str, Any]] = []
-    run_scripted_workload(
-        wire,
+    workload = Workload(
         corpus,
         plans,
         families=families,
-        phase_fn=phase_fn,
+        phase=phase_fn,
         record_scope=scopes.append,
         record_capture=captures.append,
         poison_marker=POISON_MARKER,
     )
+    workload.run_scripted(wire)
     return scopes, captures
 
 

@@ -186,7 +186,8 @@ class FaultAddon:
         if settings.profile == "slow_rt_by_input_size":
             await self._delay(settings, len(raw))
         elif settings.profile == "burst_429_503":
-            position = (sequence + settings.seed) % settings.burst_every
+            # Start inside the burst so short workloads exercise it on their first model request.
+            position = (sequence + settings.seed % settings.burst_length) % settings.burst_every
             if position < settings.burst_length:
                 status, code = (503, "service_unavailable") if position % 2 else (429, "rate_limit_exceeded")
                 self.injected[code] += 1

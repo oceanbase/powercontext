@@ -39,7 +39,7 @@ import httpx
 import psutil
 
 from . import DEFAULT_LOCUST_SPEC, DEFAULT_MITMPROXY_SPEC, LOCAL_API_KEY
-from .corpus import Corpus, load_corpus
+from .corpus import Corpus, ScopePlan, load_corpus
 from .oracle import (
     Redactor,
     analyze_server_logs,
@@ -56,13 +56,14 @@ from .workload import (
     SCOPES,
     Call,
     ReadinessTracker,
+    Workload,
     append_jsonl,
+    capture_routes,
     metrics_snapshot,
     now,
     observe_processing,
     read_artifacts,
     response_json,
-    run_scripted_workload,
     source_payload,
 )
 
@@ -560,18 +561,42 @@ def _recapture(call: Call, corpus: Corpus, receipts: Sequence[dict[str, Any]]) -
     return bool(by_route)
 
 
+def _workload_coverage(
+    plans: Sequence[ScopePlan],
+    families: Sequence[str],
+    scopes: Sequence[dict[str, Any]],
+    receipts: Sequence[dict[str, Any]],
+) -> dict[str, int]:
+    ordinals_by_key = {plan.scope_key: set(plan.source_ordinals) for plan in plans}
+    keys_by_id = {scope["scope_id"]: scope["scope_key"] for scope in scopes if scope["scope_key"] in ordinals_by_key}
+    routes = capture_routes(families)
+    captures = set()
+    for receipt in receipts:
+        scope_key = keys_by_id.get(receipt["scope_id"])
+        if scope_key is None or not receipt["source"] or receipt["position"] is None:
+            continue
+        ordinal, route = receipt["ordinal"], receipt["path"]
+        if ordinal in ordinals_by_key[scope_key] and route in routes:
+            captures.add((scope_key, ordinal, route))
+    return {
+        "observed_scopes": len(set(keys_by_id.values())),
+        "planned_captures": len(routes) * sum(map(len, ordinals_by_key.values())),
+        "observed_captures": len(captures),
+    }
+
+
 def _verify_convergence(
     call: Call,
     spec: ExperimentSpec,
     corpus: Corpus,
-    directory: Path,
     scopes: Sequence[dict[str, Any]],
+    captures: Sequence[dict[str, Any]],
     drain_start: dict[str, Any],
     ready_and_drained: bool,
 ) -> dict[str, Any]:
     healthy = [scope for scope in scopes if not scope["poison"]]
     scope_ids = {scope["scope_id"] for scope in healthy}
-    receipts = [row for row in _rows(directory / "captures.jsonl") if row["scope_id"] in scope_ids]
+    receipts = [row for row in captures if row["scope_id"] in scope_ids]
     families = spec.workload.families
     published = tuple(family for family in families if family in {"topic-memory", "memory"})
     final = _probe_scope_status(call, healthy, families)
@@ -662,34 +687,29 @@ def _drive(
         run_tag=f"seed{workload.seed}",
     )
     summary["planned_scopes"] = len(plans)
-    # A scripted phase consumes a fixed partition, not however many calls fit on this machine.
-    boundary = len(plans)
-    if _has_fault(spec.fault):
-        boundary = min(sum(not plan.poison for plan in plans), max(1, len(plans) // 2))
 
     _phase(directory, "warmup")
     with ExitStack() as driver:
         load = None
+        scripted = None
         if workload.mode == "locust":
             load = _start_locust(driver, spec, directory, targets)
         else:
             driver.enter_context(_observe_health(targets, directory, redactor))
-
-        def scripted(batch: slice, phase: str) -> None:
-            if load is None:
-                run_scripted_workload(
-                    call,
-                    corpus,
-                    plans[batch],
-                    families=workload.families,
-                    phase_fn=lambda: phase,
-                    record_scope=lambda row: append_jsonl(directory / "scopes.jsonl", row),
-                    record_capture=lambda row: append_jsonl(directory / "captures.jsonl", row),
-                    poison_marker=workload.poison_marker,
-                )
+            scripted = Workload(
+                corpus,
+                plans,
+                families=workload.families,
+                phase=lambda: _current_phase(directory),
+                record_scope=lambda row: append_jsonl(directory / "scopes.jsonl", row),
+                record_capture=lambda row: append_jsonl(directory / "captures.jsonl", row),
+                poison_marker=workload.poison_marker,
+                reserve_for_fault=_has_fault(spec.fault),
+            )
 
         deadline = time.monotonic() + phases.warmup_seconds
-        scripted(slice(boundary), "warmup")
+        if scripted is not None:
+            scripted.run_scripted(call)
         time.sleep(max(0, deadline - time.monotonic()))
         checkpoints["warmup"] = _caps(paths)
         summary["warmup"] = _warmup(client, proxy, targets, directory, checkpoints["warmup"], redactor)
@@ -710,7 +730,8 @@ def _drive(
                         raise DrillError("no spawned Server worker was found during the fault window")  # noqa: TRY003
                     time.sleep(0.05)
                 summary["workers_killed"] += 1
-            scripted(slice(boundary, None), "fault")
+            if scripted is not None:
+                scripted.run_scripted(call)
             time.sleep(max(0, deadline - time.monotonic()))
             checkpoints["fault"] = _caps(paths)
             fault = _stats(client, proxy, "fault")
@@ -725,6 +746,8 @@ def _drive(
             driver.close()
             driver.enter_context(_observe_health(targets, directory, redactor))
         scopes = list(_rows(directory / "scopes.jsonl"))
+        captures = list(_rows(directory / "captures.jsonl"))
+        summary["workload_coverage"] = _workload_coverage(plans, workload.families, scopes, captures)
         drain_start, drained = _recover_and_drain(
             call,
             scopes,
@@ -740,7 +763,7 @@ def _drive(
     _phase(directory, "freeze")
     checkpoints["freeze"] = _caps(paths)
     _sample_metrics(client, targets, directory, "freeze", redactor)
-    summary["convergence"] = _verify_convergence(call, spec, corpus, directory, scopes, drain_start, drained)
+    summary["convergence"] = _verify_convergence(call, spec, corpus, scopes, captures, drain_start, drained)
     # Search and isolation verification can make provider calls, so include those in the final stats.
     summary["proxy"] = _stats(client, proxy, "provider")
     summary["fault"] = _stats(client, proxy, "fault")
