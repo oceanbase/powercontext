@@ -166,8 +166,7 @@ class Ops:
         return self._apply(request, emit)
 
     def inspect(self) -> dict[str, Any]:
-        status = self.controller.status()
-        snapshot = self.controller.operation_snapshot()
+        status, snapshot = self.controller.inspect_operation()
         maintenance = snapshot["maintenance"]
         try:
             self._configuration(snapshot)

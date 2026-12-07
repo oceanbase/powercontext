@@ -461,8 +461,32 @@ class ServiceController:
         Call inside ``mutation`` when binding this evidence to a modification.
         Environment values and credentials are never included.
         """
+        return self._operation_snapshot(
+            self._adapter.inspect(),
+            self._adapter.loaded_registration(),
+            self._adapter.manager_state(),
+            self._maintenance_record(),
+        )
+
+    def inspect_operation(self) -> tuple[ServiceStatus, dict[str, object]]:
+        """Describe status and operation ownership from the same native reads."""
+        support, detail = self._adapter.support()
         registration = self._adapter.inspect()
         loaded = self._adapter.loaded_registration()
+        manager = self._adapter.manager_state()
+        maintenance = self._maintenance_record()
+        status = self._registration_status(support, detail, registration)
+        if status.registration is RegistrationState.INSTALLED:
+            status = self._resolve_status(status, loaded, manager, maintenance)
+        return status, self._operation_snapshot(registration, loaded, manager, maintenance)
+
+    def _operation_snapshot(
+        self,
+        registration: NativeRegistration,
+        loaded: ManagerRegistration,
+        manager: ManagerState,
+        maintenance: dict[str, object] | None,
+    ) -> dict[str, object]:
         return {
             "identifier": self._adapter.identifier,
             "artifact_path": str(self._adapter.artifact_path),
@@ -475,8 +499,8 @@ class ServiceController:
                 "state": loaded.state.value,
                 "definition": loaded.definition.as_dict() if loaded.definition else None,
             },
-            "manager": self._adapter.manager_state().value,
-            "maintenance": self._maintenance_record(),
+            "manager": manager.value,
+            "maintenance": maintenance,
             "native_command": native_command_evidence(self.native_command_path),
             "registration_removal": self._registration_removal(),
         }
@@ -863,6 +887,19 @@ class ServiceController:
         """Inspect support, artifact, and definition without touching the manager or endpoint."""
 
         support, support_detail = self._adapter.platform_support()
+        registration = (
+            NativeRegistration(RegistrationState.UNKNOWN)
+            if support is SupportState.UNSUPPORTED
+            else self._adapter.inspect()
+        )
+        return self._registration_status(support, support_detail, registration)
+
+    def _registration_status(
+        self,
+        support: SupportState,
+        support_detail: str,
+        registration: NativeRegistration,
+    ) -> ServiceStatus:
         if support is SupportState.UNSUPPORTED:
             return ServiceStatus(
                 support=support,
@@ -877,7 +914,6 @@ class ServiceController:
                 manager_ownership=ManagerOwnershipState.UNKNOWN,
             )
 
-        registration = self._adapter.inspect()
         if registration.state is not RegistrationState.INSTALLED or registration.definition is None:
             recovery = (
                 "run `powercontext service install` to install the personal service"
@@ -920,33 +956,29 @@ class ServiceController:
     def status(self) -> ServiceStatus:
         support, support_detail = self._adapter.support()
         if support is SupportState.UNSUPPORTED:
-            return ServiceStatus(
-                support=support,
-                registration=RegistrationState.UNKNOWN,
-                definition=DefinitionState.UNKNOWN,
-                manager=ManagerState.UNKNOWN,
-                server_liveness=LivenessState.UNKNOWN,
-                endpoint=None,
-                log_location=None,
-                recovery_action=None,
-                detail=support_detail,
-                manager_ownership=ManagerOwnershipState.UNKNOWN,
-            )
+            return self._registration_status(support, support_detail, NativeRegistration(RegistrationState.UNKNOWN))
         registration = self.registration_status()
         if registration.registration is not RegistrationState.INSTALLED:
             return registration
 
         loaded = self._adapter.loaded_registration()
-        if loaded.state is ManagerOwnershipState.OWNED:
-            manager = self._adapter.manager_state()
-        elif loaded.state is ManagerOwnershipState.NOT_LOADED:
+        manager = self._adapter.manager_state() if loaded.state is ManagerOwnershipState.OWNED else ManagerState.UNKNOWN
+        return self._resolve_status(registration, loaded, manager, self._maintenance_record())
+
+    def _resolve_status(
+        self,
+        registration: ServiceStatus,
+        loaded: ManagerRegistration,
+        manager: ManagerState,
+        record: dict[str, object] | None,
+    ) -> ServiceStatus:
+        if loaded.state is ManagerOwnershipState.NOT_LOADED:
             manager = ManagerState.INACTIVE
-        else:
+        elif loaded.state is not ManagerOwnershipState.OWNED:
             manager = ManagerState.UNKNOWN
         probe = self._probe(registration.endpoint or "")
         liveness = LivenessState.LIVE if probe.state is ProbeState.LIVE else LivenessState.UNREACHABLE
         recovery = _recovery_action(registration.definition, manager, probe, loaded)
-        record = self._maintenance_record()
         if (
             loaded.state in {ManagerOwnershipState.OWNED, ManagerOwnershipState.NOT_LOADED}
             and manager in {ManagerState.INACTIVE, ManagerState.FAILED}

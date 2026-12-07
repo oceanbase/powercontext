@@ -28,7 +28,7 @@ import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 from pathlib import Path
 
-from powercontext.service._windows_command import run_windows_command
+from powercontext.service._windows_command import current_windows_user, run_windows_command
 from powercontext.service.adapters.base import (
     atomic_write,
     decode_metadata,
@@ -626,19 +626,9 @@ def _is_service_account(account: str, sid: str) -> bool:
 
 def _current_user_identity() -> tuple[str, str]:
     try:
-        result = run_windows_command(
-            ["whoami.exe", "/user", "/fo", "csv", "/nh"],
-            timeout=10,
-        )
+        return current_windows_user()
     except (OSError, subprocess.SubprocessError) as error:
-        raise ServiceError(f"cannot determine the current Windows user: {error}") from error  # noqa: TRY003
-    if result.returncode != 0:
-        raise ServiceError(f"cannot determine the current Windows user{_command_detail(result.stderr)}")  # noqa: TRY003
-    for row in csv.reader(io.StringIO(result.stdout)):
-        sid = next((value.strip() for value in reversed(row) if value.strip().upper().startswith("S-1-")), None)
-        if sid is not None and row:
-            return row[0].strip(), sid
-    raise ServiceError("cannot determine the current Windows user SID")  # noqa: TRY003
+        raise ServiceError(str(error)) from error
 
 
 def _test_user_identity() -> tuple[str, str]:
