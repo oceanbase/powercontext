@@ -779,6 +779,7 @@ class KnowledgeBase:
                 body.limit,
                 path_prefix=body.path_prefix,
                 collection_id=body.collection_id,
+                expand_document=body.expand_document,
                 expand_section=body.expand_section,
                 expand_links=body.expand_links,
                 include_outline=body.include_outline,
@@ -916,6 +917,45 @@ class KnowledgeBase:
         hits, _ = await self.search_with_signals(scopes, query_text, mode, limit)
         return hits
 
+    async def _add_document_matches(self, hits, heads, query, vector, mode):
+        # Preserve the global ranking. Reuse its query embedding and retrieve within
+        # at most two authorized, revision-pinned documents from the first three hits.
+        seen_docs = set()
+        returned = {(h["scope_id"], h["document"]["artifact_id"], h["chunk_id"]) for h in hits}
+        for hit in hits[:3]:
+            scope = hit["scope_id"]
+            document = hit["document"]["artifact_id"]
+            key = (scope, document)
+            if key in seen_docs:
+                continue
+            seen_docs.add(key)
+            head = heads[key]
+            rows = await self.store.candidates(
+                [scope], query, vector, mode, 8, document_revision=(document, head.content["result_id"])
+            )
+            sections = {hit["section_key"] or tuple(hit["heading_path"])}
+            matches = []
+            for row in rows:
+                details = row["details"]
+                heading = tuple(details.get("heading_path") or ())
+                section = details.get("section_key") or heading
+                if section in sections or (scope, document, row["chunk_id"]) in returned:
+                    continue
+                sections.add(section)
+                matches.append({
+                    "chunk_id": row["chunk_id"],
+                    "text": row["text"],
+                    "heading_path": list(heading),
+                    "section_key": details.get("section_key"),
+                    "locator": details["locator"],
+                })
+                if len(matches) == 2:
+                    break
+            if matches:
+                hit["document_matches"] = matches
+            if len(seen_docs) == 2:
+                break
+
     async def search_with_signals(  # noqa: C901
         self,
         scopes,
@@ -925,6 +965,7 @@ class KnowledgeBase:
         *,
         path_prefix=None,
         collection_id=None,
+        expand_document=False,
         expand_section=False,
         expand_links=0,
         include_outline=False,
@@ -1024,6 +1065,9 @@ class KnowledgeBase:
 
         hits.sort(key=lambda item: (-item["score"], item["chunk_id"]))
         hits = hits[:limit]
+
+        if expand_document:
+            await self._add_document_matches(hits, heads, query_text, vector, mode)
 
         # Bounded same-section expansion (disabled for per_row large tables to avoid token explosion).
         if expand_section and hits:

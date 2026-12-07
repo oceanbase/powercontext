@@ -547,3 +547,36 @@ def test_section_keys_across_identical_headings_and_long_paths(tmp_path):
                     assert any(label in r["text"] for r in page["items"])
 
     asyncio.run(scenario())
+
+
+def test_document_recall_respects_section_identity_scope_and_revision(tmp_path):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            await ingest(
+                "manual",
+                "a",
+                "docs/a.md",
+                "# Guide\n\n## Status\n\nwidget.service\n\n## Status\n\nwidget.service green",
+            )
+            await ingest("other", "b", "docs/b.md", "# Guide\n\nwidget.service outside selected collection")
+            hits, _ = await kb.search_with_signals(
+                ["s1"], "widget.service", "fts", 1, collection_id="a", expand_document=True
+            )
+            assert hits[0]["document"]["artifact_id"] == "manual"
+            extra = hits[0]["document_matches"]
+            assert len(extra) == 1
+            assert extra[0]["section_key"] != hits[0]["section_key"]
+            assert extra[0]["heading_path"] == hits[0]["heading_path"]
+            assert extra[0]["locator"] and extra[0]["chunk_id"] != hits[0]["chunk_id"]
+            plain, _ = await kb.search_with_signals(["s1"], "widget.service", "fts", 1, collection_id="a")
+            assert [h["chunk_id"] for h in hits] == [h["chunk_id"] for h in plain]
+            assert "document_matches" not in plain[0]
+            assert not await store.candidates(
+                ["s1"], "widget.service", [], "fts", 8, document_revision=("manual", "obsolete")
+            )
+            actual = (await store.list_doc_index("s1", collection_id="a"))[0]["result_id"]
+            assert not await store.candidates(
+                ["other-scope"], "widget.service", [], "fts", 8, document_revision=("manual", actual)
+            )
+
+    asyncio.run(scenario())

@@ -573,7 +573,9 @@ class Store:
                 )
             return [dict(row) for row in (await c.execute(text(sql), params)).mappings()]
 
-    async def candidates(self, scopes, query, vector, mode, limit, *, path_prefix=None, collection_id=None):  # noqa: C901
+    async def candidates(  # noqa: C901
+        self, scopes, query, vector, mode, limit, *, path_prefix=None, collection_id=None, document_revision=None
+    ):
         if not scopes:
             return []
         params = {f"s{i}": value for i, value in enumerate(scopes)}
@@ -594,6 +596,10 @@ class Store:
                 params["collection_id"] = collection_id
                 filter_where += " AND di.collection_id = :collection_id"
 
+        if document_revision is not None:
+            params["document"], params["result"] = document_revision
+            filter_where += " AND c.document_id = :document AND c.result_id = :result"
+
         ranks: dict[str, float] = {}
 
         async with self.engine.connect() as c:
@@ -608,7 +614,7 @@ class Store:
                     )
                 else:
                     params["query"] = tokens(query)
-                    if filter_join:
+                    if filter_where:
                         sql = (
                             f"SELECT c.row_id FROM kb_search s "
                             f"JOIN pc_knowledge_base_chunks c ON c.row_id=s.row_id{filter_join} "
@@ -645,7 +651,7 @@ class Store:
                         )
                     else:
                         id_params["id_query"] = " ".join(id_tokens)
-                        if filter_join:
+                        if filter_where:
                             id_sql = (
                                 f"SELECT c.row_id FROM kb_search s "
                                 f"JOIN pc_knowledge_base_chunks c ON c.row_id=s.row_id{filter_join} "
@@ -674,7 +680,7 @@ class Store:
                     )
                 else:
                     params["vector"] = canonical(vector)
-                    if filter_join:
+                    if filter_where:
                         sql = (
                             f"SELECT c.row_id FROM kb_search s "
                             f"JOIN pc_knowledge_base_chunks c ON c.row_id=s.row_id{filter_join} "

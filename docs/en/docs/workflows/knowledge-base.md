@@ -195,6 +195,8 @@ Send this to `POST P/retrieve`. Omitting the space resolves the current default.
 bases in that space; an explicit empty list selects none. Explicit unreadable/out-of-space IDs fail the whole request. Select at most
 20 bases and 50 hits. `POST P/scopes/{s}/retrieve` selects one base independently of the default space. Generic document search and
 Prepared Context use the same current-revision filtering.
+By default, plugin retrieval also reruns the original query within up to two document revisions among the first three hits. The first hit for each selected document may carry up to two additional passages from other sections in `document_matches`, each with its own heading and locator. Set `expand_document: false` to disable this step. The global hit order and limit are preserved.
+
 The plugin retrieval endpoints return individual chunks. The generic Artifact search adapter recalls at most 50 ranked chunks,
 groups them by document revision and applies its limit to documents; each document's score is its best matching chunk's score.
 Prepared Context receives the grouped passages with chunk IDs, headings, original Source references, locations and manual-edit

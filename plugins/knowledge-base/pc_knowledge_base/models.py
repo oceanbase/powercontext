@@ -90,6 +90,7 @@ class Retrieve(Model):
     mode: Literal["hybrid", "fts", "vector"] = "hybrid"
     path_prefix: str | None = Field(default=None, max_length=1024)
     collection_id: str | None = Field(default=None, max_length=64)
+    expand_document: bool = True
     expand_section: bool = False
     expand_links: int = Field(default=0, ge=0, le=1)
     include_outline: bool = False
