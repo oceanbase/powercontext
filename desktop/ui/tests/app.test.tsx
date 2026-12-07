@@ -444,7 +444,12 @@ async function submitQuickConnect(
   );
 }
 
-test.each(["success", "failure"] as const)(
+test.each([
+  "success",
+  "failure",
+  "identity network failure after discovery denial",
+  "identity denial after discovery denial",
+] as const)(
   "keeps the first connection dialog open during submission and presents its %s",
   async (outcome) => {
     globalThis.localStorage.setItem("desktop-language", "en");
@@ -492,6 +497,33 @@ test.each(["success", "failure"] as const)(
           },
         },
       };
+      if (outcome !== "failure") {
+        const apiError = { requestId: null, dispatched: true };
+        Object.assign(failedReport, {
+          discovery: {
+            status: "denied",
+            server: null,
+            error: { ...apiError, code: "forbidden" },
+            reason: "discovery_denied",
+            operations: {
+              get_connection_identity: {
+                status: "qualified",
+                reason: "qualified_profile",
+                qualificationId: "qualified",
+              },
+            },
+          },
+          connectionIdentity: {
+            value: null,
+            error: {
+              ...apiError,
+              code: outcome.startsWith("identity network")
+                ? "network"
+                : "forbidden",
+            },
+          },
+        } satisfies Partial<typeof checked.active.report>);
+      }
       vi.mocked(desktopApi.check).mockResolvedValueOnce({
         ...checked,
         active: { ...checked.active, report: failedReport },
@@ -535,7 +567,11 @@ test.each(["success", "failure"] as const)(
       expect(screen.queryByRole("dialog")).toBeNull();
     } else {
       expect(
-        await within(dialog).findByText("Unable to reach the Server."),
+        await within(dialog).findByText(
+          outcome === "identity denial after discovery denial"
+            ? "This identity cannot perform this operation."
+            : "Unable to reach the Server.",
+        ),
       ).toBeTruthy();
       expect(
         (within(dialog).getByLabelText("Connection name") as HTMLInputElement)

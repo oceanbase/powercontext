@@ -999,8 +999,13 @@ export function QuickConnectDialog({
         const report =
           checked.reports.find((item) => item.connectionId === profile.id) ??
           (active?.connectionId === profile.id ? active.report : undefined);
+        const discovery = report?.discovery;
+        // A qualified identity check can proceed without discovery permission.
+        const discoveryCanBeSkipped =
+          discovery?.error?.code === "forbidden" &&
+          discovery.operations.get_connection_identity?.status === "qualified";
         const errors = [
-          report?.discovery?.error,
+          discoveryCanBeSkipped ? undefined : discovery?.error,
           report?.connectionIdentity?.error,
           report?.identity.error,
           report?.liveness.error,
