@@ -439,6 +439,38 @@ def test_device_renumbering_preserves_unverifiable_staging(managed, monkeypatch)
     assert adapter.definition is None
 
 
+def test_existing_staging_inode_collision_is_not_treated_as_published(managed, monkeypatch):
+    ops, _adapter, installer = managed
+    install(ops)
+    Path(ops.target.python_executable).unlink()
+
+    def interrupted(message):
+        if message.get("phase") == "prepared":
+            raise SystemExit(99)
+
+    with pytest.raises(SystemExit):
+        ops.handle(_apply_request(_plan(ops, "repair"), "repair"), emit=interrupted)
+    record = ops.store.operation("repair")
+    assert record is not None
+    state = record["attempts"][-1]["installation"]
+    prepared = Path(state["prepared"]["directory"])
+    owned_identity = installer_module.owned_directory_identity
+    current_identity = owned_identity(installer.directory)
+    collision = {**current_identity, "device": current_identity["device"] + 1}
+    state["prepared"]["identity"] = collision
+    ops.store.save(record)
+    monkeypatch.setattr(
+        installer_module,
+        "owned_directory_identity",
+        lambda path: collision if Path(path) == prepared else owned_identity(path),
+    )
+
+    plan = _plan(ops, "repair")
+
+    assert prepared.exists()
+    assert plan["installation"]["space_required"] == installer.spec.archive_size + installer.spec.unpacked_size * 2
+
+
 @pytest.mark.parametrize("failure", ["port_conflict", "dispatching_interruption"])
 def test_first_registration_failure_can_resume(managed, monkeypatch, failure):
     from powercontext.service.probe import probe_server
@@ -658,6 +690,60 @@ def test_interrupted_repair_resumes_with_renumbered_backup(managed, monkeypatch)
         **_apply_request(plan, "repair"),
         "action": "resume",
         "expected_attempt": 1,
+    })
+    assert result["outcome"] == "succeeded", result
+    assert result["result"]["components"]["installation_id"] == original["result"]["components"]["installation_id"]
+    assert adapter.manager == ManagerState.INACTIVE
+    verify(installer.spec, installer.directory)
+
+
+def test_repair_resume_reconciles_published_identity_after_device_renumbering(managed, monkeypatch):
+    ops, adapter, installer = managed
+    original = install(ops)
+    Path(ops.target.python_executable).unlink()
+    commit = installer._commit
+    failures_remaining = 2
+
+    def interrupted_commit(ops, state):
+        nonlocal failures_remaining
+        if failures_remaining:
+            failures_remaining -= 1
+            raise OSError
+        commit(ops, state)
+
+    monkeypatch.setattr(installer, "_commit", interrupted_commit)
+    first = ops.handle(_apply_request(_plan(ops, "repair"), "repair"))
+    assert first["outcome"] != "succeeded", first
+    assert failures_remaining == 1
+    first_record = ops.store.operation("repair")
+    assert first_record is not None
+    first_state = first_record["attempts"][-1]["installation"]
+    assert first_state["stage"] == "resources_published"
+    first_prepared_identity = dict(first_state["prepared"]["identity"])
+
+    _renumber_device(monkeypatch)
+
+    second_plan = _plan(ops, "repair")
+    assert second_plan["installation"]["space_required"] == 0
+    second = ops.handle({
+        **_apply_request(second_plan, "repair"),
+        "action": "resume",
+        "expected_attempt": 1,
+    })
+    assert second["outcome"] != "succeeded", second
+    assert failures_remaining == 0
+    record = ops.store.operation("repair")
+    assert record is not None
+    assert record["attempts"][0]["installation"]["prepared"]["identity"] == first_prepared_identity
+    state = record["attempts"][1]["installation"]
+    assert state["resource_identity"] == state["prepared"]["identity"]
+
+    third_plan = _plan(ops, "repair")
+    assert third_plan["installation"]["space_required"] == 0
+    result = ops.handle({
+        **_apply_request(third_plan, "repair"),
+        "action": "resume",
+        "expected_attempt": 2,
     })
     assert result["outcome"] == "succeeded", result
     assert result["result"]["components"]["installation_id"] == original["result"]["components"]["installation_id"]

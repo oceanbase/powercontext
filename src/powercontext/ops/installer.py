@@ -263,7 +263,6 @@ class ManagedInstaller:
             return "missing", None
         identity = owned_directory_identity(self.directory)
         prepared = evidence.get("prepared") if evidence else None
-        already_published = isinstance(prepared, dict) and identity == prepared.get("identity")
         persisted = [evidence.get("resource_identity")] if evidence is not None else []
         if isinstance(prepared, dict):
             persisted.append(prepared.get("identity"))
@@ -279,12 +278,26 @@ class ManagedInstaller:
                 raise OpsError("ownership_conflict") from error
             if owned_directory_identity(self.directory) != identity:
                 raise OpsError("ownership_conflict")
-            already_published = isinstance(prepared, dict) and _same_persisted_inode(identity, prepared.get("identity"))
+        already_published = self._prepared_was_published(identity, prepared)
         if not runtime_entrypoints_present(self.spec, self.directory):
             return "damaged", identity
         if replace_current and not already_published:
             return "replace", identity
         return "verified", identity
+
+    def _prepared_was_published(self, identity: dict[str, int], prepared: object) -> bool:
+        if not isinstance(prepared, dict):
+            return False
+        directory = prepared.get("directory")
+        if not isinstance(directory, str):
+            return False
+        source = Path(directory)
+        return (
+            source.parent == self.layout.programs / "staging"
+            and _same_persisted_inode(identity, prepared.get("identity"))
+            and not source.exists()
+            and not source.is_symlink()
+        )
 
     def _repair_owner(self, ops: Ops, snapshot: dict[str, Any], evidence: dict[str, Any] | None) -> str | None:
         guard = snapshot["maintenance"]
@@ -708,7 +721,11 @@ class ManagedInstaller:
     ) -> None:
         health, identity = self._resource_fact(state, replace_current=replace_current)
         if health == "verified":
-            state["resource_identity"] = identity
+            verified_identity = cast(dict[str, int], identity)
+            state["resource_identity"] = verified_identity
+            prepared = state.get("prepared")
+            if isinstance(prepared, dict) and self._prepared_was_published(verified_identity, prepared):
+                state["prepared"] = {**prepared, "identity": verified_identity}
             return
         prepared = state["prepared"]
         source, source_identity = self._prepared_directory(prepared)
