@@ -15,6 +15,10 @@
  */
 
 
+import { readFileSync } from "node:fs";
+import { request as httpsRequest } from "node:https";
+import { Readable } from "node:stream";
+import * as tls from "node:tls";
 import type { PowerContextConfig } from "./config.js";
 import { normalizeServerUrl } from "./transport.js";
 
@@ -33,6 +37,60 @@ export class PowerContextRequestError extends Error {
 }
 
 export type PowerContextClient = ReturnType<typeof createPowerContextClient>;
+
+// Send one HTTPS request that trusts the configured CA bundle in addition to the Node.js default roots.
+// Trust stays scoped to this request: nothing touches the process trust store, other clients, or plain HTTP.
+// Like fetch with `redirect: "manual"`, redirects come back as responses and are never followed.
+function requestWithCa(
+  url: string,
+  method: string,
+  headers: Record<string, string>,
+  body: string | undefined,
+  signal: AbortSignal,
+  ca: Buffer,
+): Promise<Response> {
+  return new Promise((resolve, reject) => {
+    const requestHeaders: Record<string, string> = { "accept-encoding": "identity", ...headers };
+    if (body !== undefined) requestHeaders["content-length"] = String(Buffer.byteLength(body));
+    const defaultCAs = typeof tls.getCACertificates === "function"
+      ? tls.getCACertificates("default")
+      : tls.rootCertificates;
+    const outgoing = httpsRequest(url, {
+      method,
+      headers: requestHeaders,
+      ca: [ca, ...defaultCAs],
+      signal,
+      agent: false,
+    }, (incoming) => {
+      try {
+        const responseHeaders = new Headers();
+        for (const [name, value] of Object.entries(incoming.headers)) {
+          if (Array.isArray(value)) {
+            for (const item of value) responseHeaders.append(name, item);
+          } else if (value !== undefined) {
+            responseHeaders.set(name, value);
+          }
+        }
+        const status = incoming.statusCode ?? 0;
+        const hasBody = ![204, 205, 304].includes(status);
+        if (!hasBody) incoming.resume();
+        // Node's stream/web and DOM declarations differ, but Response uses this stream at runtime.
+        const stream = hasBody ? Readable.toWeb(incoming) as unknown as ReadableStream<Uint8Array> : null;
+        resolve(new Response(stream, {
+          status,
+          statusText: incoming.statusMessage,
+          headers: responseHeaders,
+        }));
+      } catch (error) {
+        incoming.destroy();
+        reject(error);
+      }
+    });
+    outgoing.on("error", reject);
+    if (body !== undefined) outgoing.write(body);
+    outgoing.end();
+  });
+}
 
 export function createPowerContextClient(getConfig: () => PowerContextConfig) {
   async function request<T>(
@@ -64,15 +122,27 @@ export function createPowerContextClient(getConfig: () => PowerContextConfig) {
       if (token) {
         headers.authorization = `Bearer ${token}`;
       }
+      let ca: Buffer | undefined;
+      if (config.caFile && endpoint.startsWith("https:")) {
+        try {
+          ca = readFileSync(config.caFile);
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error);
+          throw new PowerContextRequestError(path, `unable to read PowerContext CA file ${config.caFile}: ${reason}`);
+        }
+      }
       let response: Response;
       try {
-        response = await fetch(`${endpoint}${path}`, {
-          method,
-          redirect: "manual",
-          headers,
-          ...(body ? { body: JSON.stringify(body) } : {}),
-          signal: controller.signal,
-        });
+        const serializedBody = body ? JSON.stringify(body) : undefined;
+        response = ca
+          ? await requestWithCa(`${endpoint}${path}`, method, headers, serializedBody, controller.signal, ca)
+          : await fetch(`${endpoint}${path}`, {
+            method,
+            redirect: "manual",
+            headers,
+            ...(serializedBody ? { body: serializedBody } : {}),
+            signal: controller.signal,
+          });
       } catch (error) {
         const reason = timedOut
           ? `request timed out after ${config.timeoutMs}ms`
