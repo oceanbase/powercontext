@@ -28,6 +28,10 @@ PowerContext v1.6.2 introduces PC-Mate, an independently deployed maintainer age
 uv tool install --force "powercontext[cli,server]==1.6.2"
 ```
 
+### Contributors
+
+Thank you to the authors and human co-authors of commits and merged pull requests included since v1.6.1 (through preparation baseline `68b0eded`): [@AlexStocks](https://github.com/AlexStocks), [@AsperforMias](https://github.com/AsperforMias), [@baitian0213](https://github.com/baitian0213), [@beatenevo](https://github.com/beatenevo), [@ctxloop](https://github.com/ctxloop), [@Fengzdadi](https://github.com/Fengzdadi), [@frf12](https://github.com/frf12), [@guamiao](https://github.com/guamiao), [@happy-v587](https://github.com/happy-v587), [@hidb4ai](https://github.com/hidb4ai), [@jackie-cqz](https://github.com/jackie-cqz), [@jasper-yl](https://github.com/jasper-yl), [@Junkrat77](https://github.com/Junkrat77), [@knqiufan](https://github.com/knqiufan), [@Lkx-JY](https://github.com/Lkx-JY), [@NeverENG](https://github.com/NeverENG), [@PsiACE](https://github.com/PsiACE), [@sunlight798](https://github.com/sunlight798), [@wycocoyu](https://github.com/wycocoyu), [@xixi-box](https://github.com/xixi-box), [@zhanghuidinah](https://github.com/zhanghuidinah), [@Zxf-xufeng](https://github.com/Zxf-xufeng).
+
 [Full changelog](https://github.com/oceanbase/powercontext/compare/powercontext-v1.6.1...powercontext-v1.6.2)
 
 ## 中文
@@ -57,5 +61,9 @@ PowerContext v1.6.2 引入 PC-Mate：独立部署的维护者 Agent，将 GitHub
 ```bash
 uv tool install --force "powercontext[cli,server]==1.6.2"
 ```
+
+### 贡献者
+
+感谢自 v1.6.1 以来已纳入本次发布的提交、已合并 PR 的作者及人工共同作者（截至发布准备基线 `68b0eded`）：[@AlexStocks](https://github.com/AlexStocks), [@AsperforMias](https://github.com/AsperforMias), [@baitian0213](https://github.com/baitian0213), [@beatenevo](https://github.com/beatenevo), [@ctxloop](https://github.com/ctxloop), [@Fengzdadi](https://github.com/Fengzdadi), [@frf12](https://github.com/frf12), [@guamiao](https://github.com/guamiao), [@happy-v587](https://github.com/happy-v587), [@hidb4ai](https://github.com/hidb4ai), [@jackie-cqz](https://github.com/jackie-cqz), [@jasper-yl](https://github.com/jasper-yl), [@Junkrat77](https://github.com/Junkrat77), [@knqiufan](https://github.com/knqiufan), [@Lkx-JY](https://github.com/Lkx-JY), [@NeverENG](https://github.com/NeverENG), [@PsiACE](https://github.com/PsiACE), [@sunlight798](https://github.com/sunlight798), [@wycocoyu](https://github.com/wycocoyu), [@xixi-box](https://github.com/xixi-box), [@zhanghuidinah](https://github.com/zhanghuidinah), [@Zxf-xufeng](https://github.com/Zxf-xufeng)。
 
 [完整变更](https://github.com/oceanbase/powercontext/compare/powercontext-v1.6.1...powercontext-v1.6.2)
