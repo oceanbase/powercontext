@@ -86,8 +86,8 @@ export function CardFace({
   const title = p.nickname[lang];
   const t = THEMES[theme];
   // Every card is cut alike. Only the label in the corner differs: pewter for a Contributor, a muted
-  // champagne gold for a Maintainer.
-  const roleInk = p.role === 'Maintainer' ? t.role.gold : t.role.silver;
+  // champagne gold for an appointed role.
+  const roleInk = p.role === 'Contributor' ? t.role.silver : t.role.gold;
   // The reversed logo is pure white on clear, so it also serves as the stencil for cutting the mark.
   const stencil = withBasePath('/powercontext-reverse.png');
   const iris = withBasePath('/backdrops/iris-motion-960.webp');

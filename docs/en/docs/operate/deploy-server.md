@@ -169,7 +169,9 @@ The Messages route is disabled by default and available only in API-key mode. Se
 `PC_GATEWAY_UPSTREAM_URL_MESSAGES` to the provider's complete Messages endpoint, for example
 `https://api.anthropic.com/v1/messages`, and set `PC_GATEWAY_UPSTREAM_API_KEY_MESSAGES` to its provider
 key. Use HTTPS except for a literal loopback HTTP address. The URL must not include credentials,
-a query or a fragment. The Gateway uses only the deployment URL and credential. In Core, configure
+a query or a fragment. In compatible mode the Gateway uses the configured URL. With required
+target binding, Core must approve that same endpoint before the Gateway can use its dedicated key.
+In Core, configure
 a matching target profile with the `anthropic-messages` protocol, endpoint and model, and set
 `PC_GATEWAY_UPSTREAM_PROFILE_MESSAGES` to its name. Both Core checks are required, so the route
 pauses if Core is unavailable even when `PC_GATEWAY_DEGRADE=passthrough` is configured.
@@ -237,6 +239,12 @@ A request that carries `X-PowerContext-Turn: internal` is not a conversation tur
 The combined deployment default skips injection if no explicit or inferred ID is available and logs `context injection skipped: no conversation identity`. With `PC_GATEWAY_INJECTION=on`, requests with no ID prepare individually when they have a usable user message. `PC_GATEWAY_INJECTION=off` disables injection and `PC_GATEWAY_INJECTION_RESPONSES=off` disables it for Responses only. Standalone gateways (`PC_GATEWAY_CORE_BASE`) require `PC_GATEWAY_INJECTION=on`. An empty or failed preparation sends the request without injection. Only a user turn queries Core for context; later requests in the same turn reuse the prepared block instead of querying again, and a non-user tail with no replay identity is sent without recall. The gateway classifies every request tail for evidence and logs; see [Gateway call evidence](gateway-evidence.md#turn-classification).
 
 Set `PC_GATEWAY_INJECTION_CODE=on` to include code evidence from the Scope's code index in the prepared context; it is off by default and requires a configured repository for the Scope. When a replayed value no longer passes the check because a cited source changed (for example, the agent edited a cited file), the gateway discards that conversation's replay and prepares once more for the request instead of returning the withhold.
+
+### Gateway recall for follow-up requests
+
+Set `PC_GATEWAY_CONTEXT_DISAMBIGUATION=on` and restart the Gateway to let a model resolve follow-up references before recall. This option defaults to `off` and applies to the Chat and Responses routes using API upstreams. It requires context injection. A new user turn with text and no replay entry adds up to one call to the same upstream and model. Tool continuations, internal requests, replay hits, and requests that reference provider-managed history bypass disambiguation.
+
+The auxiliary request retains the conversation prefix and appends a decision instruction. Its output can select a retrieval query or skip recall. Chat auxiliary requests ask the provider for a JSON object, and the Gateway validates the decision before using it. The main request keeps the user's original wording. Both calls receive independent Core send and release checks. The auxiliary call has up to eight seconds within the parent deadline. If it fails or the decision cannot be parsed, the Gateway uses the original query while the parent request is still active. A handoff with an uncertain outcome is never repeated. Actual cache reuse, latency and cost depend on the provider and the request.
 
 ### Gateway instruction
 
@@ -347,6 +355,8 @@ such a window pays for one extra first step; upgrade the gateway together with t
 
 ## Run with Docker
 
+The image includes `pylibseekdb==1.4.0.post2` and defaults to embedded seekdb. The dependency is pinned to this exact version, so rebuilding the image does not automatically pick up a newer seekdb release. This default applies to Docker; a regular Python installation still defaults to SQLite.
+
 Build the image from the repository root:
 
 ```bash
@@ -368,7 +378,22 @@ docker run --rm \
   powercontext-server:local
 ```
 
-The image listens on `0.0.0.0:8000` inside the container, so the host-side address in `--publish` is important. The named volume persists the SQLite database and scheduler state after the container stops.
+The image listens on `0.0.0.0:8000` inside the container, so the host-side address in `--publish` is important. With the image's default `POWERCONTEXT_HOME=/data`, embedded seekdb stores its data in `/data/seekdb`. The named volume persists the database and scheduler state after the container stops or is replaced.
+
+### Keep an existing SQLite database
+
+When upgrading a deployment that uses SQLite, explicitly set `POWERCONTEXT_SERVER_DATABASE_KIND=sqlite` and reuse its data volume and any existing `POWERCONTEXT_SERVER_DATABASE_URL` override:
+
+```bash
+docker run --rm \
+  --name powercontext-server \
+  --publish 127.0.0.1:8000:8000 \
+  --volume powercontext-data:/data \
+  --env POWERCONTEXT_SERVER_DATABASE_KIND=sqlite \
+  powercontext-server:local
+```
+
+Without a URL override, this uses `/data/powercontext.db`. Selecting seekdb opens a separate database and does not migrate existing SQLite records. To use embedded seekdb, remove any `POWERCONTEXT_SERVER_DATABASE_URL` setting; SQLAlchemy URLs are not valid for this backend. See [database setup](../get-started/install-and-run.md) for other backend settings.
 
 ## Enable authentication
 
@@ -455,5 +480,6 @@ See [HTTP API](../develop/http-api.md) for request examples and [Configuration](
 
 - Back up the directory selected by `POWERCONTEXT_HOME`, or the Docker volume mounted at `/data`.
 - Stop writes or stop the Server while taking a filesystem-level SQLite backup.
+- Stop the Server before taking a filesystem-level backup of embedded seekdb, including the default Docker deployment.
 - Keep database backups and bearer tokens out of the repository.
 - Test restoration before relying on a backup procedure.

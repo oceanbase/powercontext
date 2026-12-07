@@ -57,3 +57,32 @@ pub fn desktop_login<R: tauri::Runtime>(
         Err(SafeError::RuntimeNotReady)
     }
 }
+
+#[tauri::command]
+pub fn notify_connection_lost<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    language: String,
+) -> Result<(), SafeError> {
+    authorize_window(window.label())?;
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        use tauri_plugin_notification::NotificationExt;
+        let body = match language.as_str() {
+            "zh" => "当前连接的服务暂时不可达。",
+            "en" => "The connected service is temporarily unreachable.",
+            _ => return Err(SafeError::InvalidInput),
+        };
+        window
+            .notification()
+            .builder()
+            .title("PowerContext Desktop")
+            .body(body)
+            .show()
+            .map_err(|_| SafeError::ProcessFailure)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = language;
+        Err(SafeError::RuntimeNotReady)
+    }
+}

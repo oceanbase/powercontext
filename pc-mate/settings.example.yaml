@@ -23,6 +23,12 @@ agent:
   kind: codex
   binary: ""                  # empty uses the agent's own name on PATH
   model: ""                   # empty uses the agent's own default
+  # On Windows the Codex CLI needs the unelevated sandbox selected explicitly.
+  # Without the override the agent runs under the managed permission profile with
+  # approval `never`, and every `exec_command` is rejected when the process is
+  # created: the agent still reads the injected `AGENTS.md` and the web, but it
+  # cannot read the repository, so it cannot finish a task that needs the code.
+  #   extraArgs: ["-c", 'windows.sandbox="unelevated"']
   extraArgs: []
   readOnlyTimeoutSeconds: 300
   implementTimeoutMinutes: 60
@@ -61,6 +67,8 @@ github:
   enabled: true
   repository: owner/name
   pollSeconds: 60
+  # Filter issue authors and comment authors by GitHub login. An empty list
+  # disables this filter. GitHub reports carry inferred authority.
   allowed: []
   ignoreLabels: [wontfix, duplicate, invalid]
   baselineOnFirstRun: true
@@ -74,6 +82,32 @@ github:
   botLogin: ""
   writeMode: off               # off | approved
   maintainers: []              # GitHub logins allowed to resolve a case
+  # The pull request a finished implementation opens, and the review loop around it. The
+  # switch and the submitter account are the authorization: the pull request is not a pending
+  # action that waits for a maintainer.
+  pullRequest:
+    enabled: false
+    # The account the pull request is opened as. It must differ from every invited reviewer:
+    # GitHub does not accept a review request from the author of a pull request.
+    submitter: ""
+    # The name of the environment variable that holds the submitter's GitHub API token. This is
+    # the name, not the token. GitHub takes the pull request author from the credential the API
+    # call is made with, so a token of the submitter's own is what makes the pull request the
+    # submitter's. Leave it empty to use the GitHub App installation token: then the pull
+    # request is the App bot's, `submitter` has to be `botLogin`, and the installation needs
+    # `pull_requests: write`.
+    # pc-mate also uses this credential to poll PR metadata, reviews and inline comments.
+    # When set, this environment variable must hold a non-empty value at startup.
+    submitterTokenEnv: ""
+    # GitHub logins to invite, for example [alice, bob]. An empty list skips
+    # invitations. pc-mate checks feedback from people outside this list in a
+    # read-only worktree before it can trigger another implementation round.
+    # Each PR has three community-verification attempts, including failures.
+    reviewers: []
+    # Maximum total implementation rounds, including the initial run.
+    maxReviewRounds: 3
+    # Review poll interval in seconds. The supervisor waits up to 24 hours for a decision.
+    reviewPollSeconds: 300
 
 feishu:
   enabled: false
@@ -86,7 +120,13 @@ feishu:
   appId: ""
   botName: ""                # bot display name; used only when the event source drops `mentions`,
                              # and only for an exact `@<botName>` mention
+  # Filter Feishu senders by open_id. Populate this list to limit response mode
+  # to those users. An empty list disables this filter and triage.allowCommunity
+  # governs eligible unlisted traffic. A listed sender who addresses the bot
+  # can make an explicit request.
   allowed: []
+  # Who may resolve a case or approve a public write. With a non-empty allowed
+  # list, include maintainers there so their commands can reach the bot.
   maintainers: []              # Feishu open_id values allowed to resolve or approve
   # M2 uses this private chat for approval requests. It carries the exact write text and the
   # approval token, so it must not be a public community group. Commands in this chat are accepted
@@ -112,8 +152,20 @@ triage:
   # The operator's brake: false stops the model call and everything it leads to (labels, replies,
   # queued actions). Typed confirmations and approvals still work, because they are commands.
   enabled: true
-  mode: observe              # observe | reply | auto
-  categories: [bug_report, feature_request, question]
+  mode: observe              # observe | response | auto
+  # The intents the classifier may answer with. The vocabulary is configuration: an operator adds
+  # an intent here and the prompt offers it, without a code change. An intent this build cannot
+  # act on yet is answered like `other`, so a new entry is safe to add before the code that
+  # handles it exists. `other` is required: it is the answer for noise.
+  intents:
+    - name: bug_report
+      description: broken behavior, crash, regression, wrong output, error log, or an unexpected edge case in this project
+    - name: feature_request
+      description: a new capability, enhancement, configuration option, integration, or ergonomics improvement
+    - name: question
+      description: a general usage, setup, configuration, or documentation question that should be answered from the repository and official materials
+    - name: other
+      description: chatter, praise, off-topic remarks, spam, or noise
   # Kept so an existing configuration file still loads. The supervisor no longer queues a
   # label, so this switch has no effect.
   autoLabel: false
@@ -136,7 +188,8 @@ proposal:
 
 # The code-execution stage. An accepted bug/feature runs the agent with write access inside its own
 # Git worktree under `stateDir/work/<case>`; the shared checkout stays read-only. The controller
-# commits the result. Only `triage.mode: auto` reaches this stage.
+# commits the result. This stage is reached by a request that named the agent, and by an inferred
+# request in `triage.mode: auto`.
 operator:
   enabled: true
   branchPrefix: pc-mate/
