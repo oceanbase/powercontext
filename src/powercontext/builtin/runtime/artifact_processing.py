@@ -379,6 +379,17 @@ class SpawnArtifactProcessingWorkerLauncher:
                 raise
             handle = _SpawnedWorkerHandle(process, receiver)
             sender.close()
+            try:
+                # Own the launch resources until the handle can be handed off.
+                # A failing initializer exit must not strand the child or receiver.
+                launch_resources.close()
+            except BaseException:
+                cleanup_task = asyncio.create_task(
+                    handle.terminate(),
+                    name=f"powercontext-artifact-worker-cleanup-{assignment.worker_id}",
+                )
+                await _complete_cleanup(cleanup_task)
+                raise
             socket_resources.pop_all()  # The handle owns the receiver; the parent writer is closed.
             return handle
 
