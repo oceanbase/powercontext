@@ -27,16 +27,14 @@ import re
 from collections.abc import Iterator
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from importlib import import_module
 from pathlib import Path
 from threading import Thread
 
 import pytest
 
 REQUIRED = os.environ.get("POWERCONTEXT_TEST_HOMEPAGE_BROWSER") == "1"
-if REQUIRED:
-    from playwright import sync_api as playwright
-else:
-    playwright = pytest.importorskip("playwright.sync_api")
+playwright = import_module("playwright.sync_api") if REQUIRED else pytest.importorskip("playwright.sync_api")
 
 
 @pytest.fixture(scope="module")

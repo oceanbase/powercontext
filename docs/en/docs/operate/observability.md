@@ -76,6 +76,7 @@ including code stages. Code-specific diagnostic fields are included only for `co
 | `receipt_id` | Opaque UUID for one successfully built, opt-in PreparedContext Receipt; join its event to the bound `request_id` without logging query or evidence text |
 | `worker_id`, `family`, `binding`, `request_generation`, `supervisor_group`, `supervisor_generation` | One worker attempt and its accepted work/fence; correlate child output with supervisor diagnostics |
 | `duration_ms`, `error_code`, `error_category` | Duration in milliseconds, diagnostic code, and bounded operational error classification |
+| `read_started_monotonic`, `read_finished_monotonic` | Start and end of the awaited Dashboard processing read, in monotonic seconds on the emitting process's clock; correlate with pauses in the same clock domain, not calendar time or another host |
 | `stage`, `processing_stage`, `failure_reason`, `input_item_count`, `estimated_input_tokens`, `token_estimator_id`, `effective_budget`, `provider_request_id`, `finish_reason`, `failure_location`, `cause_exception_type` | Processing failure stage/reason and safe accounting fields; `stage` names the emitting boundary or domain location (Worker/supervisor stage, domain block name, or `worker` fallback), `processing_stage` the bounded domain stage. See [Processing failure diagnostics](../../development/processing-failures.md) |
 | `queue_wait_ms` | Processing observation boundary and nonnegative milliseconds from local queue admission to dispatch; an unavailable queue duration is omitted |
 | `last_error_code`, `last_error_stage`, `last_error_at` | Diagnostic code, stage and ISO-8601 UTC time of the most recent failed attempt before a policy block; omitted when there was no prior failure |
@@ -91,6 +92,13 @@ declaration bodies, or requested content. Its `unit` is the retained fact (`sour
 `decode_failed`, `legacy_unverifiable`, `invalid_declaration`, `manifest_conflict`, `definition_missing`, or
 `evidence_mismatch`. Integrity causes are emitted at `WARNING`; expected historical gaps stay at `INFO` or `DEBUG`.
 Integrity causes such as `manifest_conflict` are alertable and distinct from an absent declaration.
+
+The `dashboard.processing.failed` warning explains an unsuccessful processing-inspection fragment without logging
+its request or response content. Its `reason` distinguishes `deadline_expired` (the fragment's three-second read
+deadline actually expired), `api_error` (the internal API returned a read failure), and `unexpected_timeout`
+(a `TimeoutError` occurred without that deadline expiring). `duration_ms` measures the fragment operation;
+`status_code`, `error_code`, and `error_category` retain its mapped outcome. The fragment still returns its original
+empty, non-cacheable error response. This event does not by itself identify why a deadline expired.
 
 Server roles are `all` (API and supervisor), `api`, and `background`; child processes use `worker`. Explicit logging
 configuration without a deployment role uses `server`. JSON identity fields correspond to trace resource attributes
@@ -499,7 +507,7 @@ this timestamp does not bypass or describe the age of an individual cached probe
 | `readiness_state{state}` | One-hot `ready`, `degraded`, `not_ready`; it follows the same merged aggregate as `/health/ready`, including access and authentication provider failures. The compatible `runtime_ready` still means able to accept operations |
 | `dependency_state{dependency,state}` | One-hot bounded results merged with detailed Runtime observations described above. Aggregate-only checks include runtime, supervisor, access and authentication providers; config echo such as `access_mode` stays absent. Detailed disabled/unobserved dependencies retain their explicit states |
 | `readiness_evaluated_timestamp_seconds` | Unix seconds of the latest aggregate evaluation, which may use cached probes |
-| `artifact_processing_supervisor_alive`, `artifact_processing_leader`, `artifact_processing_degraded` | Local supervisor task, held fence, and discovery health, by registered family |
+| `artifact_processing_supervisor_alive`, `artifact_processing_leader`, `artifact_processing_degraded` | Local supervisor task, held fence, and discovery health, by registered family. `artifact_processing_degraded` switches to `1` after 3 consecutive discovery failures and clears after 2 consecutive tick-spaced successes (or immediately after a successful pass that fills the family's discovery capacity). The first 2 failures still appear in `errors_total`, the `failure` outcome of `discovery_duration_seconds`, `observation.last_failure`, and `artifact_processing.failed` logs, but not in `artifact_processing_degraded` or `/health/ready` |
 | `artifact_processing_blocked` | Number of locally retained policy-blocked invocations; not worker failures |
 | `artifact_processing_discovered_timestamp_seconds`, `artifact_processing_unacknowledged_observed_timestamp_seconds` | Unix time of the last successful discovery pass and last unacknowledged-count query, respectively; they are different observations |
 | `artifact_processing_last_success_timestamp_seconds` | Latest supervisor-verified acknowledgement, not merely child return |
@@ -533,6 +541,10 @@ starting more model work. Common `error_code` values are:
 
 - `window_attempt_limit`: the same frontier has used three attempts and has not completed. Attempts that lost a
   Topic head conflict to a concurrent replace or Dream are not counted. Request and token budgets may still be available.
+- `invalid_topic_placeholder` or `invalid_topic_coordination_content`: the frontier used its three attempts and the
+  final one was rejected with this [recoverable code](#topic-generation-rejection-codes). When the final attempt failed
+  for another reason, the block reports `window_attempt_limit` even if an earlier attempt was rejected with one of
+  these codes.
 - `window_provider_budget_exceeded`: the same frontier reached its request or token budget.
 - `source_complexity_limit`: the Source window exceeds the processing limit.
 
@@ -625,7 +637,10 @@ Exact reads do not enter the retrieval denominator or establish semantic relevan
 Topic processing may report `invalid_topic_placeholder` for recognizable numbered placeholder bodies or
 `invalid_topic_coordination_content` for identity-coordination-only bodies. These content-free diagnostic codes
 identify recoverable generation rejection, not successful NOOP. Retries use the existing durable Window budget;
-exhaustion retains the pending frontier. Existing worker events and correlation fields carry the diagnostic code.
+exhaustion retains the pending frontier. A recorded code applies to the attempt that produced it: the next attempt
+clears it, so a block names it only when the final attempt was rejected with it. Each attempt's
+`artifact_processing.worker.failed` and `artifact_processing.failed` events carry its code with the correlation
+fields, so codes from earlier attempts remain in the processing logs.
 Source text, generated bodies and provider responses must not be added to operational logs.
 
 

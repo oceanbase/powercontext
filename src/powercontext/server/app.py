@@ -220,6 +220,7 @@ from powercontext.builtin.inference.errors import (
     InferencePrivacyError,
     InferenceTimeoutError,
     InferenceUnavailableError,
+    InvalidInferenceOutputError,
 )
 from powercontext.builtin.persistence.agent_skill_targets import RemoteAgentSkillTarget
 from powercontext.builtin.persistence.artifact_governance import (
@@ -1861,11 +1862,13 @@ async def access_readiness_checks(state: Any) -> dict[str, str]:
 
     mode: str = state.access_mode
     access: AccessControlService | None = state.access_control
-    provider = (
-        ("ready" if await access.readiness() else "not_ready")
-        if access is not None
-        else ("not_ready" if mode == "enforced" else "disabled")
-    )
+    if access is None:
+        provider = "not_ready" if mode == "enforced" else "disabled"
+    else:
+        try:
+            provider = "ready" if await access.readiness() else "not_ready"
+        except Exception:
+            provider = "not_ready"
     authentication: AuthenticationProvider | None = state.authentication_provider
     if mode == "disabled":
         authentication_status = "disabled"
@@ -3110,7 +3113,7 @@ async def flush_profile(
         if principal is None:
             raise AccessIdentityRequiredError
         bound = owner_write_access(access, connection)
-        if artifact is not None and await access.for_read(connection).artifact_owner(resource) is None:
+        if artifact is not None and await bound.artifact_owner(resource) is None:
             await bound.establish_artifact_owner(
                 resource,
                 principal,
@@ -7195,22 +7198,27 @@ def _observe_application_operation(
                 )
                 _observe_application(app, operation, "failure", started_at)
                 diagnostic_error = _application_log_error(operation, response_status, error)
-                _log_operation(
-                    logging.ERROR if response_status >= status.HTTP_500_INTERNAL_SERVER_ERROR else logging.WARNING,
-                    "PowerContext application operation failed",
-                    operation=operation.operation_id,
-                    outcome="failure",
-                    started_at=started_at,
-                    error=diagnostic_error,
-                    error_code=error_code,
-                    status_code=response_status,
-                )
-                _log_scope_operations(
-                    operation, scope_ids, "failure", started_at, error_code=error_code, status_code=response_status
-                )
-                _finish_span(
-                    span, "failure", error=diagnostic_error, error_code=error_code, status_code=response_status
-                )
+                try:
+                    _log_operation(
+                        logging.ERROR if response_status >= status.HTTP_500_INTERNAL_SERVER_ERROR else logging.WARNING,
+                        "PowerContext application operation failed",
+                        operation=operation.operation_id,
+                        outcome="failure",
+                        started_at=started_at,
+                        error=diagnostic_error,
+                        error_code=error_code,
+                        status_code=response_status,
+                    )
+                    _log_scope_operations(
+                        operation, scope_ids, "failure", started_at, error_code=error_code, status_code=response_status
+                    )
+                    _finish_span(
+                        span, "failure", error=diagnostic_error, error_code=error_code, status_code=response_status
+                    )
+                finally:
+                    # Unlike the except target, this alias is not cleared by Python.
+                    # Its traceback can otherwise retain this frame and the entire app.
+                    del diagnostic_error
                 raise
             resolved = getattr(result, "scope_ids", None)
             if isinstance(resolved, (list, tuple)) and all(isinstance(scope, str) for scope in resolved):
@@ -7303,6 +7311,7 @@ def _sensitive_operation_error(error: Exception) -> bool:
         error,
         (
             InferencePrivacyError,
+            InvalidInferenceOutputError,
             AccessControlError,
             RemoteSkillDistributionError,
         ),
@@ -7957,6 +7966,8 @@ def _map_context_inference_error(error: Exception) -> tuple[int, str, str, dict[
         return status.HTTP_503_SERVICE_UNAVAILABLE, "inference_timeout", "Model inference timed out.", None
     if isinstance(error, InferenceUnavailableError):
         return status.HTTP_503_SERVICE_UNAVAILABLE, "inference_unavailable", "Model inference is unavailable.", None
+    if isinstance(error, InvalidInferenceOutputError):
+        return status.HTTP_503_SERVICE_UNAVAILABLE, "invalid_model_output", "Model output failed validation.", None
     return None
 
 

@@ -214,6 +214,12 @@ Gemini 关闭 Gateway 上下文注入。Claude CLI 只接受新的单轮文本�
 
 设置 `PC_GATEWAY_INJECTION_CODE=on` 后，准备的上下文同时包含 Scope 代码索引中的代码证据；该选项默认关闭，并要求 Scope 已配置代码仓库。重放的内容因被引用的来源变化（例如 Agent 修改了被引用的文件）而不再通过检查时，网关丢弃该会话的重放，为该请求重新准备一次，而不是把 withhold 返回给客户端。
 
+### 网关追问消歧
+
+设置 `PC_GATEWAY_CONTEXT_DISAMBIGUATION=on` 并重启网关，可以在召回前用模型解析追问中的指代。此选项默认为 `off`，适用于连接 API 上游的 Chat 和 Responses 入口，且要求开启上下文注入。包含文本且未命中重放的新用户回合最多增加一次调用，使用同一上游和模型。工具续写、内部请求、命中重放的请求，以及引用上游托管历史的请求跳过消歧。
+
+辅助请求保留会话前缀，在末尾追加判断指令。输出可以给出检索 query，也可以跳过召回。Chat 辅助请求会要求上游返回 JSON 对象，网关校验决策后再使用。主请求保留用户原文。两次调用各自接受 Core 的发送与释放检查。辅助调用在主请求总时限内最多用八秒。调用失败或决策无法解析时，如果主请求仍有效，网关使用原 query。已交付给传输层且结果不确定的请求不会重发。缓存命中、延迟和成本取决于实际上游和请求。
+
 ### 网关固定指令
 
 网关默认向 Chat 入口（`/gateway/v1/chat/completions`）和 Responses 入口（`/gateway/v1/responses`）的每个请求加入内置的成本指导指令（S），但带 `X-PowerContext-Turn: internal` 的请求除外，提示模型定向搜索、合并读取、集中修改并进行针对性验证。`PC_GATEWAY_STEERING=off` 关闭指令；未设置或设为 `on` 时开启，其他值会阻止启动。
@@ -299,6 +305,8 @@ Agent 自己的目标和账号。请求保留工具、`prompt_cache_key`、推�
 
 ## 使用 Docker 运行
 
+镜像内置 `pylibseekdb==1.4.0.post2`，默认使用嵌入式 seekdb。依赖固定为该精确版本，重新构建镜像不会自动选用更新的 seekdb 版本。这一默认值仅适用于 Docker；常规 Python 安装仍默认使用 SQLite。
+
 在仓库根目录构建镜像：
 
 ```bash
@@ -320,7 +328,22 @@ docker run --rm \
   powercontext-server:local
 ```
 
-镜像内部监听 `0.0.0.0:8000`，所以 `--publish` 中的宿主机地址非常重要。容器停止后，named volume 仍会保留 SQLite 数据库和 scheduler 状态。
+镜像内部监听 `0.0.0.0:8000`，所以 `--publish` 中的宿主机地址非常重要。镜像默认设置 `POWERCONTEXT_HOME=/data`，嵌入式 seekdb 的数据存放在 `/data/seekdb`。容器停止或替换后，named volume 仍会保留数据库和 scheduler 状态。
+
+### 继续使用已有 SQLite 数据库
+
+升级使用 SQLite 的部署时，应显式设置 `POWERCONTEXT_SERVER_DATABASE_KIND=sqlite`，复用原数据卷，并保留已有的 `POWERCONTEXT_SERVER_DATABASE_URL` 自定义配置：
+
+```bash
+docker run --rm \
+  --name powercontext-server \
+  --publish 127.0.0.1:8000:8000 \
+  --volume powercontext-data:/data \
+  --env POWERCONTEXT_SERVER_DATABASE_KIND=sqlite \
+  powercontext-server:local
+```
+
+未自定义 URL 时，上述命令使用 `/data/powercontext.db`。选择 seekdb 会打开另一个数据库，不会自动迁移已有 SQLite 记录。使用嵌入式 seekdb 时，应移除 `POWERCONTEXT_SERVER_DATABASE_URL` 配置；该后端不接受 SQLAlchemy URL。其他后端配置参见[数据库设置](../get-started/install-and-run.md)。
 
 ## 启用鉴权
 
@@ -413,5 +436,6 @@ curl --fail \
 
 - 备份 `POWERCONTEXT_HOME` 指向的目录，或挂载到 `/data` 的 Docker volume。
 - 执行文件系统级 SQLite 备份时，应先停止写入或停止 Server。
+- 对嵌入式 seekdb 执行文件系统级备份前，应先停止 Server；Docker 的默认部署也适用。
 - 不要把数据库备份或 Bearer token 放进仓库。
 - 在依赖备份流程前先验证恢复操作。

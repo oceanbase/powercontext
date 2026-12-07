@@ -90,6 +90,7 @@ def test_readiness_metric_matches_health_endpoint_when_access_provider_fails(tmp
         assert ready.status_code == 503
         assert ready.json()["status"] == "not_ready"
         assert ready.json()["checks"]["access_provider"] == "not_ready"
+        assert ready.json()["checks"]["authentication_provider"] == "disabled"
         assert ready.json()["checks"]["database"] == "ready"
         metrics = client.get("/metrics")
         assert metrics.status_code == 200
