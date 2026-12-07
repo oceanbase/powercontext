@@ -15,10 +15,10 @@
  */
 
 // Read configuration using the installed DSH's parser and patch algorithm.
-// Never call loadProfile/prepareProfile: those initialize or rewrite host files.
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { dirname, extname, join, resolve } from 'node:path'
+import { tmpdir } from 'node:os'
+import { dirname, extname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const plugin = 'powercontext-dsh'
@@ -95,39 +95,9 @@ async function inspect(executable, home, profile, prospective, desktopAnchor, re
     fail('Cannot determine the DSH profile bundle list', manifestPath)
   }
   if (requireInstalled && !bundles.includes(plugin)) fail('PowerContext is not enabled in this profile', manifestPath)
-  const exemptions = typeof boot.readProfileVersionExemptions === 'function'
-    ? read(dir, () => boot.readProfileVersionExemptions(dir)) : {}
-  const skippedBundles = []
-  let memoryProtocol
-  function bundle(name, packageDir) {
-    const file = join(packageDir, 'package.json')
-    const metadata = read(file, () => boot.readProfileManifest('powercontext', packageDir))
-    if (name === plugin) memoryProtocol = metadata.powercontext?.memoryProtocol
-    if (typeof boot.evaluatePluginCompatibility === 'function') {
-      const issue = read(file, () => boot.evaluatePluginCompatibility(metadata, exemptions))
-      if (issue && !issue.exempted) {
-        if (name === plugin) fail('PowerContext is incompatible with the installed DSH; resolve its version compatibility', file)
-        // Native DSH omits incompatible bundle layers. Composing their patches after
-        // merely warning would validate transport settings the host will never use.
-        skippedBundles.push(`DSH skipped an incompatible third-party bundle; its patches were not applied: ${file}`)
-        return []
-      }
-    }
-    let files
-    if (typeof boot.bundlePatchPaths === 'function') {
-      files = read(file, () => boot.bundlePatchPaths(packageDir, metadata.dsh?.bundle))
-    } else {
-      // Older DSH releases accept one patch path, not the newer list form.
-      const patch = metadata.dsh?.bundle?.patch
-      if (typeof patch !== 'string' || !patch) fail('DSH bundle has no supported patch declaration', file)
-      files = [join(packageDir, patch)]
-    }
-    return files.flatMap(path => read(path, () => boot.loadOverlayPatches('powercontext', path)))
-  }
-  const layers = bundles.map(name => {
-    const packageDir = read(manifestPath, () => boot.resolveBundleDir('powercontext', name, anchor, dir))
-    return bundle(name, packageDir)
-  })
+  const { layers, skippedBundles, memoryProtocol } = typeof boot.loadProfileDirectory === 'function'
+    ? nativeBundleLayers(boot, anchor, dir, bundles, manifest)
+    : legacyBundleLayers(boot, anchor, dir, bundles)
   // Expose the future plugin id to user patches before native installation.
   if (!bundles.includes(plugin) && prospective) layers.push([{ insert: [{ id: plugin, name: plugin, config: {} }] }])
   const userFiles = [join(dir, 'cordis.patch.yml'), join(home, 'cordis.patch.yml')]
@@ -258,6 +228,138 @@ async function inspect(executable, home, profile, prospective, desktopAnchor, re
     }
   }
   return { settings, warnings: skippedBundles }
+}
+
+// Older hosts load every listed bundle and have no native bundle selection API.
+function legacyBundleLayers(boot, anchor, dir, bundles) {
+  const manifestPath = join(dir, 'package.json')
+  const exemptions = typeof boot.readProfileVersionExemptions === 'function'
+    ? read(dir, () => boot.readProfileVersionExemptions(dir)) : {}
+  const skippedBundles = []
+  let memoryProtocol
+  function bundle(name, packageDir) {
+    const file = join(packageDir, 'package.json')
+    const metadata = read(file, () => boot.readProfileManifest('powercontext', packageDir))
+    if (name === plugin) memoryProtocol = metadata.powercontext?.memoryProtocol
+    if (typeof boot.evaluatePluginCompatibility === 'function') {
+      const issue = read(file, () => boot.evaluatePluginCompatibility(metadata, exemptions))
+      if (issue && !issue.exempted) {
+        if (name === plugin) fail('PowerContext is incompatible with the installed DSH; resolve its version compatibility', file)
+        // Native DSH omits incompatible bundle layers. Composing their patches after
+        // merely warning would validate transport settings the host will never use.
+        skippedBundles.push(`DSH skipped an incompatible third-party bundle; its patches were not applied: ${file}`)
+        return []
+      }
+    }
+    let files
+    if (typeof boot.bundlePatchPaths === 'function') {
+      files = read(file, () => boot.bundlePatchPaths(packageDir, metadata.dsh?.bundle))
+    } else {
+      // Older DSH releases accept one patch path, not the newer list form.
+      const patch = metadata.dsh?.bundle?.patch
+      if (typeof patch !== 'string' || !patch) fail('DSH bundle has no supported patch declaration', file)
+      files = [join(packageDir, patch)]
+    }
+    return files.flatMap(path => read(path, () => boot.loadOverlayPatches('powercontext', path)))
+  }
+  const layers = bundles.map(name => {
+    const packageDir = read(manifestPath, () => boot.resolveBundleDir('powercontext', name, anchor, dir))
+    return bundle(name, packageDir)
+  })
+  return { layers, skippedBundles, memoryProtocol }
+}
+
+function nativeBundleLayers(boot, anchor, dir, bundles, manifest) {
+  const manifestPath = join(dir, 'package.json')
+  // DSH normalizes retired bundles by rewriting package.json. Keep that
+  // write inside an isolated profile and resolve packages from the real one.
+  const snapshot = read(dir, () => mkdtempSync(join(tmpdir(), 'powercontext-dsh-inspect-')))
+  function resolveBundle(name, profileDir) {
+    let packageDir
+    try { packageDir = boot.resolveBundleDir('powercontext', name, anchor, profileDir) }
+    catch (error) {
+      const missing = `powercontext: cannot resolve profile bundle ${JSON.stringify(name)} from the dsh installation or `
+      if (error instanceof Error && error.message.startsWith(missing)) return undefined
+      fail('Installed DSH cannot resolve bundle metadata; inspect its installation and permissions', manifestPath)
+    }
+    if (typeof packageDir !== 'string' || !isAbsolute(packageDir)
+      || !read(manifestPath, () => statSync(packageDir, { throwIfNoEntry: false })?.isDirectory())) {
+      fail('Installed DSH returned an unsupported bundle path; upgrade or reinstall DSH', anchor)
+    }
+    return packageDir
+  }
+  try {
+    const resolved = new Map()
+    const installBundles = new Set()
+    const profileBundles = new Set()
+    for (const name of new Set(bundles)) {
+      if (!/^(?:@[\w-][\w.-]*\/)?[\w-][\w.-]*$/.test(name)) {
+        fail('DSH bundle names must be package identifiers', manifestPath)
+      }
+      const packageDir = resolveBundle(name, dir)
+      if (packageDir === undefined) {
+        // Shadow packages in ancestors of the temporary profile. DSH can
+        // still retire this name or skip it as a bundle with no metadata.
+        const target = join(snapshot, 'node_modules', name)
+        read(manifestPath, () => {
+          mkdirSync(target, { recursive: true })
+          writeFileSync(join(target, 'package.json'), '{}', { mode: 0o600 })
+        })
+        installBundles.add(name)
+      } else {
+        // Keep installation precedence. Bundles requiring the original profile
+        // anchor must also read patches from their original package paths.
+        const selected = resolveBundle(name, snapshot) === packageDir ? installBundles : profileBundles
+        selected.add(name)
+        resolved.set(name, packageDir)
+      }
+    }
+    const compatibility = join(dir, 'compatibility.json')
+    if (existsSync(compatibility)) {
+      read(compatibility, () => writeFileSync(join(snapshot, 'compatibility.json'), readFileSync(compatibility),
+        { mode: 0o600 }))
+    }
+    const loaded = new Map()
+    const skipped = new Map()
+    for (const [bundleAnchor, selected] of [[anchor, installBundles], [manifestPath, profileBundles]]) {
+      if (!selected.size) continue
+      const metadata = {
+        ...manifest,
+        dsh: { ...manifest?.dsh, profile: { ...manifest?.dsh?.profile, bundles: [...selected] } },
+      }
+      read(manifestPath, () => writeFileSync(join(snapshot, 'package.json'), JSON.stringify(metadata), { mode: 0o600 }))
+      const composition = read(dir, () => boot.loadProfileDirectory('powercontext', snapshot, bundleAnchor, { userLayer: false }))
+      if (!Array.isArray(composition?.layers)
+        || composition.layers.some(layer => !Array.isArray(layer?.patches) || !selected.has(layer.packageName)
+          || !resolved.has(layer.packageName) || layer.packageDir !== resolved.get(layer.packageName))
+        || !Array.isArray(composition.skippedBundles)
+        || composition.skippedBundles.some(entry => !selected.has(entry?.packageName) || typeof entry.reason !== 'string')) {
+        fail('Installed DSH does not expose the expected profile composition; upgrade or reinstall DSH', anchor)
+      }
+      for (const layer of composition.layers) loaded.set(layer.packageName, layer)
+      for (const entry of composition.skippedBundles) skipped.set(entry.packageName, entry.reason)
+    }
+    const skippedBundles = bundles.filter(name => skipped.has(name)).map(packageName => {
+      const incompatible = /incompatible with (?:@deepseek-ai\/)?dsh\b/.test(skipped.get(packageName))
+      if (packageName === plugin) fail(incompatible
+        ? 'PowerContext is incompatible with the installed DSH; resolve its version compatibility'
+        : 'PowerContext cannot be loaded by the installed DSH; check host compatibility and reinstall its bundle', manifestPath)
+      // Native reasons may include patch contents; report only the bundle name.
+      return `DSH skipped ${incompatible ? 'an incompatible third-party' : 'a third-party'} bundle; its patches were not applied: ${packageName}`
+    })
+    const powercontext = loaded.get(plugin)
+    const memoryProtocol = powercontext
+      ? read(manifestPath, () => boot.readProfileManifest('powercontext', powercontext.packageDir)).powercontext?.memoryProtocol
+      : undefined
+    return {
+      layers: bundles.filter(name => loaded.has(name)).map(name => loaded.get(name).patches),
+      skippedBundles,
+      memoryProtocol,
+    }
+  } finally {
+    try { rmSync(snapshot, { recursive: true, force: true, maxRetries: 3 }) }
+    catch { /* Temporary-file cleanup must not replace the inspection result. */ }
+  }
 }
 
 try {

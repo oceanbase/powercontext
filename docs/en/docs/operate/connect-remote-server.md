@@ -33,6 +33,10 @@ The same options work with `setup codex dsh` for multiple agents and `config age
 A declined or missing consent fails before installation starts. A warning is written to stderr, leaving JSON stdout
 parseable. Successful installation saves the endpoint and consent for new sessions; it does not save credentials.
 
+When the installed DSH filters profile bundles, Setup checks only the selected layers. Retired bundles and
+third-party bundles skipped by DSH contribute no transport overrides. Setup names skipped third-party bundles
+and reports an unavailable PowerContext bundle as an error. Preflight preserves the profile manifest and user patches.
+
 ## Settings and precedence
 
 Setup writes `~/.config/powercontext/clients.json`; override this path with `POWERCONTEXT_CLIENT_CONFIG_FILE`.

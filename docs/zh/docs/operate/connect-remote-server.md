@@ -31,6 +31,10 @@ powercontext setup claude-code --server-url http://192.0.2.10:8000 --allow-insec
 拒绝或未提供同意时，在安装操作前退出。风险警告写入 stderr，不污染 stdout 的 JSON。
 安装成功后保存地址及同意状态，新会话无需重复手贴这两项配置；鉴权凭据仍需单独配置。
 
+当已安装的 DSH 会筛选 profile bundle 时，Setup 只检查宿主选中的配置层。已退役和被 DSH 跳过的第三方 bundle
+都不会覆盖连接设置。Setup 会报告被跳过的第三方 bundle 名称，PowerContext bundle 不可用时会报错。
+预检保留 profile 清单和用户 patch。
+
 ## 配置与优先级
 
 配置文件为 `~/.config/powercontext/clients.json`，可用 `POWERCONTEXT_CLIENT_CONFIG_FILE` 指定其他位置。
