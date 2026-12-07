@@ -222,6 +222,17 @@ Codex 連携は公式メンテナンス、その他の Agent と Python フレ�
 
 **アプリケーションとチーム** — [Python / HTTP / MCP](https://powercontext.oceanbase.io/en/docs/develop/interfaces/) · [Memory と Handoff](https://powercontext.oceanbase.io/en/docs/workflows/memory-and-handoff/) · [デプロイとアクセス制御](https://powercontext.oceanbase.io/en/docs/workflows/scopes-and-access/)
 
+## メンテナー Agent
+
+`pc-mate` は Feishu の会話と GitHub Issue を扱う常駐メンテナー Agent です。
+supervisor がメッセージの受信と重複排除、会話が静まるまでの待機、プロジェクト
+独自の四分類（`question`、`bug_report`、`feature_request`、`other`）の意図判定を
+行い、承認された作業を独立した Git worktree 内で動く agent に渡します。根拠と
+経験は PowerContext を通じて読み書きし、GitHub への書き込みはすべて
+メンテナーの確認を必要とします。
+
+[pc-mate：アーキテクチャ、設定、テスト手順 →](pc-mate/README.md)
+
 ## 最新情報
 
 - **2026-12-01 · [v1.6.1](https://powercontext.oceanbase.io/en/changelog/v1.6.1/)** — Atomic Memory の処理を改善し、Gateway と連携の信頼性、処理状況の可視化を改善。

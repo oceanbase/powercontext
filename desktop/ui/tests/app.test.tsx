@@ -36,6 +36,7 @@ import { desktopApi } from "../src/shared/ipc";
 import { opsApi } from "../src/shared/ops";
 import * as managedOps from "../src/shared/ops";
 import { contractSha256 } from "../src/generated/operations";
+import { answerConfirmation } from "./confirmation";
 vi.mock("../src/shared/ipc", () => ({
   getFoundationInfo: vi.fn(async () => null),
   desktopApi: {
@@ -53,6 +54,7 @@ vi.mock("../src/shared/ipc", () => ({
     retryConnection: vi.fn(),
     defaultScope: vi.fn(),
     selectScope: vi.fn(),
+    scopes: vi.fn(),
     stats: vi.fn(),
     cancelStats: vi.fn(async () => undefined),
     remember: vi.fn(),
@@ -141,10 +143,8 @@ async function enterMemory(
   await user.click(
     await screen.findByRole("button", { name: "Record memory" }),
   );
-  await user.type(
-    screen.getByRole("textbox", { name: "Memory content" }),
-    text,
-  );
+  await user.click(screen.getByRole("textbox", { name: "Memory content" }));
+  await user.paste(text);
   return screen.getByRole("button", {
     name: "Save to current space",
   }) as HTMLButtonElement;
@@ -334,7 +334,8 @@ test.each(["stale_context", "forbidden"] as const)(
     await user.click(panel.getByRole("button", { name: "Revision details" }));
     expect(panel.getByText(reference.artifact_id)).toBeTruthy();
 
-    await user.type(search, "check access");
+    await user.click(search);
+    await user.paste("check access");
     if (code === "forbidden") {
       expect(
         await screen.findByText(/this identity cannot perform/i),
@@ -386,6 +387,7 @@ test("requires acknowledgement before resubmitting an uncertain save after navig
     await screen.findByText(/review the original submission/),
   ).toBeTruthy();
   await user.click(screen.getByRole("button", { name: "Cancel" }));
+  await answerConfirmation(user, true);
   await user.click(screen.getByRole("button", { name: "Home" }));
   await user.click(screen.getByRole("button", { name: "Memories" }));
 
@@ -402,6 +404,7 @@ test("requires acknowledgement before resubmitting an uncertain save after navig
   expect(screen.getByText("original-deployment")).toBeTruthy();
   expect((await enterMemory(user, "An uncertain save")).disabled).toBe(true);
   await user.click(screen.getByRole("button", { name: "Cancel" }));
+  await answerConfirmation(user, true);
   await user.click(
     screen.getByRole("button", { name: "I checked. Allow another submission" }),
   );
@@ -415,11 +418,8 @@ test("reactivates a saved connection from Services after losing the active conte
   const active = connected.active!;
   const disconnected = { ...connected, generation: 2, active: null };
   vi.mocked(desktopApi.state).mockResolvedValueOnce(disconnected);
-  vi.mocked(desktopApi.check).mockResolvedValueOnce({
-    ...connected,
-    generation: 3,
-    active: { ...active, generation: 3, scope: null },
-  });
+  const check = deferredState();
+  vi.mocked(desktopApi.check).mockReturnValueOnce(check.promise);
   vi.mocked(desktopApi.defaultScope).mockResolvedValueOnce(active.scope!);
   vi.mocked(desktopApi.selectScope).mockResolvedValueOnce({
     ...connected,
@@ -432,6 +432,18 @@ test("reactivates a saved connection from Services after losing the active conte
   await user.click(await screen.findByRole("button", { name: "More actions" }));
   await user.click(
     await screen.findByRole("menuitem", { name: "Use this connection" }),
+  );
+  await user.click(screen.getByRole("button", { name: "Memories" }));
+  await user.click(
+    await screen.findByRole("button", { name: "Install service" }),
+  );
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await act(async () =>
+    check.resolve({
+      ...connected,
+      generation: 3,
+      active: { ...active, generation: 3, scope: null },
+    }),
   );
 
   expect(
@@ -518,20 +530,52 @@ test.each(["switching services", "editing the current service"] as const)(
   },
 );
 
+function deferredState() {
+  let resolve!: (state: DesktopState) => void;
+  const promise = new Promise<DesktopState>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+function qualifiedMemoryState() {
+  const state = connectedMemoryState();
+  state.profiles[0].compatibility = "qualified";
+  state.compatibilityProfiles = [
+    {
+      id: "qualified",
+      serverCommit: "fixture",
+      contractSha256,
+      artifactSha256: "fixture",
+      operations: [],
+    },
+  ];
+  return state;
+}
+
+async function submitQuickConnect(
+  user: ReturnType<typeof userEvent.setup>,
+  dialog: HTMLElement,
+  name: string,
+) {
+  await user.type(within(dialog).getByLabelText("Connection name"), name);
+  await user.type(within(dialog).getByLabelText("Credential"), "fixture-token");
+  await user.selectOptions(
+    within(dialog).getByRole("combobox", {
+      name: "Verified compatibility profile",
+    }),
+    "qualified",
+  );
+  await user.click(
+    within(dialog).getByRole("button", { name: "Confirm and connect" }),
+  );
+}
+
 test.each(["success", "failure"] as const)(
-  "keeps a submitted connection active after dismissal and presents its %s",
+  "keeps the first connection dialog open during submission and presents its %s",
   async (outcome) => {
     globalThis.localStorage.setItem("desktop-language", "en");
-    const connected = connectedMemoryState();
-    connected.compatibilityProfiles = [
-      {
-        id: "qualified",
-        serverCommit: "fixture",
-        contractSha256,
-        artifactSha256: "fixture",
-        operations: [],
-      },
-    ];
+    const connected = qualifiedMemoryState();
     const disconnected = {
       ...connected,
       generation: 0,
@@ -577,46 +621,16 @@ test.each(["success", "failure"] as const)(
       }),
     );
     const dialog = screen.getByRole("dialog", { name: "Connect service" });
-    await user.type(
-      within(dialog).getByLabelText("Connection name"),
-      "Memory service",
-    );
-    await user.type(
-      within(dialog).getByLabelText("Credential"),
-      "fixture-token",
-    );
-    await user.selectOptions(
-      within(dialog).getByRole("combobox", {
-        name: "Verified compatibility profile",
-      }),
-      "qualified",
-    );
-    await user.click(
-      within(dialog).getByRole("button", { name: "Confirm and connect" }),
-    );
+    await submitQuickConnect(user, dialog, "Memory service");
     expect(desktopApi.save).toHaveBeenCalledWith(
       expect.objectContaining({ caPem: null }),
     );
     expect(
-      within(dialog).getByRole("button", { name: /Connecting/ }),
-    ).toBeTruthy();
-    await user.keyboard("{Escape}");
-    expect(screen.queryByRole("dialog")).toBeNull();
-
-    await user.click(screen.getByRole("button", { name: "Memories" }));
-    if (outcome === "success") {
-      await user.click(screen.getByRole("button", { name: "Connect service" }));
-      expect(
-        within(screen.getByRole("dialog")).getByRole("button", {
-          name: /Connecting/,
-        }),
-      ).toBeTruthy();
-      await user.click(
-        within(screen.getByRole("dialog")).getByRole("button", {
-          name: "Close dialog",
-        }),
-      );
-    }
+      within(dialog).getByRole<HTMLButtonElement>("button", {
+        name: "Connecting…",
+      }).disabled,
+    ).toBe(true);
+    expect(screen.getByRole("dialog")).toBe(dialog);
     await act(async () => finishSave(saved));
     if (outcome === "success") {
       expect(
@@ -627,18 +641,360 @@ test.each(["success", "failure"] as const)(
       expect(screen.queryByRole("dialog")).toBeNull();
     } else {
       expect(
-        await screen.findByText("Unable to reach the Server."),
+        await within(dialog).findByText("Unable to reach the Server."),
       ).toBeTruthy();
-      await user.click(screen.getByRole("button", { name: "View connection" }));
-      const reopened = screen.getByRole("dialog", { name: "Connect service" });
       expect(
-        (within(reopened).getByLabelText("Connection name") as HTMLInputElement)
+        (within(dialog).getByLabelText("Connection name") as HTMLInputElement)
           .value,
       ).toBe("Memory service");
       expect(
-        within(reopened).getByText("Unable to reach the Server."),
-      ).toBeTruthy();
+        (
+          within(dialog).getByRole("button", {
+            name: "Confirm and connect",
+          }) as HTMLButtonElement
+        ).disabled,
+      ).toBe(false);
+      await user.click(
+        within(dialog).getByRole("button", { name: "Close dialog" }),
+      );
+      expect(screen.queryByRole("dialog")).toBeNull();
     }
+  },
+);
+
+test.each(["confirmed", "superseded"] as const)(
+  "dismisses Quick Connect with Escape and only switches to a %s result",
+  async (result) => {
+    globalThis.localStorage.setItem("desktop-language", "en");
+    const original = qualifiedMemoryState();
+    const other = {
+      ...original.profiles[0],
+      id: "other",
+      name: "Other service",
+    };
+    const report = { ...original.active!.report, connectionId: other.id };
+    const scope = {
+      ...original.active!.scope!,
+      scope_id: "other-space",
+      title: "Other space",
+    };
+    const saved = { ...original, profiles: [...original.profiles, other] };
+    const checked = {
+      ...saved,
+      generation: 2,
+      reports: [...original.reports, report],
+      active: { connectionId: other.id, generation: 2, report, scope: null },
+    };
+    const selected = {
+      ...checked,
+      generation: 3,
+      active: { ...checked.active, generation: 3, scope },
+    };
+    vi.mocked(desktopApi.state).mockResolvedValueOnce(original);
+    vi.mocked(desktopApi.save).mockResolvedValueOnce(saved);
+    const check = deferredState();
+    const selection = deferredState();
+    vi.mocked(desktopApi.check).mockReturnValueOnce(check.promise);
+    vi.mocked(desktopApi.defaultScope).mockResolvedValueOnce(scope);
+    vi.mocked(desktopApi.selectScope).mockReturnValueOnce(selection.promise);
+    if (result === "superseded") {
+      vi.mocked(desktopApi.state).mockResolvedValueOnce({
+        ...saved,
+        generation: 3,
+      });
+    }
+
+    const user = userEvent.setup();
+    render(<App />);
+    const memories = screen.getByRole("button", { name: "Memories" });
+    await user.click(screen.getByRole("button", { name: "Services & Agents" }));
+    const trigger = await screen.findByRole("button", {
+      name: "Connect existing service",
+    });
+    await user.click(trigger);
+    const dialog = screen.getByRole("dialog", {
+      name: "Connect an existing PowerContext service",
+    });
+    await submitQuickConnect(user, dialog, other.name);
+    expect(desktopApi.check).toHaveBeenCalledWith(other.id, true);
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    expect(screen.getByText("Updating connection state…")).toBeTruthy();
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", { name: "More actions" })
+        .disabled,
+    ).toBe(true);
+    await user.click(memories);
+
+    function expectProtectedOriginalSpace() {
+      expect(
+        screen.queryByRole("button", { name: "Record memory" }),
+      ).toBeNull();
+      for (const name of [
+        /Current service: Memory service/,
+        /Current memory space: Original space/,
+      ]) {
+        expect(
+          screen.getByRole<HTMLButtonElement>("button", { name }).disabled,
+        ).toBe(true);
+      }
+      expect(globalThis.localStorage.getItem("active-connection-id")).toBe(
+        original.active!.connectionId,
+      );
+      expect(screen.queryByText("Connected to Other service")).toBeNull();
+    }
+    expectProtectedOriginalSpace();
+    await act(async () => check.resolve(checked));
+    expect(desktopApi.selectScope).toHaveBeenCalledWith(2, "other-space");
+    expectProtectedOriginalSpace();
+
+    await act(async () => {
+      selection.resolve(
+        result === "confirmed"
+          ? selected
+          : { ...selected, active: { ...original.active!, generation: 3 } },
+      );
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByText("Updating connection state…")).toBeNull();
+    expect(
+      await screen.findByRole("button", { name: "Record memory" }),
+    ).toBeTruthy();
+    if (result === "confirmed") {
+      expect(
+        screen.getByRole("button", {
+          name: /Current memory space: Other space/,
+        }),
+      ).toBeTruthy();
+      expect(
+        await screen.findByText("Connected to Other service"),
+      ).toBeTruthy();
+    } else {
+      expect(
+        screen.getByRole("button", {
+          name: /Current memory space: Original space/,
+        }),
+      ).toBeTruthy();
+      expect(screen.getByRole("alert").textContent).toContain(
+        "Connection failed",
+      );
+      expect(screen.queryByText("Connected to Other service")).toBeNull();
+    }
+  },
+);
+
+test.each(["retry", "dismiss"] as const)(
+  "recovers a dismissed connection failure from the Memories guide (%s)",
+  async (action) => {
+    globalThis.localStorage.setItem("desktop-language", "en");
+    const initial = qualifiedMemoryState();
+    const caPem =
+      action === "dismiss"
+        ? "-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----"
+        : null;
+    const connected = {
+      ...initial,
+      profiles: initial.profiles.map((profile) =>
+        caPem
+          ? { ...profile, endpoint: "https://memory.example.com", caPem }
+          : profile,
+      ),
+    };
+    const disconnected = {
+      ...connected,
+      generation: 0,
+      profiles: [],
+      reports: [],
+      active: null,
+    };
+    const saved = { ...connected, active: null };
+    const provisional = {
+      ...connected,
+      generation: 2,
+      active: { ...connected.active!, generation: 2, scope: null },
+    };
+    vi.mocked(desktopApi.state)
+      .mockResolvedValueOnce(disconnected)
+      .mockResolvedValueOnce(provisional);
+    const save = deferredState();
+    const retriedProfile = { ...connected.profiles[0], revision: 2 };
+    const checked = {
+      ...provisional,
+      generation: 3,
+      profiles: [retriedProfile],
+      active: {
+        ...provisional.active,
+        generation: 3,
+        report: { ...provisional.active.report, revision: 2 },
+      },
+    };
+    const scope = connected.active!.scope!;
+    vi.mocked(desktopApi.save)
+      .mockReturnValueOnce(save.promise)
+      .mockResolvedValueOnce({ ...saved, profiles: [retriedProfile] });
+    vi.mocked(desktopApi.check)
+      .mockResolvedValueOnce(provisional)
+      .mockResolvedValueOnce(checked);
+    vi.mocked(desktopApi.defaultScope)
+      .mockRejectedValueOnce({ code: "network" })
+      .mockResolvedValueOnce(scope);
+    vi.mocked(desktopApi.selectScope).mockResolvedValueOnce({
+      ...checked,
+      active: { ...checked.active, scope },
+    });
+
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(screen.getByRole("button", { name: "Memories" }));
+    const trigger = await screen.findByRole("button", {
+      name: "Connect service",
+    });
+    await user.click(trigger);
+    const dialog = screen.getByRole("dialog", { name: "Connect service" });
+    if (caPem) {
+      fireEvent.change(within(dialog).getByLabelText("Server address"), {
+        target: { value: connected.profiles[0].endpoint },
+      });
+      await user.click(
+        within(dialog).getByRole("button", { name: "Advanced settings" }),
+      );
+      fireEvent.change(
+        within(dialog).getByLabelText("CA certificate (PEM, optional)"),
+        {
+          target: { value: caPem },
+        },
+      );
+    }
+    await submitQuickConnect(user, dialog, "Memory service");
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByRole("button", { name: "Connect service" })).toBe(
+      trigger,
+    );
+    expect(document.activeElement).toBe(trigger);
+    expect(
+      screen.getByRole("heading", { name: "No accessible memory spaces" }),
+    ).toBeTruthy();
+
+    await user.click(trigger);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(desktopApi.save).toHaveBeenCalledTimes(1);
+    await act(async () => save.resolve(saved));
+    const failure = await screen.findByRole("alert");
+    expect(failure.textContent).toContain("Unable to reach the Server.");
+    expect(
+      screen.queryByRole("button", { name: /Current service:/ }),
+    ).toBeNull();
+    expect(screen.getByRole("button", { name: "Connect service" })).toBe(
+      trigger,
+    );
+    expect(document.activeElement).toBe(trigger);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    if (action === "retry") {
+      await user.click(screen.getByRole("button", { name: "Settings" }));
+      await user.click(
+        within(screen.getByRole("alert")).getByRole("button", {
+          name: "Retry connection",
+        }),
+      );
+    } else {
+      await user.click(
+        within(failure).getByRole("button", { name: "Dismiss error" }),
+      );
+      expect(screen.queryByRole("alert")).toBeNull();
+      await user.click(screen.getByRole("button", { name: "Settings" }));
+      expect(screen.queryByRole("alert")).toBeNull();
+      await user.click(screen.getByRole("button", { name: "Memories" }));
+      await user.click(screen.getByRole("button", { name: "Connect service" }));
+    }
+    const retry = screen.getByRole("dialog", { name: "Connect service" });
+    expect(
+      (within(retry).getByLabelText("Connection name") as HTMLInputElement)
+        .value,
+    ).toBe("Memory service");
+    expect(
+      (within(retry).getByLabelText("Credential") as HTMLInputElement).value,
+    ).toBe("");
+    const address = within(retry).getByLabelText("Server address");
+    const submit = within(retry).getByRole("button", {
+      name: "Confirm and connect",
+    });
+    if (action === "retry") {
+      await user.clear(address);
+      await user.type(address, "https://elsewhere.example.com");
+      await user.click(submit);
+      expect(within(retry).getByText("Enter a credential")).toBeTruthy();
+      expect(desktopApi.save).toHaveBeenCalledTimes(1);
+      await user.clear(address);
+      await user.type(address, connected.profiles[0].endpoint);
+    }
+    await user.click(submit);
+    expect(desktopApi.save).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        id: connected.profiles[0].id,
+        revision: 1,
+        name: "Memory service",
+        caPem,
+        keepCredential: true,
+        credential: null,
+      }),
+    );
+    expect(await screen.findByText("Connected to Memory service")).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  },
+);
+
+test.each(["Escape", "Close memory entry", "Cancel"] as const)(
+  "confirms before discarding a Memory draft via %s",
+  async (dismissMethod) => {
+    globalThis.localStorage.setItem("desktop-language", "en");
+    vi.mocked(desktopApi.state).mockResolvedValueOnce(connectedMemoryState());
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(screen.getByRole("button", { name: "Memories" }));
+    const trigger = await screen.findByRole("button", {
+      name: "Record memory",
+    });
+    await enterMemory(user, "Keep this draft");
+    const editor = screen.getByRole("dialog", { name: "Record a new memory" });
+    const draft = within(editor).getByRole<HTMLTextAreaElement>("textbox", {
+      name: "Memory content",
+    });
+
+    async function dismiss() {
+      if (dismissMethod === "Escape") await user.keyboard("{Escape}");
+      else
+        await user.click(
+          within(editor).getByRole("button", { name: dismissMethod }),
+        );
+    }
+
+    await dismiss();
+    expect(await screen.findByText("Discard unsaved input?")).toBeTruthy();
+    await answerConfirmation(user, false);
+    expect(screen.getByRole("dialog", { name: "Record a new memory" })).toBe(
+      editor,
+    );
+    expect(draft.value).toBe("Keep this draft");
+    await dismiss();
+    await answerConfirmation(user, true);
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    expect(desktopApi.remember).not.toHaveBeenCalled();
+    await user.click(trigger);
+    expect(
+      screen.getByRole<HTMLTextAreaElement>("textbox", {
+        name: "Memory content",
+      }).value,
+    ).toBe("");
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
   },
 );
 
@@ -833,25 +1189,16 @@ test("closing the existing-service dialog restores focus without scrolling the p
   focus.mockRestore();
 });
 
-test("Retry read restores Home in the same space after a service outage", async () => {
-  globalThis.localStorage.setItem("desktop-language", "en");
-  const connected = connectedMemoryState();
-  const active = connected.active!;
-  active.report.supportedOperations.push("get_stats");
-  const restored = {
-    ...connected,
-    generation: 3,
-    active: { ...active, generation: 3 },
-  };
+function homeStatistics(scopeId: string): ExactScopeStatistics {
   const period = {
     preset: "30d",
     start_date: "2026-11-01",
     end_date: "2026-11-30",
     timezone: "UTC",
   } as const;
-  const scopeIds = [active.scope!.scope_id];
+  const scopeIds = [scopeId];
   const modelUsage = { requests: 0, input_tokens: 0, output_tokens: 0 };
-  const statistics: ExactScopeStatistics = {
+  return {
     selection: { mode: "exact", scope_ids: scopeIds },
     scope_ids: scopeIds,
     as_of: "2026-11-30T00:00:00Z",
@@ -888,23 +1235,471 @@ test("Retry read restores Home in the same space after a service outage", async 
     },
     by_scope: [],
   };
-  vi.mocked(desktopApi.state).mockResolvedValueOnce(connected);
-  vi.mocked(desktopApi.retryConnection).mockResolvedValueOnce(restored);
-  vi.mocked(desktopApi.stats)
-    .mockRejectedValueOnce({ code: "server" })
-    .mockImplementationOnce(async (generation) => {
-      if (generation !== restored.generation) throw { code: "not_connected" };
-      return statistics;
-    });
+}
 
+async function selectOtherSpace(
+  user: ReturnType<typeof userEvent.setup>,
+  connected: DesktopState,
+) {
+  vi.mocked(desktopApi.scopes).mockResolvedValue({
+    items: [
+      connected.active!.scope!,
+      {
+        ...connected.active!.scope!,
+        scope_id: "other-space",
+        title: "Other space",
+      },
+    ],
+  });
+  await user.click(
+    await screen.findByRole("button", {
+      name: "Current memory space: Original space",
+    }),
+  );
+  await user.click(
+    await screen.findByRole("menuitemradio", { name: /Other space/ }),
+  );
+}
+
+test.each([
+  "statistics read",
+  "Retry read",
+  "space switch",
+  "space list",
+] as const)(
+  "clears the replaced Server's context after a failed %s",
+  async (action) => {
+    globalThis.localStorage.setItem("desktop-language", "en");
+    const connected = connectedMemoryState();
+    const active = connected.active!;
+    active.report.supportedOperations.push("get_stats", "list_scopes");
+    const disconnected = {
+      ...connected,
+      generation: action === "Retry read" ? 3 : 2,
+      active: null,
+      reports: [],
+    };
+    const stale = {
+      code: "stale_context",
+      requestId: null,
+      dispatched: false,
+    };
+    let nativeState: DesktopState = connected;
+    async function rejectReplacedConnection(): Promise<never> {
+      nativeState = disconnected;
+      throw stale;
+    }
+    vi.mocked(desktopApi.state).mockImplementation(async () => nativeState);
+    if (action === "statistics read") {
+      vi.mocked(desktopApi.stats).mockImplementationOnce(
+        rejectReplacedConnection,
+      );
+    } else if (action === "Retry read") {
+      vi.mocked(desktopApi.stats).mockImplementationOnce(async () => {
+        nativeState = {
+          ...disconnected,
+          generation: 2,
+          retryGeneration: active.generation,
+        };
+        throw { code: "server" };
+      });
+      vi.mocked(desktopApi.retryConnection).mockImplementationOnce(
+        rejectReplacedConnection,
+      );
+    } else {
+      vi.mocked(desktopApi.stats).mockImplementation(async () => {
+        if (!nativeState.active) throw stale;
+        return homeStatistics(active.scope!.scope_id);
+      });
+      if (action === "space list") {
+        vi.mocked(desktopApi.scopes).mockImplementationOnce(
+          rejectReplacedConnection,
+        );
+      } else {
+        vi.mocked(desktopApi.selectScope).mockImplementationOnce(
+          rejectReplacedConnection,
+        );
+      }
+    }
+
+    const user = userEvent.setup();
+    render(<App />);
+    if (action === "Retry read") {
+      await user.click(
+        await screen.findByRole("button", { name: "Retry read" }),
+      );
+    } else if (action === "space switch") {
+      expect(await screen.findByText("12")).toBeTruthy();
+      await selectOtherSpace(user, connected);
+    } else if (action === "space list") {
+      expect(await screen.findByText("12")).toBeTruthy();
+      await user.click(
+        screen.getByRole("button", {
+          name: "Current memory space: Original space",
+        }),
+      );
+    }
+
+    await screen.findByRole("heading", {
+      name: "Do you already have a service?",
+    });
+    if (action === "Retry read") {
+      expect(
+        screen.getByText(
+          "The connection or scope changed. Try the operation again.",
+        ),
+      ).toBeTruthy();
+    }
+    expect(
+      screen.queryByRole("button", {
+        name: "Current memory space: Original space",
+      }),
+    ).toBeNull();
+    expect(screen.queryByText("12")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry read" })).toBeNull();
+    expect(globalThis.localStorage.getItem("active-connection-id")).toBeNull();
+    expect(globalThis.localStorage.getItem("active-scope-id")).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Services & Agents" }));
+    await user.click(
+      await screen.findByRole("button", { name: "More actions" }),
+    );
+    expect(
+      screen.getByRole("menuitem", { name: "Use this connection" }),
+    ).toBeTruthy();
+    expect(desktopApi.check).not.toHaveBeenCalled();
+  },
+);
+
+test("keeps the current space and its statistics when the target space denies access", async () => {
+  globalThis.localStorage.setItem("desktop-language", "en");
+  const connected = connectedMemoryState();
+  const active = connected.active!;
+  active.report.supportedOperations.push("get_stats", "list_scopes");
+  vi.mocked(desktopApi.state).mockResolvedValue(connected);
+  vi.mocked(desktopApi.stats).mockResolvedValue(
+    homeStatistics(active.scope!.scope_id),
+  );
+  vi.mocked(desktopApi.selectScope).mockRejectedValueOnce({
+    code: "forbidden",
+    requestId: null,
+    dispatched: true,
+  });
+
+  const user = userEvent.setup();
   render(<App />);
-  await userEvent.click(
-    await screen.findByRole("button", { name: "Retry read" }),
+  expect(await screen.findByText("12")).toBeTruthy();
+  await selectOtherSpace(user, connected);
+
+  expect(
+    await screen.findByText("This identity cannot perform this operation."),
+  ).toBeTruthy();
+  expect(
+    screen.getByRole("button", {
+      name: "Current memory space: Original space",
+    }),
+  ).toBeTruthy();
+  expect(screen.getByText("12")).toBeTruthy();
+  expect(desktopApi.selectScope).toHaveBeenCalledWith(
+    active.generation,
+    "other-space",
+  );
+});
+
+test.each([
+  "statistics read",
+  "space switch",
+  "space switch with statistics pending",
+] as const)(
+  "Retry read restores the original space after a transient %s failure",
+  async (action) => {
+    globalThis.localStorage.setItem("desktop-language", "en");
+    const connected = connectedMemoryState();
+    const active = connected.active!;
+    active.report.supportedOperations.push("get_stats", "list_scopes");
+    const restored = {
+      ...connected,
+      generation: 3,
+      active: { ...active, generation: 3 },
+    };
+    const interrupted = {
+      ...connected,
+      generation: 2,
+      active: null,
+      reports: [],
+      retryGeneration: active.generation,
+    };
+    const unavailable = { code: "server", requestId: null, dispatched: false };
+    let nativeState: DesktopState = connected;
+    vi.mocked(desktopApi.state).mockImplementation(async () => nativeState);
+    vi.mocked(desktopApi.retryConnection)
+      .mockRejectedValueOnce(unavailable)
+      .mockImplementationOnce(async () => {
+        nativeState = restored;
+        return restored;
+      });
+    async function interruptConnection(): Promise<never> {
+      nativeState = interrupted;
+      throw unavailable;
+    }
+    vi.mocked(desktopApi.stats).mockImplementation(async (generation) => {
+      if (generation !== nativeState.active?.generation)
+        throw { code: "not_connected" };
+      return homeStatistics(active.scope!.scope_id);
+    });
+    if (action === "statistics read") {
+      vi.mocked(desktopApi.stats).mockImplementationOnce(interruptConnection);
+    } else {
+      vi.mocked(desktopApi.selectScope).mockImplementationOnce(
+        interruptConnection,
+      );
+    }
+
+    if (action === "space switch with statistics pending") {
+      vi.mocked(desktopApi.stats).mockImplementationOnce(
+        () => new Promise<ExactScopeStatistics>(() => {}),
+      );
+    }
+
+    const user = userEvent.setup();
+    render(<App />);
+    if (action !== "statistics read") {
+      await screen.findByText(
+        action === "space switch" ? "12" : "Loading statistics for this Scope…",
+      );
+      await selectOtherSpace(user, connected);
+    }
+    await screen.findByText(
+      "The connection was interrupted. Retry to return to your space.",
+    );
+    expect(screen.queryByText("12")).toBeNull();
+    expect(
+      screen.queryByRole("button", {
+        name: "Current memory space: Original space",
+      }),
+    ).toBeNull();
+    await user.click(await screen.findByRole("button", { name: "Retry read" }));
+    expect(desktopApi.retryConnection).toHaveBeenCalledWith(active.generation);
+    await user.click(await screen.findByRole("button", { name: "Retry read" }));
+
+    expect(await screen.findByText("12")).toBeTruthy();
+    expect(screen.getByText("Original space")).toBeTruthy();
+    expect(
+      screen.queryByText("The Server cannot complete this request right now."),
+    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry read" })).toBeNull();
+    expect(desktopApi.retryConnection).toHaveBeenLastCalledWith(
+      active.generation,
+    );
+    expect(desktopApi.stats).toHaveBeenLastCalledWith(
+      restored.generation,
+      "30d",
+    );
+    expect(desktopApi.check).not.toHaveBeenCalled();
+  },
+);
+
+test("lets the user pick another space after retry restores only the verified service", async () => {
+  globalThis.localStorage.setItem("desktop-language", "en");
+  const connected = connectedMemoryState();
+  const active = connected.active!;
+  active.report.supportedOperations.push("get_stats", "list_scopes");
+  const other = {
+    ...active.scope!,
+    scope_id: "other-space",
+    title: "Other space",
+  };
+  const restored = {
+    ...connected,
+    generation: 3,
+    active: { ...active, generation: 3, scope: null },
+  };
+  vi.mocked(desktopApi.state).mockResolvedValue({
+    ...connected,
+    generation: 2,
+    active: null,
+    reports: [],
+    retryGeneration: active.generation,
+  });
+  vi.mocked(desktopApi.retryConnection).mockResolvedValue(restored);
+  vi.mocked(desktopApi.scopes).mockResolvedValue({ items: [other] });
+  vi.mocked(desktopApi.selectScope).mockResolvedValue({
+    ...connected,
+    generation: 4,
+    active: { ...active, generation: 4, scope: other },
+  });
+  vi.mocked(desktopApi.stats).mockResolvedValue(homeStatistics(other.scope_id));
+
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(await screen.findByRole("button", { name: "Retry read" }));
+
+  expect(
+    await screen.findByRole("heading", { name: "Choose a memory space" }),
+  ).toBeTruthy();
+  expect(
+    screen.getByRole("button", { name: /^Current service: Memory service/ }),
+  ).toBeTruthy();
+  expect(
+    screen.queryByRole("button", {
+      name: "Current memory space: Original space",
+    }),
+  ).toBeNull();
+  await user.click(
+    screen.getByRole("button", { name: "Select a memory space" }),
+  );
+  await user.click(
+    await screen.findByRole("menuitemradio", { name: /Other space/ }),
   );
 
-  expect(await screen.findByText("12")).toBeTruthy();
-  expect(screen.getByText("Original space")).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Retry read" })).toBeNull();
+  expect(
+    await screen.findByRole("button", {
+      name: "Current memory space: Other space",
+    }),
+  ).toBeTruthy();
+  expect(desktopApi.selectScope).toHaveBeenCalledWith(3, other.scope_id);
+  expect(desktopApi.check).not.toHaveBeenCalled();
+});
+
+test("uses the native retry handle when Home starts during an outage", async () => {
+  globalThis.localStorage.setItem("desktop-language", "en");
+  const connected = connectedMemoryState();
+  const active = connected.active!;
+  globalThis.localStorage.setItem("active-connection-id", active.connectionId);
+  globalThis.localStorage.setItem("active-scope-id", active.scope!.scope_id);
+  vi.mocked(desktopApi.state).mockResolvedValue({
+    ...connected,
+    active: null,
+    generation: 2,
+    reports: [],
+    retryGeneration: active.generation,
+  });
+  vi.mocked(desktopApi.retryConnection).mockRejectedValueOnce({
+    code: "server",
+  });
+
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(await screen.findByRole("button", { name: "Retry read" }));
+
+  expect(desktopApi.retryConnection).toHaveBeenCalledWith(active.generation);
+  expect(desktopApi.check).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: "Retry read" })).toBeTruthy();
+});
+
+test("offers a connection action when a saved service is unavailable at startup", async () => {
+  globalThis.localStorage.setItem("desktop-language", "en");
+  const saved = connectedMemoryState();
+  const active = saved.active!;
+  const report = {
+    ...active.report,
+    liveness: {
+      value: null,
+      error: { code: "network" as const, requestId: null, dispatched: false },
+    },
+    compatibilityVerified: false,
+    supportedOperations: [],
+  };
+  globalThis.localStorage.setItem("active-connection-id", active.connectionId);
+  vi.mocked(desktopApi.state).mockResolvedValueOnce({
+    ...saved,
+    generation: 0,
+    reports: [],
+    active: null,
+  });
+  vi.mocked(desktopApi.check).mockResolvedValueOnce({
+    ...saved,
+    reports: [report],
+    active: { ...active, report, scope: null },
+  });
+
+  const user = userEvent.setup();
+  render(<App />);
+
+  await user.click(
+    await screen.findByRole("button", { name: /Connect an existing service/ }),
+  );
+  expect(screen.getByRole("dialog", { name: "Connect service" })).toBeTruthy();
+  expect(
+    screen.queryByRole("heading", { name: "Choose a memory space" }),
+  ).toBeNull();
+});
+
+test("clears an invalidation error after reconnecting through Quick Connect", async () => {
+  globalThis.localStorage.setItem("desktop-language", "en");
+  const connected = connectedMemoryState();
+  const active = connected.active!;
+  active.report.supportedOperations.push("get_stats");
+  connected.compatibilityProfiles = [
+    {
+      id: "qualified",
+      serverCommit: "fixture",
+      contractSha256,
+      artifactSha256: "fixture",
+      operations: [],
+    },
+  ];
+  const disconnected = {
+    ...connected,
+    generation: 2,
+    reports: [],
+    active: null,
+  };
+  const replacement = {
+    ...connected.profiles[0],
+    id: "replacement-service",
+    name: "Replacement service",
+  };
+  const saved = {
+    ...disconnected,
+    profiles: [...connected.profiles, replacement],
+  };
+  const report = { ...active.report, connectionId: replacement.id };
+  const reconnected = {
+    ...saved,
+    generation: 3,
+    reports: [report],
+    active: { ...active, connectionId: replacement.id, generation: 3, report },
+  };
+  vi.mocked(desktopApi.state)
+    .mockResolvedValueOnce(connected)
+    .mockResolvedValueOnce(disconnected);
+  vi.mocked(desktopApi.stats)
+    .mockRejectedValueOnce({ code: "stale_context" })
+    .mockResolvedValue(homeStatistics(active.scope!.scope_id));
+  vi.mocked(desktopApi.save).mockResolvedValueOnce(saved);
+  vi.mocked(desktopApi.check).mockResolvedValueOnce({
+    ...reconnected,
+    active: { ...reconnected.active, scope: null },
+  });
+  vi.mocked(desktopApi.defaultScope).mockResolvedValueOnce(active.scope!);
+  vi.mocked(desktopApi.selectScope).mockResolvedValueOnce(reconnected);
+
+  const user = userEvent.setup();
+  render(<App />);
+  const staleMessage =
+    "The connection or scope changed. Try the operation again.";
+  expect(await screen.findByText(staleMessage)).toBeTruthy();
+  await user.click(
+    screen.getByRole("button", { name: /Connect an existing service/ }),
+  );
+  const dialog = within(
+    screen.getByRole("dialog", { name: "Connect service" }),
+  );
+  await user.type(dialog.getByLabelText("Connection name"), replacement.name);
+  await user.type(dialog.getByLabelText("Credential"), "fixture-token");
+  await user.selectOptions(
+    dialog.getByRole("combobox", { name: "Verified compatibility profile" }),
+    "qualified",
+  );
+  await user.click(dialog.getByRole("button", { name: "Confirm and connect" }));
+
+  expect(
+    await screen.findByRole("button", {
+      name: "Current memory space: Original space",
+    }),
+  ).toBeTruthy();
+  expect(screen.queryByText(staleMessage)).toBeNull();
 });
 
 test("restores a saved service directly into its default space", async () => {

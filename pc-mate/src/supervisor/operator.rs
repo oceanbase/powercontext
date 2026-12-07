@@ -18,7 +18,7 @@
 //! itself, because a run takes minutes and the loop that started it must not wait. The supervisor
 //! takes the queued delegations and runs them, one at a time.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::Mutex;
 
 use crate::kernel::contracts::Operator;
@@ -29,12 +29,37 @@ use crate::kernel::workitems::stage_for;
 #[derive(Default)]
 pub struct WorktreeOperator {
     queued: Mutex<VecDeque<(WorkItem, Delegation)>>,
+    running: Mutex<HashSet<String>>,
 }
 
 impl WorktreeOperator {
     /// The delegation that waits to run, oldest first.
     pub fn take(&self) -> Option<(WorkItem, Delegation)> {
-        self.queued.lock().ok()?.pop_front()
+        let mut queued = self.queued.lock().ok()?;
+        let mut running = self.running.lock().ok()?;
+        let position = queued
+            .iter()
+            .position(|(item, _)| !running.contains(&item.id))?;
+        let next = queued.remove(position)?;
+        running.insert(next.0.id.clone());
+        Some(next)
+    }
+
+    pub fn has_work_for(&self, work_item_id: &str) -> bool {
+        let queued = self.queued.lock().expect("operator queue");
+        queued.iter().any(|(item, _)| item.id == work_item_id)
+            || self
+                .running
+                .lock()
+                .expect("running work")
+                .contains(work_item_id)
+    }
+
+    pub fn finished(&self, work_item_id: &str) {
+        self.running
+            .lock()
+            .expect("running work")
+            .remove(work_item_id);
     }
 
     /// How many delegations wait.

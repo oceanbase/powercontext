@@ -1345,3 +1345,36 @@ def test_remove_rejects_missing_agents_and_setup_options(arguments: list[str], c
     if "--no-capture-prompts" in arguments:
         assert "--no-capture-prompts cannot be combined with --remove" in strip_ansi(result.output)
     assert not client_config.exists()
+
+
+@pytest.mark.parametrize(
+    ("patch", "reported"),
+    [
+        (
+            "- id: llm-pi-ai\n  config:\n    providers:\n      powercontext-gateway:\n        api: openai-responses\n",
+            True,
+        ),
+        (
+            "- id: llm-pi-ai\n  config:\n    providers:\n      other:\n        displayName: powercontext-gateway\n",
+            False,
+        ),
+        (None, False),
+    ],
+)
+def test_dsh_remove_reports_a_gateway_model_route_left_in_the_profile_patch(
+    tmp_path: Path, monkeypatch, client_config: Path, patch: str | None, reported: bool
+) -> None:
+    home = tmp_path / "dsh"
+    _dsh_profiles(monkeypatch, home, {"web": {"powercontext-dsh": tmp_path / "plugin"}})
+    patch_file = home / "profiles" / "web" / "cordis.patch.yml"
+    if patch is not None:
+        patch_file.write_text(patch, encoding="utf-8")
+
+    code, payload = _remove("dsh")
+
+    assert code == 0
+    notes = payload["hosts"]["dsh"]["result"]["notes"]
+    assert any("powercontext-gateway model provider" in note and str(patch_file) in note for note in notes) is reported
+    # Removal reports the route; the user's patch stays as written.
+    if patch is not None:
+        assert patch_file.read_text(encoding="utf-8") == patch

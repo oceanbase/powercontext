@@ -57,7 +57,8 @@ While disconnected, this module owns installation and connection. The page says 
 
 - Local path: show the Ops plan with the Server version, address, paths and login startup setting for approval. Once installation finishes, verify Server readiness, connection identity and the exact public default Space before returning to Home.
 - Existing-service path: collect the service address and authentication details. After the check succeeds, activate the connection and enter the default space.
-- Progress and failure stay inside the dialog that started the operation. An operation can continue after the dialog closes. Choose **View local service operation** to reopen it. If Desktop reopens after an interruption, the dialog checks the retained operation before asking for approval of a recovery plan. If only the connection check failed, retry the connection from the dialog.
+- Show progress and errors in the dialog while it is open. After submitting an existing-service connection, you can close the dialog while verification continues. Desktop reports the result without reopening the dialog.
+- A local operation can continue after the dialog closes. Choose **View local service operation** to reopen it. If Desktop reopens after an interruption, the dialog checks the retained operation before asking for approval of a recovery plan. If only the connection check failed, retry the connection from the dialog.
 
 ![Disconnected Services and Agents explaining that none are available, with install and connect actions](../../assets/desktop-interface/disconnected-services.png)
 

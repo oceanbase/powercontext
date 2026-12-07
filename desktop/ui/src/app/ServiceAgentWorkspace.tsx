@@ -690,7 +690,9 @@ export function ServiceAgentWorkspace({
         <ConnectionRequiredGuide
           title={t.firstRunTitle}
           language={language}
-          onDeploy={() => onDeployLocal?.()}
+          onDeploy={() => {
+            if (!activationPending) onDeployLocal?.();
+          }}
           onConnect={onOpenExistingServer}
         />
       ) : (
@@ -1756,6 +1758,7 @@ function SavedService({
                     size="icon-sm"
                     variant="outline"
                     aria-label={t.moreActions}
+                    disabled={activationPending}
                   >
                     <Ellipsis aria-hidden="true" />
                   </Button>

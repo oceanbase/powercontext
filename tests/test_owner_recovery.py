@@ -389,3 +389,35 @@ def test_corrupted_intent_does_not_block_background_recovery_of_other_objects(tm
                 await recovery.replay(damaged_id)
 
     asyncio.run(scenario())
+
+
+def test_corrupted_intent_is_listed_by_identity_without_hiding_other_pending_writes(tmp_path):
+    async def scenario():
+        async with _stores(tmp_path) as (database, access, recovery):
+            damaged_id = await _create(database, recovery)
+            other = ResourceRef.artifact("scope", family="experience", artifact_id="second")
+            async with database.transaction() as connection:
+                await connection.execute(insert(OBJECTS).values(identity="second"))
+                healthy_id = await recovery.for_transaction(connection).establish_artifact_owner(
+                    other, ALICE, idempotency_key="second-owner", context=CONTEXT
+                )
+                await connection.execute(
+                    update(OWNER_RECOVERY_TABLE)
+                    .where(OWNER_RECOVERY_TABLE.c.operation_id == damaged_id)
+                    .values(payload='{"kind": "artifact"')
+                )
+            listed = {item.operation_id: item for item in await recovery.pending(scope_id="scope")}
+            assert listed.keys() == {damaged_id, healthy_id}
+            damaged = listed[damaged_id]
+            assert damaged.reason == "payload_invalid" and damaged.scope_id == "scope"
+            assert damaged.principal is None and damaged.resource is None
+            healthy = listed[healthy_id]
+            assert healthy.reason == "pending" and healthy.principal == ALICE and healthy.resource == other
+            await recovery.replay(healthy_id)
+            assert (await access.artifact_owner(other)).owner == ALICE
+            assert [item.operation_id for item in await recovery.pending()] == [damaged_id]
+            with pytest.raises(AccessUnavailableError) as rejected:
+                await recovery.replay(damaged_id)
+            assert rejected.value.code == "owner_recovery_payload_invalid"
+
+    asyncio.run(scenario())
