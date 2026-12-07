@@ -493,7 +493,7 @@ _previous_embed = _FixtureEmbedding.embed
 _previous_observation = Store.observation
 async def _pause_embedding(self, values, query=False):
     gate = Path(os.environ['KB_CONFLICT_GATE'])
-    if (gate / 'pause-embedding').exists() and 'ORIGINAL_GATE_TEXT' in values:
+    if not query and (gate / 'pause-embedding').exists() and any(value.splitlines()[-1:] == ['ORIGINAL_GATE_TEXT'] for value in values):
         (gate / 'pause-embedding').unlink()
         (gate / 'waiting').touch()
         async with asyncio.timeout(60):
