@@ -2031,6 +2031,84 @@ def test_dashboard_edits_preserve_the_scope_system_prompt_binding(dashboard: Tes
     assert revision_3["content"] == _binding_content(mode="auto", system_prompt_id="deployment-baseline")
 
 
+@pytest.mark.parametrize("public_reads", [False, True])
+def test_bound_auto_prompt_displays_deployment_source_without_exposing_body(
+    dashboard: TestClient, monkeypatch: pytest.MonkeyPatch, public_reads: bool
+) -> None:
+    _set_prompt_registry(
+        dashboard, supported=frozenset({"profile.generate"}), system_prompts=_baseline_system_prompts()
+    )
+    scope = create_scope(dashboard, "Bound Auto Prompt readback")["scope_id"]
+    created = dashboard.post(
+        f"/v1/scopes/{scope}/artifacts",
+        json=_prompt_artifact(
+            "profile.generate", _binding_content(mode="auto", system_prompt_id="deployment-baseline")
+        ),
+    )
+    assert created.status_code == 201, created.text
+    configuration = dashboard.get(f"/v1/scopes/{scope}/prompts/profile.generate")
+    assert configuration.status_code == 200
+    assert configuration.json()["system_prompt_id"] == "deployment-baseline"
+    assert configuration.json()["effective"] is None
+    assert configuration.json()["builtin"]["instructions"]
+    private_text = "Deployment baseline profile system prompt."
+    assert private_text not in configuration.text
+    if public_reads:
+        monkeypatch.setattr("powercontext.server.dashboard.api._builtin_runtime", lambda request: None)
+    page = dashboard.get("/dashboard/prompts", params={"scope": scope, "prompt_key": "profile.generate", "lang": "en"})
+    assert page.status_code == 200, page.text
+    card = _prompt_card(page.text, "profile.generate")
+    assert "deployment-baseline" in card
+    assert 'data-prompt-source="deployment"' in card
+    assert CATALOGS["en"]["prompt_deployment_instructions_hidden"] in card
+    assert CATALOGS["en"]["prompt_builtin_matches_effective"] not in card
+    assert private_text not in page.text
+    assert _extract_editor_form(page.text) is not None
+
+
+def test_injected_generator_rejects_new_prompt_bindings(dashboard: TestClient) -> None:
+    _set_prompt_registry(dashboard, injected=frozenset({"profile.generate"}), system_prompts=_baseline_system_prompts())
+    scope = create_scope(dashboard, "Injected generator binding validation")["scope_id"]
+    create_path = f"/v1/scopes/{scope}/artifacts"
+    binding = _binding_content(mode="auto", system_prompt_id="deployment-baseline")
+    denied = dashboard.post(create_path, json=_prompt_artifact("profile.generate", binding))
+    assert denied.status_code == 422, denied.text
+    assert denied.json()["error"]["code"] == "prompt_customization_unavailable"
+    unbound = dashboard.post(create_path, json=_prompt_artifact("profile.generate", _binding_content(mode="auto")))
+    assert unbound.status_code == 201, unbound.text
+    denied = dashboard.put(
+        f"{create_path}/prompt/profile.generate", json={"content": binding}, headers={"If-Match": '"revision:1"'}
+    )
+    assert denied.status_code == 422, denied.text
+    assert denied.json()["error"]["code"] == "prompt_customization_unavailable"
+    assert dashboard.get(f"{create_path}/prompt/profile.generate").json()["content"]["system_prompt_id"] is None
+
+
+def test_dashboard_can_clear_guidance_after_deployment_removes_a_system_prompt(dashboard: TestClient) -> None:
+    supported = frozenset({"profile.generate"})
+    _set_prompt_registry(dashboard, supported=supported, system_prompts=_baseline_system_prompts())
+    scope = create_scope(dashboard, "Retired system prompt binding")["scope_id"]
+    created = dashboard.post(
+        f"/v1/scopes/{scope}/artifacts",
+        json=_prompt_artifact(
+            "profile.generate",
+            _binding_content(mode="custom", instructions="Scope guidance.", system_prompt_id="deployment-baseline"),
+        ),
+    )
+    assert created.status_code == 201, created.text
+    _set_prompt_registry(dashboard, supported=supported)
+
+    returned_auto = _post_profile_prompt(
+        dashboard, scope=scope, mode="auto", instructions="", expected_etag='"revision:1"'
+    )
+    assert returned_auto.status_code == 303, returned_auto.text
+    result = dashboard.get(f"/v1/scopes/{scope}/artifacts/prompt/profile.generate").json()
+    assert result["content"] == _binding_content(mode="auto", system_prompt_id="deployment-baseline")
+    configuration = dashboard.get(f"/v1/scopes/{scope}/prompts/profile.generate").json()
+    assert configuration["system_prompt_id"] == "deployment-baseline"
+    assert configuration["effective"]["instructions"] == configuration["builtin"]["instructions"]
+
+
 def test_system_prompt_binding_changes_require_server_admin(
     dashboard: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -211,7 +211,9 @@ class PromptManagementWriter(_RepositoryFamilyWriter):
         /,
     ) -> Prompt:
         validated = cast(PromptContent, content)
-        self._registry.validate(current.artifact_id, validated)
+        self._registry.validate(
+            current.artifact_id, validated, current_system_prompt_id=cast(Prompt, current).content.system_prompt_id
+        )
         return cast(Prompt, await self._revise_artifact(connection, scope_id, current, validated, direct_source))
 
     async def commit_reviewed(
@@ -238,7 +240,7 @@ class PromptManagementWriter(_RepositoryFamilyWriter):
                 ),
             }
         )
-        self._registry.validate(current.artifact_id, content)
+        self._registry.validate(current.artifact_id, content, current_system_prompt_id=system_prompt_id)
         return cast(
             Prompt,
             await self._artifacts.revise(

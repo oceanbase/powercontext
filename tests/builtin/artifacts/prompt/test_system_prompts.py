@@ -192,6 +192,9 @@ def test_prompt_service_reads_and_resolves_with_deployment_configuration() -> No
         service = PromptService(registry, read)
         configuration = await service.read_configuration("scope-a", KEY)
         assert configuration.system_prompt_id == "deployment-baseline"
+        assert configuration.effective is None
+        assert configuration.builtin is not None
+        assert BASELINE not in configuration.model_dump_json()
 
         resolved = await service.resolve("scope-a", KEY)
         assert resolved is not None

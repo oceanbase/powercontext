@@ -172,6 +172,7 @@ class PromptDefinition:
             artifact=reference,
             selected_version=selected_version,
             system_prompt_id=system_prompt_id,
+            system_prompt_instructions=base,
             compiled_digest=digest,
             instructions=(
                 content.instructions if content is not None else ("" if base is not None else self.default_instructions)
@@ -234,12 +235,15 @@ class PromptRegistry:
             raise PromptError("prompt_customization_unavailable", during_inference=during_inference)
         return definition
 
-    def validate(self, key: str, content: PromptContent, /) -> None:
+    def validate(self, key: str, content: PromptContent, /, *, current_system_prompt_id: str | None = None) -> None:
         definition = self.get(key)
-        if content.system_prompt_id is not None:
+        # A retired deployment entry may remain bound while Scope guidance is edited.
+        if content.system_prompt_id is not None and content.system_prompt_id != current_system_prompt_id:
             entry = self.system_prompts.get(content.system_prompt_id)
             if entry is None or key not in entry.keys:
                 raise PromptError("unknown_system_prompt_id")
+            if self.capabilities[key].reason == "injected_component":
+                raise PromptError("prompt_customization_unavailable")
         if content.mode == "custom":
             self.require_customization(key)
         definition.validate(content)

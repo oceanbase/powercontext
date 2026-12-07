@@ -214,6 +214,7 @@ class ResolvedPrompt(_PromptValue):
     artifact: ArtifactRef | None
     selected_version: str
     system_prompt_id: str | None = None
+    system_prompt_instructions: str | None = Field(default=None, repr=False)
     compiled_digest: str
     instructions: str = Field(repr=False)
     demonstrations: tuple[PromptDemonstration, ...] = Field(repr=False)

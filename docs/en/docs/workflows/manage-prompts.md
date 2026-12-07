@@ -61,11 +61,11 @@ for supported keys, request shapes, and demonstration generation.
 A deployment may define complete system prompts through the server `system_prompts` setting. Each entry has a
 `version` and text per Prompt key. A Scope can only reference a configured identifier; Prompt writes cannot submit or
 override the prompt body. Bindings use `system_prompt_id` in `powercontext.prompt.v2` content. Without a binding the
-existing built-in behavior is unchanged, and `powercontext.prompt.v1` content remains valid but cannot bind. The
-identifier is checked on first write, change, and clear; an identifier that is not configured, or does not cover the
-current Prompt key, is rejected with `422 / unknown_system_prompt_id`. If the deployment later removes a bound
-identifier, resolution falls back to built-in instructions and logs an error without rewriting stored Artifact
-revisions.
+existing built-in behavior is unchanged, and `powercontext.prompt.v1` content remains valid but cannot bind.
+A new or changed identifier that is not configured for the current Prompt key is rejected with
+`422 / unknown_system_prompt_id`. If the deployment later removes a bound identifier, resolution falls back to
+built-in instructions and logs an error. Guidance edits can still save and preserve that binding. Operations using an
+application-supplied generator reject new bindings with `422 / prompt_customization_unavailable`.
 
 When bound, Auto uses the deployment text as the complete system prompt. Custom appends Scope instructions and
 demonstrations after that text and cannot replace or bypass it. Output schemas, tools, permissions, content admission,
@@ -73,7 +73,8 @@ and reconcile policy remain unchanged. Saving instructions or demonstrations in 
 binding instead of changing or clearing it. In enforced mode, first binding, changing, and clearing `system_prompt_id`
 require `SERVER_ADMIN`; ordinary guidance edits that keep the binding unchanged retain the existing `scope.admin`
 authority. `disabled` mode keeps the single-machine trust model. Deployment configuration is applied at startup and is
-not hot-reloaded.
+not hot-reloaded. The Prompt configuration response includes the saved binding ID. When Auto uses a deployment
+prompt, `effective` is null and the Dashboard shows the deployment source. The deployment text stays on the server.
 
 ## Topic Memory content requirements
 

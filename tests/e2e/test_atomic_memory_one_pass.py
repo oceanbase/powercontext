@@ -25,9 +25,12 @@ from typing import Any, Literal
 import pytest
 
 from powercontext.builtin.artifacts.atomic_memory.extraction import AtomicMemoryGenerationPipeline
+from powercontext.builtin.artifacts.prompt import PromptContent, PromptRegistry, SystemPromptEntry
+from powercontext.builtin.artifacts.prompt.builtin import builtin_prompt_definitions
 from powercontext.builtin.inference import GenerationResult, InvalidInferenceOutputError, character_token_estimator
 from powercontext.builtin.inference.models import ConversationReply, ConversationTurn
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
+from powercontext.builtin.records import ArtifactWrite
 from powercontext.builtin.runtime import BuiltinConfig, RuntimeConfig, open_builtin_contexts
 from tests.e2e.dream_support import _IndependentMemoryReconciler
 from tests.e2e.test_atomic_memory_generation_merge import _RevisionExtractor
@@ -78,6 +81,7 @@ def _run(
     *,
     mode: Literal["per_candidate", "one_pass"] = "one_pass",
     input_tokens_limit: int = 24_000,
+    prompt_registry: PromptRegistry | None = None,
 ) -> None:
     pipeline = AtomicMemoryGenerationPipeline(
         extractor=_RevisionExtractor(),
@@ -95,7 +99,9 @@ def _run(
     )
 
     async def run() -> None:
-        async with open_builtin_contexts(config, candidate_pipeline=pipeline) as contexts:
+        async with open_builtin_contexts(
+            config, candidate_pipeline=pipeline, prompt_registry=prompt_registry
+        ) as contexts:
             await contexts.get(SCOPE)
             await scenario(contexts, contexts.atomic_memory.for_scope(SCOPE))
 
@@ -135,6 +141,45 @@ def test_create_then_revise_keeps_one_identity_and_both_sources(tmp_path: Path) 
         ]
 
     _run(tmp_path, conversation, scenario)
+
+
+@pytest.mark.parametrize("mode", ["auto", "custom"])
+def test_one_pass_uses_the_bound_reconciliation_system_prompt(tmp_path: Path, mode: Literal["auto", "custom"]) -> None:
+    key = "atomic_memory.reconcile"
+    deployment_rules = "Deployment-specific reconciliation policy."
+    user_guidance = "Prefer exact quantities."
+    registry = PromptRegistry(
+        builtin_prompt_definitions(),
+        supported=frozenset({key}),
+        system_prompts={"baseline": SystemPromptEntry(version=1, keys={key: deployment_rules})},
+    )
+    content = PromptContent(
+        schema_version="powercontext.prompt.v2",
+        mode=mode,
+        instructions=user_guidance if mode == "custom" else "",
+        demonstrations=(),
+        system_prompt_id="baseline",
+    )
+    conversation = _Conversation(_facts("rollout budget"), {"operations": [_write("create", BUDGET_100)]})
+
+    async def scenario(contexts, memory) -> None:
+        await contexts.records.capture_source(SCOPE, "content", "first", BUDGET_100, {})
+        await contexts.records.create_artifact(
+            SCOPE, "prompt", ArtifactWrite(content=content.model_dump(mode="json"), prompt_key=key)
+        )
+        assert (await contexts.process_memory(SCOPE, 1)).processed
+        assert await _texts(memory) == {BUDGET_100}
+
+    _run(tmp_path, conversation, scenario, prompt_registry=registry)
+    _, reconciliation = conversation.turns
+    instructions = reconciliation.instructions
+    assert deployment_rules in instructions
+    assert "Restating the same fact in other words" not in instructions
+    assert '{"operations": [{"action":' in instructions
+    if mode == "custom":
+        assert instructions.index(deployment_rules) < instructions.index(user_guidance)
+    else:
+        assert user_guidance not in instructions
 
 
 def test_noop_publishes_nothing_and_advances_the_cursor(tmp_path: Path) -> None:

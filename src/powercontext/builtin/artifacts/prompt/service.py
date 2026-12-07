@@ -139,6 +139,11 @@ class PromptService:
     def _configuration(self, scope_id: str, definition: PromptDefinition, head: Prompt | None) -> PromptConfiguration:
         capability = self.registry.capabilities[definition.key]
         mode = "auto" if head is None else head.content.mode
+        system_prompt_id = None if head is None else head.content.system_prompt_id
+        entry = None if system_prompt_id is None else self.registry.system_prompts.get(system_prompt_id)
+        deployment_auto = (
+            mode == "auto" and capability.status == "supported" and entry is not None and definition.key in entry.keys
+        )
         builtin = None
         effective = None
         if capability.reason != "injected_component":
@@ -148,17 +153,19 @@ class PromptService:
                 instructions=definition.default_instructions,
             )
             custom = head.content if head is not None and mode == "custom" else None
-            effective = PromptInstructions(
-                instructions=custom.instructions if custom is not None else definition.default_instructions,
-                demonstrations=custom.demonstrations if custom is not None else (),
-            )
+            # Deployment text stays private. A bound Auto view carries the ID without substituting built-in text.
+            if not deployment_auto:
+                effective = PromptInstructions(
+                    instructions=custom.instructions if custom is not None else definition.default_instructions,
+                    demonstrations=custom.demonstrations if custom is not None else (),
+                )
         return PromptConfiguration(
             scope_id=scope_id,
             prompt_key=definition.key,
             status=capability.status,
             reason=capability.reason,
             mode=mode,
-            system_prompt_id=None if head is None else head.content.system_prompt_id,
+            system_prompt_id=system_prompt_id,
             artifact=None if head is None else head.as_ref(),
             effective=effective,
             builtin=builtin,
