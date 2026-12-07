@@ -31,6 +31,7 @@ from contextlib import suppress
 from importlib.metadata import version
 from inspect import getsource
 from pathlib import Path
+from xml.sax.saxutils import escape
 
 from pc_knowledge_base.parser_contract import ContentError
 
@@ -73,6 +74,15 @@ class LibreOfficeRenderer:
             "pdf_parser_version": version("pypdfium2"),
         }
 
+    def _base_environment(self) -> dict[str, str]:
+        environment = {"PATH": os.environ.get("PATH", "/usr/bin:/bin")}
+        for name in ("LANG", "LC_ALL", "LD_LIBRARY_PATH"):
+            if value := os.environ.get(name):
+                environment[name] = value
+        environment.setdefault("LANG", "C.UTF-8")
+        environment.setdefault("LC_ALL", environment["LANG"])
+        return environment
+
     def _check_environment(self) -> None:
         if not self.executable.is_absolute() or not self.executable.is_file():
             raise ContentError(RENDERER_ERROR)
@@ -82,6 +92,7 @@ class LibreOfficeRenderer:
                 capture_output=True,
                 check=False,
                 timeout=10,
+                env=self._base_environment(),
             )
         except (OSError, subprocess.SubprocessError) as error:
             raise ContentError(RENDERER_ERROR) from error
@@ -124,7 +135,8 @@ class LibreOfficeRenderer:
             shutil.copyfile(name, directory / Path(name).name)
         config = root / "fonts.conf"
         config.write_text(
-            f'<?xml version="1.0"?><fontconfig><dir>{directory}</dir><cachedir>{cache}</cachedir></fontconfig>',
+            f'<?xml version="1.0"?><fontconfig><dir>{escape(str(directory))}</dir>'
+            f"<cachedir>{escape(str(cache))}</cachedir></fontconfig>",
             encoding="utf-8",
         )
         return config
@@ -142,7 +154,7 @@ class LibreOfficeRenderer:
                 source.write_bytes(data)
                 self._prepare_profile(profile)
                 font_config = self._prepare_fonts(root)
-                environment = os.environ.copy()
+                environment = self._base_environment()
                 environment.update(
                     HOME=str(root),
                     TMPDIR=str(root),

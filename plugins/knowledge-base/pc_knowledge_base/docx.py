@@ -27,7 +27,7 @@ from importlib.metadata import version
 from inspect import getsource
 from typing import Protocol
 from xml.etree.ElementTree import Element, ParseError
-from zipfile import BadZipFile, ZipFile
+from zipfile import BadZipFile, ZipFile, ZipInfo
 
 from defusedxml import DefusedXmlException
 from defusedxml.ElementTree import fromstring
@@ -125,6 +125,18 @@ def _safe_part_name(name: str) -> bool:
     return all(part not in {"", ".", ".."} for part in name.rstrip("/").split("/"))
 
 
+_ASCII_CASE_MAP = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+def _part_key(name: str) -> str:
+    return name.translate(_ASCII_CASE_MAP)
+
+
+def _member_for_name(archive: ZipFile, name: str) -> ZipInfo | None:
+    key = _part_key(name)
+    return next((info for info in archive.infolist() if _part_key(info.filename) == key), None)
+
+
 def _directory_bounds(data: bytes) -> tuple[int, int, int]:
     eocd = data.rfind(b"PK\x05\x06", max(0, len(data) - 65_557))
     if eocd < 0 or eocd + 22 > len(data):
@@ -170,9 +182,9 @@ def _validate_member(data: bytes, offset: int, directory_offset: int, eocd: int,
         name = data[name_start:name_end].decode("utf-8" if flags & 0x800 else "cp437")
     except UnicodeDecodeError as error:
         raise ContentError("DOCX contains an invalid part name") from error  # noqa: TRY003
-    if not _safe_part_name(name) or name in names:
+    if not _safe_part_name(name) or _part_key(name) in names:
         raise ContentError("DOCX contains an unsafe or duplicate part name")  # noqa: TRY003
-    names.add(name)
+    names.add(_part_key(name))
     return next_offset, uncompressed
 
 
@@ -219,9 +231,11 @@ def _validate_package(data: bytes, limits: ResourceLimits) -> None:
 
 def _read_xml(archive: ZipFile, name: str) -> Element:
     try:
-        info = archive.getinfo(name)
+        info = _member_for_name(archive, name)
     except KeyError:
         raise ContentError(f"DOCX package is missing {name}") from None  # noqa: TRY003
+    if info is None:
+        raise ContentError(f"DOCX package is missing {name}")  # noqa: TRY003
     if info.file_size > DOCX_MAX_XML_BYTES:
         raise ContentError(f"DOCX XML part {name} exceeds its byte limit")  # noqa: TRY003
     try:
@@ -251,21 +265,57 @@ def _main_document(archive: ZipFile) -> str:
     if len(targets) != 1:
         raise ContentError("DOCX must have exactly one main document")  # noqa: TRY003
     name = targets[0].lstrip("/") if targets[0].startswith("/") else posixpath.normpath(targets[0])
-    if not _safe_part_name(name) or name not in archive.namelist():
+    info = _member_for_name(archive, name)
+    if not _safe_part_name(name) or info is None:
         raise ContentError("DOCX main document is missing or unsafe")  # noqa: TRY003
+    name = info.filename
 
     content_types = _read_xml(archive, "[Content_Types].xml")
     main_type = next(
         (
             _attr(element, "ContentType")
             for element in content_types.iter()
-            if _local(element.tag) == "Override" and _attr(element, "PartName") == f"/{name}"
+            if _local(element.tag) == "Override"
+            and _part_key(_attr(element, "PartName") or "") == _part_key(f"/{name}")
         ),
         None,
     )
     if main_type != DOCX_MAIN_CONTENT_TYPE:
         raise ContentError("DOCX main document has an unsupported content type")  # noqa: TRY003
     return name
+
+
+def _default_styles_document(archive: ZipFile, main_name: str) -> str | None:
+    info = _member_for_name(archive, posixpath.join(posixpath.dirname(main_name), "styles.xml"))
+    return info.filename if info is not None else None
+
+
+def _styles_document(archive: ZipFile, main_name: str) -> str | None:
+    relationships_name = posixpath.join(posixpath.dirname(main_name), "_rels", f"{posixpath.basename(main_name)}.rels")
+    if _member_for_name(archive, relationships_name) is None:
+        return _default_styles_document(archive, main_name)
+    relationships = _read_xml(archive, relationships_name)
+    targets = []
+    for relationship in relationships.iter():
+        if _local(relationship.tag) != "Relationship" or not (_attr(relationship, "Type") or "").endswith("/styles"):
+            continue
+        if (_attr(relationship, "TargetMode") or "Internal") != "Internal":
+            raise ContentError("DOCX cannot use external styles")  # noqa: TRY003
+        targets.append(_attr(relationship, "Target") or "")
+    if not targets:
+        return _default_styles_document(archive, main_name)
+    if len(targets) != 1:
+        raise ContentError("DOCX must have at most one styles part")  # noqa: TRY003
+    target = targets[0]
+    name = (
+        target.lstrip("/")
+        if target.startswith("/")
+        else posixpath.normpath(posixpath.join(posixpath.dirname(main_name), target))
+    )
+    info = _member_for_name(archive, name)
+    if not _safe_part_name(name) or info is None:
+        raise ContentError("DOCX styles part is missing or unsafe")  # noqa: TRY003
+    return info.filename
 
 
 def _parse_styles(root: Element | None) -> dict[str, _Style]:
@@ -331,8 +381,22 @@ def _paragraph_level(paragraph: Element, styles: dict[str, _Style]) -> int | Non
 _TEXT_TOKENS = {"tab": "\t", "br": "\n", "cr": "\n", "noBreakHyphen": "\u2011", "softHyphen": "\u00ad"}
 
 
+def _select_alternate_content(element: Element, state: _ParseState, locator) -> Element | None:
+    choices = [child for child in element if _local(child.tag) == "Choice"]
+    fallback = next((child for child in element if _local(child.tag) == "Fallback"), None)
+    for choice in choices:
+        if set((_attr(choice, "Requires") or "").split()) <= {"w"}:
+            return choice
+    if fallback is not None:
+        return fallback
+    state.warn("alternate_content", locator)
+    return None
+
+
 def _text_token(element: Element, state: _ParseState, locator) -> str | None:
     name = _local(element.tag)
+    if name in {"pPr", "rPr"}:
+        return ""
     if name == "t":
         return element.text or ""
     if name in {"instrText", "delText", "del", "moveFrom"}:
@@ -362,6 +426,11 @@ def _paragraph_text(paragraph: Element, state: _ParseState, locator) -> str:
         if token is not None:
             parts.append(token)
             continue
+        if _local(element.tag) == "AlternateContent":
+            selected = _select_alternate_content(element, state, locator)
+            if selected is not None:
+                stack.append((selected, depth + 1))
+            continue
         stack.extend((child, depth + 1) for child in reversed(list(element)))
     return "".join(parts)
 
@@ -380,11 +449,16 @@ def _grid_span(cell: Element, limits: ResourceLimits) -> int:
     return value
 
 
-def _content_items(element: Element):
+def _content_items(element: Element, state: _ParseState, locator=None):
     stack = list(reversed(list(element)))
     while stack:
         child = stack.pop()
         name = _local(child.tag)
+        if name == "AlternateContent":
+            selected = _select_alternate_content(child, state, locator)
+            if selected is not None:
+                stack.append(selected)
+            continue
         if name == "sdt":
             content = _child(child, "sdtContent")
             if content is not None:
@@ -398,7 +472,7 @@ def _content_items(element: Element):
 
 def _cell_text(cell: Element, state: _ParseState, locator: TableLocator) -> str:
     paragraphs = []
-    for child in _content_items(cell):
+    for child in _content_items(cell, state, locator):
         name = _local(child.tag)
         if name == "p":
             paragraphs.append(_paragraph_text(child, state, locator))
@@ -449,12 +523,12 @@ def _parse_table(
 ) -> tuple[list[ParsedBlock], int]:
     blocks = []
     source_units = 0
-    for row_index, row in enumerate(child for child in _content_items(table) if _local(child.tag) == "tr"):
+    for row_index, row in enumerate(child for child in _content_items(table, state) if _local(child.tag) == "tr"):
         state.rows += 1
         if state.limits.rows is not None and state.rows > state.limits.rows:
             raise ContentError("DOCX exceeds the table row limit")  # noqa: TRY003
         column = _grid_before(row)
-        for cell in (child for child in _content_items(row) if _local(child.tag) == "tc"):
+        for cell in (child for child in _content_items(row, state) if _local(child.tag) == "tc"):
             state.cells += 1
             source_units += 1
             if state.limits.cells is not None and state.cells > state.limits.cells:
@@ -499,9 +573,9 @@ def parse_docx(data: bytes, limits: ResourceLimits) -> ParserOutput:
     with archive:
         main_name = _main_document(archive)
         document = _read_xml(archive, main_name)
-        styles_name = posixpath.join(posixpath.dirname(main_name), "styles.xml")
-        styles = _parse_styles(_read_xml(archive, styles_name) if styles_name in archive.namelist() else None)
-        if any(name.lower().endswith("vbaproject.bin") for name in archive.namelist()):
+        styles_name = _styles_document(archive, main_name)
+        styles = _parse_styles(_read_xml(archive, styles_name) if styles_name is not None else None)
+        if any(_part_key(name).endswith("vbaproject.bin") for name in archive.namelist()):
             state.warn("macros")
         body = next((element for element in document if _local(element.tag) == "body"), None)
         if body is None:
@@ -564,7 +638,7 @@ def docx_profile(renderer: PageRenderer | None) -> ParserProfile:
 def _validate_renderer_inputs(data: bytes) -> None:
     try:
         with ZipFile(io.BytesIO(data)) as archive:
-            for name in (name for name in archive.namelist() if name.endswith(".rels")):
+            for name in (name for name in archive.namelist() if _part_key(name).endswith(".rels")):
                 relationships = _read_xml(archive, name)
                 for relationship in relationships.iter():
                     if _local(relationship.tag) != "Relationship":
@@ -613,8 +687,13 @@ _DOCX_ADAPTER_SOURCE = tuple(
             _directory_bounds,
             _validate_member,
             _main_document,
+            _default_styles_document,
+            _styles_document,
+            _part_key,
+            _member_for_name,
             _paragraph_text,
             _text_token,
+            _select_alternate_content,
             _top_level_paragraph,
             _cell_text,
             _content_items,

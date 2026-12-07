@@ -119,6 +119,20 @@ def corrupt_deflated_package():
     return bytes(data)
 
 
+def rename_part(data, old, new, *, update_xml=False):
+    output = io.BytesIO()
+    with ZipFile(io.BytesIO(data)) as source, ZipFile(output, "w") as target:
+        for info in source.infolist():
+            payload = source.read(info)
+            original_name = info.filename
+            if original_name == old:
+                info.filename = new
+            if update_xml and original_name in {"[Content_Types].xml", "_rels/.rels", "word/_rels/document.xml.rels"}:
+                payload = payload.replace(old.encode(), new.encode())
+            target.writestr(info, payload)
+    return output.getvalue()
+
+
 def test_frozen_docx_matches_independent_expected_output_and_chunks():
     files, expected = generate()
     adapter = create_docx_adapter(StubRenderer())
@@ -404,3 +418,78 @@ def test_valid_deflated_package_remains_readable():
     output = parse_docx(deflated_package(), DOCX_CAPABILITY.limits)
     assert [block.text for block in output.blocks] == ["Visible"]
     assert output.coverage.covered == output.coverage.total == 1
+
+
+def test_opc_part_lookup_is_ascii_case_insensitive():
+    data = rename_part(package(paragraph("Visible")), "word/document.xml", "Word/Document.xml")
+    output = parse_docx(data, DOCX_CAPABILITY.limits)
+    assert [block.text for block in output.blocks] == ["Visible"]
+
+
+def test_opc_rejects_case_insensitive_duplicate_parts():
+    original = package(paragraph("Visible"))
+    output = io.BytesIO()
+    with ZipFile(io.BytesIO(original)) as source, ZipFile(output, "w") as target:
+        for info in source.infolist():
+            target.writestr(info, source.read(info))
+        target.writestr("Word/Document.xml", source.read("word/document.xml"))
+    with pytest.raises(ContentError, match="unsafe or duplicate part name"):
+        parse_docx(output.getvalue(), DOCX_CAPABILITY.limits)
+
+
+def test_styles_part_is_resolved_from_main_document_relationships():
+    styles = (
+        f'<w:styles xmlns:w="{SCHEMA}">'
+        '<w:style w:type="paragraph" w:styleId="Heading"><w:name w:val="heading 1"/></w:style></w:styles>'
+    )
+    relationships = (
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" '
+        'Target="formatting.xml"/></Relationships>'
+    )
+    data = rename_part(
+        package(
+            paragraph("Budget", style="Heading") + paragraph("Following"),
+            styles=styles,
+            extra={"word/_rels/document.xml.rels": ("", relationships)},
+        ),
+        "word/styles.xml",
+        "word/formatting.xml",
+        update_xml=True,
+    )
+    output = parse_docx(data, DOCX_CAPABILITY.limits)
+    assert [block.heading_path for block in output.blocks] == [("Budget",), ("Budget",)]
+
+
+def test_alternate_content_selects_one_supported_branch():
+    alternate = (
+        '<w:p><mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">'
+        '<mc:Choice Requires="w"><w:r><w:t>Choice</w:t></w:r></mc:Choice>'
+        "<mc:Fallback><w:r><w:t>Fallback</w:t></w:r></mc:Fallback></mc:AlternateContent></w:p>"
+    )
+    output = parse_docx(package(alternate), DOCX_CAPABILITY.limits)
+    assert [block.text for block in output.blocks] == ["Choice"]
+
+    unsupported = alternate.replace('Requires="w"', 'Requires="wps"')
+    output = parse_docx(package(unsupported), DOCX_CAPABILITY.limits)
+    assert [block.text for block in output.blocks] == ["Fallback"]
+
+
+def test_alternate_content_without_supported_branch_or_fallback_reports_coverage():
+    alternate = (
+        '<w:p><mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">'
+        '<mc:Choice Requires="wps"><w:r><w:t>Unsupported</w:t></w:r></mc:Choice></mc:AlternateContent></w:p>'
+    )
+    output = parse_docx(package(alternate + paragraph("Visible")), DOCX_CAPABILITY.limits)
+    assert [block.text for block in output.blocks] == ["Visible"]
+    assert output.coverage.total is None
+    assert output.coverage.warnings[0].feature == "alternate_content"
+
+
+def test_formatting_property_tabs_do_not_become_text():
+    body = (
+        '<w:p><w:pPr><w:tabs><w:tab w:val="left" w:pos="720"/></w:tabs></w:pPr>'
+        "<w:r><w:t>Budget</w:t><w:tab/><w:t>Next</w:t></w:r></w:p>"
+    )
+    output = parse_docx(package(body), DOCX_CAPABILITY.limits)
+    assert [block.text for block in output.blocks] == ["Budget\tNext"]

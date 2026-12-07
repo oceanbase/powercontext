@@ -18,6 +18,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from defusedxml.ElementTree import fromstring
 
 pytest.importorskip("defusedxml")
 
@@ -111,3 +112,37 @@ def test_real_renderer_counts_natural_text_flow_instead_of_explicit_breaks():
     assert len(output.blocks) == 1
     assert output.blocks[0].locator == ParagraphLocator(paragraph=0)
     assert output.blocks[0].text.startswith("Flowing line 0\nFlowing line 1")
+
+
+def test_fonts_conf_escapes_temporary_paths(tmp_path):
+    root = tmp_path / "renderer&test"
+    root.mkdir()
+    font = root / "dummy.ttf"
+    font.write_bytes(b"dummy")
+    renderer = LibreOfficeRenderer(
+        "/nonexistent/soffice",
+        "26.8.3.1",
+        {str(font): hashlib.sha256(b"dummy").hexdigest()},
+    )
+    config = renderer._prepare_fonts(root)
+
+    parsed = fromstring(config.read_text())
+    assert parsed.find("dir").text == str(root / "fonts")
+    assert parsed.find("cachedir").text == str(root / "font-cache")
+
+
+def test_renderer_environment_is_allowlisted(tmp_path, monkeypatch):
+    monkeypatch.setenv("PC_DOCX_REVIEW_SECRET", "must-not-leak")
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    font = tmp_path / "dummy.ttf"
+    font.write_bytes(b"dummy")
+    renderer = LibreOfficeRenderer(
+        "/nonexistent/soffice",
+        "26.8.3.1",
+        {str(font): hashlib.sha256(b"dummy").hexdigest()},
+    )
+
+    environment = renderer._base_environment()
+    assert "PC_DOCX_REVIEW_SECRET" not in environment
+    assert environment["PATH"] == "/usr/bin:/bin"
+    assert "HOME" not in environment
