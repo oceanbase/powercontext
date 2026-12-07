@@ -148,7 +148,8 @@ Prepared content is not proof of injection, a committed milestone, acceptance, o
 When available, prepare_handoff_hint provides optional bounded historical orientation for the selected Handoff.
 Hints never replace the complete Handoff, evidence checks, current instructions, or live validation.
 For requested Experience or Skill synthesis use generate_experience or generate_skill; caller-authored content uses
-propose_experience or propose_skill. These create pending candidates, not approved artifacts. Read an exact approved
+propose_experience or propose_skill. Manual proposals stay pending. Generation follows the Scope approval policy.
+Inspect the returned status and exact artifact reference when reporting publication. Read an exact approved
 revision with get_experience or get_skill; use list_managed_skills to discover approved Skills.
 For external Skills, scan_external_skills refreshes configured Server-host roots; list_external_skills and
 resolve_external_skill inspect exact host-local fingerprints. import_external_skill creates a pending candidate.
@@ -553,6 +554,18 @@ def create_mcp_server(
         headers={"X-PowerContext-Dream-Contract": "2"},
     )
     openapi_spec = deepcopy(server_app.openapi())
+    # Agents see the same effective Content Source bound the Server enforces, not only the
+    # contract ceiling. The schemas are deep-copied above so the HTTP document is untouched.
+    effective_content_limit = getattr(server_app.state, "source_content_max_chars", None)
+    if effective_content_limit is not None:
+        for schema_name in (
+            "CaptureContentSourceRequest",
+            "CaptureContentSourceItem",
+            "CaptureWorkingNoteRequest",
+        ):
+            content = openapi_spec["components"]["schemas"].get(schema_name, {}).get("properties", {}).get("content")
+            if isinstance(content, dict):
+                content["maxLength"] = effective_content_limit
     # MCP exposes Replace only for Atomic Memory. Specialize its input before
     # FastMCP builds the flattened parameter map: the HTTP union has no shared
     # top-level properties, so projecting it loses the request body entirely.

@@ -14,8 +14,10 @@
  * limitations under the License.
  */
 
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { resolveConfig } from '../src/config.ts'
 
 describe('Pi configuration', () => {
@@ -25,6 +27,7 @@ describe('Pi configuration', () => {
       POWERCONTEXT_PI_SCOPE_ID: 'project:demo',
       POWERCONTEXT_PI_AUTHORIZATION: 'Bearer token',
       POWERCONTEXT_PI_CAPTURE_PROMPTS: 'false',
+      POWERCONTEXT_PI_PROMPT_RECALL: 'off',
       POWERCONTEXT_PI_REQUEST_TIMEOUT_MS: '1200',
       POWERCONTEXT_PI_HTTP_BUDGET_MS: '5000',
       POWERCONTEXT_PI_GENERATION_TIMEOUT_MS: '20000',
@@ -35,6 +38,7 @@ describe('Pi configuration', () => {
       scopeId: 'project:demo',
       authorization: 'Bearer token',
       capturePrompts: false,
+      promptRecall: false,
       requestTimeoutMs: 1200,
       generationTimeoutMs: 20000,
       httpBudgetMs: 5000,
@@ -43,6 +47,14 @@ describe('Pi configuration', () => {
       flushMaxCalls: 4,
       diagnostics: 'off',
     })
+  })
+
+  it('prepares context for each prompt unless prompt recall is turned off', () => {
+    expect(resolveConfig({}).promptRecall).toBe(true)
+    expect(resolveConfig({ POWERCONTEXT_PI_PROMPT_RECALL: 'false' }).promptRecall).toBe(false)
+    expect(() => resolveConfig({ POWERCONTEXT_PI_PROMPT_RECALL: 'sometimes' })).toThrow(
+      'POWERCONTEXT_PI_PROMPT_RECALL must be a boolean',
+    )
   })
 
   it('keeps diagnostics silent unless a sink is configured', () => {
@@ -86,4 +98,94 @@ it('opts into standard text only for explicit assembly configuration', () => {
   for (const value of ['null', '[]', 'private-invalid-input']) {
     expect(() => resolveConfig({ POWERCONTEXT_PI_CONTEXT_ASSEMBLY: value })).toThrow('PowerContext context assembly must be a JSON object')
   }
+})
+
+describe('saved credential', () => {
+  let root: string
+  let directory: string
+  let env: NodeJS.ProcessEnv
+
+  function save(record: unknown, mode = 0o600): void {
+    mkdirSync(join(directory, 'powercontext'), { recursive: true })
+    const path = join(directory, 'powercontext', 'credentials.json')
+    writeFileSync(path, typeof record === 'string' ? record : JSON.stringify(record), { mode })
+    chmodSync(path, mode)
+  }
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'powercontext-pi-credential-'))
+    directory = root
+    env = {
+      PI_CODING_AGENT_DIR: directory,
+      POWERCONTEXT_CLIENT_CONFIG_FILE: join(root, 'clients.json'),
+      POWERCONTEXT_PI_BASE_URL: 'https://memory.example.test/',
+    }
+  })
+  afterEach(() => rmSync(root, { recursive: true, force: true }))
+
+  it('uses the credential that setup saved for the same Server', () => {
+    save({ version: 1, server_url: 'https://memory.example.test', authorization: 'Bearer saved-token' })
+    expect(resolveConfig(env).authorization).toBe('Bearer saved-token')
+  })
+
+  it('lets POWERCONTEXT_PI_AUTHORIZATION override the saved credential', () => {
+    save({ version: 1, server_url: 'https://memory.example.test', authorization: 'Bearer saved-token' })
+    expect(resolveConfig({ ...env, POWERCONTEXT_PI_AUTHORIZATION: 'Bearer explicit-token' }).authorization)
+      .toBe('Bearer explicit-token')
+  })
+
+  it('uses the Server URL and credential that setup saved together', () => {
+    writeFileSync(join(root, 'clients.json'), JSON.stringify({
+      version: 1, hosts: { pi: { server_url: 'https://memory.example.test' } },
+    }))
+    save({ version: 1, server_url: 'https://memory.example.test', authorization: 'Bearer saved-token' })
+    const { POWERCONTEXT_PI_BASE_URL: _, ...withoutUrl } = env
+    expect(resolveConfig(withoutUrl)).toMatchObject({
+      baseUrl: 'https://memory.example.test',
+      authorization: 'Bearer saved-token',
+    })
+  })
+
+  it('does not send a credential saved for another Server', () => {
+    save({ version: 1, server_url: 'https://other.example.test', authorization: 'Bearer saved-token' })
+    expect(resolveConfig(env).authorization).toBeUndefined()
+  })
+
+  it('finds the saved credential below the home directory by default', () => {
+    const home = join(root, 'home')
+    directory = join(home, '.pi', 'agent')
+    save({ version: 1, server_url: 'https://memory.example.test', authorization: 'Bearer saved-token' })
+    const { PI_CODING_AGENT_DIR: _, ...withoutDirectory } = env
+    expect(resolveConfig({ ...withoutDirectory, HOME: home }).authorization).toBe('Bearer saved-token')
+  })
+
+  it('sends no credential when none is saved', () => {
+    expect(resolveConfig(env).authorization).toBeUndefined()
+  })
+
+  it.each([
+    ['malformed JSON', '{'],
+    ['an unknown version', { version: 2, server_url: 'https://memory.example.test', authorization: 'Bearer saved-token' }],
+    ['no Bearer scheme', { version: 1, server_url: 'https://memory.example.test', authorization: 'saved-token' }],
+    ['a credential with spaces', { version: 1, server_url: 'https://memory.example.test', authorization: 'Bearer saved token' }],
+    ['an invalid Server URL', { version: 1, server_url: 'not a url', authorization: 'Bearer saved-token' }],
+  ])('ignores a record with %s', (_name, record) => {
+    save(record)
+    expect(resolveConfig(env).authorization).toBeUndefined()
+  })
+
+  it.skipIf(process.platform === 'win32')('ignores a record that other users can read', () => {
+    save({ version: 1, server_url: 'https://memory.example.test', authorization: 'Bearer saved-token' }, 0o644)
+    expect(resolveConfig(env).authorization).toBeUndefined()
+  })
+
+  it.skipIf(process.platform === 'win32')('ignores a symbolic link in place of the record', () => {
+    const target = join(directory, 'elsewhere.json')
+    writeFileSync(target, JSON.stringify({
+      version: 1, server_url: 'https://memory.example.test', authorization: 'Bearer saved-token',
+    }), { mode: 0o600 })
+    mkdirSync(join(directory, 'powercontext'))
+    symlinkSync(target, join(directory, 'powercontext', 'credentials.json'))
+    expect(resolveConfig(env).authorization).toBeUndefined()
+  })
 })

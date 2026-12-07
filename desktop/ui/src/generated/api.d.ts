@@ -278,6 +278,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/source-limits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get effective Source capture limits
+         * @description Report the deployment's effective Content Source write limit so collectors can validate input before sending it. The limit applies to Content Source captures, batch items, Working Notes and Source creation with `source_type: content`; string content counts raw characters and other JSON values count their canonical JSON characters. The value comes from deployment configuration. Storage may already hold larger Sources written under a higher limit; reads of those Sources stay available.
+         */
+        get: operations["get_source_limits"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/scopes": {
         parameters: {
             query?: never;
@@ -1491,6 +1511,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/scopes/{scope_id}/processing-status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Inspect existing artifact processing evidence
+         * @description Read bounded existing progress, safe blocks and Dream outcomes for one Scope and family without invoking models, readiness probes, processing, retries or business-state writes. Requires Scope read access. Local observations are not remote worker coverage.
+         */
+        get: operations["get_artifact_processing_status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/scopes/{scope_id}/dream": {
         parameters: {
             query?: never;
@@ -1563,7 +1603,7 @@ export interface paths {
         put?: never;
         /**
          * Generate an Experience Candidate
-         * @description Use the configured model and caller-selected exact evidence; persist only a schema-valid pending Candidate. Generate a proposed PowerContext Experience from exact evidence only when the user requests generation. The result is a candidate for human review, not an approved, published, or executable artifact. Inspect and report its actual status; never approve it automatically.
+         * @description Generate an Experience Candidate from caller-selected exact evidence when the user requests generation. Report its actual status. The Scope's automatic approval policy may publish a new Experience. A pending Candidate requires explicit review.
          */
         post: operations["generate_experience"];
         delete?: never;
@@ -1623,7 +1663,7 @@ export interface paths {
         put?: never;
         /**
          * Generate a managed Skill Candidate
-         * @description Use the configured model with an explicit provenance shape; persist only a schema-valid pending Candidate. Generate a proposed PowerContext Skill from exact evidence only when requested. The returned candidate requires human review; generation does not approve, install, publish, or execute the Skill. Report the actual candidate status and preserve the current host approval boundary.
+         * @description Generate a Skill Candidate from exact evidence when requested. Report its actual status. The Scope's automatic approval policy may publish a new Skill derived from Experience. A pending Candidate requires explicit review. Export, installation and execution remain explicit operations.
          */
         post: operations["generate_skill"];
         delete?: never;
@@ -2328,7 +2368,7 @@ export interface paths {
         get: operations["get_artifact"];
         /**
          * Replace the current Artifact head
-         * @description Commit a complete next revision when If-Match identifies the current head. Replacing a Prompt requires current scope.admin authority, including switching to Auto and restoring an earlier revision. Artifact ownership does not authorize Prompt replacement after Scope role revocation. Topic Memory replacement also requires scope.admin and preserves independently versioned tags. Complete title, summary, and detail text replaces the head without semantic generation. Profile replacement uses the same conditional write. To roll back Profile, Prompt, Experience, Skill, Handoff, or Topic Memory, set restored_from_revision and reason. The server checks that the submitted canonical content matches that revision and differs from the current head, then commits a new revision. Atomic Memory replacement rejects both fields; restore Atomic Memory through its restoration flow. Plugin families accept their own content unchanged; the plugin's next invocation sees the new revision.
+         * @description Commit a complete next revision when If-Match identifies the current head. Replacing merged or retired Atomic Memory returns 409 invalid_memory_state even when If-Match matches the current content revision. Replacing a Prompt requires current scope.admin authority, including switching to Auto and restoring an earlier revision. Artifact ownership does not authorize Prompt replacement after Scope role revocation. Topic Memory replacement also requires scope.admin and preserves independently versioned tags. Complete title, summary, and detail text replaces the head without semantic generation. Profile replacement uses the same conditional write. To roll back Profile, Prompt, Experience, Skill, Handoff, or Topic Memory, set restored_from_revision and reason. The server checks that the submitted canonical content matches that revision and differs from the current head, then commits a new revision. Atomic Memory replacement rejects both fields; restore Atomic Memory through its restoration flow. Plugin families accept their own content unchanged; the plugin's next invocation sees the new revision.
          */
         put: operations["replace_artifact"];
         post?: never;
@@ -3386,6 +3426,8 @@ export interface components {
             next_cursor?: string | null;
         };
         Candidate: {
+            /** @description Identity that automatically approved this version under its Scope and family configuration. */
+            auto_approved_by?: string | null;
             audit?: components["schemas"]["CandidateAudit"];
             /** @description Current Principal permissions in enforced mode; advisory and checked again on mutation. */
             permissions?: components["schemas"]["CandidatePermissions"];
@@ -3912,6 +3954,131 @@ export interface components {
             totals: components["schemas"]["RecallTokenValue"];
             daily: components["schemas"]["RecallTokenDay"][];
         };
+        GetArtifactProcessingStatusRequest: {
+            family: string;
+        };
+        ArtifactProcessingProgress: {
+            source_cursor: number;
+            source_head: number;
+            target_source_through: number | null;
+            pending_inputs: boolean;
+        };
+        ArtifactProcessingObservation: {
+            binding: string;
+            family: string | null;
+            state: components["schemas"]["ProcessingState"];
+            reason: components["schemas"]["ProcessingReason"];
+            /** Format: date-time */
+            observed_at: string;
+            scheduler_observed: boolean;
+            requested_generation: number;
+            handled_generation: number;
+            dirty_generation: number;
+            clean_generation: number;
+            running_seconds: number | null;
+            next_check_seconds: number | null;
+            retry_failures: number | null;
+        };
+        ArtifactProcessingExecutor: {
+            binding: string;
+            family: string | null;
+            state: components["schemas"]["ProcessingState"];
+            reason: components["schemas"]["ProcessingReason"];
+            /** Format: date-time */
+            observed_at: string;
+            scheduler_observed: boolean;
+            running_seconds: number | null;
+            next_check_seconds: number | null;
+            retry_failures: number | null;
+            /** @description Known failure category from the last observed failed attempt for this Scope and binding. */
+            last_error_code?: string | null;
+            /** @description Safe observation boundary of that failure, when known. */
+            last_error_stage?: string | null;
+            /**
+             * Format: date-time
+             * @description Time of that failed attempt in the current local retry cycle.
+             */
+            last_error_at?: string | null;
+        };
+        ArtifactProcessingBlock: {
+            reason: string | null;
+            stage: string | null;
+            source_after: number;
+            /** @description Inclusive end of the attempted Source window, when recorded. */
+            source_through: number | null;
+            /** @description Inclusive end of the Source window used for budget accounting, when recorded. */
+            budget_source_through: number | null;
+            target_source_through: number;
+            attempts: number;
+            requests: number;
+            tokens: number;
+            block_id: string | null;
+            /** Format: date-time */
+            blocked_at: string | null;
+            persisted: boolean;
+        };
+        ArtifactProcessingDream: {
+            run_id: string;
+            operation: string;
+            status: components["schemas"]["ArtifactProcessingDreamState"];
+            outcome: components["schemas"]["ArtifactProcessingDreamOutcome"] | (null);
+            /** Format: date-time */
+            accepted_at: string;
+            /** Format: date-time */
+            completed_at: string | null;
+            candidate: components["schemas"]["DreamCandidateRef"] | (null);
+            reason: string | null;
+            stage: string | null;
+        };
+        ArtifactProcessingEvidence: {
+            origin: string;
+            durability: components["schemas"]["ArtifactProcessingDurability"];
+            scope_id: string;
+            binding: string | null;
+            /** Format: date-time */
+            observed_at: string | null;
+            /** Format: date-time */
+            read_at: string;
+            freshness: components["schemas"]["ArtifactProcessingFreshness"];
+        };
+        /** @description Passive evidence for one Scope and family. Consumption, invocation acknowledgement, local execution, blocks and historical Dream outcomes are independent. Idle does not prove publication. Missing execution observations do not prove stopped work. */
+        ArtifactProcessingStatusResponse: {
+            scope_id: string;
+            family: string;
+            state: components["schemas"]["ArtifactProcessingSummaryState"];
+            /** Format: date-time */
+            observed_at: string;
+            /** Format: date-time */
+            queried_at: string;
+            source_consumption_applicable: boolean;
+            progress: components["schemas"]["ArtifactProcessingProgress"] | (null);
+            invocation: components["schemas"]["ArtifactProcessingObservation"] | (null);
+            executor: components["schemas"]["ArtifactProcessingExecutor"] | (null);
+            /** Format: date-time */
+            executor_expires_at: string | null;
+            block: components["schemas"]["ArtifactProcessingBlock"] | (null);
+            dream_operations: components["schemas"]["ArtifactProcessingDream"][];
+            dream_pending: boolean | null;
+            unavailable_reason: string | null;
+            availability: {
+                [key: string]: components["schemas"]["ArtifactProcessingAvailability"];
+            };
+            evidence: {
+                [key: string]: components["schemas"]["ArtifactProcessingEvidence"];
+            };
+        };
+        /** @enum {string} */
+        ArtifactProcessingSummaryState: "idle" | "pending" | "blocked" | "unknown";
+        /** @enum {string} */
+        ArtifactProcessingDreamState: "queued" | "running" | "succeeded" | "failed";
+        /** @enum {string} */
+        ArtifactProcessingDreamOutcome: "proposed" | "no_change" | "needs_evidence";
+        /** @enum {string} */
+        ArtifactProcessingDurability: "durable" | "process_local";
+        /** @enum {string} */
+        ArtifactProcessingFreshness: "fresh" | "stale" | "unknown" | "not_applicable";
+        /** @enum {string} */
+        ArtifactProcessingAvailability: "available" | "unavailable" | "not_applicable";
         /** @enum {string} */
         ProcessingState: "idle" | "dirty" | "pending" | "acknowledged" | "queued" | "running" | "retry_wait" | "blocked";
         /** @enum {string} */
@@ -4149,7 +4316,7 @@ export interface components {
         CaptureContentSourceRequest: {
             scope_id: string;
             source_id: string;
-            /** @description Raw integration content. Server-reserved payload schemas, including handoff receipts, are rejected on this generic capture operation and must be created through their dedicated workflow. */
+            /** @description Raw integration content. Server-reserved payload schemas, including handoff receipts, are rejected on this generic capture operation and must be created through their dedicated workflow. The deployment's effective limit is reported by `GET /v1/source-limits` as `source_content_max_chars`. */
             content: string;
             /** @description Caller metadata. The reserved kind value `working_note` is rejected; use the dedicated Working Note capture operation instead. */
             metadata?: {
@@ -5520,7 +5687,7 @@ export interface components {
             reason?: string | null;
         };
         /** @enum {string} */
-        GeneratedCandidateStatus: "pending" | "no_op";
+        GeneratedCandidateStatus: "pending" | "approved" | "no_op";
         GeneratedCandidateResponse: {
             status: components["schemas"]["GeneratedCandidateStatus"];
             candidate: components["schemas"]["Candidate"];
@@ -5803,7 +5970,7 @@ export interface components {
              * @default content
              */
             source_type: string;
-            /** @description JSON value persisted by the built-in content Source adapter, or the input of a plugin Source type. Server-reserved payload schemas, including handoff receipts, are rejected and must be created through their dedicated workflow. String values that are empty or whitespace-only are rejected. */
+            /** @description JSON value persisted by the built-in content Source adapter, or the input of a plugin Source type. For the built-in content type, the size counts toward `source_content_max_chars` as raw characters for strings and canonical JSON characters for other values. Server-reserved payload schemas, including handoff receipts, are rejected and must be created through their dedicated workflow. String values that are empty or whitespace-only are rejected. */
             content: unknown;
         };
         /** @description A built-in Family or a loaded plugin family; every readable Family supports logical tags on persisted Artifacts. The collection-level memory Family tags entries instead. */
@@ -5833,12 +6000,13 @@ export interface components {
             entry_id: string;
         };
         TagTarget: components["schemas"]["ArtifactTagTarget"] | components["schemas"]["MemoryEntryTagTarget"];
+        /** @description Exact label filter. The deployment's configured query-label limit, 16 by default, applies. */
         TagFilter: {
             tags: string[];
             /** @default all */
             match: components["schemas"]["TagMatch"];
         };
-        /** @description Replace all labels atomically. Empty clears the set. Labels preserve display text, use NFC then casefold for exact matching, and reject normalized duplicates, outer whitespace, and Unicode control, surrogate or unassigned characters. */
+        /** @description Replace all labels atomically. Empty clears the set. The deployment's configured Artifact tag limit, 32 by default, applies. Labels preserve display text, use NFC then casefold for exact matching, and reject normalized duplicates, outer whitespace, and Unicode control, surrogate or unassigned characters. */
         ReplaceArtifactTagsRequest: {
             tags: string[];
         };
@@ -6012,6 +6180,10 @@ export interface components {
             source_id: string;
             /** @description Persisted canonical JSON content. */
             content: unknown;
+            /** @description Caller-supplied metadata for a Content Source, returned unchanged; an empty object for Sources that carry no caller metadata. Responses from servers that predate this field omit it, which clients report as null and must not treat as proof that the Source has no metadata. */
+            metadata?: {
+                [key: string]: unknown;
+            } | null;
             position: number;
             content_digest: string;
         };
@@ -6027,6 +6199,12 @@ export interface components {
              */
             kind: "sequence";
             sequence: number;
+        };
+        SourceLimits: {
+            /** @description Effective maximum characters accepted in one Content Source write on this deployment. String content counts raw characters; other JSON values count their canonical JSON characters. */
+            source_content_max_chars: number;
+            /** @description Largest limit this build accepts as configuration. Requests above the ceiling fail schema validation before the deployment limit applies. */
+            source_content_max_chars_ceiling: number;
         };
         /** @description Inclusive one-based lines in adapter-supplied text, at most 200 lines. Never a revision redirect. */
         SourceLineRangeLocator: {
@@ -7101,6 +7279,30 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Capabilities"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    get_source_limits: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Effective Source limits for this deployment. */
+            200: {
+                headers: {
+                    "X-PowerContext-Request-ID": components["headers"]["RequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceLimits"];
                 };
             };
             401: components["responses"]["Unauthorized"];
@@ -9166,6 +9368,40 @@ export interface operations {
             503: components["responses"]["Unavailable"];
         };
     };
+    get_artifact_processing_status: {
+        parameters: {
+            query: {
+                family: string;
+            };
+            header?: never;
+            path: {
+                scope_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Existing processing evidence; unsupported families are explicitly unavailable. */
+            200: {
+                headers: {
+                    "X-PowerContext-Request-ID": components["headers"]["RequestId"];
+                    /** @description Always no-store. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArtifactProcessingStatusResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["InvalidRequest"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
     list_dream_runs: {
         parameters: {
             query?: {
@@ -9333,7 +9569,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description A pending Candidate or an explicit semantic no-op. */
+            /** @description A pending or automatically approved Candidate, or an explicit semantic no-op. */
             200: {
                 headers: {
                     "X-PowerContext-Request-ID": components["headers"]["RequestId"];
@@ -9426,7 +9662,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description A pending Candidate or an explicit semantic no-op. */
+            /** @description A pending or automatically approved Candidate, or an explicit semantic no-op. */
             200: {
                 headers: {
                     "X-PowerContext-Request-ID": components["headers"]["RequestId"];
@@ -10655,6 +10891,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
             412: components["responses"]["PreconditionFailed"];
             422: components["responses"]["InvalidRequest"];
             428: components["responses"]["PreconditionRequired"];

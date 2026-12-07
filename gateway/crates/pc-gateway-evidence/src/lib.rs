@@ -120,6 +120,15 @@ pub struct CallEvidence {
     pub release_authorized_ms: Option<u64>,
     /// Unavailable with the current fully buffered transport, including non-streaming Responses.
     pub upstream_ttft_ms: Option<u64>,
+    /// Canonical tail classification of the inbound request, when the executor classified it.
+    pub turn_kind: Option<pc_gateway_types::TurnKind>,
+    /// No preparation occurred after a non-user replay miss or a decision to skip recall.
+    #[serde(default)]
+    pub prepare_skipped: bool,
+    /// A host-marked internal request or a Gateway disambiguation call. Neither
+    /// participates in preparation, injection, replay or conversation capture.
+    #[serde(default)]
+    pub internal: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

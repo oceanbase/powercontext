@@ -1,0 +1,246 @@
+# Copyright (c) 2026 OceanBase.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# pc-mate settings
+# SQLite owns the event ledger, cases, approvals and audit. The supervisor keeps one JSON file
+# per work_item, delegation and judgement under stateDir/supervisor; those files are the
+# authority for that part of the domain, not a mirror of SQLite.
+stateDir: .pc-mate
+checkout: /absolute/path/to/powercontext
+
+agent:
+  # claude | codex | opencode. `opencode` cannot restrict its own tools, so it is refused for the
+  # read-only triage and read stages and only works with `pc-mate run --write`.
+  kind: codex
+  # The agent executable. Empty uses the agent's own name on PATH. A Codex desktop install
+  # keeps its CLI in a versioned package directory that a store upgrade replaces, so a path
+  # written here stops existing after an upgrade; `pc-mate doctor` reports the agent it will
+  # use, and on Windows `Get-AppxPackage OpenAI.Codex` prints the current directory.
+  binary: ""
+  model: ""                   # empty uses the agent's own default
+  # On Windows the Codex CLI needs the unelevated sandbox selected explicitly.
+  # Without the override the agent runs under the managed permission profile with
+  # approval `never`, and every `exec_command` is rejected when the process is
+  # created: the agent still reads the injected `AGENTS.md` and the web, but it
+  # cannot read the repository, so it cannot finish a task that needs the code.
+  #   extraArgs: ["-c", 'windows.sandbox="unelevated"']
+  extraArgs: []
+  # The budget for one read-only agent run: a triage of a real issue reads the repository and
+  # the docs before it answers. Measured on a Windows host, a triage of an open issue took
+  # 165-195s, so a five-minute budget failed on two of three real requests. Ten minutes leaves
+  # room for a large issue; raise it again if your model is slower than this one.
+  readOnlyTimeoutSeconds: 600
+  implementTimeoutMinutes: 60
+  dangerousPermissions: false
+  # The agent gets these variables only. Bot credentials are kept out: the agent runs untrusted
+  # issue text and must not be able to authenticate a GitHub or Feishu write.
+  # The same allowlist is added only to the controller's push and fetch, never to its status,
+  # commit or diff. The agent is not an OS sandbox: a read-only run can still read any file this
+  # account can read (for example this settings file or the state database).
+  envAllowlist:
+    - PATH
+    - HOME
+    - USER
+    - TMPDIR
+    - TEMP
+    - TMP
+    - LANG
+    - LC_ALL
+    - TERM
+    - SHELL
+    - USERPROFILE
+    - APPDATA
+    - LOCALAPPDATA
+    - WSL_INTEROP
+    - WSL_DISTRO_NAME
+    - WSLENV
+    - ComSpec
+    - SystemRoot
+    - PATHEXT
+    - RUSTUP_HOME
+    - CARGO_HOME
+  envPassthroughPrefixes:
+    - ANTHROPIC_
+    - OPENAI_
+    - CLAUDE_
+    - CODEX_
+
+github:
+  enabled: true
+  repository: owner/name
+  pollSeconds: 60
+  # Filter issue authors and comment authors by GitHub login. An empty list
+  # disables this filter. GitHub reports carry inferred authority.
+  allowed: []
+  ignoreLabels: [wontfix, duplicate, invalid]
+  baselineOnFirstRun: true
+  maxOpenIssues: 50
+  triageOpenIssues: false
+  # M2 write credentials. Leave appId/installationId at 0 and writeMode: off for M1.
+  appId: 0
+  installationId: 0
+  privateKeyPath: ""
+  apiBase: https://api.github.com
+  botLogin: ""
+  writeMode: off               # off | approved
+  maintainers: []              # GitHub logins allowed to resolve a case
+  # The pull request a finished implementation opens, and the review loop around it. The
+  # switch and the submitter account are the authorization: the pull request is not a pending
+  # action that waits for a maintainer.
+  pullRequest:
+    enabled: false
+    # The account the pull request is opened as. It must differ from every invited reviewer:
+    # GitHub does not accept a review request from the author of a pull request.
+    submitter: ""
+    # The name of the environment variable that holds the submitter's GitHub API token. This is
+    # the name, not the token. GitHub takes the pull request author from the credential the API
+    # call is made with, so a token of the submitter's own is what makes the pull request the
+    # submitter's. Leave it empty to use the GitHub App installation token: then the pull
+    # request is the App bot's, `submitter` has to be `botLogin`, and the installation needs
+    # `pull_requests: write`.
+    # pc-mate also uses this credential to poll PR metadata, reviews and inline comments.
+    # When set, this environment variable must hold a non-empty value at startup.
+    submitterTokenEnv: ""
+    # GitHub logins to invite, for example [alice, bob]. An empty list skips
+    # invitations. pc-mate checks feedback from people outside this list in a
+    # read-only worktree before it can trigger another implementation round.
+    # Each PR has three community-verification attempts, including failures.
+    reviewers: []
+    # Maximum total implementation rounds, including the initial run.
+    maxReviewRounds: 3
+    # Review poll interval in seconds. The supervisor waits up to 24 hours for a decision.
+    reviewPollSeconds: 300
+
+feishu:
+  enabled: false
+  cli: lark-cli
+  chats:
+    - chatId: oc_xxxxxxxxxxxxxxxx
+      name: community
+  directMessages: true
+  botId: ""
+  appId: ""
+  botName: ""                # bot display name; used only when the event source drops `mentions`,
+                             # and only for an exact `@<botName>` mention
+  # Filter Feishu senders by open_id. Populate this list to limit response mode
+  # to those users. An empty list disables this filter and triage.allowCommunity
+  # governs eligible unlisted traffic. A listed sender who addresses the bot
+  # can make an explicit request.
+  allowed: []
+  # Who may resolve a case or approve a public write. With a non-empty allowed
+  # list, include maintainers there so their commands can reach the bot.
+  maintainers: []              # Feishu open_id values allowed to resolve or approve
+  # M2 uses this private chat for approval requests. It carries the exact write text and the
+  # approval token, so it must not be a public community group. Commands in this chat are accepted
+  # without an @ mention.
+  approvalChat: ""
+
+powercontext:
+  enabled: false
+  baseUrl: http://127.0.0.1:8000
+  scopeId: ""                  # a public, read-only Scope
+  tokenEnv: POWERCONTEXT_TOKEN # a Principal with scope.read only
+  # pc-mate's own memory: lessons are written with /v1/memory/remember and read with
+  # /v1/memory/search. Empty values reuse scopeId / tokenEnv; that Principal then needs
+  # scope.contribute on the memory Scope.
+  memoryScopeId: ""
+  memoryTokenEnv: ""
+  maxBytes: 8000
+  includeCode: false
+  includeDocuments: true  # set false for a Server without the knowledge-base plugin
+  timeoutSeconds: 30
+
+triage:
+  # The operator's brake: false stops the model call and everything it leads to (labels, replies,
+  # queued actions). Typed confirmations and approvals still work, because they are commands.
+  enabled: true
+  mode: observe              # observe | response | auto
+  # The intents the classifier may answer with. The vocabulary is configuration: an operator adds
+  # an intent here and the prompt offers it, without a code change. An intent this build cannot
+  # act on yet is answered like `other`, so a new entry is safe to add before the code that
+  # handles it exists. `other` is required: it is the answer for noise.
+  intents:
+    - name: bug_report
+      description: broken behavior, crash, regression, wrong output, error log, or an unexpected edge case in this project
+    - name: feature_request
+      description: a new capability, enhancement, configuration option, integration, or ergonomics improvement
+    - name: question
+      description: a general usage, setup, configuration, or documentation question that should be answered from the repository and official materials
+    - name: other
+      description: chatter, praise, off-topic remarks, spam, or noise
+  # Kept so an existing configuration file still loads. The supervisor no longer queues a
+  # label, so this switch has no effect.
+  autoLabel: false
+  allowCommunity: true
+  # Caps the analysis text in a reply. Approval text is sent separately to approvalChat and is
+  # never part of the public reply.
+  maxReplyChars: 4000
+  guidelines: ""
+  websiteUrls:
+    - https://powercontext.oceanbase.io/
+  websiteRefreshHours: 24
+  websiteMaxChars: 20000
+  keynotesSummaryEntries: 20 # operational-memory entries the prompts read (PowerContext or fallback)
+
+# Kept so an existing configuration file still loads. The supervisor replaced the proposal
+# stage: the work item's read-only stage answers in prose, and `operator.enabled` decides whether
+# the write stage runs. This switch no longer has an effect.
+proposal:
+  enabled: true
+
+# The code-execution stage. An accepted bug/feature runs the agent with write access inside its own
+# Git worktree under `stateDir/work/<case>`; the shared checkout stays read-only. The controller
+# commits the result. This stage is reached by a request that named the agent, and by an inferred
+# request in `triage.mode: auto`.
+operator:
+  enabled: true
+  branchPrefix: pc-mate/
+  # The most implementation runs that may execute at the same time. Further queued work waits
+  # in FIFO order. Must be at least 1.
+  maxConcurrentRuns: 1
+  # When true the branch is pushed to `git.remote` before its worktree and local branch are
+  # removed. The order is fixed: the patch is saved first, then the branch is pushed, then the
+  # worktree is removed, then the local branch is deleted. A push that fails leaves the worktree
+  # and the branch in place, so nothing is lost.
+  push: true
+
+# The supervisor: the loop that turns a message into work and work into an answer. When disabled,
+# nothing is assessed on its own.
+supervisor:
+  enabled: true
+  # The quiet period, in seconds, before one thread's queued messages are assessed together.
+  # Consecutive messages about one problem are one problem; a longer window reads better and
+  # answers slower.
+  batchWindowSeconds: 45
+  # The most assessments that may run at the same time. Must be at least 1.
+  maxConcurrentAssessments: 1
+
+keynotes:
+  # Offline fallback only. When powercontext.enabled is true, memory is read from and
+  # written to PowerContext and this file is not used.
+  enabled: true
+  file: keynotes.md
+  maxLines: 220
+  pruneIntervalDays: 7
+  staleDays: 90
+  promoteThreshold: 3
+  # Written only by a manual `keynotes prune`; the scheduled prune keeps candidates in keynotes.md.
+  promoteTo: AGENTS.md
+  recordAfterImplementation: true
+
+git:
+  remote: origin
+  # The commit a case worktree branches from. `null` uses the checkout's current HEAD; a named
+  # branch uses that local ref as it is now, without fetching.
+  baseBranch: null

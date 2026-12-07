@@ -1312,7 +1312,20 @@ class ScopedContextApplication:
                 )
         result = await self._prepared_result(request, build, binding_identity, evidence)
         if self._runtime._offer_recall_tokens is not None:
-            self._runtime._offer_recall_tokens(self.scope_id, build, self._runtime._clock().astimezone(UTC).date())
+            try:
+                self._runtime._offer_recall_tokens(self.scope_id, build, self._runtime._clock().astimezone(UTC).date())
+            except Exception as error:
+                log_safely(
+                    logger,
+                    logging.WARNING,
+                    "Recall token record could not be queued",
+                    extra={
+                        "event": "statistics.recall_tokens.failed",
+                        "outcome": "failure",
+                        "unit": "statistics",
+                        "exception_type": type(error).__name__,
+                    },
+                )
         return result
 
     async def _prepared_result(
@@ -3439,6 +3452,10 @@ class RemoteSkillApplication:
             raise _RuntimeStateError("remote-skill-distribution")
         return service
 
+    async def authenticate_target(self, credential: str, /) -> None:
+        async with self._runtime._operation():
+            await self._service().authenticate_target(credential)
+
     async def list_targets(
         self,
         scope_id: str,
@@ -3936,7 +3953,7 @@ class ScopedReviewApplication:
                     )
                 else:
                     versions = await self._runtime._review(self.scope_id).history_summary(
-                        request.candidate_id,
+                        candidate,
                         connection=connection,
                     )
             return candidate, versions
@@ -4415,6 +4432,7 @@ class BuiltinRuntime:
         *,
         provider: PowerContextProvider[BuiltinSources, BuiltinArtifacts, BuiltinTriggers],
         capabilities: RuntimeCapabilities,
+        source_processing_families: tuple[str, ...] | None = None,
         primary_database: AsyncDatabase | None = None,
         owner_write_transactions: bool = False,
         handoff_committer: Callable[..., Awaitable[Handoff]] | None = None,
@@ -4495,6 +4513,7 @@ class BuiltinRuntime:
         self._owner_write_transactions = owner_write_transactions
         self._handoff_committer = handoff_committer
         self._capabilities = capabilities
+        self._source_processing_families = source_processing_families
         self._extraction_diagnostics = extraction_diagnostics
         self._review_service = review_service
         self._catalog_change_service = catalog_change_service
@@ -4647,6 +4666,8 @@ class BuiltinRuntime:
                         statistics,
                         self._clock(),
                         self._records(),
+                        source_processing_families=self._source_processing_families,
+                        supervisors=self.artifact_processing_supervisor,
                     )
 
     async def __aexit__(self, exc_type: object, exc_value: object, traceback: object) -> None:
@@ -4722,6 +4743,19 @@ class BuiltinRuntime:
     ) -> None:
         """Bind a trusted Server adapter's current authorization policy."""
 
+        from powercontext.builtin.runtime.relational import RelationalContexts
+
+        if isinstance(self._provider, RelationalContexts):
+            # Existing worker specs (including in-flight workers) cannot adopt a new authorization policy.
+            if (
+                self.artifact_processing_supervisor is not None
+                and self._provider.unsecured_experience_worker_auto_approval
+            ):
+                message = "Reopen the runtime with Experience worker security before binding enforced access."
+                raise ValueError(message)
+            if self._provider.approval_security is None:
+                self._provider.experience_auto_approve_scopes = ()
+                self._provider.skill_auto_approve_scopes = ()
         self._review_action_authorizer = review_action
         self._catalog_action_authorizer = catalog_action
         self._review_evidence_authorizer = review

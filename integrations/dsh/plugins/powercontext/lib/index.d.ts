@@ -16,6 +16,26 @@
 
 import { Context } from "@deepseek-ai/cordis";
 
+//#region src/gateway-route.d.ts
+
+interface GatewayRouteConfig {
+  /** Gateway API root, for example `http://127.0.0.1:8787/gateway/v1`. */
+  baseUrl: string;
+  api?: 'openai-responses' | 'openai-completions';
+  /** Name of the credential DSH sends as the bearer token; never the key itself. Omit for a gateway without a key. */
+  apiKeyEnv?: string;
+  /**
+   * Models the route offers. A model without limits gets DSH's generic defaults, which can exceed what the model
+   * accepts, so give `maxTokens` and `contextWindow` for models whose limits are known.
+   */
+  models: ReadonlyArray<GatewayModel>;
+}
+interface GatewayModel {
+  id: string;
+  contextWindow?: number;
+  maxTokens?: number;
+}
+//#endregion
 //#region src/config.d.ts
 interface PluginConfig {
   contextAssembly?: Record<string, unknown>;
@@ -26,6 +46,8 @@ interface PluginConfig {
   timeoutMs?: number;
   requestTimeoutMs?: number;
   maxBytes?: number;
+  /** Prepare and inject context before each model step; turn off when a gateway does this. */
+  promptRecall?: boolean;
   capturePrompts?: boolean;
   flushOnCapture?: boolean;
   flushMaxCalls?: number;
@@ -33,6 +55,8 @@ interface PluginConfig {
   ownerLocal?: boolean;
   updateChannel?: 'stable' | 'preview';
   updateHold?: boolean;
+  /** Offer the PowerContext gateway as a model route; its sessions leave recall, capture and tools to the gateway. */
+  gateway?: GatewayRouteConfig;
 }
 //#endregion
 //#region src/trace-context.d.ts

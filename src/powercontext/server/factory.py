@@ -54,6 +54,7 @@ from powercontext.builtin.authz.owner_recovery import (
     owner_write_access,
 )
 from powercontext.builtin.authz.repository import RelationalAccessRepository
+from powercontext.builtin.authz.worker import WorkerSecurity
 from powercontext.builtin.dream.generation import DreamGenerator
 from powercontext.builtin.inference import EmbeddingModel
 from powercontext.builtin.persistence.records import RelationalRecordService
@@ -86,7 +87,12 @@ from powercontext.http import (
 )
 from powercontext.paths import powercontext_data_dir
 from powercontext.server.access import HttpAccessLogMiddleware
-from powercontext.server.app import _bind_evidence_access, access_readiness_checks, create_app
+from powercontext.server.app import (
+    _authenticate_remote_skill_request,
+    _bind_evidence_access,
+    access_readiness_checks,
+    create_app,
+)
 from powercontext.server.authentication import (
     AuthenticationProvider,
     MultiBearerAuthenticationProvider,
@@ -299,6 +305,16 @@ def create_server_app(  # noqa: C901
                     provider_observer=None if metrics is None else metrics.observe_provider,
                     worker_provider_observer=None if metrics is None else metrics.observe_worker_provider,
                     processing_observer=None if metrics is None else metrics.observe_processing,
+                    auto_approval_security=WorkerSecurity(
+                        active_access_control,
+                        _scheduled_principal(
+                            resolved, legacy_static_principal=static_principal if legacy_static_admin else None
+                        ),
+                    )
+                    if active_access_control is not None
+                    and resolved.access.mode == "enforced"
+                    and (config.runtime.experience_auto_approve_scopes or config.runtime.skill_auto_approve_scopes)
+                    else None,
                     worker_security=worker_security,
                     worker_initializer=logging_bootstrap,
                     worker_entrypoint_wrapper=WorkerTracing(
@@ -368,6 +384,8 @@ def create_server_app(  # noqa: C901
                     storage_root=powercontext_data_dir() / "plugins",
                     snapshot_root=powercontext_data_dir() / "plugin-versions",
                     rescan_seconds=resolved.plugins_rescan_seconds,
+                    tag_max_per_artifact=resolved.runtime.tag_max_per_artifact,
+                    tag_max_query_labels=resolved.runtime.tag_max_query_labels,
                     # Host processes authorize callers in every role that serves requests.
                     host_security_builder=lambda: build_host_security(
                         resolved,
@@ -402,7 +420,14 @@ def create_server_app(  # noqa: C901
             app.state.access_control = active_access_control
             app.state.authentication_provider = configured_authentication
             readiness_probe.set_access_checks(_state_access_checks(app))
-            capabilities = await _server_capabilities(runtime)
+            capabilities = await _server_capabilities(
+                runtime,
+                # Advertise target resolution only when a bound deployment can
+                # actually exist: access control is enforced and Core-side
+                # target profiles are configured. Gateways key their startup
+                # posture off this token (pure additive, no OpenAPI change).
+                target_binding=(resolved.access.mode == "enforced" and bool(runtime.inference_protection.targets)),
+            )
 
             def current_capabilities() -> Capabilities:
                 extraction = runtime.extraction_status()
@@ -453,17 +478,18 @@ def create_server_app(  # noqa: C901
             HttpRequestBodyLimitMiddleware,
             max_request_body_bytes=resolved.http.max_request_body_bytes,
             plugin_api_max_body_bytes=resolved.plugin_api_max_body_bytes,
+            dashboard_enabled=resolved.dashboard.enabled,
         ),
     )
-    if configured_authentication is not None:
-        configured_middleware.insert(
-            0,
-            Middleware(
-                AuthenticationMiddleware,
-                provider=configured_authentication,
-                dashboard_enabled=resolved.dashboard.enabled,
-            ),
-        )
+    configured_middleware.insert(
+        0,
+        Middleware(
+            AuthenticationMiddleware,
+            provider=configured_authentication,
+            dashboard_enabled=resolved.dashboard.enabled,
+            authenticate_remote_skill=_authenticate_remote_skill_request,
+        ),
+    )
 
     app = create_app(
         lifespan=lifespan,
@@ -476,7 +502,9 @@ def create_server_app(  # noqa: C901
         access_mode=resolved.access.mode,
         authentication_provider=configured_authentication,
         allow_insecure_remote_http=resolved.allow_insecure_http,
+        tag_limits=resolved.runtime.tag_limits,
     )
+    app.state.source_content_max_chars = resolved.source_content_max_chars
     # Admission must see the outward send; only non-buffering instrumentation
     # wraps it so early rejections retain the same correlation and observations.
     app.add_middleware(HttpAdmissionMiddleware, max_concurrent_requests=resolved.http.max_concurrent_requests)
@@ -618,7 +646,7 @@ def _scheduled_profile_runner(settings, access, *, enabled, legacy_static_princi
 
         async def on_commit(connection, artifact, candidate):
             bound = owner_write_access(access, connection)
-            if artifact is not None and await access.for_read(connection).artifact_owner(resource) is None:
+            if artifact is not None and await bound.artifact_owner(resource) is None:
                 await bound.establish_artifact_owner(
                     resource,
                     principal,
@@ -802,7 +830,11 @@ def _log_insecure_remote_http_warning() -> None:
     )
 
 
-async def _server_capabilities(runtime: BuiltinRuntime) -> Capabilities:
+async def _server_capabilities(
+    runtime: BuiltinRuntime,
+    *,
+    target_binding: bool,
+) -> Capabilities:
     capabilities = await runtime.capabilities()
     return Capabilities(
         source_types=[CONTENT_SOURCE_NAME],
@@ -833,7 +865,10 @@ async def _server_capabilities(runtime: BuiltinRuntime) -> Capabilities:
         search_modes=[MemorySearchMode(mode) for mode in capabilities.memory_search_modes],
         context_versions=[PreparedContextSchema(version) for version in capabilities.context_versions],
         context_protection=ContextProtectionCapabilities.model_validate({
-            "check_versions": ["powercontext.context-check.v1"],
+            "check_versions": [
+                "powercontext.context-check.v1",
+                *(["powercontext.context-target.v1"] if target_binding else []),
+            ],
             "payload_versions": ["powercontext.model-json-payload.v1"],
             "reuse_versions": list(capabilities.context_reuse_versions),
             "reuse_families": list(capabilities.context_reuse_families),

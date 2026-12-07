@@ -15,7 +15,7 @@ The design follows [RFC #1771](https://github.com/oceanbase/powercontext/pull/17
 `powercontext server db-migrate status/plan/apply/verify` default to `--bundle server` and use the configured persistent SQLite, embedded seekDB, or OceanBase MySQL database. Explicit environment files are authoritative; arbitrary bundle paths are not accepted.
 
 The full Server framework uses two normalization checkpoints before its shared migration chain for the PowerContext
-1.6.0 target (stored compatibility IDs shown below):
+1.6.1 target (stored compatibility IDs shown below):
 
 - **1.3.0:** `s1300 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0`.
 - **1.4.0:** `r1400 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0` through a separate frozen source bridge.
@@ -126,7 +126,7 @@ identity value and explicitly rotating a stopped clone's identity retain their e
 
 Vector maintenance requires the exact historical embedding profile: profile ID, model, dimension, distance and normalization. For existing Atomic data it preserves historical embeddings and Topic retrieval shape without calling an embedding provider; older Memory conversion regenerates Atomic embeddings as described above. The registered SQLite transition adds and backfills Atomic Memory's vec0 helper and transactional triggers; native backends retain the registered vector columns and HNSW parameters. `pc_server_storage_profile` stores the complete embedding configuration, not another revision or recovery journal. Generic storage readers validate this declaration, and Server startup uses the configured or injected model's actual profile. Missing managed helpers and profile changes are rejected before startup repair or writes.
 
-Empty persistent SQLite/seekDB Server storage with vectors initializes through the selected profile of the same chain. Existing unmanaged storage requires explicit maintenance, state-based normalization and verification of the registered checkpoint requirements. Changing configuration cannot bypass admission, enable vectors on no-vector managed storage, or implicitly add vector/Code objects. Enabling embedded Code on an already managed database without its tables requires a separately registered configuration transition; startup and the standalone Code CLI reject it. The catalog retains twelve combinations of the 1.3.0 source, three backends, vectors enabled or disabled, and Code enabled or disabled. Embedded seekDB requires pylibseekdb 1.4.0.post2 or newer with the recovered-transaction lock fix. Automatic CI and publication require all twelve configurations, including both embedded seekDB Code configurations; none are waived. Main workflow dispatch with `upgrade_selection=seekdb-code` runs a diagnostic subset and cannot authorize publication. The 1.4.0 bridge remains registered but is outside CI upgrade acceptance; passing this gate does not certify that path. Code cases build an index with each installed source release, preserve its cache files and embedded graph rows, and query the original fingerprint and symbols after the upgrade. Vector cases preserve nonempty historical Atomic and Topic embeddings, verify semantic reads and new writes through the installed target, reject profile drift, and compare fresh/upgraded storage. SQLite also tests missing-helper rejection and backup restoration. A successful no-vector case does not establish vector support; each configuration needs passing evidence for the actual target artifact before upgrade support can be claimed.
+Empty persistent SQLite/seekDB Server storage with vectors initializes through the selected profile of the same chain. Existing unmanaged storage requires explicit maintenance, state-based normalization and verification of the registered checkpoint requirements. Changing configuration cannot bypass admission, enable vectors on no-vector managed storage, or implicitly add vector/Code objects. Enabling embedded Code on an already managed database without its tables requires a separately registered configuration transition; startup and the standalone Code CLI reject it. The catalog retains twelve combinations of the 1.3.0 source, three backends, vectors enabled or disabled, and Code enabled or disabled. Embedded seekDB requires exactly `pylibseekdb==1.4.0.post2`, which includes the recovered-transaction lock fix. Automatic CI and publication require all twelve configurations, including both embedded seekDB Code configurations; none are waived. Main workflow dispatch with `upgrade_selection=seekdb-code` runs a diagnostic subset and cannot authorize publication. The 1.4.0 bridge remains registered but is outside CI upgrade acceptance; passing this gate does not certify that path. Code cases build an index with each installed source release, preserve its cache files and embedded graph rows, and query the original fingerprint and symbols after the upgrade. Vector cases preserve nonempty historical Atomic and Topic embeddings, verify semantic reads and new writes through the installed target, reject profile drift, and compare fresh/upgraded storage. SQLite also tests missing-helper rejection and backup restoration. A successful no-vector case does not establish vector support; each configuration needs passing evidence for the actual target artifact before upgrade support can be claimed.
 
 `--bundle artifacts` retains the partial Artifact prototype chain starting at `p0001`; `--bundle topic-memory-recovery` covers only registered Topic recovery layouts. Both report `server_ready=false`. Neither establishes full Server readiness, and their revisions cannot be stamped as full Server revisions.
 
@@ -149,7 +149,7 @@ read-only no-op. See [Migrate to Atomic Memory](atomic-memory-migration.md).
 
 ## Migration names and software versions
 
-The target release is **PowerContext 1.6.0**. Schema changes for the next release accumulate
+The target release is **PowerContext 1.6.1**. Schema changes for the next release accumulate
 in the shared unpublished revision `000`. A release PR freezes that draft as `v<major>_<minor>_<patch>`;
 there is no PR number or step suffix. Execution follows `down_revision`, not name sorting.
 Without a schema change, a release keeps the previous database head and adds no revision.
@@ -503,6 +503,13 @@ OceanBase maintenance must be able to read the tenant ID, cluster ID, and tenant
 `effective_tenant_id()`, `oceanbase.GV$OB_PARAMETERS`, and `oceanbase.DBA_OB_TENANTS`. Unavailable permissions or incomplete
 identity return `target_identity_unavailable`; a proxy hostname is not used as a substitute database identity.
 
+### Embedded seekdb storage format
+
+When replaying historical DDL, new tables and indexes use the engine defaults for physical storage and the default SPACE full-text configuration.
+The native migration checks still verify tokenization, index definitions and vector parameters. Embedded seekdb 1.4.0 and 1.4.1 use different
+on-disk formats. To move an existing database between them, export it with the matching engine
+and restore it into a fresh directory with the target engine. For a new deployment, start with an empty directory.
+
 ### Standalone seekdb server
 
 A standalone seekdb server is not a new storage kind. It connects through the existing `oceanbase` kind with a
@@ -622,7 +629,7 @@ the additional explicit DBA declaration; PC never invents it when showing the pl
 
 ## Native SeekDB restart and recovery acceptance
 
-The embedded engine must use `pylibseekdb>=1.4.0.post2,<2`. The native transaction recovery fix is supplied by
+The embedded engine must use `pylibseekdb==1.4.0.post2`. The native transaction recovery fix is supplied by
 that dependency. The migration checks retain `SHOW TRIGGERS` and release the last client between operations.
 Run the following from the repository root, separately under Python 3.11 and Python 3.14:
 

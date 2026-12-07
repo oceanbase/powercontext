@@ -17,7 +17,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import tempfile
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Literal
 
@@ -66,12 +66,14 @@ from powercontext.builtin.runtime import (
     PrepareContextRequest,
     PreparedContext,
     ProposeExperienceRequest,
+    RuntimeCapabilities,
     RuntimeConfig,
     StatisticsPeriod,
     open_builtin_runtime,
 )
 from powercontext.builtin.runtime.prepared_context import PreparedContextBuild, PreparedContextBuilder
 from powercontext.builtin.runtime.recall import RecallTokenRecorder, RelationalRecallTokenEstimator
+from powercontext.builtin.runtime.relational import RelationalContexts
 from powercontext.builtin.scope import ScopeDraft, ScopeSelection
 from powercontext.builtin.statistics import MAX_RECURRENCE_TOP_REVISIONS, RecallTokenMeasurement
 from powercontext.sources import SourceRef
@@ -269,6 +271,110 @@ def test_prepare_returns_before_recall_accounting_and_drains_at_boundary(
         assert result.recall.totals.recalled_tokens == estimator.estimate(prepared.content)
 
     asyncio.run(scenario())
+
+
+def test_delayed_recall_accounting_preserves_scope_retention_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+    original = RelationalContexts.estimate_recall_tokens
+
+    async def scenario() -> None:
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def paused_estimate(self, scope_id, build):
+            started.set()
+            await release.wait()
+            return await original(self, scope_id, build)
+
+        monkeypatch.setattr(RelationalContexts, "estimate_recall_tokens", paused_estimate)
+        config = BuiltinConfig(
+            database=SQLiteConfig(),
+            runtime=RuntimeConfig(scope_cache_size=1, recall_token_flush_timeout_seconds=5),
+        )
+        async with open_builtin_runtime(config, dispatch_processing=False) as runtime:
+            contexts = runtime._provider
+            assert isinstance(contexts, RelationalContexts)
+            try:
+                for index in range(12):
+                    scope_id = await _create_scope(runtime, f"recall-retention-{index}")
+                    await runtime.context.for_scope(scope_id).prepare(PrepareContextRequest(query="anything"))
+                    if index == 0:
+                        await asyncio.wait_for(started.wait(), timeout=5)
+            finally:
+                release.set()
+            await contexts.recall_accounting.flush()
+            async with contexts.database.transaction() as connection:
+                preparations = (await connection.execute(select(RECALL_TOKEN_DAILY_TABLE.c.preparations))).scalars()
+                assert sum(preparations) == 12
+            assert len(contexts._scope_states) <= config.runtime.scope_cache_size
+            await runtime.close()
+            assert not contexts._scope_states
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("error_type", [RuntimeError, asyncio.CancelledError])
+def test_prepare_isolates_accounting_failure_but_preserves_cancellation(
+    caplog: pytest.LogCaptureFixture, error_type: type[BaseException]
+) -> None:
+    offered: list[PreparedContext] = []
+    private_message = "private accounting payload"
+
+    def failed_offer(_scope_id: str, build: PreparedContextBuild, _usage_date: date) -> None:
+        offered.append(build.context)
+        raise error_type(private_message)
+
+    async def scenario() -> None:
+        async with open_builtin_runtime(BuiltinConfig(database=SQLiteConfig()), dispatch_processing=False) as owner:
+            scope_id = await _create_scope(owner, "accounting-failure-isolation")
+            captured = await owner.sources.for_scope(scope_id).capture(
+                CaptureSource(source_id="contract-check", content="The contract checks passed.", metadata={})
+            )
+            candidate = await owner.experience.for_scope(scope_id).propose(
+                ProposeExperienceRequest(
+                    proposal=ExperienceContent(
+                        situation="A contract changed.",
+                        action="Run the contract checks.",
+                        outcome="The contract checks passed.",
+                        lesson="Keep accounting failures separate from prepared context.",
+                    ),
+                    sources=(captured.source_ref,),
+                )
+            )
+            await owner.review.for_scope(scope_id).approve(
+                ApproveCandidateRequest(candidate_id=candidate.candidate_id, expected_version=candidate.version)
+            )
+            contexts = owner._provider
+            assert isinstance(contexts, RelationalContexts)
+            async with BuiltinRuntime(
+                provider=contexts,
+                primary_database=contexts.database,
+                capabilities=RuntimeCapabilities(memory_extraction=False, memory_search_modes=()),
+                scope_application=contexts.scopes,
+                experience_recall=contexts.search_experience_outcome,
+                offer_recall_tokens=failed_offer,
+            ) as runtime:
+                request = PrepareContextRequest(query="contract")
+                if error_type is asyncio.CancelledError:
+                    with pytest.raises(asyncio.CancelledError):
+                        await runtime.context.for_scope(scope_id).prepare(request)
+                else:
+                    prepared = await runtime.context.for_scope(scope_id).prepare(request)
+                    assert isinstance(prepared, PreparedContext)
+                    assert prepared == offered[0]
+                    assert prepared.status == "ready"
+                    assert prepared.content is not None and "Keep accounting failures separate" in prepared.content
+
+    with caplog.at_level(logging.WARNING, logger="powercontext.builtin.runtime.application"):
+        asyncio.run(scenario())
+    if error_type is RuntimeError:
+        failures = [
+            record for record in caplog.records if getattr(record, "event", None) == "statistics.recall_tokens.failed"
+        ]
+        assert failures
+        assert all(
+            getattr(record, "exception_type", None) == "RuntimeError" and record.exc_info is None for record in failures
+        )
+        assert private_message not in caplog.text
 
 
 def test_recall_accounting_shutdown_returns_within_bounded_budget_when_consumer_stalls(

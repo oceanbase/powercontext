@@ -503,22 +503,26 @@ export function registerTools(pi: ExtensionAPI, runtime: PluginRuntime): void {
     mutates: true,
   })
 
-  registerOperationTool(pi, runtime, {
-    name: 'pc_prepare_context',
-    label: 'PowerContext Prepare Context',
-    description:
-      'Retrieve bounded, query-specific PowerContext when additional assembled context is needed. ' +
-      'Automatic recall already attempts this on supported lifecycle events; do not repeat it routinely ' +
-      'or to satisfy an explicit save. A returned context value is not proof of host injection. Empty ' +
-      'context is normal; use only the evidence actually returned.',
-    parameters: Type.Object({ query: Type.String({ description: 'Question to retrieve context for.' }) }),
-    operationId: 'prepare_context',
-    payload: (params) => ({
-      query: params.query,
-      max_bytes: runtime.config.maxBytes,
-      ...(runtime.config.contextAssembly !== undefined ? { assembly: runtime.config.contextAssembly } : {}),
-    }),
-  })
+  // With recall off, the gateway injects context for each turn and replaces a prepare result in the session history
+  // with a placeholder, so offer the tool only with recall.
+  if (runtime.config.promptRecall) {
+    registerOperationTool(pi, runtime, {
+      name: 'pc_prepare_context',
+      label: 'PowerContext Prepare Context',
+      description:
+        'Retrieve bounded, query-specific PowerContext when additional assembled context is needed. ' +
+        'Automatic recall already attempts this on supported lifecycle events; do not repeat it routinely ' +
+        'or to satisfy an explicit save. A returned context value is not proof of host injection. Empty ' +
+        'context is normal; use only the evidence actually returned.',
+      parameters: Type.Object({ query: Type.String({ description: 'Question to retrieve context for.' }) }),
+      operationId: 'prepare_context',
+      payload: (params) => ({
+        query: params.query,
+        max_bytes: runtime.config.maxBytes,
+        ...(runtime.config.contextAssembly !== undefined ? { assembly: runtime.config.contextAssembly } : {}),
+      }),
+    })
+  }
 
   registerOperationTool(pi, runtime, {
     name: 'pc_capture_source',
@@ -747,9 +751,8 @@ export function registerTools(pi: ExtensionAPI, runtime: PluginRuntime): void {
     label: 'PowerContext Experience Generate',
     description:
       'Generate an Experience candidate from exact Source and Artifact evidence when the user requests ' +
-      'candidate generation. The result remains pending human review; generation does not approve, ' +
-      'publish, install, or activate it. Preserve exact returned references and report the returned ' +
-      'status. Do not use this as a routine Memory write.',
+      'candidate generation. The Scope policy can approve a new Experience. Preserve exact references and report ' +
+      'the returned status. Do not use this as a routine Memory write.',
     parameters: EXPERIENCE_GENERATION,
     operationId: 'generate_experience',
     payload: (params) => {
@@ -770,9 +773,8 @@ export function registerTools(pi: ExtensionAPI, runtime: PluginRuntime): void {
     label: 'PowerContext Skill Generate',
     description:
       'Generate a Skill candidate from exact evidence when the user requests candidate generation. ' +
-      'The result remains pending human review; generation does not approve, publish, install, or ' +
-      'activate the Skill. Preserve exact returned references and report the returned status. Review ' +
-      'decisions remain outside the Pi tool surface.',
+      'The Scope policy can approve a new Skill derived from Experience. Report the returned status. ' +
+      'Installation and execution require explicit host actions. Review decisions remain outside the Pi tool surface.',
     parameters: SKILL_GENERATION,
     operationId: 'generate_skill',
     payload: (params) => {

@@ -836,6 +836,7 @@ name = "pc-gateway-core"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "bytes",
  "getrandom 0.4.3",
  "hyper",
@@ -849,6 +850,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "url",
 ]
 
 [[package]]

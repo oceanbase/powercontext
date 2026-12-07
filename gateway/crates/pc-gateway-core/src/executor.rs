@@ -14,25 +14,20 @@
 
 //! 执行器核心：一次托管调用的状态机。
 //!
-//! ```text
-//! 宿主完整输入 ─► [快照原始请求] ─► enrich ─► 渲染 ─► check(before_send)
-//!                   │                                       │
-//!                   │                    ┌── allow + binding + valid_until
-//!                   │                    ▼
-//!                   │            [验有效期] ─► 发送 ─► ┌─ Delivered ─► check(before_release)
-//!                   │                    │             ├─ NotSent ─► [重准入] ─► 重新发送
-//!                   │                    │             └─ Indeterminate ─► 上抛
-//!                   │                    │
-//!                   │              到期→ AdmissionExpired（零发送）
-//!                   │
-//!                   └── 降级时用此原始请求（不含注入）重新渲染
-//! ```
+//! Required mode binds Core approval to each actual destination and final payload.
+//! Compatible mode retains explicitly configured URLs and the host-requested,
+//! non-enforcing-only memory-free degradation path. Uncertain sends never retry.
 
+use crate::disambiguation::{
+    auxiliary_request, parse_decision, references_provider_history, RecallDecision,
+};
 use crate::evidence::CallRecorder;
 use crate::lifecycle::Execution;
-use crate::prefix_store::{PrefixEntry, PrefixStore};
+use crate::prefix_store::{PrefixEntry, PrefixOutput, PrefixStore};
 use crate::replay_cache::{message_anchor, PreparedBlock, ReplayCache, MAX_REPLAY_MS};
 use crate::transcript::turn_transcript;
+use crate::turn::{TurnCounterSnapshot, TurnCounters};
+use crate::turn_message::{is_text_part, last_user_index, text_part};
 
 /// Core 的 before_send 在复用证明的依赖已变化或证明已失效时给出的 withhold 原因。
 const CONTEXT_REFRESH_REQUIRED: &str = "context-refresh-required";
@@ -40,14 +35,14 @@ use crate::{GateClient, GateError};
 use crate::{LifecycleStopReason, ModelSendState, RequestControl};
 use pc_gateway_evidence::EvidenceSink;
 use pc_gateway_evidence::UsageMapping;
-use pc_gateway_protocol::{CanonicalRequest, WireRenderer};
+use pc_gateway_protocol::{turn_kind, CanonicalRequest, Role, WireRenderer};
 use pc_gateway_transport::{
     AdmittedSend, RawResponse, SendIndeterminateReason, SendOutcome, Transport,
 };
 use pc_gateway_types::{
     parse_rfc3339_ms, CaptureContentSource, CaptureContentSourcesRequest, CheckDecision,
     CheckPhase, ContextCheckRequest, ContextCheckResult, ModelJsonPayload, ModelJsonTextLocation,
-    PrepareContextRequest, PreparedContextLocation,
+    PrepareContextRequest, PreparedContextLocation, TurnKind,
 };
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
@@ -55,9 +50,8 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex,
 };
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-/// Gate 不可用时的策略（PR #2199 故障语义）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DegradePolicy {
     #[default]
@@ -70,17 +64,25 @@ pub struct ManagedCall {
     pub scope_id: String,
     pub target_profile: String,
     pub request: CanonicalRequest,
+    pub target_protocol: String,
+    /// Explicitly configured local upstream target. Used as the send destination
+    /// only when the Core verdict predates target binding (no approved endpoint);
+    /// when Core approves an endpoint it wins, and this value is not consulted.
     pub target_url: String,
+    /// A subscription credential may only accompany its own approved destination.
+    pub credential_target: Option<String>,
     pub headers: Vec<(String, String)>,
     pub degrade_policy: DegradePolicy,
     pub inject_context: bool,
     /// 注入时同时请求代码证据（默认关）。
     pub include_code: bool,
-    /// 宿主提供的会话 ID（`X-PowerContext-Conversation-ID`）。只有带它的请求才在会话内重放准备结果。
+    /// 宿主提供的可信会话 ID，用于准备结果重放和沉淀。
     pub conversation_id: Option<String>,
     /// 沉淀时保留本回合的上游请求与响应输出，供 Core 复用前缀缓存抽取记忆（#2413，默认关）。
     pub capture_prefix: bool,
     pub sediment: bool,
+    /// The host marked this request as a non-turn (`X-PowerContext-Turn: internal`).
+    pub internal: bool,
     pub prepared_contexts: Vec<PreparedContextLocation>,
 }
 
@@ -150,6 +152,24 @@ impl ManagedOutcome {
     }
 }
 
+/// 召回策略：用户回合总是准备；复用证明失效后的重试额外放行一次非用户回合的准备。
+struct RecallPolicy {
+    kind: TurnKind,
+    reprepare: bool,
+    rewritten_query: Option<String>,
+}
+
+enum CallPurpose<'a> {
+    Turn { replay_identity: Option<&'a str> },
+    Disambiguation,
+}
+
+impl RecallPolicy {
+    fn allows_prepare(&self) -> bool {
+        self.kind == TurnKind::UserTurn || self.reprepare
+    }
+}
+
 pub struct Executor<G, T> {
     gate: G,
     transport: T,
@@ -162,7 +182,10 @@ pub struct Executor<G, T> {
     source_tokens: usize,
     capture_batch: Option<usize>,
     require_privacy_coverage: bool,
+    require_target_binding: bool,
     prefixes: PrefixStore,
+    turn_counters: TurnCounters,
+    context_disambiguation: bool,
 }
 
 /// One-way admission closure, also usable by a process signal handler. Closing
@@ -189,9 +212,61 @@ impl ModelAdmission {
 /// 单次发送尝试的准入凭证。
 struct Admission {
     binding: String,
+    /// `None` when the Core verdict predates target binding: the send falls back
+    /// to `ManagedCall::target_url` (an explicitly configured local target).
+    target_endpoint: Option<String>,
     /// 截止时间（Unix 毫秒）。解析失败 = 0 = 立即过期（fail-closed，
     /// 不能因无法解析就当作没有截止时间照常发送）。
     valid_until_ms: u64,
+}
+
+impl Admission {
+    /// 首发和确定未发送后的重试，必须采用同一组完整性与目标检查。
+    fn from_allowed(
+        result: &ContextCheckResult,
+        protocol: &str,
+        credential_target: Option<&str>,
+        target_url: &str,
+        require_privacy_coverage: bool,
+        require_target_binding: bool,
+    ) -> Result<Self, ManagedOutcome> {
+        let (binding, valid_until_ms) =
+            validate_allow(result, CheckPhase::BeforeSend, require_privacy_coverage)?;
+        let target_endpoint = match approved_target(result, protocol)? {
+            Some(endpoint) => {
+                // A subscription credential may only accompany its declared
+                // destination, so it is asserted against the Core-approved
+                // endpoint. Plain routes pass no credential target: in `bound`
+                // posture Core is the only destination source.
+                if let Some(credential_target) = credential_target {
+                    let credential_url = reqwest::Url::parse(credential_target).map_err(|_| {
+                        ManagedOutcome::GatePaused("credential_target_mismatch".into())
+                    })?;
+                    if credential_url != endpoint {
+                        return Err(ManagedOutcome::GatePaused(
+                            "credential_target_mismatch".into(),
+                        ));
+                    }
+                }
+                Some(endpoint.to_string())
+            }
+            None => {
+                // Core predates target binding: send only to an explicitly
+                // configured local target. Never to a generic placeholder.
+                if require_target_binding || target_url.is_empty() {
+                    return Err(ManagedOutcome::GatePaused(
+                        "unbound_send_without_local_target".into(),
+                    ));
+                }
+                None
+            }
+        };
+        Ok(Self {
+            binding,
+            target_endpoint,
+            valid_until_ms,
+        })
+    }
 }
 
 impl<G, T> Executor<G, T>
@@ -211,8 +286,18 @@ where
             source_tokens: crate::transcript::MAX_SOURCE_TOKENS,
             capture_batch: Some(128),
             require_privacy_coverage: true,
+            require_target_binding: false,
             prefixes: PrefixStore::default(),
+            turn_counters: TurnCounters::default(),
+            context_disambiguation: false,
         }
+    }
+
+    /// Enforce Core target resolution on initial and retry admission, independently
+    /// of the host's local URL. Required mode never permits degraded sends.
+    pub fn with_target_binding(mut self, required: bool) -> Self {
+        self.require_target_binding = required;
+        self
     }
 
     /// Permanently prevent new model attempts, including retries and degraded sends.
@@ -267,6 +352,7 @@ where
                     .cancel_with(LifecycleStopReason::GatewayShutdown);
                 execution.checkpoint()?;
             }
+            recording.set_target(&send.target_url);
             recording.begin_attempt();
             execution.model_send(ModelSendState::PossiblySent);
             self.transport.send(send)
@@ -302,6 +388,16 @@ where
         self
     }
 
+    /// 进程内累计的回合类型判定与跳过准备次数。
+    pub fn turn_counters(&self) -> TurnCounterSnapshot {
+        self.turn_counters.snapshot()
+    }
+
+    pub fn with_context_disambiguation(mut self, enabled: bool) -> Self {
+        self.context_disambiguation = enabled;
+        self
+    }
+
     pub async fn run<R: WireRenderer>(
         &self,
         control: RequestControl,
@@ -309,21 +405,61 @@ where
         renderer: &R,
         evidence: &dyn EvidenceSink,
     ) -> ManagedOutcome {
+        self.run_with_replay_identity(control, call, renderer, evidence, None)
+            .await
+    }
+
+    /// Use a fallback identity for preparation replay when the host supplies no conversation ID.
+    /// Capture and prefix extraction use the host identity in `call`.
+    pub async fn run_with_replay_identity<R: WireRenderer>(
+        &self,
+        control: RequestControl,
+        call: ManagedCall,
+        renderer: &R,
+        evidence: &dyn EvidenceSink,
+        replay_identity: Option<&str>,
+    ) -> ManagedOutcome {
+        self.run_call(
+            control,
+            call,
+            renderer,
+            evidence,
+            CallPurpose::Turn { replay_identity },
+        )
+        .await
+    }
+
+    async fn run_call<R: WireRenderer>(
+        &self,
+        control: RequestControl,
+        call: ManagedCall,
+        renderer: &R,
+        evidence: &dyn EvidenceSink,
+        purpose: CallPurpose<'_>,
+    ) -> ManagedOutcome {
         let mut recording = CallRecorder::new(
             evidence,
             control.observation(),
             control.cancellation(),
-            &call.target_url,
+            "no-upstream-send",
             match renderer.message_list_key() {
                 "input" => Some(UsageMapping::OpenAiResponses),
                 "messages" => Some(UsageMapping::OpenAiChat),
                 _ => None,
             },
+            call.internal,
         );
         let mut execution = control.start();
         let lifecycle = execution.lifecycle();
         let outcome = match lifecycle
-            .run(self.execute(call, renderer, evidence, &mut execution, &mut recording))
+            .run(self.execute(
+                call,
+                renderer,
+                evidence,
+                &mut execution,
+                &mut recording,
+                purpose,
+            ))
             .await
         {
             Ok(outcome) => outcome,
@@ -344,30 +480,51 @@ where
         evidence: &dyn EvidenceSink,
         execution: &mut Execution,
         recording: &mut CallRecorder<'_>,
+        purpose: CallPurpose<'_>,
     ) -> ManagedOutcome {
         if let Err(stop) = self.attempt_checkpoint(execution) {
             return stop;
         }
         let mut call = call;
-        // P1-3：enrich 之前快照原始请求。降级路径必须用这份（不含注入内容）
-        // 重新渲染，否则 prepare 召回的私密记忆会在未经任何检查的情况下外发。
+        // Preserve the uninjected request for replay, capture and explicitly permitted
+        // compatible-mode degradation. Prepared memory must never enter that fallback.
         let pristine_request = call.request.clone();
+        // 回合类型只由原始请求尾部决定；在重放与准备之前判定一次，供证据、计数与召回决策共用。
+        let kind = turn_kind(&pristine_request, renderer.message_list_key());
+        let (replay_identity, max_attempts) = match purpose {
+            CallPurpose::Turn { replay_identity } => {
+                recording.turn_kind(kind);
+                self.turn_counters.record(kind);
+                tracing::debug!(turn_kind = kind.as_str(), "gateway request turn classified");
+                (replay_identity, self.max_attempts.get())
+            }
+            CallPurpose::Disambiguation => (None, 1),
+        };
 
-        let anchor = call
-            .inject_context
-            .then(|| message_anchor(&pristine_request))
-            .flatten();
+        let conversation = call.conversation_id.clone();
+        let replay = conversation
+            .as_deref()
+            .or(replay_identity)
+            .filter(|_| call.inject_context)
+            .and_then(|id| Some((id, message_anchor(&pristine_request)?)));
         let mut refreshed = false;
-        let (payload, admission) = loop {
+        // Core 使已重放的块失效后，本请求需要重新准备一次；`refreshed` 保证每个请求至多刷新一次。
+        let mut recall = RecallPolicy {
+            kind,
+            reprepare: false,
+            rewritten_query: None,
+        };
+        let (payload, admission, model_payload) = loop {
             if let Err(stop) = execution.checkpoint() {
                 return stop;
             }
             if call.inject_context {
                 self.enrich(
                     &mut call,
-                    anchor,
-                    renderer.message_list_key(),
-                    evidence,
+                    &mut recall,
+                    replay,
+                    renderer,
+                    recording,
                     execution,
                 )
                 .await;
@@ -408,7 +565,7 @@ where
             let check = ContextCheckRequest::BeforeSend {
                 scope_id: call.scope_id.clone(),
                 target_profile: call.target_profile.clone(),
-                payload: model_payload,
+                payload: model_payload.clone(),
                 prepared_contexts: call.prepared_contexts.clone(),
             };
 
@@ -420,51 +577,29 @@ where
                 return stop;
             }
             let admission = match checked {
-                Err(e) => {
-                    // 降级仅适用于 Core「不可用」；Malformed（可达但响应异常）一律暂停。
-                    return match (e, call.degrade_policy) {
-                        (
-                            GateError::GateUnavailable(_),
-                            DegradePolicy::PassthroughWithoutMemory,
-                        ) => {
-                            // P1-3：降级时丢弃已注入的载荷，用 pristine 请求重新渲染。
-                            let mut degraded_call = ManagedCall {
-                                scope_id: call.scope_id.clone(),
-                                target_profile: call.target_profile.clone(),
-                                request: pristine_request.clone(),
-                                target_url: call.target_url.clone(),
-                                headers: call.headers.clone(),
-                                degrade_policy: DegradePolicy::Pause,
-                                inject_context: false,
-                                include_code: false,
-                                capture_prefix: false,
-                                conversation_id: None,
-                                sediment: false,
-                                prepared_contexts: Vec::new(),
-                            };
-                            degraded_call.request.stream = call.request.stream;
-                            self.degraded_send(
-                                &degraded_call,
-                                renderer,
-                                evidence,
-                                execution,
-                                recording,
-                            )
-                            .await
-                        }
-                        (e, _) => ManagedOutcome::GatePaused(classify_gate_error(e)),
-                    };
+                Err(GateError::GateUnavailable(_))
+                    if !self.require_target_binding
+                        && !self.require_privacy_coverage
+                        && !call.target_url.is_empty()
+                        && call.degrade_policy == DegradePolicy::PassthroughWithoutMemory =>
+                {
+                    call.request = pristine_request.clone();
+                    call.prepared_contexts.clear();
+                    return self
+                        .degraded_send(&call, renderer, evidence, execution, recording)
+                        .await;
                 }
+                Err(e) => return ManagedOutcome::GatePaused(classify_gate_error(e)),
                 Ok(result) => match result.decision {
-                    CheckDecision::Allow => match validate_allow(
+                    CheckDecision::Allow => match Admission::from_allowed(
                         &result,
-                        CheckPhase::BeforeSend,
+                        &call.target_protocol,
+                        call.credential_target.as_deref(),
+                        &call.target_url,
                         self.require_privacy_coverage,
+                        self.require_target_binding,
                     ) {
-                        Ok((binding, deadline)) => Admission {
-                            binding,
-                            valid_until_ms: deadline,
-                        },
+                        Ok(admission) => admission,
                         Err(outcome) => return outcome,
                     },
                     CheckDecision::Block => {
@@ -483,9 +618,8 @@ where
                                 .any(|reason| reason == CONTEXT_REFRESH_REQUIRED) =>
                     {
                         refreshed = true;
-                        if let Some((conversation, anchor)) =
-                            call.conversation_id.as_deref().zip(anchor)
-                        {
+                        recall.reprepare = true;
+                        if let Some((conversation, anchor)) = replay {
                             self.replays.forget(&call.scope_id, conversation, anchor);
                         }
                         call.request = pristine_request.clone();
@@ -497,7 +631,7 @@ where
                     }
                 },
             };
-            break (payload, admission);
+            break (payload, admission, model_payload);
         };
 
         // P1-4：发送阶段。每次尝试前验有效期；确定性失败后重新走 check 拿新准入。
@@ -517,7 +651,10 @@ where
                 let send = AdmittedSend {
                     binding: current.binding.clone(),
                     payload: payload.bytes.clone(),
-                    target_url: call.target_url.clone(),
+                    target_url: current
+                        .target_endpoint
+                        .clone()
+                        .unwrap_or_else(|| call.target_url.clone()),
                     headers: call.headers.clone(),
                     stream: call.request.stream,
                 };
@@ -548,7 +685,7 @@ where
                         recording.not_sent(&reason);
                         execution.model_send(ModelSendState::DefinitelyNotSent);
                         evidence.record_not_sent(attempt, &reason.to_string());
-                        if attempt >= self.max_attempts.get() {
+                        if attempt >= max_attempts {
                             return ManagedOutcome::NotSent { attempts: attempt };
                         }
                         if let Err(stop) = self.attempt_checkpoint(execution) {
@@ -558,10 +695,7 @@ where
                         let recheck = ContextCheckRequest::BeforeSend {
                             scope_id: call.scope_id.clone(),
                             target_profile: call.target_profile.clone(),
-                            payload: ModelJsonPayload::new(
-                                content_headers(&call.headers, payload.content_type),
-                                String::from_utf8(payload.bytes.to_vec()).unwrap_or_default(),
-                            ),
+                            payload: model_payload.clone(),
                             prepared_contexts: call.prepared_contexts.clone(),
                         };
                         let checked = self.gate.check(recheck).await;
@@ -570,19 +704,17 @@ where
                         }
                         match checked {
                             Ok(r) if r.decision == CheckDecision::Allow => {
-                                match validate_allow(
+                                current = match Admission::from_allowed(
                                     &r,
-                                    CheckPhase::BeforeSend,
+                                    &call.target_protocol,
+                                    call.credential_target.as_deref(),
+                                    &call.target_url,
                                     self.require_privacy_coverage,
+                                    self.require_target_binding,
                                 ) {
-                                    Ok((binding, deadline)) => {
-                                        current = Admission {
-                                            binding,
-                                            valid_until_ms: deadline,
-                                        };
-                                    }
+                                    Ok(admission) => admission,
                                     Err(outcome) => return outcome,
-                                }
+                                };
                             }
                             Ok(r) if r.decision == CheckDecision::Block => {
                                 return ManagedOutcome::Blocked {
@@ -677,12 +809,12 @@ where
                         }
                         // 同一回合的不同终止记录各自沉淀；工具循环的中间响应不沉淀。
                         // 记录取自注入前的请求，不含准备结果（防止旧记忆被当成新用户证据）。
-                        let transcript = call
-                            .sediment
+                        let transcript = (call.sediment && (200..300).contains(&raw.status))
                             .then(|| {
                                 turn_transcript(
                                     &pristine_request,
                                     &release_body,
+                                    &raw.content_type,
                                     renderer.message_list_key(),
                                     self.source_tokens,
                                 )
@@ -721,6 +853,7 @@ where
                             // 前缀里、不在 Source 里，Core 的抽取指令说明标记内的内容不是证据。
                             let prefix = self.keep_prefix(
                                 &call,
+                                &pristine_request,
                                 &payload.bytes,
                                 &release_body,
                                 renderer.message_list_key(),
@@ -804,7 +937,7 @@ where
                             .cancel(&AdmittedSend {
                                 binding: String::new(),
                                 payload: bytes::Bytes::new(),
-                                target_url: call.target_url.clone(),
+                                target_url: String::new(),
                                 headers: call.headers.clone(),
                                 stream: call.request.stream,
                             })
@@ -824,22 +957,60 @@ where
         self.prefixes.get(handle, scope_id, now_ms())
     }
 
-    /// 保留一个 Responses 回合的终止请求与响应输出，返回要写入 Source 元数据的句柄和前缀规模。只用于可信会话。
+    /// 保留一个回合的终止请求与响应输出，返回要写入 Source 元数据的句柄和前缀规模。只用于可信会话。
     /// 规模取自终止响应的用量：输入部分在抽取时命中缓存，输出部分作为新输入计费，Core 据此判断复用前缀是否比
     /// 普通抽取便宜。
     fn keep_prefix(
         &self,
         call: &ManagedCall,
+        pristine: &CanonicalRequest,
         sent: &bytes::Bytes,
         release_body: &str,
         list_key: &str,
     ) -> Option<Vec<(&'static str, serde_json::Value)>> {
-        if !call.capture_prefix || list_key != "input" {
+        if !call.capture_prefix {
+            return None;
+        }
+        // Core's prefix extractors start at the last wire user message. If
+        // that message is a reminder, use ordinary extraction from the
+        // captured Source, whose boundary is the actual prompt.
+        let prompt = last_user_index(pristine)?;
+        let last_user = pristine
+            .messages
+            .iter()
+            .rposition(|message| message.role == Role::User)?;
+        if prompt != last_user {
             return None;
         }
         let conversation_id = call.conversation_id.clone()?;
         let response: serde_json::Value = serde_json::from_str(release_body).ok()?;
-        let response_output = response.get("output")?.as_array()?.clone();
+        let (response_output, input_field, output_field) = match list_key {
+            "input" => (
+                PrefixOutput::Responses(response.get("output")?.as_array()?.clone()),
+                "input_tokens",
+                "output_tokens",
+            ),
+            "messages" => {
+                // Replay only a single completed text choice as a Chat assistant message.
+                let [choice] = response.get("choices")?.as_array()?.as_slice() else {
+                    return None;
+                };
+                let message = choice.get("message")?;
+                let text = message.get("content")?.as_str()?;
+                if choice.get("finish_reason")?.as_str()? != "stop"
+                    || message.get("role")?.as_str()? != "assistant"
+                    || text.trim().is_empty()
+                {
+                    return None;
+                }
+                (
+                    PrefixOutput::Chat(text.to_owned()),
+                    "prompt_tokens",
+                    "completion_tokens",
+                )
+            }
+            _ => return None,
+        };
         let usage = response.get("usage");
         let tokens = |field: &str| usage.and_then(|u| u.get(field)).and_then(|v| v.as_u64());
         let handle = self.prefixes.add(
@@ -861,38 +1032,86 @@ where
             now_ms(),
         )?;
         let mut fields = vec![("prefix_handle", handle.into())];
-        if let (Some(input), Some(output)) = (tokens("input_tokens"), tokens("output_tokens")) {
+        if let (Some(input), Some(output)) = (tokens(input_field), tokens(output_field)) {
             fields.push(("prefix_input_tokens", input.into()));
             fields.push(("prefix_output_tokens", output.into()));
         }
         Some(fields)
     }
 
-    /// 有可信会话 ID 时：同一消息锚点（工具续写、重试）精确重放已准备的内容与绑定，不再检索；
-    /// 新锚点（新的用户消息）准备一次。没有会话 ID 时每个请求各自准备，不继承任何旧注入。
+    /// 用户回合准备并注入；非用户回合只复用本轮已准备的块，不发起新的查询。
+    /// 有重放会话 ID 时：同一消息锚点（工具续写、重试）精确重放已准备的内容与绑定，不再检索；
+    /// 新锚点（新的用户消息）准备一次。没有重放身份时每个用户回合各自准备，不继承任何旧注入，
+    /// 因此没有重放身份的工具续写既不准备也不注入。
+    /// 复用证明失效后的重试由 `RecallPolicy::reprepare` 放行一次：非用户回合也重新准备，
+    /// 不把可恢复的失效直接交给客户端；调用方保证每个请求至多放行一次。
     /// 准备失败不写入，下一次请求重试，且不阻塞本次请求；空结果同样重放。
-    async fn enrich(
+    async fn enrich<R: WireRenderer>(
         &self,
         call: &mut ManagedCall,
-        anchor: Option<u64>,
-        list_key: &str,
-        evidence: &dyn EvidenceSink,
+        policy: &mut RecallPolicy,
+        replay: Option<(&str, u64)>,
+        renderer: &R,
+        recording: &mut CallRecorder<'_>,
         execution: &Execution,
     ) {
-        let replay = call.conversation_id.clone().zip(anchor);
-        let cached = replay.as_ref().and_then(|(conversation, anchor)| {
+        let cached = replay.and_then(|(conversation, anchor)| {
             self.replays
-                .get(&call.scope_id, conversation, *anchor, now_ms())
+                .get(&call.scope_id, conversation, anchor, now_ms())
         });
+        if cached.is_none() && !policy.allows_prepare() {
+            self.turn_counters.record_skipped_prepare();
+            recording.prepare_skipped();
+            tracing::debug!(
+                turn_kind = policy.kind.as_str(),
+                "skipping prepare for a non-user turn without a replay entry"
+            );
+            return;
+        }
         let prepared = match cached {
             Some(prepared) => prepared,
             None => {
-                let Some((prepared, expires_at)) =
-                    self.prepare_turn(call, evidence, execution).await
-                else {
+                let Some(original) = last_user_text(&call.request) else {
                     return;
                 };
-                match &replay {
+                let decision = if self.context_disambiguation
+                    && !policy.reprepare
+                    && policy.kind == TurnKind::UserTurn
+                    && !call.internal
+                    && !original.trim().is_empty()
+                    && !references_provider_history(&call.request, renderer.message_list_key())
+                {
+                    self.disambiguate(call, renderer, recording.sink(), execution)
+                        .await
+                } else {
+                    None
+                };
+                if execution.checkpoint().is_err() {
+                    return;
+                }
+                let (prepared, expires_at) = match decision {
+                    Some(RecallDecision::Skip) => {
+                        self.turn_counters.record_skipped_prepare();
+                        recording.prepare_skipped();
+                        (None, None)
+                    }
+                    decision => {
+                        if let Some(RecallDecision::Search(query)) = decision {
+                            policy.rewritten_query = Some(query);
+                        }
+                        let query = policy.rewritten_query.clone().unwrap_or(original);
+                        let Some((mut prepared, expires_at)) =
+                            self.prepare_turn(call, query, recording, execution).await
+                        else {
+                            return;
+                        };
+                        if let Some(block) = &mut prepared {
+                            block.rewritten_query = policy.rewritten_query.clone();
+                        }
+                        (prepared, expires_at)
+                    }
+                };
+                match replay {
                     Some((conversation, anchor)) => {
                         let now = now_ms();
                         let expires = expires_at
@@ -902,7 +1121,7 @@ where
                         self.replays.put_if_absent(
                             &call.scope_id,
                             conversation,
-                            *anchor,
+                            anchor,
                             prepared,
                             expires,
                         )
@@ -911,10 +1130,62 @@ where
                 }
             }
         };
-        let Some(PreparedBlock { block, binding }) = prepared else {
+        let Some(PreparedBlock {
+            block,
+            binding,
+            rewritten_query,
+        }) = prepared
+        else {
             return;
         };
-        self.inject(call, &block, &binding, list_key);
+        policy.rewritten_query = rewritten_query;
+        self.inject(call, &block, &binding, renderer.message_list_key());
+    }
+
+    async fn disambiguate<R: WireRenderer>(
+        &self,
+        call: &ManagedCall,
+        renderer: &R,
+        evidence: &dyn EvidenceSink,
+        execution: &Execution,
+    ) -> Option<RecallDecision> {
+        let list_key = renderer.message_list_key();
+        let auxiliary = ManagedCall {
+            scope_id: call.scope_id.clone(),
+            target_profile: call.target_profile.clone(),
+            request: auxiliary_request(&call.request, list_key),
+            target_protocol: call.target_protocol.clone(),
+            target_url: call.target_url.clone(),
+            credential_target: call.credential_target.clone(),
+            headers: call.headers.clone(),
+            degrade_policy: DegradePolicy::Pause,
+            inject_context: false,
+            include_code: false,
+            conversation_id: None,
+            capture_prefix: false,
+            sediment: false,
+            internal: true,
+            prepared_contexts: Vec::new(),
+        };
+        let control = execution
+            .lifecycle()
+            .auxiliary_control(Duration::from_secs(8));
+        // Both calls use the same gate and transport. Box the nested execution
+        // so that an internal call can reuse the pipeline without a recursive future.
+        match Box::pin(self.run_call(
+            control,
+            auxiliary,
+            renderer,
+            evidence,
+            CallPurpose::Disambiguation,
+        ))
+        .await
+        {
+            ManagedOutcome::Released { status, body, .. } if (200..300).contains(&status) => {
+                parse_decision(&body, list_key)
+            }
+            _ => None,
+        }
     }
 
     /// 调用 prepare：失败返回 None（不缓存、不阻塞主请求）；
@@ -922,10 +1193,10 @@ where
     async fn prepare_turn(
         &self,
         call: &ManagedCall,
-        evidence: &dyn EvidenceSink,
+        query: String,
+        recording: &mut CallRecorder<'_>,
         execution: &Execution,
     ) -> Option<(Option<PreparedBlock>, Option<String>)> {
-        let query = last_user_text(&call.request)?;
         if execution.checkpoint().is_err() {
             return None;
         }
@@ -948,7 +1219,7 @@ where
         let prepared = match prepared {
             Ok(p) => p,
             Err(_) => {
-                evidence.record_not_sent(0, "prepare_failed");
+                recording.prepare_failed();
                 tracing::warn!("prepare failed; injecting nothing");
                 return None;
             }
@@ -958,6 +1229,7 @@ where
             (Some(content), Some(binding)) if !content.is_empty() => Some(PreparedBlock {
                 block: content.to_owned(),
                 binding: binding.to_owned(),
+                rewritten_query: None,
             }),
             _ => None,
         };
@@ -973,7 +1245,7 @@ where
             return;
         };
         // Core accepts Responses prepared-context locations only in input_text parts.
-        // Normalize only when injecting, preserving uninjected and degraded payloads.
+        // Normalize only when injecting, preserving uninjected payloads.
         if list_key == "input" {
             if let [serde_json::Value::String(text)] = message.content.as_slice() {
                 message.content = vec![serde_json::json!({"type": "input_text", "text": text})];
@@ -1036,7 +1308,6 @@ where
             },
         });
     }
-
     /// P1-3：降级直通用 pristine 请求（不含注入）重新渲染再发送。
     async fn degraded_send<R: WireRenderer>(
         &self,
@@ -1200,27 +1471,49 @@ fn validate_allow(
     Ok((binding.to_string(), deadline))
 }
 
+/// An allow with the Core-derived endpoint must also carry the matching renderer
+/// protocol. A verdict with neither endpoint nor protocol predates target binding
+/// and is sent only to the explicitly configured local target (checked by caller).
+fn approved_target(
+    result: &ContextCheckResult,
+    protocol: &str,
+) -> Result<Option<reqwest::Url>, ManagedOutcome> {
+    let Some(url) = result.target_endpoint.as_deref() else {
+        if result.target_protocol.is_some() {
+            return Err(ManagedOutcome::GatePaused(
+                "malformed_verdict: missing approved target".into(),
+            ));
+        }
+        return Ok(None);
+    };
+    if result.target_protocol.as_deref() != Some(protocol) {
+        return Err(ManagedOutcome::GatePaused(
+            "malformed_verdict: target protocol mismatch".into(),
+        ));
+    }
+    let parsed = reqwest::Url::parse(url).map_err(|_| {
+        ManagedOutcome::GatePaused("malformed_verdict: invalid approved target".into())
+    })?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || parsed.host_str().is_none()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return Err(ManagedOutcome::GatePaused(
+            "malformed_verdict: unsafe approved target".into(),
+        ));
+    }
+    Ok(Some(parsed))
+}
+
 fn classify_gate_error(e: GateError) -> String {
     match e {
         GateError::GateUnavailable(_) => "gate_unavailable".into(),
         GateError::Malformed(_) => "malformed_gate_response".into(),
         GateError::GateRejected(status) => format!("gate rejected: HTTP {status}"),
     }
-}
-
-/// 文本内容部件：Chat 为 `text`，Responses 的用户输入为 `input_text`。
-fn is_text_part(part: &serde_json::Value) -> bool {
-    matches!(
-        part.get("type").and_then(|t| t.as_str()),
-        Some("text" | "input_text")
-    )
-}
-
-fn last_user_index(request: &CanonicalRequest) -> Option<usize> {
-    request
-        .messages
-        .iter()
-        .rposition(|m| matches!(m.role, pc_gateway_protocol::Role::User))
 }
 
 fn last_user_text(request: &CanonicalRequest) -> Option<String> {
@@ -1230,11 +1523,7 @@ fn last_user_text(request: &CanonicalRequest) -> Option<String> {
         // typed content parts：[{"type":"text"或"input_text","text":"..."},...] → 拼接 text 字段。
         // 这是 Chat 与 Responses 的合法形态；不处理会导致沉淀 user 为空 + 注入被跳过。
         parts if !parts.is_empty() => {
-            let texts: Vec<String> = parts
-                .iter()
-                .filter(|p| is_text_part(p))
-                .filter_map(|p| p.get("text").and_then(|t| t.as_str()).map(String::from))
-                .collect();
+            let texts: Vec<_> = parts.iter().filter_map(text_part).collect();
             if texts.is_empty() {
                 None
             } else {
@@ -1250,10 +1539,7 @@ fn last_user_text(request: &CanonicalRequest) -> Option<String> {
 /// 各自的标识。
 fn turn_digest(call: &ManagedCall, pristine: &CanonicalRequest) -> Option<String> {
     let conversation = call.conversation_id.as_deref()?;
-    let last_user = pristine
-        .messages
-        .iter()
-        .rposition(|m| matches!(m.role, pc_gateway_protocol::Role::User))?;
+    let last_user = last_user_index(pristine)?;
     let messages = serde_json::to_string(&pristine.messages[..=last_user]).ok()?;
     Some(simple_digest(&format!(
         "{}\n{}\n{}\n{messages}",
@@ -1277,4 +1563,93 @@ fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pc_gateway_evidence::{fingerprint, BufferedEvidenceSink};
+    use pc_gateway_transport::NotSentReason;
+    use std::future::Future;
+    use std::sync::atomic::AtomicUsize;
+    use std::time::Duration;
+
+    struct RejectingTransport(AtomicUsize);
+
+    impl Transport for RejectingTransport {
+        fn send<'a>(
+            &'a self,
+            _send: AdmittedSend,
+        ) -> impl Future<Output = SendOutcome> + Send + 'a {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            async { SendOutcome::NotSent(NotSentReason::ConnectRefused) }
+        }
+
+        async fn cancel(&self, _send: &AdmittedSend) {}
+    }
+
+    #[tokio::test]
+    async fn shutdown_before_retry_handoff_keeps_the_last_attempt_destination() {
+        let transport = RejectingTransport(AtomicUsize::new(0));
+        let executor = Executor::new(
+            crate::HttpGateClient::with_token("http://127.0.0.1:1", None),
+            transport,
+            NonZeroU32::new(2).unwrap(),
+        );
+        let evidence = BufferedEvidenceSink::new();
+        let control =
+            RequestControl::new(tokio::time::Instant::now() + Duration::from_secs(30), None);
+        let mut recording = CallRecorder::new(
+            &evidence,
+            control.observation(),
+            control.cancellation(),
+            "no-upstream-send",
+            None,
+            false,
+        );
+        let mut execution = control.start();
+        let send = |target: &str| AdmittedSend {
+            binding: "approved-binding".into(),
+            payload: bytes::Bytes::from_static(b"request"),
+            target_url: target.into(),
+            headers: vec![],
+            stream: false,
+        };
+
+        let first = executor
+            .send_attempt(
+                send("https://first.example/model"),
+                &mut execution,
+                &mut recording,
+            )
+            .await;
+        assert!(matches!(
+            first,
+            Ok(SendOutcome::NotSent(NotSentReason::ConnectRefused))
+        ));
+        recording.not_sent(&NotSentReason::ConnectRefused);
+        execution.model_send(ModelSendState::DefinitelyNotSent);
+
+        executor.close_model_admission();
+        let stopped = executor
+            .send_attempt(
+                send("https://unattempted.example/model"),
+                &mut execution,
+                &mut recording,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(stopped, ManagedOutcome::Stopped { .. }));
+        recording.finish(&stopped);
+        execution.finish(&stopped);
+        drop(recording);
+
+        assert_eq!(executor.transport.0.load(Ordering::SeqCst), 1);
+        let calls = evidence.calls();
+        assert_eq!(calls[0].attempts, 1);
+        assert_eq!(
+            calls[0].target_fingerprint,
+            fingerprint("https://first.example/model")
+        );
+    }
 }

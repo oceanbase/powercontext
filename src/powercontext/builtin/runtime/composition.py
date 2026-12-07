@@ -245,6 +245,7 @@ if TYPE_CHECKING:
     from pydantic_ai.providers import Provider
     from pydantic_ai.settings import ModelSettings
 
+    from powercontext.builtin.authz.worker import WorkerSecurity
     from powercontext.builtin.inference.models import ConversationReply, ConversationTurn
     from powercontext.builtin.inference.pydantic_ai import InferenceLimits
 
@@ -512,7 +513,7 @@ def _artifact_merge_application(contexts: RelationalContexts, config: RuntimeCon
         artifacts=contexts.repositories.artifacts,
         adapter=ExperienceMergeAdapter(contexts.experience_index),
         security=ArtifactMergeAccess("experience"),
-        merge_tags=partial(merge_artifact_tags, family="experience"),
+        merge_tags=partial(merge_artifact_tags, family="experience", maximum=config.tag_max_per_artifact),
         preview_signer=signer,
     )
     return ArtifactMergeApplication(
@@ -561,6 +562,7 @@ async def open_builtin_runtime(  # noqa: C901
     topic_memory_search_observer: Callable[[str, bool], None] | None = None,
     tracing: RuntimeTracing | None = None,
     artifact_processing_bindings: Sequence[ArtifactProcessingBinding] = (),
+    auto_approval_security: WorkerSecurity | None = None,
     worker_security: dict[str, Any] | None = None,
     processing_observer: Callable[[str, str, float], None] | None = None,
     worker_initializer: Callable[[], None] | WorkerInitializerPreparation | None = None,
@@ -747,6 +749,9 @@ async def open_builtin_runtime(  # noqa: C901
                 handoff_verification_keys=handoff_verification_keys,
             )
         )
+        contexts.experience_auto_approve_scopes = config.runtime.experience_auto_approve_scopes
+        contexts.skill_auto_approve_scopes = config.runtime.skill_auto_approve_scopes
+        contexts.approval_security = auto_approval_security
         contexts.profiles.generator = generated_profile if profile_generator is None else profile_generator
         contexts.profiles.max_sources = config.runtime.profile_max_sources_per_window
         if scheduled_profile_runner is not None:
@@ -837,6 +842,15 @@ async def open_builtin_runtime(  # noqa: C901
                 provider=contexts,
                 primary_database=contexts.database,
                 owner_write_transactions=True,
+                source_processing_families=tuple(
+                    sorted(
+                        set(processing_capabilities(config))
+                        | {binding.artifact_family for binding in processing_bindings}
+                        | ({"memory"} if contexts.memory_extraction else set())
+                        | ({"experience"} if contexts.experience_incubation else set())
+                        | ({"profile"} if contexts.profiles.generator is not None else set())
+                    )
+                ),
                 handoff_committer=contexts.commit_handoff,
                 capabilities=RuntimeCapabilities(
                     memory_extraction=contexts.memory_extraction,
@@ -1086,6 +1100,8 @@ def _artifact_processing_bindings(  # noqa: C901 - validate and assemble one reg
             )
         else:
             entrypoint = partial(run_family_worker, FamilyWorkerSpec(config=config, worker_security=worker_security))
+            if family == "experience" and config.runtime.experience_auto_approve_scopes and worker_security is None:
+                contexts.unsecured_experience_worker_auto_approval = True
         interval = None if family == "profile" else automatic[family]
         binding = canonical[family]
         configured.append(
@@ -1326,6 +1342,8 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
                 memory_write_gate=memory_write_gate,
                 decision_observation_retention_days=config.runtime.decision_observation_retention_days,
                 memory_rerank_candidate_limit=config.runtime.memory_rerank_candidate_limit,
+                tag_max_per_artifact=config.runtime.tag_max_per_artifact,
+                tag_max_query_labels=config.runtime.tag_max_query_labels,
                 recall_channel_weights=config.runtime.recall_channel_weights,
                 prompt_registry=prompt_registry,
                 prompt_demonstrators=prompt_demonstrators,
@@ -1413,6 +1431,8 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
             memory_reranker=memory_reranker,
             decision_model=decision_model,
             memory_rerank_candidate_limit=config.runtime.memory_rerank_candidate_limit,
+            tag_max_per_artifact=config.runtime.tag_max_per_artifact,
+            tag_max_query_labels=config.runtime.tag_max_query_labels,
             recall_channel_weights=config.runtime.recall_channel_weights,
             prompt_registry=prompt_registry,
             prompt_demonstrators=prompt_demonstrators,

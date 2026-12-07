@@ -69,6 +69,7 @@ cp "$PLUGIN"/hooks/workbuddy_powercontext_hook.py \
    "$PLUGIN"/hooks/powercontext_client_config.py \
    "$PLUGIN"/hooks/prepared_context.py \
    "$PLUGIN"/hooks/prompt_privacy.py \
+   "$PLUGIN"/hooks/git_worktree.py \
    "$WORKBUDDY_HOOKS_DIR"/
 cp "$PLUGIN/scripts/workspace_scope.py" \
    "$WORKBUDDY_HOOKS_DIR/powercontext_scope_binding.py"
@@ -222,6 +223,10 @@ Server 按以下顺序为 WorkBuddy 解析 Scope：
 同一工作区后续开启的新 WorkBuddy 会话会复用同一个 Scope。`powercontext-project-context` Skill 的 `--bind-scope` 操作会在
 PowerContext 中持久化 workspace binding。插件只把 workspace 路径哈希用作外部 binding key，不会据此生成 Scope ID。
 
+workspace 指 Git 根目录。没有自己 workspace binding 的 linked Git worktree 会使用其主 checkout 的绑定，
+所以 checkout 的绑定也覆盖它的 linked worktree。要让 worktree 使用单独的 Scope，在 worktree 内执行绑定；
+在那里绑定或清除，只会改动该 worktree 自己的绑定。
+
 ## 连接启用鉴权的本地 Server
 
 从本地 secret manager 加载一个 token，然后启用鉴权并启动 Server：
@@ -272,7 +277,17 @@ query、scope、prepared content、citation、response body 或 authorization va
 每个提示词期间应能看到 hook 的 `Syncing PowerContext` 状态消息。使用 `powercontext doctor` 验证整体
 安装。
 
-## 卸载
+## 移除接入
+
+```bash
+powercontext setup workbuddy --remove
+```
+
+该命令删除 `~/.workbuddy/settings.json` 和 `~/.workbuddy/mcp.json` 中的 PowerContext 条目，
+还会删除 setup 安装的 hook 文件、scope resolver 和 Skill，以及已保存的凭据和 WorkBuddy 连接。
+其他 hook、MCP server 和设置会保留。移除会保留哪些内容见 [CLI](../develop/interfaces.md#cli)。
+
+撤销手动安装：
 
 1. 从 `~/.workbuddy/settings.json` 删除 `UserPromptSubmit` 中的 PowerContext 条目。
 2. 从 `~/.workbuddy/mcp.json` 删除 `powercontext` 条目。
