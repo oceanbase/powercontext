@@ -39,7 +39,7 @@ Rules:
   evidence unless the query asks for a current state or the evidence truly conflicts.
 - Preserve enough complementary candidates for queries that require more than one fact.
 - Select no more than max_results ranks. Use each rank at most once and never invent a rank.
-- If no candidate directly answers the query, select the closest candidates rather than returning an empty list.
+- If no candidate contains relevant evidence for the query, set none_relevant to true and return an empty selected_ranks list.
 """.strip()  # noqa: S608 - Natural-language prompt, not an SQL query.
 
 
@@ -73,6 +73,7 @@ class MemoryRerankOutput(_StrictModel):
     """Original coarse ranks selected in descending answer utility."""
 
     selected_ranks: tuple[int, ...]
+    none_relevant: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,6 +156,12 @@ class LLMMemoryReranker:
             candidate_count=len(candidates),
             limit=limit,
         )
+        if result.output.none_relevant and not selected_ranks:
+            return MemoryRerankDecision(
+                selected_ranks=(),
+                usage=result.usage,
+                discarded_rank_count=discarded_rank_count,
+            )
         if selected_ranks:
             return MemoryRerankDecision(
                 selected_ranks=selected_ranks,
