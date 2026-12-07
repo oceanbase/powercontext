@@ -411,11 +411,26 @@ def test_tree_and_links_pagination_and_like_escape_and_rrf_contract(tmp_path):
             assert len(collected_links) == 10
             assert len(set(collected_links)) == 10
 
-            # 3. LIKE wildcard escaping: api_v1/ must not match apixv1/
+            # Mismatched direction cursor must be rejected with 422
+            for bad_dir, bad_cursor in [("in", "out:x"), ("out", "in:x")]:
+                bad_req = SimpleNamespace(
+                    scope_id="s1",
+                    path_params={"document_id": "doc_c1_a", "revision": "1"},
+                    query={"direction": [bad_dir], "cursor": [bad_cursor]},
+                )
+                with pytest.raises(Exception) as exc_info:
+                    await kb.kb_list_links(bad_req)
+                assert getattr(exc_info.value, "status", None) == 422
+
+            # 3. LIKE wildcard & escape char escaping: api_v1/ must not match apixv1/, and api!_v1/ must not match api!xv1/
             await ingest("doc_api_u", "c1", "api_v1/guide.md", "# API\n\n备份规范\n")
             await ingest("doc_api_x", "c1", "apixv1/guide.md", "# APIX\n\n备份规范\n")
+            await ingest("doc_api_bang", "c1", "api!_v1/guide.md", "# API!\n\n备份规范\n")
+            await ingest("doc_api_bang_x", "c1", "api!xv1/guide.md", "# API!X\n\n备份规范\n")
             u_rows = await store.list_doc_index("s1", prefix="api_v1/")
             assert [r["document_id"] for r in u_rows] == ["doc_api_u"]
+            bang_rows = await store.list_doc_index("s1", prefix="api!_v1/")
+            assert [r["document_id"] for r in bang_rows] == ["doc_api_bang"]
 
             # 4. Standard RRF score contract (2/61) preserved for non-identifier hybrid queries
             hybrid = await store.candidates(["s1"], "备份规范", [1.0, 0.0], "hybrid", 10, path_prefix="api_v1/")

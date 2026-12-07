@@ -1288,9 +1288,13 @@ class KnowledgeBase:
         cursor_id: str | None = None
         if cursor is not None:
             if cursor.startswith("out:"):
+                if direction == "in":
+                    fail("Cursor direction does not match request direction", 422)
                 cursor_phase = "out"
                 cursor_id = cursor[4:] or None
             elif cursor.startswith("in:"):
+                if direction == "out":
+                    fail("Cursor direction does not match request direction", 422)
                 cursor_phase = "in"
                 cursor_id = cursor[3:] or None
             else:

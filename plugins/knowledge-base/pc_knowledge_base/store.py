@@ -131,7 +131,7 @@ links = Table(
 
 
 def _escape_like(value: str) -> str:
-    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return value.replace("!", "!!").replace("%", "!%").replace("_", "!_")
 
 
 def tokens(value):
@@ -457,7 +457,7 @@ class Store:
     ):
         stmt = select(doc_index).where(doc_index.c.scope_id == scope)
         if prefix:
-            stmt = stmt.where(doc_index.c.relative_path.like(f"{_escape_like(prefix)}%", escape="\\"))
+            stmt = stmt.where(doc_index.c.relative_path.like(f"{_escape_like(prefix)}%", escape="!"))
         if collection_id:
             stmt = stmt.where(doc_index.c.collection_id == collection_id)
         if after_path is not None:
@@ -562,7 +562,7 @@ class Store:
             )
             if path_prefix:
                 params["path_prefix"] = f"{_escape_like(path_prefix)}%"
-                filter_where += " AND di.relative_path LIKE :path_prefix ESCAPE '\\'"
+                filter_where += " AND di.relative_path LIKE :path_prefix ESCAPE '!'"
             if collection_id:
                 params["collection_id"] = collection_id
                 filter_where += " AND di.collection_id = :collection_id"
