@@ -307,16 +307,36 @@ Agent 自己的目标和账号。请求保留工具、`prompt_cache_key`、推�
 
 镜像内置 `pylibseekdb==1.4.0.post2`，默认使用嵌入式 seekdb。依赖固定为该精确版本，重新构建镜像不会自动选用更新的 seekdb 版本。这一默认值仅适用于 Docker；常规 Python 安装仍默认使用 SQLite。
 
-在仓库根目录构建镜像：
+在 Git 工作区的仓库根目录构建镜像：
 
 ```bash
-POWERCONTEXT_VERSION=$(uvx --from hatchling --with hatch-vcs hatchling version)
+if ! POWERCONTEXT_VERSION=$(uvx --from hatchling --with hatch-vcs hatchling version) || [ -z "$POWERCONTEXT_VERSION" ]; then
+  printf '%s\n' '无法从 Git 工作区读取 PowerContext 版本。请检查 Git 元数据，或按下面的方法从归档构建。' >&2
+  exit 1
+fi
 docker build \
   --file docker/Dockerfile \
   --build-arg "POWERCONTEXT_VERSION=${POWERCONTEXT_VERSION}" \
   --tag powercontext-server:local \
   .
 ```
+
+### 从源码归档构建
+
+源码归档不含 `.git`。导出前，在原 Git 工作区检出要归档的提交，并用上面的 Hatchling 命令记录包版本。
+解压归档后，在包含 `docker/Dockerfile` 的归档根目录执行以下命令。先将记录的版本导出为
+`POWERCONTEXT_VERSION`，再构建镜像。
+
+```bash
+: "${POWERCONTEXT_VERSION:?请将 POWERCONTEXT_VERSION 设置为导出前记录的包版本。}"
+docker build \
+  --file docker/Dockerfile \
+  --build-arg "POWERCONTEXT_VERSION=${POWERCONTEXT_VERSION}" \
+  --tag powercontext-server:local \
+  .
+```
+
+### 运行镜像
 
 使用 named volume，并且只在宿主机 loopback 地址发布端口：
 

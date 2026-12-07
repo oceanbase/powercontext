@@ -329,16 +329,36 @@ such a window pays for one extra first step; upgrade the gateway together with t
 
 The image includes `pylibseekdb==1.4.0.post2` and defaults to embedded seekdb. The dependency is pinned to this exact version, so rebuilding the image does not automatically pick up a newer seekdb release. This default applies to Docker; a regular Python installation still defaults to SQLite.
 
-Build the image from the repository root:
+Build the image from the root of a Git checkout:
 
 ```bash
-POWERCONTEXT_VERSION=$(uvx --from hatchling --with hatch-vcs hatchling version)
+if ! POWERCONTEXT_VERSION=$(uvx --from hatchling --with hatch-vcs hatchling version) || [ -z "$POWERCONTEXT_VERSION" ]; then
+  printf '%s\n' 'Could not resolve the PowerContext version. Check the Git checkout or use the source archive instructions.' >&2
+  exit 1
+fi
 docker build \
   --file docker/Dockerfile \
   --build-arg "POWERCONTEXT_VERSION=${POWERCONTEXT_VERSION}" \
   --tag powercontext-server:local \
   .
 ```
+
+### Build from a source archive
+
+A source archive has no `.git` metadata. Before exporting it, check out the exact revision you plan to archive
+and record the package version with the Hatchling command above. After extracting it, export that recorded version
+as `POWERCONTEXT_VERSION` and run the following from the archive root containing `docker/Dockerfile`.
+
+```bash
+: "${POWERCONTEXT_VERSION:?Set POWERCONTEXT_VERSION to the package version recorded before export.}"
+docker build \
+  --file docker/Dockerfile \
+  --build-arg "POWERCONTEXT_VERSION=${POWERCONTEXT_VERSION}" \
+  --tag powercontext-server:local \
+  .
+```
+
+### Run the image
 
 Run it with a named volume and publish the port only on the host loopback interface:
 
