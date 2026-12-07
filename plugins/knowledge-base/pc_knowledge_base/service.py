@@ -635,7 +635,11 @@ class KnowledgeBase:
                 missing_indices.append(idx)
                 missing_texts.append(idx_text)
         if missing_texts:
-            computed = await self.embedding.embed(missing_texts)
+            if isinstance(self.embedding, Embedding):
+                bodies = [enriched_blocks[idx]["text"] for idx in missing_indices]
+                computed = await self.embedding.embed_passages(missing_texts, bodies)
+            else:
+                computed = await self.embedding.embed(missing_texts)
             for idx, vec in zip(missing_indices, computed, strict=True):
                 vectors[idx] = vec
 
@@ -894,16 +898,17 @@ class KnowledgeBase:
                 if resolved_docs and truncated:
                     break
 
+            complete = exhausted and not has_legacy and len(alias_rows) < 100
             if resolved_docs:
                 signals.append({
                     "identifier": ident,
                     "status": "resolved_object",
                     "candidates": resolved_docs,
-                    "truncated": truncated,
+                    "truncated": truncated or not complete,
                 })
-            elif text_mention_hit:
+            elif text_mention_hit and complete:
                 signals.append({"identifier": ident, "status": "text_mention_only"})
-            elif exhausted and not has_legacy and len(alias_rows) < 100:
+            elif complete:
                 signals.append({"identifier": ident, "status": "not_found"})
             else:
                 signals.append({
@@ -1276,15 +1281,16 @@ class KnowledgeBase:
                 "out_link_count": 0,
                 "in_link_count": 0,
             }
-        out_links = await self.store.links_out(scope, doc_id, res_id, limit=200)
         path_hash = hashlib.sha256(di["relative_path"].encode("utf-8")).hexdigest()
-        in_links_raw = await self.store.links_in(scope, di["collection_id"], path_hash, limit=200)
+        out_count, source_counts = await self.store.outline_link_counts(
+            scope, doc_id, res_id, di["collection_id"], path_hash
+        )
         heads = {}
         in_count = 0
-        for lrow in in_links_raw:
-            src_head = await self._active_head(heads, scope, lrow["source_document_id"])
-            if src_head is not None and src_head.content.get("result_id") == lrow["result_id"]:
-                in_count += 1
+        for source_document, source_result, count in source_counts:
+            src_head = await self._active_head(heads, scope, source_document)
+            if src_head is not None and src_head.content.get("result_id") == source_result:
+                in_count += count
         return {
             "document_id": doc_id,
             "revision": current.ref.revision,
@@ -1293,7 +1299,7 @@ class KnowledgeBase:
             "doc_title": di["doc_title"],
             "identifiers": di.get("identifiers_json") or [],
             "outline": di.get("outline_json") or [],
-            "out_link_count": len(out_links),
+            "out_link_count": out_count,
             "in_link_count": in_count,
         }
 

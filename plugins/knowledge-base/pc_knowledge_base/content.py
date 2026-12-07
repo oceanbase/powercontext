@@ -485,7 +485,12 @@ def index_text_hash(value: str) -> str:
 
 
 def _is_heading_only(text: str) -> bool:
-    return "\n" not in text and bool(_HEADING_ONLY_RE.match(text))
+    if "\n" not in text:
+        return bool(_HEADING_ONLY_RE.match(text))
+    if not re.fullmatch(r" {0,3}(?:=+|-+)[ \t]*", text.splitlines()[-1]):
+        return False
+    tokens = MarkdownIt("commonmark").parse(text)
+    return bool(tokens and tokens[0].type == "heading_open" and tokens[-1].type == "heading_close")
 
 
 def _parse_table_from_markdown(  # noqa: C901
@@ -908,12 +913,17 @@ def chunk_document(document: ParsedDocument, config, *, structured=True):  # noq
     prev_path_str: str | None = None
     current_sec_key = "_root#0"
     block_section_keys: list[str] = []
+    heading_starts = {
+        block.locator.lines.start
+        for block in document.blocks
+        if markdown and isinstance(block.locator, LineLocator) and _is_heading_only(block.text)
+    }
     for block, leading_heading in packed:
         path_str = " > ".join(block.heading_path) if block.heading_path else "_root"
         if (
             path_str != prev_path_str
             or leading_heading is not None
-            or _HEADING_ONLY_RE.match(block.text.partition("\n")[0])
+            or (isinstance(block.locator, LineLocator) and block.locator.lines.start in heading_starts)
         ):
             occ = seen_sections.get(path_str, 0)
             seen_sections[path_str] = occ + 1

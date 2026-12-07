@@ -580,3 +580,65 @@ def test_document_recall_respects_section_identity_scope_and_revision(tmp_path):
             )
 
     asyncio.run(scenario())
+
+
+def test_embedding_trims_context_and_preserves_whole_body():
+    from pc_knowledge_base.content import ContentError
+    from pc_knowledge_base.embedding import _fit_input
+
+    class Tokenizer:
+        def encode(self, value):
+            return SimpleNamespace(ids=[*value, "CLS", "SEP"])
+
+    tokenizer = Tokenizer()
+    body = "订单数" * 150
+    text = "资料/" * 40 + "\n" + body
+    fitted = _fit_input(tokenizer, 512, text, body)
+    assert fitted.endswith(body) and len(tokenizer.encode(fitted).ids) == 512
+    assert _fit_input(tokenizer, 512, body, body) == body
+    with pytest.raises(ContentError):
+        _fit_input(tokenizer, 512, text, None)
+    with pytest.raises(ContentError):
+        _fit_input(tokenizer, 512, text, text)
+
+
+def test_setext_siblings_and_outline_link_totals(tmp_path):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, _, ingest):
+            await ingest("dst", "c", "dst.md", "A\n=\n\nStatus\n------\n\nfirst\n\nStatus\n------\n\nsecond\n")
+            refs = "\n\n".join(f"[ref{i}](dst.md)" for i in range(205))
+            await ingest("src", "c", "src.md", "# Guide\n\n" + refs)
+
+            async def outline(doc):
+                return await kb.kb_get_outline(
+                    SimpleNamespace(scope_id="s1", path_params={"document_id": doc}, query={})
+                )
+
+            target = await outline("dst")
+            assert {s["section_key"] for s in target["outline"]} >= {"A > Status#0", "A > Status#1"}
+            assert target["in_link_count"] == (await outline("src"))["out_link_count"] == 205
+
+    asyncio.run(scenario())
+
+
+def test_identifier_probe_budget_is_uncertain(tmp_path, monkeypatch):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            await ingest("mention", "c", "guide.md", "# Guide\n\nUse widget.service today.")
+            await ingest("obj", "c", "widget.service.md", "# widget.service\n")
+            sample = await store.fts_rows_for_token(["s1"], identifier_token("widget.service"), limit=10)
+            by_doc = {row["document_id"]: row for row in sample}
+            for doc, expected in [("mention", "unverified"), ("obj", "resolved_object")]:
+
+                async def limited(scopes, token, *, limit, row=by_doc[doc]):
+                    return [row] * limit
+
+                monkeypatch.setattr(store, "fts_rows_for_token", limited)
+                (signal,) = await kb._probe_identifier_signals(["s1"], "widget.service", "fts", {})
+                assert signal["status"] == expected
+                if doc == "obj":
+                    assert signal["truncated"]
+                else:
+                    assert signal["reason"] == "probe_budget_exhausted"
+
+    asyncio.run(scenario())

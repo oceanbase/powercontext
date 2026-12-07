@@ -35,6 +35,7 @@ from sqlalchemy import (
     UniqueConstraint,
     and_,
     event,
+    func,
     insert,
     or_,
     select,
@@ -509,6 +510,22 @@ class Store:
         )
         async with self.engine.connect() as c:
             return [dict(row) for row in (await c.execute(stmt)).mappings()]
+
+    async def outline_link_counts(self, scope, document, result, collection, target_hash):
+        out_count = (
+            select(func.count())
+            .select_from(links)
+            .where(links.c.scope_id == scope, links.c.source_document_id == document, links.c.result_id == result)
+        )
+        sources = (
+            select(links.c.source_document_id, links.c.result_id, func.count())
+            .where(
+                links.c.scope_id == scope, links.c.collection_id == collection, links.c.target_path_hash == target_hash
+            )
+            .group_by(links.c.source_document_id, links.c.result_id)
+        )
+        async with self.engine.connect() as c:
+            return (await c.execute(out_count)).scalar_one(), (await c.execute(sources)).all()
 
     async def links_out(self, scope, document, result, *, after_link_id=None, limit=50):
         stmt = select(links).where(

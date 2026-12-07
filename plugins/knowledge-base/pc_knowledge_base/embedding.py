@@ -49,7 +49,7 @@ class Embedding:
         self._model = None
         self._lock = threading.Lock()
 
-    def _embed(self, values, query):
+    def _embed(self, values, query, bodies=None):
         from fastembed import TextEmbedding
 
         with self._lock:
@@ -84,8 +84,10 @@ class Embedding:
             tokenizer.no_truncation()
             maximum = model.tokenizer.truncation
             maximum = 512 if maximum is None else maximum["max_length"]
-            if any(len(tokenizer.encode(value).ids) > maximum for value in values):
-                raise ContentError("Embedding input exceeds the model token limit; reduce chunk size or query length")  # noqa: TRY003
+            values = [
+                _fit_input(tokenizer, maximum, value, bodies[i] if bodies is not None else None)
+                for i, value in enumerate(values)
+            ]
             method = self._model.query_embed if query else self._model.passage_embed
             vectors = [vector.tolist() for vector in method(values)]
             if any(len(v) != self.dimension for v in vectors):
@@ -96,3 +98,22 @@ class Embedding:
         if not values:
             return []
         return await asyncio.to_thread(self._embed, values, query)
+
+    async def embed_passages(self, values, bodies):
+        return await asyncio.to_thread(self._embed, values, False, bodies)
+
+
+def _fit_input(tokenizer, maximum, value, body):
+    if len(tokenizer.encode(value).ids) <= maximum:
+        return value
+    if body is None or len(tokenizer.encode(body).ids) > maximum:
+        raise ContentError("Embedding input exceeds the model token limit; reduce chunk size or query length")  # noqa: TRY003
+    prefix = value.removesuffix(body).rstrip("\n")
+    low, high = 0, len(prefix)
+    while low < high:
+        mid = (low + high + 1) // 2
+        if len(tokenizer.encode(prefix[:mid] + "\n" + body).ids) <= maximum:
+            low = mid
+        else:
+            high = mid - 1
+    return prefix[:low] + "\n" + body if low else body
