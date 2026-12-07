@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import io
 import posixpath
+import re
 import struct
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -53,6 +54,14 @@ _A14 = "{http://schemas.microsoft.com/office/drawing/2010/main}"
 _MC = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
 _OFFICE_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 _PACKAGE_REL = "{http://schemas.openxmlformats.org/package/2006/relationships}"
+_CONTENT_TYPES = "{http://schemas.openxmlformats.org/package/2006/content-types}"
+_MIME_TCHAR = r"[a-z0-9!#$%&'*+.^_`{|}~-]"
+# IANA registers charset as an optional parameter for this media type.
+_PRESENTATION_CONTENT_TYPE = re.compile(
+    r"application/vnd\.openxmlformats-officedocument\.presentationml\.presentation\.main\+xml"
+    rf'(?:[ \t]*;[ \t]*charset=(?:{_MIME_TCHAR}+|"(?:\\?{_MIME_TCHAR})+"))?',
+    re.IGNORECASE | re.ASCII,
+)
 _DRAWING = "http://schemas.openxmlformats.org/drawingml/2006"
 _TABLE_URI = f"{_DRAWING}/table"
 _EXTENDED_CHART_REL = "http://schemas.microsoft.com/office/2014/relationships/chartEx"
@@ -245,8 +254,28 @@ def _target(source: str, relation: Element) -> str:
     return part
 
 
+def _validate_presentation_content_type(types: Element, main: str) -> None:
+    part_name = f"/{main}".translate(_OPC_CASE)
+    declarations = [
+        entry
+        for entry in types.iterfind(f"{_CONTENT_TYPES}Override")
+        if entry.get("PartName", "").translate(_OPC_CASE) == part_name
+    ]
+    # An override defines the effective type even if its value is invalid.
+    if not declarations:
+        _, dot, extension = posixpath.basename(part_name).rpartition(".")
+        if dot and extension:
+            declarations = [
+                entry
+                for entry in types.iterfind(f"{_CONTENT_TYPES}Default")
+                if entry.get("Extension", "").translate(_OPC_CASE) == extension
+            ]
+    if len(declarations) != 1 or _PRESENTATION_CONTENT_TYPE.fullmatch(declarations[0].get("ContentType", "")) is None:
+        raise ContentError("Invalid or unsupported PPTX presentation content type")  # noqa: TRY003
+
+
 def _slide_parts(package: _Package) -> list[str]:
-    _read_xml(package, "[Content_Types].xml", "{http://schemas.openxmlformats.org/package/2006/content-types}Types")
+    types = _read_xml(package, "[Content_Types].xml", f"{_CONTENT_TYPES}Types")
     roots = [
         relation
         for relation in _relationships(package, "_rels/.rels").values()
@@ -255,6 +284,7 @@ def _slide_parts(package: _Package) -> list[str]:
     if len(roots) != 1:
         raise ContentError("PPTX must identify one presentation part")  # noqa: TRY003
     main = _target("", roots[0])
+    _validate_presentation_content_type(types, main)
     presentation = _read_xml(package, main, f"{_P}presentation")
     slide_ids = presentation.findall(f"{_P}sldIdLst/{_P}sldId")
     if not slide_ids:

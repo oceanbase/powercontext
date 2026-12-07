@@ -43,6 +43,8 @@ from pc_knowledge_base.pptx import PPTX_ADAPTER
 _NS = f'xmlns:p="{SCHEMAS}/presentationml/2006/main" xmlns:a="{SCHEMAS}/drawingml/2006/main"'
 _GROUP_PROPERTIES = '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>'
 _DRAWING = f"{SCHEMAS}/drawingml/2006"
+_PPTX_MAIN_TYPE = "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"
+_XLSX_MAIN_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"
 _MATH = (
     '<a14:m xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main"'
     f' xmlns:m="{SCHEMAS}/officeDocument/2006/math">'
@@ -367,6 +369,88 @@ def test_opc_relationship_targets_match_package_parts_ignoring_ascii_case():
     assert [(warning.feature, warning.locator) for warning in document.coverage.warnings] == [
         ("notes", SlideLocator(slide=0)),
     ]
+
+
+def _deck_with_content_types(declarations: str) -> bytes:
+    return _deck(
+        [("slide1", _slide(_shape("Text")))],
+        extra_parts={
+            "[Content_Types].xml": ("", f'<Types xmlns="{SCHEMAS}/package/2006/content-types">{declarations}</Types>'),
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    "declarations",
+    [
+        f'<Override PartName="/PPT/PRESENTATION.XML" ContentType="{_PPTX_MAIN_TYPE}"/>',
+        f'<Default Extension="XML" ContentType="{_PPTX_MAIN_TYPE.upper()}"/>',
+        f'<Default Extension="xml" ContentType="{_XLSX_MAIN_TYPE}"/>'
+        f'<Override PartName="/ppt/presentation.xml" ContentType="{_PPTX_MAIN_TYPE}"/>',
+        f'<Override PartName="/ppt/presentation.xml" ContentType="{_PPTX_MAIN_TYPE};charset=utf-8"/>',
+        f'<Default Extension="xml" ContentType="{_PPTX_MAIN_TYPE} ; CHARSET=&quot;UTF-8&quot;"/>',
+        rf'<Override PartName="/ppt/presentation.xml" ContentType="{_PPTX_MAIN_TYPE};charset=&quot;UTF\-8&quot;"/>',
+    ],
+    ids=[
+        "case-insensitive-part-name",
+        "default-extension-and-media-type-case",
+        "override-wins",
+        "charset-token",
+        "charset-quoted",
+        "charset-quoted-pair",
+    ],
+)
+def test_main_content_type_accepts_presentation_declarations(declarations):
+    data = _deck_with_content_types(
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Override PartName="/ppt/slides/slide1.xml" '
+        'ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>' + declarations
+    )
+    assert PPTX_ADAPTER.preflight(data).slides == 1
+    document = PPTX_ADAPTER.parse_document(data)
+    assert [(block.text, block.locator) for block in document.blocks] == [
+        ("Text", SlideLocator(slide=0, shape_path=(0,)))
+    ]
+
+
+@pytest.mark.parametrize(
+    "declarations",
+    [
+        "",
+        f'<Override PartName="/ppt/presentation.xml" ContentType="{_XLSX_MAIN_TYPE}"/>',
+        f'<Override PartName="/ppt/other.xml" ContentType="{_PPTX_MAIN_TYPE}"/>',
+        f'<Override PartName="/ppt/presentation.xml" ContentType="{_PPTX_MAIN_TYPE.replace(".presentation.main", ".slideshow.main")}"/>',
+        f'<Override PartName="/PPT/PRESENTATION.XML" ContentType="{_XLSX_MAIN_TYPE}"/>'
+        f'<Default Extension="xml" ContentType="{_PPTX_MAIN_TYPE}"/>',
+        f'<Override PartName="/ppt/presentation.xml"/><Default Extension="xml" ContentType="{_PPTX_MAIN_TYPE}"/>',
+        f'<Override PartName="/ppt/presentation.xml" ContentType="{_PPTX_MAIN_TYPE}"/>'
+        f'<Override PartName="/PPT/PRESENTATION.XML" ContentType="{_PPTX_MAIN_TYPE}"/>',
+        f'<Default Extension="xml" ContentType="{_PPTX_MAIN_TYPE}"/>'
+        f'<Default Extension="XML" ContentType="{_PPTX_MAIN_TYPE}"/>',
+        f'<Override PartName="/ppt/presentation.xml" ContentType="{_PPTX_MAIN_TYPE};charset="/>',
+        f'<Override PartName="/ppt/presentation.xml" ContentType="{_PPTX_MAIN_TYPE};charset=utf-8;charset=utf-16"/>',
+        f'<Override PartName="/ppt/presentation.xml" ContentType="{_PPTX_MAIN_TYPE};charset=&quot;UTF-8;foo&quot;"/>',
+    ],
+    ids=[
+        "empty-types",
+        "excel-main-type",
+        "no-matching-declaration",
+        "slideshow-main-type",
+        "wrong-override-beats-valid-default",
+        "missing-override-type-does-not-fall-back",
+        "duplicate-override",
+        "duplicate-default",
+        "empty-charset",
+        "duplicate-charset",
+        "invalid-quoted-charset",
+    ],
+)
+@pytest.mark.parametrize(
+    "entrypoint", [PPTX_ADAPTER.preflight, PPTX_ADAPTER.parse_document], ids=["preflight", "parse"]
+)
+def test_main_content_type_rejects_invalid_or_unsupported_declarations(declarations, entrypoint):
+    with pytest.raises(ContentError, match="Invalid or unsupported PPTX presentation content type"):
+        entrypoint(_deck_with_content_types(declarations))
 
 
 def test_preflight_rejects_duplicate_slide_references_with_different_ascii_case():
