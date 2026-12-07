@@ -401,8 +401,13 @@ def test_legacy_core_contract_pauses_model_routes_until_gateway_restart(gateway_
 
 
 @pytest.mark.parametrize("provider_settings", [{}, {"PC_GATEWAY_UPSTREAM_API_KEY": "unused\nkey"}])
-def test_disabled_model_listener_is_live_but_not_ready(gateway_binary, tmp_path, provider_settings):
-    environment = gateway_environment() | {"PC_GATEWAY_API_KEY": _KEY, "PC_GATEWAY_MAX_BODY_BYTES": "0"}
+@pytest.mark.parametrize("target_binding", ["compatible", "required"])
+def test_disabled_model_listener_is_live_but_not_ready(gateway_binary, tmp_path, provider_settings, target_binding):
+    environment = gateway_environment() | {
+        "PC_GATEWAY_API_KEY": _KEY,
+        "PC_GATEWAY_MAX_BODY_BYTES": "0",
+        "PC_GATEWAY_TARGET_BINDING": target_binding,
+    }
     with running_gateway(gateway_binary, environment | provider_settings, tmp_path) as gateway:
         assert gateway.get("/healthz").status_code == 200
         readiness = gateway.get("/readyz")
@@ -413,6 +418,48 @@ def test_disabled_model_listener_is_live_but_not_ready(gateway_binary, tmp_path,
             "restart_required": True,
             "default_scope": {"status": "not_checked"},
         }
+
+
+@pytest.mark.parametrize("target_binding", ["compatible", "required"])
+def test_disabled_model_routes_preserve_core_forwarding(gateway_binary, tmp_path, short_tmp_path, target_binding):
+    socket_path = short_tmp_path / "core.sock"
+    core_environment = _environment(tmp_path) | {
+        "POWERCONTEXT_SERVER_INFERENCE": json.dumps({
+            "protection": {
+                "mode": "disabled",
+                "targets": {
+                    "test": {
+                        "endpoint": "http://127.0.0.1:1/v1/chat/completions",
+                        "model": "test",
+                        "protocol": "openai-chat",
+                    }
+                },
+            }
+        })
+    }
+    with _running_server(tmp_path, socket_path, core_environment) as (_, core):
+        capabilities = core.get("/v1/capabilities").json()
+        assert "powercontext.context-target.v1" in capabilities["context_protection"]["check_versions"]
+        environment = gateway_environment() | {
+            "PC_GATEWAY_CORE_UDS": str(socket_path),
+            "PC_GATEWAY_API_KEY": _KEY,
+            "PC_GATEWAY_MAX_BODY_BYTES": "0",
+            "PC_GATEWAY_TARGET_BINDING": target_binding,
+        }
+        with running_gateway(gateway_binary, environment, tmp_path) as gateway:
+            assert gateway.get("/healthz").status_code == 200
+            readiness = gateway.get("/readyz")
+            assert readiness.status_code == 503
+            assert readiness.json()["reason"] == "model_disabled"
+            for route in ("chat/completions", "responses"):
+                response = gateway.post(f"/gateway/v1/{route}", headers={"Authorization": f"Bearer {_KEY}"}, json={})
+                assert response.status_code == 503
+                assert response.json()["error"] == "input_capacity_disabled"
+            assert gateway.get("/health/ready").status_code == 200
+            assert gateway.get("/v1/capabilities").status_code == 401
+            forwarded = gateway.get("/v1/capabilities", headers={"Authorization": f"Bearer {_TOKEN}"})
+            assert forwarded.status_code == 200
+            assert forwarded.json() == capabilities
 
 
 @pytest.mark.parametrize("default_case", ["missing_scope", "missing_invoke", "missing_static_presets"])

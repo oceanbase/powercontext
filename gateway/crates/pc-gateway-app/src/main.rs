@@ -241,11 +241,13 @@ async fn main() {
     // confirms capability and identity and stays required for every admission.
     let target_posture = if config.target_binding_required {
         // The readiness snapshot already confirms the enforced service identity.
-        if !capabilities.is_some_and(|caps| {
-            caps.check_versions
-                .iter()
-                .any(|version| version == "powercontext.context-target.v1")
-        }) {
+        if config.max_body_bytes != 0
+            && !capabilities.is_some_and(|caps| {
+                caps.check_versions
+                    .iter()
+                    .any(|version| version == "powercontext.context-target.v1")
+            })
+        {
             eprintln!("PC_GATEWAY_TARGET_BINDING=required needs Core target resolution and a confirmed enforced service identity; no model sends are permitted");
             std::process::exit(2);
         }

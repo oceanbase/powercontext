@@ -308,15 +308,8 @@ async fn refused_model_connect_requires_fresh_admission_and_obeys_stops() {
         "signal_closed",
         "expired",
     ] {
-        let reserved = tokio::net::TcpSocket::new_v4().unwrap();
-        reserved.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-        let provider_address = reserved.local_addr().unwrap();
-        // Keep the port bound without listening: connects are refused and no other
-        // test or Core listener can acquire it before retry admission.
-        let collision = tokio::net::TcpListener::bind(provider_address)
-            .await
-            .expect_err("provider port must remain reserved until retry admission");
-        assert_eq!(collision.kind(), std::io::ErrorKind::AddrInUse);
+        let provider_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let provider_address = provider_listener.local_addr().unwrap();
         let recheck_entered = Arc::new(tokio::sync::Notify::new());
         let release_recheck = Arc::new(tokio::sync::Notify::new());
         let admissions = Arc::new(AtomicUsize::new(0));
@@ -325,12 +318,13 @@ async fn refused_model_connect_requires_fresh_admission_and_obeys_stops() {
         let release = release_recheck.clone();
         let target_endpoint = format!("http://{provider_address}/model");
         let router = Router::new().route("/v1/context/check", post(move |Json(request): Json<Value>| {
-            let target_endpoint = target_endpoint.clone();
+            let mut target_endpoint = target_endpoint.clone();
             let checks = checks.clone(); let entered = entered.clone(); let release = release.clone();
             async move {
                 let phase = request["phase"].as_str().unwrap();
                 let binding = if phase == "before_send" {
                     let number = checks.fetch_add(1, Ordering::SeqCst) + 1;
+                    if number == 1 { target_endpoint = "http://127.0.0.1:0/model".into(); }
                     if number == 2 { entered.notify_one(); release.notified().await; }
                     format!("binding-{number}")
                 } else {
@@ -371,7 +365,7 @@ async fn refused_model_connect_requires_fresh_admission_and_obeys_stops() {
                 .unwrap();
             let provider = match mode {
                 "success" => {
-                    let listener = reserved.listen(1).unwrap();
+                    let listener = provider_listener;
                     Some(tokio::spawn(async move {
                         let (mut stream, _) = listener.accept().await.unwrap();
                         let mut head = Vec::new();
