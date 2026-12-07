@@ -65,7 +65,8 @@ import {
 import { ActionNotification } from "@/components/ui/action-notification";
 import { PageFeedback } from "@/components/ui/feedback";
 import { ErrorFeedback } from "./ErrorFeedback";
-import { connectionErrorCode } from "./connection-messages";
+import { connectionErrorCode, connectionMessages } from "./connection-messages";
+import { useConfirmation } from "./useConfirmation";
 import { connectionPrincipal } from "./context";
 import { useMemoryInventory } from "./memory-inventory";
 import type { MemorySubmissions } from "./memory-submissions";
@@ -771,6 +772,7 @@ export function MemoryWorkspaceContent({
   nativeContext,
   onState,
   submissions,
+  onDraftChange,
 }: {
   language: Language;
   scopeTitle: string;
@@ -781,8 +783,10 @@ export function MemoryWorkspaceContent({
   nativeContext?: ActiveView;
   onState?: (state: DesktopState) => void;
   submissions?: MemorySubmissions;
+  onDraftChange?: (dirty: boolean) => void;
 }) {
   const t = copy[language];
+  const { confirm, confirmation } = useConfirmation(language);
   const [memoriesByScope, setMemoriesByScope] = useState<
     Record<string, MemoryItem[]>
   >(() => ({ [scopeId]: buildPreviewMemories(language, initialCount) }));
@@ -797,6 +801,11 @@ export function MemoryWorkspaceContent({
   const [detailsExpanded, setDetailsExpanded] = useState(false);
   const [adding, setAdding] = useState(false);
   const [draft, setDraft] = useState("");
+  const hasDraft = draft.length > 0;
+  useLayoutEffect(() => {
+    onDraftChange?.(hasDraft);
+    return () => onDraftChange?.(false);
+  }, [hasDraft, onDraftChange]);
   const [addSubmitted, setAddSubmitted] = useState(false);
   const [showBackToTop, setShowBackToTop] = useState(false);
   const [stateNotification, setStateNotification] =
@@ -1251,6 +1260,15 @@ export function MemoryWorkspaceContent({
     setDraft("");
     setAddSubmitted(false);
     setSaveError(null);
+  }
+
+  async function requestCloseEntry() {
+    if (
+      saving ||
+      (hasDraft && !(await confirm(connectionMessages[language].discard)))
+    )
+      return;
+    closeEntry();
   }
 
   async function addMemory() {
@@ -1874,7 +1892,7 @@ export function MemoryWorkspaceContent({
         <Dialog
           open
           onOpenChange={(open) => {
-            if (!open && !saving) closeEntry();
+            if (!open) void requestCloseEntry();
           }}
         >
           <DialogContent>
@@ -1945,7 +1963,7 @@ export function MemoryWorkspaceContent({
                   variant="outline"
                   type="button"
                   disabled={saving}
-                  onClick={closeEntry}
+                  onClick={() => void requestCloseEntry()}
                 >
                   {t.cancel}
                 </Button>
@@ -1960,6 +1978,8 @@ export function MemoryWorkspaceContent({
           </DialogContent>
         </Dialog>
       )}
+
+      {confirmation}
 
       {showBackToTop && (
         <Tooltip>

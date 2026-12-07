@@ -28,6 +28,7 @@
     "allow-foundation-info",
     "allow-set-menu-language",
     "allow-desktop-login",
+    "allow-notify-connection-lost",
     "allow-connect-local-server",
     "allow-remember-memory",
     "allow-list-atomic-memories",

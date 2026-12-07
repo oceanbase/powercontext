@@ -37,9 +37,21 @@ const profiles = people.map(({ featured, records: ids, ...person }) => {
     seen.add(title);
     if (highlights.length === 4) break;
   }
-  const summary: Contributor = { ...person, total: history.length, latest: history.slice(0, 3), highlights };
+  const summary: Contributor = { ...person, seal: '', total: history.length, latest: history.slice(0, 3), highlights };
   return { summary, history };
 });
+
+// Each seal is seeded by the contributor's first commit, or by their first issue
+// or pull request when they have no commit. Where profiles share that record,
+// the lowest card number keeps the plain seed and the others add their login,
+// so every seal is unique yet still names the true first contribution.
+const claimed = new Set<string>();
+for (const { summary, history } of [...profiles].sort((a, b) => Number(a.summary.serial) - Number(b.summary.serial))) {
+  const first = history.findLast((r) => r.kind === 'commit') ?? history.at(-1)!;
+  const seed = `${first.kind}:${first.id}`;
+  summary.seal = claimed.has(seed) ? `${seed}:${summary.login}` : seed;
+  claimed.add(seed);
+}
 
 export const contributors = profiles.map((profile) => profile.summary);
 const profilesBySegment = new Map(profiles.flatMap((profile) =>

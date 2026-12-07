@@ -35,20 +35,65 @@ async function inlineAsset(href: string) {
   });
 }
 
+// A saved image cannot reach the page's stylesheets, so the web fonts the card is set in travel inside it.
+async function embeddedFonts(families: Set<string>) {
+  const rules: string[] = [];
+  for (const sheet of Array.from(document.styleSheets)) {
+    let cssRules: CSSRuleList;
+    try {
+      cssRules = sheet.cssRules;
+    } catch {
+      continue;
+    }
+    for (const rule of Array.from(cssRules)) {
+      if (!(rule instanceof CSSFontFaceRule)) continue;
+      const family = rule.style.getPropertyValue('font-family').replace(/["']/g, '').trim();
+      const source = /url\(["']?([^"')]+)["']?\)/.exec(rule.style.getPropertyValue('src'));
+      if (!families.has(family) || !source) continue;
+      const data = await inlineAsset(new URL(source[1], sheet.href ?? location.href).href);
+      rules.push(rule.cssText.replace(/src:[^;]+;/, `src: url("${data}");`));
+    }
+  }
+  return rules.join('\n');
+}
+
 export async function saveCard(container: HTMLElement, login: string) {
   const assets = new Map<string, Promise<string>>();
+  const dark = document.documentElement.classList.contains('dark');
   const canvas = document.createElement('canvas');
   canvas.width = 1200;
   canvas.height = 1440;
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Canvas is unavailable');
-  ctx.fillStyle = '#faf8f5';
+  ctx.fillStyle = dark ? '#0a0d16' : '#f8f7f4';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
-  const faces = container.querySelectorAll<SVGSVGElement>('svg[data-side], .card-face > svg');
+  // Each face carries a light and a dark casting; the one on show is the one to save.
+  const faces = Array.from(container.querySelectorAll<SVGSVGElement>('.card-face svg[role="img"]')).filter(
+    (face) => face.getClientRects().length,
+  );
   if (faces.length !== 2) throw new Error('Both card faces are required');
-  for (const [i, face] of Array.from(faces).entries()) {
+  const families = new Set<string>();
+  const clones = faces.map((face) => {
     const clone = face.cloneNode(true) as SVGSVGElement;
-    clone.removeAttribute('style');
+    // Font stacks reach the card through page variables; write out what they resolve to.
+    const styled = [face, ...Array.from(face.querySelectorAll<SVGElement>('[style]'))];
+    const copies = [clone, ...Array.from(clone.querySelectorAll<SVGElement>('[style]'))];
+    styled.forEach((element, i) => {
+      const { fontFamily, fontVariantNumeric } = getComputedStyle(element);
+      for (const family of fontFamily.split(',')) families.add(family.replace(/["']/g, '').trim());
+      copies[i].removeAttribute('style');
+      copies[i].setAttribute('font-family', fontFamily);
+      if (fontVariantNumeric !== 'normal') copies[i].setAttribute('style', `font-variant-numeric: ${fontVariantNumeric}`);
+    });
+    return clone;
+  });
+  const fonts = await embeddedFonts(families);
+  for (const [i, clone] of clones.entries()) {
+    if (fonts) {
+      const style = document.createElementNS('http://www.w3.org/2000/svg', 'style');
+      style.textContent = fonts;
+      clone.prepend(style);
+    }
     await Promise.all(
       Array.from(clone.querySelectorAll('image'), async (image) => {
         const href = image.getAttribute('href')!;

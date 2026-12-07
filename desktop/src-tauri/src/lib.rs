@@ -55,11 +55,14 @@ pub fn run() {
             .app_name("PowerContext Desktop")
             .build(),
     );
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    let builder = builder.plugin(tauri_plugin_notification::init());
     builder
         .invoke_handler(tauri::generate_handler![
             ipc::foundation_info,
             native_menu::set_menu_language,
             desktop_preferences::desktop_login,
+            desktop_preferences::notify_connection_lost,
             commands::connect_local_server,
             commands::ops_references,
             commands::ops_inspect,

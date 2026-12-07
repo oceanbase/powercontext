@@ -41,6 +41,7 @@ fn main() {
             "foundation_info",
             "set_menu_language",
             "desktop_login",
+            "notify_connection_lost",
             "connect_local_server",
             "ops_references",
             "ops_inspect",
