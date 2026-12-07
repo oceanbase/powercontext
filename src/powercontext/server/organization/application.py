@@ -27,15 +27,15 @@ from hmac import compare_digest, digest
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import and_, delete, func, insert, select, update
+from sqlalchemy import and_, delete, false, func, insert, select, update
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.sql.elements import ColumnElement
 
 from powercontext.builtin.authz.errors import AccessDeniedError
-from powercontext.builtin.authz.models import AccessAction, AccessRole, PrincipalRef, ResourceRef
-from powercontext.builtin.authz.service import AccessAuditContext, AccessControlService
-from powercontext.builtin.persistence.database import AsyncDatabase
+from powercontext.builtin.authz.models import AccessAction, AccessResourceType, AccessRole, PrincipalRef, ResourceRef
+from powercontext.builtin.authz.service import AccessAuditContext, AccessControlService, AuthorizedResourceFilter
+from powercontext.builtin.persistence.database import SELECTION_BATCH_SIZE, AsyncDatabase
 from powercontext.builtin.persistence.scope_ownership import (
     MEMBERS,
     ORGANIZATIONS,
@@ -188,16 +188,25 @@ class OrganizationApplication:
     async def _require_membership(
         self, connection: AsyncConnection, slug: str, principal: PrincipalRef, *, admin: bool = False
     ) -> tuple[Row, Row]:
-        org = await self._organization(connection, slug)
-        member = await self._member_for(connection, org["org_id"], principal)
-        if (
-            org["state"] != "active"
-            or member is None
-            or member["state"] != "active"
-            or (admin and member["kind"] != "admin")
-        ):
+        organization, membership = ORGANIZATIONS.c, MEMBERS.c
+        statement = (
+            select(ORGANIZATIONS, MEMBERS)
+            .outerjoin(
+                MEMBERS,
+                and_(membership.org_id == organization.org_id, membership.account_id == principal.id)
+                if principal.type == "user"
+                else false(),
+            )
+            .where(organization.slug == slug)
+        )
+        row = (await connection.execute(statement)).mappings().first()
+        if row is None:
+            raise _not_found()
+        org = {column.key: row[column] for column in organization}
+        self._require_configuration(org)
+        if org["state"] != "active" or row[membership.state] != "active" or (admin and row[membership.kind] != "admin"):
             raise AccessDeniedError
-        return org, member
+        return org, {column.key: row[column] for column in membership}
 
     async def _member_view(
         self, org: Row, member: Row, accounts: Mapping[str, OrganizationAccount] | None = None
@@ -847,15 +856,68 @@ class OrganizationApplication:
         table = TEAMS if kind == "team" else PROJECTS
         async with self.database.transaction(consistent_snapshot=True) as connection:
             org, member = await self._require_membership(connection, slug, principal)
+            if kind == "project" and member["kind"] != "admin":
+                return await self._discover_projects(connection, principal, org["org_id"], context=context)
             statement = select(table).where(table.c.org_id == org["org_id"])
             if kind == "team" and member["kind"] != "admin":
                 statement = statement.where(table.c.team_id == member["team_id"])
-            rows = (await connection.execute(statement.order_by(table.c[f"{kind}_id"]))).mappings().all()
-        if kind == "project" and member["kind"] != "admin" and rows:
-            checks = tuple((AccessAction.SCOPE_READ, ResourceRef.scope(row["scope_id"])) for row in rows)
-            decisions = await self.access.check_batch(principal, checks, context=context)
-            rows = [row for row, decision in zip(rows, decisions, strict=True) if decision.allowed]
-        return [{key: row[key] for key in (f"{kind}_id", "name", "scope_id")} for row in rows]
+            rows = (await connection.execute(statement.order_by(table.c[f"{kind}_id"]))).mappings()
+            return [{key: row[key] for key in (f"{kind}_id", "name", "scope_id")} for row in rows]
+
+    async def _discover_projects(
+        self,
+        connection: AsyncConnection,
+        principal: PrincipalRef,
+        org_id: str,
+        *,
+        context: AccessAuditContext,
+    ) -> list[dict[str, str]]:
+        project, owner = PROJECTS.c, SCOPE_OWNERS.c
+        statement = (
+            select(project.project_id, project.name, project.scope_id)
+            .join(SCOPE_OWNERS, owner.scope_id == project.scope_id)
+            .where(
+                project.org_id == org_id,
+                owner.org_id == project.org_id,
+                owner.owner_kind == "project",
+                owner.owner_id == project.project_id,
+            )
+        )
+        direct_reads = self.access.direct_scope_read_selection(connection, principal, context=context)
+        if direct_reads is not None:
+            # The caller has checked active membership in this snapshot and the join verifies ownership.
+            rows = (
+                await connection.execute(
+                    statement.where(project.scope_id.in_(direct_reads)).order_by(project.project_id)
+                )
+            ).mappings()
+            return [dict(row) for row in rows]
+
+        projects: dict[ResourceRef, dict[str, str]] = {}
+
+        async def query(authorized: AuthorizedResourceFilter) -> tuple[ResourceRef, ...]:
+            scope_ids = tuple(resource.scope_id for resource in authorized.exact_resources)
+            statements = (
+                (statement,)
+                if authorized.parent_constraints
+                else (
+                    statement.where(project.scope_id.in_(scope_ids[offset : offset + SELECTION_BATCH_SIZE]))
+                    for offset in range(0, len(scope_ids), SELECTION_BATCH_SIZE)
+                )
+            )
+            for query_statement in statements:
+                rows = (await connection.execute(query_statement)).mappings()
+                projects.update((ResourceRef.scope(row["scope_id"]), dict(row)) for row in rows)
+            return tuple(projects)
+
+        visible, _ = await self.access.for_read(connection).discover_resources(
+            principal,
+            action=AccessAction.SCOPE_READ,
+            resource_type=AccessResourceType.SCOPE,
+            context=context,
+            query_resources=query,
+        )
+        return sorted((projects[resource] for resource in visible), key=lambda row: row["project_id"])
 
 
 def _expires(invitation: Row) -> datetime:

@@ -1415,6 +1415,23 @@ def _creation_hash(binding: AccessBinding) -> str:
     )
 
 
+def select_direct_scope_grants(
+    subject: PrincipalRef,
+    roles: Sequence[AccessRole],
+    *,
+    at: datetime,
+) -> Select[tuple[str]]:
+    binding = ACCESS_BINDINGS_TABLE.c
+    return select(binding.scope_id).where(
+        binding.resource_type == AccessResourceType.SCOPE.value,
+        binding.subject_type == subject.type,
+        binding.subject_id == subject.id,
+        binding.role.in_(tuple(role.value for role in roles)),
+        binding.state == AccessBindingState.ACTIVE.value,
+        or_(binding.expires_at.is_(None), binding.expires_at > _timestamp(at)),
+    )
+
+
 def _timestamp(value: datetime) -> str:
     if value.tzinfo is None:
         raise AccessInvalidRequestError("timestamp")

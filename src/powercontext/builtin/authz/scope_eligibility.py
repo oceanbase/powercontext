@@ -104,6 +104,22 @@ class RelationalScopeEligibility:
         organization_join = owner.org_id == org.org_id
         if self._deployment_id is not None:
             organization_join = and_(organization_join, org.deployment_id == self._deployment_id)
+        # Collect direct grants once for the entire eligibility check.
+        project_roles = (
+            select(grant.scope_id)
+            .where(
+                grant.scope_id.in_(scope_ids),
+                grant.resource_type == AccessResourceType.SCOPE.value,
+                grant.subject_type == subject.type,
+                grant.subject_id == subject.id,
+                grant.state == AccessBindingState.ACTIVE.value,
+                or_(
+                    grant.expires_at.is_(None), grant.expires_at > datetime.now(UTC).isoformat(timespec="microseconds")
+                ),
+            )
+            .distinct()
+            .subquery()
+        )
         relations = (
             managed
             .outerjoin(SCOPE_OWNERS, owner.scope_id == managed.c.scope_id)
@@ -114,20 +130,10 @@ class RelationalScopeEligibility:
                 if subject.type == "user"
                 else false(),
             )
-        )
-        project_role = (
-            select(1)
-            .where(
-                grant.scope_id == managed.c.scope_id,
-                grant.resource_type == AccessResourceType.SCOPE.value,
-                grant.subject_type == "user",
-                grant.subject_id == member.account_id,
-                grant.state == AccessBindingState.ACTIVE.value,
-                or_(
-                    grant.expires_at.is_(None), grant.expires_at > datetime.now(UTC).isoformat(timespec="microseconds")
-                ),
+            .outerjoin(
+                project_roles,
+                and_(project_roles.c.scope_id == managed.c.scope_id, member.account_id.is_not(None)),
             )
-            .exists()
         )
         projects = PROJECTS.c
         teams = TEAMS.c
@@ -159,7 +165,7 @@ class RelationalScopeEligibility:
             member.personal_scope_id,
             member.state.label("member_state"),
             member.kind,
-            project_role.label("project_role"),
+            project_roles.c.scope_id.is_not(None).label("project_role"),
             project_owner.label("project_owner"),
             team_owner.label("team_owner"),
             owner.scope_id.label("owned_scope_id"),

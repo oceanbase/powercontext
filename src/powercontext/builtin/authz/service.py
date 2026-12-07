@@ -46,6 +46,7 @@ from powercontext.builtin.authz.models import (
     DEFAULT_DEPLOYMENT_ID,
     ROLE_ACTIONS,
     ROLE_CHILD_ACTIONS,
+    ROLE_RESOURCE_TYPES,
     AccessAction,
     AccessAuditEvent,
     AccessBinding,
@@ -881,6 +882,38 @@ class AccessControlService:
             access.scope_eligibility = self.scope_eligibility.with_connection(connection)
         return access
 
+    def direct_scope_read_selection(
+        self,
+        connection: AsyncConnection,
+        principal: PrincipalRef,
+        *,
+        context: AccessAuditContext,
+    ) -> Select[tuple[str]] | None:
+        """Project the canonical direct read grants into a caller's relational snapshot."""
+        from powercontext.builtin.authz.repository import select_direct_scope_grants
+        from powercontext.builtin.authz.scope_eligibility import RelationalScopeEligibility
+
+        eligibility = self.scope_eligibility
+        if (
+            type(self) is not AccessControlService
+            or context.subject_groups
+            or type(eligibility) is not RelationalScopeEligibility
+            or eligibility.database.engine.url != connection.engine.url
+            or eligibility._deployment_id not in {None, self.deployment_id}
+            or not self.provider_capabilities.safe_resource_filtering
+            or not self.supports_read_snapshot(connection.engine)
+            or any(AccessAction.SCOPE_READ in actions for actions in ROLE_CHILD_ACTIONS.values())
+        ):
+            return None
+        provider = cast("BuiltinAuthorizationProvider | CasbinAuthorizationProvider", self.provider)
+        roles = tuple(
+            role
+            for role, actions in ROLE_ACTIONS.items()
+            if ROLE_RESOURCE_TYPES[role] is AccessResourceType.SCOPE and AccessAction.SCOPE_READ in actions
+        )
+        # Project eligibility also requires a currently active direct grant.
+        return select_direct_scope_grants(principal, roles, at=max(provider._clock(), datetime.now(UTC)))
+
     async def require_scope_read(self, principal, scope_id: str, *, connection, context: AccessAuditContext):
         return await self.for_read(connection).require(
             principal, AccessAction.SCOPE_READ, ResourceRef.scope(scope_id), context=context
@@ -1225,14 +1258,59 @@ class AccessControlService:
         context: AccessAuditContext,
         query_resources: Callable[[AuthorizedResourceFilter], Awaitable[Sequence[ResourceRef]]] | None = None,
     ) -> AuthorizedResourcePage:
-        if not self.provider_capabilities.safe_resource_filtering:
-            raise AccessUnavailableError("safe_resource_filtering_unavailable")
         if limit < 1 or limit > 500:
             raise AccessInvalidRequestError("limit")
-        _validate_resource_list_query(action=action, resource_type=resource_type, family=family)
         actor = _required_principal(principal)
+        resources, policy_revision = await self.discover_resources(
+            actor,
+            action=action,
+            resource_type=resource_type,
+            family=family,
+            context=context,
+            query_resources=query_resources,
+        )
+        ordered_by_key = {resource.key: resource for resource in resources}
+        ordered = tuple(ordered_by_key[key] for key in sorted(ordered_by_key))
+        after_key = self._decode_cursor(
+            cursor,
+            actor=actor,
+            action=action,
+            resource_type=resource_type,
+            family=family,
+            policy_revision=policy_revision,
+        )
+        visible = ordered if after_key is None else tuple(resource for resource in ordered if resource.key > after_key)
+        items = visible[:limit]
+        next_cursor = (
+            self._encode_cursor(
+                items[-1].key,
+                actor=actor,
+                action=action,
+                resource_type=resource_type,
+                family=family,
+                policy_revision=policy_revision,
+            )
+            if len(visible) > len(items)
+            else None
+        )
+        return AuthorizedResourcePage(items=items, total=len(ordered), next_cursor=next_cursor)
+
+    async def discover_resources(
+        self,
+        principal: PrincipalRef,
+        *,
+        action: AccessAction,
+        resource_type: AccessResourceType,
+        family: str | None = None,
+        context: AccessAuditContext,
+        query_resources: Callable[[AuthorizedResourceFilter], Awaitable[Sequence[ResourceRef]]] | None = None,
+    ) -> tuple[tuple[ResourceRef, ...], str | None]:
+        """Resolve visible resources without making per-resource access attempts."""
+        if not self.provider_capabilities.safe_resource_filtering:
+            raise AccessUnavailableError("safe_resource_filtering_unavailable")
+        _validate_resource_list_query(action=action, resource_type=resource_type, family=family)
         request = ResourceSearchRequest(
-            subject=actor,
+            subject=principal,
             action=action,
             resource_type=resource_type,
             family=family,
@@ -1254,38 +1332,18 @@ class AccessControlService:
             if query_resources is None
             else tuple(await _access_call(query_resources(authorized_filter)))
         )
-        if any(not _resource_allowed_by_filter(resource, authorized_filter) for resource in resources):
+        unchecked = set(resources).difference(authorized_filter.exact_resources)
+        if any(
+            not any(_binding_covers(parent, resource) for parent in authorized_filter.parent_constraints)
+            for resource in unchecked
+        ):
             raise AccessUnavailableError("safe_resource_filtering_unavailable")
         if self.scope_eligibility is not None:
             eligible = await _access_call(
-                self.scope_eligibility.check(actor, tuple((action, item) for item in resources))
+                self.scope_eligibility.check(principal, tuple((action, item) for item in resources))
             )
             resources = tuple(item for item, allowed in zip(resources, eligible, strict=True) if allowed)
-        ordered_by_key = {resource.key: resource for resource in resources}
-        ordered = tuple(ordered_by_key[key] for key in sorted(ordered_by_key))
-        after_key = self._decode_cursor(
-            cursor,
-            actor=actor,
-            action=action,
-            resource_type=resource_type,
-            family=family,
-            policy_revision=authorized_filter.policy_revision,
-        )
-        visible = ordered if after_key is None else tuple(resource for resource in ordered if resource.key > after_key)
-        items = visible[:limit]
-        next_cursor = (
-            self._encode_cursor(
-                items[-1].key,
-                actor=actor,
-                action=action,
-                resource_type=resource_type,
-                family=family,
-                policy_revision=authorized_filter.policy_revision,
-            )
-            if len(visible) > len(items)
-            else None
-        )
-        return AuthorizedResourcePage(items=items, total=len(ordered), next_cursor=next_cursor)
+        return resources, authorized_filter.policy_revision
 
     async def list_bindings(
         self,
@@ -2144,12 +2202,6 @@ def _audit_query_identity(request: AuditSearchRequest) -> dict[str, object]:
     }
 
 
-def _resource_allowed_by_filter(resource: ResourceRef, value: AuthorizedResourceFilter) -> bool:
-    return resource in value.exact_resources or any(
-        _binding_covers(parent, resource) for parent in value.parent_constraints
-    )
-
-
 def _resource_is_parent(resource: ResourceRef, child_type: AccessResourceType) -> bool:
     if resource.type is AccessResourceType.SERVER:
         return child_type is not AccessResourceType.SERVER
@@ -2179,7 +2231,9 @@ def _validate_resource_filter(
             raise AccessUnavailableError("safe_resource_filtering_unavailable")
         validate_action_resource(action, resource, deployment_id=deployment_id)
     for resource in value.parent_constraints:
-        if not _resource_is_parent(resource, resource_type):
+        if not _resource_is_parent(resource, resource_type) or (
+            resource.type is AccessResourceType.SERVER and resource.deployment_id != deployment_id
+        ):
             raise AccessUnavailableError("safe_resource_filtering_unavailable")
 
 

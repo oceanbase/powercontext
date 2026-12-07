@@ -26,6 +26,7 @@ from pathlib import Path
 from secrets import token_urlsafe
 from uuid import uuid4
 
+import aiosqlite
 import httpx
 import pytest
 from pydantic import SecretStr
@@ -560,6 +561,82 @@ async def _seed_organization_admin(settings: ServerSettings) -> None:
         deployment_id=settings.access.deployment_id,
     ):
         pass
+
+
+@pytest.mark.anyio
+async def test_project_discovery_does_not_wait_for_audit_writes(tmp_path: Path):
+    database_path = tmp_path / "shared.sqlite"
+    settings = ServerSettings(
+        database=SQLiteConfig(url=f"sqlite+aiosqlite:///{database_path}", busy_timeout_ms=1_000),
+        access=AccessControlConfig(mode="enforced"),
+    )
+    await _seed_organization_admin(settings)
+    accounts = Accounts()
+    mei = _headers("mei")
+    projects_path = "/v1/orgs/example/projects"
+    async with _replica(settings, accounts) as first, _replica(settings, accounts) as second:
+        admin, _ = await _bootstrap_admin(first, _headers("admin"))
+        invite = await first.post(
+            "/v1/orgs/example/members/invite",
+            headers=admin,
+            json={"email": "mei@example.test", "org_member_kind": "collaborator"},
+        )
+        assert invite.status_code == 200, invite.text
+        accepted = await second.post("/v1/my/org-membership-requests/example/accept", headers=mei)
+        assert accepted.status_code == 204, accepted.text
+        visible = await first.post(projects_path, headers=admin, json={"name": "Visible"})
+        hidden = await first.post(projects_path, headers=admin, json={"name": "Hidden"})
+        assert visible.status_code == hidden.status_code == 201
+        management_only = await first.post(
+            "/v1/access/bindings/create",
+            headers=admin,
+            json={
+                "subject": {"type": "user", "id": "mei"},
+                "resource": {"type": "scope", "scope_id": hidden.json()["scope_id"]},
+                "role": "scope.admin",
+                "idempotency_key": "project-management-without-read",
+            },
+        )
+        assert management_only.status_code == 201, management_only.text
+        scope_id = visible.json()["scope_id"]
+        grant = await _grant(first, admin, scope_id, "mei")
+        assert grant.status_code == 201, grant.text
+
+        async with aiosqlite.connect(database_path) as writer:
+            await writer.execute("BEGIN IMMEDIATE")
+            responses = await asyncio.gather(
+                *(client.get(projects_path, headers=mei) for client in (first, second) for _ in range(4))
+            )
+            await writer.rollback()
+        for response in responses:
+            assert response.status_code == 200, response.text
+            assert response.json() == [visible.json()]
+
+        scope_read = await second.get(f"/v1/scopes/{scope_id}", headers=mei)
+        assert scope_read.status_code == 200, scope_read.text
+        audit = await first.post(
+            "/v1/access/audit/list",
+            headers=admin,
+            json={"resource": {"type": "scope", "scope_id": scope_id}, "action": "scope.read"},
+        )
+        assert audit.status_code == 200, audit.text
+        (event,) = audit.json()["items"]
+        assert event["allowed"] is True
+
+        binding = grant.json()
+        revoked = await first.post(
+            "/v1/access/bindings/revoke",
+            headers=admin,
+            json={
+                "binding_id": binding["binding_id"],
+                "expected_version": binding["version"],
+                "idempotency_key": "revoke-visible-project",
+            },
+        )
+        assert revoked.status_code == 200, revoked.text
+        after_revoke = await second.get(projects_path, headers=mei)
+        assert after_revoke.status_code == 200, after_revoke.text
+        assert after_revoke.json() == []
 
 
 @pytest.mark.anyio
