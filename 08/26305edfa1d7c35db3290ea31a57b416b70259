@@ -1,0 +1,55 @@
+desktop/src-tauri/src/transport/wire.rs
+  s_52cdcb31682ac0::t_f5e376bf5b8dfa 1151-1157,1159-1191,3054-3055
+  s_52cdcb31682ac0::t_87776822e2af1b 1158
+openapi/powercontext.yaml
+  s_52cdcb31682ac0::t_d541eb7c3aab07 560-562,566-570,574-576
+src/powercontext/http/_generated/operations.py
+  s_52cdcb31682ac0::t_5999d8d53e9651 660-668
+desktop/ui/src/generated/api.d.ts
+  s_52cdcb31682ac0::t_f5e376bf5b8dfa 7232,7236-7237,7241
+tests/test_server_http_limits.py
+  s_52cdcb31682ac0::t_1262b0cae863df 124-125,127
+src/powercontext/http/_generated/schema.py
+  s_52cdcb31682ac0::t_5999d8d53e9651 485-520
+src/powercontext/server/app.py
+  s_52cdcb31682ac0::t_d541eb7c3aab07 1008,1869-1870,1880
+desktop/src-tauri/src/transport/operations.json
+  s_52cdcb31682ac0::t_f5e376bf5b8dfa 2
+desktop/ui/src/generated/operations.ts
+  s_52cdcb31682ac0::t_f5e376bf5b8dfa 18
+tests/test_api_contract.py
+  s_52cdcb31682ac0::t_d541eb7c3aab07 985-987,993-994
+  s_52cdcb31682ac0::t_1262b0cae863df 984,988-992
+tests/test_access_http.py
+  s_52cdcb31682ac0::t_3caffdfae12835 301-303
+  s_52cdcb31682ac0::t_d541eb7c3aab07 300,304-306,308-311,313,318,325,334-335
+  s_52cdcb31682ac0::t_400ae32dd48418 307,317
+desktop/ui/src/generated/ipc.ts
+  s_52cdcb31682ac0::t_f6707ee76397c8 226-227
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "0826305edfa1d7c35db3290ea31a57b416b70259",
+  "prompts": {},
+  "sessions": {
+    "s_52cdcb31682ac0": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23625-e3f3-7df1-9579-27c067e66238",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  },
+  "trace_turns": {
+    "t_05d621406606c5": 21,
+    "t_1262b0cae863df": 21,
+    "t_3caffdfae12835": 21,
+    "t_400ae32dd48418": 21,
+    "t_5999d8d53e9651": 21,
+    "t_c16e67050efbf9": 21,
+    "t_d541eb7c3aab07": 21,
+    "t_f5e376bf5b8dfa": 21
+  }
+}
