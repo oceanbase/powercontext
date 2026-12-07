@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from importlib.metadata import PackageNotFoundError
 from typing import Annotated, Literal, Protocol
 
 from pydantic import ConfigDict, Field, FiniteFloat, PositiveInt, TypeAdapter, model_validator
@@ -544,7 +545,7 @@ class ParserOutput:
 
 class PagedParserSession(Protocol):
     def preflight(self) -> PreflightCounts: ...
-    def parse_page(self, page: int) -> PageParseResult: ...
+    def parse_page(self, page: int, /) -> PageParseResult: ...
     def finalize(self, pages: Iterable[PageParseResult]) -> ParsedDocumentV2: ...
     def close(self) -> None: ...
 
@@ -596,16 +597,15 @@ class PageResultAssembler:
         added += len(result.blocks) - (1 if result.blocks and self.block_count == 0 else 0)
         added += len(canonical(report.model_dump(mode="json")).encode("utf-8")) + bool(self.reports)
         reports = [*self.reports, report]
-        coverage = page_coverage(reports, self.page_count)
-        # Pending source pages are not serialized into the complete result. Only actual
-        # page gaps contribute warnings while counting the prospective final envelope.
-        warnings = tuple(w for w in coverage.warnings if w.feature != "unprocessed_pages")
+        # Summarize actual page facts only. A synthetic missing-page warning would
+        # disappear at completion; real warnings with that same feature must remain.
+        coverage = page_coverage(reports, len(reports))
         header = {
             "schema_version": 2,
             "source_digest": self.source_digest,
             "format": "pdf",
             "profile": self.profile.model_dump(mode="json"),
-            "coverage": {**coverage.model_dump(mode="json"), "warnings": [w.model_dump(mode="json") for w in warnings]},
+            "coverage": {**coverage.model_dump(mode="json"), "total": self.page_count},
             "blocks": [],
             "page_count": self.page_count,
             "pages": [],
@@ -659,7 +659,16 @@ class ParserAdapter:
         if self.session_factory is None:
             raise ValueError("This parser does not provide a page session")  # noqa: TRY003
         # Session preflight owns input admission so structured diagnostics survive.
-        current = self.profile()
+        try:
+            current = self.profile()
+        except (ImportError, PackageNotFoundError):
+            report = ParseFailure(
+                source_digest=hashlib.sha256(data).hexdigest(),
+                stage="preflight",
+                code="pdf_runtime_unavailable",
+                coverage=page_coverage((), None),
+            )
+            raise ContentError("pdf_runtime_unavailable", report=report) from None
         if profile is not None and profile != current:
             report = ParseFailure(
                 source_digest=hashlib.sha256(data).hexdigest(),

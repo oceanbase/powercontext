@@ -1,3 +1,17 @@
+# Copyright (c) 2026 OceanBase.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """Shared paged-parser production and readback contract."""
 
 import hashlib
@@ -18,6 +32,7 @@ from pc_knowledge_base.parser_contract import (
     ParsedBlock,
     ParsedDocumentV2,
     ParserProfile,
+    ParseWarning,
     read_parsed_document,
     serialize_parsed_document,
 )
@@ -89,7 +104,10 @@ def test_session_adapter_closes_and_preserves_failure_facts():
         stage="preflight",
         page_count=1001,
         coverage=Coverage(
-            unit="page", covered=0, total=1001, warnings=({"code": "coverage_unknown", "feature": "unprocessed_pages"},)
+            unit="page",
+            covered=0,
+            total=1001,
+            warnings=(ParseWarning(code="coverage_unknown", feature="unprocessed_pages"),),
         ),
     )
     closed = []
@@ -97,6 +115,12 @@ def test_session_adapter_closes_and_preserves_failure_facts():
     class Session:
         def preflight(self):
             raise ContentError("pdf_page_limit", report=failure)
+
+        def parse_page(self, page):
+            pytest.fail("preflight failure must stop extraction")
+
+        def finalize(self, pages):
+            pytest.fail("preflight failure must stop finalization")
 
         def close(self):
             closed.append(True)
@@ -182,9 +206,80 @@ def test_session_entry_and_exact_utf8_output_budget():
         else:
             with pytest.raises(ContentError) as caught:
                 adapter.parse_document(data)
+            assert caught.value.report is not None
             assert caught.value.report.code == "pdf_output_limit"
+            assert caught.value.report.limit_violation is not None
             assert caught.value.report.limit_violation.model_dump() == {
                 "resource": "output_bytes",
                 "limit": budget,
                 "observed": size,
             }
+
+
+def test_real_pending_warning_is_counted_in_complete_output():
+    from pc_knowledge_base.parser_contract import (
+        ContentError,
+        PageProcessingReport,
+        PageResultAssembler,
+        ParseWarning,
+    )
+
+    digest = "a" * 64
+    profile = ParserProfile(parser="synthetic", version="1", config_digest="a" * 64)
+    page = PageParseResult(
+        source_digest=digest,
+        profile=profile,
+        page=0,
+        blocks=(ParsedBlock(text="Visible text", locator=PageLocator(page=0)),),
+        report=PageProcessingReport(
+            page=0,
+            method="ocr",
+            coverage_state="gap",
+            asset=PageAsset(source_digest=digest, page=0),
+            warnings=(ParseWarning(code="coverage_unknown", feature="unprocessed_pages", locator=PageLocator(page=0)),),
+        ),
+    )
+    assembly = PageResultAssembler(digest, profile, 1, 100_000_000)
+    assembly.add(page)
+    size = len(serialize_parsed_document(assembly.finish()))
+    assert assembly.output_bytes == size
+    too_small = PageResultAssembler(digest, profile, 1, size - 1)
+    with pytest.raises(ContentError):
+        too_small.add(page)
+
+
+def test_complete_json_at_one_hundred_million_bytes_is_admitted():
+    from pc_knowledge_base.parser_contract import ContentError, PageProcessingReport, PageResultAssembler
+
+    digest = "a" * 64
+    profile = ParserProfile(parser="synthetic", version="1", config_digest="a" * 64)
+    text = '中文😀\n\t"\\'
+    page = PageParseResult(
+        source_digest=digest,
+        profile=profile,
+        page=0,
+        blocks=(ParsedBlock(text=text, locator=PageLocator(page=0)),),
+        report=PageProcessingReport(
+            page=0, method="native", coverage_state="covered", asset=PageAsset(source_digest=digest, page=0)
+        ),
+    )
+    probe = PageResultAssembler(digest, profile, 1, 100_000_000)
+    probe.add(page)
+    overhead = len(serialize_parsed_document(probe.finish()))
+    at_limit = page.model_copy(
+        update={"blocks": (page.blocks[0].model_copy(update={"text": text + "a" * (100_000_000 - overhead)}),)}
+    )
+    admitted = PageResultAssembler(digest, profile, 1, 100_000_000)
+    admitted.add(at_limit)
+    assert admitted.output_bytes == 100_000_000
+    assert len(serialize_parsed_document(admitted.finish())) == 100_000_000
+    too_large = at_limit.model_copy(
+        update={"blocks": (at_limit.blocks[0].model_copy(update={"text": at_limit.blocks[0].text + "a"}),)}
+    )
+    refused = PageResultAssembler(digest, profile, 1, 100_000_000)
+    with pytest.raises(ContentError) as caught:
+        refused.add(too_large)
+    assert caught.value.report is not None
+    assert caught.value.report.limit_violation is not None
+    assert caught.value.report.limit_violation.observed == 100_000_001
+    assert caught.value.report.code == "pdf_output_limit"
