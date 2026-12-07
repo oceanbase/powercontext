@@ -1,11 +1,11 @@
 ---
-title: "RFC 0000: Structured labels in Profile"
+title: "RFC 3102: Structured labels in Profile"
 description: "Combine model assessments and directly supplied external attributes in one Profile, with field-level provenance and guarded updates, review, and restoration."
 ---
 
 - Proposal Name: `structured_profile_labels`
 - Start Date: 2026-12-07
-- RFC PR: Not opened
+- RFC PR: [oceanbase/powercontext#3102](https://github.com/oceanbase/powercontext/pull/3102)
 - Tracking Issue: [oceanbase/powercontext#3101](https://github.com/oceanbase/powercontext/issues/3101)
 
 # Summary

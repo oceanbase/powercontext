@@ -1,11 +1,11 @@
 ---
-title: "RFC 0000：Profile 中的结构化标签"
+title: "RFC 3102：Profile 中的结构化标签"
 description: "在同一份 Profile 中结合模型评估与外部直接提供的属性，支持字段级来源追溯，以及受保护的更新、审核和恢复。"
 ---
 
 - Proposal Name: `structured_profile_labels`
 - Start Date: 2026-12-07
-- RFC PR: 尚未创建
+- RFC PR: [oceanbase/powercontext#3102](https://github.com/oceanbase/powercontext/pull/3102)
 - Tracking Issue: [oceanbase/powercontext#3101](https://github.com/oceanbase/powercontext/issues/3101)
 
 # 摘要
