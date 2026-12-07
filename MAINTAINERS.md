@@ -53,7 +53,7 @@ Issue 使用一个主责模块标签；PR 根据实际改动使用 1 至 3 个�
 
 | Module / 模块 | Scope and primary paths / 职责与主要路径 |
 | --- | --- |
-| Knowledge base / 知识库 | Document import, processing, retrieval and reading; plugin-owned business storage. 文档导入、处理、检索、阅读与插件业务存储。`plugins/knowledge-base/`, `frontend/knowledge-base/` |
+| Knowledge base / 知识库 | Document import, processing, retrieval and reading; plugin-owned business storage. 文档导入、处理、检索、阅读与插件业务存储。`plugins/knowledge-base/` |
 | Gateway / 网关 | Model protocols, forwarding, context injection, capture and execution of Core verdicts. 模型协议、转发、上下文注入、采集及 Core 裁决执行。`gateway/` |
 | Core / 核心服务 | Memory, context preparation, authorization, public persistence/migrations, APIs, SDK, plugin/Source frameworks and shared service operations. 记忆、上下文准备、授权、公共存储与迁移、API、SDK、插件与 Source 框架及公共服务运行。`src/` |
 | Desktop / 桌面端 | Desktop interaction, local service integration, installation, upgrades and platform adaptation. 桌面交互、本机服务集成、安装升级和平台适配。`desktop/` |

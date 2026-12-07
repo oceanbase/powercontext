@@ -50,7 +50,6 @@
 # Module ownership. Specific module rules override the shared defaults above.
 # Knowledge base.
 /plugins/knowledge-base/ @Zxf-xufeng @Alanxtl
-/frontend/knowledge-base/ @Zxf-xufeng @Alanxtl
 /tests/knowledge_base/ @Zxf-xufeng @Alanxtl
 /evaluation/knowledge_base/ @Zxf-xufeng @Alanxtl
 

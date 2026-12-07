@@ -7,7 +7,16 @@ A knowledge base is a core Scope; spaces and their membership/defaults live only
 - [中文指南](../../docs/zh/docs/workflows/knowledge-base.md)
 - [Design RFC #2570](https://github.com/oceanbase/powercontext/pull/2570)
 
-Copy this **whole directory**, keeping its name `knowledge-base`, into the configured Server plugin directory.
+Copy the plugin's **contents**, keeping the directory name `knowledge-base`, into the configured Server plugin
+directory. Copying the contents rather than the directory itself lets a repeated run update an existing install in
+place instead of nesting `knowledge-base/knowledge-base/`:
+
+```bash
+: "${POWERCONTEXT_SERVER_PLUGINS_DIR:?Set this to the Server plugin directory}"
+mkdir -p "$POWERCONTEXT_SERVER_PLUGINS_DIR/knowledge-base"
+cp -R plugins/knowledge-base/. "$POWERCONTEXT_SERVER_PLUGINS_DIR/knowledge-base/"
+```
+
 Install `powercontext[server,knowledge-base]` into the same environment used by Server and Workers. The plugin is
 copy-installed rather than automatically enabled by installing the Python extra.
 
