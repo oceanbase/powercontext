@@ -62,6 +62,18 @@ def test_target_metadata_version_must_match_the_selected_resource(database):
     assert database.database_path.read_bytes() == before
 
 
+def test_stopped_database_is_admitted_after_a_metadata_update(database):
+    path = database.database_path
+    before = path.read_bytes()
+    observed = path.stat()
+    os.utime(path, ns=(observed.st_atime_ns, observed.st_mtime_ns))
+
+    result = admit_database(database, version("powercontext"), python_executable=Path(sys.executable))
+
+    assert result.allowed_to_start and result.classification == "existing_ready"
+    assert path.read_bytes() == before
+
+
 def test_active_maintenance_blocks_target_admission(database):
     with local_migration_lock(database.database_path):
         result = admit_database(database, version("powercontext"), python_executable=Path(sys.executable))
