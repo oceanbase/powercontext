@@ -32,9 +32,11 @@ from powercontext.builtin.scope import (
     ScopeExternalReference,
     ScopeIdempotencyConflictError,
     ScopeMutation,
+    ScopeNotFoundError,
     ScopeRelationshipError,
     ScopeSelection,
 )
+from powercontext.builtin.scope.repository import ScopeRepository
 
 
 def test_scope_bootstrap_creates_one_ordinary_default() -> None:
@@ -333,6 +335,89 @@ def test_exact_selection_is_a_canonical_set() -> None:
 
             assert first == second
             assert await scopes.resolve_selection(first) == await scopes.resolve_selection(second)
+
+    asyncio.run(scenario())
+
+
+def test_subtree_selection_loads_only_matching_descendants_in_breadth_first_order() -> None:
+    # Adapted from the reference change in oceanbase/powercontext#3122.
+    class CountingRepository(ScopeRepository):
+        def __init__(self) -> None:
+            self.loaded: list[str] = []
+
+        async def _load(self, connection, statement, parameters=None, /):
+            descriptors = await super()._load(connection, statement, parameters)
+            self.loaded.extend(scope.scope_id for scope in descriptors)
+            return descriptors
+
+    async def scenario() -> None:
+        async with SQLiteProfile.open(SQLiteConfig(), tables=BUILTIN_TABLES) as profile:
+            repository = CountingRepository()
+            identifiers = iter(
+                f"scp_{index:026d}"
+                for index in (
+                    1,
+                    3,
+                    2,
+                    5,
+                    10,
+                    *(range(100, 130)),
+                )
+            )
+            scopes = ScopeApplication(
+                profile.database,
+                repository=repository,
+                id_factory=lambda: next(identifiers),
+            )
+            root = await scopes.create(ScopeDraft(title="Root", summary="Root", idempotency_key="root"))
+            first = await scopes.create(
+                ScopeDraft(title="First", summary="First child", parent_scope_id=root.scope_id, idempotency_key="first")
+            )
+            second = await scopes.create(
+                ScopeDraft(
+                    title="Second", summary="Second child", parent_scope_id=root.scope_id, idempotency_key="second"
+                )
+            )
+            first_leaf = await scopes.create(
+                ScopeDraft(
+                    title="First leaf",
+                    summary="First descendant",
+                    parent_scope_id=first.scope_id,
+                    context_references=(root.scope_id,),
+                    external_references=(ScopeExternalReference(kind="ticket", value="OPS-1"),),
+                    idempotency_key="first-leaf",
+                )
+            )
+            second_leaf = await scopes.create(
+                ScopeDraft(
+                    title="Second leaf",
+                    summary="Second descendant",
+                    parent_scope_id=second.scope_id,
+                    idempotency_key="second-leaf",
+                )
+            )
+            for index in range(100, 130):
+                await scopes.create(
+                    ScopeDraft(title=f"Unrelated {index}", summary="Unrelated", idempotency_key=f"unrelated-{index}")
+                )
+
+            # The second child precedes the first, but its descendant has a
+            # larger identity: breadth-first order keeps parent order instead
+            # of sorting every depth level by identity.
+            expected = (root, second, first, second_leaf, first_leaf)
+            repository.loaded.clear()
+
+            resolved = await scopes.resolve_selection(ScopeSelection(mode="subtree", root_scope_id=root.scope_id))
+
+            assert tuple(scope.scope_id for scope in resolved) == tuple(scope.scope_id for scope in expected)
+            assert resolved[-1].context_references == (root.scope_id,)
+            assert resolved[-1].external_references == (ScopeExternalReference(kind="ticket", value="OPS-1"),)
+            assert sorted(repository.loaded) == sorted(scope.scope_id for scope in expected)
+
+            repository.loaded.clear()
+            with pytest.raises(ScopeNotFoundError):
+                await scopes.resolve_selection(ScopeSelection(mode="subtree", root_scope_id="scp_missing"))
+            assert repository.loaded == []
 
     asyncio.run(scenario())
 

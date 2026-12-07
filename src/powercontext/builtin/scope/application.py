@@ -19,7 +19,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import secrets
-from collections import deque
 from collections.abc import Callable, Sequence
 
 import rfc8785
@@ -28,7 +27,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from powercontext.builtin.persistence.cursor_codec import Clock, SignedCursorCodec
-from powercontext.builtin.persistence.database import AsyncDatabase
+from powercontext.builtin.persistence.database import SELECTION_BATCH_SIZE, AsyncDatabase
 from powercontext.builtin.scope.errors import (
     ScopeBindingNotFoundError,
     ScopeBindingTargetMissingError,
@@ -298,7 +297,7 @@ class ScopeApplication:
             return await self._binding_target(connection, default_scope_id)
 
     async def resolve_selection(self, selection: ScopeSelection, /) -> tuple[ScopeDescriptor, ...]:
-        async with self._database.transaction() as connection:
+        async with self._database.transaction(consistent_snapshot=selection.mode == "subtree") as connection:
             if selection.mode == "all":
                 return await self._repository.list(connection)
             if selection.mode == "exact":
@@ -310,8 +309,14 @@ class ScopeApplication:
             root_scope_id = selection.root_scope_id
             if root_scope_id is None:
                 raise AssertionError
-            scopes = await self._repository.list(connection)
-            return _subtree(scopes, root_scope_id)
+            scope_ids = await self._repository.subtree_ids(connection, root_scope_id)
+            if scope_ids is None:
+                raise ScopeNotFoundError(root_scope_id)
+            loaded = {}
+            for offset in range(0, len(scope_ids), SELECTION_BATCH_SIZE):
+                batch = scope_ids[offset : offset + SELECTION_BATCH_SIZE]
+                loaded.update((scope.scope_id, scope) for scope in await self._repository.get_many(connection, batch))
+            return tuple(loaded[scope_id] for scope_id in scope_ids)
 
     async def _required(self, connection: AsyncConnection, scope_id: str) -> ScopeDescriptor:
         scope = await self._repository.get(connection, scope_id)
@@ -361,26 +366,3 @@ def generate_scope_id() -> str:
 def _draft_digest(draft: ScopeDraft) -> str:
     payload = draft.model_dump_json(exclude={"idempotency_key"})
     return hashlib.sha256(payload.encode()).hexdigest()
-
-
-def _subtree(scopes: tuple[ScopeDescriptor, ...], root_scope_id: str) -> tuple[ScopeDescriptor, ...]:
-    by_id = {scope.scope_id: scope for scope in scopes}
-    root = by_id.get(root_scope_id)
-    if root is None:
-        raise ScopeNotFoundError(root_scope_id)
-    children: dict[str, list[ScopeDescriptor]] = {}
-    for scope in scopes:
-        if scope.parent_scope_id is not None:
-            children.setdefault(scope.parent_scope_id, []).append(scope)
-    resolved = [root]
-    pending = deque([root.scope_id])
-    visited = {root.scope_id}
-    while pending:
-        parent_scope_id = pending.popleft()
-        for child in children.get(parent_scope_id, ()):
-            if child.scope_id in visited:
-                continue
-            visited.add(child.scope_id)
-            resolved.append(child)
-            pending.append(child.scope_id)
-    return tuple(resolved)
