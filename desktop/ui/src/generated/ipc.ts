@@ -86,7 +86,11 @@ export type CompatibilityProfile = { id: string, serverCommit: string, contractS
 /**
  * Additional client contract digests supported in Bearer mode.
  */
-authenticatedClients?: Array<string>, };
+authenticatedClients?: Array<string>,
+/**
+ * Additional client contract digests for verified unauthenticated loopback.
+ */
+loopbackClients?: Array<string>, };
 export type ActiveView = { connectionId: string, generation: number, report: CheckReport, scope: ScopeDescriptor | null, };
 export type MemoryContext = { connectionId: string, endpoint: string, serverId: string | null, principal: AccessPrincipal | null, generation: number, scopeId: string, };
 export type WriteStatus = "pending" | "succeeded" | "failed" | "unknown";

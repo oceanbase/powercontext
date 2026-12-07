@@ -105,6 +105,10 @@ pub struct CompatibilityProfile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub authenticated_clients: Option<BTreeSet<String>>,
+    /// Additional client contract digests for verified unauthenticated loopback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub loopback_clients: Option<BTreeSet<String>>,
 }
 #[derive(Clone, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -579,16 +583,27 @@ impl ConnectionManager {
             let contract: serde_json::Value =
                 serde_json::from_str(include_str!("../transport/operations.json"))
                     .map_err(|_| SafeError::InvalidResponse)?;
+            let client_contract = contract["contractSha256"].as_str();
+            let loopback =
+                profile.authentication == super::profiles::Authentication::UnauthenticatedLoopback;
             let compatible = self.compatibility.iter().find(|c| {
                 profile.compatibility.as_ref() == Some(&c.id)
-                    && (contract["contractSha256"].as_str() == Some(&c.contract_sha256)
-                        || (profile.authentication == super::profiles::Authentication::Bearer
-                            && identity.is_ok()
-                            && contract["contractSha256"].as_str().is_some_and(|digest| {
-                                c.authenticated_clients
+                    && client_contract.is_some_and(|digest| {
+                        digest == c.contract_sha256
+                            || (loopback
+                                && discovery.is_ok()
+                                && c.loopback_clients
                                     .as_ref()
                                     .is_some_and(|clients| clients.contains(digest))
-                            })))
+                                && c.operations
+                                    .iter()
+                                    .any(|op| op == "get_connection_identity"))
+                            || (profile.authentication == super::profiles::Authentication::Bearer
+                                && identity.is_ok()
+                                && c.authenticated_clients
+                                    .as_ref()
+                                    .is_some_and(|clients| clients.contains(digest)))
+                    })
                     && !identity
                         .as_ref()
                         .is_err_and(|e| e.code == SafeError::InvalidResponse)
@@ -598,6 +613,8 @@ impl ConnectionManager {
             });
             let discovery = DiscoveryResult::assess(discovery, compatible);
             let mut supported_operations = discovery.supported_operations();
+            let cross_contract_loopback = loopback
+                && compatible.is_some_and(|c| client_contract != Some(c.contract_sha256.as_str()));
             let requires_identity = compatible.is_some_and(|profile| {
                 profile
                     .operations
@@ -616,11 +633,12 @@ impl ConnectionManager {
                             .map_or(discovery.status == DiscoveryStatus::Denied, |server| {
                                 server.server_id == value.server_id
                             });
-                        if deployment_matches
-                            && (value.authentication != ConnectionAuthentication::Disabled
-                                || profile.authentication
-                                    == super::profiles::Authentication::UnauthenticatedLoopback)
-                        {
+                        let authentication_matches = if cross_contract_loopback {
+                            value.authentication == ConnectionAuthentication::Disabled
+                        } else {
+                            loopback || value.authentication != ConnectionAuthentication::Disabled
+                        };
+                        if deployment_matches && authentication_matches {
                             Ok(value)
                         } else {
                             Err(SafeError::StaleContext.into())
