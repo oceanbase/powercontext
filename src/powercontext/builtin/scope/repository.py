@@ -103,6 +103,16 @@ def _scopes_by_id_query():
     return _scope_projection(selected)
 
 
+@lru_cache(maxsize=1)
+def _children_query():
+    """Read direct children in the identity order the subtree walk exposes."""
+    return (
+        select(SCOPES_TABLE.c.scope_id, SCOPES_TABLE.c.parent_scope_id)
+        .where(SCOPES_TABLE.c.parent_scope_id.in_(bindparam("parent_scope_ids", expanding=True)))
+        .order_by(SCOPES_TABLE.c.parent_scope_id, SCOPES_TABLE.c.scope_id)
+    )
+
+
 class ScopeRepository:
     async def get(self, connection: AsyncConnection, scope_id: str, /) -> ScopeDescriptor | None:
         scopes = await self.get_many(connection, (scope_id,))
@@ -128,6 +138,32 @@ class ScopeRepository:
             )
         ).mappings()
         return tuple(dict(row) for row in rows)
+
+    async def subtree_ids(self, connection: AsyncConnection, root_scope_id: str, /) -> tuple[str, ...] | None:
+        """Walk one subtree by parent links without materializing unrelated Scope descriptors."""
+        root = (
+            await connection.execute(select(SCOPES_TABLE.c.scope_id).where(SCOPES_TABLE.c.scope_id == root_scope_id))
+        ).scalar_one_or_none()
+        if root is None:
+            return None
+        ordered = [str(root)]
+        pending = [str(root)]
+        visited = {str(root)}
+        while pending:
+            rows = (await connection.execute(_children_query(), {"parent_scope_ids": tuple(pending)})).mappings()
+            children: dict[str, list[str]] = defaultdict(list)
+            for row in rows:
+                children[str(row["parent_scope_id"])].append(str(row["scope_id"]))
+            next_pending: list[str] = []
+            for parent_scope_id in pending:
+                for child_scope_id in children.get(parent_scope_id, ()):
+                    if child_scope_id in visited:
+                        continue
+                    visited.add(child_scope_id)
+                    ordered.append(child_scope_id)
+                    next_pending.append(child_scope_id)
+            pending = next_pending
+        return tuple(ordered)
 
     async def list(
         self, connection: AsyncConnection, /, *, exclude_external_reference_kind: str | None = None
