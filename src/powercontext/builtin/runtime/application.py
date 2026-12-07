@@ -4004,7 +4004,7 @@ class ScopedReviewApplication:
                 return await self._runtime._review(self.scope_id).approve(
                     request.candidate_id,
                     request.expected_version,
-                    on_commit=on_commit,
+                    **({"on_commit": on_commit} if on_commit is not None else {}),
                 )
 
     async def reject(self, request: RejectCandidateRequest, /) -> ReviewedCandidate:
