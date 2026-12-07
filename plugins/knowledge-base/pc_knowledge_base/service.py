@@ -22,7 +22,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
-from typing import NoReturn
+from typing import Any, NoReturn, NotRequired, TypedDict
 
 from pc_knowledge_base.content import (
     ContentError,
@@ -46,7 +46,41 @@ from pc_knowledge_base.models import ChunkEdit, Chunking, Retrieve, canonical, i
 from pc_knowledge_base.parser_contract import can_reuse_parse
 from pc_knowledge_base.sources import FileEvidence, ProcessEvidence
 from pc_knowledge_base.store import Store, defaults, resources, spaces
-from powercontext.plugins import AccessDenied, ApiError, InvalidContent, Rendering, SearchHit, SearchResult
+from powercontext.plugins import (
+    AccessDenied,
+    ApiError,
+    ArtifactSnapshot,
+    InvalidContent,
+    Rendering,
+    SearchHit,
+    SearchResult,
+)
+
+
+class RetrievalHit(TypedDict):
+    scope_id: str
+    document: dict[str, Any]
+    relative_path: str | None
+    collection_id: str | None
+    chunk_id: str
+    text: str
+    score: float
+    locator: dict[str, Any]
+    heading_path: list[str]
+    section_key: str | None
+    table_id: str | None
+    table_row_mode: str | None
+    manually_modified: bool
+    source: object
+    match_reasons: list[str]
+    outline: NotRequired[list[dict[str, Any]]]
+    document_matches: NotRequired[list[dict[str, Any]]]
+    expanded_chunks: NotRequired[list[dict[str, Any]]]
+    related_links: NotRequired[list[dict[str, Any]]]
+    links_truncated: NotRequired[bool]
+
+
+HeadCache = dict[tuple[str, str], ArtifactSnapshot | None]
 
 
 def fail(message: str, status: int = 409) -> NoReturn:
@@ -800,7 +834,7 @@ class KnowledgeBase:
 
     retrieve_scope = retrieve
 
-    async def _active_head(self, heads: dict, scope: str, doc_id: str):
+    async def _active_head(self, heads: HeadCache, scope: str, doc_id: str):
         key = (scope, doc_id)
         if key not in heads:
             heads[key] = await self.ctx.reads(scope).get(doc_id)
@@ -810,7 +844,7 @@ class KnowledgeBase:
         return head
 
     async def _probe_identifier_signals(  # noqa: C901
-        self, scopes: list[str], query_text: str, mode: str, heads: dict, *, collection_id=None, path_prefix=None
+        self, scopes: list[str], query_text: str, mode: str, heads: HeadCache, *, collection_id=None, path_prefix=None
     ):
         """Per-identifier bounded batched 4-state signal verification."""
         high_conf = extract_high_confidence_identifiers(query_text, limit=5)
@@ -1000,7 +1034,7 @@ class KnowledgeBase:
                         if tgt_head is not None and tgt_head.content.get("result_id") == trow["result_id"]:
                             alias_boost_docs.add((trow["scope_id"], trow["document_id"]))
 
-        doc_index_cache: dict[tuple[str, str, str], dict | None] = {}
+        doc_index_cache: dict[tuple[str, str, str], dict[str, Any] | None] = {}
         hits = []
         # Refill after filtering historical/orphan results; bound total work.
         for candidate_limit in (max(100, limit * 4), 1000, 5000):
@@ -1045,7 +1079,7 @@ class KnowledgeBase:
                     if query_ids & doc_ids:
                         match_reasons.append("exact_identifier")
 
-                hit = {
+                hit: RetrievalHit = {
                     "scope_id": key[0],
                     "document": head.ref.model_dump(mode="json"),
                     "relative_path": head.content.get("relative_path"),
@@ -1115,7 +1149,18 @@ class KnowledgeBase:
                 coll_id = head.content.get("collection_id") or ""
                 rel_path = head.content.get("relative_path") or ""
                 related = []
-                out_rows = await self.store.links_out(scope_id, doc_id, res_id, limit=max_links + 1)
+                out_rows = []
+                after_out = None
+                while len(out_rows) <= max_links:
+                    batch = await self.store.links_out(
+                        scope_id, doc_id, res_id, after_link_id=after_out, limit=max_links + 1
+                    )
+                    out_rows.extend(
+                        row for row in batch if not path_prefix or row["target_path"].startswith(path_prefix)
+                    )
+                    if len(batch) <= max_links:
+                        break
+                    after_out = batch[-1]["link_id"]
                 for lrow in out_rows:
                     if len(related) >= max_links:
                         break
@@ -1147,6 +1192,10 @@ class KnowledgeBase:
                         for lrow in in_rows:
                             src_head = await self._active_head(heads, scope_id, lrow["source_document_id"])
                             if src_head is None or src_head.content.get("result_id") != lrow["result_id"]:
+                                continue
+                            if path_prefix and not (src_head.content.get("relative_path") or "").startswith(
+                                path_prefix
+                            ):
                                 continue
                             if len(related) == max_links:
                                 truncated = True

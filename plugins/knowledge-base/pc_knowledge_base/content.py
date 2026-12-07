@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from importlib.metadata import version
 from inspect import getsource
 from pathlib import Path, PurePosixPath
-from typing import Annotated
+from typing import Annotated, TypedDict
 from urllib.parse import unquote
 from uuid import uuid4
 
@@ -393,7 +393,7 @@ _DOTTED_ID_RE = re.compile(r"(?<![A-Za-z0-9_])([A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z
 _SNAKE_ID_RE = re.compile(r"(?<![A-Za-z0-9_])([A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]+)(?![A-Za-z0-9_])")
 _NUMERIC_ID_RE = re.compile(r"(?<![A-Za-z0-9_])(\d{3,})(?![A-Za-z0-9_])")
 _EXTERNAL_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
-_HEADING_ONLY_RE = re.compile(r"^#{1,6}\s+\S")
+_HEADING_ONLY_RE = re.compile(r"^ {0,3}#{1,6}(?:[ \t]+|$)")
 _MAX_INDEX_PREFIX_CHARS = 120
 
 
@@ -600,21 +600,58 @@ def _split_oversized_row(
     return [(text, idx, total) for idx, text in enumerate(grouped)]
 
 
+class TableChunk(TypedDict):
+    text: str
+    heading_path: list[str]
+    locator: dict[str, object]
+    section_key: str
+    table_id: str
+    table_row_mode: str
+    row_id: str
+    part_index: int
+    part_total: int
+    synthetic_prefix: bool
+
+
 def _chunk_table(  # noqa: C901
     table: TableBlock,
     maximum: int,
     table_row_mode: str,
     section_key: str,
     leading_heading: str | None = None,
-) -> list[dict[str, object]]:
+    references: dict[str, str] | None = None,
+) -> list[TableChunk]:
     """Chunk a TableBlock by complete rows with header inheritance and row provenance."""
     header_md = _format_table_header(table.headers)
-    items: list[dict[str, object]] = []
+    items: list[TableChunk] = []
+    environment = {}
+    if references:
+        MarkdownIt("commonmark").parse("\n".join(references.values()), environment)
+
+    def definition_suffix(text):
+        if not references:
+            return ""
+        definitions = required_references(text, environment)
+        return "\n\n" + "\n".join(definitions.values()) if definitions else ""
+
+    def oversized_parts(row, row_id, suffix):
+        budget = maximum - len(suffix)
+        if budget < 32:
+            raise ContentError("Reference links do not fit the chunk size; increase max_chars")  # noqa: TRY003
+        parts = _split_oversized_row(table.headers, row, budget, row_id)
+        resolved = [(text + definition_suffix(text), idx, total) for text, idx, total in parts]
+        if suffix and any(
+            line not in "\n".join(text for text, _, _ in resolved).splitlines() for line in suffix.strip().splitlines()
+        ):
+            raise ContentError("Reference links do not fit the chunk size; increase max_chars")  # noqa: TRY003
+        return resolved
 
     if table_row_mode == "per_row":
         for row_idx, row in enumerate(table.rows):
             row_id = f"{table.table_id}:r{row_idx}"
             row_md = f"{header_md}\n{_format_table_row(row)}"
+            suffix = definition_suffix(row_md)
+            row_md += suffix
             if len(row_md) <= maximum:
                 items.append({
                     "text": row_md,
@@ -629,7 +666,7 @@ def _chunk_table(  # noqa: C901
                     "synthetic_prefix": row_idx > 0,
                 })
             else:
-                for text, p_idx, p_total in _split_oversized_row(table.headers, row, maximum, row_id):
+                for text, p_idx, p_total in oversized_parts(row, row_id, suffix):
                     items.append({
                         "text": text,
                         "heading_path": list(table.heading_path),
@@ -653,12 +690,13 @@ def _chunk_table(  # noqa: C901
             return
         prefix = f"{leading_heading}\n\n" if (slice_idx == 0 and leading_heading) else ""
         body = f"{prefix}{header_md}\n" + "\n".join(line for _, line in current_rows)
-        if len(body) > maximum and prefix:
+        suffix = definition_suffix(body)
+        if len(body) + len(suffix) > maximum and prefix:
             body = f"{header_md}\n" + "\n".join(line for _, line in current_rows)
         first_row = current_rows[0][0]
         last_row = current_rows[-1][0]
         items.append({
-            "text": body,
+            "text": body + suffix,
             "heading_path": list(table.heading_path),
             "locator": dict(table.locator),
             "section_key": section_key,
@@ -677,11 +715,12 @@ def _chunk_table(  # noqa: C901
     for row_idx, row in enumerate(table.rows):
         row_line = _format_table_row(row)
         prefix_len = (len(leading_heading) + 2) if (slice_idx == 0 and leading_heading and not current_rows) else 0
-        single_len = len(header_md) + 1 + len(row_line)
+        suffix = definition_suffix(header_md + "\n" + row_line)
+        single_len = len(header_md) + 1 + len(row_line) + len(suffix)
         if single_len > maximum:
             flush_packed()
             row_id = f"{table.table_id}:r{row_idx}"
-            for text, p_idx, p_total in _split_oversized_row(table.headers, row, maximum, row_id):
+            for text, p_idx, p_total in oversized_parts(row, row_id, suffix):
                 items.append({
                     "text": text,
                     "heading_path": list(table.heading_path),
@@ -697,6 +736,10 @@ def _chunk_table(  # noqa: C901
             slice_idx += 1
             continue
         candidate_len = prefix_len + len(header_md) + 1 + sum(len(line) + 1 for _, line in current_rows) + len(row_line)
+        if references:
+            candidate_len += len(
+                definition_suffix("\n".join([header_md, *(line for _, line in current_rows), row_line]))
+            )
         if current_rows and candidate_len > maximum:
             flush_packed()
         current_rows.append((row_idx, row_line))
@@ -710,6 +753,26 @@ def _bound_section_key(raw_key: str, limit: int = 256) -> str:
     return f"{raw_key[: limit - 13]}#{hashlib.sha256(raw_key.encode()).hexdigest()[:12]}"
 
 
+def _heading_path(block: dict[str, object]) -> list[str]:
+    path = block.get("heading_path")
+    return [str(title) for title in path] if isinstance(path, (list, tuple)) else []
+
+
+class OutlineEntry(TypedDict):
+    section_key: str
+    heading_path: list[str]
+    chunk_count: int
+    has_table: bool
+
+
+class DocumentIndex(TypedDict):
+    relative_path: str
+    doc_title: str
+    identifiers_json: list[str]
+    outline_json: list[OutlineEntry]
+    abstract_text: str | None
+
+
 def assign_section_keys(blocks: list[dict[str, object]]) -> None:
     """Assign collision-free section_key ('full > path#seq') to every chunk in order."""
     seen_counts: dict[str, int] = {}
@@ -717,7 +780,7 @@ def assign_section_keys(blocks: list[dict[str, object]]) -> None:
     current_key = "_root#0"
     previous_section = None
     for block in blocks:
-        hp = block.get("heading_path") or []
+        hp = _heading_path(block)
         path_str = " > ".join(hp) if hp else "_root"
         source_section = block.get("section_key")
         if path_str != prev_path_str or source_section != previous_section:
@@ -732,13 +795,13 @@ def assign_section_keys(blocks: list[dict[str, object]]) -> None:
 def extract_doc_title(relative_doc_path: str, blocks: list[dict[str, object]]) -> str:
     """Derive display title from first H1 heading or relative path stem."""
     for block in blocks:
-        hp = block.get("heading_path") or []
+        hp = _heading_path(block)
         if hp:
             return str(hp[0]).strip()[:512]
     return PurePosixPath(relative_doc_path).stem[:512] if relative_doc_path else ""
 
 
-def build_doc_index(relative_doc_path: str, blocks: list[dict[str, object]]) -> dict[str, object]:
+def build_doc_index(relative_doc_path: str, blocks: list[dict[str, object]]) -> DocumentIndex:
     """Build deterministic doc_index payload (title, identifiers, outline, abstract)."""
     doc_title = extract_doc_title(relative_doc_path, blocks)
     stem = PurePosixPath(relative_doc_path).stem if relative_doc_path else ""
@@ -747,21 +810,21 @@ def build_doc_index(relative_doc_path: str, blocks: list[dict[str, object]]) -> 
     if stem and stem.lower() not in identifiers:
         identifiers.append(stem.lower())
 
-    outline_map: dict[str, dict[str, object]] = {}
-    outline: list[dict[str, object]] = []
+    outline_map: dict[str, OutlineEntry] = {}
+    outline: list[OutlineEntry] = []
     abstract = ""
     for block in blocks:
         sec_key = str(block.get("section_key") or "_root#0")
         if sec_key not in outline_map:
-            entry = {
+            entry: OutlineEntry = {
                 "section_key": sec_key,
-                "heading_path": list(block.get("heading_path") or []),
+                "heading_path": _heading_path(block),
                 "chunk_count": 0,
                 "has_table": False,
             }
             outline_map[sec_key] = entry
             outline.append(entry)
-        outline_map[sec_key]["chunk_count"] = int(outline_map[sec_key]["chunk_count"]) + 1
+        outline_map[sec_key]["chunk_count"] = outline_map[sec_key]["chunk_count"] + 1
         if block.get("table_id"):
             outline_map[sec_key]["has_table"] = True
         if not abstract:
@@ -938,12 +1001,12 @@ def chunk_document(document: ParsedDocument, config, *, structured=True):  # noq
         legacy = legacy_location(block.locator, legacy_lines=markdown)
         references = dict(block.references)
 
-        if markdown and not references:
+        if markdown:
             table_obj = _parse_table_from_markdown(value, f"t{table_idx}", block.heading_path, legacy)
             if table_obj is not None:
                 table_idx += 1
                 for t_item in _chunk_table(
-                    table_obj, maximum, table_row_mode, sec_key, leading_heading=leading_heading
+                    table_obj, maximum, table_row_mode, sec_key, leading_heading=leading_heading, references=references
                 ):
                     item = {
                         **t_item,

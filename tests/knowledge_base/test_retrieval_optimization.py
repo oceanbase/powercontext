@@ -510,11 +510,10 @@ def test_tree_scans_historical_versions_and_link_overflow(tmp_path):
             assert [i["document_id"] for i in page["items"]] == ["target"]
             for i in range(12):
                 await ingest(f"in{i}", "c", f"in{i}.md", "# Source\n\n[read](target.md)")
-            hits, _ = await kb.search_with_signals(
-                ["s1"], "target.object", "fts", 10, expand_links=1, path_prefix="target.md"
-            )
-            assert len(hits[0]["related_links"]) == 10
-            assert hits[0]["links_truncated"]
+            hits, _ = await kb.search_with_signals(["s1"], "target.object", "fts", 10, expand_links=1)
+            target = next(hit for hit in hits if hit["relative_path"] == "target.md")
+            assert len(target["related_links"]) == 10
+            assert target["links_truncated"]
 
     asyncio.run(scenario())
 
@@ -640,5 +639,44 @@ def test_identifier_probe_budget_is_uncertain(tmp_path, monkeypatch):
                     assert signal["truncated"]
                 else:
                     assert signal["reason"] == "probe_budget_exhausted"
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("indent", [" ", "  ", "   "])
+def test_indented_atx_siblings_have_independent_sections(indent):
+    doc = f"# A\n\n{indent}## Status\n\nfirst\n\n{indent}## Status\n\nsecond\n"
+    chunks = parse(doc.encode(), "guide.md", {"max_chars": 360, "overlap": 0})
+    sections = {c["section_key"]: c["text"] for c in chunks}
+    assert "first" in sections["A > Status#0"] and "second" not in sections["A > Status#0"]
+    assert "second" in sections["A > Status#1"] and "first" not in sections["A > Status#1"]
+
+
+@pytest.mark.parametrize("mode", ["per_row", "packed"])
+def test_reference_table_rows_keep_links_and_provenance(mode):
+    body = "# Guide\n\n| Name |\n| --- |\n| [first][one] |\n| [two] |\n\n[one]: ./a.md\n[two]: ./b.md\n"
+    chunks = parse(body.encode(), "guide.md", {"max_chars": 180, "overlap": 0, "table_row_mode": mode})
+    assert all(c["table_row_mode"] == mode and len(c["text"]) <= 180 for c in chunks)
+    links = extract_markdown_links(chunks, "guide.md")
+    assert sorted(link["target_path"] for link in links) == ["a.md", "b.md"]
+    if mode == "per_row":
+        assert [c["row_id"] for c in chunks] == ["t0:r0", "t0:r1"]
+        assert [link["source_chunk_id"] for link in links] == [c["chunk_id"] for c in chunks]
+        assert "b.md" not in chunks[0]["text"] and "a.md" not in chunks[1]["text"]
+
+
+def test_link_expansion_respects_path_prefix_in_both_directions(tmp_path):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, _, ingest):
+            await ingest("center", "c", "guide/center.md", "# needle\n\n[keep](a.md) [drop](../archive/b.md)")
+            await ingest("inside", "c", "guide/a.md", "# A\n\n[back](center.md)")
+            await ingest("outside", "c", "archive/b.md", "# B\n\n[back](../guide/center.md)")
+            hits, _ = await kb.search_with_signals(["s1"], "needle", "fts", 10, path_prefix="guide/", expand_links=1)
+            center = next(h for h in hits if h["relative_path"] == "guide/center.md")
+            assert [
+                (link["direction"], link.get("target_path") or link.get("source_path"))
+                for link in center["related_links"]
+            ] == [("out", "guide/a.md"), ("in", "guide/a.md")]
+            assert not center["links_truncated"]
 
     asyncio.run(scenario())
