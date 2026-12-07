@@ -61,3 +61,24 @@ remains enabled. Transport settings resolve from explicit values, host environme
 `POWERCONTEXT_CLIENT_SERVER_URL` / `POWERCONTEXT_CLIENT_ALLOW_INSECURE_HTTP`, then the `langchain` entry in
 `~/.config/powercontext/clients.json` (overridden by `POWERCONTEXT_CLIENT_CONFIG_FILE`). A host value of `false`
 overrides common `true`. Saved consent applies only to its saved Server URL; changing a run's URL does not reuse it.
+
+## Bind the Server's MCP tools
+
+The middleware does not register the Server's MCP tools. When the application binds them itself on the OpenAI
+Responses API, send them as non-strict function tools: the API applies strict mode to a tool that omits `strict`, and a
+request that carries the full catalog can then fail. `mcp_tool_definitions` returns definitions that set
+`strict: false` and keep each input schema; the application's other tools stay as they are.
+
+```python
+from powercontext_langchain import McpToolDefinitionsMiddleware, mcp_tool_definitions
+
+bound = model.bind_tools([*mcp_tool_definitions(mcp_tools), *application_tools])
+
+agent = create_agent(
+    model,
+    tools=[*mcp_tools, *application_tools],
+    middleware=[McpToolDefinitionsMiddleware(mcp_tools)],
+)
+```
+
+[`examples/bind_mcp_tools.py`](examples/bind_mcp_tools.py) is a runnable version of the first form.

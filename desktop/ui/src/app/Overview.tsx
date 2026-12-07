@@ -20,7 +20,14 @@ import {
   FieldError,
   FieldLabel,
 } from "@/components/ui/field";
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import type {
   Authentication,
@@ -28,6 +35,8 @@ import type {
   DesktopState,
   ExactScopeStatistics,
   ProfileView,
+  RecallTokenDay,
+  ResolvedUsagePeriod,
   ScopeDescriptor,
   StatsPeriod,
   StorageChoice,
@@ -35,8 +44,16 @@ import type {
 import { contractSha256 } from "../generated/operations";
 import { desktopApi } from "../shared/ipc";
 import { messages, type Language } from "./messages";
-import { activeCheckReport, refreshConnectionState } from "./context";
-import { connectionError, connectionMessages } from "./connection-messages";
+import {
+  activeCheckReport,
+  operationSupported,
+  refreshConnectionState,
+} from "./context";
+import {
+  connectionError,
+  connectionErrorCode,
+  connectionMessages,
+} from "./connection-messages";
 import { PageFeedback } from "@/components/ui/feedback";
 import {
   Dialog,
@@ -57,6 +74,7 @@ import { Button } from "@/components/ui/button";
 import { PageActionButton } from "@/components/ui/page-action-button";
 import { ActionNotification } from "@/components/ui/action-notification";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import {
   Select,
   SelectContent,
@@ -68,6 +86,7 @@ import {
   Bot,
   CircleCheck,
   Check,
+  ChevronDown,
   Copy,
   Eye,
   EyeOff,
@@ -80,7 +99,7 @@ import localAgentIllustration from "../assets/local-agent-gradient-c.png";
 type Props = {
   state: DesktopState | null;
   language: Language;
-  onState?: (state: DesktopState) => boolean | void;
+  onState?: (state: DesktopState, readError?: unknown) => boolean | void;
   onOpenLocalServer: () => void;
   onOpenExistingServer: () => void;
   contextPending: boolean;
@@ -630,10 +649,20 @@ const copy = {
     active: "使用中",
     inactive: "已停用",
     loading: "正在读取当前空间的统计…",
+    interrupted: "连接已中断。请重试以返回原空间。",
     initial: "读取统计后，可查看当前空间的使用价值和活跃情况。",
     unavailable:
       "当前服务暂不支持空间统计。Agent 接入和记忆功能仍可按实际能力使用。",
-    noActivity: "当前周期还没有使用记录",
+    noPreparations: "当前周期没有准备请求。",
+    noReadyRecalls: "当前周期有准备请求，但没有就绪的召回结果。",
+    activitySummary: (hits: number, days: number, counts: Intl.NumberFormat) =>
+      `${counts.format(days)} 个活跃日，共 ${counts.format(hits)} 个就绪召回结果。`,
+    dailyActivity: "每日活动明细",
+    preparationRequests: "准备请求：",
+    readyRecallResults: "就绪召回结果：",
+    statisticsScope: "精确空间",
+    coveredDates: "覆盖日期",
+    snapshotTime: "快照时间",
   },
   en: {
     title: "Space overview",
@@ -695,16 +724,45 @@ const copy = {
     active: "Active",
     inactive: "Inactive",
     loading: "Loading statistics for this Scope…",
+    interrupted:
+      "The connection was interrupted. Retry to return to your space.",
     initial: "Load statistics to see value and activity for this Scope.",
     unavailable:
       "This service does not currently support Space statistics. Agent connection and memory features remain available according to actual capabilities.",
-    noActivity: "No usage has been recorded in this period",
+    noPreparations: "No preparation requests in this period.",
+    noReadyRecalls:
+      "Preparation requests occurred, but none produced ready recall results.",
+    activitySummary: (hits: number, days: number, counts: Intl.NumberFormat) =>
+      `${counts.format(hits)} ready recall ${hits === 1 ? "result" : "results"} across ${counts.format(days)} active ${days === 1 ? "day" : "days"}.`,
+    dailyActivity: "Daily activity counts",
+    preparationRequests: "Preparation requests: ",
+    readyRecallResults: "Ready recall results: ",
+    statisticsScope: "Exact scope",
+    coveredDates: "Covered dates",
+    snapshotTime: "Snapshot time",
   },
 } as const;
 
 export function Overview(props: Props) {
   if (!props.state) return null;
-  if (!props.state.active?.scope) return <FirstRunHome {...props} />;
+  const { active, retryGeneration } = props.state;
+  if (!active?.scope && operationSupported(active?.report, "list_scopes")) {
+    const zh = props.language === "zh";
+    return (
+      <PageFeedback
+        kind="empty"
+        title={zh ? "选择记忆空间" : "Choose a memory space"}
+      >
+        <p>
+          {zh
+            ? "请使用顶部的空间选择器继续。"
+            : "Use the space picker above to continue."}
+        </p>
+      </PageFeedback>
+    );
+  }
+  if (!active?.scope && retryGeneration === undefined)
+    return <FirstRunHome {...props} />;
   return <UsageDashboard {...props} />;
 }
 
@@ -764,57 +822,98 @@ function FirstRunHome(props: Props) {
   );
 }
 
+export type QuickConnectResult =
+  | { kind: "success"; name: string }
+  | { kind: "error"; cause: unknown; savedProfile: ProfileView | null };
+
 export function QuickConnectDialog({
+  open,
   state,
+  initialProfile,
   language,
   onState,
   preview = false,
-  open,
   submitDisabled,
-  error,
-  onError: setError,
-  onPendingChange: setBusy,
+  onStart,
+  onResult,
   busy,
   returnFocus,
-  onDismiss,
-  onConnected,
+  onClose,
   title,
 }: Pick<Props, "state" | "language" | "preview"> & {
-  onState: (state: DesktopState) => void;
   open: boolean;
+  initialProfile: ProfileView | null;
+  onState: (state: DesktopState) => boolean;
   submitDisabled: boolean;
-  error: unknown;
-  onError: (error: unknown) => void;
   busy: boolean;
-  onPendingChange: (pending: boolean) => void;
+  onStart: () => void;
+  onResult: (result: QuickConnectResult) => void;
   returnFocus: () => HTMLElement | null;
-  onDismiss: () => void;
-  onConnected: () => void;
+  onClose: () => void;
   title?: string;
 }) {
-  const [name, setName] = useState("");
-  const [endpoint, setEndpoint] = useState("http://127.0.0.1:8000");
-  const [authentication, setAuthentication] =
-    useState<Authentication>("bearer");
-  const [compatibility, setCompatibility] = useState("");
+  const [error, setError] = useState<unknown>(null);
+  const [name, setName] = useState(initialProfile?.name ?? "");
+  const [endpoint, setEndpoint] = useState(
+    initialProfile?.endpoint ?? "http://127.0.0.1:8000",
+  );
+  const [authentication, setAuthentication] = useState<Authentication>(
+    initialProfile?.authentication ?? "bearer",
+  );
+  const [compatibility, setCompatibility] = useState(
+    initialProfile?.compatibility ?? "",
+  );
   const [credential, setCredential] = useState("");
-  const [storage, setStorage] = useState<StorageChoice>("persistent");
-  const [savedProfile, setSavedProfile] = useState<ProfileView | null>(null);
+  const [storage, setStorage] = useState<StorageChoice>(
+    initialProfile?.credentialState === "session_only"
+      ? "session_only"
+      : "persistent",
+  );
+  const [savedProfile, setSavedProfile] = useState(initialProfile);
+  const submitting = useRef(false);
   const [credentialVisible, setCredentialVisible] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [editedCaPem, setCaPem] = useState<string | null>(null);
+  // Reopening a saved retry must keep its CA for that endpoint only.
+  const caPem =
+    editedCaPem ??
+    (initialProfile?.endpoint === endpoint.trim()
+      ? initialProfile?.caPem
+      : null) ??
+    "";
   const [submitted, setSubmitted] = useState(false);
+  const caInputRef = useRef<HTMLTextAreaElement>(null);
   const zh = language === "zh";
   const t = connectionMessages[language];
   const dialogTitle = title ?? (zh ? "连接服务" : "Connect service");
+  const connectionName = name.trim();
+  // Reuse the failed attempt's identity only when retrying its name. A new
+  // name must not rename or overwrite the saved profile.
+  const retryProfile =
+    savedProfile?.name === connectionName ? savedProfile : null;
+  const supportsCustomCa =
+    !preview && endpoint.trim().toLowerCase().startsWith("https://");
+  const certificateError =
+    supportsCustomCa &&
+    advancedOpen &&
+    connectionErrorCode(error) === "invalid_certificate";
   const duplicate = state?.profiles.some(
     (profile) =>
-      profile.id !== savedProfile?.id && profile.name.trim() === name.trim(),
+      profile.id !== retryProfile?.id && profile.name.trim() === connectionName,
   );
-  const requiresCredential = authentication === "bearer";
+  const usesCredential = authentication === "bearer";
+  const canKeepCredential =
+    usesCredential &&
+    retryProfile?.authentication === authentication &&
+    retryProfile.endpoint === endpoint.trim() &&
+    (retryProfile.credentialState === "stored" ||
+      retryProfile.credentialState === "session_only");
+  const needsCredential = usesCredential && !canKeepCredential;
   const profiles =
     state?.compatibilityProfiles.filter(
       (profile) =>
         profile.contractSha256 === contractSha256 ||
-        (requiresCredential &&
+        (usesCredential &&
           profile.authenticatedClients?.includes(contractSha256)),
     ) ?? [];
   const selectedQualification =
@@ -824,16 +923,22 @@ export function QuickConnectDialog({
   const fieldErrors = {
     name: submitted && !name.trim(),
     endpoint: submitted && !endpoint.trim(),
-    credential: submitted && requiresCredential && !credential.trim(),
+    credential: submitted && needsCredential && !credential.trim(),
     compatibility: submitted && !preview && !selectedQualification,
   };
 
+  useEffect(() => {
+    if (!open || busy || !certificateError) return;
+    caInputRef.current?.focus({ preventScroll: true });
+    caInputRef.current?.scrollIntoView({ block: "center" });
+  }, [open, busy, certificateError]);
+
   async function connect() {
-    if (busy || submitDisabled) return;
+    if (submitting.current || busy || submitDisabled) return;
     if (
       !name.trim() ||
       !endpoint.trim() ||
-      (requiresCredential && !credential.trim()) ||
+      (needsCredential && !credential.trim()) ||
       (!preview && !selectedQualification)
     ) {
       setSubmitted(true);
@@ -845,71 +950,108 @@ export function QuickConnectDialog({
       setError({ code: "duplicate_name" });
       return;
     }
-    setBusy(true);
+    submitting.current = true;
+    onStart();
     setError(null);
+    let attemptedProfile = retryProfile;
     try {
       if (preview) {
-        onState(
-          demoConnectedState(
-            name.trim(),
-            endpoint.trim(),
-            authentication,
-            (state?.generation ?? 0) + 1,
-          ),
-        );
-        onConnected();
+        if (
+          !onState(
+            demoConnectedState(
+              connectionName,
+              endpoint.trim(),
+              authentication,
+              (state?.generation ?? 0) + 1,
+            ),
+          )
+        )
+          throw { code: "stale_context" };
+        onResult({ kind: "success", name: connectionName });
         return;
       }
       const saved = await desktopApi.save({
-        id: savedProfile?.id ?? null,
-        revision: savedProfile?.revision ?? null,
-        name: name.trim(),
+        id: retryProfile?.id ?? null,
+        revision: retryProfile?.revision ?? null,
+        name: connectionName,
         endpoint: endpoint.trim(),
         authentication,
-        caPem: null,
+        caPem: supportsCustomCa && caPem.trim() ? caPem : null,
         compatibility: selectedQualification ?? null,
-        keepCredential: false,
-        credential: requiresCredential ? { secret: credential, storage } : null,
+        keepCredential: canKeepCredential && !credential.trim(),
+        credential:
+          usesCredential && credential.trim()
+            ? { secret: credential, storage }
+            : null,
       });
       const profile = saved.profiles.find(
-        (candidate) => candidate.name === name.trim(),
+        (candidate) => candidate.name === connectionName,
       );
       if (!profile) throw { code: "not_found" };
+      attemptedProfile = profile;
       setSavedProfile(profile);
       const checked = await desktopApi.check(profile.id, true);
+      const active = checked.active;
       if (
-        checked.active?.connectionId !== profile.id ||
-        !checked.active.report.compatibilityVerified
+        active?.connectionId !== profile.id ||
+        !active.report.compatibilityVerified
       ) {
-        const report = checked.reports.find(
-          (item) => item.connectionId === profile.id,
-        );
+        const report =
+          checked.reports.find((item) => item.connectionId === profile.id) ??
+          (active?.connectionId === profile.id ? active.report : undefined);
+        const errors = [
+          report?.discovery?.error,
+          report?.connectionIdentity?.error,
+          report?.identity.error,
+          report?.liveness.error,
+        ];
         throw (
-          report?.discovery?.error ??
-          report?.connectionIdentity?.error ??
-          report?.identity.error ??
-          report?.liveness.error ?? { code: "compatibility_unverified" }
+          errors.find((error) => error?.code === "tls") ??
+          errors.find((error) => error != null) ?? {
+            code: "compatibility_unverified",
+          }
         );
       }
-      const defaultScope = await desktopApi.defaultScope(
-        checked.active.generation,
-      );
+      const defaultScope = await desktopApi.defaultScope(active.generation);
       const selected = await desktopApi.selectScope(
-        checked.active.generation,
+        active.generation,
         defaultScope.scope_id,
       );
-      onState(selected);
-      onConnected();
+      if (
+        selected.active?.connectionId !== profile.id ||
+        selected.active.scope?.scope_id !== defaultScope.scope_id ||
+        !selected.active.report.compatibilityVerified ||
+        !onState(selected)
+      )
+        throw { code: "stale_context" };
+      onResult({ kind: "success", name: profile.name });
     } catch (cause) {
+      if (connectionErrorCode(cause) === "invalid_certificate") {
+        setAdvancedOpen(true);
+      }
+      if (!preview) {
+        await refreshConnectionState((next) => {
+          // A check can expose a diagnostic profile before a Space is selected.
+          // Do not present that provisional activation as a successful switch.
+          const active = next.active;
+          onState(
+            active &&
+              active.connectionId === attemptedProfile?.id &&
+              !active.scope
+              ? { ...next, active: null }
+              : next,
+          );
+        });
+      }
       setError(cause);
-      if (!preview) await refreshConnectionState(onState);
+      onResult({ kind: "error", cause, savedProfile: attemptedProfile });
     } finally {
-      setBusy(false);
+      submitting.current = false;
     }
   }
 
   return (
-    <Dialog open={open} onOpenChange={(open) => !open && onDismiss()}>
+    <Dialog open={open} onOpenChange={(open) => !open && onClose()}>
       <DialogContent returnFocus={returnFocus}>
         <form
           className="quick-connect-form contents"
@@ -923,11 +1065,11 @@ export function QuickConnectDialog({
             <DialogCloseButton label={zh ? "关闭弹窗" : "Close dialog"} />
           </DialogHeader>
           <DialogBody>
-            {error != null && (
+            {error != null && !certificateError && (
               <PageFeedback
                 compact
                 kind="error"
-                title={zh ? "连接失败" : "Connection failed"}
+                title={messages[language].quickConnectFailed}
               >
                 <p>{connectionError(error, language)}</p>
               </PageFeedback>
@@ -1055,7 +1197,7 @@ export function QuickConnectDialog({
                   )}
                 </FieldError>
               )}
-              {requiresCredential && (
+              {usesCredential && (
                 <Field>
                   <FieldLabel>
                     {zh ? "凭据" : "Credential"}
@@ -1104,6 +1246,13 @@ export function QuickConnectDialog({
                       </Button>
                     </span>
                   </FieldLabel>
+                  {canKeepCredential && (
+                    <FieldDescription>
+                      {zh
+                        ? "留空以使用已保存的凭据"
+                        : "Leave blank to use the saved credential."}
+                    </FieldDescription>
+                  )}
                   {fieldErrors.credential && (
                     <FieldError id="connection-credential-error">
                       {zh ? "请输入凭据" : "Enter a credential"}
@@ -1111,37 +1260,92 @@ export function QuickConnectDialog({
                   )}
                 </Field>
               )}
-              {requiresCredential && !preview && (
-                <Field>
-                  <FieldLabel htmlFor="quick-connection-storage">
-                    {t.storage}
-                  </FieldLabel>
-                  <Select
-                    value={storage}
-                    onValueChange={(value) =>
-                      setStorage(value as StorageChoice)
-                    }
+              {usesCredential &&
+                !preview &&
+                (!canKeepCredential || credential.trim()) && (
+                  <Field>
+                    <FieldLabel htmlFor="quick-connection-storage">
+                      {t.storage}
+                    </FieldLabel>
+                    <Select
+                      value={storage}
+                      onValueChange={(value) =>
+                        setStorage(value as StorageChoice)
+                      }
+                    >
+                      <SelectTrigger id="quick-connection-storage">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="persistent">
+                          {t.persistent}
+                        </SelectItem>
+                        <SelectItem value="session_only">
+                          {t.session}
+                        </SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </Field>
+                )}
+              {supportsCustomCa && (
+                <div className="grid gap-2">
+                  <Button
+                    variant="text"
+                    size="sm"
+                    type="button"
+                    className="justify-self-start"
+                    aria-controls="quick-connection-advanced"
+                    aria-expanded={advancedOpen}
+                    onClick={() => setAdvancedOpen((open) => !open)}
                   >
-                    <SelectTrigger id="quick-connection-storage">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="persistent">{t.persistent}</SelectItem>
-                      <SelectItem value="session_only">{t.session}</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </Field>
+                    {zh ? "高级设置" : "Advanced settings"}
+                    <ChevronDown
+                      aria-hidden="true"
+                      className={advancedOpen ? "rotate-180" : undefined}
+                    />
+                  </Button>
+                  <div id="quick-connection-advanced" hidden={!advancedOpen}>
+                    <Field>
+                      <FieldLabel htmlFor="quick-connection-ca-pem">
+                        {zh
+                          ? "CA 证书（PEM，可选）"
+                          : "CA certificate (PEM, optional)"}
+                      </FieldLabel>
+                      <Textarea
+                        ref={caInputRef}
+                        id="quick-connection-ca-pem"
+                        value={caPem}
+                        spellCheck={false}
+                        aria-invalid={certificateError || undefined}
+                        aria-describedby={
+                          certificateError
+                            ? "quick-connection-ca-help quick-connection-ca-error"
+                            : "quick-connection-ca-help"
+                        }
+                        onChange={(event) => {
+                          setCaPem(event.target.value);
+                          setError(null);
+                        }}
+                      />
+                      <FieldDescription id="quick-connection-ca-help">
+                        {zh
+                          ? "粘贴管理员提供的 CA 证书。Desktop 仅在此连接中额外信任该证书。"
+                          : "Paste the CA certificate from your administrator. Desktop trusts it alongside system certificates for this connection."}
+                      </FieldDescription>
+                      {certificateError && (
+                        <FieldError id="quick-connection-ca-error" role="alert">
+                          {t.invalid_certificate}
+                        </FieldError>
+                      )}
+                    </Field>
+                  </div>
+                </div>
               )}
             </fieldset>
           </DialogBody>
           <DialogFooter>
-            <Button
-              variant="outline"
-              type="button"
-              onClick={onDismiss}
-              disabled={busy}
-            >
-              {zh ? "取消" : "Cancel"}
+            <Button variant="outline" type="button" onClick={onClose}>
+              {busy ? (zh ? "关闭" : "Close") : zh ? "取消" : "Cancel"}
             </Button>
             <Button type="submit" disabled={busy || submitDisabled}>
               {busy
@@ -1210,11 +1414,15 @@ export function demoConnectedState(
   };
 }
 
+type HomeStatsPeriod = Extract<StatsPeriod, "7d" | "30d">;
+
 function UsageDashboard({ state, language, contextPending, onState }: Props) {
   const t = copy[language];
   const active = state?.active;
   const report = activeCheckReport(state);
   const generation = active?.generation;
+  const interrupted = state?.retryGeneration !== undefined;
+  const retryGeneration = state?.retryGeneration ?? generation;
   const preview =
     import.meta.env.DEV && active?.connectionId.startsWith("preview-");
   const enabled =
@@ -1222,7 +1430,7 @@ function UsageDashboard({ state, language, contextPending, onState }: Props) {
     !!active?.scope &&
     (preview || !!report?.supportedOperations.includes("get_stats"));
   const [reload, setReload] = useState(0);
-  const [period, setPeriod] = useState<StatsPeriod>("30d");
+  const [period, setPeriod] = useState<HomeStatsPeriod>("30d");
   const [data, setData] = useState<ExactScopeStatistics | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -1233,6 +1441,20 @@ function UsageDashboard({ state, language, contextPending, onState }: Props) {
     "authorized" | "bindingChanged" | "captureSaved" | "deleted" | null
   >(null);
   const request = useRef(0);
+  const handleReadFailure = useCallback(
+    async (ticket: number, failure: unknown) => {
+      if (ticket !== request.current) return;
+      setData(null);
+      setError(failure);
+      if (!onState) return;
+      await refreshConnectionState((next) => {
+        if (ticket !== request.current) return;
+        setBusy(false);
+        onState(next, failure);
+      });
+    },
+    [onState],
+  );
   const currentBinding = preview
     ? active?.scope?.scope_id === previewDataScopeId
       ? {
@@ -1257,40 +1479,43 @@ function UsageDashboard({ state, language, contextPending, onState }: Props) {
       .then((next) => {
         if (ticket === request.current) setData(next);
       })
-      .catch((failure) => {
-        if (ticket === request.current) setError(failure);
-      })
+      .catch((failure: unknown) => handleReadFailure(ticket, failure))
       .finally(() => {
         if (ticket === request.current) setBusy(false);
       });
     return () => {
       request.current++;
+      // The canceled read no longer owns the busy flag.
+      setBusy(false);
       void desktopApi.cancelStats(generation).catch(() => {});
     };
-  }, [enabled, generation, period, preview, reload]);
+  }, [enabled, generation, handleReadFailure, period, preview, reload]);
 
   async function retryRead() {
-    if (!enabled || generation === undefined || busy) return;
+    if (
+      contextPending ||
+      (!enabled && !interrupted) ||
+      retryGeneration === undefined ||
+      busy
+    )
+      return;
     const ticket = ++request.current;
     setBusy(true);
     try {
-      const next = await desktopApi.retryConnection(generation);
-      if (onState?.(next) === false || ticket !== request.current) return;
-      if (next.active?.generation === generation)
+      const next = await desktopApi.retryConnection(retryGeneration);
+      if (ticket !== request.current || onState?.(next) === false) return;
+      if (next.active?.generation === retryGeneration)
         setReload((value) => value + 1);
     } catch (failure) {
-      if (ticket === request.current) setError(failure);
+      await handleReadFailure(ticket, failure);
     } finally {
       if (ticket === request.current) setBusy(false);
     }
   }
 
   const summary = useMemo(() => {
-    if (preview && active?.scope) {
-      if (active.scope.scope_id === previewEmptyScopeId)
-        return emptySpaceStats(period);
+    if (preview && active?.scope)
       return previewSpaceStats(active.scope, period);
-    }
     return data ? statsFromServer(data) : null;
   }, [active?.scope, data, period, preview]);
   const number = new Intl.NumberFormat(language, { notation: "compact" });
@@ -1301,6 +1526,26 @@ function UsageDashboard({ state, language, contextPending, onState }: Props) {
       summary.activeMemory === 0 &&
       summary.inactiveMemory === 0,
   );
+
+  const retryAction = (
+    <Button
+      size="sm"
+      variant="outline"
+      disabled={busy || contextPending}
+      onClick={() => void retryRead()}
+    >
+      {messages[language].retryRead}
+    </Button>
+  );
+
+  if (interrupted)
+    return (
+      <PageFeedback
+        kind="error"
+        title={error == null ? t.interrupted : connectionError(error, language)}
+        action={retryAction}
+      />
+    );
 
   return (
     <div className="usage-dashboard">
@@ -1368,16 +1613,7 @@ function UsageDashboard({ state, language, contextPending, onState }: Props) {
           className="rounded-none border-x-0 py-12"
           kind="error"
           title={connectionError(error, language)}
-          action={
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={busy}
-              onClick={() => void retryRead()}
-            >
-              {messages[language].retryRead}
-            </Button>
-          }
+          action={retryAction}
         />
       ) : summary ? (
         <>
@@ -1386,7 +1622,7 @@ function UsageDashboard({ state, language, contextPending, onState }: Props) {
               <h2 id="overview-title">{t.overview}</h2>
               <Select
                 value={period}
-                onValueChange={(value) => setPeriod(value as StatsPeriod)}
+                onValueChange={(value) => setPeriod(value as HomeStatsPeriod)}
               >
                 <SelectTrigger aria-label={t.period}>
                   <SelectValue />
@@ -1433,14 +1669,16 @@ function UsageDashboard({ state, language, contextPending, onState }: Props) {
                   <h3 id="activity-title">{t.activity}</h3>
                 </div>
                 <ActivityGrid
-                  days={summary.daily}
+                  stats={summary}
                   language={language}
-                  empty={t.noActivity}
-                  quiet={t.activityQuiet}
-                  active={t.activityActive}
+                  counts={counts}
                 />
               </section>
             </div>
+            <StatisticsMetadata
+              metadata={summary.metadata}
+              language={language}
+            />
           </section>
         </>
       ) : (
@@ -1496,7 +1734,15 @@ function UsageDashboard({ state, language, contextPending, onState }: Props) {
   );
 }
 
-type ActivityDay = { date: string; ready_preparations: number };
+type ActivityDay = Pick<
+  RecallTokenDay,
+  "date" | "preparations" | "ready_preparations"
+>;
+type SnapshotMetadata = {
+  scopeId: string;
+  period: ResolvedUsagePeriod;
+  asOf: string;
+};
 type DashboardStats = {
   token: number;
   preparations: number;
@@ -1506,45 +1752,50 @@ type DashboardStats = {
   activeMemory: number;
   inactiveMemory: number;
   daily: ActivityDay[];
+  metadata: SnapshotMetadata;
 };
 
 function statsFromServer(data: ExactScopeStatistics): DashboardStats {
-  const daily = data.recall.daily.map((day) => ({
-    date: day.date,
-    ready_preparations: day.ready_preparations,
-  }));
+  const { daily, totals, period } = data.recall;
   return {
-    token: data.recall.totals.token_reduction,
-    preparations: data.recall.totals.preparations,
-    comparablePreparations: data.recall.totals.comparable_preparations,
-    hits: data.recall.totals.ready_preparations,
+    token: totals.token_reduction,
+    preparations: totals.preparations,
+    comparablePreparations: totals.comparable_preparations,
+    hits: totals.ready_preparations,
     activeDays: daily.filter((day) => day.ready_preparations > 0).length,
     activeMemory: data.inventory.memory.entries.active,
     inactiveMemory: data.inventory.memory.entries.inactive,
     daily,
+    metadata: {
+      scopeId: data.selection.scope_ids[0],
+      period,
+      asOf: data.as_of,
+    },
   };
 }
 
 function previewSpaceStats(
   scope: ScopeDescriptor,
-  period: StatsPeriod,
+  period: HomeStatsPeriod,
 ): DashboardStats {
   const count = period === "7d" ? 7 : 30;
+  const asOf = "2026-11-11T12:00:00Z";
+  const simulatedTokenReductionPerRecall = 184;
+  const hasData = scope.scope_id !== previewEmptyScopeId;
   const daily = Array.from({ length: count }, (_, index) => {
-    const day = new Date("2026-11-11T12:00:00Z");
+    const day = new Date(asOf);
     day.setUTCDate(day.getUTCDate() - (count - index - 1));
-    const hasData = scope.scope_id !== previewEmptyScopeId;
     const activity = hasData ? [0, 1, 0, 2, 4, 1, 3][index % 7] : 0;
     return {
       date: day.toISOString().slice(0, 10),
+      preparations: activity,
       ready_preparations: activity,
     };
   });
   const hits = daily.reduce((total, day) => total + day.ready_preparations, 0);
   const activeDays = daily.filter((day) => day.ready_preparations > 0).length;
-  const hasData = scope.scope_id !== previewEmptyScopeId;
   return {
-    token: hasData ? hits * 184 : 0,
+    token: hits * simulatedTokenReductionPerRecall,
     preparations: hits,
     comparablePreparations: hits,
     hits,
@@ -1552,73 +1803,128 @@ function previewSpaceStats(
     activeMemory: hasData ? previewWorkspaceMemoryCount : 0,
     inactiveMemory: 0,
     daily,
+    metadata: {
+      scopeId: scope.scope_id,
+      period: {
+        preset: period,
+        start_date: daily[0].date,
+        end_date: daily[count - 1].date,
+        timezone: "UTC",
+      },
+      asOf,
+    },
   };
 }
 
-function emptySpaceStats(period: StatsPeriod): DashboardStats {
-  const count = period === "7d" ? 7 : 30;
-  const daily = Array.from({ length: count }, (_, index) => {
-    const day = new Date("2026-11-11T12:00:00Z");
-    day.setUTCDate(day.getUTCDate() - (count - index - 1));
-    return {
-      date: day.toISOString().slice(0, 10),
-      ready_preparations: 0,
-    };
-  });
-  return {
-    token: 0,
-    preparations: 0,
-    comparablePreparations: 0,
-    hits: 0,
-    activeDays: 0,
-    activeMemory: 0,
-    inactiveMemory: 0,
-    daily,
-  };
+function StatisticsMetadata({
+  metadata: { scopeId, period, asOf },
+  language,
+}: {
+  metadata: SnapshotMetadata;
+  language: Language;
+}) {
+  const t = copy[language];
+  const snapshot = new Date(asOf);
+  const timestamp = Number.isNaN(snapshot.getTime())
+    ? asOf
+    : `${new Intl.DateTimeFormat(language, {
+        dateStyle: "medium",
+        timeStyle: "medium",
+        timeZone: "UTC",
+      }).format(snapshot)} UTC`;
+  return (
+    <dl className="statistics-metadata">
+      <div>
+        <dt>{t.statisticsScope}</dt>
+        <dd className="statistics-scope-id">{scopeId}</dd>
+      </div>
+      <div>
+        <dt>{t.coveredDates}</dt>
+        <dd>
+          {period.start_date} – {period.end_date} {period.timezone}
+        </dd>
+      </div>
+      <div>
+        <dt>{t.snapshotTime}</dt>
+        <dd>
+          <time dateTime={asOf}>{timestamp}</time>
+        </dd>
+      </div>
+    </dl>
+  );
 }
 
 function ActivityGrid({
-  days,
+  stats: { daily, preparations, hits, activeDays },
   language,
-  empty,
-  quiet,
-  active,
+  counts,
 }: {
-  days: ActivityDay[];
+  stats: Pick<DashboardStats, "daily" | "preparations" | "hits" | "activeDays">;
   language: Language;
-  empty: string;
-  quiet: string;
-  active: string;
+  counts: Intl.NumberFormat;
 }) {
-  const max = Math.max(...days.map((day) => day.ready_preparations), 0);
-  if (max === 0) return <p className="activity-empty">{empty}</p>;
+  const t = copy[language];
+  const [showDaily, setShowDaily] = useState(false);
+  const dailyId = useId();
+  if (preparations === 0 && hits === 0) {
+    return <p className="activity-empty">{t.noPreparations}</p>;
+  }
+  const max = Math.max(1, ...daily.map((day) => day.ready_preparations));
+  const days = daily.map((day) => ({
+    ...day,
+    label: `${day.date} · ${t.readyRecallResults}${counts.format(day.ready_preparations)} · ${t.preparationRequests}${counts.format(day.preparations)}`,
+  }));
   return (
-    <div className="activity-calendar">
-      <div className="activity-grid" role="img" aria-label={empty}>
-        {days.map((day) => {
-          const level = Math.max(
-            0,
-            Math.min(4, Math.ceil((day.ready_preparations / max) * 4)),
-          );
-          const label = `${day.date}: ${new Intl.NumberFormat(language).format(day.ready_preparations)}`;
-          return (
-            <span
-              key={day.date}
-              className={`activity-cell level-${level}`}
-              title={label}
-              aria-label={label}
-            />
-          );
-        })}
+    <>
+      {hits === 0 ? (
+        <p className="activity-empty">{t.noReadyRecalls}</p>
+      ) : (
+        <div className="activity-calendar">
+          <div
+            className="activity-grid"
+            role="img"
+            aria-label={t.activitySummary(hits, activeDays, counts)}
+          >
+            {days.map((day) => {
+              const level = Math.max(
+                0,
+                Math.min(4, Math.ceil((day.ready_preparations / max) * 4)),
+              );
+              return (
+                <span
+                  key={day.date}
+                  className={`activity-cell level-${level}`}
+                  title={day.label}
+                />
+              );
+            })}
+          </div>
+          <ActivityLegend quiet={t.activityQuiet} active={t.activityActive} />
+        </div>
+      )}
+      <div className="activity-details">
+        <Button
+          type="button"
+          variant="text"
+          aria-expanded={showDaily}
+          aria-controls={dailyId}
+          onClick={() => setShowDaily(!showDaily)}
+        >
+          {t.dailyActivity}
+        </Button>
+        <ul id={dailyId} aria-label={t.dailyActivity} hidden={!showDaily}>
+          {days.map((day) => (
+            <li key={day.date}>{day.label}</li>
+          ))}
+        </ul>
       </div>
-      <ActivityLegend quiet={quiet} active={active} />
-    </div>
+    </>
   );
 }
 
 function ActivityLegend({ quiet, active }: { quiet: string; active: string }) {
   return (
-    <div className="activity-legend" aria-label={`${quiet} 到 ${active}`}>
+    <div className="activity-legend" aria-hidden="true">
       <span>{quiet}</span>
       {[0, 1, 2, 3, 4].map((level) => (
         <i

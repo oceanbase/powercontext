@@ -216,6 +216,8 @@ class HostModelFixture:
         self.pending: dict[str, Any] | None = None
         self.failure_code: str | None = None
         self.requests: list[dict[str, Any]] = []
+        # The headers of each request in `requests`, at the same index; Starlette lowercases their names.
+        self.request_headers: list[dict[str, str]] = []
         self.generation_requests: list[dict[str, Any]] = []
         self.answer_from_context = False
         # Prompt usage to report in streamed replies, which otherwise carry none; a host that compacts on reported usage
@@ -237,6 +239,7 @@ class HostModelFixture:
         if body["model"] == "memory-fixture":
             return self.generate_memory(body)
         self.requests.append(body)
+        self.request_headers.append(dict(request.headers))
         if self.failure_code:
             return JSONResponse({"error": {"message": self.failure_code}}, status_code=400)
         # OpenClaw strips the separators from a tool call ID before it replays the call.
