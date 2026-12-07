@@ -913,8 +913,10 @@ export function QuickConnectDialog({
     state?.compatibilityProfiles.filter(
       (profile) =>
         profile.contractSha256 === contractSha256 ||
-        (usesCredential &&
-          profile.authenticatedClients?.includes(contractSha256)),
+        (usesCredential
+          ? profile.authenticatedClients
+          : profile.loopbackClients
+        )?.includes(contractSha256),
     ) ?? [];
   const qualified = profiles.some((profile) => profile.id === compatibility);
   const fieldErrors = {
