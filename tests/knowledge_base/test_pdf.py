@@ -477,3 +477,248 @@ def test_thick_rule_covering_native_text_is_not_decoration():
         parse_pdf(source)
     assert caught.value.report is not None
     assert caught.value.report.code == "pdf_fusion_ambiguous"
+
+
+def mixed_pdf(commands, *, scan_text="Scanned maintenance body.", scan_xy=(80, 330)):
+    from PIL import Image, ImageDraw, ImageFont
+    from pypdf import PdfReader
+    from pypdf.generic import ArrayObject
+
+    image = Image.new("RGB", (1000, 700), "white")
+    ImageDraw.Draw(image).text(scan_xy, scan_text, font=ImageFont.truetype("DejaVuSans.ttf", 34), fill="black")
+    buffer = io.BytesIO()
+    image.save(buffer, format="PDF", resolution=200)
+    writer = PdfWriter(clone_from=PdfReader(io.BytesIO(buffer.getvalue())))
+    page = writer.pages[0]
+    resources = page["/Resources"]
+    assert isinstance(resources, DictionaryObject)
+    native = PdfReader(io.BytesIO(pdf_bytes([commands])))
+    native_resources = native.pages[0]["/Resources"]
+    assert isinstance(native_resources, DictionaryObject)
+    resources[NameObject("/Font")] = native_resources["/Font"]
+    stream = DecodedStreamObject()
+    stream.set_data(commands.encode())
+    page[NameObject("/Contents")] = ArrayObject([page.raw_get("/Contents"), writer._add_object(stream)])
+    output = io.BytesIO()
+    writer.write(output)
+    return output.getvalue()
+
+
+def test_mixed_page_preserves_native_title_and_real_scanned_body():
+    document = parse_pdf(mixed_pdf(text("Native maintenance heading", 28.8, 210)))
+    assert "\n".join(b.text for b in document.blocks) == "Native maintenance heading\nScanned maintenance body."
+    assert document.pages[0].method == "mixed"
+    assert document.coverage.covered == 1 and not document.coverage.warnings
+    assert read_parsed_document(serialize_parsed_document(document)) == document
+
+
+def test_same_line_mixed_sources_preserve_scan_suffix_and_multiple_native_fragments():
+    commands = text("Native", 28.8, 180) + text("prefix", 70, 180)
+    document = parse_pdf(mixed_pdf(commands, scan_text="scanned suffix.", scan_xy=(310, 170)))
+    assert " ".join(" ".join(b.text for b in document.blocks).split()) == "Native prefix scanned suffix."
+    assert document.coverage.covered == 1 and document.pages[0].method == "mixed"
+
+
+@pytest.mark.parametrize("layer", ["3 Tr", "1 1 1 rg"])
+def test_hidden_old_ocr_does_not_override_fresh_scan_or_visible_native(layer):
+    source = mixed_pdf(
+        text("Visible heading", 28.8, 210) + "q " + layer + " " + text("Incorrect old OCR", 28.8, 120) + " Q"
+    )
+    document = parse_pdf(source)
+    value = "\n".join(b.text for b in document.blocks)
+    assert value == "Visible heading\nScanned maintenance body."
+    assert document.pages[0].method == "mixed" and document.coverage.covered == 1
+
+
+def test_same_position_native_duplicate_is_emitted_once_but_remote_duplicate_remains():
+    source = mixed_pdf(text("Repeated phrase.", 28.8, 210), scan_text="Repeated phrase.")
+    document = parse_pdf(source)
+    assert "\n".join(b.text for b in document.blocks).count("Repeated phrase.") == 2
+    assert document.coverage.covered == 1
+
+
+def test_native_title_cannot_cover_nontext_picture_or_unknown_drawing():
+    source = pdf_bytes([text("Chart caption", 30, 450) + "0 0 0 rg 50 200 30 100 re f 120 200 30 150 re f"])
+    document = parse_pdf(source)
+    assert document.blocks[0].text == "Chart caption"
+    assert document.pages[0].method == "mixed"
+    assert document.coverage.covered == 0
+    assert "pdf_visual_content" in {w.feature for w in document.pages[0].warnings}
+    assert all(isinstance(w.locator, PageLocator) and w.locator.region for w in document.pages[0].warnings)
+
+
+@pytest.mark.parametrize("stage_state", ["low_score", "empty", "conflict", "partial", "ambiguous"])
+def test_fusion_settles_stage_facts_after_native_reconciliation(monkeypatch, stage_state):
+    from dataclasses import replace
+
+    from pc_knowledge_base.pdf_ocr import PdfOcr
+
+    original = PdfOcr.__call__
+
+    def stages(self, image):
+        facts = list(original(self, image))
+        top = min(range(len(facts)), key=lambda i: min(p[1] for p in facts[i].polygon))
+        fact = facts[top]
+        if stage_state in {"low_score", "empty"}:
+            facts[top] = replace(fact, text="" if stage_state == "empty" else fact.text, state=stage_state, score=0.1)
+        elif stage_state == "conflict":
+            facts[top] = replace(fact, text="Wrong OCR title")
+        else:
+            points = tuple((x + (100 if i in (1, 2) else 0), y) for i, (x, y) in enumerate(fact.polygon))
+            facts[top] = replace(
+                fact, polygon=points, characters=(), state="empty" if stage_state == "partial" else "recognized"
+            )
+        return tuple(facts)
+
+    monkeypatch.setattr(PdfOcr, "__call__", stages)
+    source = mixed_pdf(text("Visible heading", 28.8, 210))
+    if stage_state == "ambiguous":
+        with pytest.raises(ContentError) as caught:
+            parse_pdf(source)
+        assert caught.value.report is not None and caught.value.report.code == "pdf_fusion_ambiguous"
+        return
+    document = parse_pdf(source)
+    assert document.blocks[0].text == "Visible heading"
+    features = {w.feature for w in document.pages[0].warnings}
+    if stage_state in {"low_score", "empty"}:
+        assert not features and document.coverage.covered == 1
+    elif stage_state == "conflict":
+        assert features == {"pdf_native_ocr_conflict"}
+    else:
+        assert features == {"pdf_ocr_empty"}
+        warning = document.pages[0].warnings[0]
+        assert isinstance(warning.locator, PageLocator) and warning.locator.region
+        assert min(p[0] for p in warning.locator.region.canonical_polygon) > 0.25
+
+
+def test_table_grid_is_a_structure_gap_but_simple_border_is_decoration():
+    body = text("Cell one", 40, 420) + text("Cell two", 220, 420)
+    border = "20 380 350 90 re S\n"
+    grid = "20 400 m 370 400 l S 195 380 m 195 470 l S"
+    plain = parse_pdf(pdf_bytes([body + border]))
+    assert plain.coverage.covered == 1 and plain.pages[0].method == "native"
+    structured = parse_pdf(pdf_bytes([body + border + grid]))
+    assert structured.coverage.covered == 0
+    assert "pdf_table_structure" in {w.feature for w in structured.pages[0].warnings}
+
+
+def test_one_ocr_line_can_bridge_two_native_fragments():
+    commands = text("Start", 28.8, 180) + text("end.", 220, 180)
+    document = parse_pdf(mixed_pdf(commands, scan_text="scanned middle", scan_xy=(230, 170)))
+    assert " ".join(" ".join(b.text for b in document.blocks).split()) == "Start scanned middle end."
+    assert document.coverage.covered == 1
+
+
+def test_many_gap_pages_keep_regional_facts_and_bounded_document_summary(monkeypatch):
+    from pc_knowledge_base.pdf_ocr import PdfOcr
+
+    monkeypatch.setattr(PdfOcr, "__call__", lambda self, image: ())
+    source = pdf_bytes([text("Useful page", 30, 450), *["0 0 0 rg 40 300 30 30 re f"] * 65], width=100, height=500)
+    document = parse_pdf(source)
+    assert document.coverage.covered == 1 and document.coverage.total == 66
+    assert len(document.coverage.warnings) == 2
+    assert all(len(page.warnings) == 2 for page in document.pages[1:])
+    assert read_parsed_document(serialize_parsed_document(document)) == document
+
+
+def test_page_fact_capacity_fails_without_truncation_or_content_in_failure(monkeypatch):
+    from pc_knowledge_base.pdf_ocr import PdfOcr
+
+    monkeypatch.setattr(PdfOcr, "__call__", lambda self, image: ())
+    shapes = "\n".join(f"{10 + (i % 10) * 30} {100 + (i // 10) * 35} 10 10 re f" for i in range(65))
+    with pytest.raises(ContentError) as caught:
+        parse_pdf(pdf_bytes([text("Private body", 30, 450) + shapes]))
+    report = caught.value.report
+    assert report is not None and report.code == "pdf_output_limit"
+    assert report.completed_pages == () and report.failed_page == 0
+    assert "Private body" not in report.model_dump_json()
+
+
+def test_cropped_visual_obligation_is_clipped_before_its_source_locator():
+    from pypdf import PdfReader
+    from pypdf.generic import RectangleObject
+
+    source = pdf_bytes([text("Visible caption", 50, 400) + "0 0 0 rg 0 100 200 100 re f"])
+    writer = PdfWriter(clone_from=PdfReader(io.BytesIO(source)))
+    writer.pages[0][NameObject("/CropBox")] = RectangleObject((20, 0, 350, 500))
+    buffer = io.BytesIO()
+    writer.write(buffer)
+    document = parse_pdf(buffer.getvalue())
+    assert document.coverage.covered == 0
+    for warning in document.pages[0].warnings:
+        assert isinstance(warning.locator, PageLocator)
+        if warning.locator.region:
+            assert all(0 <= v <= 1 for p in warning.locator.region.canonical_polygon for v in p)
+
+
+def test_scanned_formula_structure_is_a_known_gap_even_when_text_is_recognized():
+    from PIL import Image, ImageDraw, ImageFont
+
+    image = Image.new("RGB", (1000, 300), "white")
+    ImageDraw.Draw(image).text((30, 60), "∑ x = 100", font=ImageFont.truetype("DejaVuSans.ttf", 48), fill="black")
+    buffer = io.BytesIO()
+    image.save(buffer, format="PDF", resolution=200)
+    document = parse_pdf(buffer.getvalue())
+    assert "∑" in "".join(b.text for b in document.blocks)
+    assert document.coverage.covered == 0
+    assert "pdf_formula" in {w.feature for w in document.pages[0].warnings}
+
+
+def test_aligned_ocr_region_spanning_native_and_scanned_lines_preserves_both(monkeypatch):
+    from dataclasses import replace
+
+    from pc_knowledge_base.pdf_ocr import PdfOcr
+
+    original = PdfOcr.__call__
+
+    def merged(self, image):
+        facts = sorted(original(self, image), key=lambda fact: min(p[1] for p in fact.polygon))
+        assert len(facts) == 2
+        points = [p for fact in facts for p in fact.polygon]
+        left, top, right, bottom = (
+            min(p[0] for p in points),
+            min(p[1] for p in points),
+            max(p[0] for p in points),
+            max(p[1] for p in points),
+        )
+        return (
+            replace(
+                facts[0],
+                text=" ".join(f.text for f in facts),
+                polygon=((left, top), (right, top), (right, bottom), (left, bottom)),
+                characters=tuple(c for fact in facts for c in fact.characters),
+            ),
+        )
+
+    monkeypatch.setattr(PdfOcr, "__call__", merged)
+    document = parse_pdf(
+        mixed_pdf(text("Visible maintenance heading", 28.8, 210), scan_text="Body.", scan_xy=(80, 330))
+    )
+    assert "\n".join(b.text for b in document.blocks) == "Visible maintenance heading\nBody."
+    assert document.coverage.covered == 1
+
+
+def test_narrow_visible_image_content_is_not_assumed_decorative():
+    from PIL import Image, ImageDraw
+    from pypdf import PdfReader
+    from pypdf.generic import ArrayObject
+
+    image = Image.new("RGB", (1000, 700), "white")
+    ImageDraw.Draw(image).rectangle((80, 330, 80, 360), fill="black")
+    buffer = io.BytesIO()
+    image.save(buffer, format="PDF", resolution=200)
+    writer = PdfWriter(clone_from=PdfReader(io.BytesIO(buffer.getvalue())))
+    page = writer.pages[0]
+    resources = page["/Resources"]
+    assert isinstance(resources, DictionaryObject)
+    native = PdfReader(io.BytesIO(pdf_bytes([""])))
+    native_resources = native.pages[0]["/Resources"]
+    assert isinstance(native_resources, DictionaryObject)
+    resources[NameObject("/Font")] = native_resources["/Font"]
+    stream = DecodedStreamObject()
+    stream.set_data(text("Visible heading", 28.8, 210).encode())
+    page[NameObject("/Contents")] = ArrayObject([page.raw_get("/Contents"), writer._add_object(stream)])
+    buffer = io.BytesIO()
+    writer.write(buffer)
+    document = parse_pdf(buffer.getvalue())
+    assert document.coverage.covered == 0 and document.pages[0].warnings

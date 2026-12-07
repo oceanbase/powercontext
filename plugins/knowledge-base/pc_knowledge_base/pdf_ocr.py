@@ -53,6 +53,7 @@ class OcrRegion:
     score: float
     polygon: tuple[tuple[float, float], ...]
     state: str  # recognized, empty or low_score: facts for later fusion
+    characters: tuple[tuple[str, tuple[tuple[float, float], ...]], ...] = ()
 
 
 def profile_config():
@@ -284,9 +285,12 @@ class PdfOcr:
         )
         if crop.shape != (height, width, 3) or crop.dtype != np.uint8:
             raise OcrError("pdf_ocr_input_limit")
+        # Carry the inverse projective mapping through crop and orientation changes.
+        mapping = np.linalg.inv(transform)
         if height / width >= 1.5:
             crop = np.rot90(crop)
-        return crop
+            mapping = mapping @ np.array(((0, -1, width), (1, 0, 0), (0, 0, 1)), dtype=np.float64)
+        return crop, mapping
 
     def classify(self, crop):
         shape = (1, 3, 48, 192)
@@ -300,7 +304,8 @@ class PdfOcr:
         label, score = results[0]
         if label not in ("0", "180") or not math.isfinite(float(score)) or not 0 <= score <= 1:
             raise OcrError()
-        return cv2.rotate(crop, cv2.ROTATE_180) if label == "180" and score > 0.9 else crop
+        rotated = label == "180" and score > 0.9
+        return (cv2.rotate(crop, cv2.ROTATE_180) if rotated else crop), rotated
 
     def normalized_crop(self, crop, shape):
         if (
@@ -335,7 +340,7 @@ class PdfOcr:
         _check_tensor(tensor, shape)
         return tensor
 
-    def recognize(self, crop):
+    def recognize(self, crop, *, aligned=False):
         ratio = max(320 / 48, crop.shape[1] / crop.shape[0])
         shape = (1, 3, 48, int(48 * ratio))
         tensor = self.normalized_crop(crop, shape)
@@ -351,16 +356,51 @@ class PdfOcr:
         text, score = results[0]
         if not isinstance(text, str) or not math.isfinite(float(score)) or not 0 <= score <= 1:
             raise OcrError()
-        return text, float(score)
+        if not aligned:
+            return text, float(score)
+        # CTC activation columns are model-derived alignment, not pixel detections.
+        indices = output[0].argmax(axis=1)
+        selected = np.ones(len(indices), dtype=bool)
+        selected[1:] = indices[1:] != indices[:-1]
+        selected &= indices != 0
+        positions = np.flatnonzero(selected)
+        labels = [self.recognizer.postprocess_op.character[i] for i in indices[selected]]
+        characters = []
+        if "".join(labels) == text and all(len(label) == 1 for label in labels):
+            resized_width = min(shape[3], math.ceil(48 * crop.shape[1] / crop.shape[0]))
+            scale = shape[3] / resized_width / len(indices)
+            for index, label in enumerate(labels):
+                left = (positions[index - 1] + positions[index]) / 2 if index else max(0, positions[index] - 1)
+                right = (
+                    (positions[index] + positions[index + 1]) / 2 if index + 1 < len(labels) else positions[index] + 1
+                )
+                characters.append((label, max(0.0, float(left * scale)), min(1.0, float(right * scale))))
+        return text, float(score), characters
 
     def __call__(self, image):
         try:
             results = []
             for points, polygon in self.detect(image):
-                crop = self.classify(self.crop(image, points))
-                text, score = self.recognize(crop)
+                crop, mapping = self.crop(image, points)
+                crop, rotated = self.classify(crop)
+                if rotated:
+                    mapping = mapping @ np.array(((-1, 0, crop.shape[1]), (0, -1, crop.shape[0]), (0, 0, 1)))
+                text, score, alignment = self.recognize(crop, aligned=True)
+                characters = []
+                for label, left, right in alignment:
+                    corners = np.array((
+                        (left * crop.shape[1], 0, 1),
+                        (right * crop.shape[1], 0, 1),
+                        (right * crop.shape[1], crop.shape[0], 1),
+                        (left * crop.shape[1], crop.shape[0], 1),
+                    ))
+                    mapped = corners @ mapping.T
+                    mapped = mapped[:, :2] / mapped[:, 2:]
+                    clipped = clip_polygon(mapped.tolist(), image.shape[1], image.shape[0])
+                    if clipped:
+                        characters.append((label, clipped))
                 state = "empty" if not text.strip() else "low_score" if score < TEXT_SCORE else "recognized"
-                results.append(OcrRegion(text, score, polygon, state))
+                results.append(OcrRegion(text, score, polygon, state, tuple(characters)))
             return tuple(results)
         except OcrError:
             raise

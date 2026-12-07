@@ -1,0 +1,132 @@
+# Copyright (c) 2026 OceanBase.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Settle visible non-text obligations after full-page recognition and fusion."""
+
+import ctypes
+
+import cv2
+import numpy as np
+
+from pc_knowledge_base.parser_contract import ParseWarning
+
+
+def visual_warnings(page, geometry, image, facts, native, index):
+    from pc_knowledge_base.pdf import _requires_visual
+
+    height, width = image.shape[:2]
+    residual = np.any(image < 250, axis=2).astype(np.uint8)
+    # Recognition polygons include low-score/empty candidates: those are accounted
+    # by regional text gaps, rather than a second unrelated graphics warning.
+    for polygon in [fact.polygon for fact in facts] + [
+        tuple((geometry.canonical(x, y)[0] * width, geometry.canonical(x, y)[1] * height) for x, y in r.polygon)
+        for r in native
+    ]:
+        points = np.array(polygon, dtype=np.int32)
+        mask = np.zeros_like(residual)
+        cv2.fillPoly(mask, [points], 1)
+        pad = max(2, round((points[:, 1].max() - points[:, 1].min()) * 0.2))
+        mask = cv2.dilate(mask, np.ones((pad * 2 + 1, pad * 2 + 1), np.uint8))
+        residual[mask != 0] = 0
+    text_bounds = [obj.get_bounds() for obj in page.get_objects(filter=[1])]
+    warnings = []
+    for obj in page.get_objects():
+        if obj.type == 1 or not _requires_visual(obj, text_bounds):
+            continue
+        left, bottom, right, top = obj.get_bounds()
+        left, bottom, right, top = (
+            max(left, geometry.bounds[0]),
+            max(bottom, geometry.bounds[1]),
+            min(right, geometry.bounds[2]),
+            min(top, geometry.bounds[3]),
+        )
+        if left >= right or bottom >= top:
+            continue
+        polygon = ((left, bottom), (right, bottom), (right, top), (left, top))
+        points = [geometry.canonical(x, y) for x, y in polygon]
+        x1, y1 = max(0, int(min(p[0] for p in points) * width)), max(0, int(min(p[1] for p in points) * height))
+        x2, y2 = (
+            min(width, int(np.ceil(max(p[0] for p in points) * width))),
+            min(height, int(np.ceil(max(p[1] for p in points) * height))),
+        )
+        if x1 >= x2 or y1 >= y2:
+            continue
+        area = residual[y1:y2, x1:x2]
+        channels = [ctypes.c_uint() for _ in range(4)]
+        import pypdfium2.raw as raw
+
+        white_background = (
+            obj.type == 2
+            and raw.FPDFPageObj_GetFillColor(obj, *(ctypes.byref(c) for c in channels))
+            and min(c.value for c in channels[:3]) >= 250
+            and channels[3].value == 255
+        )
+        # A narrow component is still visible content. Recognition masks already
+        # exclude text fringes; residual dimensions cannot prove decoration.
+        if (obj.type != 2 or white_background) and not np.any(area):
+            continue
+        feature = "pdf_visual_content" if obj.type in (2, 3) else "pdf_visual_region"
+        code = "unsupported_content" if obj.type in (2, 3) else "coverage_unknown"
+        warnings.append(ParseWarning(code=code, feature=feature, locator=geometry.locator(index, polygon)))
+    return warnings
+
+
+def structural_warnings(page, geometry, index, native):
+    import pypdfium2.raw as raw
+
+    warnings = []
+    # A grid has interior separators, unlike an isolated border or underline.
+    horizontal, vertical = [], []
+    for obj in page.get_objects(filter=[raw.FPDF_PAGEOBJ_PATH]):
+        matrix = obj.get_matrix()
+        previous = None
+        for ordinal in range(raw.FPDFPath_CountSegments(obj)):
+            segment = raw.FPDFPath_GetPathSegment(obj, ordinal)
+            x, y = ctypes.c_float(), ctypes.c_float()
+            if not raw.FPDFPathSegment_GetPoint(segment, ctypes.byref(x), ctypes.byref(y)):
+                continue
+            point = matrix.on_point(x.value, y.value)
+            if previous is not None and raw.FPDFPathSegment_GetType(segment) == raw.FPDF_SEGMENT_LINETO:
+                if abs(point[1] - previous[1]) < 1e-4:
+                    horizontal.append((min(point[0], previous[0]), max(point[0], previous[0]), point[1]))
+                elif abs(point[0] - previous[0]) < 1e-4:
+                    vertical.append((min(point[1], previous[1]), max(point[1], previous[1]), point[0]))
+            previous = point
+    intersections = sum(a <= x <= b and c <= y <= d for a, b, y in horizontal for c, d, x in vertical)
+    if len(horizontal) >= 3 and len(vertical) >= 3 and intersections >= 9:
+        warnings.append(
+            ParseWarning(
+                code="unsupported_content",
+                feature="pdf_table_structure",
+                locator=geometry.locator(index, geometry_polygon(geometry)),
+            )
+        )
+    if any(any(char in "∑∫√∏∂∇≈≠≤≥" for char in region.text) for region in native):
+        warnings.append(
+            ParseWarning(
+                code="unsupported_content",
+                feature="pdf_formula",
+                locator=geometry.locator(index, geometry_polygon(geometry)),
+            )
+        )
+    return warnings
+
+
+def geometry_polygon(geometry):
+    left, bottom, right, top = geometry.bounds
+    return ((left, bottom), (right, bottom), (right, top), (left, top))
+
+
+def unique_warnings(warnings):
+    return tuple({warning.model_dump_json(): warning for warning in warnings}.values())
