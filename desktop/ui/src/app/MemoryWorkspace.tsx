@@ -37,6 +37,7 @@ type Props = {
   onOpenExistingServer?: () => void;
   onOpenLocalServer?: () => void;
   contextPending?: boolean;
+  onDraftChange?: (dirty: boolean) => void;
   preview?: boolean;
 };
 
@@ -53,9 +54,10 @@ export function MemoryWorkspace({
   onOpenExistingServer,
   onOpenLocalServer,
   contextPending = false,
+  onDraftChange,
   preview = false,
 }: Props) {
-  if (!state || contextPending) return null;
+  if (!state) return null;
 
   const active = state.active;
   if (!active?.scope) {
@@ -75,6 +77,8 @@ export function MemoryWorkspace({
       />
     );
   }
+
+  if (contextPending) return null;
 
   const activeProfile = state.profiles.find(
     (profile) => profile.id === active.connectionId,
@@ -96,6 +100,7 @@ export function MemoryWorkspace({
       nativeContext={preview ? undefined : active}
       onState={onState}
       submissions={submissions}
+      onDraftChange={onDraftChange}
     />
   );
 }

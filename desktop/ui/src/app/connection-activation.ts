@@ -37,7 +37,17 @@ export async function selectDefaultScope(
 
   try {
     const scope = await desktopApi.defaultScope(active.generation);
-    return await desktopApi.selectScope(active.generation, scope.scope_id);
+    const selected = await desktopApi.selectScope(
+      active.generation,
+      scope.scope_id,
+    );
+    if (
+      selected.active?.connectionId !== profileId ||
+      selected.active.scope?.scope_id !== scope.scope_id ||
+      !selected.active.report.compatibilityVerified
+    )
+      throw { code: "stale_context" };
+    return selected;
   } catch (error) {
     const code = connectionErrorCode(error);
     if (code !== "not_found" && code !== "forbidden") throw error;
@@ -46,7 +56,8 @@ export async function selectDefaultScope(
     const current = await desktopApi.state();
     if (
       current.active?.generation !== active.generation ||
-      current.active.connectionId !== profileId
+      current.active.connectionId !== profileId ||
+      !current.active.report.compatibilityVerified
     )
       throw error;
     return current;

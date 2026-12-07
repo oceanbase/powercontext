@@ -229,9 +229,7 @@ class SeekDBGraphStore:
                 if managed:
                     raise CodeError("code_storage_unavailable")
                 try:
-                    cursor.execute(
-                        "CREATE FULLTEXT INDEX ix_code_search ON pc_code_nodes (searchable_text) WITH PARSER SPACE"
-                    )
+                    cursor.execute("CREATE FULLTEXT INDEX ix_code_search ON pc_code_nodes (searchable_text)")
                 except pymysql.MySQLError as error:
                     if error.args[0] != 1061:  # A concurrent local owner may have finished initialization.
                         raise

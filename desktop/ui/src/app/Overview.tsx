@@ -20,7 +20,14 @@ import {
   FieldError,
   FieldLabel,
 } from "@/components/ui/field";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import type {
   Authentication,
@@ -94,7 +101,7 @@ import localAgentIllustration from "../assets/local-agent-gradient-c.png";
 type Props = {
   state: DesktopState | null;
   language: Language;
-  onState?: (state: DesktopState) => boolean | void;
+  onState?: (state: DesktopState, readError?: unknown) => boolean | void;
   onOpenLocalServer: () => void;
   onOpenExistingServer: () => void;
   contextPending: boolean;
@@ -644,6 +651,7 @@ const copy = {
     active: "使用中",
     inactive: "已停用",
     loading: "正在读取当前空间的统计…",
+    interrupted: "连接已中断。请重试以返回原空间。",
     initial: "读取统计后，可查看当前空间的使用价值和活跃情况。",
     unavailable:
       "当前服务暂不支持空间统计。Agent 接入和记忆功能仍可按实际能力使用。",
@@ -718,6 +726,8 @@ const copy = {
     active: "Active",
     inactive: "Inactive",
     loading: "Loading statistics for this Scope…",
+    interrupted:
+      "The connection was interrupted. Retry to return to your space.",
     initial: "Load statistics to see value and activity for this Scope.",
     unavailable:
       "This service does not currently support Space statistics. Agent connection and memory features remain available according to actual capabilities.",
@@ -737,15 +747,14 @@ const copy = {
 
 export function Overview(props: Props) {
   if (!props.state) return null;
-  const active = props.state.active;
-  if (!active?.scope) {
-    if (active && connectionVerified(active.report)) {
-      return props.contextPending ? null : (
-        <SpaceSelectionGuide report={active.report} language={props.language} />
-      );
-    }
-    return <FirstRunHome {...props} />;
+  const { active, retryGeneration } = props.state;
+  if (!active?.scope && active && connectionVerified(active.report)) {
+    return props.contextPending ? null : (
+      <SpaceSelectionGuide report={active.report} language={props.language} />
+    );
   }
+  if (!active?.scope && retryGeneration === undefined)
+    return <FirstRunHome {...props} />;
   return <UsageDashboard {...props} />;
 }
 
@@ -805,50 +814,75 @@ function FirstRunHome(props: Props) {
   );
 }
 
+export type QuickConnectResult =
+  | { kind: "success"; name: string; needsSpaceSelection: boolean }
+  | { kind: "error"; cause: unknown; savedProfile: ProfileView | null };
+
 export function QuickConnectDialog({
+  open,
   state,
+  initialProfile,
   language,
   onState,
   preview = false,
-  open,
   submitDisabled,
-  error,
-  onError: setError,
-  onPendingChange: setBusy,
+  onStart,
+  onResult,
   busy,
   returnFocus,
-  onDismiss,
-  onConnected,
+  onClose,
   title,
 }: Pick<Props, "state" | "language" | "preview"> & {
-  onState: (state: DesktopState) => void;
   open: boolean;
+  initialProfile: ProfileView | null;
+  onState: (state: DesktopState) => boolean;
   submitDisabled: boolean;
-  error: unknown;
-  onError: (error: unknown) => void;
   busy: boolean;
-  onPendingChange: (pending: boolean) => void;
+  onStart: () => void;
+  onResult: (result: QuickConnectResult) => void;
   returnFocus: () => HTMLElement | null;
-  onDismiss: () => void;
-  onConnected: (state: DesktopState) => void;
+  onClose: () => void;
   title?: string;
 }) {
-  const [name, setName] = useState("");
-  const [endpoint, setEndpoint] = useState("http://127.0.0.1:8000");
-  const [authentication, setAuthentication] =
-    useState<Authentication>("bearer");
-  const [compatibility, setCompatibility] = useState("");
+  const [error, setError] = useState<unknown>(null);
+  const [name, setName] = useState(initialProfile?.name ?? "");
+  const [endpoint, setEndpoint] = useState(
+    initialProfile?.endpoint ?? "http://127.0.0.1:8000",
+  );
+  const [authentication, setAuthentication] = useState<Authentication>(
+    initialProfile?.authentication ?? "bearer",
+  );
+  const [compatibility, setCompatibility] = useState(
+    initialProfile?.compatibility ?? "",
+  );
   const [credential, setCredential] = useState("");
-  const [storage, setStorage] = useState<StorageChoice>("persistent");
-  const [savedProfile, setSavedProfile] = useState<ProfileView | null>(null);
+  const [storage, setStorage] = useState<StorageChoice>(
+    initialProfile?.credentialState === "session_only"
+      ? "session_only"
+      : "persistent",
+  );
+  const [savedProfile, setSavedProfile] = useState(initialProfile);
+  const submitting = useRef(false);
   const [credentialVisible, setCredentialVisible] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
-  const [caPem, setCaPem] = useState("");
+  const [editedCaPem, setCaPem] = useState<string | null>(null);
+  // Reopening a saved retry must keep its CA for that endpoint only.
+  const caPem =
+    editedCaPem ??
+    (initialProfile?.endpoint === endpoint.trim()
+      ? initialProfile?.caPem
+      : null) ??
+    "";
   const [submitted, setSubmitted] = useState(false);
   const caInputRef = useRef<HTMLTextAreaElement>(null);
   const zh = language === "zh";
   const t = connectionMessages[language];
   const dialogTitle = title ?? (zh ? "连接服务" : "Connect service");
+  const connectionName = name.trim();
+  // Reuse the failed attempt's identity only when retrying its name. A new
+  // name must not rename or overwrite the saved profile.
+  const retryProfile =
+    savedProfile?.name === connectionName ? savedProfile : null;
   const supportsCustomCa =
     !preview && endpoint.trim().toLowerCase().startsWith("https://");
   const certificateError =
@@ -857,21 +891,28 @@ export function QuickConnectDialog({
     connectionErrorCode(error) === "invalid_certificate";
   const duplicate = state?.profiles.some(
     (profile) =>
-      profile.id !== savedProfile?.id && profile.name.trim() === name.trim(),
+      profile.id !== retryProfile?.id && profile.name.trim() === connectionName,
   );
-  const requiresCredential = authentication === "bearer";
+  const usesCredential = authentication === "bearer";
+  const canKeepCredential =
+    usesCredential &&
+    retryProfile?.authentication === authentication &&
+    retryProfile.endpoint === endpoint.trim() &&
+    (retryProfile.credentialState === "stored" ||
+      retryProfile.credentialState === "session_only");
+  const needsCredential = usesCredential && !canKeepCredential;
   const profiles =
     state?.compatibilityProfiles.filter(
       (profile) =>
         profile.contractSha256 === contractSha256 ||
-        (requiresCredential &&
+        (usesCredential &&
           profile.authenticatedClients?.includes(contractSha256)),
     ) ?? [];
   const qualified = profiles.some((profile) => profile.id === compatibility);
   const fieldErrors = {
     name: submitted && !name.trim(),
     endpoint: submitted && !endpoint.trim(),
-    credential: submitted && requiresCredential && !credential.trim(),
+    credential: submitted && needsCredential && !credential.trim(),
     compatibility: submitted && !preview && !qualified,
   };
 
@@ -882,11 +923,11 @@ export function QuickConnectDialog({
   }, [open, busy, certificateError]);
 
   async function connect() {
-    if (busy || submitDisabled) return;
+    if (submitting.current || busy || submitDisabled) return;
     if (
       !name.trim() ||
       !endpoint.trim() ||
-      (requiresCredential && !credential.trim()) ||
+      (needsCredential && !credential.trim()) ||
       (!preview && !qualified)
     ) {
       setSubmitted(true);
@@ -898,53 +939,85 @@ export function QuickConnectDialog({
       setError({ code: "duplicate_name" });
       return;
     }
-    setBusy(true);
+    submitting.current = true;
+    onStart();
     setError(null);
+    let attemptedProfile = retryProfile;
     try {
       if (preview) {
-        const connected = demoConnectedState(
-          name.trim(),
-          endpoint.trim(),
-          authentication,
-          (state?.generation ?? 0) + 1,
-        );
-        onState(connected);
-        onConnected(connected);
+        if (
+          !onState(
+            demoConnectedState(
+              connectionName,
+              endpoint.trim(),
+              authentication,
+              (state?.generation ?? 0) + 1,
+            ),
+          )
+        )
+          throw { code: "stale_context" };
+        onResult({
+          kind: "success",
+          name: connectionName,
+          needsSpaceSelection: false,
+        });
         return;
       }
       const saved = await desktopApi.save({
-        id: savedProfile?.id ?? null,
-        revision: savedProfile?.revision ?? null,
-        name: name.trim(),
+        id: retryProfile?.id ?? null,
+        revision: retryProfile?.revision ?? null,
+        name: connectionName,
         endpoint: endpoint.trim(),
         authentication,
         caPem: supportsCustomCa && caPem.trim() ? caPem : null,
         compatibility,
-        keepCredential: false,
-        credential: requiresCredential ? { secret: credential, storage } : null,
+        keepCredential: canKeepCredential && !credential.trim(),
+        credential:
+          usesCredential && credential.trim()
+            ? { secret: credential, storage }
+            : null,
       });
       const profile = saved.profiles.find(
-        (candidate) => candidate.name === name.trim(),
+        (candidate) => candidate.name === connectionName,
       );
       if (!profile) throw { code: "not_found" };
+      attemptedProfile = profile;
       setSavedProfile(profile);
       const checked = await desktopApi.check(profile.id, true);
       const connected = await selectDefaultScope(checked, profile.id);
-      onState(connected);
-      onConnected(connected);
+      if (!onState(connected)) throw { code: "stale_context" };
+      onResult({
+        kind: "success",
+        name: profile.name,
+        needsSpaceSelection: !connected.active?.scope,
+      });
     } catch (cause) {
       if (connectionErrorCode(cause) === "invalid_certificate") {
         setAdvancedOpen(true);
       }
+      if (!preview) {
+        await refreshConnectionState((next) => {
+          // A check can expose a diagnostic profile before a Space is selected.
+          // Do not present that provisional activation as a successful switch.
+          const active = next.active;
+          onState(
+            active &&
+              active.connectionId === attemptedProfile?.id &&
+              !active.scope
+              ? { ...next, active: null }
+              : next,
+          );
+        });
+      }
       setError(cause);
-      if (!preview) await refreshConnectionState(onState);
+      onResult({ kind: "error", cause, savedProfile: attemptedProfile });
     } finally {
-      setBusy(false);
+      submitting.current = false;
     }
   }
 
   return (
-    <Dialog open={open} onOpenChange={(open) => !open && onDismiss()}>
+    <Dialog open={open} onOpenChange={(open) => !open && onClose()}>
       <DialogContent returnFocus={returnFocus}>
         <form
           className="quick-connect-form contents"
@@ -962,7 +1035,7 @@ export function QuickConnectDialog({
               <PageFeedback
                 compact
                 kind="error"
-                title={zh ? "连接失败" : "Connection failed"}
+                title={messages[language].quickConnectFailed}
               >
                 <p>{connectionError(error, language)}</p>
               </PageFeedback>
@@ -1082,7 +1155,7 @@ export function QuickConnectDialog({
                   )}
                 </Field>
               )}
-              {requiresCredential && (
+              {usesCredential && (
                 <Field>
                   <FieldLabel>
                     {zh ? "凭据" : "Credential"}
@@ -1131,6 +1204,13 @@ export function QuickConnectDialog({
                       </Button>
                     </span>
                   </FieldLabel>
+                  {canKeepCredential && (
+                    <FieldDescription>
+                      {zh
+                        ? "留空以使用已保存的凭据"
+                        : "Leave blank to use the saved credential."}
+                    </FieldDescription>
+                  )}
                   {fieldErrors.credential && (
                     <FieldError id="connection-credential-error">
                       {zh ? "请输入凭据" : "Enter a credential"}
@@ -1138,27 +1218,33 @@ export function QuickConnectDialog({
                   )}
                 </Field>
               )}
-              {requiresCredential && !preview && (
-                <Field>
-                  <FieldLabel htmlFor="quick-connection-storage">
-                    {t.storage}
-                  </FieldLabel>
-                  <Select
-                    value={storage}
-                    onValueChange={(value) =>
-                      setStorage(value as StorageChoice)
-                    }
-                  >
-                    <SelectTrigger id="quick-connection-storage">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="persistent">{t.persistent}</SelectItem>
-                      <SelectItem value="session_only">{t.session}</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </Field>
-              )}
+              {usesCredential &&
+                !preview &&
+                (!canKeepCredential || credential.trim()) && (
+                  <Field>
+                    <FieldLabel htmlFor="quick-connection-storage">
+                      {t.storage}
+                    </FieldLabel>
+                    <Select
+                      value={storage}
+                      onValueChange={(value) =>
+                        setStorage(value as StorageChoice)
+                      }
+                    >
+                      <SelectTrigger id="quick-connection-storage">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="persistent">
+                          {t.persistent}
+                        </SelectItem>
+                        <SelectItem value="session_only">
+                          {t.session}
+                        </SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </Field>
+                )}
               {supportsCustomCa && (
                 <div className="grid gap-2">
                   <Button
@@ -1216,13 +1302,8 @@ export function QuickConnectDialog({
             </fieldset>
           </DialogBody>
           <DialogFooter>
-            <Button
-              variant="outline"
-              type="button"
-              onClick={onDismiss}
-              disabled={busy}
-            >
-              {zh ? "取消" : "Cancel"}
+            <Button variant="outline" type="button" onClick={onClose}>
+              {busy ? (zh ? "关闭" : "Close") : zh ? "取消" : "Cancel"}
             </Button>
             <Button type="submit" disabled={busy || submitDisabled}>
               {busy
@@ -1298,6 +1379,8 @@ function UsageDashboard({ state, language, contextPending, onState }: Props) {
   const active = state?.active;
   const report = activeCheckReport(state);
   const generation = active?.generation;
+  const interrupted = state?.retryGeneration !== undefined;
+  const retryGeneration = state?.retryGeneration ?? generation;
   const preview =
     import.meta.env.DEV && active?.connectionId.startsWith("preview-");
   const enabled =
@@ -1316,6 +1399,20 @@ function UsageDashboard({ state, language, contextPending, onState }: Props) {
     "authorized" | "bindingChanged" | "captureSaved" | "deleted" | null
   >(null);
   const request = useRef(0);
+  const handleReadFailure = useCallback(
+    async (ticket: number, failure: unknown) => {
+      if (ticket !== request.current) return;
+      setData(null);
+      setError(failure);
+      if (!onState) return;
+      await refreshConnectionState((next) => {
+        if (ticket !== request.current) return;
+        setBusy(false);
+        onState(next, failure);
+      });
+    },
+    [onState],
+  );
   const currentBinding = preview
     ? active?.scope?.scope_id === previewDataScopeId
       ? {
@@ -1340,29 +1437,35 @@ function UsageDashboard({ state, language, contextPending, onState }: Props) {
       .then((next) => {
         if (ticket === request.current) setData(next);
       })
-      .catch((failure) => {
-        if (ticket === request.current) setError(failure);
-      })
+      .catch((failure: unknown) => handleReadFailure(ticket, failure))
       .finally(() => {
         if (ticket === request.current) setBusy(false);
       });
     return () => {
       request.current++;
+      // The canceled read no longer owns the busy flag.
+      setBusy(false);
       void desktopApi.cancelStats(generation).catch(() => {});
     };
-  }, [enabled, generation, period, preview, reload]);
+  }, [enabled, generation, handleReadFailure, period, preview, reload]);
 
   async function retryRead() {
-    if (!enabled || generation === undefined || busy) return;
+    if (
+      contextPending ||
+      (!enabled && !interrupted) ||
+      retryGeneration === undefined ||
+      busy
+    )
+      return;
     const ticket = ++request.current;
     setBusy(true);
     try {
-      const next = await desktopApi.retryConnection(generation);
-      if (onState?.(next) === false || ticket !== request.current) return;
-      if (next.active?.generation === generation)
+      const next = await desktopApi.retryConnection(retryGeneration);
+      if (ticket !== request.current || onState?.(next) === false) return;
+      if (next.active?.generation === retryGeneration)
         setReload((value) => value + 1);
     } catch (failure) {
-      if (ticket === request.current) setError(failure);
+      await handleReadFailure(ticket, failure);
     } finally {
       if (ticket === request.current) setBusy(false);
     }
@@ -1381,6 +1484,26 @@ function UsageDashboard({ state, language, contextPending, onState }: Props) {
       summary.activeMemory === 0 &&
       summary.inactiveMemory === 0,
   );
+
+  const retryAction = (
+    <Button
+      size="sm"
+      variant="outline"
+      disabled={busy || contextPending}
+      onClick={() => void retryRead()}
+    >
+      {messages[language].retryRead}
+    </Button>
+  );
+
+  if (interrupted)
+    return (
+      <PageFeedback
+        kind="error"
+        title={error == null ? t.interrupted : connectionError(error, language)}
+        action={retryAction}
+      />
+    );
 
   return (
     <div className="usage-dashboard">
@@ -1448,16 +1571,7 @@ function UsageDashboard({ state, language, contextPending, onState }: Props) {
           className="rounded-none border-x-0 py-12"
           kind="error"
           title={connectionError(error, language)}
-          action={
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={busy}
-              onClick={() => void retryRead()}
-            >
-              {messages[language].retryRead}
-            </Button>
-          }
+          action={retryAction}
         />
       ) : summary ? (
         <>
