@@ -57,10 +57,17 @@ type Recovery = {
   restoreScope?: RestoreScope;
 };
 
+type RepairedService = { restoreScope?: RestoreScope };
+
 type Phase =
   | { kind: "intro" }
   | { kind: "checking" }
-  | { kind: "review"; plan: OpsPlanApproval; resume: boolean }
+  | {
+      kind: "review";
+      plan: OpsPlanApproval;
+      resume: boolean;
+      repaired?: RepairedService;
+    }
   | { kind: "running"; stage?: OpsServicePhase }
   | { kind: "connecting" }
   | { kind: "restoring" }
@@ -84,6 +91,7 @@ const copy = {
     closeDialog: "关闭弹窗",
     background: "在后台继续",
     readyToConnect: "服务正在运行。验证后打开默认记忆空间。",
+    repaired: "服务已修复。确认后启动服务。",
     cancel: "取消",
     success: "服务操作已完成",
     restoring: "正在重新打开原记忆空间…",
@@ -151,6 +159,7 @@ const copy = {
     background: "Continue in background",
     readyToConnect:
       "The service is running. Verify it to open the default memory space.",
+    repaired: "The service was repaired. Confirm to start it.",
     cancel: "Cancel",
     success: "Service operation complete",
     restoring: "Reopening the previous memory space…",
@@ -308,21 +317,54 @@ export function LocalServiceDeploymentDialog({
     setPhase({ kind: "operation_error", code });
   }
 
-  function showPlan(reply: OpsPreflightReply, resume = false) {
+  function showPlan(
+    reply: OpsPreflightReply,
+    resume = false,
+    repaired?: RepairedService,
+  ) {
     if (!mounted.current) return;
     if (reply.outcome === "succeeded" && reply.approval) {
       setPhase({
         kind: "review",
         plan: reply.approval,
         resume,
+        repaired,
       });
     } else {
       fail(outcomeCode(reply));
     }
   }
 
-  async function prepare(input: OpsPreflightInput) {
-    showPlan(await opsApi.preflight(input), !!input.resume);
+  async function prepare(input: OpsPreflightInput, repaired?: RepairedService) {
+    showPlan(await opsApi.preflight(input), !!input.resume, repaired);
+  }
+
+  async function continueAfterRepair(restoreScope?: RestoreScope) {
+    setPhase({ kind: "checking" });
+    const reply = await opsApi.inspect();
+    if (!mounted.current) return;
+    if (reply.outcome !== "succeeded") {
+      fail(outcomeCode(reply));
+      return;
+    }
+    const service = reply.components;
+    if (
+      service?.support !== "supported" ||
+      service.registration !== "installed" ||
+      !service.installationId ||
+      service.installationObservation ||
+      (service.managerOwnership !== "owned" &&
+        service.managerOwnership !== "not_loaded")
+    ) {
+      fail("unavailable");
+      return;
+    }
+    if (service.manager === "active" && service.liveness === "live") {
+      if (setup) setPhase({ kind: "connect" });
+      else await completeOperation(restoreScope);
+      return;
+    }
+    await prepare({ operation: "start", options: {} }, { restoreScope });
   }
 
   async function verify(
@@ -388,7 +430,11 @@ export function LocalServiceDeploymentDialog({
           operation: latest.operation,
           options: latest.options,
         });
-        if (result === "unresolved") return;
+        if (!mounted.current || result === "unresolved") return;
+        if (setup && result === "succeeded" && latest.operation === "repair") {
+          await continueAfterRepair();
+          return;
+        }
       }
       if (!mounted.current) return;
       if (!setup) {
@@ -473,7 +519,9 @@ export function LocalServiceDeploymentDialog({
         const result = await checkPrevious(reference, recovery.restoreScope);
         if (!mounted.current || result === "unresolved") return;
         onServiceChanged();
-        if (result === "succeeded" && !setup) {
+        if (result === "succeeded" && reference.operation === "repair") {
+          await continueAfterRepair(recovery.restoreScope);
+        } else if (result === "succeeded" && !setup) {
           await completeOperation(recovery.restoreScope);
         } else {
           setPhase({ kind: result === "missing" ? "intro" : "connect" });
@@ -497,12 +545,18 @@ export function LocalServiceDeploymentDialog({
     if (mounted.current) setPhase({ kind: "complete", restoreFailed });
   }
 
-  async function apply(plan: OpsPlanApproval, resume: boolean) {
+  async function apply(
+    plan: OpsPlanApproval,
+    resume: boolean,
+    repaired?: RepairedService,
+  ) {
     const generation = getGeneration();
     const restoreScope =
-      plan.operation === "restart" && plan.target.endpoint
+      repaired?.restoreScope ??
+      ((plan.operation === "restart" || plan.operation === "repair") &&
+      plan.target.endpoint
         ? captureRestartRecovery?.(plan.target.endpoint)
-        : undefined;
+        : undefined);
     setPhase({ kind: "running" });
     let unlisten: (() => void) | undefined;
     try {
@@ -521,7 +575,9 @@ export function LocalServiceDeploymentDialog({
       if (!mounted.current) return;
       onServiceChanged();
       if (reply.outcome === "succeeded") {
-        if (!setup) await completeOperation(restoreScope);
+        if (plan.operation === "repair")
+          await continueAfterRepair(restoreScope);
+        else if (!setup) await completeOperation(restoreScope);
         else if (visible.current)
           await verify(
             generation,
@@ -606,6 +662,7 @@ export function LocalServiceDeploymentDialog({
             )}
           {plan && (
             <>
+              {phase.kind === "review" && phase.repaired && <p>{t.repaired}</p>}
               <dl className="grid gap-2">
                 {[
                   [t.version, plan.target.packageVersion],
@@ -703,9 +760,10 @@ export function LocalServiceDeploymentDialog({
                 operation === "remove_registration" ? "destructive" : "default"
               }
               disabled={disabledByConnection}
-              onClick={() =>
-                void apply(plan, phase.kind === "review" && phase.resume)
-              }
+              onClick={() => {
+                if (phase.kind === "review")
+                  void apply(plan, phase.resume, phase.repaired);
+              }}
             >
               {t.operation[operation]}
             </Button>

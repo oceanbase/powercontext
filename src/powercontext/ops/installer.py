@@ -728,6 +728,11 @@ class ManagedInstaller:
         evidence = installation or self._pending(ops)
         configuration = self._configuration(ops, snapshot, {})
         return {
+            **(
+                {"resources": "missing_executable"}
+                if evidence and not runtime_entrypoints_present(self.spec, self.directory)
+                else {}
+            ),
             "installation_id": evidence["installation_id"] if evidence else None,
             "resource_id": self.spec.resource_id,
             "resource_digest": self.spec.digest,

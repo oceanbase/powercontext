@@ -270,6 +270,61 @@ test("keeps local installation and native process actions separate from a remote
   references.mockRestore();
 });
 
+test("offers repair for a managed service and surfaces an interrupted repair on its card", async () => {
+  const user = userEvent.setup();
+  const service = {
+    resourceId: "managed-runtime",
+    installationId: "managed-installation",
+    support: "supported",
+    registration: "installed",
+    definition: "current",
+    managerOwnership: "owned",
+    manager: "inactive",
+    configuration: "valid",
+    resources: "present",
+    endpoint: "http://127.0.0.1:8000",
+  } as const;
+  const inspect = vi.spyOn(opsApi, "inspect").mockResolvedValue({
+    outcome: "succeeded",
+    components: service,
+  });
+  const references = vi.spyOn(opsApi, "references").mockResolvedValue({
+    bindingAvailable: true,
+    loginStartChoice: false,
+    operations: [],
+  });
+  const onServiceOperation = vi.fn();
+  const props = {
+    state,
+    language: "en" as const,
+    onState: vi.fn(),
+    onDeployLocal: vi.fn(),
+    onOpenExistingServer: vi.fn(),
+    onServiceOperation,
+  };
+  const workspace = render(<ServiceAgentWorkspace {...props} />);
+  const card = within(screen.getByRole("region", { name: "Local service" }));
+  await user.click(await card.findByRole("button", { name: "More actions" }));
+  await user.click(screen.getByRole("menuitem", { name: "Repair service" }));
+  expect(onServiceOperation).toHaveBeenLastCalledWith({
+    kind: "operation",
+    operation: "repair",
+  });
+
+  inspect.mockResolvedValue({
+    outcome: "succeeded",
+    components: { ...service, maintenance: "runtime_repair" },
+  });
+  workspace.rerender(
+    <ServiceAgentWorkspace {...props} localServiceRevision={1} />,
+  );
+  await user.click(await card.findByRole("button", { name: "Repair service" }));
+  await user.click(card.getByRole("button", { name: "More actions" }));
+  expect(screen.queryByRole("menuitem", { name: "Start service" })).toBeNull();
+  inspect.mockRestore();
+  references.mockRestore();
+});
+
 test("keeps all service content visible without collapse controls", async () => {
   const user = userEvent.setup();
   render(

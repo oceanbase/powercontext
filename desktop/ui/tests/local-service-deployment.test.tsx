@@ -212,6 +212,77 @@ test("reopening with an interrupted installation reviews and resumes the retaine
   expect(connect).toHaveBeenCalledExactlyOnceWith(7, reference.operationId);
 });
 
+test.each(["already finished", "resume", "check status"])(
+  "asks to start a stopped service after repair (%s)",
+  async (path) => {
+    const user = userEvent.setup();
+    const repaired = {
+      operationId: reference.operationId,
+      outcome: "succeeded",
+    };
+    mocks.references.mockResolvedValue({
+      bindingAvailable: true,
+      operations: [{ ...reference, operation: "repair", options: {} }],
+    });
+    mocks.operationStatus
+      .mockResolvedValueOnce(
+        path === "already finished"
+          ? repaired
+          : {
+              operationId: reference.operationId,
+              outcome: "pending",
+              status: {
+                attempt: 1,
+                executionState: "interrupted",
+                recoveryActions: ["inspect", "preflight"],
+              },
+            },
+      )
+      .mockResolvedValue(repaired);
+    mocks.inspect.mockResolvedValue({
+      outcome: "succeeded",
+      components: {
+        support: "supported",
+        resourceId: "candidate",
+        installationId: "retained-installation",
+        registration: "installed",
+        managerOwnership: "not_loaded",
+        manager: "inactive",
+        liveness: "unreachable",
+      },
+    });
+    mocks.preflight.mockImplementation(async ({ operation }) => ({
+      outcome: "succeeded",
+      approval: { ...plan, operation },
+    }));
+    mocks.resume.mockResolvedValue(repaired);
+    mocks.apply.mockResolvedValue({
+      operationId: "approved-start",
+      outcome: "succeeded",
+    });
+    const connect = openSetup();
+
+    await user.click(screen.getByRole("button", { name: "Review plan" }));
+    if (path === "check status") {
+      await user.click(
+        await screen.findByRole("button", { name: "Check operation status" }),
+      );
+    } else if (path === "resume") {
+      await user.click(
+        await screen.findByRole("button", { name: "Review recovery plan" }),
+      );
+      await user.click(
+        await screen.findByRole("button", { name: "Repair local service" }),
+      );
+    }
+    const start = await screen.findByRole("button", { name: "Start service" });
+    expect(connect).not.toHaveBeenCalled();
+    expect(mocks.apply).not.toHaveBeenCalled();
+    await user.click(start);
+    expect(connect).toHaveBeenCalledExactlyOnceWith(7, undefined);
+  },
+);
+
 test("closing while installation runs keeps the result available without switching context", async () => {
   const user = userEvent.setup();
   const connect = vi.fn(async (_generation: number) => {});

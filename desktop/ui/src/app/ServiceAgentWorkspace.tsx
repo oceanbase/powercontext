@@ -35,6 +35,7 @@ import { desktopApi } from "../shared/ipc";
 import { Button, ButtonGroup } from "@/components/ui/button";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { ActionNotification } from "@/components/ui/action-notification";
+import { PageFeedback } from "@/components/ui/feedback";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -1334,6 +1335,8 @@ const managedCopy = {
     setupDescription: "在此电脑上安装 PowerContext 服务。",
     connect: "连接本机服务",
     repair: "修复服务",
+    repairNeeded: "服务运行时需要修复。",
+    repairInterrupted: "上次修复未完成。",
     register: "注册服务",
     removeRegistration: "移除服务注册",
     enableLogin: "开启登录时启动",
@@ -1348,6 +1351,8 @@ const managedCopy = {
     setupDescription: "Install the PowerContext service on this computer.",
     connect: "Connect to local service",
     repair: "Repair service",
+    repairNeeded: "The service runtime needs repair.",
+    repairInterrupted: "The previous repair did not finish.",
     register: "Register service",
     removeRegistration: "Remove service registration",
     enableLogin: "Enable start at login",
@@ -1417,6 +1422,47 @@ function canRegisterService(service: OpsComponents, current: boolean) {
   );
 }
 
+function needsServiceRepair(service: OpsComponents) {
+  return (
+    service.maintenance === "runtime_repair" ||
+    service.resources === "missing_executable"
+  );
+}
+
+function ManagedRepairNotice({
+  language,
+  service,
+  current,
+  onOperation,
+}: Omit<ManagedActionsProps, "loginStartChoice"> & { language: Language }) {
+  if (!canManageService(service, current) || !needsServiceRepair(service)) {
+    return null;
+  }
+  const text = managedCopy[language];
+  return (
+    <PageFeedback
+      compact
+      kind="warning"
+      title={
+        service.maintenance === "runtime_repair"
+          ? text.repairInterrupted
+          : text.repairNeeded
+      }
+      action={
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={() =>
+            onOperation({ kind: "operation", operation: "repair" })
+          }
+        >
+          {text.repair}
+        </Button>
+      }
+    />
+  );
+}
+
 function ManagedLocalServiceActions({
   language,
   service,
@@ -1437,7 +1483,8 @@ function ManagedLocalServiceActions({
   const startable =
     service.definition === "current" &&
     service.configuration === "valid" &&
-    service.resources === "present";
+    service.resources === "present" &&
+    !needsServiceRepair(service);
   const running = service.manager === "active";
   return (
     <>
@@ -1460,15 +1507,11 @@ function ManagedLocalServiceActions({
           {t.stopService}
         </DropdownMenuItem>
       )}
-      {service.resources === "missing_executable" && (
-        <DropdownMenuItem
-          onSelect={() =>
-            onOperation({ kind: "operation", operation: "repair" })
-          }
-        >
-          {managed.repair}
-        </DropdownMenuItem>
-      )}
+      <DropdownMenuItem
+        onSelect={() => onOperation({ kind: "operation", operation: "repair" })}
+      >
+        {managed.repair}
+      </DropdownMenuItem>
       {startable &&
         loginStartChoice &&
         ([true, false] as const).map((enabled) => (
@@ -1558,8 +1601,17 @@ function ManagedLocalService({
           }}
         />
       )}
+      {service && onOperation && (
+        <ManagedRepairNotice
+          language={language}
+          service={service}
+          current={current}
+          onOperation={onOperation}
+        />
+      )}
       {(!service ||
         (current &&
+          !needsServiceRepair(service) &&
           (service.registration === "not_installed" ||
             service.liveness === "live"))) && (
         <section className="service-accordion-panel local-empty-panel">
@@ -1841,6 +1893,7 @@ function SavedService({
             address: t.serviceAddressLabel,
           }}
         />
+        {managed && <ManagedRepairNotice language={language} {...managed} />}
         {actionError != null && (
           <ErrorFeedback error={actionError} language={language} />
         )}
