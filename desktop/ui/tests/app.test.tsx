@@ -151,16 +151,34 @@ async function enterMemory(
 }
 
 test.each([
-  { operation: "restart", selected: true, recovery: "succeeded" },
-  { operation: "restart", selected: true, recovery: "failed" },
-  { operation: "restart", selected: false, recovery: "unused" },
-  { operation: "stop", selected: true, recovery: "unused" },
+  {
+    operation: "restart",
+    selected: true,
+    mayStart: true,
+    recovery: "succeeded",
+  },
+  { operation: "restart", selected: true, mayStart: true, recovery: "failed" },
+  { operation: "restart", selected: false, mayStart: true, recovery: "unused" },
+  { operation: "stop", selected: true, mayStart: false, recovery: "unused" },
+  {
+    operation: "config_apply",
+    selected: true,
+    mayStart: true,
+    recovery: "succeeded",
+  },
+  {
+    operation: "config_apply",
+    selected: true,
+    mayStart: false,
+    recovery: "unused",
+  },
 ] as const)(
   "reports $operation success with $recovery scope recovery when the local service is selected: $selected",
-  async ({ operation, selected, recovery }) => {
+  async ({ operation, selected, mayStart, recovery }) => {
     globalThis.localStorage.setItem("desktop-language", "en");
     const connected = connectedMemoryState();
     const endpoint = "http://127.0.0.1:8000";
+    const stopped = operation === "config_apply" && !mayStart;
     if (selected) {
       Object.assign(connected.profiles[0], {
         endpoint: endpoint + "/",
@@ -189,15 +207,15 @@ test.each([
         definition: "current",
         configuration: "valid",
         resources: "present",
-        manager: "active",
+        manager: stopped ? "inactive" : "active",
         managerOwnership: "owned",
-        liveness: "live",
+        liveness: stopped ? "unreachable" : "live",
         endpoint,
       },
     });
     const references = vi.spyOn(opsApi, "references").mockResolvedValue({
       bindingAvailable: true,
-      loginStartChoice: false,
+      loginStartChoice: operation === "config_apply",
       operations: [],
     });
     const preflight = vi.spyOn(opsApi, "preflight").mockResolvedValue({
@@ -206,7 +224,10 @@ test.each([
         approvalId: "reviewed-approval",
         planId: "exact-plan",
         operation,
-        options: {},
+        options:
+          operation === "config_apply"
+            ? { startOnLogin: true, restart: true }
+            : {},
         target: {
           targetId: "owned-local",
           endpoint,
@@ -215,7 +236,7 @@ test.each([
           envFile: "/fixture/service.env",
           startOnLogin: true,
         },
-        effects: { mayStart: operation === "restart", preservesData: true },
+        effects: { mayStart, preservesData: true },
       },
     });
     const progress = vi
@@ -238,12 +259,30 @@ test.each([
     const card = await screen.findByRole("region", {
       name: selected ? "Memory service" : "Local service",
     });
-    expect(await within(card).findByText("Running")).toBeTruthy();
+    expect(
+      await within(card).findByText(stopped ? "Stopped" : "Running"),
+    ).toBeTruthy();
     await user.click(
       within(card).getByRole("button", { name: "More actions" }),
     );
-    const label = operation === "restart" ? "Restart service" : "Stop service";
-    await user.click(screen.getByRole("menuitem", { name: label }));
+    const label = {
+      restart: "Restart service",
+      stop: "Stop service",
+      config_apply: "Change login startup",
+    }[operation];
+    await user.click(
+      screen.getByRole("menuitem", {
+        name: operation === "config_apply" ? "Enable start at login" : label,
+      }),
+    );
+    if (operation === "stop") {
+      expect(
+        screen.getByRole("dialog", {
+          name: "Stop service",
+          description: /stop.*local service/i,
+        }),
+      ).toBeTruthy();
+    }
     await user.click(screen.getByRole("button", { name: "Review plan" }));
     await user.click(await screen.findByRole("button", { name: label }));
     expect(await screen.findByText("Service operation complete")).toBeTruthy();

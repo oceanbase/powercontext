@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { LoaderCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { PageFeedback } from "@/components/ui/feedback";
@@ -79,8 +79,18 @@ type Phase =
 
 const copy = {
   zh: {
-    intro:
-      "在此电脑上安装并运行 PowerContext。服务就绪后，Desktop 会打开默认记忆空间。",
+    intro: {
+      install:
+        "在此电脑上安装并运行 PowerContext。服务就绪后，Desktop 会打开默认记忆空间。",
+      start: "Desktop 会先检查本机服务的配置和数据能否用于启动。",
+      stop: "此操作会停止本机服务。你可以从服务菜单再次启动它。",
+      restart: "重启期间本机服务会短暂中断。服务就绪后可继续使用记忆空间。",
+      register: "将本机服务注册到系统服务管理器。计划会说明服务是否启动。",
+      remove_registration:
+        "此操作将停止服务并移除系统注册。安装文件、配置和记忆数据会保留。",
+      config_apply: "更改登录启动设置时，正在运行的服务可能短暂中断。",
+      repair: "修复本机服务的运行时，保留已有配置和记忆数据。",
+    },
     review: "查看计划",
     checking: "正在检查本机服务…",
     running: "正在应用服务计划…",
@@ -118,9 +128,6 @@ const copy = {
     disabled: "关闭",
     starts: "此操作可能启动服务。",
     keepsData: "此操作会保留配置和记忆数据。",
-    removesRegistration:
-      "此操作将停止服务并移除系统注册。安装文件、配置和记忆数据会保留。",
-    startupChange: "更改登录启动设置时，正在运行的服务可能短暂中断。",
     operation: {
       install: "安装 PowerContext 服务",
       start: "启动服务",
@@ -146,8 +153,23 @@ const copy = {
     },
   },
   en: {
-    intro:
-      "Install and run PowerContext on this computer. When the service is ready, Desktop opens the default memory space.",
+    intro: {
+      install:
+        "Install and run PowerContext on this computer. When the service is ready, Desktop opens the default memory space.",
+      start:
+        "Desktop will check the service configuration and data before startup.",
+      stop: "This stops the local service. You can start it again from the service menu.",
+      restart:
+        "The local service will be briefly unavailable. You can continue using memory spaces once it is ready.",
+      register:
+        "Register the local service with the system service manager. The plan shows whether the service will start.",
+      remove_registration:
+        "This stops the service and removes its system registration. The installed files, configuration and memory data are retained.",
+      config_apply:
+        "Changing the login startup setting may briefly interrupt a running service.",
+      repair:
+        "Repair the local service runtime while preserving configuration and memory data.",
+    },
     review: "Review plan",
     checking: "Checking the local service…",
     running: "Applying the service plan…",
@@ -189,10 +211,6 @@ const copy = {
     disabled: "Off",
     starts: "This operation may start the service.",
     keepsData: "This operation preserves configuration and memory data.",
-    removesRegistration:
-      "This stops the service and removes its system registration. The installed files, configuration and memory data are retained.",
-    startupChange:
-      "Changing the login startup setting may briefly interrupt a running service.",
     operation: {
       install: "Install PowerContext service",
       start: "Start service",
@@ -272,6 +290,7 @@ export function LocalServiceDeploymentDialog({
   const t = copy[language];
   const setup = action.kind === "setup";
   const [phase, setPhase] = useState<Phase>({ kind: "intro" });
+  const introId = useId();
   const [port, setPort] = useState("8000");
   const mounted = useRef(false);
   const visible = useRef(open);
@@ -506,10 +525,13 @@ export function LocalServiceDeploymentDialog({
     repaired?: RepairedService,
   ) {
     const generation = getGeneration();
+    const mayInterruptService =
+      plan.operation === "restart" ||
+      plan.operation === "repair" ||
+      (plan.operation === "config_apply" && plan.effects.mayStart);
     const restoreScope =
       repaired?.restoreScope ??
-      ((plan.operation === "restart" || plan.operation === "repair") &&
-      plan.target.endpoint
+      (mayInterruptService && plan.target.endpoint
         ? captureRestartRecovery?.(plan.target.endpoint)
         : undefined);
     setPhase({ kind: "running" });
@@ -593,14 +615,19 @@ export function LocalServiceDeploymentDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => !next && close()}>
-      <DialogContent aria-describedby={undefined} returnFocus={returnFocus}>
+      <DialogContent
+        aria-describedby={phase.kind === "intro" ? introId : undefined}
+        returnFocus={returnFocus}
+      >
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
           <DialogCloseButton label={t.closeDialog} />
         </DialogHeader>
         <DialogBody className="local-deployment-content">
-          {setup && phase.kind === "intro" && (
-            <DialogDescription>{t.intro}</DialogDescription>
+          {phase.kind === "intro" && (
+            <DialogDescription id={introId}>
+              {t.intro[operation]}
+            </DialogDescription>
           )}
           {reviewButton &&
             setup &&
@@ -639,13 +666,12 @@ export function LocalServiceDeploymentDialog({
                 )}
               </dl>
               <p>
-                {operation === "remove_registration"
-                  ? t.removesRegistration
-                  : operation === "config_apply"
-                    ? t.startupChange
-                    : plan.effects.mayStart
-                      ? t.starts
-                      : t.keepsData}
+                {operation === "remove_registration" ||
+                operation === "config_apply"
+                  ? t.intro[operation]
+                  : plan.effects.mayStart
+                    ? t.starts
+                    : t.keepsData}
               </p>
             </>
           )}
