@@ -47,7 +47,7 @@ from powercontext.cli.installation import SetupError, setup
 from powercontext.cli.transport import is_remote_http
 from powercontext.client.settings import normalize_server_url
 from powercontext.client.transport_policy import resolve_client_transport
-from powercontext.http import HealthResponse, ReadinessResponse, ReadinessStatus
+from powercontext.http import ErrorResponse, HealthResponse, ReadinessResponse, ReadinessStatus
 from powercontext.paths import powercontext_data_dir
 from powercontext.transport import canonical_loopback_endpoint, is_loopback_host
 
@@ -1159,6 +1159,10 @@ def _server_readiness_diagnostic(server_url: str) -> Diagnostic:
     try:
         readiness = ReadinessResponse.model_validate(payload)
     except ValidationError:
+        if status_code == 503:
+            with suppress(ValidationError):
+                error = ErrorResponse.model_validate(payload).error
+                return Diagnostic(status=DiagnosticStatus.FAILED, detail=f"{server_url} error={error.code}")
         return Diagnostic(status=DiagnosticStatus.FAILED, detail="readiness returned an invalid response")
     if status_code == 200 and readiness.status is ReadinessStatus.READY:
         diagnostic_status = DiagnosticStatus.OK

@@ -2198,6 +2198,46 @@ def test_default_doctor_preserves_not_ready_checks_in_human_and_json_output(monk
     }
 
 
+@pytest.mark.parametrize(
+    ("status", "error", "detail"),
+    [
+        (
+            503,
+            {"code": "server_overloaded", "message": "At capacity", "details": None},
+            "http://127.0.0.1:8000 error=server_overloaded",
+        ),
+        (503, {"code": "server_overloaded"}, "readiness returned an invalid response"),
+        (
+            200,
+            {"code": "server_overloaded", "message": "At capacity", "details": None},
+            "readiness returned an invalid response",
+        ),
+    ],
+)
+def test_default_doctor_distinguishes_readiness_overload_from_invalid_responses(monkeypatch, status, error, detail):
+    _mock_optional_personal_service(monkeypatch)
+    monkeypatch.setattr(
+        system_cli,
+        "urlopen",
+        Mock(
+            side_effect=[
+                _Response(200, {"status": "ok"}),
+                _Response(status, {"error": error}),
+                _Response(200, _MEMORY_CONTRACT),
+            ]
+        ),
+    )
+
+    result = CliRunner().invoke(create_cli([doctor_app]), ["doctor", "--server-url", "http://127.0.0.1:8000", "--json"])
+
+    assert result.exit_code == 1
+    assert json.loads(result.output)["checks"]["server_readiness"] == {
+        "ok": False,
+        "status": "failed",
+        "detail": detail,
+    }
+
+
 def test_default_doctor_preserves_degraded_checks_in_human_and_json_output(monkeypatch) -> None:
     _mock_optional_personal_service(monkeypatch)
     monkeypatch.setattr(system_cli, "version", lambda _package: "0.0.2")
