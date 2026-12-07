@@ -183,6 +183,23 @@ Do not put credentials in the endpoint. The CLI and plugin reject non-loopback H
 set `POWERCONTEXT_OPENCLAW_ALLOW_INSECURE_HTTP=true` (or the plugin's `allowInsecureHttp` setting). HTTPS certificate
 validation stays enabled. See [Connect to a remote Server](../operate/connect-remote-server.md) for setup and saved consent.
 
+### Trust a private CA for the plugin
+
+When a private CA signs the Server certificate and that CA is not in the Gateway's default trust store, point the
+plugin at a PEM CA bundle:
+
+```bash
+openclaw config set plugins.entries.memory-powercontext.config.caFile /etc/powercontext/private-ca.pem
+openclaw gateway restart
+```
+
+`caFile` adds the bundle to Node.js default roots for this plugin's HTTPS PowerContext requests only. It does not
+change the Gateway process trust store, other plugins, or plain HTTP requests. Leave it unset to keep Node.js default
+certificate validation. The
+file must contain PEM certificates and be readable by the Gateway process; an unreadable file, a certificate that
+the CA did not sign, and a hostname mismatch still fail the request and are reported as PowerContext request
+errors. Use `NODE_EXTRA_CA_CERTS` instead only when every request in the Gateway process should trust that CA.
+
 ## Leave prompt-time context to the gateway
 
 This section is about the PowerContext gateway (`pc-gateway`), which sits between OpenClaw and its model provider. It is

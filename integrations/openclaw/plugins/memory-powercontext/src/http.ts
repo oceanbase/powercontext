@@ -15,6 +15,9 @@
  */
 
 
+import { readFileSync } from "node:fs";
+import { request as httpsRequest } from "node:https";
+import { rootCertificates } from "node:tls";
 import type { PowerContextConfig } from "./config.js";
 import { normalizeServerUrl } from "./transport.js";
 
@@ -33,6 +36,49 @@ export class PowerContextRequestError extends Error {
 }
 
 export type PowerContextClient = ReturnType<typeof createPowerContextClient>;
+
+function requestWithCa(
+  url: string,
+  method: string,
+  headers: Record<string, string>,
+  body: string | undefined,
+  signal: AbortSignal,
+  ca: Buffer,
+): Promise<Response> {
+  return new Promise((resolve, reject) => {
+    const requestHeaders: Record<string, string> = { "accept-encoding": "identity", ...headers };
+    if (body !== undefined) requestHeaders["content-length"] = String(Buffer.byteLength(body));
+    const outgoing = httpsRequest(url, {
+      method,
+      headers: requestHeaders,
+      ca: [ca, ...rootCertificates],
+      signal,
+      agent: false,
+    }, (incoming) => {
+      const chunks: Buffer[] = [];
+      incoming.on("data", (chunk: Buffer) => chunks.push(chunk));
+      incoming.on("error", reject);
+      incoming.on("end", () => {
+        const responseHeaders = new Headers();
+        for (const [name, value] of Object.entries(incoming.headers)) {
+          if (Array.isArray(value)) {
+            for (const item of value) responseHeaders.append(name, item);
+          } else if (value !== undefined) {
+            responseHeaders.set(name, value);
+          }
+        }
+        resolve(new Response(chunks.length ? Buffer.concat(chunks) : null, {
+          status: incoming.statusCode ?? 0,
+          statusText: incoming.statusMessage,
+          headers: responseHeaders,
+        }));
+      });
+    });
+    outgoing.on("error", reject);
+    if (body !== undefined) outgoing.write(body);
+    outgoing.end();
+  });
+}
 
 export function createPowerContextClient(getConfig: () => PowerContextConfig) {
   async function request<T>(
@@ -64,15 +110,27 @@ export function createPowerContextClient(getConfig: () => PowerContextConfig) {
       if (token) {
         headers.authorization = `Bearer ${token}`;
       }
+      let ca: Buffer | undefined;
+      if (config.caFile && endpoint.startsWith("https:")) {
+        try {
+          ca = readFileSync(config.caFile);
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error);
+          throw new PowerContextRequestError(path, `unable to read PowerContext CA file ${config.caFile}: ${reason}`);
+        }
+      }
       let response: Response;
       try {
-        response = await fetch(`${endpoint}${path}`, {
-          method,
-          redirect: "manual",
-          headers,
-          ...(body ? { body: JSON.stringify(body) } : {}),
-          signal: controller.signal,
-        });
+        const serializedBody = body ? JSON.stringify(body) : undefined;
+        response = ca
+          ? await requestWithCa(`${endpoint}${path}`, method, headers, serializedBody, controller.signal, ca)
+          : await fetch(`${endpoint}${path}`, {
+            method,
+            redirect: "manual",
+            headers,
+            ...(serializedBody ? { body: serializedBody } : {}),
+            signal: controller.signal,
+          });
       } catch (error) {
         const reason = timedOut
           ? `request timed out after ${config.timeoutMs}ms`
