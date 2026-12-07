@@ -93,4 +93,10 @@ header:
     - 'integrations/dify/plugin/requirements.txt'
     - 'integrations/dify/plugin/.difyignore'
 
+  language:
+    NSIS:
+      extensions:
+        - '.nsh'
+      comment_style_id: Semicolon
+
   comment: on-failure
