@@ -73,6 +73,12 @@ opt-in is no longer required.
 The manually triggered `Build Docker image` GitHub workflow builds downloadable Linux amd64 and arm64 image
 archives. It does not publish images to a container registry.
 
+The image's OCI labels record the source repository, PowerContext package version, and source commit.
+For a local build from a known snapshot, add `--build-arg POWERCONTEXT_SOURCE_REVISION=<full-git-sha>`
+alongside the version build argument. If you omit the revision argument, the label is empty.
+After loading or retagging the image, read these values with
+`docker image inspect --format '{{json .Config.Labels}}' <image>`.
+
 ## Optional observability
 
 The image includes the optional OTLP/HTTP exporter. Tracing remains disabled unless configured. Use the installed
