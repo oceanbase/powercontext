@@ -19,9 +19,9 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Protocol
 
-from pydantic import ConfigDict, Field, FiniteFloat, PositiveInt, model_validator
+from pydantic import ConfigDict, Field, FiniteFloat, PositiveInt, TypeAdapter, model_validator
 
 from pc_knowledge_base.models import Model, canonical, identity
 
@@ -36,6 +36,10 @@ CONTEXT_LOCATOR_MAX_BYTES = 1024
 
 class ContentError(ValueError):
     """A deterministic input error; a later file can still be consumed."""
+
+    def __init__(self, message: str, *, report: ParseFailure | None = None):
+        super().__init__(message)
+        self.report = report
 
 
 class _ContractModel(Model):
@@ -297,6 +301,187 @@ class ParsedDocument(_ContractModel):
         return parsed_result_id(self.source_digest, self.format, self.profile)
 
 
+class BlockRange(_ContractModel):
+    """Zero-based block range; blank and OCR-empty pages can have no blocks."""
+
+    start: Index
+    end: Index
+
+    @model_validator(mode="after")
+    def validate_order(self):
+        if self.end < self.start:
+            raise ValueError("Block range ends before its start")  # noqa: TRY003
+        return self
+
+
+class PageAsset(_ContractModel):
+    source_digest: Sha256
+    page: Index
+
+
+class RasterSize(_ContractModel):
+    width: Annotated[int, Field(ge=1, le=2000)]
+    height: Annotated[int, Field(ge=1, le=2000)]
+
+
+class PageFacts(_ContractModel):
+    page: Index
+    method: Literal["native", "ocr", "mixed", "blank"]
+    coverage_state: Literal["covered", "gap"]
+    asset: PageAsset
+    raster_size: RasterSize | None = None
+
+    @model_validator(mode="after")
+    def validate_asset(self):
+        if self.asset.page != self.page:
+            raise ValueError("Page asset belongs to another page")  # noqa: TRY003
+        if self.method == "blank" and self.coverage_state != "covered":
+            raise ValueError("Confirmed blank pages are covered")  # noqa: TRY003
+        return self
+
+
+class PageProcessingReport(PageFacts):
+    warnings: tuple[ParseWarning, ...] = Field(default=(), max_length=64)
+
+    @model_validator(mode="after")
+    def validate_warnings(self):
+        if (self.coverage_state == "gap") != bool(self.warnings):
+            raise ValueError("Page gaps and warnings must agree")  # noqa: TRY003
+        for warning in self.warnings:
+            if not isinstance(warning.locator, PageLocator) or warning.locator.page != self.page:
+                raise ValueError("Page warnings must locate their own page")  # noqa: TRY003
+        return self
+
+
+class PageReport(PageProcessingReport):
+    block_range: BlockRange
+
+
+class PageParseResult(_ContractModel):
+    schema_version: Literal[2] = 2
+    source_digest: Sha256
+    profile: ParserProfile
+    page: Index
+    blocks: tuple[ParsedBlock, ...]
+    report: PageProcessingReport
+
+    @model_validator(mode="after")
+    def validate_page(self):
+        if self.report.page != self.page or self.report.asset.source_digest != self.source_digest:
+            raise ValueError("Page result identity disagrees with its report")  # noqa: TRY003
+        if self.report.method == "blank" and self.blocks:
+            raise ValueError("Blank pages cannot contain text blocks")  # noqa: TRY003
+        for block in self.blocks:
+            if not block.text.strip() or not isinstance(block.locator, PageLocator) or block.locator.page != self.page:
+                raise ValueError("Page blocks require text and the matching page locator")  # noqa: TRY003
+        return self
+
+
+class ParsedDocumentV2(_ContractModel):
+    schema_version: Literal[2] = 2
+    source_digest: Sha256
+    format: Literal["pdf"] = "pdf"
+    profile: ParserProfile
+    coverage: Coverage
+    blocks: tuple[ParsedBlock, ...]
+    page_count: Annotated[int, Field(ge=1, le=1000)]
+    pages: tuple[PageReport, ...] = Field(min_length=1, max_length=1000)
+
+    @property
+    def result_id(self) -> str:
+        return parsed_result_id(self.source_digest, self.format, self.profile)
+
+    @model_validator(mode="after")
+    def validate_pages(self):
+        if len(self.pages) != self.page_count:
+            raise ValueError("Every source page needs a report")  # noqa: TRY003
+        offset = 0
+        for index, report in enumerate(self.pages):
+            if report.page != index or report.block_range.start != offset or report.block_range.end > len(self.blocks):
+                raise ValueError("Page reports must partition blocks in source order")  # noqa: TRY003
+            PageParseResult(
+                source_digest=self.source_digest,
+                profile=self.profile,
+                page=index,
+                blocks=self.blocks[offset : report.block_range.end],
+                report=report.model_dump(exclude={"block_range"}),
+            )
+            offset = report.block_range.end
+        if offset != len(self.blocks) or not any(block.text.strip() for block in self.blocks):
+            raise ValueError("A complete document requires valid content and no unassigned blocks")  # noqa: TRY003
+        if self.coverage != page_coverage(self.pages, self.page_count):
+            raise ValueError("Document coverage disagrees with page reports")  # noqa: TRY003
+        return self
+
+
+ParsedResult = ParsedDocument | ParsedDocumentV2
+_PARSED_READER = TypeAdapter(Annotated[ParsedResult, Field(discriminator="schema_version")])
+
+
+def read_parsed_document(data: str | bytes) -> ParsedResult:
+    """Read either supported schema without inventing page facts for historical v1."""
+    return _PARSED_READER.validate_json(data)
+
+
+def serialize_parsed_document(document: ParsedResult) -> bytes:
+    """Compact UTF-8 JSON, including null/default fields and without ASCII escaping."""
+    return canonical(document.model_dump(mode="json")).encode("utf-8")
+
+
+class CompletedPage(PageFacts):
+    block_count: Index
+
+
+class LimitViolation(_ContractModel):
+    resource: ShortName
+    limit: Annotated[int, Field(ge=0)]
+    observed: Annotated[int, Field(ge=0)]
+
+
+class ParseFailure(_ContractModel):
+    source_digest: Sha256
+    profile: ParserProfile | None = None
+    stage: Literal["preflight", "native", "render", "ocr", "fusion", "layout", "finalize"]
+    code: Literal[
+        "pdf_input_limit",
+        "pdf_page_limit",
+        "pdf_invalid",
+        "pdf_encrypted",
+        "pdf_runtime_unavailable",
+        "pdf_render_failed",
+        "pdf_ocr_failed",
+        "pdf_ocr_input_limit",
+        "pdf_ocr_candidate_limit",
+        "pdf_fusion_ambiguous",
+        "pdf_layout_ambiguous",
+        "pdf_output_limit",
+        "pdf_no_content",
+        "pdf_profile_mismatch",
+        "pdf_unsupported_form",
+    ]
+    page_count: Index | None = None
+    failed_page: Index | None = None
+    coverage: Coverage
+    completed_pages: tuple[CompletedPage, ...] = Field(default=(), max_length=1000)
+    limit_violation: LimitViolation | None = None
+
+
+def page_coverage(pages: Iterable[PageProcessingReport], total: int | None) -> Coverage:
+    pages = tuple(pages)
+    warnings = {
+        (warning.code, warning.feature): warning.model_copy(update={"locator": None})
+        for page in pages
+        for warning in page.warnings
+    }
+    covered = sum(page.coverage_state == "covered" for page in pages)
+    if (total is None or covered < total) and not warnings:
+        warning = ParseWarning(code="coverage_unknown", feature="unprocessed_pages")
+        warnings[(warning.code, warning.feature)] = warning
+    if len(warnings) > 64:
+        raise ValueError("Document warning budget exceeded")  # noqa: TRY003
+    return Coverage(unit="page", covered=covered, total=total, warnings=tuple(warnings.values()))
+
+
 def parsed_result_id(source_digest: str, format: Format, profile: ParserProfile) -> str:  # noqa: A002
     return identity("kb-parse-v1", source_digest, format, profile.model_dump(mode="json"))
 
@@ -309,6 +494,7 @@ def can_reuse_parse(
 
 class ResourceLimits(_ContractModel):
     input_bytes: PositiveInt
+    output_bytes: PositiveInt | None = None
     expanded_bytes: PositiveInt | None = None
     pixels: PositiveInt | None = None
     pages: PositiveInt | None = None
@@ -356,12 +542,134 @@ class ParserOutput:
     coverage: Coverage
 
 
+class PagedParserSession(Protocol):
+    def preflight(self) -> PreflightCounts: ...
+    def parse_page(self, page: int) -> PageParseResult: ...
+    def finalize(self, pages: Iterable[PageParseResult]) -> ParsedDocumentV2: ...
+    def close(self) -> None: ...
+
+
+class PageResultAssembler:
+    """Count each page once using the same compact encoding as final writing.
+
+    Incremental additions encode only the new blocks/report and the small envelope;
+    they do not serialize the accumulated document again.
+    """
+
+    def __init__(self, source_digest: str, profile: ParserProfile, page_count: int, limit: int):
+        self.source_digest, self.profile, self.page_count, self.limit = source_digest, profile, page_count, limit
+        self.results: list[PageParseResult] = []
+        self.reports: list[PageReport] = []
+        self.block_count = 0
+        self._array_bytes = 0
+        self.output_bytes = 0
+
+    def failure(self, code, stage, *, page=None, violation=None) -> ContentError:
+        completed = tuple(
+            CompletedPage(**result.report.model_dump(exclude={"warnings"}), block_count=len(result.blocks))
+            for result in self.results
+        )
+        report = ParseFailure(
+            source_digest=self.source_digest,
+            profile=self.profile,
+            page_count=self.page_count,
+            failed_page=page,
+            stage=stage,
+            code=code,
+            limit_violation=violation,
+            coverage=page_coverage((result.report for result in self.results), self.page_count),
+            completed_pages=completed,
+        )
+        return ContentError(code, report=report)
+
+    def add(self, result: PageParseResult) -> None:
+        if (
+            result.source_digest != self.source_digest
+            or result.profile != self.profile
+            or result.page != len(self.results)
+            or result.page >= self.page_count
+        ):
+            raise self.failure("pdf_profile_mismatch", "finalize", page=result.page)
+        end = self.block_count + len(result.blocks)
+        report = PageReport(**result.report.model_dump(), block_range=BlockRange(start=self.block_count, end=end))
+        added = sum(len(canonical(block.model_dump(mode="json")).encode("utf-8")) for block in result.blocks)
+        added += len(result.blocks) - (1 if result.blocks and self.block_count == 0 else 0)
+        added += len(canonical(report.model_dump(mode="json")).encode("utf-8")) + bool(self.reports)
+        reports = [*self.reports, report]
+        coverage = page_coverage(reports, self.page_count)
+        # Pending source pages are not serialized into the complete result. Only actual
+        # page gaps contribute warnings while counting the prospective final envelope.
+        warnings = tuple(w for w in coverage.warnings if w.feature != "unprocessed_pages")
+        header = {
+            "schema_version": 2,
+            "source_digest": self.source_digest,
+            "format": "pdf",
+            "profile": self.profile.model_dump(mode="json"),
+            "coverage": {**coverage.model_dump(mode="json"), "warnings": [w.model_dump(mode="json") for w in warnings]},
+            "blocks": [],
+            "page_count": self.page_count,
+            "pages": [],
+        }
+        size = len(canonical(header).encode("utf-8")) + self._array_bytes + added
+        if size > self.limit:
+            raise self.failure(
+                "pdf_output_limit",
+                "finalize",
+                page=result.page,
+                violation=LimitViolation(resource="output_bytes", limit=self.limit, observed=size),
+            )
+        self.results.append(result)
+        self.reports.append(report)
+        self.block_count, self._array_bytes, self.output_bytes = end, self._array_bytes + added, size
+
+    def finish(self) -> ParsedDocumentV2:
+        if len(self.results) != self.page_count:
+            raise self.failure("pdf_invalid", "finalize")
+        if not self.block_count:
+            raise self.failure("pdf_no_content", "finalize")
+        return ParsedDocumentV2(
+            source_digest=self.source_digest,
+            profile=self.profile,
+            coverage=page_coverage(self.reports, self.page_count),
+            blocks=tuple(block for result in self.results for block in result.blocks),
+            page_count=self.page_count,
+            pages=tuple(self.reports),
+        )
+
+
 @dataclass(frozen=True)
 class ParserAdapter:
     capability: FormatCapability
     profile: Callable[[], ParserProfile]
-    parse: Callable[[bytes, ResourceLimits], ParserOutput]
+    parse: Callable[[bytes, ResourceLimits], ParserOutput] | None = None
     count: Callable[[bytes, ResourceLimits], PreflightCounts] | None = None
+    session_factory: (
+        Callable[[bytes, ResourceLimits, ParserProfile, tuple[PageParseResult, ...]], PagedParserSession] | None
+    ) = None
+
+    def __post_init__(self):
+        if (self.parse is None) == (self.session_factory is None):
+            raise ValueError("Choose exactly one parse callback or session factory")  # noqa: TRY003
+        if self.session_factory is not None and self.count is not None:
+            raise ValueError("A paged session owns its preflight count")  # noqa: TRY003
+
+    def open_session(
+        self, data: bytes, *, profile: ParserProfile | None = None, restored_pages: tuple[PageParseResult, ...] = ()
+    ) -> PagedParserSession:
+        if self.session_factory is None:
+            raise ValueError("This parser does not provide a page session")  # noqa: TRY003
+        # Session preflight owns input admission so structured diagnostics survive.
+        current = self.profile()
+        if profile is not None and profile != current:
+            report = ParseFailure(
+                source_digest=hashlib.sha256(data).hexdigest(),
+                profile=current,
+                stage="preflight",
+                code="pdf_profile_mismatch",
+                coverage=page_coverage((), None),
+            )
+            raise ContentError("pdf_profile_mismatch", report=report)
+        return self.session_factory(data, self.capability.limits, current, restored_pages)
 
     def check_input_size(self, data: bytes) -> None:
         limit = self.capability.limits.input_bytes
@@ -375,13 +683,26 @@ class ParserAdapter:
         counts.check(self.capability)
         return counts
 
-    def parse_document(self, data: bytes, *, profile: ParserProfile | None = None) -> ParsedDocument:
+    def parse_document(self, data: bytes, *, profile: ParserProfile | None = None) -> ParsedResult:
+        if self.session_factory is not None:
+            session = self.open_session(data, profile=profile)
+            try:
+                counts = session.preflight()
+                if counts.pages is None:
+                    raise ContentError("Unable to verify pages")  # noqa: TRY003
+                pages = (session.parse_page(page) for page in range(counts.pages))
+                return session.finalize(pages)
+            finally:
+                session.close()
         counts = self.preflight(data)
         current_profile = self.profile()
         if profile is not None and profile != current_profile:
             raise ContentError("Processing request uses a different parser profile")  # noqa: TRY003
         limits = self.capability.limits
-        output = self.parse(data, limits)
+        parse = self.parse
+        if parse is None:
+            raise ValueError("Parser callback is unavailable")  # noqa: TRY003
+        output = parse(data, limits)
         if output.coverage.unit in {"page", "slide"}:
             total = counts.pages if output.coverage.unit == "page" else counts.slides
             if total is not None and output.coverage.total != total:

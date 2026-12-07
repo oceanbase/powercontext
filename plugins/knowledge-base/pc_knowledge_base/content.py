@@ -39,7 +39,7 @@ from pc_knowledge_base.parser_contract import (
     LineLocator,
     Locator,
     ParsedBlock,
-    ParsedDocument,
+    ParsedResult,
     ParserAdapter,
     ParserOutput,
     ParserProfile,
@@ -329,7 +329,7 @@ def parser_profile(path: str) -> ParserProfile:
     return parser_for(path).profile()
 
 
-def parse_document(data: bytes, path: str) -> ParsedDocument:
+def parse_document(data: bytes, path: str) -> ParsedResult:
     return parser_for(path).parse_document(data)
 
 
@@ -407,7 +407,7 @@ def pack_markdown(blocks: tuple[ParsedBlock, ...], maximum: int) -> list[ParsedB
     return packed
 
 
-def chunk_document(document: ParsedDocument, config, *, structured=True):  # noqa: C901
+def chunk_document(document: ParsedResult, config, *, structured=True):  # noqa: C901
     maximum, overlap = config["max_chars"], config["overlap"]
     if overlap >= maximum:
         raise ContentError("Overlap must be smaller than chunk size")  # noqa: TRY003
